@@ -21,9 +21,10 @@
  *    for (protocolID, keyID, counterparty). Any other script shape is refused:
  *    the wallet can't tell which key it needs, and a signature by an unrelated key over a real sighash is a blind
  *    signature by that key;
- *  - the protocol is one a site may sign with at all (reservedProtocols.ts: reserved, level-0 and BRC-29 keys stay
- *    refused, here as well as in the guard outside this one), is not a permission module's ("p …") and is not the
- *    posting key's; a protocol pinned to a site (pinnedProtocols.ts) only from that site;
+ *  - the protocol is one a site may sign with at all (reservedProtocols.ts: reserved and BRC-29 keys stay refused,
+ *    here as well as in the guard outside this one), is not level 0 (no grant is ever stored for it, so "the site
+ *    holds the grant" can't be checked), is not a permission module's ("p …") and is not the posting key's; a
+ *    protocol pinned to a site (pinnedProtocols.ts) only from that site;
  *  - the site ALREADY holds the user's grant for that protocol and counterparty (review 15 Nov 2026). Checked
  *    without asking, and before the hash is looked up or any key derived: a site with no grant gets the same answer
  *    whether it guessed a coin's key or not, and no sheet opens for a coin it merely named. A site spending its own
@@ -307,7 +308,8 @@ const excludedProtocol = (protocolID: unknown) => {
   if (!Array.isArray(protocolID) || typeof protocolID[1] !== 'string') return true;
   const name = protocolID[1].trim().toLowerCase();
   // A permission module's keys ("p …") go to the module, which has its own check; the posting key signs posts only.
-  return name.startsWith('p ') || (protocolID[0] === 1 && name === 'sigma');
+  // Level 0 has no stored grants (each signature asks on its own, sharedKeySigning.ts), so no level-0 coin is signed.
+  return name.startsWith('p ') || protocolID[0] === 0 || (protocolID[0] === 1 && name === 'sigma');
 };
 
 type SigningKey = { protocolID: unknown; keyID: unknown; counterparty: unknown };

@@ -159,6 +159,72 @@ describe('sign-in tokens other services accept: one approval per signature', () 
   });
 });
 
+describe('level-0 signatures (LOW, bsvarcade.com, 30 Nov 2026): one sheet per signature, never silent', () => {
+  // LOW's sign-in (its public bundle): [0, 'low signin'], a random hex nonce as keyID, counterparty 'anyone'.
+  const low = (keyID = 'ab'.repeat(16), data = enc(`LOW|sign in|${keyID}|1764460800000`)) => ({
+    protocolID: [0, 'low signin'] as [0, string],
+    keyID,
+    counterparty: 'anyone',
+    data,
+  });
+
+  test('control, without the guard: the manager signs level 0 with no sheet at all', async () => {
+    const { wallet, sheets } = setup({ guard: false });
+    await wallet.createSignature(low(), SITE);
+    expect(sheets.length).toBe(0); // why level 0 was refused outright before
+  });
+
+  test('every signature asks, names the protocol, and verifies the way LOW checks it', async () => {
+    const { wallet, keys, sheets } = setup();
+    const args = low();
+    const { signature } = await wallet.createSignature(args, SITE);
+    await wallet.createSignature(low('cd'.repeat(16)), SITE);
+    expect(sheets.length).toBe(2);
+    expect(sheets.every((s) => isOneUseRequestID(s.requestID))).toBe(true);
+    expect(sheets[0].protocolID).toEqual([0, 'low signin']);
+    expect(sheets[0].counterparty).toBe('anyone');
+    const { publicKey } = await keys.getPublicKey({ identityKey: true });
+    const verifier = new ProtoWallet('anyone');
+    const { valid } = await verifier.verifySignature({
+      data: args.data,
+      signature,
+      protocolID: args.protocolID,
+      keyID: args.keyID,
+      counterparty: publicKey,
+    });
+    expect(valid).toBe(true);
+  });
+
+  test('a No refuses it, and the Yes stores nothing', async () => {
+    const { wallet, store } = setup({ answer: (_r, n) => n === 1 });
+    await wallet.createSignature(low(), SITE);
+    await expect(wallet.createSignature(low('cd'.repeat(16)), SITE)).rejects.toThrow('Permission denied');
+    const grants = await store.listGrants({ type: 'protocol' } as never);
+    expect(grants.length).toBe(0);
+  });
+
+  test("refused with no sheet: a raw hash, 32 bytes of data (a sighash), the wallet's own level-0 keys", async () => {
+    const { wallet, sheets } = setup();
+    const h = Array.from({ length: 32 }, (_, i) => i);
+    await expect(
+      wallet.createSignature({ protocolID: [0, 'low signin'], keyID: 'k', hashToDirectlySign: h }, SITE),
+    ).rejects.toThrow(/raw hash/);
+    await expect(wallet.createSignature({ ...low(), data: h }, SITE)).rejects.toThrow(/hash the wallet cannot read/);
+    await expect(
+      wallet.createSignature({ protocolID: [0, 'onesat'], keyID: 'k', counterparty: 'self', data: [1] }, SITE),
+    ).rejects.toThrow(/reserved/);
+    expect(sheets.length).toBe(0);
+  });
+
+  test('verifying and the public key stay as they were (no sheet)', async () => {
+    const { wallet, sheets } = setup();
+    const { signature } = await wallet.createSignature(low(), ADMIN);
+    const { valid } = await wallet.verifySignature({ ...low(), signature, forSelf: true }, SITE);
+    expect(valid).toBe(true);
+    expect(sheets.length).toBe(0);
+  });
+});
+
 describe('regression: sign-ins that kept their one tap still do (one sheet, then remembered)', () => {
   const twice = async (args: (n: number) => unknown) => {
     const { wallet, sheets } = setup();
@@ -213,7 +279,12 @@ describe('isBearerSignature', () => {
     expect(isBearerSignature(sig([2, 'Auth Message Signature'], NOW_S))).toBe(false);
     expect(isBearerSignature(sig([2, 'bads session'], 'abcdef0123456789'))).toBe(false);
     expect(isBearerSignature(sig([2, 'p auth'], NOW_S))).toBe(false);
-    expect(isBearerSignature(sig([0, 'bitcoin auth'], NOW_S))).toBe(false);
+  });
+  test('level 0: every signature, whatever the name, keyID or counterparty (module names excepted)', () => {
+    expect(isBearerSignature(sig([0, 'bitcoin auth'], NOW_S))).toBe(true);
+    expect(isBearerSignature(sig([0, 'low signin'], 'ab'.repeat(16)))).toBe(true);
+    expect(isBearerSignature(sig([0, 'some app'], 'k', 'self'))).toBe(true);
+    expect(isBearerSignature(sig([0, 'p 1sat'], 'k'))).toBe(false);
   });
   test('isTimeKeyID', () => {
     for (const k of [

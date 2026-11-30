@@ -147,13 +147,10 @@ describe('reserved protocols (audit C1)', () => {
     expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'some app'], hashToDirectlySign: [1] })).toBe(
       LEVEL0_SIGN_REFUSAL,
     );
-    // The data path too: sha256(data) with data = sha256(preimage) is a sighash.
-    expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'some app'], data: [1] })).toBe(
-      LEVEL0_SIGN_REFUSAL,
-    );
-    expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'fwetch identity'], data: [1] })).toBe(
-      LEVEL0_SIGN_REFUSAL,
-    );
+    // A level-0 message goes on to its one-signature sheet (sharedKeySigning.ts; LOW, 30 Nov 2026). Its data path's
+    // sighash (32 bytes of data) is the cross-site guard's refusal, tested there and in sharedKeySigning.test.ts.
+    expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'some app'], data: [1] })).toBeNull();
+    expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'fwetch identity'], data: [1] })).toBeNull();
     expect(reservedProtocolRefusal('verifySignature', { protocolID: [0, 'some app'], data: [1] })).toBeNull();
     expect(
       reservedProtocolRefusal('createSignature', {

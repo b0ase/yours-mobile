@@ -21,7 +21,10 @@
  *  - level 2 with counterparty 'anyone': one approval per signature when it looks like a token: a sign-in name (auth,
  *    login, sign in...), BRC-77 'message signing', or a time in the keyID. Our own one-tap sign-ins
  *    (ONE_TAP_SIGN_INS) keep their grant.
- *  - level 0 signing is refused for sites already (reservedProtocols.ts).
+ *  - level 0, any counterparty: ALWAYS one approval per signature (LOW, bsvarcade.com, 30 Nov 2026: BRC-100 apps
+ *    sign in with [0, '<app> signin'] as 'anyone'). The manager never asks for level 0 and stores no level-0 grant,
+ *    so without this a site's level-0 signature would need no sheet at all. A raw hash at level 0 stays refused
+ *    (reservedProtocols.ts), and so do the wallet's own level-0 protocols.
  *
  * How: the request goes straight to the manager's prompt queue (enqueueAndFireEvent) under a key of its own
  * ("once:..."), so no stored or grouped (manifest) grant can answer it and two signatures never share one answer.
@@ -161,11 +164,13 @@ export const isBearerSignature = (args: unknown, host?: string): boolean => {
   if (!args || typeof args !== 'object') return false;
   const a = args as SignArgs;
   const p = asProtocol(a.protocolID);
-  if (!p || (p[0] !== 1 && p[0] !== 2)) return false;
+  if (!p || (p[0] !== 0 && p[0] !== 1 && p[0] !== 2)) return false;
   const cp = canonicalCounterparty('createSignature', a.counterparty);
   const name = p[1].trim().toLowerCase();
   // A module's keys ("p <scheme>") are the asset modules' business (reservedProtocols.ts).
   if (name.startsWith('p ')) return false;
+  // Level 0: every signature (the manager would ask for none).
+  if (p[0] === 0) return true;
   // Level 1: every signature not made as 'self' (a level-1 grant covers every counterparty).
   if (p[0] === 1) return cp !== 'self' && !(cp === 'anyone' && isLevel1AnyoneOk(p, host));
   if (cp !== 'anyone') return false;
@@ -302,8 +307,13 @@ export function guardSharedKeySigning<T extends object>(manager: T, deps: { admi
           displayOriginator: originator,
           privileged: a.privileged === true,
           protocolID,
-          // Level 1 has no counterparty in a request (the manager's own convention).
-          counterparty: protocolID[0] === 1 ? '' : 'anyone',
+          // Level 1 has no counterparty in a request (the manager's own convention); level 0 says the one it signs for.
+          counterparty:
+            protocolID[0] === 1
+              ? ''
+              : protocolID[0] === 0
+                ? String(canonicalCounterparty(method, a.counterparty))
+                : 'anyone',
           usageType,
           ...(typeof a.privilegedReason === 'string' ? { reason: a.privilegedReason } : {}),
           renewal: false,
