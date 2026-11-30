@@ -213,6 +213,11 @@ describe('level-0 signatures (LOW, bsvarcade.com, 30 Nov 2026): one sheet per si
     await expect(
       wallet.createSignature({ protocolID: [0, 'onesat'], keyID: 'k', counterparty: 'self', data: [1] }, SITE),
     ).rejects.toThrow(/reserved/);
+    // Module names at level 0, any case or spacing: [0, 'p 1sat'] is the legacy 1Sat funds key (review of PR 571).
+    for (const name of ['p 1sat', 'P 1sat', ' p lock', 'p bsv21', 'p opns'])
+      await expect(
+        wallet.createSignature({ protocolID: [0, name], keyID: 'k', counterparty: 'self', data: [1, 2, 3] }, SITE),
+      ).rejects.toThrow(/Level-0 keys|asset-module keys/);
     expect(sheets.length).toBe(0);
   });
 

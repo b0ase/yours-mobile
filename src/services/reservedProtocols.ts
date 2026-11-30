@@ -147,6 +147,9 @@ export const reservedProtocolRefusal = (method: string, args: unknown): string |
     // 2026). A raw hash is still refused. The data path's sighash (data = sha256(preimage)) is refused by the
     // cross-site guard (32 bytes of data is a hash) and by pendingSighash.ts (no level-0 coins). The wallet's own
     // level-0 protocols ([0, 'onesat']...) are reserved above. BRC-29 keys receive the user's payments: no raw hash.
+    // A level-0 module name ("p …") is refused outright (review of PR 571): it would skip the one-signature sheet and
+    // go to the module, and level-0 'p 1sat' is the legacy 1Sat key space the wallet still holds coins under.
+    if (p[0] === 0 && modulesKeys(p[1])) return P_MODULE_PROTOCOL_REFUSAL;
     if (p[0] === 0 && a.hashToDirectlySign !== undefined && a.hashToDirectlySign !== null) return LEVEL0_SIGN_REFUSAL;
     if (RAW_HASH_REFUSED.has(key(p))) return RAW_HASH_REFUSAL;
   }
