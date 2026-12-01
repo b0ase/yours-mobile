@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { ChevronLeft } from 'lucide-react';
 import { TopNav } from '../../components/TopNav';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { getChatAccount } from '../chat/chatAccount';
 import { useBackClose } from '../backStack';
-import { nativeSealRoute } from '../chat/nativeSeal';
-import { signDocUrl } from '../chat/pendingDoc';
-import { bchatxFrameRoute, docHashFor } from '../chat/signLink';
-import { openDappBrowser } from '../dappBrowser';
+import { docHashFor } from '../chat/signLink';
+import { useRoomSign } from '../chat/useRoomSign';
 import { DocView } from '../bureau/DocView';
 import type { DocContent } from '../bureau/api';
 import { bureauClient } from '../bureau/session';
@@ -33,7 +30,6 @@ import './signed.css';
  */
 
 const SignedPage = () => {
-  const navigate = useNavigate();
   const { apiContext, chromeStorageService } = useServiceContext();
   const account = chromeStorageService.getCurrentAccountObject().account;
   const identityKey = account?.pubKeys?.identityPubKey ?? '';
@@ -133,15 +129,13 @@ const SignedPage = () => {
     void runSync(true);
   };
 
+  const openSign = useRoomSign();
   const openRow = (r: SignedRow) => {
-    if (r.status === 'waiting' && r.room) {
-      // The wallet's own Sign page; where that isn't built, bChatX's page for the same document.
-      const native = nativeSealRoute(r.room, r.signatureId);
-      if (native) return navigate(native);
-      const href = signDocUrl(r.room, r.signatureId, docHashFor(r.room, r.signatureId));
-      const route = bchatxFrameRoute(href);
-      if (route) return navigate(route);
-      if (href) return void openDappBrowser(href).catch(() => setOpen(r));
+    // Waiting for me: the bChatX vault on that document in the frame (owner, 1 Dec 2026, chat/vaultSign.ts); a seal of
+    // it held on this device opens the native screen to finish. The vault needs only the id, so no room is needed.
+    if (r.status === 'waiting' && r.signatureId) {
+      const room = r.room ?? '';
+      if (openSign(room, r.signatureId, 'signed', room ? docHashFor(room, r.signatureId) : null)) return;
     }
     setOpen(r);
   };
