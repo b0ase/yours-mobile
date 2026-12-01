@@ -33,6 +33,11 @@ describe('toRouter', () => {
     expect(toRouter('/m/nfts', '')).toBe('/m/nfts');
     expect(toRouter('/market/swap', '?x=1')).toBe('/m/exchange/swap?x=1');
   });
+  test('the Domains filter link dns-dex.com uses keeps its query', () => {
+    expect(toRouter('/exchange', '?filter=domains')).toBe('/m/exchange?filter=domains');
+    expect(toRouter('/market', '?filter=domains')).toBe('/m/exchange?filter=domains');
+    expect(toPublic('/m/exchange', '?filter=domains')).toBe('/exchange?filter=domains');
+  });
   test('round trips', () => {
     expect(toRouter('/spaces', '')).toBe('/m/spaces');
     expect(toRouter('/spaces/bwallet-lounge', '')).toBe('/m/spaces?space=bwallet-lounge');

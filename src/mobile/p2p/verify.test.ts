@@ -55,6 +55,20 @@ describe('listing', () => {
     bad(() => verifyListingArgs({ ...good, outputs: [good.outputs[0], pay(SELLER, 10)] }, e)));
   test('rejects an overlay fee above the sheet', () =>
     bad(() => verifyListingArgs({ ...good, outputs: [good.outputs[0], pay(FEE, 3000)] }, e)));
+  describe('seller note ("Let buyers message me")', () => {
+    const note = '006a' + 'ab'.repeat(40);
+    const withNote = (sats: number, n = 1) => ({
+      ...good,
+      outputs: [...good.outputs, ...Array.from({ length: n }, () => ({ lockingScript: note, satoshis: sats }))],
+    });
+    test('accepts our own note once, at 0 sats', () => verifyListingArgs(withNote(0), { ...e, sellerNote: note }));
+    test('a note is optional even when one was built', () => verifyListingArgs(good, { ...e, sellerNote: note }));
+    test('rejects a data output nobody asked for', () => bad(() => verifyListingArgs(withNote(0), e)));
+    test('rejects a different data output', () =>
+      bad(() => verifyListingArgs(withNote(0), { ...e, sellerNote: '006a' + 'cd'.repeat(40) })));
+    test('rejects the note carrying sats', () => bad(() => verifyListingArgs(withNote(5), { ...e, sellerNote: note })));
+    test('rejects two notes', () => bad(() => verifyListingArgs(withNote(0, 2), { ...e, sellerNote: note })));
+  });
 });
 
 describe('purchase', () => {

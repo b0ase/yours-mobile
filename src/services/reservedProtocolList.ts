@@ -31,6 +31,9 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [2, 'dnsdex domain'],
   // bDNSx domain link record (src/mobile/domains/bdnsx.ts): the signature in _bdnsx.<domain> that links it to the user.
   [2, 'bdnsx link'],
+  // Seller note on a token listing (src/mobile/sell/sellerNote.ts): "I listed this, message me". Reserved so no site
+  // can attach the user's identity to a listing it builds.
+  [2, 'bwallet listing seller'],
   [2, 'bwallet issuer'],
   [2, 'bwallet paymail'],
   // Contract listing author signature (src/mobile/contracts/contractNft.ts): "I listed this contract, pay me here".

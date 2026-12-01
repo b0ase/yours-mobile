@@ -19,6 +19,8 @@ import { showOnWallet } from '../tokens/indexFund';
 import { IndexerFundPanel } from '../tokens/IndexerFundPanel';
 import { heldBsv21Balances } from '../airdrops/heldBalances';
 import { MyTokenListings } from '../sell/MyTokenListings';
+import { MessageSellerButton } from '../sell/MessageSeller';
+import { useListingSellers } from '../sell/useListingSellers';
 import { SellSheet, type SellTarget } from '../sell/SellSheet';
 import { SELL_ENABLED, fromRaw } from '../sell/sell';
 import { marketTradingEnabled } from '../storeBuild';
@@ -184,6 +186,9 @@ export const TradeView = ({
     [market, dec, spent],
   );
   const best = asks.find((l) => l.buyable);
+  // Sellers who chose "Let buyers message me" (verified seller notes), cheapest listings first.
+  const askOutpoints = useMemo(() => asks.map((l) => l.outpoint), [asks]);
+  const sellers = useListingSellers(id, askOutpoints, TRADING);
   const stats = dayStats(trades, tip);
   const price = stats.last ?? market?.floorSats ?? null;
   // histRev: re-read after a buy.
@@ -368,7 +373,8 @@ export const TradeView = ({
                       <td className="text-right text-white">
                         <Money sats={l.priceSats} rate={rate} />
                       </td>
-                      <td className="text-right pl-2">
+                      <td className="text-right pl-2 whitespace-nowrap">
+                        {TRADING && sellers[l.outpoint] && <MessageSellerButton handle={sellers[l.outpoint]} compact />}
                         {TRADING && l.buyable ? (
                           <button
                             type="button"
@@ -561,6 +567,7 @@ export const TradeView = ({
                 </span>
               </div>
             </div>
+            {sellers[pending.listing.outpoint] && <MessageSellerButton handle={sellers[pending.listing.outpoint]} />}
             <button
               type="button"
               disabled={busy || overlayFee === undefined || (fundFee && !fund)}
