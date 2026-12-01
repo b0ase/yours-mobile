@@ -4,6 +4,7 @@ import { MAP_PREFIX } from '../names/personalToken';
 import { domainMapScript } from '../domains/dnsdex';
 import { LINK_KEY_ID, LINK_PROTOCOL, formatLinkValue, linkMessage } from '../domains/bdnsx';
 import { fetchVerifiedTx, mapFields, parseVerifiedTx } from '../market/chainTx';
+import { issueMapScript, issuerSigningPrivateKey, scriptSha256, signIssueWithKey } from '../issuer/issuer';
 import { deployTags, domainOfTx, domainTokens, hasLiveLink, loadTags } from './domainTokens';
 
 const map = (...kv: string[]) => {
@@ -13,13 +14,36 @@ const map = (...kv: string[]) => {
   return s;
 };
 
-/** A deploy-like tx: a 1-sat output, then the given data outputs (0 sats unless said). */
+/** A deploy-like tx: a 1-sat token output (vout 0), then the given data outputs (0 sats unless said). */
 const deployTx = (...data: { script: LockingScript; sats?: number }[]) => {
   const tx = new Transaction();
   tx.addOutput({ lockingScript: new P2PKH().lock(PrivateKey.fromRandom().toAddress()), satoshis: 1 });
   for (const d of data) tx.addOutput({ lockingScript: d.script, satoshis: d.sats ?? 0 });
   return tx;
 };
+
+/** The issuer statement `issuer` signs for output 0 of `tx` (as DomainMint's mint adds it). */
+const issueOutput = (tx: Transaction, issuer: PrivateKey) => ({
+  lockingScript: LockingScript.fromHex(
+    signIssueWithKey(
+      issueMapScript({
+        kind: 'bsv21',
+        scriptSha256: scriptSha256(tx.outputs[0].lockingScript.toHex()),
+        identityKey: issuer.toPublicKey().toString(),
+      }),
+      issuerSigningPrivateKey(issuer),
+    ).toHex(),
+  ),
+});
+
+/** A domain token's deploy: the tag, then (unless `unsigned`) the issuer's statement. */
+const domainDeploy = (domain: string, issuer: PrivateKey, unsigned = false) => {
+  const tx = deployTx({ script: domainMapScript(domain) });
+  if (!unsigned) tx.addOutput({ ...issueOutput(tx, issuer), satoshis: 0 });
+  return tx;
+};
+const idOf = (tx: Transaction) => `${tx.id('hex')}_0`;
+const keyOf = (k: PrivateKey) => k.toPublicKey().toString();
 
 /** Round trip through bytes, as a fetched tx arrives. */
 const fromChain = (tx: Transaction) => parseVerifiedTx(tx.toBinary(), tx.id('hex'))!;
@@ -29,8 +53,8 @@ const memStore = () => {
   return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 };
 
-const signedLink = async (domain: string) => {
-  const w = new ProtoWallet(PrivateKey.fromRandom());
+const signedLink = async (domain: string, key: PrivateKey = PrivateKey.fromRandom()) => {
+  const w = new ProtoWallet(key);
   const { publicKey } = await w.getPublicKey({ identityKey: true });
   const { signature } = await w.createSignature({
     data: Utils.toArray(linkMessage(domain, publicKey), 'utf8'),
@@ -70,9 +94,17 @@ describe('chainTx', () => {
   });
 });
 
-describe('domainOfTx: DomainMint tag on the deploy tx', () => {
-  test('finds the tag DomainMint writes', () => {
-    expect(domainOfTx(fromChain(deployTx({ script: domainMapScript('example.com') })))).toBe('example.com');
+describe('domainOfTx: DomainMint tag + issuer statement on the deploy tx', () => {
+  const me = PrivateKey.fromRandom();
+  test('finds the tag DomainMint writes, with the key that issued the token', () => {
+    const tx = domainDeploy('example.com', me);
+    expect(domainOfTx(fromChain(tx), idOf(tx))).toEqual({ domain: 'example.com', issuer: keyOf(me) });
+  });
+  test('no issuer statement, or one for another token: not a domain token', () => {
+    const tx = domainDeploy('example.com', me, true);
+    expect(domainOfTx(fromChain(tx), idOf(tx))).toBeNull();
+    const signed = domainDeploy('example.com', me);
+    expect(domainOfTx(fromChain(signed), `${signed.id('hex')}_1`)).toBeNull();
   });
   test('ignores look-alikes', () => {
     for (const script of [
@@ -82,25 +114,35 @@ describe('domainOfTx: DomainMint tag on the deploy tx', () => {
       map('app', 'bWallet', 'type', 'domain', 'domain', 'https://example.com/x'),
       map('app', 'bWallet', 'type', 'domain', 'domain', 'localhost'),
       map('app', 'bWallet', 'type', 'domain'),
-    ])
-      expect(domainOfTx(fromChain(deployTx({ script })))).toBeNull();
-    expect(domainOfTx(fromChain(deployTx({ script: domainMapScript('example.com'), sats: 1 })))).toBeNull();
-    expect(domainOfTx(fromChain(deployTx()))).toBeNull();
+    ]) {
+      const tx = deployTx({ script });
+      tx.addOutput({ ...issueOutput(tx, me), satoshis: 0 });
+      expect(domainOfTx(fromChain(tx), idOf(tx))).toBeNull();
+    }
+    const paid = deployTx({ script: domainMapScript('example.com'), sats: 1 });
+    paid.addOutput({ ...issueOutput(paid, me), satoshis: 0 });
+    expect(domainOfTx(fromChain(paid), idOf(paid))).toBeNull();
+    const bare = deployTx();
+    bare.addOutput({ ...issueOutput(bare, me), satoshis: 0 });
+    expect(domainOfTx(fromChain(bare), idOf(bare))).toBeNull();
   });
 });
 
 describe('hasLiveLink', () => {
-  test('a valid bDNSx record for the domain, by any key', async () => {
-    const rec = await signedLink('live.example');
-    expect(await hasLiveLink([rec], 'live.example')).toBe(true);
-    expect(await hasLiveLink([rec], 'other.example')).toBe(false);
-    expect(await hasLiveLink(['"v=spf1 -all"'], 'live.example')).toBe(false);
-    expect(await hasLiveLink([], 'live.example')).toBe(false);
+  test("a valid bDNSx record for the domain, by the issuer's key only", async () => {
+    const owner = PrivateKey.fromRandom();
+    const rec = await signedLink('live.example', owner);
+    expect(await hasLiveLink([rec], 'live.example', keyOf(owner))).toBe(true);
+    expect(await hasLiveLink([rec], 'live.example', keyOf(PrivateKey.fromRandom()))).toBe(false);
+    expect(await hasLiveLink([rec], 'other.example', keyOf(owner))).toBe(false);
+    expect(await hasLiveLink(['"v=spf1 -all"'], 'live.example', keyOf(owner))).toBe(false);
+    expect(await hasLiveLink([], 'live.example', keyOf(owner))).toBe(false);
   });
 });
 
 describe('deployTags + domainTokens', () => {
-  const tagged = deployTx({ script: domainMapScript('scan-one.example') });
+  const owner = PrivateKey.fromRandom();
+  const tagged = domainDeploy('scan-one.example', owner);
   const plain = deployTx();
   const a = `${tagged.id('hex')}_0`;
   const b = `${plain.id('hex')}_0`;
@@ -115,25 +157,34 @@ describe('deployTags + domainTokens', () => {
       if (txid === plain.id('hex') && fail) return 'error' as const;
       return byTxid.get(txid)!;
     };
-    expect([...(await deployTags([a, b], { fetchTx, store }))]).toEqual([[a, 'scan-one.example']]);
-    expect(loadTags(store)).toEqual({ [a]: 'scan-one.example' });
+    const tag = { domain: 'scan-one.example', issuer: keyOf(owner) };
+    expect([...(await deployTags([a, b], { fetchTx, store }))]).toEqual([[a, tag]]);
+    expect(loadTags(store)).toEqual({ [a]: `scan-one.example ${keyOf(owner)}` });
     fail = false;
     asked.length = 0;
     await deployTags([a, b], { fetchTx, store });
     expect(asked).toEqual([plain.id('hex')]);
-    expect(loadTags(store)).toEqual({ [a]: 'scan-one.example', [b]: '' });
+    expect(loadTags(store)).toEqual({ [a]: `scan-one.example ${keyOf(owner)}`, [b]: '' });
     asked.length = 0;
     await deployTags([a, b], { fetchTx, store });
     expect(asked).toEqual([]);
   });
 
-  test('a tagged token counts only while its domain has a live link record', async () => {
+  test("a tagged token counts only while its domain's live link record is the minter's", async () => {
     const fetchTx = async (txid: string) => byTxid.get(txid)!;
-    const live = await signedLink('scan-one.example');
+    const live = await signedLink('scan-one.example', owner);
     expect([...(await domainTokens([a, b], { fetchTx, store: memStore(), txt: async () => [live] }))]).toEqual([
       [a, 'scan-one.example'],
     ]);
-    const other = deployTx({ script: domainMapScript('scan-two.example') });
+    // Someone else mints a token tagged with a domain whose owner has a real link record: not listed.
+    const squatter = domainDeploy('scan-one.example', PrivateKey.fromRandom());
+    const squat = await domainTokens([idOf(squatter)], {
+      fetchTx: async () => squatter,
+      store: memStore(),
+      txt: async () => [live],
+    });
+    expect(squat.size).toBe(0);
+    const other = domainDeploy('scan-two.example', owner);
     const c = `${other.id('hex')}_0`;
     const none = await domainTokens([c], {
       fetchTx: async () => other,
@@ -141,7 +192,7 @@ describe('deployTags + domainTokens', () => {
       txt: async () => ['"bdnsx1 key=02' + '0'.repeat(64) + ' sig=AAAA"'],
     });
     expect(none.size).toBe(0);
-    const offline = deployTx({ script: domainMapScript('scan-three.example') });
+    const offline = domainDeploy('scan-three.example', owner);
     const failed = await domainTokens([`${offline.id('hex')}_0`], {
       fetchTx: async () => offline,
       store: memStore(),
