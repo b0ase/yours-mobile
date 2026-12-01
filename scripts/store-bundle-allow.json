@@ -103,6 +103,16 @@
     },
     {
       "chunk": "BsvWallet",
+      "match": "Let buyers message me",
+      "reason": "Not shown in a store build: Sell sheet text (the seller-note toggle and its aria-label); the sheet renders only when SELL_ENABLED (sell/useSellSheet.tsx)."
+    },
+    {
+      "chunk": "BsvWallet",
+      "match": "buyers get a Message button that opens a chat with you",
+      "reason": "Not shown in a store build: Sell sheet text (the seller-note toggle's explanation); the sheet renders only when SELL_ENABLED (sell/useSellSheet.tsx)."
+    },
+    {
+      "chunk": "BsvWallet",
       "pattern": "^ ?Rewards$",
       "reason": "Not shown in a store build: Wallet › Rewards lists tokens only from the TokenBlaster list (TOKENBLASTER_ENABLED) and the no-curve ids (empty in store builds), and RewardCards renders nothing for an empty list."
     },

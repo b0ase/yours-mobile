@@ -7,6 +7,7 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { fetchExchangeRate } from '../../utils/wallet';
 import { createListing, overlayFeePerOutput } from './sellActions';
+import { SELLER_NOTE_BYTES, loadMessageMe, saveMessageMe } from './sellerNote';
 import {
   DEFAULT_FEE_PER_OUTPUT,
   buildListingScript,
@@ -90,6 +91,8 @@ export const SellSheet = ({
   const [curve, setCurve] = useState<TokenCurve | undefined>(target.curve);
   const [custody, setCustody] = useState<CustodyVerdict | null>(null);
   const [lots, setLots] = useState('1');
+  // "Let buyers message me": a signed note naming this wallet goes in the listing (sellerNote.ts). Default on.
+  const [messageMe, setMessageMe] = useState(loadMessageMe);
   // Reward tokens: buyers pay a 5% indexing fee to the token's index fund (fundFee.ts). Unreachable = no listing.
   const fundFee = hasFundFee(target.tokenId);
   const [fund, setFund] = useState<Fund | null | undefined>(undefined);
@@ -127,8 +130,9 @@ export const SellSheet = ({
   const network = useMemo(() => {
     if (!qtyRaw || total < 1) return 0;
     const len = buildListingScript(target.tokenId, qtyRaw, SIZE_ADDR, SIZE_ADDR, total).toBinary().length;
-    return networkFeeSats(listingTxBytes(2, len, qtyRaw < target.heldRaw), chromeStorageService.getCustomFeeRate());
-  }, [qtyRaw, total, target.tokenId, target.heldRaw, chromeStorageService]);
+    const bytes = listingTxBytes(2, len, qtyRaw < target.heldRaw) + (messageMe ? SELLER_NOTE_BYTES : 0);
+    return networkFeeSats(bytes, chromeStorageService.getCustomFeeRate());
+  }, [qtyRaw, total, target.tokenId, target.heldRaw, chromeStorageService, messageMe]);
   const ready =
     !!qtyRaw &&
     !!lotRaw &&
@@ -149,6 +153,7 @@ export const SellSheet = ({
         priceSats: lotPrice,
         maxOverlayFee: indexing,
         lots: n,
+        sellerNote: messageMe,
       });
       addSnackbar(`Listed ${qty} ${unit} for ${money(total, rate)}${usdMode ? ` (${fmtSats(total)})` : ''}`, 'success');
       onListed?.(qtyRaw);
@@ -288,6 +293,25 @@ export const SellSheet = ({
             aria-label="Number of lots"
             className="w-16 h-9 rounded-lg px-2 text-base text-white outline-none border bg-[#0F1013] text-center"
             style={{ borderColor: LINE }}
+          />
+        </label>
+        <label className="flex items-start justify-between gap-3 text-xs text-[#98A2B3]">
+          <span>
+            <span className="block text-white font-semibold">Let buyers message me</span>
+            <span className="block text-[11px] leading-relaxed text-[#667085]">
+              If you have a $name, buyers get a Message button that opens a chat with you. This adds your wallet&apos;s
+              identity key to the listing on chain, where anyone can see it. Turn it off to list without it.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={messageMe}
+            onChange={(e) => {
+              setMessageMe(e.target.checked);
+              saveMessageMe(e.target.checked);
+            }}
+            aria-label="Let buyers message me"
+            className="mt-1 h-5 w-5 shrink-0 accent-[color:var(--bw-accent-hi)]"
           />
         </label>
         {fundFee && (

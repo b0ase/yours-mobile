@@ -64,8 +64,12 @@ export type Platform = { slug: string; name: string; url: string; about?: string
 /** Labels from one source. */
 export type Labels = { category?: Category | null; tags?: string[]; platform?: string };
 
-/** What the Exchange shows for a token. `verified`: the platform label came from a signed manifest or our own list. */
-export type TokenLabels = { category: Category; tags: string[]; platform: string; verified: boolean };
+/**
+ * What the Exchange shows for a token. `verified`: the platform label came from a signed manifest or our own list.
+ * `domain`: a domain token's domain (exchange/domainTokens.ts, checked on chain and in DNS); set by the Exchange page,
+ * never by the registry or an issuer.
+ */
+export type TokenLabels = { category: Category; tags: string[]; platform: string; verified: boolean; domain?: string };
 
 export type Sources = {
   override?: Labels;
@@ -97,42 +101,55 @@ export const issuerLabels = (deploy: unknown): Labels => {
 
 // ── filtering ───────────────────────────────────────────────────────────────
 
-export type Filter = { cat: Category | null; platforms: string[]; tag: string };
+/** `domains`: only domain tokens (Mint › "A domain"); chosen instead of a category. */
+export type Filter = { cat: Category | null; platforms: string[]; tag: string; domains?: boolean };
 
 /** A tag search: "#games", "tag:games" or a plain word matching a tag. */
 export const matches = (l: TokenLabels, f: Filter): boolean =>
+  (!f.domains || !!l.domain) &&
   (!f.cat || l.category === f.cat) &&
   (!f.platforms.length || f.platforms.includes(l.platform)) &&
   (!f.tag || l.tags.some((t) => t.startsWith(f.tag)));
 
-/** Counts per category (respecting the platform + tag filter) and per platform (respecting category + tag). */
+/**
+ * Counts per category and of domain tokens (respecting the platform + tag filter) and per platform (respecting
+ * category / Domains + tag).
+ */
 export const facetCounts = (labels: readonly TokenLabels[], f: Filter) => {
   const cats = new Map<Category, number>();
   const plats = new Map<string, number>();
+  let domains = 0;
   for (const l of labels) {
-    if (matches(l, { ...f, cat: null })) cats.set(l.category, (cats.get(l.category) ?? 0) + 1);
+    if (matches(l, { ...f, cat: null, domains: false })) {
+      cats.set(l.category, (cats.get(l.category) ?? 0) + 1);
+      if (l.domain) domains += 1;
+    }
     if (matches(l, { ...f, platforms: [] })) plats.set(l.platform, (plats.get(l.platform) ?? 0) + 1);
   }
-  return { cats, plats };
+  return { cats, plats, domains };
 };
 
-// ── URL state: /exchange?cat=games&platform=tokenblaster,bwalletx&tag=launchpad ──
+// ── URL state: /exchange?cat=games&platform=tokenblaster,bwalletx&tag=launchpad, /exchange?filter=domains ──
 
 export const parseFilter = (search: string): Filter => {
   const p = new URLSearchParams(search);
   const platforms = (p.get('platform') ?? '').split(',').filter(isSlug);
+  const domains = p.get('filter') === 'domains';
   return {
-    cat: asCategory(p.get('cat')),
+    // Domains is picked instead of a category, so a link naming both opens Domains.
+    cat: domains ? null : asCategory(p.get('cat')),
     platforms: [...new Set(platforms)],
     tag: normalizeTags([p.get('tag') ?? ''])[0] ?? '',
+    ...(domains ? { domains } : {}),
   };
 };
 
 /** The query string for a filter ('' when empty); keeps unrelated params. */
 export const filterSearch = (f: Filter, base = ''): string => {
   const p = new URLSearchParams(base);
-  for (const k of ['cat', 'platform', 'tag']) p.delete(k);
-  if (f.cat) p.set('cat', f.cat);
+  for (const k of ['cat', 'platform', 'tag', 'filter']) p.delete(k);
+  if (f.domains) p.set('filter', 'domains');
+  else if (f.cat) p.set('cat', f.cat);
   if (f.platforms.length) p.set('platform', f.platforms.join(','));
   if (f.tag) p.set('tag', f.tag);
   const s = p.toString().replace(/%2C/g, ',');
