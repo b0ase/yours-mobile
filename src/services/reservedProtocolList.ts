@@ -25,6 +25,9 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [2, 'bwalletx presign'],
   // bChatX / bit-sign sign-in for the wallet itself (src/mobile/auth/authApi.ts).
   [2, 'bwalletx auth'],
+  // Continue with X link statement (src/mobile/auth/xLink.ts): "my key ↔ X user …". Reserved so no site can link the
+  // user's key to the site's own X login.
+  [2, 'bwalletx x link'],
   [2, 'bwalletx business agent'],
   [2, 'bwallet calls'],
   // dns-dex.com domain token requests (src/mobile/domains/dnsdex.ts): an app must not sign these as the user.
