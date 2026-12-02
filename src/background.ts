@@ -123,7 +123,14 @@ import { seedChangeSummary } from './services/seedChange';
 import { recoverOnDevice } from './services/recoverOnDevice';
 import { foundHeadline, restoredLine, scanNote, type ScanReport } from './services/findMissingCoins';
 import { paymailRestoreSummary } from './mobile/names/paymail';
-import { isEmpty, outpointsOnDevice, summarizeActive, switchToLocalVerified, type SwitchDeps } from './services/restoreFromRemote';
+import {
+  actionsOnDevice,
+  isEmpty,
+  outpointsOnDevice,
+  summarizeActive,
+  switchToLocalVerified,
+  type SwitchDeps,
+} from './services/restoreFromRemote';
 import { asRestore } from './services/fullPass';
 import {
   PREVIEW_CALL_MS,
@@ -1369,6 +1376,8 @@ const restoreDeps = (ctx: NonNullable<typeof accountContext>, remoteUrl: string)
     // Coins the inbound check held back are on the device, just not spendable: not "missing". Read from the device's
     // store, so an interrupted restore retried after a restart still completes (review 16 F5, 16b R1).
     deviceHolds: outpointsOnDevice(ctx.storage as never),
+    // Payments the device holds in any state, failed included: a failed one is on the device, not missing (2 Dec 2026).
+    deviceActions: actionsOnDevice(ctx.storage as never),
     // What the copy left for the chain to settle, worked through on the device's store (inboundSync.admitPending).
     admit: () => ctx.admitBackupRows(),
     onSwitched: () => void ctx.syncDevices?.().catch(() => undefined),

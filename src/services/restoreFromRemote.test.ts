@@ -1,0 +1,118 @@
+/**
+ * INCIDENT (owner's iPhone, 2 Dec 2026): "Not moved yet (device still holds less than the backup)" on every try, every
+ * payment and room seal blocked. The move compared the payments the device LISTS (failed ones left out) with the
+ * payments the backup lists, before it looked at a single coin. Now a payment counts as moved when the device holds it
+ * in any state, the coins are checked one by one as before, and the reason says which count is short.
+ * The real-store reproduction is in inboundSync.test.ts ("2 Dec 2026").
+ */
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { actionsOnDevice, shortfall, switchToLocalVerified, type StoreSummary } from './restoreFromRemote';
+
+/** The backup as the owner's phone saw it, in shape: more listed payments than the device lists. */
+const remote: StoreSummary = { outputs: 3, spendableSats: 300, actions: 10, coins: ['a.0', 'b.0', 'c.0'] };
+
+const run = (o: {
+  local: StoreSummary;
+  onDevice: string[];
+  deviceActions?: () => Promise<number>;
+  pendingActions?: number;
+}) => {
+  let active: string | undefined = 'r';
+  return switchToLocalVerified({
+    remoteUrl: 'r',
+    activeRemoteUrl: () => active,
+    setActiveStorage: async (t) => {
+      active = t === 'local' ? undefined : t;
+    },
+    summarize: async () => (active ? remote : o.local),
+    pullRemote: async () => undefined,
+    deviceHolds: async (ops) => new Set(ops.filter((x) => o.onDevice.includes(x))),
+    ...(o.deviceActions ? { deviceActions: o.deviceActions } : {}),
+    admit: async () => ({ pendingActions: o.pendingActions ?? 0 }),
+  });
+};
+
+describe('2 Dec 2026: the move to this device counts what the device holds, and says what is short', () => {
+  test('payments failed on this device but listed by the backup: held in any state, every coin here → moved', async () => {
+    // 7 listed + 3 failed on the device = the backup's 10; one coin held back by the inbound check.
+    const local = { outputs: 2, spendableSats: 200, actions: 7, coins: ['a.0', 'b.0'] };
+    const r = await run({ local, onDevice: ['a.0', 'b.0', 'c.0'], deviceActions: async () => 10 });
+    expect(r.ok).toBe(true);
+  });
+
+  test('the incident without the device count: short for ever, and the reason names the payments', async () => {
+    const local = { outputs: 3, spendableSats: 300, actions: 7, coins: ['a.0', 'b.0', 'c.0'] };
+    const r = await run({ local, onDevice: ['a.0', 'b.0', 'c.0'] });
+    expect(r.ok).toBe(false);
+    expect(r.ok ? '' : r.reason).toBe('device still holds less than the backup: 3 of 10 payments not on this device');
+    expect(r.ok ? false : r.activeIsRemote).toBe(true);
+  });
+
+  test('payments all here but a coin never arrived: stays on the backup, and the reason names the coins', async () => {
+    const local = { outputs: 2, spendableSats: 200, actions: 10, coins: ['a.0', 'b.0'] };
+    const r = await run({ local, onDevice: ['a.0', 'b.0'], deviceActions: async () => 10 });
+    expect(r.ok).toBe(false);
+    expect(r.ok ? '' : r.reason).toBe('device still holds less than the backup: 1 of 3 coins not on this device');
+  });
+
+  test('payments genuinely missing (not on the device in any state): stays on the backup', async () => {
+    const local = { outputs: 3, spendableSats: 300, actions: 7, coins: ['a.0', 'b.0', 'c.0'] };
+    const r = await run({ local, onDevice: ['a.0', 'b.0', 'c.0'], deviceActions: async () => 8 });
+    expect(r.ok).toBe(false);
+    expect(r.ok ? '' : r.reason).toBe('device still holds less than the backup: 2 of 10 payments not on this device');
+  });
+
+  test("the device count can't be read: the listing and the chain-check count decide, as before", async () => {
+    const local = { outputs: 3, spendableSats: 300, actions: 7, coins: ['a.0', 'b.0', 'c.0'] };
+    const broken = async () => {
+      throw new Error('store closed');
+    };
+    expect((await run({ local, onDevice: ['a.0', 'b.0', 'c.0'], deviceActions: broken })).ok).toBe(false);
+    // Three still being asked of the chain (inboundSync.admitPending) count as present, as before.
+    expect((await run({ local, onDevice: ['a.0', 'b.0', 'c.0'], deviceActions: broken, pendingActions: 3 })).ok).toBe(
+      true,
+    );
+  });
+
+  test('the reason, in words, for each count', () => {
+    const big: StoreSummary = { outputs: 85, spendableSats: 1_662_524, actions: 1204, coins: ['x'] };
+    const local = { outputs: 85, spendableSats: 1_662_524, actions: 1201 };
+    expect(shortfall(local, big)).toBe(
+      'device still holds less than the backup: 3 of 1,204 payments not on this device',
+    );
+    expect(shortfall({ ...local, actions: 1204 }, big, { missingCoins: 1 })).toBe(
+      'device still holds less than the backup: 1 of 1 coins not on this device',
+    );
+    expect(shortfall(local, big, { missingCoins: 1 })).toBe(
+      'device still holds less than the backup: 3 of 1,204 payments and 1 of 1 coins not on this device',
+    );
+    expect(shortfall({ ...local, actions: 1204, spendableSats: 1_600_000 }, big)).toBe(
+      'device still holds less than the backup: 1,600,000 of 1,662,524 sats',
+    );
+    expect(shortfall({ ...local, actions: 1204, outputs: 80 }, big)).toBe(
+      'device still holds less than the backup: 80 of 85 coins',
+    );
+  });
+
+  test("actionsOnDevice counts the account's transactions in every state, through the device's store", async () => {
+    const seen: unknown[] = [];
+    const count = actionsOnDevice({
+      getAuth: async () => ({ userId: 7 }),
+      runAsStorageProvider: async (fn) =>
+        fn({
+          countTransactions: async (a: unknown) => {
+            seen.push(a);
+            return 12;
+          },
+        } as never),
+    });
+    expect(await count()).toBe(12);
+    expect(seen).toEqual([{ partial: { userId: 7 } }]); // no status filter: failed ones count
+  });
+
+  test('wired: the background passes the device count to the move', () => {
+    const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    expect(bg).toMatch(/deviceActions: actionsOnDevice\(ctx\.storage as never\)/);
+  });
+});
