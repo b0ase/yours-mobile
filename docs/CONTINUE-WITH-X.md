@@ -240,8 +240,30 @@ Rotating the attestation key: replace the env var and redeploy. Attestations sig
 because only the current key is published. Sites should re-verify with `/x/verify` rather than store a trust bit
 forever.
 
+## Names reserved for an X account
+
+Owner, 3 Dec 2026: "hooligan@bwalletx.com, so only @fthooligan can claim it". A reservation is an X hold
+(`bwallet_paymail_x_holds`, `site/lib/xHolds.js`): one plain alias kept for one X account by its **numeric id**. While
+it is live, register and names-add refuse the alias (and names that read as it) to every wallet that can't prove that
+X account. Continue with X adds two proofs to the older ones (in-app X link, X ticket):
+
+- the current `bwallet_x_links` row for that X id names the wallet's identity key, or
+- the request carries the signed x-link attestation (`xAttestation`, the `#bwx_x` value): ours, for that X id AND the
+  wallet's key, at most 30 minutes old, and the link hasn't moved to another key since.
+
+A different X account gets "This name is reserved for its X owner." The first claim is recorded once
+(`claimed_key`, `claimed_at`); after that the name is the claimant's like any other (a key change needs a fresh X
+login before the new key can claim an unclaimed reservation; a claimed name moves only by the normal signed handover).
+
+- Claim link: `https://web.bwalletx.com/claim/<alias>` (router `/m/claim/<alias>`, `src/mobile/names/ClaimXNamePage.tsx`,
+  client id `bwalletx` in `site/lib/authClients.js`). A wallet with a name gets it as an extra name; one without, as its
+  name. Free.
+- Reserve one: `node site/scripts/reserve-x-name.mjs <alias> <@xname> [--id <numeric id>]` prints the SQL and the admin
+  call (dry run). Migration: `site/migrations-proposed/20261203_x_reserved_names.sql` (adds `reserved_by`).
+
 ## Store builds
 
 Nothing here ships in the store app. The server is site-only. `xLink.ts` is not imported by any app code yet. When
 the landing ships, it must sit behind the web-only `VITE_SEEDLESS` flag (forced off in store builds). The store grep
-should then also check `bwalletx x link|bwxx=1|x/pending`.
+should then also check `bwalletx x link|bwxx=1|x/pending`. The claim page is behind `X_NAME_CLAIM_ENABLED` (literal,
+off in store builds); store grep `xclaim|reserved for its X owner|bwx_x`.

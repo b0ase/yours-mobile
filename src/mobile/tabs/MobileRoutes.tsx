@@ -23,10 +23,13 @@ import {
   RELEASES_ENABLED,
   GAMES_ENABLED,
   TOKEN_ROOMS_ENABLED,
+  X_NAME_CLAIM_ENABLED,
 } from '../storeBuild';
 
 /** Mobile-only tab routes, mounted by vite.config.mobile.ts at /m/* in App.tsx. */
 const SettingsHub = lazy(() => import('./SettingsHub'));
+// /claim/<alias>: a name reserved for an X account (names/xClaim.ts). Not built into a store edition.
+const ClaimXNamePage = X_NAME_CLAIM_ENABLED ? lazy(() => import('../names/ClaimXNamePage')) : null;
 // Android direct APK only: once-per-version "update available" banner (update/UpdateCard.tsx).
 const DirectUpdateBanner = DIRECT_UPDATE_ENABLED
   ? lazy(() => import('../update/UpdateCard').then((m) => ({ default: m.DirectUpdateBanner })))
@@ -183,6 +186,7 @@ const MobileRoutes = () => (
         {BsharesPage && <Route path="bshares" element={<BsharesPage />} />}
         <Route path="opns-mint" element={<ToOpnsMint />} />
         <Route path="names" element={<NameStorePage />} />
+        {ClaimXNamePage && <Route path="claim/:alias" element={<ClaimXNamePage />} />}
         <Route path="store" element={<ThemeStorePage />} />
         {StockPage && <Route path="names/store" element={<StockPage />} />}
         <Route path="calls" element={<CallsPage />} />

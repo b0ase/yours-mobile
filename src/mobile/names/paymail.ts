@@ -69,6 +69,11 @@ export const claimPaymail = async (
     name?: string;
     avatar?: string;
     social?: { ticket: string; secret: string };
+    /**
+     * A name reserved for an X account (names/xClaim.ts): the signed x-link attestation from auth.bwalletx.com/x
+     * (the #bwx_x value). The server checks it is for the reserved X id and this wallet's key.
+     */
+    xAttestation?: string;
     /** The 1¢ name-fee payment (paymailConfig().nameFee): txid is signed; the tx hex helps a fresh tx through. */
     feeTxid?: string;
     feeTx?: string;
@@ -89,6 +94,7 @@ export const claimPaymail = async (
     ...signed,
     ...(ordProof ? { ordProof } : {}),
     ...(extra.social ? { social: extra.social } : {}),
+    ...(extra.xAttestation ? { xAttestation: extra.xAttestation } : {}),
     ...(extra.feeTx ? { feeTx: extra.feeTx } : {}),
   });
   return String(j.paymail);
@@ -176,6 +182,8 @@ export const addPaymail = async (
   wallet: NameSigner,
   alias: string,
   fee: { feeTxid?: string; feeTx?: string } = {},
+  /** A name reserved for an X account: the signed x-link attestation (names/xClaim.ts), as for claimPaymail. */
+  proof: { xAttestation?: string } = {},
 ): Promise<string> => {
   if (!paymailEnabled()) throw new Error('Paymail is not configured');
   const a = alias.trim().toLowerCase();
@@ -183,7 +191,11 @@ export const addPaymail = async (
   const fields: Record<string, string> = { alias: a };
   if (fee.feeTxid) fields.feeTxid = fee.feeTxid;
   const signed = await signRequest(wallet, 'names-add', fields);
-  const j = await postJson(f, api('names-add'), fee.feeTx ? { ...signed, feeTx: fee.feeTx } : signed);
+  const j = await postJson(f, api('names-add'), {
+    ...signed,
+    ...(fee.feeTx ? { feeTx: fee.feeTx } : {}),
+    ...(proof.xAttestation ? { xAttestation: proof.xAttestation } : {}),
+  });
   return String(j.added);
 };
 
@@ -276,6 +288,32 @@ export const paymailAvailability = async (
   }
   const pki = await f(api(`id/${alias}@${BWALLET_PAYMAIL_DOMAIN}`));
   return { state: pki.status === 404 ? 'free' : 'taken' };
+};
+
+/** A name reserved for an X account: its public status (site/lib/paymail.js `x-hold`), or null if unreadable. */
+export const fetchXHold = async (
+  f: Fetch,
+  alias: string,
+): Promise<{
+  alias: string;
+  status: 'none' | 'held' | 'claimed' | 'expired' | 'taken';
+  xHandle?: string | null;
+} | null> => {
+  if (!paymailEnabled()) return null;
+  const r = await f(api(`x-hold?alias=${encodeURIComponent(alias)}`)).catch(() => null);
+  return r && r.ok ? r.json().catch(() => null) : null;
+};
+
+/** The server's raw `available` answer for this wallet (status + available), or null if unreadable. */
+export const paymailAvailableRaw = async (
+  f: Fetch,
+  alias: string,
+  identityKey: string,
+): Promise<{ status?: string; available?: boolean; message?: string } | null> => {
+  if (!paymailEnabled()) return null;
+  const q = new URLSearchParams({ alias, key: identityKey });
+  const r = await f(api(`available?${q.toString()}`)).catch(() => null);
+  return r && r.ok ? r.json().catch(() => null) : null;
 };
 
 /** Could anyone claim `alias@domain` right now? (reserved and taken names are not free) */
