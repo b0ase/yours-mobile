@@ -48,10 +48,15 @@ const session = (): Store | null => {
 };
 
 /** Remember the nonce for this alias in this tab, then go to X. */
-export const startXClaim = (alias: string, s: Store | null = session(), go = (u: string) => location.assign(u)) => {
+export const startXClaim = (
+  alias: string,
+  s: Store | null = session(),
+  go = (u: string) => location.assign(u),
+  origin: string = location.origin,
+) => {
   const nonce = newNonce();
   s?.setItem(NONCE_KEY, JSON.stringify({ alias, nonce }));
-  go(xClaimStartUrl(alias, location.origin, nonce));
+  go(xClaimStartUrl(alias, origin, nonce));
 };
 
 export type XClaimReturn = { alias: string; attestation: string; xUsername: string } | { alias: string; error: string };

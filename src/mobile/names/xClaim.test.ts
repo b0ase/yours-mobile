@@ -66,8 +66,8 @@ describe('claim links', () => {
   test('startXClaim keeps the nonce for this tab and goes to X', () => {
     const s = memory();
     let went = '';
-    (globalThis as { location?: unknown }).location ??= { origin: 'https://web.bwalletx.com' };
-    startXClaim('hooligan', s, (u) => (went = u));
+    // Never a fake global `location`: other files (url/resume.test.ts) read window.location in a serial run.
+    startXClaim('hooligan', s, (u) => (went = u), 'https://web.bwalletx.com');
     const kept = JSON.parse(s.m.get('bwx:xclaim-nonce')!);
     expect(kept.alias).toBe('hooligan');
     expect(new URL(went).searchParams.get('nonce')).toBe(kept.nonce);
