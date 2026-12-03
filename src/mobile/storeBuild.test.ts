@@ -2039,7 +2039,7 @@ describe('A8 (owner, 16 Nov 2026): no paid indexing anywhere in a store build', 
     );
     expect(srcOf('./tokens/TokenIndexButton.tsx')).toContain('INDEXING_ENABLED ? <Inner {...props} /> : null;');
     expect(srcOf('./tabs/ChatPage.tsx')).toMatch(
-      /\{INDEXING_ENABLED &&\s*ROOMS &&\s*!bappsView &&\s*ownTokens\(identityAddress\)\.map/,
+      /\{INDEXING_ENABLED &&\s*ROOMS &&\s*!bappsView &&\s*(showsList\('holders'\) &&\s*)?ownTokens\(identityAddress\)\.map/,
     );
     const f = srcOf('./settings/FeedSettings.tsx');
     expect(f).toContain('{INDEXING_ENABLED && acct && (');

@@ -126,10 +126,11 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       'onClick={() => window.open(`${ONE_SAT_MARKET_URL}/bsv21/${token.info.id}`, \'_blank\')}\n                className="flex items-center justify-center gap-2 flex-1 h-11 rounded-xl text-sm font-bold outline-none border cursor-pointer"',
       'onClick={() => window.open(`${ONE_SAT_MARKET_URL}/bsv21/${token.info.id}`, \'_blank\')}\n                className="hidden"',
     ],
-    // Send is the big pinned button at the bottom now (29 Oct 2026), so Chat closes the action row.
+    // Send is the big pinned button at the bottom now (29 Oct 2026). "Join the holders room" (2 Dec 2026) is too long
+    // for a third of the action row, so it has its own full-width row under it.
     [
       '                Trade\n              </motion.button>\n            </div>\n            {/* /Action buttons */}',
-      '                Trade\n              </motion.button>\n<OpenTokenRoomButton id={token.info.id} />\n            </div>\n            {/* /Action buttons */}',
+      '                Trade\n              </motion.button>\n            </div>\n<OpenTokenRoomButton id={token.info.id} row />\n            {/* /Action buttons */}',
     ],
     // Token links (website / app / X / Telegram / bChat) under the action buttons, when the issuer set any.
     [
