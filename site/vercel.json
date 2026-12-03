@@ -81,6 +81,66 @@
       ]
     },
     {
+      "source": "/x",
+      "destination": "/api/auth?op=x",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
+      "source": "/x/callback",
+      "destination": "/api/auth?op=x-callback",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
+      "source": "/x/pending",
+      "destination": "/api/auth?op=x-pending",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
+      "source": "/x/link",
+      "destination": "/api/auth?op=x-link",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
+      "source": "/x/verify",
+      "destination": "/api/auth?op=x-verify",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
+      "source": "/.well-known/bwalletx-attest.json",
+      "destination": "/api/auth?op=attest-keys",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
       "source": "/api/auth/:op",
       "destination": "/api/auth?op=:op",
       "has": [

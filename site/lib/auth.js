@@ -572,6 +572,7 @@ module.exports = {
   matchCode,
   bitsignLevel,
   walletHandoffPage,
+  errorPage,
   SIGN_PROTOCOL,
   SIGN_KEY_ID,
   SCOPES,
