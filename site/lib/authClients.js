@@ -44,6 +44,14 @@ const CLIENTS = {
     redirectUris: [],
     origins: ['https://scammerscartel.com', 'https://www.scammerscartel.com'],
   },
+  // Continue with X only: the web wallet's own pages, e.g. claiming a name reserved for an X account
+  // (/claim/<alias>, src/mobile/names/xClaim.ts). Returns only to the wallet's own origins.
+  bwalletx: {
+    name: 'bWalletX',
+    site: 'bwalletx.com',
+    redirectUris: [],
+    origins: ['https://web.bwalletx.com', 'https://beta.bwalletx.com', 'https://desktop.bwalletx.com'],
+  },
   // For developers trying the flow on their own machine. Redirects only ever land on the user's own localhost.
   'local-dev': {
     name: 'Local test app',
