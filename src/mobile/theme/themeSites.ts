@@ -43,6 +43,8 @@ export const THEME_SITES: readonly ThemeSite[] = [
   { id: 'bmoviesx', host: 'bmoviesx.com' },
   { id: 'bradiox', host: 'bradiox.com' },
   { id: 'badvertisingx', host: 'badvertisingx.com' },
+  { id: 'bsearchx', host: 'bsearchx.com' },
+  { id: 'bmodelx', host: 'bmodelx.com' },
 ];
 
 /** Other hosts that serve the same deployment as a family site (same theme file): chat.bwalletx.com is bChatX. */
