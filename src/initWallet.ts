@@ -1,8 +1,72 @@
+import { missingLogKV, repairNullTxids, type NullTxidRepairReport } from './services/nullTxidRepair';
+import { openAccountPermissionStore } from './services/accountPermissionStore';
+import { openSpendLedger, withLocalSpendLedger } from './services/spendLedger';
 import { rememberRefusals } from './services/broadcastRefusals';
 import { knownOnChain, recoverMinedFailedActions, type RecoverReport } from './services/recoverFailed';
 import { singleFlight } from './services/addressResync';
+import {
+  allOneSat,
+  deriveSyncKeys,
+  makeCoinIntake,
+  outputsPaying,
+  pkhHex,
+  runPrioritySync,
+  type CoinIntake,
+} from './services/prioritySyncRun';
+import { createInternalizeLock } from './services/internalizeLock';
+import {
+  createPullTrigger,
+  createReceiveWatch,
+  ownerSyncReader,
+  watchFrom,
+  type TxClass,
+} from './services/receiveWatch';
+import { makeSpendCheck, wocSpendLookup } from './services/spendCheck';
+import { createTakenRecheck } from './services/takenRecheck';
+import { recordAutoCleared } from './services/autoCoinResync';
+import { wocSpentStatus } from './services/coinPreflight';
+import { guardIntake } from './services/guardIntake';
 import { sizeAwareBroadcast } from './services/bigBroadcast';
-import { releaseStuckSends, type QueuedSend, type ReleaseReport } from './services/stuckSends';
+import {
+  releaseStuckSends,
+  listQueuedSends,
+  resolveUnsent,
+  createUnsentVisibility,
+  sendHeld,
+  type QueueStore,
+  type QueuedSend,
+  type ReleaseReport,
+  type UnsentOutcome,
+} from './services/stuckSends';
+import { hardenWalletServices } from './services/wocResilience';
+import { cacheBlockHeaders, prefetchHeadersOnInternalize } from './services/headerPrefetch';
+import {
+  backupBeforeSend,
+  createDeviceSync,
+  FOREGROUND_STALE_MS,
+  PULL_STALE_MS,
+  PULL_TIMER_MS,
+  notifyOnWalletChanges,
+  pullThenAdmitSoon,
+  type BackupBeforeSend,
+  type DeviceSyncResult,
+} from './services/deviceSync';
+import {
+  createChangeWriteAhead,
+  onBroadcast,
+  watchStorage,
+  type ChangeWriteAhead,
+  type UnbackedRecord,
+  type WriteAheadStorage,
+} from './services/changeWriteAhead';
+import { guardPostBeef, heldLocally, knownByServices, type HeldTxStore } from './services/beefAncestors';
+import { createReleaseMarks, markReleases, watchSigned, type ReleaseRecord } from './services/releaseMarks';
+import { guardReclaimActivation, reclaimLockFor, reclaimVerdict, type ReclaimStore } from './services/reclaimGuard';
+import { forceLegacyActionBatch, requireLegacyForNoSend } from './services/actionBatchMode';
+import { requireLocalStoreForChange } from './services/localFirst';
+import { ensureBackupConnected, keepDeviceStoreActive, switchActiveAs } from './services/deviceActive';
+import { loadMayBeOut, recheckRefusals } from './services/refusalRecheck';
+import { installCoinPreflightForWallet } from './services/coinPreflight';
 import {
   createWebWallet,
   createIndexedDbTaskStateStore,
@@ -10,17 +74,99 @@ import {
   Wallet,
   WalletStorageManager,
   StorageClient,
+  StorageIdb,
   LocalWalletPermissionsManager,
   IndexedDbPermissionStore,
 } from '@1sat/wallet-browser';
 import { preserveOriginalErrors } from './services/permissionAbortGuard';
+import { guardReservedBaskets, revokeReservedBasketGrants } from './services/reservedBaskets';
+import { guardReservedLabels, revokeReservedLabelGrants } from './services/reservedLabels';
+import { guardSpendRecipients } from './services/spendRecipients';
+import { guardLabelsOnSpend } from './services/labelsOnSpend';
+import { chromeConsentStore, guardSiteTokens } from './services/siteTokens';
+import { guardReservedProtocols, revokeReservedProtocolGrants } from './services/reservedProtocols';
+import { guardSharedKeySigning, revokeSharedKeyGrantsOnce } from './services/sharedKeySigning';
+import { revokeLegacyPinnedMintGrantsOnce } from './services/pinnedMint';
+import { guardAllowance } from './services/allowanceGuard';
+import { ALLOWANCES_ENABLED } from './services/allowanceFlag';
+import { guardEverySpendAsks, revokeStoredSpendingGrants } from './services/everySpendAsks';
+import { guardPModuleSpends } from './services/pModuleSpendGate';
+import { guardAssetIdLoads } from './services/assetIdCheck';
+import { eitherChainSource, oneSatChainLookups, type ChainLookups } from './services/chainSources';
 import {
-  syncAddresses,
+  markDeviceStore,
+  installInboundSyncGuard,
+  registerInboundVerifier,
+  admitPending,
+  requeueHeldTokenCoins,
+  walletOwnership,
+  walletRecords,
+  type AdmitOptions,
+  type AdmitReport,
+  type AdmitStore,
+  type InboundVerifier,
+  pendingAdmissions,
+} from './services/inboundSync';
+import { syncErrorDetail, tagStorageClientErrors } from './services/syncErrorDetail';
+import {
+  backupFullNotice,
+  refuseBackupStorageAutoPay,
+  refuseStorageAuthFetchPayments,
+  refuseStorageClientPayments,
+  storagePaymentHook,
+} from './services/storagePaymentGuard';
+import { KNOWN_PROVIDERS } from './components/storageProviders';
+import {
+  clearRestoreMark,
+  FULL_PASS_NEXT_SLICE_MS,
+  markRestore,
+  passLooksStuck,
+  paymentYields,
+  restoreBacklog,
+  restoreCaughtUp,
+  restoreMarked,
+  requestFullPass,
+  requestTailPass,
+  syncStateFor,
+  withDeadlines,
+  withFullPassMode,
+  type FullPassPlan,
+} from './services/fullPass';
+import { afterPull, recordedPullOkAt } from './services/pullIntegrity';
+import { createPullRecord, createSyncHealth, registerSyncHealth, type SyncHealth } from './services/syncHealth';
+import { ownPayments } from './services/ownPayments';
+import { retryOnceOnIdbAbort } from './services/idbAbortRetry';
+import { createInFlight, makeBackupPush, type InFlight } from './services/pushView';
+import { isPhone, onWifi } from './services/networkKind';
+import {
+  chromeEnvelopeBackend,
+  EnvelopeStore,
+  guardEnvelopes,
+  scheduleEnvelopeHoldRecovery,
+} from './services/envelopes';
+import { ENVELOPES_ENABLED, SITE_MARKET_ACTIONS_ENABLED, THEME_STORE_PAID_ENABLED } from './mobile/storeBuild';
+import { guardStoreMarketActions, storedInputScript, walletAssetOutpoints } from './services/storeMarketGate';
+import { guardCrossSiteSigning } from './services/crossSiteSignGuard';
+import {
+  clearLearnedOwnBackends,
+  migrateServerKeys,
+  OWN_SERVER_PENDING_MS,
+  saveOwnServerKey,
+  savedOwnServerKeys,
+  setOwnServerSource,
+  storageServers,
+  watchStoreConnections,
+} from './services/ownBackendKeys';
+import { normalizeOriginator, parsePrivateKey, type StoragePaymentHook } from '@1sat/wallet';
+import { assertNotPaused, guardSpending } from './mobile/config/killSwitch';
+import { trackSpendsInFlight } from './services/spendsInFlight';
+import {
   syncMessages,
   sweepDeposit,
   internalizeBeef,
   signP2PKHInput,
   deriveDepositAddresses,
+  ProcessedTxStoreIdb,
   createContext as createActionContext,
 } from '@1sat/actions';
 import { BSV21_BASKET, DEPOSIT_BASKET, FUNDING_BASKET, ONESAT_BASKET, ONESAT_PROTOCOL } from '@1sat/types';
@@ -34,6 +180,7 @@ import { decrypt } from './utils/crypto';
 import type { Keys } from './utils/keys';
 import { initSyncContext, type SyncContext } from './initSyncContext';
 import { refileLegacyBaskets } from './services/legacyBaskets';
+import { installLegacySigner, legacyOrdKey, legacyPayKey, syncLegacyOrd } from './services/legacyOrd';
 import { readReconcileRecord, reconcileStorage } from './services/storageReconcileBackground';
 import { shouldResumeReconcile } from './services/storageReconcile';
 import { showOneSatPrompt } from './services/oneSatPrompt';
@@ -54,17 +201,92 @@ import {
   normOutpoint,
   restoreMoved,
   setArriving,
+  arrivingCoins,
+  arrivingOutputs,
 } from './services/receiveGuard';
+import {
+  accountedVia,
+  carriesVia,
+  waitingVia,
+  knownTxids,
+  outpointStates,
+  ownPendingTxids,
+  type DeviceReads,
+  type HeldStore,
+  type OutpointState,
+} from './services/heldOutpoints';
+import { balanceSplit, type BalanceSplit } from './services/depositBalance';
 import { internalizeBackoff } from './services/internalizeBackoff';
 import { fixUtxoStatus, utxoStatusFromTxo } from './services/utxoStatus';
 import { restorePaymailHistory, type PaymailRestoreReport } from './mobile/names/paymail';
 import { makeRecoverDeps, runRecoverOnce } from './services/recoverFailedWiring';
+import { makeMissingCoinsDeps } from './services/findMissingCoinsWiring';
+import {
+  restoreMissingCoins,
+  scanMissingCoins,
+  type MissingCoin,
+  type RestoreReport,
+  type ScanReport,
+} from './services/findMissingCoins';
 import { recoverPaymentByTxid, type TxidRecoverReport } from './services/recoverByTxid';
 import { makePostageReconcileWiring, makeTxidRecoverDeps, sweepCandidateTxids } from './services/recoverByTxidWiring';
+import {
+  recoverSeedChange,
+  registerWalletOriginator,
+  wocChainLookups,
+  type SeedChangeReport,
+} from './services/seedChange';
+import { makeSeedChangeDeps, seedChangeKV } from './services/seedChangeWiring';
 import { reconcilePostage, wocIsMined, type PostageReconcileReport } from './services/postageReconcile';
+import { runUnsentExpiry, storageKV, type ExpiryReport } from './services/unsentExpiry';
+import { makeExpiryDeps } from './services/unsentExpiryWiring';
 import { chainActive } from './services/dappChain';
-import { SYNC_HEALTH_KEY } from './services/storageHealth';
+import { healthStatus, SYNC_HEALTH_KEY } from './services/storageHealth';
+import {
+  arrivingFromAdmissions,
+  DEVICE_SYNC_KEY,
+  heldPayments,
+  nextDeviceSyncHealth,
+  STUCK_SHOW_MS,
+  type BalanceTruth,
+  type DeviceSyncHealth,
+  type TruthStore,
+} from './services/balanceTruth';
 import type { TokenRecoveryOptions, TokenRecoveryResult } from './services/tokenRecovery';
+import { settleWithin } from './utils/settleWithin';
+import {
+  backupsFor,
+  isOurServer,
+  normalizeStoreConfig,
+  repairSyncRemote,
+  SNAPSHOT_MARK_KEY,
+  SNAPSHOT_SERVER_URL,
+  spendableFirstOn,
+} from './services/spendableFirst';
+import {
+  createSpendableFirst,
+  oneSatSnapshotLookups,
+  ourBackupInitPlan,
+  type OurServerClient,
+} from './services/spendableFirstWiring';
+import { reportFromWallet } from './services/reportSink';
+import {
+  installUnfailGuard,
+  makeUnfailRepair,
+  noticeText,
+  takeFailedNotices,
+  withFailedRowRepair,
+} from './services/failedRowRepair';
+import { fillBackup } from './services/backupFill';
+
+/** Longest close() waits for the receive watch's two processed-tx stores (closed alongside the wallet's own storage). */
+const WATCH_STORES_CLOSE_CAP_MS = 2000;
+/**
+ * The last wallet close's steps with their times (ms from the start of the close). An account-switch reload sends them
+ * to the page's boot trace (background.ts CLOSE_FOR_RELOAD), so a close that hangs shows which step it hung on
+ * (owner's iPhone, 13 Nov 2026: a switch whose close hit the cap reloaded into a black screen).
+ */
+export const lastCloseSteps: string[] = [];
 
 // Admin originator for the extension (bypasses all permission checks). The bare
 // extension ID, as ChromeCWI sends it: toolbox permission checks reject a URL
@@ -72,6 +294,11 @@ import type { TokenRecoveryOptions, TokenRecoveryResult } from './services/token
 // single-label names), so the background router grants admin only to the extension's own
 // pages and refuses this originator from any other sender (services/adminOriginator.ts).
 export const ADMIN_ORIGINATOR = chrome.runtime.id;
+
+// Every un-fail the wallet toolbox makes (TaskUnFail, TaskReviewDoubleSpends' 'unfail', proof completion) checks first
+// that no other live payment of this wallet spent the same coins (services/failedRowRepair.ts; review of fix/385). Set
+// before any wallet opens: createWebWallet runs the Monitor once straight away.
+installUnfailGuard();
 
 /**
  * Wrap a wallet so every method call pre-binds `originator` to the supplied
@@ -121,6 +348,8 @@ const decryptKeys = async (chromeStorageService: ChromeStorageService): Promise<
 /** The receive guard's stuck-output rescue broadcast (receiveRescue.ts). Off: see runReceiveGuard. */
 const RESCUE_AUTO_BROADCAST = false as boolean;
 
+type IdbStoreLike = { get?: (k: number) => Promise<unknown>; delete?: (k: number) => Promise<void> };
+
 export interface AccountContext {
   wallet: LocalWalletPermissionsManager;
   baseWallet: Wallet;
@@ -129,6 +358,8 @@ export interface AccountContext {
   remoteStorage?: StorageClient;
   /** The grant store the permissions manager reads (one-sheet connect writes the monthly allowance here). */
   permissionStore: IndexedDbPermissionStore;
+  /** Per-site envelopes (services/envelopes.ts): the only payments that go through without a sheet. */
+  envelopes: EnvelopeStore;
   setActiveStorage: (target: 'local' | string) => Promise<void>;
   addRemote: (url: string) => Promise<void>;
   /** Find and import token outputs the wallet owns on chain but has no record of (tokenRecovery.ts). */
@@ -149,24 +380,106 @@ export interface AccountContext {
   sweepDeposits: () => Promise<{ swept?: number }>;
   /** Credit payments seen on chain at our receive addresses that storage lacks (receive guard), now. */
   creditArriving: () => Promise<void>;
+  /**
+   * The balance the wallet shows and how much of it is pending (services/depositBalance.ts balanceSplit). Money on chain
+   * that storage lacks is checked against the device store on every read, so nothing counts twice (owner, 5 Nov 2026).
+   */
+  balanceSplit: () => Promise<BalanceSplit>;
+  /**
+   * The balance card's truth lines (services/balanceTruth.ts): payments holding coins unsent, coins arriving from the
+   * other device, the last device-sync pull. Reads only.
+   */
+  balanceTruth: () => Promise<BalanceTruth>;
+  /**
+   * Instant receive (services/receiveWatch.ts): the UI in front (APP_FOREGROUND) watches the receive addresses every
+   * ~3 s; APP_BACKGROUND stops it.
+   */
+  receiveWatch: { foreground: (on: boolean) => void };
+  /** Pull the owner's other devices' changes from the backup, then push this one's (services/deviceSync.ts). */
+  syncDevices: () => Promise<DeviceSyncResult>;
+  /**
+   * Work through what the inbound check left for the chain to settle on this device (services/inboundSync.ts
+   * admitPending), whichever store is active: after a restore copy, before its counts are compared.
+   */
+  admitBackupRows: () => Promise<AdmitReport | undefined>;
+  /**
+   * Instant restore (services/spendableFirst.ts; flag off by default): tried first by the move to this device. Not
+   * used: today's path runs.
+   */
+  spendableFirst: (remoteUrl: string) => Promise<{ used: true; remotes: string[] } | { used: false }>;
+  /** An instant restore is still bringing the rest in: "Loading older history…", no move notice. */
+  snapshotLoading: () => boolean;
+  /**
+   * With the flag on, our storage server as a backup for this session: its user row pointed here, then its first fill
+   * (services/backupFill.ts), then registered. True once registered.
+   */
+  addOurBackup: () => Promise<boolean>;
+  /**
+   * Our server saved as a backup but left out of this session at init (not checked yet, or a repair pending): run the
+   * check and any repair, then let it join (spendableFirstWiring ensureOurBackup). True once nothing is left to do.
+   */
+  ensureOurBackup: () => Promise<boolean>;
+  /** Our server is held out of this session until its one-time repair has run (never connected meanwhile). */
+  ourBackupHeldOut: () => boolean;
+  /** This device's own store's storage identity key (its IndexedDB's), or undefined before it opens. */
+  deviceStoreKey: () => string | undefined;
+  /** Our server's first fill is unfinished: when addOurBackup may try again (undefined: nothing to retry). */
+  ourBackupRetryAt: () => number | undefined;
+  /** Push this device's rows to the backup now; a Store payment is broadcast only when this is ok (deviceSync.ts). */
+  backupBeforeSend: () => Promise<BackupBeforeSend>;
+  /** The backup's state for the honest copy: configured, a push waiting, failures, the last good push. */
+  backupState: () => {
+    backupConfigured: boolean;
+    pendingPush: boolean;
+    failures: number;
+    lastPushOkAt: number;
+    /** The backup is set aside (it stopped answering during a merge) and reconnects on a back-off. */
+    paused: boolean;
+    /** A heal or a device sync is running: it holds the storage locks, so a coin check would only queue behind it. */
+    storageBusy: boolean;
+    /** How the pulls from the backup are doing (services/syncHealth.ts): last caught-up pull, stuck, coins missing. */
+    health?: SyncHealth;
+  };
   /** Restore actions storage marked failed whose transaction is mined (services/recoverFailed.ts). */
   recoverFailed: () => Promise<RecoverReport>;
   /** Recover one mined payment by txid from the derivation any reachable store holds (services/recoverByTxid.ts). */
   recoverTxid: (txid: string, progress?: (step: string) => void) => Promise<TxidRecoverReport>;
+  /**
+   * Settings › Troubleshooting › Recover change from my 12 words: walk the chain from every coin and seed address this
+   * wallet knows, and add the deterministic change it finds (services/seedChange.ts). Read only on chain; resumable.
+   */
+  recoverSeedChange: (progress?: (step: string) => void, options?: { fresh?: boolean }) => Promise<SeedChangeReport>;
+  /** Settings › Storage › Find missing coins: read-only scan of every store (services/findMissingCoins.ts). */
+  findMissingCoins: () => Promise<ScanReport>;
+  /** Add back coins a scan found (after the user confirmed). Never broadcasts. */
+  restoreMissingCoins: (coins: MissingCoin[]) => Promise<RestoreReport>;
   /** Settle bMail postage held as nosend/unsent whose tx the chain says is mined (services/postageReconcile.ts). */
   reconcilePostage: (force?: boolean) => Promise<PostageReconcileReport>;
+  /**
+   * BRC-177 deadlines for nosend actions: release one only after the chain shows it was never broadcast and its
+   * inputs are unspent; watch releases in case it turns up later (services/unsentExpiry.ts).
+   */
+  /** `storageBusy`: the background's storage switch is under way (no detach or abort meanwhile). */
+  expireUnsent: (force?: boolean, o?: { storageBusy?: () => boolean }) => Promise<ExpiryReport>;
   /** Sweep txids from this wallet's own records, for Find mined payments (recoverByTxidWiring.ts). */
   sweepCandidates: () => Promise<string[]>;
   /** Re-internalize paymail receipts the server recorded that this device lacks (restore from seed, 14 Oct 2026). */
   restorePaymails: () => Promise<PaymailRestoreReport>;
   /** Cancel queued sends that never reached the network after GIVE_UP_MS, releasing inputs (stuckSends.ts). */
   releaseStuckSends: () => Promise<ReleaseReport>;
+  /** Send one queued payment now, or cancel it when the network never got it (services/stuckSends.ts). */
+  /** `confirmed`: a held payment's Send now, after the confirmation sheet showed what it pays (stuckSends.ts). */
+  resolveUnsent: (txid: string, how: 'send' | 'cancel', opts?: { confirmed?: boolean }) => Promise<UnsentOutcome>;
+  /** The queued (not yet accepted) sends, read only. */
+  listUnsent: () => Promise<QueuedSend[]>;
   /** Run the Monitor's SendWaiting task now (a big send was queued: services/bigDelayed.ts). */
   sendWaitingNow: () => Promise<string>;
   /** Bytes storage holds for an action reference (unsigned tx + input BEEF), 0 when unknown. */
   referenceBytes: (reference: string) => Promise<number>;
   /** True when the network already knows this txid (never abort such an action). */
   knownOnChain: (txid: string) => Promise<boolean>;
+  /** Fix spendable outputs with no txid and abort stale unsigned actions on the local store (nullTxidRepair.ts). */
+  repairNullTxids: () => Promise<NullTxidRepairReport>;
   /** Call to stop sync and destroy wallet */
   close: () => Promise<void>;
 }
@@ -181,7 +494,8 @@ const resolveStorageConfig = (
   if (!storageConfig) {
     return {};
   }
-  const { activeRemote, remotes = [] } = storageConfig;
+  // Our server in any spelling becomes its one URL, listed once (review of 6888544a, 2).
+  const { activeRemote, remotes = [] } = normalizeStoreConfig(storageConfig);
   // `remotes[]` holds every configured remote including the active; filter
   // the active out before passing to the factory so it doesn't double-connect.
   const backups = activeRemote ? remotes.filter((url) => url !== activeRemote) : remotes;
@@ -197,7 +511,9 @@ const resolveStorageConfig = (
  * correctly identify which local store is authoritative.
  */
 const ensureStorageIdentityKey = async (chromeStorageService: ChromeStorageService): Promise<string> => {
-  const existing = chromeStorageService.getCurrentAccountObject().storageIdentityKey;
+  // The top-level field (review of f42df01f, 1): getCurrentAccountObject() returns only a few fields once accounts
+  // exist, so reading it there made a fresh random key on every open (the device store kept the first one).
+  const existing = chromeStorageService.storage?.storageIdentityKey;
   if (existing) return existing;
   const bytes = crypto.getRandomValues(new Uint8Array(8));
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -205,6 +521,36 @@ const ensureStorageIdentityKey = async (chromeStorageService: ChromeStorageServi
   await chromeStorageService.update({ storageIdentityKey: key });
   return key;
 };
+
+/** The install's storage identity key as initWallet reads it (tests). */
+export const storageIdentityKeyFor = ensureStorageIdentityKey;
+
+/**
+ * After the stores open: the key kept is the device store's own (its IndexedDB keeps the key it was created with,
+ * whatever later opens pass). One that differs, from an earlier build that made a fresh key per open, is corrected
+ * once, so every later open, the inbound guard's own-store marks and our server's 'repaired' record agree.
+ */
+async function keepDeviceStoreKey(
+  chromeStorageService: ChromeStorageService,
+  storage: unknown,
+  used: string,
+): Promise<string> {
+  const own = (storage as { _stores?: { storage: unknown }[] })._stores
+    ?.map((m) => m.storage)
+    .find((st): st is StorageIdb => st instanceof StorageIdb);
+  let real: string | undefined;
+  try {
+    real = own?.getSettings().storageIdentityKey;
+  } catch {
+    real = undefined;
+  }
+  if (!real || real === used) return used;
+  markDeviceStore(real);
+  await chromeStorageService
+    .update({ storageIdentityKey: real })
+    .catch((e) => console.warn('[initWallet] could not keep the device store key:', e));
+  return real;
+}
 
 export interface InitWalletOptions {
   onTransactionBroadcasted?: (txid: string) => void;
@@ -219,6 +565,110 @@ export interface InitWalletOptions {
   beforeSync?: (ctx: { storage: WalletStorageManager }) => Promise<void>;
   /** Runs once the address sync has completed (not on its failure). Errors are logged, never thrown. */
   afterSync?: (ctx: { storage: WalletStorageManager }) => Promise<void>;
+  /**
+   * The address and message-box syncs start once the returned promise resolves (default: at once). The extension
+   * holds them back while a site waits for its approval sheet, so the sheet's permission check is not queued behind
+   * their storage locks (services/sheetFirst.ts).
+   */
+  startSyncsAfter?: () => Promise<void>;
+  /**
+   * Make this device's store the active one (verify or create its copy, then switch). Asked before any payment that
+   * would build change while the remote store is active; resolves true once the device store is active
+   * (services/localFirst.ts). Without it such a payment is refused.
+   */
+  ensureLocalStore?: () => Promise<boolean>;
+  /** The progress message a refused send shows (services/localFirst.ts movingMessage). */
+  refusal?: () => string;
+  /** Each admission run's report (inboundSync.admitPending): the move's coin-check counts (localFirst moveProgressTracker). */
+  onAdmitReport?: (report: AdmitReport) => void;
+  /** A one-line notice for the owner (the extension shows it on the balance card's sync line). */
+  notice?: (text: string) => void;
+}
+
+// A backup call that fails names itself and its page in the sync log (services/syncErrorDetail.ts, 6 Nov 2026).
+tagStorageClientErrors(StorageClient);
+// Each remote store's server key is saved when the wallet's own client connects to it (services/ownBackendKeys.ts).
+// The account the wallet is open on (set at the start of initWallet, before its stores connect).
+let ownStoresAccount: string | undefined;
+watchStoreConnections(StorageClient, () => ownStoresAccount);
+// No site signs in as the user to the wallet's own servers (services/ownBackendKeys.ts: seeded first-party keys, plus
+// the stores in use, registered below; refused in services/crossSiteSignGuard.ts). Keys saved by the learning in
+// earlier 5.2.56 candidates are dropped, so no certifier's key stays refused.
+clearLearnedOwnBackends();
+
+/**
+ * Storage top-ups (HTTP 507) are never paid without a check (services/storagePaymentGuard.ts, b-Aware 12 Nov 2026).
+ * A backup store's 507 never starts a payment; the active store's goes through storagePaymentHook, passed on every
+ * wallet created here (the factory treats a missing hook as yes).
+ */
+let storageNotice: ((text: string) => void) | undefined;
+refuseBackupStorageAutoPay(StorageClient, (url) => backupFullNotice(storageNotice)(url));
+// …and no storage server is paid through HTTP 402: a StorageClient's AuthFetch can't create actions.
+refuseStorageClientPayments(StorageClient);
+type WalletConfigWithStorageHook = WebWalletConfig & { onStoragePaymentRequired: StoragePaymentHook };
+/** Every storage URL this wallet may talk to: a BRC-105 (402) payment to any of them is refused. */
+const storageUrls =
+  (storage: unknown, config: { activeRemote?: string; backups?: string[] }) => (): (string | undefined)[] => [
+    config.activeRemote,
+    ...(config.backups ?? []),
+    ...KNOWN_PROVIDERS.flatMap((p) => [p.url, p.accountUrl]),
+    ...((storage as { _stores?: { storage?: { endpointUrl?: string } }[] })._stores ?? []).map(
+      (m) => m.storage?.endpointUrl,
+    ),
+  ];
+
+/**
+ * Rows a backup store sends become spendable on this device only when the chain or this account's own keys say so
+ * (services/inboundSync.ts, b-Aware A3). Set up BEFORE the wallet factory runs: it merges a store that disagrees about
+ * which is active into the device store at boot. Returns the unregister, and the check itself: admitPending runs
+ * with it, and initWallet adds its scheduling (onQueued) and the mined-payment repair (recover) once they exist.
+ */
+const checkBackupRows = (keys: Keys, account: Account | undefined, storageIdentityKey: string) => {
+  installInboundSyncGuard(StorageIdb);
+  const root = parsePrivateKey(keys.identityWif);
+  const verifier: InboundVerifier = {
+    owns: walletOwnership(root, [
+      legacyOrdKey(keys.ordWif, account?.addresses?.ordAddress),
+      legacyPayKey(keys.walletWif, account?.addresses?.bsvAddress),
+    ]),
+    // Two WhatsOnChain questions per coin, one pacer: together ~3 calls a second (anonymous WoC).
+    // WhatsOnChain first; when it has no clear answer, the 1Sat stack (once the factory has made its services): one
+    // outage never decides an honest coin (review 16d, D2).
+    ...eitherChainSource(wocChainLookups(), () => second),
+    readRecord: walletRecords(root),
+    log: (...a) => console.warn(...a),
+  };
+  const stop = registerInboundVerifier(storageIdentityKey, root.toPublicKey().toString(), verifier);
+  let second: ChainLookups | undefined;
+  return Object.assign(stop, {
+    verifier,
+    useSecondSource: (s: ChainLookups | undefined) => {
+      second = s;
+    },
+  });
+};
+
+/**
+ * Our server is saved as this account's backup but its one-time repair hasn't run on this device yet
+ * (spendableFirstWiring ourBackupInitPlan): every opening of the account's stores leaves it out until then, whatever
+ * the active store (review of b936a98c, 3): a remote-active account that moves to this device in the same session
+ * never finds it attached unrepaired; it joins after its whole fill (ensureOurBackup, once this device is active).
+ * Our server AS the active store is never held out: it is the account's store, not a backup, and holding it out
+ * would strand the account. The move to this device copies it into the device store (the toolbox's setActive), so it
+ * stays in that session as a whole backup; it has no 'repaired' record on this device, so the next open holds it out
+ * and runs the one whole fill (idempotent). Exported for tests.
+ */
+export async function ourServerHeldOut(
+  account: { addresses?: { identityAddress?: string } } | undefined,
+  activeRemote: string | undefined,
+  configured: string[] | undefined,
+  storageIdentityKey: string,
+): Promise<boolean> {
+  const id = account?.addresses?.identityAddress;
+  if (isOurServer(activeRemote) || !id || !configured?.some(isOurServer)) return false;
+  return (
+    (await ourBackupInitPlan(chrome.storage.local as never, SNAPSHOT_MARK_KEY(id), storageIdentityKey)) === 'defer'
+  );
 }
 
 /**
@@ -236,10 +686,18 @@ export const openAccountStorageForBackup = async (
   }
 
   const { account } = chromeStorageService.getCurrentAccountObject();
-  const { activeRemote, backups } = resolveStorageConfig(account?.storageConfig);
+  const resolved = resolveStorageConfig(account?.storageConfig);
+  const { activeRemote } = resolved;
+  // Our storage server only with the instant-restore flag on (services/spendableFirst.ts): off, never connected.
+  const configured = backupsFor(resolved.backups, await spendableFirstOn(chrome.storage?.local as never));
   const storageIdentityKey = await ensureStorageIdentityKey(chromeStorageService);
+  // Our server's one-time repair not run yet on this device: never connected here either (review of 8ee88600, 5).
+  const backups = (await ourServerHeldOut(account, activeRemote, configured, storageIdentityKey))
+    ? configured?.filter((u) => !isOurServer(u))
+    : configured;
+  const stopBackupCheck = checkBackupRows(keys, account, storageIdentityKey);
 
-  const { storage, destroy, monitor } = await createWebWallet({
+  const backupConfig: WalletConfigWithStorageHook = {
     privateKey: keys.identityWif,
     chain: 'main',
     feeModel: { model: 'sat/kb', value: chromeStorageService.getCustomFeeRate() },
@@ -250,7 +708,14 @@ export const openAccountStorageForBackup = async (
     // No boot runOnce: its BackupSync (which now also runs for a remote active store; toolbox patch) would contend
     // with the backup's getSyncChunk. stopTasks below only ends a task loop; it cannot recall a runOnce in flight.
     skipInitialMonitor: true,
-  });
+    onStoragePaymentRequired: storagePaymentHook(),
+  };
+  const { storage, destroy, monitor, wallet: backupWallet } = await createWebWallet(backupConfig);
+  await keepDeviceStoreKey(chromeStorageService, storage, storageIdentityKey);
+  if (!refuseStorageAuthFetchPayments(backupWallet, storageUrls(storage, { activeRemote, backups })))
+    console.error('[initWallet] storage 402 payments are not refused');
+  // Another account's stores, opened for a backup: their keys count, but never "pending" (this storage may be closed).
+  setOwnServerSource('backup-storage', () => storageServers(storage).map((x) => ({ ...x, pending: false })));
 
   // Stop monitor work so BackupSync/runOnce does not contend with getSyncChunk.
   try {
@@ -263,6 +728,7 @@ export const openAccountStorageForBackup = async (
     storage,
     close: async () => {
       await destroy();
+      stopBackupCheck();
     },
   };
 };
@@ -295,10 +761,25 @@ export const initWallet = async (
   // current account's persisted storageConfig. storageIdentityKey is
   // per-install and lazily materialized.
   const { account } = chromeStorageService.getCurrentAccountObject();
-  const { activeRemote, backups } = resolveStorageConfig(account?.storageConfig);
+  ownStoresAccount = account?.addresses?.identityAddress;
+  const resolved = resolveStorageConfig(account?.storageConfig);
+  const { activeRemote } = resolved;
+  // Our storage server only with the instant-restore flag on (services/spendableFirst.ts): off, never connected.
+  const flagOn = await spendableFirstOn(chrome.storage?.local as never);
+  const configuredBackups = backupsFor(resolved.backups, flagOn);
   const storageIdentityKey = await ensureStorageIdentityKey(chromeStorageService);
+  /**
+   * Our server joins this session at init only once this device's check found it whole (spendableFirstWiring
+   * ourBackupInitPlan): otherwise it is left out here and joins after the check and any repair (ensureOurBackup), so
+   * nothing is ever detached from a live session. Only our server's exact URL; the flag off, never connected anyway.
+   */
+  const ourServerDeferred = await ourServerHeldOut(account, activeRemote, configuredBackups, storageIdentityKey);
+  /** This session's backups: our server joins later when deferred (onAttached adds it back). */
+  let backups = ourServerDeferred ? configuredBackups?.filter((u) => !isOurServer(u)) : configuredBackups;
+  const stopBackupCheck = checkBackupRows(keys, account, storageIdentityKey);
 
-  const walletConfig: WebWalletConfig = {
+  if (options?.notice) storageNotice = options.notice;
+  const walletConfig: WalletConfigWithStorageHook = {
     privateKey: keys.identityWif,
     chain,
     feeModel: { model: 'sat/kb', value: chromeStorageService.getCustomFeeRate() },
@@ -306,6 +787,7 @@ export const initWallet = async (
     backups,
     storageIdentityKey,
     taskStateStore: createIndexedDbTaskStateStore(),
+    onStoragePaymentRequired: storagePaymentHook({ notice: options?.notice }),
   };
 
   const t0 = Date.now();
@@ -328,21 +810,642 @@ export const initWallet = async (
     console.warn('[initWallet] backup storage failed to connect; opening without it:', err);
     return createWebWallet({ ...walletConfig, backups: [] });
   });
+  await keepDeviceStoreKey(chromeStorageService, storage, storageIdentityKey);
+  // The factory's own storage calls (/account/status, /account/payment) never pay a 402 (storagePaymentGuard.ts).
+  if (!refuseStorageAuthFetchPayments(baseWallet, storageUrls(storage, { activeRemote, backups: configuredBackups })))
+    console.error('[initWallet] storage 402 payments are not refused');
+  // The stores this wallet signs in to (its online storage and backups): no site may sign in to them as the user. Each
+  // store's key is saved under its own chrome.storage key when the store connects (watchStoreConnections, above), so
+  // later sessions aren't pending; never inside `accounts`, whose read-merge-write could revert a storage switch.
+  const ownerAddress = account?.addresses?.identityAddress;
+  await migrateServerKeys(ownerAddress, account?.storageConfig?.serverKeys, () =>
+    chromeStorageService.updateNested('accounts', {
+      [ownerAddress!]: { storageConfig: { serverKeys: undefined } } as unknown as Account,
+    }),
+  );
+  const ownStoresSince = Date.now();
+  setOwnServerSource('storage', () =>
+    storageServers(storage, {
+      saved: savedOwnServerKeys(ownerAddress),
+      onLearn: (origin, key) => saveOwnServerKey(ownerAddress, origin, key),
+      pendingUntil: ownStoresSince + OWN_SERVER_PENDING_MS,
+    }),
+  );
+  // This device's store stays the enabled active store for its payments, receipts and backup pushes, whatever another
+  // device wrote into the backup (P0, 5 Nov 2026: the owner's 1p test was refused with WERR_NOT_ACTIVE after the backup
+  // connected late; services/deviceActive.ts). First on the manager, so the later wrappers (the coin check) run over it.
+  const openedAccount = account?.addresses?.identityAddress;
+  /** This device's own store and its storage identity key (the merges' writer), from the manager's stores. */
+  const ownStore = () =>
+    (storage as unknown as { _stores?: { storage: unknown }[] })._stores
+      ?.map((m) => m.storage)
+      .find((s): s is StorageIdb => s instanceof StorageIdb);
+  const ownSik = () => ownStore()?.getSettings().storageIdentityKey;
+  /**
+   * A full re-pull from a backup when one is due (services/fullPass.ts): a daily one, a store's first, or one a failure
+   * asked for. Never in the way of the sync itself: a failure here is logged and the sync goes on.
+   */
+  const fullPassIfDue = async (readerSik: string | undefined, failed = false): Promise<FullPassPlan | undefined> => {
+    const own = ownStore();
+    if (!own || !readerSik) return undefined;
+    try {
+      const { identityKey } = await storage.getAuth();
+      const r = await requestFullPass({
+        manager: storage,
+        store: own as never,
+        identityKey,
+        readerSik,
+        failed,
+        phone: isPhone(),
+        wifi: onWifi,
+        // A phone off Wi-Fi 14 days: the weekly pass runs once on mobile data, and says so in one line.
+        onMobileData: (mb) => options?.notice?.(`Checking your whole wallet over mobile data, about ${mb} MB`),
+      });
+      if (r === 'started')
+        console.warn('[deviceSync] pulling the backup again from the start (a full pass, in slices)');
+      if (r === 'deep')
+        console.warn('[deviceSync] pulling the last 48 hours of the backup again (the daily deep pull)');
+      if (r === 'abandoned')
+        console.warn('[deviceSync] a pull from the start had stopped moving: given up, the ordinary pulls run again');
+      if (r === 'stuck')
+        console.warn('[deviceSync] a pull has not moved for 30 minutes of uptime; it keeps being retried (syncHealth)');
+      return r;
+    } catch (e) {
+      console.warn('[deviceSync] a full pass could not be asked for:', e);
+      return undefined;
+    }
+  };
+  /** The last heal's merge failed: the next heal asks for a full pass (b). */
+  let healFailed = false;
+  const keepActive = keepDeviceStoreActive(storage, {
+    deviceIntended: () => {
+      const current = chromeStorageService.getCurrentAccountObject().account;
+      return !!current && current.addresses.identityAddress === openedAccount && !current.storageConfig?.activeRemote;
+    },
+    // A heal stays short: a full pass is asked for here when due but left to the device-sync pulls (fullPass.ts).
+    setDeviceActive: async () => {
+      let conflicting: string[] = [];
+      try {
+        conflicting = storage.getConflictingStores();
+      } catch {
+        // not available
+      }
+      for (const sik of conflicting) await fullPassIfDue(sik, healFailed);
+      try {
+        await withFullPassMode(ownSik(), 'defer', () => setActiveStorage('local'));
+        healFailed = false;
+      } catch (e) {
+        healFailed = true;
+        throw e;
+      }
+    },
+  });
+  if (!keepActive) console.error("[initWallet] this device's store is not kept active (no storage manager to wrap)");
+  // No payment may live only in memory: every noSend action is written to storage at signing (P0, 3 Nov 2026: the
+  // owner's $1 theme test lost its change on a reload; services/actionBatchMode.ts).
+  if (!forceLegacyActionBatch(baseWallet))
+    console.error('[initWallet] action batches could not be set to legacy: noSend payments are refused');
+  // …and if that ever fails, a noSend payment is refused rather than held in memory (review 4 Nov 2026, F10).
+  requireLegacyForNoSend(baseWallet);
+  // An NFT's tracking id loads exactly one asset for every send, burn, listing cancel and name adopt (review 16c, C2).
+  if (!guardAssetIdLoads(baseWallet)) console.error('[initWallet] loads by tracking id are not checked');
   mark(
     `createWebWallet done; active=${storage.getActiveStoreName?.() ?? '?'} stores=${JSON.stringify(
       storage.getStores?.().map((s) => ({ name: s.storageName, active: s.isActive, enabled: s.isEnabled })) ?? [],
     )}`,
   );
 
+  // WhatsOnChain 429s: backoff with jitter, optional VITE_WOC_API_KEY, 1sat -> toolbox provider fallback for raw
+  // tx and proofs (services/wocResilience.ts; owner's $2 send, 28 Oct 2026).
+  // Our own transactions (an unconfirmed change coin) are read from local storage before any network lookup. Read
+  // straight from the active provider, never through the manager's locks: the toolbox can ask services for a raw tx
+  // while it holds the writer lock, and a locked read here would wait on it forever (TERRORNODE audit, 29 Oct 2026).
+  const localRawTx = async (txid: string): Promise<number[] | undefined> => {
+    if (!storage.isActiveStorageProvider()) return undefined;
+    const sp = storage.getActive() as unknown as {
+      getProvenOrRawTx?: (t: string) => Promise<{ rawTx?: number[]; proven?: { rawTx?: number[] } }>;
+    };
+    const r = await sp.getProvenOrRawTx?.(txid);
+    const raw = r?.rawTx ?? r?.proven?.rawTx;
+    return raw?.length ? Array.from(raw) : undefined;
+  };
+  if (!hardenWalletServices(toolboxServices, undefined, { localRawTx }))
+    console.warn('[initWallet] chain-data services not hardened');
+  // A mined transaction's block header, fetched inside internalizeAction's IndexedDB transaction, ended that
+  // transaction ("The transaction finished"): 0.698 BSV never reached the iPhone balance (services/headerPrefetch.ts).
+  if (!cacheBlockHeaders(toolboxServices) || !prefetchHeadersOnInternalize(baseWallet, toolboxServices))
+    console.warn('[initWallet] block headers are not prefetched before internalize');
+  // This device and the owner's others meet only in the backup: push soon after every change, pull on open
+  // (services/deviceSync.ts; the extension showed $0.16 after the phone swept, 2 Nov 2026).
+  const managed = storage as unknown as { _backups?: { storage: unknown }[]; _stores?: { storage: unknown }[] };
+  // The device's own store, active or not (during a restore the backup is active and this is the copy's target).
+  const deviceStore = (): AdmitStore | undefined =>
+    managed._stores?.map((m) => m.storage).find((s): s is StorageIdb => s instanceof StorageIdb) as never;
+  stopBackupCheck.useSecondSource(oneSatChainLookups(toolboxServices));
+  // A held BSV-21 coin the chain calls unspent: the token overlay's word, read through tokenOverlayVerdict (fix 7). Only
+  // its 'spent' holds the coin back; an error or an unfunded overlay never does. Set before the first admission run
+  // is scheduled (onQueued below), from the factory's 1Sat services.
+  stopBackupCheck.verifier.tokenState = async (tokenId, outpoint) => {
+    const bsv21 = (
+      toolboxServices as unknown as {
+        bsv21?: { getOutputStatus?: (id: string, ops: string[]) => Promise<{ outpoint: string; state: string }[]> };
+      }
+    ).bsv21;
+    if (typeof bsv21?.getOutputStatus !== 'function') return undefined;
+    const [s] = await bsv21.getOutputStatus(tokenId, [outpoint]);
+    return s?.state;
+  };
+  let admitClosed = false;
+  let admitTimer: ReturnType<typeof setTimeout> | undefined;
+  let admitAt = Infinity;
+  /** Run admission in `ms` (or sooner, if a run is already due sooner). The service worker's alarm and the app coming
+   *  to the front run it too (background.ts), for when a sleeping worker drops this timer (review 16d, D2). */
+  const admitIn = (ms: number) => {
+    if (admitClosed) return;
+    const at = Date.now() + Math.min(Math.max(ms, 2_000), 6 * 3_600_000);
+    if (admitTimer && admitAt <= at) return;
+    if (admitTimer) clearTimeout(admitTimer);
+    admitAt = at;
+    admitTimer = setTimeout(() => {
+      admitTimer = undefined;
+      admitAt = Infinity;
+      void admitBackupRows();
+    }, at - Date.now());
+  };
+  /** Set by every device-sync pull: what that pull lists is retried every few seconds for a while (inboundSync.ts). */
+  let admitPrompt: AdmitOptions['prompt'];
+  const PROMPT_ADMIT_MS = 2 * 60_000;
+  /**
+   * Token coins this device holds as not spendable with no spender go back on the admission list at most every 6 hours
+   * (fix 7, 13 Nov 2026: the extension's 2a5d3e03:0 stayed not spendable while the phone's copy was spendable). The
+   * chain then decides them like any backup coin. The time is kept across service-worker restarts; no store: every run.
+   */
+  const HELD_TOKENS_EVERY_MS = 6 * 3_600_000;
+  const requeueHeldTokensIfDue = async (device: AdmitStore, identityKey: string) => {
+    const key = `bwxHeldTokenRecheckAt:${identityKey}`;
+    try {
+      const last = Number((await chrome.storage?.local?.get(key))?.[key] ?? 0);
+      if (Date.now() - last < HELD_TOKENS_EVERY_MS) return;
+      await chrome.storage?.local?.set({ [key]: Date.now() });
+    } catch {
+      // no store to remember the time in: check anyway (local reads; listed entries keep their back-off)
+    }
+    try {
+      const n = await requeueHeldTokenCoins(device, identityKey);
+      if (n) console.warn(`[inbound-sync] ${n} token coin(s) held not spendable here: asking the chain again`);
+    } catch (e) {
+      console.warn('[inbound-sync] held token coins not listed:', e);
+    }
+  };
+  const admitBackupRows = async (): Promise<AdmitReport | undefined> => {
+    const device = deviceStore();
+    if (!device || admitClosed) return undefined;
+    const { identityKey } = await storage.getAuth();
+    await requeueHeldTokensIfDue(device, identityKey);
+    const r = await admitPending(device, identityKey, stopBackupCheck.verifier, { prompt: admitPrompt }).catch(
+      (e: unknown) => {
+        console.warn('[inbound-sync] admission list not worked through:', e);
+        return undefined;
+      },
+    );
+    if (r) options?.onAdmitReport?.(r);
+    // Anything left waits for its next try: run again then, never "only at the next unlock" (D2).
+    if (r?.nextAt !== undefined) admitIn(r.nextAt - Date.now());
+    return r;
+  };
+  // Any merge that left something for the chain (the boot merge, F-C, the Monitor's backup sync): soon after it.
+  stopBackupCheck.verifier.onQueued = () => admitIn(2_000);
+  stopBackupCheck.verifier.onQueued(); // and once at open, for anything left from before
+  // updateBackups as the device sync runs it (services/pushView.ts): each backup's cycle whole, a deadline on each
+  // request, no second request to a backup still answering a timed-out one, and own payments first only before a cycle
+  // or between backups (owner's seal and its review, 7 Nov 2026).
+  const pushInFlight = new WeakMap<object, InFlight>();
+  const pushInFlightFor = (backup: object) => {
+    let f = pushInFlight.get(backup);
+    if (!f) pushInFlight.set(backup, (f = createInFlight()));
+    return f;
+  };
+  const backupPush = makeBackupPush({
+    storage: storage as unknown as Parameters<typeof makeBackupPush>[0]['storage'],
+    backups: () => managed._backups ?? [],
+    waiting: ownPayments.waiting,
+    inFlightFor: pushInFlightFor,
+  });
+  /** A payment's rows reach the backup before it is broadcast (services/changeWriteAhead.ts); set up below. */
+  // eslint-disable-next-line prefer-const -- assigned once further down; the push closure below can run before that, so a later const would throw (TDZ)
+  let writeAhead: ChangeWriteAhead | undefined;
+  // How the pulls are doing, for a one-line status (services/syncHealth.ts): the last pull that caught up, stuck.
+  const pullHealth = createSyncHealth();
+  const unregisterPullHealth = registerSyncHealth(pullHealth);
+  /** The backup's storage identity key, once it is connected. */
+  const backupSikNow = (): string | undefined => {
+    try {
+      return (
+        managed._backups?.[0]?.storage as { getSettings?: () => { storageIdentityKey?: string } } | undefined
+      )?.getSettings?.()?.storageIdentityKey;
+    } catch {
+      return undefined; // not connected yet
+    }
+  };
+  /** The last caught-up pull as recorded in this device store: lastPullOkAt isn't 0 until the first pull ends. */
+  const hydratePullHealth = async (readerSik = backupSikNow()) => {
+    const own = ownStore();
+    if (!own || !readerSik) return;
+    try {
+      const { identityKey } = await storage.getAuth();
+      pullHealth.hydrate(await recordedPullOkAt(own as never, identityKey, readerSik));
+    } catch {
+      // a status line only
+    }
+  };
+  void hydratePullHealth();
+  // The same, per account, where the balance card's sync line reads it (DEVICE_SYNC_KEY: deviceSyncPull:<address>).
+  const pullRecord = createPullRecord(
+    {
+      get: (k) => chrome.storage.local.get(k) as Promise<Record<string, unknown>>,
+      set: (items) => chrome.storage.local.set(items),
+    },
+    keys.identityAddress,
+  );
+  /** The backup's output rows for one of its transactions (the coin check after a pull, services/pullIntegrity.ts). */
+  const backupOutputsOf = async (backupTxId: number) => {
+    const m = managed._backups?.[0] as
+      | {
+          storage: {
+            findOutputsAuth(
+              auth: { identityKey: string; userId?: number },
+              args: { partial: { transactionId: number }; noScript: boolean },
+            ): Promise<{ vout: number; updated_at?: unknown }[]>;
+          };
+          user?: { userId: number };
+        }
+      | undefined;
+    if (!m) throw new Error('backup storage is not connected');
+    const { identityKey } = await storage.getAuth();
+    return m.storage.findOutputsAuth(
+      { identityKey, userId: m.user?.userId },
+      { partial: { transactionId: backupTxId }, noScript: true },
+    );
+  };
+  /**
+   * The backup an instant restore left this session on (services/spendableFirst.ts): the account was on the remote
+   * store at open, so `backups` is empty until the next open. Empty with the flag off, so nothing below changes then.
+   */
+  let snapshotBackups: string[] = [];
+  const deviceSync = createDeviceSync({
+    applies: () => storage.isActiveStorageProvider() && ((backups?.length ?? 0) > 0 || snapshotBackups.length > 0),
+    // A backup naming another store is healed first; a set-aside one only reconnects on its probe and back-off, never
+    // as a second connection (services/deviceActive.ts, review 19 F1/F5).
+    // (After an instant restore the old remote is already a connected backup, so no url is needed for it.)
+    ensureBackup: () => ensureBackupConnected({ storage, keep: keepActive, url: backups?.[0], addRemote }),
+    // What the pull left for the chain to settle runs soon after, outside every storage lock; not awaited here (F-A).
+    pull: pullThenAdmitSoon(
+      async () => {
+        pullHealth.attempt();
+        void pullRecord({ attemptAt: Date.now() });
+        try {
+          const reader = managed._backups?.[0]?.storage;
+          if (!reader) throw new Error('backup storage is not connected');
+          const { identityKey } = await storage.getAuth();
+          // What this pull lists is asked about every few seconds for a while, not after the 1-minute doubling: a sweep
+          // the other device made must not hide its dollar here for minutes (review 20, M5; services/inboundSync.ts).
+          admitPrompt = { from: Date.now(), until: Date.now() + PROMPT_ADMIT_MS };
+          // Once a day (and on a store's first open, or when a failure asked) the pull starts from the beginning; such
+          // a pass runs in slices so payments never wait on it (services/fullPass.ts).
+          const backupSik = (reader as { getSettings?: () => { storageIdentityKey?: string } }).getSettings?.()
+            ?.storageIdentityKey;
+          if (pullHealth.get().lastPullOkAt === 0) await hydratePullHealth(backupSik);
+          // A store that has never pulled from this backup: its first pass from the start begins now (a restore of a
+          // wallet with history, or a fresh install's empty backup that catches up at once). The restore mark lets
+          // payments skip the push before broadcast while it runs (fullPass.ts restoreBacklog); cleared on catch-up.
+          const own = ownStore();
+          if (own && backupSik) {
+            const never = await syncStateFor(own as never, identityKey, backupSik).then(
+              (r) => !r,
+              () => false, // can't tell: no mark (the push runs as normal)
+            );
+            if (never) markRestore();
+          }
+          pullHealth.plan(await fullPassIfDue(backupSik));
+          // Rows another copy pushed late, with times older than the cursor (extension, 6 Nov 2026: 8734977f never
+          // arrived): every TAIL_CHECK_EVERY_MS, found by the backup's insert order with one-row probes, and pulled from
+          // the first one (services/pullTail.ts). Its own deadlines; never while a pass is under way.
+          if (own && backupSik) {
+            const plan = await requestTailPass({
+              manager: storage,
+              store: own as never,
+              identityKey,
+              readerSik: backupSik,
+              reader: withDeadlines(reader as object) as never,
+            }).catch(() => 'unknown');
+            if (plan === 'tail')
+              console.warn(
+                '[deviceSync] the backup has rows this device never had (pushed late): pulling from the first',
+              );
+          }
+          // Each backup request has a deadline, so a stalled backup frees the storage locks in seconds (review 23, M2).
+          const bounded = withDeadlines(reader as object) as Parameters<typeof storage.syncFromReader>[1];
+          // Own payments go first (fullPass afterPage): a pull that ended for one carries on in this run after it.
+          const yieldsBefore = paymentYields();
+          await withFullPassMode(ownSik(), 'slice', () => storage.syncFromReader(identityKey, bounded));
+          // A pull can't half-arrive (services/pullIntegrity.ts): once it has caught up, payments it brought are checked
+          // for their coins against the backup, and coins still missing are pulled again (a heal pass, in slices).
+          if (own && backupSik) {
+            const report = await afterPull({
+              manager: storage,
+              store: own as never,
+              identityKey,
+              readerSik: backupSik,
+              backupOutputs: backupOutputsOf,
+              stop: () => ownPayments.waiting() || deviceSync.pushWaiting(),
+            }).catch((e: unknown) => {
+              console.warn('[sync-integrity] the coin check after the pull did not run:', e);
+              return undefined;
+            });
+            // Caught up (no pass under way): a restore's first pass, if one was marked, is done.
+            if (report?.caughtUp) restoreCaughtUp();
+            pullHealth.succeeded(report);
+            void recordPullOk();
+            if (report?.plan === 'healing') {
+              console.warn(
+                `[deviceSync] ${report.missingTx} payment(s) arrived without some of their coins: pulling them again`,
+              );
+              stopBackupCheck.verifier.onMore?.();
+            } else if (report?.plan === 'full-due')
+              console.warn(
+                '[deviceSync] coins still missing after re-pulls: the backup is pulled again from the start',
+              );
+          } else {
+            pullHealth.succeeded();
+            void recordPullOk();
+          }
+          return paymentYields() > yieldsBefore ? ('yielded' as const) : undefined;
+        } catch (e) {
+          pullHealth.failed(e);
+          void recordPullFailed(e);
+          throw e;
+        }
+      },
+      () => admitIn(0),
+    ),
+    push: async () => {
+      // A push that went through carries every payment marked "change not backed up yet" before it started.
+      const cap = writeAhead?.checkpoint();
+      const r = await backupPush();
+      if (r !== 'yielded' && cap !== undefined) writeAhead?.pushed(cap);
+      return r;
+    },
+    yieldTo: ownPayments,
+    busy: chainActive,
+    log: (...a) => console.warn(...a),
+    // The balance card's sync line is written by the pull itself (recordPullOk / recordPullFailed): one writer.
+  });
+  // Instant restore (services/spendableFirst.ts), behind its flag (default off): inert unless it is on.
+  const spendableFirst = createSpendableFirst({
+    on: await spendableFirstOn(chrome.storage?.local as never),
+    newClient: () =>
+      new StorageClient(baseWallet as never, SNAPSHOT_SERVER_URL, {
+        binaryRequests: true,
+      } as never) as unknown as OurServerClient,
+    device: () => ownStore() as never,
+    identityKey: async () => (await storage.getAuth()).identityKey,
+    deviceActive: () => storage.isActiveStorageProvider(),
+    tracker: async () => (await toolboxServices.getChainTracker()) as never,
+    remoteDefaultCoins: async () => (await baseWallet.listOutputs({ basket: 'default', limit: 1 })).totalOutputs,
+    // No copy of the backup: the guard's 'defer' stops the switch's merge at its first page (fullPass.ts), as a heal does.
+    makeDeviceActive: () =>
+      withFullPassMode(ownSik(), 'defer', () => switchActiveAs(keepActive, setActiveStorage)('local')),
+    withLock: (fn) => storage.runAsSync(() => fn()),
+    fill: (writer, restorePoint, o) =>
+      fillBackup({
+        manager: storage as never,
+        reader: ownStore() as never,
+        writer: writer as never,
+        restorePoint,
+        yieldWhile: () => ownPayments.waiting(),
+        resume: o?.resume,
+        onProgress: o?.onProgress,
+        unfinished: o?.unfinished,
+        stopped: o?.stopped,
+        full: o?.full,
+      }),
+    // Our server is one of this session's backups (it joined at init, or later through ensureOurBackup).
+    registered: () => (backups ?? []).some(isOurServer),
+    deferred: ourServerDeferred,
+    onAttached: () => {
+      if (!(backups ?? []).some(isOurServer)) backups = [...(backups ?? []), SNAPSHOT_SERVER_URL];
+    },
+    // Payments made during the repair went out flagged "not backed up yet" (review of b936a98c, 4): pushed now.
+    flushUnbacked: () => writeAhead?.retryNow() ?? Promise.resolve(true),
+    // Repeated failed fills: b hears once, through the report outbox where the app has one (services/reportSink.ts).
+    report: (text) => void reportFromWallet(keys.identityAddress, text),
+    // The once-per-device check of our server's backup (checkOurBackup): this device's own count, never beside a payment.
+    busy: () => ownPayments.waiting(),
+    addRemote: (url) => withFullPassMode(ownSik(), 'defer', () => addRemote(url)),
+    owns: (row, script) => stopBackupCheck.verifier.owns(row as never, script),
+    // The chain's word on the snapshot's coins, and an unconfirmed payment's ancestry (1p checks, 21 Nov 2026).
+    ...oneSatSnapshotLookups(toolboxServices),
+    kv: {
+      get: (k) => chrome.storage.local.get(k) as Promise<Record<string, unknown>>,
+      set: (items) => chrome.storage.local.set(items),
+    },
+    markKey: SNAPSHOT_MARK_KEY(keys.identityAddress),
+    // The rest of the history: the ordinary pull from the start, as today (natural-key merges, no duplicates).
+    onSettled: () => void deviceSync.syncNow().catch(() => undefined),
+    log: (...a) => console.warn(...a),
+  });
+  void spendableFirst.resume();
+  /**
+   * The pull's outcome for the balance card (services/balanceTruth.ts), through the one writer of deviceSyncPull. A pull
+   * that went through while its pass from the start has not moved for STUCK_SHOW_MS (fullPass.ts stuckMs), or while
+   * syncHealth says stuck, keeps the last good time and reads as stuck (8 Nov 2026 freeze).
+   */
+  async function recordPullOk() {
+    let stuck = false;
+    try {
+      const own = ownStore();
+      const backupSik = backupSikNow();
+      if (own && backupSik) {
+        const { identityKey } = await storage.getAuth();
+        // Read after the pull: a pull that moved the pass's offsets is progress, whatever the mark said before it.
+        stuck = passLooksStuck(await syncStateFor(own as never, identityKey, backupSik), STUCK_SHOW_MS);
+      }
+    } catch {
+      // can't tell: the pull went through, so it counts
+    }
+    stuck = stuck || pullHealth.get().stuck;
+    await pullRecord((p) => nextDeviceSyncHealth(p as DeviceSyncHealth, { ok: true, stuck }, Date.now()));
+  }
+  function recordPullFailed(e: unknown) {
+    const now = Date.now();
+    const error = e instanceof Error ? e.message : String(e);
+    return pullRecord((p) => ({
+      ...nextDeviceSyncHealth(p as DeviceSyncHealth, { ok: false, error }, now),
+      failAt: now,
+      ...(pullHealth.get().stuck ? { stuck: true } : {}),
+    }));
+  }
+  // Pulls also when the last good one is an hour old, while the wallet stays open (review of fix 5: a phone app, web
+  // tab or extension worker could go hours without the other devices' changes). Paced; a site mid-action defers it.
+  const stalePullTimer = setInterval(() => {
+    // Never before the held-back syncs may start (startSyncsAfter), never on a closed wallet.
+    if (!admitClosed && syncsOpen) void deviceSync.pullIfStale(PULL_STALE_MS)?.catch(() => undefined);
+  }, PULL_TIMER_MS);
+  (stalePullTimer as { unref?: () => void }).unref?.();
+  // A full pass paused (a slice used up, or a heal left it): the next slice a moment later, sends in between.
+  let moreTimer: ReturnType<typeof setTimeout> | undefined;
+  stopBackupCheck.verifier.onMore = () => {
+    if (moreTimer || admitClosed) return;
+    moreTimer = setTimeout(() => {
+      moreTimer = undefined;
+      void deviceSync.syncNow();
+    }, FULL_PASS_NEXT_SLICE_MS);
+  };
+  if (!notifyOnWalletChanges(baseWallet, deviceSync.changed))
+    console.warn('[initWallet] wallet changes do not update the backup');
+  // A payment's change reaches the backup BEFORE it is broadcast (balance integrity plan, fix 4): the push runs inside
+  // the broadcast step with an 8 s limit. Backup down or slow: the payment still goes, flagged "change not backed up
+  // yet" (balance card, syncHealth) and pushed again urgently until it lands. Hooked to the broadcaster below.
+  const unbackedKey = `changeUnbacked:${keys.identityAddress}`;
+  writeAhead = createChangeWriteAhead({
+    // On the configured backups, not this session's (review of 8ee88600, 1): our server held out for its repair still
+    // counts, so a payment's change with no backup in the session is flagged "not backed up yet", never silent.
+    applies: () => storage.isActiveStorageProvider() && (configuredBackups?.length ?? 0) > 0,
+    backups: () => managed._backups ?? [],
+    storage: storage as unknown as WriteAheadStorage,
+    inFlightFor: pushInFlightFor,
+    pushNow: () => deviceSync.pushNow(),
+    // A fresh restore's copy and first pass run for a long while: no push is waited for until they end, for at most
+    // RESTORE_BACKLOG_MS from the restore's start. Only with a restore mark (fullPass.ts restoreBacklog): the weekly,
+    // daily and heal passes, or an empty cursor, never skip the push. The write-ahead bounds this check (250 ms).
+    backlog: async () => {
+      if (!restoreMarked()) return false;
+      const own = ownStore();
+      const backupSik = backupSikNow();
+      if (!own || !backupSik) return false;
+      const { identityKey } = await storage.getAuth();
+      return restoreBacklog(await syncStateFor(own as never, identityKey, backupSik));
+    },
+    onChange: (n) => pullHealth.changeNotBackedUp(n),
+    kv: {
+      load: async () => ((await chrome.storage.local.get(unbackedKey))?.[unbackedKey] as UnbackedRecord) ?? null,
+      save: (r) => (r ? chrome.storage.local.set({ [unbackedKey]: r }) : chrome.storage.local.remove(unbackedKey)),
+    },
+  });
+  void writeAhead.hydrate();
+  if (!watchStorage(storage, writeAhead)) console.warn('[initWallet] payments are not backed up before broadcast');
   // Big mints need longer than the broadcaster's fixed 30 s to upload (services/bigBroadcast.ts, vexvoid 12 Oct 2026).
   if (!sizeAwareBroadcast(toolboxServices)) console.warn('[initWallet] broadcaster timeout not tunable');
+  // This device's own word on what may go out (services/releaseMarks.ts; task 54 review, round 3): never synced, kept
+  // on this device only. Its actions make the marks; inside the kill switch below, so a paused wallet marks nothing.
+  const releaseKey = `releaseMarks:${keys.identityAddress}`;
+  const releaseMarks = createReleaseMarks({
+    load: async () => ((await chrome.storage.local.get(releaseKey))?.[releaseKey] as ReleaseRecord) ?? null,
+    save: (r) => chrome.storage.local.set({ [releaseKey]: r }),
+  });
+  await releaseMarks.hydrate();
+  markReleases(baseWallet, releaseMarks, { admin: ADMIN_ORIGINATOR });
+  // What this device's signer hands to storage, so a call that then throws knows its own txid (round 6, c).
+  if (!watchSigned(storage, releaseMarks)) console.warn('[initWallet] storage has no processAction to watch');
+  /** An output is the wallet's when this account's own keys derive its script (held payments' recipients, stuckSends). */
+  const ownsOutput = walletOwnership(parsePrivateKey(keys.identityWif), [
+    legacyOrdKey(keys.ordWif, account?.addresses?.ordAddress),
+    legacyPayKey(keys.walletWif, account?.addresses?.bsvAddress),
+  ]);
+  // Every payment ends here: our screens and dApps through the permissions manager, send-all and background jobs
+  // directly. The `spending` kill switch pauses createAction/signAction on it (mobile/config/killSwitch.ts).
+  guardSpending(baseWallet);
+  // Web wallet: a tab handing the wallet to another tab lets these finish first (services/spendsInFlight.ts).
+  trackSpendsInFlight(baseWallet);
+  // HARD RULE (P0, 3 Nov 2026): no payment builds change on the remote store; this device's store first, else refused
+  // (services/localFirst.ts: wallet.1sat.app builds its own random change; seed-derived change exists only here).
+  if (
+    !requireLocalStoreForChange(baseWallet, {
+      isLocal: () => storage.isActiveStorageProvider(),
+      ensureLocal: options?.ensureLocalStore,
+      refusal: options?.refusal,
+    })
+  )
+    console.error('[initWallet] payments are not held to the device store');
+  // An instant restore still coming in (flag on): every payment waits for it, or is refused before anything is built
+  // (services/spendableFirstWiring.ts holdSendsForSnapshot; 1p checks, 21 Nov 2026). Inert with the flag off.
+  if (!spendableFirst.guardSends(baseWallet)) console.error('[initWallet] payments are not held for the snapshot');
+  // The wallet's own calls (its pages, via the admin originator) may name inputs and still get change the 12 words can
+  // find (sweeps); a site naming inputs gets random change, so it can't replay old inputs as an oracle (services/seedChange.ts).
+  registerWalletOriginator(ADMIN_ORIGINATOR);
+  // The legacy ord address (paymail ordinals go there) and legacy pay address: each key signs under its own
+  // wallet-only protocol, so the NFTs, names, tokens and BSV the sync takes in from them spend like any other
+  // (services/legacyOrd.ts). No key for an address (passkey/seedless): that address is skipped.
+  const legacyOrdAddress = account?.addresses?.ordAddress;
+  const ordKey = legacyOrdKey(keys.ordWif, legacyOrdAddress);
+  const legacyPayAddress = account?.addresses?.bsvAddress;
+  const payKey = legacyPayKey(keys.walletWif, legacyPayAddress);
+  if (ordKey || payKey) installLegacySigner(baseWallet, { ord: ordKey, pay: payKey });
+  // A refusal is checked against the chain before the toolbox fails the tx and frees its inputs (refusalRecheck.ts).
+  if (!recheckRefusals(toolboxServices)) console.warn('[initWallet] broadcast refusals are not chain-checked');
+  // Resumed Store payments marked "may be out" survive a service-worker restart (06c M1).
+  void loadMayBeOut();
   if (!rememberRefusals(toolboxServices)) console.warn('[initWallet] broadcast refusals not recorded');
+  // Last postBeef wrapper (outermost): the backup push before a payment's broadcast is not timed as the broadcast.
+  if (!onBroadcast(toolboxServices, writeAhead))
+    console.warn('[initWallet] payments are not backed up before broadcast');
+  // Outermost of all: every BEEF posted holds only the transactions named and their ancestors, so a payment signed and
+  // withheld (noSend) that rides in another payment's BEEF never reaches the network (services/beefAncestors.ts; task
+  // 54 review, round 2).
+  // …and it refuses any post carrying a payment held here (signed noSend) that this device's own action did not release
+  // (review round 3, F1b: a backup can't send a withheld payment as a parent of the next send, nor as a reclaim).
+  // Held is this device's own record (signed noSend here, by releaseMarks) or its own store's: never the active
+  // store's, which may be remote (review round 4, item 6). A reclaim goes out only when it is structurally the wallet's
+  // own revocation (services/reclaimGuard.ts).
+  const reclaimLock = reclaimLockFor(baseWallet as never);
+  if (
+    !guardPostBeef(toolboxServices, {
+      released: (txid) => releaseMarks.released(txid),
+      // A payment the network has in a block is marked seen here (Held payments' Send now: round 6, d).
+      known: async (txid) => {
+        const k = await knownByServices(toolboxServices as never, txid);
+        if (k) await releaseMarks.markSeen(txid);
+        return k;
+      },
+      held: heldLocally(releaseMarks, () => ownStore() as unknown as HeldTxStore | undefined),
+      reclaim: async (txid) => {
+        const own = ownStore();
+        return own ? reclaimVerdict(own as unknown as ReclaimStore, txid, reclaimLock) : undefined;
+      },
+    })
+  )
+    console.error('[initWallet] broadcasts are not held to their own transactions');
+  // The toolbox activates a BRC-177 reclaim (then posts it) only when the same check passes; nothing is cancelled.
+  if (!guardReclaimActivation(ownStore(), reclaimLock)) console.warn('[initWallet] BRC-177 reclaims are not checked');
   // UnFail's output verdicts read getUtxoStatus: parse api.1sat.app's "txid.vout" (dkg, 14 Oct 2026; services/utxoStatus.ts).
   if (!fixUtxoStatus(toolboxServices)) console.warn('[initWallet] getUtxoStatus not patched (no txo client)');
+  // The wallet's own sends check the coins storage picked against the chain before signing; coins another device
+  // spent are cleared and storage picks again once (services/coinPreflight.ts; owner's iPhone, 4 Nov 2026).
+  if (
+    !installCoinPreflightForWallet(storage, toolboxServices, {
+      identityKey: account?.pubKeys?.identityPubKey ?? '',
+      chain,
+      kv: { get: (k) => chrome.storage.local.get(k), set: (items) => chrome.storage.local.set(items) },
+    })
+  )
+    console.warn('[initWallet] coins are not checked against the chain before a send');
 
   // 3. Build the IndexedDB-backed permission store used by
   //    LocalWalletPermissionsManager for basket/cert/spending grants.
-  const permissionStore = new IndexedDbPermissionStore({ scope: 'yours-wallet' });
+  //    One store per account (b-Aware report, 23-24 Oct 2026): grants and allowances never cross accounts.
+  const accountId =
+    chromeStorageService.getCurrentAccountObject().selectedAccount || account?.addresses?.identityAddress;
+  // No account yet (fresh install): a store of its own, never the legacy shared one, so start-up cannot fail here.
+  const permissionStore = await openAccountPermissionStore(
+    accountId || 'no-account',
+    chromeStorageService.getAllAccounts().length,
+  );
+
+  // Month-to-date app spend kept on this device, per account, so a remote storage server cannot under-report it
+  // and let payments past a monthly allowance through (services/spendLedger.ts, b-Aware report 23 Oct 2026).
+  const spendLedger = await openSpendLedger(accountId || 'no-account');
+  // Envelopes (owner, 24 Oct 2026): earmarks in this account's own storage, never coins moved (services/envelopes.ts).
+  const envelopes = new EnvelopeStore(chromeEnvelopeBackend(accountId || 'no-account'));
 
   // 4. Build per-asset permission modules (1sat / opns / bsv21 / lock).
   //    Shared toolkit; separate BRC-99 scheme ids. Base wallet is used for
@@ -356,17 +1459,163 @@ export const initWallet = async (
     // are picked up by the module's basket-access checks (and vice versa).
     permissionStore,
   });
-
-  // 5. Wrap with permissions manager for external app access control.
-  // Grants persist in IndexedDB (off-chain) via LocalWalletPermissionsManager.
-  const wallet = preserveOriginalErrors(
+  // The one permissions manager every site call goes through. A "p <scheme>" label or basket hands a site's action to
+  // the asset modules above, which finish it on the base wallet; the action now passes the wallet's spend gate first,
+  // and a site can't name the wallet's own assets for a module to sign (services/pModuleSpendGate.ts, b-Aware D-L).
+  const sitePermissions = guardPModuleSpends(
     new LocalWalletPermissionsManager(
       baseWallet,
       ADMIN_ORIGINATOR,
       { permissionModules: assetModules },
       { store: permissionStore },
     ),
+    { adminOriginator: ADMIN_ORIGINATOR },
   );
+
+  // 5. Wrap with permissions manager for external app access control.
+  // Grants persist in IndexedDB (off-chain) via LocalWalletPermissionsManager.
+  // Wallet-internal protocols (bTrust, Locks, funds, presign…) are refused to every outside originator before any
+  // prompt (services/reservedProtocols.ts, security audit 19 Oct 2026 C1).
+  // The wallet's own baskets (coins, ordinals, tokens, locks, names) likewise (services/reservedBaskets.ts).
+  // And the wallet's own action labels (bMail's record of what a stamp paid for): no site may write or list by one
+  // (services/reservedLabels.ts, bMail review 15 Nov 2026 N1).
+  // A new label on a site's payment shows as a line on that payment's sheet, not a sheet of its own
+  // (services/labelsOnSpend.ts, TokenBlaster playtest 25 Oct 2026).
+  // Outermost: sites deliver bought BSV-21 tokens to receive keys the wallet picks, and sell them with the wallet
+  // signing its own token inputs behind one sheet; onesat stays reserved (services/siteTokens.ts, docs/SITE-TOKENS.md).
+  // A payment's sheet lists where its outputs go (services/spendRecipients.ts, b-Aware 26 Oct 2026 N3-3).
+  const siteWallet = guardSiteTokens(
+    guardSpendRecipients(
+      guardLabelsOnSpend(
+        guardReservedBaskets(
+          guardReservedLabels(
+            guardReservedProtocols(
+              // A message naming another site (a login challenge fetched from good.com) is never signed for evil.com
+              // (services/crossSiteSignGuard.ts, payment-safety audit 24 Oct 2026 B1).
+              guardCrossSiteSigning(
+                // A sign-in token other services accept (counterparty 'anyone' under a sign-in protocol, or a time as
+                // keyID) asks every time and the answer covers that one signature (services/sharedKeySigning.ts,
+                // b-Aware 13 Nov 2026). Inside the refusal guards, so a refused call never raises a sheet.
+                guardSharedKeySigning(
+                  preserveOriginalErrors(
+                    withLocalSpendLedger(
+                      // Envelopes by default: a site's payment goes through without a sheet only when it fits that site's
+                      // envelope; stored allowances grant nothing (services/envelopes.ts, owner 24 Oct 2026). With
+                      // ALLOWANCES_ENABLED, the old monthly allowance with its per-payment cap and payee allowlist
+                      // (services/allowanceGuard.ts, payment-safety audit 24 Oct 2026 B2).
+                      ALLOWANCES_ENABLED
+                        ? guardAllowance(sitePermissions, {
+                            store: permissionStore,
+                            adminOriginator: ADMIN_ORIGINATOR,
+                            normalize: normalizeOriginator,
+                          })
+                        : ENVELOPES_ENABLED
+                          ? guardEnvelopes(sitePermissions, {
+                              envelopes,
+                              adminOriginator: ADMIN_ORIGINATOR,
+                              normalize: normalizeOriginator,
+                            })
+                          : // Store builds have no envelopes (storeBuild.ts ENVELOPES_ENABLED): every payment shows its sheet,
+                            // whatever old monthly grant is stored (services/everySpendAsks.ts, owner 25 Oct 2026).
+                            guardEverySpendAsks(sitePermissions, {
+                              adminOriginator: ADMIN_ORIGINATOR,
+                              normalize: normalizeOriginator,
+                            }),
+                      spendLedger,
+                    ),
+                  ),
+                  { adminOriginator: ADMIN_ORIGINATOR },
+                ),
+                ADMIN_ORIGINATOR,
+              ),
+              ADMIN_ORIGINATOR,
+            ),
+            ADMIN_ORIGINATOR,
+          ),
+          ADMIN_ORIGINATOR,
+        ),
+        { adminOriginator: ADMIN_ORIGINATOR, normalize: normalizeOriginator },
+      ),
+      { adminOriginator: ADMIN_ORIGINATOR, normalize: normalizeOriginator },
+    ),
+    {
+      adminOriginator: ADMIN_ORIGINATOR,
+      normalize: normalizeOriginator,
+      prompt: showOneSatPrompt,
+      listConsent: chromeConsentStore(undefined, accountId || 'no-account'),
+    },
+  );
+  // Store edition, outermost of all: a site's purchase, listing or cancelled listing (as @1sat/permission-module
+  // classifies it), any OrdLock action, and any 1Sat-asset action the module can't classify are refused with "Not
+  // available in this edition" before any sheet or signature (services/storeMarketGate.ts, CTO + CEO A9), and so are a
+  // token deploy or mint and a site's internalizeAction of a listing or deploy (A10). bWalletX never wraps it
+  // (SITE_MARKET_ACTIONS_ENABLED is a literal, so Rollup drops the gate there).
+  const wallet = SITE_MARKET_ACTIONS_ENABLED
+    ? siteWallet
+    : guardStoreMarketActions(siteWallet, {
+        adminOriginator: ADMIN_ORIGINATOR,
+        assetOutpoints: walletAssetOutpoints(baseWallet),
+        // A spent coin the site's BEEF does not carry in full is read where the toolbox reads it (A10, R1): this
+        // account's output row, else the stored raw tx. Straight from the active provider, never through the locks.
+        inputScript: storedInputScript({
+          outputScript: async (txid, vout) => {
+            if (!storage.isActiveStorageProvider()) return undefined;
+            const { userId } = await storage.getAuth();
+            const sp = storage.getActive() as unknown as {
+              findOutputs: (a: { partial: object }) => Promise<{ lockingScript?: number[] }[]>;
+            };
+            const rows = await sp.findOutputs({ partial: { userId, txid, vout } });
+            return rows.length === 1 ? rows[0].lockingScript : undefined;
+          },
+          rawTx: localRawTx,
+        }),
+      });
+  // Envelope payments held for actions a stopped background worker never saw signed or aborted are given back now:
+  // each is aborted on the base wallet first, so it can never be signed after (services/envelopes.ts, review 3).
+  if (ENVELOPES_ENABLED && !ALLOWANCES_ENABLED)
+    scheduleEnvelopeHoldRecovery(envelopes, (reference) => baseWallet.abortAction({ reference }));
+  // Upgrade migration (C1): grants a site already holds for a reserved protocol are removed. Idempotent.
+  await revokeReservedProtocolGrants(permissionStore, ADMIN_ORIGINATOR)
+    .then((n) => n && console.warn(`[initWallet] revoked ${n} app grant(s) for wallet-internal protocols`))
+    .catch((e: unknown) => console.warn('[initWallet] reserved-protocol grant cleanup failed:', e));
+  // Upgrade migration (owner 25 Oct 2026): old stored monthly spending grants are removed, so no build can pay a site
+  // without a sheet even if a guard were bypassed. Allowances (ALLOWANCES_ENABLED, off in every build) keep theirs.
+  if (!ALLOWANCES_ENABLED)
+    await revokeStoredSpendingGrants(permissionStore, ADMIN_ORIGINATOR)
+      .then(
+        (n) =>
+          n && console.warn(`[initWallet] revoked ${n} stored site spending grant(s): every payment shows its sheet`),
+      )
+      .catch((e: unknown) => console.warn('[initWallet] stored spending grant cleanup failed:', e));
+  await revokeReservedBasketGrants(permissionStore, ADMIN_ORIGINATOR)
+    .then((n) => n && console.warn(`[initWallet] revoked ${n} app grant(s) for wallet-internal baskets`))
+    .catch((e: unknown) => console.warn('[initWallet] reserved-basket grant cleanup failed:', e));
+  // The wallet's own action labels (services/reservedLabels.ts): a grant a site holds for one is removed. Idempotent.
+  await revokeReservedLabelGrants(permissionStore, ADMIN_ORIGINATOR)
+    .then((n) => n && console.warn(`[initWallet] revoked ${n} app grant(s) for wallet-internal action labels`))
+    .catch((e: unknown) => console.warn('[initWallet] reserved-label grant cleanup failed:', e));
+  // Upgrade migration, once per account (b-Aware 13 Nov 2026): grants that let a site make signatures anyone can
+  // check (level-1 keys, level-2 'anyone'), given by a pre-ticked line or a manifest before the fix, are removed;
+  // the site asks again (services/sharedKeySigning.ts revokeSharedKeyGrants).
+  await revokeSharedKeyGrantsOnce(
+    permissionStore,
+    ADMIN_ORIGINATOR,
+    { get: (k) => chrome.storage.local.get(k), set: (items) => chrome.storage.local.set(items) },
+    accountId || 'no-account',
+  )
+    .then((n) => n && console.warn(`[initWallet] revoked ${n} app grant(s) for keys every app shares`))
+    .catch((e: unknown) => console.warn('[initWallet] shared-key grant cleanup failed (retried next unlock):', e));
+  // Upgrade migration, once per account (b-Aware 25 Oct 2026, row 120): never-expiring grants that builds before
+  // 5.2.44 stored for a pinned mint site's let-through encrypts and labels are removed; the site asks again
+  // (services/pinnedMint.ts revokeLegacyPinnedMintGrants).
+  await revokeLegacyPinnedMintGrantsOnce(
+    permissionStore,
+    ADMIN_ORIGINATOR,
+    { get: (k) => chrome.storage.local.get(k), set: (items) => chrome.storage.local.set(items) },
+    accountId || 'no-account',
+  )
+    .then((n) => n && console.warn(`[initWallet] revoked ${n} old never-expiring pinned-mint grant(s)`))
+    .catch((e: unknown) => console.warn('[initWallet] pinned-mint grant cleanup failed (retried next unlock):', e));
 
   // 5. Initialize sync context (derives addresses, creates services, queue, addressManager).
   // Background sync calls go through the manager-wrapped wallet (admin
@@ -374,7 +1623,38 @@ export const initWallet = async (
   // consistently with dApp-initiated writes. Without this wrap, sync would
   // bypass the manager entirely and produce plaintext customInstructions —
   // creating mixed-encoding rows that break later reads.
-  const adminWallet = withOriginator(wallet, ADMIN_ORIGINATOR);
+  //
+  // Report #385 (owner's iPhone, 21 Nov 2026): a transaction this device holds as failed that the network has made
+  // every intake fail with "…invalid status failed" on every run. The sync's internalizeAction repairs a mined one
+  // with the toolbox's proof-checked UnFail and takes it in; one not mined is left out with its reason
+  // (services/failedRowRepair.ts).
+  // A payment of ours that a mined one made impossible (the same coins) is failed by that repair, and a notice is kept
+  // in the wallet's store with it; deliverFailedNotices shows it (review of fix/385).
+  const unfailRepair = makeUnfailRepair({
+    storage: storage as never,
+    monitor: walletMonitor as never,
+    services: toolboxServices as never,
+  });
+  /** Notices of payments that won't go through (stored with the repair that failed them), each shown once. */
+  const deliverFailedNotices = async () => {
+    if (!storage.isActiveStorageProvider()) return;
+    for (const n of await takeFailedNotices(storage as never)) {
+      const { title, message } = noticeText(n);
+      console.warn(`[failedRow] payment ${n.txid}: ${message}`);
+      try {
+        chrome.notifications?.create({
+          type: 'basic',
+          iconUrl: chrome.runtime.getURL('icons/icon128.png'),
+          title,
+          message,
+          priority: 2,
+        });
+      } catch (err) {
+        console.warn('[failedRow] notification failed:', err);
+      }
+    }
+  };
+  const adminWallet = withFailedRowRepair(withOriginator(wallet, ADMIN_ORIGINATOR), { repair: unfailRepair });
 
   mark('permissions + sync context ready');
 
@@ -404,14 +1684,20 @@ export const initWallet = async (
   const sendSyncStatus = (data: { status: string; [key: string]: unknown }) => {
     // Remember the outcome for the storage badge on Settings (services/storageHealth.ts).
     if (['complete', 'error', 'sweep-failed', 'receive-failed', 'arriving'].includes(data.status)) {
+      const error =
+        typeof data.message === 'string' ? data.message : typeof data.error === 'string' ? data.error : undefined;
       const health = {
-        status: data.status,
+        status: healthStatus(data.status, error),
         at: Date.now(),
-        error:
-          typeof data.message === 'string' ? data.message : typeof data.error === 'string' ? data.error : undefined,
+        error,
         satoshis: typeof data.satoshis === 'number' ? data.satoshis : undefined,
       };
       chrome.storage.local.set({ [SYNC_HEALTH_KEY(keys.identityAddress)]: health }).catch(() => undefined);
+      // Which step failed, and how, in the sync log (the banner shows the message alone; owner's iPhone, 6 Nov 2026).
+      if (health.status !== 'complete' && health.status !== 'offline' && health.status !== 'arriving')
+        console.warn(
+          `[deviceSync] wallet sync failing (${data.status}): ${typeof data.detail === 'string' ? data.detail : (error ?? '')}`,
+        );
     }
     chrome.runtime
       .sendMessage({
@@ -459,8 +1745,8 @@ export const initWallet = async (
   // Settings > Troubleshooting, where the user can retry. Only a run the
   // worker never finished (no stamp) is tried again on the next open.
   if (dataVersion === 1) {
-    const config = account?.storageConfig;
-    const remoteUrl = config?.activeRemote || config?.remotes?.[0];
+    // Never our server while it is held out, or with the flag off (review of a95a1ff0, 1).
+    const remoteUrl = repairSyncRemote(normalizeStoreConfig(account?.storageConfig), ourServerDeferred, flagOn);
     if (remoteUrl) {
       mark('storage reconcile migration start');
       await reconcileStorage(storage, syncContext.services, remoteUrl, 'migration').catch((err) =>
@@ -475,8 +1761,8 @@ export const initWallet = async (
   // on the next open, even if its notice was dismissed, up to MAX_RECONCILE_RESUMES times.
   // The repair overlay shows its progress while it runs.
   if (dataVersion >= 1) {
-    const config = account?.storageConfig;
-    const remoteUrl = config?.activeRemote || config?.remotes?.[0];
+    // Never our server while it is held out, or with the flag off (review of a95a1ff0, 1).
+    const remoteUrl = repairSyncRemote(normalizeStoreConfig(account?.storageConfig), ourServerDeferred, flagOn);
     const previous = remoteUrl ? await readReconcileRecord().catch(() => undefined) : undefined;
     if (remoteUrl && previous && shouldResumeReconcile(previous)) {
       mark('storage reconcile resume start');
@@ -570,7 +1856,11 @@ export const initWallet = async (
     })
     .catch((err: unknown) => {
       console.error('[initWallet] deposit sweep failed:', err);
-      sendSyncStatus({ status: 'sweep-failed', error: err instanceof Error ? err.message : String(err) });
+      sendSyncStatus({
+        status: 'sweep-failed',
+        error: err instanceof Error ? err.message : String(err),
+        detail: `deposit sweep: ${syncErrorDetail(err)}`,
+      });
     });
 
   // Deposit derivation for one of our addresses: the address manager's window first, then a wider scan (an
@@ -610,14 +1900,139 @@ export const initWallet = async (
     return { address, derivationPrefix: hit.derivationPrefix, derivationSuffix: hit.derivationSuffix };
   };
 
+  // What the device store holds for an outpoint, spent or not (services/heldOutpoints.ts). Read straight from the active
+  // provider, never through the manager's locks (as localRawTx). The remote store active: none (arriving counts as before).
+  const deviceReads: DeviceReads = async () => {
+    if (!storage.isActiveStorageProvider()) return undefined;
+    const { userId } = await storage.getAuth();
+    if (typeof userId !== 'number') return undefined;
+    return { store: storage.getActive() as unknown as HeldStore, userId };
+  };
+  // Owner, 5 Nov 2026 ($3.42 for $2.42): the sweep had spent the payment, listOutputs no longer listed it, the indexer
+  // still did, and it counted as arriving on top of the sweep's change. The guard and the balance ask storage itself.
+  const accountedFor = accountedVia(deviceReads);
+  /** What the device store holds for each outpoint; undefined with the remote store active (no device store to ask). */
+  const deviceStates = async (outpoints: string[]): Promise<Map<string, OutpointState> | undefined> => {
+    const r = await deviceReads();
+    return r ? outpointStates(r.store, r.userId, outpoints) : undefined;
+  };
+  // No device store: every outpoint reads as held, so the watcher takes nothing in (it never runs then anyway).
+  const statesOf = async (outpoints: string[]): Promise<Map<string, OutpointState>> =>
+    (await deviceStates(outpoints)) ?? new Map(outpoints.map((o) => [normOutpoint(o), 'stored' as OutpointState]));
+  /** Of these txids, the ones storage holds (our own spends). No device store: all, so nothing asks for a pull. */
+  const heldTxids = async (txids: string[]) => {
+    const r = await deviceReads();
+    return r ? knownTxids(r.store, r.userId, txids) : new Set(txids);
+  };
+  // Spent already, mempool included? The owner stream lists a spend only once it is mined, so a payment the other copy
+  // of this wallet swept seconds ago still looks unspent there (review 20, H1 and M2; services/spendCheck.ts). The 1sat
+  // spend index first (batched, 429 back-off), WhatsOnChain second (paced app-wide, services/wocLimiter.ts).
+  const txoSpends = (syncContext.services as unknown as { txo?: { getSpends?: (o: string[]) => Promise<unknown[]> } })
+    .txo;
+  const spendIndex = txoSpends?.getSpends
+    ? (b: string[]) => txoSpends.getSpends!(b) as Promise<(string | null | undefined)[]>
+    : undefined;
+  // coinPreflight's hardened lookup, its request aborted after 3 s (review 20 re-check, N1: a bare fetch that never
+  // answered stalled the watcher, the guard and the address sync's coin queue).
+  const wocSpender = wocSpendLookup(3_000);
+  /** The receive guard and the watcher: few outputs, both sources each. */
+  const spendsAll = makeSpendCheck({ index: spendIndex, woc: wocSpender, wocFor: 'all' });
+  /**
+   * The address sync, which may take in hundreds of coins at a restore: one batched lookup for all of them first, kept
+   * two minutes (N3); WhatsOnChain only where the index can't tell. What it takes in is re-checked (takenRecheck below).
+   */
+  const spendsSync = makeSpendCheck({ index: spendIndex, woc: wocSpender, wocFor: 'unanswered', cacheMs: 120_000 });
+  // Another copy of this wallet spent one of our receive outputs: a device-sync pull, throttled (services/receiveWatch.ts);
+  // then a guard run, so a payment whose spender's change now waits here for admission shows meanwhile (M5).
+  let guardSoon: () => void = () => undefined;
+  const askPull = createPullTrigger({
+    pull: () => deviceSync.syncNow().then(() => guardSoon()),
+    log: (...a) => console.warn(...a),
+  });
+  /**
+   * Mark a coin another copy of this wallet spent as spent here: spendability only goes down, on this device's store
+   * only, and the automatic coin check re-checks it (its cleared list) and puts it back if both sources later call it
+   * unspent (services/autoCoinResync.ts). Review 20 re-check, H1.
+   */
+  const markSpentHere = async (outpoint: string, spender: string): Promise<number> => {
+    if (!storage.isActiveStorageProvider()) return 0;
+    const { userId } = await storage.getAuth();
+    const [txid, vout] = normOutpoint(outpoint).split('.');
+    const n = await storage.runAsStorageProvider(async (sp) => {
+      const by = (await sp.findTransactions({ partial: { userId, txid: spender }, noRawTx: true }))[0];
+      let changed = 0;
+      for (const o of await sp.findOutputs({
+        partial: { userId, txid, vout: Number(vout), spendable: true },
+        noScript: true,
+      }))
+        changed += await sp.updateOutput(o.outputId, {
+          spendable: false,
+          ...(by ? { spentBy: by.transactionId } : {}),
+        });
+      return changed;
+    });
+    if (n)
+      await recordAutoCleared(
+        { get: (k) => chrome.storage.local.get(k), set: (items) => chrome.storage.local.set(items) },
+        account?.pubKeys?.identityPubKey ?? '',
+        { [`${txid}_${vout}`]: spender },
+      );
+    return n;
+  };
+  /** Put back a coin the re-check marked whose spender was dropped: only a row still as the mark left it. */
+  const markUnspentHere = async (outpoint: string, spender: string): Promise<number> => {
+    if (!storage.isActiveStorageProvider()) return 0;
+    const { userId } = await storage.getAuth();
+    const [txid, vout] = normOutpoint(outpoint).split('.');
+    return storage.runAsStorageProvider(async (sp) => {
+      const by = (await sp.findTransactions({ partial: { userId, txid: spender }, noRawTx: true }))[0];
+      let changed = 0;
+      for (const o of await sp.findOutputs({
+        partial: { userId, txid, vout: Number(vout), spendable: false },
+        noScript: true,
+      }))
+        if (o.spentBy == null || (by && o.spentBy === by.transactionId))
+          changed += await sp.updateOutput(o.outputId, { spendable: true, spentBy: undefined });
+      return changed;
+    });
+  };
+  // The automatic coin check's rule, not a new one (review 20, second re-check, Q1): the index first, in batches;
+  // WhatsOnChain (3 s, then "can't tell") only to confirm a spender the index names; never our own unfinished actions.
+  const recheck = createTakenRecheck({
+    index: spendIndex ?? (async () => Promise.reject(new Error('no spend index'))),
+    woc: (op) => wocSpentStatus(op, AbortSignal.timeout(3_000)),
+    ownPendingTxids: async () => {
+      const r = await deviceReads();
+      return r ? ownPendingTxids(r.store, r.userId) : new Set<string>();
+    },
+    heldTxids: (t) => heldTxids(t),
+    markSpent: markSpentHere,
+    markUnspent: markUnspentHere,
+    askPull: (sp) => askPull(sp),
+    log: (...a) => console.warn(...a),
+  });
+  const pullForForeign = async (spenders: string[] | undefined) => {
+    if (!spenders?.length) return;
+    const ours = await heldTxids(spenders).catch(() => new Set(spenders));
+    const foreign = spenders.filter((t) => !ours.has(t));
+    if (foreign.length) askPull(foreign);
+  };
+  // One internalize at a time across the address sync, the receive guard and the receive watcher; each checks "already
+  // in?" inside it, so a payment two of them find in the same seconds is taken in once (services/internalizeLock.ts).
+  const internalizeLock = createInternalizeLock();
+
   // The address the Receive screen shows must always count (services/receiveGuard.ts; owner, 10 Oct 2026:
   // $5 at the $vexvoid receive address never showed). Runs after every address sync, clean or not.
   const receiveGuardOnce = async () => {
+    // When this run's look at the indexer began: a stale result never wipes what the watcher added since (review 20, L2).
+    const since = Date.now();
     // Never between the steps of a connected site's multi-step action (services/dappChain.ts).
     if (chainActive()) {
       console.log('[receiveGuard] a site action is in progress; check deferred');
       return;
     }
+    // Coins taken in on an "unspent" that may have been the index lagging: asked about again (H1). Not waited for.
+    void recheck.run().catch(() => undefined);
     const shown = chromeStorageService.getCurrentAccountObject().account?.primaryAddress;
     const addresses = [...(shown ? [shown] : []), ...syncContext.addressManager.getAddresses()];
     const walletOutpoints = async () => {
@@ -641,9 +2056,13 @@ export const initWallet = async (
       ownerSync: (a) => syncContext.services.owner.sync(a),
       outputSats,
       walletOutpoints,
+      accountedFor,
+      spends: spendsAll,
+      waitingSpenders: waitingVia(deviceReads),
     });
+    void pullForForeign(first.spenders);
     if (!first.satoshis) {
-      setArriving(0);
+      setArriving([], since);
       return;
     }
     console.warn(
@@ -664,30 +2083,42 @@ export const initWallet = async (
         counterparty: 'self',
       });
     }
-    for (const txid of first.txids) {
-      // A txid that storage can't take (e.g. its action is marked failed) is not retried on every sync.
-      if (!internalizeBackoff.due(txid)) continue;
-      try {
-        const beef = await syncContext.services.beef.getBeef(txid);
-        const r = await internalizeBeef({
-          beef,
+    // Each missing transaction, directly (services/guardIntake.ts): not what the device store already holds (L3), and as
+    // before with the remote store active (M1); under the shared internalize lock, re-checked inside it.
+    for (const r of await guardIntake(first.outputs, {
+      states: deviceStates,
+      getBeef: async (txid) => syncContext.services.beef.getBeef(txid),
+      internalize: (beef) =>
+        internalizeBeef({
+          beef: Uint8Array.from(beef),
           addressDerivations: derivations as Parameters<typeof internalizeBeef>[0]['addressDerivations'],
           wallet: adminWallet,
           services: syncContext.services,
           chain,
+        }),
+      lock: internalizeLock,
+      backoff: internalizeBackoff,
+      // What the guard takes in is re-checked too (review 20, second re-check, R3).
+      onInternalized: (ops) => recheck.add(ops),
+    })) {
+      if (r.outcome === 'internalized') console.log(`[receiveGuard] internalized ${r.txid}`);
+      else if (r.outcome === 'no-match') console.warn(`[receiveGuard] ${r.txid}: no output matched our derivations`);
+      else if (r.outcome === 'held')
+        console.warn(
+          `[receiveGuard] ${r.txid}: held in storage but not counted (waiting on admission?); not rewritten`,
+        );
+      else if (r.outcome === 'held-failed')
+        // Not a sync failure (report #385): held as failed here and not mined yet; its value still shows as arriving.
+        console.warn(`[receiveGuard] ${r.txid}: ${r.error instanceof Error ? r.error.message : String(r.error)}`);
+      else if (r.outcome === 'failed') {
+        const err = r.error;
+        console.error(`[receiveGuard] internalize ${r.txid} failed:`, err);
+        sendSyncStatus({
+          status: 'receive-failed',
+          txid: r.txid,
+          error: err instanceof Error ? err.message : String(err),
+          detail: `receive guard ${r.txid}: ${syncErrorDetail(err)}`,
         });
-        // internalizeBeef resolves with internalized: 0 when no output matched a derivation: not a success.
-        if (r.internalized) {
-          internalizeBackoff.clear(txid);
-          console.log(`[receiveGuard] internalized ${txid} (${r.internalized} output(s))`);
-        } else {
-          internalizeBackoff.fail(txid, 'no output matched');
-          console.warn(`[receiveGuard] ${txid}: no output matched our derivations`);
-        }
-      } catch (err) {
-        const wait = internalizeBackoff.fail(txid, err);
-        console.error(`[receiveGuard] internalize ${txid} failed (next try in ${Math.round(wait / 60000)} min):`, err);
-        sendSyncStatus({ status: 'receive-failed', txid, error: err instanceof Error ? err.message : String(err) });
       }
     }
     await sweepDeposit
@@ -697,6 +2128,9 @@ export const initWallet = async (
       ownerSync: (a) => syncContext.services.owner.sync(a),
       outputSats,
       walletOutpoints,
+      accountedFor,
+      spends: spendsAll,
+      waitingSpenders: waitingVia(deviceReads),
     });
     // Still missing after a direct internalize: storage won't take this txid (services/receiveRescue.ts). Spend
     // each stuck output back to the same address in a fresh transaction and credit that one instead.
@@ -737,13 +2171,15 @@ export const initWallet = async (
               protocolID: ONESAT_PROTOCOL as WalletProtocol,
               counterparty: 'self',
             });
-          const r = await internalizeBeef({
-            beef: Uint8Array.from(beef),
-            addressDerivations: map as Parameters<typeof internalizeBeef>[0]['addressDerivations'],
-            wallet: adminWallet,
-            services: syncContext.services,
-            chain,
-          });
+          const r = await internalizeLock(() =>
+            internalizeBeef({
+              beef: Uint8Array.from(beef),
+              addressDerivations: map as Parameters<typeof internalizeBeef>[0]['addressDerivations'],
+              wallet: adminWallet,
+              services: syncContext.services,
+              chain,
+            }),
+          );
           return r.internalized;
         },
         protocolID: ONESAT_PROTOCOL as WalletProtocol,
@@ -764,17 +2200,47 @@ export const initWallet = async (
           ownerSync: (a) => syncContext.services.owner.sync(a),
           outputSats,
           walletOutpoints,
+          accountedFor,
+          spends: spendsAll,
+          waitingSpenders: waitingVia(deviceReads),
         });
       }
     }
-    // Whatever is still missing counts as arriving, so the balance never shows $0 for it.
-    setArriving(final.satoshis);
-    if (final.satoshis) sendSyncStatus({ status: 'arriving', satoshis: final.satoshis });
+    // Whatever is still missing counts as arriving, so the balance never shows $0 for it. Each balance read checks these
+    // outpoints against storage again (services/receiveGuard.ts arrivingNow).
+    // Money only: a 1-sat ordinal / marker still missing is never shown as BSV arriving (receiveGuard.ts isCoinSats).
+    const stillArriving = arrivingCoins(final.outputs);
+    setArriving(stillArriving.outputs, since);
+    if (stillArriving.satoshis) sendSyncStatus({ status: 'arriving', satoshis: stillArriving.satoshis });
   };
   // One receive-guard run at a time: overlapping runs each internalized and swept the same outputs.
   const receiveGuardFlight = singleFlight(receiveGuardOnce);
   const runReceiveGuard = () => receiveGuardFlight.run();
-  const guard = () => runReceiveGuard().catch((err) => console.error('[receiveGuard] failed:', err));
+  const guard = () =>
+    runReceiveGuard()
+      .catch((err) => console.error('[receiveGuard] failed:', err))
+      .then(() => deliverFailedNotices())
+      .catch((err: unknown) => console.warn('[failedRow] notices:', err));
+  guardSoon = () => void guard();
+
+  // Transactions the address sync keeps aside as held as failed, per account, across restarts (services/prioritySync.ts).
+  const HELD_FAILED_KEY = `bwxHeldFailed:${keys.identityAddress}`;
+  const readHeld = async (): Promise<string[]> => {
+    const v = (await chrome.storage.local.get(HELD_FAILED_KEY).catch(() => undefined))?.[HELD_FAILED_KEY];
+    return Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string' && /^[0-9a-f]{64}$/i.test(t)) : [];
+  };
+  const writeHeld = (list: string[]) => chrome.storage.local.set({ [HELD_FAILED_KEY]: list }).catch(() => undefined);
+  const heldFailedList = {
+    list: readHeld,
+    add: async (txid: string) => {
+      const l = await readHeld();
+      if (!l.includes(txid)) await writeHeld([...l, txid]);
+    },
+    remove: async (txid: string) => {
+      const l = await readHeld();
+      if (l.includes(txid)) await writeHeld(l.filter((t) => t !== txid));
+    },
+  };
 
   // One address sync at a time, shared by the startup run, the background alarm and the refresh button
   // (services/addressResync.ts). A quiet run (the alarm) shows no spinner; its 'complete' still refreshes the balance.
@@ -786,15 +2252,73 @@ export const initWallet = async (
       console.log('[initWallet] Starting address sync...');
       sendSyncStatus({ status: 'start', addressCount: scanPlan.count });
     }
-    await syncAddresses
-      .execute(actionCtx, {
+    // Coins first, then names/ordinals in the background, each part with its own progress and failures
+    // (services/prioritySync.ts; owner, 25 Oct 2026: a big restored wallet's balance crept up for minutes).
+    // A transaction WebKit aborted (the app suspended, 7 Nov 2026) runs once more before the banner says so
+    // (services/idbAbortRetry.ts).
+    await retryOnceOnIdbAbort(() =>
+      runPrioritySync(actionCtx, {
         count: scanPlan.count,
-        onProgress: (progress) => {
-          if (!quiet) sendSyncStatus({ status: 'progress', ...progress });
+        lock: internalizeLock,
+        // A coin another copy of this wallet already swept is not taken in (review 20, H1); fails open when unclear.
+        spends: spendsSync,
+        knownTxids: heldTxids,
+        foreignSpend: (spenders) => void askPull(spenders),
+        onTaken: (ops) => recheck.add(ops),
+        // Held as failed (not mined yet, or a conflict): kept aside, tried again once its back-off is over, and never
+        // counted as a failure, so the address cursor moves on (review of fix/385, 4).
+        held: heldFailedList,
+        heldDue: (txid) => internalizeBackoff.due(txid),
+        heldFailed: (txid, err) => void internalizeBackoff.fail(txid, err),
+        onProgress: (p) => {
+          if (!quiet)
+            sendSyncStatus({
+              status: 'progress',
+              pending: Math.max(0, p.total - p.done),
+              done: p.done,
+              failed: p.failed,
+              part: p.part,
+              total: p.total,
+              message: p.message,
+            });
         },
-      })
+        onCoinsReady: (r) => {
+          // The balance is complete now: let the Wallet tab read it while names keep loading.
+          sendSyncStatus({ status: 'coins-ready', ...r });
+          sweepDeposit
+            .execute(actionCtx, {})
+            .catch((err: unknown) => console.error('[initWallet] deposit sweep failed:', err));
+        },
+      }),
+    )
       .then(async (result) => {
+        await sweepDeposit
+          .execute(actionCtx, {})
+          .catch((err: unknown) => console.error('[initWallet] deposit sweep failed:', err));
+        // Everything at the legacy addresses joins the wallet (NFTs, names, tokens, BSV; nothing is moved here).
+        // Before 'complete' so the list refresh it triggers sees them.
+        let legacyAdded = 0;
+        const legacy = [
+          ...(ordKey && legacyOrdAddress ? [{ kind: 'ord' as const, address: legacyOrdAddress }] : []),
+          ...(payKey && legacyPayAddress ? [{ kind: 'pay' as const, address: legacyPayAddress }] : []),
+        ];
+        for (const { kind, address } of legacy) {
+          await syncLegacyOrd({ wallet: adminWallet, services: syncContext.services, chain, address, kind })
+            .then((r) => {
+              legacyAdded += r.added;
+              if (r.added) console.log(`[initWallet] legacy ${kind} address:`, r);
+            })
+            .catch((err) => console.warn(`[initWallet] legacy ${kind} sync failed:`, err));
+        }
+        // Plain BSV taken in sits in the deposit basket (already in the balance): move it into funding now, as
+        // for any deposit, so it is spendable without waiting for the next unlock.
+        if (legacyAdded) {
+          await sweepDeposit
+            .execute(actionCtx, {})
+            .catch((err: unknown) => console.error('[initWallet] deposit sweep failed:', err));
+        }
         sendSyncStatus({ status: 'complete', ...result });
+        void deliverFailedNotices().catch((err: unknown) => console.warn('[failedRow] notices:', err));
         // Only a clean run counts as having read the new addresses' history; a failed one keeps the rescan pending.
         if (result.failed === 0) persistScanThrough();
         console.log('[initWallet] Address sync complete:', result);
@@ -816,7 +2340,7 @@ export const initWallet = async (
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
-        sendSyncStatus({ status: 'error', message });
+        sendSyncStatus({ status: 'error', message, detail: `address sync: ${syncErrorDetail(error)}` });
         console.error('[initWallet] Address sync failed:', error);
         void guard();
         recoverTokens().catch((err) => console.error('[initWallet] token recovery failed:', err));
@@ -826,23 +2350,300 @@ export const initWallet = async (
     if (!addressSync.busy()) quietRun = options?.quiet ?? false;
     return addressSync.run();
   };
-  void resyncAddresses();
+  // Closed (locked, account switched) before the gate opened: the held-back syncs never start on a closed wallet.
+  let walletClosed = false;
+  const syncsMayStart = (options?.startSyncsAfter?.() ?? Promise.resolve()).then(() => {
+    if (walletClosed) throw new Error('wallet closed before its syncs started');
+  });
+  void syncsMayStart.then(
+    () => resyncAddresses(),
+    () => undefined,
+  );
+  // Bring in what the owner's other devices did since this one last looked (services/deviceSync.ts).
+  void syncsMayStart.then(
+    () => deviceSync.syncNow(),
+    () => undefined,
+  );
+
+  // Instant receive (services/receiveWatch.ts; owner, 5 Nov 2026: the iPhone showed neither $1 after 20 minutes in front).
+  // The address sync's own coin intake, made on first use (it derives the keys), recording in its processed-tx store.
+  let watchKit:
+    | Promise<{ intake: CoinIntake; store: ProcessedTxStoreIdb; classified: ProcessedTxStoreIdb; hashes: Set<string> }>
+    | undefined;
+  const watchIntake = () =>
+    (watchKit ??= (async () => {
+      const keys = await deriveSyncKeys(actionCtx.wallet, scanPlan.count);
+      const store = new ProcessedTxStoreIdb(keys.identityKey);
+      // The address sync's own store of transactions known to pay us only 1-sat items (names, tokens): never downloaded.
+      const classified = new ProcessedTxStoreIdb(`${keys.identityKey}:classified-1sat`);
+      const intake = makeCoinIntake({
+        wallet: actionCtx.wallet,
+        keyByHash: keys.keyByHash,
+        processed: store,
+        lock: internalizeLock,
+        spends: spendsAll,
+        knownTxids: heldTxids,
+        foreignSpend: (spenders) => void askPull(spenders),
+        unknownSpend: 'skip',
+        onTaken: (ops) => recheck.add(ops),
+      });
+      return { intake, store, classified, hashes: keys.hashes };
+    })().catch((e: unknown) => {
+      watchKit = undefined;
+      throw e;
+    }));
+  /** Raw transactions classified per look (each a payment's few hundred bytes, or an untagged mint's more). */
+  const RAW_PER_LOOK = 6;
+  const ownerBase = (syncContext.services.owner as unknown as { baseUrl?: string }).baseUrl;
+  const watchStream = ownerBase ? ownerSyncReader(ownerBase) : undefined;
+  let tip = { height: 0, at: 0 };
+  // Held back with the other syncs while a site waits for its sheet (startSyncsAfter, services/sheetFirst.ts).
+  let syncsOpen = false;
+  void syncsMayStart.then(
+    () => void (syncsOpen = true),
+    () => undefined,
+  );
+  const receiveWatchAddresses = () => {
+    const shown = chromeStorageService.getCurrentAccountObject().account?.primaryAddress;
+    return [...(shown ? [shown] : []), ...syncContext.addressManager.getAddresses()];
+  };
+  const receiveWatch = createReceiveWatch({
+    // This device's store only, never between a site's steps (as the receive guard), never before the syncs may start.
+    active: () => syncsOpen && !walletClosed && storage.isActiveStorageProvider() && !chainActive(),
+    addresses: () => receiveWatchAddresses(),
+    // The tip, at most once a minute; the watcher gives this a deadline (review 20, M3).
+    from: async () => {
+      if (Date.now() - tip.at > 60_000)
+        await baseWallet
+          .getHeight({})
+          .then(({ height }) => void (tip = { height, at: Date.now() }))
+          .catch(() => undefined);
+      return watchFrom(tip.height, Date.now());
+    },
+    // Read with an AbortSignal, so a look that runs out of time closes its request (M3).
+    stream: (a, from, signal) =>
+      watchStream ? watchStream(a, from, signal) : syncContext.services.owner.sync(a, from),
+    states: statesOf,
+    knownTxids: heldTxids,
+    processed: async (txid) => (await watchIntake()).store.has(txid),
+    // Payments first, names never downloaded (review 20, M4): the address sync's classified store; then the indexer's
+    // tags, one call for every candidate (kept for this run only: the watcher sees only the receive outputs, not the
+    // whole transaction); then the raw transaction, a few per look, against every key the address sync scans and the
+    // receive addresses (a verdict "pays us no coin" is then the address sync's own, and is kept in its store).
+    classify: async (txids, byTxid) => {
+      const kit = await watchIntake();
+      const out = new Map<string, TxClass>();
+      const rest: string[] = [];
+      for (const t of txids) {
+        if (await kit.classified.has(t).catch(() => false)) out.set(t, 'not-coin');
+        else rest.push(t);
+      }
+      const ops = rest.flatMap((t) => byTxid.get(t) ?? []);
+      if (ops.length) {
+        const rows = await syncContext.services.txo.getBatch(ops, { tags: ['*'] }).catch(() => undefined as unknown);
+        if (Array.isArray(rows) && rows.length === ops.length) {
+          let i = 0;
+          for (const t of rest) {
+            const n = (byTxid.get(t) ?? []).length;
+            if (allOneSat(rows.slice(i, i + n) as Parameters<typeof allOneSat>[0])) out.set(t, 'not-coin');
+            i += n;
+          }
+        }
+      }
+      const hashes = new Set([...kit.hashes, ...receiveWatchAddresses().map(pkhHex)]);
+      let raw = 0;
+      for (const t of rest) {
+        if (out.has(t)) continue;
+        if (raw++ >= RAW_PER_LOOK) {
+          out.set(t, 'later');
+          continue;
+        }
+        try {
+          if (outputsPaying(await syncContext.services.beef.getRawTx(t), hashes).some((v) => v > 1)) out.set(t, 'coin');
+          else {
+            out.set(t, 'not-coin');
+            await kit.classified.add(t).catch(() => undefined);
+          }
+        } catch {
+          out.set(t, 'later');
+        }
+      }
+      return out;
+    },
+    spends: spendsAll,
+    askPull,
+    recheck: () => recheck.run(),
+    backoff: internalizeBackoff,
+    fetchBeef: async (txid) => {
+      const beef = await syncContext.services.beef.getBeef(txid);
+      if (!beef) throw new Error(`Failed to load BEEF for ${txid}`);
+      return Array.from(beef);
+    },
+    intake: async () => (await watchIntake()).intake,
+    changed: (found) => sendSyncStatus({ status: 'coins-ready', found, failed: 0 }),
+    // warn: the iPhone's worker relays warn and error only (review 20, L10).
+    log: (...a) => console.warn(...a),
+  });
 
   // Sync incoming paymail payments from the message box (fire-and-forget)
-  syncMessages
-    .execute(actionCtx, { messageboxUrl: MESSAGEBOX_URL })
+  void syncsMayStart
+    .then(() => syncMessages.execute(actionCtx, { messageboxUrl: MESSAGEBOX_URL }))
     .then((result) => {
       if (result.processed > 0 || result.failed > 0) {
         console.log('[initWallet] Message box sync complete:', result);
       }
     })
     .catch((error: unknown) => {
+      if (walletClosed) return;
       console.error('[initWallet] Message box sync failed:', error);
     });
 
   // Create close function
+  /**
+   * Which of another device's unconfirmed payments the user's list shows (the network has no copy), each answer reused
+   * for a few minutes and a few asked per read; one the network has is marked seen here, so Send now may re-send it
+   * later if it drops (round 6, d and e).
+   */
+  const unsentVisibility = createUnsentVisibility({
+    knownOnChain: (txid) => knownOnChain(txid),
+    onSeen: (txid) => releaseMarks.markSeen(txid),
+  });
+  /** The queued-send review and the by-hand send/cancel share these (services/stuckSends.ts). */
+  const stuckDeps: Parameters<typeof releaseStuckSends>[0] & { listQueued: () => Promise<QueuedSend[]> } = {
+    listQueued: () =>
+      storage.runAsStorageProvider((sp) =>
+        listQueuedSends(sp as unknown as QueueStore, releaseMarks.released, ownsOutput as never, {
+          heldHere: releaseMarks.heldHere,
+          seen: releaseMarks.seen,
+        }),
+      ),
+    knownOnChain: (txid) => knownOnChain(txid),
+    cancel: (q) =>
+      storage.runAsStorageProvider(async (sp) => {
+        for (const req of await sp.findProvenTxReqs({ partial: { txid: q.txid } }))
+          await sp.updateProvenTxReq(req.provenTxReqId, { status: 'invalid' });
+        await sp.updateTransactionStatus('failed', q.transactionId);
+      }),
+    available: () => storage.isActiveStorageProvider(),
+  };
+
+  const recoverTxidImpl = (txid: string, progress?: (step: string) => void) =>
+    recoverPaymentByTxid(
+      txid,
+      makeTxidRecoverDeps({
+        progress,
+        storage,
+        wallet: baseWallet as never,
+        services: toolboxServices as never,
+        // A payment whose coins another live payment of this wallet spent: settled by the sync's repair (#385 review).
+        settleContested: unfailRepair,
+        legacyAddresses: (() => {
+          const a = chromeStorageService.getCurrentAccountObject().account?.addresses;
+          return a
+            ? [
+                { label: 'identity', address: a.identityAddress },
+                { label: 'legacy BSV', address: a.bsvAddress },
+                { label: 'legacy ordinals', address: a.ordAddress },
+              ].filter((x) => !!x.address)
+            : [];
+        })(),
+      }),
+    ).then((r) => {
+      if (r.result === 'restored') internalizeBackoff.clear(r.txid);
+      return r;
+    });
+  // A payment this device holds as failed that the backup says went through and the chain has: repaired the way
+  // Settings › Find mined payments repairs it, never by taking the backup's word (services/inboundSync.ts).
+  stopBackupCheck.verifier.recover = async (txid) => {
+    const r = await recoverTxidImpl(txid);
+    if (r.result === 'restored') return 'restored';
+    return r.result === 'not-mined' || r.result === 'error' ? 'wait' : 'done';
+  };
+
+  // Settings › Troubleshooting › Recover change from my 12 words (services/seedChange.ts).
+  const recoverSeedChangeImpl = (progress?: (step: string) => void, options?: { fresh?: boolean }) =>
+    recoverSeedChange(
+      makeSeedChangeDeps({
+        progress,
+        fresh: options?.fresh,
+        storage,
+        wallet: baseWallet as never,
+        services: toolboxServices as never,
+        // Addresses the seed makes: identity, legacy pay and ordinals, and the deposit addresses handed out.
+        seedAddresses: () => {
+          const a = chromeStorageService.getCurrentAccountObject().account?.addresses;
+          return [
+            a?.identityAddress,
+            a?.bsvAddress,
+            a?.ordAddress,
+            ...syncContext.addressManager.getAddresses(),
+          ].filter((x): x is string => !!x);
+        },
+        kv: seedChangeKV(baseWallet.keyDeriver.identityKey),
+      }),
+    ).then((r) => {
+      console.log('[seedChange]', r);
+      return r;
+    });
+
+  // Settings › Storage › Find missing coins (services/findMissingCoins.ts).
+  const missingCoins = () =>
+    makeMissingCoinsDeps({
+      storage,
+      identityKey: baseWallet.keyDeriver.identityKey,
+      services: toolboxServices as never,
+      // The toolbox's own repair for a record the active store holds: proven-tx request -> 'unfail', TaskUnFail.
+      unfail: storage.isActiveStorageProvider()
+        ? async (txids) => {
+            const d = makeRecoverDeps({
+              storage,
+              wallet: baseWallet,
+              services: toolboxServices,
+              monitor: walletMonitor,
+            });
+            const q = await d.queueUnfail(txids);
+            const n = typeof q === 'number' ? q : q.queued;
+            if (n) console.log(`[bwx-recover] ${(await d.runUnFail()).trim() || 'UnFail done'}`);
+            return n;
+          }
+        : undefined,
+      recoverTxid: (txid) => recoverTxidImpl(txid),
+    });
+
   const close = async () => {
+    const c0 = Date.now();
+    lastCloseSteps.length = 0;
+    const step = (name: string) => void lastCloseSteps.push(`${Date.now() - c0}ms ${name}`);
+    step('start');
+    walletClosed = true;
+    admitClosed = true;
+    spendableFirst.stop();
+    clearInterval(stalePullTimer);
+    writeAhead?.stop();
+    clearRestoreMark(); // another account's wallet never inherits this one's restore backlog
+    unregisterPullHealth();
+    receiveWatch.stop();
+    // The receive watch's processed-tx stores close with the wallet, capped so a stuck one never holds the close
+    // (an account-switch reload waits on this; mobile/account/closeForReload.ts).
+    const watchStoresClosed = settleWithin(
+      () =>
+        watchKit?.then(async (k) => {
+          await k.store.close();
+          await k.classified.close();
+        }),
+      WATCH_STORES_CLOSE_CAP_MS,
+    );
+    keepActive?.stop();
+    if (admitTimer) clearTimeout(admitTimer);
+    admitTimer = undefined;
+    if (moreTimer) clearTimeout(moreTimer);
+    moreTimer = undefined;
+    step('destroy: monitor tasks + wallet');
     await destroyWallet();
+    step('destroy done');
+    stopBackupCheck();
+    await watchStoresClosed;
+    step('watch stores closed');
   };
 
   return {
@@ -852,7 +2653,9 @@ export const initWallet = async (
     storage,
     remoteStorage,
     permissionStore,
-    setActiveStorage,
+    envelopes,
+    // Settings › Storage, Restore from backup and the move to this device: no pending heal undoes them (review 19, F3).
+    setActiveStorage: switchActiveAs(keepActive, setActiveStorage),
     addRemote,
     recoverTokens,
     fixStaleToken,
@@ -863,6 +2666,98 @@ export const initWallet = async (
     addressSyncBusy: addressSync.busy,
     sweepDeposits: () => sweepDeposit.execute(actionCtx, {}),
     creditArriving: () => runReceiveGuard(),
+    balanceSplit: () => balanceSplit(baseWallet, { accountedFor, spenderCarries: carriesVia(deviceReads) }),
+    balanceTruth: async () => {
+      const now = Date.now();
+      const r = await deviceReads().catch(() => undefined);
+      const store = r?.store as unknown as TruthStore | undefined;
+      // What the headline already counts as arriving (receive guard): never counted again in either line.
+      const arriving = arrivingOutputs();
+      const arrivingOutpoints = arriving.map((o) => o.outpoint);
+      // Each part on its own: one that can't be read shows nothing, never hides the others.
+      const held = store && r ? await heldPayments(store, r.userId, now, arrivingOutpoints).catch(() => []) : [];
+      let arrivingSats = 0;
+      const device = deviceStore();
+      if (store && r && device) {
+        try {
+          const { identityKey } = await storage.getAuth();
+          const entries = await pendingAdmissions(device, identityKey);
+          arrivingSats = await arrivingFromAdmissions(store, r.userId, entries, {
+            outpoints: arrivingOutpoints,
+            spenders: arriving.map((o) => o.spender),
+          });
+        } catch {
+          arrivingSats = 0;
+        }
+      }
+      const key = DEVICE_SYNC_KEY(keys.identityAddress);
+      const got: Record<string, unknown> = await chrome.storage.local.get(key).catch(() => ({}));
+      const sync = (got[key] ?? null) as DeviceSyncHealth | null;
+      return {
+        held,
+        arrivingSats,
+        syncApplies: storage.isActiveStorageProvider() && (configuredBackups?.length ?? 0) > 0,
+        sync,
+        changeUnbacked: writeAhead?.count() ?? 0,
+        // Only while an instant restore runs (flag on): the card's one calm line instead of "Arriving…".
+        ...(spendableFirst.loading() ? { snapshot: true } : {}),
+        // Our server's first fill didn't finish (flag on): "Backup incomplete, will retry" until a try lands.
+        ...(spendableFirst.ourBackup().incomplete ? { ourBackupIncomplete: true } : {}),
+        // Held out for its one-time repair: how far the whole fill has got, on the same line.
+        ...(spendableFirst.ourBackup().rebuilding
+          ? { ourBackupRebuildingRows: spendableFirst.ourBackup().rebuilding!.rows }
+          : {}),
+        // Failed again and again: the line says it couldn't be rebuilt (or completed) and when it tries next.
+        ...(spendableFirst.ourBackup().failing
+          ? { ourBackupFailedRetryAt: spendableFirst.ourBackup().retryAt ?? Date.now() }
+          : {}),
+      };
+    },
+    receiveWatch: {
+      foreground: (on) => {
+        receiveWatch.foreground(on);
+        // A wallet page in front (APP_FOREGROUND, every 30 s while visible): a pull when the last good one is 5 min old.
+        if (on && syncsOpen && !admitClosed) void deviceSync.pullIfStale(FOREGROUND_STALE_MS)?.catch(() => undefined);
+      },
+    },
+    syncDevices: () => deviceSync.syncNow(),
+    admitBackupRows,
+    spendableFirst: async (remoteUrl: string) => {
+      const r = await spendableFirst.spendableFirst(remoteUrl);
+      if (r.used) snapshotBackups = [remoteUrl];
+      return r;
+    },
+    snapshotLoading: spendableFirst.loading,
+    addOurBackup: spendableFirst.addOurBackup,
+    ensureOurBackup: spendableFirst.ensureOurBackup,
+    ourBackupHeldOut: spendableFirst.heldOut,
+    deviceStoreKey: ownSik,
+    ourBackupRetryAt: () => spendableFirst.ourBackup().retryAt,
+    backupState: () => {
+      const st = deviceSync.state();
+      return {
+        backupConfigured: (configuredBackups?.length ?? 0) > 0,
+        pendingPush: st.pendingPush || st.scheduled || st.running,
+        failures: st.failures,
+        lastPushOkAt: st.lastPushOkAt,
+        // A backup set aside after a failed merge, reconnecting on its back-off (review 19, F4).
+        paused: keepActive?.paused().paused ?? false,
+        storageBusy: (keepActive?.healing() ?? false) || st.running,
+        // The pulls: the last one that caught up, stuck, payments still waiting for coins (services/syncHealth.ts).
+        health: pullHealth.get(),
+      };
+    },
+    backupBeforeSend: () =>
+      backupBeforeSend({
+        deviceActive: () => storage.isActiveStorageProvider(),
+        // Fail closed (review of 8ee88600, 1): configured, not this session's. Our server held out for its repair with
+        // no other backup in the session: the payment waits, with an honest line, never "no backup".
+        backupConfigured: () => (configuredBackups?.length ?? 0) > 0,
+        // Another backup counts only when it is connected now (review of b936a98c, 6): a saved one that failed to
+        // connect at open (skipped, or the fallback above that opens without backups) can't take the push either.
+        heldOut: () => spendableFirst.heldOutRefusal((managed._backups?.length ?? 0) > 0),
+        pushNow: () => deviceSync.pushNow(),
+      }),
     recoverFailed: () =>
       runRecoverOnce(() =>
         recoverMinedFailedActions(
@@ -878,27 +2773,12 @@ export const initWallet = async (
         for (const txid of r.restored) internalizeBackoff.clear(txid);
         return r;
       }),
-    recoverTxid: (txid: string, progress?: (step: string) => void) =>
-      recoverPaymentByTxid(
-        txid,
-        makeTxidRecoverDeps({
-          progress,
-          storage,
-          wallet: baseWallet as never,
-          services: toolboxServices as never,
-          legacyAddresses: (() => {
-            const a = chromeStorageService.getCurrentAccountObject().account?.addresses;
-            return a
-              ? [
-                  { label: 'identity', address: a.identityAddress },
-                  { label: 'legacy BSV', address: a.bsvAddress },
-                  { label: 'legacy ordinals', address: a.ordAddress },
-                ].filter((x) => !!x.address)
-              : [];
-          })(),
-        }),
-      ).then((r) => {
-        if (r.result === 'restored') internalizeBackoff.clear(r.txid);
+    recoverTxid: recoverTxidImpl,
+    recoverSeedChange: recoverSeedChangeImpl,
+    findMissingCoins: () => scanMissingCoins(missingCoins().scan),
+    restoreMissingCoins: (coins: MissingCoin[]) =>
+      restoreMissingCoins(coins, missingCoins().restore).then((r) => {
+        for (const x of r.restored) internalizeBackoff.clear(x.txid);
         return r;
       }),
     reconcilePostage: (force?: boolean) =>
@@ -907,6 +2787,27 @@ export const initWallet = async (
           ...makePostageReconcileWiring({ storage, wallet: baseWallet as never, services: toolboxServices as never }),
           isMined: (txid) => wocIsMined(txid),
         },
+        { force },
+      ),
+    expireUnsent: (force?: boolean, expiryOpts: { storageBusy?: () => boolean } = {}) =>
+      runUnsentExpiry(
+        // One wiring for the app and the two-device simulation (services/unsentExpiryWiring.ts).
+        makeExpiryDeps({
+          wallet: baseWallet,
+          storage,
+          services: toolboxServices,
+          identityKey: baseWallet.keyDeriver.identityKey,
+          kv: storageKV(baseWallet.keyDeriver.identityKey),
+          recordCleared: (outpoint, spender) =>
+            recordAutoCleared(
+              { get: (k) => chrome.storage.local.get(k), set: (items) => chrome.storage.local.set(items) },
+              account?.pubKeys?.identityPubKey ?? '',
+              { [outpoint]: spender },
+            ),
+          recoverLate: (txid) => recoverTxidImpl(txid),
+          storageBusy: expiryOpts.storageBusy,
+          storePaid: THEME_STORE_PAID_ENABLED,
+        }),
         { force },
       ),
     sweepCandidates: () => {
@@ -933,44 +2834,88 @@ export const initWallet = async (
         fetchBeef: async (txid) => (await toolboxServices.getBeefForTxid(txid)).toBinary(),
       });
     },
-    knownOnChain: (txid) => knownOnChain(txid, (t) => toolboxServices.getRawTx(t)),
+    knownOnChain: (txid) => knownOnChain(txid),
+    repairNullTxids: async () => {
+      // Local store only: never edit the remote's rows from here.
+      if (!storage.isActiveStorageProvider()) return { txidFilled: 0, setAside: 0, aborted: 0, skipped: 0 };
+      const { userId } = await storage.getAuth();
+      return repairNullTxids({
+        spendableOutputs: () =>
+          storage.runAsStorageProvider(async (sp) =>
+            (await sp.findOutputs({ partial: { userId, spendable: true }, noScript: true })).map((o) => ({
+              outputId: o.outputId,
+              transactionId: o.transactionId,
+              txid: o.txid,
+              spendable: o.spendable,
+            })),
+          ),
+        transaction: (transactionId) =>
+          storage.runAsStorageProvider(async (sp) => {
+            const [t] = await sp.findTransactions({ partial: { transactionId }, noRawTx: true });
+            return t ? { transactionId, txid: t.txid, status: t.status, reference: t.reference } : undefined;
+          }),
+        pendingActions: () =>
+          storage.runAsStorageProvider(async (sp) =>
+            (
+              await sp.findTransactions({ partial: { userId }, status: ['unsigned', 'unprocessed'], noRawTx: true })
+            ).map((t) => ({
+              transactionId: t.transactionId,
+              txid: t.txid,
+              status: t.status,
+              reference: t.reference,
+              updated_at: t.updated_at,
+            })),
+          ),
+        updateOutput: async (id, patch) => {
+          await storage.runAsStorageProvider((sp) => sp.updateOutput(id, patch));
+        },
+        abortAction: async (reference) => {
+          await baseWallet.abortAction({ reference });
+        },
+        // StorageIdb keeps batch reservations in action_batch_outputs keyed by outputId (patched toolbox).
+        releaseReservation: (outputId) =>
+          storage.runAsStorageProvider(async (sp) => {
+            const idb = sp as unknown as {
+              toDbTrx?: (s: string[], m: string) => { objectStore: (n: string) => IdbStoreLike; done: Promise<void> };
+            };
+            if (!idb.toDbTrx) return false;
+            const tx = idb.toDbTrx(['action_batch_outputs'], 'readwrite');
+            const store = tx.objectStore('action_batch_outputs');
+            const held = (await store.get?.(outputId)) != null;
+            if (held) await store.delete?.(outputId);
+            await tx.done;
+            return held;
+          }),
+        knownOnChain: (txid) => knownOnChain(txid),
+        // A signed action is aborted only after repeated "not found" answers over 30+ minutes (review 4 Nov, F5).
+        missingLog: missingLogKV(baseWallet.keyDeriver.identityKey),
+        log: (m, d) => console.warn(m, d ?? ''),
+      });
+    },
     sendWaitingNow: async () => (walletMonitor ? await walletMonitor.runTask('SendWaiting') : ''),
     referenceBytes: (reference) =>
       storage.runAsStorageProvider(async (sp) => {
         const [t] = await sp.findTransactions({ partial: { reference } });
         return (t?.rawTx?.length ?? 0) + (t?.inputBEEF?.length ?? 0);
       }),
-    releaseStuckSends: () =>
-      releaseStuckSends({
-        listQueued: () =>
-          storage.runAsStorageProvider(async (sp) => {
-            const out: QueuedSend[] = [];
-            for (const t of await sp.findTransactions({
-              partial: { status: 'sending', isOutgoing: true },
-              noRawTx: true,
-            })) {
-              if (!t.txid) continue;
-              const [req] = await sp.findProvenTxReqs({ partial: { txid: t.txid } });
-              out.push({
-                transactionId: t.transactionId,
-                txid: t.txid,
-                createdAt: new Date(t.created_at).getTime(),
-                attempts: req?.attempts ?? 0,
-                description: t.description,
-                satoshis: t.satoshis,
-              });
-            }
-            return out;
-          }),
-        knownOnChain: (txid) => knownOnChain(txid, (t) => toolboxServices.getRawTx(t)),
-        cancel: (q) =>
-          storage.runAsStorageProvider(async (sp) => {
-            for (const req of await sp.findProvenTxReqs({ partial: { txid: q.txid } }))
-              await sp.updateProvenTxReq(req.provenTxReqId, { status: 'invalid' });
-            await sp.updateTransactionStatus('failed', q.transactionId);
-          }),
-        available: () => storage.isActiveStorageProvider(),
-      }),
+    releaseStuckSends: () => releaseStuckSends(stuckDeps),
+    listUnsent: async () => unsentVisibility(await stuckDeps.listQueued()),
+    resolveUnsent: (txid: string, how: 'send' | 'cancel', opts?: { confirmed?: boolean }) =>
+      resolveUnsent(
+        {
+          ...stuckDeps,
+          sendWaiting: async () => (walletMonitor ? await walletMonitor.runTask('SendWaiting') : ''),
+          // A held payment (restored from a backup as 'nosend') goes out only on the user's own "Send now", only while
+          // spending is not paused, through the guarded wallet (task 54 review, round 2).
+          // The release mark is made by the wallet's own createAction (services/releaseMarks.ts markReleases), only
+          // once resolveUnsent has the user's confirmation.
+          sendWith: sendHeld(baseWallet as never),
+          assertSpending: () => assertNotPaused('spending'),
+        },
+        txid,
+        how,
+        opts,
+      ),
     close,
   };
 };

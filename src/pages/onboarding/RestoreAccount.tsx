@@ -1,8 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
+import { enterWalletNow } from './enterWallet';
+import { DeviceDataNote } from '../../components/DeviceDataNote';
+import { isOnDeviceStore } from '../../services/localFirst';
 import { AccountNameField } from '../../components/AccountNameField';
-import { accountNameError, cleanAccountName, suggestAccountName } from '../../utils/accountNameRules';
+import {
+  accountNameError,
+  cleanAccountName,
+  RESTORE_NAME_HINT,
+  RESTORE_NAME_LABEL,
+  suggestAccountName,
+} from '../../utils/accountNameRules';
 import { BetaGate } from '../../mobile/sweep/BetaGate';
 import { useNavigate } from 'react-router-dom';
+import { TermsLine } from '../../mobile/ugc/UgcSheets';
+import { acceptTerms, termsAccepted } from '../../mobile/ugc/ugc';
+import { PasswordFields } from '../../mobile/names/PasswordFields';
+import { useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, CheckCircle, ChevronRight, FileUp, Plus, Upload, Usb } from 'lucide-react';
 import { isUsbSupported, openUsbWindow } from '../../services/UsbKey.service';
@@ -10,6 +23,7 @@ import relayXLogo from '../../assets/relayx.svg';
 import { relayxXpub } from '../../sweep/relayxRecover';
 import type { ChromeStorageService } from '../../services/ChromeStorage.service';
 import twetchLogo from '../../assets/twetch.svg';
+import { originFromImport, saveAccountOrigin } from '../../mobile/origins/origins';
 import yoursWhiteLogo from '../../assets/logos/white-logo.png';
 import otherWallet from '../../assets/other-wallet.svg';
 import wifWallet from '../../assets/wif-wallet.svg';
@@ -31,6 +45,20 @@ import { SettingsPage } from '../Settings';
 import { saveAccountDataToChromeStorage } from '../../utils/chromeStorageHelpers';
 import { normalizePhrase, phraseProblem, restoreErrorMessage } from './restoreHelpers';
 import { clearHelpDeskUnpin } from '../../mobile/chat/helpDeskPin';
+import { PasskeyRestoreRow } from '../../mobile/passkey/PasskeyBackup';
+import { ExtPasskeyRow } from '../../mobile/passkey/ExtPasskeyRow';
+import { EXT_PASSKEY_LIVE } from '../../mobile/passkey/extHandoff';
+import { IS_EXTENSION } from '../../mobile/extension';
+import { SEEDLESS_ENABLED } from '../../mobile/passkey/prf';
+import { PasskeyCreatePanel, PasskeyUnlockButton } from '../../mobile/passkey/PasskeyCreate';
+import { restoringFromComputer } from '../../mobile/passkey/openHere';
+import { keystorePasswordFromPrf, passkeyName, savePasskeyUnlock } from '../../mobile/passkey/seedBackup';
+import { offerSavePassword } from '../../mobile/passkey/passkeyUi';
+import { takeTransferredWallet } from '../../mobile/passkey/session';
+import { switchBeforeReload } from './finishSwitch';
+import { APP_NAME } from '../../mobile/storeBuild';
+
+const TRACE_ENABLED = SEEDLESS_ENABLED && import.meta.env.VITE_SEEDLESS_TRACE === '1';
 
 export type RestoreAccountProps = {
   onNavigateBack: (page: SettingsPage) => void;
@@ -48,9 +76,13 @@ const stepVariants = {
 const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }: RestoreAccountProps) => {
   const { theme } = useTheme();
   const navigate = useNavigate();
+  const passkeyStart = new URLSearchParams(useLocation().search).get('passkey') === 'start';
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [step, setStep] = useState(1);
+  // Passkey restore / "open on computer" (VITE_SEEDLESS=1): the passkey supplies the wallet password.
+  const [passkeyPassword, setPasskeyPassword] = useState('');
+  const [needPasskey, setNeedPasskey] = useState(false);
   const [seedWords, setSeedWords] = useState<string>('');
   const { addSnackbar } = useSnackbar();
   const { hideMenu, showMenu } = useBottomMenu();
@@ -65,6 +97,38 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
   const otherAccountNames = () => chromeStorageService.getAllAccounts().map((a) => a.name ?? '');
   const [accountName, setAccountName] = useState(() => suggestAccountName(otherAccountNames()));
   const [nameError, setNameError] = useState('');
+  // Preview-only trace of the passkey restore (VITE_SEEDLESS=1): shows each step and the exact error on screen, because
+  // on a phone there is no console (owner, 20 Oct 2026: the first passkey restore sends him back to the restore form).
+  const [trace, setTrace] = useState<string[]>([]);
+  const note = (m: string) => {
+    // Test builds only (VITE_SEEDLESS_TRACE=1, the Vercel previews): a release shows no debug panel.
+    if (TRACE_ENABLED) setTrace((t) => [...t.slice(-9), `${new Date().toLocaleTimeString()} ${m}`]);
+  };
+  // Cancel on the Restoring screen (owner, 20 Oct 2026: "there's no way off the restoring screen"). A cancelled run
+  // is ignored when it finishes: it never jumps to the finish screen later.
+  const cancelled = useRef(false);
+  // The wallet arrived from the passkey hand-off (extension): say what this password is for.
+  const [viaExt, setViaExt] = useState(false);
+  // A passkey restore has nothing left to ask (the passkey is the password), so it goes straight to unlock.
+  const viaPasskey = useRef(false);
+  const cancelRestore = () => {
+    cancelled.current = true;
+    note('cancelled by the user');
+    setLoading(false);
+  };
+  useEffect(() => {
+    note(`screen: step ${step}, ${loading ? 'spinner' : 'form'}`);
+  }, [step, loading]);
+  const traceBox =
+    TRACE_ENABLED && trace.length > 0 ? (
+      <pre
+        data-testid="restore-trace"
+        className="w-full text-xs whitespace-pre-wrap break-words rounded-lg p-2 mb-3"
+        style={{ background: '#111', color: '#9ae6b4' }}
+      >
+        {trace.join('\n')}
+      </pre>
+    ) : null;
   const [iconURL, setIconURL] = useState('');
   const hiddenYoursFileInput = useRef<HTMLInputElement>(null);
   const currentAccountName = (() => {
@@ -113,10 +177,37 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
     event.target.value = '';
   };
 
+  const applyPasskeyPassword = (pw: string) => {
+    setPassword(pw);
+    setPasswordConfirm(pw);
+    setPasskeyPassword(pw);
+  };
+  useEffect(() => {
+    if (!SEEDLESS_ENABLED || !newWallet) return;
+    const t = takeTransferredWallet();
+    if (!t) return;
+    setImportWallet('yours');
+    setSeedWords(t.words);
+    setStep(3);
+    setNeedPasskey(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on arrival from "open on computer"
+  }, []);
+  useEffect(() => {
+    if (passkeyPassword && password === passkeyPassword && passwordConfirm === passkeyPassword) {
+      setPasskeyPassword('');
+      note('passkey password ready, starting the restore');
+      viaPasskey.current = true;
+      void handleRestore({ preventDefault: () => undefined } as React.FormEvent<HTMLFormElement>);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once both fields hold the passkey password
+  }, [passkeyPassword, password, passwordConfirm]);
+
   const handleRestore = async (event: React.FormEvent<HTMLFormElement>) => {
     try {
       event.preventDefault();
+      cancelled.current = false;
       setLoading(true);
+      note(`restore: start (name "${accountName}", ${seedWords.trim().split(/\s+/).filter(Boolean).length} words, password ${password.length} chars, newWallet ${String(newWallet)})`);
       // Stage timings (owner, 6 Oct 2026: a restore took ~50 s).
       const t0 = Date.now();
       const at = () => `${((Date.now() - t0) / 1000).toFixed(1)}s`;
@@ -124,22 +215,26 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
       const badName = accountNameError(accountName, otherAccountNames());
       setNameError(badName);
       if (badName) {
+        note(`stopped: ${badName}`);
         setLoading(false);
         addSnackbar(badName, 'error');
         return;
       }
       if (password.length < 8) {
+        note('stopped: password shorter than 8');
         addSnackbar(newWallet ? 'The password must be at least 8 characters!' : restoreErrorMessage(new Error('Unauthorized!')), 'error');
         return;
       }
       const problem = phraseProblem(seedWords);
       if (problem) {
+        note(`stopped: ${problem}`);
         addSnackbar(problem, 'error');
         setStep(2);
         return;
       }
 
       if (newWallet && password !== passwordConfirm) {
+        note('stopped: passwords do not match');
         addSnackbar('The passwords do not match!', 'error');
         return;
       }
@@ -160,23 +255,39 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
       }
 
       console.log('[restore] keys stored at', at());
+      note(`keys stored (${at()})`);
       // A fresh restore pins the bWallet Help Desk again (its unpin is per device only).
       clearHelpDeskUnpin();
       const chromeObject = await chromeStorageService.getAndSetStorage();
       if (!chromeObject?.accounts) throw new Error('No accounts found!');
       const objKeys = Object.keys(chromeObject.accounts);
       if (!objKeys) throw new Error('Object identity address not found');
-      await chromeStorageService.switchAccount(keys.identityAddress);
+      await switchBeforeReload(chromeStorageService, keys.identityAddress);
       console.log('[restore] wallet started at', at());
+      note(`account selected (${at()})`);
       await saveAccountDataToChromeStorage(chromeStorageService, cleanAccountName(accountName), iconURL);
       // RelayX: the inherited restore holds only /1/0 and /2/0. Keep the RelayX account's xpub (public, spends
       // nothing) so the wallet can find its Run NFTs on every RelayX address (sweep/relayxRecover.ts).
       if (importWallet === 'relayx') await rememberRelayx(chromeStorageService, keys.mnemonic);
+      // Origin card + drawer tint (owner, 24 Oct 2026): remember which wallet this account was restored from.
+      const from = originFromImport(importWallet);
+      if (from) saveAccountOrigin(keys.identityAddress, from);
       console.log('[restore] done at', at());
 
+      if (cancelled.current) {
+        note(`finished after being cancelled (${at()}): staying on the form`);
+        return;
+      }
+      note(`done (${at()}), showing the finish screen`);
       setStep(4);
+      if (viaPasskey.current) {
+        note('going straight to unlock');
+        window.location.reload();
+      }
     } catch (error) {
       console.log(error);
+      // Class name only: a library error message could one day carry the words (review 20 Oct 2026).
+      note(`ERROR: ${error instanceof Error ? error.name : typeof error}`);
       addSnackbar(restoreErrorMessage(error), 'error');
     } finally {
       setLoading(false);
@@ -217,7 +328,9 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
 
   const getRestoreDescription = () => {
     return importWallet === 'yours'
-      ? 'Enter your 12 words. They are all you need; the Yours extension is not required.'
+      ? // Not "the 12 words are enough" (release click-through, 4 Nov 2026): change from before this update can live only on
+        // the device that made it. Same advice as bwalletx.com's restore copy (bwalletx-site 49f9c9a).
+        `Enter your 12 words; the Yours extension is not required. If your old device still works, keep ${APP_NAME} on it until this one shows the right balance: some change from before this update is recorded only on the device that made it.`
       : importWallet
       ? 'Enter your seed phrase'
       : 'Enter a seed phrase and use custom derivation paths to import a wallet from anywhere!';
@@ -387,6 +500,56 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
         {newWallet ? "Select the wallet you'd like to restore from" : 'Or restore one from 12 words'}
       </p>
 
+      {SEEDLESS_ENABLED && newWallet && restoringFromComputer() && (
+        <div
+          className="w-full rounded-xl px-4 py-3 mb-3 text-left"
+          style={{ background: theme.color.global.row }}
+          data-testid="restore-from-computer"
+        >
+          <p className="text-sm font-semibold m-0" style={{ color: contrast }}>
+            Put your wallet on this phone
+          </p>
+          <p className="text-xs mt-1 mb-0" style={{ color: gray }}>
+            Tap Restore with a passkey below and choose your passkey. Your computer will tell you when it is done.
+          </p>
+        </div>
+      )}
+      {/* Prototype, VITE_SEEDLESS=1 only: the passkey opens the sealed 12 words, then the normal restore
+      form runs from its name + password step (as the JSON backup upload does). */}
+      {SEEDLESS_ENABLED && IS_EXTENSION && EXT_PASSKEY_LIVE && (
+        <ExtPasskeyRow
+          autoStart={passkeyStart}
+          onWallet={(words, name) => {
+            // The words came from web.bwalletx.com after the person typed the one-time code and said yes. From here
+            // it is the ordinary restore: the person picks this extension's password; an existing account is never
+            // overwritten (the restore refuses "already added").
+            setImportWallet('yours');
+            setSeedWords(words);
+            setViaExt(true);
+            if (name) setAccountName(cleanAccountName(name));
+            setStep(3);
+          }}
+        />
+      )}
+      {SEEDLESS_ENABLED && !IS_EXTENSION && (
+        <PasskeyRestoreRow
+          onPhrase={(words, pk) => {
+            note(`passkey opened the backup: ${words.trim().split(/\s+/).length} words`);
+            setImportWallet('yours');
+            setSeedWords(words);
+            setStep(3);
+            // The same passkey unlocks the restored wallet: its derived password, no password to invent.
+            // (Add account keeps the master password, so only a new wallet does this.)
+            if (newWallet)
+              void keystorePasswordFromPrf(pk.prf).then((pw) => {
+              pk.prf.fill(0);
+              savePasskeyUnlock({ rpId: pk.rpId, credentialId: pk.credentialId });
+              void offerSavePassword(passkeyName(), pw);
+              applyPasskeyPassword(pw);
+            });
+          }}
+        />
+      )}
       <div className="w-full flex flex-col gap-2.5 mb-3">
         {walletOptions.map((opt) =>
           opt.id ? (
@@ -553,16 +716,32 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
 
   const passwordStep = (
     <div className={`flex flex-col items-center w-full ${newWallet ? 'pb-6' : 'pb-20'}`}>
-      <SubStepHeader title={newWallet ? 'Create Password' : 'Your bWalletX password'} onBack={() => setStep(2)} />
+      <SubStepHeader
+        title={viaExt ? 'Master password for this extension' : newWallet ? 'Create Password' : `Your ${APP_NAME} password`}
+        onBack={() => setStep(2)}
+      />
       <p className="text-xs mb-4 text-center px-4" style={{ color: gray }}>
-        {newWallet
+        {viaExt
+          ? 'Your passkey brought your wallet here. This password unlocks all your accounts in this Chrome. Pick one your password manager will keep. Everything else on this page is optional.'
+          : newWallet
           ? 'This will be used to unlock your wallet.'
-          : `The password you use to unlock bWalletX${currentAccountName ? ` (checked against ${currentAccountName})` : ''}.`}
+          : `The password you use to unlock ${APP_NAME}${currentAccountName ? ` (checked against ${currentAccountName})` : ''}.`}
       </p>
 
+      {SEEDLESS_ENABLED && !newWallet && <PasskeyUnlockButton label="Use passkey" onPassword={applyPasskeyPassword} />}
+      {needPasskey && (
+        <PasskeyCreatePanel
+          onPassword={(pw) => {
+            setNeedPasskey(false);
+            applyPasskeyPassword(pw);
+          }}
+        />
+      )}
       <form onSubmit={handleRestore} className="flex flex-col items-center w-full">
         <AccountNameField
           theme={theme}
+          label={RESTORE_NAME_LABEL}
+          hint={RESTORE_NAME_HINT}
           value={accountName}
           error={nameError}
           onChange={(v) => {
@@ -577,9 +756,24 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
           value={iconURL}
           onChange={(e) => setIconURL(e.target.value)}
         />
+        {/* Passkey restore in the extension (owner, 22 Oct 2026): a generated strong password, Copy, and a required
+        "I've saved it" tick, as on Create Account. The plain fields below stay byte-identical (vite.config.mobile.ts
+        patches them). */}
+        {viaExt && (
+          <PasswordFields
+            askSaved
+            newWallet
+            username={accountName}
+            password={password}
+            confirm={passwordConfirm}
+            setPassword={setPassword}
+            setConfirm={setPasswordConfirm}
+          />
+        )}
+        {!viaExt && (<>
         <Input
           theme={theme}
-          placeholder={newWallet ? 'Password' : 'bWalletX password'}
+          placeholder={newWallet ? 'Password' : `${APP_NAME} password`}
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -593,6 +787,7 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
             onChange={(e) => setPasswordConfirm(e.target.value)}
           />
         </Show>
+        </>)}
         <div className="mt-3 w-full">
           <Button theme={theme} type="primary" label="Finish" disabled={loading} isSubmit />
         </div>
@@ -629,6 +824,12 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
       >
         Your wallet has been successfully restored.
       </motion.p>
+      {/* A restored account starts on the online backup and moves to this device when it opens (services/localFirst.ts). */}
+      {!isOnDeviceStore(chromeStorageService.getCurrentAccountObject().account?.storageConfig) && (
+        <div className="w-full">
+          <DeviceDataNote state="remote" />
+        </div>
+      )}
 
       <motion.div
         initial={{ opacity: 0, y: 8 }}
@@ -636,12 +837,15 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
         transition={{ delay: 0.42 }}
         className="w-full"
       >
+        {/* Terms of Use at setup (owner, 3 Nov 2026): Enter agrees, so Feed, Chat, DMs and Calls just open later. */}
+        {(newWallet || !termsAccepted()) && <TermsLine className="mb-3 px-4" />}
         <Button
           theme={theme}
           type="primary"
           label="Enter"
           onClick={() => {
-            window.location.reload();
+            acceptTerms();
+            enterWalletNow(newWallet);
           }}
         />
       </motion.div>
@@ -649,10 +853,25 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
   );
 
   return (
-    <Show when={!loading} whenFalseContent={<PageLoader theme={theme} message="Restoring..." />}>
+    <Show when={!loading} whenFalseContent={
+        <div className="w-full flex flex-col items-center gap-3">
+          <PageLoader theme={theme} message="Restoring..." />
+          {traceBox}
+          <button
+            type="button"
+            onClick={cancelRestore}
+            data-testid="restore-cancel"
+            className="text-sm underline border-0 bg-transparent cursor-pointer pb-4"
+            style={{ color: theme.color.global.gray }}
+          >
+            Cancel
+          </button>
+        </div>
+      }>
       {/* my-auto: centred when short, top-aligned (not clipped) when taller than the wallet box. */}
       <div className="flex flex-col items-center w-full px-2 pt-4 pb-4 my-auto" style={{ isolation: 'isolate' }}>
         <ObsidianBackdrop />
+        {traceBox}
         <AnimatePresence mode="wait">
           {step === 1 && (
             <motion.div
@@ -713,11 +932,14 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
 };
 
 /** Beta: a one-tap "start small" notice before restoring an existing wallet (15 Oct 2026). */
-export const RestoreAccount = (p: RestoreAccountProps) => (
-  <BetaGate>
-    <RestoreAccountInner {...p} />
-  </BetaGate>
-);
+export const RestoreAccount = (p: RestoreAccountProps) => {
+  const navigate = useNavigate();
+  return (
+    <BetaGate onBack={() => navigate('/')}>
+      <RestoreAccountInner {...p} />
+    </BetaGate>
+  );
+};
 
 async function rememberRelayx(storage: ChromeStorageService, words: string) {
   try {

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { HOLDERS_ROOM_LABEL } from '../chat/roomClass';
 import type { Bsv21Balance } from '@1sat/actions';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { asMenuItem } from '../tabs/tabs';
@@ -30,7 +31,7 @@ const personalTokenOf = (name: string): Promise<string | null> => {
 const namesFor = (c: Contact) => {
   const raw = c.paymail?.split('@')[0] || c.handle || '';
   const k = personalKey(raw);
-  return k ? [...new Set([k, k.replace(/\.(x|gmail)$/, '')])] : [];
+  return k ? [...new Set([k, k.replace(/\.(x|gmail|github|linkedin)$/, '')])] : [];
 };
 
 /**
@@ -70,7 +71,7 @@ export const FriendToken = ({ c, held }: { c: Contact; held: Bsv21Balance[] }) =
   const amount = mine ? Number(mine.all.confirmed) / 10 ** (mine.dec || 0) : 0;
   const btn = 'text-[11px] font-semibold rounded-md px-2 py-0.5 border-0 cursor-pointer';
   return (
-    <div className="flex items-center gap-2 mt-1.5 text-[11px]">
+    <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px]">
       <span className="font-bold" style={{ color: 'var(--bw-accent)' }}>
         ${ticker}
       </span>
@@ -86,7 +87,7 @@ export const FriendToken = ({ c, held }: { c: Contact; held: Bsv21Balance[] }) =
             handleSelect(asMenuItem('chat'));
           }}
         >
-          Room
+          {HOLDERS_ROOM_LABEL}
         </button>
       ) : !MARKET_ENABLED ? null : (
         <button

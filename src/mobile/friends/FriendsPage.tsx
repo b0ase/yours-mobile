@@ -1,3 +1,4 @@
+import { useWithoutHidden } from '../albums/useAlbums';
 import { TipButton } from '../tip/TipButton';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -52,6 +53,7 @@ import {
   isEmailHandle,
   loadLocal,
   lookalikeWarnings,
+  friendKey,
   maskEmail,
   parseAddInput,
   paymentsWith,
@@ -238,9 +240,7 @@ const AddFriend = ({
       setBusy(true);
       try {
         const r = await resolveRecipient(f, parseRecipient(p.query));
-        const key = (r.pubkey || '').toLowerCase();
-        if (!/^0[23][0-9a-f]{64}$/.test(key))
-          throw new Error(`${maskEmail(r.input)} has no identity key, so it can't be saved as a friend.`);
+        const key = friendKey(r);
         const handle = r.input.startsWith('$')
           ? r.input.slice(1).toLowerCase()
           : r.input.endsWith(`@${data.domain}`)
@@ -452,7 +452,8 @@ const Action = ({
 );
 
 const NftPicker = ({ to, onClose }: { to: string; onClose: () => void }) => {
-  const { items, loading, error, hasMore, loadMore } = useWalletMedia();
+  const { items: shownRaw, loading, error, hasMore, loadMore } = useWalletMedia();
+  const items = useWithoutHidden(shownRaw);
   const [pick, setPick] = useState<MediaItem | null>(null);
   if (pick) return <NftDetail item={pick} all={items} initialTo={to} onClose={() => setPick(null)} onSent={onClose} />;
   return (

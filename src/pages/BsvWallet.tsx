@@ -1,15 +1,17 @@
 import { heldBsv21Balances } from '../mobile/airdrops/heldBalances';
+import { MoveToDeviceNotice } from '../components/MoveToDeviceNotice';
 import { migrationRowText } from '../utils/migrationRow';
 import { quarantineFor, setQuarantineAccount } from '../mobile/airdrops/inbox';
 import { withoutQuarantined } from '../mobile/airdrops/quarantine';
 import { BsvPriceBar, BuyBsvButton, BuyBsvSheet } from '../mobile/wallet/BuyBsv';
 import { BUY_CRYPTO_ENABLED } from '../mobile/storeBuild';
+import { opensGetBsv, withoutGetBsv } from '../mobile/wallet/getBsvLink';
 import { phoneLayoutOn } from '../mobile/phone/flag';
 import { loadTokenCache, saveTokenCache } from '../mobile/wallet/tokenCache';
 import { requestBackupThen as gateReceive } from '../mobile/backup/backupState';
 import { MyFlipBavatar } from '../mobile/bavatar/FlipBavatar';
 import { notifyMinted } from '../mobile/mint/mint';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   List,
@@ -22,7 +24,6 @@ import {
   Trash2,
   Plus,
   Loader2,
-  RefreshCw,
 } from 'lucide-react';
 import bsvCoin from '../assets/bsv-coin.svg';
 import { Button } from '../components/Button';
@@ -33,40 +34,41 @@ import { BetaLine } from '../mobile/sweep/BetaLine';
 import { MainContent } from '../components/Reusable';
 import { Show } from '../components/Show';
 import { TopNav } from '../components/TopNav';
+import { RefreshGlyph, UpToDateAnnouncer, useUpToDate } from '../components/RefreshGlyph';
+import { BalanceTruthLines } from '../components/BalanceTruthLines';
+import { HeldPayments } from '../components/HeldPayments';
 import { useBottomMenu } from '../hooks/useBottomMenu';
 import { useSnackbar } from '../hooks/useSnackbar';
 import { useIdentity, resolveImageUrl } from '../hooks/useIdentity';
 import { useTheme } from '../hooks/useTheme';
 import {
   BSV_DECIMAL_CONVERSION,
-  GENERIC_TOKEN_ICON,
   MNEE_ICON_URL,
   MNEE_MOBILE_REFERRAL_LINK,
 } from '../utils/constants';
-import { formatNumberWithCommasAndDecimals, formatUSD } from '../utils/format';
+import { formatNumberWithCommasAndDecimals } from '../utils/format';
 import { sleep } from '../utils/sleep';
-import { isUri } from '../utils/uri';
 import { AssetRow } from '../components/AssetRow';
 import { DefaultTokenCards } from '../mobile/wallet/DefaultTokenCards';
-import { BSV_LOCK_ROUTE, tokenLockNotice } from '../mobile/wallet/rowLock';
+import { BSV_LOCK_ROUTE } from '../mobile/wallet/rowLock';
 import { BackupPromo } from '../components/BackupPromo';
 import lockIcon from '../assets/lock.svg';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useServiceContext } from '../hooks/useServiceContext';
-import {
-  getLockData,
-  sendAllBsv,
-  sendBsv,
-  syncAddresses,
-  unlockBsv,
-  type Bsv21Balance,
-  type LockData,
-} from '@1sat/actions';
-import { getWalletBalance, fetchExchangeRate, cachedExchangeRate } from '../utils/wallet';
+import { getLockData, sendAllBsv, syncAddresses, type Bsv21Balance, type LockData } from '@1sat/actions';
+import { sendBsv } from '../utils/guardedSendBsv';
+import { readWalletBalance, fetchExchangeRate, cachedExchangeRate } from '../utils/wallet';
+import { cachedDisplayRate, exchangeRateAgeMs, fetchDisplayRate, startAlignedRateRefresh } from '../utils/exchangeRate';
+import { balanceUsd, formatBalanceUsd, rateLine, satsOf } from '../utils/balanceUsd';
+import { pageBsvSats, useLiveBalance } from '../mobile/wallet/live/liveBus';
 import { sendMessageAsync } from '../utils/chromeHelpers';
 import { YoursEventName } from '../inject';
 import { useSyncTracker } from '../hooks/useSyncTracker';
 import { getErrorMessage, isValidEmail } from '../utils/tools';
+import { classifySendError, DELIVERY_UNCONFIRMED_MESSAGE, type SendErrorInfo } from '../utils/sendErrors';
+import { createUncertainSends, deviceKV, outcomeIsUncertain, sentAtLabel } from '../utils/uncertainSends';
+import { SendErrorNotice } from '../components/SendErrorNotice';
+import { chromeLocalStore, duplicateWarningOnce } from '../services/duplicateExtension';
 import { UpgradeNotification } from '../components/UpgradeNotification';
 import { Bsv21TokensList } from '../components/Bsv21TokensList';
 import { ManageTokens } from '../components/ManageTokens';
@@ -76,12 +78,17 @@ import { AssetPicker, type PickableAsset } from '../components/AssetPicker';
 import { SendConfirmation, type SendLineItem } from '../components/SendConfirmation';
 import { celebrateSend } from '../components/sent/sent';
 import { CoinHistory } from '../components/CoinHistory';
-import { getMneeBalance, sendMnee, deriveDepositAddresses, ONESAT_MAINNET_CONTENT_URL } from '@1sat/actions';
+import { getMneeBalance, sendMnee, deriveDepositAddresses } from '@1sat/actions';
 import { MNEE_PROTOCOLS, mneeKeyDerivations } from '../utils/mneeDerivations';
 import { MneeClient } from '@1sat/client';
-import { PrivateKey } from '@bsv/sdk';
+import { PrivateKey, type WalletInterface } from '@bsv/sdk';
+import { sendPaymentNote } from '../mobile/wallet/send/paymentNote';
 import { planAddressScan } from '../services/addressScan';
 import { getLegacyMneeBalance, sweepLegacyMnee } from '../utils/sweepLegacyMnee';
+import { mneeRefreshGate, type MneePlan } from '../utils/mneeRefreshGate';
+import { syncBackoff } from '../utils/syncBackoff';
+import { invalidateWalletLists } from '../utils/walletReadCache';
+import { errText } from '../utils/sessionCaches';
 import { cancelOwnedOrdLockListings } from '../utils/cancelOrdLockListings';
 import { decrypt } from '../utils/crypto';
 import type { Keys } from '../utils/keys';
@@ -91,7 +98,6 @@ import { onPay, takePay, takePayAmount } from '../mobile/wallet/payNav';
 import { onWalletAction, takeWalletAction } from '../mobile/phone/walletAction';
 import { FindTokensButton } from '../mobile/wallet/FindTokensButton';
 import { HiddenTokens } from '../mobile/wallet/HiddenTokens';
-import { BsvPriceChart } from '../mobile/wallet/PriceChart';
 import { OrdinalsAddress } from '../mobile/wallet/OrdinalsAddress';
 import { useTabHome } from '../mobile/tabs/useTabHome';
 import { SendCard } from '../mobile/wallet/send/SendCard';
@@ -100,6 +106,10 @@ import { pendingMeta, rememberSent } from '../mobile/wallet/send/sendLogic';
 import { payeeNote } from '../mobile/wallet/send/payee';
 import { TokenSwipe } from '../mobile/wallet/TokenSwipe';
 import { openHoldersRoom } from '../mobile/wallet/holdersRoom';
+// Swipe › Lock on a token row (BSV-21 time-locks with receipts, locks/tokenLocks.ts).
+const TokenLockSheet = lazy(() => import('../mobile/locks/TokenLockSheet'));
+// Lazy: PriceChart is also lazy from the Home modules and the wide shell, so it gets its own chunk.
+const BsvPriceChart = lazy(() => import('../mobile/wallet/PriceChart').then((m) => ({ default: m.BsvPriceChart })));
 import { CoinRow } from '../mobile/wallet/CoinRow';
 import { IS_EXTENSION } from '../mobile/extension';
 import { useTokenRows } from '../mobile/wallet/tokenRows';
@@ -110,11 +120,16 @@ import { useRelayxAccount } from '../mobile/sweep/useRelayxAccount';
 import relayxIcon from '../mobile/brand/restore/relayx.svg';
 import { describeWalletError } from '../brand/walletError';
 import { publishBalance } from '../mobile/wallet/balanceStore';
+import { HomeShortcuts } from '../components/HomeShortcuts';
+import { tokenIconUrl } from '../mobile/tokens/officialTokens';
 import {
   BALANCE_TIMEOUT_MS,
   RATE_TIMEOUT_MS,
   balanceView,
   loadLastBalance,
+  loadLastBalanceAt,
+  showSyncRetry,
+  staleBalanceHint,
   saveLastBalance,
 } from '../mobile/wallet/balanceLoad';
 
@@ -136,13 +151,24 @@ export const BsvWallet = () => {
   const { theme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
-  const { updateBalance, balanceTick, isSyncing, restoreMessage } = useSyncTracker();
+  const { updateBalance, balanceTick, isSyncing, syncDoneTick, restoreMessage, syncMessage } = useSyncTracker();
   const urlParams = new URLSearchParams(location.search);
   const { handleSelect, query } = useBottomMenu();
   const tokenRows = useTokenRows();
   const isReload = urlParams.get('reload') === 'true' || query === 'reload';
   urlParams.delete('reload');
   const [pageState, setPageState] = useState<PageState>('main');
+  // A failed BSV send, classified (utils/sendErrors.ts); shown with Details + Copy instead of a raw snackbar.
+  const [sendError, setSendError] = useState<SendErrorInfo | null>(null);
+  // The last Error createAction/signAction threw: @1sat/actions returns only its message, which drops code/detail.
+  const lastSendThrow = useRef<unknown>(null);
+  // A second wallet extension in this profile (services/duplicateExtension.ts): warn once per detection.
+  useEffect(() => {
+    const store = chromeLocalStore();
+    if (!store) return;
+    void duplicateWarningOnce(store).then((w) => w && addSnackbar(w, 'info', 12000));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [sendSource, setSendSource] = useState<PageState>('main');
   const [satSendAmount, setSatSendAmount] = useState<number | null>(null);
   const { addSnackbar } = useSnackbar();
@@ -173,14 +199,51 @@ export const BsvWallet = () => {
 
   const [unlockAttempted, setUnlockAttempted] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  // A send keeps running if the Wallet tab is tapped meanwhile: the home view then says Sending, not Loading.
+  const [sendInFlight, setSendInFlight] = useState(false);
+  const [sendMessage, setSendMessage] = useState('');
   const [sendConfirmation, setSendConfirmation] = useState<{
     icon?: string;
     lineItems: SendLineItem[];
     total: string;
+    totalSats?: number;
+    /** Earlier sends to these recipients that may already have gone out (utils/uncertainSends.ts). */
+    earlier?: { recipient: string; amount: string; sentAt: string }[];
+    /** The device store couldn't be read in time (17d L5). */
+    earlierUnknown?: boolean;
     onConfirm: () => void;
   } | null>(null);
   // Get identityAddress from chrome storage (selected account)
   const identityAddress = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress || '';
+
+  // A restored wallet / new device: find its token locks on chain once, in the background (quiet unless found).
+  const snackRef = useRef(addSnackbar);
+  snackRef.current = addSnackbar;
+  const lockScanTried = useRef(new Set<string>());
+  useEffect(() => {
+    if (!identityAddress || !apiContext.services || lockScanTried.current.has(identityAddress)) return;
+    lockScanTried.current.add(identityAddress);
+    let live = true;
+    void (async () => {
+      try {
+        const { tokenLocksScanned } = await import('../mobile/locks/tokenLocks');
+        if (tokenLocksScanned(identityAddress)) return;
+        const { scanTokenLocks } = await import('../mobile/locks/tokenLockApi');
+        const res = await scanTokenLocks(apiContext, identityAddress, chromeStorageService);
+        if (live && res.added > 0)
+          snackRef.current(
+            `Found ${res.added} token lock${res.added === 1 ? '' : 's'} on chain. See Pots & Locks › Locks.`,
+            'info',
+            5000,
+          );
+      } catch {
+        // indexer down: the next open tries again, and Find my token locks is always there
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [identityAddress, apiContext, chromeStorageService]);
   const [receiveAddress, setReceiveAddress] = useState<string>('');
   const receiveAddressRef = useRef('');
   receiveAddressRef.current = receiveAddress;
@@ -192,11 +255,36 @@ export const BsvWallet = () => {
   >([]);
   const [selectedAddressIndex, setSelectedAddressIndex] = useState(0);
   const [generatingAddress, setGeneratingAddress] = useState(false);
-  const [bsvBalance, setBsvBalance] = useState<number>(0);
+  // The last balance this device saw, shown at once while the wallet opens and syncs (owner, 19 Oct 2026: a big
+  // wallet sat on "Still syncing. Tap to retry." for a long time before its balance appeared).
+  const [bsvBalance, setBsvBalance] = useState<number>(() => (loadLastBalance(identityAddress) ?? 0) / 100_000_000);
+  // Two rates (utils/exchangeRate.ts): `exchangeRate` is the PAYMENT rate (USD amounts → sats, checked against
+  // WhatsOnChain); `displayRate` is the shared per-minute price for the balance headline (the same cent on every device).
   const [exchangeRate, setExchangeRate] = useState<number>(0);
+  const [displayRate, setDisplayRate] = useState<number>(() => cachedDisplayRate());
+  const headlineRate = displayRate || exchangeRate;
   const [balanceLoading, setBalanceLoading] = useState(true);
   const [balanceFailed, setBalanceFailed] = useState(false);
-  const [balanceKnown, setBalanceKnown] = useState(false);
+  const [balanceKnown, setBalanceKnown] = useState(() => loadLastBalance(identityAddress) != null);
+  // True only once THIS session loaded a fresh balance: MAX / send-all never act on the cached amount.
+  const [balanceFresh, setBalanceFresh] = useState(false);
+  // While a spend is pending, every BSV figure on the page is the card's: the last real read minus the spends not yet
+  // in it (mobile/wallet/live/liveBus.ts), never the pre-send number beside a lowered card (review of #558 round 4).
+  // Only the base, its account and the pending spends: ticks and session meters (up to 20 a second) never re-render it.
+  const live = useLiveBalance();
+  const shownBsv = pageBsvSats(live, satsOf(bsvBalance), identityAddress) / 100_000_000;
+  // Switching account without a remount: show that account's cached balance, never the previous one's.
+  const balanceAccount = useRef(identityAddress);
+  useEffect(() => {
+    if (balanceAccount.current === identityAddress) return;
+    balanceAccount.current = identityAddress;
+    const cached = loadLastBalance(identityAddress);
+    setBsvBalance((cached ?? 0) / 100_000_000);
+    setBalanceKnown(cached != null);
+    setBalanceFresh(false);
+    setBalanceFailed(false);
+    setBalanceLoading(true);
+  }, [identityAddress]);
   const [lockData, setLockData] = useState<LockData>();
   const [isSendAllBsv, setIsSendAllBsv] = useState(false);
   const [showWelcome, setShowWelcome] = useState(false);
@@ -392,16 +480,47 @@ export const BsvWallet = () => {
   };
 
   const MNEE_FETCH_RETRIES = 2;
+  // At most one pending MNEE retry: failed runs used to each schedule their own, and they piled up (1 Nov 2026).
+  const mneeRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (mneeRetryTimer.current) clearTimeout(mneeRetryTimer.current);
+    },
+    [],
+  );
 
-  const updateMneeBalance = async (attempt = 0): Promise<number | undefined> => {
-    if (!receiveAddress || !apiContext) return;
+  /**
+   * Refresh the MNEE balance through the gate (utils/mneeRefreshGate.ts): one run at a time per account, gap
+   * discovery once per session, and without `force` at most once a minute (callers in between get the last answer).
+   * `force` is for a tap on refresh, a finished MNEE send / sweep, or a new receive address.
+   */
+  const updateMneeBalance = async ({ force = false, attempt = 0 } = {}): Promise<number | undefined> => {
+    if (!receiveAddress || !apiContext || !identityAddress) return undefined;
+    const r = await mneeRefreshGate.run(identityAddress, (plan) => fetchMneeBalance(plan, attempt), { force });
+    if (!r) return undefined;
+    // Also when the gate answered from its last run (a remounted wallet home starts at 0).
+    setMneeAddresses(r.addresses);
+    setMneeBalance(r.totalDecimal);
+    return r.totalDecimal;
+  };
+  const updateMneeRef = useRef(updateMneeBalance);
+  updateMneeRef.current = updateMneeBalance;
+
+  const fetchMneeBalance = async (
+    plan: MneePlan,
+    attempt: number,
+  ): Promise<{ totalDecimal: number; addresses: string[] } | undefined> => {
     try {
       // Aggregate MNEE balance across all derived deposit addresses for this account,
       // not just the currently selected receive address, since MNEE can be deposited
       // to any previously derived address.
       const { account: acctForMnee } = chromeStorageService.getCurrentAccountObject();
-      const knownMaxKeyIndex = acctForMnee?.settings?.maxKeyIndex ?? 4; // default: 0-4 = 5 addresses
-      const maxKeyIndex = await discoverMneeMaxKeyIndex(knownMaxKeyIndex);
+      const persistedMax = acctForMnee?.settings?.maxKeyIndex ?? 4; // default: 0-4 = 5 addresses
+      let maxKeyIndex = Math.max(persistedMax, plan.knownMaxKeyIndex ?? -1);
+      if (plan.discover) {
+        maxKeyIndex = await discoverMneeMaxKeyIndex(maxKeyIndex);
+        mneeRefreshGate.markDiscovered(identityAddress, maxKeyIndex);
+      }
       const derivations = mneeKeyDerivations(0, maxKeyIndex + 1);
       const res = await getMneeBalance.execute(apiContext, { derivations });
       const seen = new Set((res.balances ?? []).map((b) => b.address));
@@ -413,9 +532,8 @@ export const BsvWallet = () => {
         totalAtomic += extra.totalAtomic;
         for (const b of extra.balances ?? []) seen.add(b.address);
       }
-      const addresses = [...seen];
-      setMneeAddresses(addresses.length ? addresses : [receiveAddress]);
-      setMneeBalance(totalDecimal);
+      const addresses = seen.size ? [...seen] : [receiveAddress];
+      const result = { totalDecimal, addresses };
       // Share the last MNEE balance with the wallet card (the balance cards read it; nothing writes back).
       try {
         localStorage.setItem('bwallet:mnee-balance', String(totalDecimal));
@@ -428,7 +546,7 @@ export const BsvWallet = () => {
       const { account } = chromeStorageService.getCurrentAccountObject();
       // `identityAddress` is from this render; after Add account / a switch / during the master backup's account
       // walk the current account can be another one. Never merge one account's object under another's id.
-      if (!account || account.addresses?.identityAddress !== identityAddress) return totalDecimal;
+      if (!account || account.addresses?.identityAddress !== identityAddress) return result;
 
       const key: keyof ChromeStorageObject = 'accounts';
       const update: Partial<ChromeStorageObject['accounts']> = {
@@ -441,14 +559,20 @@ export const BsvWallet = () => {
         },
       };
       await chromeStorageService.updateNested(key, update);
-      return totalDecimal;
+      return result;
     } catch (error) {
-      console.error(`Failed to update MNEE balance (attempt ${attempt + 1}):`, error);
+      console.error(`Failed to update MNEE balance (attempt ${attempt + 1}):`, errText(error));
       // The first fetch can race service-worker initialization (e.g. storage migration
       // right after an upgrade). A failed lookup would otherwise leave the balance at
-      // zero until the page remounts, so retry with a short backoff.
-      if (attempt < MNEE_FETCH_RETRIES) {
-        setTimeout(() => void updateMneeBalance(attempt + 1), 2000 * (attempt + 1));
+      // zero until the page remounts, so retry with a short backoff: bounded, one pending at a time.
+      if (attempt < MNEE_FETCH_RETRIES && !mneeRetryTimer.current) {
+        mneeRetryTimer.current = setTimeout(
+          () => {
+            mneeRetryTimer.current = null;
+            void updateMneeRef.current({ force: true, attempt: attempt + 1 });
+          },
+          2000 * (attempt + 1),
+        );
       }
       return undefined;
     }
@@ -520,7 +644,7 @@ export const BsvWallet = () => {
           return;
         }
       } catch (error) {
-        console.error('Failed to get receive address:', error);
+        console.error('Failed to get receive address:', errText(error));
       }
       if (!stop && attempt < 6) timer = setTimeout(() => void load(attempt + 1), 1000 * 2 ** attempt);
     };
@@ -538,14 +662,22 @@ export const BsvWallet = () => {
 
   useEffect(() => {
     const bsvBalanceInSats = Math.round(bsvBalance * BSV_DECIMAL_CONVERSION);
-    setIsSendAllBsv(satSendAmount === bsvBalanceInSats);
-  }, [satSendAmount, bsvBalance]);
+    setIsSendAllBsv(balanceFresh && satSendAmount === bsvBalanceInSats);
+  }, [satSendAmount, bsvBalance, balanceFresh]);
+
+  const staleHint = staleBalanceHint({
+    failed: balanceFailed,
+    known: balanceKnown,
+    fresh: balanceFresh,
+    at: loadLastBalanceAt(identityAddress),
+  });
 
   const applyBalance = (satoshis: number) => {
     setBsvBalance(satoshis / 100_000_000);
     saveLastBalance(identityAddress, satoshis);
     publishBalance('bsv', satoshis / 100_000_000, 'BSV');
     setBalanceKnown(true);
+    setBalanceFresh(true);
     setBalanceFailed(false);
     setBalanceLoading(false);
   };
@@ -557,10 +689,15 @@ export const BsvWallet = () => {
    * this attempt did not produce a balance.
    */
   const getAndSetBsvBalance = async (): Promise<number | null> => {
-    const pending = getWalletBalance();
-    let satoshis: number;
+    const pending = readWalletBalance();
+    // A read that began before one already shown answered late (utils/balanceReads.ts): never shown, now or later, so
+    // the page never goes back to a number from before a payment (review of #558 round 5).
+    const applyRead = (r: { sats: number; stale: boolean }) => {
+      if (!r.stale) applyBalance(r.sats);
+    };
+    let read: { sats: number; stale: boolean };
     try {
-      satoshis = await withTimeout(pending, BALANCE_TIMEOUT_MS, 'Balance');
+      read = await withTimeout(pending, BALANCE_TIMEOUT_MS, 'Balance');
     } catch (err) {
       console.warn('[BsvWallet] balance not refreshed:', err instanceof Error ? err.message : err);
       const cached = loadLastBalance(identityAddress);
@@ -570,19 +707,23 @@ export const BsvWallet = () => {
       }
       setBalanceFailed(true);
       setBalanceLoading(false);
-      pending.then(applyBalance).catch(() => undefined);
+      pending.then(applyRead).catch(() => undefined);
       return null;
     }
-    applyBalance(satoshis);
+    if (read.stale) return null;
+    applyRead(read);
     await loadRate();
-    return satoshis;
+    return read.sats;
   };
 
   // While the balance is unknown or stale, keep asking every 10 s (owner, 6 Oct 2026: after a restore the
-  // wallet is busy syncing for a minute or more, and "Couldn't refresh" stayed until a manual tap).
+  // wallet is busy syncing for a minute or more, and "Couldn't refresh" stayed until a manual tap). Not while the
+  // address sync is backing off after a failure (utils/syncBackoff.ts): the wallet is busy, and asking adds to it.
   useEffect(() => {
     if (!balanceFailed) return;
-    const t = setInterval(() => void getAndSetBsvBalance(), 10_000);
+    const t = setInterval(() => {
+      if (syncBackoff.ready()) void getAndSetBsvBalance();
+    }, 10_000);
     return () => clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [balanceFailed]);
@@ -609,6 +750,24 @@ export const BsvWallet = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exchangeRate]);
 
+  // The same price as every other device (owner, 13 Nov 2026: extension and iPhone one cent apart). The screen used to
+  // keep whatever price it had until the next balance load, while the price tile (and the other device) moved on. Now it
+  // asks at the same moment of every minute as every device, and takes any newer price any screen fetched
+  // (utils/exchangeRate.ts startAlignedRateRefresh).
+  useEffect(
+    () =>
+      startAlignedRateRefresh(
+        (rate) => {
+          setDisplayRate(rate);
+          const pay = cachedExchangeRate();
+          if (pay > 0) setExchangeRate(pay);
+        },
+        () => fetchDisplayRate(apiContext.chain, apiContext.wocApiKey),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
   useEffect(() => {
     if (updateBalance) {
       getAndSetBsvBalance();
@@ -634,28 +793,59 @@ export const BsvWallet = () => {
     setLockData(lockData);
   };
 
+  // A restored wallet / new device: find its BSV locks on chain once per device store (seed-derived lock key, 1Sat's
+  // indexer), file them into the lock basket, then refresh the Locks row (which also auto-claims any that are ready).
+  // After a failed run it waits (1 h doubling to 24 h) before trying again. Quiet unless found.
+  const bsvLockScanTried = useRef(new Set<string>());
+  useEffect(() => {
+    if (!identityAddress || !apiContext.services || bsvLockScanTried.current.has(identityAddress)) return;
+    bsvLockScanTried.current.add(identityAddress);
+    let live = true;
+    void (async () => {
+      try {
+        const { bsvLocksScanDue, scanBsvLocks } = await import('../mobile/locks/lockFinder');
+        const { lockScanOptions } = await import('../mobile/locks/lockScanWiring');
+        const opts = await lockScanOptions();
+        if (!live || !bsvLocksScanDue(identityAddress, opts.store)) return;
+        const res = await scanBsvLocks(apiContext, identityAddress, opts);
+        if (!live || res.added === 0) return;
+        setLockData(await getLockData.execute(apiContext, {}));
+        snackRef.current(
+          `Found ${res.added} BSV lock${res.added === 1 ? '' : 's'} on chain. See Pots & Locks › Locks.`,
+          'info',
+          5000,
+        );
+      } catch {
+        // indexer down: the next open tries again, and Find my locks is always there
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [identityAddress, apiContext]);
+
   useEffect(() => {
     if (loadLocks) loadLocks();
     getAndSetBsvBalance();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Fetch MNEE balance once receiveAddress is available
+  // Fetch MNEE balance once receiveAddress is available. A later change (a new address) refreshes at once.
+  const mneeFirstAddress = useRef('');
   useEffect(() => {
-    if (receiveAddress) {
-      updateMneeBalance();
-    }
+    if (!receiveAddress) return;
+    const changed = !!mneeFirstAddress.current && mneeFirstAddress.current !== receiveAddress;
+    if (!mneeFirstAddress.current) mneeFirstAddress.current = receiveAddress;
+    void updateMneeBalance({ force: changed });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [receiveAddress]);
 
-  // Refresh MNEE when the service worker's address sync finishes, the same trigger
-  // that refreshes the BSV balance. Without this, MNEE was fetched exactly once.
+  // Refresh MNEE when the wallet reports a finished sync (not on every isSyncing toggle, nor after a failed or stuck
+  // one); the gate keeps it to once a minute (owner's iPhone, 1 Nov 2026: overlapping MNEE scans drove a memory kill).
   useEffect(() => {
-    if (!isSyncing && receiveAddress) {
-      updateMneeBalance();
-    }
+    if (syncDoneTick && receiveAddress) void updateMneeBalance();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isSyncing]);
+  }, [syncDoneTick]);
 
   // Check for legacy MNEE balance (old address) once wallet is ready
   useEffect(() => {
@@ -673,7 +863,7 @@ export const BsvWallet = () => {
         const balance = await getLegacyMneeBalance(apiContext.services!.mnee, legacyAddr);
         setLegacyMneeBalance(balance);
       } catch (err) {
-        console.error('[legacyMneeCheck]', err);
+        console.error('[legacyMneeCheck]', errText(err));
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -711,7 +901,7 @@ export const BsvWallet = () => {
       } else {
         addSnackbar(`Moved $${result.amount?.toFixed(2)} MNEE to your new wallet!`, 'success');
         setLegacyMneeBalance(0);
-        updateMneeBalance();
+        void updateMneeBalance({ force: true });
         setMneeHistoryRefreshKey((k) => k + 1);
       }
     } catch (err) {
@@ -723,15 +913,30 @@ export const BsvWallet = () => {
   };
 
   const [isRefreshing, setIsRefreshing] = useState(false);
+  // Manual refresh that found nothing new: the refresh icon turns into a tick for a moment (no toast).
+  const [upToDate, showUpToDate] = useUpToDate();
   const [getBsvOpen, setGetBsvOpen] = useState(false);
+  // web.bwalletx.com/wallet?get=bsv (Scam City's BSV ATMs): open the Get BSV sheet, then drop the param.
+  useEffect(() => {
+    if (!BUY_CRYPTO_ENABLED || !opensGetBsv(location.search)) return;
+    setGetBsvOpen(true);
+    navigate(location.pathname + withoutGetBsv(location.search), { replace: true });
+  }, [location.pathname, location.search, navigate]);
+  const [tokenLock, setTokenLock] = useState<Bsv21Balance | null>(null);
 
   /**
    * Re-sync addresses, then reload BSV, MNEE, and BSV-21 balances.
    * With `notifyIfUnchanged`, tell the user when nothing moved so a manual refresh
    * that finds no new funds does not look like it silently failed.
+   * `quiet` is the card's automatic timer: it waits out the back-off after a failed sync (utils/syncBackoff.ts),
+   * and a failed sync then reloads only the BSV balance instead of every dependent job at once (1 Nov 2026).
    */
-  const refreshUtxos = async ({ showLoad = false, notifyIfUnchanged = false } = {}) => {
-    if (isRefreshing) return;
+  const refreshInFlight = useRef(false);
+  const refreshUtxos = async ({ showLoad = false, notifyIfUnchanged = false, quiet = false } = {}) => {
+    // A ref as well as the state: two calls in one tick both saw isRefreshing false.
+    if (isRefreshing || refreshInFlight.current) return;
+    if (quiet && !syncBackoff.ready()) return;
+    refreshInFlight.current = true;
     setIsRefreshing(true);
     if (showLoad) setIsProcessing(true);
     // Snapshot before: BSV in satoshis (not USD, so a rate tick is not "a change").
@@ -759,11 +964,24 @@ export const BsvWallet = () => {
         // Bounded: a hung sync held the whole refresh (and the balance after it) indefinitely (owner, 6 Oct 2026).
         await withTimeout(syncAddresses.execute(apiContext, { count }), BALANCE_TIMEOUT_MS, 'Address sync');
       }
+      syncBackoff.succeed();
+      // A tap on refresh reads fresh lists, not the 10 s page cache (utils/walletReadCache.ts).
+      if (notifyIfUnchanged) invalidateWalletLists();
     } catch (err) {
       synced = false;
-      console.error('[refreshUtxos] syncAddresses failed:', err);
+      const wait = syncBackoff.fail();
+      console.error(
+        '[refreshUtxos] syncAddresses failed:',
+        errText(err),
+        `(next automatic try in ${Math.round(wait / 1000)} s)`,
+      );
     }
     try {
+      if (!synced && !notifyIfUnchanged) {
+        // Back-off: one balance read (it falls back to the last known balance), no MNEE / token / lock reloads.
+        await getAndSetBsvBalance();
+        return;
+      }
       // MNEE and token lookups bounded too: either one hanging kept the card's refresh icon spinning for good
       // (owner, 6 Oct 2026). A late answer still updates the screen; it just isn't waited for.
       const bounded = <T,>(p: Promise<T>, what: string) =>
@@ -773,7 +991,8 @@ export const BsvWallet = () => {
         });
       const [sats, mnee, tokens] = await Promise.all([
         getAndSetBsvBalance(),
-        bounded(updateMneeBalance(), 'MNEE balance'),
+        // A tap refreshes MNEE now; the automatic refresh shares the gate's once-a-minute answer.
+        bounded(updateMneeBalance({ force: notifyIfUnchanged }), 'MNEE balance'),
         bounded(getAndSetAccountAndBsv21s(), 'Tokens'),
       ]);
       if (loadLocks) loadLocks();
@@ -784,32 +1003,41 @@ export const BsvWallet = () => {
         mnee === before.mnee &&
         tokens !== undefined &&
         bsv21Signature(tokens) === before.tokens;
+      // Something that answered actually moved (a lookup that didn't answer is not a move).
+      const moved =
+        (sats !== null && sats !== before.sats) ||
+        (mnee !== undefined && mnee !== before.mnee) ||
+        (tokens !== undefined && bsv21Signature(tokens) !== before.tokens);
       if (notifyIfUnchanged && synced && unchanged) {
-        addSnackbar('Balances are up to date. Incoming transactions can take one confirmation to appear.', 'info');
+        showUpToDate();
       }
       // NFTs: reload the list on a manual refresh or when anything moved, so purchases appear without reopening.
-      if (notifyIfUnchanged || !unchanged) notifyMinted();
+      if (notifyIfUnchanged || moved) notifyMinted();
     } finally {
       if (showLoad) setIsProcessing(false);
       setIsRefreshing(false);
+      refreshInFlight.current = false;
     }
   };
 
   useEffect(() => {
     if (!identityAddress || isSyncing) return;
     getAndSetBsvBalance();
-    // Auto-unlock: attempt to unlock matured coins via CWI
+    // Auto-unlock: claim matured locks via CWI. Only locks worth more than their fee at this wallet's rate (and locks
+    // Find my locks added from 1,000 sats), in claims of at most 50 (lockApi.claimLocks): anyone can pay dust locks
+    // to the public lock address (review 21 M2, N3).
     if (!unlockAttempted && lockData?.unlockable) {
       (async () => {
-        const res = await unlockBsv.execute(apiContext, {});
+        const { claimMatured } = await import('../mobile/locks/lockApi');
+        const { claimRate } = await import('../mobile/locks/lockScanWiring');
+        const satsPerKb = await claimRate(chromeStorageService);
+        const txid = await claimMatured(apiContext, { satsPerKb }).catch(() => undefined);
         setUnlockAttempted(true);
-        if (res.txid) {
+        if (txid) {
           await refreshUtxos();
           await sleep(1000);
           addSnackbar('Successfully unlocked coins!', 'success');
         }
-        // Note: unlockBsv may return error if it requires direct key access
-        // In that case, unlocking happens on the service worker side
       })();
     }
 
@@ -858,7 +1086,7 @@ export const BsvWallet = () => {
         setDepositAddresses(response.data);
       }
     } catch (error) {
-      console.error('Failed to get deposit addresses:', error);
+      console.error('Failed to get deposit addresses:', errText(error));
     }
   };
 
@@ -879,7 +1107,7 @@ export const BsvWallet = () => {
         addSnackbar('New address generated!', 'success');
       }
     } catch (error) {
-      console.error('Failed to generate address:', error);
+      console.error('Failed to generate address:', errText(error));
       addSnackbar('Failed to generate address', 'error');
     } finally {
       setGeneratingAddress(false);
@@ -955,14 +1183,16 @@ export const BsvWallet = () => {
 
           resetMneeRecipients();
           setMneeBalance((prev) => Math.max(0, prev - mneeTotal));
-          updateMneeBalance().catch((err) => console.error('[handleSendMNEE] reconcile refresh failed:', err));
+          updateMneeBalance({ force: true }).catch((err) =>
+            console.error('[handleSendMNEE] reconcile refresh failed:', errText(err)),
+          );
           setMneeHistoryRefreshKey((k) => k + 1);
           setPageState('main');
           if (!celebrateSend(res, { amount: { kind: 'mnee', amount: mneeTotal }, recipients: mneeOrder })) {
             addSnackbar('Transaction Successful!', 'success');
           }
         } catch (error: unknown) {
-          console.error('MNEE transfer error:', error);
+          console.error('MNEE transfer error:', errText(error));
           const errorMessage = error instanceof Error ? error.message : String(error);
           if (errorMessage.includes('status: 423')) {
             addSnackbar('The sending or receiving address may be frozen. Please contact support.', 'error');
@@ -999,15 +1229,30 @@ export const BsvWallet = () => {
       }
     }
 
-    //? multi-send calculate all amounts
+    //? multi-send calculate all amounts. Dollar amounts use the PAYMENT rate, read now (checked against WhatsOnChain),
+    // never the headline's shared price; no price → no dollar send (it used to divide by a 0 rate).
+    const usdRows = recipients.some((r) => r.amountType === 'usd' && r.usdSendAmount);
+    const payRate = usdRows ? await fetchExchangeRate(apiContext.chain, apiContext.wocApiKey) : exchangeRate;
+    if (usdRows) {
+      if (!(payRate > 0)) {
+        addSnackbar('No BSV price right now. Try again in a minute, or send an amount in BSV.', 'error');
+        return;
+      }
+      setExchangeRate(payRate);
+    }
     const sendRecipients = recipients.map((r) => {
       let satoshis = r.satSendAmount ?? 0;
       if (r.amountType === 'usd' && r.usdSendAmount) {
-        satoshis = Math.ceil((r.usdSendAmount / exchangeRate) * BSV_DECIMAL_CONVERSION);
+        satoshis = Math.ceil((r.usdSendAmount / payRate) * BSV_DECIMAL_CONVERSION);
       }
       return isValidEmail(r.address) ? { paymail: r.address, satoshis } : { address: r.address, satoshis };
     });
 
+    // Send-all from a cached (possibly stale) balance: wait for the fresh one.
+    if (isSendAllBsv && !balanceFresh) {
+      addSnackbar('Updating balance…', 'info');
+      return;
+    }
     const totalSats = isSendAllBsv
       ? Math.round(bsvBalance * BSV_DECIMAL_CONVERSION)
       : sendRecipients.reduce((acc, r) => acc + (r.satoshis ?? 0), 0);
@@ -1020,21 +1265,78 @@ export const BsvWallet = () => {
       consolidated.set(addr, (consolidated.get(addr) ?? 0) + r.satoshis);
       if (!addressOrder.includes(addr)) addressOrder.push(addr);
     }
+    // This wallet's identity key, so the sheet can say "This is you" for a name that resolves to it (P0, 11 Nov 2026).
+    // Bounded: the sheet never waits on a busy wallet; without the key the note is just left out.
+    const ownKey = await withTimeout(
+      apiContext.wallet.getPublicKey({ identityKey: true }).then((r) => r.publicKey),
+      1500,
+      'Identity key',
+    ).catch(() => undefined);
     const lineItems: SendLineItem[] = addressOrder.map((addr) => ({
       address: addr,
       amount: `${formatNumberWithCommasAndDecimals(consolidated.get(addr)! / BSV_DECIMAL_CONVERSION, 8)} BSV`,
-      // Payee safety (15 Oct 2026): name, bAvatar, key fingerprint, first payment, look-alike warning.
-      payee: payeeNote(identityAddress, addr, pendingMeta(addr)),
+      sats: consolidated.get(addr)!,
+      // Payee safety (15 Oct 2026): name, bAvatar, key fingerprint, first payment, look-alike warning, "this is you".
+      payee: payeeNote(identityAddress, addr, pendingMeta(addr), undefined, undefined, ownKey),
+    }));
+
+    // A re-tap must not pay twice (third reviews 17c/17d): an earlier send to the same recipient, as typed, whose outcome
+    // is open makes the sheet ask "Send another anyway?" with Cancel first (utils/uncertainSends.ts). The note is written
+    // when Send is confirmed, before the request goes out, so a hang followed by an app kill or reload still asks.
+    const recentSends = createUncertainSends(deviceKV());
+    // What the person typed: on phones the name box hands up the address a name resolved to (17d L1).
+    const typedFor = (addr: string) => pendingMeta(addr)?.input || addr;
+    const typed = addressOrder.map(typedFor);
+    const amountFor = (addr: string) => {
+      const bsv = (consolidated.get(addr) ?? 0) / BSV_DECIMAL_CONVERSION;
+      return exchangeRate > 0 ? `$${(bsv * exchangeRate).toFixed(2)}` : `${formatNumberWithCommasAndDecimals(bsv, 8)} BSV`;
+    };
+    /** The outcome is known: drop the note on success or a proven "not sent"; keep it while it may have gone out. */
+    const settleNote = (info: SendErrorInfo | null) => {
+      if (!info || !outcomeIsUncertain(info)) void recentSends.clear(identityAddress, typed);
+    };
+    const checked = await recentSends.check(identityAddress, typed);
+    const earlier = checked.earlier.map((e) => ({
+      recipient: e.recipient,
+      amount: e.amount,
+      sentAt: sentAtLabel(e.at),
     }));
 
     setSendConfirmation({
       icon: bsvCoin,
       lineItems,
       total: `${formatNumberWithCommasAndDecimals(totalSats / BSV_DECIMAL_CONVERSION, 8)} BSV`,
+      totalSats,
+      earlier,
+      earlierUnknown: checked.unavailable,
       onConfirm: async () => {
         setSendConfirmation(null);
         setIsProcessing(true);
+        setSendInFlight(true);
+        setSendError(null);
+        lastSendThrow.current = null;
+        // Before the request goes out (17d M2). Time-limited: a store that hangs never holds the payment.
+        await recentSends.note(
+          identityAddress,
+          addressOrder.map((a) => ({ recipient: typedFor(a), amount: amountFor(a) })),
+        );
+        try {
+          await confirmSendBsv();
+        } catch (err) {
+          // A thrown send (not a returned error) left the spinner up for good (owner, 27 Oct 2026).
+          console.error('[handleSendBsv] send threw:', errText(err));
+          const info = classifySendError(err);
+          setSendError(info);
+          settleNote(info);
+          refreshUtxos().catch(() => undefined);
+        } finally {
+          setSendInFlight(false);
+          setIsProcessing(false);
+        }
+      },
+    });
 
+    async function confirmSendBsv() {
         let sendRes;
         if (isSendAllBsv) {
           const r = sendRecipients[0];
@@ -1055,19 +1357,44 @@ export const BsvWallet = () => {
           sendRes = await sendBsv.execute(sendContext(), { requests: sendRecipients });
         }
 
-        if (!sendRes.txid || sendRes.error) {
-          addSnackbar(getErrorMessage(sendRes.error), 'error');
+        // A $name payment broadcast on chain whose delivery to the payee's host failed afterwards (third review 17c,
+        // H2): it WAS sent. It takes the sent path with a warning, never the error flow's "Nothing was sent".
+        const deliveryUnconfirmed =
+          !!sendRes.txid && typeof sendRes.error === 'string' && /^delivery-failed:/.test(sendRes.error);
+        if (!deliveryUnconfirmed && (!sendRes.txid || sendRes.error)) {
+          const thrown = lastSendThrow.current;
+          const err =
+            thrown instanceof Error && sendRes.error && thrown.message === sendRes.error
+              ? thrown
+              : sendRes.error || 'The wallet returned no txid';
+          console.error('[handleSendBsv] send failed:', errText(err));
+          const info = classifySendError(err);
+          setSendError(info);
+          settleNote(info);
           setIsProcessing(false);
+          // A refused send may have cleared coins spent on another device: show the corrected balance.
+          refreshUtxos().catch((err) => console.error('[handleSendBsv] refresh after failed send:', errText(err)));
           return;
         }
 
-        setBsvBalance((prev) => Math.max(0, prev - totalSats / BSV_DECIMAL_CONVERSION));
+        // No optimistic subtraction here: the wallet announces the spend (bwxLiveSpend) and the card takes it off the
+        // last real read until a read includes it. Lowering this number too took it off twice: a send of 9,000 from
+        // 10,000 showed $0 (review of #558 round 3). This number is the pre-send one until the next read, so MAX and
+        // send-all wait for it ("Updating balance…"), and the balance is read at once, before the address sync, so it
+        // settles in about a second (review of #558 round 4).
+        setBalanceFresh(false);
+        void getAndSetBsvBalance();
         rememberSent(identityAddress, addressOrder);
-        refreshUtxos().catch((err) => console.error('[handleSendBsv] reconcile refresh failed:', err));
+        // Sent: no reminder, except when the payee's host didn't confirm it (the note stays, 17c H2).
+        if (!deliveryUnconfirmed) settleNote(null);
+        refreshUtxos().catch((err) => console.error('[handleSendBsv] reconcile refresh failed:', errText(err)));
         resetSendState();
         setBsvHistoryRefreshKey((k) => k + 1);
         setPageState('main');
-        if (
+        if (deliveryUnconfirmed) {
+          console.warn('[handleSendBsv] sent, but the payee host did not confirm delivery:', sendRes.error);
+          addSnackbar(DELIVERY_UNCONFIRMED_MESSAGE, 'info');
+        } else if (
           !celebrateSend(sendRes, {
             amount: { kind: 'bsv', sats: totalSats },
             recipients: addressOrder,
@@ -1076,8 +1403,18 @@ export const BsvWallet = () => {
         ) {
           addSnackbar('Transaction Successful!', 'success');
         }
-      },
-    });
+        const note = sendMessage;
+        setSendMessage('');
+        if (note.trim() && addressOrder.length === 1) {
+          const amount = `${formatNumberWithCommasAndDecimals(totalSats / BSV_DECIMAL_CONVERSION, 8)} BSV`;
+          sendPaymentNote(apiContext.wallet as unknown as WalletInterface, addressOrder[0], note, amount)
+            .then((sent) => sent && addSnackbar('Message sent by bMail', 'success'))
+            .catch((err) => {
+              console.error('[handleSendBsv] payment message failed:', errText(err));
+              addSnackbar('Paid, but the message could not be sent. Try bMail.', 'info');
+            });
+        }
+    }
   };
 
   // @1sat/actions keeps only error.message, which drops WERR_REVIEW_ACTIONS' per-tx status (owner's $1 send, 17 Oct:
@@ -1091,6 +1428,7 @@ export const BsvWallet = () => {
           return await fn(...a);
         } catch (e) {
           if (e instanceof Error) e.message = describeWalletError(e);
+          lastSendThrow.current = e;
           throw e;
         }
       };
@@ -1104,6 +1442,10 @@ export const BsvWallet = () => {
   };
 
   const fillInputWithAllBsv = () => {
+    if (!balanceFresh) {
+      addSnackbar('Updating balance…', 'info');
+      return;
+    }
     const maxSats = Math.round(bsvBalance * BSV_DECIMAL_CONVERSION);
     setSatSendAmount(maxSats);
     // MAX is single-recipient only. Preserve the existing recipient's id and
@@ -1142,7 +1484,8 @@ export const BsvWallet = () => {
   };
 
   /** Token rows' Lock: one small handler so token locks (feat/token-locks) can swap it out. */
-  const lockToken = (t: Bsv21Balance) => addSnackbar(tokenLockNotice(t.sym), 'info', 2500);
+  // Token rows' Lock: the token-lock sheet (locks/TokenLockSheet.tsx).
+  const lockToken = (t: Bsv21Balance) => setTokenLock(t);
 
   const handleTokenClick = (token: Bsv21Balance) => {
     if (token.all.pending > 0n) {
@@ -1473,11 +1816,11 @@ export const BsvWallet = () => {
               </h1>
             ) : (
               <h1
-                title={isSyncing ? 'Syncing…' : 'Balance'}
+                title={isSyncing ? 'Syncing…' : rateLine(headlineRate, exchangeRateAgeMs()) || 'Balance'}
                 className="text-4xl font-bold tracking-tight select-none"
                 style={{ color: theme.color.global.contrast, letterSpacing: '-0.02em' }}
               >
-                {formatUSD(bsvBalance * exchangeRate + (services.mnee ? mneeBalance : 0))}
+                {formatBalanceUsd(satsOf(bsvBalance), headlineRate, services.mnee ? mneeBalance : 0)}
               </h1>
             )}
             <AnimatePresence>
@@ -1501,30 +1844,79 @@ export const BsvWallet = () => {
                 whileTap={{ scale: 0.9 }}
                 onClick={() => refreshUtxos({ notifyIfUnchanged: true })}
                 disabled={isRefreshing}
-                title="Refresh balances"
-                className="flex items-center justify-center border-0 outline-none bg-transparent p-1 cursor-pointer"
-                style={{ color: theme.color.global.gray, opacity: 0.55 }}
+                title={upToDate ? 'Up to date' : 'Refresh balances'}
+                aria-label={upToDate ? 'Balances are up to date' : 'Refresh balances'}
+                className={`flex items-center gap-1.5 border-0 outline-none bg-transparent p-1 cursor-pointer${upToDate ? ' bw-uptodate' : ''}`}
+                style={{ color: theme.color.global.gray, opacity: 0.55, transition: 'color 150ms, opacity 150ms' }}
               >
-                <RefreshCw size={16} className={isRefreshing ? 'animate-spin' : ''} />
+                <RefreshGlyph refreshing={isRefreshing} done={upToDate} />
+                {upToDate && <span className="text-sm font-semibold">Up to date</span>}
               </motion.button>
             )}
+            {!balanceLoading && (
+              <UpToDateAnnouncer done={upToDate} />
+            )}
           </div>
-          {balanceFailed && (
+          {showSyncRetry({ failed: balanceFailed, known: balanceKnown }) && (
             <button
               type="button"
-              onClick={() => void getAndSetBsvBalance()}
+              onClick={() => {
+                // Restart the wallet's sync (it redoes only what failed, or joins a run still going) and re-read the
+                // balance. Re-reading alone was the no-op: nothing that had failed was ever tried again.
+                void refreshUtxos({ notifyIfUnchanged: true });
+                void getAndSetBsvBalance();
+              }}
               className="mt-1 text-[11px] border-0 bg-transparent cursor-pointer p-0"
               style={{ color: theme.color.global.gray }}
             >
               Still syncing. Tap to retry.
             </button>
           )}
+          {staleHint && (
+            <p className="mt-1 text-[11px] m-0" style={{ color: theme.color.global.gray, opacity: 0.8 }}>
+              {staleHint}
+            </p>
+          )}
+          {isSyncing && syncMessage && !restoreMessage && (
+            <p role="status" className="mt-1 text-[11px] m-0" style={{ color: theme.color.global.gray }}>
+              {syncMessage}
+            </p>
+          )}
           {restoreMessage && (
             <p role="status" className="mt-1 text-[11px] m-0" style={{ color: theme.color.global.gray }}>
               {restoreMessage}
             </p>
           )}
+          {/* One small line each when it applies: held by an unsent payment, arriving from the other device, last sync
+              with the other devices (services/balanceTruth.ts, plan fix 5). The phone shows them under WalletCard. */}
+          {/* Also while a restored wallet moves to this device, when the balance can't load yet: the backup's total shows
+              here (services/restoreProgress.ts). */}
+          {(balanceKnown || !!restoreMessage) && (
+            <BalanceTruthLines
+            fmt={(n) =>
+              exchangeRate > 0 ? formatBalanceUsd(n, exchangeRate, 0) : `${formatNumberWithCommasAndDecimals(n, 0)} sats`
+            }
+            refreshKey={bsvBalance}
+            />
+          )}
+          {/* Payments this device holds and never sends by itself (restored from a backup): Send now or Cancel. */}
+          {balanceKnown && (
+            <HeldPayments
+              fmt={(n) =>
+                exchangeRate > 0
+                  ? formatBalanceUsd(n, exchangeRate, 0)
+                  : `${formatNumberWithCommasAndDecimals(n, 0)} sats`
+              }
+              refreshKey={bsvBalance}
+            />
+          )}
         </motion.div>
+
+        {/* Still on the online backup: say so, and offer the move now (services/localFirst.ts, review F4). Outside the
+            balance block above: the phone and web builds hide that block (they show WalletCard instead). */}
+        <div className="w-[88%]">
+          <MoveToDeviceNotice />
+        </div>
 
         {/* ── Action buttons ── */}
         <motion.div
@@ -1612,15 +2004,15 @@ export const BsvWallet = () => {
           >
           <AssetRow
             still={!IS_EXTENSION}
-            balance={bsvBalance}
+            balance={shownBsv}
             icon={bsvCoin}
             ticker="BSV"
             decimals={8}
-            usdBalance={bsvBalance * exchangeRate}
+            usdBalance={balanceUsd(satsOf(shownBsv), headlineRate)}
             subline={
               // bWallet: the BSV price, so a moving dollar balance can be read against it (owner, 5 Oct 2026).
               <span className="text-xs mt-0.5" style={{ color: theme.color.global.gray }}>
-                {exchangeRate > 0 ? `1 BSV = ${formatUSD(exchangeRate)}` : 'Balance'}
+                {headlineRate > 0 ? rateLine(headlineRate, exchangeRateAgeMs()) : 'Balance'}
               </span>
             }
             showPointer={true}
@@ -1634,6 +2026,15 @@ export const BsvWallet = () => {
           />
           </TokenSwipe>
           </CoinRow>
+          {tokenLock && (
+            <Suspense fallback={null}>
+              <TokenLockSheet
+                token={tokenLock}
+                onClose={() => setTokenLock(null)}
+                onDone={() => void refreshUtxos().then(() => setRandomKey(Math.random()))}
+              />
+            </Suspense>
+          )}
           {BUY_CRYPTO_ENABLED && getBsvOpen && (
             <BuyBsvSheet
               onClose={() => setGetBsvOpen(false)}
@@ -1802,6 +2203,7 @@ export const BsvWallet = () => {
             <ArrowRight size={14} className="shrink-0" />
           </button>
         </div>
+        <HomeShortcuts />
         {relayxOpen && <RelayxRecoverScreen xpub={relayxXpub} onBack={() => setRelayxOpen(false)} />}
 
       </motion.div>
@@ -1814,8 +2216,8 @@ export const BsvWallet = () => {
       kind: 'bsv',
       ticker: 'BSV',
       icon: bsvCoin,
-      balance: bsvBalance,
-      usdBalance: bsvBalance * exchangeRate,
+      balance: shownBsv,
+      usdBalance: balanceUsd(satsOf(shownBsv), headlineRate),
     },
     ...(services.mnee
       ? [
@@ -1836,11 +2238,7 @@ export const BsvWallet = () => {
               ({
                 kind: 'bsv21' as const,
                 token: t,
-                icon: t.icon
-                  ? isUri(t.icon)
-                    ? t.icon
-                    : `${ONESAT_MAINNET_CONTENT_URL}/${t.icon}`
-                  : GENERIC_TOKEN_ICON,
+                icon: tokenIconUrl(t.id, t.sym || '', t.icon),
               }) as PickableAsset,
           )
       : []),
@@ -2144,7 +2542,7 @@ export const BsvWallet = () => {
       <SendCard
         theme={theme}
         rows={recipients}
-        balanceBsv={bsvBalance}
+        balanceBsv={shownBsv}
         rate={exchangeRate}
         sendAll={isSendAllBsv}
         processing={isProcessing}
@@ -2155,13 +2553,17 @@ export const BsvWallet = () => {
         onMax={fillInputWithAllBsv}
         onAmountEdited={() => setSatSendAmount(null)}
         onSubmit={(e) => handleSendBsv(e)}
+        message={sendMessage}
+        onMessage={setSendMessage}
       />
 
       {/* Price chart and Buy BSV go BELOW the form (owner, 17 Oct 2026: "No one wants to see the price
           chart when they press send"), so Send opens on who you're paying. */}
       {/* BSV price, last 30 days */}
       <div className="w-full mt-5 mb-5 rounded-2xl p-4" style={{ background: theme.color.global.row }}>
-        <BsvPriceChart />
+        <Suspense fallback={<div style={{ height: 140 }} />}>
+          <BsvPriceChart />
+        </Suspense>
       </div>
       {/* Buy BSV under the chart (owner, 6 Oct 2026). */}
       {BUY_CRYPTO_ENABLED && (
@@ -2185,6 +2587,7 @@ export const BsvWallet = () => {
   return (
     <>
       <TopNav />
+      {sendError && <SendErrorNotice info={sendError} onClose={() => setSendError(null)} />}
       {showBackupPromo && (
         <BackupPromo
           theme={theme}
@@ -2259,14 +2662,14 @@ export const BsvWallet = () => {
               // Kick off background reconciliation with the authoritative source —
               // fire-and-forget, doesn't block the UI transition.
               Promise.all([getAndSetAccountAndBsv21s(), getAndSetBsvBalance()]).catch((err) =>
-                console.error('[SendBsv21View] reconcile refresh failed:', err),
+                console.error('[SendBsv21View] reconcile refresh failed:', errText(err)),
               );
             }}
           />
         )}
       </Show>
       <Show when={isProcessing && pageState === 'main'}>
-        <PageLoader theme={theme} message="Loading wallet..." />
+        <PageLoader theme={theme} message={sendInFlight ? 'Sending BSV...' : 'Loading wallet...'} />
       </Show>
       <Show when={isProcessing && pageState === 'send'}>
         <PageLoader theme={theme} message="Sending BSV..." />
@@ -2286,7 +2689,11 @@ export const BsvWallet = () => {
         icon={sendConfirmation?.icon}
         lineItems={sendConfirmation?.lineItems ?? []}
         total={sendConfirmation?.total}
+        totalSats={sendConfirmation?.totalSats}
+        usdPerBsv={exchangeRate}
         isProcessing={isProcessing}
+        earlier={sendConfirmation?.earlier}
+        earlierUnknown={sendConfirmation?.earlierUnknown}
         onConfirm={() => sendConfirmation?.onConfirm()}
         onCancel={() => setSendConfirmation(null)}
       />

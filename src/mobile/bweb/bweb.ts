@@ -3,10 +3,12 @@
  * device only (localStorage, like Settings › Preferences): which bApps
  * show in the dock and in the Feed's bApps reel, what Ask b may see, and the optional Ask b add-ons.
  *
- * No money flows here. Add-ons do not cost extra: each Ask b message is priced as it always is
- * (agent/paid.ts quote, or your own AI key). The enabled add-ons are added to b's instructions and sent
- * as `addOns` with a paid turn so the server can log/route them.
+ * No money flows here. Add-ons do not cost extra: no price is shown while ASK_B_FREE is on (agent/agent.ts), and
+ * otherwise each message is priced as it always is (agent/paid.ts quote, or your own AI key). The enabled
+ * add-ons are added to b's instructions and sent as `addOns` with each turn so the server can log/route them.
  */
+import { ASK_B_FREE } from '../agent/agent';
+import { MARKET_ENABLED } from '../storeBuild';
 
 export type AddOnId = 'names' | 'exchange' | 'bmail' | 'feed';
 
@@ -20,12 +22,18 @@ export const ADD_ONS: readonly AddOn[] = [
     description: 'Check handles and OpNS names, and explain how to claim one',
     prompt: 'Names: help the user check, compare and claim $handles and OpNS names (Names screen, /m/names).',
   },
-  {
-    id: 'exchange',
-    label: 'Exchange search',
-    description: 'Find tokens, apps and strategies on the Exchange',
-    prompt: 'Exchange search: help the user find tokens, apps and strategies on the Exchange (/m/exchange).',
-  },
+  // bWalletX only (CTO decision 6, 16 Nov 2026): a store build has no Exchange, so the add-on is not listed and a stored
+  // "on" is ignored (ADD_ON_IDS, parseBWeb, enabledAddOns, bwebContext all read this list). MARKET_ENABLED is a literal.
+  ...(MARKET_ENABLED
+    ? [
+        {
+          id: 'exchange' as const,
+          label: 'Exchange search',
+          description: 'Find tokens, apps and strategies on the Exchange',
+          prompt: 'Exchange search: help the user find tokens, apps and strategies on the Exchange (/m/exchange).',
+        },
+      ]
+    : []),
   {
     id: 'bmail',
     label: 'bMail drafting',
@@ -40,7 +48,9 @@ export const ADD_ONS: readonly AddOn[] = [
   },
 ];
 export const ADD_ON_IDS = ADD_ONS.map((a) => a.id);
-export const ADD_ON_PRICE_NOTE = 'No extra charge: uses your normal Ask b message price';
+export const ADD_ON_PRICE_NOTE = ASK_B_FREE
+  ? 'No extra charge'
+  : 'No extra charge: uses your normal Ask b message price';
 
 export type Privacy = {
   /** Tell b which screen you are on (thread.ts screenContext). */

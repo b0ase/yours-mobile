@@ -287,6 +287,10 @@ section {
 .showcase {
   overflow: hidden;
 }
+/* The feature glow (.feature-visual::before) bleeds past the edge on phones; clip it sideways only. */
+.feature {
+  overflow-x: clip;
+}
 .film {
   position: relative;
   margin-top: 40px;
@@ -851,6 +855,12 @@ section {
 .sec-grid {
   display: grid;
   gap: 18px;
+}
+.sec-note {
+  margin: 22px auto 0;
+  max-width: 62ch;
+  text-align: center;
+  opacity: 0.8;
 }
 @media (min-width: 860px) {
   .sec-grid {

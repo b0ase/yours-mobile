@@ -3,7 +3,8 @@
  * a mono-tone sweep selector in themes.css, so a hard-coded dark fill turns into the White surface; dark Tailwind
  * fills (bg-[#17191E], hover:bg-[#1f2128], bg-zinc-900) are swept the same way, and dark stylesheet backgrounds
  * must carry a pack override or a CSS_KEEP reason (uncoveredDarkCss). Gold and Dark
- * packs never match (the block is scoped to data-bw-tone='mono').
+ * packs never match (the block is scoped to light packs, data-bw-pack='light': White, Mono, paper, Nautical,
+ * White/Black and a connected site's light theme, 7 Nov 2026).
  *
  *   bun scripts/dark-fills.ts        rewrites the generated block in src/themes.css
  *   cardPatternsLight.test.ts        fails CI when a new dark hex has no selector
@@ -71,6 +72,7 @@ export const BG_BLACK_MEDIA = [
   'mobile/exchange/MoviesMarket.tsx',
   'mobile/mint/MintButton.tsx',
   'mobile/chat/RoomMedia.tsx',
+  'mobile/chat/GameRoomPlayer.tsx',
   'mobile/airdrops/AirdropNft.tsx',
   'mobile/spaces/SpaceScreen.tsx',
   'mobile/nfts/NftLibraryPage.tsx',
@@ -103,7 +105,7 @@ export function renderBlock(fills: string[], classes: string[] = []): string {
     .join('\n')
     .replace(/,$/, '');
   return `${BEGIN}
-:root[data-bw-tone='mono']
+:root[data-bw-pack='light']
   :is(
 ${sel}
   ):not(
@@ -124,6 +126,11 @@ ${END}`;
  */
 export const CSS_KEEP: Record<string, string> = {
   '@theme': 'sweep tab Tailwind theme token, not a fill',
+  '.bw-wcard-scan > span':
+    'Scan pill: its own dark plate and fixed gold so it reads on any card art, in every pack (owner, 9 Nov 2026)',
+  '.bw-wcard-scan:active > span': 'Scan pill pressed state: same plate, a little lighter',
+  '.bw-home-slide': 'Store showcase card: a photo stage behind cover art, dark in every pack',
+  '.bw-home-nav': 'Store showcase arrows sit on the cover art (media stage), dark in every pack',
   '.bwallet-web-banner': 'hazard tape (yellow and black) in every pack, by design',
   '.bw-betagate': 'Start small beta notice: hazard-tape panel, dark in every pack like the web banner',
   '.bw-betagate-tape': 'hazard tape (yellow and black) in every pack, by design',
@@ -134,11 +141,17 @@ export const CSS_KEEP: Record<string, string> = {
   '.ww-cmd-wrap': 'modal scrim',
   '.fixed.inset-0.items-end': 'sheet scrim on wide screens',
   '.bm-tile-art': 'fade over artwork',
+  '.bm-sales-hero::before': 'scrim over the sales artwork so the text reads',
+  '.bm-svc::before': 'scrim over the service tile artwork so the text reads',
+  '.bm-svc-priv': 'caption pill on the service tile artwork',
   '.bm-tpl-art': 'artwork placeholder',
   '.bm-tpl': 'artwork placeholder',
   '.mint-canvas-inner': 'Mint canvas stage (media)',
   '.bm-show-big': 'image letterbox (media)',
   '.bm-type-media': 'media placeholder art',
+  '.bm-vcoll .bm-vart::after': 'caption shade over a sub-vault cover (media)',
+  '.bm-film': 'background film stage behind bMint (media)',
+  '.bm-bgvid::after': 'dark scrim over the background film (media)',
   '.bw-layer': 'modal scrim',
   '.bw-home-stage': 'Store showcase media stage (artwork)',
   '.bw-home-cap': 'caption fade over Store showcase artwork',
@@ -230,7 +243,7 @@ function twBlock(classes: string[]): string {
   const rule = (list: string[], bg: string) =>
     list.length
       ? `
-:root[data-bw-tone='mono']
+:root[data-bw-pack='light']
   :is(
 ${list.map((c) => `    ${twSelector(c)}`).join(',\n')}
   )${NOT_MEDIA} {
@@ -248,9 +261,9 @@ function raised(cls: string): boolean {
 }
 
 if (import.meta.main) {
-  const css = join(import.meta.dir, '../src/themes.css');
+  const css = join(import.meta.dirname, '../src/themes.css');
   const text = readFileSync(css, 'utf8');
-  const src = join(import.meta.dir, '../src');
+  const src = join(import.meta.dirname, '../src');
   const block = renderBlock(darkFills(src), darkClasses(src));
   const i = text.indexOf(BEGIN);
   const next =

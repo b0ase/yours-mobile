@@ -1,4 +1,4 @@
-import { trustCurrentKey } from './binding';
+import { provenByLabel } from './proof';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Check, Loader2, X } from 'lucide-react';
 import { Input } from '../../components/Input';
@@ -7,17 +7,28 @@ import { loadPoisonData, poisonWarning } from '../airdrops/poison';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import {
   destinationFor,
+  destinationCheck,
   externalLabel,
+  NOT_VERIFIED_NOTE,
+  UNSIGNED_NOTE,
+  forwardLabel,
   isOurDomain,
-  opnsBinding,
+  opnsTrustLabel,
   parseRecipient,
+  proofKeyOverride,
   resolveRecipient,
+  trustProvenAccount,
+  trustResolvedKey,
   VIA_LABEL,
   type Resolved,
 } from './names';
 import { liveDomains, withDomain } from './paymailDomains';
 import { BWALLET_PAYMAIL_DOMAIN } from './config';
 import { payeeDetail, recipientHint } from './payeeText';
+import { PLAIN_KEY_WARNING } from './pubkeyRecipient';
+import { isPeerPayUri, parsePeerPay } from '../scan/peerpay';
+import { requestPay } from '../wallet/payNav';
+import { APP_NAME } from '../storeBuild';
 
 /**
  * Recipient box for the Send screens (build-time swap for upstream's address <Input>, see
@@ -87,11 +98,23 @@ export const NameInput = ({ theme, value, onChange, asset, placeholder, style, a
     emit(d.to);
     status.current?.('ready', r);
     // Remember who this name was when you chose to pay it (BRC-169 4.4 key-change check next time).
-    if (r.pubkey && r.nameBinding && r.nameBinding !== 'bad')
-      trustCurrentKey(r.input.replace(/^\$/, '').split('@')[0], r.pubkey);
+    // ...and, for a followed forward, who signed it: only that key may speak for the typed name next time.
+    if (r.pubkey && r.nameBinding && r.nameBinding !== 'bad' && r.nameBinding !== 'mismatch') trustResolvedKey(r);
+    // ...and which provider account proved it (a different one next time stops the payment).
+    if (r.nameProof?.status === 'proven') trustProvenAccount(r);
   };
 
-  const onType = (raw: string) => {
+  const onType = (input: string) => {
+    // A pasted BRC-125 peerpay: link: the key goes in this box. With an amount on the BSV Send card it is handed to
+    // the same pre-fill a scan uses (payNav), so the amount fills in too. Never sends: the user still confirms.
+    let raw = input;
+    if (isPeerPayUri(input)) {
+      const pp = parsePeerPay(input);
+      if (pp) {
+        raw = pp.key;
+        if (pp.amountSats && asset === 'bsv') requestPay(pp.key, pp.amountSats);
+      }
+    }
     setText(raw);
     const p = parseRecipient(raw);
     const n = ++seq.current;
@@ -227,7 +250,9 @@ export const NameInput = ({ theme, value, onChange, asset, placeholder, style, a
                     {payeeDetail(r.input, d.ok ? d.to : r.target, short)}
                   </div>
                   <div className="text-[10px]" style={{ color: gray }}>
-                    {asset === 'token' && d.ok && r.via !== 'opns-owner' ? 'Paymail ordinal address' : VIA_LABEL[r.via]}
+                    {asset === 'token' && d.ok && r.via !== 'opns-owner' && r.via !== 'pubkey'
+                      ? 'Paymail ordinal address'
+                      : VIA_LABEL[r.via]}
                   </div>
                   {r.external && (
                     <div
@@ -238,6 +263,16 @@ export const NameInput = ({ theme, value, onChange, asset, placeholder, style, a
                       {externalLabel(r)}
                     </div>
                   )}
+                  {d.ok && destinationCheck(r, asset) === 'unverified' && (
+                    <div data-testid="destination-unverified" className="text-[11px]" style={{ color: '#FEC84B' }}>
+                      {NOT_VERIFIED_NOTE}
+                    </div>
+                  )}
+                  {r.via === 'pubkey' && (
+                    <div data-testid="pubkey-warning" className="text-[11px] mt-1" style={{ color: '#FEC84B' }}>
+                      {PLAIN_KEY_WARNING}
+                    </div>
+                  )}
                   {r.didYouMean && (
                     <button
                       type="button"
@@ -245,22 +280,52 @@ export const NameInput = ({ theme, value, onChange, asset, placeholder, style, a
                       className="mt-1 text-xs font-semibold border-0 bg-transparent p-0 cursor-pointer"
                       style={{ color: 'var(--bw-accent-hi)' }}
                     >
-                      Did you mean {r.didYouMean}? (a bWalletX name)
+                      Did you mean {r.didYouMean}? (a {APP_NAME} name)
                     </button>
                   )}
-                  {r.nameBinding === 'signed' && (
+                  {r.nameBinding === 'signed' && d.ok && (
                     <div className="text-[11px] flex items-center gap-1" style={{ color: '#2ecc71' }}>
-                      <Check size={11} /> Signed by its owner · bound to {short(r.pubkey ?? '')}
+                      <Check size={11} /> Signed by its owner{r.forwardsTo ? ` as ${r.forwardsTo}@` : ''} · bound to{' '}
+                      {short(r.pubkey ?? '')}
+                    </div>
+                  )}
+                  {forwardLabel(r, asset) && (
+                    <div data-testid="name-forward" className="text-[11px] break-all" style={{ color: fg }}>
+                      {forwardLabel(r, asset)}
+                    </div>
+                  )}
+                  {r.nameProof?.status === 'proven' && (
+                    <div
+                      data-testid="name-proven"
+                      className="text-[11px] flex items-center gap-1"
+                      style={{ color: '#2ecc71' }}
+                    >
+                      <Check size={11} /> {provenByLabel(r.nameProof.provider)}
+                    </div>
+                  )}
+                  {r.nameProof?.status === 'unproven' && (
+                    <div data-testid="name-unproven" className="text-[11px]" style={{ color: gray }}>
+                      Not yet proven
                     </div>
                   )}
                   {r.nameBinding === 'unsigned' && (
-                    <div className="text-[11px]" style={{ color: gray }}>
-                      Not signed by its owner yet
+                    <div data-testid="name-unsigned" className="text-[11px]" style={{ color: gray }}>
+                      {UNSIGNED_NOTE}
                     </div>
                   )}
-                  {opnsBinding(r) === 'bound' && (
-                    <div className="text-[11px] flex items-center gap-1" style={{ color: '#2ecc71' }}>
-                      <Check size={11} /> Verified on chain · bound to {short(r.pubkey ?? '')}
+                  {opnsTrustLabel(r)?.verified && (
+                    <div
+                      data-testid="opns-verified"
+                      className="text-[11px] flex items-center gap-1"
+                      style={{ color: '#2ecc71' }}
+                    >
+                      <Check size={11} /> {opnsTrustLabel(r)?.text}
+                    </div>
+                  )}
+                  {opnsTrustLabel(r) && !opnsTrustLabel(r)?.verified && (
+                    // Only the OpNS index's word: never a green tick (b-Aware opns-indexer, row 213).
+                    <div data-testid="opns-index-only" className="text-[11px] break-all" style={{ color: gray }}>
+                      {opnsTrustLabel(r)?.text}
                     </div>
                   )}
                 </div>
@@ -277,11 +342,40 @@ export const NameInput = ({ theme, value, onChange, asset, placeholder, style, a
                       className="self-start bg-transparent border-0 p-0 text-xs font-semibold underline cursor-pointer"
                       style={{ color: fg }}
                       onClick={() => {
-                        trustCurrentKey(r.input.replace(/^\$/, '').split('@')[0], r.pubkey!);
+                        // Also the forward's signer, as confirm() does: else the next resolve is a name mismatch.
+                        trustResolvedKey(r);
                         onType(text);
                       }}
                     >
                       I've checked with them: trust the new wallet
+                    </button>
+                  )}
+                  {proofKeyOverride(r) && (
+                    // A proof signed by a provider key this wallet never saw: same deliberate override.
+                    <button
+                      type="button"
+                      className="self-start bg-transparent border-0 p-0 text-xs font-semibold underline cursor-pointer"
+                      style={{ color: fg }}
+                      onClick={() => {
+                        trustResolvedKey(r);
+                        onType(text);
+                      }}
+                    >
+                      I've checked with them: pay this wallet
+                    </button>
+                  )}
+                  {r.nameProof?.status === 'sub-changed' && r.nameProof.sub && (
+                    // Same deliberate override for a name now proven by a different provider account.
+                    <button
+                      type="button"
+                      className="self-start bg-transparent border-0 p-0 text-xs font-semibold underline cursor-pointer"
+                      style={{ color: fg }}
+                      onClick={() => {
+                        trustProvenAccount(r);
+                        onType(text);
+                      }}
+                    >
+                      I've checked with them: trust the new account
                     </button>
                   )}
                 </div>
@@ -296,7 +390,7 @@ export const NameInput = ({ theme, value, onChange, asset, placeholder, style, a
                   className="w-full py-2 rounded-lg text-sm font-semibold border-0 cursor-pointer"
                   style={{ background: 'var(--bw-accent-hi)', color: '#000' }}
                 >
-                  Send to this name
+                  {r.via === 'pubkey' ? 'Send to this key' : 'Send to this name'}
                 </button>
               )}
             </div>

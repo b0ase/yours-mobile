@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { enterWalletNow } from './enterWallet';
 import { AccountNameField } from '../../components/AccountNameField';
 import { accountNameError, cleanAccountName, suggestAccountName } from '../../utils/accountNameRules';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -14,12 +15,24 @@ import { useTheme } from '../../hooks/useTheme';
 import { sleep } from '../../utils/sleep';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useNavigate } from 'react-router-dom';
+import { TermsLine } from '../../mobile/ugc/UgcSheets';
+import { acceptTerms, termsAccepted } from '../../mobile/ugc/ugc';
+import { useLocation } from 'react-router-dom';
 import { YoursIcon } from '../../components/YoursIcon';
 import { saveAccountDataToChromeStorage } from '../../utils/chromeStorageHelpers';
 import { copySecret } from '../../mobile/secretClipboard';
 import { BackupStep } from '../../mobile/backup/BackupStep';
+import { createBackupFile, saveBackupFile, saveRoute } from '../../mobile/backup/backupFile';
+import { backupCovers, markBackedUp } from '../../mobile/backup/backupState';
+import { strongEnoughForBackup } from '../../mobile/backup/passwordStrength';
+import { isNative } from '../../mobile/native';
 import { clearHelpDeskUnpin } from '../../mobile/chat/helpDeskPin';
 import { isWebApp } from '../../mobile/webApp';
+import { PasskeyBackupButton } from '../../mobile/passkey/PasskeyBackup';
+import { SEEDLESS_ENABLED } from '../../mobile/passkey/prf';
+import { PasskeyCreatePanel, PasskeySavedBanner, PasskeyUnlockButton } from '../../mobile/passkey/PasskeyCreate';
+import { PairDevicePanel } from '../../mobile/passkey/PairDevice';
+import { walletFingerprint } from '../../mobile/passkey/openHere';
 
 export type CreateAccountProps = {
   onNavigateBack: () => void;
@@ -55,6 +68,18 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
   const [copied, setCopied] = useState(false);
   const [backupOpen, setBackupOpen] = useState(false);
   const [backupSaved, setBackupSaved] = useState(false);
+  // "Continue with a passkey" (VITE_SEEDLESS=1, web): the passkey supplies the password (mobile/passkey/PasskeyCreate.tsx).
+  const { search } = useLocation();
+  const viaPasskey = SEEDLESS_ENABLED && newWallet && new URLSearchParams(search).get('via') === 'passkey';
+  const [passkeyPassword, setPasskeyPassword] = useState('');
+  const [passkeySaved, setPasskeySaved] = useState<'saving' | 'saved' | 'failed'>('saving');
+  const [showWords, setShowWords] = useState(false);
+  const [pairLater, setPairLater] = useState(false);
+  // "Your phone has it": a fingerprint of the new words (never the words) for the pair step's one-time channel.
+  const [walletFp, setWalletFp] = useState('');
+  useEffect(() => {
+    if (viaPasskey && seedWords.length) void walletFingerprint(seedWords.join(' ')).then(setWalletFp);
+  }, [viaPasskey, seedWords]);
 
   useEffect(() => {
     if (newWallet) hideMenu();
@@ -111,6 +136,14 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
     }
   };
 
+  useEffect(() => {
+    if (passkeyPassword && password === passkeyPassword && passwordConfirm === passkeyPassword) {
+      setPasskeyPassword('');
+      void handleKeyGeneration();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the passkey has filled both fields
+  }, [passkeyPassword, password, passwordConfirm]);
+
   // Sensitive / local-only copy, wiped after 60 s if still on the clipboard (src/mobile/secretClipboard.ts).
   const handleCopyToClipboard = () => {
     copySecret(seedWords.join(' ').trim()).then(
@@ -126,12 +159,36 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
   // "Download encrypted backup" next to Copy (owner, 14 Oct 2026). The backup covers the open account, so the
   // new account is switched to first (as Next does); saving it marks the wallet backed up, so the Wallet tab's
   // backup step after onboarding doesn't ask again.
+  //
+  // Owner, 26 Oct 2026: it took four clicks (Download → retype password + "Make backup file" → "Save backup file" →
+  // "I've saved it"), then back to this card. The master password was typed on the previous screen and is still in
+  // this form, so the file is made with it straight away: one click, then the browser's own save (or the phone's
+  // share sheet). Same encryption, same file (backupFile.ts createBackupFile, which still verifies the password).
+  // A password too weak to lock a file (strongEnoughForBackup) or any failure opens the full BackupStep as before.
+  const [backupBusy, setBackupBusy] = useState(false);
   const openBackup = async () => {
-    await Promise.race([
-      chromeStorageService.switchAccount(identityAddress).catch(() => undefined),
-      new Promise((r) => setTimeout(r, 4000)),
-    ]);
-    setBackupOpen(true);
+    setBackupBusy(true);
+    try {
+      await Promise.race([
+        chromeStorageService.switchAccount(identityAddress).catch(() => undefined),
+        new Promise((r) => setTimeout(r, 4000)),
+      ]);
+      if (!password || !strongEnoughForBackup(password)) return setBackupOpen(true);
+      const file = await createBackupFile(chromeStorageService, password);
+      if (!(await saveBackupFile(file, saveRoute(file, isNative)))) return; // share sheet cancelled: try again
+      const ids = chromeStorageService
+        .getAllAccounts()
+        .map((a) => a.addresses?.identityAddress ?? '')
+        .filter(Boolean);
+      await markBackedUp(chromeStorageService, 'file', Date.now(), backupCovers('file', identityAddress, ids));
+      setBackupSaved(true);
+      addSnackbar('Encrypted backup saved', 'success');
+    } catch (e) {
+      console.error('[create] one-click backup', e);
+      setBackupOpen(true);
+    } finally {
+      setBackupBusy(false);
+    }
   };
 
   const accentLeft = theme.color.component.primaryButtonLeftGradient;
@@ -166,13 +223,37 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
     <div className="flex flex-col items-center w-full pb-20">
       {stepIndicator}
       <h2 className="text-xl font-bold mb-1 text-center" style={{ color: contrast }}>
-        {newWallet ? 'Create password' : 'New Account'}
+        {viaPasskey ? 'Protect your wallet with a passkey' : <>{newWallet ? 'Create password' : 'New Account'}</>}
       </h2>
       <p className="text-xs mb-5 text-center" style={{ color: gray }}>
-        {newWallet ? 'This will be used to unlock your wallet.' : 'Enter your existing password.'}
+        {viaPasskey ? 'Face ID, fingerprint or your device PIN.' : <>{newWallet ? 'This will be used to unlock your wallet.' : 'Enter your existing password.'}</>}
       </p>
 
-      <form onSubmit={handleKeyGeneration} className="flex flex-col items-center w-full gap-0">
+      {/* Add account on a passkey wallet: one Face ID / Touch ID prompt stands in for the master password. */}
+      {SEEDLESS_ENABLED && !newWallet && (
+        <PasskeyUnlockButton
+          label="Use passkey"
+          onPassword={(pw) => {
+            setPassword(pw);
+            setPasswordConfirm(pw);
+            setPasskeyPassword(pw);
+          }}
+        />
+      )}
+      {viaPasskey && (
+        <PasskeyCreatePanel
+          onPassword={(pw) => {
+            setPassword(pw);
+            setPasswordConfirm(pw);
+            setPasskeyPassword(pw);
+          }}
+        />
+      )}
+      <form
+        onSubmit={handleKeyGeneration}
+        className="flex flex-col items-center w-full gap-0"
+        style={viaPasskey ? { display: 'none' } : undefined}
+      >
         <AccountNameField
           theme={theme}
           value={accountName}
@@ -220,15 +301,29 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
   const copySeedStep = (
     <div className="flex flex-col items-center w-full">
       {stepIndicator}
-      <h2 className="text-xl font-bold mb-1 text-center" style={{ color: contrast }}>
-        Your recovery phrase
-      </h2>
-      <p className="text-xs mb-4 text-center px-4" style={{ color: gray }}>
-        Safely write down and store your seed phrase in a safe place.
-      </p>
+      {viaPasskey && (
+        <PasskeySavedBanner state={passkeySaved} shown={showWords} onShow={() => setShowWords((v) => !v)} />
+      )}
+      {!viaPasskey && (
+        <>
+          <h2 className="text-xl font-bold mb-1 text-center" style={{ color: contrast }}>
+            Your recovery phrase
+          </h2>
+          <p className="text-xs mb-4 text-center px-4" style={{ color: gray }}>
+            Safely write down and store your seed phrase in a safe place.
+          </p>
+        </>
+      )}
 
-      {/* Word grid */}
-      <div className="w-[87%] rounded-xl border p-4 mb-1" style={{ backgroundColor: row, borderColor: gray + '30' }}>
+      {/* Word grid (passkey flow: hidden until "Show my 12 words"; still mounted so the passkey backup runs) */}
+      <div
+        className="w-[87%] rounded-xl border p-4 mb-1"
+        style={{
+          backgroundColor: row,
+          borderColor: gray + '30',
+          ...(viaPasskey && !showWords ? { display: 'none' } : {}),
+        }}
+      >
         <div className="grid grid-cols-3 gap-x-3 gap-y-2">
           {seedWords.map((word, i) => (
             <div key={i} className="flex items-center gap-1.5 rounded-lg px-2 py-1.5" style={{ backgroundColor: bg }}>
@@ -280,7 +375,7 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
         <button
           type="button"
           onClick={() => void openBackup()}
-          disabled={backupSaved}
+          disabled={backupSaved || backupBusy}
           className="flex items-center gap-2 mt-3 mx-auto"
           style={{ background: 'none', border: 'none', cursor: backupSaved ? 'default' : 'pointer' }}
           data-testid="create-download-backup"
@@ -291,7 +386,7 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
             <FileLock2 size={14} style={{ color: accentLeft }} />
           )}
           <span className="text-xs font-medium underline underline-offset-2" style={{ color: accentLeft }}>
-            {backupSaved ? 'Encrypted backup saved' : 'Download encrypted backup'}
+            {backupSaved ? 'Encrypted backup saved' : backupBusy ? 'Making backup…' : 'Download encrypted backup'}
           </span>
         </button>
         {backupOpen && (
@@ -306,16 +401,31 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
             onExit={() => setBackupOpen(false)}
           />
         )}
+        {/* Prototype, VITE_SEEDLESS=1 only: renders nothing unless the browser can do passkey PRF. */}
+        {SEEDLESS_ENABLED && (
+          <PasskeyBackupButton
+            words={seedWords}
+            label={cleanAccountName(accountName)}
+            accountId={identityAddress}
+            identityWif={() => keysService.retrieveKeys(password).then((k) => (k as { identityWif?: string }).identityWif)}
+            onSaved={(ok) => {
+              setPasskeySaved(ok ? 'saved' : 'failed');
+              if (!ok) setShowWords(true);
+            }}
+          />
+        )}
       </div>
 
-      <p className="text-[10px] mt-2 mb-4 text-center px-6" style={{ color: gray + 'bb' }}>
-        Make sure you are in a safe place and no one is watching.
-      </p>
+      {(!viaPasskey || showWords) && (
+        <p className="text-[10px] mt-2 mb-4 text-center px-6" style={{ color: gray + 'bb' }}>
+          Make sure you are in a safe place and no one is watching.
+        </p>
+      )}
 
       <Button
         theme={theme}
         type="primary"
-        label="Next"
+        label={viaPasskey ? 'Continue' : 'Next'}
         onClick={async () => {
           // Clear the words only after leaving this step: clearing first re-rendered this screen with an
           // empty grid while switchAccount ran, which looked like a second "Your recovery phrase" screen.
@@ -332,7 +442,13 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
     </div>
   );
 
-  const successStep = (
+  const successStep =
+    viaPasskey && !pairLater ? (
+      <div className="flex flex-col items-center w-full">
+        {stepIndicator}
+        <PairDevicePanel fp={walletFp} onLater={() => setPairLater(true)} />
+      </div>
+    ) : (
     <div className="flex flex-col items-center w-full">
       {stepIndicator}
       <motion.div
@@ -379,17 +495,20 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
         transition={{ delay: 0.42 }}
         className="w-full"
       >
+        {/* Terms of Use at setup (owner, 3 Nov 2026): Enter agrees, so Feed, Chat, DMs and Calls just open later. */}
+        {(newWallet || !termsAccepted()) && <TermsLine className="mb-3 px-4" />}
         <Button
           theme={theme}
           type="primary"
           label="Enter"
           onClick={() => {
-            window.location.reload();
+            acceptTerms();
+            enterWalletNow(newWallet);
           }}
         />
       </motion.div>
     </div>
-  );
+    );
 
   return (
     <Show when={!loading} whenFalseContent={<PageLoader theme={theme} message="Generating keys..." />}>

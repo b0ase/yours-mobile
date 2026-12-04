@@ -3,6 +3,8 @@ import { resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import chalk from 'chalk';
+import { findNodeModulesLoops } from './lib/nodeModulesLoop';
+import { FEED_AUTHOR_BINDING_HOST_PERMISSION } from '../src/services/feedAuthorRelay';
 
 // ─── Paths ───────────────────────────────────────────────────
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
@@ -59,7 +61,14 @@ function brandManifest() {
   ];
   // 1Sat overlay submit sends an x-topics header api.1sat.app's CORS rejects; host access skips CORS.
   manifest.host_permissions = [
-    ...new Set([...(manifest.host_permissions ?? []), 'https://api.1sat.app/*', ...BAPP_HOSTS]),
+    ...new Set([
+      ...(manifest.host_permissions ?? []),
+      'https://api.1sat.app/*',
+      ...BAPP_HOSTS,
+      'https://chat.bwalletx.com/*',
+      // Feed-author binding: the service worker posts the claim (src/services/feedAuthorRelay.ts).
+      FEED_AUTHOR_BINDING_HOST_PERMISSION,
+    ]),
   ];
   manifest.icons = iconSet;
   // Fixed extension ID (owner, 4 Oct 2026): each build is loaded from its own versioned folder
@@ -232,6 +241,16 @@ async function main() {
   const { version } = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf-8'));
   const meta = loadMeta();
 
+  // A node_modules symlink loop makes the build run out of memory (scripts/lib/nodeModulesLoop.ts).
+  const loops = findNodeModulesLoops(root);
+  if (loops.length) {
+    console.error(fail(`\n  ✗ node_modules has a symlink back to itself: ${loops.join(', ')}`));
+    console.error(
+      dim(`    The build would duplicate every package and run out of memory. Remove it: rm ${loops.join(' ')}\n`),
+    );
+    process.exit(1);
+  }
+
   // Header
   console.log();
   console.log(accent.bold(BRAND === 'yours' ? '  🌱 YOURS WALLET' : '  bWALLET'));
@@ -312,6 +331,8 @@ main().catch((err) => {
   try {
     const meta = loadMeta();
     saveMeta({ ...meta, streak: 0 });
-  } catch {}
+  } catch {
+    // the build-streak file is optional; the build already failed
+  }
   process.exit(1);
 });

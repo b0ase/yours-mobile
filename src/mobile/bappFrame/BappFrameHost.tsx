@@ -1,4 +1,4 @@
-import { APP_NAME } from '../storeBuild';
+import { APP_NAME, isBWalletX } from '../storeBuild';
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, Maximize2, Monitor, RotateCw, Smartphone, X } from 'lucide-react';
@@ -13,9 +13,31 @@ import {
   reloadBapp,
   subscribeBappFrame,
 } from './bappFrame';
+import { IMMERSIVE_BUTTON_MS, useImmersiveViewport } from './immersive';
 import { reportSessionSpend } from '../wallet/live/liveBus';
+import { handleBitsignCall } from '../pair/bitsign';
+import { bitsignToXdm, parseFrameBitsignRequest, withFrameCapabilities } from './frameBitsign';
 import { SESSION_SPEND_TYPE } from '../wallet/live/liveLogic';
-import { isAllowedFrameOrigin, parseXdmRequest, toXdmResponse } from './frameBridge';
+import {
+  FRAME_BITSIGN_CAPABILITIES,
+  FRAME_BITSIGN_CAPABILITIES_CALL,
+  FRAME_SESSION_CALL,
+  isAllowedFrameOrigin,
+  isWalletRequestMessage,
+  parseXdmRequest,
+  toXdmResponse,
+  walletAnnounceMessage,
+} from './frameBridge';
+import bIcon from '../../../assets/bwallet-ext/icon128.png?inline';
+import bxIcon from '../../../assets/bwalletx-ext/icon128.png?inline';
+
+// One id per app run: the site's dedupe key (brand/discovery.ts).
+const ANNOUNCE = walletAnnounceMessage({
+  name: APP_NAME,
+  icon: isBWalletX() ? bxIcon : bIcon,
+  rdns: 'space.bwallet.mobile',
+  uuid: globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`,
+});
 import { BWX_CHANGED, answerBwx, isBwxOrigin, parseBwx, type BwxDeps } from './bwxBridge';
 import { SUBSCRIPTIONS_ENABLED } from '../storeBuild';
 import { answerSubscribe, parseSubscribeMessage } from '../pots/appSubscribe';
@@ -40,6 +62,19 @@ import { accountNamesFor } from '../names/accountNames';
 import { loadLastBalance } from '../wallet/balanceLoad';
 import { cachedExchangeRate } from '../../utils/wallet';
 import { useServiceContext } from '../../hooks/useServiceContext';
+import { BchatClient, defaultHttp, loadSession, saveSession } from '../chat/api';
+import { walletSigner } from '../chat/signer';
+import {
+  FRAME_CODE_PATH,
+  accountTag as frameAccountTag,
+  answerFrameSession,
+  isBchatFrameOrigin,
+  singleFlight,
+  type FrameSessionDeps,
+} from '../chat/frameSession';
+import { getChatAccount } from '../chat/chatAccount';
+import { Hash, Utils } from '@bsv/sdk';
+import { isNative } from '../native';
 import { BottomMenuContext } from '../../contexts/BottomMenuContext';
 
 /**
@@ -52,6 +87,7 @@ export const BappFrameHost = () => {
   const frame = useRef<HTMLIFrameElement>(null);
 
   const bwxDeps = useBwxDeps();
+  const frameSessionDeps = useFrameSessionDeps();
   const [ask, setAsk] = useState<{ text: string; resolve: (ok: boolean) => void } | null>(null);
   const askRef = useRef(ask);
   askRef.current = ask;
@@ -73,7 +109,14 @@ export const BappFrameHost = () => {
           });
     const onMessage = (e: MessageEvent) => {
       const win = frame.current?.contentWindow;
-      if (!win || e.source !== win || e.origin !== session.origin) return;
+      if (!win || e.source !== win) return;
+      // bChatX answers at two origins (services/bchatOrigin.ts): a frame opened on one that lands on the other is still
+      // bChatX. Anything else from our iframe at an unexpected origin is dropped, and SAID, never silently (3 Nov 2026:
+      // the framed sign-in never reached the wallet and nothing logged why).
+      if (e.origin !== session.origin && !(isBchatFrameOrigin(e.origin) && isBchatFrameOrigin(session.origin))) {
+        console.warn('[bapp frame] message from an unexpected origin dropped', e.origin, 'expected', session.origin);
+        return;
+      }
       // BWX (agent data): first-party bAgents only, refused for every other origin (docs/BAGENTS-PLAN.md).
       const bwx = parseBwx(e.data);
       if (bwx) {
@@ -84,6 +127,11 @@ export const BappFrameHost = () => {
         return;
       }
       if (!isAllowedFrameOrigin(e.origin, BAPP_FRAME_ALLOWLIST)) return;
+      // Discovery: the frame asks which wallet is here (frameBridge.ts isWalletRequestMessage).
+      if (isWalletRequestMessage(e.data)) {
+        win.postMessage(ANNOUNCE, e.origin);
+        return;
+      }
       // Subscribe with bWalletX: any allowlisted bApp, bWalletX only (never in a store build).
       if (SUBSCRIPTIONS_ENABLED) {
         const sub = parseSubscribeMessage(e.data);
@@ -97,8 +145,27 @@ export const BappFrameHost = () => {
         void reportSessionSpend(e.origin, e.data);
         return;
       }
+      // bit-sign phone signing (frameBitsign.ts): the native pad over the frame; returns a drawing only.
+      const sig = parseFrameBitsignRequest(e.data, e.origin);
+      if (sig) {
+        void handleBitsignCall(sig.call, sig.args, e.origin).then((reply) =>
+          win.postMessage(bitsignToXdm(sig.id, withFrameCapabilities(sig.call, reply)), e.origin),
+        );
+        return;
+      }
       const req = parseXdmRequest(e.data);
       if (!req) return;
+      if (req.call === FRAME_BITSIGN_CAPABILITIES_CALL) {
+        win.postMessage(toXdmResponse(req.id, { success: true, data: FRAME_BITSIGN_CAPABILITIES }), e.origin);
+        return;
+      }
+      // bChatX signs in as this wallet's account (chat/frameSession.ts): bChatX origins only, checked inside.
+      if (req.call === FRAME_SESSION_CALL) {
+        void answerFrameSession(e.origin, req.args, frameSessionDeps.current).then((reply) =>
+          win.postMessage(toXdmResponse(req.id, reply), e.origin),
+        );
+        return;
+      }
       const pageUrl = lastUrlFor(e.origin) ?? session.url;
       handleSiteCall(e.origin, pageUrl, req.call, req.args)
         .catch((error: unknown) => ({ success: false, error: error instanceof Error ? error.message : String(error) }))
@@ -124,6 +191,9 @@ export const BappFrameHost = () => {
   // MemoryRouter adds no entries of its own), then close.
   const nav = useRef({ baseline: -1, lastLen: -1, depth: 0, pendingBack: 0 });
   const onLoad = () => {
+    // Say which wallet is here as soon as the page loads (in-frame discovery, docs/BIOMETRIC-GATE.md).
+    if (session && isAllowedFrameOrigin(session.origin, BAPP_FRAME_ALLOWLIST))
+      frame.current?.contentWindow?.postMessage(ANNOUNCE, session.origin);
     const n = nav.current;
     const len = window.history.length;
     if (n.baseline < 0) n.baseline = len;
@@ -167,6 +237,18 @@ export const BappFrameHost = () => {
   const wide = useWide();
   const [layout, setLayout] = useAppLayout(session?.origin);
   const phone = wide && layout === 'mobile';
+  // Phone in landscape: the frame fills the screen over the wallet's bars (immersive.ts). A corner close button
+  // shows for a few seconds, then hides; a tap on the thin top edge brings it back. Back gesture works as before.
+  const immersive = useImmersiveViewport() && !wide;
+  const [exitShown, setExitShown] = useState(true);
+  useEffect(() => {
+    if (!immersive || !exitShown) return;
+    const t = window.setTimeout(() => setExitShown(false), IMMERSIVE_BUTTON_MS);
+    return () => window.clearTimeout(t);
+  }, [immersive, exitShown]);
+  useEffect(() => {
+    if (immersive) setExitShown(true);
+  }, [immersive, session?.key]);
 
   return (
     <>
@@ -184,17 +266,49 @@ export const BappFrameHost = () => {
       )}
       {session && (
         <div
-          className="absolute left-0 right-0 z-[90] flex flex-col"
+          className={immersive ? 'fixed inset-0 z-[950] flex flex-col' : 'absolute left-0 right-0 z-[90] flex flex-col'}
           style={{
-            top: 'calc(var(--wallet-inset-top, 0px) + 3.5rem)',
-            bottom: 'var(--dock-h, 3.75rem)',
-            background: 'var(--bw-bg)',
+            ...(immersive
+              ? {
+                  padding:
+                    'env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)',
+                  background: '#010101',
+                }
+              : {
+                  top: 'calc(var(--wallet-inset-top, 0px) + 3.5rem)',
+                  bottom: 'var(--dock-h, 3.75rem)',
+                  background: 'var(--bw-bg)',
+                }),
             visibility: visible ? 'visible' : 'hidden',
             pointerEvents: visible ? 'auto' : 'none',
           }}
           aria-hidden={!visible}
         >
-          <div className="flex h-9 shrink-0 items-center gap-1 px-1 border-b border-[#1C1C1E]">
+          {immersive && visible && (
+            <>
+              {/* Thin strip along the top edge: a tap brings the close button back. */}
+              <div className="absolute left-0 right-0 top-0 z-[2] h-3" onClick={() => setExitShown(true)} />
+              <button
+                type="button"
+                onClick={closeBapp}
+                aria-label="Close"
+                className="absolute z-[3] flex h-9 w-9 items-center justify-center rounded-full border-0 transition-opacity duration-300"
+                style={{
+                  top: 'calc(env(safe-area-inset-top) + 8px)',
+                  right: 'calc(env(safe-area-inset-right) + 8px)',
+                  background: 'rgba(0,0,0,0.45)',
+                  opacity: exitShown ? 1 : 0,
+                  pointerEvents: exitShown ? 'auto' : 'none',
+                }}
+              >
+                <X size={18} color="#F2F2F0" />
+              </button>
+            </>
+          )}
+          <div
+            className="flex h-9 shrink-0 items-center gap-1 px-1 border-b border-[#1C1C1E]"
+            style={immersive ? { display: 'none' } : undefined}
+          >
             <button type="button" onClick={back} className="w-9 h-9 flex items-center justify-center" aria-label="Back">
               <ChevronLeft size={18} color="#F2F2F0" />
             </button>
@@ -246,6 +360,8 @@ export const BappFrameHost = () => {
               // Same rights as a top-level page in the full-screen browser, minus top navigation.
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
               allow="camera; microphone; clipboard-read; clipboard-write; fullscreen; autoplay; encrypted-media"
+              // The page's own Fullscreen API request is honoured where the WebView supports it.
+              allowFullScreen
               referrerPolicy="strict-origin-when-cross-origin"
               style={
                 phone
@@ -358,6 +474,28 @@ const useBwxDeps = () => {
   const ref = useRef(deps);
   ref.current = deps;
   return ref;
+};
+
+/**
+ * The wallet side of bChatX's in-frame sign-in (chat/frameSession.ts): the active account's stored bChatX session,
+ * a wallet-key sign-in when it has none (the same one the Chat tab does on its own), and the one-time code mint.
+ */
+const useFrameSessionDeps = () => {
+  const { apiContext } = useServiceContext();
+  const ctx = useRef(apiContext);
+  ctx.current = apiContext;
+  const ref = useRef<FrameSessionDeps | null>(null);
+  ref.current ??= {
+    load: () => loadSession(),
+    signIn: singleFlight(async () => {
+      const s = await new BchatClient(defaultHttp(isNative)).signIn(walletSigner(ctx.current));
+      saveSession(s);
+      return s;
+    }),
+    mint: (session) => new BchatClient(defaultHttp(isNative), session).request('POST', FRAME_CODE_PATH, {}),
+    account: () => frameAccountTag(getChatAccount(), (v) => Utils.toHex(Hash.sha256(Utils.toArray(v, 'utf8')))),
+  };
+  return ref as { current: FrameSessionDeps };
 };
 
 /** Wide screen (web, extension tab): apps can be phone-sized or desktop-sized. */

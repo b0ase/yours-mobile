@@ -141,8 +141,8 @@ const BCORP_TEXT: Swaps = {
     ],
     ['error: error instanceof Error ? error.message : String(error),', 'error: describeWalletError(error),'],
     [
-      'data: { version: `yours-wallet-${chrome.runtime.getManifest().version}` },',
-      "data: { version: `${'sidePanel' in chrome ? 'bwalletx' : 'bwallet-mobile'}-${chrome.runtime.getManifest().version}` },",
+      'data: { version: versionWithPins(`yours-wallet-${chrome.runtime.getManifest().version}`), pinnedProtocols: PINNED_PROTOCOLS_VERSION },',
+      "data: { version: versionWithPins(`${'sidePanel' in chrome ? 'bwalletx' : 'bwallet-mobile'}-${chrome.runtime.getManifest().version}`), pinnedProtocols: PINNED_PROTOCOLS_VERSION },",
     ],
   ],
   'src/components/UpgradeNotification.tsx': [['Welcome to Yours Wallet 5.0', 'Welcome to bWallet']],
@@ -165,9 +165,9 @@ const BCORP_TEXT: Swaps = {
   'src/components/YoursIcon.tsx': [
     [
       "import { useState, useRef, useEffect } from 'react';",
-      "import { useState, useRef, useEffect } from 'react';\nimport { appNameFor } from '../mobile/storeBuild';",
+      "import { useState, useRef, useEffect } from 'react';\nimport { APP_NAME } from '../mobile/storeBuild';",
     ],
-    ['alt="Yours Head"', 'alt={appNameFor()}'],
+    ['alt="Yours Head"', 'alt={APP_NAME}'],
   ],
   'src/pages/requests/UsbCheckRequest.tsx': [['is asking Yours to', 'is asking bWallet to']],
   'src/pages/onboarding/RestoreAccount.tsx': [

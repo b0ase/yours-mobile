@@ -1,6 +1,5 @@
 import { TipButton } from '../tip/TipButton';
-import bGlyph from '../brand/bwallet-glyph.svg';
-import { B_OUTLINE_D, B_OUTLINE_VIEWBOX } from '../brand/bOutline';
+import { showPublicBHint, toPrivateB, PUBLIC_B_HINT, PRIVATE_B_ACTION } from '../chat/askBHint';
 import { mergeChatRooms } from './tabBadges';
 import { claimIssuerAdmin } from '../chat/autoClaim';
 import { WIDE_ON } from '../wide/flag';
@@ -9,19 +8,27 @@ import { heldBsv21Balances } from '../airdrops/heldBalances';
 import { claimDepsFor } from '../chat/claimDeps';
 import { IssuerBadge } from '../issuer/IssuerBadge';
 import { HISTORY_HIDDEN_NOTE, showHistoryNote } from '../chat/history';
-import { logInWalletApp } from '../wallet/connectionLog';
-import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  Fragment,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useBackClose } from '../backStack';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
-  ArrowUp,
   Coins,
   Info,
   Lock,
   Plus,
   ShieldCheck,
-  MessageCircle,
   Search,
   Settings,
   ShoppingCart,
@@ -34,7 +41,8 @@ import {
   Loader2,
   Store,
 } from 'lucide-react';
-import { sendBsv, type Bsv21Balance } from '@1sat/actions';
+import { type Bsv21Balance } from '@1sat/actions';
+import { sendBsv } from '../../utils/guardedSendBsv';
 import { SendBsv21View } from '../../components/SendBsv21View';
 import { NameInput } from '../names/NameInput';
 import { useTheme } from '../../hooks/useTheme';
@@ -44,6 +52,7 @@ import { DEFAULT_EXPIRY, parsePage, parseSpaceInvite } from '../spaces/invite';
 import { hasInvitePrefill, onXInvite, takeXInvite, type XInviteLink } from '../chat/xInvites';
 import { InvitesApi } from '../chat/invitesApi';
 import { BuyTokenButton } from '../chat/OpenTokenRoomButton';
+import { LinkedTokenChip } from '../chat/LinkedTokenChip';
 import { TopNav } from '../../components/TopNav';
 import { useInPeek } from '../phone/pageEl';
 import { readListCache, writeListCache } from '../ui/listCache';
@@ -74,10 +83,22 @@ import { fetchRooms, onRooms, roomsCacheKey, sharedChatClient } from '../chat/sh
 import { peekThread, readThread, warmThreadCache, writeThread } from '../chat/threadCache';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { isNative } from '../native';
-import { BchatClient, ChatApiError, loadSession, needsHandle, saveSession, SESSION_EVENT } from '../chat/api';
-import { HandleFlow } from '../names/HandleFlow';
+import { BchatClient, ChatApiError } from '../chat/api';
+import { ChatSessionPlaceholder } from '../chat/ChatSessionViews';
+import {
+  ensureChatSession,
+  finishHandleClaim,
+  noteChatAuthLost,
+  turnChatOn,
+  useChatSession,
+} from '../chat/chatSession';
 import { avatarFor, B_AVATAR, pendingBQuestions, rememberAvatar, useAvatars } from '../chat/avatars';
 import { ChatAvatar as Avatar } from '../chat/ChatAvatar';
+import { roomEmoji, roomHeaderBackground, roomListBackdrop, roomOwnerOrigin, useRoomLook } from '../chat/roomLook';
+import { roomBubbles } from '../chat/roomTheme';
+import { AGENT_ACCOUNT_SHADE, assignShades, shadeFor, shadeVars, type BubbleShade } from '../chat/bubbleShades';
+import { GameRoomPlayer } from '../chat/GameRoomPlayer';
+import { gateIconUrl, lockedForMe, lockedLine, roomTokenGate } from '../chat/roomGate';
 import { roomSetupState, shouldOfferRoomSetup } from '../chat/roomSetupPrompt';
 import type { ReplyRef } from '../chat/api';
 import {
@@ -97,6 +118,7 @@ import { messageGestures } from '../chat/messageGestures';
 import { haptic } from '../swipe/haptics';
 import {
   MentionPicker,
+  MessageBody,
   MessageText,
   ReactionBar,
   ReactionChips,
@@ -105,36 +127,67 @@ import {
   TypingRow,
 } from '../chat/BubbleExtras';
 import { BDraftCard, BDraftSheet } from '../chat/BDraftCard';
+import { CommissionCard, CommissionComposer } from '../chat/CommissionCard';
+import { commissionCardNo, parseCommissionCommand } from '../chat/commissions';
 import { AiLabel, BusinessSheet, OrderCard } from '../chat/BusinessAgentViews';
 import { isBusinessAgentMessage, orderCardInfo, orderStatuses, useBusinessPresence } from '../chat/businessAgent';
 import { bDraftInfo, canAskBDraft } from '../chat/bDraft';
-import { AttachButton, MessageVideo, RoomMediaBubble } from '../chat/RoomMedia';
+import { RoomMediaBubble } from '../chat/RoomMedia';
+import { ComposerBar } from '../chat/ComposerBar';
+import type { CallKind } from '../chat/composerOptions';
+import { roomIsEncrypted } from '../chat/linkify';
+import { callsReady, dial } from '../calls/store';
+import { resolveCallee } from '../calls/peer';
 import { mediaPayload } from '../chat/roomMediaInfo';
 import { walletSigner } from '../chat/signer';
 import { proveHoldings, walletHoldings } from '../chat/holdings';
 import { onTokenNav, requestChatRoom, requestMarketToken, takeChatRoom } from '../chat/nav';
-import { onRoomTicker, takeDmDraft, takeRoomTicker } from '../chat/segmentNav';
+import { onRoomTicker, requestRoomByTicker, takeDmDraft, takeRoomTicker } from '../chat/segmentNav';
+import {
+  findLinkedRoom,
+  linkedRoomAction,
+  nonMemberAction,
+  onRoomLink,
+  takeRoomLink,
+  type RoomLinkRequest,
+} from '../chat/roomLink';
+import { openBchatxDoor } from '../spaces/inviteLinks';
 import { RoomBell } from '../push/RoomBell';
 import {
   APP_NAME,
   BSPACES_ENABLED,
+  BUREAU_ENABLED,
+  INDEXING_ENABLED,
   XINVITES_ENABLED,
   roomSpacesAllowed,
   MARKET_ENABLED,
+  STORE_BUILD,
+  TOKENBLASTER_ENABLED,
   STORE_ROOM_NOTE,
   marketLabel,
   tokenRoomsEnabled,
+  TOKEN_ROOMS_ENABLED,
 } from '../storeBuild';
 import { LiveBanner } from '../spaces/LiveBanner';
 import { LoungeCard } from '../chat/LoungeCard';
 import { HELP_DESK_NAME, isLounge, LOUNGE_TICKER } from '../chat/loungeInfo';
+import {
+  classifyRoom,
+  holdersLabel,
+  holdersTitle,
+  inFilter,
+  plainRoomName,
+  type ListFilter,
+  type RoomClassInfo,
+} from '../chat/roomClass';
 import { setHelpDeskUnpinned, useHelpDeskPinned } from '../chat/helpDeskPin';
 import { roomSpaceOpen } from '../spaces/model';
 import { RoomFilterChips, SpacesRoomList } from '../spaces/SpacesFilter';
 import { loadRoomFilter, saveRoomFilter, type RoomFilter } from '../spaces/roomFilterPref';
 import { bappForTicker, isBappRoom, type Bapp } from '../chat/bappRooms';
 import { BappRoomCards } from '../chat/BappRoomCards';
-import { useLocation } from 'react-router-dom';
+import { SiteRoomBalance } from '../chat/SiteRoomViews';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 
 /** Store build: token rooms are listed but never opened, joined or bought into (storeBuild.ts). */
@@ -153,6 +206,7 @@ const NewSpaceSheet = BSPACES_ENABLED
   : null;
 import {
   amountLabel,
+  roomHoldLine,
   buildTokenRoomList,
   holdingFromLookup,
   holdingsFromRooms,
@@ -194,6 +248,7 @@ import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { getErrorMessage } from '../../utils/tools';
 import { asMenuItem, TAB_TAP } from './tabs';
+import { NativeChatMount } from '../nativeChat/NativeChatMount';
 import { ChatTabs, SegmentRow, SegmentTitle } from '../feed/ChatSegments';
 import { useChatDisplayName } from '../feed/chatDisplayName';
 import {
@@ -246,9 +301,16 @@ import {
   withoutBlocked,
   type PublicRoom,
 } from '../chat/openRooms';
+import { memberRooms } from '../chat/memberRooms';
+import PendingDocBanner from '../chat/PendingDocBanner';
+import StoreSignNotice from '../chat/StoreSignNotice';
+import DocSignButton from '../chat/DocSignButton';
+import { cardFileNames, docForMessage, signableDocs } from '../chat/signableDocs';
 import { MessageMenu, NewRoomSheet, OpenRoomSheet } from '../chat/OpenRoomSheets';
 import { useRoomCard } from '../chat/roomCard';
 import { RoomSettingsSheet } from '../chat/RoomSettingsSheet';
+import { WelcomeCard } from '../chat/WelcomeCard';
+import { AGREEMENT_DRAFT, dismissWelcome, shouldShowWelcome } from '../chat/roomWelcome';
 import { celebrateSend } from '../../components/sent/sent';
 import { ErrorActions } from '../errors/ErrorActions';
 import { LIST_TYPES, THREAD_TYPES, useLive, useLiveHealth, useLiveTyping } from '../chat/live';
@@ -310,7 +372,9 @@ const usePoll = (fn: () => void, ms: number, enabled: boolean) => {
 /** A room's own picture (metadata.icon, https only), e.g. the bWallet Help Desk's (owner, 6 Oct 2026). */
 const roomIcon = (room: ChatRoom): string | null => {
   const icon = (room.metadata as { icon?: unknown } | null | undefined)?.icon;
-  return typeof icon === 'string' && /^https:\/\//.test(icon) ? icon : null;
+  if (typeof icon === 'string' && /^https:\/\//.test(icon)) return icon;
+  // A token-gated room shows its token's on-chain icon, never the generic gold avatar (owner, 25 Oct 2026).
+  return gateIconUrl(roomTokenGate(room.metadata));
 };
 /** Official rooms (metadata.open.official) show how to ask $b. */
 const isOfficialRoom = (room: ChatRoom) =>
@@ -333,6 +397,7 @@ const Conversation = ({
   onXInvites = null,
   onBans,
   onBounties,
+  onMarket,
   peer = null,
   openRoom = null,
   hidden,
@@ -354,6 +419,8 @@ const Conversation = ({
   onXInvites?: (() => void) | null;
   /** Room admin: the ban list. */
   onBans: (() => void) | null;
+  /** Token rooms: Buy / sell this token (its Market page). */
+  onMarket?: (() => void) | null;
   /** Null hides the Bounties button (1:1 DMs). */
   onBounties: (() => void) | null;
   /** A 1:1's other person: shows Report / Block (Apple 1.2). */
@@ -378,6 +445,8 @@ const Conversation = ({
   );
   const [bizOpen, setBizOpen] = useState(false);
   const title = entryTitle(entry, room) ?? roomTitle(room, me);
+  // Where LiveBanner's Go live goes (the header's button row).
+  const [liveSlot, setLiveSlot] = useState<HTMLSpanElement | null>(null);
   useBackClose(true, onBack);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // Admin-only events (event_payload.audience === 'admins') are for the room admin / issuer only.
@@ -401,6 +470,7 @@ const Conversation = ({
   };
   /** Inline edit of one of your own messages: the bubble becomes a text box (Save / Cancel). */
   const [editing, setEditing] = useState<{ id: string; text: string; busy?: boolean } | null>(null);
+  const [commissionDraft, setCommissionDraft] = useState<{ assignee: string | null; draft: string } | null>(null);
   const [polledTyping, setTyping] = useState<string[]>([]);
   // Live (chat/live.ts): typing arrives over the stream and the typing GET poll stops.
   const liveOn = useLiveHealth() === 'live';
@@ -421,7 +491,11 @@ const Conversation = ({
     void claimIssuerAdmin(room.ticker, me, claimDepsFor(client, apiContext));
   }, [entry, me, room.ticker, client, apiContext]);
   const [charge, setCharge] = useState<SpendCharge | null>(null);
-  const [confirmSend, setConfirmSend] = useState<{ text: string; existing?: ChatMessage } | null>(null);
+  /** The room's issuer address, from the room lookup: a message charge may only pay this (or burn). */
+  const [issuerAddress, setIssuerAddress] = useState<string | null>(null);
+  const [confirmSend, setConfirmSend] = useState<{ text: string; existing?: ChatMessage; keepDraft?: boolean } | null>(
+    null,
+  );
   /** A payment already made for an optimistic message: a retry reuses it (bit-sign is idempotent per txid). */
   const paidFor = useRef(new Map<string, { beef: string; rule: string; txid: string }>());
   const entryKey = entry?.key ?? null;
@@ -430,7 +504,10 @@ const Conversation = ({
     void client
       .tokenRoom(entryKey)
       .then(parseLookup)
-      .then((l) => setCharge(l?.spendCharge ?? null))
+      .then((l) => {
+        setCharge(l?.spendCharge ?? null);
+        setIssuerAddress(l?.issuer?.address ?? null);
+      })
       .catch(() => {});
   }, [client, entryKey]);
   useEffect(loadCharge, [loadCharge]);
@@ -615,9 +692,17 @@ const Conversation = ({
     if (el.scrollTop < 120) loadOlder();
   };
 
-  const send = (text: string, existing?: ChatMessage) => {
+  /** `keepDraft`: a picked GIF goes out on its own and leaves what you were typing. */
+  const send = (text: string, existing?: ChatMessage, keepDraft = false) => {
     const body = text.trim();
     if (!body) return;
+    // /commission opens the composer (chat/CommissionCard.tsx); it is never posted as a message.
+    const commission = existing ? null : parseCommissionCommand(body);
+    if (commission) {
+      setCommissionDraft(commission);
+      setDraft('');
+      return;
+    }
     const prior = existing?.localId ? paidFor.current.get(existing.localId) : undefined;
     if (
       !prior &&
@@ -625,13 +710,13 @@ const Conversation = ({
       entryKey &&
       needsConfirm(charge, loadPrefs(entryKey), spentThisSession(entryKey))
     ) {
-      setConfirmSend({ text: body, existing });
+      setConfirmSend({ text: body, existing, keepDraft });
       return;
     }
-    post(body, existing, prior ? null : mustPay(charge) ? charge : null);
+    post(body, existing, prior ? null : mustPay(charge) ? charge : null, keepDraft);
   };
 
-  const post = (body: string, existing: ChatMessage | undefined, pay: SpendCharge | null) => {
+  const post = (body: string, existing: ChatMessage | undefined, pay: SpendCharge | null, keepDraft = false) => {
     const localId = existing?.localId ?? `l${Date.now()}-${++localSeq.current}`;
     const quoting = existing ? replyOf(existing) : replyTo;
     const optimistic: ChatMessage = {
@@ -647,13 +732,19 @@ const Conversation = ({
     stickToBottom.current = true;
     setMessages((cur) => cur.filter((m) => m.localId !== localId).concat(optimistic));
     if (!existing) {
-      setDraft('');
+      if (!keepDraft) setDraft('');
       setReplyTo(null);
     }
     const go = async () => {
       let spend = paidFor.current.get(localId);
       if (!spend && pay && entryKey) {
-        const p = await payForMessage(apiContext, { ticker: room.ticker, handle: me, text: body, charge: pay });
+        const p = await payForMessage(apiContext, {
+          ticker: room.ticker,
+          handle: me,
+          text: body,
+          charge: pay,
+          issuerAddress,
+        });
         spend = { beef: p.beef, rule: pay.rule, txid: p.txid };
         paidFor.current.set(localId, spend);
       }
@@ -684,7 +775,7 @@ const Conversation = ({
           // Refused before broadcast: nothing was spent. Release the signed tx; the next send re-signs.
           const signed = paidFor.current.get(localId);
           paidFor.current.delete(localId);
-          if (signed) void releasePayment(apiContext, signed.txid);
+          if (signed) void releasePayment(apiContext, signed.txid, e);
           setError(e.message);
           loadCharge();
         } else if (!(e instanceof ChatApiError) && pay) setError(errText(e));
@@ -698,6 +789,20 @@ const Conversation = ({
   // bchat_user_blocks); re-filter when the block list changes.
   const [blockTick, setBlockTick] = useState(0);
   useEffect(() => onUgcChange(() => setBlockTick((n) => n + 1)), []);
+  // Each person's warm bubble shade (chat/bubbleShades.ts, same palette as bChatX rooms): home shade from the
+  // handle, spread across the palette in order of first appearance so two people in a room rarely share. $b is out.
+  const roomShades = useMemo(
+    () => assignShades(messages.map((m) => m.author_handle).filter((h): h is string => !!h && normHandle(h) !== 'b')),
+    [messages],
+  );
+  // Each signable document gets its own Review & sign button on its card (chat/signableDocs.ts). Document signing
+  // is Agreements (BUREAU_ENABLED): a store build renders neither the buttons nor the banner, so Rollup drops them.
+  const roomDocs = useMemo(() => signableDocs(messages, me), [messages, me]);
+  const roomCardFiles = useMemo(() => cardFileNames(messages), [messages]);
+  // $b's own replies: an outlined dark card ringed in gold, never a second yellow bubble beside yours.
+  const isB = (m: { author_handle?: string | null }) => normHandle(m.author_handle ?? '') === 'b';
+  const shadeOf = (h: string | null | undefined): BubbleShade =>
+    roomShades.get((h || '').replace(/^\$/, '').toLowerCase()) ?? shadeFor(h);
   const items = useMemo(() => {
     const shown = withoutBlocked(messages, new Set(blockedHandles())).filter((m) => !isReactionEvent(m));
     return threadItems(hidden?.size ? shown.filter((m) => !hidden.has(m.id)) : shown, me);
@@ -714,16 +819,57 @@ const Conversation = ({
   const composer = useRef<HTMLTextAreaElement>(null);
   const [drafting, setDrafting] = useState(false);
   const draftable = canAskBDraft(room, !!entry) && !isOfficialRoom(room);
+  // A connected game's theme dresses its room (chat/roomLook.ts). Never the Help Desk, official rooms or store builds.
+  const look = useRoomLook(room.ticker, !STORE_BUILD && !isLounge(room.ticker) && !isOfficialRoom(room), room.metadata);
+  // Dark looks only: a light look keeps the dark room (above), so its art would fade into the wrong colour.
+  const backdrop = look?.mode === 'dark' ? roomListBackdrop(look) : null;
+  const emoji = look ? roomEmoji(room.metadata) : null;
+  // A room's own bubble colours and accent (chat/roomTheme.ts; $TERRORNODE red/pink). Null: the default look.
+  const bubbles = roomBubbles(room.ticker);
   const askB = () => {
     setDraft((d) => (/^\/b(\s|$)/i.test(d) ? d : `/b ${d}`));
     requestAnimationFrame(() => composer.current?.focus());
   };
+  // An end-to-end encrypted conversation (bChatX E2EE DMs): links get no card fetch (chat/linkify.ts).
+  const encrypted = useMemo(() => roomIsEncrypted(room, messages), [room, messages]);
+  // "+" › Call: a DM rings the other person (bPhone, by their $handle's identity key); a room joins or starts its
+  // Space through the room's LiveBanner, which says which of the two this person can do.
+  const [spaceCall, setSpaceCall] = useState<'join' | 'start' | null>(null);
+  const [spaceSignal, setSpaceSignal] = useState(0);
+  const callKind = useMemo<CallKind>(
+    () => (peer ? { kind: 'dm', peer } : spaceCall ? { kind: spaceCall } : null),
+    [peer, spaceCall],
+  );
+  const startCall = async (): Promise<string | void> => {
+    if (!peer) {
+      setSpaceSignal((n) => n + 1);
+      return;
+    }
+    if (!callsReady()) return 'Calls are still starting. Try again in a moment.';
+    try {
+      void dial(await resolveCallee((u, i) => fetch(u, i), `$${peer}`));
+    } catch (e) {
+      return e instanceof Error ? e.message : `Could not call $${peer}`;
+    }
+  };
+  // b's welcome in a new room (chat/roomWelcome.ts, as on bchatx.com). "Just chat" hides it for this room.
+  const [welcomeHidden, setWelcomeHidden] = useState(false);
+  const welcome =
+    !welcomeHidden &&
+    !loading &&
+    !error &&
+    shouldShowWelcome({
+      ticker: room.ticker,
+      empty: messages.length === 0,
+      dm: !!peer,
+      special: isLounge(room.ticker) || isOfficialRoom(room),
+    });
 
   // Phone layout: Chat stays mounted off to the side (phone/pager.tsx); the open room hides with it (offScreen).
   // Sits between TopNav (3.5rem) and the tab bar (3.75rem) so both stay usable; sheets (z-[150]) still clear it.
   return createPortal(
     <div
-      className="fixed z-[110] flex flex-col"
+      className="bw-room-view fixed z-[110] flex flex-col"
       style={{
         display: offScreen ? 'none' : undefined,
         // Wide web layout (wide/wide.css) sets these so the room opens beside the room list.
@@ -731,42 +877,102 @@ const Conversation = ({
         right: 'var(--ww-conv-right, 0px)',
         top: 'calc(var(--wallet-inset-top, 0px) + var(--ww-conv-top, 3.5rem))',
         bottom: 'calc(env(safe-area-inset-bottom) + var(--dock-h, 3.75rem) + var(--ww-conv-bottom, 0px))',
-        background: BG,
+        // A room with its own look wears it over the user's app theme (owner, 25 Oct 2026: the $TERRORNODE room
+        // came out green from the phone's frog theme). The accent variable is set for the whole room, so every
+        // GOLD in it (buttons, links, badges) is the room's. A light look keeps the dark room so messages still read.
+        background: look?.mode === 'dark' ? look.bg : BG,
+        ...(look ? ({ '--bw-accent-hi': look.accentHi, '--bw-accent': look.accent } as CSSProperties) : {}),
+        ...(bubbles ? ({ '--bw-accent-hi': bubbles.accent, '--bw-accent': bubbles.accent } as CSSProperties) : {}),
       }}
     >
+      {/* The connected game's room: a short balance card on top (chat/SiteRoomViews.tsx; only for that room).
+          Store builds never (like SiteRoomChip in App.tsx). */}
+      {!STORE_BUILD && <SiteRoomBalance ticker={room.ticker} />}
       <div
         // Two rows (owner, 17 Oct 2026): back, picture, name and details on the first; the room's buttons on the
         // second. On one row the buttons squeezed the name and details into a one-word column.
         className="bw-room-head flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-2 shrink-0"
-        style={{
-          paddingTop: 8,
-          background: 'linear-gradient(180deg, #16140c 0%, #0b0b0b 100%)',
-          borderBottom: `1px solid ${LINE}`,
-        }}
+        data-room-look={look ? look.host : undefined}
+        style={
+          look
+            ? ({
+                paddingTop: 8,
+                minHeight: look.artData ? 96 : undefined,
+                background: roomHeaderBackground(look),
+                borderBottom: `2px solid ${look.accent}`,
+                // The header's buttons use the accent (GOLD reads this variable).
+                '--bw-accent-hi': bubbles?.accent ?? look.accentHi,
+              } as CSSProperties)
+            : {
+                paddingTop: 8,
+                background: 'linear-gradient(180deg, #16140c 0%, #0b0b0b 100%)',
+                borderBottom: `1px solid ${LINE}`,
+              }
+        }
       >
         <button onClick={onBack} className="p-2 rounded-full active:opacity-60" aria-label="Back">
           <ArrowLeft size={22} color={GOLD} />
         </button>
-        <Avatar title={title} size={38} roomKey={entry?.key} src={roomIcon(room)} issuer={peer} place="full" />
+        <Avatar
+          title={title}
+          size={38}
+          roomKey={entry?.key}
+          src={roomIcon(room)}
+          fallback={look?.logoData}
+          issuer={peer}
+          place="full"
+        />
         <div className="flex-1 min-w-0">
-          <div className={`text-[15px] font-semibold text-white ${ELLIPSIS}`}>{title}</div>
-          <div className="text-[11px]" style={{ color: MUTED }}>
-            {!online
-              ? 'waiting for network…'
-              : entry
-                ? `${entry.gate.key.startsWith('coll:') ? entry.gate.symbol : `$${entry.gate.symbol}`} · ${members} holder${members === 1 ? '' : 's'} · you hold ${amountLabel(entry.holding.amountRaw, entry.gate)}`
-                : openRoom
-                  ? `${members} member${members === 1 ? '' : 's'} · ${openRoom.visibility === 'public' ? 'Public' : 'Invite only'}${openRoom.closed ? ' · Closed' : ''}`
-                  : `${members} member${members === 1 ? '' : 's'} · $${room.ticker}`}
+          <div
+            className={`text-[15px] font-semibold ${look ? '' : 'text-white'} ${ELLIPSIS}`}
+            style={look ? { color: look.text } : undefined}
+          >
+            {title}
+            {emoji && (
+              <span className="ml-1.5" aria-hidden>
+                {emoji}
+              </span>
+            )}
           </div>
-          {entry && entry.key.startsWith('bsv21:') && <IssuerBadge tokenId={entry.holding.id} compact />}
+          {look && (
+            <div className={`text-[11px] ${ELLIPSIS}`} style={{ color: look.text, opacity: 0.85 }}>
+              {look.name} look · from {look.host}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-x-2 text-[11px] min-w-0">
+            <span
+              className={`shrink-0 max-w-full ${ELLIPSIS}`}
+              style={{ color: look ? look.text : MUTED, opacity: look ? 0.85 : undefined }}
+            >
+              {!online
+                ? 'waiting for network…'
+                : entry
+                  ? roomHoldLine(members, entry.holding.amountRaw, entry.gate)
+                  : openRoom
+                    ? `${members} member${members === 1 ? '' : 's'} · ${openRoom.visibility === 'public' ? 'Public' : 'Invite only'}${openRoom.closed ? ' · Closed' : ''}`
+                    : `${members} member${members === 1 ? '' : 's'} · $${room.ticker}`}
+            </span>
+            {entry && entry.key.startsWith('bsv21:') && <IssuerBadge tokenId={entry.holding.id} compact />}
+          </div>
+          <LinkedTokenChip metadata={room.metadata} color={look?.text} />
         </div>
-        <div className="flex basis-full items-center justify-end gap-1">
+        <div className="bw-room-tools flex basis-full items-center justify-end gap-1">
+          {/* LiveBanner puts Go live here, so Start a Space doesn't cost its own row. */}
+          <span ref={setLiveSlot} className="bw-golive-slot mr-auto flex items-center" />
           {peer && <UserSafetyButton client={client} handle={peer} onBlocked={onBack} />}
           {bell && <RoomBell ticker={room.ticker} />}
           {openRoom && (
             <button onClick={openRoom.onInfo} className="p-2 rounded-full active:opacity-60" aria-label="Room info">
               <Info size={20} color={GOLD} />
+            </button>
+          )}
+          {MARKET_ENABLED && onMarket && (
+            <button
+              onClick={onMarket}
+              className="p-2 rounded-full active:opacity-60"
+              aria-label="Buy or sell this token"
+            >
+              <ShoppingCart size={19} color={GOLD} />
             </button>
           )}
           {onBans && (
@@ -810,7 +1016,7 @@ const Conversation = ({
           {onXInvites && (
             <button
               onClick={onXInvites}
-              className="px-2.5 py-1 rounded-full text-xs font-semibold active:opacity-60"
+              className="bw-room-invites px-2.5 py-1 rounded-full text-xs font-semibold active:opacity-60"
               style={{ border: `1px solid ${GOLD}`, color: GOLD }}
             >
               Invites
@@ -824,6 +1030,9 @@ const Conversation = ({
         </div>
       </div>
 
+      {/* Game rooms (TERRORNODE): the compact live player (chat/GameRoomPlayer.tsx). Capped height, so the message bar
+          stays on screen. Not in store builds (TOKENBLASTER_ENABLED), like the Play TERRORNODE action. */}
+      {TOKENBLASTER_ENABLED && <GameRoomPlayer client={client} ticker={room.ticker} signedIn={!!client.current} />}
       {/* Spaces: Live now / Join, or Start for the issuer or admin. bWalletX: any room; store: open rooms (free Spaces). */}
       {/* In the wide layout the Space banner sits in the room details column instead. */}
       {!WIDE_ON && (BSPACES_ENABLED || roomSpacesAllowed(room)) && (
@@ -837,6 +1046,9 @@ const Conversation = ({
           gated={!!entry}
           spaceOpen={roomSpaceOpen(room)}
           autoOpen={autoJoinSpace}
+          openSignal={spaceSignal}
+          onCallable={setSpaceCall}
+          slot={liveSlot}
         />
       )}
       {WIDE_ON && (
@@ -846,7 +1058,9 @@ const Conversation = ({
             peer
               ? 'Direct message'
               : entry
-                ? 'Token room'
+                ? TOKEN_ROOMS_ENABLED
+                  ? 'Token room'
+                  : 'Room'
                 : openRoom
                   ? `${openRoom.visibility === 'public' ? 'Public' : 'Invite-only'} room${openRoom.closed ? ' · closed' : ''}`
                   : `Room · $${room.ticker}`
@@ -881,18 +1095,42 @@ const Conversation = ({
                 gated={!!entry}
                 spaceOpen={roomSpaceOpen(room)}
                 autoOpen={autoJoinSpace}
+                openSignal={spaceSignal}
+                onCallable={setSpaceCall}
               />
             ) : null
           }
           actions={null}
         />
       )}
+      {BUREAU_ENABLED && !peer && <PendingDocBanner room={room} inChat={(id) => roomDocs.byId.has(id)} />}
+      {!BUREAU_ENABLED && !peer && <StoreSignNotice room={room} />}
       <div
         ref={scroller}
         onScroll={onScroll}
         className="bw-room-list flex-1 overflow-y-auto px-3 py-2"
-        style={{ background: 'radial-gradient(120% 60% at 50% 0%, #15130b 0%, #050505 60%)' }}
+        data-room-look={look ? look.host : undefined}
+        style={{
+          background: look
+            ? look.mode === 'dark'
+              ? look.bg
+              : BG
+            : 'radial-gradient(120% 60% at 50% 0%, #15130b 0%, #050505 60%)',
+          isolation: backdrop ? 'isolate' : undefined,
+        }}
       >
+        {/* The room's art behind the messages (chat/roomLook.ts roomListBackdrop): fitted to the list's width at 3:1,
+            faded into the room's background. Sticky with no height, so it stays at the top while messages scroll
+            over it and never moves them. */}
+        {backdrop && (
+          <div
+            aria-hidden
+            className="bw-room-art pointer-events-none sticky top-0 h-0 -mx-3 -mt-2"
+            style={{ zIndex: -1 }}
+          >
+            <div className="absolute inset-x-0 top-0" style={{ aspectRatio: '3 / 1', background: backdrop }} />
+          </div>
+        )}
         {loadingOlder && (
           <div className="text-center text-[11px] py-2" style={{ color: MUTED }}>
             Loading earlier messages…
@@ -923,7 +1161,25 @@ const Conversation = ({
             </div>
           </div>
         )}
-        {!loading && !error && messages.length === 0 && (
+        {welcome && (
+          <WelcomeCard
+            onInvite={onInvite}
+            onAgreement={
+              draftable
+                ? () => {
+                    setDraft(AGREEMENT_DRAFT);
+                    requestAnimationFrame(() => composer.current?.focus());
+                  }
+                : null
+            }
+            onInfo={openRoom?.onInfo ?? null}
+            onDismiss={() => {
+              dismissWelcome(room.ticker);
+              setWelcomeHidden(true);
+            }}
+          />
+        )}
+        {!welcome && !loading && !error && messages.length === 0 && (
           <div className="text-center text-xs pt-16" style={{ color: MUTED }}>
             No messages yet. Start the first scene.
           </div>
@@ -931,7 +1187,10 @@ const Conversation = ({
         {items.map((it) =>
           it.type === 'day' ? (
             <div key={it.key} className="flex justify-center my-3">
-              <span className="text-[11px] px-3 py-1 rounded-full" style={{ background: '#1a1a1a', color: '#c9c3ad' }}>
+              <span
+                className="bw-room-day text-[11px] px-3 py-1 rounded-full"
+                style={{ background: '#1a1a1a', color: '#c9c3ad' }}
+              >
                 {it.label}
               </span>
             </div>
@@ -946,7 +1205,7 @@ const Conversation = ({
                   <span className="text-[9px] font-bold px-1 rounded" style={{ background: '#1f6d9c', color: '#fff' }}>
                     BOT
                   </span>
-                  {isEphemeral(it.message) && <span>· only you can see this</span>}
+                  {isEphemeral(it.message) && <span>· hidden from others in the room</span>}
                 </div>
                 <div className="whitespace-pre-line break-words">{it.message.body}</div>
               </div>
@@ -961,6 +1220,16 @@ const Conversation = ({
               me={me}
               onChanged={poll}
             />
+          ) : commissionCardNo(it.message) && me ? (
+            <CommissionCard
+              key={it.key}
+              no={commissionCardNo(it.message)!}
+              ticker={room.ticker}
+              me={me}
+              client={client}
+              ctx={apiContext}
+              onChanged={poll}
+            />
           ) : bDraftInfo(it.message) ? (
             <BDraftCard
               key={it.key}
@@ -971,13 +1240,16 @@ const Conversation = ({
               onChanged={poll}
             />
           ) : it.message.kind === 'event' ? (
-            <div key={it.key} className="flex justify-center my-2">
+            <div key={it.key} className="flex flex-col items-center my-2">
               <span
-                className="text-[11px] px-3 py-1 rounded-xl text-center max-w-[85%]"
+                className="bw-room-event text-[11px] px-3 py-1 rounded-xl text-center max-w-[85%]"
                 style={{ background: '#141414', color: MUTED }}
               >
                 {it.message.body || 'Room update'}
               </span>
+              {BUREAU_ENABLED && docForMessage(roomDocs, it.message, roomCardFiles) && (
+                <DocSignButton ticker={room.ticker} doc={docForMessage(roomDocs, it.message, roomCardFiles)!} />
+              )}
             </div>
           ) : (
             <Fragment key={it.key}>
@@ -991,6 +1263,8 @@ const Conversation = ({
                       title={it.message.author_handle || '?'}
                       size={28}
                       src={avatarFor(it.message.author_handle)}
+                      // The room's agent wears the game's logo when it has no picture of its own (chat/roomLook.ts).
+                      fallback={look && isBusinessAgentMessage(it.message) ? look.logoData : undefined}
                     />
                   ) : (
                     <div className="shrink-0" style={{ width: 28 }} />
@@ -1005,21 +1279,58 @@ const Conversation = ({
                         label: `Message from ${it.mine ? 'you' : `$${it.message.author_handle || 'someone'}`}. Tap for reactions, hold to reply, swipe left to report or block`,
                       })
                     : {})}
-                  className={`bw-chat-bubble${it.mine ? ' is-mine' : ''} max-w-[80%] px-3 py-[7px] text-[15px] leading-snug select-none`}
+                  className={`bw-chat-bubble${it.mine ? ' is-mine' : ''}${!it.mine && isB(it.message) ? ' is-b' : ''}${!it.mine && !isB(it.message) && !bubbles ? (isBusinessAgentMessage(it.message) ? ' is-agent' : ' is-shaded') : ''} max-w-[80%] px-3 py-[7px] text-[15px] leading-snug select-none`}
                   style={{
+                    ...(it.mine || bubbles
+                      ? {}
+                      : (shadeVars(
+                          isBusinessAgentMessage(it.message) ? AGENT_ACCOUNT_SHADE : shadeOf(it.message.author_handle),
+                        ) as CSSProperties)),
                     borderRadius: 18,
                     borderBottomRightRadius: it.mine ? 6 : 18,
                     borderBottomLeftRadius: it.mine ? 18 : 6,
-                    background: it.mine ? 'linear-gradient(160deg, var(--bw-accent-hi) 0%, #E9B21A 100%)' : PANEL,
-                    color: it.mine ? '#1a1300' : '#f2f2f2',
-                    border: it.mine ? 'none' : `1px solid ${LINE}`,
+                    // Owner, 28 Oct 2026: never black bubbles on black. Others get a lifted surface in their own warm
+                    // shade; $b an outlined dark card ringed in gold; agents a neutral warm grey (themes.css).
+                    background: bubbles
+                      ? it.mine
+                        ? bubbles.mineBg
+                        : bubbles.theirsBg
+                      : it.mine
+                        ? 'linear-gradient(160deg, var(--bw-accent-hi) 0%, #E9B21A 100%)'
+                        : isB(it.message)
+                          ? 'linear-gradient(180deg, #221D13 0%, #1A1610 100%)'
+                          : isBusinessAgentMessage(it.message)
+                            ? 'linear-gradient(180deg, #2C2926 0%, #24221F 100%)'
+                            : 'linear-gradient(180deg, color-mix(in srgb, var(--bw-shade-tint) 14%, #282522) 0%, color-mix(in srgb, var(--bw-shade-tint) 10%, #211F1D) 100%)',
+                    color: bubbles
+                      ? it.mine
+                        ? bubbles.mineText
+                        : bubbles.theirsText
+                      : it.mine
+                        ? '#1a1300'
+                        : isB(it.message)
+                          ? '#F6EFE0'
+                          : '#f2f2f2',
+                    border: it.mine
+                      ? 'none'
+                      : bubbles
+                        ? `1px solid ${bubbles.theirsBorder}`
+                        : isB(it.message)
+                          ? `1.5px solid ${GOLD}`
+                          : isBusinessAgentMessage(it.message)
+                            ? '1px solid rgba(214, 200, 180, 0.16)'
+                            : '1px solid color-mix(in srgb, var(--bw-shade-tint) 20%, rgba(255, 255, 255, 0.06))',
+                    boxShadow:
+                      !it.mine && !bubbles && isB(it.message)
+                        ? '0 0 16px -6px color-mix(in srgb, var(--bw-accent-hi) 50%, transparent)'
+                        : undefined,
                     opacity: it.message.pending && !it.message.failed ? 0.75 : 1,
                   }}
                 >
                   {!it.mine && !direct && it.firstOfGroup && it.message.author_handle && (
                     <div
-                      className="text-[12px] font-semibold mb-[2px] flex items-center gap-1.5"
-                      style={{ color: `hsl(${avatarHue(it.message.author_handle)} 70% 72%)` }}
+                      className={`text-[12px] font-semibold mb-[2px] flex items-center gap-1.5${bubbles ? '' : ' bw-shade-name'}`}
+                      style={bubbles ? { color: `hsl(${avatarHue(it.message.author_handle)} 70% 72%)` } : undefined}
                     >
                       ${it.message.author_handle}
                       {normHandle(it.message.author_handle) !== 'b' && (
@@ -1033,10 +1344,16 @@ const Conversation = ({
                   )}
                   {isBusinessAgentMessage(it.message) && (
                     <div className="mb-[3px]">
-                      <AiLabel />
+                      <AiLabel look={look} />
                     </div>
                   )}
-                  {replyOf(it.message) && <ReplyQuote reply={replyOf(it.message)!} mine={it.mine} />}
+                  {replyOf(it.message) && (
+                    <ReplyQuote
+                      reply={replyOf(it.message)!}
+                      mine={it.mine}
+                      shade={bubbles ? undefined : shadeOf(replyOf(it.message)!.author)}
+                    />
+                  )}
                   {(it.message.event_payload as { shared_by?: string } | null)?.shared_by && (
                     <div className="text-[11px] mb-[2px]" style={{ color: it.mine ? '#5c4800' : MUTED }}>
                       Shared by ${(it.message.event_payload as { shared_by?: string }).shared_by}
@@ -1086,15 +1403,21 @@ const Conversation = ({
                   ) : mediaPayload(it.message) ? (
                     <>
                       <RoomMediaBubble client={client} ticker={room.ticker} message={it.message} />
+                      {BUREAU_ENABLED && docForMessage(roomDocs, it.message, roomCardFiles) && (
+                        <DocSignButton ticker={room.ticker} doc={docForMessage(roomDocs, it.message, roomCardFiles)!} />
+                      )}
                       {it.message.body && mediaPayload(it.message)?.filename !== it.message.body && (
                         <MessageText body={it.message.body} mine={it.mine} me={me} />
                       )}
                     </>
                   ) : (
-                    <>
-                      <MessageText body={it.message.body || ''} mine={it.mine} me={me} />
-                      <MessageVideo body={it.message.body} />
-                    </>
+                    <MessageBody
+                      body={it.message.body || ''}
+                      mine={it.mine}
+                      me={me}
+                      encrypted={encrypted}
+                      client={client}
+                    />
                   )}
                   {isPrivateB(it.message) && (
                     <div
@@ -1180,6 +1503,15 @@ const Conversation = ({
       {drafting && (
         <BDraftSheet client={client} ticker={room.ticker} onClose={() => setDrafting(false)} onPosted={poll} />
       )}
+      {commissionDraft && (
+        <CommissionComposer
+          ticker={room.ticker}
+          client={client}
+          initial={commissionDraft}
+          onClose={() => setCommissionDraft(null)}
+          onPosted={poll}
+        />
+      )}
       {bizOpen && <BusinessSheet client={client} ticker={room.ticker} me={me} onClose={() => setBizOpen(false)} />}
       {openRoom?.closed ? (
         <div
@@ -1219,98 +1551,52 @@ const Conversation = ({
               }}
             />
           )}
+          {/* $b is public (owner, 28 Oct 2026): say so where someone else would see it, and offer /b. */}
+          {showPublicBHint(draft, members) && (
+            <div
+              className="px-4 pt-1 text-[12px] shrink-0 flex items-center gap-2"
+              style={{ color: MUTED, background: '#0b0b0b' }}
+            >
+              <span className="min-w-0">{PUBLIC_B_HINT} ·</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft((d) => toPrivateB(d));
+                  requestAnimationFrame(() => composer.current?.focus());
+                }}
+                className="shrink-0 font-semibold"
+                style={{ color: GOLD }}
+              >
+                {PRIVATE_B_ACTION}
+              </button>
+            </div>
+          )}
           {mustPay(charge) && (
             <div className="px-4 pt-1 text-[11px] shrink-0" style={{ color: MUTED, background: '#0b0b0b' }}>
               {costLine(charge, entry?.gate.symbol ?? '', chargeDec(charge))}
             </div>
           )}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              send(draft);
-            }}
-            className="flex items-end gap-2 px-3 pt-2 shrink-0"
-            style={{
-              paddingBottom: 8,
-              background: '#0b0b0b',
-              borderTop: `1px solid ${LINE}`,
-            }}
-          >
-            {/* Photos and videos (free; hidden in rooms that charge per message). */}
-            {!mustPay(charge) && (
-              <AttachButton client={client} ticker={room.ticker} onUploaded={poll} disabled={!online} />
-            )}
-            <button
-              type="button"
-              onClick={askB}
-              aria-label={`Ask $b, the ${APP_NAME} assistant`}
-              title="Ask b"
-              className="h-10 w-10 rounded-full flex items-center justify-center shrink-0"
-              style={{
-                background: '#1a1608',
-                color: GOLD,
-                border: `1px solid color-mix(in srgb, ${GOLD} 33%, transparent)`,
-              }}
-            >
-              {/* The gold b mark (owner, 18 Oct 2026: was the text "/b"); the white/edition themes swap in the outline b. */}
-              <img src={bGlyph} alt="" width={22} height={22} draggable={false} className="bw-dock-b-gold" />
-              <svg
-                className="bw-dock-b-outline"
-                width={22}
-                height={22}
-                viewBox={B_OUTLINE_VIEWBOX}
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-                strokeLinejoin="round"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d={B_OUTLINE_D} vectorEffect="non-scaling-stroke" />
-              </svg>
-            </button>
-            {draftable && (
-              <button
-                type="button"
-                onClick={() => setDrafting(true)}
-                disabled={!online}
-                aria-label="Ask b to draft an agreement or summarise terms"
-                title="Ask b to draft"
-                className="h-10 px-3 rounded-full flex items-center justify-center shrink-0 text-[13px]"
-                style={{ background: '#111', color: GOLD, border: `1px solid ${LINE}` }}
-              >
-                Draft
-              </button>
-            )}
-            <textarea
-              ref={composer}
-              value={draft}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                pingTyping(e.target.value);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !isNative) {
-                  e.preventDefault();
-                  send(draft);
-                }
-              }}
-              rows={1}
-              maxLength={4000}
-              placeholder={online ? 'Message' : 'Offline'}
-              className="flex-1 resize-none rounded-2xl px-4 py-[9px] text-[15px] text-white outline-none max-h-32"
-              style={{ background: PANEL, border: `1px solid ${LINE}` }}
-            />
-            <button
-              type="submit"
-              disabled={!draft.trim()}
-              aria-label="Send"
-              className="h-10 w-10 rounded-full flex items-center justify-center shrink-0 disabled:opacity-40"
-              style={{ background: GOLD }}
-            >
-              <ArrowUp size={20} color="#1a1300" strokeWidth={2.6} />
-            </button>
-          </form>
+          <ComposerBar
+            client={client}
+            ticker={room.ticker}
+            draft={draft}
+            setDraft={setDraft}
+            onDraftInput={pingTyping}
+            onSend={(text) => send(text)}
+            onSendGif={(url) => send(url, undefined, true)}
+            inputRef={composer}
+            online={online}
+            // Photos, files and voice notes are free; hidden in rooms that charge per message.
+            uploads={!mustPay(charge)}
+            enterSends={!isNative}
+            onUploaded={poll}
+            call={callKind}
+            onCall={startCall}
+            draftable={draftable}
+            onDraft={() => setDrafting(true)}
+            onAskB={askB}
+            askBLabel={`Ask $b, the ${APP_NAME} assistant`}
+          />
         </>
       )}
       {acting && (
@@ -1380,7 +1666,7 @@ const Conversation = ({
           onPay={() => {
             const c = confirmSend;
             setConfirmSend(null);
-            post(c.text, c.existing, charge);
+            post(c.text, c.existing, charge, c.keepDraft);
           }}
         />
       )}
@@ -2167,14 +2453,36 @@ const BountiesSheet = ({
   );
 };
 
-/** "$BOASE ✓" for a verified personal token, else the room name / "$SYM". */
+/**
+ * A token-holder room's title (owner, 2 Dec 2026): "$SYM holders", with "✓" for a verified personal token; a room
+ * with a name of its own keeps it (chat/roomClass.ts holdersTitle). Never just "$SYM": the room is for the holders.
+ */
 const entryTitle = (entry: TokenRoomEntry | null, room: ChatRoom | null): string | null => {
   if (room && isLounge(room.ticker)) return HELP_DESK_NAME;
   if (!entry) return room?.name || null;
-  if (entry.key.startsWith('coll:')) return room?.name || entry.gate.symbol;
+  if (entry.key.startsWith('coll:')) return holdersTitle(room?.name, entry.gate.symbol);
   const label = tickerLabel(entry.gate.symbol, entry.holding.id, knownPersonal());
-  return label.endsWith('✓') ? label : room?.name || label;
+  return label.endsWith('✓') ? `${holdersLabel(entry.gate.symbol)} ✓` : holdersTitle(room?.name, entry.gate.symbol);
 };
+
+/** A listed room's class, as a token row (an entry from the wallet's holdings) or as a room row. */
+const tokenEntryClass = (e: TokenRoomEntry): RoomClassInfo =>
+  classifyRoom({
+    name: e.room?.name ?? null,
+    list_kind: e.room?.list_kind ?? null,
+    party_count: e.room?.party_count,
+    metadata: { tokenGate: { key: e.key, symbol: e.gate.symbol } },
+  });
+
+/** The subtle "Public" mark on a room anyone can find and join (owner, 2 Dec 2026). */
+const PublicMark = () => (
+  <span
+    className="shrink-0 rounded px-1 py-[1px] text-[9px] font-semibold uppercase tracking-wide"
+    style={{ color: MUTED, border: `1px solid ${LINE}` }}
+  >
+    Public
+  </span>
+);
 
 // ───────────────────────────── Token rooms list ─────────────────────────────
 
@@ -2200,9 +2508,19 @@ const OpenRoomRow = ({
 }) => {
   const info = openInfo(room);
   const unread = room.unread ?? 0;
-  const title = isLounge(room.ticker) ? HELP_DESK_NAME : room.name || `$${room.ticker}`;
+  // Public rooms vs holders rooms (chat/roomClass.ts). A store build has no holders rooms, so it keeps the room name.
+  const cls = classifyRoom(room);
+  const holders = TOKEN_ROOMS_ENABLED && cls.kind === 'holders';
+  const holdersName = holders ? holdersLabel(cls.symbol ?? room.ticker) : '';
+  const title = isLounge(room.ticker)
+    ? HELP_DESK_NAME
+    : holders
+      ? holdersTitle(room.name, cls.symbol ?? room.ticker)
+      : plainRoomName(room.name, room.ticker);
   const key = roomKeyOf(room.ticker);
   const muted = isMuted(commands.prefs, key);
+  // A connected game's room shows the game's logo when it has no picture of its own (chat/roomLook.ts).
+  const look = useRoomLook(room.ticker, !STORE_BUILD && !isLounge(room.ticker) && !info?.official, room.metadata);
   return (
     <li>
       <ChatSwipeRow
@@ -2215,13 +2533,17 @@ const OpenRoomRow = ({
           className="w-full flex items-center gap-3 px-4 py-[10px] text-left active:bg-[#111]"
           style={{ background: BG }}
         >
-          <Avatar title={title} src={roomIcon(room)} />
+          <Avatar title={title} src={roomIcon(room)} fallback={look?.logoData} />
           <div className="flex-1 min-w-0 pb-[10px] -mb-[10px]" style={{ borderBottom: `1px solid ${LINE}` }}>
             <div className="flex items-baseline gap-2">
               <span className={`flex-1 flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
                 <span className={ELLIPSIS}>{title}</span>
                 {info?.official && <ShieldCheck size={14} color={GOLD} className="shrink-0" />}
-                {info?.visibility === 'invite' && <Lock size={12} color={MUTED} className="shrink-0" />}
+                {holders && <Coins size={12} color={GOLD} className="shrink-0" aria-label="Holders room" />}
+                {cls.kind === 'room' && cls.visibility === 'private' && (
+                  <Lock size={12} color={MUTED} className="shrink-0" aria-label="Private" />
+                )}
+                {cls.kind === 'room' && cls.visibility === 'public' && !isLounge(room.ticker) && <PublicMark />}
                 <MutedMark muted={muted} />
               </span>
               <span className="text-[11px] shrink-0" style={{ color: unread && !muted ? GOLD : MUTED }}>
@@ -2229,6 +2551,15 @@ const OpenRoomRow = ({
               </span>
             </div>
             <div className="flex items-center gap-2 mt-[2px] min-h-5">
+              {/* A holders room with a name of its own says whose room it is. */}
+              {holders && title !== holdersName && (
+                <span
+                  className="shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[10px] font-bold"
+                  style={{ background: '#2a2208', color: GOLD, border: '1px solid #3a2f0c' }}
+                >
+                  <Coins size={10} /> {holdersName}
+                </span>
+              )}
               <span className={`flex-1 text-[13px] ${ELLIPSIS}`} style={{ color: MUTED }}>
                 {info?.closed ? 'Closed' : previewText(room, me)}
               </span>
@@ -2264,7 +2595,10 @@ const SetupRoomRow = ({ token, onDone }: { token: OwnToken; onDone: () => void }
           <Lock size={12} color={MUTED} className="shrink-0" />
         </div>
         <div className="text-[13px] line-clamp-2" style={{ color: MUTED }}>
-          {s.msg || 'Not open yet. Setting up lists it in other wallets and the Market and opens this room.'}
+          {s.msg ||
+            (TOKEN_ROOMS_ENABLED
+              ? 'Not open yet. Setting up lists it in other wallets and the Market and opens this room.'
+              : '')}
         </div>
         {s.needs && s.freeNote && (
           <div className="text-[12px] font-semibold" style={{ color: GOLD }}>
@@ -2279,7 +2613,7 @@ const SetupRoomRow = ({ token, onDone }: { token: OwnToken; onDone: () => void }
           className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-40"
           style={{ background: GOLD, color: '#1a1300' }}
         >
-          {setupLabel(s.total.totalSats, s.rate, 'Set up your room')}
+          {setupLabel(s.total.totalSats, s.rate, TOKEN_ROOMS_ENABLED ? 'Set up your room' : undefined)}
         </button>
       )}
       {s.sheet}
@@ -2298,9 +2632,9 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   const { handleSelect } = useBottomMenu();
   const online = useOnline();
   const client = useMemo(() => sharedChatClient(), []);
-  const [handle, setHandle] = useState<string | null>(client.handle);
-  const [signingIn, setSigningIn] = useState(false);
-  const [authError, setAuthError] = useState('');
+  // The bChatX session is fetched silently for the active account (chat/chatSession.ts): no sign-in step here.
+  const session = useChatSession();
+  const handle = session.kind === 'ready' ? session.handle : null;
 
   const [holdings, setHoldings] = useState<Holding[] | null>(null);
   const [lookups, setLookups] = useState<Record<string, TokenRoomLookup>>({});
@@ -2371,6 +2705,37 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   const identityAddress = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
   // Cache first (owner round 6): the last room list shows at once; the live list replaces it quietly.
   const [rooms, setRooms] = useState<ChatRoom[] | null>(() => readListCache<ChatRoom>(roomsCacheKey(identityAddress)));
+  /**
+   * The open room's full server metadata. A room opened right after joining or starting it is a stub with no
+   * metadata.site / metadata.look, so its look never showed (owner, 25 Oct 2026: $TERRORNODE plain on a new account).
+   * Take the list's row for it, else ask the server once.
+   */
+  const [fetchedMeta, setFetchedMeta] = useState<{ ticker: string; metadata: Record<string, unknown> } | null>(null);
+  const stubTicker =
+    open && !(open.room.metadata as { site?: unknown } | null | undefined)?.site ? open.room.ticker : null;
+  const listedMeta = stubTicker
+    ? ((rooms ?? []).find((r) => r.ticker.toUpperCase() === stubTicker.toUpperCase())?.metadata ?? null)
+    : null;
+  const listedHasSite = !!(listedMeta as { site?: unknown } | null)?.site;
+  useEffect(() => {
+    if (!stubTicker || listedHasSite || STORE_BUILD) return;
+    let live = true;
+    void client.roomMetadata(stubTicker).then((m) => {
+      if (live && m) setFetchedMeta({ ticker: stubTicker, metadata: m });
+    });
+    return () => {
+      live = false;
+    };
+  }, [client, stubTicker, listedHasSite]);
+  const openRoomView: ChatRoom | null = !open
+    ? null
+    : !stubTicker
+      ? open.room
+      : listedHasSite
+        ? { ...open.room, metadata: { ...(open.room.metadata ?? {}), ...(listedMeta ?? {}) } }
+        : fetchedMeta && fetchedMeta.ticker === stubTicker
+          ? { ...open.room, metadata: { ...(open.room.metadata ?? {}), ...fetchedMeta.metadata } }
+          : open.room;
   // Either segment's rooms() fetch updates this list too (chat/sharedRooms.ts).
   useEffect(() => onRooms(setRooms), []);
   // Chat tab badge: this list's unread counts (a room opened or marked read clears at once).
@@ -2404,43 +2769,12 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     );
   }, [client, handle, socialAvatar]);
   useEffect(warmThreadCache, []);
-  const autoTried = useRef(false);
   const proved = useRef<Set<string>>(new Set());
   const lookedAt = useRef<Map<string, number>>(new Map());
 
-  const signIn = useCallback(async () => {
-    setSigningIn(true);
-    setAuthError('');
-    try {
-      const s = await client.signIn(walletSigner(apiContext));
-      logInWalletApp('bitcoinchat.online', 'signIn');
-      saveSession(s);
-      setHandle(s.handle);
-    } catch (e) {
-      // A wallet bChat hasn't seen and no handle chosen yet: open Choose your handle right here.
-      const need = needsHandle(e);
-      if (need) setHandleClaim(need);
-      else setAuthError(errText(e));
-    } finally {
-      setSigningIn(false);
-    }
-  }, [client, apiContext]);
-  const [handleClaim, setHandleClaim] = useState<{ claimToken: string; address: string } | null>(null);
-  // After the handle is chosen, finish the sign-in with bit-sign's claim token (falls back to a fresh
-  // sign-in, which now finds the chosen name, if the token has expired).
-  const finishClaim = useCallback(
-    async (paymail: string) => {
-      if (!handleClaim) return;
-      const name = paymail.split('@')[0];
-      const s = await client
-        .claimHandle(handleClaim.claimToken, name, handleClaim.address)
-        .catch(() => client.signIn(walletSigner(apiContext)));
-      saveSession(s);
-      setHandle(s.handle);
-      setHandleClaim(null);
-    },
-    [client, apiContext, handleClaim],
-  );
+  const retrySession = useCallback(() => void ensureChatSession(apiContext, { force: true }), [apiContext]);
+  // A wallet bChatX hasn't seen, with no name of its own: "Choose your handle" finishes the session.
+  const finishClaim = useCallback((paymail: string) => finishHandleClaim(apiContext, paymail), [apiContext]);
 
   // Tapping the Chat tab inside a room goes back to the room list.
   useEffect(() => {
@@ -2451,29 +2785,22 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     return () => window.removeEventListener(TAB_TAP, onTap);
   }, []);
 
+  // The server refused the session: sign in again quietly (chatSession.ts noteChatAuthLost).
   const authLost = useCallback(() => {
-    client.signOut();
-    saveSession(null);
-    setHandle(null);
     setOpen(null);
     setRooms(null);
-  }, [client]);
+    noteChatAuthLost(apiContext);
+  }, [apiContext]);
 
-  // Settings › Sign out of chat clears the stored session while this tab stays mounted: drop the
-  // in-memory one too, or chat keeps using the old token and never signs in again.
+  // Signed out elsewhere (Settings › bChatX off, Delete account): close the room and drop the list.
+  const hadHandle = useRef(!!handle);
   useEffect(() => {
-    const onSession = () => {
-      if (client.current && !loadSession()) {
-        client.signOut();
-        setHandle(null);
-        setOpen(null);
-        setRooms(null);
-        autoTried.current = false;
-      }
-    };
-    window.addEventListener(SESSION_EVENT, onSession);
-    return () => window.removeEventListener(SESSION_EVENT, onSession);
-  }, [client]);
+    if (hadHandle.current && !handle) {
+      setOpen(null);
+      setRooms(null);
+    }
+    hadHandle.current = !!handle;
+  }, [handle]);
 
   useEffect(() => {
     const saved = client.current;
@@ -2484,11 +2811,10 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       .catch(() => {});
   }, [client, apiContext, authLost]);
 
+  // Normally ChatSessionWarmer has it already; opening Chat asks too (coalesced, and quiet after a failure).
   useEffect(() => {
-    if (handle || autoTried.current || !online) return;
-    autoTried.current = true;
-    void signIn();
-  }, [handle, online, signIn]);
+    if (!handle && online) void ensureChatSession(apiContext, { recheckHandle: true });
+  }, [handle, online, apiContext]);
 
   /** Prove this wallet's token keys to bChat (once per key per visit; signatures only). */
   const prove = useCallback(
@@ -2513,7 +2839,9 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     setAccepted(loadInviteList(handle, 'accepted'));
     return afterPaint(() => {
       void syncBlocks(client);
-      if (identityAddress) void retryPersonalRoom(apiContext, identityAddress, client).then((t) => t && refresh());
+      // No token rooms in a store build, so no personal room to finish (storeBuild.ts TOKEN_ROOMS_ENABLED).
+      if (TOKEN_ROOMS_ENABLED && identityAddress)
+        void retryPersonalRoom(apiContext, identityAddress, client).then((t) => t && refresh());
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle, identityAddress]);
@@ -2625,9 +2953,50 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   };
 
   const q = query.trim().toLowerCase().replace(/^\$/, '');
+  // Open rooms that also carry a token gate (chat/roomGate.ts): bit-sign's count of what I hold, per gate key.
+  // A room I don't qualify for leaves "Your rooms" and shows only as a locked card under Public rooms.
+  const [gateHeld, setGateHeld] = useState<Record<string, string | null>>({});
+  // bit-sign's issuer answer per gate key: the creator / claimed issuer always gets in (chat/roomGate.ts).
+  const [gateLook, setGateLook] = useState<Record<string, TokenRoomLookup | null>>({});
+  useEffect(() => {
+    const keys = [
+      ...new Set((rooms ?? []).map((r) => roomTokenGate(r.metadata)?.key).filter((k): k is string => !!k)),
+    ].filter((k) => !(k in gateHeld));
+    if (!handle || !keys.length) return;
+    let live = true;
+    void Promise.all(
+      keys.map(async (k) => [k, parseLookup(await client.tokenRoom(k).catch(() => null))] as const),
+    ).then((r) => {
+      if (!live) return;
+      setGateLook((cur) => ({ ...cur, ...Object.fromEntries(r) }));
+      setGateHeld((cur) => ({ ...cur, ...Object.fromEntries(r.map(([k, l]) => [k, l?.heldRaw ?? null])) }));
+    });
+    return () => {
+      live = false;
+    };
+  }, [rooms, handle, client]); // eslint-disable-line react-hooks/exhaustive-deps
+  const gateLacking = useCallback(
+    (r: ChatRoom) => {
+      const k = roomTokenGate(r.metadata)?.key;
+      return !!k && !!lockedForMe(r, handle, gateHeld[k], gateLook[k]);
+    },
+    [gateHeld, gateLook, handle],
+  );
+  // Open rooms, plus the private member rooms no other list shows (board / deal / group rooms; chat/memberRooms.ts).
   const myOpen = useMemo(
-    () => (rooms ?? []).filter(isOpenRoom).filter((r) => !q || `${r.name ?? ''} ${r.ticker}`.toLowerCase().includes(q)),
-    [rooms, q],
+    () =>
+      [...(rooms ?? []).filter(isOpenRoom).filter((r) => !gateLacking(r)), ...memberRooms(rooms ?? [])].filter(
+        (r) => !q || `${r.name ?? ''} ${r.ticker}`.toLowerCase().includes(q),
+      ),
+    [rooms, q, gateLacking],
+  );
+  const lockedOpen = useMemo(
+    () =>
+      (rooms ?? [])
+        .filter(isOpenRoom)
+        .filter(gateLacking)
+        .filter((r) => !q || `${r.name ?? ''} ${r.ticker}`.toLowerCase().includes(q)),
+    [rooms, q, gateLacking],
   );
   const browse = useMemo(
     () => browseList(publicRooms, new Set((rooms ?? []).map((r) => r.ticker.toUpperCase())), query),
@@ -2664,15 +3033,29 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       },
     );
   }, [myOpen, tokenMine, prefs, helpDeskPinned]);
-  // Rooms hides bApp rooms; bApps shows only them. The store build has no chips, so nothing is filtered there.
+  // bApp rooms show only under bApps. The store build has no chips, so nothing is filtered there.
   const bappsView = BSPACES_ENABLED && roomFilter === 'bapps';
   const keepTicker = (t: string | null | undefined) => !BSPACES_ENABLED || isBappRoom(t) === bappsView;
+  // All · Rooms · Holders · Companies (owner, 2 Dec 2026): public / private rooms apart from token-holder rooms.
+  // Which room is which is decided in one place, chat/roomClass.ts. Null = no split (store build, Spaces, bApps).
+  const listFilter: ListFilter | null =
+    BSPACES_ENABLED && ROOMS && roomFilter !== 'spaces' && roomFilter !== 'bapps' ? roomFilter : null;
+  const showsList = (f: ListFilter) => !listFilter || listFilter === 'all' || listFilter === f;
+  const classOfYour = (y: (typeof arranged.main)[number]) =>
+    y.kind === 'open' ? classifyRoom(y.room) : tokenEntryClass(y.item.e);
   const keepYour = (y: (typeof arranged.main)[number]) =>
-    keepTicker(y.kind === 'open' ? y.room.ticker : (y.item.e.room?.ticker ?? y.item.e.gate.symbol));
+    keepTicker(y.kind === 'open' ? y.room.ticker : (y.item.e.room?.ticker ?? y.item.e.gate.symbol)) &&
+    (!listFilter || inFilter(classOfYour(y), listFilter));
   const yours = arranged.main.filter(keepYour);
   const archivedShown = arranged.archived.filter(keepYour);
-  const browseShown = browse.filter((r) => keepTicker(r.ticker));
+  // Listed rooms to join: plain ones under Rooms; token-gated ones under Holders (once split).
+  const browseShown = browse.filter((r) => keepTicker(r.ticker) && (!listFilter || !r.gateSymbol));
+  const browseHolders = listFilter ? browse.filter((r) => keepTicker(r.ticker) && !!r.gateSymbol) : [];
   const tokenOtherShown = tokenOther.filter(({ e }) => keepTicker(e.room?.ticker ?? e.gate.symbol));
+  const showPublic = !bappsView && showsList('rooms');
+  const showHolders = TOKEN_ROOMS_ENABLED && ROOMS && !bappsView && showsList('holders');
+  // Companies is a chip only for someone who belongs to a registered company's room.
+  const hasCompanies = useMemo(() => (rooms ?? []).some((r) => classifyRoom(r).kind === 'company'), [rooms]);
   // A new message brings an archived (not muted) or deleted chat back: record that.
   useEffect(() => {
     if (arranged.unarchive.length || arranged.unhide.length) updatePrefs((p) => settle(p, arranged));
@@ -2733,6 +3116,13 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   shownKeys.current = yoursShown.map(yourKey);
 
   const openOpenRoom = (room: ChatRoom, joinSpace = false) => {
+    // A token-gated room I don't qualify for never opens: show its lock with the real terms instead.
+    const k = roomTokenGate(room.metadata)?.key ?? '';
+    const gate = lockedForMe(room, handle, gateHeld[k], gateLook[k]);
+    if (gate) {
+      setLocked({ gate, heldRaw: gateHeld[gate.key] ?? null, members: room.party_count ?? null });
+      return;
+    }
     setRooms((cur) => cur?.map((r) => (r.ticker === room.ticker ? { ...r, unread: 0 } : r)) ?? cur);
     setHidden(new Set());
     setOpen({ room, entry: null, joinSpace });
@@ -2914,11 +3304,27 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     take();
     return onRoomTicker(take);
   }, [handle]);
+  // The list may be the cached one, older than the room the push is about: fetch it fresh once before giving up, and
+  // then open the room by its ticker anyway (the server checks membership). Dropping the tap silently is what the owner
+  // hit on 28 Oct 2026.
+  const pushRefetched = useRef<string | null>(null);
   useEffect(() => {
     if (!pushTicker || !rooms) return;
     const room = rooms.find((r) => r.ticker.toUpperCase() === pushTicker);
-    if (!room) return setPushTicker(null);
-    if (isOpenRoom(room)) {
+    if (!room) {
+      if (pushRefetched.current !== pushTicker) {
+        pushRefetched.current = pushTicker;
+        void fetchRooms(client, identityAddress, 0).catch(() => {
+          setPushTicker(null);
+          openOpenRoom(stubRoom(pushTicker, `$${pushTicker}`, { metadata: {} }));
+        });
+        return;
+      }
+      setPushTicker(null);
+      return openOpenRoom(stubRoom(pushTicker, `$${pushTicker}`, { metadata: {} }));
+    }
+    // Open rooms and private member rooms (a board room with a document to sign) open directly.
+    if (isOpenRoom(room) || memberRooms([room]).length) {
       setPushTicker(null);
       return openOpenRoom(room);
     }
@@ -2932,6 +3338,51 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pushTicker, rooms, entries]);
+
+  // A tapped room or invite link (spaces/inviteLinks.ts → chat/roomLink.ts), like Telegram: an invite link is claimed
+  // first (it is the key), then a room I'm in opens; otherwise the token room's lock, the store note, or bChatX's own
+  // door in the bChatX frame. Never silently back to this list. Waits here until signed in (handle).
+  const navigate = useNavigate();
+  const routeRoomLink = async (req: RoomLinkRequest) => {
+    let claimError = '';
+    if (req.invite) {
+      try {
+        await client.claimRoomInvite(req.ref, req.invite);
+      } catch (e) {
+        if (e instanceof ChatApiError && e.status === 401) return authLost();
+        claimError = errText(e);
+      }
+    }
+    // Fresh: the room may be new to me (just claimed, or newer than the cached list).
+    const all = await fetchRooms(client, identityAddress, 0).catch(() => rooms ?? []);
+    const room = findLinkedRoom(all, req.ref);
+    if (room) {
+      const act = linkedRoomAction(room, ROOMS);
+      if (act.kind === 'dm') return requestRoomByTicker(act.ticker, true);
+      if (act.kind === 'open') return openOpenRoom(room);
+      if (act.kind === 'token') return requestChatRoom(act.key);
+      if (act.kind === 'note') return setListError(STORE_ROOM_NOTE);
+      return setOpen({ room, entry: null });
+    }
+    // Not mine. A private room has no public page (404): that's bChatX's door too.
+    const page = parsePage(await client.roomPage(req.ref).catch(() => null));
+    const act = nonMemberAction(req, page?.kind === 'room' ? page : null, ROOMS);
+    if (act.kind === 'token') return requestChatRoom(act.key);
+    if (act.kind === 'note') return setListError(STORE_ROOM_NOTE);
+    if (claimError) setListError(claimError);
+    openBchatxDoor(act.path, navigate);
+  };
+  const routeRoomLinkRef = useRef(routeRoomLink);
+  routeRoomLinkRef.current = routeRoomLink;
+  useEffect(() => {
+    if (!handle) return;
+    const take = () => {
+      const r = takeRoomLink();
+      if (r) void routeRoomLinkRef.current(r).catch((e) => setListError(errText(e)));
+    };
+    take();
+    return onRoomLink(take);
+  }, [handle]);
 
   /** One token room row (unchanged from the token-only list). */
   const renderTokenRow = ({ e, invite }: (typeof shown)[number]) => {
@@ -3026,9 +3477,42 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     );
   };
 
+  /**
+   * Rooms I'm in but lack the token for: never opened, shown as a locked card with the terms. Under Public rooms in
+   * a store build (unsplit, as before); under Holders once split, titled "$X holders".
+   */
+  const lockedOpenList = lockedOpen.length > 0 && (
+    <ul className="w-full">
+      {lockedOpen.map((r) => {
+        const g = roomTokenGate(r.metadata);
+        const name = listFilter && g ? holdersTitle(r.name, g.symbol) : r.name || `$${r.ticker}`;
+        return (
+          <li key={`locked:${r.ticker}`}>
+            <button
+              onClick={() => openOpenRoom(r)}
+              className="w-full flex items-center gap-3 px-4 py-[10px] text-left active:bg-[#111]"
+              data-locked-room={r.ticker}
+            >
+              <Avatar title={name} src={roomIcon(r)} />
+              <div className="flex-1 min-w-0">
+                <div className={`flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
+                  <span className={ELLIPSIS}>{name}</span>
+                  <Lock size={12} color={MUTED} className="shrink-0" />
+                </div>
+                <div className={`text-[12px] ${ELLIPSIS}`} style={{ color: MUTED }}>
+                  {g ? lockedLine(g, !!roomOwnerOrigin(r.metadata)) : ''}
+                </div>
+              </div>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+
   return (
     <div
-      className="flex w-full flex-col items-center overflow-x-hidden overflow-y-auto pb-36"
+      className="bw-chatlist flex w-full flex-col items-center overflow-x-hidden overflow-y-auto pb-36"
       style={{ height: '100%', background: BG }}
       onScroll={onListScroll}
     >
@@ -3079,31 +3563,13 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
         )}
 
         {!handle && (
-          <div className="px-6 pt-16 flex flex-col items-center text-center gap-3">
-            <div
-              className="h-16 w-16 rounded-2xl flex items-center justify-center"
-              style={{ background: 'linear-gradient(145deg,#2a2208,#0d0b04)', border: '1px solid #3a2f0c' }}
-            >
-              <MessageCircle size={28} color={GOLD} />
-            </div>
-            <h2 className="text-lg font-bold text-white">Chatrooms</h2>
-            <p className="text-xs" style={{ color: MUTED }}>
-              {ROOMS
-                ? 'Join public rooms, start your own, and chat with the holders of every token you own.'
-                : 'Join public rooms or start your own.'}{' '}
-              Signs in to bChat with this wallet's identity key — no password.
-            </p>
-            <button
-              onClick={signIn}
-              disabled={signingIn || !online}
-              className="mt-2 rounded-2xl px-6 py-3 text-sm font-bold disabled:opacity-50"
-              style={{ background: GOLD, color: '#1a1300' }}
-            >
-              {signingIn ? 'Signing in…' : 'Sign in with wallet'}
-            </button>
-            {authError && <p className="text-xs text-[#F97066]">{authError}</p>}
-            {handleClaim && <HandleFlow onClose={() => setHandleClaim(null)} onClaimed={finishClaim} />}
-          </div>
+          <ChatSessionPlaceholder
+            state={session}
+            label="Loading chatrooms"
+            onRetry={retrySession}
+            onClaimed={finishClaim}
+            onTurnOn={() => void turnChatOn(apiContext)}
+          />
         )}
 
         {handle && (
@@ -3169,7 +3635,9 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
             )}
           </>
         )}
-        {BSPACES_ENABLED && ROOMS && handle && rooms && <RoomFilterChips value={roomFilter} onChange={setRoomFilter} />}
+        {BSPACES_ENABLED && ROOMS && handle && rooms && (
+          <RoomFilterChips value={roomFilter} onChange={setRoomFilter} companies={hasCompanies} />
+        )}
         {BSPACES_ENABLED && ROOMS && handle && rooms && roomFilter === 'spaces' && (
           <SpacesRoomList
             client={client}
@@ -3188,17 +3656,32 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
 
         {handle && rooms && (!BSPACES_ENABLED || roomFilter !== 'spaces') && (
           <>
-            <ListLabel>{bappsView ? 'Your bApp rooms' : 'Your rooms'}</ListLabel>
+            <ListLabel>
+              {bappsView
+                ? 'Your bApp rooms'
+                : listFilter === 'holders'
+                  ? 'Your holders rooms'
+                  : listFilter === 'companies'
+                    ? 'Your companies'
+                    : 'Your rooms'}
+            </ListLabel>
             {yours.length === 0 && archivedShown.length === 0 && (
               <p className="px-4 pb-2 text-xs" style={{ color: MUTED }}>
                 {bappsView
                   ? 'No bApp rooms yet. Every bApp’s room is below.'
-                  : 'You haven’t joined any rooms yet. Pick a public room below or start your own.'}
+                  : listFilter === 'holders'
+                    ? 'You’re not in a holders room yet. Hold a token to join its holders room.'
+                    : listFilter === 'companies'
+                      ? 'You’re not in a company’s room yet.'
+                      : 'You haven’t joined any rooms yet. Pick a public room below or start your own.'}
               </p>
             )}
             <ul className="w-full">
-              {ROOMS &&
+              {/* Room set-up is paid indexing: bWalletX only (INDEXING_ENABLED literal, so a store bundle drops it). */}
+              {INDEXING_ENABLED &&
+                ROOMS &&
                 !bappsView &&
+                showsList('holders') &&
                 ownTokens(identityAddress).map((t) => (
                   <SetupRoomRow
                     key={t.tokenId}
@@ -3239,24 +3722,23 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
                 />
               </>
             )}
-            {!bappsView && <ListLabel>Public rooms</ListLabel>}
-            {!bappsView && browseShown.length === 0 && (
+            {showPublic && <ListLabel>Public rooms</ListLabel>}
+            {showPublic && browseShown.length === 0 && (listFilter || lockedOpen.length === 0) && (
               <p className="px-4 pb-2 text-xs" style={{ color: MUTED }}>
-                {query
-                  ? 'No public rooms match.'
-                  : bappsView
-                    ? 'You’re in every bApp room open to the public.'
-                    : 'No other public rooms right now. Start one.'}
+                {query ? 'No public rooms match.' : 'No other public rooms right now. Start one.'}
               </p>
             )}
+            {/* Split (bWalletX): a room I lack the token for is a holders room, listed under Holders below. */}
+            {showPublic && !listFilter && lockedOpenList}
             <ul className="w-full">
-              {(bappsView ? [] : browseShown).map((r) => (
+              {(showPublic ? browseShown : []).map((r) => (
                 <li key={r.ticker} className="flex items-center gap-3 px-4 py-[10px]">
                   <Avatar title={r.name} />
                   <div className="flex-1 min-w-0">
                     <div className={`flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
-                      <span className={ELLIPSIS}>{r.name}</span>
+                      <span className={ELLIPSIS}>{listFilter ? plainRoomName(r.name, r.ticker) : r.name}</span>
                       {r.official && <ShieldCheck size={14} color={GOLD} className="shrink-0" />}
+                      {listFilter && !isLounge(r.ticker) && <PublicMark />}
                     </div>
                     <div className={`text-[12px] ${ELLIPSIS}`} style={{ color: MUTED }}>
                       {r.memberCount} member{r.memberCount === 1 ? '' : 's'}
@@ -3275,31 +3757,60 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
               ))}
             </ul>
 
-            {/* Token rooms: full build only. The store build hides the section entirely (storeBuild.ts). */}
-            {ROOMS && !bappsView && (
+            {/* Holders rooms: full build only. The store build hides the section entirely (storeBuild.ts). */}
+            {showHolders && (
               <>
-                <ListLabel>Token rooms</ListLabel>
-                {entries === null && <SkeletonRows count={3} label="Loading token rooms" />}
-                {entries && entries.length === 0 && (
-                  <div className="px-8 pt-4 pb-6 text-center">
-                    <p className="text-sm text-white font-semibold">No token rooms yet</p>
-                    <p className="text-xs mt-1" style={{ color: MUTED }}>
-                      Buy a token in Market to join its chatroom.
-                    </p>
-                    {MARKET_ENABLED && (
+                <ListLabel>Holders rooms to join</ListLabel>
+                {listFilter && lockedOpenList}
+                <ul className="w-full">
+                  {browseHolders.map((r) => (
+                    <li key={r.ticker} className="flex items-center gap-3 px-4 py-[10px]">
+                      <Avatar title={r.name} />
+                      <div className="flex-1 min-w-0">
+                        <div className={`flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
+                          <span className={ELLIPSIS}>{holdersTitle(r.name, r.gateSymbol ?? r.ticker)}</span>
+                          <Coins size={12} color={GOLD} className="shrink-0" aria-label="Holders room" />
+                        </div>
+                        <div className={`text-[12px] ${ELLIPSIS}`} style={{ color: MUTED }}>
+                          {holdersLabel(r.gateSymbol ?? r.ticker)} · {r.memberCount} member
+                          {r.memberCount === 1 ? '' : 's'}
+                        </div>
+                      </div>
                       <button
-                        onClick={() => handleSelect(asMenuItem('market'))}
-                        className="mt-4 rounded-2xl px-5 py-2 text-sm font-bold inline-flex items-center gap-2"
+                        onClick={() => void joinPublic(r)}
+                        disabled={!!opening}
+                        className="rounded-xl px-3 py-1 text-xs font-bold disabled:opacity-50"
                         style={{ background: GOLD, color: '#1a1300' }}
                       >
-                        <ShoppingCart size={15} /> {marketLabel()}
+                        {opening === r.ticker ? '…' : 'Join'}
                       </button>
-                    )}
-                  </div>
-                )}
-                {entries && entries.length > 0 && tokenOtherShown.length === 0 && (
+                    </li>
+                  ))}
+                </ul>
+                {entries === null && <SkeletonRows count={3} label="Loading holders rooms" />}
+                {entries &&
+                  entries.length === 0 &&
+                  browseHolders.length === 0 &&
+                  (!listFilter || lockedOpen.length === 0) && (
+                    <div className="px-8 pt-4 pb-6 text-center">
+                      <p className="text-sm text-white font-semibold">No holders rooms yet</p>
+                      <p className="text-xs mt-1" style={{ color: MUTED }}>
+                        Buy a token in {marketLabel()} to join its holders room.
+                      </p>
+                      {MARKET_ENABLED && (
+                        <button
+                          onClick={() => handleSelect(asMenuItem('market'))}
+                          className="mt-4 rounded-2xl px-5 py-2 text-sm font-bold inline-flex items-center gap-2"
+                          style={{ background: GOLD, color: '#1a1300' }}
+                        >
+                          <ShoppingCart size={15} /> {marketLabel()}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                {entries && entries.length > 0 && tokenOtherShown.length === 0 && browseHolders.length === 0 && (
                   <p className="px-4 pb-2 text-xs" style={{ color: MUTED }}>
-                    You’re in every token room you hold. They’re under Your rooms.
+                    You’re in the holders room of every token you hold. They’re under Your rooms.
                   </p>
                 )}
                 <ul className="w-full">{tokenOtherShown.map(renderTokenRow)}</ul>
@@ -3321,7 +3832,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       {open && handle && (
         <Conversation
           client={client}
-          room={open.room}
+          room={openRoomView ?? open.room}
           entry={open.entry}
           autoJoinSpace={!!open.joinSpace}
           me={handle}
@@ -3330,6 +3841,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           onInvite={open.entry && open.entry.key.startsWith('bsv21:') ? () => setInviting(true) : null}
           onXInvites={xManage && xManage === open.room.ticker ? () => setXInvites(true) : null}
           onBans={!openTicker && open.entry ? () => setRoomSettings(true) : null}
+          onMarket={MARKET_ENABLED && open.entry?.key.startsWith('bsv21:') ? () => buy(open.entry!.key) : null}
           onBounties={openTicker ? null : () => setShowBounties(true)}
           openRoom={
             openTicker
@@ -3501,6 +4013,7 @@ const ChatPage = () => (
       dms={(header) => <DmsPage header={header} Conversation={DmConversation} />}
     />
     <UndoToastHost />
+    <NativeChatMount />
   </>
 );
 

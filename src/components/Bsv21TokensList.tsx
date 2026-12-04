@@ -6,25 +6,33 @@ import { Coins } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DragDropContext, Draggable, Droppable, DropResult } from '@hello-pangea/dnd';
-import { ONESAT_MAINNET_CONTENT_URL, type Bsv21Balance } from '@1sat/actions';
+import { type Bsv21Balance } from '@1sat/actions';
 import { useServiceContext } from '../hooks/useServiceContext';
 import { ChromeStorageObject } from '../services/types/chromeStorage.types';
 import { Theme } from '../theme.types';
-import { BSV_DECIMAL_CONVERSION, GENERIC_TOKEN_ICON } from '../utils/constants';
+import { BSV_DECIMAL_CONVERSION } from '../utils/constants';
+import { tokenIconUrl } from '../mobile/tokens/officialTokens';
 import { showAmount } from '../utils/format';
-import { isUri } from '../utils/uri';
 import { fetchExchangeRate } from '../utils/wallet';
 import { AssetRow } from './AssetRow';
 import { Show } from './Show';
 import { IS_EXTENSION } from '../mobile/extension';
 import { TokenSwipe } from '../mobile/wallet/TokenSwipe';
+import { useNavigate } from 'react-router-dom';
+import { SELL_ENABLED } from '../mobile/sell/sell';
+import { marketTradingEnabled } from '../mobile/storeBuild';
+import { buyRoute } from '../mobile/exchange/rowActions';
+import { useSellSheet } from '../mobile/sell/useSellSheet';
+import { TokenRowPanel, rowPanelActions } from '../mobile/wallet/TokenRowPanel';
 import { UndoToastHost } from '../mobile/swipe/undo';
 import { arrange, useTokenRows } from '../mobile/wallet/tokenRows';
+import { useAlbums } from '../mobile/albums/useAlbums';
+import { AddToAlbumSheet, AlbumBar } from '../mobile/albums/AlbumSheets';
+import { ALL_VIEW, filterView, liveView, tokenKey, viewCounts, type AlbumView } from '../mobile/albums/albums';
 import { useListCoin } from '../mobile/wallet/useListCoin';
 import { rowMatchesCoin } from '../mobile/wallet/cardFilter';
-import { hasFocusHost, setFocusedToken } from '../mobile/wallet/cardFocus';
+import { clearFocusedToken, getFocusedToken, hasFocusHost, setFocusedToken } from '../mobile/wallet/cardFocus';
 
-const resolveIcon = (icon: string) => (isUri(icon) ? icon : `${ONESAT_MAINNET_CONTENT_URL}/${icon}`);
 
 type PriceData = {
   id: string;
@@ -56,7 +64,7 @@ const YoursChip = () => (
 
 /** Token icon: a personal token shows its creator's profile picture (mobile/tokens/tokenIcon). */
 const TokenAssetRow = ({ t, usdBalance, still }: { t: Bsv21Balance; usdBalance: number; still?: boolean }) => {
-  const icon = useTokenIcon(t.id, getTokenName(t), t.icon ? resolveIcon(t.icon) : GENERIC_TOKEN_ICON);
+  const icon = useTokenIcon(t.id, getTokenName(t), tokenIconUrl(t.id, getTokenName(t), t.icon));
   return (
     <AssetRow
       animate
@@ -78,12 +86,15 @@ const TokenAssetRow = ({ t, usdBalance, still }: { t: Bsv21Balance; usdBalance: 
 };
 
 export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
+  const navigate = useNavigate();
   const { tokens: tokensProp, theme, onTokenClick, hideStatusLabels = false } = props;
   const { chromeStorageService, apiContext } = useServiceContext();
   const [priceData, setPriceData] = useState<PriceData[]>([]);
   const [tokens, setTokens] = useState<Bsv21Balance[]>([]);
   const [exchangeRate, setExchangeRate] = useState<number>(0);
   const ownId = useOwnPersonalTokenId();
+  // Sell opens the sell sheet right here (owner, 13 Nov 2026), not the trade screen's order book.
+  const { openSell, sellSheet } = useSellSheet();
 
   useEffect(() => {
     const loadExchangeRate = async () => {
@@ -159,20 +170,37 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
   const confirmedTokens = tokens.filter((t) => t.all.confirmed > 0n && rowMatchesCoin(t.id, coin));
   const pendingTokens = tokensProp.filter((d) => d.all.pending > 0n && rowMatchesCoin(d.id, coin));
   const rowsState = useTokenRows();
+  // Folders (albums.ts, 24 Oct 2026): swipe right › Folder files a token; the folder row narrows the list.
+  // Hiding a token stays Archive (Wallet › Hidden tokens).
+  const [albums, updateAlbums] = useAlbums();
+  const [pickedView, setView] = useState<AlbumView>(ALL_VIEW);
+  const folderView = liveView(albums, pickedView);
+  const [filing, setFiling] = useState<Bsv21Balance | null>(null);
   const usdOf = (t: Bsv21Balance) =>
     (priceData.find((p) => p.id === t.id)?.satPrice ?? 0) *
     (exchangeRate / BSV_DECIMAL_CONVERSION) *
     Number(showAmount(t.all.confirmed, t.dec));
 
-  // Tap a row: with the balance cards on screen it becomes the front card (owner, 15 Oct 2026; × or a swipe puts
-  // the normal card back, the list stays where it is). Otherwise the old tap (the token's send screen).
+  // Tap a row: it expands in place with its actions (owner, 13 Nov 2026), a second tap closes it. With the
+  // balance cards on screen it also becomes the front card (owner, 15 Oct 2026; × or a swipe puts the normal card
+  // back). Only one row is open at a time.
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const toggleRow = (t: Bsv21Balance) => {
+    if (expanded === t.id) {
+      setExpanded(null);
+      if (getFocusedToken()?.id === t.id) clearFocusedToken();
+      return;
+    }
+    setExpanded(t.id);
+    if (hasFocusHost()) openRow(t);
+  };
   const openRow = (t: Bsv21Balance) => {
     if (!hasFocusHost()) return onTokenClick(t);
     const name = getTokenName(t);
     setFocusedToken({
       id: t.id,
       name,
-      icon: t.icon ? resolveIcon(t.icon) : GENERIC_TOKEN_ICON,
+      icon: tokenIconUrl(t.id, name, t.icon),
       amount: `${showAmount(t.all.confirmed, t.dec)} ${t.sym || name}`,
       qty: Number(t.all.confirmed) / 10 ** (t.dec ?? 0),
       symbol: t.sym || name,
@@ -186,25 +214,73 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
 
   // Phone / web wallet: swipe actions, pinned group, archive, iPhone-style reorder (owner, 15 Oct 2026).
   if (!IS_EXTENSION && tokens.length > 0) {
-    const groups = arrange(confirmedTokens, (t) => t.id, rowsState.pinned, rowsState.archived);
-    const row = (t: Bsv21Balance) => (
-      <TokenSwipe
-        id={t.id}
-        label={getTokenName(t)}
-        pinned={rowsState.pinned.includes(t.id)}
-        onSend={() => onTokenClick(t)}
-        onReceive={() => props.onReceive?.()}
-        onChat={() => props.onChat?.(t)}
-        onLock={() => props.onLock?.(t)}
-      >
-        <div
-          style={{ display: 'flex', justifyContent: 'center', width: '100%' }}
-          onClick={() => openRow(t)}
-        >
-          <TokenAssetRow t={t} usdBalance={usdOf(t)} still />
-        </div>
-      </TokenSwipe>
-    );
+    const folderKey = (t: Bsv21Balance) => tokenKey(t.id);
+    const listed = confirmedTokens.filter((t) => !rowsState.archived.includes(t.id));
+    const inFolder = folderView.kind === 'album' ? filterView(listed, folderKey, albums, folderView) : listed;
+    const groups = arrange(inFolder, (t) => t.id, rowsState.pinned, rowsState.archived);
+    const trading = marketTradingEnabled();
+    const row = (t: Bsv21Balance) => {
+      const onSell =
+        SELL_ENABLED && trading
+          ? () =>
+              void openSell(t.id, getTokenName(t), {
+                tokenId: t.id,
+                symbol: getTokenName(t),
+                dec: t.dec,
+                heldRaw: t.all.confirmed,
+              })
+          : undefined;
+      const open = expanded === t.id;
+      const panelId = `token-panel-${t.id}`;
+      return (
+        <>
+          <TokenSwipe
+            id={t.id}
+            label={getTokenName(t)}
+            pinned={rowsState.pinned.includes(t.id)}
+            onSend={() => onTokenClick(t)}
+            onReceive={() => props.onReceive?.()}
+            onChat={() => props.onChat?.(t)}
+            onLock={() => props.onLock?.(t)}
+            onSell={onSell}
+            onFolder={() => setFiling(t)}
+          >
+            <div
+              role="button"
+              tabIndex={0}
+              aria-expanded={open}
+              aria-controls={panelId}
+              aria-label={`${getTokenName(t)}: ${open ? 'hide' : 'show'} actions`}
+              style={{ display: 'flex', justifyContent: 'center', width: '100%' }}
+              onClick={() => toggleRow(t)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  toggleRow(t);
+                }
+              }}
+            >
+              <TokenAssetRow t={t} usdBalance={usdOf(t)} still />
+            </div>
+          </TokenSwipe>
+          {open && (
+            <TokenRowPanel
+              id={panelId}
+              tokenId={t.id}
+              balance={`${showAmount(t.all.confirmed, t.dec)} ${t.sym || getTokenName(t)}`}
+              actions={rowPanelActions({
+                onBuy: trading ? () => navigate(buyRoute(t.id)) : undefined,
+                onSell,
+                onSend: () => onTokenClick(t),
+                onReceive: props.onReceive,
+                onChat: props.onChat ? () => props.onChat?.(t) : undefined,
+                onLock: props.onLock ? () => props.onLock?.(t) : undefined,
+              })}
+            />
+          )}
+        </>
+      );
+    };
     const label = (text: string) => (
       <div className="w-full px-5 pt-3 pb-1">
         <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: theme.color.global.gray }}>
@@ -214,6 +290,23 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
     );
     return (
       <div className="flex flex-col items-center w-full">
+        {albums.albums.length > 0 && (
+          <div className="w-full px-4 pt-2">
+            <AlbumBar
+              state={albums}
+              update={updateAlbums}
+              view={folderView.kind === 'hidden' ? ALL_VIEW : folderView}
+              onView={setView}
+              counts={{ ...viewCounts(listed, folderKey, albums), hidden: 0 }}
+              word="folder"
+            />
+          </div>
+        )}
+        {folderView.kind === 'album' && !inFolder.length && (
+          <p className="w-full px-5 pt-3 text-xs" style={{ color: theme.color.global.gray }}>
+            Nothing in this folder yet. Swipe a token right and tap Folder.
+          </p>
+        )}
         {groups.pinned.length > 0 && (
           <>
             {label('Pinned')}
@@ -242,14 +335,26 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
               balance={Number(showAmount(b.all.pending, b.dec))}
               decimals={b.dec}
               showPointer={true}
-              icon={b.icon ? resolveIcon(b.icon) : GENERIC_TOKEN_ICON}
+              icon={tokenIconUrl(b.id, getTokenName(b), b.icon)}
               ticker={getTokenName(b)}
               subline={<IssuerBadge tokenId={b.id} compact />}
               usdBalance={usdOf(b)}
             />
           </div>
         ))}
+        {sellSheet}
         {/* Archived rows live in Wallet › Hidden tokens (HiddenTokens.tsx). */}
+        {filing && (
+          <AddToAlbumSheet
+            state={albums}
+            update={updateAlbums}
+            keys={[tokenKey(filing.id)]}
+            title={`Add ${getTokenName(filing)} to folder`}
+            word="folder"
+            noHide
+            onClose={() => setFiling(null)}
+          />
+        )}
         <UndoToastHost />
       </div>
     );
@@ -367,7 +472,7 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
                           balance={Number(showAmount(b.all.pending, b.dec))}
                           decimals={b.dec}
                           showPointer={true}
-                          icon={b.icon ? resolveIcon(b.icon) : GENERIC_TOKEN_ICON}
+                          icon={tokenIconUrl(b.id, getTokenName(b), b.icon)}
                           ticker={getTokenName(b)}
                           subline={<IssuerBadge tokenId={b.id} compact />}
                           usdBalance={

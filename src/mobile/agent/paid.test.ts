@@ -8,7 +8,14 @@ import {
   parseQuote,
   payDecision,
   turnBody,
+  freeBody,
+  freeFallbackReply,
+  FREE_REST_TEXT,
 } from './paid';
+import { ASK_B_DISCLOSURE, ASK_B_FREE } from './agent';
+import { BWALLET_GUIDE as GUIDE } from './guide';
+import { consentInfo } from './consent';
+import { ADD_ON_PRICE_NOTE } from '../bweb/bweb';
 import { addSpend, dayOf, parseAgentPrefs, spentToday } from './agentPrefs';
 
 const ADDR = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
@@ -89,6 +96,37 @@ describe('paid backend', () => {
   });
 });
 
+describe('free Ask b', () => {
+  test('is on, with no price talk either way, and the chats are disclosed once plainly', () => {
+    expect(ASK_B_FREE).toBe(true);
+    expect(ADD_ON_PRICE_NOTE).toBe('No extra charge');
+    expect(ASK_B_DISCLOSURE).toBe(
+      "I'm b, the bWalletX team. We read these chats to fix bugs and improve b. Don't share your recovery phrase or passwords.",
+    );
+    expect(GUIDE).not.toMatch(/free for now/i);
+    expect(GUIDE).toMatch(/no charge to talk to b/);
+    expect(consentInfo('paid').summary).toMatch(/reads and keeps conversations with b for up to 180 days/);
+  });
+  test('a free turn calls /agent/free only: no quote, no txid, no payment, never a key', async () => {
+    const calls: { path: string; body: unknown }[] = [];
+    const be = bitsignPaidBackend(async (_m, path, body) => {
+      calls.push({ path, body });
+      return { text: ' sure ', free: true, remaining: 49 };
+    });
+    expect(await be.free([{ role: 'user', text: 'hey' }], 'GUIDE')).toBe('sure');
+    expect(calls.map((c) => c.path)).toEqual(['/api/bitsign/agent/free']);
+    expect(Object.keys(freeBody([], 'g')).sort()).toEqual(['client', 'messages', 'system']);
+    expect(JSON.stringify(calls)).not.toMatch(/quoteId|txid|beef|sk-|api[_-]?key/i);
+  });
+  test('when b needs a rest, the report still goes through', () => {
+    expect(FREE_REST_TEXT).toMatch(/Bug reports still go through/);
+    expect(freeFallbackReply(FREE_REST_TEXT, 'Logged as #F-12.')).toBe(`${FREE_REST_TEXT}\n\nLogged as #F-12.`);
+    expect(freeFallbackReply(null, 'Logged.')).toMatch(
+      /^b can't answer just now, but your message was passed to the team\.\n\nLogged\.$/,
+    );
+  });
+});
+
 describe('agent prefs', () => {
   test('bad stored values fall back to defaults', () => {
     const p = parseAgentPrefs({ mode: 'free', provider: 'x', dailyLimitCents: 7, models: { openai: 'bad model!' } });
@@ -110,6 +148,39 @@ describe('tell b without a key (14 Oct 2026)', () => {
     expect(parseReport({ ok: false, ack: "I couldn't log that just now." }).ok).toBe(false);
     expect(() => parseReport({ error: 'Unauthorized' })).toThrow('Unauthorized');
     expect(noKeyReply({ ok: true, ack: 'Logged.' }, 'Claude')).toContain('Settings › b agent');
+  });
+});
+
+describe('a logged report with no ack is still logged (5.2.62 reportOutbox resends)', () => {
+  test("ok with an empty ack (bit-sign's ack for a question) is taken, with the ref", async () => {
+    const { parseReport, loggedAck } = await import('./paid');
+    // What bit-sign's route sends for a report it files as a question: ackText is ''.
+    expect(parseReport({ ok: true, id: 402, ref: '#F-402', ack: '' })).toEqual({
+      ok: true,
+      ack: 'Passed to the team. Ref #F-402.',
+      ref: '#F-402',
+    });
+    expect(parseReport({ ok: true, id: 7, ack: '' })).toEqual({ ok: true, ack: loggedAck('#F-7'), ref: '#F-7' });
+    expect(parseReport({ ok: true, ticket: 3, ref: 'T-3', ack: 'Opened ticket T-3.' }).ack).toBe('Opened ticket T-3.');
+    expect(parseReport({ ok: true })).toEqual({ ok: true, ack: 'Passed to the team.' });
+    // Not logged: still an answer (b shows it), never a throw; an error body still throws.
+    expect(parseReport({ ok: false, ack: "I couldn't log that just now." })).toEqual({
+      ok: false,
+      ack: "I couldn't log that just now.",
+    });
+    expect(() => parseReport({ ok: false, ack: '' })).toThrow();
+    expect(() => parseReport({ error: 'Too many messages.' })).toThrow('Too many messages.');
+    expect(() => parseReport('<html>')).toThrow();
+  });
+
+  test('the report names itself with message_id (the dedupe key), only when given', async () => {
+    const { reportToB } = await import('./paid');
+    const bodies: unknown[] = [];
+    const call = async (_m: string, _p: string, b?: unknown) => (bodies.push(b), { ok: true, id: 1, ack: '' });
+    await reportToB(call, 'hello', 'bwx-report:abc');
+    await reportToB(call, 'hello');
+    expect((bodies[0] as { message_id?: string }).message_id).toBe('bwx-report:abc');
+    expect(bodies[1]).not.toHaveProperty('message_id');
   });
 });
 

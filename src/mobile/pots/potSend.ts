@@ -3,9 +3,11 @@ import { OneSatServices } from '@1sat/wallet-browser';
 import { BSV21 } from '@1sat/templates';
 import type { ChromeStorageService } from '../../services/ChromeStorage.service';
 import { decrypt } from '../../utils/crypto';
-import { UNBOUND_NAME, opnsBinding, parseRecipient, resolveRecipient } from '../names/names';
+import { parseRecipient, resolveRecipient } from '../names/names';
+import { payeeDestination, type PayeeDestination } from './payeeBinding';
 import { isPayingPot, type Payee } from './pots';
 import { PNEE_TOKEN_ID } from '../notes/pnee';
+import { assertNotPaused } from '../config/killSwitch';
 import { pickPneeInputs, pneeOverlayFee, type PneeCandidate } from './pneePot';
 
 /**
@@ -49,20 +51,41 @@ export const potBalanceSats = async (store: ChromeStorageService, potId: string)
 };
 
 /**
- * Where a payee is paid: its address, or the address its paymail resolves to. Paymails that only take P2P
- * payments (a fresh destination per payment, submitted to their host) aren't supported for standing orders
- * in v1.
+ * Where a payee is paid: its address, or the address its paymail resolves to, checked like an interactive send
+ * (destinationFor) and against the key pinned at setup (payeeBinding.ts). Paymails that only take P2P payments
+ * (a fresh destination per payment, submitted to their host) aren't supported for standing orders in v1.
  */
-export const payeeAddress = async (p: Payee): Promise<string> => {
-  if (p.address) return p.address;
+export const resolvePayee = async (
+  p: Payee,
+  opts: { ignorePin?: boolean; fresh?: boolean } = {},
+): Promise<PayeeDestination> => {
+  if (p.address) return { address: p.address };
   if (!p.paymail) throw new Error('No payee address');
   const r = await resolveRecipient((u, i) => fetch(u, i), parseRecipient(p.paymail));
-  if (opnsBinding(r) === 'unbound') throw new Error(UNBOUND_NAME);
-  if (r.targetKind === 'address') return r.target;
-  throw new Error(`${p.paymail} only takes P2P payments, which subscriptions can’t send yet`);
+  return payeeDestination(p, r, opts);
 };
 
+export const payeeAddress = async (p: Payee): Promise<string> => (await resolvePayee(p)).address;
+
 export type PotPayment = { address: string; sats: number };
+
+/**
+ * A pot tx's paying outputs (all but its change) are exactly the requested payments, each a P2PKH to the requested
+ * address for the requested sats, plus 0-sat data (the memo). Null when they are; otherwise why not. Pure.
+ */
+export const potTxRefusal = (
+  built: readonly { lockingScript: string; satoshis: number }[],
+  requested: readonly PotPayment[],
+): string | null => {
+  const want = requested.map((o) => `${new P2PKH().lock(o.address).toHex()}:${o.sats}`);
+  for (const o of built) {
+    if (o.satoshis === 0) continue;
+    const i = want.indexOf(`${o.lockingScript}:${o.satoshis}`);
+    if (i < 0) return 'Payment refused: the pot payment does not match the scheduled amount. Nothing was sent.';
+    want.splice(i, 1);
+  }
+  return want.length ? 'Payment refused: the pot payment does not match the scheduled amount. Nothing was sent.' : null;
+};
 
 /** Sign (but don't broadcast) one tx from the pot paying `outputs`. payDue records it before broadcasting. */
 export const signFromPot = async (
@@ -71,6 +94,8 @@ export const signFromPot = async (
   outputs: PotPayment[],
   memo?: string,
 ): Promise<{ rawTx: string; txid: string }> => {
+  // The spending pause covers pots: they sign with their own key, outside the wallet's guarded createAction.
+  await assertNotPaused('spending');
   // Pot only, never the main balance (owner, 18 Oct 2026): refuse any id that isn't a registered pot.
   if (!isPayingPot(potId)) throw new Error('Only a pot can pay');
   const acct = potAccount(store, potId);
@@ -108,6 +133,15 @@ export const signFromPot = async (
   }
   if (added < need) throw new Error('Not enough in the pot');
   await tx.fee(new SatoshisPerKilobyte(store.getCustomFeeRate()));
+  // What is signed pays exactly the requested outputs (the pinned destination, the scheduled amount) besides the
+  // pot's own change and the memo: nothing else can pay out (b-Aware row 73).
+  const why = potTxRefusal(
+    tx.outputs
+      .filter((o) => !o.change)
+      .map((o) => ({ lockingScript: o.lockingScript.toHex(), satoshis: o.satoshis ?? 0 })),
+    outputs,
+  );
+  if (why) throw new Error(why);
   await tx.sign();
   return { rawTx: tx.toHex(), txid: tx.id('hex') };
 };
@@ -187,6 +221,7 @@ export const signPneeFromPot = async (
   memo?: string,
 ): Promise<{ rawTx: string; txid: string }> => {
   if (!PNEE_TOKEN_ID) throw new Error('PNEEs aren’t available');
+  await assertNotPaused('spending');
   const acct = potAccount(store, potId);
   if (!acct?.encryptedKeys) throw new Error('This pot isn’t on this device');
   const passKey = await store.getPassKey();
@@ -281,12 +316,25 @@ export const memoScript = (memo: string) => {
 };
 
 const REFUSED = new Set(['REJECTED', 'DOUBLE_SPEND_ATTEMPTED', 'INVALID', 'MALFORMED']);
+const KNOWN = new Set(['MINED', 'IMMUTABLE', 'SEEN_ON_NETWORK', 'SEEN_MULTIPLE_NODES', 'ACCEPTED_BY_NETWORK']);
+
+/** Is this txid on the network or mined, by 1sat-stack's status (the endpoint broadcastRaw posts to)? */
+export const potTxKnown = async (txid: string): Promise<boolean> => {
+  const r = await svc().getStackStatus(txid);
+  return !!r && KNOWN.has(r.txStatus);
+};
 
 /**
  * Broadcast a signed raw tx. Idempotent: sending the same tx again gets its current status (seen / mined),
  * so payDue can safely retry a payment whose first broadcast outcome it never recorded.
  */
 export const broadcastRaw = async (rawTx: string): Promise<void> => {
+  // Checked at broadcast time, not only when the payment started: escrow, partnership, business-agent and pot
+  // payments are signed outside createAction, so this is where the spending pause stops them (b-Aware 25 Oct 2026).
+  await assertNotPaused('spending');
+  // No timeout here: a caller that gives up on a broadcast must treat it as unsure, and only it knows how (payDue keeps
+  // the pending record and bounds the pot path itself; the business agent keeps its payment pending). A shared timeout
+  // here made other callers read a slow broadcast as failed and let a second tap pay again (task 72 review, B1).
   const r = await svc().submitToStack(Utils.toArray(rawTx, 'hex'));
   if (REFUSED.has(r.txStatus))
     throw new Error(`Payment refused by the network (${r.txStatus}${r.extraInfo ? `: ${r.extraInfo}` : ''})`);

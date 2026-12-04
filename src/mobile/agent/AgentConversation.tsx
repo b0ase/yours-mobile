@@ -3,7 +3,7 @@ import { AGENT_HANDOFF_EVENT, takeAgentDraft, takeAgentNote, takeAgentSend } fro
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Flag, Loader2, X } from 'lucide-react';
-import { sendBsv } from '@1sat/actions';
+import { sendBsv } from '../../utils/guardedSendBsv';
 import { useBackClose } from '../backStack';
 import { useFloatingBarReserve } from '../ui/floatingBars';
 import { useServiceContext } from '../../hooks/useServiceContext';
@@ -12,15 +12,27 @@ import { fetchExchangeRate } from '../../utils/wallet';
 import { ChatApiError, saveSession, type BchatClient } from '../chat/api';
 import { kycClient, signedInClient } from '../kyc/kycWallet';
 import { oneClick } from '../settings/oneClick';
-import { MAX_INPUT, SECRET_WARNING, looksLikeSecret, transcript, type AgentMessage } from './agent';
+import {
+  ASK_B_FREE,
+  ASK_B_DISCLOSURE,
+  ASK_B_MORE_URL,
+  MAX_INPUT,
+  SECRET_WARNING,
+  looksLikeSecret,
+  transcript,
+  type AgentMessage,
+} from './agent';
 import { BWALLET_GUIDE } from './guide';
 import { PROVIDERS, callProvider } from './providers';
 import { loadKey } from './keyStore';
 import { KeyScreen } from '../settings/AgentSettings';
 import { limitSats, loadSpend, recordSpend, spentToday, useAgentPrefs } from './agentPrefs';
 import {
+  FREE_CAP_CODE,
+  FREE_REST_TEXT,
   NOT_YET_RETRY_MS,
   bitsignPaidBackend,
+  freeFallbackReply,
   formatPrice,
   payDecision,
   refuseText,
@@ -29,25 +41,18 @@ import {
   noKeyReply,
   paymentFailedText,
   reportToB,
+  type ReportResult,
 } from './paid';
-import { BCREDITS_ENABLED, MARKET_ENABLED, STORE_BUILD } from '../storeBuild';
-import { useAgentCredits, type AgentCredits } from '../credits/useAgentCredits';
-
-/** Store build: never routes b to bCredits (the literal flag drops useAgentCredits from the bundle). */
-const useNoAgentCredits = (_withClient: unknown, _ready: boolean): AgentCredits => ({
-  route: async () => 'other',
-  run: () => Promise.reject(new Error('Not available')),
-  lowText: () => null,
-  low: false,
-  setLow: () => {},
-});
-const useCreditsForB = BCREDITS_ENABLED ? useAgentCredits : useNoAgentCredits;
-import { agentAccountPrompt, parseActions, runAgentAction } from '../agents/agentTrade';
+import { enqueueReport, failureReason, logQueued, newReportId, outboxText, reportMessageId } from './reportOutbox';
+import { MARKET_ENABLED, STORE_BUILD } from '../storeBuild';
+import { agentAccountPrompt, parseActions, runAgentActionSerial } from '../agents/agentTrade';
 import { consentTarget, grantConsent, hasConsent } from './consent';
 import { ConsentSheet } from './ConsentSheet';
 import { ObsidianHero } from './ObsidianHero';
 import { AskBar } from './AskBar';
-import { loadThread, saveThread, screenContext } from './thread';
+import { loadThread, saveThread, screenContext, threadId } from './thread';
+import { chatName } from './chatName';
+import { INLINE_ACTIONS_PROMPT, parseInlineActions, type InlineAction } from './inlineActions';
 import { useBWeb } from '../bweb/useBWeb';
 import { bwebContext } from '../bweb/bweb';
 import { FINAL_CODES, clearPending, errorCode, finalText, loadPending, savePending, type PendingPaid } from './pending';
@@ -58,14 +63,15 @@ const storeNoPaid: PaidBackend = {
   price: () => Promise.reject(new Error('Use your own AI provider key')),
   quote: () => Promise.reject(new Error('Use your own AI provider key')),
   turn: () => Promise.reject(new Error('Use your own AI provider key')),
+  free: () => Promise.reject(new Error('Use your own AI provider key')),
 };
 import { money } from '../money/money';
 
 /**
  * The b agent conversation (status, messages, composer). Shown on the full page (/m/ask-b, AgentPage.tsx).
  * Helps people use bWallet (guide.ts).
- * Not free: either the user's own provider key (direct from the device) or pay per message in
- * BSV (paid.ts). See agent.ts.
+ * Either the user's own provider key (direct from the device) or bCorp's service: no charge
+ * (ASK_B_FREE, bit-sign /agent/free with a daily cap), else pay per message in BSV (paid.ts). See agent.ts.
  */
 const GOLD = 'var(--bw-accent-hi)';
 const PANEL = '#17191E';
@@ -78,6 +84,22 @@ const MUTED = '#98A2B3';
  */
 const MUTED_X = '#98A2B3';
 const NUDGE_KEY = 'bwallet.agent.keyNudgeDismissed';
+const DISCLOSURE_KEY = 'bwallet.agent.disclosureSeen';
+/** The once-only "we read these chats" line (ASK_B_DISCLOSURE): hidden on this device after ✕. */
+const disclosureSeen = () => {
+  try {
+    return localStorage.getItem(DISCLOSURE_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+const dismissDisclosure = () => {
+  try {
+    localStorage.setItem(DISCLOSURE_KEY, '1');
+  } catch {
+    /* storage unavailable: it shows again next time */
+  }
+};
 /** The own-key nudge, once dismissed, stays hidden for that account on this device. */
 const keyNudgeDismissed = (account: string | null | undefined) => {
   try {
@@ -182,7 +204,10 @@ export const AgentConversation = ({
   autoFocus = false,
   variant = 'page',
   screen,
+  starters,
 }: {
+  /** Context greeting + starters for the hero; default: Ask b's own lines. */
+  starters?: { label: string; prompt: string }[];
   compact?: boolean;
   autoFocus?: boolean;
   /** 'page' = /m/ask-b; 'float' = the bar + dismissable bubbles over every Desktop page (owner, 12 Oct 2026). */
@@ -201,12 +226,37 @@ export const AgentConversation = ({
     : BWALLET_GUIDE;
   // bWeb (Settings › bWeb): the screen line only if allowed, plus the Ask b add-ons you switched on.
   const [bweb] = useBWeb();
-  const system = baseSystem + (bweb.privacy.shareScreen ? screenContext(screen) : '') + bwebContext(bweb);
   const [prefs, setPrefs] = useAgentPrefs();
   const [keyScreen, setKeyScreen] = useState(false);
   // Shared with the floating bar / full page (thread.ts), so "Open full chat" carries the conversation over.
   const [messages, setMessages] = useState<AgentMessage[]>(() => loadThread(accountId));
   useEffect(() => saveThread(accountId, messages), [accountId, messages]);
+  // A memorable name for this chat (chatName.ts, as on bchatx.com), shown in the page and told to b.
+  const chatId = messages.length ? threadId(accountId) : null;
+  const name = chatId ? chatName(chatId, null) : null;
+  // Inline buttons (inlineActions.ts): b may add [[Label|/m/screen]]; a tap only opens that screen, never acts.
+  const system =
+    baseSystem +
+    (bweb.privacy.shareScreen ? screenContext(screen) : '') +
+    bwebContext(bweb) +
+    INLINE_ACTIONS_PROMPT +
+    (name ? `\n\nThis chat is called "${name}".` : '');
+  const actionRow = (actions: InlineAction[]) =>
+    actions.length > 0 && (
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {actions.map((a) => (
+          <button
+            key={a.href}
+            type="button"
+            onClick={() => navigate(a.href)}
+            className="rounded-full px-3 py-1 text-[12px] font-semibold"
+            style={{ border: `1px solid ${LINE}`, color: GOLD, background: 'transparent' }}
+          >
+            {a.label}
+          </button>
+        ))}
+      </div>
+    );
   // A request handed over from elsewhere (e.g. Mint › Contracts) arrives typed in, ready to send (page only).
   const [input, setInput] = useState(() => (float ? '' : takeAgentDraft()));
   const [busy, setBusy] = useState(false);
@@ -259,7 +309,6 @@ export const AgentConversation = ({
     },
     [apiContext],
   );
-  const creditsForB = useCreditsForB(withClient, !!apiContext && !STORE_BUILD);
   const backend = useMemo(
     () =>
       STORE_BUILD
@@ -267,6 +316,8 @@ export const AgentConversation = ({
         : bitsignPaidBackend((method, path, body) => withClient((c) => c.agentCall(method, path, body))),
     [withClient],
   );
+  /** Free Ask b (agent.ts ASK_B_FREE): bCorp's mode sends no payment and no confirm. */
+  const freeNow = ASK_B_FREE && prefs.mode !== 'own' && !STORE_BUILD;
 
   useEffect(() => {
     let live = true;
@@ -274,7 +325,7 @@ export const AgentConversation = ({
     if (prefs.mode === 'own') {
       setKeyReady(null);
       void loadKey(prefs.provider).then((k) => live && setKeyReady(!!k));
-    } else {
+    } else if (!freeNow) {
       setPrice(null);
       backend
         .price()
@@ -299,7 +350,7 @@ export const AgentConversation = ({
     return () => {
       live = false;
     };
-  }, [prefs.mode, prefs.provider, backend]);
+  }, [prefs.mode, prefs.provider, backend, freeNow]);
 
   const bsvUsd = price?.bsvUsd || rate;
   const askConfirm = (sats: number) => new Promise<boolean>((resolve) => setConfirm({ sats, resolve }));
@@ -400,6 +451,43 @@ export const AgentConversation = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId, apiContext]);
 
+  /** Pass a message to the team (bit-sign /agent/feedback). Offline or signed out: it waits in the outbox. */
+  const tellTeam = async (text: string): Promise<ReportResult | { queued: string }> => {
+    // One id for the first send and any resend from the outbox (the server's dedupe key).
+    const id = newReportId();
+    try {
+      const r = await reportToB((m, p, b) => withClient((c) => c.agentCall(m, p, b)), text, reportMessageId(id));
+      if (r.ok) return r;
+      // bit-sign answered but could not log it: it waits in the outbox (same id), as reportSend does.
+      enqueueReport(accountId, text, 'error', undefined, undefined, id);
+      return { queued: `${outboxText('error')} You'll see it in Your reports as Waiting to send.` };
+    } catch (e) {
+      const reason = failureReason(e);
+      logQueued(reason, e);
+      enqueueReport(accountId, text, reason, undefined, undefined, id);
+      return { queued: `${outboxText(reason)} You'll see it in Your reports as Waiting to send.` };
+    }
+  };
+
+  /**
+   * Free answer. When b's free allowance is used up (429 free_cap), or the server has no free path yet (404) or has
+   * it switched off (503), the message still reaches the team as a report: never a payment prompt.
+   */
+  const runFree = async (sent: AgentMessage[], text: string): Promise<string> => {
+    try {
+      return await backend.free(sent, system);
+    } catch (e) {
+      const status = e instanceof ChatApiError ? e.status : 0;
+      const capped = errorCode(e) === FREE_CAP_CODE;
+      if (!capped && status !== 404 && status !== 503) throw e;
+      const r = await tellTeam(text);
+      return freeFallbackReply(
+        capped ? (e instanceof Error && e.message) || FREE_REST_TEXT : null,
+        'ack' in r ? r.ack : r.queued,
+      );
+    }
+  };
+
   const runOwn = async (sent: AgentMessage[]) => {
     const key = await loadKey(prefs.provider);
     if (!key) throw new Error(`Add your ${provider.label} API key in Settings › b agent.`);
@@ -409,7 +497,7 @@ export const AgentConversation = ({
   /** Show a reply; in an agent account, run any actions it asked for and show each result. */
   const answer = async (before: AgentMessage[], reply: string) => {
     const { text, actions, bad } =
-      baseSystem === BWALLET_GUIDE ? { text: reply, actions: [], bad: 0 } : parseActions(reply);
+      !MARKET_ENABLED || baseSystem === BWALLET_GUIDE ? { text: reply, actions: [], bad: 0 } : parseActions(reply);
     let shown: AgentMessage[] = [...before, { role: 'assistant', text: text || 'Working on it.' }];
     setMessages(shown);
     if (bad)
@@ -422,7 +510,7 @@ export const AgentConversation = ({
       try {
         r =
           apiContext && accountId
-            ? await runAgentAction(apiContext, accountId, a, bsvUsd)
+            ? await runAgentActionSerial(apiContext, accountId, a, bsvUsd)
             : { ok: false, text: 'Wallet is locked.' };
       } catch (e) {
         r = { ok: false, text: e instanceof Error ? e.message : String(e) };
@@ -457,40 +545,29 @@ export const AgentConversation = ({
     setInput('');
     setError(null);
     setNotice(null);
-    creditsForB.setLow(false);
     setBusy(true);
     try {
       // No key in own-key mode: b can't answer, but it still takes the message for the team (paid.ts reportToB).
       if (prefs.mode === 'own' && keyReady === false) {
-        const r = await reportToB((m, p, b) => withClient((c) => c.agentCall(m, p, b)), text);
-        setMessages([...next, { role: 'assistant', text: noKeyReply(r, provider.label) }]);
+        // Can't reach bit-sign (offline, signed out): the message waits in the outbox, never dropped.
+        const r = await tellTeam(text);
+        const reply = 'queued' in r ? r.queued : noKeyReply(r, provider.label);
+        setMessages([...next, { role: 'assistant', text: reply }]);
         return;
       }
       const sent = transcript(next);
-      // bCredits first when there is a balance; once used, an empty balance asks for a top-up (never debt).
-      const way = await creditsForB.route(prefs.mode !== 'own');
-      if (way === 'low') {
-        setMessages([...next, { role: 'assistant', text: creditsForB.lowText() ?? '' }]);
-        creditsForB.setLow(true);
+      if (freeNow) {
+        await answer(next, await runFree(sent, text));
         return;
       }
-      const reply =
-        prefs.mode === 'own'
-          ? await runOwn(sent)
-          : way === 'credits'
-            ? await creditsForB.run(sent, system)
-            : await runPaid(sent, next);
+      const reply = prefs.mode === 'own' ? await runOwn(sent) : await runPaid(sent, next);
       if (reply === null) {
         // Cancelled at the confirm step: nothing paid, put the text back.
         setMessages(messages);
         setInput(text);
       } else await answer(next, reply);
     } catch (e) {
-      const low = creditsForB.lowText(e);
-      if (low) {
-        setMessages([...next, { role: 'assistant', text: low }]);
-        creditsForB.setLow(true);
-      } else setError(e instanceof Error ? e.message : String(e));
+      setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -511,10 +588,13 @@ export const AgentConversation = ({
   };
 
   const [nudgeHidden, setNudgeHidden] = useState(() => keyNudgeDismissed(accountId));
+  const [disclosureHidden, setDisclosureHidden] = useState(disclosureSeen);
   useEffect(() => setNudgeHidden(keyNudgeDismissed(accountId)), [accountId]);
   const today = spentToday(loadSpend(), Date.now());
-  const status =
-    prefs.mode === 'own'
+  // Free mode: no status line at all (owner, 25 Oct 2026: "Don't tell them either way. Just let them talk.").
+  const status = freeNow
+    ? ''
+    : prefs.mode === 'own'
       ? keyReady === false
         ? 'No AI key yet: what you type here goes to the team as feedback. Add a key in Settings › b agent for answers.'
         : `Your ${provider.label} key · ${prefs.models[prefs.provider]}`
@@ -524,8 +604,8 @@ export const AgentConversation = ({
           ? `${formatPrice(price.sats, bsvUsd, price.usd)} per message · today ${money(today, bsvUsd)} / $${(prefs.dailyLimitCents / 100).toFixed(2)}`
           : (price.reason ?? 'Paid messages are not available yet.');
   // Own-key mode sends even without a key: the message goes to the team as feedback (reportToB).
-  const canSend = prefs.mode === 'own' ? keyReady !== null : !!price?.enabled;
-  const statusKnown = prefs.mode === 'own' ? keyReady !== null : price !== null;
+  const canSend = freeNow || (prefs.mode === 'own' ? keyReady !== null : !!price?.enabled);
+  const statusKnown = freeNow || (prefs.mode === 'own' ? keyReady !== null : price !== null);
   // Spoken request: sent through send() like a typed one, so consent, the price and the confirm step all apply.
   // If b can't take it (no key, paid off) it stays typed in the composer.
   useEffect(() => {
@@ -631,7 +711,14 @@ export const AgentConversation = ({
             <div ref={floatList} className="askb-bubbles" aria-live="polite" aria-label="Replies from b">
               {visible.map(({ m, i }) => (
                 <div key={i} className={`askb-bubble ${m.role === 'user' ? 'user' : 'b'}`}>
-                  {m.text}
+                  {m.role === 'assistant' ? (
+                    <>
+                      {parseInlineActions(m.text).text}
+                      {actionRow(parseInlineActions(m.text).actions)}
+                    </>
+                  ) : (
+                    m.text
+                  )}
                   <button
                     type="button"
                     className="askb-x"
@@ -671,18 +758,47 @@ export const AgentConversation = ({
 
   const empty = messages.length === 0 && !busy;
   return (
-    <div className="relative w-full flex-1 min-h-0 flex flex-col">
+    <div className="bw-askchat relative w-full flex-1 min-h-0 flex flex-col">
       {/* Empty chat: the pool fills the whole section, edge to edge, and the composer floats over it (owner, 12 Oct 2026). */}
       {empty && (
         <div className="absolute inset-0 z-0">
           <ObsidianHero
             compact={compact}
             extra={MARKET_ENABLED ? QUICK_STARTS : []}
+            options={starters}
             onPick={(prompt) => {
               setInput(prompt);
               document.querySelector<HTMLTextAreaElement>('[data-agent-input]')?.focus();
             }}
           />
+        </div>
+      )}
+      {/* Once, in b's voice: we read these chats (owner, 25 Oct 2026). One quiet line, ✕ to hide, not a consent wall.
+          Only where the team can see the chat: bCorp's mode, or own-key mode without a key (messages go to us). */}
+      {(prefs.mode !== 'own' || keyReady === false) && !disclosureHidden && (
+        <div
+          role="note"
+          className="relative z-10 shrink-0 w-full flex items-center"
+          style={{ background: PANEL, borderBottom: `1px solid ${LINE}` }}
+        >
+          <p className="flex-1 min-w-0 m-0 pl-4 py-1.5 text-[11px] leading-snug" style={{ color: MUTED }}>
+            {ASK_B_DISCLOSURE}{' '}
+            <a href={ASK_B_MORE_URL} target="_blank" rel="noopener noreferrer" style={{ color: GOLD }}>
+              More
+            </a>
+          </p>
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => {
+              dismissDisclosure();
+              setDisclosureHidden(true);
+            }}
+            className="shrink-0 px-3 py-1.5 text-sm border-0 bg-transparent"
+            style={{ color: MUTED }}
+          >
+            ✕
+          </button>
         </div>
       )}
       {/* Own-key nudge (owner, 5 Oct 2026): most people never find Settings › b agent. With their own key, messages
@@ -699,8 +815,8 @@ export const AgentConversation = ({
             className="flex-1 min-w-0 pl-4 py-1.5 text-[11px] font-semibold text-left border-0 bg-transparent"
             style={{ color: GOLD }}
           >
-            More private: use your own AI key (Claude, OpenAI or OpenRouter). Messages go straight to them, not through
-            us. Add it here ›
+            Use your own AI key (Claude, OpenAI or OpenRouter): messages go from this device to that provider, under its
+            terms, not through our server. Add it here ›
           </button>
           <button
             type="button"
@@ -732,6 +848,21 @@ export const AgentConversation = ({
 
       <div className="askb-pagepad relative z-10 flex-1 overflow-y-auto px-4 py-4">
         <div className="askb-thread mx-auto w-full flex flex-col gap-4">
+          {name && (
+            <div className="flex items-center justify-center gap-2 text-[11px]" style={{ color: MUTED }}>
+              <span className="font-mono truncate" title="This chat's name">
+                {name}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMessages([])}
+                className="rounded-full px-2 py-0.5 border-0 bg-transparent font-semibold"
+                style={{ color: GOLD }}
+              >
+                New chat
+              </button>
+            </div>
+          )}
           {messages.map((m, i) => (
             <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               <div
@@ -742,7 +873,8 @@ export const AgentConversation = ({
                     : { background: PANEL, color: '#F2F2F0', border: `1px solid ${LINE}` }
                 }
               >
-                {m.text}
+                {m.role === 'assistant' ? parseInlineActions(m.text).text : m.text}
+                {m.role === 'assistant' && actionRow(parseInlineActions(m.text).actions)}
                 {m.role === 'assistant' && (
                   <button
                     onClick={() => setReportingReply({ text: m.text, index: i })}
@@ -771,18 +903,6 @@ export const AgentConversation = ({
               {error}
             </p>
           )}
-          {BCREDITS_ENABLED && creditsForB.low && !busy && (
-            <button
-              onClick={() => {
-                creditsForB.setLow(false);
-                navigate('/m/credits');
-              }}
-              className="self-start rounded-full px-3 py-1 text-xs font-bold"
-              style={{ background: GOLD, color: '#1a1300' }}
-            >
-              Top up bCredits
-            </button>
-          )}
           {unanswered && !busy && (
             <button
               onClick={() => void retry()}
@@ -797,7 +917,7 @@ export const AgentConversation = ({
       </div>
 
       {MARKET_ENABLED && !input && !busy && messages.length > 0 && (
-        <div className="askb-chips relative z-10 shrink-0 flex gap-1.5 overflow-x-auto px-3 pb-2">
+        <div className="askb-chips relative z-10 shrink-0 flex flex-wrap gap-1.5 px-3 pb-2">
           {QUICK_STARTS.map((q) => (
             <button
               key={q.label}
@@ -818,14 +938,16 @@ export const AgentConversation = ({
       <div className="relative z-10 shrink-0">{bar('page')}</div>
       {/* Price / key status: a small, quiet line under the composer (owner, 14 Oct 2026: the full-width yellow banner
           was too loud). Tap for Settings. */}
-      <button
-        type="button"
-        onClick={() => navigate('/m/settings')}
-        className="askb-meta relative z-10 shrink-0 self-center max-w-full px-4 pb-2 text-[11px] leading-tight text-center border-0 bg-transparent overflow-hidden text-ellipsis whitespace-nowrap"
-        style={{ color: MUTED }}
-      >
-        {status}
-      </button>
+      {status && (
+        <button
+          type="button"
+          onClick={() => navigate('/m/settings')}
+          className="askb-meta relative z-10 shrink-0 self-center max-w-full px-4 pb-2 text-[11px] leading-tight text-center border-0 bg-transparent overflow-hidden text-ellipsis whitespace-nowrap"
+          style={{ color: MUTED }}
+        >
+          {status}
+        </button>
+      )}
       {reportingReply && (
         <ReportSheet
           title="Report this response"

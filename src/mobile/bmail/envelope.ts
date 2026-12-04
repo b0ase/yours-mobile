@@ -31,7 +31,15 @@ export type Postage = {
   beef: string;
   derivationPrefix: string;
   derivationSuffix: string;
+  /**
+   * The stamp was made for this letter only: derivationPrefix is stampPrefix(envelope id), so the key it pays is
+   * derived from the letter's id and it cannot pay for another letter. Wallets from before 15 Nov 2026 do not set it;
+   * their stamps are held to one letter by the receiver's record of used stamps (client.ts).
+   */
+  bound?: true;
 };
+/** The BRC-29 derivation prefix of a stamp bound to the letter `id` (base64, as BRC-29 wants). */
+export const stampPrefix = (id: string): string => btoa(`bmail ${id}`);
 
 export type Envelope = {
   t: 'bmail';
@@ -61,7 +69,29 @@ export type Sealed = {
    * independent of the Bureau; older clients drop it and still read subject + body, which always say what it is.
    */
   agreement?: unknown;
+  /**
+   * An NFT sent to this identity key (send to a public key, 24 Oct 2026): the transfer txid and sendOrdinals'
+   * BRC-29 delivery details, so the recipient's wallet can derive the key and internalize the output.
+   */
+  ordinal?: SealedOrdinal;
+  /** A signed note / IOU (src/mobile/notes/signedNote.ts). Opaque here; the reader verifies it. */
+  note?: unknown;
+  /**
+   * Company offer (src/mobile/offer/payload.ts parses and checks it): draft, sealed offer or acceptance. Opaque here,
+   * like `agreement`; the subject + body always say what it is for older clients.
+   */
+  offer?: unknown;
+  /** Pay statement or pay dispute (src/mobile/wages/statement.ts parses and checks it). Opaque here, like `note`. */
+  wage?: unknown;
 };
+/** `tags`: the NFT's own ordinal tags (type:, origin:, …) so it lists properly in the recipient's NFTs. */
+export type SealedOrdinal = { txid: string; deliveries: unknown[]; name?: string; tags?: string[] };
+const ordinalOk = (o: unknown): o is SealedOrdinal =>
+  !!o &&
+  typeof o === 'object' &&
+  typeof (o as SealedOrdinal).txid === 'string' &&
+  Array.isArray((o as SealedOrdinal).deliveries) &&
+  JSON.stringify(o).length <= 4000;
 /** The agreement part's JSON may use at most this many characters (the whole envelope must stay under 64 000). */
 export const AGREEMENT_JSON_MAX = 40_000;
 
@@ -69,16 +99,31 @@ export const newMessageId = (rand: (n: number) => Uint8Array = defaultRand): str
   [...rand(16)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const defaultRand = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
+/** The offer payload's JSON may use at most this many characters (offer HTML ≤ 24 000 + signatures). */
+export const OFFER_JSON_MAX = 40_000;
+const offerOk = (o: unknown) => !!o && typeof o === 'object' && JSON.stringify(o).length <= OFFER_JSON_MAX;
+
+const noteOk = (n: unknown) => !!n && typeof n === 'object' && JSON.stringify(n).length <= 6000;
+/** A pay statement with 20 deductions fits well inside this. */
+export const WAGE_JSON_MAX = 12_000;
+const wageOk = (w: unknown) => !!w && typeof w === 'object' && JSON.stringify(w).length <= WAGE_JSON_MAX;
+
 const agreementOk = (a: unknown) => !!a && typeof a === 'object' && JSON.stringify(a).length <= AGREEMENT_JSON_MAX;
 
 export const sealedToBytes = (s: Sealed): number[] => {
   if (s.agreement !== undefined && !agreementOk(s.agreement)) throw new Error('This document is too large to send.');
+  if (s.offer !== undefined && !offerOk(s.offer)) throw new Error('This offer is too large to send.');
+  if (s.wage !== undefined && !wageOk(s.wage)) throw new Error('This pay statement is too large to send.');
   return [
     ...new TextEncoder().encode(
       JSON.stringify({
         subject: s.subject.slice(0, SUBJECT_MAX),
         body: s.body.slice(0, BODY_MAX),
         ...(s.agreement !== undefined ? { agreement: s.agreement } : {}),
+        ...(ordinalOk(s.ordinal) ? { ordinal: s.ordinal } : {}),
+        ...(s.offer !== undefined ? { offer: s.offer } : {}),
+        ...(noteOk(s.note) ? { note: s.note } : {}),
+        ...(wageOk(s.wage) ? { wage: s.wage } : {}),
       }),
     ),
   ];
@@ -90,6 +135,10 @@ export const bytesToSealed = (b: number[] | Uint8Array): Sealed => {
     body: typeof j.body === 'string' ? j.body.slice(0, BODY_MAX) : '',
   };
   if (agreementOk(j.agreement)) out.agreement = j.agreement;
+  if (ordinalOk(j.ordinal)) out.ordinal = j.ordinal;
+  if (offerOk(j.offer)) out.offer = j.offer;
+  if (noteOk(j.note)) out.note = j.note;
+  if (wageOk(j.wage)) out.wage = j.wage;
   return out;
 };
 
@@ -123,6 +172,7 @@ export const parsePostage = (raw: unknown): Postage | undefined => {
     beef: r.beef,
     derivationPrefix: r.derivationPrefix,
     derivationSuffix: r.derivationSuffix,
+    ...(r.bound === true ? { bound: true as const } : {}),
   };
 };
 

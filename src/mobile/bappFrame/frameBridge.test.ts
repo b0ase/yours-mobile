@@ -3,8 +3,10 @@ import {
   frameAllowlist,
   frameOriginFor,
   framingAllowed,
+  handoffOrigins,
   isAllowedFrameOrigin,
   parseXdmRequest,
+  FRAME_BITSIGN_CAPABILITIES,
   toXdmResponse,
 } from './frameBridge';
 
@@ -41,6 +43,12 @@ describe('XDM request validation', () => {
   test('accepts a well-formed BRC-100 call', () => {
     expect(parseXdmRequest(ok)).toEqual({ id: 'abc', call: 'getPublicKey', args: { identityKey: true } });
     expect(parseXdmRequest({ ...ok, args: undefined })?.args).toEqual({});
+  });
+  test('bitsign.capabilities: accepted, answered by the frame (no native pad, one-approval seal)', () => {
+    expect(parseXdmRequest({ ...ok, call: 'bitsign.capabilities', args: {} })?.call).toBe('bitsign.capabilities');
+    expect(FRAME_BITSIGN_CAPABILITIES).toEqual({ drawSignature: false, oneApprovalSeal: true, frameSession: true });
+    // Only the capabilities probe: the native pad itself is not offered in the frame.
+    expect(parseXdmRequest({ ...ok, call: 'bitsign.drawSignature' })).toBeNull();
   });
   test('rejects malformed or foreign messages', () => {
     expect(parseXdmRequest(null)).toBeNull();
@@ -100,4 +108,70 @@ describe('framing headers', () => {
       false,
     );
   });
+});
+
+describe('biometric gate additions (docs/BIOMETRIC-GATE.md)', () => {
+  test('getLastVerification is a valid in-frame call', () => {
+    expect(parseXdmRequest({ type: 'CWI', isInvocation: true, id: '1', call: 'getLastVerification' })).toEqual({
+      id: '1',
+      call: 'getLastVerification',
+      args: {},
+    });
+  });
+  test('timeouts keep their code', () => {
+    expect(toXdmResponse('9', { success: false, error: 'late', code: 'ERR_WALLET_TIMEOUT' })).toMatchObject({
+      status: 'error',
+      code: 'ERR_WALLET_TIMEOUT',
+    });
+    expect(toXdmResponse('9', { success: false, error: 'late', code: 'ERR_USER_VERIFICATION_TIMEOUT' })).toMatchObject({
+      code: 'ERR_USER_VERIFICATION_TIMEOUT',
+    });
+  });
+  test('in-frame discovery messages', async () => {
+    const { isWalletRequestMessage, walletAnnounceMessage } = await import('./frameBridge');
+    expect(isWalletRequestMessage({ type: 'brc100:requestWallet' })).toBe(true);
+    expect(isWalletRequestMessage({ type: 'CWI' })).toBe(false);
+    expect(isWalletRequestMessage(null)).toBe(false);
+    expect(walletAnnounceMessage({ name: 'bWalletX', icon: 'data:', rdns: 'space.bwallet.mobile', uuid: 'u' })).toEqual(
+      {
+        type: 'brc100:announceWallet',
+        info: {
+          name: 'bWalletX',
+          icon: 'data:',
+          rdns: 'space.bwallet.mobile',
+          uuid: 'u',
+          kind: 'in-app',
+          substrate: 'XDM',
+        },
+      },
+    );
+  });
+});
+
+// b_feedback #183/#185: treechat.com frames, but its links go to app.treechat.com (X-Frame-Options: DENY).
+describe('landing pages that hand off to another origin', () => {
+  const html = `<a href="https://app.treechat.com/signup">Join</a><a href='https://app.treechat.com/'>Open</a>
+    <a href="https://treechat.com/about">About</a><a href="https://x.com/treechat">X</a>
+    <a href="http://old.treechat.com/">old</a><a href=https://docs.treechat.com/start>Docs</a>`;
+  test('finds sibling https origins once each, not the page itself or other sites', () => {
+    expect(handoffOrigins(html, 'https://treechat.com')).toEqual([
+      'https://app.treechat.com',
+      'https://docs.treechat.com',
+    ]);
+  });
+  test('caps the number probed and survives junk', () => {
+    expect(handoffOrigins(html, 'https://treechat.com', 1)).toEqual(['https://app.treechat.com']);
+    expect(handoffOrigins('', 'https://treechat.com')).toEqual([]);
+    expect(handoffOrigins(html, 'not a url')).toEqual([]);
+  });
+  test('the refusal that broke Treechat is caught by the header check', () => {
+    const appHeaders = { 'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' };
+    expect(framingAllowed(appHeaders, 'https://localhost')).toBe(false);
+  });
+});
+
+test('bchatx.frameSession is a call the frame accepts (answered by the frame host for bChatX only)', () => {
+  const ok = { type: 'CWI', isInvocation: true, id: 'abc', call: 'bchatx.frameSession', args: { mode: 'code' } };
+  expect(parseXdmRequest(ok)).toEqual({ id: 'abc', call: 'bchatx.frameSession', args: { mode: 'code' } });
+  expect(parseXdmRequest({ ...ok, call: 'bchatx.frameToken' })).toBeNull();
 });

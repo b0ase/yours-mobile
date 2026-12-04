@@ -1,5 +1,8 @@
 import { contrast, ensureContrast, hexToHsl, hslToHex, mix, pickReadable, rgbTriplet } from './colour';
 import { EMOJI_PACK_IDS, EMOJI_THEMES, type EmojiPackId, type EmojiTheme } from './emojiThemes';
+import { tokenblasterEditions } from './tokenblasterX';
+import { leanneEditions } from './leanneX';
+import { darkGroundInks } from './contrastGuard';
 
 export { contrast, rgbTriplet };
 
@@ -39,6 +42,11 @@ export type PackId =
   | 'npg'
   | 'npgx'
   | 'scammerscartel'
+  | 'leannethedark'
+  | 'tokenblaster'
+  | 'terrornode'
+  | 'b0ase'
+  | 'bdojox'
   | EmojiPackId;
 export type AccentId = PackId | 'silver' | 'rose' | 'emerald' | 'sapphire' | 'violet' | 'custom';
 
@@ -70,6 +78,10 @@ export type CardPatternId =
   | 'npg'
   | 'npgx'
   | 'scammerscartel'
+  | 'leannethedark'
+  | 'tokenblaster'
+  | 'terrornode'
+  | 'bdojox'
   | EmojiPackId;
 
 export interface Accent {
@@ -137,6 +149,7 @@ export const DEFAULT_ACCENT: AccentId = 'gold';
 
 const SANS = 'inherit';
 const MONO = "'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace";
+const CHAKRA = "'Chakra Petch', 'IBM Plex Sans Condensed', 'Arial Narrow', sans-serif";
 const SERIF = "'Cormorant Garamond', 'Iowan Old Style', Georgia, 'Times New Roman', serif";
 /** The Gold look (today's app), the base every pack starts from. */
 const BASE: Omit<Accent, 'id' | 'label' | 'accent' | 'hi' | 'lo'> = {
@@ -400,6 +413,44 @@ const EDITIONS: readonly Accent[] = [
     radius: '10px',
     radiusCard: '14px',
     pattern: 'scammerscartel',
+  },
+  // Leanne The Dark (owner, 25 Oct 2026): bWalletX only, empty in a store build (leanneX.store.ts).
+  ...leanneEditions(BASE, SERIF),
+  // TokenBlaster (owner, 25 Oct 2026): bWalletX only, empty in a store build (tokenblasterX.store.ts).
+  ...tokenblasterEditions(BASE),
+  {
+    // bDojoX (19 Oct 2026): our own dojo for companies' share registers (bdojox.com). Free (it promotes our own
+    // product and costs nothing). Matches bdojox.com: navy #070b1a, Dojo red #e0262f (brightened to #FF5A62 here
+    // for AA on navy), blue #3a6bf0 / #7ea0ff, Chakra Petch headings (the site's nav/wordmark face), and the site's ensō/torii/seal logo on the
+    // card (cardPatternsEdition.ts, scripts/bdojox-art.mjs).
+    ...BASE,
+    id: 'bdojox',
+    kind: 'theme',
+    group: 'edition',
+    edition: 'bDojoX edition',
+    label: 'bDojoX',
+    blurb: 'Red and blue torii on navy',
+    accent: '#FF5A62',
+    hi: '#FF7A80',
+    lo: '#FF4C55',
+    on: '#000000',
+    bg: '#000000',
+    surface: '#070B1A',
+    surface2: '#0E1530',
+    nav: '#070B1A',
+    text: '#FFFFFF',
+    muted: '#B4C3E6',
+    line: '#24366B',
+    success: '#7CFFB2',
+    danger: '#FF8A80',
+    shadow: '0 0 24px rgb(58 107 240 / 0.16)',
+    trim: 'rgb(126 160 255 / 0.55)',
+    glow: '0 0 14px rgb(255 90 98 / 0.5), 0 0 3px rgb(255 90 98 / 0.9)',
+    fontHead: CHAKRA,
+    weightHead: 700,
+    radius: '6px',
+    radiusCard: '12px',
+    pattern: 'bdojox',
   },
 ];
 
@@ -718,7 +769,7 @@ export const ACCENTS: readonly Accent[] = [
     blurb: 'White, navy and signal red',
     scheme: 'light',
     accent: '#C8102E',
-    hi: '#B00E28',
+    hi: '#A80D26',
     lo: '#9E0C24',
     on: '#FFFFFF',
     bg: '#F7F9FC',
@@ -737,6 +788,36 @@ export const ACCENTS: readonly Accent[] = [
     radius: '10px',
     radiusCard: '14px',
     pattern: 'stripes',
+  },
+  {
+    // b0ase (owner-approved, 27 Oct 2026): techy black and white, slanted buttons (themes.css draws the shapes).
+    ...BASE,
+    id: 'b0ase',
+    kind: 'theme',
+    group: 'duo',
+    label: 'b0ase',
+    blurb: 'Techy black, slanted buttons',
+    accent: '#FFFFFF',
+    hi: '#FFFFFF',
+    lo: '#D4D4D4',
+    on: '#000000',
+    bg: '#000000',
+    surface: '#0A0A0A',
+    surface2: '#121212',
+    nav: '#000000',
+    text: '#F2F2F2',
+    muted: '#8A8A8A',
+    line: '#262626',
+    success: '#22C55E',
+    danger: '#EF4444',
+    shadow: 'none',
+    trim: 'rgb(255 255 255 / 0.9)',
+    glow: 'none',
+    fontNum: MONO,
+    fontHead: MONO,
+    weightHead: 700,
+    radius: '5px',
+    radiusCard: '6px',
   },
   { ...BASE, id: 'silver', label: 'Silver', accent: '#C3CAD4', hi: '#E6EAF0', lo: '#A7B0BC' },
   { ...BASE, id: 'rose', label: 'Rose', accent: '#FF7AA2', hi: '#FFA8C2', lo: '#F2588A' },
@@ -769,6 +850,8 @@ let custom: Accent | null = null;
 export const setCustomAccent = (a: Accent | null): void => {
   custom = a;
 };
+/** The pack 'custom' paints right now (accent.ts keeps it across a connected site's look). */
+export const getCustomAccent = (): Accent | null => custom;
 
 export const accentById = (id: string | null | undefined): Accent => {
   const want = (id && RETIRED_PACKS[id]) || id;
@@ -817,10 +900,34 @@ export const packVars = (a: Accent): Record<string, string> => ({
   '--bw-radius-card': a.radiusCard,
   '--bw-weight-head': String(a.weightHead),
   '--bw-tint': a.tint ?? a.surface2,
+  // Inks for the wallet card face that stays dark inside a light pack (an own picture under its shade): the accent
+  // stop moved until it reads on that dark ground, and the ink on it. Only light packs use them (themes.css), so
+  // dark packs and Gold are unchanged.
+  ...darkInkVars(a),
 });
+
+const darkInkVars = (a: Accent): Record<string, string> => {
+  const d = darkGroundInks(a);
+  return {
+    '--bw-dark-ground-hi': d.hi,
+    '--bw-dark-ground-hi-rgb': rgbTriplet(d.hi),
+    '--bw-dark-ground-lo': d.lo,
+    '--bw-dark-ground-lo-rgb': rgbTriplet(d.lo),
+    '--bw-dark-ground-on': d.on,
+  };
+};
 
 /** Every variable any pack may set (so switching packs can clear the previous one's). */
 export const ALL_VARS = Object.keys(packVars(ACCENTS[0] as Accent));
 
 /** Editions and Emoji themes sold in the Store ($1 each, owner 17-18 Oct 2026): only buyers get them, never in the free picker. */
-export const PAID_EDITIONS: readonly string[] = ['vexvoid', 'npg', 'npgx', 'scammerscartel', ...EMOJI_PACK_IDS];
+export const PAID_EDITIONS: readonly string[] = [
+  'vexvoid',
+  'npg',
+  'npgx',
+  'scammerscartel',
+  'leannethedark',
+  'tokenblaster',
+  'terrornode',
+  ...EMOJI_PACK_IDS,
+];

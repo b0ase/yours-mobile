@@ -42,7 +42,10 @@ const ALIAS_RE = /^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$/;
  * `theirname.gmail`. Registering one needs bit-sign to confirm the caller's key belongs to the
  * account that proved that X username / Gmail address (socialCheck), so nobody else can take it.
  */
-const SOCIAL_RE = /^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?\.(x|gmail)$/;
+/** The social suffixes a proven name may carry. reservedBase strips exactly these, so adding one here keeps both in step. */
+const SOCIAL_SUFFIXES = ['x', 'gmail', 'github', 'linkedin'];
+const SOCIAL_RE = new RegExp(`^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?\\.(${SOCIAL_SUFFIXES.join('|')})$`);
+const SOCIAL_SUFFIX_RE = new RegExp(`\\.(${SOCIAL_SUFFIXES.join('|')})$`);
 const aliasOk = (a) => ALIAS_RE.test(a) || SOCIAL_RE.test(a);
 /**
  * Social names are bWalletX's own record (lib/social.js): `<name>.x` / `<name>.gmail` registers only
@@ -50,13 +53,31 @@ const aliasOk = (a) => ALIAS_RE.test(a) || SOCIAL_RE.test(a);
  * name or Gmail address = one wallet.
  */
 const { openTicket, socialAliasFor } = require('./social');
+const nameProof = require('./nameProof');
 const { makeOpnsResolver } = require('./opnsResolve');
 const { cleanDisplayName, defaultDisplayName, shownDisplayName } = require('./displayName');
-async function ticketSocialCheck(alias, proof, env = process.env) {
-  if (!proof || !proof.ticket || !proof.secret) return 'Continue with X or Google first';
+const { lookalike, lookalikeReserved, brandInDisplayName, DISPLAY_NAME_MSG } = require('./brandGuard');
+/** Which sign-in proves a social suffix. */
+const SUFFIX_PROVIDER = { x: 'x', gmail: 'google', github: 'github', linkedin: 'linkedin' };
+const suffixOf = (alias) => String(alias).split('.').pop();
+/**
+ * A social name needs a sign-in ticket from its provider for exactly that account (owner, 28 Oct 2026):
+ * `.x` the X @name, `.gmail` the verified Gmail address, `.github` the GitHub login. `.linkedin` has no public @name,
+ * so the ticket must carry a LinkedIn-signed ID token for this wallet's key; register then binds the name to that
+ * LinkedIn account (sub) as its proof. Returns an error message, or null.
+ */
+async function ticketSocialCheck(alias, proof, env = process.env, identityKey = '') {
+  if (!proof || !proof.ticket || !proof.secret) return 'Sign in with the account this name comes from first';
   const p = openTicket(proof.ticket, proof.secret, env);
   if (!p) return 'That sign-in has expired. Please sign in again.';
-  return p.alias === alias ? null : 'That name does not match your sign-in';
+  const suffix = suffixOf(alias);
+  if (p.provider !== SUFFIX_PROVIDER[suffix]) return 'That name does not match your sign-in';
+  if (suffix === 'linkedin') {
+    if (!p.id_token || !identityKey || p.proof_key !== identityKey)
+      return 'Sign in with LinkedIn again from this wallet to claim this name';
+    return null;
+  }
+  return socialAliasFor(p.provider, p.name) === alias ? null : 'That name does not match your sign-in';
 }
 /** A renamed name keeps forwarding to the new one this long, then is released (owner, 9 Oct 2026). */
 const FORWARD_MS = 90 * 24 * 60 * 60 * 1000;
@@ -64,8 +85,12 @@ const PUBKEY_RE = /^0[23][0-9a-f]{64}$/;
 /** Anti-squatting (owner, 10 Oct 2026): one name change per 30 days per wallet (the first claim is free
  * of it), and at most NAME_IP_DAILY new names per client IP per day (env PAYMAIL_NAMES_PER_IP_DAY). */
 const CHANGE_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
-const NAME_IP_DAILY = 5;
+const NAME_IP_DAILY = 3;
+/** At most this many new names per identity key per 24h (owner, 28 Oct 2026), counted from name events. */
+const NAME_KEY_DAILY = 3;
 const nameFee = require('./nameFee');
+const xHolds = require('./xHolds');
+const offers = require('./offerReceipts');
 const crypto = require('crypto');
 const hashIp = (ip, env = process.env) =>
   ip
@@ -77,7 +102,53 @@ const hashIp = (ip, env = process.env) =>
     : null;
 const dayText = (ms) =>
   new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+/** Premium names held for The Bitcoin Corporation Ltd; only bCorp's key may claim them (owner, 27 Oct 2026). */
+/** bCorp's function agents (owner, 28 Oct 2026): blog writer, feature pages, Hodl my b, share cards, bAds director, … */
+const AGENT_HANDLES = [
+  'blog',
+  'features',
+  'hodlmyb',
+  'og',
+  'bads',
+  'releases',
+  'support',
+  'ops',
+  'bugs',
+  'partners',
+  'kintsugi',
+  'agents',
+  'swarm',
+  'ideas',
+];
+const PREMIUM_BCORP = [
+  'money',
+  'cash',
+  'gold',
+  'news',
+  'shop',
+  'store',
+  'market',
+  'exchange',
+  'token',
+  'tokens',
+  'ai',
+  'crypto',
+  'nft',
+  'dex',
+  'bsvex',
+];
+const BCORP_KEY = '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880';
+const BWALLETX_KEY = '029c1abd9470d485719c512c0d704e6ccf6c1533461eb5884a5d09a6dc3dca55b7';
+/**
+ * Our own accounts, exempt from the anti-impersonation rules (owner, 28 Oct 2026): they may use the brand in
+ * a display name and claim names held by the guard (2-char, look-alikes, brand + role word).
+ * The Bitcoin Corporation Ltd (bcorp@) and the bWalletX brand account (bwalletx@).
+ */
+const BRAND_KEYS = Object.freeze([BCORP_KEY, BWALLETX_KEY]);
+
 const RESERVED = new Set([
+  // Kept for a named person: see RESERVED_OWNERS.
+  'touman',
   // Impersonation and technical names.
   'admin',
   'administrator',
@@ -154,13 +225,142 @@ const RESERVED = new Set([
   'centbee',
   // Held for the owner (10 Oct 2026); assign it to his wallet by hand when he wants it.
   'richard',
+  // ArtechEx (owner, 8 Nov 2026): artechex@ for the ArtechEx chat agent; the partners' first names.
+  // Held by bCorp's key until each is assigned to its owner's wallet by hand (richard is above).
+  'artechex',
+  'henry',
+  'admir',
+  'andres',
+  'oleg',
+  // Messaging, names and terminal products (owner, 27 Oct 2026: bitchatX.com, bMessageX.com, bNamesX).
+  'bnet',
+  'bms',
+  'bmessage',
+  'bmessagex',
+  'bitchat',
+  'bitchatx',
+  'bterminal',
+  'bterminalx',
+  'bname',
+  'bnamex',
+  'bnames',
+  'bnamesx',
+  // The b*X services.
+  'bmarketx',
+  'bmintx',
+  'bmusicx',
+  'bmoviesx',
+  'bmailx',
+  'bdrivex',
+  'bvaultx',
+  'bwriterx',
+  'bsharesx',
+  'bjobsx',
+  'bnewsx',
+  'bcalx',
+  'bphonex',
+  'bpicsx',
+  'bstorex',
+  'bvideox',
+  'badvertisingx',
+  'terrornode',
+  // Ecosystem names and public figures (held, never sold).
+  'faketoshi',
+  'coingeek',
+  'calvinayre',
+  'bitcoinassociation',
+  'gorillapool',
+  'whatsonchain',
+  'halfinney',
+  'szabo',
+  'jackdorsey',
+  'elonmusk',
+  'jesus',
+  'god',
+  'trump',
+  'biden',
+  'president',
+  'king',
+  'queen',
+  // Big brands (a verified owner can be given the name later, like bwalletx).
+  'apple',
+  'google',
+  'amazon',
+  'microsoft',
+  'tesla',
+  'twitter',
+  'meta',
+  'facebook',
+  'openai',
+  'anthropic',
+  'claude',
+  'chatgpt',
+  'gpt',
+  // Money words people would trust blindly in a payee field.
+  'bch',
+  'wallet',
+  'pay',
+  'bank',
+  // Every one-character name (look-alike risk; owner, 27 Oct 2026). `x` was taken before this list.
+  ...'abcdefghijklmnopqrstuvwxyz0123456789'.split(''),
+  // Premium names held for The Bitcoin Corporation Ltd (owner, 27 Oct 2026): see PREMIUM_BCORP.
+  ...PREMIUM_BCORP,
+  // Identity providers and big platforms (owner, 28 Oct 2026): reserved as plain aliases AND as social bases.
+  // Already listed above: google, x, twitter, facebook, meta, apple, microsoft, amazon, handcash, twetch, relayx, centbee.
+  'gmail',
+  'github',
+  'gitlab',
+  'bitbucket',
+  'linkedin',
+  'reddit',
+  'instagram',
+  'threads',
+  'tiktok',
+  'youtube',
+  'discord',
+  'telegram',
+  'whatsapp',
+  'signal',
+  'bluesky',
+  'nostr',
+  'icloud',
+  'outlook',
+  'hotmail',
+  'live',
+  'yahoo',
+  'proton',
+  'protonmail',
+  'ebay',
+  'paypal',
+  'stripe',
+  'coinbase',
+  'binance',
+  'metamask',
+  'phantom',
+  'treechat',
+  'yours',
+  'simply-cash',
 ]);
 /**
  * ⚠ A SOCIAL ALIAS IS RESERVED BY ITS BASE NAME. `bcorp.x` is proven by whoever holds X @bcorp,
  * which need not be us, so the suffix must not let a reserved name back in: `bcorp.x`,
  * `bcorp.gmail` and `bcorp` all refuse. Existing records are untouched (this runs at register).
  */
-const reservedBase = (alias) => RESERVED.has(String(alias).replace(/\.(x|gmail)$/, ''));
+const reservedPlain = (alias) => RESERVED.has(String(alias).replace(SOCIAL_SUFFIX_RE, ''));
+/**
+ * Names held by the anti-impersonation rules (owner, 28 Oct 2026), on top of RESERVED. Only bCorp's key
+ * may claim these (one- and two-character names are kept for bCorp and staff):
+ *  - every two-character name, 00-99 included, and anything that folds to two characters or fewer;
+ *  - look-alikes of a reserved name (lib/brandGuard.js: 0→o, 1→l, 3→e, 5→s, 4→a, rn→m, vv→w, - and _ dropped);
+ *  - a brand (bwallet, bcorp, bchat, kintsugi, …) alone or with a role word (support, help, official, …).
+ * Social suffixes count the same (`bcorpsupport.x`). Existing holders keep theirs (register lets an owner update).
+ */
+const heldByGuard = (alias) => {
+  const base = String(alias).replace(SOCIAL_SUFFIX_RE, '');
+  if (RESERVED.has(base)) return false;
+  return base.length === 2 || lookalike(base).length <= 2 || lookalikeReserved(base, GUARD_TARGETS);
+};
+const reservedBase = (alias) => reservedPlain(alias) || heldByGuard(alias);
 
 const cleanDomain = (d) =>
   String(d || '')
@@ -218,12 +418,81 @@ function parseHandle(handle, env = process.env) {
 
 const RESERVED_MSG = 'That alias is reserved';
 /**
+ * A reserved plain alias that one designated identity key may claim (owner, 25 Oct 2026). The claim still
+ * needs the normal signed register from that key; nobody else can take the name. Identity keys are public.
+ */
+/** One-time P2P destinations per alias per hour. Business accounts that take game revenue get more (owner, 27 Oct
+ * 2026: TERRORNODE splits 50/50 to npg and bcorp; 200/h capped paid sessions). Everyone else keeps 200. */
+const P2P_HOURLY_DEFAULT = 200;
+const P2P_HOURLY_LIMITS = Object.freeze({ npg: 20000, bcorp: 20000, scammers: 20000 });
+const p2pHourlyLimit = (alias) => P2P_HOURLY_LIMITS[alias] ?? P2P_HOURLY_DEFAULT;
+
+const RESERVED_OWNERS = Object.freeze({
+  // The bWalletX brand account.
+  bwalletx: BWALLETX_KEY,
+  // The Bitcoin Corporation Ltd's company account (owner, 27 Oct 2026).
+  bcorp: BCORP_KEY,
+  // b is our AI agent (owner, 28 Oct 2026); the earlier squatted b@ was renamed b-0282c9 under the terms'
+  // impersonation clause.
+  b: BCORP_KEY,
+  // TERRORNODE (NPG game; its handle owns the $TERRORNODE room): held by bchatx@ until the owner releases it
+  // (owner, 27 Oct 2026).
+  terrornode: '030dd811f969987f2f6ec023535cb8839c496fccf4feb7799293ec13ff09d263b7',
+  // bitchat / bitchatx held for bchatx@ (owner, 27 Oct 2026); bitchatx@ takes BSV for the bitchatx.com domain sale.
+  bitchat: '030dd811f969987f2f6ec023535cb8839c496fccf4feb7799293ec13ff09d263b7',
+  bitchatx: '030dd811f969987f2f6ec023535cb8839c496fccf4feb7799293ec13ff09d263b7',
+  ...Object.fromEntries(PREMIUM_BCORP.map((n) => [n, BCORP_KEY])),
+  // bCorp's function agents (owner, 28 Oct 2026): each will get its own capped agent key; held by bCorp until then.
+  ...Object.fromEntries(AGENT_HANDLES.map((n) => [n, BCORP_KEY])),
+  // Touman, our first Play beta tester (owner, 27 Oct 2026).
+  touman: '030f8d4f47ae853abf8adc939520d360213193709fc846989a436add16d0b946e7',
+});
+/** What a look-alike is checked against: every reserved name and every designated name. */
+const GUARD_TARGETS = [...new Set([...RESERVED, ...Object.keys(RESERVED_OWNERS)])];
+/** A held name the designated key (or, for anti-impersonation holds, bCorp's key) may claim. */
+const mayClaimReserved = (alias, key, owners = RESERVED_OWNERS) =>
+  owners[alias] === key || (BRAND_KEYS.includes(key) && heldByGuard(alias));
+const RESERVED_EXPLAIN = 'This name is kept for the bWalletX team, so it can’t be claimed.';
+const HELD_EXPLAIN = 'This name is held for The Bitcoin Corporation, so it can’t be claimed.';
+/** Constant-time check of the admin header against PAYMAIL_ADMIN_SECRET (unset = always refused). */
+function adminOk(given, env = process.env) {
+  const want = String(env.PAYMAIL_ADMIN_SECRET || '');
+  const got = String(given || '');
+  if (want.length < 16 || !got) return false;
+  const a = crypto.createHash('sha256').update(want).digest();
+  const b = crypto.createHash('sha256').update(got).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+/** The paid-name receipts CSV. Columns: created_at,txid,alias,identity_key,kind,usd,satoshis,rate_usd_per_bsv. */
+const NAME_FEES_COLUMNS = [
+  'created_at',
+  'txid',
+  'alias',
+  'identity_key',
+  'kind',
+  'usd',
+  'satoshis',
+  'rate_usd_per_bsv',
+];
+function nameFeesCsv(rows) {
+  const cell = (v) => {
+    const t = v === null || v === undefined ? '' : String(v);
+    // Quote anything with a comma, quote or newline; neutralise spreadsheet formulas.
+    const safe = /^[=+\-@]/.test(t) ? `'${t}` : t;
+    return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  const lines = [NAME_FEES_COLUMNS.join(',')];
+  for (const r of rows || [])
+    lines.push([r.created_at, r.txid, r.alias, r.identity_key, r.kind, r.usd, r.satoshis, r.rate].map(cell).join(','));
+  return lines.join('\n') + '\n';
+}
+/**
  * Everything after a dot is the system's (owner, 12 Oct 2026; same rule as bit-sign lib/handle-tld.ts).
  * A person never claims a dotted name. The only dotted aliases here are `.x` / `.gmail`, issued by the
  * Continue with X / Google path (ticket-gated below). `.agent` (token agents) and `.bot` (system bots)
  * are never issued by this registry. Unicode dot look-alikes and zero-width characters count.
  */
-const SYSTEM_TLDS = ['agent', 'bot', 'x', 'gmail'];
+const SYSTEM_TLDS = ['agent', 'bot', ...SOCIAL_SUFFIXES];
 const DOT_LIKE = /[.\u00B7\u0387\u2024\u2027\u2219\u22C5\u30FB\u3002\uFE52\uFF0E\uFF61\uFF65\u02D9\u0701\u0702\u2E33]/;
 const DOT_MSG = "Names can't contain a dot. Names after a dot are kept for agents and system accounts.";
 const foldAlias = (a) =>
@@ -248,11 +517,36 @@ function validAlias(alias) {
   return null;
 }
 
+/**
+ * The owner's standing signature "this identity key receives ordinals at ordAddress" (action 'ord'; fields
+ * ordAddress, identityKey, timestamp). No time window: it is served later so payers can check it.
+ * Returns the proof to store, or false if it doesn't verify.
+ */
+async function checkOrdProof(identityKey, ordAddress, proof) {
+  const ts = String((proof && proof.timestamp) || '');
+  const sig = String((proof && proof.signature) || '');
+  if (!/^\d{1,16}$/.test(ts) || !/^[0-9a-f]{16,200}$/i.test(sig)) return false;
+  try {
+    const { valid } = await new ProtoWallet('anyone').verifySignature({
+      data: Utils.toArray(signedMessage('ord', { ordAddress: String(ordAddress), identityKey, timestamp: ts }), 'utf8'),
+      signature: Utils.toArray(sig, 'hex'),
+      protocolID: SIGN_PROTOCOL,
+      keyID: SIGN_KEY_ID,
+      counterparty: identityKey,
+    });
+    return valid ? { ordAddress: String(ordAddress), timestamp: ts, signature: sig } : false;
+  } catch {
+    return false;
+  }
+}
+
 /** Canonical message the wallet signs. Field order is fixed; values are stringified. */
 function signedMessage(action, fields) {
   const keys = Object.keys(fields).sort();
   return ['bwallet-paymail', 'v1', action, ...keys.map((k) => `${k}=${fields[k] ?? ''}`)].join('|');
 }
+
+const NONCE_RE = /^[0-9a-f]{32}$/;
 
 /** Verify a BRC-43 signature by `identityKey` (counterparty 'anyone' on the signer side). */
 async function verifySigned(body, action, now = Date.now()) {
@@ -262,6 +556,7 @@ async function verifySigned(body, action, now = Date.now()) {
   if (!Number.isFinite(ts) || Math.abs(now - ts) > SIG_WINDOW_MS) return 'Signature expired; check your clock';
   if (!/^[0-9a-f]{16,200}$/i.test(String(body.signature || ''))) return 'Missing signature';
   const fields = { ...(body.fields || {}), identityKey, timestamp: String(ts) };
+  if (fields.nonce !== undefined && !NONCE_RE.test(String(fields.nonce))) return 'Bad nonce';
   try {
     const { valid } = await new ProtoWallet('anyone').verifySignature({
       data: Utils.toArray(signedMessage(action, fields), 'utf8'),
@@ -270,10 +565,38 @@ async function verifySigned(body, action, now = Date.now()) {
       keyID: SIGN_KEY_ID,
       counterparty: identityKey,
     });
-    return valid ? null : 'Bad signature';
+    if (!valid) return 'Bad signature';
   } catch {
     return 'Bad signature';
   }
+  return null;
+}
+
+/**
+ * verifySigned that also refuses a request already accepted inside the time window (b-Aware 26 Oct 2026, N3-6). Keyed
+ * by action, identity key and the request's nonce (fields.nonce, sent by wallets since 26 Oct 2026) or, for older
+ * wallets and actions without one, the signature itself; kept for twice the window. One guard per makeHandlers, in
+ * memory: each server process keeps its own (one process serves pay.bwallet.space). Other services that import
+ * verifySigned keep their own rules (the library keeps its own replay list).
+ */
+function makeReplayGuard({ max = 100_000 } = {}) {
+  const seen = new Map();
+  const firstUse = (key, now) => {
+    if (seen.size > max / 2) for (const [k, until] of seen) if (until <= now) seen.delete(k);
+    const until = seen.get(key);
+    if (until !== undefined && until > now) return false;
+    if (seen.size >= max) seen.delete(seen.keys().next().value);
+    seen.set(key, now + 2 * SIG_WINDOW_MS);
+    return true;
+  };
+  return async function verifySignedOnce(body, action, now = Date.now()) {
+    const err = await verifySigned(body, action, now);
+    if (err) return err;
+    const identityKey = String(body.identityKey || '').toLowerCase();
+    const nonce = body.fields && body.fields.nonce;
+    const once = nonce ? `n:${nonce}` : `s:${String(body.signature).toLowerCase()}`;
+    return firstUse(`${action}|${identityKey}|${once}`, now) ? null : 'This request was already used; try again';
+  };
 }
 
 /** A binding as served publicly: everything a verifier needs to rebuild the signed message. */
@@ -332,11 +655,15 @@ function matchOutputs(tx, expected) {
 /**
  * Request handlers. `store` implements:
  *   getAlias(alias) → row|null            getAliasByKey(identityKey) → row|null
- *   upsertAlias(row) → row                renameAlias(from, to)
+ *   insertAlias(row) → row|null (taken)   updateOwnAlias(alias, key, patch) → row|null (not theirs)
+ *   renameAlias(from, to, key) → 'ok'|'taken'|'gone'
+ *   (never an upsert on names: b-Aware #F-237)
  *   insertPayment(row)                    getPayment(reference) → row|null
  *   updatePayment(reference, patch)       listInbox(identityKey) → rows (status 'received')
  *   countRecentPayments(alias, sinceIso) → number
  *   deleteByKey(identityKey) → { aliases, payments } (counts)
+ *   deleteAlias(alias, key) → 'ok'|'gone'|'blocked'
+ *   deleteBinding(alias, key), deleteBindingsByKey(identityKey) (signed name bindings of released names)
  * `broadcast(tx, beefHex)` is optional (best-effort).
  */
 /**
@@ -397,17 +724,40 @@ function makeHandlers({
   broadcast,
   now = () => Date.now(),
   socialCheck = ticketSocialCheck,
-  // Off under `bun test` (NODE_ENV=test) so unit tests never call the network; tests inject their own.
-  renamed = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
-    ? async () => null
-    : (alias) => bitsignRenamed(alias, env),
+  reservedOwners = RESERVED_OWNERS,
   // OpNS names (lib/opnsResolve.js) for pki / profile / verify only. Off under tests unless injected.
-  opns = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test' ? async () => null : makeOpnsResolver(),
+  opns = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
+    ? async () => null
+    : makeOpnsResolver({
+        // Our own mint record first (migrations/20261028_name_token_locations.sql), never an indexer's.
+        originOf: async (name) => (store.nameTokenOrigin ? (await store.nameTokenOrigin(name))?.origin : null),
+      }),
   // Chain access for the 1 cent name fee (lib/nameFee.js); tests inject a mock.
   feeChain = nameFee.chain,
-  // Owner of a bit-sign name (lib: bitsignHandleOwner). Tests inject their own.
-  handleOwner = (alias, identityKey) => bitsignHandleOwner(alias, identityKey, env),
+  // Owner of a bit-sign name (lib: bitsignHandleOwner). Tests inject their own. No handler reads it today;
+  // the option is still accepted, bound as _handleOwner so lint passes.
+  handleOwner: _handleOwner = (alias, identityKey) => bitsignHandleOwner(alias, identityKey, env),
+  // Company offers (lib/offerReceipts.js): USD/BSV at receipt and the director's push. Off under tests unless injected.
+  offerRate = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
+    ? async () => null
+    : () => offers.coingeckoRate(),
+  notifyOffer = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
+    ? async () => false
+    : (handle, receipt) => offers.notifyDirector(handle, receipt, env),
+  // A GitHub gist proof check (lib/nameProof.js checkGist). Off under tests unless injected.
+  gistCheck = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
+    ? async () => ({ ok: false, error: 'gist checks are off in tests' })
+    : (gist, alias, identityKey) => nameProof.checkGist(gist, alias, identityKey),
+  // The provider's published signing keys (lib/nameProof.js). Off under tests unless injected.
+  providerJwks = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
+    ? async () => []
+    : (provider) => nameProof.fetchJwks(provider),
 }) {
+  const verifySignedOnce = makeReplayGuard();
+  // Company paymails (PAYMAIL_COMPANIES): the alias row (identity key) is provisioned in the DB by the owner;
+  // the env only says which aliases are companies, their registered name + number, and their directors.
+  const companyOf = (alias) => offers.companies(env).get(String(alias || '').toLowerCase()) || null;
+  const companyOut = (c) => ({ name: c.name, number: c.number, directors: c.directors });
   // Aliases are unique across all our domains (the store is keyed by alias alone).
   const handleOf = (alias, d = domain(env)) => `${alias}@${d}`;
   // A live forward (rename within 90 days, or a permanent extra name). Expired ones are released.
@@ -420,24 +770,78 @@ function makeHandlers({
     }
     return fw;
   };
+  // A name held for an X account (lib/xHolds.js), or null. A store without holds (or before the migration) has none.
+  // Any other read error throws: register / names-add then fail closed rather than hand out a held name.
+  // A hold never expires while its name has a row (security review, 11 Nov 2026), and a claimed-mark that was lost
+  // is put back when the row's key proves the hold's X account.
+  const holdLive = async (h) => {
+    if (!h || h.released_at) return false;
+    const row = h.claimed_at ? null : await store.getAlias(h.alias);
+    if (row) await backfillClaimed(h, row);
+    return xHolds.holdActive(h, now(), { registered: !!row });
+  };
+  const liveXHold = async (alias) => {
+    if (!store.getXHold || !ALIAS_RE.test(alias)) return null;
+    const h = await store.getXHold(alias);
+    return (await holdLive(h)) ? h : null;
+  };
+  // The hold that governs `alias`: its own, or (security review: look-alikes) a live hold it reads as
+  // (lib/xHolds.js nearHold). { hold, near } or null. Read errors throw: callers fail closed.
+  const governingHold = async (alias) => {
+    const exact = await liveXHold(alias);
+    if (exact) return { hold: exact, near: false };
+    if (!store.listXHolds || !ALIAS_RE.test(alias)) return null;
+    for (const h of await store.listXHolds())
+      if (h.alias !== alias && xHolds.holdGuardsNear(h) && xHolds.nearHold(alias, h.alias) && (await holdLive(h)))
+        return { hold: h, near: true };
+    return null;
+  };
+  // An X sign-in that was offered for the held name itself but is not its X account gets the plain refusal.
+  const holdRefusal = (gate, body) =>
+    gate.near
+      ? xHolds.nearMessage(gate.hold)
+      : body && body.xAttestation
+        ? xHolds.X_OWNER_ONLY
+        : xHolds.holdMessage(gate.hold);
+  // Record the first claim under a hold. A failure is logged and retried; holdLive also keeps the hold alive while the
+  // name has a row and re-marks it from there, so a lost mark can never let the hold lapse under its holder.
+  const markHeldClaimed = async (hold, alias, key) => {
+    if (!hold || !store.markXHoldClaimed) return;
+    for (let i = 0; i < 3; i++) {
+      try {
+        await store.markXHoldClaimed(alias, key, new Date(now()).toISOString());
+        hold.claimed_at = hold.claimed_at || new Date(now()).toISOString();
+        return;
+      } catch (e) {
+        console.error('x-hold claimed-mark failed', alias, i + 1, String(e && e.message ? e.message : e).slice(0, 120));
+      }
+    }
+  };
+  const backfillClaimed = async (h, row) => {
+    if (h.claimed_at || !row || !(await xHolds.keyHoldsIt(h, row.identity_key, store))) return;
+    await markHeldClaimed(h, h.alias, String(row.identity_key).toLowerCase());
+  };
   const publicAlias = async (handle) => {
     const p = parseHandleParts(handle, env);
     if (!p || TOMB_RE.test(p.alias)) return [404, { error: 'not-found' }];
     let row = await store.getAlias(p.alias);
-    // An old (or extra) name forwards to the wallet's name (one hop), so payments to it still arrive.
+    let forward = null;
+    // An old (or extra) name forwards to the wallet's name (one hop), so payments to it still arrive. The forward
+    // is a logged row the owner's own wallet created (rename / remove-extra-name), and pki says so out loud
+    // (`forward`) so the payer's wallet shows "old@ forwards to new@" instead of silently swapping names.
     if (!row) {
       const fw = await liveForward(p.alias);
       if (fw) {
         row = await store.getAlias(fw.to_alias);
         if (row && row.identity_key !== fw.identity_key) row = null;
+        if (row) forward = { from: p.alias, to: row.alias, expiresAt: fw.expires_at || null };
       }
     }
-    if (!row) {
-      const to = await renamed(p.alias).catch(() => null);
-      if (to) row = await store.getAlias(to);
-    }
+    // ⚠ No bit-sign fallback (owner, 28 Oct 2026). bit-sign's public profile answers ANY handle on an account with
+    // that account's active handle (an inactive bChatX handle, a merge, a rename), so `boase@` was silently served
+    // as `b0asex@`. A name resolves only to its own row or an explicit forward row; anything else is "no such name".
     if (!row) return [404, { error: 'not-found' }];
-    return [200, { ...row, _domain: p.domain }];
+    return [200, { ...row, _domain: p.domain, ...(forward && { _forward: forward }) }];
   };
   // A claimed alias (or its forward / rename) always wins; only then is the handle tried as an OpNS
   // name bound on chain to an identity key. Read-only answers: no payments, inbox or ord address.
@@ -454,16 +858,284 @@ function makeHandlers({
     ];
   };
 
+  // Receipt for a payment to a company paymail carrying the offer OP_RETURN (template §B). allotment: null, always.
+  const recordOfferReceipt = async (co, row, tx, txid, vouts, body) => {
+    if (!store.getOffer || !store.insertReceipt) return null;
+    const op = offers.parseOfferOpReturn(tx);
+    if (!op) return null;
+    const offer = await store.getOffer(op.ref);
+    if (!offer || offer.alias !== row.alias) return null;
+    if (store.getReceipt && (await store.getReceipt(txid))) return null;
+    const meta = (body && body.metadata && body.metadata.offer) || {};
+    const subscriberKey = String(meta.identityKey || '').toLowerCase();
+    const subscriberSig = /^[0-9a-f]{16,200}$/i.test(String(meta.signature || '')) ? String(meta.signature) : null;
+    const sigOk = subscriberSig
+      ? await offers.verifyOfferSig({
+          key: subscriberKey,
+          ref: op.ref,
+          role: 'subscriber',
+          hash: op.completedHash,
+          sig: subscriberSig,
+        })
+      : false;
+    const sats = vouts.reduce((a, v) => a + Number(tx.outputs[v].satoshis), 0);
+    const picked = offers.pickRate(meta.rateUsdPerBsv, await offerRate().catch(() => null));
+    const firstSeen = new Date(now()).toISOString();
+    const receipt = offers.buildReceipt({
+      company: co,
+      offer,
+      payment: {
+        txid,
+        vout: vouts,
+        satoshis: sats,
+        rate: picked ? picked.rate : 0,
+        rateSource: picked ? picked.source : offers.RATE_UNAVAILABLE,
+        rateAt:
+          picked && picked.source.startsWith('payer') && meta.rateAt ? String(meta.rateAt).slice(0, 40) : firstSeen,
+        usdValue: picked ? offers.usdValueOf(sats, picked.rate) : '0.00',
+        firstSeen,
+      },
+      completedHash: op.completedHash,
+      subscriberSig,
+      checks: {
+        offereeKeyMatches: subscriberKey === offer.offeree_key,
+        subscriberSigValid: sigOk && subscriberKey === offer.offeree_key,
+        completedHashFromChain: true,
+      },
+      alias: row.alias,
+      domain: row._domain || domain(env),
+      now: now(),
+    });
+    await store.insertReceipt({ txid, ref: op.ref, alias: row.alias, status: receipt.status, record: receipt });
+    await notifyOffer(offer.director_handle, receipt).catch(() => false);
+    return receipt;
+  };
+
+  /**
+   * Check and record the payment for a priced name. Resolves { fee } (null for a free name, else the receipt row
+   * just written) or { error: [status, body] } to send. One fee txid pays for one name.
+   * The receipt is written BEFORE the name (it fails closed, and the atomic txid insert stops one payment
+   * racing for two names). If the name write then loses a race (#F-237), releaseNameFee puts the payment back.
+   */
+  const payForName = async ({ alias, key, body, kind, free = false }) => {
+    // A reserved name's designated owner (e.g. bCorp's held names) takes it without paying, and so does the X account
+    // a name is held for (lib/xHolds.js: `free` is only set after that proof).
+    if (free || mayClaimReserved(alias, key, reservedOwners)) return { fee: null };
+    const usd = nameFee.namePriceUsd(alias);
+    const address = nameFee.feeAddress(env);
+    if (!usd || !address) return { fee: null };
+    const priceOut = { address, usd };
+    const chk = await nameFee.checkFeeTx({
+      txid: String(body.fields?.feeTxid || '').toLowerCase(),
+      key,
+      alias,
+      usd,
+      txHex: body.feeTx,
+      address,
+      c: feeChain,
+      broadcast,
+      parse: parseIncoming,
+    });
+    if (!chk.ok) return { error: [402, { error: chk.error, namePrice: priceOut }] };
+    if (!store.useFeeTx) return { error: [503, { error: 'Name payments are not available right now' }] };
+    const fee = {
+      txid: String(body.fields.feeTxid).toLowerCase(),
+      identity_key: key,
+      alias,
+      satoshis: chk.satoshis,
+      usd: chk.usd,
+      rate: chk.rate,
+      kind,
+    };
+    const fresh = await store.useFeeTx(fee);
+    return fresh ? { fee } : { error: [409, { error: 'That payment already paid for a name' }] };
+  };
+  /**
+   * The name was just taken by another wallet after this request's fee was recorded (#F-237). The receipt row is
+   * deleted again so the payment is NOT consumed: the fee tx commits to this name + this wallet, so it can pay for
+   * this name if it is ever free, and it is the proof for a refund. If the release itself fails, the receipt stays
+   * and the log line names the txid for a manual refund. Resolves the 409 body.
+   */
+  const NAME_TAKEN_MSG = 'That name was just taken';
+  const releaseNameFee = async (fee) => {
+    if (!fee) return { error: NAME_TAKEN_MSG };
+    let released = false;
+    try {
+      if (store.releaseFeeTx) {
+        await store.releaseFeeTx(fee);
+        released = true;
+      }
+    } catch (e) {
+      console.error('name fee release failed', fee.txid, String(e && e.message ? e.message : e).slice(0, 200));
+    }
+    // No key material here: txid, alias and the public identity key only.
+    console.error(
+      'name fee unused: the name write lost (taken or changed meanwhile)',
+      fee.txid,
+      fee.alias,
+      fee.identity_key,
+      released,
+    );
+    return {
+      error: `${NAME_TAKEN_MSG}. Your payment was not used${released ? ' and can still pay for this name if it becomes free' : ''}. Contact support for a refund.`,
+      feeTxid: fee.txid,
+      feeUnused: true,
+    };
+  };
+
+  /**
+   * Hold `from` for this wallet while it is renamed away (#F-237): a forward to `to`, written BEFORE the rename,
+   * so the name always answers (its row, then the forward) and is never free to claim. Never written over an
+   * existing forward: if one is there it is another request of this same wallet (a double submit, a second device)
+   * and is pointed at this request's new name instead. Each request stamps the hold's expiry (exactly 90 days, to
+   * the millisecond) with random microsecond digits, a request mark: a hold this request made is recognised only
+   * while nobody else has touched it (two requests of one wallet in the same millisecond share a mark 1 in 1000
+   * times). Resolves { created, expiresAt } or null.
+   */
+  const holdName = async (from, to, key) => {
+    const micro = String(Math.floor(Math.random() * 1000)).padStart(3, '0');
+    const expiresAt = new Date(now() + FORWARD_MS).toISOString().replace(/Z$/, `${micro}Z`);
+    const row = { from_alias: from, to_alias: to, identity_key: key, expires_at: expiresAt };
+    for (let i = 0; i < 2; i++) {
+      if (await store.holdForward(row)) return { created: true, expiresAt };
+      if (await store.repointOwnForward(from, key, to, { expiresAt })) return { created: false, expiresAt };
+      // A forward of ANOTHER key from a name whose row is ours is stale, expired or not: a leftover from before a
+      // handover (or a database edit). Re-check the row, drop exactly that forward and try once more. If the row is
+      // not ours (any more), refuse.
+      const fw = await store.getForward(from).catch(() => null);
+      if (!fw) continue;
+      if (String(fw.identity_key).toLowerCase() === key) continue;
+      const owned = await store.getAlias(from).catch(() => null);
+      if (!owned || String(owned.identity_key).toLowerCase() !== key) break;
+      await store.deleteOwnForward(from, fw.identity_key, { to: fw.to_alias, expiresAt: fw.expires_at });
+    }
+    return null;
+  };
+  /**
+   * After a rename that did NOT happen. The hold is removed only when THIS request created it and nobody has touched
+   * it since (same target, same expiry stamp), and the old name is still a live row of this wallet (its row answers
+   * again). If the old name is now ANOTHER key's live row (handed over while this request ran), this wallet's hold
+   * from it is stale by definition: the one this request wrote (its mark) is removed. If the old name has gone
+   * (another request of this wallet renamed or removed it), the hold stays and is pointed at the wallet's current
+   * name if it still points at this request's failed target.
+   */
+  const dropHold = async (hold, from, to, key) => {
+    if (!hold) return;
+    const still = await store.getAlias(from).catch(() => null);
+    if (still && String(still.identity_key).toLowerCase() === key) {
+      if (hold.created) await store.deleteOwnForward(from, key, { to, expiresAt: hold.expiresAt });
+      return;
+    }
+    if (still) {
+      await store.deleteOwnForward(from, key, { to, expiresAt: hold.expiresAt });
+      return;
+    }
+    const main = await store.getAliasByKey(key).catch(() => null);
+    if (main && main.alias !== to) await store.repointOwnForward(from, key, main.alias, { onlyIfTo: to });
+  };
+
+  // Provable names (docs/PROVABLE-NAMES.md): the provider keys archived in the public name log, oldest first.
+  const archivedKeys = async (provider) =>
+    ((store.providerKeys && (await store.providerKeys(nameProof.jwksAlias(provider)).catch(() => []))) || [])
+      .map((r) => {
+        try {
+          const n = JSON.parse(r.note);
+          return n && n.kid && n.jwk ? { kid: n.kid, jwk: n.jwk, firstSeen: r.created_at } : null;
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  // Archive every key the provider publishes now that the log hasn't seen (first-seen date = the log entry's).
+  const archiveKeys = async (provider, live) => {
+    const known = new Set((await archivedKeys(provider)).map((k) => k.kid));
+    for (const k of live) {
+      if (known.has(k.kid)) continue;
+      await store.logName({
+        alias: nameProof.jwksAlias(provider),
+        action: 'jwks',
+        actor: 'server',
+        note: JSON.stringify({ provider, kid: k.kid, jwk: k.jwk }),
+      });
+      known.add(k.kid);
+    }
+  };
+  /** Keep a proof and log it publicly (the raw token / gist evidence goes in the log note). */
+  const storeProof = async (p, kid, signature, live) => {
+    if (live) await archiveKeys(p.provider, live);
+    await store.putProof(p);
+    await store.logName({
+      alias: p.alias,
+      identity_key: p.identity_key,
+      action: 'prove',
+      actor: 'owner',
+      signature: String(signature || '').toLowerCase(),
+      note: JSON.stringify({ provider: p.provider, sub: p.sub, kid: kid || null, idToken: p.id_token }),
+    });
+  };
+  /**
+   * Claiming `slug.linkedin`: the ticket's LinkedIn-signed ID token must prove this wallet's key, and that LinkedIn
+   * account (sub) must not already hold another `.linkedin` name. Returns {proof, kid, live} or {error, status}.
+   */
+  const linkedinBinding = async (alias, identityKey, social) => {
+    if (!store.putProof) return { error: 'LinkedIn names are not available right now', status: 503 };
+    const t = social && openTicket(social.ticket, social.secret, env);
+    if (!t || t.provider !== 'linkedin' || !t.id_token) return { error: 'Sign in with LinkedIn first' };
+    const live = await providerJwks('linkedin').catch(() => []);
+    const v = nameProof.verifyIdToken(t.id_token, {
+      provider: 'linkedin',
+      aud: env.LINKEDIN_CLIENT_ID,
+      identityKey,
+      keys: live,
+      now: now(),
+    });
+    if (!v.ok) return { error: v.error, status: 400 };
+    const sub = String(v.claims.sub);
+    const other = store.getProofBySub ? await store.getProofBySub('linkedin', sub) : null;
+    if (other && other.alias !== alias)
+      return { error: `This LinkedIn account already has ${other.alias}`, status: 409 };
+    return {
+      kid: v.kid,
+      live,
+      proof: {
+        alias,
+        provider: 'linkedin',
+        sub,
+        identity_key: identityKey,
+        id_token: t.id_token,
+        created_at: new Date(now()).toISOString(),
+      },
+    };
+  };
+  /** A name's stored proof as served publicly, with the archived key it was signed by. */
+  const proofOut = async (p) => {
+    if (p.provider === 'github') return nameProof.gistProofOut(p);
+    const kid = nameProof.decode(p.id_token)?.header?.kid;
+    const keys = (await archivedKeys(p.provider)).filter((k) => k.kid === kid);
+    return {
+      provider: p.provider,
+      sub: p.sub,
+      identityKey: p.identity_key,
+      idToken: p.id_token,
+      provenAt: p.created_at,
+      keys,
+      scheme: 'OpenID Connect ID token; nonce = sha256("bwalletx-name-proof|v1|" + identityKey) hex',
+    };
+  };
+
   return {
     caps: async () => [200, capabilities(env)],
 
-    // What the app needs before claiming a name: where the 1 cent fee goes (null = no fee).
+    // What the app needs before claiming a name (owner pricing, 27 Oct 2026): names of 5+ characters are free;
+    // shorter ones cost namePrices.tiers[length] USD, paid to namePrices.address. nameFee (the old flat 1 cent)
+    // is null, so older apps claim free names without paying. namePrices null = all names free (fee off).
     config: async () => {
       const address = nameFee.feeAddress(env);
       return [
         200,
         {
-          nameFee: address ? { address, usd: nameFee.FEE_USD } : null,
+          nameFee: null,
+          namePrices: address ? { address, tiers: nameFee.PRICE_TIERS } : null,
           nameChangeDays: CHANGE_COOLDOWN_MS / 86_400_000,
         },
       ];
@@ -473,18 +1145,36 @@ function makeHandlers({
       const [s, row] = await publicIdentity(handle);
       if (s !== 200) return [s, row];
       const out = { bsvalias: '1.0', handle: handleOf(row.alias, row._domain), pubkey: row.identity_key };
+      // A company paymail says whose it is (name, number, directors); the payer's wallet checks the seal against it.
+      const co = !row._opns && companyOf(row.alias);
+      if (co) out.company = companyOut(co);
       // The owner's signed binding (docs/NAME-BINDINGS.md): lets any wallet check, without trusting us, that the
       // key's holder put this name on this key. Only a binding signed by the key now served is returned.
       const b = row.alias && store.getBinding ? await store.getBinding(row.alias).catch(() => null) : null;
       if (b && String(b.identity_key).toLowerCase() === String(row.identity_key).toLowerCase())
         out.binding = bindingOut(b);
+      // Provable names: the provider-signed proof, so the payer's wallet checks it without trusting us.
+      const pr =
+        row.alias && store.getProof && (nameProof.providerForAlias(row.alias) || /\.github$/.test(row.alias))
+          ? await store.getProof(row.alias).catch(() => null)
+          : null;
+      if (pr && String(pr.identity_key).toLowerCase() === String(row.identity_key).toLowerCase())
+        out.proof = await proofOut(pr);
+      // Asked for a forwarded name: say so. `handle` and `binding` are the target's; the wallet checks the
+      // binding against `forward.to` and tells the payer "from@ forwards to to@ (same owner)".
+      if (row._forward)
+        out.forward = {
+          from: handleOf(row._forward.from, row._domain),
+          to: handleOf(row._forward.to, row._domain),
+          expiresAt: row._forward.expiresAt,
+        };
       return [200, out];
     },
 
     // Signed name binding: the name's current owner signs "alias -> my key, version seq" (seq must go up).
     bind: async (_q, body) => {
       body = body || {};
-      const sigErr = await verifySigned(body, 'bind', now());
+      const sigErr = await verifySignedOnce(body, 'bind', now());
       if (sigErr) return [401, { error: sigErr }];
       const identityKey = String(body.identityKey).toLowerCase();
       const f = body.fields || {};
@@ -523,7 +1213,7 @@ function makeHandlers({
     // Two-party handover, step 1: the name's current owner signs "alias -> key B, version seq". Nothing moves yet.
     'handover-release': async (_q, body) => {
       body = body || {};
-      const sigErr = await verifySigned(body, 'release', now());
+      const sigErr = await verifySignedOnce(body, 'release', now());
       if (sigErr) return [401, { error: sigErr }];
       const from = String(body.identityKey).toLowerCase();
       const f = body.fields || {};
@@ -552,12 +1242,12 @@ function makeHandlers({
     // The owner takes back a release that hasn't been accepted.
     'handover-cancel': async (_q, body) => {
       body = body || {};
-      const sigErr = await verifySigned(body, 'release-cancel', now());
+      const sigErr = await verifySignedOnce(body, 'release-cancel', now());
       if (sigErr) return [401, { error: sigErr }];
       const alias = String(body.fields?.alias || '').toLowerCase();
-      const h = await store.getHandover(alias);
-      if (!h || h.from_key !== String(body.identityKey).toLowerCase()) return [404, { error: 'No handover to cancel' }];
-      await store.deleteHandover(alias);
+      // One atomic DELETE by alias + releasing key: an accept racing it either got the row first or finds none.
+      const h = await store.cancelHandover(alias, String(body.identityKey).toLowerCase());
+      if (!h) return [404, { error: 'No handover to cancel' }];
       return [200, { cancelled: alias }];
     },
 
@@ -572,17 +1262,30 @@ function makeHandlers({
     // with the binding, so any wallet can check both signatures.
     'handover-accept': async (_q, body) => {
       body = body || {};
-      const sigErr = await verifySigned(body, 'bind', now());
+      const sigErr = await verifySignedOnce(body, 'bind', now());
       if (sigErr) return [401, { error: sigErr }];
       const to = String(body.identityKey).toLowerCase();
       const alias = String(body.fields?.alias || '').toLowerCase();
       const seq = Number(body.fields?.seq);
-      const h = await store.getHandover(alias);
-      if (!h || h.to_key !== to || Number(h.seq) !== seq) return [404, { error: 'No handover of that name to you' }];
+      if (!Number.isInteger(seq) || seq < 1) return [404, { error: 'No handover of that name to you' }];
+      // Claimed (deleted) first, atomically: a cancel or a second accept racing this one finds nothing. Once claimed
+      // it is spent, even if the move below is refused (the release no longer matches the name).
+      const h = await store.claimHandover(alias, to, seq);
+      if (!h) return [404, { error: 'No handover of that name to you' }];
       const row = await store.getAlias(alias);
       if (!row || String(row.identity_key).toLowerCase() !== h.from_key)
         return [409, { error: 'The name changed hands since the release' }];
-      await store.moveAlias(alias, to);
+      // Explicit: moves only while the name still points at the releasing key (no blind PATCH by alias). A refused
+      // move spends the handover (the release no longer matches the name); a move that FAILED (an error) puts the
+      // claimed handover back, unless a new one was written meanwhile, so the recipient can accept again.
+      let moved;
+      try {
+        moved = await store.moveAlias(alias, to, h.from_key);
+      } catch (e) {
+        await store.restoreHandover?.(h).catch(() => {});
+        throw e;
+      }
+      if (!moved) return [409, { error: 'The name changed hands since the release' }];
       const b = {
         alias,
         identity_key: to,
@@ -593,7 +1296,15 @@ function makeHandlers({
         release_sig: h.release_sig,
         release_ts: Number(h.release_ts),
       };
+      // The new owner's binding first: if anything after the move failed before it, the old owner's binding would
+      // stay and `bind` would refuse the new owner for good (the handover is already spent).
       await store.putBinding(b);
+      // The name now belongs to `to`: forwards the old owner still held from it (rename holds, removed-name
+      // forwards) are dropped, or they would block the new owner's own rename and outlive an unlink. Best effort:
+      // holdName and unlink also treat another key's forward from a row the caller owns as stale.
+      await Promise.resolve(store.deleteForward?.(alias)).catch((e) =>
+        console.error('handover: forward cleanup failed', alias, String(e && e.message ? e.message : e).slice(0, 200)),
+      );
       await store.logName({
         alias,
         identity_key: to,
@@ -604,8 +1315,104 @@ function makeHandlers({
         signature: b.signature,
         note: `handover: release ${h.release_sig} at ${h.release_ts}; accept at ${body.timestamp}`,
       });
-      await store.deleteHandover(alias);
       return [200, { binding: bindingOut(b) }];
+    },
+
+    // Provable names, step 1 (docs/PROVABLE-NAMES.md): the owner of `name.gmail` signs in with Google with
+    // proof_key = their identity key, and sends the ticket here signed by that key. We check the ID token as any
+    // wallet will (signature by Google's published key, iss, aud = our client id, nonce = this key, the email gives
+    // this name), refuse a different Google account (sub) for a name that already has a proof, archive Google's keys
+    // in the name log, and keep the raw ID token as the name's proof. Nothing else from the sign-in is kept.
+    prove: async (_q, body) => {
+      body = body || {};
+      const sigErr = await verifySignedOnce(body, 'prove', now());
+      if (sigErr) return [401, { error: sigErr }];
+      if (!store.putProof) return [503, { error: 'Name proofs are not available right now' }];
+      const identityKey = String(body.identityKey).toLowerCase();
+      const alias = String(body.fields?.alias || '').toLowerCase();
+      const provider = nameProof.providerForAlias(alias);
+      if (!provider) return [400, { error: 'Only source-tagged names (like name.gmail) can be proven' }];
+      const t = openTicket(body.ticket, body.secret, env);
+      if (!t) return [401, { error: 'That sign-in has expired. Please sign in again.' }];
+      if (t.provider !== provider || !t.id_token)
+        return [400, { error: `Sign in with ${nameProof.PROVIDERS[provider].label} for this wallet first` }];
+      const live = await providerJwks(provider).catch(() => []);
+      const v = nameProof.verifyIdToken(t.id_token, {
+        provider,
+        aud: env[nameProof.PROVIDERS[provider].aud],
+        identityKey,
+        keys: live,
+        now: now(),
+      });
+      if (!v.ok) return [400, { error: v.error }];
+      // Google: the email gives the name. LinkedIn: no name in the token, so the account (sub) the name was bound to
+      // at claim must match.
+      if (provider !== 'linkedin' && nameProof.aliasForClaims(provider, v.claims) !== alias)
+        return [403, { error: 'That sign-in is for a different name' }];
+      const row = await store.getAlias(alias);
+      if (!row || String(row.identity_key).toLowerCase() !== identityKey)
+        return [403, { error: 'Only the wallet the name points to can prove it' }];
+      const prev = await store.getProof(alias);
+      if (prev && prev.sub !== String(v.claims.sub))
+        return [409, { error: 'This name was proven by a different account' }];
+      if (!prev && provider === 'linkedin') return [403, { error: 'This name was not claimed with LinkedIn' }];
+      const p = {
+        alias,
+        provider,
+        sub: String(v.claims.sub),
+        identity_key: identityKey,
+        id_token: t.id_token,
+        created_at: new Date(now()).toISOString(),
+      };
+      await storeProof(p, v.kid, body.signature, live);
+      return [200, { proof: await proofOut(p) }];
+    },
+
+    // GitHub has no signed ID token (PROVABLE-NAMES.md step 2). The owner of `login.github` posts a public gist whose
+    // text is the statement "bwalletx-name-proof|v1|<alias>|<identity key>" and, on the next line, their wallet's
+    // signature of it. We check the gist's owner is that GitHub login and the signature is this key's, then keep the
+    // gist id as the proof. Any wallet can repeat the check against api.github.com itself.
+    'prove-gist': async (_q, body) => {
+      body = body || {};
+      const sigErr = await verifySignedOnce(body, 'prove-gist', now());
+      if (sigErr) return [401, { error: sigErr }];
+      if (!store.putProof) return [503, { error: 'Name proofs are not available right now' }];
+      const identityKey = String(body.identityKey).toLowerCase();
+      const alias = String(body.fields?.alias || '').toLowerCase();
+      if (!alias.endsWith('.github') || !SOCIAL_RE.test(alias)) return [400, { error: 'Only name.github names' }];
+      const row = await store.getAlias(alias);
+      if (!row || String(row.identity_key).toLowerCase() !== identityKey)
+        return [403, { error: 'Only the wallet the name points to can prove it' }];
+      const g = await gistCheck(String(body.fields?.gist || ''), alias, identityKey);
+      if (!g.ok) return [400, { error: g.error }];
+      const prev = await store.getProof(alias);
+      if (prev && prev.sub !== g.sub) return [409, { error: 'This name was proven by a different account' }];
+      const p = {
+        alias,
+        provider: 'github',
+        sub: g.sub,
+        identity_key: identityKey,
+        id_token: nameProof.gistEvidence(g),
+        created_at: new Date(now()).toISOString(),
+      };
+      await storeProof(p, null, body.signature);
+      return [200, { proof: await proofOut(p) }];
+    },
+
+    // Public: a name's provider-signed proof (GET /api/paymail/name-proof/<handle>).
+    'name-proof': async ({ handle }) => {
+      const parts = parseHandleParts(handle, env);
+      if (!parts || !store.getProof) return [404, { error: 'not-found' }];
+      const p = await store.getProof(parts.alias);
+      if (!p) return [404, { error: 'No proof for that name' }];
+      return [200, { alias: parts.alias, ...(await proofOut(p)) }];
+    },
+
+    // Public: every provider key archived in the name log (kid -> key, first seen), so old proofs stay checkable.
+    'provider-keys': async (q) => {
+      const provider = String(q.provider || 'google');
+      if (!nameProof.PROVIDERS[provider]) return [400, { error: 'provider' }];
+      return [200, { provider, keys: await archivedKeys(provider) }];
     },
 
     // The public name log, newest first: every change of who a name points to, hash-chained.
@@ -619,12 +1426,15 @@ function makeHandlers({
       const [s, row] = await publicIdentity(handle);
       if (s !== 200) return [s, row];
       // No picture of their own: their generated bAvatar, drawn from the identity key (bChatX
-      // /api/bavatar, the same picture the wallet draws), so other BSV apps show one too.
+      // /api/bavatar, the same picture the wallet draws), so other BSV apps show one too. BAVATAR_HOST swaps the host
+      // (e.g. www.bitcoinchat.online, the same app) while bchatx.com is unreachable.
       const avatar =
         row.avatar ||
         (/^0[23][0-9a-f]{64}$/.test(row.identity_key || '')
-          ? `https://www.bchatx.com/api/bavatar/${row.identity_key}.png`
+          ? `${String(env.BAVATAR_HOST || process.env.BAVATAR_HOST || 'https://www.bchatx.com').replace(/\/$/, '')}/api/bavatar/${row.identity_key}.png`
           : '');
+      const co = !row._opns && companyOf(row.alias);
+      if (co) return [200, { name: co.name, avatar, company: companyOut(co) }];
       return [200, { name: shownDisplayName(row.display_name, row.alias), avatar }];
     },
 
@@ -642,7 +1452,11 @@ function makeHandlers({
       const [s, row] = await publicAlias(handle);
       if (s !== 200) return [s, row];
       if (!row.ord_address) return [404, { error: 'no-ord-address' }];
-      return [200, { address: row.ord_address }];
+      // The owner's signature tying this ordinal address to their identity key, when they sent one. Only a proof
+      // for the address served now is returned; the paying wallet checks it against the key it already trusts.
+      const p = row.ord_proof;
+      const proof = p && p.ordAddress === row.ord_address ? { timestamp: p.timestamp, signature: p.signature } : null;
+      return [200, { address: row.ord_address, ...(proof ? { ordProof: proof } : {}) }];
     },
 
     p2pDestination: async ({ handle }, body) => {
@@ -652,7 +1466,8 @@ function makeHandlers({
       if (!Number.isFinite(satoshis) || satoshis < 1 || satoshis > MAX_SATS)
         return [400, { error: 'invalid-satoshis' }];
       const since = new Date(now() - 60 * 60 * 1000).toISOString();
-      if ((await store.countRecentPayments(row.alias, since)) > 200) return [429, { error: 'rate-limited' }];
+      if ((await store.countRecentPayments(row.alias, since)) > p2pHourlyLimit(row.alias))
+        return [429, { error: 'rate-limited' }];
       const out = deriveDestination(row.identity_key, satoshis);
       const reference = Utils.toHex(Random(16));
       await store.insertPayment({
@@ -663,7 +1478,17 @@ function makeHandlers({
         outputs: [out],
         status: 'pending',
       });
-      return [200, { outputs: [{ script: out.script, satoshis }], reference }];
+      // The derivation inputs go back with the script (b_feedback 67) so the paying wallet can re-derive the
+      // script from the payee's identity key and refuse a script we didn't derive. Old clients ignore them.
+      const { derivationPrefix, derivationSuffix } = out;
+      const output = {
+        script: out.script,
+        satoshis,
+        derivationPrefix,
+        derivationSuffix,
+        senderIdentityKey: ANYONE_PUB,
+      };
+      return [200, { outputs: [output], reference }];
     },
 
     receive: async ({ handle }, body) => {
@@ -704,7 +1529,51 @@ function makeHandlers({
         note: String((body.metadata && body.metadata.note) || '').slice(0, 256) || null,
         received_at: new Date(now()).toISOString(),
       });
+      // A company offer payment: write the subscription receipt. Never fails the receive (the payment is in).
+      const co = companyOf(row.alias);
+      if (co)
+        await recordOfferReceipt(co, row, parsed.tx, txid, vouts, body).catch((e) => {
+          console.error('offer receipt failed', String(e && e.message ? e.message : e).slice(0, 200));
+        });
       return [200, { txid, note: `Received by ${handleOf(row.alias, row._domain)}` }];
+    },
+
+    // ---- company offers (lib/offerReceipts.js) --------------------------------
+    // The company account registers a sealed offer so its payment can be matched. Signed by the company key.
+    'offer-register': async (_q, body) => {
+      body = body || {};
+      const sigErr = await verifySignedOnce(body, 'offer-register', now());
+      if (sigErr) return [401, { error: sigErr }];
+      const key = String(body.identityKey).toLowerCase();
+      const alias = String(body.fields?.alias || '').toLowerCase();
+      const co = companyOf(alias);
+      const row = co && (await store.getAlias(alias));
+      if (!co || !row || String(row.identity_key).toLowerCase() !== key)
+        return [403, { error: "Only the company paymail's own key can register its offers" }];
+      if (!store.putOffer) return [501, { error: 'offers not available' }];
+      const o = offers.offerRow(body.fields, key, co);
+      if (typeof o === 'string') return [400, { error: `Bad offer: ${o}` }];
+      const prev = await store.getOffer(o.ref);
+      if (prev && prev.seal_hash !== o.seal_hash)
+        return [409, { error: 'That reference is already a different offer' }];
+      await store.putOffer({ ...o, alias });
+      return [200, { ref: o.ref }];
+    },
+
+    // Receipts for the director (or the company key): newest first. Signed.
+    'offer-receipts': async (_q, body) => {
+      body = body || {};
+      const sigErr = await verifySignedOnce(body, 'offer-receipts', now());
+      if (sigErr) return [401, { error: sigErr }];
+      if (!store.listReceipts) return [501, { error: 'offers not available' }];
+      const key = String(body.identityKey).toLowerCase();
+      const alias = String(body.fields?.alias || '').toLowerCase();
+      const co = companyOf(alias);
+      const row = co && (await store.getAlias(alias));
+      const isCompany = !!row && String(row.identity_key).toLowerCase() === key;
+      if (!co || !(isCompany || co.directors.includes(key))) return [403, { error: 'Directors only' }];
+      const rows = await store.listReceipts(alias);
+      return [200, { receipts: rows.map((r) => r.record) }];
     },
 
     // ---- wallet-authenticated ------------------------------------------------
@@ -717,31 +1586,63 @@ function makeHandlers({
       if (bad && bad !== RESERVED_MSG) return [400, { error: bad }];
       if (f.ordAddress && !/^1[1-9A-HJ-NP-Za-km-z]{24,34}$/.test(String(f.ordAddress)))
         return [400, { error: 'Invalid ordAddress' }];
-      const sigErr = await verifySigned(body, 'register', now());
+      const sigErr = await verifySignedOnce(body, 'register', now());
       if (sigErr) return [401, { error: sigErr }];
       const identityKey = String(body.identityKey).toLowerCase();
+      const ordProof =
+        f.ordAddress && body.ordProof ? await checkOrdProof(identityKey, f.ordAddress, body.ordProof) : null;
+      if (ordProof === false) return [400, { error: 'Bad ordAddress proof' }];
       const taken = await store.getAlias(alias);
-      if (bad === RESERVED_MSG && !(taken && String(taken.identity_key).toLowerCase() === identityKey))
+      const designated = mayClaimReserved(alias, identityKey, reservedOwners);
+      // A display name that poses as bWalletX / bCorp is refused (bCorp's own names excepted).
+      if (f.name && !BRAND_KEYS.includes(identityKey) && brandInDisplayName(cleanDisplayName(f.name)))
+        return [400, { error: DISPLAY_NAME_MSG }];
+      if (bad === RESERVED_MSG && !designated && !(taken && String(taken.identity_key).toLowerCase() === identityKey))
         return [400, { error: bad }];
       // A verified name needs proof only to claim it; its owner can update the profile without signing in again.
       const ownsIt = taken && String(taken.identity_key).toLowerCase() === identityKey;
       if (SOCIAL_RE.test(alias) && !ownsIt) {
-        const refused = await socialCheck(alias, body.social, env);
+        const refused = await socialCheck(alias, body.social, env, identityKey);
         if (refused) return [403, { error: refused }];
       }
       if (taken && taken.identity_key !== identityKey) return [409, { error: 'That name is taken' }];
       // A name still forwarding (renamed < 90 days ago, or an extra name) belongs to its wallet.
       const fwd = taken ? null : await liveForward(alias);
       if (fwd && fwd.identity_key !== identityKey) return [409, { error: 'That name is taken' }];
+      // A name held for an X account (owner, 11 Nov 2026; lib/xHolds.js): only a wallet that proves that X account
+      // (by its numeric id: a verified X link on this key, a fresh X sign-in ticket, or, owner 3 Dec 2026, Continue
+      // with X on auth.bwalletx.com: its current link or the signed attestation in `xAttestation`) takes it, free.
+      // A name that reads as a held one (kurtt, kurtjr…) needs the same proof, at the normal price.
+      const gate = ownsIt ? null : await governingHold(alias);
+      if (gate) {
+        const proved = await xHolds.proveHold({
+          hold: gate.hold,
+          identityKey,
+          social: body.social,
+          xAttestation: body.xAttestation,
+          store,
+          env,
+          now: now(),
+        });
+        if (!proved.ok) return [403, { error: holdRefusal(gate, body), reason: 'x-hold' }];
+      }
+      const xHold = gate && !gate.near ? gate.hold : null;
       // Verified social names sit beside the plain name (one of each kind per wallet): b0asex.x is
       // added, boase stays. A plain name still renames, keeping the inbox.
-      const kind = SOCIAL_RE.test(alias) ? (alias.endsWith('.x') ? 'x' : 'gmail') : 'plain';
+      const kind = SOCIAL_RE.test(alias) ? suffixOf(alias) : 'plain';
       // One identity per wallet (owner, 4 Oct 2026): a verified X / Google name always wins, so a
       // wallet that has one can't also take a plain name. Plain-name identities are separate accounts.
       // Owner, 9 Oct 2026 (handle rule): users choose their handle. A wallet with a verified .x / .gmail
       // name may take ONE plain handle of its choosing (it becomes the main name); the social name keeps
       // receiving. New .gmail names are no longer issued (they published the address); existing ones work.
-      if (kind === 'gmail' && !ownsIt) return [403, { error: 'Choose a handle instead of your email name.' }];
+      // Owner, 28 Oct 2026 (provable names): `name.gmail` is issued again. Onboarding says on screen that it shows
+      // the Gmail address; the user chooses it over a plain name.
+      // A LinkedIn account claims one `.linkedin` name; its signed ID token becomes the name's proof below.
+      let liProof = null;
+      if (kind === 'linkedin' && !ownsIt) {
+        liProof = await linkedinBinding(alias, identityKey, body.social);
+        if (liProof.error) return [liProof.status || 403, { error: liProof.error }];
+      }
       const mine =
         kind === 'plain' ? await store.getAliasByKey(identityKey) : await store.getAliasByKeyKind?.(identityKey, kind);
       // A new plain name for this wallet (first claim or rename; not a profile update of its own name).
@@ -766,64 +1667,110 @@ function makeHandlers({
           if ((await store.countIpClaims(ipHash, since)) >= max)
             return [429, { error: 'Too many new names from this network today. Try again tomorrow.' }];
         }
-        const address = nameFee.feeAddress(env);
-        if (address) {
-          const txid = String(f.feeTxid || '').toLowerCase();
-          const chk = await nameFee.checkFeeTx({
-            txid,
-            txHex: body.feeTx,
-            address,
-            c: feeChain,
-            broadcast,
-            parse: parseIncoming,
-          });
-          if (!chk.ok) return [402, { error: chk.error, nameFee: { address, usd: nameFee.FEE_USD } }];
-          if (
-            store.useFeeTx &&
-            !(await store.useFeeTx({ txid, identity_key: identityKey, alias, satoshis: chk.satoshis }))
-          )
-            return [409, { error: 'That payment already paid for a name' }];
-          fee = txid;
+        if (store.countKeyClaims) {
+          const max = Number(env.PAYMAIL_NAMES_PER_KEY_DAY) || NAME_KEY_DAILY;
+          const since = new Date(now() - 86_400_000).toISOString();
+          if ((await store.countKeyClaims(identityKey, since)) >= max)
+            return [429, { error: `This wallet has taken ${max} new names today. Try again tomorrow.` }];
         }
+        // Short names cost money (owner, 27 Oct 2026), first claim or rename alike; 5+ characters are free.
+        const paid = await payForName({
+          alias,
+          key: identityKey,
+          body,
+          kind: isRename ? 'rename' : 'claim',
+          free: !!xHold,
+        });
+        if (paid.error) return paid.error;
+        fee = paid.fee;
       }
-      if (mine && mine.alias !== alias && (mine.kind ?? 'plain') === kind) {
-        await store.renameAlias(mine.alias, alias);
-        // The old name keeps receiving for 90 days, then is released.
-        if (store.putForward) {
-          if (fwd) await store.deleteForward(alias);
-          await store.retargetForwards?.(mine.alias, alias);
-          await store.putForward({
-            from_alias: mine.alias,
-            to_alias: alias,
-            identity_key: identityKey,
-            expires_at: new Date(now() + FORWARD_MS).toISOString(),
-          });
+      // From here a paid fee is recorded: any failure before the name is written puts the payment back (it can only
+      // ever pay for this alias + this wallet, so releasing it is safe).
+      let row;
+      let written = false; // the name write itself committed (a later error must not put the fee back)
+      let hold = null;
+      let holdFrom = null;
+      try {
+        const profile = {
+          ord_address: f.ordAddress || null,
+          // Keep what's there when an update leaves a field out.
+          // A display name is never blank (owner, 15 Oct 2026): what they typed, else the wallet's
+          // current name (every name on one key shares it), else the alias as typed ("mike" → "Mike").
+          display_name:
+            cleanDisplayName(f.name) ||
+            cleanDisplayName(ownsIt ? taken.display_name : '') ||
+            cleanDisplayName((await store.getAliasByKey(identityKey))?.display_name) ||
+            defaultDisplayName(alias),
+          avatar: String(f.avatar || '').slice(0, 512) || (ownsIt ? taken.avatar : null) || null,
+        };
+        // b-Aware #F-237: everything above is a READ, and other requests run in between (rate limits, the fee
+        // check's chain lookups). So the write itself decides: never an upsert that could land on a row another
+        // wallet wrote meanwhile.
+        //  - their own name: a PATCH filtered by alias AND this identity key (0 rows: it isn't theirs any more);
+        //  - a rename: the old name's hold (a forward) is written FIRST, never over an existing one, then the row is
+        //    renamed (filtered by this key), so the old name always answers (row, then forward) and is never free to
+        //    claim; a failed rename removes only a hold this request made while the old row is still this wallet's;
+        //  - a new name: a plain INSERT; a clash on the alias primary key means someone just took it.
+        if (ownsIt) {
+          row = await store.updateOwnAlias(alias, identityKey, profile);
+          if (!row) return [409, { error: 'That name is no longer on this wallet' }];
+        } else if (mine && mine.alias !== alias && (mine.kind ?? 'plain') === kind) {
+          // The old name keeps receiving for 90 days, then is released. A name that is now reserved
+          // (anti-impersonation, 28 Oct 2026) gets no forward: it stops resolving at once (only its designated
+          // owner may claim a reserved name, so there is no window). Old forwards stay.
+          const holdOld = !!store.holdForward && !reservedBase(mine.alias);
+          holdFrom = mine.alias;
+          hold = holdOld ? await holdName(mine.alias, alias, identityKey) : null;
+          if (holdOld && !hold) {
+            await releaseNameFee(fee);
+            return [409, { error: 'Your old name is busy. Try again in a moment.' }];
+          }
+          const renamed = await store.renameAlias(mine.alias, alias, identityKey);
+          if (renamed !== 'ok') {
+            const h0 = hold;
+            hold = null;
+            await dropHold(h0, mine.alias, alias, identityKey);
+            if (renamed === 'taken') return [409, await releaseNameFee(fee)];
+            await releaseNameFee(fee);
+            return [409, { error: 'Your name changed on another device. Reload and try again.' }];
+          }
+          written = true;
+          // This request won: the old name's hold points at this new name, whoever created it.
+          if (holdOld) await store.repointOwnForward(mine.alias, identityKey, alias);
+          // A name taken fresh carries no signed binding of another wallet (darkasep112).
+          await store.deleteForeignBindings?.(alias, identityKey);
+          if (store.putForward) {
+            if (fwd) await store.deleteForward(alias);
+            await store.retargetForwards?.(mine.alias, alias);
+          }
+          row = await store.updateOwnAlias(alias, identityKey, profile);
+          if (!row) return [409, { error: 'That name is no longer on this wallet' }];
+        } else {
+          row = await store.insertAlias({ kind, alias, identity_key: identityKey, ...profile });
+          if (!row) return [409, await releaseNameFee(fee)];
+          written = true;
+          // A name taken fresh carries no signed binding of another wallet (darkasep112).
+          await store.deleteForeignBindings?.(alias, identityKey);
+          // A held name of this wallet's own (renamed / removed < 90 days ago) is a live row again.
+          if (fwd) await store.deleteForward?.(alias);
         }
+      } catch (e) {
+        // Only while nothing was written: once the name is theirs, the fee paid for it.
+        if (!written) {
+          if (hold) await dropHold(hold, holdFrom, alias, identityKey).catch(() => {});
+          if (fee) await releaseNameFee(fee);
+        }
+        throw e;
       }
-      const row = await store.upsertAlias({
-        kind,
-        alias,
-        identity_key: identityKey,
-        ord_address: f.ordAddress || null,
-        // Keep what's there when an update leaves a field out.
-        // A display name is never blank (owner, 15 Oct 2026): what they typed, else the wallet's
-        // current name (every name on one key shares it), else the alias as typed ("mike" → "Mike").
-        display_name:
-          cleanDisplayName(f.name) ||
-          cleanDisplayName(ownsIt ? taken.display_name : '') ||
-          cleanDisplayName((await store.getAliasByKey(identityKey))?.display_name) ||
-          defaultDisplayName(alias),
-        avatar: String(f.avatar || '').slice(0, 512) || (ownsIt ? taken.avatar : null) || null,
-      });
+      // Before migrations/20261024_paymail_ord_proof.sql runs there is no column: the name still registers, unproven.
+      if (ordProof && store.setOrdProof) await store.setOrdProof(alias, identityKey, ordProof).catch(() => {});
       // A name they typed is the wallet's name on every one of its paymails.
       if (cleanDisplayName(f.name) && store.setDisplayNameByKey)
         await store.setDisplayNameByKey(identityKey, row.display_name);
       if (newName) {
         // Legacy .gmail names published the owner's email: once the wallet has a plain name, the
         // .gmail one forwards to it for 90 days, then is released (migrations/20261010_retire_gmail_names.sql).
-        const gmail = await store.getAliasByKeyKind?.(identityKey, 'gmail');
-        if (gmail && store.retireToForward)
-          await store.retireToForward(gmail.alias, alias, identityKey, new Date(now() + FORWARD_MS).toISOString());
+        // Owner, 28 Oct 2026: a .gmail name may again be the account's own name, so it is no longer retired here.
         await store.recordNameEvent?.({
           identity_key: identityKey,
           alias,
@@ -831,16 +1778,20 @@ function makeHandlers({
           ip_hash: ipHash,
         });
       }
-      return [200, { paymail: handleOf(row.alias), pubkey: identityKey, ...(fee ? { feeTxid: fee } : {}) }];
+      if (liProof && liProof.proof) await storeProof(liProof.proof, liProof.kid, body.signature, liProof.live);
+      await markHeldClaimed(xHold, alias, identityKey);
+      return [200, { paymail: handleOf(row.alias), pubkey: identityKey }];
     },
 
     // Settings › Identity › Your name: one display name per wallet, written to every name on the key.
     'set-name': async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'set-name', now());
+      const sigErr = await verifySignedOnce(body || {}, 'set-name', now());
       if (sigErr) return [401, { error: sigErr }];
       const key = String(body.identityKey).toLowerCase();
       const row = await store.getAliasByKey(key);
       if (!row) return [404, { error: 'Claim a name first' }];
+      if (!BRAND_KEYS.includes(key) && brandInDisplayName(cleanDisplayName(body.fields?.name)))
+        return [400, { error: DISPLAY_NAME_MSG }];
       const name = cleanDisplayName(body.fields?.name) || defaultDisplayName(row.alias);
       await store.setDisplayNameByKey(key, name);
       return [200, { name }];
@@ -853,6 +1804,121 @@ function makeHandlers({
       for (const k of kinds)
         for (const r of store.listSocial ? await store.listSocial(k) : []) rows.push({ ...r, kind: k });
       return [200, { accounts: rows.map((r) => ({ alias: r.alias, name: r.display_name || null, kind: r.kind })) }];
+    },
+
+    // Same rules as register: what the claim screen shows. `key` (optional) is the asking wallet.
+    // Same rules as register, plus the price (owner, 27 Oct 2026) for the claim screen and bwalletx.com/names.
+    // status: free | priced | mine | taken | reserved | held (for The Bitcoin Corporation) | invalid.
+    // priceUsd: 0 for free, the USD price for priced, null when it can't be had.
+    available: async (q) => {
+      const alias = String(q.alias || '').toLowerCase();
+      const key = String(q.key || '').toLowerCase();
+      const out = (status, priceUsd, rest) => [200, { alias, ...rest, status, priceUsd }];
+      const bad = validAlias(alias);
+      const taken = aliasOk(alias) ? await store.getAlias(alias) : null;
+      const mine = !!taken && String(taken.identity_key).toLowerCase() === key;
+      if (mine) return out('mine', 0, { available: true, reason: 'mine' });
+      if (bad === RESERVED_MSG) {
+        if (!(PUBKEY_RE.test(key) && mayClaimReserved(alias, key, reservedOwners))) {
+          const held = PREMIUM_BCORP.includes(alias);
+          return out(held ? 'held' : 'reserved', null, {
+            available: false,
+            reason: 'reserved',
+            message: held ? HELD_EXPLAIN : RESERVED_EXPLAIN,
+          });
+        }
+      } else if (bad) return out('invalid', null, { available: false, reason: 'invalid', message: bad });
+      if (taken) return out('taken', null, { available: false, reason: 'taken' });
+      // Held for an X account (lib/xHolds.js): free to the wallet whose key has that X account linked, reserved to
+      // everyone else. (A fresh X ticket can't ride on a GET; register still accepts one.)
+      const gate = await governingHold(alias);
+      if (gate) {
+        const xHandle = xHolds.publicHold(gate.hold.alias, gate.hold, now()).xHandle;
+        if (!(PUBKEY_RE.test(key) && (await xHolds.keyHoldsIt(gate.hold, key, store))))
+          return out('held-x', null, { available: false, reason: 'reserved', message: holdRefusal(gate), xHandle });
+        // The holder: the held name itself is free; a near variant costs what any name of its length costs.
+        if (!gate.near)
+          return out('free', 0, { available: true, reason: null, message: xHolds.holderMessage(gate.hold), xHandle });
+      }
+      // A live forward (rename / removed extra name) is taken to everyone but the key it belongs to. That key sees
+      // it as its own forward and may claim it back as a name (names-add / register drop the forward).
+      const fwd = await liveForward(alias);
+      if (fwd) {
+        if (!PUBKEY_RE.test(key) || String(fwd.identity_key).toLowerCase() !== key)
+          return out('taken', null, { available: false, reason: 'taken' });
+      }
+      // The designated owner of a reserved name claims it free; everyone else pays by length.
+      const usd =
+        nameFee.feeAddress(env) && !mayClaimReserved(alias, key, reservedOwners) ? nameFee.namePriceUsd(alias) : 0;
+      // Claiming your own forward back costs what names-add charges for it (the same price rule).
+      if (fwd)
+        return out('mine-forward', usd, {
+          available: true,
+          reason: 'forward',
+          message: `Yours (forwards to ${handleOf(fwd.to_alias)})`,
+        });
+      return out(usd ? 'priced' : 'free', usd, { available: true, reason: null });
+    },
+
+    // Read-only receipts for paid names, as CSV (owner's books). Server-to-server only: needs the
+    // PAYMAIL_ADMIN_SECRET env value in the x-admin-secret header; refused when the env var is unset.
+    'name-fees-export': async (q, _body, ctx = {}) => {
+      if (!adminOk(ctx.adminSecret, env)) return [401, { error: 'unauthorized' }];
+      if (!store.listNameFees) return [501, { error: 'export not available' }];
+      const rows = await store.listNameFees({ since: q.since || null });
+      return [200, nameFeesCsv(rows), { 'Content-Type': 'text/csv; charset=utf-8' }];
+    },
+
+    // Names held for an X account (owner, 11 Nov 2026; lib/xHolds.js). Public read for the claim page: the status and
+    // the @name it is held for, never the X user id or the claiming key.
+    'x-hold': async (q) => {
+      const alias = String(q.alias || '')
+        .trim()
+        .toLowerCase();
+      if (!ALIAS_RE.test(alias)) return [400, { error: 'invalid alias' }];
+      const hold = store.getXHold ? await store.getXHold(alias) : null;
+      const row = hold && !hold.released_at && !hold.claimed_at ? await store.getAlias(alias) : null;
+      // A registered name whose claimed-mark was lost: re-marked here when its key proves the hold.
+      if (row) await backfillClaimed(hold, row);
+      const out = xHolds.publicHold(alias, hold, now());
+      // Registered, but not (provably) by the holder: say taken, never "claimed".
+      if (row && !hold.claimed_at && out.status !== 'none') return [200, { ...out, status: 'taken', expiresAt: null }];
+      return [200, out];
+    },
+    // Admin only (x-admin-secret = PAYMAIL_ADMIN_SECRET): hold a FREE plain name for an X account by its numeric id.
+    // Body { alias, x_user_id, x_handle?, days? (default 90, 0 = no end), note?, near? (default true: near variants such
+    // as kurtt / kurtjr are held too; false for a common word), reserved_by? (operator label, e.g. 'rb') }. Never
+    // overwrites a hold or a name. scripts/reserve-x-name.mjs prints this call (and the SQL) for an X @name.
+    'x-hold-put': async (_q, body, ctx = {}) => {
+      if (!adminOk(ctx.adminSecret, env)) return [401, { error: 'unauthorized' }];
+      if (!store.insertXHold || !store.getXHold) return [501, { error: 'holds not available' }];
+      const { row, error } = xHolds.holdRow(body, { validAlias, now: now() });
+      if (error) return [400, { error }];
+      if (await store.getAlias(row.alias)) return [409, { error: 'That name is already registered' }];
+      if (await liveForward(row.alias)) return [409, { error: 'That name is still forwarding for its old owner' }];
+      const existing = await store.getXHold(row.alias);
+      if (existing)
+        return [409, { error: 'That name already has a hold', hold: xHolds.publicHold(row.alias, existing, now()) }];
+      let saved;
+      try {
+        saved = await store.insertXHold(row);
+      } catch (e) {
+        if (e && e.status === 409) return [409, { error: 'That name already has a hold' }];
+        throw e;
+      }
+      if (!saved) return [500, { error: 'server-error' }];
+      return [200, { ok: true, hold: { ...xHolds.publicHold(row.alias, saved, now()), xUserId: saved.x_user_id } }];
+    },
+    // Admin only: let an unclaimed hold go early. A claimed hold stays (the name is registered).
+    'x-hold-release': async (_q, body, ctx = {}) => {
+      if (!adminOk(ctx.adminSecret, env)) return [401, { error: 'unauthorized' }];
+      if (!store.releaseXHold) return [501, { error: 'holds not available' }];
+      const alias = String((body && body.alias) || '')
+        .trim()
+        .toLowerCase();
+      if (!ALIAS_RE.test(alias)) return [400, { error: 'invalid alias' }];
+      const row = await store.releaseXHold(alias, new Date(now()).toISOString());
+      return row ? [200, { ok: true, alias }] : [404, { error: 'No unclaimed hold for that name' }];
     },
 
     lookup: async (q) => {
@@ -873,7 +1939,7 @@ function makeHandlers({
     },
 
     inbox: async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'inbox', now());
+      const sigErr = await verifySignedOnce(body || {}, 'inbox', now());
       if (sigErr) return [401, { error: sigErr }];
       const rows = await store.listInbox(String(body.identityKey).toLowerCase());
       return [200, { senderIdentityKey: ANYONE_PUB, payments: rows.map(paymentOut) }];
@@ -882,7 +1948,7 @@ function makeHandlers({
     // Restore from seed (incident 14 Oct 2026): every payment ever received for this key, collected ones too,
     // so a new device can re-internalize receipts whose derivation lives only here. Read-only; no ack.
     history: async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'history', now());
+      const sigErr = await verifySignedOnce(body || {}, 'history', now());
       if (sigErr) return [401, { error: sigErr }];
       if (!store.listHistory) return [501, { error: 'history not available' }];
       const rows = await store.listHistory(String(body.identityKey).toLowerCase());
@@ -890,7 +1956,7 @@ function makeHandlers({
     },
 
     ack: async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'ack', now());
+      const sigErr = await verifySignedOnce(body || {}, 'ack', now());
       if (sigErr) return [401, { error: sigErr }];
       const key = String(body.identityKey).toLowerCase();
       const refs = String((body.fields && body.fields.references) || '')
@@ -914,12 +1980,12 @@ function makeHandlers({
     // Apps › Add app (owner, 5 Oct 2026): the wallet's own list, so a 12-word restore brings it back.
     // Signed by the identity key both ways; the list is private to that wallet.
     appsGet: async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'apps-get', now());
+      const sigErr = await verifySignedOnce(body || {}, 'apps-get', now());
       if (sigErr) return [401, { error: sigErr }];
       return [200, { apps: (await store.getApps?.(String(body.identityKey).toLowerCase())) ?? [] }];
     },
     appsPut: async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'apps-put', now());
+      const sigErr = await verifySignedOnce(body || {}, 'apps-put', now());
       if (sigErr) return [401, { error: sigErr }];
       let apps;
       try {
@@ -945,7 +2011,7 @@ function makeHandlers({
 
     // Unlink one of this wallet's names (Settings › Identity). The name becomes free for anyone.
     unlink: async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'unlink', now());
+      const sigErr = await verifySignedOnce(body || {}, 'unlink', now());
       if (sigErr) return [401, { error: sigErr }];
       const alias = String(body.fields?.alias || '').toLowerCase();
       const key = String(body.identityKey).toLowerCase();
@@ -957,7 +2023,21 @@ function makeHandlers({
           409,
           { error: 'A payment to this name is still arriving. Open the wallet to collect it, then try again.' },
         ];
-      await store.deleteAlias(alias);
+      // While the row is ours, any OTHER key's forward from this name is stale (a leftover from before a handover):
+      // dropped first, so the name really is free for anyone afterwards.
+      await store.deleteForeignForwards?.(alias, key);
+      // Filtered by this key throughout: a name that moved meanwhile is not deleted (#F-237 review).
+      const gone = await store.deleteAlias(alias, key);
+      if (gone === 'blocked')
+        return [
+          409,
+          { error: 'This name still has payment records from a previous owner. Ask support to release it.' },
+        ];
+      if (gone !== 'ok') return [409, { error: 'That name is not on this wallet any more' }];
+      // The name is free for anyone now: drop the binding this wallet signed so the next owner can bind it
+      // (darkasep112), and any forward it still held from that name.
+      await store.deleteBinding?.(alias, key);
+      await store.deleteOwnForward?.(alias, key);
       return [200, { unlinked: handleOf(alias) }];
     },
 
@@ -965,7 +2045,7 @@ function makeHandlers({
     // Needs migration STEP A (is_primary + partial unique index). Adding a second plain name also
     // needs STEP B (drop UNIQUE(identity_key, kind)); until then the insert clashes and is refused.
     'names-list': async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'names-list', now());
+      const sigErr = await verifySignedOnce(body || {}, 'names-list', now());
       if (sigErr) return [401, { error: sigErr }];
       const key = String(body.identityKey).toLowerCase();
       const main = await store.getAliasByKey(key);
@@ -988,7 +2068,7 @@ function makeHandlers({
       if (SOCIAL_RE.test(alias)) return [400, { error: 'Extra names are plain names (a-z, 0-9, - or _)' }];
       const bad = validAlias(alias);
       if (bad) return [400, { error: bad }];
-      const sigErr = await verifySigned(body, 'names-add', now());
+      const sigErr = await verifySignedOnce(body, 'names-add', now());
       if (sigErr) return [401, { error: sigErr }];
       const key = String(body.identityKey).toLowerCase();
       const main = await store.getAliasByKeyKind?.(key, 'plain');
@@ -997,6 +2077,21 @@ function makeHandlers({
       // A held name (renamed or removed < 90 days ago) is taken unless it is this wallet's own.
       const fwd = await liveForward(alias);
       if (fwd && fwd.identity_key !== key) return [409, { error: 'That name is taken' }];
+      // A name held for an X account (lib/xHolds.js): the same proof as register.
+      const gate = await governingHold(alias);
+      if (gate) {
+        const proved = await xHolds.proveHold({
+          hold: gate.hold,
+          identityKey: key,
+          social: body.social,
+          xAttestation: body.xAttestation,
+          store,
+          env,
+          now: now(),
+        });
+        if (!proved.ok) return [403, { error: holdRefusal(gate, body), reason: 'x-hold' }];
+      }
+      const xHold = gate && !gate.near ? gate.hold : null;
       const ipHash = hashIp(ctx.ip, env);
       if (ipHash && store.countIpClaims) {
         const max = Number(env.PAYMAIL_NAMES_PER_IP_DAY) || NAME_IP_DAILY;
@@ -1004,29 +2099,49 @@ function makeHandlers({
         if ((await store.countIpClaims(ipHash, since)) >= max)
           return [429, { error: 'Too many new names from this network today. Try again tomorrow.' }];
       }
+      if (store.countKeyClaims) {
+        const max = Number(env.PAYMAIL_NAMES_PER_KEY_DAY) || NAME_KEY_DAILY;
+        if ((await store.countKeyClaims(key, new Date(now() - 86_400_000).toISOString())) >= max)
+          return [429, { error: `This wallet has taken ${max} new names today. Try again tomorrow.` }];
+      }
       // Max 5 plain names per wallet (mirrors bit-sign's /me/handles max).
       const plain = (store.listByKey ? await store.listByKey(key) : []).filter((r) => (r.kind ?? 'plain') === 'plain');
       if (plain.length >= MAX_PLAIN_NAMES) return [409, { error: `A wallet can have up to ${MAX_PLAIN_NAMES} names` }];
-      // Paid once, on bit-sign (owner, 15 Oct 2026: 1p per extra name through its 402 flow). Here we only
-      // accept a name bit-sign says this same identity key owns. Fails closed when bit-sign can't answer.
-      const owner = await handleOwner(alias, key).catch(() => undefined);
-      if (!owner) return [503, { error: "Couldn't check your bChatX names. Try again in a minute." }];
-      if (!owner.matches || !owner.active) return [402, { error: 'Add (and pay for) the name in bChatX first' }];
-      let row;
+      // Priced by the name (owner, 27 Oct 2026): 5+ characters free, shorter ones paid and receipted.
+      const paid = await payForName({ alias, key, body, kind: 'extra', free: !!xHold });
+      if (paid.error) return paid.error;
+      let written = false; // the name row committed: from then on the fee paid for it
       try {
-        row = await store.insertExtraAlias({ alias, identity_key: key });
+        let row;
+        try {
+          row = await store.insertExtraAlias({ alias, identity_key: key });
+        } catch (e) {
+          // A plain INSERT: a clash means the name was just taken (or a pre-STEP B per-key index). Not consumed.
+          if (/supabase 409/.test(String(e && e.message))) {
+            const out = await releaseNameFee(paid.fee);
+            return [409, paid.fee ? out : { error: 'Could not add that name yet' }];
+          }
+          throw e;
+        }
+        if (!row) {
+          if (paid.fee) await releaseNameFee(paid.fee);
+          return [500, { error: 'server-error' }];
+        }
+        written = true;
+        // A name taken fresh carries no signed binding of another wallet (darkasep112).
+        await store.deleteForeignBindings?.(alias, key);
+        if (fwd) await store.deleteForward?.(alias);
+        await store.recordNameEvent?.({ identity_key: key, alias, kind: 'claim', ip_hash: ipHash });
       } catch (e) {
-        if (/supabase 409/.test(String(e && e.message))) return [409, { error: 'Could not add that name yet' }];
+        if (!written && paid.fee) await releaseNameFee(paid.fee);
         throw e;
       }
-      if (!row) return [500, { error: 'server-error' }];
-      if (fwd) await store.deleteForward?.(alias);
-      await store.recordNameEvent?.({ identity_key: key, alias, kind: 'claim', ip_hash: ipHash });
+      await markHeldClaimed(xHold, alias, key);
       return [200, { added: handleOf(alias) }];
     },
 
     'names-primary': async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'names-primary', now());
+      const sigErr = await verifySignedOnce(body || {}, 'names-primary', now());
       if (sigErr) return [401, { error: sigErr }];
       const alias = String(body.fields?.alias || '').toLowerCase();
       const key = String(body.identityKey).toLowerCase();
@@ -1043,7 +2158,7 @@ function makeHandlers({
     // name forwards to the main name for 90 days (the rename hold), and the row is renamed to an
     // rm-… tombstone so its payment history stays with the wallet.
     'names-remove': async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'names-remove', now());
+      const sigErr = await verifySignedOnce(body || {}, 'names-remove', now());
       if (sigErr) return [401, { error: sigErr }];
       const alias = String(body.fields?.alias || '').toLowerCase();
       const key = String(body.identityKey).toLowerCase();
@@ -1052,25 +2167,28 @@ function makeHandlers({
         return [404, { error: 'That name is not on this wallet' }];
       const main = await store.getAliasByKeyKind?.(key, 'plain');
       if (!main || main.alias === alias) return [409, { error: 'Make another name main first' }];
-      // Forward first, so there is no moment when the name answers nothing.
+      // Forward first, so there is no moment when the name answers nothing (and never over another request's hold).
       await store.retargetForwards?.(alias, main.alias);
-      await store.putForward({
-        from_alias: alias,
-        to_alias: main.alias,
-        identity_key: key,
-        expires_at: new Date(now() + FORWARD_MS).toISOString(),
-      });
-      await store.renameAlias(alias, `rm-${Utils.toHex(Random(14))}`);
+      const hold = await holdName(alias, main.alias, key);
+      if (!hold) return [409, { error: 'That name is busy. Try again in a moment.' }];
+      const renamed = await store.renameAlias(alias, `rm-${Utils.toHex(Random(14))}`, key);
+      if (renamed !== 'ok') {
+        await dropHold(hold, alias, main.alias, key);
+        return [409, { error: 'That name changed on another device. Reload and try again.' }];
+      }
+      await store.repointOwnForward(alias, key, main.alias);
       return [200, { removed: handleOf(alias), forwardsTo: handleOf(main.alias) }];
     },
 
     delete: async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'delete', now());
+      const sigErr = await verifySignedOnce(body || {}, 'delete', now());
       if (sigErr) return [401, { error: sigErr }];
       if (!body.fields || body.fields.confirm !== 'DELETE') return [400, { error: 'confirm must be DELETE' }];
       const key = String(body.identityKey).toLowerCase();
       const row = await store.getAliasByKey(key);
       const removed = await store.deleteByKey(key);
+      // Its names are free now: drop the bindings this key signed (b-Aware 25 Oct 2026, darkasep112).
+      await store.deleteBindingsByKey?.(key);
       await store.deleteBphone?.(key);
       return [200, { deleted: true, alias: row ? row.alias : null, ...removed }];
     },
@@ -1086,7 +2204,7 @@ function makeHandlers({
       return [200, { key, profile: row.profile, ...(await nameOf(key)) }];
     },
     'bphone-put': async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'bphone-put', now());
+      const sigErr = await verifySignedOnce(body || {}, 'bphone-put', now());
       if (sigErr) return [401, { error: sigErr }];
       let raw;
       try {
@@ -1113,7 +2231,7 @@ function makeHandlers({
     },
     // Ask for a call at a time (the callee's listing must take bookings).
     'bphone-book': async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'bphone-book', now());
+      const sigErr = await verifySignedOnce(body || {}, 'bphone-book', now());
       if (sigErr) return [401, { error: sigErr }];
       const f = body.fields || {};
       const callee = String(f.calleeKey || '').toLowerCase();
@@ -1149,7 +2267,7 @@ function makeHandlers({
     },
     // Every booking this identity is part of, soonest first.
     'bphone-bookings': async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'bphone-bookings', now());
+      const sigErr = await verifySignedOnce(body || {}, 'bphone-bookings', now());
       if (sigErr) return [401, { error: sigErr }];
       const key = String(body.identityKey).toLowerCase();
       const rows = await store.listBookings(key);
@@ -1157,7 +2275,7 @@ function makeHandlers({
     },
     // Callee: confirm / decline / cancel. Caller: cancel. Nothing else moves.
     'bphone-book-act': async (_q, body) => {
-      const sigErr = await verifySigned(body || {}, 'bphone-book-act', now());
+      const sigErr = await verifySignedOnce(body || {}, 'bphone-book-act', now());
       if (sigErr) return [401, { error: sigErr }];
       const f = body.fields || {};
       const key = String(body.identityKey).toLowerCase();
@@ -1216,6 +2334,8 @@ const bookingOut = (r) => ({
 });
 
 module.exports = {
+  BRAND_KEYS,
+  P2P_HOURLY_LIMITS,
   FORWARD_MS,
   CHANGE_COOLDOWN_MS,
   hashIp,
@@ -1229,12 +2349,17 @@ module.exports = {
   parseHandle,
   parseHandleParts,
   validAlias,
+  RESERVED_OWNERS,
+  NAME_FEES_COLUMNS,
+  nameFeesCsv,
+  adminOk,
   TOMB_RE,
   MAX_PLAIN_NAMES,
   bitsignHandleOwner,
   dotRefusal,
   SYSTEM_TLDS,
   signedMessage,
+  makeReplayGuard,
   verifySigned,
   deriveDestination,
   parseIncoming,

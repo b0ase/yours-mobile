@@ -15,11 +15,23 @@ function supabaseStore(env = process.env, f = fetch) {
   const q = encodeURIComponent;
   const req = async (path, init = {}) => {
     const r = await f(`${url}/rest/v1/${path}`, { ...init, headers: h(init.headers) });
-    if (!r.ok) throw new Error(`supabase ${r.status}`);
+    if (!r.ok) {
+      // status + PostgREST's error body (code / message / details), so a caller can tell a unique-key clash
+      // (409, 23505) from other failures. The body names the constraint, never data from the service key.
+      const e = new Error(`supabase ${r.status}`);
+      e.status = r.status;
+      e.body = String((await r.text().catch(() => '')) || '').slice(0, 500);
+      throw e;
+    }
     const t = await r.text();
     return t ? JSON.parse(t) : null;
   };
+  // A 409 from PostgREST on bwallet_paymail_aliases whose clash is the alias primary key (the name itself).
+  const aliasTaken = (e) =>
+    e && e.status === 409 && /bwallet_paymail_aliases_pkey|Key \(alias\)/i.test(String(e.body || ''));
   const one = async (path) => (await req(path))?.[0] ?? null;
+  // PostgREST's answer for a table it doesn't have (the x-holds migration not run yet), by its error code only.
+  const holdsTableMissing = (e) => !!e && /"code"\s*:\s*"(PGRST205|42P01)"/.test(String(e.body || ''));
   return {
     getAlias: (alias) => one(`bwallet_paymail_aliases?alias=eq.${q(alias)}&limit=1`),
     // A wallet's plain name first; a verified social name (kind x / gmail) only if it has no plain one.
@@ -66,21 +78,67 @@ function supabaseStore(env = process.env, f = fetch) {
     // Verified social names (alias ends .x / .gmail), for the bWalletX Market "X Accounts" filter.
     listSocial: async (suffix) =>
       (await req(`bwallet_paymail_aliases?kind=eq.${q(suffix)}&select=alias,display_name&limit=5000`)) || [],
-    upsertAlias: async (row) =>
-      (
-        await req('bwallet_paymail_aliases?on_conflict=alias', {
-          method: 'POST',
-          headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-          // kind: 'plain' | 'x' | 'gmail' (migrations/20261004_bwallet_paymail_social_names.sql)
-          body: JSON.stringify({ ...row, updated_at: new Date().toISOString() }),
-        })
-      )[0],
-    renameAlias: (from, to) =>
-      req(`bwallet_paymail_aliases?alias=eq.${q(from)}`, {
+    // b-Aware #F-237: names are NEVER written with an upsert (on_conflict + merge-duplicates). An upsert that
+    // landed on a row another wallet had just inserted silently re-pointed that name's identity_key.
+    //
+    // A NEW name: a plain INSERT. Resolves the row, or null when the name (alias primary key) is already taken.
+    // Any other unique clash (one primary per key + kind) throws with status 409.
+    insertAlias: async (row) => {
+      try {
+        return (
+          (
+            await req('bwallet_paymail_aliases', {
+              method: 'POST',
+              headers: { Prefer: 'return=representation' },
+              // kind: 'plain' | 'x' | 'gmail' (migrations/20261004_bwallet_paymail_social_names.sql)
+              body: JSON.stringify({ ...row, updated_at: new Date().toISOString() }),
+            })
+          )?.[0] ?? null
+        );
+      } catch (e) {
+        if (aliasTaken(e)) return null;
+        throw e;
+      }
+    },
+    // The owner's own profile update. Only a row that still points at `key` is touched (alias AND identity_key in
+    // the filter), and identity_key / alias / kind are never in the patch. Resolves the row, or null for 0 rows
+    // (the name is not, or no longer, this wallet's).
+    updateOwnAlias: async (alias, key, patch) => {
+      const { ord_address, display_name, avatar } = patch || {};
+      return (
+        (
+          await req(`bwallet_paymail_aliases?alias=eq.${q(alias)}&identity_key=eq.${q(key)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({ ord_address, display_name, avatar, updated_at: new Date().toISOString() }),
+          })
+        )?.[0] ?? null
+      );
+    },
+    // migrations/20261024_paymail_ord_proof.sql: the owner's signature over their ordinal address.
+    // Only on a row that still points at `key` (the wallet that signed the proof).
+    setOrdProof: (alias, key, proof) =>
+      req(`bwallet_paymail_aliases?alias=eq.${q(alias)}&identity_key=eq.${q(key)}`, {
         method: 'PATCH',
         headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ alias: to, updated_at: new Date().toISOString() }),
+        body: JSON.stringify({ ord_proof: proof }),
       }),
+    // Rename one of `key`'s names (payments follow: FK on update cascade). 'ok', 'taken' when `to` is already a
+    // name (alias primary key clash), or 'gone' when `from` no longer points at `key` (0 rows).
+    renameAlias: async (from, to, key) => {
+      if (!key) throw new Error('renameAlias needs the owner key');
+      try {
+        const rows = await req(`bwallet_paymail_aliases?alias=eq.${q(from)}&identity_key=eq.${q(key)}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({ alias: to, updated_at: new Date().toISOString() }),
+        });
+        return rows && rows.length ? 'ok' : 'gone';
+      } catch (e) {
+        if (aliasTaken(e)) return 'taken';
+        throw e;
+      }
+    },
     // Name forwards (migrations/20261009_bwallet_paymail_forwards.sql): old/extra name -> main name.
     getForward: (from) => one(`bwallet_paymail_forwards?from_alias=eq.${q(from)}&limit=1`),
     putForward: (row) =>
@@ -134,6 +192,13 @@ function supabaseStore(env = process.env, f = fetch) {
           `bwallet_paymail_name_events?ip_hash=eq.${q(ipHash)}&created_at=gte.${q(since)}&select=id&limit=1000`,
         )) ?? []
       ).length,
+    // New names (claim or rename) by one wallet since a time: the per-key daily cap (owner, 28 Oct 2026).
+    countKeyClaims: async (identityKey, since) =>
+      (
+        (await req(
+          `bwallet_paymail_name_events?identity_key=eq.${q(identityKey)}&created_at=gte.${q(since)}&select=id&limit=1000`,
+        )) ?? []
+      ).length,
     // Link your accounts (migrations/20261018_social_links.sql): wallet-signed, provider-proved links.
     putSocialLink: (row) =>
       req('bwallet_social_links?on_conflict=provider,account', {
@@ -145,8 +210,105 @@ function supabaseStore(env = process.env, f = fetch) {
       (await req(
         `bwallet_social_links?identity_key=eq.${q(key)}&select=provider,account,handle,identity_key,signature,signed_at&order=created_at.asc&limit=20`,
       )) ?? [],
+    // Names held for an X account (migrations/20261111_paymail_x_holds.sql). Before the migration runs the table is
+    // missing: reads answer null (no hold), so names follow the normal rules; the admin write fails loudly.
+    // Only PostgREST's "no such table" (PGRST205 / 42P01) means "no holds yet"; any other failure, a bare 404
+    // included, throws so register / names-add fail closed (security review, 11 Nov 2026).
+    getXHold: async (alias) => {
+      try {
+        return await one(`bwallet_paymail_x_holds?alias=eq.${q(alias)}&limit=1`);
+      } catch (e) {
+        if (holdsTableMissing(e)) return null;
+        throw e;
+      }
+    },
+    // Every hold not released (the near-variant check reads them all; the table is a handful of rows).
+    listXHolds: async () => {
+      try {
+        return (await req('bwallet_paymail_x_holds?released_at=is.null&select=*&limit=1000')) ?? [];
+      } catch (e) {
+        if (holdsTableMissing(e)) return [];
+        throw e;
+      }
+    },
+    // The current Continue with X link for an X id (site/migrations-proposed/20261202_x_links.sql, lib/xFront.js):
+    // { x_id, identity_key } or null. No table yet = no link (the other proofs still work); other errors throw and
+    // lib/xHolds.js treats them as "no proof".
+    getXLink: async (xId) => {
+      try {
+        return await one(`bwallet_x_links?x_id=eq.${q(xId)}&select=x_id,identity_key&limit=1`);
+      } catch (e) {
+        if (holdsTableMissing(e)) return null;
+        throw e;
+      }
+    },
+    // A new hold only: a plain INSERT (an existing hold for the alias is a 409, never overwritten here).
+    insertXHold: async (row) =>
+      (
+        await req('bwallet_paymail_x_holds', {
+          method: 'POST',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify(row),
+        })
+      )?.[0] ?? null,
+    releaseXHold: async (alias, at) =>
+      (
+        await req(`bwallet_paymail_x_holds?alias=eq.${q(alias)}&released_at=is.null&claimed_at=is.null`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({ released_at: at }),
+        })
+      )?.[0] ?? null,
+    // The first claim under a hold is recorded once: only an unclaimed row is updated.
+    markXHoldClaimed: (alias, key, at) =>
+      req(`bwallet_paymail_x_holds?alias=eq.${q(alias)}&claimed_at=is.null`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ claimed_at: at, claimed_key: key }),
+      }),
     // Signed name bindings + the public append-only log (migrations/20261017_name_bindings.sql).
+    // Company offers (migrations/20261024_company_offers.sql). A receipt is insert-only: no code path updates it.
+    getOffer: (ref) => one(`company_offers?ref=eq.${q(ref)}&limit=1`),
+    putOffer: (row) =>
+      req('company_offers?on_conflict=ref', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(row),
+      }),
+    getReceipt: (txid) => one(`subscription_receipts?txid=eq.${q(txid)}&limit=1`),
+    insertReceipt: (row) =>
+      req('subscription_receipts', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify(row),
+      }),
+    listReceipts: async (alias) =>
+      (await req(`subscription_receipts?alias=eq.${q(alias)}&select=record&order=created_at.desc&limit=200`)) || [],
     getBinding: (alias) => one(`bwallet_name_bindings?alias=eq.${q(alias)}&limit=1`),
+    // A released name (unlink / delete wallet) keeps no signed binding, or its next owner could never bind it
+    // (b-Aware 25 Oct 2026, darkasep112: bind answered 409 "signed by another wallet" forever).
+    // A name just taken fresh (INSERT / rename into it) by `key`: any binding another key signed for it is stale and
+    // would stop the new owner binding it (darkasep112). Only rows of OTHER keys are removed.
+    deleteForeignBindings: (alias, key) => {
+      if (!key) throw new Error('deleteForeignBindings needs the new owner key');
+      return req(`bwallet_name_bindings?alias=eq.${q(alias)}&identity_key=neq.${q(key)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' },
+      });
+    },
+    // Only the binding `key` signed (unlink of one of its names).
+    deleteBinding: (alias, key) => {
+      if (!key) throw new Error('deleteBinding needs the owner key');
+      return req(`bwallet_name_bindings?alias=eq.${q(alias)}&identity_key=eq.${q(key)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' },
+      });
+    },
+    deleteBindingsByKey: (k) =>
+      req(`bwallet_name_bindings?identity_key=eq.${q(k)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' },
+      }),
     putBinding: (row) =>
       req('bwallet_name_bindings', {
         method: 'POST',
@@ -159,6 +321,33 @@ function supabaseStore(env = process.env, f = fetch) {
       (await req(
         `bwallet_name_log?${alias ? `alias=eq.${q(alias)}&` : ''}select=id,alias,identity_key,prev_identity_key,action,actor,seq,signature,note,prev_hash,entry_hash,created_at&order=id.desc&limit=${limit}`,
       )) ?? [],
+    // Provable names (migrations/20261028_name_proofs.sql).
+    // Name tokens: our own record of a token's mint outpoint (migrations/20261028_name_token_locations.sql).
+    nameTokenOrigin: (name) => one(`name_token_origins?name=eq.${q(name)}&select=name,kind,origin&limit=1`),
+    putNameTokenOrigin: (row) =>
+      req('name_token_origins', {
+        method: 'POST',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify(row),
+      }),
+    getProof: (alias) =>
+      one(
+        `bwallet_name_proofs?alias=eq.${q(alias)}&select=alias,provider,sub,identity_key,id_token,created_at&limit=1`,
+      ),
+    // One `.linkedin` name per LinkedIn account: the proof already bound to this provider account, if any.
+    getProofBySub: (provider, sub) =>
+      one(`bwallet_name_proofs?provider=eq.${q(provider)}&sub=eq.${q(sub)}&select=alias,provider,sub&limit=1`),
+    putProof: (row) =>
+      req('bwallet_name_proofs', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(row),
+      }),
+    // Archived provider keys: name-log entries with action 'jwks' under alias 'jwks:<provider>', oldest first.
+    providerKeys: async (jwksAlias) =>
+      (await req(
+        `bwallet_name_log?alias=eq.${q(jwksAlias)}&action=eq.jwks&select=note,created_at&order=id.asc&limit=1000`,
+      )) ?? [],
     // Two-party handovers (migrations/20261017_name_handovers.sql).
     getHandover: (alias) => one(`bwallet_name_handovers?alias=eq.${q(alias)}&limit=1`),
     putHandover: (row) =>
@@ -167,26 +356,125 @@ function supabaseStore(env = process.env, f = fetch) {
         headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
         body: JSON.stringify(row),
       }),
-    deleteHandover: (alias) =>
-      req(`bwallet_name_handovers?alias=eq.${q(alias)}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }),
+    // A handover is consumed atomically: one DELETE filtered by everything the caller signed for; whoever gets the
+    // row (accept or cancel) wins, the other sees nothing. Resolves the row, or null.
+    claimHandover: async (alias, toKey, seq) =>
+      (
+        await req(`bwallet_name_handovers?alias=eq.${q(alias)}&to_key=eq.${q(toKey)}&seq=eq.${Number(seq)}`, {
+          method: 'DELETE',
+          headers: { Prefer: 'return=representation' },
+        })
+      )?.[0] ?? null,
+    // A claimed handover whose move then FAILED (an error, not a refusal) is put back, never over a newer release.
+    restoreHandover: (row) =>
+      req('bwallet_name_handovers?on_conflict=alias', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+        body: JSON.stringify({
+          alias: row.alias,
+          from_key: row.from_key,
+          to_key: row.to_key,
+          seq: row.seq,
+          release_sig: row.release_sig,
+          release_ts: row.release_ts,
+        }),
+      }),
+    cancelHandover: async (alias, fromKey) =>
+      (
+        await req(`bwallet_name_handovers?alias=eq.${q(alias)}&from_key=eq.${q(fromKey)}`, {
+          method: 'DELETE',
+          headers: { Prefer: 'return=representation' },
+        })
+      )?.[0] ?? null,
     handoversFor: async (key) =>
       (await req(`bwallet_name_handovers?to_key=eq.${q(key)}&select=alias,from_key,to_key,seq,created_at`)) ?? [],
-    /** Point a name at a new key (the trigger logs it). Main name only if the new key has no main plain name. */
-    moveAlias: async (alias, key) => {
-      const hasMain = await one(
-        `bwallet_paymail_aliases?identity_key=eq.${q(key)}&kind=eq.plain&is_primary=eq.true&select=alias&limit=1`,
-      );
-      await req(`bwallet_paymail_aliases?alias=eq.${q(alias)}`, {
-        method: 'PATCH',
+    // The hold on a name being renamed away (#F-237): written BEFORE the rename, never over an existing forward
+    // (ignore-duplicates). Resolves true only when THIS call created it.
+    holdForward: async (row) =>
+      (
+        (await req('bwallet_paymail_forwards?on_conflict=from_alias', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=ignore-duplicates,return=representation' },
+          body: JSON.stringify(row),
+        })) ?? []
+      ).length > 0,
+    // Point `key`'s own forward from `from` at `to` (and, if given, a new expiry). `onlyIfTo`: only while it still
+    // points there. Resolves true when a row changed.
+    repointOwnForward: async (from, key, to, { expiresAt, onlyIfTo } = {}) =>
+      (
+        (await req(
+          `bwallet_paymail_forwards?from_alias=eq.${q(from)}&identity_key=eq.${q(key)}${
+            onlyIfTo ? `&to_alias=eq.${q(onlyIfTo)}` : ''
+          }`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify(expiresAt ? { to_alias: to, expires_at: expiresAt } : { to_alias: to }),
+          },
+        )) ?? []
+      ).length > 0,
+    // Forwards of OTHER keys from a name `key` owns (unlink): stale by definition while the row is `key`'s.
+    deleteForeignForwards: (from, key) => {
+      if (!key) throw new Error('deleteForeignForwards needs the owner key');
+      return req(`bwallet_paymail_forwards?from_alias=eq.${q(from)}&identity_key=neq.${q(key)}`, {
+        method: 'DELETE',
         headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ identity_key: key, is_primary: !hasMain, updated_at: new Date().toISOString() }),
       });
+    },
+    // Remove `key`'s own forward from `from`; with `to` / `expiresAt`, only while it still has exactly those (a hold
+    // this request made and nobody touched since).
+    deleteOwnForward: (from, key, { to, expiresAt } = {}) =>
+      req(
+        `bwallet_paymail_forwards?from_alias=eq.${q(from)}&identity_key=eq.${q(key)}${to ? `&to_alias=eq.${q(to)}` : ''}${
+          expiresAt ? `&expires_at=eq.${q(expiresAt)}` : ''
+        }`,
+        { method: 'DELETE', headers: { Prefer: 'return=minimal' } },
+      ),
+    /**
+     * The ONLY code path that changes a name's identity_key: a signed two-party handover (handover-accept).
+     * Moves `alias` from `fromKey` to `toKey` only while it still points at `fromKey`. Resolves true when it
+     * moved, false when the name changed hands since the release. Main name only if the new key has none.
+     * Uses the bwallet_move_alias RPC (migrations/20261108_paymail_alias_key_guard.sql: the only way past the
+     * trigger that refuses identity_key changes); before that migration runs, the same guarded PATCH.
+     */
+    moveAlias: async (alias, toKey, fromKey) => {
+      if (!fromKey) throw new Error('moveAlias needs the current owner key');
+      // Keys are stored lower-case; the RPC normalises the same way.
+      toKey = String(toKey).toLowerCase();
+      fromKey = String(fromKey).toLowerCase();
+      try {
+        return (
+          (await req('rpc/bwallet_move_alias', {
+            method: 'POST',
+            body: JSON.stringify({ p_alias: alias, p_from: fromKey, p_to: toKey }),
+          })) === true
+        );
+      } catch (e) {
+        // PGRST202 / 404: the function isn't there yet (migration not run). Anything else is a real failure.
+        if (!(e && (e.status === 404 || /PGRST202/.test(String(e.body || ''))))) throw e;
+      }
+      const hasMain = await one(
+        `bwallet_paymail_aliases?identity_key=eq.${q(toKey)}&kind=eq.plain&is_primary=eq.true&select=alias&limit=1`,
+      );
+      const rows = await req(`bwallet_paymail_aliases?alias=eq.${q(alias)}&identity_key=eq.${q(fromKey)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ identity_key: toKey, is_primary: !hasMain, updated_at: new Date().toISOString() }),
+      });
+      return !!(rows && rows.length);
     },
     recordNameEvent: (row) =>
       req('bwallet_paymail_name_events', {
         method: 'POST',
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(row),
+      }),
+    // A fee recorded for a name that was then lost to a racing claim (#F-237): released so the same fee tx (it
+    // commits to this alias + key) can still pay for this name. Only that exact receipt row is deleted.
+    releaseFeeTx: ({ txid, identity_key, alias }) =>
+      req(`bwallet_paymail_name_fees?txid=eq.${q(txid)}&identity_key=eq.${q(identity_key)}&alias=eq.${q(alias)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' },
       }),
     // true when this txid had not paid for a name before (and is now recorded), false when reused.
     useFeeTx: async (row) =>
@@ -197,6 +485,13 @@ function supabaseStore(env = process.env, f = fetch) {
           body: JSON.stringify(row),
         })) ?? []
       ).length > 0,
+    // Paid-name receipts, oldest first (admin CSV export). `since` = ISO time, optional.
+    listNameFees: async ({ since } = {}) =>
+      (await req(
+        `bwallet_paymail_name_fees?select=txid,identity_key,alias,satoshis,usd,rate,kind,created_at${
+          since && !Number.isNaN(Date.parse(since)) ? `&created_at=gte.${q(new Date(since).toISOString())}` : ''
+        }&order=created_at.asc&limit=10000`,
+      )) ?? [],
     insertPayment: (row) =>
       req('bwallet_paymail_payments', {
         method: 'POST',
@@ -278,15 +573,35 @@ function supabaseStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify({ display_name: name, updated_at: new Date().toISOString() }),
       }),
-    deleteAlias: async (alias) => {
-      await req(`bwallet_paymail_payments?alias=eq.${q(alias)}`, {
+    // Unlink one of `key`'s names. Nothing is deleted until both checks pass: the row still points at `key`, and no
+    // payment record of ANOTHER key (a previous owner's, on a handed-over name) references it (FK ON DELETE RESTRICT
+    // would refuse the row anyway, after this key's own records were already gone). Then only `key`'s own payment
+    // records and the row (still filtered by `key`) are deleted.
+    // 'ok'; 'gone' (not, or no longer, this wallet's); 'blocked' (another key's payment records reference it).
+    deleteAlias: async (alias, key) => {
+      if (!key) throw new Error('deleteAlias needs the owner key');
+      const mine = await one(
+        `bwallet_paymail_aliases?alias=eq.${q(alias)}&identity_key=eq.${q(key)}&select=alias&limit=1`,
+      );
+      if (!mine) return 'gone';
+      const foreign = await one(
+        `bwallet_paymail_payments?alias=eq.${q(alias)}&identity_key=neq.${q(key)}&select=reference&limit=1`,
+      );
+      if (foreign) return 'blocked';
+      await req(`bwallet_paymail_payments?alias=eq.${q(alias)}&identity_key=eq.${q(key)}`, {
         method: 'DELETE',
         headers: { Prefer: 'return=minimal' },
       });
-      await req(`bwallet_paymail_aliases?alias=eq.${q(alias)}`, {
-        method: 'DELETE',
-        headers: { Prefer: 'return=minimal' },
-      });
+      try {
+        const rows = await req(`bwallet_paymail_aliases?alias=eq.${q(alias)}&identity_key=eq.${q(key)}`, {
+          method: 'DELETE',
+          headers: { Prefer: 'return=representation' },
+        });
+        return rows && rows.length ? 'ok' : 'gone';
+      } catch (e) {
+        if (e && e.status === 409) return 'blocked';
+        throw e;
+      }
     },
     deleteByKey: async (k) => {
       const del = async (table) =>
@@ -310,14 +625,23 @@ function supabaseStore(env = process.env, f = fetch) {
   };
 }
 
+/** fetch with a deadline: a slow ARC or WhatsOnChain must never hold a claim (or a Vercel function) open. */
+const timed =
+  (f, ms) =>
+  (url, init = {}) =>
+    f(url, { ...init, signal: AbortSignal.timeout(ms) });
+
 /** Best-effort ARC broadcast (the sender normally broadcasts already). Env: ARC_URL, ARC_API_KEY. */
 function arcBroadcast(env = process.env, f = fetch) {
   const arc = String(env.ARC_URL || 'https://arc.gorillapool.io').replace(/\/$/, '');
+  const tf = timed(f, 10_000);
   return async (tx, beefHex) => {
     const headers = { 'Content-Type': 'application/octet-stream' };
     if (env.ARC_API_KEY) headers.Authorization = `Bearer ${env.ARC_API_KEY}`;
-    // ARC's own extended format (EF: each input carries its source output) when the wallet sent BEEF, so the
-    // parents travel with it; a wallet's AtomicBEEF bytes were refused as-is (owner's $1 theme buy, 17 Oct 2026).
+    // ARC's own extended format (EF: each input carries its source output) when the wallet sent BEEF; a wallet's
+    // AtomicBEEF bytes were refused as-is (owner's $1 theme buy, 17 Oct 2026). EF does NOT carry the parent
+    // transactions, only their outputs: an unmined parent the network lacks leaves this tx an orphan, and any
+    // non-REJECTED answer (ANNOUNCED_TO_NETWORK included) passes here. Store claims use arcSubmit below instead.
     let hex = tx.toHex();
     if (beefHex) {
       try {
@@ -326,7 +650,7 @@ function arcBroadcast(env = process.env, f = fetch) {
         hex = beefHex;
       }
     }
-    const r = await f(`${arc}/v1/tx`, { method: 'POST', headers, body: Buffer.from(hex, 'hex') });
+    const r = await tf(`${arc}/v1/tx`, { method: 'POST', headers, body: Buffer.from(hex, 'hex') });
     const text = await r.text().catch(() => '');
     let status = '';
     try {
@@ -341,4 +665,196 @@ function arcBroadcast(env = process.env, f = fetch) {
   };
 }
 
-module.exports = { supabaseStore, arcBroadcast };
+/**
+ * ARC answers that mean the network itself has the transaction (P0, 3 Nov 2026). ANNOUNCED_TO_NETWORK, SENT_TO_NETWORK,
+ * STORED, QUEUED and the like only say ARC has it: tx 5916dd14… (owner's $1 theme buy) sat at ANNOUNCED_TO_NETWORK for
+ * ~16 minutes with no copy on WhatsOnChain, already marked paid; tx 07e8ae73… (25 Oct) was marked paid that way and
+ * never mined (ARC later: REJECTED, orphan reaped).
+ */
+const ARC_ACCEPTED = new Set([
+  'SEEN_ON_NETWORK',
+  'SEEN_MULTIPLE_NODES',
+  'ACCEPTED_BY_NETWORK',
+  'MINED',
+  'IMMUTABLE',
+  'CONFIRMED',
+]);
+const ARC_REFUSED = /REJECTED|DOUBLE_SPEND/i;
+
+/**
+ * The wallet's BEEF carries every unmined ancestor in full. EF (toHexEF) carries only each input's source OUTPUT, so a
+ * parent the network never received made the payment an orphan: ARC validates it from the EF and announces it, and
+ * nodes hold it waiting for a parent nobody sends (07e8ae73…, theme buy marked paid 25 Oct 2026, never mined: ARC
+ * REJECTED "missing inputs (orphan reaped)"). Returns the unmined ancestors of `tx`, parents before children, from the
+ * transaction graph the BEEF parse linked (sourceTransaction / merklePath).
+ */
+function unminedAncestors(tx) {
+  const out = [];
+  const seen = new Set();
+  const visit = (t) => {
+    for (const input of t.inputs || []) {
+      const p = input.sourceTransaction;
+      if (!p) continue;
+      const id = p.id('hex');
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (p.merklePath) continue; // mined: the network has it
+      visit(p);
+      out.push(p);
+    }
+  };
+  visit(tx);
+  return out;
+}
+
+/**
+ * Post a Store payment to ARC so the network can accept it, and report what ARC said (P0, 3 Nov 2026). The buyer's
+ * bWalletX broadcasts the payment itself (src/mobile/themeOrder/storePay.ts): for it this is a harmless duplicate. For
+ * a payer whose wallet only signs (a site visitor's wallet, an agent, an older bWalletX) it is the broadcast.
+ *  1. each unmined ancestor from the wallet's BEEF first (as EF, oldest first): a parent ARC or the nodes lack is sent
+ *     instead of leaving the payment an orphan;
+ *  2. the payment itself as EF, asking ARC to wait (X-WaitFor) until the network has seen it.
+ * Never throws. Resolves { txid, txStatus, accepted, refused, orphan, ancestors, error? }: `accepted` only for an answer
+ * that means the network has it, `refused` for REJECTED / DOUBLE_SPEND or an HTTP error other than 409 "already known".
+ * Every request has a deadline. ARC_URL / ARC_API_KEY as arcBroadcast.
+ */
+function arcSubmit(env = process.env, f = fetch, opts = {}) {
+  const arc = String(env.ARC_URL || 'https://arc.gorillapool.io').replace(/\/$/, '');
+  const waitSeconds = Number(opts.waitSeconds ?? 6); // inside the functions' maxDuration (site/vercel.json)
+  const log = opts.log || ((...a) => console.error(...a));
+  const post = async (hex, wait) => {
+    const headers = { 'Content-Type': 'application/octet-stream' };
+    if (env.ARC_API_KEY) headers.Authorization = `Bearer ${env.ARC_API_KEY}`;
+    if (wait) {
+      headers['X-WaitFor'] = 'SEEN_ON_NETWORK';
+      headers['X-MaxTimeout'] = String(waitSeconds);
+    }
+    const tf = timed(f, wait ? (waitSeconds + 6) * 1000 : 8_000);
+    const r = await tf(`${arc}/v1/tx`, { method: 'POST', headers, body: Buffer.from(hex, 'hex') });
+    const text = await r.text().catch(() => '');
+    let body = {};
+    try {
+      body = JSON.parse(text) || {};
+    } catch {
+      /* not JSON */
+    }
+    return { ok: r.ok, http: r.status, txStatus: String(body.txStatus || ''), extraInfo: body.extraInfo, text };
+  };
+  const efOrRaw = (t) => {
+    try {
+      return t.toHexEF();
+    } catch {
+      return t.toHex();
+    }
+  };
+  return async (tx, beefHex) => {
+    const txid = tx.id('hex');
+    const ancestors = beefHex ? unminedAncestors(tx) : [];
+    for (const p of ancestors) {
+      try {
+        const a = await post(efOrRaw(p), false);
+        if ((!a.ok && a.http !== 409) || ARC_REFUSED.test(a.txStatus))
+          log('arc ancestor refused', p.id('hex'), a.http, a.text.slice(0, 300));
+      } catch (e) {
+        log('arc ancestor send failed', p.id('hex'), String(e && e.message ? e.message : e).slice(0, 200));
+      }
+    }
+    let r;
+    try {
+      r = await post(beefHex ? efOrRaw(tx) : tx.toHex(), true);
+    } catch (e) {
+      const error = String(e && e.message ? e.message : e).slice(0, 200);
+      log('arc broadcast failed', txid, error);
+      return { txid, txStatus: '', accepted: false, refused: false, orphan: false, ancestors: ancestors.length, error };
+    }
+    const refused = (!r.ok && r.http !== 409) || ARC_REFUSED.test(r.txStatus);
+    if (refused) log('arc broadcast refused', txid, r.http, r.text.slice(0, 400));
+    const orphan = /ORPHAN/i.test(r.txStatus) || /orphan|missing (inputs|parent)/i.test(String(r.extraInfo || ''));
+    return {
+      txid,
+      txStatus: r.txStatus,
+      accepted: !refused && ARC_ACCEPTED.has(r.txStatus),
+      refused,
+      orphan,
+      ancestors: ancestors.length,
+    };
+  };
+}
+
+/**
+ * Where is this txid? (P0, 3 Nov 2026.) ARC's record first, then WhatsOnChain:
+ *  - 'seen': ARC says the network has it (SEEN_ON_NETWORK, ACCEPTED, MINED…) or WhatsOnChain has it (200);
+ *  - 'out': ARC holds it but the network hasn't shown it (QUEUED, ANNOUNCED_TO_NETWORK…): it may still land;
+ *  - 'missing': ARC never had it or refused it (404, REJECTED) AND WhatsOnChain answers 404;
+ *  - 'unclear': anything else (timeouts, errors).
+ * Only 'seen' ever marks a payment paid; only 'missing' ever lets a pending payment go.
+ */
+function networkStatus(env = process.env, f = fetch) {
+  const arc = String(env.ARC_URL || 'https://arc.gorillapool.io').replace(/\/$/, '');
+  const tf = timed(f, 6_000);
+  return async (txid) => {
+    if (!/^[0-9a-f]{64}$/.test(String(txid))) return 'unclear';
+    let fromArc = 'unclear';
+    try {
+      const headers = env.ARC_API_KEY ? { Authorization: `Bearer ${env.ARC_API_KEY}` } : {};
+      const r = await tf(`${arc}/v1/tx/${txid}`, { headers });
+      if (r.status === 404) fromArc = 'missing';
+      else if (r.ok) {
+        const s = String((await r.json().catch(() => ({}))).txStatus || '');
+        if (ARC_ACCEPTED.has(s)) return 'seen';
+        fromArc = ARC_REFUSED.test(s) ? 'missing' : s ? 'out' : 'unclear';
+      }
+    } catch {
+      /* unclear; WhatsOnChain may still answer */
+    }
+    let fromWoc = 'unclear';
+    try {
+      const r = await tf(`https://api.whatsonchain.com/v1/bsv/main/tx/hash/${txid}`);
+      if (r.status === 200) return 'seen';
+      if (r.status === 404) fromWoc = 'missing';
+    } catch {
+      /* unclear */
+    }
+    if (fromArc === 'out') return 'out';
+    return fromArc === 'missing' && fromWoc === 'missing' ? 'missing' : 'unclear';
+  };
+}
+
+/**
+ * A transaction the network has, read back from WhatsOnChain (a claim whose wallet lost its copy; storeClaim.js).
+ * Resolves the parsed Transaction, or null.
+ */
+function wocTx(f = fetch) {
+  const { Transaction } = require('@bsv/sdk');
+  const tf = timed(f, 8_000);
+  return async (txid) => {
+    if (!/^[0-9a-f]{64}$/.test(String(txid))) return null;
+    try {
+      const r = await tf(`https://api.whatsonchain.com/v1/bsv/main/tx/${txid}/hex`);
+      if (!r.ok) return null;
+      const hex = (await r.text()).trim();
+      const tx = Transaction.fromHex(hex);
+      return tx.id('hex') === txid ? tx : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+/** True only when the network has the txid (networkStatus 'seen'). Fails closed. */
+const networkSeen =
+  (env = process.env, f = fetch) =>
+  async (txid) =>
+    (await networkStatus(env, f)(txid).catch(() => 'unclear')) === 'seen';
+
+module.exports = {
+  supabaseStore,
+  arcBroadcast,
+  arcSubmit,
+  networkStatus,
+  networkSeen,
+  wocTx,
+  unminedAncestors,
+  ARC_ACCEPTED,
+  timed,
+};

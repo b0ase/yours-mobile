@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { markSiteConnected } from '../../mobile/theme/connectSiteTheme';
 import { motion } from 'framer-motion';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { useAccountNames } from '../../mobile/names/accountNames';
@@ -9,28 +10,61 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
 import { confirmUsbForApproval } from '../../services/usbPresence';
 import {
+  actionLabelOf,
   ALLOWANCE_CHOICES_USD,
   buildSheetModel,
   DEFAULT_ALLOWANCE_USD,
+  isOneUseRequest,
   sheetCanTrust,
+  sheetAnswer,
+  sheetHash,
+  sheetView,
+  shownItems,
+  type SheetChoice,
   type BundleRequest,
 } from '../../services/permissionBundle';
-import { approvalKindForSheet, siteName } from '../../services/approvalKind';
+import type { MintSheet } from '../../services/pinnedMint';
+import { approvalKindForSheet, sheetTitleText, siteName, withoutSuffix } from '../../services/approvalKind';
 import { ApprovalCard, Check, Chip, Cross, SiteTile } from '../../components/approval/ApprovalCard';
 import { CARD } from '../../components/approval/cardTheme';
 import { CarefulHero, ConnectHero, PayHero, SignInHero } from '../../components/approval/ApprovalHeroes';
+import { useSheetPrice } from '../../components/DollarAmount';
+import { EnvelopePresets } from '../../components/approval/EnvelopePresets';
+import { envelopePerSpendLimit, envelopeUsdText } from '../../services/envelopes';
+import { usdToSats } from '../../services/streamGrants';
+import { APPEAR_HOLD_MS, escapeDenies, holdsOnAppear, sheetControls } from './sheetControls';
+import { SEAL_BUTTON, SEAL_SITE_SUB, SealHero, SealSheetBody, SealTitle } from './SealSheetBody';
+import { PaymentRecipients } from './PaymentRecipients';
+import { ENVELOPES_ENABLED } from '../../mobile/storeBuild';
+import { dollarsFirst, dollarsInline } from '../../utils/dollarsFirst';
 
 /**
  * One sheet per action (docs/ONE-SHEET-PERMISSIONS.md §3c): everything a site asks for in one action,
  * in plain words, ticked by default (risky lines never are), with one button. Used in the side panel,
  * the prompt window, the in-page sheet and the phone overlay alike: all of them load prompt.html.
  */
-export type BundlePayload = { bundleID: string; originator: string; items: BundleRequest[] };
+export type BundlePayload = {
+  bundleID: string;
+  originator: string;
+  items: BundleRequest[];
+  /** A pinned site's paid action (services/pinnedMint.ts): one sheet with these words, no allowance, no trust. */
+  mint?: MintSheet;
+};
 
-type Allowance = { usdPerBsv?: number; existingSats?: number; defaultUsd: number };
+type Allowance = {
+  usdPerBsv?: number;
+  existingSats?: number;
+  defaultUsd: number;
+  /** Monthly allowances are on (services/allowanceFlag.ts); off by default, envelopes instead. */
+  allowances?: boolean;
+  /** The site's envelope (services/envelopes.ts): offered on its pay sheet, with what it holds now. */
+  envelope?: { offer: boolean; balanceSats?: number; presetsUsd: readonly number[] };
+};
 
 const fmtUsd = (usd: number) => (usd < 1 ? `${Math.round(usd * 100)}¢` : `$${usd.toFixed(2)}`);
-const fmtSats = (sats: number) => (sats >= 1e8 ? `${(sats / 1e8).toFixed(8)} BSV` : `${sats.toLocaleString()} sats`);
+
+/** How long a refused answer's message stays up before the sheet moves on (the background leaves the window open). */
+export const ANSWER_ERROR_HOLD_MS = 3000;
 
 export const BundleSheet = (props: {
   request: BundlePayload;
@@ -55,20 +89,39 @@ export const BundleSheet = (props: {
   const signerFingerprint = keyFingerprint(signer?.pubKeys?.identityPubKey);
   const model = useMemo(() => buildSheetModel(request), [request]);
 
-  // Ticks keyed by requestID so lines that join mid-sheet get their default without resetting the rest.
+  // Ticks keyed by requestID, so a line that joins live gets its own (unticked) tick without resetting the rest.
   const [checked, setChecked] = useState<Record<string, boolean>>({});
-  const firstCount = useRef(request.items.length);
-  const added = Math.max(0, request.items.length - firstCount.current);
+  // A line joined: hold the buttons for a moment so a tap already on its way cannot land on the new set.
+  const [hold, setHold] = useState(false);
+  const shownCount = useRef(request.items.length);
+  useEffect(() => {
+    if (request.items.length === shownCount.current) return;
+    shownCount.current = request.items.length;
+    setHold(true);
+    const t = setTimeout(() => setHold(false), 1000);
+    return () => clearTimeout(t);
+  }, [request.items.length]);
+  // First touch freezes the sheet: anything arriving after it gets its own sheet.
+  const frozen = useRef(false);
+  const freeze = () => {
+    if (frozen.current) return;
+    frozen.current = true;
+    sendMessageAsync({ action: 'BUNDLE_SHEET_FREEZE', bundleID: request.bundleID }).catch(() => undefined);
+  };
   const isChecked = (id: string, dflt: boolean) => checked[id] ?? dflt;
 
   const [allowance, setAllowance] = useState<Allowance | undefined>();
   const [allowanceUsd, setAllowanceUsd] = useState<number>(DEFAULT_ALLOWANCE_USD);
   const [allowanceOn, setAllowanceOn] = useState(true);
+  // Opt-in: a pay sheet pays this payment; putting money in the envelope is the user's own choice.
+  const [envelopeUsd, setEnvelopeUsd] = useState(0);
   const [remember, setRemember] = useState(true);
   // "Don't ask again": later sign-in, signing and basket requests from this site need no sheet.
   const canTrust = useMemo(() => sheetCanTrust(request), [request]);
   const [trustSite, setTrustSite] = useState(true);
-  const [details_, setDetails] = useState(false);
+  // Owner, 26 Oct 2026: nothing is hidden. Every line and its tick is on the sheet, in plain view, so the ticks decide
+  // as drawn (detailsSeen). The careful card already draws every line on its face and keeps its scroll-to-read gate.
+  const [detailsSeen] = useState(() => approvalKindForSheet(model) !== 'careful');
   const [busy, setBusy] = useState(false);
   const [usbError, setUsbError] = useState('');
 
@@ -91,11 +144,23 @@ export const BundleSheet = (props: {
   }, [request.originator]);
 
   // The allowance line shows when the price is known and the site has none yet.
-  const showAllowance = !!allowance?.usdPerBsv && allowance.existingSats === undefined;
-  const payUsd =
-    model.payment && allowance?.usdPerBsv ? (model.payment.satoshis / 1e8) * allowance.usdPerBsv : undefined;
+  // A mint sheet is for this one mint: never an allowance or "don't ask again" (the background enforces it too).
+  const mint = request.mint && model.payment && model.lines.every((l) => !l.risky) ? request.mint : undefined;
+  // bit-sign's sign-and-seal (services/sealPass.ts): the wallet's own one Seal sheet, alone on the sheet. If anything
+  // else joined it, the ordinary lines show instead (and the Allow covers only what is on screen, as always).
+  const seal = request.items.length === 1 ? request.items[0].seal : undefined;
+  // Pay in the moment (owner, 24 Oct 2026): these sheets never offer a monthly allowance.
+  const showAllowance = false as boolean;
+  // "Put $X in <site>'s envelope" / "Top up the envelope": a payment from a micropayments site, or one with an envelope.
+  // Store builds never offer an envelope (storeBuild.ts ENVELOPES_ENABLED).
+  const envelope = ENVELOPES_ENABLED && !mint && model.payment && allowance?.usdPerBsv ? allowance.envelope : undefined;
+  const showEnvelope = !!envelope?.offer;
+  // Dollars first (owner, 24 Oct 2026): the site's allowance rate when the background sent one, else the live price.
+  const price = useSheetPrice(allowance?.usdPerBsv);
+  const payAmount = model.payment ? dollarsFirst(model.payment.satoshis, price) : undefined;
 
-  const send = async (approve: boolean) => {
+  const send = async (choice: SheetChoice) => {
+    const approve = choice === 'allow';
     setBusy(true);
     setUsbError('');
     try {
@@ -107,17 +172,25 @@ export const BundleSheet = (props: {
           return;
         }
       }
-      const decisions: Record<string, boolean> = {};
-      for (const l of model.lines) decisions[l.requestID] = approve && isChecked(l.requestID, l.checked);
-      if (model.payment) decisions[model.payment.requestID] = approve;
-      await sendMessageAsync({
+      if (approve) markSiteConnected(request.originator); // its sheets may now wear its theme (docs/SITE-THEME.md)
+      const answer = sheetAnswer(model, choice, checked, detailsSeen, view);
+      const res = await sendMessageAsync<{ success?: boolean; error?: string }>({
         action: 'BUNDLE_PERMISSION_RESPONSE',
+        seenHash: seenHash(choice),
+        seenIDs: seenItems(choice).map((r) => r.requestID),
         bundleID: request.bundleID,
-        decisions,
-        allowanceUsd: approve && showAllowance && allowanceOn ? allowanceUsd : 0,
-        remember,
-        trustSite: approve && remember && canTrust && trustSite,
+        decisions: answer.decisions,
+        allowanceUsd: answer.mayStore && showAllowance && allowanceOn ? allowanceUsd : 0,
+        envelopeUsd: answer.mayStore && showEnvelope ? envelopeUsd : 0,
+        remember: answer.mayStore && remember,
+        trustSite: !mint && !seal && answer.mayStore && remember && canTrust && trustSite,
+        block: answer.block,
       });
+      if (res && res.success === false && res.error) {
+        // e.g. "This request changed while you were answering…": leave it on screen long enough to read.
+        addSnackbar(res.error, 'error');
+        await new Promise((r) => setTimeout(r, ANSWER_ERROR_HOLD_MS));
+      }
       onResponse();
     } catch (error) {
       addSnackbar(error instanceof Error ? error.message : String(error), 'error');
@@ -125,55 +198,143 @@ export const BundleSheet = (props: {
     }
   };
 
-  const kind = approvalKindForSheet(model, { existingAllowanceSats: allowance?.existingSats });
+  const kind = approvalKindForSheet(model);
+  // Each new sheet (a queued one promoted into this window included) holds Allow briefly on pay and red cards.
+  const [appearing, setAppearing] = useState(true);
+  useEffect(() => {
+    setAppearing(true);
+    const t = setTimeout(() => setAppearing(false), APPEAR_HOLD_MS);
+    return () => clearTimeout(t);
+  }, [request.bundleID]);
+  const held = hold || (appearing && holdsOnAppear(kind));
   const name = siteName(request.originator);
   const many = model.lines.length + (model.payment ? 1 : 0) > 1;
-  const payLabel = payUsd !== undefined ? fmtUsd(payUsd) : model.payment ? fmtSats(model.payment.satoshis) : '';
+  const payLabel = model.payment ? dollarsInline(model.payment.satoshis, price) : '';
   const allowanceSetsUsd = showAllowance && allowanceOn && allowanceUsd > 0 ? allowanceUsd : 0;
-  const existingUsd =
-    allowance?.existingSats !== undefined && allowance.usdPerBsv
-      ? (allowance.existingSats / 1e8) * allowance.usdPerBsv
-      : undefined;
-  const primary =
-    kind === 'signin'
-      ? 'Sign in'
-      : kind === 'pay'
-        ? model.mode === 'connectAndPay'
-          ? `Connect & pay ${payLabel}`
-          : `Pay ${payLabel}`
-        : many
-          ? 'Allow all'
-          : 'Connect';
+  const reconnect = request.items.some((r) => r.reconnect);
+  // A site framed by another asking for the first time inside it (services/frameAccess.ts).
+  const framePair = request.items.find((r) => r.framePair)?.framePair;
+  const primary = framePair
+    ? 'Allow inside this site'
+    : reconnect
+      ? 'Reconnect'
+      : mint
+        ? `${mint.title.split(' ')[0]} · ${payLabel}`
+        : seal
+          ? SEAL_BUTTON
+          : kind === 'post'
+            ? model.payment
+              ? `Allow & pay ${payLabel}`
+              : 'Allow posting'
+            : kind === 'signonce'
+              ? request.items[0]?.usageType === 'hmac'
+                ? 'Allow once'
+                : 'Sign once'
+              : kind === 'private'
+                ? 'Allow'
+                : kind === 'signin'
+                  ? 'Connect and sign in'
+                  : kind === 'pay'
+                    ? model.mode === 'connectAndPay'
+                      ? `Connect & pay ${payLabel}`
+                      : `Pay ${payLabel}`
+                    : many
+                      ? 'Allow all'
+                      : 'Connect';
+  // A requested line left unticked is named on the button (owner, 26 Oct 2026: Connect silently left "bchat
+  // documents" ungranted). Display only: the decisions are the ticks as drawn.
+  const leftOut = withoutSuffix(model.lines, (i) => isChecked(model.lines[i].requestID, model.lines[i].checked));
   const nextAllowance = () => {
     const i = ALLOWANCE_CHOICES_USD.indexOf(allowanceUsd as (typeof ALLOWANCE_CHOICES_USD)[number]);
     const next = ALLOWANCE_CHOICES_USD[(i + 1) % ALLOWANCE_CHOICES_USD.length];
     setAllowanceUsd(next);
     setAllowanceOn(next > 0);
   };
-  const disabled = busy || !armed;
+  const disabled = busy || !armed || held;
   const careful = kind === 'careful';
   const riskyLines = model.lines.filter((l) => l.risky);
+  // Lines that joined while the sheet was open: shown up front with their own tick ("New: …").
+  const newLines = model.lines.filter((l) => l.isNew && !(careful && l.risky));
+  // Every line a tap can grant is on the face (owner: never approve something the user can't read).
+  // Lines whose row has been fully on screen (above the choices). On the careful card Allow waits until every line
+  // was read; a line never on screen is never granted (sheetView.hidden).
+  const [seenLines, setSeenLines] = useState<ReadonlySet<string>>(() => new Set());
+  const faceRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const face = faceRef.current;
+    const scroller = face?.closest<HTMLElement>('[data-approval-scroll]');
+    if (!careful || !face || !scroller) return;
+    const check = () => {
+      const choices = scroller.querySelector('[data-testid="approval-choices"]');
+      const top = Math.max(scroller.getBoundingClientRect().top, 0);
+      const bottom = Math.min(choices ? choices.getBoundingClientRect().top : window.innerHeight, window.innerHeight);
+      const seen: string[] = [];
+      scroller.querySelectorAll<HTMLElement>('[data-line-id]').forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.height > 0 && r.top >= top - 1 && r.bottom <= bottom + 1) seen.push(el.dataset.lineId ?? '');
+      });
+      setSeenLines((prev) => (seen.every((id) => prev.has(id)) ? prev : new Set([...prev, ...seen])));
+    };
+    check();
+    const t = setTimeout(check, 700); // after the entry animation
+    scroller.addEventListener('scroll', check, { passive: true });
+    window.addEventListener('resize', check);
+    return () => {
+      clearTimeout(t);
+      scroller.removeEventListener('scroll', check);
+      window.removeEventListener('resize', check);
+    };
+  }, [careful, model]);
+  const view = sheetView(model, careful, careful && !detailsSeen ? seenLines : undefined, kind);
+  // Careful card: "I trust it, allow" waits until every line has been on screen (or Details was opened).
+  const mustRead = careful && view.hidden.size > 0;
+  // Escape is "Not now" (N3-4). The latest send/busy are read through a ref so the listener is added once.
+  const escapeRef = useRef({ busy, send });
+  escapeRef.current = { busy, send };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!escapeDenies(e, escapeRef.current.busy)) return;
+      e.preventDefault();
+      void escapeRef.current.send('notNow');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+  const ordinaryLines = careful ? model.lines.filter((l) => !l.risky && !l.isNew) : [];
+  // Live sheet: an Allow is bound to exactly the lines on screen (background checks the hash). A line not on
+  // screen is never in it, so it can never be granted. Not now and Block decline everything, so they cover all.
+  const seenItems = (choice: SheetChoice) => (choice === 'allow' ? shownItems(request.items, view) : request.items);
+  const seenHash = (choice: SheetChoice) => sheetHash(seenItems(choice));
 
   const toggle = (id: string, dflt: boolean) => setChecked((c) => ({ ...c, [id]: !isChecked(id, dflt) }));
   const lineRow = (l: (typeof model.lines)[number], big = false) => (
     <label
       key={l.requestID}
-      className="flex items-center gap-3 cursor-pointer"
+      data-line-id={l.requestID}
+      className="flex items-start gap-3 cursor-pointer"
       style={{
         minHeight: 44,
-        padding: big ? '10px 14px' : '6px 0',
+        padding: big ? '10px 14px' : '8px 0',
         borderRadius: big ? 14 : 0,
         background: big ? CARD.redChip : undefined,
-        fontSize: big ? 14 : 13,
+        fontSize: 15,
       }}
     >
       <input
         type="checkbox"
         checked={isChecked(l.requestID, l.checked)}
         onChange={() => toggle(l.requestID, l.checked)}
-        style={{ width: 18, height: 18, accentColor: l.risky ? CARD.red : CARD.gold, flexShrink: 0 }}
+        style={{ width: 22, height: 22, accentColor: l.risky ? CARD.red : CARD.gold, flexShrink: 0, marginTop: 1 }}
       />
-      <span style={{ color: l.risky ? '#FF6B6B' : undefined }}>{l.text}</span>
+      {/* Plain words first, large; the protocol / level / counterparty underneath, secondary (owner, 26 Oct 2026). */}
+      <span className="flex flex-col min-w-0" style={{ gap: 2 }}>
+        <span style={{ color: l.risky ? '#FF6B6B' : undefined, fontWeight: 600, lineHeight: 1.3 }}>{l.text}</span>
+        {l.detail && (
+          <span className="break-all" style={{ fontSize: 12, color: CARD.muted }}>
+            {l.detail}
+          </span>
+        )}
+      </span>
     </label>
   );
 
@@ -197,18 +358,23 @@ export const BundleSheet = (props: {
           Signing in as {signingAs}
         </p>
       )}
-      {added > 0 && (
-        <p className="m-0" style={{ fontSize: 12, color: CARD.green }}>
-          +{added} more added while this was open
+      {!careful && model.lines.some((l) => !l.isNew) && (
+        <p className="m-0" style={{ fontSize: 13, fontWeight: 700, color: CARD.muted }}>
+          This lets {name}:
         </p>
       )}
-      {model.lines.map((l) => lineRow(l))}
+      {!careful && model.lines.filter((l) => !l.isNew).map((l) => lineRow(l))}
       {model.payment && (
         <p className="m-0" style={{ padding: '6px 0' }}>
-          Pay now: <span style={{ color: CARD.gold, fontWeight: 600 }}>{payLabel}</span> to {request.originator}
+          Pay <span style={{ color: CARD.gold, fontWeight: 600 }}>{payLabel}</span> now to {request.originator}
           {model.payment.description && <> &ldquo;{model.payment.description}&rdquo;</>}
         </p>
       )}
+      {model.payment?.labels?.length ? (
+        <p className="m-0" style={{ fontSize: 13, color: CARD.muted }} data-testid="payment-labels">
+          Labels: {model.payment.labels.join(', ')}
+        </p>
+      ) : null}
       {showAllowance && (
         <div className="flex items-center gap-3" style={{ minHeight: 44 }}>
           <input
@@ -245,7 +411,7 @@ export const BundleSheet = (props: {
         />
         <span>Remember this site</span>
       </label>
-      {canTrust && remember && (
+      {!mint && canTrust && remember && (
         <label className="flex items-start gap-3 cursor-pointer" style={{ padding: '6px 0' }}>
           <input
             type="checkbox"
@@ -254,23 +420,36 @@ export const BundleSheet = (props: {
             style={{ width: 18, height: 18, accentColor: CARD.gold, flexShrink: 0, marginTop: 1 }}
           />
           <span>
-            Don&apos;t ask again on {request.originator} for sign-in and signing. Payments stay within the allowance;
+            Don&apos;t ask again on {request.originator} for sign-in and signing.{' '}
+            {allowance?.allowances
+              ? 'Payments stay within the allowance;'
+              : ENVELOPES_ENABLED
+                ? 'Payments still ask, or use its envelope;'
+                : 'Payments still ask;'}{' '}
             your personal details always ask.
           </span>
         </label>
       )}
       <ul className="m-0 mt-1 pl-4 break-all" style={{ fontSize: 11, color: CARD.muted }}>
         {model.payment && <li>pay: {model.payment.detail}</li>}
-        {model.lines.map((l) => (
-          <li key={l.requestID}>{l.detail}</li>
-        ))}
+        <PaymentRecipients recipients={model.payment?.recipients} />
         {allowanceSetsUsd > 0 && <li>allowance: monthly spending cap for {request.originator}</li>}
       </ul>
     </div>
   );
 
-  const deny = { label: careful ? 'No, block it' : 'Not now', onClick: () => void send(false), disabled };
-  const allow = { label: careful ? 'I trust it, allow' : primary, onClick: () => void send(true), disabled, busy };
+  // Careful card: three choices (owner, 24 Oct 2026). The large, safe default is Not now (this request only);
+  // Block this site really blocks (background stores a block record and revokes its grants).
+  // Refusing never waits for the arm delay or a hold, only for an answer already being sent (N3-4).
+  const { allowDisabled, denyDisabled } = sheetControls({ busy, armed, hold: held, mustRead });
+  const deny = { label: 'Not now', onClick: () => void send('notNow'), disabled: denyDisabled };
+  const block = { label: 'Block this site', onClick: () => void send('block'), disabled: denyDisabled };
+  const allow = {
+    label: (careful ? 'I trust it, allow' : primary) + (reconnect || mint || seal ? '' : leftOut),
+    onClick: () => void send('allow'),
+    disabled: allowDisabled,
+    busy,
+  };
 
   let hero: ReactNode;
   let title: ReactNode;
@@ -278,25 +457,63 @@ export const BundleSheet = (props: {
   let siteSub: string | undefined;
   const gold = (t: string) => <span style={{ color: CARD.gold }}>{t}</span>;
 
-  if (kind === 'careful') {
-    hero = <CarefulHero />;
+  const satsText = (sats: number) => dollarsInline(sats, price);
+  if (seal && kind !== 'careful') {
+    // One approval for the whole seal (owner, 2 Nov 2026): SealSheetBody.tsx.
+    hero = <SealHero seal={seal} />;
+    siteSub = SEAL_SITE_SUB;
+    title = <SealTitle seal={seal} />;
+    body = <SealSheetBody seal={seal} feeText={satsText(seal.maxSats)} signingAs={signingAs || undefined} />;
+  } else if (mint && kind !== 'careful') {
+    // One button, one approval (owner, 24 Oct 2026): what will happen, then the price, then the button.
+    hero = <PayHero amount={payAmount?.main ?? ''} sub={payAmount?.sub} />;
+    siteSub = 'One approval for all of it';
+    title = <>{gold(mint.title)}</>;
+    body = (
+      <div className="flex flex-col" style={{ gap: 8 }} data-testid="mint-sheet">
+        <div className="flex items-center gap-2" style={{ fontSize: 15, fontWeight: 600 }} data-testid="mint-cost">
+          <Check size={18} />
+          Costs {satsText(mint.premiumSats)} + {satsText(mint.feeSats)} network fee
+        </div>
+        <div className="flex flex-wrap" style={{ gap: 8 }}>
+          <Chip>
+            <Check />
+            Locked with your keys
+          </Chip>
+          <Chip>
+            <Check />
+            Only on {mint.site}
+          </Chip>
+          <Chip>
+            <Check />
+            Next payment asks again
+          </Chip>
+        </div>
+      </div>
+    );
+  } else if (kind === 'careful') {
+    // With lines to read, the words come first: the red card and "Check this carefully" carry the warning, and
+    // the lines and the choices fit a 392×540 window without the big hero.
+    hero = model.lines.length > 0 ? null : <CarefulHero />;
     siteSub = 'Check this carefully';
     const privileged = request.items.some((r) => r.privileged);
     const privateCert = riskyLines.some(
       (l) => request.items.find((r) => r.requestID === l.requestID)?.type === 'certificate',
     );
     const red = (t: string) => <span style={{ color: '#FF6B6B' }}>{t}</span>;
+    // One-signature requests sharing a sheet (b-Aware, Limenelo, 13 Nov 2026): signatures other sites may take as you.
+    const shared = request.items.some((r) => isOneUseRequest(r));
     title = privileged ? (
       <>Wants {red('full control')} of your keys</>
     ) : privateCert ? (
       <>Wants your {red('private details')}</>
-    ) : model.payment && riskyLines.length === 0 ? (
-      <>{red(payLabel)} is over your allowance</>
+    ) : shared ? (
+      <>Wants a signature {red('other sites accept')}</>
     ) : (
       <>Wants {red('more than usual')}</>
     );
     body = (
-      <div className="flex flex-col" style={{ gap: 8 }}>
+      <div ref={faceRef} className="flex flex-col" style={{ gap: 8 }}>
         {privileged && (
           <div
             className="flex items-center gap-2.5"
@@ -306,18 +523,30 @@ export const BundleSheet = (props: {
             Could move your money
           </div>
         )}
-        {riskyLines.length === 0 && model.payment && (
-          <div
-            className="flex items-center gap-2.5"
-            style={{ padding: '12px 14px', borderRadius: 14, background: CARD.redChip, fontSize: 14 }}
-          >
-            <Cross />
-            {existingUsd !== undefined
-              ? `Your allowance here is ${fmtUsd(existingUsd)} a month`
-              : 'More than this site may spend'}
+        {shared && (
+          <div className="flex flex-col" style={{ gap: 8 }} data-testid="shared-key-warning">
+            <div
+              className="flex items-center gap-2.5"
+              style={{ padding: '12px 14px', borderRadius: 14, background: CARD.redChip, fontSize: 14 }}
+            >
+              <Cross />
+              Other sites could accept these as you
+            </div>
+            <div className="flex items-center gap-2" style={{ fontSize: 14, color: CARD.soft }}>
+              <Check size={18} />
+              Each one is just this once
+            </div>
           </div>
         )}
         {riskyLines.map((l) => lineRow(l, true))}
+        {ordinaryLines.length > 0 && (
+          <div className="flex flex-col" data-testid="careful-ordinary-lines" style={{ padding: '0 4px' }}>
+            <p className="m-0" style={{ fontSize: 12, fontWeight: 700, color: CARD.muted }}>
+              Also asks to
+            </p>
+            {ordinaryLines.map((l) => lineRow(l))}
+          </div>
+        )}
         <div
           className="flex items-center gap-2.5"
           style={{ padding: '12px 14px', borderRadius: 14, background: CARD.redChip, fontSize: 14 }}
@@ -328,14 +557,13 @@ export const BundleSheet = (props: {
       </div>
     );
   } else if (kind === 'pay') {
-    hero = (
-      <PayHero
-        amount={payLabel}
-        sub={payUsd !== undefined && model.payment ? `${model.payment.satoshis.toLocaleString()} sats` : undefined}
-      />
-    );
+    hero = <PayHero amount={payAmount?.main ?? ''} sub={payAmount?.sub} />;
     siteSub = model.payment?.description || 'Asks you to pay';
-    title = <>Pay {gold(name)}</>;
+    title = (
+      <>
+        Pay {gold(payLabel)} now to {gold(name)}
+      </>
+    );
     body = (
       <>
         <div className="flex items-center gap-3" style={{ padding: 14, borderRadius: 16, background: CARD.chip }}>
@@ -347,20 +575,183 @@ export const BundleSheet = (props: {
             <span className="truncate" style={{ fontSize: 13, color: CARD.muted }}>
               {model.payment?.description ? `“${model.payment.description}”` : 'Straight from your wallet'}
             </span>
+            {model.payment?.labels?.length ? (
+              <span className="truncate" style={{ fontSize: 12, color: CARD.muted }} data-testid="payment-labels">
+                Labels: {model.payment.labels.join(', ')}
+              </span>
+            ) : null}
           </div>
         </div>
         <div className="flex items-center gap-2" style={{ fontSize: 14, color: CARD.soft }}>
           <Check size={18} />
           {allowanceSetsUsd > 0
             ? `Then up to ${fmtUsd(allowanceSetsUsd)} a month without asking`
-            : 'Every payment asks you first'}
+            : ENVELOPES_ENABLED && envelopeUsd > 0
+              ? `Then payments up to ${dollarsInline(
+                  envelopePerSpendLimit(
+                    (envelope?.balanceSats ?? 0) + usdToSats(envelopeUsd, allowance?.usdPerBsv ?? 0),
+                  ),
+                  price,
+                )} each come out of the envelope`
+              : 'Every payment asks you first'}
+        </div>
+        {ENVELOPES_ENABLED && showEnvelope && envelope && (
+          <div className="flex flex-col" style={{ gap: 8 }} data-testid="envelope-offer">
+            <span style={{ fontSize: 15, fontWeight: 600 }}>
+              {envelope.balanceSats !== undefined ? (
+                <>
+                  Top up the envelope
+                  <span style={{ fontSize: 13, fontWeight: 400, color: CARD.muted }}>
+                    {' '}
+                    · {dollarsInline(envelope.balanceSats, price)} left; this payment needs a sheet
+                  </span>
+                </>
+              ) : (
+                <>
+                  {envelopeUsd > 0 ? `Also put ${envelopeUsdText(envelopeUsd)}` : 'Also put money'} in {gold(name)}
+                  &apos;s envelope?
+                </>
+              )}
+            </span>
+            <EnvelopePresets
+              presetsUsd={envelope.presetsUsd}
+              value={envelopeUsd}
+              onChange={setEnvelopeUsd}
+              allowNone
+              disabled={disabled}
+            />
+            <span style={{ fontSize: 12, color: CARD.muted }}>
+              Stays in your wallet. Payments from {name} of up to a tenth of it come out without asking; Coin return any
+              time.
+            </span>
+          </div>
+        )}
+      </>
+    );
+  } else if (kind === 'post') {
+    // One sheet for a site's first post (identity basket, post signature, the post's cost). The amount is plain
+    // text, never themed or hidden (one-sheet rule).
+    hero = <ConnectHero site={request.originator} />;
+    siteSub = 'Wants to post for you';
+    title = <>Allow {gold(name)} to post for you</>;
+    body = (
+      <>
+        <div className="flex flex-wrap" style={{ gap: 8 }}>
+          <Chip>
+            <Check />
+            Post and like as you
+          </Chip>
+          <Chip>
+            <Check />
+            Nothing else moves
+          </Chip>
+        </div>
+        <div className="flex items-center gap-2" style={{ fontSize: 14 }} data-testid="post-cost">
+          <Check size={18} />
+          {payAmount ? (
+            <span className="flex flex-col">
+              <span>
+                This post costs{' '}
+                <span style={{ fontSize: 20, fontWeight: 800, color: CARD.gold }}>{payAmount.main}</span>
+              </span>
+              <span style={{ fontSize: 12, color: CARD.muted }}>{payAmount.sub}</span>
+            </span>
+          ) : allowanceSetsUsd > 0 ? (
+            `Posts cost a little each, up to ${fmtUsd(allowanceSetsUsd)} a month without asking`
+          ) : (
+            'Each paid post asks you first'
+          )}
         </div>
       </>
     );
+  } else if (kind === 'signonce') {
+    // One signature other sites may accept as you (services/sharedKeySigning.ts). The careful card's plain red style
+    // without its scroll gate: still one tap ("Sign once"), with Not now and Block this site beside it. Nothing here
+    // says no money moves: a token like BitPlan's can deposit, start a checkout or spend credits (review of 1020b69c).
+    const onceProto = String(request.items[0]?.protocolID?.[1] ?? '');
+    // A level-1 HMAC for a named service (services/sharedKeySigning.ts isOneUseHmac): a code, not a signature.
+    const onceCode = request.items[0]?.usageType === 'hmac';
+    const soft = (t: string) => <span style={{ color: CARD.redSoft }}>{t}</span>;
+    hero = null;
+    siteSub = 'One signature, check it';
+    title = onceCode ? <>One code as you for {soft(name)}</> : <>Sign once as you for {soft(name)}</>;
+    body = (
+      <div className="flex flex-col" style={{ gap: 8, marginTop: 4 }} data-testid="sign-once">
+        {signingAs && <span style={{ fontSize: 15 }}>as {signingAs}</span>}
+        <div className="flex flex-wrap" style={{ gap: 8 }}>
+          {onceProto && (
+            <Chip tone="red">
+              <span data-testid="sign-once-protocol">&ldquo;{onceProto}&rdquo;</span>
+            </Chip>
+          )}
+          <Chip tone="red">
+            <Check />
+            Just this once
+          </Chip>
+        </div>
+        <div
+          className="flex items-center gap-2.5"
+          style={{ padding: '12px 14px', borderRadius: 14, background: CARD.redChip, fontSize: 14 }}
+        >
+          <Cross />
+          Other sites could accept it as you. Only sign if you trust {name}.
+        </div>
+      </div>
+    );
+  } else if (kind === 'private') {
+    hero = <SignInHero />;
+    siteSub = 'Your data';
+    title = <>{gold(sheetTitleText('private', name, model))}</>;
+    body = (
+      <div className="flex flex-wrap" style={{ gap: 8, marginTop: 4 }}>
+        <Chip>
+          <Check />
+          Uses keys from your wallet
+        </Chip>
+        <Chip>
+          <Check />
+          No money moves
+        </Chip>
+      </div>
+    );
+  } else if (framePair) {
+    hero = <ConnectHero site={request.originator} />;
+    siteSub = `Inside ${framePair}`;
+    title = (
+      <>
+        Let {gold(name)} use your wallet inside {gold(framePair)}?
+      </>
+    );
+    body = (
+      <div className="flex flex-col" style={{ gap: 8, marginTop: 4, fontSize: 13 }}>
+        <span>
+          {request.originator} is shown inside {framePair}. Only allow it if you opened it there yourself.
+        </span>
+        <span style={{ color: CARD.muted, fontSize: 12 }}>
+          After this, what you already allowed {request.originator} applies here too.
+        </span>
+      </div>
+    );
+  } else if (reconnect && kind === 'signin') {
+    hero = <ConnectHero site={request.originator} />;
+    siteSub = 'You disconnected this site';
+    title = <>Reconnect to {gold(name)}?</>;
+    body = (
+      <div className="flex flex-wrap" style={{ gap: 8, marginTop: 4 }}>
+        <Chip>
+          <Check />
+          Shares your public key
+        </Chip>
+        <Chip>
+          <Check />
+          No money moves
+        </Chip>
+      </div>
+    );
   } else if (kind === 'signin') {
     hero = <SignInHero />;
-    siteSub = 'Sign-in request';
-    title = <>Sign in to {gold(name)}</>;
+    siteSub = 'Connect and sign in';
+    title = <>{gold(sheetTitleText('signin', name, model))}</>;
     body = (
       <>
         {signingAs && (
@@ -393,16 +784,14 @@ export const BundleSheet = (props: {
   } else {
     hero = <ConnectHero site={request.originator} />;
     siteSub = 'Wants to connect';
-    title = (
-      <>
-        Use {gold('bWalletX')} on {name}
-      </>
-    );
-    const types = new Set(request.items.map((r) => r.type));
+    title = <>{gold(sheetTitleText('connect', name, model))}</>;
+    // An action label (see or label payments in your history) uses no key: never a "Sign posts" tile.
+    const types = new Set(request.items.map((r) => (r.type === 'protocol' && actionLabelOf(r) ? 'history' : r.type)));
     const tiles: { label: string; icon: ReactNode }[] = [
       { label: types.has('certificate') ? 'Your details' : 'Your name', icon: <PersonIcon /> },
     ];
     if (types.has('protocol')) tiles.push({ label: 'Sign posts', icon: <PenIcon /> });
+    if (types.has('history')) tiles.push({ label: 'Payment history', icon: <HistoryIcon /> });
     if (types.has('basket')) tiles.push({ label: 'Keep items', icon: <BagIcon /> });
     body = (
       <>
@@ -436,24 +825,33 @@ export const BundleSheet = (props: {
       animate={{ opacity: 1, y: 0 }}
       transition={{ type: 'spring', damping: 24, stiffness: 260 }}
       data-approval-kind={kind}
+      onPointerDownCapture={freeze}
     >
       <ApprovalCard
-        tone={careful ? 'red' : 'gold'}
+        tone={careful || kind === 'signonce' ? 'red' : 'gold'}
         site={request.originator}
         siteSub={siteSub}
-        onClose={() => void send(false)}
+        onClose={() => void send('notNow')}
         closeLabel="Deny and close"
-        closeDisabled={disabled}
+        closeDisabled={denyDisabled}
         hero={hero}
         title={title}
         primary={careful ? deny : allow}
         secondary={careful ? allow : deny}
-        details={details}
-        detailsOpen={details_}
-        onToggleDetails={() => setDetails(!details_)}
-        error={usbError}
+        tertiary={careful || kind === 'signonce' ? block : undefined}
+        error={usbError || (mustRead ? 'Scroll to read every line before allowing' : '')}
       >
         {body}
+        {!(seal && !careful) && (
+          <div data-testid="approval-lines" style={{ marginTop: 8 }}>
+            {details}
+          </div>
+        )}
+        {newLines.length > 0 && (
+          <div className="flex flex-col" data-testid="new-lines" style={{ gap: 4, marginTop: 8 }}>
+            {newLines.map((l) => lineRow(l, true))}
+          </div>
+        )}
       </ApprovalCard>
     </motion.div>
   );
@@ -480,6 +878,12 @@ const PenIcon = () => (
   <svg {...iconProps}>
     <path d="M12 20h9" />
     <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+  </svg>
+);
+const HistoryIcon = () => (
+  <svg {...iconProps}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3 2" />
   </svg>
 );
 const BagIcon = () => (

@@ -1,5 +1,6 @@
 import { LockingScript, OP, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
 import type { OneSatContext } from '@1sat/actions';
+import { PAID_FEATURES_ENABLED } from '../storeBuild';
 
 /**
  * Personal token: claiming a name ($BOASE) also mints a BSV-21 token with ticker = the name and
@@ -29,7 +30,7 @@ export function personalTicker(name: string): string | null {
     .trim()
     .replace(/^\$/, '')
     .split('@')[0]
-    .replace(/\.(x|gmail)$/i, '')
+    .replace(/\.(x|gmail|github|linkedin)$/i, '')
     .toUpperCase();
   return /^[A-Z0-9_-]{1,32}$/.test(s) ? s : null;
 }
@@ -145,7 +146,7 @@ export function withPersonalMap(ctx: OneSatContext, name: string, ticker: string
 export const BWALLET_MARK_ICON =
   'data:image/svg+xml;base64,' +
   btoa(
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 4 120 120"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="12" x2="0" y2="105"><stop offset="0" stop-color="#FFE58A"/><stop offset=".55" stop-color="#FFD24D"/><stop offset="1" stop-color="#C98F00"/></linearGradient><mask id="m"><rect x="-10" y="-10" width="140" height="140" fill="#fff"/><circle cx="60" cy="72" r="15" fill="#000"/></mask></defs><rect x="-4" y="4" width="120" height="120" fill="#000"/><g transform="translate(56 64) scale(.74) translate(-56 -64)"><g fill="url(#g)" mask="url(#m)"><polygon points="45,12 45,76 27,76 27,30"/><circle cx="60" cy="72" r="33"/></g></g></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 4 120 120"><defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="12" x2="0" y2="105"><stop offset="0" stop-color="#FFE58A"/><stop offset=".55" stop-color="#FFD24D"/><stop offset="1" stop-color="#C98F00"/></linearGradient><mask id="m"><rect x="-10" y="-10" width="140" height="140" fill="#fff"/><circle cx="60" cy="72" r="15" fill="#000"/></mask></defs><rect x="-4" y="4" width="120" height="120" fill="#000"/><g transform="translate(56 64) scale(.74) translate(-56 -64)"><g fill="url(#g)" mask="url(#m)"><polygon points="45,12 45,72 27,72 27,30"/><circle cx="60" cy="72" r="33"/></g></g></svg>',
   );
 
 // ── storage ──
@@ -213,3 +214,37 @@ export function pickOwnDeploy(deploys: OwnDeploy[], ticker: string): OwnDeploy |
   const hits = deploys.filter((d) => normId(d.tokenId) && (d.sym || '').replace(/^\$/, '').toUpperCase() === t);
   return hits.length ? { ...hits[hits.length - 1], tokenId: normId(hits[hits.length - 1].tokenId)! } : null;
 }
+
+// ── discovery: the link above is per device; a second device restored from the same words finds it again ──
+
+/** A link rebuilt from bit-sign's name → token binding (bit-sign binds a personal name only for its own handle). */
+export function linkFromBound(
+  handle: string,
+  bound: { tokenId: string | null; ticker: string | null } | null | undefined,
+): PersonalLink | null {
+  const tokenId = normId(bound?.tokenId);
+  const ticker = personalTicker(handle);
+  if (!tokenId || !ticker) return null;
+  return {
+    name: personalKey(handle),
+    tokenId,
+    ticker,
+    supply: '',
+    createdAt: Date.now(),
+    roomTicker: bound?.ticker ?? null,
+  };
+}
+
+export type DrawerRoomState = 'get-name' | 'finding' | 'create' | 'room';
+
+/** Drawer row: never "Create your room" while the lookup is still running or when a personal token exists. */
+export const drawerRoomState = (s: { name: string; link: PersonalLink | null; finding: boolean }): DrawerRoomState =>
+  !s.name ? 'get-name' : s.link ? 'room' : s.finding ? 'finding' : 'create';
+
+/** A second personal token for the same identity is refused (owner, 24 Oct 2026: restored devices minted twice). */
+export const secondPersonalError = (existing: Pick<PersonalLink, 'ticker'> | null | undefined): string | null =>
+  existing
+    ? PAID_FEATURES_ENABLED
+      ? `This wallet already has its personal token $${existing.ticker}. Open its room instead of creating another.`
+      : 'This wallet already has one.'
+    : null;

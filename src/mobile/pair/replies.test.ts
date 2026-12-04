@@ -70,7 +70,11 @@ const settle = () => new Promise<void>((r) => setImmediate(r));
 
 let calls = 0;
 let gate: Promise<void> = Promise.resolve();
+// Keep the real exports: bun module mocks are process-wide, and a partial mock left behind breaks later files that
+// import other names from it (openDappBrowser). Only handleSiteCall is replaced; no other test calls it.
+const realDappBrowser = { ...(await import('../dappBrowser')) };
 mock.module('../dappBrowser', () => ({
+  ...realDappBrowser,
   handleSiteCall: async () => {
     calls++;
     poke();
@@ -117,7 +121,12 @@ const doc = {
 };
 const g = globalThis as Record<string, unknown>;
 const saved = { WebSocket: g.WebSocket, localStorage: g.localStorage, document: g.document };
+// The sessions cleanup (set below, once sessions.ts is loaded) runs first, then the globals go back. afterAll hooks run
+// in the order they were registered: as two hooks the restore ran first, pairedSites() found no localStorage and
+// forgot nothing. Registered before the import so the globals go back even if loading sessions.ts throws.
+let cleanUpSessions = () => {};
 afterAll(() => {
+  cleanUpSessions();
   for (const [k, v] of Object.entries(saved))
     if (v === undefined) delete g[k];
     else g[k] = v;
@@ -134,18 +143,26 @@ Object.assign(globalThis, {
 // of that graph is most of a second alone and several seconds under a busy full-suite or release-build run, and it
 // was being charged to the test's 5 s budget. (Bun shares one module registry across test files, so it is cold or
 // warm depending on whether relay/e2e/pair.e2e.test.ts happened to load it first.)
-const { beginPairing, initPairing, forget, pairedSites } = await import('./sessions');
+// A private copy (?replies): initPairing registers its foreground listener once per module instance, so with a
+// shared instance another pair test file could already have started it on that file's document stub.
+const { beginPairing, initPairing, forget, pairedSites, setAgentPairDeps, __resetPairingForTests } = (await import(
+  './sessions?replies' as string
+)) as typeof import('./sessions');
+// Sessions are revived only for the account that paired them (accountBind.test.ts).
+setAgentPairDeps({ ctx: undefined, currentId: '1ReplyTestAccount', accountCount: 1 });
 // Leave no live socket or reconnect timer behind for later test files.
-afterAll(() => {
+cleanUpSessions = () => {
   for (const s of pairedSites()) forget(s.c, false);
-});
+  // Then make this copy inert: a reconnect timer from a socket closed earlier is not in `live`, so forget() can't stop it.
+  __resetPairingForTests();
+};
 
 test('sessions: never re-runs an answered call; holds a reply while the socket is closed and sends it on reconnect', async () => {
   const site = PrivateKey.fromRandom();
   const c = 'AAAAAAAAAAAAAAAAAAAAAA';
   const url = pairUrl({
     v: PAIR_VERSION,
-    r: 'relay.test',
+    r: 'relay.bwallet.space',
     c,
     k: site.toPublicKey().toString(),
     o: 'https://a.lol',
@@ -162,7 +179,8 @@ test('sessions: never re-runs an answered call; holds a reply while the socket i
   p.confirm();
   await until('ready sent', () => ws1.sent.length >= 2);
   const open = async (raw: string) => siteSealer.open(JSON.parse(raw));
-  expect(await open(ws1.sent[1])).toEqual({ t: 'ready' });
+  // Every ready names the session claim (wcv 2 + its digest), so the site can re-bind it.
+  expect(await open(ws1.sent[1])).toMatchObject({ t: 'ready', wcv: 2 });
 
   // A createAction whose answer is ready only after the phone's socket has gone (app backgrounded).
   let release!: () => void;
@@ -187,8 +205,11 @@ test('sessions: never re-runs an answered call; holds a reply while the socket i
   await settle();
   expect(FakeWS.all).toHaveLength(2); // initPairing + the foreground listener open ONE socket between them
   ws2.open();
-  await until('held reply sent', () => ws2.sent.length >= 1);
+  await until('held reply and ready sent', () => ws2.sent.length >= 2);
   expect(await open(ws2.sent[0])).toEqual({ t: 'res', id: 'r1', result: { txid: 'tx1' } });
+  // The rejoin then says ready, so the site resends anything else it is waiting on.
+  expect(await open(ws2.sent[1])).toMatchObject({ t: 'ready', wcv: 2 });
+  ws2.sent.splice(1, 1);
 
   // The site, unsure, re-sends the same request id: answered again (freshly sealed), not re-run.
   ws2.deliver(await siteSealer.seal({ t: 'req', id: 'r1', action: 'createAction', params: {} }));

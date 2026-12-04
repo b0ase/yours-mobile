@@ -9,8 +9,8 @@
  *
  * Pure helpers (tested in roomSpend.test.ts) + `payForMessage`, which builds and SIGNS the tx
  * with `noSend` (the wallet never broadcasts it) and returns its AtomicBEEF. bit-sign verifies,
- * broadcasts and only then stores the message; if it refuses, nothing was spent and
- * `releasePayment` aborts the action so the wallet frees the inputs.
+ * broadcasts and only then stores the message; if it refuses before broadcasting, `releasePayment` aborts the
+ * action once the chain confirms it has no copy (services/unsentGuard.ts).
  */
 import { Hash, OP, P2PKH, PublicKey, Script, Utils } from '@bsv/sdk';
 import { BSV21 } from '@1sat/templates';
@@ -27,6 +27,15 @@ import {
 import { buildInputAssetLabel, buildTokenLabel, readAssetIdTag } from '@1sat/types';
 import { formatRaw } from './tokenRooms';
 import { withTokenKeyCheck } from '../../services/tokenSpendGuard';
+import { checkPayTo } from '../../services/guardedPay';
+import {
+  refusedBeforeBroadcast,
+  releaseAfterHandoff,
+  type ReleaseOpts,
+  type UnsentWallet,
+} from '../../services/unsentGuard';
+import { assertNotPaused } from '../config/killSwitch';
+import { cappedOverlayFee } from '../wallet/send/tokenFee';
 
 /** Token id equality (dot or underscore outpoint form). */
 const normalizeBsv21TokenId = (id: string) => id.trim().toLowerCase().replace('.', '_');
@@ -217,13 +226,22 @@ export function needsConfirm(c: SpendCharge, prefs: SpendPrefs, spent: bigint): 
 /** Sign, never broadcast: bit-sign broadcasts after it verifies (owner, 8 Oct 2026). */
 export const NO_SEND = { randomizeOutputs: false, noSend: true } as const;
 
-/** bit-sign refused the message: drop the unsent action so its inputs are spendable again. */
-export async function releasePayment(ctx: OneSatContext, txid: string): Promise<void> {
-  try {
-    await ctx.wallet.abortAction({ reference: txid });
-  } catch {
-    /* already gone, or the wallet frees it on its own */
-  }
+/**
+ * The server answered with an error after the rawtx was handed to it. Drop the unsent action ONLY when that answer
+ * was an explicit refusal before broadcast (a 4xx) AND the chain has no copy after ~30 s of retries; otherwise
+ * keep it and settle it once the chain has it (services/unsentGuard.ts, P0 25 Oct 2026: a server that broadcast
+ * and then errored made the old unconditional abort lose 28.67 BSV of change).
+ */
+export async function releasePayment(
+  ctx: OneSatContext,
+  txid: string,
+  cause: unknown,
+  opts: Omit<ReleaseOpts, 'notBroadcast'> = {},
+): Promise<void> {
+  await releaseAfterHandoff(ctx.wallet as unknown as UnsentWallet, txid, {
+    ...opts,
+    notBroadcast: refusedBeforeBroadcast(cause),
+  });
 }
 
 /** Minimum charges (owner, 8 Oct 2026). Token rules: at least 1 raw unit. */
@@ -238,10 +256,47 @@ type ListedOutput = { outpoint: string; tags?: string[]; customInstructions?: st
  * the post (`spend.beef`) and the txid. Token inputs are only spent once the overlay says they
  * are valid (as sendBsv21 does), so the server's provenance check passes.
  */
+/**
+ * b-Aware 25 Oct 2026: a charge's payee must be the room's issuer (from the room, not from the charge), or a burn.
+ * Pure; throws GuardedPayError.
+ */
+export function checkChargePayees(charges: MessageCharge[], issuerAddress: string | null | undefined): void {
+  for (const c of charges) {
+    if (c.unit === 'token' && c.to === 'burn') continue;
+    checkPayTo(c.to, { kind: 'bound', address: issuerAddress, who: "the room's issuer" });
+  }
+}
+
 export async function payForMessage(
   ctx: OneSatContext,
-  m: { ticker: string; handle: string; text: string; charge: SpendCharge },
+  m: { ticker: string; handle: string; text: string; charge: SpendCharge; issuerAddress: string | null | undefined },
 ): Promise<{ beef: string; txid: string }> {
+  checkChargePayees(m.charge.charges, m.issuerAddress);
+  return payForCharges(ctx, { ...m, approvedPayees: m.charge.charges.map((c) => c.to) });
+}
+
+/**
+ * b-Aware 26 Oct 2026: every payee must be one the user approved on the sheet (paid listening: the speakers or issuer
+ * the approval sheet named), or a token burn. Same per-charge checkPayTo as checkChargePayees. Pure; throws.
+ */
+export function checkApprovedPayees(charges: MessageCharge[], approved: readonly string[]): void {
+  for (const c of charges) {
+    if (c.unit === 'token' && c.to === 'burn') continue;
+    checkPayTo(c.to, { kind: 'bound', address: approved.includes(c.to) ? c.to : null, who: 'a payee you approved' });
+  }
+}
+
+/**
+ * Paid listening (spaces/paidListen.ts) pays the Space's speakers from a plan the user approved. The payees are
+ * checked here, before anything is signed, against `approvedPayees` (what the approval sheet named); it is required,
+ * so no caller can skip the check.
+ */
+export async function payForCharges(
+  ctx: OneSatContext,
+  m: { ticker: string; handle: string; text: string; charge: SpendCharge; approvedPayees: readonly string[] },
+): Promise<{ beef: string; txid: string }> {
+  checkApprovedPayees(m.charge.charges, m.approvedPayees);
+  await assertNotPaused('spending');
   const tokenIds = m.charge.charges.flatMap((c) => (c.unit === 'token' ? [c.tokenId] : []));
   if (!tokenIds.length) return payForMessageOnce(ctx, m);
   // F-3: token inputs whose records can't be signed are fixed before, and once after, an empty unlock.
@@ -338,12 +393,13 @@ async function payForMessageOnce(
       }),
     });
   }
-  const feeAddr = details.status?.fee_address;
-  const feePer = details.status?.fee_per_output;
-  if (typeof feeAddr === 'string' && feeAddr && typeof feePer === 'number' && feePer > 0) {
+  // Capped (H-5, b-Aware 28 Oct 2026), and only to the token's own fee address (row 123): the indexer's fee is read
+  // at spend time.
+  const overlay = cappedOverlayFee(tokenId, details.status?.fee_address, details.status?.fee_per_output, tokenOuts);
+  if (overlay) {
     outputs.push({
-      lockingScript: new P2PKH().lock(feeAddr).toHex(),
-      satoshis: feePer * tokenOuts,
+      lockingScript: new P2PKH().lock(overlay.address).toHex(),
+      satoshis: overlay.sats,
       outputDescription: 'Overlay processing fee',
     });
   }

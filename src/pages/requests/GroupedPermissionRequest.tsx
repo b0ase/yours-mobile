@@ -1,18 +1,25 @@
 import React, { useEffect, useState } from 'react';
+import { markSiteConnected } from '../../mobile/theme/connectSiteTheme';
 import { motion } from 'framer-motion';
-import { Shield, Loader2 } from 'lucide-react';
+import { LogIn, Loader2 } from 'lucide-react';
 import { Show } from '../../components/Show';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { useTheme } from '../../hooks/useTheme';
 import { sendMessage } from '../../utils/chromeHelpers';
 import { protocolLabel } from '../../utils/protocols';
+import { isReservedProtocol } from '../../services/reservedProtocols';
 import type {
   GroupedPermissionRequest as GroupedPermissionRequestType,
   GroupedPermissions,
 } from '@bsv/wallet-toolbox-client';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { confirmUsbForApproval } from '../../services/usbPresence';
+import { SiteThemeOffer } from '../../mobile/theme/SiteThemeOffer';
+import { familySite } from '../../mobile/theme/themeSites';
+import { accountNamesFor } from '../../mobile/names/accountNames';
+import { basketDisplayName } from '../../services/reservedBaskets';
+import { APP_NAME } from '../../mobile/storeBuild';
 
 export type GroupedPermissionRequestProps = {
   request: GroupedPermissionRequestType;
@@ -27,17 +34,16 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
   const [isProcessing, setIsProcessing] = useState(false);
   const [usbError, setUsbError] = useState('');
   const { chromeStorageService } = useServiceContext();
+  const themeAccount = chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey ?? '';
   const { permissions } = request;
 
-  const [protocolChecked, setProtocolChecked] = useState<boolean[]>(() =>
-    (permissions.protocolPermissions ?? []).map(() => true),
-  );
-  const [basketChecked, setBasketChecked] = useState<boolean[]>(() => (permissions.basketAccess ?? []).map(() => true));
-  const [certChecked, setCertChecked] = useState<boolean[]>(() =>
-    (permissions.certificateAccess ?? []).map(() => true),
-  );
-  // Ticked by default (owner, 9 Oct 2026): connecting sets the app's allowance in the same tap.
-  const [spendingChecked, setSpendingChecked] = useState(true);
+  // One plain sentence and one button (owner, 28 Oct 2026: "USERS WANT CLARITY! NOT TINY CHECKBOXES"). Signing in
+  // grants a fixed default bundle: the site's own (non-reserved) protocols and baskets. Certificates and a spending
+  // allowance are never in it; the site asks for those later, each on its own sheet. Reserved protocols stay refused.
+  const account = chromeStorageService.getCurrentAccountObject().account;
+  const rawHandle = accountNamesFor(account?.addresses?.identityAddress, account?.name ?? '').payable?.trim() ?? '';
+  const handle = rawHandle ? (rawHandle.startsWith('$') ? rawHandle : `$${rawHandle}`) : '';
+  const [showDetails, setShowDetails] = useState(false);
 
   useEffect(() => {
     handleSelect('bsv');
@@ -46,15 +52,9 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
 
   const buildGranted = (): Partial<GroupedPermissions> => {
     const granted: Partial<GroupedPermissions> = {};
-    const checkedProtocols = (permissions.protocolPermissions ?? []).filter((_, i) => protocolChecked[i]);
-    if (checkedProtocols.length > 0) granted.protocolPermissions = checkedProtocols;
-    const checkedBaskets = (permissions.basketAccess ?? []).filter((_, i) => basketChecked[i]);
-    if (checkedBaskets.length > 0) granted.basketAccess = checkedBaskets;
-    const checkedCerts = (permissions.certificateAccess ?? []).filter((_, i) => certChecked[i]);
-    if (checkedCerts.length > 0) granted.certificateAccess = checkedCerts;
-    if (spendingChecked && permissions.spendingAuthorization) {
-      granted.spendingAuthorization = permissions.spendingAuthorization;
-    }
+    const protocols = (permissions.protocolPermissions ?? []).filter((p) => !isReservedProtocol(p.protocolID));
+    if (protocols.length > 0) granted.protocolPermissions = protocols;
+    if (permissions.basketAccess?.length) granted.basketAccess = permissions.basketAccess;
     return granted;
   };
 
@@ -68,6 +68,7 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
         setIsProcessing(false);
         return;
       }
+      markSiteConnected(request.originator); // its sheets may now wear its theme (docs/SITE-THEME.md)
       sendMessage({
         action: 'GROUPED_PERMISSION_RESPONSE',
         requestID: request.requestID,
@@ -90,9 +91,13 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
     onResponse();
   };
 
-  const toggleProtocol = (i: number) => setProtocolChecked((prev) => prev.map((v, j) => (j === i ? !v : v)));
-  const toggleBasket = (i: number) => setBasketChecked((prev) => prev.map((v, j) => (j === i ? !v : v)));
-  const toggleCert = (i: number) => setCertChecked((prev) => prev.map((v, j) => (j === i ? !v : v)));
+  const protos = (permissions.protocolPermissions ?? []).filter((p) => !isReservedProtocol(p.protocolID));
+  const host = request.originator.replace(/^[a-z]+:\/\//i, '').split(/[/?#]/)[0];
+  const title = `${host} wants to sign you in${handle ? ` as ${handle}` : ''}`;
+  const included = [
+    ...protos.map((p) => `Use your keys for “${protocolLabel(p.protocolID)}”`),
+    ...(permissions.basketAccess ?? []).map((b) => `See its own items in “${basketDisplayName(b.basket)}”`),
+  ];
 
   return (
     <motion.div
@@ -102,188 +107,51 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ type: 'spring', damping: 24, stiffness: 260 }}
     >
-      {/* Header */}
-      <div className="flex items-center gap-3 mb-3">
-        <div
-          className="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0"
-          style={{ background: 'rgba(161,255,139,0.12)' }}
-        >
-          <Shield size={18} style={{ color: '#A1FF8B' }} />
-        </div>
-        <div>
-          <h1 className="text-base font-bold leading-tight" style={{ color: theme.color.global.contrast }}>
-            Permission Request
-          </h1>
-          <p className="text-xs mt-0.5" style={{ color: theme.color.global.gray }}>
-            <span className="font-semibold" style={{ color: theme.color.global.contrast }}>
-              {request.originator}
-            </span>{' '}
-            is requesting the following permissions
-          </p>
-        </div>
-      </div>
-
-      {/* Description */}
-      <Show when={!!permissions.description}>
-        <p className="text-xs mb-3 leading-relaxed" style={{ color: theme.color.global.gray }}>
-          {permissions.description}
-        </p>
-      </Show>
-
-      {/* Spending authorization — shown separately above the list, ticked by default */}
-      <Show when={!!permissions.spendingAuthorization}>
-        <motion.div
-          className="w-full rounded-2xl px-4 py-3 mb-3"
-          style={{
-            background: 'rgba(247,144,9,0.08)',
-            border: '1px solid rgba(247,144,9,0.2)',
-          }}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.06 }}
-        >
-          <p className="text-xs font-bold uppercase tracking-wider pb-1" style={{ color: '#F79009' }}>
-            Spending Authorization
-          </p>
-          <label className="flex items-start gap-3 py-1 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={spendingChecked}
-              onChange={() => setSpendingChecked(!spendingChecked)}
-              className="mt-0.5 accent-orange-400"
-            />
-            <div className="flex flex-col min-w-0">
-              <span className="text-xs font-semibold" style={{ color: '#F79009' }}>
-                This app wants to spend up to {((permissions.spendingAuthorization?.amount ?? 0) / 1e8).toFixed(8)} BSV{' '}
-                ({(permissions.spendingAuthorization?.amount ?? 0).toLocaleString()} satoshis)
-              </span>
-              {permissions.spendingAuthorization?.description && (
-                <span className="text-xs mt-1 opacity-70" style={{ color: theme.color.global.contrast }}>
-                  App says: &ldquo;{permissions.spendingAuthorization.description}&rdquo;
-                </span>
-              )}
-            </div>
-          </label>
-        </motion.div>
-      </Show>
-
-      {/* Permissions list */}
-      <motion.div
-        className="w-full rounded-2xl px-4 py-2 mb-5"
-        style={{
-          background: theme.color.global.row,
-          border: '1px solid rgba(255,255,255,0.06)',
-          maxHeight: '16rem',
-          overflowY: 'auto',
-        }}
-        initial={{ opacity: 0, y: 8 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.08 }}
+      <div
+        className="w-12 h-12 rounded-2xl flex items-center justify-center mx-auto mb-4"
+        style={{ background: 'rgba(161,255,139,0.12)' }}
       >
-        {/* Protocols */}
-        <Show when={!!permissions.protocolPermissions?.length}>
-          <p
-            className="text-xs font-bold uppercase tracking-wider pt-3 pb-1"
-            style={{ color: theme.color.global.gray }}
-          >
-            Protocols
-          </p>
-          {permissions.protocolPermissions?.map((p, i) => (
-            <label
-              key={`proto-${i}`}
-              className="flex items-start gap-3 py-2 cursor-pointer"
-              style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}
-            >
-              <input
-                type="checkbox"
-                checked={protocolChecked[i]}
-                onChange={() => toggleProtocol(i)}
-                className="mt-0.5 accent-green-400"
-              />
-              <div className="flex flex-col min-w-0">
-                <span className="text-xs font-medium" style={{ color: theme.color.global.contrast }}>
-                  {protocolLabel(p.protocolID)} (level {p.protocolID[0]})
-                  {p.counterparty ? ` — ${p.counterparty.slice(0, 10)}...` : ''}
-                </span>
-                {p.description && (
-                  <span className="text-xs mt-0.5 opacity-60" style={{ color: theme.color.global.contrast }}>
-                    {p.description}
-                  </span>
-                )}
-              </div>
-            </label>
-          ))}
-        </Show>
+        <LogIn size={22} style={{ color: '#A1FF8B' }} />
+      </div>
+      <h1
+        className="text-xl font-bold leading-snug text-center break-words"
+        style={{ color: theme.color.global.contrast }}
+        data-testid="connect-title"
+      >
+        {title}
+      </h1>
+      <p className="text-xs mt-2 text-center break-all" style={{ color: theme.color.global.gray }}>
+        Request from{' '}
+        <span className="font-semibold" style={{ color: theme.color.global.contrast }}>
+          {request.originator}
+        </span>
+      </p>
+      <p className="text-sm mt-4 text-center leading-relaxed" style={{ color: theme.color.global.gray }}>
+        Nothing is spent. If {host} later wants anything more, {APP_NAME} will ask you then.
+      </p>
 
-        {/* Baskets */}
-        <Show when={!!permissions.basketAccess?.length}>
-          <p
-            className="text-xs font-bold uppercase tracking-wider pt-3 pb-1"
-            style={{ color: theme.color.global.gray }}
-          >
-            Baskets
-          </p>
-          {permissions.basketAccess?.map((b, i) => (
-            <label
-              key={`basket-${i}`}
-              className="flex items-start gap-3 py-2 cursor-pointer"
-              style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}
-            >
-              <input
-                type="checkbox"
-                checked={basketChecked[i]}
-                onChange={() => toggleBasket(i)}
-                className="mt-0.5 accent-green-400"
-              />
-              <div className="flex flex-col min-w-0">
-                <span className="text-xs font-medium" style={{ color: theme.color.global.contrast }}>
-                  {b.basket}
-                </span>
-                {b.description && (
-                  <span className="text-xs mt-0.5 opacity-60" style={{ color: theme.color.global.contrast }}>
-                    {b.description}
-                  </span>
-                )}
-              </div>
-            </label>
-          ))}
-        </Show>
+      {/* A family site may offer its colours (mobile/theme/siteTheme.ts): a separate tap, never part of the grant. */}
+      <SiteThemeOffer site={familySite(request.originator)} account={themeAccount} style={{ marginTop: 12 }} />
 
-        {/* Certificates */}
-        <Show when={!!permissions.certificateAccess?.length}>
-          <p
-            className="text-xs font-bold uppercase tracking-wider pt-3 pb-1"
-            style={{ color: theme.color.global.gray }}
-          >
-            Certificates
-          </p>
-          {permissions.certificateAccess?.map((c, i) => (
-            <label
-              key={`cert-${i}`}
-              className="flex items-start gap-3 py-2 cursor-pointer"
-              style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}
-            >
-              <input
-                type="checkbox"
-                checked={certChecked[i]}
-                onChange={() => toggleCert(i)}
-                className="mt-0.5 accent-green-400"
-              />
-              <div className="flex flex-col min-w-0">
-                <span className="text-xs font-medium" style={{ color: theme.color.global.contrast }}>
-                  {c.type}
-                </span>
-                <span className="text-xs mt-0.5 opacity-60" style={{ color: theme.color.global.contrast }}>
-                  {c.description} — fields: {c.fields.join(', ')}
-                </span>
-              </div>
-            </label>
-          ))}
+      <Show when={included.length > 0}>
+        <button
+          type="button"
+          className="text-xs mt-4 underline self-center"
+          style={{ color: theme.color.global.gray, background: 'transparent' }}
+          onClick={() => setShowDetails((v) => !v)}
+        >
+          {showDetails ? 'Hide details' : 'What does signing in allow?'}
+        </button>
+        <Show when={showDetails}>
+          <ul className="text-xs mt-2 leading-relaxed list-disc pl-5" style={{ color: theme.color.global.gray }}>
+            {included.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
         </Show>
-      </motion.div>
+      </Show>
 
-      {/* Actions */}
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3 mt-6">
         {usbError && (
           <p className="text-xs text-center m-0" style={{ color: '#ef4444' }}>
             {usbError}
@@ -298,14 +166,12 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
           }}
           disabled={isProcessing}
           onClick={handleGrant}
-          whileHover={{ scale: isProcessing ? 1 : 1.02 }}
           whileTap={{ scale: isProcessing ? 1 : 0.97 }}
-          transition={{ type: 'spring', damping: 20, stiffness: 400 }}
+          data-testid="connect-sign-in"
         >
           {isProcessing && <Loader2 size={14} className="animate-spin" />}
-          Allow Selected
+          Sign in
         </motion.button>
-
         <motion.button
           className="w-full py-3.5 rounded-xl font-semibold text-sm"
           style={{
@@ -316,11 +182,9 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
           }}
           disabled={isProcessing}
           onClick={handleDeny}
-          whileHover={{ scale: isProcessing ? 1 : 1.02 }}
           whileTap={{ scale: isProcessing ? 1 : 0.97 }}
-          transition={{ type: 'spring', damping: 20, stiffness: 400 }}
         >
-          Deny All
+          Cancel
         </motion.button>
       </div>
     </motion.div>

@@ -41,6 +41,9 @@ describe('parseScan', () => {
   test('pairing codes go to pairing', () => {
     const link = 'https://www.bwallet.space/pair?v=1&r=relay.example&c=x&k=y&o=https://a.b&e=1';
     expect(parseScan(link)).toEqual({ kind: 'pair', text: link });
+    // The CLI's compact code (pair/protocol.ts expandCompactPair) goes to pairing too.
+    const compact = 'BWX1:AAAQEAYEAUDAOCAJBIFQYDIOB4:AKV2XK5LVOV2XK5LVOV2XK5LVOV2XK5LVOV2XK5LVOV2XK5LVOV2W';
+    expect(parseScan(compact)).toEqual({ kind: 'pair', text: compact });
   });
 
   test('junk is text', () => {
@@ -79,5 +82,59 @@ describe('parseScan', () => {
     const e = parseScan('https://bchatx.com/s/lounge/abcdefgh23');
     expect(e.kind === 'join' && e.link).toEqual({ kind: 'space', slug: 'abcdefgh23' });
     expect(parseScan('https://bchatx.com/s/bad!name').kind).toBe('text');
+  });
+});
+
+describe('restore codes ("Put this wallet on your phone")', () => {
+  test('a web wallet /restore?passkey=1 link is recognised', () => {
+    const u = 'https://web.bwalletx.com/restore?passkey=1&r=relay.bwallet.space&c=abc&k=02aa&e=1';
+    expect(parseScan(u)).toEqual({ kind: 'restore', url: u });
+  });
+  test('other hosts, other paths and a missing flag stay plain text', () => {
+    for (const u of [
+      'https://evil.example/restore?passkey=1',
+      'http://web.bwalletx.com/restore?passkey=1',
+      'https://web.bwalletx.com/other?passkey=1',
+      'https://web.bwalletx.com/restore',
+      'https://web.bwalletx.com.evil.example/restore?passkey=1',
+    ])
+      expect(parseScan(u).kind).toBe('text');
+  });
+});
+
+describe('parseScan: QRs we generate', () => {
+  const DOC = '04ea9a26-6e55-4b19-8c16-ee76b8d7397a';
+  const H = 'cd'.repeat(32);
+  const sign = { ticker: 'BCORPBOARD', docId: DOC, hash: H };
+  test('bChatX sign QR, bit-sign #549 (web.bwalletx.com/bapp/bchatx?to=…)', () => {
+    const url = `https://web.bwalletx.com/bapp/bchatx?to=${encodeURIComponent(`/room/BCORPBOARD?sign=${DOC}&h=${H}`)}`;
+    expect(parseScan(url)).toEqual({ kind: 'sign', url, sign });
+  });
+  test('bChatX sign QR, bit-sign #544/#546 (www.bchatx.com/room/<T>?sign=&h=)', () => {
+    const url = `https://www.bchatx.com/room/BCORPBOARD?sign=${DOC}&h=${H}`;
+    expect(parseScan(url)).toEqual({ kind: 'sign', url, sign });
+    const fb = `https://chat.bwalletx.com/room/BCORPBOARD?sign=${DOC}&h=${H}`;
+    expect(parseScan(fb)).toEqual({ kind: 'sign', url: fb, sign });
+  });
+  test('bChatX sign QR on /r/ is a document, not a room join', () => {
+    const url = `https://www.bchatx.com/r/BCORPBOARD?sign=${DOC}&h=${H}`;
+    expect(parseScan(url)).toEqual({ kind: 'sign', url, sign });
+  });
+  test('other web.bwalletx.com/bapp links route to the bApp frame', () => {
+    const url = 'https://web.bwalletx.com/bapp/bchatx?to=%2Fu%2Fbmovies';
+    expect(parseScan(url)).toEqual({ kind: 'bapp', url, route: '/m/bapp/bchatx?to=%2Fu%2Fbmovies' });
+  });
+  test('pairing URLs still pair; a plain room link still joins', () => {
+    expect(parseScan('https://www.bwallet.space/pair?c=abc').kind).toBe('pair');
+    expect(parseScan('https://www.bchatx.com/r/BCORPBOARD').kind).toBe('join');
+  });
+});
+
+describe('parseScan: app-scheme pairing', () => {
+  test('bwalletx://pair?… is a pairing code, routed as the https pair URL', () => {
+    const s = parseScan('bwalletx://pair?c=abc&r=relay.example&bwxpair=1');
+    expect(s.kind).toBe('pair');
+    expect(s.kind === 'pair' && s.text).toMatch(/^https:\/\/[^/]+\/pair\?c=abc&r=relay\.example$/);
+    expect(parseScan('bwalletx://swap?x=1').kind).toBe('text');
   });
 });

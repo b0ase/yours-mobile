@@ -12,7 +12,22 @@ import { useBackClose } from '../../backStack';
 import { useServiceContext } from '../../../hooks/useServiceContext';
 import { money, useBsvUsd } from '../../money/money';
 import { openDappBrowser } from '../../dappBrowser';
-import { big, change24, coinImage, fetchCoin, fetchCoins, sortBoard, wocTx, type BoardCoin } from './api';
+import {
+  big,
+  boardPrice,
+  change24,
+  coinImage,
+  fetchCoin,
+  fetchCoins,
+  launchedAgo,
+  sortBoard,
+  sortNewest,
+  wocTx,
+  type BoardCoin,
+} from './api';
+import { TokenRoomStore } from '../../exchange/TokenRoomStore';
+import { TOKENBLASTER_ORIGIN, parseTokenStore } from '../../exchange/tokenStore';
+import { unitPriceLabel } from '../../exchange/exchangeData';
 import {
   HOUSE_BPS,
   MAX_BUY,
@@ -31,6 +46,11 @@ import {
 } from './curve';
 import { cancelTrade, executeTrade, prepareTrade, type PreparedTrade } from './client';
 import { describeRow } from './validate';
+import { NO_CURVE_LINE, earnUrl, isNoCurve } from './noCurve';
+import { marketTradingEnabled } from '../../storeBuild';
+
+/** Player-to-player listings (1Sat OrdLock) for no-curve tokens; off in a store build. */
+const TRADING_P2P = marketTradingEnabled();
 import { ErrorActions } from '../../errors/ErrorActions';
 import { LAUNCH_ROUTE, tradeRoute } from '../../exchange/exchangeData';
 import { localLaunches, mergeLaunches, type Launch } from '../../exchange/launch/launch';
@@ -80,10 +100,16 @@ export const LaunchpadPanel = () => {
   const [coins, setCoins] = useState<BoardCoin[] | null>(null);
   const [error, setError] = useState('');
   const [open, setOpen] = useState<BoardCoin | null>(null);
+  // "New on TokenBlaster" is the default view so fresh launches aren't buried under volume (owner, 25 Oct 2026).
+  const [order, setOrder] = useState<'new' | 'trending'>('new');
+  const sorted = useMemo(
+    () => (coins ? (order === 'new' ? sortNewest(coins) : sortBoard(coins)) : null),
+    [coins, order],
+  );
   const load = useCallback(() => {
     setError('');
     fetchCoins()
-      .then((c) => setCoins(sortBoard(c)))
+      .then((c) => setCoins(c))
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }, []);
   useEffect(load, [load]);
@@ -100,7 +126,32 @@ export const LaunchpadPanel = () => {
         <Rocket size={16} /> Launch your own coin
       </button>
       <OurLaunches onOpen={(id) => navigate(tradeRoute(id))} />
-      <h3 className="text-xs font-bold uppercase tracking-wide text-[#98A2B3] m-0 mt-2">On BlastPad</h3>
+      <h3 className="text-xs font-bold uppercase tracking-wide text-[#98A2B3] m-0 mt-2">
+        {order === 'new' ? 'New on TokenBlaster' : 'TokenBlaster by 24h volume'}
+      </h3>
+      <div className="grid grid-cols-2 gap-2" role="group" aria-label="Sort TokenBlaster coins">
+        {(
+          [
+            ['new', 'Newest'],
+            ['trending', '24h volume'],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            aria-pressed={order === k}
+            onClick={() => setOrder(k)}
+            className="rounded-xl px-3 py-2 text-sm font-bold cursor-pointer border"
+            style={{
+              background: order === k ? GOLD : 'var(--bw-surface)',
+              color: order === k ? '#000' : 'var(--bw-text, #fff)',
+              borderColor: order === k ? GOLD : LINE,
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       {coins === null && !error && <p className="text-xs text-[#98A2B3] text-center py-8">Loading launched coins…</p>}
       {error && (
         <div className="flex flex-col items-center gap-3 py-8">
@@ -115,33 +166,43 @@ export const LaunchpadPanel = () => {
         </div>
       )}
       {coins?.length === 0 && <p className="text-xs text-[#98A2B3] text-center py-8">No coins launched yet.</p>}
-      {coins?.map((c, i) => {
-        const sold = big(c.sold);
-        const ch = change24(c);
-        return (
-          <button
-            key={c.token_id}
-            onClick={() => setOpen(c)}
-            className="flex items-center gap-3 rounded-xl bg-[var(--bw-surface)] px-3 py-3 text-left"
-          >
-            <span className="w-6 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
-            <CoinArt id={c.token_id} />
-            <div className="min-w-0 flex-1 flex flex-col gap-1">
-              <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>
-                ${c.sym} {c.graduated_at && <GradBadge />}
+      <div className="grid gap-2 sm:grid-cols-2">
+        {sorted?.map((c, i) => {
+          const sold = big(c.sold);
+          const ch = change24(c);
+          return (
+            <button
+              key={c.token_id}
+              onClick={() => setOpen(c)}
+              className="flex items-center gap-3 rounded-xl bg-[var(--bw-surface)] px-3 py-3 text-left"
+            >
+              <span className="w-6 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
+              <CoinArt id={c.token_id} />
+              <div className="min-w-0 flex-1 flex flex-col gap-1">
+                <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>
+                  ${c.sym} {c.graduated_at && <GradBadge />}
+                </div>
+                <div className={`text-[11px] text-[#98A2B3] ${ELLIPSIS}`}>{c.name}</div>
+                <div className={`text-[10px] text-[#667085] ${ELLIPSIS}`}>
+                  {unitPriceLabel(boardPrice(c))} · {Number(c.holders ?? 0).toLocaleString()} holder
+                  {Number(c.holders ?? 0) === 1 ? '' : 's'}
+                  {launchedAgo(c.created_at) ? ` · ${launchedAgo(c.created_at)}` : ''}
+                </div>
+                <Bar p={progress(sold)} />
               </div>
-              <div className={`text-[11px] text-[#98A2B3] ${ELLIPSIS}`}>{c.name}</div>
-              <Bar p={progress(sold)} />
-            </div>
-            <div className="text-right shrink-0">
-              <div className="text-xs font-semibold text-white">{money(marketCap(sold), rate)}</div>
-              <div className="text-[10px]" style={{ color: ch === null ? '#667085' : ch >= 0 ? '#A1FF8B' : '#F97066' }}>
-                {ch === null ? '—' : pct(ch)}
+              <div className="text-right shrink-0">
+                <div className="text-xs font-semibold text-white">{money(marketCap(sold), rate)}</div>
+                <div
+                  className="text-[10px]"
+                  style={{ color: ch === null ? '#667085' : ch >= 0 ? '#A1FF8B' : '#F97066' }}
+                >
+                  {ch === null ? '—' : pct(ch)}
+                </div>
               </div>
-            </div>
-          </button>
-        );
-      })}
+            </button>
+          );
+        })}
+      </div>
       {open && (
         <CoinSheet
           coin={open}
@@ -149,7 +210,7 @@ export const LaunchpadPanel = () => {
           onClose={() => setOpen(null)}
           onTraded={() => {
             fetchCoins()
-              .then((c) => setCoins(sortBoard(c)))
+              .then((c) => setCoins(c))
               .catch(() => undefined);
           }}
         />
@@ -364,6 +425,7 @@ const CoinSheet = ({
         </div>
         {coin.description && <p className="text-xs text-[#98A2B3] m-0 leading-relaxed">{coin.description}</p>}
         <TokenLinks tokenId={id} sym={coin.sym} extra={coin} />
+        <TokenRoomStore id={id} sym={coin.sym} info={parseTokenStore(coin, TOKENBLASTER_ORIGIN)} />
 
         <div className="flex flex-col gap-1.5 rounded-xl p-3" style={{ background: '#0F1013' }}>
           {row('Market cap', money(marketCap(sold), rate))}
@@ -374,174 +436,201 @@ const CoinSheet = ({
           <Bar p={progress(sold)} />
         </div>
 
-        <div className="flex gap-1 rounded-xl p-1 bg-[#0F1013]">
-          {(['buy', 'sell'] as const).map((s) => (
-            <button
-              key={s}
-              disabled={busy}
-              onClick={() => {
-                setSide(s);
-                setAmount('');
-                setError('');
-              }}
-              className="flex-1 rounded-lg py-1.5 text-xs font-semibold"
-              style={{ background: side === s ? '#2b2f36' : 'transparent', color: side === s ? '#fff' : '#98A2B3' }}
-            >
-              {s === 'buy' ? 'Buy' : 'Sell'}
-            </button>
-          ))}
-        </div>
-
-        <label className="flex flex-col gap-1">
-          <span className="text-xs text-[#98A2B3]">
-            {side === 'buy' ? 'Amount (BSV, fees included)' : `Amount ($${coin.sym})`}
-          </span>
-          <input
-            inputMode={side === 'buy' ? 'decimal' : 'numeric'}
-            value={amount}
-            disabled={busy}
-            onChange={(e) =>
-              (side === 'buy' ? /^\d*\.?\d{0,8}$/ : /^\d*$/).test(e.target.value) && setAmount(e.target.value)
-            }
-            placeholder={side === 'buy' ? '0.01' : '1000000'}
-            className={input}
-            style={{ borderColor: LINE }}
-          />
-        </label>
-        {picks.length > 0 && (
-          <div className="flex gap-1.5">
-            {picks.map((p, i) => (
+        {isNoCurve(id, coin) ? (
+          <div className="flex flex-col gap-2 rounded-xl p-3" style={{ background: '#0F1013' }} data-testid="no-curve">
+            <p className="text-sm font-bold text-white m-0">Earned by playing</p>
+            <p className="text-xs text-[#98A2B3] m-0">{NO_CURVE_LINE}.</p>
+            {earnUrl(id, coin) && (
               <button
-                key={i}
-                disabled={busy}
-                onClick={() => setAmount(p)}
-                className="flex-1 rounded-lg py-1 text-[11px] font-semibold bg-[#0F1013] text-[#98A2B3]"
-              >
-                {side === 'buy' ? p : ['25%', '50%', 'Max'][i]}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {sellBlocked && (
-          <p className="text-[11px] text-[#98A2B3] m-0">
-            Sells open once the token index picks it up (usually within a block or two).
-          </p>
-        )}
-
-        {q && (
-          <div className="flex flex-col gap-1.5 rounded-xl p-3" style={{ background: '#0F1013' }}>
-            {row(
-              'You get',
-              side === 'buy'
-                ? `${fmtTokens(q.tokens)} $${coin.sym}`
-                : `${fmtSats(q.userSats)} BSV (${money(Number(q.userSats), rate)})`,
-            )}
-            {row(`Fees (${FEE_PCT})`, `${fmtSats(q.houseFee + q.routeFee)} BSV`)}
-            {row('Price after', `${price(q.soldAfter).toPrecision(3)} sats`)}
-          </div>
-        )}
-        <div className="flex items-center gap-1.5 text-xs text-[#98A2B3]">
-          <span className="flex-1">Max slippage</span>
-          {SLIPS.map((s) => (
-            <button
-              key={s}
-              disabled={busy}
-              onClick={() => setSlip(s)}
-              className="rounded-lg px-2.5 py-1 font-semibold"
-              style={{ background: slip === s ? '#2b2f36' : '#0F1013', color: slip === s ? '#fff' : '#98A2B3' }}
-            >
-              {s / 100}%
-            </button>
-          ))}
-        </div>
-
-        {tooSmall && <p className="text-xs text-[#F97066] m-0">Minimum buy is {fmtSats(MIN_BUY)} BSV.</p>}
-        {tooBig && <p className="text-xs text-[#F97066] m-0">Maximum buy is {fmtSats(MAX_BUY)} BSV.</p>}
-        {overHeld && held !== null && <p className="text-xs text-[#F97066] m-0">That's more than you hold.</p>}
-        {error && (
-          <div className="flex flex-col gap-1.5">
-            <p className="text-xs text-[#F97066] m-0 break-words">{error}</p>
-            <ErrorActions message={String(error)} />
-          </div>
-        )}
-        {done && (
-          <div className="text-xs text-[#A1FF8B] break-all">
-            Done{done.graduated ? ' — this trade graduated the coin!' : ''}. Txid {done.txid}
-            <button
-              className="block mt-1 font-semibold"
-              style={{ color: GOLD }}
-              onClick={() => void openDappBrowser(wocTx(done.txid))}
-            >
-              View on WhatsOnChain ›
-            </button>
-          </div>
-        )}
-
-        {prepared ? (
-          <div
-            className="flex flex-col gap-2 rounded-xl p-3 border"
-            style={{ background: '#0F1013', borderColor: GOLD }}
-          >
-            <p className="text-sm text-white m-0 leading-snug">
-              {prepared.side === 'buy'
-                ? `Buy ${exactTokens(prepared.checked.quote.tokens)} $${coin.sym} for ${exactBsv(prepared.checked.quote.userSats)} (${money(Number(prepared.checked.quote.userSats), rate)}), curve fees included?`
-                : `Sell ${exactTokens(prepared.checked.quote.tokens)} $${coin.sym} for ${exactBsv(prepared.checked.quote.userSats)} (${money(Number(prepared.checked.quote.userSats), rate)}) after curve fees?`}
-            </p>
-            <div className="flex flex-col gap-1">
-              <span className="text-[11px] text-[#98A2B3]">
-                This transaction pays exactly (checked against the curve):
-              </span>
-              {prepared.checked.rows.map((r, i) => (
-                <div key={i} className="flex justify-between gap-2 text-[11px]">
-                  <span className="text-[#98A2B3]">{r.what}</span>
-                  <span className="text-white text-right break-all">{describeRow(r, coin.sym)}</span>
-                </div>
-              ))}
-              {prepared.side === 'sell' && (
-                <div className="flex justify-between gap-2 text-[11px]">
-                  <span className="text-[#98A2B3]">Your BSV from the sale</span>
-                  <span className="text-white text-right break-all">
-                    {describeRow(
-                      { what: '', to: prepared.w.address, sats: Number(prepared.checked.quote.userSats) },
-                      coin.sym,
-                    )}
-                  </span>
-                </div>
-              )}
-            </div>
-            <p className="text-[11px] text-[#98A2B3] m-0">
-              From this account: the pool inputs above are the pool&apos;s; your wallet adds its own coins, the index
-              fee and a few hundred sats network fee. Trades are final. The quote holds for about a minute.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={dropPlan}
-                className="flex-1 h-11 rounded-xl text-sm font-semibold bg-[#2b2f36] text-white"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void go()}
-                className="flex-1 h-11 rounded-xl text-sm font-bold"
+                className="h-11 rounded-xl text-sm font-bold"
                 style={{ background: GOLD, color: '#010101' }}
+                onClick={() => void openDappBrowser(earnUrl(id, coin) as string)}
               >
-                Confirm {side === 'buy' ? 'buy' : 'sell'}
+                Earn
               </button>
-            </div>
+            )}
+            {TRADING_P2P && (
+              <button
+                className="h-11 rounded-xl text-sm font-bold border"
+                style={{ background: 'transparent', borderColor: GOLD, color: GOLD }}
+                onClick={() => navigate(tradeRoute(id))}
+              >
+                Listings: buy from players or sell yours
+              </button>
+            )}
           </div>
         ) : (
-          <button
-            type="button"
-            disabled={!ready}
-            onClick={() => void quote()}
-            className="h-12 rounded-xl text-sm font-bold disabled:opacity-40"
-            style={{ background: GOLD, color: '#010101' }}
-          >
-            {busy ? status || 'Working…' : side === 'buy' ? 'BUY' : 'SELL'}
-          </button>
+          <>
+            <div className="flex gap-1 rounded-xl p-1 bg-[#0F1013]">
+              {(['buy', 'sell'] as const).map((s) => (
+                <button
+                  key={s}
+                  disabled={busy}
+                  onClick={() => {
+                    setSide(s);
+                    setAmount('');
+                    setError('');
+                  }}
+                  className="flex-1 rounded-lg py-1.5 text-xs font-semibold"
+                  style={{ background: side === s ? '#2b2f36' : 'transparent', color: side === s ? '#fff' : '#98A2B3' }}
+                >
+                  {s === 'buy' ? 'Buy' : 'Sell'}
+                </button>
+              ))}
+            </div>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-xs text-[#98A2B3]">
+                {side === 'buy' ? 'Amount (BSV, fees included)' : `Amount ($${coin.sym})`}
+              </span>
+              <input
+                inputMode={side === 'buy' ? 'decimal' : 'numeric'}
+                value={amount}
+                disabled={busy}
+                onChange={(e) =>
+                  (side === 'buy' ? /^\d*\.?\d{0,8}$/ : /^\d*$/).test(e.target.value) && setAmount(e.target.value)
+                }
+                placeholder={side === 'buy' ? '0.01' : '1000000'}
+                className={input}
+                style={{ borderColor: LINE }}
+              />
+            </label>
+            {picks.length > 0 && (
+              <div className="flex gap-1.5">
+                {picks.map((p, i) => (
+                  <button
+                    key={i}
+                    disabled={busy}
+                    onClick={() => setAmount(p)}
+                    className="flex-1 rounded-lg py-1 text-[11px] font-semibold bg-[#0F1013] text-[#98A2B3]"
+                  >
+                    {side === 'buy' ? p : ['25%', '50%', 'Max'][i]}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {sellBlocked && (
+              <p className="text-[11px] text-[#98A2B3] m-0">
+                Sells open once the token index picks it up (usually within a block or two).
+              </p>
+            )}
+
+            {q && (
+              <div className="flex flex-col gap-1.5 rounded-xl p-3" style={{ background: '#0F1013' }}>
+                {row(
+                  'You get',
+                  side === 'buy'
+                    ? `${fmtTokens(q.tokens)} $${coin.sym}`
+                    : `${fmtSats(q.userSats)} BSV (${money(Number(q.userSats), rate)})`,
+                )}
+                {row(`Fees (${FEE_PCT})`, `${fmtSats(q.houseFee + q.routeFee)} BSV`)}
+                {row('Price after', `${price(q.soldAfter).toPrecision(3)} sats`)}
+              </div>
+            )}
+            <div className="flex items-center gap-1.5 text-xs text-[#98A2B3]">
+              <span className="flex-1">Max slippage</span>
+              {SLIPS.map((s) => (
+                <button
+                  key={s}
+                  disabled={busy}
+                  onClick={() => setSlip(s)}
+                  className="rounded-lg px-2.5 py-1 font-semibold"
+                  style={{ background: slip === s ? '#2b2f36' : '#0F1013', color: slip === s ? '#fff' : '#98A2B3' }}
+                >
+                  {s / 100}%
+                </button>
+              ))}
+            </div>
+
+            {tooSmall && <p className="text-xs text-[#F97066] m-0">Minimum buy is {fmtSats(MIN_BUY)} BSV.</p>}
+            {tooBig && <p className="text-xs text-[#F97066] m-0">Maximum buy is {fmtSats(MAX_BUY)} BSV.</p>}
+            {overHeld && held !== null && <p className="text-xs text-[#F97066] m-0">That's more than you hold.</p>}
+            {error && (
+              <div className="flex flex-col gap-1.5">
+                <p className="text-xs text-[#F97066] m-0 break-words">{error}</p>
+                <ErrorActions message={String(error)} />
+              </div>
+            )}
+            {done && (
+              <div className="text-xs text-[#A1FF8B] break-all">
+                Done{done.graduated ? ' — this trade graduated the coin!' : ''}. Txid {done.txid}
+                <button
+                  className="block mt-1 font-semibold"
+                  style={{ color: GOLD }}
+                  onClick={() => void openDappBrowser(wocTx(done.txid))}
+                >
+                  View on WhatsOnChain ›
+                </button>
+              </div>
+            )}
+
+            {prepared ? (
+              <div
+                className="flex flex-col gap-2 rounded-xl p-3 border"
+                style={{ background: '#0F1013', borderColor: GOLD }}
+              >
+                <p className="text-sm text-white m-0 leading-snug">
+                  {prepared.side === 'buy'
+                    ? `Buy ${exactTokens(prepared.checked.quote.tokens)} $${coin.sym} for ${exactBsv(prepared.checked.quote.userSats)} (${money(Number(prepared.checked.quote.userSats), rate)}), curve fees included?`
+                    : `Sell ${exactTokens(prepared.checked.quote.tokens)} $${coin.sym} for ${exactBsv(prepared.checked.quote.userSats)} (${money(Number(prepared.checked.quote.userSats), rate)}) after curve fees?`}
+                </p>
+                <div className="flex flex-col gap-1">
+                  <span className="text-[11px] text-[#98A2B3]">
+                    This transaction pays exactly (checked against the curve):
+                  </span>
+                  {prepared.checked.rows.map((r, i) => (
+                    <div key={i} className="flex justify-between gap-2 text-[11px]">
+                      <span className="text-[#98A2B3]">{r.what}</span>
+                      <span className="text-white text-right break-all">{describeRow(r, coin.sym)}</span>
+                    </div>
+                  ))}
+                  {prepared.side === 'sell' && (
+                    <div className="flex justify-between gap-2 text-[11px]">
+                      <span className="text-[#98A2B3]">Your BSV from the sale</span>
+                      <span className="text-white text-right break-all">
+                        {describeRow(
+                          { what: '', to: prepared.w.address, sats: Number(prepared.checked.quote.userSats) },
+                          coin.sym,
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <p className="text-[11px] text-[#98A2B3] m-0">
+                  From this account: the pool inputs above are the pool&apos;s; your wallet adds its own coins, the
+                  index fee and a few hundred sats network fee. Trades are final. The quote holds for about a minute.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={dropPlan}
+                    className="flex-1 h-11 rounded-xl text-sm font-semibold bg-[#2b2f36] text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void go()}
+                    className="flex-1 h-11 rounded-xl text-sm font-bold"
+                    style={{ background: GOLD, color: '#010101' }}
+                  >
+                    Confirm {side === 'buy' ? 'buy' : 'sell'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={!ready}
+                onClick={() => void quote()}
+                className="h-12 rounded-xl text-sm font-bold disabled:opacity-40"
+                style={{ background: GOLD, color: '#010101' }}
+              >
+                {busy ? status || 'Working…' : side === 'buy' ? 'BUY' : 'SELL'}
+              </button>
+            )}
+          </>
         )}
         <button
           className="text-xs font-semibold self-center"

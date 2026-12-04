@@ -35,6 +35,25 @@ export type LocalInfo = {
    * tx it funded this is the only place the amount shows up.
    */
   satoshis?: number;
+  /** The wallet's status for it ('nosend' = signed, never sent: not on chain, so never a History row). */
+  status?: string;
+};
+
+/**
+ * Payments the wallet signed but never sent ('nosend'): they hold part of the wallet balance, yet the chain has no
+ * copy, so History (built from the chain) can't list them and its closing balance is higher than the wallet's by
+ * their amount (owner, 10 Nov 2026: two unsent Store payments kept "History may be incomplete" up through every
+ * Refresh). Pure.
+ */
+export const unsentHeld = (local: Map<string, LocalInfo>): { count: number; sats: number } => {
+  let count = 0;
+  let sats = 0;
+  for (const i of local.values())
+    if (i.status === 'nosend' && typeof i.satoshis === 'number' && i.satoshis < 0) {
+      count++;
+      sats += -i.satoshis;
+    }
+  return { count, sats };
 };
 
 export type HistoryRow = {
@@ -106,7 +125,7 @@ export const labelFor = (direction: Direction, local: LocalInfo | undefined, tx?
     [/listing|\bbuy\b|purchase|\bsale\b/, 'market'],
     [/ordinal|inscri|\bnft\b|1sat ord/, 'NFT'],
     [/bsv-?21|bsv-?20|token/, 'token transfer'],
-    [/paymail/, direction === 'in' ? 'receive' : 'send'],
+    [/paymail/, direction === 'in' ? 'receive' : direction === 'self' ? 'self' : 'send'],
   ];
   for (const [re, l] of rules) if (re.test(text)) return l;
   if (tx) {
@@ -179,15 +198,16 @@ export const classify = (
     }
     const net = local.satoshis;
     const walletFee = net < 0 && known ? Math.max(0, Math.min(-net, inSum - totalOut)) : 0;
-    direction = net >= 0 ? 'in' : 'out';
     amountSats = net + walletFee;
+    // Only the fee left the wallet: a payment to its own paymail (utils/actionNet.ts, P0 11 Nov 2026).
+    direction = net >= 0 ? 'in' : amountSats === 0 ? 'self' : 'out';
     return {
       txid: tx.txid,
       time: tx.time ? tx.time * 1000 : now,
       direction,
       amountSats,
       feeSats: walletFee,
-      counterparty: net < 0 ? counterparty : '',
+      counterparty: direction === 'out' ? counterparty : '',
       label: labelFor(direction, local, tx),
       note: local.description ?? '',
       blockHeight: tx.blockHeight,
@@ -225,7 +245,63 @@ export const buildRows = (
   const prev = ownOutputs(list, own);
   const values = new Map(extraValues);
   for (const t of list) for (const o of t.vout) values.set(`${t.txid}:${o.n}`, o.sats);
-  return list.map((t) => classify(t, own, prev, local.get(t.txid), now, values)).sort((a, b) => b.time - a.time);
+  return newestFirst(list.map((t) => classify(t, own, prev, local.get(t.txid), now, values)));
+};
+
+/**
+ * Activity order (owner, 28 Oct 2026: "the last transaction should be at the top"): unconfirmed first, newest of
+ * those first by their local time; then confirmed, highest block first, then newest time. Ties: txid, so the order
+ * never jumps between loads. Returns a new array.
+ */
+export const newestFirst = <T extends Pick<HistoryRow, 'txid' | 'time' | 'confirmations' | 'blockHeight'>>(
+  rows: T[],
+): T[] => {
+  const pending = (r: T) => !r.confirmations && !r.blockHeight;
+  return [...rows].sort(
+    (a, b) =>
+      Number(pending(b)) - Number(pending(a)) ||
+      (pending(a) ? 0 : (b.blockHeight ?? 0) - (a.blockHeight ?? 0)) ||
+      b.time - a.time ||
+      a.txid.localeCompare(b.txid),
+  );
+};
+
+/**
+ * Unconfirmed txs have no block time: give each the time this device first saw it (kept per txid), so a refresh
+ * does not restamp them all with "now" and they keep their own order at the top.
+ */
+const SEEN_KEY = 'bwx-tx-first-seen';
+type SeenStore = Pick<Storage, 'getItem' | 'setItem'>;
+export const stampUnconfirmed = <T extends Pick<HistoryRow, 'txid' | 'time' | 'confirmations' | 'blockHeight'>>(
+  rows: T[],
+  now = Date.now(),
+  st: SeenStore | null = (() => {
+    try {
+      return globalThis.localStorage ?? null;
+    } catch {
+      return null;
+    }
+  })(),
+): T[] => {
+  let seen: Record<string, number> = {};
+  try {
+    seen = (JSON.parse(st?.getItem(SEEN_KEY) ?? '{}') as Record<string, number>) ?? {};
+  } catch {
+    seen = {};
+  }
+  const next: Record<string, number> = {};
+  const out = rows.map((r) => {
+    if (r.confirmations || r.blockHeight) return r;
+    const at = typeof seen[r.txid] === 'number' ? seen[r.txid] : Math.min(r.time, now);
+    next[r.txid] = at;
+    return { ...r, time: at };
+  });
+  try {
+    st?.setItem(SEEN_KEY, JSON.stringify(next));
+  } catch {
+    /* storage blocked: load time is used */
+  }
+  return out;
 };
 
 /** Txs the wallet funded whose inputs come from txs we have not loaded: fetch these to know the fee. */

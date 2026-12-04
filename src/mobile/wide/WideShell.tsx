@@ -19,16 +19,21 @@ import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { useAccountNames } from '../names/accountNames';
 import { setWalletKind, getWalletKind, subscribeWalletKind, type WalletKind } from '../wallet/walletKind';
 import {
+  APP_NAME,
   BSPACES_ENABLED,
+  BTRUST_ENABLED,
   BUREAU_ENABLED,
+  SIGNED_ENABLED,
+  GAMES_ENABLED,
   MARKET_ENABLED,
-  marketLabel,
-  STORE_HIDDEN_WALLET_KINDS,
-  STORE_BUILD,
   PEOPLE_LABEL,
   SPACES_LABEL,
+  STORE_BUILD,
+  STORE_HIDDEN_WALLET_KINDS,
+  marketLabel,
 } from '../storeBuild';
 import { badgeLabel, badgeText } from '../tabs/tabBadges';
+import { useSignedBadge } from '../signed/badge';
 import { useTabBadges } from '../tabs/useTabBadges';
 import { NotificationsBell } from '../notify/NotificationsPanel';
 import { CALLS_ROUTE } from '../calls/route';
@@ -42,11 +47,12 @@ import { wwOpen } from './flag';
 import { useHomeLayout } from '../home/useHomeLayout';
 import { LockCoin } from '../tabs/TopNav';
 import { AgentConversation } from '../agent/AgentConversation';
+import { PANE_STARTERS } from '../chat/askBHint';
 import { useWalletFeed } from './walletFeed';
 import { BappHost } from './BappHost';
 import { PersonPic } from './PersonPic';
 import { useAvatar } from '../names/useAvatar';
-import { WidePage, WideEmpty, WideTitle } from './WidePage';
+import { WidePage, WideTitle } from './WidePage';
 import { WideAuth } from './WideAuth';
 import { useCanInstall, installApp } from './install';
 import { BAPPS, BAPP_ROUTE, bappFromPath, useBappBadge } from './bapps';
@@ -118,11 +124,12 @@ const I = {
   mint: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5l1.3 2.7 3 .4-2.2 2.1.5 3-2.6-1.4-2.6 1.4.5-3-2.2-2.1 3-.4z',
   friends: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M17 11a3 3 0 1 0 0-6M22 21a6 6 0 0 0-4-5.6',
   ticket: 'M3 8a2 2 0 0 0 0 4v4h18v-4a2 2 0 0 1 0-4V4H3zM13 4v12',
-  credits: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9 9h4a2 2 0 0 1 0 4H9v4M9 13h5',
   history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 3',
   exchange: 'M7 7h13l-4-4M17 17H4l4 4',
   lockbsv: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4M12 15v2',
   shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4',
+  // A page with a signature stroke: Signed.
+  signed: 'M6 3h9l4 4v14H6zM15 3v4h4M9 17c1.5-2 2.5-2 3 0s1.5 2 3-1',
   mail: 'M3 6h18v12H3zM3 7l9 6 9-6',
   calls: 'M5 4h4l2 5-3 2a11 11 0 0 0 5 5l2-3 5 2v4a2 2 0 0 1-2 2A17 17 0 0 1 3 6a2 2 0 0 1 2-2',
   chat: 'M21 12a8 8 0 0 1-12 7l-5 1 1-4a8 8 0 1 1 16-4z',
@@ -174,6 +181,8 @@ const WideShell = ({ children }: { children: ReactNode }) => {
   const ccy = useCurrency();
   // bMail = airdrops + mail (same as the top-bar mailbox); Chat and Feed unread (tabs/tabBadges.ts).
   const unread = useTabBadges();
+  // ☰ › Signed's count (waiting for me + held), published by signed/SignedMenu.tsx.
+  const signedBadge = useSignedBadge();
   const mail = unread.bmail;
   const kind = useSyncExternalStore(subscribeWalletKind, getWalletKind, getWalletKind);
   const feed = useWalletFeed();
@@ -214,6 +223,15 @@ const WideShell = ({ children }: { children: ReactNode }) => {
         { id: 'bmint', label: 'bMint', icon: I.mint, to: '/m/bmint' },
         // Names replaces Friends (owner, 15 Oct 2026): OpNS names + $handle paymails (wallet/NamesSection.tsx).
         { id: 'names', label: 'Names', icon: I.friends, to: '/m/my-names' },
+        // Signed (owner, 23 Nov 2026): every document this wallet is a party to. bWalletX only (SIGNED_ENABLED).
+        {
+          id: 'signed',
+          label: 'Signed',
+          icon: I.signed,
+          to: '/m/signed',
+          badge: signedBadge,
+          hidden: !SIGNED_ENABLED,
+        },
         // Friends live in the address book notebook (/wallet/friends, wallet/AddressBook.tsx); a friend's own page
         // stays at /wallet/friends/<handle>.
         { id: 'friends', label: 'Address book', icon: I.friends, to: '/m/friends' },
@@ -224,17 +242,10 @@ const WideShell = ({ children }: { children: ReactNode }) => {
           to: '/m/tickets',
           hidden: hiddenKind('tickets'),
         },
-        {
-          id: 'credits',
-          label: 'Credits',
-          icon: I.credits,
-          to: '/m/credits',
-          hidden: hiddenKind('credits'),
-        },
         { id: 'market', label: marketLabel(), icon: I.exchange, to: '/m/exchange', hidden: !MARKET_ENABLED },
         { id: 'lock', label: 'Lock BSV', icon: I.lockbsv, to: '/m/lock' },
-        // bTrust: recovery slices and passing on (same route as the phone, no extra gate: /m/btrust has none).
-        { id: 'btrust', label: 'bTrust', icon: I.shield, to: '/m/btrust' },
+        // bTrust: recovery slices and passing on. bWalletX only (BTRUST_ENABLED).
+        ...(BTRUST_ENABLED ? [{ id: 'btrust', label: 'bTrust', icon: I.shield, to: '/m/btrust' }] : []),
       ],
     },
     {
@@ -254,7 +265,7 @@ const WideShell = ({ children }: { children: ReactNode }) => {
         { id: 'feed', label: 'bChatX Feed', icon: I.feed, to: '/m/feed', badge: unread.feed },
         { id: 'media', label: 'bMusic', icon: I.media, to: '/m/media', hidden: BSPACES_ENABLED },
         { id: 'apps', label: 'bApps', icon: I.apps, to: '/m/apps' },
-        { id: 'games', label: 'bGames', icon: I.games, to: '/m/games' },
+        { id: 'games', label: 'bGames', icon: I.games, to: '/m/games', hidden: !GAMES_ENABLED },
       ],
     },
     // The bApps (owner, 18 Oct 2026): each opens its in-wallet page, else its room under /chat/bapps. Not in a store build.
@@ -439,11 +450,12 @@ const WideShell = ({ children }: { children: ReactNode }) => {
             <PersonPic className="ww-av" handle={names.handle || account?.name || 'b'} />
           )}
           <div className="ww-grow">
-            <div className="ww-clip">{names.displayName || account?.name || 'Account'}</div>
+            {/* Owner, 24 Oct 2026: the account chip shows the FULL paymail (b0asex@bwalletx.com) when there is one. */}
+            <div className="ww-clip">{names.paymail || names.displayName || account?.name || 'Account'}</div>
             <div className="ww-muted ww-small ww-clip">
-              {names.handle ? `$${names.handle}` : ''}
+              {!names.paymail && names.handle ? `$${names.handle}` : ''}
               {feed
-                ? `${names.handle ? ' · ' : ''}${feed.bsvBalance.toLocaleString('en-GB', { maximumFractionDigits: 4 })} BSV`
+                ? `${!names.paymail && names.handle ? ' · ' : ''}${feed.bsvBalance.toLocaleString('en-GB', { maximumFractionDigits: 4 })} BSV`
                 : ''}
             </div>
           </div>
@@ -480,7 +492,7 @@ const WideShell = ({ children }: { children: ReactNode }) => {
             {canInstall && (
               <button
                 className="ww-install"
-                title="Install bWalletX Desktop as an app"
+                title={`Install ${APP_NAME} Desktop as an app`}
                 onClick={() => void installApp()}
               >
                 Install app
@@ -519,11 +531,10 @@ const WideShell = ({ children }: { children: ReactNode }) => {
             </div>
             {view === 'wallet' && !fullWallet && <WalletSide />}
             {view === 'chat' && (
-              <div className="ww-panel ww-chat-empty">
-                <WideEmpty
-                  title="Pick a room"
-                  body="Rooms, DMs and token rooms open here, with the room's members, token gate and live Space beside them."
-                />
+              // No room open (owner, 28 Oct 2026): the same b, history and threads as /m/ask-b, with the pane's own starters.
+              <div className="ww-panel ww-chat-empty ww-chat-askb" data-ask-b-pane="">
+                <AgentConversation starters={PANE_STARTERS} screen={pathname} />
+                <p className="ww-chat-askb-hint">or pick a room on the left</p>
               </div>
             )}
           </div>

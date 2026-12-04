@@ -19,7 +19,11 @@ import {
 } from '../services/restoreFromRemote';
 
 // Paymail on, pointed at the mocked endpoint (outside a build the constants are empty and paymail is off).
+// Keep the real exports: bun module mocks are process-wide, and a partial mock left behind breaks later files that
+// import other names from it.
+const realNamesConfig = { ...(await import('../mobile/names/config')) };
 mock.module('../mobile/names/config', () => ({
+  ...realNamesConfig,
   BWALLET_PAYMAIL_DOMAIN: 'bwalletx.com',
   BWALLET_PAYMAIL_API: 'https://pay.test',
   LEGACY_PAYMAIL_DOMAINS: ['bwallet.space'],
@@ -289,6 +293,18 @@ describe('restore on a new device pulls the backup store before the device store
     const s = await localSummary(d.local);
     expect(s.spendable).toBe(BUG_TOTAL);
     expect(s.txs.length).toBe(5);
+  });
+
+  test('a call that joins a running switch still gets its own onFinished (the restore view clears)', async () => {
+    const root = PrivateKey.fromRandom();
+    const { remote, tag } = await phoneThatCollected(root, { push: true });
+    const d = await newDevice(root, remote, tag);
+    const finished: string[] = [];
+    const first = switchToLocalVerified({ ...d.deps, onFinished: () => finished.push('first') });
+    const joiner = switchToLocalVerified({ ...d.deps, onFinished: () => finished.push('joiner') });
+    const [a, b] = await Promise.all([first, joiner]);
+    expect([a.ok, b.ok]).toEqual([true, true]);
+    expect(finished.sort()).toEqual(['first', 'joiner']);
   });
 
   test('backup never received the receipts (phone local-active, never pushed): store restore finds nothing', async () => {

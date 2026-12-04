@@ -21,11 +21,12 @@ import {
   spentToday,
   unmarkAgentAccount,
 } from './agentAccounts';
-import { sweepBack } from './sweepBack';
+import { accountNamesFor } from '../names/accountNames';
+import { sweepBack, sweepBackTarget } from './sweepBack';
 import { StrategySection } from './StrategySection';
 import { ExportForCli } from './ExportForCli';
 import { IS_EXTENSION } from '../extension';
-import { STORE_BUILD } from '../storeBuild';
+import { MARKET_ENABLED, STORE_BUILD } from '../storeBuild';
 import { REMOTE_AGENTS, isRemoteAgentReady, remoteAgentBalanceSats, type RemoteAgent } from './remoteAgents';
 
 const PairSheet = lazy(() => import('../pair/PairSheet'));
@@ -131,6 +132,12 @@ export const AgentsScreen = ({ onClose }: { onClose: () => void }) => {
         )}
         {agents.map((a) => {
           const acct = accounts.find((x) => x.addresses.identityAddress === a.identityAddress);
+          // The paymail first, as the account switcher shows it (owner, 13 Nov 2026: "Account 2" wasn't recognisable).
+          const n = accountNamesFor(
+            a.identityAddress,
+            acct?.name ?? '',
+            acct?.settings?.socialProfile?.displayName ?? '',
+          );
           return (
             <button
               key={a.identityAddress}
@@ -142,7 +149,9 @@ export const AgentsScreen = ({ onClose }: { onClose: () => void }) => {
               <Bot size={20} color="#BDB4FE" />
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold text-white">{acct?.name || 'Agent account'}</span>
+                  <span className="text-sm font-bold text-white truncate">
+                    {n.paymail || acct?.name || 'Agent account'}
+                  </span>
                   <AgentBadge stopped={a.stopped || stopAll} />
                 </div>
                 <div className="text-[11px]" style={{ color: MUTED }}>
@@ -267,11 +276,7 @@ const AgentAccountScreen = ({ id, onClose }: { id: string; onClose: () => void }
     setAsking(false);
     setBusy('Sweeping back…');
     try {
-      const r = await sweepBack(apiContext, id, {
-        bsvAddress: dest.addresses.bsvAddress,
-        ordAddress: dest.addresses.ordAddress,
-        label: dest.name || 'your account',
-      });
+      const r = await sweepBack(apiContext, id, sweepBackTarget(dest));
       const moved = [
         r.tokens && `${r.tokens} token${r.tokens === 1 ? '' : 's'}`,
         r.nfts && `${r.nfts} NFTs`,
@@ -316,7 +321,8 @@ const AgentAccountScreen = ({ id, onClose }: { id: string; onClose: () => void }
           </div>
         </div>
 
-        <StrategySection id={id} />
+        {/* Trading strategies (buy/sell rules) are bWalletX only (MARKET_ENABLED, App Review 3.1.5(iii)). */}
+        {MARKET_ENABLED && <StrategySection id={id} />}
 
         <div className={section} style={{ background: CARD }}>
           <div className="text-sm font-bold text-white">Fund</div>
@@ -435,7 +441,7 @@ const AgentAccountScreen = ({ id, onClose }: { id: string; onClose: () => void }
         }
         {scanning && (
           <Suspense fallback={null}>
-            <PairSheet onClose={() => setScanning(false)} />
+            <PairSheet allowCli onClose={() => setScanning(false)} />
           </Suspense>
         )}
 

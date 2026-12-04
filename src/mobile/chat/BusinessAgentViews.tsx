@@ -8,9 +8,10 @@
  *     publish) and the Orders list (refund = a normal send from the host's own wallet).
  */
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { BIZ_AGENT_ACCOUNT_ENABLED } from '../storeBuild';
+import type { RoomLook } from './roomLook';
+import { APP_NAME, BIZ_AGENT_ACCOUNT_ENABLED, MARKET_ENABLED } from '../storeBuild';
 import { createPortal } from 'react-dom';
-import { sendBsv } from '@1sat/actions';
+import { sendBsv } from '../../utils/guardedSendBsv';
 import { Bot, Plus, Trash2, X } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
@@ -62,12 +63,17 @@ const AgentRefundButton = BIZ_AGENT_ACCOUNT_ENABLED
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const sats = (n: number) => `${n.toLocaleString('en-US')} sats`;
 
-export const AiLabel = () => (
+/** The agent's label. In a game's themed room (chat/roomLook.ts) it carries the game's name and colours. */
+export const AiLabel = ({ look }: { look?: Pick<RoomLook, 'name' | 'accent' | 'onAccent'> | null } = {}) => (
   <span
     className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-[1px] rounded"
-    style={{ background: '#2b2410', color: GOLD, border: `1px solid ${LINE}` }}
+    style={
+      look
+        ? { background: look.accent, color: look.onAccent, border: `1px solid ${look.accent}` }
+        : { background: '#2b2410', color: GOLD, border: `1px solid ${LINE}` }
+    }
   >
-    <Bot size={10} /> {AI_LABEL.toUpperCase()}
+    <Bot size={10} /> {look ? `${look.name} · ${AI_LABEL}`.toUpperCase() : AI_LABEL.toUpperCase()}
   </span>
 );
 
@@ -185,7 +191,7 @@ export const OrderCard = ({
       <FullSheet>
         <ApprovalCard
           ours
-          site="bWalletX"
+          site={`${APP_NAME}`}
           siteSub={`Order in $${ticker}`}
           onClose={() => !busy && setApprove(null)}
           closeDisabled={!!busy}
@@ -671,7 +677,9 @@ export const BusinessSheet = ({
               style={tab === t ? { background: GOLD, color: '#1a1300' } : { border: `1px solid ${LINE}`, color: MUTED }}
             >
               {t === 'about'
-                ? 'What they sell'
+                ? MARKET_ENABLED
+                  ? 'What they sell'
+                  : 'What they offer'
                 : t === 'setup'
                   ? 'Set up'
                   : t === 'agent'
@@ -762,8 +770,8 @@ export const BusinessSheet = ({
               style={{ background: '#111', color: cfg?.payments.ready ? '#32D583' : '#F5C542' }}
             >
               {cfg?.payments.ready
-                ? `Payments go straight to ${cfg.payments.paymail} (your bWalletX). No one else can change that.`
-                : 'Payments are not set up: open bWalletX signed in to this account so your receive address is registered. Until then the agent answers but cannot take orders.'}
+                ? `Payments go straight to ${cfg.payments.paymail} (your ${APP_NAME}). No one else can change that.`
+                : `Payments are not set up: open ${APP_NAME} signed in to this account so your receive address is registered. Until then the agent answers but cannot take orders.`}
             </div>
             {draft && (
               <>

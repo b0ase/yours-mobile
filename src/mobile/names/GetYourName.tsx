@@ -10,17 +10,20 @@ import { useTheme } from '../../hooks/useTheme';
 import { bareName, checkOpnsAvailability, type Availability } from './names';
 import { getMyName, onMyNameChange, setMyName } from './myName';
 import { DEFAULT_SUPPLY, getPersonalLink, onPersonalChange, personalTicker, validateSupply } from './personalToken';
-import { PERSONAL_FEE_ESTIMATE_SATS, deployPersonalToken, openPersonalRoom } from './claimPersonal';
+import { PERSONAL_FEE_ESTIMATE_SATS, bindMintsToken, deployPersonalToken, openPersonalRoom } from './claimPersonal';
 import { showOnWallet } from '../tokens/indexFund';
 import { getPaymail, ownedFromOutputs, setPaymail, syncAccountNames, type OwnedName } from './accountName';
 import { syncBchatHandle } from './bchatHandle';
 import { payNameFee } from './nameFee';
+import { fetchExchangeRate } from '../../utils/wallet';
 import {
   claimPaymail,
-  type NameFee,
+  nameFeeFor,
+  nameFeeLabel,
+  type NamePrices,
   paymailConfig,
   nameChangeBlocked,
-  paymailAvailable,
+  paymailAvailability,
   paymailEnabled,
   PAYMAIL_ALIAS_RE,
   toAlias,
@@ -36,7 +39,15 @@ import { opnsTreeFor } from './opnsTree';
 import { sweepDeadMints } from './opnsTxStatus';
 import { moneyNow } from '../money/money';
 import { buyOpnsListing } from './opnsBuy';
-import { PAID_FEATURES_ENABLED } from '../storeBuild';
+import {
+  APP_NAME,
+  MARKET_ENABLED,
+  NRT_ENABLED,
+  PAID_FEATURES_ENABLED,
+  STORE_NAME_NOTE,
+  TOKEN_ROOMS_ENABLED,
+  paidNameBlocked,
+} from '../storeBuild';
 
 /**
  * Settings → Identity → "Make your name payable" (rendered under the profile name).
@@ -90,10 +101,12 @@ export const GetYourName = ({
   const [alias, setAlias] = useState(toAlias(profileName));
   // Optional "Your name" (owner, 15 Oct 2026). Blank → the server uses the handle ("mike" → "Mike").
   const [yourName, setYourName] = useState(() => cleanDisplayName(profileName));
-  const [aliasState, setAliasState] = useState<'idle' | 'checking' | 'free' | 'taken' | 'invalid'>('idle');
+  const [aliasState, setAliasState] = useState<'idle' | 'checking' | 'free' | 'taken' | 'reserved' | 'invalid'>('idle');
   // Personal token: minted with the name (same confirmation) unless already linked.
   const [link, setLink] = useState(getPersonalLink(identityAddress));
-  const [withToken, setWithToken] = useState(true);
+  // Names, Rooms and Tickets (24 Oct 2026): a name makes no token and no room unless the user ticks the box
+  // (it used to start ticked). With NRT_ENABLED the box is gone: tokens are made from You › Tickets.
+  const [withToken, setWithToken] = useState(false);
   const [supply, setSupply] = useState(DEFAULT_SUPPLY);
 
   useEffect(
@@ -152,7 +165,9 @@ export const GetYourName = ({
   const [opnsOpen, setOpnsOpen] = useState(false);
   const showOpns = opnsOpen || !paymail || !!progress || !!mining || (owned.length > 0 && !myName);
 
-  const mintsToken = (name: string) => withToken && !link && !!personalTicker(name);
+  // Store build: never (no personal token or holders' room there; claimPersonal.ts bindMintsToken).
+  const mintsToken = (name: string, tokenOnly?: boolean) =>
+    bindMintsToken({ tokenOnly, withToken, linked: !!link, name });
   const supplyError = validateSupply(supply);
 
   const mintPersonal = async (name: string) => {
@@ -165,15 +180,18 @@ export const GetYourName = ({
     });
     void showOnWallet(chromeStorageService, l.tokenId);
     void askNotifyPermissionOnce();
-    setMsg(`$${l.ticker} minted — ${Number(l.supply).toLocaleString()} to your wallet. Opening your room…`);
-    // Signatures only; a fresh token may not be indexed yet — Chat retries until it is.
-    openPersonalRoom(apiContext, identityAddress, l)
-      .then((t) =>
-        setMsg(`$${l.ticker} minted and your room ${t ? `$${t} ` : ''}is open. Invite = send 1 $${l.ticker}.`),
-      )
-      .catch(() =>
-        setMsg(`$${l.ticker} minted. Set up your room from Chat or Settings › My tokens when you're ready.`),
-      );
+    // No token rooms in a store build (and no mint here either: bindMintsToken); written so Rollup drops the room text.
+    if (TOKEN_ROOMS_ENABLED) {
+      setMsg(`$${l.ticker} minted — ${Number(l.supply).toLocaleString()} to your wallet. Opening your room…`);
+      // Signatures only; a fresh token may not be indexed yet — Chat retries until it is.
+      openPersonalRoom(apiContext, identityAddress, l)
+        .then((t) =>
+          setMsg(`$${l.ticker} minted and your room ${t ? `$${t} ` : ''}is open. Invite = send 1 $${l.ticker}.`),
+        )
+        .catch(() =>
+          setMsg(`$${l.ticker} minted. Set up your room from Chat or Settings › My tokens when you're ready.`),
+        );
+    } else setMsg(`$${l.ticker} minted — ${Number(l.supply).toLocaleString()} to your wallet.`);
   };
 
   const bind = async (n: { name: string; id: string; tokenOnly?: boolean }) => {
@@ -186,7 +204,7 @@ export const GetYourName = ({
       setMyName(identityAddress, n.name);
       setMsg(`${n.name} is now your name`);
     }
-    if (n.tokenOnly || mintsToken(n.name)) await mintPersonal(n.name);
+    if (mintsToken(n.name, n.tokenOnly)) await mintPersonal(n.name);
   };
 
   /** Mine + broadcast a new name, wait until it's indexed, then bind it (the Use this name flow). */
@@ -234,8 +252,8 @@ export const GetYourName = ({
     try {
       if (p.kind === 'bind') await bind(p);
       else if (p.kind === 'mint') await registerNew(p.name);
-      else {
-        await buyOpnsListing(apiContext, p.outpoint, p.name);
+      else if (MARKET_ENABLED) {
+        await buyOpnsListing(apiContext, p.outpoint, p.name, p.price);
         setMsg(`You bought ${p.name}. Binding it to your identity…`);
         const mine = (await refreshOwned()).find((o) => o.name === p.name);
         if (mine) await bind({ name: p.name, id: mine.id });
@@ -257,26 +275,40 @@ export const GetYourName = ({
     if (!PAYMAIL_ALIAS_RE.test(alias)) return setAliasState('invalid');
     setAliasState('checking');
     const t = setTimeout(() => {
-      paymailAvailable(f, alias)
-        .then((free) => setAliasState(free || ownPaymail ? 'free' : 'taken'))
+      apiContext.wallet
+        .getPublicKey({ identityKey: true })
+        .then(({ publicKey }) => paymailAvailability(f, alias, publicKey))
+        .then(({ state }) =>
+          setAliasState(
+            ownPaymail || state === 'free' || state === 'mine' ? 'free' : state === 'invalid' ? 'invalid' : state,
+          ),
+        )
         .catch(() => setAliasState('idle'));
     }, 400);
     return () => clearTimeout(t);
-  }, [alias, ownPaymail]);
+  }, [alias, ownPaymail, apiContext.wallet]);
 
-  // 1¢ to claim a new name when the server asks for it (anti-squatting, owner 10 Oct 2026).
-  const [nameFee, setNameFee] = useState<NameFee | null>(null);
+  // Name prices by length (owner, 27 Oct 2026): 5+ characters free, 4 = $10, 3 = $100, 1-2 = $1000.
+  const [prices, setPrices] = useState<NamePrices | null>(null);
+  const [rate, setRate] = useState(0);
   const [feeConfirm, setFeeConfirm] = useState(false);
   useEffect(() => {
-    if (paymailEnabled()) void paymailConfig(f).then((c) => setNameFee(c.nameFee));
+    if (!paymailEnabled()) return;
+    void paymailConfig(f).then((c) => setPrices(c.namePrices));
+    void fetchExchangeRate('main')
+      .then(setRate)
+      .catch(() => undefined);
   }, []);
+  const nameFee = nameFeeFor(prices, alias);
   const claim = async (paid = false) => {
     setFeeConfirm(false);
+    // A store build offers only free names (5+ characters): a priced one is not claimable, and nothing is paid.
+    if (!ownPaymail && paidNameBlocked(nameFee)) return setMsg(STORE_NAME_NOTE);
     if (nameFee && !ownPaymail && !paid) return setFeeConfirm(true);
     setBusy(true);
     setMsg('');
     try {
-      const fee = nameFee && !ownPaymail ? await payNameFee(apiContext, nameFee) : {};
+      const fee = nameFee && !ownPaymail ? await payNameFee(apiContext, nameFee, alias) : {};
       const pm = await claimPaymail(f, apiContext.wallet, alias, {
         ordAddress,
         name: cleanDisplayName(yourName) || cleanDisplayName(profileName) || undefined,
@@ -306,7 +338,7 @@ export const GetYourName = ({
     if (p.kind === 'buy') return [{ address: `Buy OpNS name "${p.name}"`, amount: moneyNow(p.price) }];
     const lines = p.tokenOnly ? [] : [{ address: `OpNS: ${p.name} → your identity key`, amount: '1 sat (kept)' }];
     const t = personalTicker(p.name);
-    if (t && (p.tokenOnly || mintsToken(p.name))) {
+    if (PAID_FEATURES_ENABLED && t && mintsToken(p.name, p.tokenOnly)) {
       lines.push({
         address: `New token $${t} (${Number(supply).toLocaleString()}, to you) + your $${t} room`,
         amount: '1 sat (kept)',
@@ -319,7 +351,7 @@ export const GetYourName = ({
     if (p.kind === 'buy') return REGISTER_FEE_ESTIMATE_SATS * 2;
     return (
       (p.tokenOnly ? 0 : REGISTER_FEE_ESTIMATE_SATS) +
-      (p.tokenOnly || mintsToken(p.name) ? PERSONAL_FEE_ESTIMATE_SATS : 0)
+      (mintsToken(p.name, p.tokenOnly) ? PERSONAL_FEE_ESTIMATE_SATS : 0)
     );
   };
 
@@ -337,7 +369,8 @@ export const GetYourName = ({
       <div className="flex flex-col gap-2">
         <p className="text-[11px]" style={{ color: gray }}>
           A personal token, ticker <b style={{ color: fg }}>${t}</b>, all to your wallet, plus a room only holders can
-          enter. Invite = send 1 ${t}. It's for access, not trading. The room can be set up later.
+          enter. Invite = send 1 ${t}. Your room's token: holders get in; it trades on your curve. The room can be set
+          up later.
         </p>
         <label className="text-[11px] flex items-center gap-2" style={{ color: gray }}>
           Supply
@@ -434,6 +467,7 @@ export const GetYourName = ({
             >
               {aliasState === 'free' && (ownPaymail ? 'Yours' : 'Available')}
               {aliasState === 'taken' && 'Taken'}
+              {aliasState === 'reserved' && `Reserved: kept for the ${APP_NAME} team`}
               {aliasState === 'invalid' && 'a-z, 0-9, - or _'}
               {aliasState === 'checking' && 'Checking…'}
             </span>
@@ -518,9 +552,10 @@ export const GetYourName = ({
                 <b style={{ color: fg }}>{result.name}</b> is taken
                 {result.owner ? ` (owner ${result.owner.slice(0, 8)}…)` : ''}.
                 {owned.some((o) => o.name === result.name) ? ' You own it — use it below.' : ''}
-                {result.listing ? ` For sale: ${moneyNow(result.listing.price)}.` : ''}
+                {MARKET_ENABLED && result.listing ? ` For sale: ${moneyNow(result.listing.price)}.` : ''}
               </p>
-              {result.listing && !owned.some((o) => o.name === result.name) && (
+              {/* Buying a listed name is bWalletX only (MARKET_ENABLED); a store build shows it as taken. */}
+              {MARKET_ENABLED && result.listing && !owned.some((o) => o.name === result.name) && (
                 <button
                   type="button"
                   disabled={busy}
@@ -614,7 +649,8 @@ export const GetYourName = ({
               <span className="text-[10px] uppercase tracking-widest" style={{ color: gray }}>
                 Names you own{owned.length > 1 && !myName ? ' — pick one' : ''}
               </span>
-              {!link && (
+              {/* Personal token + room: bWalletX only (no tick in a store build; bindMintsToken refuses there too). */}
+              {PAID_FEATURES_ENABLED && !link && !NRT_ENABLED && (
                 <label className="text-[11px] flex items-center gap-2" style={{ color: gray }}>
                   <input type="checkbox" checked={withToken} onChange={(e) => setWithToken(e.target.checked)} />
                   Also mint my personal token ({supplyError ? 'fix supply below' : `${Number(supply).toLocaleString()}`}
@@ -691,7 +727,8 @@ export const GetYourName = ({
           )}
         </>
       )}
-      {handleName && personalTicker(handleName) && (
+      {/* Your token + room: bWalletX only (a store build has no personal token or holders' room). */}
+      {PAID_FEATURES_ENABLED && handleName && personalTicker(handleName) && (
         <div className="flex flex-col gap-2 rounded-xl p-3" style={{ border: '1px solid #3a2f0c' }}>
           <span className="text-[10px] uppercase tracking-widest" style={{ color: gray }}>
             Your token
@@ -717,8 +754,8 @@ export const GetYourName = ({
       <SendConfirmation
         show={feeConfirm}
         theme={theme}
-        lineItems={[{ address: `Claim $${alias}`.slice(0, 16), amount: '1¢' }]}
-        total="1¢"
+        lineItems={[{ address: `Claim $${alias}`.slice(0, 16), amount: nameFeeLabel(nameFee, rate) }]}
+        total={nameFeeLabel(nameFee, rate)}
         isProcessing={busy}
         onConfirm={() => void claim(true)}
         onCancel={() => setFeeConfirm(false)}

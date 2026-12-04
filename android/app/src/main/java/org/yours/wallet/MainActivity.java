@@ -11,6 +11,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(YoursNativePlugin.class);
         registerPlugin(SpaceSessionPlugin.class);
+        registerPlugin(PasskeysPlugin.class);
+        registerPlugin(AppBadgePlugin.class);
         // Direct APK only: the in-app updater lives in src/direct (not compiled into Play), so load it by name.
         if ("android-direct".equals(BuildConfig.CHANNEL)) {
             try {
@@ -20,6 +22,8 @@ public class MainActivity extends BridgeActivity {
             }
         }
         super.onCreate(savedInstanceState);
+        // Old System WebView: Capacitor's bridge is open to every frame, so no frames load in the wallet WebView.
+        if (FrameGuardClient.framesUnsafe(getBridge())) getBridge().setWebViewClient(new FrameGuardClient(getBridge()));
         // Keep seed phrases and balances out of screenshots, screen recordings
         // and the recent-apps thumbnail. Debug builds skip it so QA can capture.
         if (!BuildConfig.DEBUG) {

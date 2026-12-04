@@ -2,7 +2,8 @@ import { useContext, useEffect, useMemo, useRef, useState, type FormEvent, type 
 import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
 import { ArrowRight, Check, Gift, Search } from 'lucide-react';
-import { listOpns, sendBsv } from '@1sat/actions';
+import { listOpns } from '@1sat/actions';
+import { sendBsv } from '../../../utils/guardedSendBsv';
 import { useServiceContext } from '../../../hooks/useServiceContext';
 import { ApprovalCard, Chip } from '../../../components/approval/ApprovalCard';
 import { CARD } from '../../../components/approval/cardTheme';
@@ -13,7 +14,7 @@ import { fmtSats, fmtUsd, usdToSats, useBsvUsd } from '../../money/money';
 import { fetchExchangeRate } from '../../../utils/wallet';
 import { AccountList, AccountRow } from '../../account/AccountSwitcher';
 import { useAccountSwitch } from '../../account/accountSwitch';
-import { MARKET_ENABLED } from '../../storeBuild';
+import { APP_NAME, MARKET_ENABLED } from '../../storeBuild';
 import { GuestCtx } from '../../media/artists/guestCtx';
 import { resumeAt } from '../../url/resume';
 import { checkOpnsAvailability, parseRecipient, resolveRecipient } from '../names';
@@ -286,13 +287,13 @@ export const NameStorePage = () => {
     setBusy(listing.name);
     try {
       if (!to) {
-        await buyOpnsListing(apiContext, listing.outpoint, listing.name);
+        await buyOpnsListing(apiContext, listing.outpoint, listing.name, listing.priceSats);
         setMsg(`${listing.name} is yours. It shows in your names within a minute.`);
         setMine((m) => new Set(m).add(listing.name));
       } else {
         const r = await buyThenGive(
           {
-            buy: () => buyOpnsListing(apiContext, listing.outpoint, listing.name),
+            buy: () => buyOpnsListing(apiContext, listing.outpoint, listing.name, listing.priceSats),
             idOf: (n) => opnsIdFor(apiContext, n),
             send: (id, address) => giftOpnsName(apiContext, id, address),
             onStep: (s) => setMsg(s === 'buying' ? 'Buying…' : s === 'finding' ? 'Wrapping it up…' : 'Sending…'),
@@ -321,7 +322,9 @@ export const NameStorePage = () => {
     if (!o) return;
     setMsg('');
     const usd = Number(sellUsd || nameTierUsd(n) || 15);
-    if (!(usd >= 0.01 && usd <= 100_000)) return setMsg('Choose a price between $0.01 and $100,000.');
+    // Selling is bWalletX only (MARKET_ENABLED): the wording is not in a store bundle.
+    if (!(usd >= 0.01 && usd <= 100_000))
+      return setMsg(MARKET_ENABLED ? 'Choose a price between $0.01 and $100,000.' : '');
     const sats = usdToSats(usd, rate || (await fetchExchangeRate('main').catch(() => 0))) ?? 0;
     if (!sats) return setMsg("Couldn't get the BSV price. Try again in a minute.");
     setPendingSell({ name: n, id: o.id, usd, sats });
@@ -334,7 +337,9 @@ export const NameStorePage = () => {
     try {
       await listOpnsName(apiContext, id, sats);
       setOwned((m) => new Map(m).set(n, { id, listedSats: sats }));
-      setMsg(`${n} is on sale for ${fmtUsd(usd)}. Buyers pay you directly; take it off sale any time.`);
+      // listOpnsName refuses in a store build, so this line is bWalletX only (literal, dropped from a store bundle).
+      if (MARKET_ENABLED)
+        setMsg(`${n} is on sale for ${fmtUsd(usd)}. Buyers pay you directly; take it off sale any time.`);
     } catch (e) {
       setMsg(e instanceof Error ? e.message : `Couldn't list ${n}`);
     } finally {
@@ -443,7 +448,7 @@ export const NameStorePage = () => {
                   {t.label} <span style={{ color: MUTED }}>{fmtUsd(t.usd)}</span>
                 </li>
               ))}
-              <li>Shorter or special names: make an offer</li>
+              <li>Special names: make an offer</li>
             </ul>
           )}
         </form>
@@ -506,21 +511,21 @@ export const NameStorePage = () => {
           </p>
         )}
 
-        {/* Your names: tap one to sell it, take it off sale or give it (owner, 14 Oct 2026). */}
+        {/* Your names: tap one to sell it, take it off sale or give it (owner, 14 Oct 2026). Store build: give only. */}
         {yourNames.length > 0 && (
           <div className="mt-12">
-            <Rail title="Your names" sub="tap to sell or give" loading={false}>
+            <Rail title="Your names" sub={MARKET_ENABLED ? 'tap to sell or give' : 'tap to give'} loading={false}>
               {yourNames.map((n) => (
                 <button
                   key={n}
                   type="button"
                   onClick={() => pick(n)}
-                  className="group shrink-0 snap-start w-[150px] text-left rounded-2xl p-4 border-0 cursor-pointer transition-[background,transform] duration-150 ease-out hover:-translate-y-0.5 focus-visible:outline focus-visible:outline-2"
+                  className="group w-[150px] text-left rounded-2xl p-4 border-0 cursor-pointer transition-[background,transform] duration-150 ease-out hover:-translate-y-0.5 focus-visible:outline focus-visible:outline-2"
                   style={{ background: SURFACE, boxShadow: `inset 0 0 0 1px ${HAIR}`, color: TEXT, outlineColor: GOLD }}
                 >
                   <span className="block text-base font-semibold break-all">{n}</span>
                   <span className="block mt-1 text-xs tabular-nums" style={{ color: MUTED }}>
-                    {owned.get(n)?.listedSats
+                    {MARKET_ENABLED && owned.get(n)?.listedSats
                       ? `On sale · ${rate ? fmtUsd(((owned.get(n)?.listedSats ?? 0) / 1e8) * rate) : fmtSats(owned.get(n)?.listedSats ?? 0)}`
                       : 'Yours'}
                   </span>
@@ -540,7 +545,7 @@ export const NameStorePage = () => {
                     key={l.outpoint}
                     type="button"
                     onClick={() => pick(l.name)}
-                    className="group shrink-0 snap-start w-[150px] text-left rounded-2xl p-4 border-0 cursor-pointer transition-[background,transform] duration-150 ease-out hover:-translate-y-0.5 focus-visible:outline focus-visible:outline-2"
+                    className="group w-[150px] text-left rounded-2xl p-4 border-0 cursor-pointer transition-[background,transform] duration-150 ease-out hover:-translate-y-0.5 focus-visible:outline focus-visible:outline-2"
                     style={{
                       background: SURFACE,
                       boxShadow: `inset 0 0 0 1px ${HAIR}`,
@@ -722,7 +727,7 @@ const ResultCard = (p: {
             <Link to="/m/settings" className={btn} style={{ ...ghostBtn, alignSelf: 'flex-start' }}>
               Your names are in Settings
             </Link>
-          ) : o.listedSats ? (
+          ) : MARKET_ENABLED && o.listedSats ? (
             <>
               <p className="m-0 text-sm" style={{ color: MUTED }}>
                 On sale for {listedUsd !== null ? fmtUsd(listedUsd) : fmtSats(o.listedSats)}. Buyers pay you directly.
@@ -739,33 +744,38 @@ const ResultCard = (p: {
             </>
           ) : (
             <>
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-2 text-sm" style={{ color: MUTED }}>
-                  Sell for $
-                  <input
-                    value={p.sellUsd}
-                    onChange={(e) => p.setSellUsd(e.target.value.replace(/[^\d.]/g, ''))}
-                    placeholder={String(tier ?? 15)}
-                    inputMode="decimal"
-                    aria-label="Asking price in US dollars"
-                    className="h-11 w-24 rounded-xl px-3 text-sm outline-none focus-visible:shadow-[0_0_0_1px_var(--bw-accent)]"
-                    style={{ background: '#0b0c0f', color: TEXT, boxShadow: `inset 0 0 0 1px ${HAIR}` }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  disabled={!!p.busy}
-                  onClick={() => p.onSell(r.name)}
-                  className={btn}
-                  style={goldBtn}
-                >
-                  {busy ? 'Working…' : 'Put it on sale'}
-                </button>
-              </div>
-              <p className="m-0 text-xs" style={{ color: FAINT }}>
-                Listed on the Exchange until it sells or you take it off. The buyer pays you directly; the network fee
-                is a fraction of a cent.
-              </p>
+              {/* Selling names is exchange functionality: bWalletX only (MARKET_ENABLED, App Review 3.1.5(iii)). */}
+              {MARKET_ENABLED && (
+                <>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-2 text-sm" style={{ color: MUTED }}>
+                      Sell for $
+                      <input
+                        value={p.sellUsd}
+                        onChange={(e) => p.setSellUsd(e.target.value.replace(/[^\d.]/g, ''))}
+                        placeholder={String(tier ?? 15)}
+                        inputMode="decimal"
+                        aria-label="Asking price in US dollars"
+                        className="h-11 w-24 rounded-xl px-3 text-sm outline-none focus-visible:shadow-[0_0_0_1px_var(--bw-accent)]"
+                        style={{ background: '#0b0c0f', color: TEXT, boxShadow: `inset 0 0 0 1px ${HAIR}` }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={!!p.busy}
+                      onClick={() => p.onSell(r.name)}
+                      className={btn}
+                      style={goldBtn}
+                    >
+                      {busy ? 'Working…' : 'Put it on sale'}
+                    </button>
+                  </div>
+                  <p className="m-0 text-xs" style={{ color: FAINT }}>
+                    Listed on the Exchange until it sells or you take it off. The buyer pays you directly; the network
+                    fee is a fraction of a cent.
+                  </p>
+                </>
+              )}
               {giftBox}
               {p.giving && (
                 <button
@@ -974,7 +984,7 @@ const Preview = ({ name }: { name: string }) => (
     </div>
     <dl className="m-0 grid gap-3 text-sm">
       {[
-        ['Pay me', `Anyone with bWalletX pays you by typing ${name}.`],
+        ['Pay me', `Anyone with ${APP_NAME} pays you by typing ${name}.`],
         ['Profile', `${name}@${OPNS_PROFILE_DOMAIN} shows your name and picture.`],
         ['Yours', 'One payment. No renewals, no expiry.'],
       ].map(([k, v]) => (
@@ -1001,7 +1011,7 @@ const Rail = (p: { title: string; sub: string; loading: boolean; children: React
           {p.sub}
         </span>
       </div>
-      <div className="-mx-4 px-4 sm:mx-0 sm:px-0 flex gap-3 overflow-x-auto snap-x pb-2">
+      <div className="flex flex-wrap gap-3 pb-2">
         {p.loading
           ? Array.from({ length: 6 }, (_, i) => (
               <div
@@ -1035,7 +1045,7 @@ const WhatIsThis = () => (
           Purchases are final; there are no refunds.
         </p>
       )}
-      <p className="m-0">Your name takes payments in bWalletX once you set it as your name in Settings › Identity.</p>
+      <p className="m-0">Your name takes payments in {APP_NAME} once you set it as your name in Settings › Identity.</p>
     </div>
   </details>
 );
@@ -1061,7 +1071,7 @@ const BuySheet = (p: {
     >
       <ApprovalCard
         ours
-        site="bWalletX"
+        site={`${APP_NAME}`}
         siteSub="Names"
         onClose={p.onClose}
         hero={
@@ -1089,7 +1099,7 @@ const BuySheet = (p: {
           {p.verb === 'Sell' ? (
             <>
               <Chip>Asking price, paid to you</Chip>
-              <Chip>On the Exchange until it sells</Chip>
+              <Chip>{MARKET_ENABLED ? 'On the Exchange until it sells' : ''}</Chip>
               <Chip>Take it off sale any time</Chip>
               <Chip>Plus a small network fee</Chip>
             </>

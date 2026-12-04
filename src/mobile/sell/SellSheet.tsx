@@ -14,12 +14,21 @@ import {
   indexingFeeSats,
   listingTxBytes,
   networkFeeSats,
+  normDec,
   perTokenSats,
+  qtyInputOk,
+  qtyPlaceholder,
   toRaw,
   totalPriceSats,
   validateSell,
 } from './sell';
 import { fmtSats, hasRate, money, satsNote } from '../money/money';
+import { checkListable, type CustodyVerdict } from './custodyGuard';
+import { curvePriceUsd, tokenCurve, type TokenCurve } from '../market/tokenPage';
+import { usd as usdLabel } from '../../lib/curves';
+import { roomMeta } from '../market/indexer';
+import { FUND_FEE_RATE, fetchFund, fundFeeSats, hasFundFee, type Fund } from '../p2p/fundFee';
+import { LISTING_VENUES } from '../storeBuild';
 
 const GOLD = 'var(--bw-accent-hi)';
 const BG = '#17191E';
@@ -27,12 +36,23 @@ const LINE = '#2b2f36';
 // Any valid addresses: only used to size the listing script for the fee estimate.
 const SIZE_ADDR = '1BitcoinEaterAddressDontSendf59kuE';
 
-export type SellTarget = { tokenId: string; symbol: string; dec: number; heldRaw: bigint; isTicket?: boolean };
+export type SellTarget = {
+  tokenId: string;
+  symbol: string;
+  dec: number;
+  heldRaw: bigint;
+  isTicket?: boolean;
+  /** The launch curve when the caller already has it (Mint); otherwise read from the deploy tx. */
+  curve?: TokenCurve;
+  /** The room this token unlocks, if any: warn when the listing would leave you holding none. */
+  room?: string;
+};
 
 const ERR: Record<string, string> = {
   quantity: 'Enter how many to sell',
   'over-balance': "That's more than you hold",
-  price: 'Enter a price (at least 1 sat in total)',
+  price: 'Enter a price per token',
+  total: 'The total must be at least 1 sat: raise the price or sell more',
 };
 
 /** Bottom sheet: list some of a BSV-21 token (a ticket, a $NAME token, any token) for sale. */
@@ -47,47 +67,88 @@ export const SellSheet = ({
 }) => {
   const { apiContext, chromeStorageService } = useServiceContext();
   const { addSnackbar } = useSnackbar();
+  // The token's decimals: the caller's, unless the token's own deploy (roomMeta) says more. A wallet output
+  // filed without its `dec` reads as 0, which made every fraction invalid ("the minimum sale is 1 token").
+  const [dec, setDec] = useState(() => normDec(target.dec));
+  useEffect(() => {
+    let live = true;
+    void roomMeta('bsv21', target.tokenId).then((m) => {
+      const d = m ? normDec(m.dec) : 0;
+      if (live && d > normDec(target.dec)) setDec(d);
+    });
+    return () => {
+      live = false;
+    };
+  }, [target.tokenId, target.dec]);
   const [qty, setQty] = useState(
-    target.heldRaw === 1n * 10n ** BigInt(target.dec) ? fromRaw(target.heldRaw, target.dec) : '',
+    target.heldRaw === 1n * 10n ** BigInt(normDec(target.dec)) ? fromRaw(target.heldRaw, normDec(target.dec)) : '',
   );
   const [price, setPrice] = useState('');
   const [rate, setRate] = useState(0);
   const [fpo, setFpo] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [curve, setCurve] = useState<TokenCurve | undefined>(target.curve);
+  const [custody, setCustody] = useState<CustodyVerdict | null>(null);
+  const [lots, setLots] = useState('1');
+  // Reward tokens: buyers pay a 5% indexing fee to the token's index fund (fundFee.ts). Unreachable = no listing.
+  const fundFee = hasFundFee(target.tokenId);
+  const [fund, setFund] = useState<Fund | null | undefined>(undefined);
+  useEffect(() => {
+    if (fundFee) void fetchFund(target.tokenId).then(setFund);
+  }, [fundFee, target.tokenId]);
   useBackClose(!busy, onClose);
 
   useEffect(() => {
     void fetchExchangeRate(apiContext.chain, apiContext.wocApiKey).then(setRate);
     void overlayFeePerOutput(apiContext, target.tokenId).then(setFpo);
-  }, [apiContext, target.tokenId]);
+    if (target.curve === undefined) void tokenCurve(target.tokenId).then(setCurve);
+    // Never list tokens this wallet holds for someone else (custodyGuard.ts).
+    void checkListable(apiContext.wallet, target.tokenId).then(setCustody);
+  }, [apiContext, target.tokenId, target.curve]);
+  const curveNow = curve ? curvePriceUsd(curve.curve, null) : null;
 
   const unit = target.isTicket ? 'ticket' : `$${target.symbol}`;
-  const qtyRaw = toRaw(qty, target.dec);
+  const qtyRaw = toRaw(qty, dec);
   // USD-first: the price field is dollars and cents when the rate is known, sats otherwise.
   const usdMode = hasRate(rate);
   const perToken = perTokenSats(price, rate);
   // The field's unit flips if the rate arrives after typing: clear it rather than reinterpret it.
   useEffect(() => setPrice(''), [usdMode]);
-  const total = qtyRaw ? totalPriceSats(qtyRaw, target.dec, perToken) : 0;
-  const error = qty || price ? validateSell(qtyRaw, target.heldRaw, total) : null;
-  const indexing = qtyRaw ? indexingFeeSats(qtyRaw, target.heldRaw, fpo ?? DEFAULT_FEE_PER_OUTPUT) : 0;
+  // "Sell in lots": BSV-21 listings are all-or-nothing, so split into N equal listings.
+  const n = Math.max(1, Math.min(20, Math.floor(Number(lots) || 1)));
+  const lotRaw = qtyRaw && qtyRaw % BigInt(n) === 0n ? qtyRaw / BigInt(n) : null;
+  const lotsError = !!qtyRaw && n > 1 && !lotRaw;
+  const lotPrice = lotRaw ? totalPriceSats(lotRaw, dec, perToken) : 0;
+  const total = lotPrice * n;
+  const error = qty || price ? validateSell(qtyRaw, target.heldRaw, total, perToken) : null;
+  const perOut = fpo ?? DEFAULT_FEE_PER_OUTPUT;
+  const indexing = qtyRaw ? indexingFeeSats(qtyRaw, target.heldRaw, perOut) + (n - 1) * perOut : 0;
+  const losesRoom = !!target.room && !!qtyRaw && qtyRaw >= target.heldRaw;
   const network = useMemo(() => {
     if (!qtyRaw || total < 1) return 0;
     const len = buildListingScript(target.tokenId, qtyRaw, SIZE_ADDR, SIZE_ADDR, total).toBinary().length;
     return networkFeeSats(listingTxBytes(2, len, qtyRaw < target.heldRaw), chromeStorageService.getCustomFeeRate());
   }, [qtyRaw, total, target.tokenId, target.heldRaw, chromeStorageService]);
-  const ready = !!qtyRaw && total >= 1 && !validateSell(qtyRaw, target.heldRaw, total);
+  const ready =
+    !!qtyRaw &&
+    !!lotRaw &&
+    lotPrice >= 1 &&
+    !validateSell(qtyRaw, target.heldRaw, total, perToken) &&
+    custody?.ok === true &&
+    (!fundFee || !!fund);
 
   const confirm = async () => {
-    if (!ready || !qtyRaw) return;
+    if (!ready || !qtyRaw || !lotRaw) return;
     setBusy(true);
     try {
       await createListing(apiContext, {
         tokenId: target.tokenId,
         symbol: target.symbol,
-        dec: target.dec,
-        amount: qtyRaw,
-        priceSats: total,
+        dec,
+        amount: lotRaw,
+        priceSats: lotPrice,
+        maxOverlayFee: indexing,
+        lots: n,
       });
       addSnackbar(`Listed ${qty} ${unit} for ${money(total, rate)}${usdMode ? ` (${fmtSats(total)})` : ''}`, 'success');
       onListed?.(qtyRaw);
@@ -138,16 +199,16 @@ export const SellSheet = ({
               type="button"
               className="font-bold"
               style={{ color: GOLD }}
-              onClick={() => setQty(fromRaw(target.heldRaw, target.dec))}
+              onClick={() => setQty(fromRaw(target.heldRaw, dec))}
             >
-              Max {fromRaw(target.heldRaw, target.dec)}
+              Max {fromRaw(target.heldRaw, dec)}
             </button>
           </span>
           <input
-            inputMode={target.dec > 0 ? 'decimal' : 'numeric'}
+            inputMode={dec > 0 ? 'decimal' : 'numeric'}
             value={qty}
-            onChange={(e) => /^\d*\.?\d*$/.test(e.target.value) && setQty(e.target.value)}
-            placeholder="1"
+            onChange={(e) => qtyInputOk(e.target.value, dec) && setQty(e.target.value)}
+            placeholder={qtyPlaceholder(target.heldRaw, dec)}
             className={input}
             style={{ borderColor: LINE }}
           />
@@ -173,10 +234,36 @@ export const SellSheet = ({
           {usdMode && perToken > 0 && (
             <span className="text-[11px] text-[#667085]">{satsNote(Math.round(perToken), rate)} each</span>
           )}
+          {curveNow !== null && (
+            <span className="flex items-center justify-between text-[11px] text-[#98A2B3]">
+              <span>
+                Launch curve price: <span className="text-white">{usdLabel(curveNow)}</span> (floor{' '}
+                {usdLabel(curve!.curve.floorUsd)})
+              </span>
+              {usdMode && (
+                <button
+                  type="button"
+                  className="font-bold"
+                  style={{ color: GOLD }}
+                  onClick={() => setPrice(curveNow >= 0.01 ? curveNow.toFixed(2) : '0.01')}
+                >
+                  Use it
+                </button>
+              )}
+            </span>
+          )}
         </label>
 
         <div className="flex flex-col gap-1.5 rounded-xl p-3" style={{ background: '#0F1013' }}>
           {row('You receive when sold', money(total, rate), satsNote(total, rate))}
+          {n > 1 && !!lotRaw && row('Lots', `${n} × ${fromRaw(lotRaw, dec)}`, `${money(lotPrice, rate)} each`)}
+          {fundFee &&
+            total > 0 &&
+            row(
+              `Buyers also pay (${FUND_FEE_RATE * 100}% indexing fee)`,
+              money(fundFeeSats(lotPrice) * n, rate),
+              'to the index fund, on top of your price',
+            )}
           {row('Network fee', `~${money(network, rate)}`)}
           {row(
             'Indexing fee',
@@ -188,11 +275,41 @@ export const SellSheet = ({
         </div>
 
         <p className="text-[11px] leading-relaxed text-[#667085] m-0">
-          Your {unit} go into an on-chain listing (1Sat OrdLock) visible on the Market and 1sat.market. Cancel any time
-          from My listings to get them back.
+          Your {unit} go into an on-chain listing (1Sat OrdLock) visible on {LISTING_VENUES}. Cancel any time from My
+          listings to get them back.
         </p>
 
+        <label className="flex items-center justify-between gap-3 text-xs text-[#98A2B3]">
+          <span>Sell in lots (each lot is one listing, bought whole)</span>
+          <input
+            inputMode="numeric"
+            value={lots}
+            onChange={(e) => /^\d{0,2}$/.test(e.target.value) && setLots(e.target.value)}
+            aria-label="Number of lots"
+            className="w-16 h-9 rounded-lg px-2 text-base text-white outline-none border bg-[#0F1013] text-center"
+            style={{ borderColor: LINE }}
+          />
+        </label>
+        {fundFee && (
+          <p className="text-[11px] leading-relaxed m-0" style={{ color: GOLD }}>
+            Buyers pay a 5% indexing fee on top; you receive your full price. 5% keeps ${target.symbol} trading.
+          </p>
+        )}
+        {fundFee && fund === null && (
+          <p className="text-xs text-[#F97066] m-0">
+            Couldn't reach the token's index fund, so listing is off for now.
+          </p>
+        )}
+        {fund?.low && <p className="text-xs text-[#FDB022] m-0">The ${target.symbol} index fund is running low.</p>}
+        {!!qtyRaw && qtyRaw < target.heldRaw && (
+          <p className="text-[11px] text-[#667085] m-0">
+            Listing part of your balance adds a change output (one more indexing fee). Selling all avoids it.
+          </p>
+        )}
+        {losesRoom && <p className="text-xs text-[#FDB022] m-0">You&apos;ll lose access to the {target.room} room.</p>}
+        {lotsError && <p className="text-xs text-[#F97066] m-0">The quantity must split evenly into {n} lots.</p>}
         {error && <p className="text-xs text-[#F97066] m-0">{ERR[error]}</p>}
+        {custody && !custody.ok && <p className="text-xs text-[#F97066] m-0">{custody.reason}</p>}
 
         <button
           type="button"

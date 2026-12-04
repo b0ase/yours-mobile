@@ -1,0 +1,59 @@
+# Files that decide where users' money lives: keys, passwords, keystore, backups, restore.
+# A pull request touching any of these must carry the `money-ok` label (added by the owner after review)
+# before the "Money guard" check passes. See docs/MONEY-GUARD.md. One extended regex per line.
+^src/moneyGuard/
+^src/utils/keys\.ts$
+^src/utils/crypto\.ts$
+^src/utils/usbCrypto\.ts$
+^src/utils/backupEnvelope\.ts$
+^src/utils/masterExporter\.ts$
+^src/utils/seedReveal\.ts$
+^src/services/passKey\.ts$
+^src/services/Keys\.service\.ts$
+^src/services/ChromeStorage\.service\.ts$
+^src/services/UsbKey\.service\.ts$
+^src/services/usbBackup\.ts$
+^src/services/restoreFromRemote\.ts$
+^src/mobile/passkey/seedBackup\.ts$
+^src/mobile/passkey/prf\.ts$
+^src/mobile/passkey/passkeyWallet\.ts$
+^src/mobile/sweep/hd\.ts$
+^\.github/money-paths\.txt$
+^\.github/workflows/money-guard\.yml$
+# Trading: code that builds, checks or signs trades of launchpad tokens (Memepool, TokenBlaster).
+^src/mobile/exchange/memepool/
+^src/mobile/market/launchpad/(client|validate|curve)\.ts$
+# Player-to-player token listings: list, buy, cancel (checked before signing) + the 5% index-fund fee.
+^src/mobile/p2p/
+^src/mobile/sell/(sell|sellActions)\.ts$
+# Key handling at rest and on export (key audit 25 Oct 2026): where the encrypted keystore and the unlock key live,
+# biometric sealing of the unlock key, re-keying, restore, lock timing, seed/WIF export screens, passkey hand-offs,
+# and the filters that stop a pasted secret leaving the device.
+^src/mobile/hub\.ts$
+^src/mobile/native\.ts$
+^src/mobile/biometricUnlock\.ts$
+^src/mobile/desktop/storage\.ts$
+^src/utils/masterImporter\.ts$
+^src/utils/lockTimeout\.ts$
+^src/services/usbRekey(Background)?\.ts$
+^src/backup/WalletBackupService\.ts$
+^src/mobile/agents/ExportForCli\.tsx$
+^src/mobile/backup/BackupStep\.tsx$
+^src/components/BackupPromo\.tsx$
+^src/mobile/passkey/(extHandoff|extHandoffStore|openHere)\.ts$
+^src/mobile/passkey/OpenHereSheet\.tsx$
+^src/mobile/errors/(phraseGuard|errorReport)\.ts$
+# Payment servers and pay-to-sign flows (owner, 27 Oct 2026: #385/#397 changed the paymail server's fees and
+# payment destinations and merged with this guard passing, because these paths were not listed).
+^site/api/paymail\.js$
+^site/lib/paymail\.js$
+^site/lib/paymailStore\.js$
+^site/lib/nameFee\.js$
+^site/lib/offerReceipts\.js$
+^site/lib/storeReceipt\.js$
+^src/mobile/offer/(accept|company|offer|payload)\.ts$
+^src/mobile/bavatar/mintBavatar\.ts$
+^src/mobile/send/
+^src/mobile/swap/(swapApi|pickGate)\.ts$
+# Wage payments: pay statements, the payment sent with them and their reconciliation.
+^src/mobile/wages/

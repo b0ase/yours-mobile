@@ -131,6 +131,16 @@ const disable = async () => {
   await flag.set(DECLINED);
 };
 
+/** Settings → Security toggle on: an earlier "Not now" or "Stop using" no longer blocks it. */
+const enable = async (): Promise<boolean> => {
+  const { passKey } = await chromeApi.storage.session.get('passKey');
+  const { id, encryptedKeys } = await selectedAccount();
+  if (typeof passKey !== 'string' || !id || !encryptedKeys) return false;
+  await flag.clear(DECLINED);
+  await enrol(id, passKey);
+  return isEnrolled();
+};
+
 // Unlock --------------------------------------------------------------------
 
 const unlock = async (): Promise<boolean> => {
@@ -172,6 +182,29 @@ const unlock = async (): Promise<boolean> => {
   return true;
 };
 
+/**
+ * Confirm a sensitive action with Face ID / Touch ID / fingerprint (passkey "Scan to open on computer", VITE_SEEDLESS).
+ * Reuses the unlock item: reading the sealed passKey needs the biometric prompt, and it must still decrypt this
+ * account's keys, so a pass proves the owner is present on an enrolled device. Nothing is read or changed besides
+ * that. 'unavailable' = biometrics not set up here (caller falls back to the password).
+ */
+export const confirmWithBiometrics = async (reason: string): Promise<'ok' | 'cancelled' | 'unavailable'> => {
+  if (!chromeApi || biometry === 'none') return 'unavailable';
+  const { id, encryptedKeys } = await selectedAccount();
+  if (!id || !encryptedKeys || !(await flag.get(ENROLLED(id)))) return 'unavailable';
+  try {
+    const passKey = (await YoursNative.biometricGet({ key: SEALED(id), reason })).value;
+    const ok =
+      !!passKey &&
+      (await decrypt(encryptedKeys, passKey)
+        .then((plain) => (JSON.parse(plain), true))
+        .catch(() => false));
+    return ok ? 'ok' : 'unavailable';
+  } catch (error: any) {
+    return error?.code === 'cancelled' ? 'cancelled' : 'unavailable';
+  }
+};
+export const biometricLabel = () => (biometry === 'none' ? '' : label());
 /** Show my 12 words: the biometric prompt as a second factor, leaving the lock state alone. */
 const verify = async (reason: string): Promise<boolean> => {
   const { id, encryptedKeys } = await selectedAccount();
@@ -188,6 +221,16 @@ const verify = async (reason: string): Promise<boolean> => {
 };
 
 // Platform hooks -------------------------------------------------------------
+
+const markAllForReenrol = async () => {
+  const { accounts } = await chromeApi.storage.local.get('accounts');
+  for (const id of Object.keys(accounts ?? {})) {
+    if (!(await flag.get(ENROLLED(id)))) continue;
+    await YoursNative.biometricRemove({ key: SEALED(id) }).catch(() => undefined);
+    await flag.clear(ENROLLED(id));
+    await flag.set(REENROL(id));
+  }
+};
 
 const reenrolNotice = () => `${capitalised()} needs setting up again: unlock with your password once`;
 
@@ -218,6 +261,17 @@ export const initBiometricUnlock = async (chrome: any): Promise<PlatformHooks> =
     if (area === 'local' && 'accounts' in changes && changes.accounts.newValue === undefined) {
       void YoursNative.biometricRemove({ key: '' });
     }
+    // A new password key (password change, or the one-time 600k upgrade after a password unlock): the sealed key
+    // no longer opens the wallet. Mark it for re-enrolment now, so the wallet-ready hook sets it up again with just
+    // the system prompt instead of failing at the next Face ID unlock.
+    if (
+      area === 'local' &&
+      'salt' in changes &&
+      changes.salt.oldValue &&
+      changes.salt.newValue !== changes.salt.oldValue
+    ) {
+      void markAllForReenrol();
+    }
   });
 
   return {
@@ -227,6 +281,8 @@ export const initBiometricUnlock = async (chrome: any): Promise<PlatformHooks> =
       isAvailable: isEnrolled,
       unlock,
       disable,
+      enable,
+      settingLabel: `Unlock with ${label()}`,
       verify,
       autoPrompt: true,
       notice,

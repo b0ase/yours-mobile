@@ -14,13 +14,44 @@ import { identityKey } from '../company';
 import { PartnershipAgreement, PartnershipSetup } from './PartnershipAgreement';
 import { broadcastProposal, lockUp, partnerKey, proposeMove, signProposal } from './actions';
 import { PARTNER_SIGN_PROTOCOL, lockKeyKeyID, lockKeyMessage, type PartnerLockState } from './lockState';
-import { RULE_WARNING, isReady, parsePartnerLock, partnershipLabel, type Holding } from './partnerLock';
+import {
+  AWAITING_OWNER,
+  RULE_WARNING,
+  agreedKeysetCheck,
+  describeProposalMoves,
+  holdingsFromRecord,
+  proposalMoveProblem,
+  isReady,
+  parsePartnerLock,
+  partnershipLabel,
+  signedBy,
+  type Holding,
+} from './partnerLock';
+import { ApprovalCard } from './ApprovalCard';
+import { SharedAccount } from './SharedAccount';
 
 const GOLD = '#F5B800';
 const MUTED = '#98A2B3';
 const btn = 'self-start rounded-xl px-4 py-2 text-sm font-bold border-0 cursor-pointer disabled:opacity-50';
 const hex = (b: number[]) => b.map((x) => x.toString(16).padStart(2, '0')).join('');
 const newId = () => hex(Array.from(crypto.getRandomValues(new Uint8Array(12))));
+
+// Share moves this partner declined: hidden on this device (with a majority rule the others can still go ahead).
+const DECLINED = 'bwx.partnership.declined';
+const declined = (): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(DECLINED) ?? '[]') as string[];
+  } catch {
+    return [];
+  }
+};
+const decline = (id: string) => {
+  try {
+    localStorage.setItem(DECLINED, JSON.stringify([...declined(), id].slice(-200)));
+  } catch {
+    /* private mode */
+  }
+};
 
 function Partnership({ api, ticker, name }: { api: BsharesApi; ticker: string; name: string }) {
   const { apiContext: ctx } = useServiceContext();
@@ -29,6 +60,7 @@ function Partnership({ api, ticker, name }: { api: BsharesApi; ticker: string; n
   const [msg, setMsg] = useState<string | null>(null);
   const [to, setTo] = useState('');
   const [amt, setAmt] = useState('');
+  const [hidden, setHidden] = useState<string[]>(declined);
   const reload = useCallback(async () => setS(await api.partnerLock(ticker).catch(() => null)), [api, ticker]);
   useEffect(() => {
     void reload();
@@ -46,11 +78,25 @@ function Partnership({ api, ticker, name }: { api: BsharesApi; ticker: string; n
       setBusy(false);
     }
   };
+  const ks = s?.keyset ?? null;
+  // Canonical (sorted) keys: every partner must build the identical shared account script.
+  const accountKeyset = useMemo(
+    () => (ks?.complete ? { m: ks.m, pubKeys: [...ks.pubKeys].map((k) => k.toLowerCase()).sort() } : null),
+    [ks?.complete, ks?.m, ks?.pubKeys],
+  );
   if (!s) return null;
-  const ks = s.keyset;
-  const mine = s.holdings.filter((h) => h.holder === s.myKey);
-  const myTotal = mine.reduce((t, h) => t + BigInt(h.amt), 0n);
-  const keysetOf = () => ({ m: ks!.m, pubKeys: ks!.pubKeys });
+  const handleOf = (k: string) => {
+    const h = s.keys.find((x) => x.partnerKey.toLowerCase() === k.toLowerCase())?.handle;
+    return h ? `$${h}` : `${k.slice(0, 8)}…`;
+  };
+  // The keyset every holding must sit under (agreement rule + recorded keys, mine among them), or why there isn't one.
+  const { keyset: agreed, why: noKeyset } = agreedKeysetCheck(s, s.myKey);
+  // My holdings: chosen by the holder tag inside each script, amounts from the script, exact template under the
+  // agreed keyset only (never the record's holder/amt columns, which any partner can post).
+  const { holdings: mine, skipped } = holdingsFromRecord(s.holdings, s.myKey, s.tokenId, agreed);
+  const myTotal = mine.reduce((t, h) => t + h.amt, 0n);
+  // Never offer to lock again while anything is recorded as mine (a second lock would double the allocation).
+  const anyRecorded = mine.length > 0 || skipped > 0;
 
   const addKey = run(async () => {
     const [pk, idKey] = await Promise.all([partnerKey(ctx, s.partnershipId), identityKey(ctx)]);
@@ -76,8 +122,9 @@ function Partnership({ api, ticker, name }: { api: BsharesApi; ticker: string; n
 
   const lockMine = run(async () => {
     if (!s.tokenId || !s.supply || !s.myShareBps || !s.myKey) throw new Error('This room has no token to lock yet');
+    if (!agreed) throw new Error(`${noKeyset} Nothing was locked.`);
     const amount = (BigInt(s.supply) * BigInt(s.myShareBps)) / 10_000n;
-    const r = await lockUp(ctx, { tokenId: s.tokenId, amt: amount, keyset: keysetOf(), myKey: s.myKey });
+    const r = await lockUp(ctx, { tokenId: s.tokenId, amt: amount, keyset: agreed, myKey: s.myKey });
     await api.partnerLockAction(ticker, {
       action: 'holding',
       outpoint: r.outpoint,
@@ -92,33 +139,29 @@ function Partnership({ api, ticker, name }: { api: BsharesApi; ticker: string; n
     const dest = s.keys.find((k) => k.handle === to.replace(/^\$/, ''));
     if (!dest) throw new Error('Choose one of your partners');
     if (!/^\d+$/.test(amt) || BigInt(amt) <= 0n || BigInt(amt) > myTotal) throw new Error(`Up to ${myTotal} shares`);
-    // M comes from the signed agreement (server keyset), never from us: every locked input must already sit
-    // under exactly the agreement's keyset, or the mailbox refuses the proposal (409).
-    const want = [...ks!.pubKeys].sort().join();
-    for (const h of mine) {
-      const vout = Number(h.outpoint.split('.')[1]);
-      const lock = parsePartnerLock(Transaction.fromHex(h.rawTx).outputs[vout].lockingScript);
-      if (!lock || lock.m !== ks!.m || [...lock.pubKeys].sort().join() !== want)
-        throw new Error(
-          'Your locked shares are under an older partner key set. They need re-locking under the current agreement first.',
-        );
-    }
+    // M comes from the signed agreement, never from us: proposeMove refuses (before funding the fee) unless every
+    // locked input and every new holding sits under exactly the agreed keyset.
+    if (!agreed) throw new Error(`${noKeyset} Nothing was proposed.`);
     const n = BigInt(amt);
     const outputs: Holding[] = [{ tokenId: s.tokenId!, amt: n, holder: dest.partnerKey }];
     if (myTotal - n > 0n) outputs.push({ tokenId: s.tokenId!, amt: myTotal - n, holder: s.myKey! });
-    const p = await proposeMove(ctx, {
-      partnershipId: s.partnershipId,
-      agreementVersion: s.agreementVersion!,
-      proposalId: newId(),
-      kind: 'transfer',
-      summary: `Send ${n.toLocaleString('en-GB')} shares to $${dest.handle}`,
-      inputs: mine.map((h) => ({ sourceTx: Transaction.fromHex(h.rawTx), vout: Number(h.outpoint.split('.')[1]) })),
-      outputs,
-      keyset: keysetOf(),
-    });
+    const p = await proposeMove(
+      ctx,
+      {
+        partnershipId: s.partnershipId,
+        agreementVersion: s.agreementVersion!,
+        proposalId: newId(),
+        kind: 'transfer',
+        summary: `Send ${n.toLocaleString('en-GB')} shares to $${dest.handle}`,
+        inputs: mine.map((h) => ({ sourceTx: h.sourceTx, vout: h.vout })),
+        outputs,
+        keyset: agreed,
+      },
+      agreed,
+    );
     await api.partnerLockAction(ticker, { action: 'propose', proposal: p });
     setAmt('');
-    return 'Proposed. Your partners will see “Signature needed”. Sign it too.';
+    return 'Proposed. Approve it below too: your partners can sign once you have.';
   });
 
   return (
@@ -134,6 +177,12 @@ function Partnership({ api, ticker, name }: { api: BsharesApi; ticker: string; n
       </div>
       <PartnershipAgreement api={api} ticker={ticker} />
       {myTotal > 0n && <div className="text-sm text-white">{partnershipLabel(myTotal)}</div>}
+      {skipped > 0 && (
+        <p className="m-0 text-xs" style={{ color: MUTED }}>
+          {skipped === 1 ? '1 recorded holding' : `${skipped} recorded holdings`} didn’t match your partnership’s lock
+          and {skipped === 1 ? 'isn’t' : 'aren’t'} counted.
+        </p>
+      )}
       {ks && (
         <p className="m-0 text-xs" style={{ color: MUTED }}>
           Moves only with {ks.m} of {ks.pubKeys.length || s.keys.length} partners’ signatures. Profits still pay
@@ -161,7 +210,7 @@ function Partnership({ api, ticker, name }: { api: BsharesApi; ticker: string; n
           Waiting for every partner to add their lock key.
         </p>
       )}
-      {s.myKey && ks?.complete && myTotal === 0n && (
+      {s.myKey && ks?.complete && !anyRecorded && (
         <button
           type="button"
           disabled={busy}
@@ -172,72 +221,121 @@ function Partnership({ api, ticker, name }: { api: BsharesApi; ticker: string; n
           Lock my shares
         </button>
       )}
-      {s.proposals.map((p) => {
-        const ready = isReady(p.proposal);
-        return (
-          <div key={p.id} className="rounded-xl bg-[#101216] p-3 flex flex-col gap-1">
-            <span className="text-sm text-white">{p.summary}</span>
-            <span className="text-xs" style={{ color: MUTED }}>
-              Proposed by ${p.proposedBy}
-              {p.signatureNeeded ? ' · Signature needed' : ready ? ' · Ready to send' : ' · Waiting for partners'}
-            </span>
-            {p.signatureNeeded && (
-              <button
-                type="button"
-                disabled={busy}
-                className={btn}
-                style={{ background: GOLD, color: '#1a1300' }}
-                onClick={run(async () => {
-                  const signed = await signProposal(ctx, p.proposal);
-                  try {
-                    await api.partnerLockAction(ticker, { action: 'sign', id: p.id, sigs: signed.sigs });
-                  } catch (e) {
-                    if (e instanceof ChatApiError && e.status === 409)
-                      throw new Error('A partner signed at the same moment. Reloaded: tap Sign again.');
-                    throw e;
-                  }
-                  return 'Signed.';
-                })}
-              >
-                Sign
-              </button>
-            )}
-            {ready && (
-              <button
-                type="button"
-                disabled={busy}
-                className={btn}
-                style={{ background: GOLD, color: '#1a1300' }}
-                onClick={run(async () => {
-                  // Broadcast FIRST (the wallet, not the server), then report the txid; the server checks it on chain.
-                  const { txid, rawTx } = await broadcastProposal(p.proposal);
-                  try {
-                    await api.reportBroadcast(ticker, p.id, txid);
-                  } catch (e) {
-                    const why = e instanceof Error ? e.message : 'not recorded';
-                    return `Sent to the network (${txid.slice(0, 12)}…), but the record did not update: ${why}`;
-                  }
-                  const tx = Transaction.fromHex(rawTx);
-                  for (const [vout, o] of tx.outputs.entries()) {
-                    const h = parsePartnerLock(o.lockingScript);
-                    if (h)
-                      await api.partnerLockAction(ticker, {
-                        action: 'holding',
-                        outpoint: `${txid}.${vout}`,
-                        rawTx,
-                        holder: h.holder,
-                        amt: h.amt.toString(),
-                      });
-                  }
-                  return 'Sent.';
-                })}
-              >
-                Send to the network
-              </button>
-            )}
-          </div>
-        );
-      })}
+      {s.proposals
+        .filter((p) => !hidden.includes(p.id))
+        .map((p) => {
+          const ready = isReady(p.proposal);
+          const signed = signedBy(p.proposal);
+          const allKeys = [...new Set(p.proposal.locked.flatMap((l) => l.pubKeys))];
+          const need = p.proposal.locked[0]?.m ?? 0;
+          const mine = p.proposedBy === (loadSession()?.handle ?? '');
+          // What the transaction really does, decoded from its outputs; the summary is only the proposer's note.
+          // Each partner's net change (whose shares go down, whose go up), not just where the outputs land.
+          let problem: string | null;
+          let sendProblem: string | null;
+          let movesText = '';
+          let netText = '';
+          try {
+            const d = describeProposalMoves(p.proposal);
+            problem = agreed ? proposalMoveProblem(d, agreed, { signer: s.myKey }) : `${noKeyset} Not signed.`;
+            sendProblem = agreed ? proposalMoveProblem(d, agreed, { signer: null }) : problem;
+            movesText = d.moves.map((m) => `${partnershipLabel(m.amt)} → ${handleOf(m.holder)}`).join(', ');
+            netText = d.net
+              .map(
+                (x) =>
+                  `${handleOf(x.holder)} ${x.change > 0n ? '+' : '−'}${(x.change < 0n ? -x.change : x.change).toLocaleString('en-GB')}`,
+              )
+              .join(', ');
+            if (problem === AWAITING_OWNER) {
+              const owners = d.net
+                .filter((x) => x.change < 0n && x.holder !== s.myKey?.toLowerCase() && !d.approvedBy.includes(x.holder))
+                .map((x) => handleOf(x.holder));
+              problem = `Waiting for ${owners.join(', ')} to approve first: these are their shares.`;
+            }
+          } catch {
+            problem = 'This move could not be read. Not signed.';
+            sendProblem = problem;
+          }
+          return (
+            <ApprovalCard
+              key={p.id}
+              what={
+                problem
+                  ? `${problem}${netText ? ` · shares: ${netText}` : ''} · proposed by $${p.proposedBy}`
+                  : `${movesText}${netText ? ` · shares: ${netText}` : ''} · proposed by $${p.proposedBy} (their note: “${p.summary}”)`
+              }
+              rule={`Needs ${need} of ${allKeys.length} partners`}
+              signed={signed.map(handleOf)}
+              waiting={allKeys.filter((k) => !signed.includes(k)).map(handleOf)}
+              status={p.signatureNeeded ? 'needs-you' : ready ? 'ready' : 'waiting'}
+              busy={busy}
+              onApprove={
+                p.signatureNeeded && !problem
+                  ? run(async () => {
+                      const signedP = await signProposal(ctx, p.proposal, agreed);
+                      try {
+                        await api.partnerLockAction(ticker, { action: 'sign', id: p.id, sigs: signedP.sigs });
+                      } catch (e) {
+                        if (e instanceof ChatApiError && e.status === 409)
+                          throw new Error('A partner signed at the same moment. Reloaded: tap Approve again.');
+                        throw e;
+                      }
+                      return 'Approved.';
+                    })
+                  : undefined
+              }
+              onSend={
+                ready && !sendProblem
+                  ? run(async () => {
+                      // Broadcast FIRST (the wallet, not the server), then report the txid; the server checks it on chain.
+                      const { txid, rawTx } = await broadcastProposal(p.proposal, agreed);
+                      try {
+                        await api.reportBroadcast(ticker, p.id, txid);
+                      } catch (e) {
+                        const why = e instanceof Error ? e.message : 'not recorded';
+                        return `Sent to the network (${txid.slice(0, 12)}…), but the record did not update: ${why}`;
+                      }
+                      const tx = Transaction.fromHex(rawTx);
+                      for (const [vout, o] of tx.outputs.entries()) {
+                        const h = parsePartnerLock(o.lockingScript);
+                        if (h)
+                          await api.partnerLockAction(ticker, {
+                            action: 'holding',
+                            outpoint: `${txid}.${vout}`,
+                            rawTx,
+                            holder: h.holder,
+                            amt: h.amt.toString(),
+                          });
+                      }
+                      return 'Sent.';
+                    })
+                  : undefined
+              }
+              onDecline={
+                mine
+                  ? run(async () => {
+                      await api.partnerLockAction(ticker, { action: 'withdraw', id: p.id });
+                      return 'Withdrawn.';
+                    })
+                  : () => {
+                      decline(p.id);
+                      setHidden(declined());
+                      setMsg('Declined on this device. With a majority rule, the others can still go ahead.');
+                    }
+              }
+            />
+          );
+        })}
+      {s.myKey && accountKeyset && (
+        <SharedAccount
+          api={api}
+          ticker={ticker}
+          partnershipId={s.partnershipId}
+          keyset={accountKeyset}
+          keys={s.keys.map((k) => ({ handle: k.handle, partnerKey: k.partnerKey.toLowerCase() }))}
+          myKey={s.myKey.toLowerCase()}
+        />
+      )}
       {myTotal > 0n && ks?.complete && (
         <div className="flex flex-wrap gap-2 items-center">
           <select

@@ -1,0 +1,107 @@
+/**
+ * The readable registry behind services/reservedProtocols.ts (security audit 19 Oct 2026, C1). Only tests import
+ * this file: the runtime checks hashes, so store builds never carry the names of store-hidden features
+ * (release-bwallet STORE-AUDIT). reservedProtocols.test.ts checks the hashes match this list and scans src so a
+ * new internal protocol fails the tests until it is classified here.
+ */
+
+type Protocol = readonly [number, string];
+
+/** Protocols only the wallet itself may use. Default for anything the wallet derives keys under. */
+export const RESERVED_PROTOCOLS: readonly Protocol[] = [
+  // Funds, ordinals, Locks, vesting, NFT ownership, deposit keys (@1sat ONESAT_PROTOCOL / P1SAT_PROTOCOL).
+  [0, 'onesat'],
+  // xInvites vault keys (src/mobile/chat/xInvites.ts).
+  [0, 'bwx xinvites'],
+  // bTrust owner / heir keys (src/mobile/btrust/inheritance.ts).
+  [1, 'btrust'],
+  // Token registry manifest signer (src/mobile/exchange/registry/manifest.ts).
+  [1, 'bsv tokens manifest'],
+  // Atomic swap payee proof (src/mobile/p2p/swap/swap.ts): "the price pays THIS wallet". A site must never mint one.
+  [1, 'bwx swap payee'],
+  // The wallet's identity signatures (chat signer, name proofs, identity map).
+  [1, 'message signing'],
+  // Pre-signed payments / pots / subscriptions (src/mobile/presign/keys.ts).
+  [2, 'bwalletx presign'],
+  // bChatX / bit-sign sign-in for the wallet itself (src/mobile/auth/authApi.ts).
+  [2, 'bwalletx auth'],
+  // Continue with X link statement (src/mobile/auth/xLink.ts): "my key ↔ X user …". Reserved so no site can link the
+  // user's key to the site's own X login.
+  [2, 'bwalletx x link'],
+  [2, 'bwalletx business agent'],
+  [2, 'bwallet calls'],
+  // dns-dex.com domain token requests (src/mobile/domains/dnsdex.ts): an app must not sign these as the user.
+  [2, 'dnsdex domain'],
+  // bDNSx domain link record (src/mobile/domains/bdnsx.ts): the signature in _bdnsx.<domain> that links it to the user.
+  [2, 'bdnsx link'],
+  [2, 'bwallet issuer'],
+  [2, 'bwallet paymail'],
+  // Contract listing author signature (src/mobile/contracts/contractNft.ts): "I listed this contract, pay me here".
+  [2, 'bwallet contract'],
+  // Feed-author binding (src/mobile/feed/authorBinding.ts): "these feed posts are by this $name". Reserved so no
+  // site can attach its own posting address to the user's name.
+  [2, 'bwallet feed author'],
+  [2, 'bwallet agreement'],
+  // Company offers (src/mobile/offer/offer.ts): seal, director and subscriber signatures over the document hash.
+  [2, 'bcorp offer'],
+  [2, 'bwx partnership'],
+  [2, 'bwx escrow'],
+  [2, 'bwx commission terms'],
+  [2, 'bshares director'],
+  [2, 'bshares treasury'],
+  [2, 'bshares partner'],
+  [2, 'bshares lock'],
+  [2, 'bitsign kyc certificate'],
+  [2, 'bitsign investor self cert'],
+  [2, 'bitsign share offer event'],
+  [2, 'bitsign account delete'],
+  [2, 'bitsign handle claim'],
+  [2, 'bmail'],
+  [2, 'bmusic session'],
+  [2, 'bmusic artist'],
+  [2, 'bmusic listen claim'],
+  [2, 'bpositive'],
+  // b-Aware payout address proof (src/mobile/kyc/payoutProof.ts). Reserved so no app can forge one.
+  [2, 'bwalletx payout proof'],
+  // Signed notes / IOUs (src/mobile/notes/signedNote.ts). Reserved so no app can sign a note in your name.
+  [2, 'bwalletx signed note'],
+  // Pay statements and pay disputes (src/mobile/wages/statement.ts). Reserved so no app can sign one in your name.
+  [2, 'bwalletx pay statement'],
+  // The legacy ordinals key (addresses.ordAddress), watched by the sync (src/services/legacyOrd.ts).
+  [2, 'bwalletx legacy ord'],
+  // The legacy pay key (addresses.bsvAddress), whose BSV, tokens and NFTs the sync takes in (src/services/legacyOrd.ts).
+  [2, 'bwalletx legacy pay'],
+  // Deterministic change (toolbox patch; src/services/seedChange.ts): its HMAC key makes every change prefix. An app
+  // allowed createHmac / encrypt under it could compute those prefixes and link this wallet's change addresses.
+  [2, 'bwx change recovery'],
+];
+
+/**
+ * Protocols the wallet uses that outside apps legitimately need too. Still prompted (never auto-granted),
+ * and hashToDirectlySign is refused for the ones in NO_RAW_HASH.
+ */
+export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
+  [2, 'bwallet sign in', 'Sign in with bWalletX (bwalletx-connect, bit-sign, bChatX)'],
+  // Level 0: apps may verify it; a site's level-0 signature asks every time, naming the site (sharedKeySigning.ts,
+  // 30 Nov 2026). The Fwetch post proof is exactly that, so a site can sign one only on its own sheet.
+  [0, 'fwetch identity', 'Fwetch feed signatures (one sheet per signature for apps)'],
+  [2, '3241645161d8', 'BRC-29 payments: every BRC-100 payer derives these keys'],
+  [2, 'bmintx archive', 'bMintX private archive: pinned to bmintx.com only (pinnedProtocols.ts)'],
+  [2, 'bvideox records', 'bVideoX private video records: pinned to bvideox.com only (pinnedProtocols.ts)'],
+  [2, 'bjobsx records', 'bJobsX private profile records: pinned to bjobsx.com only (pinnedProtocols.ts)'],
+  [2, 'bdrivex records', 'bDriveX private file records: pinned to bdrivex.com only (pinnedProtocols.ts)'],
+  [2, 'bcalx records', 'bCalX private calendar records: pinned to bcalx.com only (pinnedProtocols.ts)'],
+  [2, 'bchatx chat key', 'bChatX DM key backup: pinned to the bChatX room hosts only (pinnedProtocols.ts)'],
+  [2, 'scammers battle', 'Battle for BSV fight keys: pinned to scammerscartel.com only (pinnedProtocols.ts)'],
+  [1, 'scam city dm', 'Scam City player messages: pinned to scammerscartel.com only (pinnedProtocols.ts)'],
+  // Token receive keys for sites (services/siteTokens.ts, docs/SITE-TOKENS.md): getPublicKey only, answered with a
+  // fresh wallet token key the wallet picks; every signing/crypto method with it is refused for apps.
+  [1, 'bwalletx token receive', 'Site token receive keys: getPublicKey only (siteTokens.ts)'],
+  // Ordinal (token icon) receive keys for sites, the same way: getPublicKey only (siteTokens.ts).
+  [1, 'bwalletx ordinal receive', 'Site ordinal receive keys: getPublicKey only (siteTokens.ts)'],
+  [1, 'sigma', 'SIGMA post signatures: the wallet asks for it with a first post (permissionBundle.ts POST_PROTOCOL)'],
+  [2, 'bitsign seal', "bit-sign's document seal: one Seal sheet for its sign and its payment (sealPass.ts)"],
+  // BRC-103 mutual auth: every @bsv/sdk Peer / AuthFetch signature. The cross-site guard reads AuthFetch frames under
+  // it as naming no site (crossSiteSignGuard.ts, signDataScan.ts).
+  [2, 'auth message signature', 'BRC-103 Peer / AuthFetch message signatures (any BRC-103 app)'],
+];

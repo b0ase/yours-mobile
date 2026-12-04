@@ -1,5 +1,6 @@
+import { manifestVersion, settingsBuildInfo } from '../utils/versionLabel';
 import { requestThemeSheet } from '../mobile/theme/themeNav';
-import { THEME_ORDERS_ENABLED } from '../mobile/storeBuild';
+import { APP_NAME, ENVELOPES_ENABLED, THEME_ORDERS_ENABLED } from '../mobile/storeBuild';
 import { AvatarTooBigError } from '../mobile/names/animatedAvatar';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -38,8 +39,12 @@ import {
   Search,
   ScrollText,
   X as XIcon,
+  Play,
+  Wallet,
+  ScanFace,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
+import { getPlatform } from '../platform';
 import { requestIgnoreBattery } from '../mobile/spaces/battery';
 import { FaEnvelope } from 'react-icons/fa';
 import { Button } from '../components/Button';
@@ -76,9 +81,13 @@ import { ShowSeedWords } from '../components/ShowSeedWords';
 import { saveBackupFile, saveRoute } from '../mobile/backup/backupFile';
 import { requestSettingsScreen, searchSettings, type SettingsEntry } from '../utils/settingsSearch';
 import { PermissionsManager } from './PermissionsManager';
+import { StreamingPermissions } from './StreamingPermissions';
+import { EnvelopesSettings } from './EnvelopesSettings';
+import { ALLOWANCES_ENABLED } from '../services/allowanceFlag';
 import { StorageStatus } from './StorageStatus';
-import { REPAIR_PHASE_LABELS, useStorageRepair } from '../hooks/useStorageRepair';
-import { RECONCILE_RECORD_KEY, type ReconcileOutcome, type ReconcileRecord } from '../services/storageReconcile';
+import { REPAIR_PHASE_LABELS } from '../hooks/useStorageRepair';
+import { useRecoveryTools } from '../hooks/useRecoveryTools';
+import { type ReconcileOutcome, type ReconcileRecord } from '../services/storageReconcile';
 import { YoursIcon } from '../components/YoursIcon';
 import activeCircle from '../assets/active-circle.png';
 import ProgressBar from '@ramonak/react-progress-bar';
@@ -117,6 +126,8 @@ export type SettingsPage =
   | 'show-words'
   | 'storage'
   | 'permissions'
+  | 'streaming'
+  | 'envelopes'
   | 'usb-security'
   | 'troubleshooting';
 
@@ -302,15 +313,40 @@ const describeRepairBase = (record: ReconcileRecord, outcome: ReconcileOutcome):
 // Manifest version reflects what's actually loaded in the browser; the commit hash is
 // stamped by vite at build time, so a stale `build/` dir is immediately visible here.
 // Nothing time- or environment-dependent is injected, keeping builds reproducible.
-const manifestVersion =
-  typeof chrome !== 'undefined' && chrome.runtime?.getManifest ? chrome.runtime.getManifest().version : 'dev';
-const buildInfo = `v${manifestVersion} · ${__BUILD_COMMIT__}`;
+// "-dirty" is stripped for users; error reports keep it.
+const buildInfo = settingsBuildInfo(manifestVersion(), __BUILD_COMMIT__);
 
 export const Settings = () => {
   const { theme } = useTheme();
   const [appPrefs, setAppPrefs] = usePrefs();
   const { addSnackbar } = useSnackbar();
-  const { record: repairRecord, outcome: repairOutcome, runRepair } = useStorageRepair();
+  const {
+    repairRecord,
+    repairOutcome,
+    handleRepairSync,
+    missingTokenId,
+    setMissingTokenId,
+    missingTokenValid,
+    recoverStep,
+    elapsed,
+    recovering,
+    recoverResult,
+    recoverFailedMined,
+    handleRecoverMined,
+    recoverTxid,
+    setRecoverTxid,
+    recoveringTxid,
+    recoverTxidResult,
+    recoverFailedTxid,
+    handleRecoverTxid,
+    recoveringSeed,
+    seedResult,
+    seedPaused,
+    handleRecoverSeedChange,
+    resyncing,
+    resyncResult,
+    handleResyncCoins,
+  } = useRecoveryTools();
   const { query, handleSelect } = useBottomMenu();
   const [showSpeedBump, setShowSpeedBump] = useState(false);
   const [themeOrderOpen, setThemeOrderOpen] = useState(false);
@@ -358,6 +394,24 @@ export const Settings = () => {
   const [customFeeRate, setCustomFeeRate] = useState(currentAccount.account?.settings.customFeeRate ?? FEE_PER_KB);
   const [displayCurrency, setDisplayCurrencyState] = useState<DisplayCurrency>(getDisplayCurrency);
   // 0 = Never (the default): chat, Spaces, feed and mail need the wallet to stay open.
+  // Face ID / Touch ID / fingerprint (mobile/biometricUnlock.ts). Absent on the extension and on devices without it.
+  const quick = getPlatform().quickUnlock;
+  const [quickOn, setQuickOn] = useState<boolean>();
+  const [quickBusy, setQuickBusy] = useState(false);
+  useEffect(() => {
+    if (quick?.enable) void quick.isAvailable().then(setQuickOn, () => setQuickOn(false));
+  }, [quick]);
+  const toggleQuickUnlock = async () => {
+    if (!quick?.enable || quickBusy) return;
+    setQuickBusy(true);
+    try {
+      if (quickOn) await quick.disable?.();
+      else await quick.enable();
+      setQuickOn(await quick.isAvailable().catch(() => false));
+    } finally {
+      setQuickBusy(false);
+    }
+  };
   const [lockTimeout, setLockTimeout] = useState(() => lockTimeoutMinutes(currentAccount.account?.settings));
   const [selectedAccountIdentityAddress, setSelectedAccountIdentityAddress] = useState<string | undefined>();
 
@@ -866,7 +920,7 @@ export const Settings = () => {
     // Derive here: runtime messages fan out to every open extension page, so
     // the plaintext password never leaves this one. The worker only needs the key.
     const { salt } = chromeStorageService.getCurrentAccountObject();
-    const passwordKey = password && salt ? derivePasswordKey(password, salt) : undefined;
+    const passwordKey = password && salt ? await derivePasswordKey(password, salt) : undefined;
     // Populate overlay with all accounts
     const allAccounts = chromeStorageService.getAllAccounts();
     setBackupAccounts(
@@ -1008,8 +1062,30 @@ export const Settings = () => {
           label="Permissions"
           description="Review and revoke connected apps and permissions"
           onClick={() => setPage('permissions')}
-          isLast
+          isLast={!ENVELOPES_ENABLED && !ALLOWANCES_ENABLED}
         />
+        {/* Envelopes are bWalletX only: store builds leave them out (storeBuild.ts ENVELOPES_ENABLED). */}
+        {ENVELOPES_ENABLED && <Divider />}
+        {ENVELOPES_ENABLED && (
+          <SettingRow
+            icon={<Wallet size={16} />}
+            label="Envelopes"
+            description="Money set aside for one site's small payments: what is left, Coin return"
+            onClick={() => setPage('envelopes')}
+            isLast={!ALLOWANCES_ENABLED}
+          />
+        )}
+        {/* Streaming grants are allowances: shown only while allowances are on (services/allowanceFlag.ts). */}
+        {ALLOWANCES_ENABLED && <Divider />}
+        {ALLOWANCES_ENABLED && (
+          <SettingRow
+            icon={<Play size={16} />}
+            label="Streaming permissions"
+            description="Sites that stream payments while you watch: spend, Revoke, Pause all"
+            onClick={() => setPage('streaming')}
+            isLast
+          />
+        )}
       </Section>
 
       {/* Recovery phrase (owner, 19 Oct 2026): there was no way to SEE the 12 words. */}
@@ -1032,8 +1108,20 @@ export const Settings = () => {
           description="Backup seed, download JSON, or QR code"
           onClick={() => setPage('export-keys-options')}
           isFirst
-          isLast={!usbSupported}
+          isLast={!usbSupported && !quick?.enable}
         />
+        {quick?.enable && quick.settingLabel && (
+          <>
+            <Divider />
+            <SettingRow
+              icon={<ScanFace size={16} />}
+              label={quick.settingLabel}
+              description="Your password still works and is still needed for backups"
+              right={<ToggleSwitch theme={theme} on={!!quickOn} onChange={() => void toggleQuickUnlock()} />}
+              isLast={!usbSupported}
+            />
+          </>
+        )}
         {usbSupported && (
           <>
             <Divider />
@@ -1118,7 +1206,7 @@ export const Settings = () => {
             <SettingRow
               icon={<Radio size={16} />}
               label="Spaces with the screen off"
-              description="Let bWalletX keep a live Space running when the screen sleeps"
+              description={`Let ${APP_NAME} keep a live Space running when the screen sleeps`}
               onClick={() => void requestIgnoreBattery()}
             />
             <Divider />
@@ -1225,142 +1313,6 @@ export const Settings = () => {
       </div>
     </motion.div>
   );
-
-  const [missingTokenId, setMissingTokenId] = useState('');
-  const missingTokenValid = /^[0-9a-f]{64}[._]\d+$/i.test(missingTokenId.trim());
-
-  const handleRepairSync = async (tokenIds?: string[]) => {
-    if (repairOutcome === 'running') return;
-    // Once a run starts, the overlay shows its result; only a refusal before
-    // that (no remote, wallet unavailable) needs a snackbar.
-    const before = repairRecord?.startedAt;
-    try {
-      const response = await runRepair(tokenIds);
-      const recovered = response?.data?.tokensRecovered ?? 0;
-      const dropped = response?.data?.staleDropped ?? 0;
-      if (recovered > 0 || dropped > 0) {
-        const parts = [
-          recovered > 0 ? `found ${recovered} token ${recovered === 1 ? 'output' : 'outputs'} this wallet had missed` : '',
-          dropped > 0 ? `removed ${dropped} already-spent token ${dropped === 1 ? 'record' : 'records'}` : '',
-        ].filter(Boolean);
-        const text = parts.join(', ');
-        addSnackbar(text.charAt(0).toUpperCase() + text.slice(1), 'success');
-      } else if (response?.success && response.data?.noRemote) {
-        addSnackbar('Tokens checked: nothing to fix', 'success');
-      }
-      if (response?.success) return;
-      const after = (await chrome.storage.local.get(RECONCILE_RECORD_KEY))[RECONCILE_RECORD_KEY] as
-        | ReconcileRecord
-        | undefined;
-      if (after?.startedAt === before) addSnackbar(response?.error ?? 'Repair failed', 'error');
-    } catch (error) {
-      addSnackbar(error instanceof Error ? error.message : 'Repair failed', 'error');
-    }
-  };
-
-  // Live step + elapsed seconds for the two recovery buttons (owner, 15 Oct 2026: "Checking…" forever).
-  const [recoverStep, setRecoverStep] = useState<{ mined?: string; txid?: string }>({});
-  const [recoverStartedAt, setRecoverStartedAt] = useState<{ mined?: number; txid?: number }>({});
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const onMsg = (m: { action?: string; data?: { kind?: 'mined' | 'txid'; step?: string } }) => {
-      if (m?.action !== 'RECOVER_PROGRESS' || !m.data?.kind) return;
-      const { kind, step } = m.data;
-      setRecoverStep((p) => ({ ...p, [kind]: step }));
-    };
-    chrome.runtime.onMessage.addListener(onMsg);
-    return () => chrome.runtime.onMessage.removeListener(onMsg);
-  }, []);
-  useEffect(() => {
-    if (!recoverStartedAt.mined && !recoverStartedAt.txid) return;
-    const t = window.setInterval(() => setTick((n) => n + 1), 1000);
-    return () => window.clearInterval(t);
-  }, [recoverStartedAt]);
-  const elapsed = (k: 'mined' | 'txid') =>
-    recoverStartedAt[k] ? ` (${Math.floor((Date.now() - recoverStartedAt[k]!) / 1000)} s)` : '';
-  const [recoverFailedMined, setRecoverFailedMined] = useState(false);
-  const [recoverFailedTxid, setRecoverFailedTxid] = useState(false);
-  const [recovering, setRecovering] = useState(false);
-  const [recoverResult, setRecoverResult] = useState('');
-  const handleRecoverMined = async () => {
-    if (recovering) return;
-    setRecovering(true);
-    setRecoverResult('');
-    setRecoverFailedMined(false);
-    setRecoverStep((p) => ({ ...p, mined: 'Starting…' }));
-    setRecoverStartedAt((p) => ({ ...p, mined: Date.now() }));
-    try {
-      const r = await sendMessageAsync<{ success: boolean; error?: string; data?: { summary?: string } }>({
-        action: 'STORAGE_RECOVER_MINED',
-      });
-      const text = r?.data?.summary ?? r?.error ?? 'No answer from the wallet. Try again.';
-      setRecoverResult(text);
-      setRecoverFailedMined(!r?.success);
-      addSnackbar(text, r?.success ? 'success' : 'error');
-    } catch (error) {
-      const text = error instanceof Error ? error.message : 'Check failed';
-      setRecoverResult(text);
-      setRecoverFailedMined(true);
-      addSnackbar(text, 'error');
-    } finally {
-      setRecovering(false);
-      setRecoverStartedAt((p) => ({ ...p, mined: undefined }));
-    }
-  };
-
-  const [recoverTxid, setRecoverTxid] = useState('');
-  const [recoveringTxid, setRecoveringTxid] = useState(false);
-  const [recoverTxidResult, setRecoverTxidResult] = useState('');
-  const handleRecoverTxid = async () => {
-    if (recoveringTxid) return;
-    setRecoveringTxid(true);
-    setRecoverTxidResult('');
-    setRecoverFailedTxid(false);
-    setRecoverStep((p) => ({ ...p, txid: 'Starting…' }));
-    setRecoverStartedAt((p) => ({ ...p, txid: Date.now() }));
-    try {
-      const r = await sendMessageAsync<{ success: boolean; error?: string; data?: { summary?: string } }>({
-        action: 'STORAGE_RECOVER_TXID',
-        txid: recoverTxid.trim(),
-      });
-      const text = r?.data?.summary ?? r?.error ?? 'No answer from the wallet. Try again.';
-      setRecoverTxidResult(text);
-      setRecoverFailedTxid(!r?.success && !/not mined|isn’t|belongs|already/i.test(text));
-      addSnackbar(text, r?.success ? 'success' : 'error');
-    } catch (error) {
-      const text = error instanceof Error ? error.message : 'Check failed';
-      setRecoverTxidResult(text);
-      setRecoverFailedTxid(true);
-      addSnackbar(text, 'error');
-    } finally {
-      setRecoveringTxid(false);
-      setRecoverStartedAt((p) => ({ ...p, txid: undefined }));
-    }
-  };
-
-  // Resync coins (owner, 17 Oct 2026): clear coins spent from another device, so sends stop failing UTXO_SPENT.
-  const [resyncing, setResyncing] = useState(false);
-  const [resyncResult, setResyncResult] = useState('');
-  const handleResyncCoins = async () => {
-    if (resyncing) return;
-    setResyncing(true);
-    setResyncResult('');
-    setRecoverStep((p) => ({ ...p, txid: 'Starting…' }));
-    try {
-      const r = await sendMessageAsync<{ success: boolean; error?: string; data?: { summary?: string } }>({
-        action: 'STORAGE_RESYNC_COINS',
-      });
-      const text = r?.data?.summary ?? r?.error ?? 'No answer from the wallet. Try again.';
-      setResyncResult(text);
-      addSnackbar(text, r?.success ? 'success' : 'error');
-    } catch (error) {
-      const text = error instanceof Error ? error.message : 'Resync failed';
-      setResyncResult(text);
-      addSnackbar(text, 'error');
-    } finally {
-      setResyncing(false);
-    }
-  };
 
   const [restoring, setRestoring] = useState(false);
   const [restoreResult, setRestoreResult] = useState('');
@@ -1509,6 +1461,35 @@ export const Settings = () => {
                 label={recoveringTxid ? 'Checking…' : recoverFailedTxid ? 'Try again' : 'Recover'}
                 disabled={!/^[0-9a-fA-F]{64}$/.test(recoverTxid.trim()) || recoveringTxid}
                 onClick={() => void handleRecoverTxid()}
+              />
+            </div>
+          </div>
+          <Divider />
+          <div className="flex flex-col gap-2 px-4 py-3">
+            <span className="text-sm font-semibold">Recover change from my 12 words</span>
+            <span className="text-xs opacity-70">
+              {recoveringSeed
+                ? `${recoverStep.seed ?? 'Checking…'}${elapsed('seed')}`
+                : seedResult ||
+                  'Lost change after a wiped, restored or new device? Change from payments made since this update can be found again from your 12 words alone. This only reads the chain and adds coins to this wallet; nothing is sent. It can’t find change from payments made before this update: for those, use Restore from backup or Recover a payment by transaction ID.'}
+            </span>
+            {/* One button per line: side by side, "Recover change" wrapped onto two lines on a phone (click-through, 4 Nov 2026). */}
+            <div className="flex flex-col gap-1">
+              <Button
+                theme={theme}
+                type="secondary"
+                label={recoveringSeed ? 'Checking…' : seedPaused ? 'Carry on' : 'Recover change'}
+                disabled={recoveringSeed}
+                onClick={() => void handleRecoverSeedChange()}
+                style={{ margin: 0, whiteSpace: 'nowrap' }}
+              />
+              <Button
+                theme={theme}
+                type="secondary"
+                label="Start fresh"
+                disabled={recoveringSeed}
+                onClick={() => void handleRecoverSeedChange(true)}
+                style={{ margin: 0, whiteSpace: 'nowrap' }}
               />
             </div>
           </div>
@@ -2193,6 +2174,7 @@ export const Settings = () => {
         readMnemonic={async () => (await keysService.retrieveKeys()).mnemonic}
         onDone={() => setPage('main')}
         onCopied={(text) => addSnackbar(text, 'info')}
+        showDeviceData
       />
     </motion.div>
   );
@@ -2382,6 +2364,34 @@ export const Settings = () => {
               >
                 <SubPageHeader title="Permissions" onBack={() => setPage('main')} />
                 <PermissionsManager onBack={() => setPage('main')} />
+              </motion.div>
+            )}
+
+            {ENVELOPES_ENABLED && page === 'envelopes' && (
+              <motion.div
+                key="envelopes"
+                variants={pageVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="w-full px-4 pb-4"
+              >
+                <SubPageHeader title="Envelopes" onBack={() => setPage('main')} />
+                <EnvelopesSettings />
+              </motion.div>
+            )}
+
+            {page === 'streaming' && (
+              <motion.div
+                key="streaming"
+                variants={pageVariants}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="w-full px-4 pb-4"
+              >
+                <SubPageHeader title="Streaming permissions" onBack={() => setPage('main')} />
+                <StreamingPermissions />
               </motion.div>
             )}
 

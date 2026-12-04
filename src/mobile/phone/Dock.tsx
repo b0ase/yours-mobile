@@ -13,12 +13,13 @@ import { DOCK_LONG_PRESS_MS, edgeFade, fadeMask, longPressCancelled } from './ge
 import { itemIcon, itemLabel } from './icons';
 import { useThemedIcon } from '../brand/bappIcons';
 import { TabBadge } from '../../components/TabBadge';
+import { useLandscapeRail } from './landscape';
 
 /**
  * The phone layout's dock (docs/PHONE-LAYOUT-PLAN.md §5, §14): left slots · the b · right slots, which scroll
  * sideways when there are more, with a fade on the side that has more. A sibling of the page, never inside it,
  * so its sideways scroll can't turn into a page swipe (PhoneShell also ignores touches that start here).
- * The big b in the centre: tap = HOME (the app grid), press and hold = talk to b (HomeButton).
+ * The big b in the centre: tap = Ask b (PhoneShell's onHome), press and hold = talk to b (HomeButton).
  * Long-press a tile to arrange: tap a tile to pick it, then move it left/right or remove it; + adds; Reset
  * restores the default. An empty dock shows a dashed + tile, so arranging is never out of reach (owner, 15 Oct 2026).
  */
@@ -117,11 +118,12 @@ const Tile = ({
           if (fired.current) return void (fired.current = false);
           onTap();
         }}
-        className={`flex flex-col items-center gap-1 w-full py-1 bg-transparent border-0 select-none ${arranging ? `bw-jiggle${alt ? ' bw-jiggle-alt' : ''}` : ''}`}
+        data-active={active ? '' : undefined}
+        className={`bw-tile flex flex-col items-center gap-1 w-full py-1 bg-transparent border-0 select-none ${arranging ? `bw-jiggle${alt ? ' bw-jiggle-alt' : ''}` : ''}`}
         style={{ WebkitTouchCallout: 'none' }}
       >
         <span
-          className={`relative flex h-10 w-10 items-center justify-center ${isApp ? 'rounded-[11px]' : 'rounded-2xl'}`}
+          className={`bw-tile-ico relative flex h-10 w-10 items-center justify-center ${isApp ? 'is-app rounded-[11px]' : 'rounded-2xl'}`}
           style={
             isApp
               ? // Apps look like their Apps-page tile: the icon fills the rounded square (BrowserPage TileIcon).
@@ -146,7 +148,7 @@ const Tile = ({
           {badge && <TabBadge text={badge} />}
         </span>
         <span
-          className="w-full overflow-hidden text-ellipsis whitespace-nowrap text-center text-[10px] leading-tight"
+          className="bw-tile-lbl w-full overflow-hidden text-ellipsis whitespace-nowrap text-center text-[10px] leading-tight"
           style={{ color: active ? GOLD : MUTED, fontWeight: active ? 700 : 500 }}
         >
           {label}
@@ -278,6 +280,14 @@ export const Dock = ({
   dots,
 }: Props) => {
   const reduce = useReducedMotion();
+  // Phone on its side: the same tiles and b, stacked in a rail on the left (landscape.ts, mobile.css).
+  const rail = useLandscapeRail();
+  // <html data-rail> while the rail is on screen: mobile.css moves the top bar and pages beside it.
+  useEffect(() => {
+    if (!rail) return;
+    document.documentElement.setAttribute('data-rail', '');
+    return () => document.documentElement.removeAttribute('data-rail');
+  }, [rail]);
   const [arranging, setArranging] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -373,7 +383,7 @@ export const Dock = ({
       {arranging && (
         <div
           className="absolute left-0 right-0 z-[101] px-3 pb-2 flex flex-col gap-1.5"
-          style={{ bottom: 'var(--dock-h)' }}
+          style={{ bottom: 'var(--dock-h)', left: rail ? 'var(--rail-w)' : undefined }}
           role="toolbar"
           aria-label="Arrange the dock"
         >
@@ -480,47 +490,64 @@ export const Dock = ({
           </div>
         </div>
       )}
-      <nav
-        aria-label="Dock"
-        data-phone-dock
-        className="absolute bottom-0 left-0 right-0 z-[100] flex flex-col"
-        style={{ height: 'var(--dock-h)', background: '#0A0B0D', borderTop: '1px solid #1C1C1E' }}
-        onContextMenu={(e) => e.preventDefault()}
-      >
-        <div className="h-4 shrink-0">{dots}</div>
-        <div className="flex-1 min-h-0 flex items-center px-1">
-          <div className="flex-1 flex items-center justify-around min-w-0">
-            {left.map((it, i) => tile(it, i))}
-            {empty && addTile}
-          </div>
+      {rail ? (
+        <nav
+          aria-label="Dock"
+          data-phone-dock
+          data-phone-rail
+          className="bw-rail fixed top-0 bottom-0 left-0 z-[100] flex flex-col items-center justify-evenly"
+          style={{ background: '#0A0B0D', borderRight: '1px solid #1C1C1E' }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {left.map((it, i) => tile(it, i))}
+          {empty && addTile}
           <HomeButton onHome={onHome} onAgent={onAgent} disabled={arranging} />
-          <div
-            ref={scroller}
-            onScroll={measure}
-            className="bw-dock-scroll flex-1 min-w-0 flex items-center overflow-x-auto overflow-y-hidden"
-            style={{
-              touchAction: 'pan-x',
-              overscrollBehaviorX: 'contain',
-              scrollSnapType: 'x proximity',
-              scrollBehavior: reduce ? 'auto' : 'smooth',
-              maskImage: fadeMask(fade),
-              WebkitMaskImage: fadeMask(fade),
-              justifyContent: right.length <= 2 ? 'space-around' : undefined,
-            }}
-          >
-            {right.map((it, i) => (
-              <div
-                key={dockKey(it)}
-                // Two or fewer on the right: share the width like the left side (no clipped Chat at 320px).
-                className={right.length <= 2 ? 'flex min-w-0 flex-1 justify-center' : undefined}
-                style={{ scrollSnapAlign: 'start' }}
-              >
-                {tile(it, left.length + i)}
-              </div>
-            ))}
+          {right.map((it, i) => tile(it, left.length + i))}
+        </nav>
+      ) : (
+        <nav
+          aria-label="Dock"
+          data-phone-dock
+          data-bw-bottom-nav
+          className="absolute bottom-0 left-0 right-0 z-[100] flex flex-col"
+          style={{ height: 'var(--dock-h)', background: '#0A0B0D', borderTop: '1px solid #1C1C1E' }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className="bw-dock-dots h-4 shrink-0">{dots}</div>
+          <div className="bw-dock-row flex-1 min-h-0 flex items-center px-1">
+            <div className="flex-1 flex items-center justify-around min-w-0">
+              {left.map((it, i) => tile(it, i))}
+              {empty && addTile}
+            </div>
+            <HomeButton onHome={onHome} onAgent={onAgent} disabled={arranging} />
+            <div
+              ref={scroller}
+              onScroll={measure}
+              className="bw-dock-scroll flex-1 min-w-0 flex items-center overflow-x-auto overflow-y-hidden"
+              style={{
+                touchAction: 'pan-x',
+                overscrollBehaviorX: 'contain',
+                scrollSnapType: 'x proximity',
+                scrollBehavior: reduce ? 'auto' : 'smooth',
+                maskImage: fadeMask(fade),
+                WebkitMaskImage: fadeMask(fade),
+                justifyContent: right.length <= 2 ? 'space-around' : undefined,
+              }}
+            >
+              {right.map((it, i) => (
+                <div
+                  key={dockKey(it)}
+                  // Two or fewer on the right: share the width like the left side (no clipped Chat at 320px).
+                  className={right.length <= 2 ? 'flex min-w-0 flex-1 justify-center' : undefined}
+                  style={{ scrollSnapAlign: 'start' }}
+                >
+                  {tile(it, left.length + i)}
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
-      </nav>
+        </nav>
+      )}
     </>
   );
 };

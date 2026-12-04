@@ -1,3 +1,5 @@
+import './utils/abortSignalPolyfill'; // AbortSignal.timeout / any on iOS 15 (utils/abortTimeout.ts): before anything else
+import { installWocLimiter } from './services/wocLimiter';
 import { Buffer } from 'buffer';
 import process from 'process';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -24,9 +26,29 @@ import { UsbCheckRequestPage } from './pages/requests/UsbCheckRequest';
 import { BundleSheet, type BundlePayload } from './pages/requests/BundleSheet';
 import type { OneSatPromptStorageEntry } from './services/oneSatPrompt';
 import { sendMessageAsync } from './utils/chromeHelpers';
-import type { PromptKind, UsbCheckRequest } from './promptProtocol';
+import type {
+  MintPrivatePrompt,
+  PromptKind,
+  StreamGrantPrompt,
+  SwapPrompt,
+  ThemeOfferPrompt,
+  TwetchPrompt,
+  ProveHoldingsPrompt,
+  UsbCheckRequest,
+} from './promptProtocol';
+import { SwapRequestPage } from './pages/requests/SwapRequest';
+import { ThemeOfferRequestPage } from './pages/requests/ThemeOfferRequest';
+import { TwetchRequestPage } from './pages/requests/TwetchRequest';
+import { ProveHoldingsRequestPage } from './pages/requests/ProveHoldingsRequest';
+import { MintPrivateRequestPage } from './pages/requests/MintPrivateRequest';
+import { StreamGrantRequestPage } from './pages/requests/StreamGrantRequest';
+import { EnvelopeRequestPage } from './pages/requests/EnvelopeRequest';
+import { APP_NAME, ENVELOPES_ENABLED } from './mobile/storeBuild';
+import { SiteThemeFrame } from './mobile/theme/SiteThemeFrame';
 import './index.css';
 
+// WhatsOnChain requests share the app's one ~3/s budget (services/wocLimiter.ts).
+installWocLimiter();
 global.Buffer = Buffer;
 global.process = process;
 window.Buffer = Buffer;
@@ -41,7 +63,23 @@ type PromptScreen =
   | { kind: 'groupedPermission'; requestID: string; payload: GroupedPermissionRequest }
   | { kind: 'counterpartyPermission'; requestID: string; payload: CounterpartyPermissionRequest }
   | { kind: 'oneSatPermission'; requestID: string; payload: OneSatPromptStorageEntry }
-  | { kind: 'usbCheck'; requestID: string; payload: UsbCheckRequest };
+  | { kind: 'usbCheck'; requestID: string; payload: UsbCheckRequest }
+  | { kind: 'streamGrant'; requestID: string; payload: StreamGrantPrompt }
+  | { kind: 'mintPrivate'; requestID: string; payload: MintPrivatePrompt }
+  | { kind: 'twetch'; requestID: string; payload: TwetchPrompt }
+  | { kind: 'swap'; requestID: string; payload: SwapPrompt }
+  | { kind: 'proveHoldings'; requestID: string; payload: ProveHoldingsPrompt }
+  | { kind: 'themeOffer'; requestID: string; payload: ThemeOfferPrompt };
+
+/** The site a request screen is for (from the request the background checked), for the frame's origin strip. */
+const screenOriginator = (s: PromptScreen): string | undefined =>
+  'payload' in s ? (s.payload as { originator?: string }).originator || undefined : undefined;
+
+/** Top-level host(s) the asking site was framed by: set by the background only (services/frameAccess.ts). */
+const screenEmbeddedIn = (s: PromptScreen): string[] | undefined => {
+  const v = 'payload' in s ? (s.payload as { embeddedIn?: unknown }).embeddedIn : undefined;
+  return Array.isArray(v) ? v.filter((h): h is string => typeof h === 'string') : undefined;
+};
 
 const WAITING_CLOSE_MS = 10000;
 const EXPIRED_CLOSE_MS = 2000;
@@ -72,7 +110,7 @@ const useInPageArmed = (enabled: boolean, target: React.RefObject<HTMLDivElement
       .catch(() => setTokenOk(false));
   }, [enabled]);
   useEffect(() => {
-    if (!enabled || !target.current) return;
+    if (!enabled || tokenOk !== true || !target.current) return;
     let timer: number | undefined;
     // `target` is a small marker at the top of the sheet, not the whole sheet: a full-height box
     // sized with calc(100vh - 41px) can round to 99.9% visible and never reach a 1.0 threshold,
@@ -92,7 +130,7 @@ const useInPageArmed = (enabled: boolean, target: React.RefObject<HTMLDivElement
       window.clearTimeout(timer);
       io.disconnect();
     };
-  }, [enabled, target]);
+  }, [enabled, target, tokenOk]);
   // Still not armed after 1.5s: offer the wallet's own popup window (see MOVE_PROMPT_TO_WINDOW).
   useEffect(() => {
     if (!enabled || visible) {
@@ -108,6 +146,15 @@ const useInPageArmed = (enabled: boolean, target: React.RefObject<HTMLDivElement
 const PromptApp = () => {
   const { theme } = useTheme();
   const { isLocked, isReady } = useServiceContext();
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const armMarkerRef = useRef<HTMLDivElement>(null);
+  const inPage = useInPageArmed(!!INPAGE_TOKEN, armMarkerRef);
+  // b-Aware report (23 Oct 2026): a foreign page could frame prompt.html?inpage=<anything> and mount the prompt
+  // flow (GET_NEXT_PROMPT / GET_PROMPT_PAYLOAD / CLOSE_PROMPT_WINDOW) while the token check was still pending.
+  // Nothing talks to the background about prompts until the background has vouched for the in-page token.
+  const allowed = !FOREIGN_FRAME && inPage.tokenOk === true;
+  const allowedRef = useRef(allowed);
+  allowedRef.current = allowed;
   const [screen, setScreen] = useState<PromptScreen>({ kind: 'loading' });
   const waitingTimer = useRef<number | undefined>(undefined);
   const advanceRef = useRef<(() => Promise<void>) | undefined>(undefined);
@@ -218,7 +265,7 @@ const PromptApp = () => {
   advanceRef.current = advance;
 
   useEffect(() => {
-    if (!isReady) return;
+    if (!isReady || !allowed) return;
     const params = new URLSearchParams(window.location.search);
     const kind = params.get('kind') as PromptKind | null;
     const requestID = params.get('requestID');
@@ -233,11 +280,11 @@ const PromptApp = () => {
     }
     void advance();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isReady]);
+  }, [isReady, allowed]);
 
   useEffect(() => {
     const listener = (message: { action?: string; kind?: PromptKind; requestID?: string }) => {
-      if (message?.action !== 'SHOW_PROMPT' || !message.kind) return;
+      if (message?.action !== 'SHOW_PROMPT' || !message.kind || !allowedRef.current) return;
       if (message.kind === 'unlock') {
         clearWaitingTimer();
         setScreen({ kind: 'unlock' });
@@ -250,14 +297,13 @@ const PromptApp = () => {
   }, [loadPrompt]);
 
   const walletBg = theme.color.global.walletBackground;
-  const sheetRef = useRef<HTMLDivElement>(null);
-  const armMarkerRef = useRef<HTMLDivElement>(null);
-  const inPage = useInPageArmed(!!INPAGE_TOKEN, armMarkerRef);
 
-  if (FOREIGN_FRAME || inPage.tokenOk === false) {
+  // Still waiting for the background to vouch for the in-page token: render nothing yet.
+  if (!FOREIGN_FRAME && INPAGE_TOKEN && inPage.tokenOk === undefined) return null;
+  if (!allowed) {
     return (
       <p className="text-xs p-4" style={{ color: '#98A2B3' }}>
-        Open bWalletX to answer this request.
+        Open {APP_NAME} to answer this request.
       </p>
     );
   }
@@ -270,7 +316,7 @@ const PromptApp = () => {
           style={{ background: walletBg, borderBottom: '1px solid #ffffff14' }}
         >
           <span className="text-sm font-bold" style={{ color: theme.color.global.contrast }}>
-            bWalletX
+            {APP_NAME}
           </span>
           {inPage.stuck && (
             <button
@@ -279,7 +325,7 @@ const PromptApp = () => {
               style={{ background: '#F5C542', color: '#0b0a08' }}
               onClick={() => chrome.runtime.sendMessage({ action: 'MOVE_PROMPT_TO_WINDOW' }).catch(() => undefined)}
             >
-              Open in bWalletX
+              Open in {APP_NAME}
             </button>
           )}
           <button
@@ -318,36 +364,70 @@ const PromptApp = () => {
           </p>
         )}
         {screen.kind === 'unlock' && <UnlockWallet onUnlock={() => void advance()} />}
-        {screen.kind === 'permission' && (
-          <PermissionRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-        )}
-        {screen.kind === 'bundle' && (
-          <BundleSheet key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-        )}
-        {screen.kind === 'groupedPermission' && (
-          <GroupedPermissionRequestPage
-            key={screen.requestID}
-            request={screen.payload}
-            onResponse={() => void advance()}
-          />
-        )}
-        {screen.kind === 'counterpartyPermission' && (
-          <CounterpartyPermissionRequestPage
-            key={screen.requestID}
-            request={screen.payload}
-            onResponse={() => void advance()}
-          />
-        )}
-        {screen.kind === 'oneSatPermission' && (
-          <OneSatPermissionRequestPage
-            key={screen.requestID}
-            request={screen.payload}
-            onResponse={() => void advance()}
-          />
-        )}
-        {screen.kind === 'usbCheck' && (
-          <UsbCheckRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-        )}
+        {/* Wallet strip (true origin) + the connected site's theme banner (docs/SITE-THEME.md); the sheet is untouched. */}
+        <SiteThemeFrame originator={screenOriginator(screen)} embeddedIn={screenEmbeddedIn(screen)}>
+          {screen.kind === 'permission' && (
+            <PermissionRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+          )}
+          {screen.kind === 'bundle' && (
+            <BundleSheet key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+          )}
+          {screen.kind === 'groupedPermission' && (
+            <GroupedPermissionRequestPage
+              key={screen.requestID}
+              request={screen.payload}
+              onResponse={() => void advance()}
+            />
+          )}
+          {screen.kind === 'counterpartyPermission' && (
+            <CounterpartyPermissionRequestPage
+              key={screen.requestID}
+              request={screen.payload}
+              onResponse={() => void advance()}
+            />
+          )}
+          {screen.kind === 'oneSatPermission' && (
+            <OneSatPermissionRequestPage
+              key={screen.requestID}
+              request={screen.payload}
+              onResponse={() => void advance()}
+            />
+          )}
+          {screen.kind === 'streamGrant' &&
+            // Envelopes (services/envelopes.ts): same request and answer, "Put $X in <site>'s envelope" words.
+            // Store builds never ask for an envelope (storeBuild.ts ENVELOPES_ENABLED).
+            (ENVELOPES_ENABLED && screen.payload.envelope ? (
+              <EnvelopeRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+            ) : (
+              <StreamGrantRequestPage
+                key={screen.requestID}
+                request={screen.payload}
+                onResponse={() => void advance()}
+              />
+            ))}
+          {screen.kind === 'mintPrivate' && (
+            <MintPrivateRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+          )}
+          {screen.kind === 'swap' && (
+            <SwapRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+          )}
+          {screen.kind === 'themeOffer' && (
+            <ThemeOfferRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+          )}
+          {screen.kind === 'proveHoldings' && (
+            <ProveHoldingsRequestPage
+              key={screen.requestID}
+              request={screen.payload}
+              onResponse={() => void advance()}
+            />
+          )}
+          {screen.kind === 'twetch' && (
+            <TwetchRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+          )}
+          {screen.kind === 'usbCheck' && (
+            <UsbCheckRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+          )}
+        </SiteThemeFrame>
       </div>
     </MemoryRouter>
   );

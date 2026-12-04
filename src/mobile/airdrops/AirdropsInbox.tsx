@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Check, Coins, EyeOff, Flag, ShieldAlert } from 'lucide-react';
 import { listOrdinals, syncAddresses } from '@1sat/actions';
+import { takeInLegacyOrd } from '../../services/legacyOrd';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { asMenuItem } from '../tabs/tabs';
@@ -22,7 +23,9 @@ import { STORE_BUILD, tokenRoomsEnabled } from '../storeBuild';
 import { ReportSheet } from '../ugc/UgcSheets';
 import { SwipeRow } from '../swipe/SwipeRow';
 import { showUndo } from '../swipe/undo';
-import { hideItem, inWalletList, keep, markSeen, type AirdropItem } from './inbox';
+import { hideItem, inWalletList, keep, markSeen, nftOrigins, type AirdropItem } from './inbox';
+import { cachedMeta } from '../media/resolveMeta';
+import { contentOutpoint } from './nftView';
 import { fetchExchangeRate } from '../../utils/wallet';
 import { NftThumb, NftViewer, useSenderName } from './AirdropNft';
 import { trustIssuer } from './quarantine';
@@ -269,6 +272,8 @@ const useKeepNft = () => {
     } catch (e) {
       console.warn('[airdrops] syncAddresses after Keep failed:', e);
     }
+    // A kept NFT at the legacy ord address joins the list too (services/legacyOrd.ts).
+    await takeInLegacyOrd(apiContext).catch((e) => console.warn('[airdrops] legacy ord sync failed:', e));
     try {
       const { outputs } = await listOrdinals.execute(apiContext, { limit: 200, offset: 0 });
       return inWalletList(
@@ -403,15 +408,16 @@ export const AirdropsList = ({ onLeave }: { onLeave: () => void }) => {
           onDismiss={() => setKept((x) => x.filter((y) => y.item.key !== k.item.key))}
         />
       ))}
-      {!visible.length && (
+      {/* Empty: bMail's "Quarantine is empty" note covers it (counted with the letters). */}
+      {!visible.length && loading && (
         <p className="text-xs text-center py-4 m-0" style={{ color: MUTED }}>
-          {loading ? 'Checking your history…' : 'No unstamped items.'}
+          Checking your history…
         </p>
       )}
       {visible.map((i) => {
         // Swipe (bMail rows): left = Hide (undoable), right = Keep (undoable). Buttons stay on the card too.
         const doKeep = () => {
-          update((s) => keep(s, i.key));
+          update((s) => keep(s, i.key, nftOrigins(i, cachedMeta(contentOutpoint(i))?.origin)));
           afterKeep(i);
           showUndo('Kept', () => {
             update((s) => ({ ...s, kept: s.kept.filter((k) => k !== i.key) }));
@@ -469,11 +475,13 @@ export const AirdropsList = ({ onLeave }: { onLeave: () => void }) => {
               issuerKept={known.has(i.issuer)}
               onLeave={onLeave}
               onKeep={() => {
-                update((s) => keep(s, i.key));
+                update((s) => keep(s, i.key, nftOrigins(i, cachedMeta(contentOutpoint(i))?.origin)));
                 afterKeep(i);
               }}
               onTrust={() => {
-                update((s) => trustIssuer(keep(s, i.key), i.issuer));
+                update((s) =>
+                  trustIssuer(keep(s, i.key, nftOrigins(i, cachedMeta(contentOutpoint(i))?.origin)), i.issuer),
+                );
                 afterKeep(i);
                 showUndo('Trusted: their tokens skip Quarantine', () =>
                   update((s) => ({

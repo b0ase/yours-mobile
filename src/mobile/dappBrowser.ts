@@ -1,10 +1,39 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { IS_TAURI, openExternal } from './desktop/ipc';
 import { isCWIEventName } from '@1sat/wallet-browser';
+import { isMintPrivateAction } from '../services/mintPrivateAction';
 import { YoursNative, isNative } from './native';
 import { MOBILE_EXTENSION_ID } from './protocol';
 import { isReservedHost } from '../services/adminOriginator';
-import { originatorForOrigin } from '../services/originKey';
+import { isPairedHost, originatorForOrigin } from '../services/originKey';
+import { liveBchatUrl } from '../services/bchatOrigin';
+import {
+  CONFIRM_USER_CALL,
+  LAST_VERIFICATION_CALL,
+  SITE_CALL_TIMEOUT_CODE,
+  gateFor,
+  siteCallTimeoutFor,
+  withSiteCeiling,
+} from './siteGate';
+import { siteGate as nativeSiteGate } from './siteGateNative';
+import type { SiteGate } from './siteGate';
+import { answerDappBitsign } from './bappFrame/frameBitsign';
+import { SITE_MARKET_ACTIONS_ENABLED } from './storeBuild';
+
+// Swappable for tests only (dappBrowser.gate.test.ts).
+let siteGate: Pick<SiteGate, 'check' | 'lastVerification'> & Partial<Pick<SiteGate, 'extendPass'>> = nativeSiteGate;
+let ceilingFor = siteCallTimeoutFor;
+export const __setSiteGateForTests = (g: typeof siteGate, ceiling?: typeof ceilingFor) => {
+  siteGate = g;
+  if (ceiling) ceilingFor = ceiling;
+};
+
+type TimeoutAnswer = { success?: boolean; data?: { cancelled?: number; committed?: boolean } } | undefined;
+/** Tells the background a site's call timed out (it closes that site's sheets). Wallet page context only. */
+let siteTimedOut: (originator: string) => Promise<TimeoutAnswer> = async () => undefined;
+export const setSiteTimeoutNotifier = (fn: typeof siteTimedOut) => {
+  siteTimedOut = fn;
+};
 
 /**
  * In-app dApp browser. Each site is a hub endpoint whose sender origin is the
@@ -27,7 +56,29 @@ export const lastUrlFor = (origin: string) => lastUrls.get(origin);
 
 export const isDappBrowserOpen = () => open;
 
-export const openDappBrowser = async (url: string) => {
+/**
+ * ⚠ EVERY bChatX PAGE OPENS IN THE bApp FRAME ON THE PHONE (owner's iPhone, 3 Nov 2026, 05:36Z): he tapped a document
+ * card in the Chat tab, which opened chat.bwalletx.com in THIS native dApp browser; there the seal's approval sheet
+ * was answered and the wallet then sat on "Waiting for request…" for minutes with nothing committed. DocSignButton and
+ * PendingDocBanner already went to the frame; every other way in (card links, window.open, room links) came here.
+ * Now any bChatX page URL is handed to the frame (bappFrame.openBapp) unless the caller is the frame's own fallback.
+ */
+export const isBchatPageUrl = (raw: string): boolean => {
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === 'www.bchatx.com' || host === 'bchatx.com' || host === 'chat.bwalletx.com';
+  } catch {
+    return false;
+  }
+};
+
+export const openDappBrowser = async (rawUrl: string, opts: { noFrame?: boolean } = {}) => {
+  if (isNative && !opts.noFrame && isBchatPageUrl(rawUrl)) {
+    const { openBapp } = await import('./bappFrame/bappFrame');
+    return openBapp('bChatX', rawUrl);
+  }
+  // bChatX links follow the live origin (chat.bwalletx.com while www.bchatx.com is unreachable). Sync: pop-up blockers.
+  const url = liveBchatUrl(rawUrl);
   // Web wallet and extension: no in-app browser, and dapp-provider.js isn't in those builds. Open a tab
   // straight away, inside the tap, or Safari's pop-up blocker eats it (owner, 6 Oct 2026: ChangeNOW and
   // Alchemy Pay "don't open anything" on the web).
@@ -74,23 +125,77 @@ let contextFactory: ContextFactory | undefined;
  * WebView's frame info, or a postMessage from our own bApp iframe). Returns the wallet's
  * { success, data, error } reply. Shared by the full-screen browser and in-frame bApps.
  */
-export const handleSiteCall = async (origin: string, url: string, type: string, params: unknown) => {
+export const handleSiteCall = async (origin: string, url: string, type: string, params: unknown, paired = false) => {
   if (!contextFactory) throw new Error('Wallet not ready');
   const o = new URL(origin);
+  // Phone-paired sessions have their own permission key (originKey.ts pairedOrigin); only they may use it.
+  if (isPairedHost(o.hostname) !== paired) throw new Error('Reserved originator');
   // https only (plus loopback http for development): plain http must not share an https site's grants (M3).
   const key = originatorForOrigin(o.origin);
   if (!key.originator) throw new Error(key.error);
   // A site at http://yours-mobile/ would carry the wallet's own admin originator (security review H1).
   if (isReservedHost(o.host, MOBILE_EXTENSION_ID)) throw new Error('Reserved originator');
-  if (!isCWIEventName(type)) throw new Error(`Unsupported request: ${type}`);
+  // window.CWI.getLastVerification() (docs/BIOMETRIC-GATE.md): this origin's last gated call, non-secret.
+  if (type === LAST_VERIFICATION_CALL) return { success: true, data: siteGate.lastVerification(o.origin) };
+  // confirmUser: the same gate, asked by the site before a Sign or Seal sheet (bChatX). Reaches no wallet code.
+  if (type === CONFIRM_USER_CALL)
+    try {
+      return { success: true, data: { verifiedBy: await siteGate.check(o.origin, type) } };
+    } catch (e) {
+      const err = e as { message?: string; code?: string; status?: number };
+      return { success: false, error: err.message || 'Not confirmed', code: err.code, status: err.status };
+    }
+  // wallet.mintPrivate (services/mintPrivateSite.ts) is the one non-standard call sites may make here.
+  if (!isCWIEventName(type) && !isMintPrivateAction(type)) throw new Error(`Unsupported request: ${type}`);
   if (url.startsWith(o.origin)) lastUrls.set(o.origin, url);
   let chrome = contexts.get(o.origin);
   if (!chrome) {
     chrome = contextFactory(`dapp:${o.origin}`, o.origin, url);
     contexts.set(o.origin, chrome);
   }
+  // Store edition (CTO, A9): a site's purchase, listing or cancelled listing is refused BEFORE Face ID, by the same
+  // check the wallet-side backstop runs (services/storeMarketGate.ts storeMarketRefusal). SITE_MARKET_ACTIONS_ENABLED is
+  // a literal, so the branch and its import are not in a bWalletX bundle.
+  if (!SITE_MARKET_ACTIONS_ENABLED && type === 'createAction') {
+    const gate = await import('../services/storeMarketGate');
+    if (await gate.storeMarketRefusal(params)) return { success: false, error: gate.STORE_MARKET_REFUSAL };
+  }
+  // Sign / pay: Face ID, fingerprint or the phone passcode first (siteGate.ts). One prompt per user action;
+  // cancel = the standard denial, no answer = a timeout error. Never reaches the wallet unless it passed.
+  // Ungated calls skip it entirely (no extra await on the hot path).
+  if (gateFor(type))
+    try {
+      await siteGate.check(o.origin, type);
+    } catch (e) {
+      const err = e as { message?: string; code?: string; status?: number };
+      return { success: false, error: err.message || 'Not confirmed', code: err.code, status: err.status };
+    }
   // originator is derived from the verified origin, as content.ts derives it from window.location.host.
-  return chrome.runtime.sendMessage({ action: type, params: params ?? {}, originator: key.originator });
+  // Every call settles: a step that never answers (bChatX's endless "Sealing…", 29 Oct 2026) becomes a timeout.
+  const work = Promise.resolve(
+    chrome.runtime.sendMessage({ action: type, params: params ?? {}, originator: key.originator }),
+  );
+  const first = await withSiteCeiling(work, ceilingFor(type));
+  // The person approved this site's one Seal sheet (services/sealPass.ts): its seal payment, next, rides the same
+  // Face ID however long the sheet was read. The marker is the background's, never the site's, and is not passed on.
+  if (type === 'createSignature' && (first as { sealApproved?: unknown } | undefined)?.sealApproved === true) {
+    siteGate.extendPass?.(o.origin);
+    const { sealApproved: _drop, ...rest } = first as Record<string, unknown>;
+    void _drop;
+    return rest;
+  }
+  if ((first as { code?: unknown } | undefined)?.code !== SITE_CALL_TIMEOUT_CODE) return first;
+  // Timed out: close this site's open sheets so nothing can be approved after the site was told "timed out".
+  const answer = await withSiteCeiling(
+    siteTimedOut(key.originator).catch(() => undefined),
+    5_000,
+  ).catch(() => undefined);
+  const data = (answer as TimeoutAnswer)?.data;
+  // A payment already approved (no sheet left to close) may still broadcast: never report a timeout for it, wait
+  // for its real answer (owner, 29 Oct 2026). Unknown (no answer): sheets expire at 60 s, long before the 300 s
+  // limit, so anything still running was approved; wait too.
+  if (gateFor(type)?.kind === 'pay' && (data?.committed || !data)) return work;
+  return first;
 };
 
 export const initDappBrowser = (createContext: ContextFactory) => {
@@ -117,7 +222,11 @@ export const initDappBrowser = (createContext: ContextFactory) => {
         type === 'BWX_SUBSCRIBE'
       )
         response = await (await import('./pots/siteSubscribe')).answerSiteSubscribe(req.origin, params);
-      else response = await handleSiteCall(req.origin, req.url ?? '', type, params);
+      // bit-sign phone signing (bappFrame/frameBitsign.ts): the wallet's card-back pad; returns a drawing only.
+      else
+        response =
+          (await answerDappBitsign(req.origin, type, params, { cover: sheetOverBrowser })) ??
+          (await handleSiteCall(req.origin, req.url ?? '', type, params));
     } catch (error) {
       response = { success: false, error: error instanceof Error ? error.message : String(error) };
     }

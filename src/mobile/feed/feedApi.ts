@@ -3,6 +3,14 @@ import { P1SAT_PROTOCOL } from '@1sat/types';
 import { decodeLockTx, lockCandidates, lockOutputs, type PostLock } from './locks';
 import { FEED_APP } from './sources';
 import type { AuthorDeps } from './authorFeed';
+import {
+  aipAddressOf,
+  assertNameForPost,
+  assertNameToPost,
+  ensureFeedAuthorBinding,
+  isAuthoredPost,
+  type NameChecked,
+} from './authorBinding';
 import { FWETCH_API, parseFwetchFeed, parseFwetchItem, verifyFwetchTx } from './fwetch';
 import {
   parseOverlayAny,
@@ -13,6 +21,7 @@ import {
   PECK_READ_APPS,
   TREECHAT_OVERLAY_APP,
 } from './peck';
+import { fetchOpenFeed, isOpenFeedSource, OPEN_FEED_SOURCES } from './openFeed';
 import { buildTreechatTree, treechatThreadIdFromRawTx } from './treechat';
 import { cutoff, readCache, writeCache, type LeaderboardData, type Timeframe } from './leaderboard';
 import { PublicKey, Transaction, Utils, type Script } from '@bsv/sdk';
@@ -294,6 +303,7 @@ export const authorDeps: AuthorDeps = {
   bmapApi: FEED_API,
   fwetchPage: (limit, offset) => fetchFwetch(limit, offset),
   treechatEnrich: (posts) => withTreechatThreadIds(posts),
+  openFeed: (source) => fetchOpenFeed(source),
 };
 
 /** One on-chain post by txid from bmap, or null when unindexed. */
@@ -323,26 +333,29 @@ export const fetchAncestors = (post: FeedPost): Promise<FeedPost[]> => ancestorC
  * txid, newest first). Twetch or the bChat indexer failing never blanks the feed.
  */
 export async function fetchForYou(): Promise<FeedPost[]> {
-  const [recent, bchat, twetch, peck, fwetch, treechat] = await Promise.allSettled([
+  const [recent, bchat, twetch, peck, fwetch, treechat, ...open] = await Promise.allSettled([
     fetchRecent(),
     fetchBchatRecent(),
     fetchTwetch(),
     fetchPeck(),
     fetchFwetch(),
     fetchTreechat(),
+    // CoinGeek, Hodlocker, RelayX: only through bChatX's Open Feed (openFeed.ts).
+    ...OPEN_FEED_SOURCES.map((s) => fetchOpenFeed(s)),
   ]);
   const extra = (r: PromiseSettledResult<FeedPost[]>) => (r.status === 'fulfilled' ? r.value : []);
   const tc = extra(treechat);
+  const ob = open.flatMap(extra);
   if (recent.status === 'rejected') {
     if (bchat.status === 'fulfilled' && bchat.value.length)
-      return mergePosts(bchat.value, extra(twetch), extra(peck), extra(fwetch), tc);
-    if (tc.length) return mergePosts(tc, extra(twetch), extra(peck), extra(fwetch));
+      return mergePosts(bchat.value, extra(twetch), extra(peck), extra(fwetch), tc, ob);
+    if (tc.length) return mergePosts(tc, extra(twetch), extra(peck), extra(fwetch), ob);
     throw recent.reason;
   }
   // bmap's Treechat posts are months old (it stopped at block ~944922): the overlay replaces
   // them while it answers.
   const bmap = tc.length ? recent.value.filter((p) => p.source !== 'treechat') : recent.value;
-  return mergePosts(bmap, extra(bchat), extra(twetch), extra(peck), extra(fwetch), tc);
+  return mergePosts(bmap, extra(bchat), extra(twetch), extra(peck), extra(fwetch), tc, ob);
 }
 
 /**
@@ -353,6 +366,8 @@ export async function fetchForYou(): Promise<FeedPost[]> {
  */
 export async function fetchThread(post: FeedPost): Promise<FeedPost[]> {
   if (post.source === 'twetch' && post.twetchId) return [post, ...(await fetchTwetchReplies(post.twetchId))];
+  // CoinGeek articles are not on chain: no replies to read.
+  if (isOpenFeedSource(post.source) && !isTxid(post.txid)) return [post];
   if (post.source === 'treechat' && isTxid(post.txid)) {
     const tree = await buildTreechatTree(post, {
       post: async (t) => (await fetchPeckPost(t).catch(() => null)) ?? fetchBmapPost(t).catch(() => null),
@@ -475,11 +490,19 @@ export async function publish(
     /** Optional home app share (spec §6.2): its own output after the fee (if any). */
     home?: { address: string; satoshis: number; lockingScript: Script; app?: string };
   },
+  /** Wallet action labels (local only), e.g. 'bchat reveal'. */
+  labels?: string[],
+  /** The caller already passed the name check for this post (postAfterPaidSteps): it is not made again. */
+  nameChecked?: NameChecked,
 ): Promise<string> {
+  // A post or a reply needs a $name (authorBinding.ts): refused here, before anything is signed, built or paid,
+  // unless the caller checked before paying for the post's media.
+  await assertNameForPost(ctx, tags, nameChecked);
   const signed = await signWithIdentity(() => applyBapAip(ctx, script));
   if (!signed) throw new PostCancelledError();
   const res = await executeTrackedAction(ctx.wallet, {
     description,
+    ...(labels?.length && { labels }),
     outputs: [
       { lockingScript: signed.toHex(), satoshis: 0, outputDescription: description, basket: BSOCIAL_BASKET, tags },
       ...(payment
@@ -516,8 +539,51 @@ export async function publish(
   });
   if (!res.txid) throw new Error('The wallet did not return a transaction id.');
   if (res.tx) void ingest(res.tx);
+  // Link this posting address to the account's $name on bChatX (authorBinding.ts). Fired after the post is out and
+  // never awaited: it cannot delay or fail a post, and an account already linked costs one identity-key lookup.
+  void linkAuthor(ctx, signed, isAuthoredPost(tags));
   return res.txid;
 }
+
+/**
+ * A post with paid steps before it (media inscribed as ordinals): the name is checked FIRST, with the context that
+ * will sign, and the pass goes to publish(). So an unnamed account pays for nothing, and a name that goes missing
+ * after the media is paid for cannot stop the post ("Nothing was posted or paid" stays true).
+ */
+export async function postAfterPaidSteps<T>(
+  ctx: OneSatContext,
+  paidSteps: () => Promise<T>,
+  post: (prepared: T, nameChecked: NameChecked) => Promise<string>,
+): Promise<string> {
+  const nameChecked = await assertNameToPost(ctx);
+  return post(await paidSteps(), nameChecked);
+}
+
+/**
+ * One run at a time (the composer's Post button): a second call while the first is still going returns undefined at
+ * once and runs nothing. `gate` is a plain object kept in a ref, so it holds from the first statement of the first
+ * call, before React has re-rendered a disabled button. A double tap can't pay for the media twice or post twice.
+ */
+export async function oneAtATime<T>(gate: { running: boolean }, run: () => Promise<T>): Promise<T | undefined> {
+  if (gate.running) return undefined;
+  gate.running = true;
+  try {
+    return await run();
+  } finally {
+    gate.running = false;
+  }
+}
+
+/** Nothing in here can reach publish(): reading the post's address and the binding are both inside the try. */
+const linkAuthor = async (ctx: OneSatContext, signed: Script, authored: boolean) => {
+  try {
+    // Only a post or a reply marks the account as one that posts; after a like, follow, branch or hide this is the
+    // Feed-open check (an account that has never authored anything sends nothing).
+    await ensureFeedAuthorBinding(ctx, { posted: authored, postingAddress: aipAddressOf(signed) });
+  } catch {
+    /* the binding is retried on the next Feed open or post */
+  }
+};
 
 async function ingest(tx: number[]) {
   try {

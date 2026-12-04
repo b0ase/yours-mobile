@@ -1,4 +1,7 @@
 import { PNEE_POTS_ENABLED } from '../storeBuild';
+import { useState } from 'react';
+import { resolvePayee } from './potSend';
+import { approveReview, keyFingerprint, pointsSomewhereNew } from './payeeBinding';
 import {
   amountSats,
   cancelSub,
@@ -25,6 +28,8 @@ const STATUS: Record<Subscription['status'], { label: string; color: string }> =
   ended: { label: 'Ended', color: MUTED },
 };
 
+const NEEDS_APPROVAL = { label: 'Paused · approve', color: '#FDA29B' };
+
 const day = (t: number) =>
   new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
@@ -44,7 +49,9 @@ export const SubscriptionCard = ({
   /** Shown as "Paid from <pot>" when there is no Pays-from picker (the Pots & Locks › Subscriptions tab). */
   potLabel?: string;
 }) => {
-  const st = STATUS[sub.status];
+  // Waiting for the user to approve a new destination: paused for payments, whatever the status says.
+  const st =
+    sub.needsReview && (sub.status === 'active' || sub.status === 'lowFunds') ? NEEDS_APPROVAL : STATUS[sub.status];
   const next = nextDue(sub);
   const live = sub.status === 'active' || sub.status === 'lowFunds';
   const over = sub.status === 'cancelled' || sub.status === 'ended';
@@ -54,7 +61,15 @@ export const SubscriptionCard = ({
     <div className="rounded-2xl p-3 flex flex-col gap-2" style={{ background: CARD }}>
       <div className="flex items-center gap-2">
         <div className="flex-1 min-w-0">
-          <div className="text-sm font-bold text-white truncate">{sub.payee.name}</div>
+          <div className="text-sm font-bold text-white truncate">
+            {sub.payee.name}
+            {sub.payee.origin && (
+              <span className="font-normal" style={{ color: MUTED }} data-testid="sub-card-origin">
+                {' '}
+                · {sub.payee.origin.replace(/^https:\/\//, '')}
+              </span>
+            )}
+          </div>
           <div className="text-[11px] truncate" style={{ color: MUTED }}>
             {formatAmount(sub.amount)} {formatPeriod(sub.period)}
             {sub.maxCount !== null ? ` · ${sub.paidCount} of ${sub.maxCount} paid` : ` · ${sub.paidCount} paid`}
@@ -80,7 +95,7 @@ export const SubscriptionCard = ({
           Pays from
           <select
             value={sub.potId}
-            onChange={(e) => moveSub(sub.id, e.target.value)}
+            onChange={(e) => moveSub(sub.id, e.target.value, Date.now(), rate ?? 0)}
             className="rounded-lg px-2 py-1.5 text-xs font-bold text-white"
             style={{ background: LINE, border: 0 }}
           >
@@ -97,10 +112,9 @@ export const SubscriptionCard = ({
           Paid from {potLabel}
         </div>
       )}
-      {sub.payee.origin && (
+      {sub.payee.origin && sub.description && (
         <div className="text-xs truncate" style={{ color: MUTED }}>
-          Asked by {sub.payee.origin.replace(/^https:\/\//, '')}
-          {sub.description ? ` · ${sub.description}` : ''}
+          {sub.description}
         </div>
       )}
       {sub.lastReceipt && (
@@ -112,7 +126,8 @@ export const SubscriptionCard = ({
           · {sub.lastReceipt.txid.slice(0, 10)}…
         </div>
       )}
-      {sub.lastError && !over && (
+      {sub.needsReview && !over && <ReviewPayee sub={sub} />}
+      {sub.lastError && !over && !sub.needsReview && (
         <div className="text-xs" style={{ color: '#FDA29B' }}>
           Last try: {sub.lastError}
         </div>
@@ -136,6 +151,95 @@ export const SubscriptionCard = ({
             Cancel
           </button>
         </div>
+      )}
+    </div>
+  );
+};
+
+/** One side of the review card: an address and, when known, the wallet key behind it. */
+const Dest = ({ label, address, pubkey }: { label: string; address?: string; pubkey?: string }) => (
+  <div className="text-xs flex flex-col" style={{ color: MUTED }}>
+    <span>{label}</span>
+    <span className="text-white break-all" data-testid={`sub-review-${label.toLowerCase()}`}>
+      {address ?? 'not recorded'}
+    </span>
+    {pubkey && <span>wallet key {keyFingerprint(pubkey)}</span>}
+  </div>
+);
+
+/**
+ * A payee whose destination changed or couldn't be verified (b-Aware row 73): nothing is paid until the user taps
+ * Approve on the destination shown here, old next to new. Approve pins exactly what is shown; the scheduler never
+ * moves a pin by itself.
+ */
+const ReviewPayee = ({ sub }: { sub: Subscription }) => {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const review = sub.needsReview;
+  const served = review?.servedAddress;
+  // Approve looks the payee up again with the set-up checks: it pins only what this card shows (or, when the
+  // destination itself was refused, what the confirm shows), never an address nothing ties to the payee's key.
+  const approve = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      // When the payee moved on since this card was raised, approveReview shows the new destination here and throws.
+      await approveReview(sub, resolvePayee, (d) => {
+        const who = d.pubkey ? `wallet key ${keyFingerprint(d.pubkey)}` : 'no wallet key';
+        return window.confirm(`Pay ${sub.payee.paymail ?? sub.payee.name} at ${d.address} (${who}) from now on?`);
+      });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div
+      className="rounded-lg p-2 flex flex-col gap-1.5"
+      style={{ background: '#F0443822' }}
+      data-testid="sub-needs-review"
+    >
+      {served && (
+        <div className="text-xs font-bold text-white" data-testid="sub-review-headline">
+          {pointsSomewhereNew(sub.payee.paymail ?? sub.payee.name)}
+        </div>
+      )}
+      <div className="text-xs" style={{ color: '#FDA29B' }}>
+        Not paying: {review?.reason}
+      </div>
+      {served && (
+        <div className="flex flex-col gap-1">
+          <Dest label="Was" address={sub.payee.pinnedAddress} pubkey={sub.payee.pinnedKey} />
+          <Dest label="Now" address={served} pubkey={review?.servedKey} />
+        </div>
+      )}
+      {err && (
+        <div className="text-xs" style={{ color: '#FDA29B' }}>
+          {err}
+        </div>
+      )}
+      {served ? (
+        <button
+          type="button"
+          onClick={() => void approve()}
+          disabled={busy}
+          className="rounded-lg px-3 py-2 text-sm font-bold border-0"
+          style={{ background: LINE, color: '#fff' }}
+          data-testid="sub-review-approve"
+        >
+          {busy ? 'Checking…' : 'Approve new destination'}
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => void approve()}
+          disabled={busy}
+          className="rounded-lg px-3 py-2 text-sm font-bold border-0"
+          style={{ background: LINE, color: '#fff' }}
+        >
+          {busy ? 'Checking…' : 'Check new destination'}
+        </button>
       )}
     </div>
   );

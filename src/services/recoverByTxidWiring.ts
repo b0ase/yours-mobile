@@ -2,10 +2,13 @@
  * The toolbox side of recoverByTxid.ts: what initWallet passes in. Its own module so the incident tests
  * (src/incident/sweepUnrecorded.test.ts) run exactly the production wiring.
  */
+import { beefWithProof, spendsContested } from './failedRowRepair';
+import { CONTESTED } from './recoverFailed';
 import { Beef, Hash, MerklePath, Transaction, Utils } from '@bsv/sdk';
 import type { KeyDeriver } from '@bsv/sdk';
 import type { StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import { timedStep, type Derivation, type TxidRecoverDeps } from './recoverByTxid';
+import { IN_FLIGHT } from './inboundSync';
 
 type Row = {
   outputId: number;
@@ -35,7 +38,7 @@ type ReadableStore = {
     args: { partial: Record<string, unknown>; noScript?: boolean; paged?: { limit: number; offset: number } },
   ) => Promise<Row[]>;
 };
-type Managed = { storage: ReadableStore & { constructor: { name: string } }; user?: { userId: number } };
+export type Managed = { storage: ReadableStore & { constructor: { name: string } }; user?: { userId: number } };
 
 export type TxidWiring = {
   storage: Pick<
@@ -54,6 +57,11 @@ export type TxidWiring = {
     ) => Promise<{ status?: string; isUtxo?: boolean }>;
   };
   legacyAddresses?: { label: string; address: string }[];
+  /**
+   * The sync's repair (services/failedRowRepair.ts makeUnfailRepair), for a transaction whose coins another live
+   * payment of this wallet has spent since: repairRows never hands those coins over on its own (#385 second review, 3).
+   */
+  settleContested?: (txid: string, beef: Beef) => Promise<{ result: string; detail?: string }>;
   log?: (msg: string) => void;
   progress?: (step: string) => void;
   /** Per-store search timeout (ms), default 20 s. */
@@ -61,7 +69,7 @@ export type TxidWiring = {
 };
 
 /** Active, backup and conflicting stores of the manager (toolbox internals; read only). */
-function managedStores(storage: TxidWiring['storage']): { name: string; m: Managed }[] {
+export function managedStores(storage: TxidWiring['storage']): { name: string; m: Managed }[] {
   const s = storage as unknown as { _active?: Managed; _stores?: Managed[] };
   const all = s._stores?.length ? s._stores : s._active ? [s._active] : [];
   return all.map((m) => ({
@@ -80,7 +88,7 @@ type SP = StorageProvider;
  * backup; the result is then merged into the remote with the toolbox's own sync (syncFromReader), never by
  * writing remote rows directly.
  */
-async function withRepairStore<T>(
+export async function withRepairStore<T>(
   storage: TxidWiring['storage'],
   fn: (sp: SP, userId: number) => Promise<T>,
 ): Promise<T> {
@@ -213,6 +221,47 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
         })) as unknown as Row[];
         return { tx: { transactionId: t.transactionId, status: t.status, provenTxId: t.provenTxId }, outputs };
       }),
+    inFlightSpends: async (txid) =>
+      withRepairStore(storage, async (sp, userId) => {
+        const held = new Set<number>();
+        const statusOf = new Map<number, string | undefined>();
+        const status = async (id: number) => {
+          if (!statusOf.has(id))
+            statusOf.set(
+              id,
+              (await sp.findTransactions({ partial: { userId, transactionId: id }, noRawTx: true }))[0]?.status,
+            );
+          return statusOf.get(id);
+        };
+        // A row still linked to its spender (a link to its own transaction is a broken link: nothing spends itself).
+        const [t] = (await sp.findTransactions({ partial: { userId, txid }, noRawTx: true })) as unknown as TxRow[];
+        if (t)
+          for (const o of (await sp.findOutputs({
+            partial: { userId, transactionId: t.transactionId },
+            noScript: true,
+          })) as unknown as Row[])
+            if (
+              typeof o.spentBy === 'number' &&
+              o.spentBy !== t.transactionId &&
+              IN_FLIGHT.has((await status(o.spentBy)) ?? '')
+            )
+              held.add(o.vout);
+        // Any in-flight transaction of this device that names one of txid's outputs as an input (links can be gone).
+        for (const st of IN_FLIGHT)
+          for (const p of await sp.findTransactions({ partial: { userId, status: st as never } })) {
+            const raw = p.rawTx?.length
+              ? p.rawTx
+              : (await sp.findProvenTxReqs({ partial: { txid: p.txid ?? '' } }))[0]?.rawTx;
+            if (!raw?.length) continue;
+            try {
+              for (const i of Transaction.fromBinary(Array.from(raw)).inputs)
+                if (i.sourceTXID === txid) held.add(i.sourceOutputIndex);
+            } catch {
+              // unreadable: its links (above) are all there is to go on
+            }
+          }
+        return held;
+      }),
     internalize: async (args) => {
       if (storage.isActiveStorageProvider()) {
         await w.wallet.internalizeAction(args as never);
@@ -224,6 +273,15 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
       );
     },
     repairRows: async ({ txid, rawTx, merklePath, transactionId, outputIds }) => {
+      // Another live payment of this wallet spends a coin this one spent: settled by the sync's repair (that payment
+      // failed through the toolbox, the proof checked, three confirmations), or nothing is written.
+      if (await withRepairStore(storage, (sp) => spendsContested(sp as never, txid, rawTx))) {
+        // Only 'repaired' lets this write: 'not-failed' (settled elsewhere meanwhile) or any hold writes nothing.
+        const r = w.settleContested
+          ? await w.settleContested(txid, beefWithProof(rawTx, merklePath))
+          : { result: 'unavailable' };
+        if (r.result !== 'repaired') throw new Error(`${CONTESTED} (${r.result}${r.detail ? `: ${r.detail}` : ''})`);
+      }
       const header = await services.getHeaderForHeight(merklePath.blockHeight);
       if (!header?.length) throw new Error(`no block header for height ${merklePath.blockHeight}`);
       const leaf = merklePath.path[0].find((l) => l.hash === txid);

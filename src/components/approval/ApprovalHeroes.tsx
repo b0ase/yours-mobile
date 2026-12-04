@@ -62,13 +62,23 @@ const Panel = (p: { glow: number; children: ReactNode; red?: boolean; column?: b
   </div>
 );
 
-const GoldRing = ({ px, children, glow = 0.45 }: { px: number; children: ReactNode; glow?: number }) => (
+const GoldRing = ({
+  px,
+  children,
+  glow = 0.45,
+  radius,
+}: {
+  px: number;
+  children: ReactNode;
+  glow?: number;
+  radius?: number;
+}) => (
   <div
     className="relative"
     style={{
       width: art(px),
       height: art(px),
-      borderRadius: '50%',
+      borderRadius: radius ?? '50%',
       padding: 7,
       boxSizing: 'border-box',
       background: `linear-gradient(145deg, ${CARD.goldHi} 0%, ${CARD.gold} 45%, ${CARD.goldLo} 100%)`,
@@ -77,7 +87,7 @@ const GoldRing = ({ px, children, glow = 0.45 }: { px: number; children: ReactNo
   >
     <div
       className="w-full h-full flex items-center justify-center overflow-hidden"
-      style={{ borderRadius: '50%', background: CARD.bg }}
+      style={{ borderRadius: radius ? radius - 7 : '50%', background: CARD.bg }}
     >
       {children}
     </div>
@@ -143,16 +153,30 @@ export const ConnectHero = ({ site }: { site: string }) => {
   );
 };
 
-export const PayHero = ({ amount, sub, badge = 'PAY' }: { amount: string; sub?: string; badge?: string }) => (
+export const PayHero = ({
+  amount,
+  sub,
+  badge = 'PAY',
+  fontSize,
+}: {
+  amount: string;
+  sub?: string;
+  badge?: string;
+  /** Override for text that is not a price (the Seal sheet's document fingerprint). */
+  fontSize?: string;
+}) => (
   <Panel glow={0.26} column>
     <Contours lines="two" />
     <div
       className="relative"
       style={{
-        fontSize: amount.length > 6 ? 'min(84px, 10vh)' : 'min(112px, 13vh)',
+        // "Price loading…" / "3,412 sats" (no price yet) are words, not the dollar figure: smaller.
+        fontSize:
+          fontSize ??
+          (amount.length > 10 ? 'min(44px, 6vh)' : amount.length > 6 ? 'min(84px, 10vh)' : 'min(112px, 13vh)'),
+        letterSpacing: fontSize ? -2 : amount.length > 10 ? -1 : -5,
         lineHeight: 1,
         fontWeight: 800,
-        letterSpacing: -5,
         color: CARD.gold,
         textShadow: '0 0 40px rgba(245,197,66,0.45)',
       }}
@@ -173,16 +197,19 @@ export const MintHero = ({
   alt,
   number,
   badge = 'MINT',
+  whole = false,
 }: {
   image?: string;
   alt: string;
   number?: string;
   badge?: string;
+  /** Show a square picture complete and centred, in a rounded frame instead of the ring's circular crop. */
+  whole?: boolean;
 }) => (
   <Panel glow={0.34}>
-    <GoldRing px={190} glow={0.5}>
+    <GoldRing px={whole ? 220 : 190} glow={0.5} radius={whole ? 26 : undefined}>
       {image ? (
-        <img src={image} alt={alt} className="w-full h-full" style={{ objectFit: 'cover' }} />
+        <img src={image} alt={alt} className="w-full h-full" style={{ objectFit: whole ? 'contain' : 'cover' }} />
       ) : (
         <svg role="img" aria-label={alt} width="100%" height="100%" viewBox="0 0 176 176">
           <g fill="none" strokeLinecap="round">

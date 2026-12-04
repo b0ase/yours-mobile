@@ -10,6 +10,10 @@ import {
   type PermissionGroup as Group,
 } from './connectionLog';
 import { ErrorActions } from '../errors/ErrorActions';
+import { forgetSiteConnected, setSiteThemeAllowed, siteThemeAllowed } from '../theme/connectSiteTheme';
+import { ALLOWANCES_ENABLED } from '../../services/allowanceFlag';
+import type { Envelope } from '../../services/envelopes';
+import { ENVELOPES_ENABLED } from '../storeBuild';
 
 const CARD = '#17191E';
 const LINE = '#2b2f36';
@@ -36,18 +40,31 @@ const GRANT_NAMES: Record<string, string> = {
 export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
   const [log, setLog] = useState<ConnectionLog>({});
   const [groups, setGroups] = useState<Group[]>([]);
+  // Each site's envelope (services/envelopes.ts), with Coin return on its row.
+  const [envelopes, setEnvelopes] = useState<{ list: Envelope[]; usdPerBsv?: number }>({ list: [] });
+  // Sites that may see token balances (services/siteTokens.ts "see my balance"), by site.
+  const [tokenViews, setTokenViews] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  // "Use this site's theme" per site (docs/SITE-THEME.md); bumped to re-read after a toggle.
+  const [, setThemeTick] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
-    const [l, g] = await Promise.all([
+    const [l, g, e, tv] = await Promise.all([
       loadConnectionLog(),
       send<{ groups: Group[] }>({ action: 'PERMISSIONS_LIST_ALL' }).catch(() => null),
+      // Envelopes are bWalletX only (storeBuild.ts ENVELOPES_ENABLED).
+      ENVELOPES_ENABLED
+        ? send<{ envelopes: Envelope[]; usdPerBsv?: number }>({ action: 'ENVELOPES_LIST' }).catch(() => null)
+        : null,
+      send<Record<string, string[]>>({ action: 'SITE_TOKEN_CONSENT_LIST' }).catch(() => null),
     ]);
+    setTokenViews(tv?.success ? (tv.data ?? {}) : {});
     setLog(l);
     setGroups(g?.success ? (g.data?.groups ?? []) : []);
+    setEnvelopes(e?.success ? { list: e.data?.envelopes ?? [], usdPerBsv: e.data?.usdPerBsv } : { list: [] });
     setLoading(false);
   }, []);
   useEffect(() => {
@@ -66,6 +83,43 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
       error: String(e),
     }));
     if (!res.success) setError(res.error || 'Could not revoke');
+    else {
+      forgetSiteConnected(r.host);
+      // Revoking everything also closes its envelope: what is left stays yours.
+      if (ENVELOPES_ENABLED) await send({ action: 'ENVELOPE_COIN_RETURN', originator: r.originator }).catch(() => null);
+    }
+    setBusy('');
+    await load();
+  };
+
+  const tokenViewsFor = (r: ConnectionRow) =>
+    tokenViews[r.host] ?? (r.originator ? tokenViews[r.originator] : undefined);
+  const revokeTokenViews = async (r: ConnectionRow) => {
+    setBusy(`tv:${r.host}`);
+    setError('');
+    const res = await send({ action: 'SITE_TOKEN_CONSENT_REVOKE', originator: r.originator ?? r.host }).catch(
+      (e) => ({ success: false, error: String(e) }) as { success: boolean; error?: string },
+    );
+    if (!res.success) setError(res.error || 'Could not revoke');
+    setBusy('');
+    await load();
+  };
+
+  const envelopeFor = (r: ConnectionRow) =>
+    envelopes.list.find((e) => e.originator === r.host || (!!r.originator && e.originator === r.originator));
+  const money = (sats: number) =>
+    envelopes.usdPerBsv
+      ? `$${((sats / 1e8) * envelopes.usdPerBsv).toFixed(2)}`
+      : `${bsvString(sats).replace(/\.?0+$/, '')} BSV`;
+  const coinReturn = async (e: Envelope) => {
+    if (!ENVELOPES_ENABLED) return;
+    setBusy(e.originator);
+    setError('');
+    const res = await send<{ returnedSats: number }>({
+      action: 'ENVELOPE_COIN_RETURN',
+      originator: e.originator,
+    }).catch((err) => ({ success: false, error: String(err) }) as { success: boolean; error?: string });
+    if (!res.success) setError(res.error || 'Could not close the envelope');
     setBusy('');
     await load();
   };
@@ -117,7 +171,8 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
             <div className="text-xs mt-1" style={{ color: MUTED }}>
               {r.calls} {r.calls === 1 ? 'call' : 'calls'} · {r.payments} {r.payments === 1 ? 'payment' : 'payments'} ·
               spent {bsvString(r.spentSats).replace(/\.?0+$/, '')} BSV
-              {r.spendLimitSats !== undefined &&
+              {ALLOWANCES_ENABLED &&
+                r.spendLimitSats !== undefined &&
                 ` · allowance ${bsvString(r.spendLimitSats).replace(/\.?0+$/, '')} BSV`}
             </div>
             {Object.keys(r.grants).length > 0 && (
@@ -128,6 +183,58 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
                   .join(', ')}
               </div>
             )}
+            <label className="flex items-center gap-2 text-xs mt-2" style={{ color: MUTED }}>
+              <input
+                type="checkbox"
+                checked={siteThemeAllowed(r.host)}
+                onChange={(e) => {
+                  setSiteThemeAllowed(r.host, e.target.checked);
+                  setThemeTick((n) => n + 1);
+                }}
+              />
+              Use this site&apos;s theme
+            </label>
+            {(() => {
+              const ids = tokenViewsFor(r);
+              if (!ids?.length) return null;
+              return (
+                <div className="flex items-center gap-2 mt-2" data-testid="connection-token-views">
+                  <span className="text-xs flex-1" style={{ color: '#fff' }}>
+                    Sees your balance of {ids.length} {ids.length === 1 ? 'token' : 'tokens'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy === `tv:${r.host}`}
+                    onClick={() => void revokeTokenViews(r)}
+                    className="text-xs px-3 py-1 rounded-full cursor-pointer bg-transparent"
+                    style={{ color: GOLD, border: `1px solid ${LINE}`, minHeight: 32 }}
+                  >
+                    {busy === `tv:${r.host}` ? 'Revoking…' : 'Revoke'}
+                  </button>
+                </div>
+              );
+            })()}
+            {ENVELOPES_ENABLED &&
+              (() => {
+                const env = envelopeFor(r);
+                if (!env) return null;
+                return (
+                  <div className="flex items-center gap-2 mt-2" data-testid="connection-envelope">
+                    <span className="text-xs flex-1" style={{ color: '#fff' }}>
+                      Envelope: {money(env.balanceSats)} left
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy === env.originator}
+                      onClick={() => void coinReturn(env)}
+                      className="text-xs px-3 py-1 rounded-full cursor-pointer bg-transparent"
+                      style={{ color: GOLD, border: `1px solid ${LINE}`, minHeight: 32 }}
+                    >
+                      {busy === env.originator ? 'Returning…' : 'Coin return'}
+                    </button>
+                  </div>
+                );
+              })()}
             {r.originator && (
               <button
                 type="button"

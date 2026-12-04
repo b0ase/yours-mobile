@@ -6,6 +6,7 @@ import { emojiArtUri, emojiTileUri } from '../wallet/cardPatternsEmoji';
 import scammersCard from '../wallet/editionArt/scammerscartel-dj-card.webp';
 import scammersBg from '../wallet/editionArt/scammerscartel-dj-bg.webp';
 import vexArt from '../media/featured/vexvoid-cover.jpg';
+import { TOKENBLASTER_SHOPS } from '../theme/tokenblasterShopX';
 
 /**
  * Shops in the Store mall (owner, 17 Oct 2026): every item sits in one shop and one department, so people can
@@ -27,6 +28,26 @@ export interface Shop {
   receiptArt?: string;
   /** Theme pack ids this shop sells (Store › Themes lists the same items). */
   themes: readonly string[];
+  /** Outside pages the shop links to (Play, Launchpad…), opened in the browser. */
+  links?: readonly { label: string; href: string }[];
+  /** Things on the way, shown as plain status lines with no buy button (owner rule: pages show live / coming). */
+  coming?: readonly string[];
+  /**
+   * Things sold elsewhere (a token on a launchpad), shown with outside links only: no buy flow in the wallet.
+   * `tokenId` (a BSV-21 id) adds a Chat button for the token's room when token rooms are on.
+   */
+  items?: readonly ShopItem[];
+}
+
+export interface ShopItem {
+  id: string;
+  name: string;
+  icon: string;
+  /** Optional strip above the item: a CSS background (art, or a logo on art). */
+  bannerCss?: string;
+  line: string;
+  links: readonly { label: string; href: string }[];
+  tokenId?: string;
 }
 
 const ALL_SHOPS: readonly Shop[] = [
@@ -40,6 +61,8 @@ const ALL_SHOPS: readonly Shop[] = [
     colour: '#FF2E93',
     themes: ['npg'],
   },
+  // TokenBlaster (owner, 25 Oct 2026): bWalletX only, empty in a store build (theme/tokenblasterShopX.store.ts).
+  ...TOKENBLASTER_SHOPS,
   {
     id: 'npgx',
     name: 'NPGX',

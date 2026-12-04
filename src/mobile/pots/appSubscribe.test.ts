@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { BSM, PrivateKey, Utils } from '@bsv/sdk';
+import { keepGlobals } from '../../testing/stubGlobals';
+
+// bun runs every test file in one process: put back the globals this file swaps so they can't leak into the next.
+keepGlobals('localStorage');
 
 const mem = new Map<string, string>();
 (globalThis as Record<string, unknown>).localStorage = {
@@ -9,11 +13,19 @@ const mem = new Map<string, string>();
 };
 
 const { amountSats, dueAt, getSub, makePot, saveSub } = await import('./pots');
-const { canonicalSubscribe, MAX_LIFETIME_MS, signSubscribeRequest } = await import('./merchantSig');
+const { canonicalSubscribe, MAX_LIFETIME_MS, MAX_NONCES_PER_ORIGIN, signSubscribeRequest } =
+  await import('./merchantSig');
 const { payDue } = await import('./payDue');
 const { getAgentLog, setAgentDailyCap } = await import('../agents/agentAccounts');
-const { answerSubscribe, createAppSub, handleSubscribeCall, parseSubscribeArgs, parseSubscribeMessage } =
-  await import('./appSubscribe');
+const {
+  answerSubscribe,
+  createAppSub,
+  handleSubscribeCall,
+  MAX_ASKS_PER_MINUTE,
+  parseSubscribeArgs,
+  parseSubscribeMessage,
+  resetSubscribeLimits,
+} = await import('./appSubscribe');
 
 const T = (iso: string) => Date.parse(iso);
 const ORIGIN = 'https://app.example.com';
@@ -27,8 +39,16 @@ let nonceSeq = 0;
  */
 const req = (
   p: Record<string, unknown> = {},
-  o: { at?: number; signFor?: string; ttl?: number; nonce?: string; tamper?: Record<string, unknown> } = {},
+  o: {
+    at?: number;
+    signFor?: string;
+    ttl?: number;
+    nonce?: string;
+    tamper?: Record<string, unknown>;
+    key?: PrivateKey;
+  } = {},
 ) => {
+  const signer = o.key ?? MERCHANT;
   const base = {
     merchantName: 'Example Pro',
     payTo: 'pay@example.com',
@@ -48,8 +68,8 @@ const req = (
     nonce,
     expiresAt,
   });
-  const signature = BSM.sign(Utils.toArray(msg, 'utf8'), MERCHANT, 'base64') as string;
-  return { ...base, merchantKey: MKEY, nonce, expiresAt, signature, ...o.tamper };
+  const signature = BSM.sign(Utils.toArray(msg, 'utf8'), signer, 'base64') as string;
+  return { ...base, merchantKey: signer.toPublicKey().toString(), nonce, expiresAt, signature, ...o.tamper };
 };
 type Outs = { address: string; sats: number }[];
 const deps = (paid: Outs[], bsvUsd = 50) => ({
@@ -62,7 +82,13 @@ const deps = (paid: Outs[], bsvUsd = 50) => ({
   broadcast: async () => undefined,
 });
 
-beforeEach(() => mem.clear());
+/** The payee check the real deps run (subscribeAsk.checkAppPayee); these tests' payees all pass it. */
+const checkPayee = async () => undefined;
+
+beforeEach(() => {
+  mem.clear();
+  resetSubscribeLimits();
+});
 
 describe('request parsing', () => {
   test('a valid request', () => {
@@ -73,6 +99,7 @@ describe('request parsing', () => {
       description: 'Pro plan',
       appOrigin: ORIGIN,
       merchantKey: MKEY,
+      keyTrust: 'new',
     });
     expect(parseSubscribeArgs(req({ payTo: ADDR }), ORIGIN).payTo).toBe(ADDR);
   });
@@ -139,10 +166,15 @@ describe('merchant signatures', () => {
       'too far ahead',
     );
   });
-  test('replayed: the same signed request works once', () => {
+  test('replayed: the same signed request is approved once', async () => {
+    makePot('1Pot', 'Apps', undefined, NOW);
     const r = req({}, { at: NOW });
-    parseSubscribeArgs(r, ORIGIN, NOW);
+    const d = { approve: async () => '1Pot', bsvUsd: () => 50, checkPayee, now: () => NOW };
+    await handleSubscribeCall('subscribe', r, ORIGIN, d);
     expect(() => parseSubscribeArgs(r, ORIGIN, NOW + 1000)).toThrow('already used');
+    await expect(handleSubscribeCall('subscribe', r, ORIGIN, { ...d, now: () => NOW + 1000 })).rejects.toThrow(
+      'already used',
+    );
   });
   test('wrong origin: a request signed for one site fails from another, even if appOrigin is set to match', () => {
     const evil = 'https://evil.example';
@@ -169,7 +201,13 @@ describe('subscribe, status, cancel', () => {
   test('approve stores it; decline stores nothing', async () => {
     makePot('1Pot', 'Apps', undefined, NOW);
     let kicked = 0;
-    const d = { approve: async () => '1Pot', bsvUsd: () => 50, chargeSoon: () => void kicked++, now: () => NOW };
+    const d = {
+      approve: async () => '1Pot',
+      bsvUsd: () => 50,
+      checkPayee,
+      chargeSoon: () => void kicked++,
+      now: () => NOW,
+    };
     const st = (await handleSubscribeCall('subscribe', req({}, { at: NOW }), ORIGIN, d)) as {
       id: string;
       status: string;
@@ -186,7 +224,7 @@ describe('subscribe, status, cancel', () => {
   test('an app only sees and cancels its own', async () => {
     makePot('1Pot', 'Apps', undefined, NOW);
     const s = createAppSub(parseSubscribeArgs(req({}, { at: NOW }), ORIGIN, NOW), '1Pot', 50, NOW);
-    const d = { approve: async () => null, bsvUsd: () => 50 };
+    const d = { approve: async () => null, bsvUsd: () => 50, checkPayee };
     await expect(handleSubscribeCall('status', { id: s.id }, 'https://other.example', d)).rejects.toThrow('Unknown');
     await expect(handleSubscribeCall('cancel', { id: s.id }, 'https://other.example', d)).rejects.toThrow('Unknown');
     expect(await handleSubscribeCall('list', {}, 'https://other.example', d)).toEqual([]);
@@ -248,7 +286,7 @@ describe('charger', () => {
 describe('pot only, never the main balance', () => {
   const NOW = T('2026-10-18T12:00:00Z');
   test('approving with an id that is not a pot (e.g. the main account) stores nothing', async () => {
-    const d = { approve: async () => '1MainAccount', bsvUsd: () => 50, now: () => NOW };
+    const d = { approve: async () => '1MainAccount', bsvUsd: () => 50, checkPayee, now: () => NOW };
     await expect(handleSubscribeCall('subscribe', req({}, { at: NOW }), ORIGIN, d)).rejects.toThrow('Only a pot');
     expect(await handleSubscribeCall('list', {}, ORIGIN, d)).toEqual([]);
   });
@@ -260,5 +298,179 @@ describe('pot only, never the main balance', () => {
     const r = await payDue(deps(paid), NOW + 1000);
     expect(r[0]).toMatchObject({ id: s.id, ok: false, reason: expect.stringContaining('Only a pot') });
     expect(paid.length).toBe(0);
+  });
+});
+
+describe('merchant identity and request limits', () => {
+  const NOW = T('2026-10-24T12:00:00Z');
+  const OTHER = 'https://other.example';
+  const approveWith = (potId: string | null, seen: { r?: unknown }[] = []) => ({
+    approve: async (r: unknown) => {
+      seen.push({ r });
+      return potId;
+    },
+    bsvUsd: () => 50,
+    checkPayee,
+    now: () => NOW,
+  });
+
+  test('a self-signed key is never "verified": first request from an origin is new', () => {
+    const selfKey = PrivateKey.fromRandom();
+    const r = parseSubscribeArgs(req({}, { at: NOW, key: selfKey }), ORIGIN, NOW);
+    expect(r.keyTrust).toBe('new');
+    expect(r.appOrigin).toBe(ORIGIN);
+  });
+
+  test('pinning: the approved key matches next time, a different key is flagged', async () => {
+    makePot('1Pot', 'Apps', undefined, NOW);
+    await handleSubscribeCall('subscribe', req({}, { at: NOW }), ORIGIN, approveWith('1Pot'));
+    expect(parseSubscribeArgs(req({}, { at: NOW }), ORIGIN, NOW).keyTrust).toBe('same');
+    const other = PrivateKey.fromRandom();
+    expect(parseSubscribeArgs(req({}, { at: NOW, key: other }), ORIGIN, NOW).keyTrust).toBe('changed');
+    // Pins are per origin: the same key from another origin is new there.
+    const elsewhere = req({ appOrigin: OTHER }, { at: NOW, signFor: OTHER });
+    expect(parseSubscribeArgs(elsewhere, OTHER, NOW).keyTrust).toBe('new');
+  });
+
+  test('a declined request pins nothing', async () => {
+    await expect(handleSubscribeCall('subscribe', req({}, { at: NOW }), ORIGIN, approveWith(null))).rejects.toThrow(
+      'Declined',
+    );
+    expect(parseSubscribeArgs(req({}, { at: NOW }), ORIGIN, NOW).keyTrust).toBe('new');
+  });
+
+  test('origin is stored on the subscription and shown on its card', async () => {
+    makePot('1Pot', 'Apps', undefined, NOW);
+    const st = (await handleSubscribeCall('subscribe', req({}, { at: NOW }), ORIGIN, approveWith('1Pot'))) as {
+      id: string;
+    };
+    const sub = getSub(st.id)!;
+    expect(sub.payee.origin).toBe(ORIGIN);
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { createElement } = await import('react');
+    const { SubscriptionCard } = await import('./SubscriptionCard');
+    const html = renderToStaticMarkup(createElement(SubscriptionCard, { sub }));
+    expect(html).toContain('Example Pro');
+    expect(html).toContain('app.example.com');
+  });
+
+  test('nonce is not used up when the user declines or never sees the sheet', async () => {
+    makePot('1Pot', 'Apps', undefined, NOW);
+    const r = req({}, { at: NOW });
+    await expect(handleSubscribeCall('subscribe', r, ORIGIN, approveWith(null))).rejects.toThrow('Declined');
+    // Parsing (what happens before the sheet) records nothing either.
+    parseSubscribeArgs(r, ORIGIN, NOW);
+    parseSubscribeArgs(r, ORIGIN, NOW);
+    const ok = (await handleSubscribeCall('subscribe', r, ORIGIN, approveWith('1Pot'))) as { status: string };
+    expect(ok.status).toBe('active');
+  });
+
+  test('nonces are kept per origin: one full origin never blocks another', async () => {
+    makePot('1Pot', 'Apps', undefined, NOW);
+    // Fill OTHER's own store directly to its cap.
+    const full: Record<string, number> = {};
+    for (let i = 0; i < MAX_NONCES_PER_ORIGIN; i++) full[`${MKEY}:fill-${String(i).padStart(12, '0')}`] = NOW + 60_000;
+    mem.set(`bwx.subNonces.v2:${OTHER}`, JSON.stringify(full));
+    const fromOther = req({ appOrigin: OTHER }, { at: NOW, signFor: OTHER });
+    await expect(handleSubscribeCall('subscribe', fromOther, OTHER, approveWith('1Pot'))).rejects.toThrow('Too many');
+    const ok = (await handleSubscribeCall('subscribe', req({}, { at: NOW }), ORIGIN, approveWith('1Pot'))) as {
+      status: string;
+    };
+    expect(ok.status).toBe('active');
+  });
+
+  test('a flood from one origin is limited and does not affect another', async () => {
+    makePot('1Pot', 'Apps', undefined, NOW);
+    // One pending request at a time per origin.
+    let release: (v: string | null) => void = () => undefined;
+    const slow = {
+      approve: () => new Promise<string | null>((res) => (release = res)),
+      bsvUsd: () => 50,
+      checkPayee,
+      now: () => NOW,
+    };
+    const first = handleSubscribeCall('subscribe', req({ appOrigin: OTHER }, { at: NOW, signFor: OTHER }), OTHER, slow);
+    await expect(
+      handleSubscribeCall('subscribe', req({ appOrigin: OTHER }, { at: NOW, signFor: OTHER }), OTHER, slow),
+    ).rejects.toThrow('already waiting');
+    // Another origin is unaffected while OTHER waits.
+    const ok = (await handleSubscribeCall('subscribe', req({}, { at: NOW }), ORIGIN, approveWith('1Pot'))) as {
+      status: string;
+    };
+    expect(ok.status).toBe('active');
+    release(null);
+    await expect(first).rejects.toThrow('Declined');
+    // A per-minute cap per origin (the first call above counted).
+    for (let i = 1; i < MAX_ASKS_PER_MINUTE; i++)
+      await expect(
+        handleSubscribeCall(
+          'subscribe',
+          req({ appOrigin: OTHER }, { at: NOW, signFor: OTHER }),
+          OTHER,
+          approveWith(null),
+        ),
+      ).rejects.toThrow('Declined');
+    await expect(
+      handleSubscribeCall(
+        'subscribe',
+        req({ appOrigin: OTHER }, { at: NOW, signFor: OTHER }),
+        OTHER,
+        approveWith(null),
+      ),
+    ).rejects.toThrow('Too many');
+    const ok2 = (await handleSubscribeCall('subscribe', req({}, { at: NOW }), ORIGIN, approveWith('1Pot'))) as {
+      status: string;
+    };
+    expect(ok2.status).toBe('active');
+  });
+});
+
+describe('the payee is checked before the sheet (backlog rank 1)', () => {
+  const NOW = T('2026-11-22T12:00:00Z');
+  const UNCHECKED = 'pay@example.com gives an address that nothing ties to its wallet key';
+
+  test('a paymail the wallet can’t check is refused before the sheet: no sheet, nothing stored, nonce unused', async () => {
+    makePot('1Pot', 'Apps', undefined, NOW);
+    const checked: unknown[] = [];
+    let asked = 0;
+    const r = req({}, { at: NOW });
+    const d = {
+      approve: async () => {
+        asked++;
+        return '1Pot';
+      },
+      bsvUsd: () => 50,
+      checkPayee: async (p: unknown) => {
+        checked.push(p);
+        throw new Error(UNCHECKED);
+      },
+      now: () => NOW,
+    };
+    const reply = await answerSubscribe({ id: 1, call: 'subscribe', args: r }, ORIGIN, d);
+    expect(reply).toMatchObject({ status: 'error', description: expect.stringContaining(UNCHECKED) });
+    expect(asked).toBe(0);
+    expect(await handleSubscribeCall('list', {}, ORIGIN, d)).toEqual([]);
+    // It checks the payee the subscription would save: the paymail, pinned on its first payment.
+    expect(checked).toEqual([expect.objectContaining({ paymail: 'pay@example.com', pinOnFirstPay: true })]);
+    // Nothing was approved, so the same signed request still works once the payee checks out.
+    const ok = (await handleSubscribeCall('subscribe', r, ORIGIN, { ...d, checkPayee })) as { status: string };
+    expect(ok.status).toBe('active');
+    expect(asked).toBe(1);
+  });
+
+  test('a Bitcoin address payee has nothing to look up', async () => {
+    makePot('1Pot', 'Apps', undefined, NOW);
+    let looked = 0;
+    const d = {
+      approve: async () => '1Pot',
+      bsvUsd: () => 50,
+      checkPayee: async () => void looked++,
+      now: () => NOW,
+    };
+    const st = (await handleSubscribeCall('subscribe', req({ payTo: ADDR }, { at: NOW }), ORIGIN, d)) as {
+      status: string;
+    };
+    expect(st.status).toBe('active');
+    expect(looked).toBe(0);
   });
 });

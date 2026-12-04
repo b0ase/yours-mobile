@@ -49,6 +49,13 @@ export type ResponseEventDetail = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   data?: any;
   error?: string | undefined | boolean;
+  /** 'ERR_PERMISSION_DENIED' when the user declined (services/userDenied.ts); absent for failures. */
+  code?: string;
+  /** Technical detail for the wallet's own Details panel (error code, stack top). Never shown on its own. */
+  detail?: string;
+  status?: number;
+  /** GET_BALANCE: the part of `data` (the total, in satoshis) not yet in a block (services/depositBalance.ts). */
+  pending?: number;
 };
 
 export type ResponseEvent = {

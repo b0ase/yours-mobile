@@ -31,6 +31,7 @@ import {
 import { buildInputAssetLabel, buildTokenLabel, readAssetIdTag } from '@1sat/types';
 import { YoursNative } from '../native';
 import { withTokenKeyCheck } from '../../services/tokenSpendGuard';
+import { cappedOverlayFee } from '../wallet/send/tokenFee';
 
 /** The first room (owner, 15 Oct 2026). */
 export const SCAMMERSCARTEL_GATE = 'bsv21:8353949b27e8e16025702ce2b5d9b1ac2dad56d725eb2a38761974a857d98804_0';
@@ -81,7 +82,13 @@ export interface XInviteLink {
 
 const CODE = /^[A-Za-z0-9_-]{4,64}$/;
 const TXID = /^[0-9a-f]{64}$/i;
-const LINK_HOSTS = new Set(['bchatx.com', 'www.bchatx.com', 'bit-sign.online', 'www.bit-sign.online']);
+const LINK_HOSTS = new Set([
+  'bchatx.com',
+  'www.bchatx.com',
+  'chat.bwalletx.com',
+  'bit-sign.online',
+  'www.bit-sign.online',
+]);
 
 /** `https://www.bchatx.com/i/x/<code>#k=<WIF>&t=<txid>` or `bwalletx://xinvite/<code>#k=…`; null if not one. */
 export function parseXInviteLink(url: string | null | undefined): XInviteLink | null {
@@ -289,12 +296,13 @@ async function fundInvitesOnce(
       }),
     });
   }
-  const feeAddr = details.status?.fee_address;
-  const feePer = details.status?.fee_per_output;
-  if (typeof feeAddr === 'string' && feeAddr && typeof feePer === 'number' && feePer > 0) {
+  // Capped (H-5, b-Aware 28 Oct 2026), and only to the token's own fee address (row 123): the indexer's fee is read
+  // at spend time.
+  const overlay = cappedOverlayFee(tokenId, details.status?.fee_address, details.status?.fee_per_output, tokenOuts);
+  if (overlay) {
     outputs.push({
-      lockingScript: new P2PKH().lock(feeAddr).toHex(),
-      satoshis: feePer * tokenOuts,
+      lockingScript: new P2PKH().lock(overlay.address).toHex(),
+      satoshis: overlay.sats,
       outputDescription: 'Overlay processing fee',
     });
   }

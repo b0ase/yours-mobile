@@ -1,5 +1,6 @@
 import type { ChatMessage } from './messages';
 import type { ReplyRef } from './api';
+import { gifOrText } from './giphyLink';
 
 /**
  * Facebook / WhatsApp-style room chat, matching bChat on the web (bit-sign room page):
@@ -10,7 +11,7 @@ import type { ReplyRef } from './api';
  *    the net per person is the replay of those events in order (the web does the same);
  *  - a reply is event_payload.reply_to = { id, author, snippet } on the new message;
  *  - a mention is `$handle` in the text (lib/mentions.ts); members are pushed;
- *  - a private $b row carries event_payload.agent_private + visible_to (only the asker gets it).
+ *  - a $b row hidden from others carries event_payload.agent_private + visible_to (hidden from others in the room; only the asker's client shows it).
  */
 
 export const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '🙏', '🎉'] as const;
@@ -72,7 +73,8 @@ export const replyOf = (m: ChatMessage): ReplyRef | null => {
 export const replyRefFor = (m: ChatMessage): ReplyRef => ({
   id: m.id,
   author: m.author_handle ? norm(m.author_handle) : null,
-  snippet: (m.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 140),
+  // A GIF-only message quotes as "GIF", not its long GIPHY link (as bChatX does).
+  snippet: gifOrText((m.body ?? '').replace(/\s+/g, ' ').trim()).slice(0, 140),
 });
 
 /** A private $b row (question or answer) only I can see. */

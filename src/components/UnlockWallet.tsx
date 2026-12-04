@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Loader2 } from 'lucide-react';
+import { SEEDLESS_ENABLED } from '../mobile/passkey/prf';
+import { PasskeyUnlockButton } from '../mobile/passkey/PasskeyCreate';
 import { useTheme } from '../hooks/useTheme';
 import { sleep } from '../utils/sleep';
 import { Input } from './Input';
 import { useServiceContext } from '../hooks/useServiceContext';
 import { UnlockMark } from '../mobile/ui/UnlockMark';
+import { VersionLabel } from './VersionLabel';
 import { QuickUnlock } from './QuickUnlock';
 import { ObsidianBackdrop } from '../mobile/ui/ObsidianBackdrop';
 import { sendMessageAsync } from '../utils/chromeHelpers';
@@ -191,6 +194,8 @@ export const UnlockWallet = (props: UnlockWalletProps) => {
       // can flip the popup to unlocked, so the gate never sees an unlocked
       // wallet without the marker.
       if (unlockedViaRecovery) await startUsbRecoverySession();
+      // One-time move of an old wallet to the stronger password key (600k PBKDF2). Best effort, never blocks unlock.
+      if (!usbEnabled) await chromeStorageService.upgradeKdf(password).catch(() => false);
       const timestamp = Date.now();
       await chromeStorageService.update({ lastActiveTime: timestamp });
 
@@ -212,6 +217,15 @@ export const UnlockWallet = (props: UnlockWalletProps) => {
       failUnlock('Incorrect password');
     }
   };
+
+  // "Unlock with passkey" (VITE_SEEDLESS=1): the passkey derives the same password the wallet was made with.
+  const [passkeyPassword, setPasskeyPassword] = useState('');
+  useEffect(() => {
+    if (!passkeyPassword || password !== passkeyPassword) return;
+    setPasskeyPassword('');
+    void handleUnlock({ preventDefault: () => undefined } as React.FormEvent<HTMLFormElement>);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, after the passkey filled the password
+  }, [passkeyPassword, password]);
 
   const outlineLeft = theme.color.component.secondaryOutlineButtonGradientLeft;
   const outlineRight = theme.color.component.secondaryOutlineButtonGradientRight;
@@ -341,6 +355,7 @@ export const UnlockWallet = (props: UnlockWalletProps) => {
         className="mb-8"
       >
         <UnlockMark />
+        <VersionLabel color={contrast} className="mt-2 text-center" />
       </motion.div>
 
       {/* Title */}
@@ -513,6 +528,10 @@ export const UnlockWallet = (props: UnlockWalletProps) => {
             </>
           )}
 
+          {SEEDLESS_ENABLED && !usbEnabled && <PasskeyUnlockButton onPassword={(pw) => {
+            setPassword(pw);
+            setPasskeyPassword(pw);
+          }} />}
           <Input
             theme={theme}
             placeholder="Password"

@@ -14,10 +14,12 @@ import {
   HOSTED_YOURS_IMAGE,
   MAINNET_ADDRESS_PREFIX,
 } from '../utils/constants';
-import { decrypt, encrypt, generateRandomSalt } from '../utils/crypto';
+import { decrypt, encrypt, generateWalletSalt, isLegacySalt } from '../utils/crypto';
 import { NEVER_LOCK, lockTimeoutMs } from '../utils/lockTimeout';
 import { derivePassKey, type UsbUnlockMaterial } from './passKey';
 import { probeSticks } from './UsbKey.service';
+import { canDeviceOwnerAuth, deviceOwnerAuth } from '../mobile/deviceOwnerAuth';
+import { proveCurrentOwner, type ChangePasswordProof } from '../utils/changePasswordGate';
 import { Keys } from '../utils/keys';
 import { deepMerge } from './serviceHelpers';
 import {
@@ -25,8 +27,10 @@ import {
   ChromeStorageObject,
   CurrentAccountObject,
   DeprecatedStorage,
+  KdfPending,
   UsbSecurity,
 } from './types/chromeStorage.types';
+import { APP_NAME } from '../mobile/storeBuild';
 
 // passKey lives in chrome.storage.session (in-memory only, survives service worker idle,
 // cleared on browser close, not written to disk, not accessible to content scripts).
@@ -61,6 +65,82 @@ export const assertAccountKeys = (update: Record<string, unknown>) => {
       throw err;
     }
   }
+};
+
+/**
+ * Drop account patches for wallets that no longer exist. A slow job (backup copy, restore) can finish after the
+ * wallet was signed out or removed; merging its `{ storageConfig }` patch would recreate a ghost entry with no
+ * addresses, which crashes every screen that lists wallets. A full new account (with its addresses) still passes.
+ */
+export const dropOrphanPatches = (
+  existing: Record<string, unknown>,
+  update: Record<string, unknown>,
+): Record<string, unknown> => {
+  const out: Record<string, unknown> = {};
+  for (const [id, acct] of Object.entries(update ?? {})) {
+    const full = !!(acct as { addresses?: { identityAddress?: string } } | undefined)?.addresses?.identityAddress;
+    if (id in existing || full) out[id] = acct;
+    else console.warn('[ChromeStorage] dropped a patch for a wallet that is gone:', id);
+  }
+  return out;
+};
+
+/**
+ * A full wallet written where a ghost sits (restoring the same seed after a sign-out) replaces the ghost instead of
+ * merging into it, so it never inherits the old session's storage switches (localFirst on an emptied device store).
+ */
+export const withoutGhostsUnder = (
+  existing: Record<string, unknown>,
+  update: Record<string, unknown>,
+): Record<string, unknown> => {
+  const out = { ...existing };
+  for (const [id, acct] of Object.entries(update ?? {})) {
+    if (id in out && !isRealAccount(out[id]) && isRealAccount(acct)) delete out[id];
+  }
+  return out;
+};
+
+/** A stored wallet entry is usable only with its addresses (ghosts from dropOrphanPatches' bug are skipped). */
+export const isRealAccount = (a: unknown): boolean =>
+  !!(a as { addresses?: { identityAddress?: string } } | null | undefined)?.addresses?.identityAddress;
+
+/** changePassword: the stored keys don't open with the session key and an earlier change left its note. */
+export const UNFINISHED_PASSWORD_CHANGE =
+  `An earlier password change didn't finish, so nothing was changed. Lock ${APP_NAME} and unlock with the new password ` +
+  "you chose then (if that doesn't open it, your old one). Then try again.";
+/** changePassword: the stored keys don't open with the session key and there is no note. */
+export const KEYS_CHANGED_SINCE_UNLOCK = `Your wallet's keys changed since you unlocked, so nothing was changed. Lock ${APP_NAME}, unlock again and try again.`;
+
+/** ChromeStorageService.set: the write landed, but reading storage back afterwards failed. */
+export class SavedNotReloadedError extends Error {
+  constructor(cause: unknown) {
+    const why = cause instanceof Error ? cause.message : (cause as { message?: string } | null)?.message;
+    super(`Saved, but ${APP_NAME} could not read its storage back${why ? ` (${why})` : ''}`);
+    this.name = 'SavedNotReloadedError';
+  }
+}
+
+/** changePassword: the new password is stored, but reading storage back failed; the session already uses it. */
+export const PASSWORD_SAVED_NOT_RELOADED =
+  `Your new password is saved, but ${APP_NAME} could not read its storage back. Lock ${APP_NAME} and unlock with the new ` +
+  'password.';
+
+/** A note's `older` salts; anything not a list of strings (a damaged note) counts as none. */
+const kdfOlder = (note?: KdfPending | null): string[] =>
+  Array.isArray(note?.older) ? note.older.filter((s): s is string => typeof s === 'string') : [];
+
+/**
+ * The recovery note a key swap writes before its accounts + salt write: the salt it leaves, the salt it writes, and
+ * every salt an earlier note still names. A note is left behind by a swap that didn't finish (or whose final clear
+ * failed), and then the stored keys may be under one of its salts (phones write accounts and salt as separate secure
+ * items, and a write can fail without the app dying). Overwriting it with just this swap's pair could erase the only
+ * record of that salt, and a second half-write would then leave keys no password opens (13 Nov 2026 review).
+ */
+export const kdfNote = (prevSalt: string, salt: string, earlier?: KdfPending | null): KdfPending => {
+  const older = [...new Set([earlier?.salt, earlier?.prevSalt, ...kdfOlder(earlier)])].filter(
+    (s): s is string => typeof s === 'string' && s !== '' && s !== prevSalt && s !== salt,
+  );
+  return older.length > 0 ? { prevSalt, salt, older } : { prevSalt, salt };
 };
 
 export class ChromeStorageService {
@@ -99,15 +179,22 @@ export class ChromeStorageService {
    */
   replaceTopLevel = async (obj: Partial<ChromeStorageObject>): Promise<void> => this.set(obj);
 
+  /**
+   * Write, then refresh this copy (getAndSetStorage). A refresh that fails rejects with SavedNotReloadedError: the
+   * write HAS landed. It used to throw inside the callback, so the promise never settled and the password, unlock and
+   * re-key paths hung (phones and web read the key material fresh, and such a read can fail).
+   */
   private set = async (obj: Partial<ChromeStorageObject>): Promise<void> => {
     return new Promise<void>((resolve, reject) => {
-      chrome.storage.local.set(obj, async () => {
+      chrome.storage.local.set(obj, () => {
         if (chrome.runtime.lastError) {
           reject(chrome.runtime.lastError);
-        } else {
-          await this.getAndSetStorage();
-          resolve();
+          return;
         }
+        this.getAndSetStorage().then(
+          () => resolve(),
+          (error: unknown) => reject(new SavedNotReloadedError(error)),
+        );
       });
     });
   };
@@ -416,7 +503,10 @@ export class ChromeStorageService {
       }
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const existingObject = (result[key] ?? {}) as Record<string, any>;
-      const mergedObject = deepMerge(existingObject, update);
+      const patch = key === 'accounts' ? dropOrphanPatches(existingObject, update as Record<string, unknown>) : update;
+      const base =
+        key === 'accounts' ? withoutGhostsUnder(existingObject, patch as Record<string, unknown>) : existingObject;
+      const mergedObject = deepMerge(base, patch);
       const data: Partial<ChromeStorageObject> = { [key]: mergedObject as ChromeStorageObject[K] };
       await this.set(data);
     } catch (error) {
@@ -529,10 +619,12 @@ export class ChromeStorageService {
     }
     const { accounts } = this.storage as ChromeStorageObject;
     if (!accounts) return [];
-    const accountsArray = Object.entries(accounts).map(([address, account]) => ({
-      ...account,
-      address,
-    }));
+    const accountsArray = Object.entries(accounts)
+      .filter(([, account]) => isRealAccount(account))
+      .map(([address, account]) => ({
+        ...account,
+        address,
+      }));
 
     return accountsArray;
   };
@@ -559,19 +651,40 @@ export class ChromeStorageService {
   };
 
   /**
-   * Change the wallet password while unlocked (bWallet, owner 4 Oct 2026). Needs no old password: the
+   * Change the wallet password while unlocked (bWallet, owner 4 Oct 2026). Requires proof of the owner
+   * (security audit 19 Oct 2026, utils/changePasswordGate.ts): the current password, the phone's Face ID / fingerprint
+   * / passcode, or the account's 12 words. The
    * session passKey (present only while unlocked) decrypts every account's keys, which are re-encrypted
    * under a key derived from the new password and a fresh salt, written in one set, then the session
    * key is swapped. Refused with the USB security key on (that re-key has its own flow).
    */
-  changePassword = async (newPassword: string): Promise<void> => {
+  changePassword = async (newPassword: string, proof: ChangePasswordProof): Promise<void> => {
     if (!newPassword || newPassword.length < 8) throw new Error('Use at least 8 characters');
     if (this.getUsbSecurity()?.enabled) throw new Error('Turn off the USB security key before changing the password');
+    if (!(await this.getPassKey())) throw new Error('Unlock the wallet first');
+    await proveCurrentOwner(
+      {
+        verifyPassword: (pw) => this.verifyPassword(pw),
+        deviceOwnerAuth: canDeviceOwnerAuth() ? deviceOwnerAuth : undefined,
+        readMnemonic: async () => {
+          const key = await this.getPassKey();
+          const enc = this.getCurrentAccountObject().account?.encryptedKeys;
+          if (!key || !enc) return undefined;
+          return (JSON.parse(await decrypt(enc, key)) as Partial<Keys>).mnemonic;
+        },
+      },
+      proof,
+    );
     const passKey = await this.getPassKey();
     if (!passKey) throw new Error('Unlock the wallet first');
-    const { accounts, keyRekey } = await this.get(['accounts', 'keyRekey']);
+    const {
+      accounts,
+      keyRekey,
+      salt: prevSalt,
+      kdfPending,
+    } = await this.get(['accounts', 'keyRekey', 'salt', 'kdfPending']);
     if (keyRekey) throw new Error('Wallet keys are being re-encrypted; try again in a moment');
-    const salt = generateRandomSalt();
+    const salt = generateWalletSalt();
     const newKey = await derivePassKey(newPassword, salt, undefined);
     const next: Record<string, Account> = {};
     for (const [id, acct] of Object.entries((accounts || {}) as Record<string, Account>)) {
@@ -579,17 +692,96 @@ export class ChromeStorageService {
         next[id] = acct;
         continue;
       }
-      const plain = await decrypt(acct.encryptedKeys, passKey); // throws if the session key is stale
-      JSON.parse(plain);
+      let plain: string;
+      try {
+        plain = await decrypt(acct.encryptedKeys, passKey);
+        JSON.parse(plain);
+      } catch {
+        // The stored keys don't open with this session's key: an earlier change wrote them and its salt didn't land
+        // (phones read the key material fresh, hub.ts freshLocalKeys). Nothing is written, so the note that change
+        // left stays for the unlock repair; this copy is refreshed so that unlock sees what is stored.
+        await this.getAndSetStorage().catch(() => undefined);
+        throw new Error(kdfPending ? UNFINISHED_PASSWORD_CHANGE : KEYS_CHANGED_SINCE_UNLOCK);
+      }
       const sealed = await encrypt(plain, newKey);
       // Prove the new blob opens with the new key before anything is written.
       if ((await decrypt(sealed, newKey)) !== plain)
         throw new Error('Password change check failed; nothing was changed');
       next[id] = { ...acct, encryptedKeys: sealed };
     }
-    await this.set({ accounts: next, salt } as Partial<ChromeStorageObject>);
+    // Recovery note first (one item, one write), then the swap, then clear the note: exactly as upgradeKdf. A swap cut
+    // off halfway (an app kill: phones write accounts and salt as separate secure items) leaves keys and salt that
+    // don't match; the next unlock (repairInterruptedKdfUpgrade) finds the salt that opens them: the old password
+    // with prevSalt, or the new password with salt. Without the note only the 12 words could open the wallet.
+    // The note keeps every salt an earlier unfinished note named (kdfNote): this swap must never be what erases the
+    // only record of the salt the stored keys are under.
+    if (typeof prevSalt === 'string' && prevSalt) await this.set({ kdfPending: kdfNote(prevSalt, salt, kdfPending) });
+    let reloaded = true;
+    try {
+      await this.set({ accounts: next, salt } as Partial<ChromeStorageObject>);
+    } catch (error) {
+      // Landed, only the read-back failed: the session key must follow the stored keys, as after a clean swap.
+      if (!(error instanceof SavedNotReloadedError)) throw error;
+      reloaded = false;
+    }
     await this.setPassKey(newKey);
+    await this.set({ kdfPending: null }).catch(() => undefined);
+    if (!reloaded) throw new Error(PASSWORD_SAVED_NOT_RELOADED);
     await this.getAndSetStorage();
+  };
+
+  /**
+   * Move a wallet still on the old 100,000-iteration password key to 600,000 (security audit 25 Oct 2026, owner
+   * approved). Called right after a successful password unlock, with that password. Same steps as changePassword:
+   * every account's keys are decrypted with the session key, re-encrypted under the new key (fresh salt that names
+   * its iteration count), each one checked to open again, then accounts + salt are written in ONE set and the
+   * session key swapped. Anything unexpected and nothing is written: the old key and blobs stay exactly as they were
+   * and the next unlock tries again. Skipped with the USB security key on (its re-key has its own flow).
+   * Returns true only when the wallet was upgraded.
+   */
+  upgradeKdf = async (password: string): Promise<boolean> => {
+    try {
+      const { salt, accounts, keyRekey, usbSecurity } = await this.get(['salt', 'accounts', 'keyRekey', 'usbSecurity']);
+      if (!password || !isLegacySalt(salt) || keyRekey || usbSecurity?.enabled) return false;
+      const passKey = await this.getPassKey();
+      if (!passKey) return false;
+      // The session key must be this password's key, or we would re-encrypt under a key the user can't reproduce.
+      if ((await derivePassKey(password, salt as string, undefined)) !== passKey) return false;
+      const nextSalt = generateWalletSalt();
+      const newKey = await derivePassKey(password, nextSalt, undefined);
+      const next: Record<string, Account> = {};
+      for (const [id, acct] of Object.entries((accounts || {}) as Record<string, Account>)) {
+        if (!acct?.encryptedKeys) {
+          next[id] = acct;
+          continue;
+        }
+        const plain = await decrypt(acct.encryptedKeys, passKey);
+        JSON.parse(plain);
+        const sealed = await encrypt(plain, newKey);
+        if ((await decrypt(sealed, newKey)) !== plain) return false;
+        next[id] = { ...acct, encryptedKeys: sealed };
+      }
+      // Re-read just before writing: a change made meanwhile (new account, password change) wins, we retry later.
+      const now = await this.get(['salt', 'accounts', 'keyRekey', 'kdfPending']);
+      if (now.salt !== salt || now.keyRekey || JSON.stringify(now.accounts ?? {}) !== JSON.stringify(accounts ?? {})) {
+        return false;
+      }
+      // Recovery note first (one item, one write), then the swap, then clear the note. Like changePassword, the note
+      // carries forward every salt an earlier unfinished note named (kdfNote), so this upgrade never erases one.
+      await this.set({ kdfPending: kdfNote(salt as string, nextSalt, now.kdfPending) });
+      try {
+        await this.set({ accounts: next, salt: nextSalt } as Partial<ChromeStorageObject>);
+      } catch (error) {
+        // Landed, only the read-back failed: the session key must follow the stored keys.
+        if (!(error instanceof SavedNotReloadedError)) throw error;
+      }
+      await this.setPassKey(newKey);
+      await this.set({ kdfPending: null }).catch(() => undefined);
+      return true;
+    } catch (err) {
+      console.warn('[ChromeStorageService] password key upgrade deferred:', err instanceof Error ? err.name : 'error');
+      return false;
+    }
   };
 
   /**
@@ -635,6 +827,56 @@ export class ChromeStorageService {
     // Once USB security is on every blob has been rewritten as v2 by the
     // re-key; the unauthenticated legacy path must not be reachable.
     if (usbSecurity?.enabled && !account.encryptedKeys.startsWith('v2:')) return false;
+    const ok = await this.tryPassword(password, salt, account, selectedAccount, usbSecurity, material);
+    // Opened with the salt the note moved to: the swap fully landed (a repair cut off after its salt write), so the
+    // note is no longer needed. A note naming another salt is kept: a change may be about to write it.
+    if (ok && !usbSecurity?.enabled) await this.clearKdfNote(salt);
+    if (ok || usbSecurity?.enabled) return ok;
+    return this.repairInterruptedKdfUpgrade(password, salt, account, selectedAccount);
+  };
+
+  private clearKdfNote = async (openedWith: string) => {
+    const { kdfPending } = await this.get(['kdfPending']).catch(() => ({ kdfPending: undefined }));
+    if (kdfPending?.salt === openedWith) await this.set({ kdfPending: null }).catch(() => undefined);
+  };
+
+  /**
+   * An upgrade cut off between its two writes (phones: separate secure items) can leave the stored salt not matching
+   * the stored keys. Try the salts the upgrade noted; the one that opens the keys with this password becomes the salt.
+   */
+  private repairInterruptedKdfUpgrade = async (
+    password: string,
+    salt: string,
+    account: Account,
+    selectedAccount: string | undefined,
+  ): Promise<boolean> => {
+    const { kdfPending } = await this.get(['kdfPending']).catch(() => ({ kdfPending: undefined }));
+    if (!kdfPending) return false;
+    for (const candidate of [kdfPending.salt, kdfPending.prevSalt, ...kdfOlder(kdfPending)]) {
+      if (!candidate || candidate === salt) continue;
+      if (await this.tryPassword(password, candidate, account, selectedAccount, undefined, undefined)) {
+        // Two writes, salt first, the note cleared LAST in its own write: phones store each key as its own secure
+        // item, and an app kill between them must still leave the note for the next unlock (cleared first, a kill
+        // left the wrong salt and no note: neither password opened the wallet, only the 12 words).
+        await this.set({ salt: candidate } as Partial<ChromeStorageObject>).catch((error: unknown) => {
+          if (!(error instanceof SavedNotReloadedError)) throw error; // landed: the salt is right now
+        });
+        await this.set({ kdfPending: null }).catch(() => undefined); // the salt is right now: a left note is harmless
+        return true;
+      }
+    }
+    return false;
+  };
+
+  private tryPassword = async (
+    password: string,
+    salt: string,
+    account: Account,
+    selectedAccount: string | undefined,
+    usbSecurity: UsbSecurity | undefined,
+    material: UsbUnlockMaterial | undefined,
+  ): Promise<boolean> => {
+    if (!account.encryptedKeys) return false;
     try {
       const derivedKey = await derivePassKey(password, salt, usbSecurity, material);
       // Attempt decryption — throws if password is wrong

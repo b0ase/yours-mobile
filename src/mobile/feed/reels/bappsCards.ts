@@ -8,6 +8,7 @@
  * builder, linear, no self-pay; 0 until the server reports it), A–Z.
  */
 import type { BApp } from '../../bapps';
+import { APP_NAME, MARKET_ENABLED } from '../../storeBuild';
 
 /** Who built an app. Our own suite is built by Bitcoin Corp, paid at the owner's handle. */
 export type Builder = { name: string; handle?: string; paymail?: string };
@@ -86,7 +87,7 @@ export const contributeLinks = (c: Pick<AppCard, 'source' | 'name'>): { repo: st
   if (!s || !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?$/.test(s)) return null;
   const repo = s.replace(/\/$/, '');
   const title = encodeURIComponent(`Suggestion for ${c.name}`);
-  const body = encodeURIComponent('What would make this app better?\n\n(Sent from the bWalletX bApps feed.)');
+  const body = encodeURIComponent(`What would make this app better?\n\n(Sent from the ${APP_NAME} bApps feed.)`);
   return { repo, suggest: `${repo}/issues/new?title=${title}&body=${body}` };
 };
 
@@ -119,11 +120,30 @@ export const commentUrl = (c: Pick<AppCard, 'id'>) => `https://www.bchatx.com/u/
  * kept to what the app does today (no promises). Keyed by the app's name; a test checks every bApp has one.
  */
 export const BAPP_ABOUT: Readonly<Record<string, string>> = {
-  bChatX: 'Group chats, live audio Spaces and feeds, with a room for every token.',
-  bChat: 'A chat app with voice and video messages and group chats you can tokenise.',
-  bMovies: 'A feed of films and trailers you can watch, and back by buying their tokens.',
-  bMusic: 'Put your tracks on Bitcoin as tokens; fans who hold them help make the video.',
-  bMint: 'Design and mint your own tokens, notes and media, inside this wallet.',
+  // Store wording names no trading, stakes, backing or tokenising, and the apps a store build leaves out (bapps.ts)
+  // have no line there: storeBuild.ts STORE_BANNED_WORDS, storeBuild.test.ts. Literal env checks, as in bapps.ts.
+  bChatX:
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+      ? 'Group chats, open rooms and feeds.'
+      : 'Group chats, live audio Spaces and feeds, with a room for every token.',
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? {
+        bMoviesX: 'A feed of films and trailers you can watch, and back by buying their tokens.',
+        bMusicX: 'Put your tracks on Bitcoin as tokens; fans who hold them help make the video.',
+      }
+    : {}),
+  bMintX:
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+      ? 'Mint your own tokens and media on Bitcoin.'
+      : 'Design and mint your own tokens, notes and media on Bitcoin.',
   bTrust: 'Cut a secret into slices for people you trust, and pass your coins on to your heirs.',
   bPositive: 'Take a journey one day at a time, with three friends as witnesses. Private by default.',
   // Restricted, bWalletX only: the same literal env check as bapps.ts so the store bundle never carries it.
@@ -133,33 +153,52 @@ export const BAPP_ABOUT: Readonly<Record<string, string>> = {
     import.meta.env.VITE_CHANNEL === 'android-play'
   )
     ? {
-        ['b' + 'Shares']:
-          'Share registers for any company: register of members, director approvals, locked shares. Members only.',
+        ['b' + 'SharesX']: 'Share registers for any company: register of members, director approvals, locked shares.',
       }
     : {}),
   Names: 'Pick a name on Bitcoin that people can pay and find you by.',
-  bWriter: 'A word processor that saves your documents on Bitcoin.',
+  bWriterX: 'A word processor that saves your documents on Bitcoin.',
   bSheets: 'Spreadsheets that save to Bitcoin.',
-  bMail: 'Email where senders can attach a payment and you can set a price to reach you.',
-  bDrive: 'Upload files to Bitcoin and share them.',
-  bCal: 'A calendar whose events are stored on Bitcoin.',
+  bMailX: 'Email where senders can attach a payment and you can set a price to reach you.',
+  bDriveX: 'Upload files to Bitcoin and share them.',
+  bCalX: 'A calendar whose events are stored on Bitcoin.',
   bCode: 'A code editor for building apps on Bitcoin.',
-  bJobs: 'Post jobs and find work, paid in BSV.',
+  bJobsX: 'Post jobs and find work, paid in BSV.',
   bID: 'See and manage your on-chain identity.',
   bSearch: 'Search content stored on Bitcoin.',
-  bDNS: 'Register names on Bitcoin and trade them.',
-  bVideo: 'Watch videos and publish your own.',
-  bRadio: 'Listen to Bitcoin radio stations, or run one.',
-  bPhotos: 'Turn your photos into NFTs that can be traded.',
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? {
+        bDNS: 'Register names on Bitcoin and trade them.',
+      }
+    : {}),
+  bVideoX: 'Watch videos and publish your own.',
+  bRadioX: 'Listen to Bitcoin radio stations, or run one.',
+  bPhotos:
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+      ? 'Turn your photos into NFTs.'
+      : 'Turn your photos into NFTs that can be traded.',
   bArt: 'Collect on-chain art and show it in a gallery.',
   bPaint: 'A paint app that inscribes what you make on Bitcoin.',
   b3D: 'Make 3D models and own them on Bitcoin.',
   bBooks: 'Read books, or publish your own.',
-  bEdu: 'Take courses, or teach one. Still a demo.',
   bAgents: 'Set up AI agents and give each one a budget to spend.',
-  bSocial: 'Post and follow people on Bitcoin.',
-  bGames: 'Play games where you can stake BSV.',
-  bExchange: 'Trade tokens, with prices from several exchanges in one place.',
+  bSocialX: 'Post and follow people on Bitcoin.',
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? {
+        bGames: 'Play games where you can stake BSV.',
+      }
+    : {}),
+  ...(MARKET_ENABLED ? { bExchange: 'Trade tokens, with prices from several exchanges in one place.' } : {}),
   bMaps: 'A map of places that accept Bitcoin.',
 };
 

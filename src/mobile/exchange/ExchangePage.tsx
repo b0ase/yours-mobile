@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { AtSign, Search, Star } from 'lucide-react';
+import { AtSign, LayoutGrid, List, MessageCircle, Search, Star } from 'lucide-react';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
 import { YoursEventName } from '../../inject';
@@ -17,6 +17,7 @@ import { requestMarketToken, takeMarketToken } from '../chat/nav';
 import { MyTokenListings } from '../sell/MyTokenListings';
 import { loadSwaps } from '../swap/swapApi';
 import { PLACEMENT_ENABLED, SWAP_ENABLED } from '../storeBuild';
+import { prefillFromQuery } from '../swap/swapLink';
 /** Exchange › Shares: restricted, no trading (bShares). bWalletX only; dropped from the store bundle. */
 const SharesMarket = PLACEMENT_ENABLED ? lazy(() => import('../placement/SharesMarket')) : null;
 import { useTabHome } from '../tabs/useTabHome';
@@ -24,13 +25,17 @@ import { TradeView } from './TradeView';
 import { groupByTicker, normTicker, shortTokenId } from '../tokens/tokenIdentity';
 import { TokenIcon } from './TokenIcon';
 import { HiddenChip, TokenSwipeRow } from './TokenRowActions';
+import { AlbumBar } from '../albums/AlbumSheets';
+import { ALL_VIEW, filterView, liveView, viewCounts, type AlbumView } from '../albums/albums';
 import { arrangeRows, hiddenCount } from './rowPrefs';
-import { useTokenRowActions } from './useTokenRowActions';
+import { exchangeKey, useTokenRowActions } from './useTokenRowActions';
 import { Sparkline } from './PriceChart';
 import { chartSeries } from './chartSeries';
 import { OpnsMarket } from './OpnsMarket';
 import { PodcastMarket } from './PodcastMarket';
 import { MoviesMarket } from './MoviesMarket';
+import { MemepoolMarket } from './MemepoolMarket';
+import { TokenBoard } from './TokenBoard';
 import { LaunchpadPanel } from '../market/launchpad/LaunchpadPanel';
 import { LaunchCoin } from './launch/LaunchCoin';
 import { FilterBar, PlatformPage, PlatformsView } from './Categories';
@@ -74,6 +79,8 @@ const MUTED = '#98A2B3';
 const ROW_GRID =
   'grid items-center gap-x-2 grid-cols-[36px_minmax(0,1fr)_96px_56px] md:grid-cols-[36px_minmax(0,1fr)_120px_64px_110px_80px]';
 
+const VIEW_KEY = 'bwallet.exchange.view';
+
 type RowStats = { floor: number | null; live: number; stats: DayStats; trades: Trade[] };
 
 /** Live BSV price (USD per BSV), re-read every minute while the Exchange is open. */
@@ -109,11 +116,13 @@ const swapAddress = async (): Promise<string> => {
 };
 
 const tokenSafe = (r: HotRoom) =>
-  !safety().check({ ids: [r.ref.id], collectionId: null, texts: [r.title, r.subtitle] }).blocked;
+  !safety().check({ ids: [r.ref.id], collectionId: null, texts: [r.title, r.subtitle], map: r.map }).blocked;
 
 /** The 1Sat token board (trending, then the overlay's active tokens), safe tokens only; null while loading. */
-const useBoard = (registry: Registry | null, wanted: boolean): HotRoom[] | null => {
+const useBoard = (registry: Registry | null, wanted: boolean): { board: HotRoom[] | null; settled: boolean } => {
   const [rooms, setRooms] = useState<HotRoom[] | null>(null);
+  // The ranking has finished (or failed): the card board waits for it so cards don't reshuffle as it fills in.
+  const [settled, setSettled] = useState(false);
   const [directory, setDirectory] = useState<DirectoryToken[] | null>(null);
   const [started, setStarted] = useState(false);
   if (wanted && !started) setStarted(true);
@@ -125,9 +134,10 @@ const useBoard = (registry: Registry | null, wanted: boolean): HotRoom[] | null 
       .catch(() => setDirectory([]));
     hotBoard((p) => setRooms(p))
       .then(setRooms)
-      .catch(() => setRooms([]));
+      .catch(() => setRooms([]))
+      .finally(() => setSettled(true));
   }, [started]);
-  return useMemo(
+  const board = useMemo(
     () =>
       rooms === null && directory === null
         ? null
@@ -136,6 +146,7 @@ const useBoard = (registry: Registry | null, wanted: boolean): HotRoom[] | null 
           ),
     [rooms, directory, registry],
   );
+  return { board, settled };
 };
 
 /** Markets: every active BSV-21 token with price, 24h change and volume; categories, platforms, tags, search, favourites. */
@@ -144,12 +155,15 @@ const Markets = ({
   favs,
   onFav,
   board,
+  settled,
   registry,
 }: {
   rate: number;
   favs: string[];
   onFav: (id: string) => void;
   board: HotRoom[] | null;
+  /** The board's ranking has finished (useBoard). */
+  settled: boolean;
   registry: Registry | null;
 }) => {
   const navigate = useNavigate();
@@ -159,6 +173,8 @@ const Markets = ({
   const [extra, setExtra] = useState<Record<string, RowStats>>({});
   const [q, setQ] = useState('');
   const [onlyFavs, setOnlyFavs] = useState(false);
+  // "My rooms": tokens this wallet holds, i.e. the token rooms it can enter (gate = hold ≥ 1).
+  const [onlyMine, setOnlyMine] = useState(false);
   // Names replaces the old Friends filter (owner, 15 Oct 2026): names are the market, people aren't.
   const openNames = () => navigate(`${EXCHANGE_ROUTE}/names`);
   const shares = !!SharesMarket && new URLSearchParams(search).get('shares') === '1';
@@ -170,9 +186,28 @@ const Markets = ({
     navigate(`${pathname}${s ? `?${s}` : ''}`, { replace: true });
   };
   const [shown, setShown] = useState(40);
+  // Cards (the token board, default) or the compact price list; remembered on this device.
+  const [cardsView, setCardsView] = useState(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) !== 'list';
+    } catch {
+      return true;
+    }
+  });
+  const pickView = (cards: boolean) => {
+    setCardsView(cards);
+    try {
+      localStorage.setItem(VIEW_KEY, cards ? 'cards' : 'list');
+    } catch {
+      /* private mode */
+    }
+  };
   const rowActions = useTokenRowActions();
-  const { prefs } = rowActions;
+  const { prefs, held: heldIds, albums, updateAlbums } = rowActions;
   const [showHidden, setShowHidden] = useState(false);
+  // The user's folders (albums.ts), shared with the wallet's token list.
+  const [pickedFolder, setFolder] = useState<AlbumView>(ALL_VIEW);
+  const folder = liveView(albums, pickedFolder);
 
   const all = useMemo(() => board ?? [], [board]);
   const labels = useMemo(() => (registry ? all.map((r) => registry.labels(r.ref.id)) : []), [all, registry]);
@@ -186,6 +221,7 @@ const Markets = ({
       if (l && !matches(l, { ...filter, tag: tagQ || filter.tag })) return false;
       return (
         (!onlyFavs || favs.includes(r.ref.id)) &&
+        (!onlyMine || !!heldIds?.has(r.ref.id.replace('.', '_').toLowerCase())) &&
         (!needle ||
           r.title.toLowerCase().replace(/^\$/, '').includes(needle) ||
           r.ref.id.startsWith(needle) ||
@@ -194,10 +230,16 @@ const Markets = ({
     });
     // Pinned first (right swipe), then favourites, then the board's own order (trending, then most used).
     const byFav = [...hits.filter((r) => favs.includes(r.ref.id)), ...hits.filter((r) => !favs.includes(r.ref.id))];
-    return arrangeRows(byFav, (r) => r.ref.id, prefs, showHidden);
-  }, [all, labels, filter, q, onlyFavs, favs, prefs, showHidden]);
+    const inFolder = folder.kind === 'album' ? filterView(byFav, (r) => exchangeKey(r.ref.id), albums, folder) : byFav;
+    return arrangeRows(inFolder, (r) => r.ref.id, prefs, showHidden);
+  }, [all, labels, filter, q, onlyFavs, onlyMine, heldIds, favs, prefs, showHidden, folder, albums]);
+  const folderCounts = useMemo(
+    () => ({ ...viewCounts(all, (r) => exchangeKey(r.ref.id), albums), hidden: 0 }),
+    [all, albums],
+  );
   const nHidden = useMemo(() => hiddenCount(all, (r) => r.ref.id, prefs), [all, prefs]);
-  const visible = list.slice(0, shown);
+  // The list view loads its own row stats; the card board loads its own prices (TokenBoard), so none here.
+  const visible = useMemo(() => (cardsView ? [] : list.slice(0, shown)), [cardsView, list, shown]);
   // Tickers more than one token uses: those rows show their short token id so copies can be told apart.
   const shared = useMemo(() => {
     const out = new Set<string>();
@@ -261,6 +303,19 @@ const Markets = ({
         </button>
         <button
           type="button"
+          onClick={() => setOnlyMine((v) => !v)}
+          aria-pressed={onlyMine}
+          className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold border cursor-pointer"
+          style={{
+            background: onlyMine ? '#2a2100' : '#17191E',
+            borderColor: onlyMine ? GOLD : '#2b2f36',
+            color: GOLD,
+          }}
+        >
+          <MessageCircle size={14} color={GOLD} /> My rooms
+        </button>
+        <button
+          type="button"
           onClick={openNames}
           className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold border cursor-pointer"
           style={{ background: '#17191E', borderColor: '#2b2f36', color: GOLD }}
@@ -280,7 +335,40 @@ const Markets = ({
           onShares={SharesMarket ? setShares : undefined}
         />
       )}
-      {!shares && <HiddenChip count={nHidden} on={showHidden} onToggle={() => setShowHidden((v) => !v)} />}
+      {!shares && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-xl border border-[#2b2f36] overflow-hidden" role="group" aria-label="Layout">
+            {(
+              [
+                [true, 'Cards', LayoutGrid],
+                [false, 'List', List],
+              ] as const
+            ).map(([v, label, Icon]) => (
+              <button
+                key={label}
+                type="button"
+                aria-pressed={cardsView === v}
+                onClick={() => pickView(v)}
+                className="flex items-center gap-1.5 min-h-[44px] px-3 text-xs font-bold border-0 cursor-pointer"
+                style={{ background: cardsView === v ? '#2a2100' : '#17191E', color: cardsView === v ? GOLD : MUTED }}
+              >
+                <Icon size={14} /> {label}
+              </button>
+            ))}
+          </div>
+          <HiddenChip count={nHidden} on={showHidden} onToggle={() => setShowHidden((v) => !v)} />
+        </div>
+      )}
+      {!shares && albums.albums.length > 0 && (
+        <AlbumBar
+          state={albums}
+          update={updateAlbums}
+          view={folder.kind === 'hidden' ? ALL_VIEW : folder}
+          onView={setFolder}
+          counts={folderCounts}
+          word="folder"
+        />
+      )}
       {shares && SharesMarket ? (
         <Suspense fallback={null}>
           <SharesMarket />
@@ -291,8 +379,21 @@ const Markets = ({
             <Loading text="Loading markets…" />
           ) : !list.length ? (
             <p className="text-sm text-center py-8" style={{ color: MUTED }}>
-              {showHidden ? 'Nothing hidden.' : onlyFavs ? 'Star a token to keep it here.' : 'No tokens match.'}
+              {showHidden
+                ? 'Nothing hidden.'
+                : onlyMine
+                  ? 'Buy a token to join its room; it shows here.'
+                  : onlyFavs
+                    ? 'Star a token to keep it here.'
+                    : 'No tokens match.'}
             </p>
+          ) : cardsView ? (
+            <TokenBoard
+              list={list}
+              rate={rate}
+              settled={settled}
+              orderKey={JSON.stringify([q, onlyFavs, onlyMine, filter, folder, showHidden, favs])}
+            />
           ) : (
             <div className="rounded-2xl bg-[var(--bw-surface)] border border-[#2b2f36] overflow-hidden">
               <div className="w-full text-sm" role="list" aria-label="Tokens">
@@ -397,8 +498,9 @@ const Markets = ({
             </div>
           )}
           <p className="text-[11px]" style={{ color: MUTED }}>
-            Prices are live 1Sat listings and recent trades. 24h = the last 144 blocks. Swipe a row left for Buy, Sell
-            and Chat, right to Pin or Hide (or long-press it for everything, with Info).
+            {cardsView
+              ? 'Prices are recent 1Sat trades. Market cap = last trade × supply not burned, shown only with 3+ trades in 30 days; otherwise "Thin market". 24h = the last 144 blocks.'
+              : 'Prices are live 1Sat listings and recent trades. 24h = the last 144 blocks. Swipe a row left for Buy, Sell and Chat, right to Pin or Hide (or long-press it for everything, with Info).'}
           </p>
           {rowActions.sheet}
         </>
@@ -485,8 +587,10 @@ const Orders = () => {
  * them to /exchange…).
  */
 const ExchangePage = () => {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const navigate = useNavigate();
+  // A swap link (swap/swapLink.ts): /m/exchange/swap?from=…&network=…&amount=…&then=bsvex:… fills in, never starts.
+  const swapPrefill = useMemo(() => (SWAP_ENABLED ? prefillFromQuery(search) : null), [search]);
   const rest = pathname.startsWith(EXCHANGE_ROUTE) ? pathname.slice(EXCHANGE_ROUTE.length) : '';
   const view = exchangeView(rest);
   const rate = useRate();
@@ -494,7 +598,10 @@ const ExchangePage = () => {
   const onFav = useCallback((id: string) => setFavs((f) => toggleFav(f, id)), []);
   useTabHome('market', () => navigate(EXCHANGE_ROUTE));
   const registry = useRegistry();
-  const board = useBoard(registry, view.tab === 'markets' || view.tab === 'platforms' || view.tab === 'platform');
+  const { board, settled: boardSettled } = useBoard(
+    registry,
+    view.tab === 'markets' || view.tab === 'platforms' || view.tab === 'platform',
+  );
 
   // "Buy in Market" from a token room in Chat: tokens open their trade screen, collections the Collectibles tab.
   useEffect(() => {
@@ -514,6 +621,7 @@ const ExchangePage = () => {
     { id: 'names', label: 'Names', to: `${EXCHANGE_ROUTE}/names` },
     { id: 'movies', label: 'Movies', to: `${EXCHANGE_ROUTE}/movies` },
     { id: 'podcasts', label: 'Podcasts', to: `${EXCHANGE_ROUTE}/podcasts` },
+    { id: 'memepool', label: 'Memepool', to: `${EXCHANGE_ROUTE}/memepool` },
     { id: 'launchpad', label: 'Launchpad', to: `${EXCHANGE_ROUTE}/launchpad` },
     { id: 'orders', label: 'My orders', to: `${EXCHANGE_ROUTE}/orders` },
     { id: 'more', label: 'Collectibles', to: `${EXCHANGE_ROUTE}/collectibles` },
@@ -529,7 +637,7 @@ const ExchangePage = () => {
 
   return (
     <div
-      className="flex w-full flex-col items-center overflow-y-auto pb-36"
+      className="bw-exchange flex w-full flex-col items-center overflow-y-auto pb-36"
       style={{ height: '100%', background: 'var(--bw-bg)' }}
     >
       <div className="w-full max-w-[1100px] px-4 pt-4 flex flex-col gap-4">
@@ -539,7 +647,7 @@ const ExchangePage = () => {
             BSV {rate > 0 ? fiatLabel(1e8, rate) : '…'}
           </span>
         </div>
-        <nav className="flex gap-1 border-b border-[#2b2f36] overflow-x-auto" aria-label="Exchange">
+        <nav className="flex flex-wrap gap-1 border-b border-[#2b2f36]" aria-label="Exchange">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -557,7 +665,9 @@ const ExchangePage = () => {
           ))}
         </nav>
 
-        {view.tab === 'markets' && <Markets rate={rate} favs={favs} onFav={onFav} board={board} registry={registry} />}
+        {view.tab === 'markets' && (
+          <Markets rate={rate} favs={favs} onFav={onFav} board={board} settled={boardSettled} registry={registry} />
+        )}
         {(view.tab === 'platforms' || view.tab === 'platform') &&
           (!registry || !board ? (
             <Loading text="Loading platforms…" />
@@ -580,7 +690,13 @@ const ExchangePage = () => {
           <Suspense fallback={<Loading text="Loading swap…" />}>
             {SwapFlow ? (
               <div className="rounded-2xl border border-[#2b2f36] overflow-hidden min-h-[560px]">
-                <SwapFlow inline getAddress={swapAddress} onClose={() => navigate(EXCHANGE_ROUTE)} />
+                <SwapFlow
+                  inline
+                  getAddress={swapAddress}
+                  key={search}
+                  prefill={swapPrefill}
+                  onClose={() => navigate(EXCHANGE_ROUTE)}
+                />
               </div>
             ) : (
               <p className="text-sm" style={{ color: MUTED }}>
@@ -593,6 +709,7 @@ const ExchangePage = () => {
         {view.tab === 'names' && <OpnsMarket rate={rate} />}
         {view.tab === 'movies' && <MoviesMarket rate={rate} />}
         {view.tab === 'podcasts' && <PodcastMarket rate={rate} />}
+        {view.tab === 'memepool' && <MemepoolMarket rate={rate} />}
         {/* In-app launchpad (owner, 14 Oct 2026: the Exchange must not send people to tokenblaster.lol). */}
         {view.tab === 'launchpad' && <LaunchpadPanel />}
         {view.tab === 'launch' && <LaunchCoin />}

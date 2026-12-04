@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { beforeEach, describe, expect, test } from 'bun:test';
+import { __resetExchangeRateForTests } from '../../utils/exchangeRate';
 import {
   addItems,
   allowed,
@@ -81,6 +82,8 @@ describe('who is me', () => {
 });
 
 describe('incoming outputs', () => {
+  // Amounts read in BSV until a price is known; pin "no price" so another file's cached rate can't leak in.
+  beforeEach(() => __resetExchangeRateForTests({ storage: null }));
   test('payments, tokens, tickets; own listings ignored', () => {
     expect(describeIncoming({ outpoint: 'a.0', satoshis: 150_000_000 })).toMatchObject({
       kind: 'payment',
@@ -99,5 +102,16 @@ describe('incoming outputs', () => {
   test('native ids are stable positive ints', () => {
     expect(nativeId('reply:abc')).toBe(nativeId('reply:abc'));
     expect(nativeId('x')).toBeGreaterThan(0);
+  });
+});
+
+describe('OS notices honour "Show message previews"', () => {
+  test('off hides message and post text; payments and calls keep their body', async () => {
+    const { osNoticeBody } = await import('./notify');
+    expect(osNoticeBody({ kind: 'chat', body: 'my secret DM' }, false)).toBe('New message');
+    expect(osNoticeBody({ kind: 'mention', body: '@me secret' }, false)).toBe('You were mentioned');
+    expect(osNoticeBody({ kind: 'bmail', body: 'subject line' }, false)).toBe('New mail');
+    expect(osNoticeBody({ kind: 'payment', body: 'You received 1k sats' }, false)).toBe('You received 1k sats');
+    expect(osNoticeBody({ kind: 'chat', body: 'my secret DM' }, true)).toBe('my secret DM');
   });
 });

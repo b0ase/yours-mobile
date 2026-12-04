@@ -1,17 +1,22 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { markAgentAccount, getAgentLog } from './agentAccounts';
+import { markAgentAccount, getAgentLog, appendAgentLog } from './agentAccounts';
 import {
   checkAgentAction,
   checkRules,
   exampleStrategy,
   getPaperBook,
   loadStrategy,
+  unloadStrategy,
   paperFill,
   parseStrategy,
   STRATEGY_FORMAT,
   type RuleState,
   type StrategyRules,
 } from './strategy';
+import { keepGlobals } from '../../testing/stubGlobals';
+
+// bun runs every test file in one process: put back the globals this file swaps so they can't leak into the next.
+keepGlobals('localStorage');
 
 const mem = new Map<string, string>();
 (globalThis as { localStorage?: unknown }).localStorage = {
@@ -175,6 +180,21 @@ describe('paper mode', () => {
       reason: 'Not an agent account',
     });
   });
+
+  test('live stop.holdTokens: unknown holdings refuse, enough holdings stop, fewer pass', () => {
+    markAgentAccount('1C', [], NOW);
+    loadStrategy(
+      '1C',
+      { ...exampleStrategy('ABC'), rules: rules({ tokens: ['ABC'], stop: { holdTokens: 100 } }) },
+      'live',
+      undefined,
+      NOW,
+    );
+    const buy = { kind: 'buy' as const, token: 'ABC', usd: 1 };
+    expect(checkAgentAction('1C', buy, {}, NOW)).toMatchObject({ ok: false, rule: 'stop' });
+    expect(checkAgentAction('1C', buy, { holding: 100 }, NOW)).toMatchObject({ ok: false, rule: 'stop' });
+    expect(checkAgentAction('1C', buy, { holding: 99 }, NOW)).toEqual({ ok: true, paper: false });
+  });
 });
 
 describe('tickers', () => {
@@ -182,5 +202,55 @@ describe('tickers', () => {
     const id = 'a'.repeat(64) + '_0';
     expect(checkRules(rules(), { kind: 'buy', token: id, ticker: 'B0ASEX', usd: 1 }, st()).ok).toBe(true);
     expect(checkRules(rules(), { kind: 'buy', token: id, ticker: 'FAKE', usd: 1 }, st()).ok).toBe(false);
+  });
+});
+
+describe('strategy spend ledger (b-Aware: refusal floods must not reset strategy caps)', () => {
+  beforeEach(() => mem.clear());
+  const spend = (id: string, usd: number, at: number) =>
+    appendAgentLog(id, { at, action: 'buy', detail: `Bought for $${usd}`, usd });
+  const load = (id: string, at: number) =>
+    loadStrategy(
+      id,
+      {
+        ...exampleStrategy('ABC'),
+        rules: rules({ tokens: ['ABC'], maxPerTradeUsd: 5, maxPerDayUsd: 5, maxTotalUsd: 8 }),
+      },
+      'live',
+      undefined,
+      at,
+    );
+  const buy = (usd: number) => ({ kind: 'buy' as const, token: 'ABC', usd });
+
+  test('600 refusals (distinct and repeated) leave per-day and total limits holding', () => {
+    markAgentAccount('1L', [], NOW);
+    load('1L', NOW);
+    spend('1L', 4, NOW + 1);
+    for (let i = 0; i < 300; i++) checkAgentAction('1L', { kind: 'sell', token: `X${i}`, usd: 0 }, {}, NOW + 2 + i);
+    for (let i = 0; i < 300; i++) checkAgentAction('1L', { kind: 'sell', token: 'SAME', usd: 0 }, {}, NOW + 400 + i);
+    expect(getAgentLog('1L').length).toBeLessThanOrEqual(500);
+    expect(getAgentLog('1L')[0]).toMatchObject({ action: 'refused', repeat: 300 });
+    expect(checkAgentAction('1L', buy(2), {}, NOW + 800)).toMatchObject({ ok: false, rule: 'maxPerDayUsd' });
+    // Even with the log wiped entirely, the ledger still holds both limits.
+    mem.delete('bwallet.agentLog.1L');
+    expect(checkAgentAction('1L', buy(2), {}, NOW + 801)).toMatchObject({ ok: false, rule: 'maxPerDayUsd' });
+    const tomorrow = NOW + 86_400_000;
+    spend('1L', 4, tomorrow);
+    mem.delete('bwallet.agentLog.1L');
+    expect(checkAgentAction('1L', buy(1), {}, tomorrow + 1)).toMatchObject({ ok: false, rule: 'maxTotalUsd' });
+  });
+
+  test('reloading a strategy does NOT reset the ledger (b-Aware 315); unloading does', () => {
+    markAgentAccount('1R', [], NOW);
+    load('1R', NOW);
+    spend('1R', 5, NOW + 1);
+    mem.delete('bwallet.agentLog.1R');
+    expect(checkAgentAction('1R', buy(1), {}, NOW + 2)).toMatchObject({ ok: false, rule: 'maxPerDayUsd' });
+    const later = NOW + 86_400_000;
+    load('1R', later);
+    expect(checkAgentAction('1R', buy(5), {}, later + 1)).toMatchObject({ ok: false, rule: 'maxTotalUsd' });
+    unloadStrategy('1R', later + 2);
+    load('1R', later + 3);
+    expect(checkAgentAction('1R', buy(5), {}, later + 4)).toEqual({ ok: true, paper: false });
   });
 });

@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import { KeyDeriver, P2PKH, PrivateKey, ProtoWallet, Script, Transaction, Utils } from '@bsv/sdk';
 import pm from '../lib/paymail.js';
+import nameFee from '../lib/nameFee.js';
+import { aliasWrites } from './fixtures/aliasWrites.js';
 
 const ENV = { PAYMAIL_DOMAIN: 'pay.test' };
 
@@ -16,10 +18,6 @@ const memStore = () => {
       [...aliases.values()].find((r) => r.identity_key === k) ??
       null,
     countUncollected: async (a) => [...pays.values()].filter((p) => p.alias === a && p.status === 'received').length,
-    deleteAlias: async (a) => {
-      for (const [r, p] of pays) if (p.alias === a) pays.delete(r);
-      aliases.delete(a);
-    },
     appsStore: new Map(),
     getApps: async function (k) {
       return this.appsStore.get(k) ?? [];
@@ -34,13 +32,9 @@ const memStore = () => {
     listByKey: async (k) => [...aliases.values()].filter((r) => r.identity_key === k),
     getAliasByKeyKind: async (k, kind) =>
       [...aliases.values()].find((r) => r.identity_key === k && (r.kind ?? 'plain') === kind) ?? null,
+    // Test seeding only: the production store has no upsert on names (b-Aware #F-237).
     upsertAlias: async (r) => (aliases.set(r.alias, { ...r }), r),
-    renameAlias: async (from, to) => {
-      const r = aliases.get(from);
-      aliases.delete(from);
-      aliases.set(to, { ...r, alias: to });
-      for (const p of pays.values()) if (p.alias === from) p.alias = to;
-    },
+    ...aliasWrites(aliases, { pays }),
     forwards: new Map(),
     getForward: async function (a) {
       return this.forwards.get(a) ?? null;
@@ -63,8 +57,16 @@ const memStore = () => {
     deleteByKey: async (k) => {
       let a = 0;
       let p = 0;
-      for (const [key, r] of aliases) if (r.identity_key === k) (aliases.delete(key), a++);
-      for (const [ref, r] of pays) if (r.identity_key === k) (pays.delete(ref), p++);
+      for (const [key, r] of aliases)
+        if (r.identity_key === k) {
+          aliases.delete(key);
+          a++;
+        }
+      for (const [ref, r] of pays)
+        if (r.identity_key === k) {
+          pays.delete(ref);
+          p++;
+        }
       return { aliases: a, payments: p };
     },
   };
@@ -164,41 +166,41 @@ describe('register', () => {
     // A wallet with a plain name keeps it when it adds its verified X name.
     const w = user();
     expect((await h.register({}, await w.sign('register', { alias: 'wplain' })))[0]).toBe(200);
-    allowed.set('w-x.x', 'ticket-w');
+    allowed.set('w-xy.x', 'ticket-w');
     expect(
       (
         await h.register(
           {},
-          { ...(await w.sign('register', { alias: 'w-x.x' })), social: { ticket: 'ticket-w', secret: 's' } },
+          { ...(await w.sign('register', { alias: 'w-xy.x' })), social: { ticket: 'ticket-w', secret: 's' } },
         )
       )[0],
     ).toBe(200);
     expect(store.aliases.has('wplain')).toBe(true);
-    expect(store.aliases.get('w-x.x').kind).toBe('x');
+    expect(store.aliases.get('w-xy.x').kind).toBe('x');
     // Its owner can update the profile (e.g. publish a photo) without a fresh X sign-in; the name is kept.
     expect(
-      (await h.register({}, await w.sign('register', { alias: 'w-x.x', avatar: 'https://img.test/a.png' })))[0],
+      (await h.register({}, await w.sign('register', { alias: 'w-xy.x', avatar: 'https://img.test/a.png' })))[0],
     ).toBe(200);
-    expect(store.aliases.get('w-x.x').avatar).toBe('https://img.test/a.png');
+    expect(store.aliases.get('w-xy.x').avatar).toBe('https://img.test/a.png');
     // Nobody else can, without proof.
-    expect((await h.register({}, await v.sign('register', { alias: 'w-x.x' })))[0]).toBe(403);
+    expect((await h.register({}, await v.sign('register', { alias: 'w-xy.x' })))[0]).toBe(403);
     // The wallet already had a plain name it chose, so that stays its main name; the X name also receives.
     expect((await h.lookup({ key: w.identityKey }))[1].alias).toBe('wplain');
     // Market › Social: every kind of name, tagged with its kind.
     const people = (await h.social({ provider: 'all' }))[1].accounts;
-    expect(people.find((a) => a.alias === 'w-x.x')?.kind).toBe('x');
+    expect(people.find((a) => a.alias === 'w-xy.x')?.kind).toBe('x');
     expect(people.find((a) => a.alias === 'wplain')?.kind).toBe('plain');
     expect((await h.social({ provider: 'x' }))[1].accounts.every((a) => a.kind === 'x')).toBe(true);
     // Both names are listed, so neither receives invisibly.
     expect((await h.lookup({ key: w.identityKey }))[1].names).toEqual([
       { paymail: 'wplain@pay.test', kind: 'plain', main: true },
-      { paymail: 'w-x.x@pay.test', kind: 'x', main: false },
+      { paymail: 'w-xy.x@pay.test', kind: 'x', main: false },
     ]);
     // Users choose their handle (owner, 9 Oct 2026): a plain rename keeps the X name receiving.
     expect((await h.register({}, await w.sign('register', { alias: 'wother' })))[0]).toBe(200);
     expect(store.aliases.has('wother')).toBe(true);
     expect(store.aliases.has('wplain')).toBe(false);
-    expect(store.aliases.get('w-x.x').kind).toBe('x');
+    expect(store.aliases.get('w-xy.x').kind).toBe('x');
     // A wallet with only a verified X name can still choose a plain handle.
     const x = user();
     allowed.set('xonly.x', 'ticket-x');
@@ -213,8 +215,9 @@ describe('register', () => {
     expect((await h.register({}, await x.sign('register', { alias: 'chosen' })))[0]).toBe(200);
     expect((await h.lookup({ key: x.identityKey }))[1].alias).toBe('chosen');
     expect((await h.pki({ handle: 'xonly.x@pay.test' }))[1].pubkey).toBe(x.identityKey);
-    // New .gmail names are no longer issued (they published the address), even with a valid proof.
+    // Owner, 28 Oct 2026 (provable names): .gmail names are issued again, with a Google sign-in for that address.
     allowed.set('someone.gmail', 'ticket-g');
+    expect((await h.register({}, await v.sign('register', { alias: 'someone.gmail' })))[0]).toBe(403);
     expect(
       (
         await h.register(
@@ -222,7 +225,7 @@ describe('register', () => {
           { ...(await x.sign('register', { alias: 'someone.gmail' })), social: { ticket: 'ticket-g', secret: 's' } },
         )
       )[0],
-    ).toBe(403);
+    ).toBe(200);
     // Apps › Add app: signed save and load, https only.
     const apps = JSON.stringify([{ url: 'https://zanaadu.com', name: 'Zanaadu' }]);
     expect((await h.appsPut({}, await w.sign('apps-put', { apps })))[0]).toBe(200);
@@ -233,9 +236,9 @@ describe('register', () => {
       (await h.appsPut({}, await w.sign('apps-put', { apps: JSON.stringify([{ url: 'http://x.com' }]) })))[0],
     ).toBe(400);
     // Unlink: only the owner can, and the next name becomes main.
-    expect((await h.unlink({}, await v.sign('unlink', { alias: 'w-x.x' })))[0]).toBe(404);
-    expect((await h.unlink({}, await w.sign('unlink', { alias: 'w-x.x' })))[0]).toBe(200);
-    expect(store.aliases.has('w-x.x')).toBe(false);
+    expect((await h.unlink({}, await v.sign('unlink', { alias: 'w-xy.x' })))[0]).toBe(404);
+    expect((await h.unlink({}, await w.sign('unlink', { alias: 'w-xy.x' })))[0]).toBe(200);
+    expect(store.aliases.has('w-xy.x')).toBe(false);
     expect((await h.lookup({ key: w.identityKey }))[1].alias).toBe('wother');
     // Once taken, the same X name can't be registered to a second wallet.
     expect((await h.register({}, { ...(await v.sign('register', { alias: 'b0asex.x' })), social }))[0]).toBe(409);
@@ -489,6 +492,45 @@ describe('reserved names (owner, 9 Oct 2026)', () => {
   });
 });
 
+describe('identity providers and big platforms (owner, 28 Oct 2026)', () => {
+  const PROVIDERS =
+    'gmail google x twitter github gitlab bitbucket linkedin reddit facebook meta instagram threads tiktok youtube discord telegram whatsapp signal bluesky nostr apple icloud microsoft outlook hotmail live yahoo proton protonmail ebay paypal amazon stripe coinbase binance metamask phantom handcash twetch treechat relayx yours centbee simply-cash'.split(
+      ' ',
+    );
+  test('each provider name is refused plain and as a .x / .gmail social base', () => {
+    for (const n of PROVIDERS)
+      for (const a of [n, `${n}.x`, `${n}.gmail`]) expect([a, pm.validAlias(a)]).toEqual([a, 'That alias is reserved']);
+  });
+  test('look-alikes and ordinary social names still pass', () => {
+    for (const a of ['githubber', 'mylinkedin.x', 'alive', 'alice.gmail', 'b0ase.x'])
+      expect(pm.validAlias(a)).toBeNull();
+  });
+  test('b is held for The Bitcoin Corporation: refused for a random key, allowed for BCORP_KEY', async () => {
+    const bcorp = user();
+    const store = memStore();
+    const h = pm.makeHandlers({ store, env: ENV, reservedOwners: { ...pm.RESERVED_OWNERS, b: bcorp.identityKey } });
+    expect(pm.RESERVED_OWNERS.b).toBe(pm.RESERVED_OWNERS.bcorp);
+    const other = user();
+    expect((await h.available({ alias: 'b', key: other.identityKey }))[1].reason).toBe('reserved');
+    expect((await h.register({}, await other.sign('register', { alias: 'b' })))[1].error).toBe(
+      'That alias is reserved',
+    );
+    expect((await h.available({ alias: 'b', key: bcorp.identityKey }))[1].available).toBe(true);
+    const [s] = await h.register({}, await bcorp.sign('register', { alias: 'b' }));
+    expect(s).toBe(200);
+    expect(store.aliases.get('b').identity_key).toBe(bcorp.identityKey);
+  });
+  test('existing records are untouched: a name already held keeps resolving', async () => {
+    const store = memStore();
+    const h = pm.makeHandlers({ store, env: ENV });
+    const u = user();
+    store.aliases.set('github', { alias: 'github', identity_key: u.identityKey, created_at: new Date().toISOString() });
+    const [s, r] = await h.pki({ handle: 'github@pay.test' });
+    expect(s).toBe(200);
+    expect(r.pubkey).toBe(u.identityKey);
+  });
+});
+
 describe("everything after a dot is the system's", () => {
   test('people can never claim .agent, .bot or any other dotted name', () => {
     for (const a of [
@@ -514,17 +556,18 @@ describe("everything after a dot is the system's", () => {
 });
 
 describe('renamed handles keep receiving', () => {
-  test('an old name answers as the new one via bit-sign', async () => {
+  test('a bit-sign handle on the same account is NOT served as another name (boase@ -> b0asex@, 28 Oct 2026)', async () => {
     const store = memStore();
     const h0 = pm.makeHandlers({ store, env: ENV });
     const u = user();
     expect((await h0.register({}, await u.sign('register', { alias: 'newname' })))[0]).toBe(200);
+    // Even if a caller still passes the old bit-sign lookup, it is never consulted.
     const h = pm.makeHandlers({ store, env: ENV, renamed: async (a) => (a === 'oldname' ? 'newname' : null) });
-    const [s, r] = await h.pki({ handle: 'oldname@pay.test' });
+    for (const fn of ['pki', 'profile', 'p2pDestination', 'ord'])
+      expect((await h[fn]({ handle: 'oldname@pay.test' }, { satoshis: 1000 }))[0]).toBe(404);
+    const [s, r] = await h.pki({ handle: 'newname@pay.test' });
     expect(s).toBe(200);
-    expect(r.pubkey).toBe(u.identityKey);
-    expect(r.handle).toBe('newname@pay.test');
-    expect((await h.pki({ handle: 'nobody@pay.test' }))[0]).toBe(404);
+    expect(r.forward).toBeUndefined();
   });
 
   test('a wallet rename forwards the old name for 90 days, then releases it', async () => {
@@ -573,6 +616,9 @@ describe('renamed handles keep receiving', () => {
     const [s, r] = await h.pki({ handle: 'extraname@pay.test' });
     expect(s).toBe(200);
     expect(r.pubkey).toBe(u.identityKey);
+    // Said out loud, never a silent swap: the wallet shows "extraname@ forwards to mainname@".
+    expect(r.handle).toBe('mainname@pay.test');
+    expect(r.forward).toEqual({ from: 'extraname@pay.test', to: 'mainname@pay.test', expiresAt: null });
     // A forward whose key doesn't own the target is ignored.
     await store.putForward({
       from_alias: 'spoof',
@@ -670,86 +716,821 @@ describe('name limits', () => {
     expect(await store.getForward('gone')).toBeNull();
   });
 
-  test('a .gmail-only wallet that picks a name: the .gmail name becomes a 90-day forward', async () => {
+  test('a .gmail-only wallet that picks a plain name keeps its .gmail name (owner, 28 Oct 2026)', async () => {
     const store = antiStore();
     const h = pm.makeHandlers({ store, env: ENV });
     const u = user();
     await store.upsertAlias({ kind: 'gmail', alias: 'someone.gmail', identity_key: u.identityKey });
     expect((await h.lookup({ key: u.identityKey }))[1].alias).toBe('someone.gmail');
     expect((await h.register({}, await u.sign('register', { alias: 'someone' })))[0]).toBe(200);
-    expect(store.aliases.has('someone.gmail')).toBe(false);
-    const fw = await store.getForward('someone.gmail');
-    expect(fw.to_alias).toBe('someone');
-    expect(Date.parse(fw.expires_at) - Date.now()).toBeGreaterThan(89 * DAY);
+    expect(store.aliases.has('someone.gmail')).toBe(true);
     expect((await h.pki({ handle: 'someone.gmail@pay.test' }))[1].pubkey).toBe(u.identityKey);
     expect(store.events[0].kind).toBe('claim');
   });
 });
 
-describe('1 cent name fee', () => {
+describe('name pricing (owner, 27 Oct 2026): by length, 5+ free, 4 $10, 3 $100, 1-2 $1000', () => {
   const FEE_ADDR = PrivateKey.fromRandom().toAddress();
-  const FENV = { ...ENV, BWALLET_NAME_FEE_ADDRESS: FEE_ADDR };
-  const RATE = 50; // $50/BSV → 1¢ = 20,000 sats
-  const payTx = (sats, to = FEE_ADDR) => {
+  const FENV = { ...ENV, BWALLET_NAME_FEE_ADDRESS: FEE_ADDR, PAYMAIL_ADMIN_SECRET: 'test-admin-secret-0123456789' };
+  const RATE = 50; // $50/BSV → $10 = 20,000,000 sats
+  // A fee payment committing to [identity key, alias] (OP_RETURN), as the app builds it. `for` = null leaves it out.
+  const payTx = (sats, to = FEE_ADDR, forWho = null) => {
     const tx = new Transaction();
     tx.addOutput({ lockingScript: new P2PKH().lock(to), satoshis: sats });
+    if (forWho) tx.addOutput({ lockingScript: Script.fromHex(nameFee.feeCommitHex(...forWho)), satoshis: 1 });
     return tx;
   };
   const mockChain = (txs) => ({
     tx: async (id) => txs.find((t) => t.id('hex') === id) ?? null,
     bsvUsd: async () => RATE,
   });
+  const priceStore = () => {
+    const s = antiStore();
+    s.receipts = [];
+    s.useFeeTx = async (r) => (s.fees.has(r.txid) ? false : (s.fees.add(r.txid), s.receipts.push(r), true));
+    s.insertExtraAlias = async (r) => {
+      if (s.aliases.has(r.alias)) throw new Error('supabase 409');
+      const row = { ...r, kind: 'plain', is_primary: false };
+      s.aliases.set(r.alias, row);
+      return row;
+    };
+    s.listNameFees = async () => s.receipts.map((r) => ({ ...r, created_at: '2026-10-27T00:00:00.000Z' }));
+    return s;
+  };
 
-  test('config: off without the env var, on with it', async () => {
-    expect((await pm.makeHandlers({ store: memStore(), env: ENV }).config())[1].nameFee).toBeNull();
-    expect((await pm.makeHandlers({ store: memStore(), env: FENV }).config())[1].nameFee).toEqual({
-      address: FEE_ADDR,
-      usd: 0.01,
+  test('fee math: tiers by length; sats at the rate; social names free', () => {
+    expect(['alice', 'abcd', 'abc', 'ab', 'a', 'me.x'].map(nameFee.namePriceUsd)).toEqual([0, 10, 100, 1000, 1000, 0]);
+    expect(nameFee.requiredSats(RATE, 10)).toBe(20_000_000);
+    expect(nameFee.requiredSats(RATE, 100)).toBe(200_000_000);
+    expect(nameFee.requiredSats(RATE)).toBe(20_000);
+    expect(nameFee.usdLabel(10)).toBe('$10');
+    expect(nameFee.usdLabel(0.01)).toBe('1¢');
+  });
+
+  test('config: nameFee null; namePrices with the address and tiers when the fee is on', async () => {
+    expect((await pm.makeHandlers({ store: memStore(), env: ENV }).config())[1]).toMatchObject({
+      nameFee: null,
+      namePrices: null,
+    });
+    expect((await pm.makeHandlers({ store: memStore(), env: FENV }).config())[1]).toMatchObject({
+      nameFee: null,
+      namePrices: { address: FEE_ADDR, tiers: { 1: 1000, 2: 1000, 3: 100, 4: 10 } },
     });
   });
 
-  test('no fee configured: claims work as before', async () => {
-    const h = pm.makeHandlers({ store: antiStore(), env: ENV, feeChain: mockChain([]) });
-    expect((await h.register({}, await user().sign('register', { alias: 'freebie' })))[0]).toBe(200);
+  test('5+ character names are free, first, extra and renamed, any number per key', async () => {
+    const store = priceStore();
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([]) });
+    const u = user();
+    expect((await h.register({}, await u.sign('register', { alias: 'freeone' })))[0]).toBe(200);
+    expect((await h['names-add']({}, await u.sign('names-add', { alias: 'freetwo' })))[0]).toBe(200);
+    expect((await h['names-add']({}, await u.sign('names-add', { alias: 'freethree' })))[0]).toBe(200);
+    expect(store.receipts).toEqual([]);
   });
 
-  test('needs a paying txid, allows 20% slippage, refuses reuse and underpayment', async () => {
-    const good = payTx(16_500); // ≥ 80% of 20,000
-    const low = payTx(15_000);
-    const wrong = payTx(30_000, PrivateKey.fromRandom().toAddress());
-    const store = antiStore();
-    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([good, low, wrong]) });
-    const [s0, r0] = await h.register({}, await user().sign('register', { alias: 'paid' }));
-    expect(s0).toBe(402);
-    expect(r0.nameFee.address).toBe(FEE_ADDR);
-    expect((await h.register({}, await user().sign('register', { alias: 'paid', feeTxid: low.id('hex') })))[0]).toBe(
-      402,
-    );
-    expect((await h.register({}, await user().sign('register', { alias: 'paid', feeTxid: wrong.id('hex') })))[0]).toBe(
-      402,
-    );
+  test('a 4-character name needs $10: refuses none, underpaid, wrong address and reuse; writes a receipt', async () => {
     const u = user();
-    const [s1, r1] = await h.register({}, await u.sign('register', { alias: 'paid', feeTxid: good.id('hex') }));
-    expect(s1).toBe(200);
-    expect(r1.feeTxid).toBe(good.id('hex'));
-    expect((await h.register({}, await user().sign('register', { alias: 'paid2', feeTxid: good.id('hex') })))[0]).toBe(
-      409,
+    const good = payTx(16_000_000, FEE_ADDR, [u.identityKey, 'abcd']); // ≥ 80% of 20,000,000
+    const low = payTx(15_000_000, FEE_ADDR, [u.identityKey, 'abcd']);
+    const wrong = payTx(30_000_000, PrivateKey.fromRandom().toAddress(), [u.identityKey, 'abcd']);
+    const store = priceStore();
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([good, low, wrong]) });
+    const [s0, r0] = await h.register({}, await u.sign('register', { alias: 'abcd' }));
+    expect(s0).toBe(402);
+    expect(r0.namePrice).toEqual({ address: FEE_ADDR, usd: 10 });
+    for (const t of [low, wrong])
+      expect((await h.register({}, await u.sign('register', { alias: 'abcd', feeTxid: t.id('hex') })))[0]).toBe(402);
+    expect(store.aliases.has('abcd')).toBe(false);
+    expect((await h.register({}, await u.sign('register', { alias: 'abcd', feeTxid: good.id('hex') })))[0]).toBe(200);
+    expect(store.receipts).toEqual([
+      {
+        txid: good.id('hex'),
+        identity_key: u.identityKey,
+        alias: 'abcd',
+        satoshis: 16_000_000,
+        usd: 10,
+        rate: RATE,
+        kind: 'claim',
+      },
+    ]);
+    // The same payment can't pay for another 4-character extra name (it was made for abcd).
+    expect((await h['names-add']({}, await u.sign('names-add', { alias: 'wxyz', feeTxid: good.id('hex') })))[0]).toBe(
+      402,
     );
-    // Updating your own name's profile pays nothing.
-    expect((await h.register({}, await u.sign('register', { alias: 'paid', name: 'P' })))[0]).toBe(200);
+    // Nor, re-used for the same name, a second time.
+    expect(
+      (await h['names-add']({}, await u.sign('names-add', { alias: 'abcd', feeTxid: good.id('hex') })))[0],
+    ).not.toBe(200);
+  });
+
+  test('3 characters need $100 and 2 need $1000 (a $10 payment is not enough)', async () => {
+    const u = user();
+    const ten = payTx(20_000_000, FEE_ADDR, [u.identityKey, 'xyz']);
+    const hundred = payTx(200_000_000, FEE_ADDR, [u.identityKey, 'xyz']);
+    const thousand = payTx(2_000_000_000, FEE_ADDR, [u.identityKey, 'qz']);
+    const store = priceStore();
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([ten, hundred, thousand]) });
+    await h.register({}, await u.sign('register', { alias: 'mainname' }));
+    expect((await h['names-add']({}, await u.sign('names-add', { alias: 'xyz', feeTxid: ten.id('hex') })))[0]).toBe(
+      402,
+    );
+    expect((await h['names-add']({}, await u.sign('names-add', { alias: 'xyz', feeTxid: hundred.id('hex') })))[0]).toBe(
+      200,
+    );
+    // Two-character names are now kept for bCorp and staff (owner, 28 Oct 2026): not for sale at any price.
+    expect((await h['names-add']({}, await u.sign('names-add', { alias: 'qz', feeTxid: thousand.id('hex') })))[0]).toBe(
+      400,
+    );
+    expect(store.receipts.map((r) => [r.alias, r.usd, r.kind])).toEqual([['xyz', 100, 'extra']]);
+  });
+
+  test('reserved and bCorp-held names are never sellable, even with a big valid payment', async () => {
+    const big = payTx(2_000_000_000);
+    const store = priceStore();
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([big]) });
+    const u = user();
+    await h.register({}, await u.sign('register', { alias: 'buyer' }));
+    for (const alias of ['money', 'ai', 'gold', 'bwalletx', 'bcorp', 'admin']) {
+      expect((await h['names-add']({}, await u.sign('names-add', { alias, feeTxid: big.id('hex') })))[0]).toBe(400);
+      expect((await h.register({}, await user().sign('register', { alias, feeTxid: big.id('hex') })))[0]).toBe(400);
+    }
+    expect(store.receipts).toEqual([]);
+  });
+
+  test('available reports status + priceUsd: free / $10 / $100 / $1000 / taken / reserved / held', async () => {
+    const store = priceStore();
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([]) });
+    const u = user();
+    const st = async (alias, key) => {
+      const r = (await h.available({ alias, ...(key ? { key } : {}) }))[1];
+      return [r.status, r.priceUsd];
+    };
+    expect(await st('newname')).toEqual(['free', 0]);
+    expect(await st('abcd')).toEqual(['priced', 10]);
+    expect(await st('abc')).toEqual(['priced', 100]);
+    expect(await st('qz')).toEqual(['reserved', null]); // two characters: kept for bCorp (28 Oct 2026)
+    await h.register({}, await u.sign('register', { alias: 'owned' }));
+    expect(await st('owned')).toEqual(['taken', null]);
+    expect(await st('owned', u.identityKey)).toEqual(['mine', 0]);
+    expect(await st('admin')).toEqual(['reserved', null]);
+    expect(await st('money')).toEqual(['held', null]);
+    expect(await st('-bad')).toEqual(['invalid', null]);
+    // Fee off: everything available is free.
+    expect((await pm.makeHandlers({ store, env: ENV }).available({ alias: 'abc' }))[1].priceUsd).toBe(0);
+  });
+
+  test('CSV export: needs the admin secret, lists receipts with documented columns', async () => {
+    const u = user();
+    const good = payTx(20_000_000, FEE_ADDR, [u.identityKey, 'csvb']);
+    const store = priceStore();
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([good]) });
+    await h.register({}, await u.sign('register', { alias: 'csvb', feeTxid: good.id('hex') }));
+    expect((await h['name-fees-export']({}, {}, {}))[0]).toBe(401);
+    expect((await h['name-fees-export']({}, {}, { adminSecret: 'wrong' }))[0]).toBe(401);
+    const noSecret = pm.makeHandlers({ store, env: { ...FENV, PAYMAIL_ADMIN_SECRET: '' } });
+    expect((await noSecret['name-fees-export']({}, {}, { adminSecret: '' }))[0]).toBe(401);
+    const [s, csv, headers] = await h['name-fees-export']({}, {}, { adminSecret: FENV.PAYMAIL_ADMIN_SECRET });
+    expect(s).toBe(200);
+    expect(headers['Content-Type']).toMatch(/text\/csv/);
+    const lines = csv.trim().split('\n');
+    expect(lines[0]).toBe('created_at,txid,alias,identity_key,kind,usd,satoshis,rate_usd_per_bsv');
+    expect(lines[1]).toBe(`2026-10-27T00:00:00.000Z,${good.id('hex')},csvb,${u.identityKey},claim,10,20000000,${RATE}`);
+    expect(pm.nameFeesCsv([{ alias: '=cmd,1' }]).split('\n')[1]).toBe(`,,"'=cmd,1",,,,,`);
   });
 
   test('a tx the indexers have not seen is accepted from the app once our broadcast takes it', async () => {
-    const tx = payTx(20_000);
+    const u = user();
+    const tx = payTx(20_000_000, FEE_ADDR, [u.identityKey, 'frsh']);
     const sent = [];
     const h = pm.makeHandlers({
-      store: antiStore(),
+      store: priceStore(),
       env: FENV,
       feeChain: mockChain([]),
       broadcast: async (t) => void sent.push(t.id('hex')),
     });
-    const body = { ...(await user().sign('register', { alias: 'fresh', feeTxid: tx.id('hex') })), feeTx: tx.toHex() };
+    const body = { ...(await u.sign('register', { alias: 'frsh', feeTxid: tx.id('hex') })), feeTx: tx.toHex() };
     expect((await h.register({}, body))[0]).toBe(200);
     expect(sent).toEqual([tx.id('hex')]);
+  });
+
+  // b-Aware 27 Oct 2026 (hilmiadi677, F-165): the fee txid was a bearer receipt.
+  test('F-165: a fee tx seen on chain cannot be used by another key or for another name', async () => {
+    const victim = user();
+    const thief = user();
+    const paid = payTx(20_000_000, FEE_ADDR, [victim.identityKey, 'abcd']);
+    const store = priceStore();
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([paid]) });
+    // The thief races the victim with the victim's txid, for the same name and for another one.
+    expect((await h.register({}, await thief.sign('register', { alias: 'abcd', feeTxid: paid.id('hex') })))[0]).toBe(
+      402,
+    );
+    expect((await h.register({}, await thief.sign('register', { alias: 'wxyz', feeTxid: paid.id('hex') })))[0]).toBe(
+      402,
+    );
+    expect(store.receipts).toEqual([]);
+    // The victim still gets the name the payment was made for.
+    expect((await h.register({}, await victim.sign('register', { alias: 'abcd', feeTxid: paid.id('hex') })))[0]).toBe(
+      200,
+    );
+  });
+
+  test('F-165: a fee tx with no claimant commitment is refused', async () => {
+    const u = user();
+    const bare = payTx(20_000_000);
+    const h = pm.makeHandlers({ store: priceStore(), env: FENV, feeChain: mockChain([bare]) });
+    expect((await h.register({}, await u.sign('register', { alias: 'abcd', feeTxid: bare.id('hex') })))[0]).toBe(402);
+  });
+
+  test('#F-237: a paid claim that loses the race gets 409, keeps no name and its payment is not consumed', async () => {
+    const victim = user();
+    const late = user();
+    const latePay = payTx(16_000_000, FEE_ADDR, [late.identityKey, 'abcd']);
+    const victimPay = payTx(16_000_000, FEE_ADDR, [victim.identityKey, 'abcd']);
+    const store = priceStore();
+    store.releaseFeeTx = async (r) => {
+      store.fees.delete(r.txid);
+      store.receipts = store.receipts.filter((x) => x.txid !== r.txid);
+    };
+    // The late claimant's request has read "abcd" as free and recorded its fee; the victim's INSERT lands first.
+    const insert = store.insertAlias;
+    store.insertAlias = async (row) => {
+      if (row.identity_key === late.identityKey)
+        await insert({ kind: 'plain', alias: 'abcd', identity_key: victim.identityKey });
+      return insert(row);
+    };
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([latePay, victimPay]) });
+    const [s, r] = await h.register({}, await late.sign('register', { alias: 'abcd', feeTxid: latePay.id('hex') }));
+    expect(s).toBe(409);
+    expect(r.error).toMatch(/^That name was just taken/);
+    expect(r.feeTxid).toBe(latePay.id('hex'));
+    expect(r.feeUnused).toBe(true);
+    expect(store.aliases.get('abcd').identity_key).toBe(victim.identityKey);
+    // Not consumed: no receipt, the txid is free again, no claim event counted against the wallet.
+    expect(store.receipts).toEqual([]);
+    expect(store.fees.has(latePay.id('hex'))).toBe(false);
+    expect(store.events).toEqual([]);
+  });
+
+  test('#F-237 review: a paid claim whose name write throws puts the payment back', async () => {
+    const u = user();
+    const pay = payTx(16_000_000, FEE_ADDR, [u.identityKey, 'abcd']);
+    const store = priceStore();
+    store.releaseFeeTx = async (r) => {
+      store.fees.delete(r.txid);
+      store.receipts = store.receipts.filter((x) => x.txid !== r.txid);
+    };
+    store.insertAlias = async () => {
+      throw new Error('supabase 500');
+    };
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([pay]) });
+    await expect(h.register({}, await u.sign('register', { alias: 'abcd', feeTxid: pay.id('hex') }))).rejects.toThrow(
+      'supabase 500',
+    );
+    expect(store.receipts).toEqual([]);
+    expect(store.fees.has(pay.id('hex'))).toBe(false);
+    expect(store.aliases.has('abcd')).toBe(false);
+  });
+
+  test('#F-237 re-review L1: an error AFTER the paid name was written keeps the fee (it paid for the name)', async () => {
+    const u = user();
+    const pay = payTx(16_000_000, FEE_ADDR, [u.identityKey, 'abcd']);
+    const store = priceStore();
+    store.releaseFeeTx = async (r) => {
+      store.fees.delete(r.txid);
+      store.receipts = store.receipts.filter((x) => x.txid !== r.txid);
+    };
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([pay]) });
+    expect((await h.register({}, await u.sign('register', { alias: 'oldname' })))[0]).toBe(200);
+    // The rename commits; the profile write after it fails.
+    store.updateOwnAlias = async () => {
+      throw new Error('supabase 500');
+    };
+    await expect(h.register({}, await u.sign('register', { alias: 'abcd', feeTxid: pay.id('hex') }))).rejects.toThrow(
+      'supabase 500',
+    );
+    expect(store.aliases.get('abcd').identity_key).toBe(u.identityKey);
+    expect(store.receipts.map((r) => r.txid)).toEqual([pay.id('hex')]);
+    expect(store.fees.has(pay.id('hex'))).toBe(true);
+  });
+
+  test('#F-237 re-review L1: names-add keeps the fee once the row is in; puts it back when nothing was written', async () => {
+    const u = user();
+    const pay = payTx(16_000_000, FEE_ADDR, [u.identityKey, 'wxyz']);
+    const store = priceStore();
+    store.releaseFeeTx = async (r) => {
+      store.fees.delete(r.txid);
+      store.receipts = store.receipts.filter((x) => x.txid !== r.txid);
+    };
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([pay]) });
+    expect((await h.register({}, await u.sign('register', { alias: 'mainname' })))[0]).toBe(200);
+    // Nothing written (the insert answered no row): 500 and the payment is not consumed.
+    const insert = store.insertExtraAlias;
+    store.insertExtraAlias = async () => null;
+    expect((await h['names-add']({}, await u.sign('names-add', { alias: 'wxyz', feeTxid: pay.id('hex') })))[0]).toBe(
+      500,
+    );
+    expect(store.receipts).toEqual([]);
+    // Written, then a later step fails: the fee stays with the name.
+    store.insertExtraAlias = insert;
+    store.recordNameEvent = async () => {
+      throw new Error('supabase 500');
+    };
+    await expect(
+      h['names-add']({}, await u.sign('names-add', { alias: 'wxyz', feeTxid: pay.id('hex') }, Date.now() + 1)),
+    ).rejects.toThrow('supabase 500');
+    expect(store.aliases.get('wxyz').identity_key).toBe(u.identityKey);
+    expect(store.receipts.map((r) => r.txid)).toEqual([pay.id('hex')]);
+  });
+
+  test('#F-237: a paid rename into a name just taken gets 409; the old name, its forward state and the fee are untouched', async () => {
+    const u = user();
+    const other = user();
+    const pay = payTx(16_000_000, FEE_ADDR, [u.identityKey, 'abcd']);
+    const store = priceStore();
+    store.releaseFeeTx = async (r) => {
+      store.fees.delete(r.txid);
+      store.receipts = store.receipts.filter((x) => x.txid !== r.txid);
+    };
+    const h = pm.makeHandlers({ store, env: FENV, feeChain: mockChain([pay]) });
+    expect((await h.register({}, await u.sign('register', { alias: 'oldname' })))[0]).toBe(200);
+    store.events.length = 0;
+    const rename = store.renameAlias;
+    store.renameAlias = async (from, to, key) => {
+      await store.insertAlias({ kind: 'plain', alias: 'abcd', identity_key: other.identityKey });
+      return rename(from, to, key);
+    };
+    const [s, r] = await h.register({}, await u.sign('register', { alias: 'abcd', feeTxid: pay.id('hex') }));
+    expect(s).toBe(409);
+    expect(r.error).toMatch(/^That name was just taken/);
+    expect(store.aliases.get('oldname').identity_key).toBe(u.identityKey);
+    expect(store.aliases.get('abcd').identity_key).toBe(other.identityKey);
+    expect(await store.getForward('oldname')).toBeNull(); // the forward written before the rename is undone
+    expect(store.receipts).toEqual([]);
+    expect(store.events).toEqual([]);
+  });
+});
+
+describe('#F-237: no window in renames, and owner updates are filtered by key', () => {
+  test('while a rename is in flight the old name is never claimable (forward first, then rename)', async () => {
+    const store = memStore();
+    const h = pm.makeHandlers({ store, env: ENV });
+    const owner = user();
+    const attacker = user();
+    expect((await h.register({}, await owner.sign('register', { alias: 'oldname' })))[0]).toBe(200);
+    const order = [];
+    const holdForward = store.holdForward;
+    store.holdForward = async function (r) {
+      order.push(`forward:${r.from_alias}`);
+      return holdForward.call(this, r);
+    };
+    // Pause the owner's rename right after the row moved, and let the attacker try the old name in that moment.
+    const rename = store.renameAlias;
+    let attempt;
+    store.renameAlias = async (from, to, key) => {
+      order.push(`rename:${from}`);
+      const out = await rename(from, to, key);
+      attempt = await h.register({}, await attacker.sign('register', { alias: 'oldname' }));
+      return out;
+    };
+    expect((await h.register({}, await owner.sign('register', { alias: 'newname' })))[0]).toBe(200);
+    expect(order).toEqual(['forward:oldname', 'rename:oldname']);
+    expect(attempt[0]).toBe(409);
+    expect(store.aliases.has('oldname')).toBe(false);
+    // The old name still pays the owner (via the forward).
+    const [, pki] = await h.pki({ handle: 'oldname@pay.test' });
+    expect(pki.pubkey).toBe(owner.identityKey);
+    expect(pki.forward).toBeTruthy();
+  });
+
+  test("an owner's profile update is a PATCH by alias AND key: a name that moved meanwhile is not taken back", async () => {
+    const store = memStore();
+    const h = pm.makeHandlers({ store, env: ENV });
+    const a = user();
+    const b = user();
+    expect((await h.register({}, await a.sign('register', { alias: 'movingname', name: 'Alice' })))[0]).toBe(200);
+    // Between the request's read (it still belongs to A) and its write, the name is handed over to B.
+    const update = store.updateOwnAlias;
+    store.updateOwnAlias = async (alias, key, patch) => {
+      store.aliases.get(alias).identity_key = b.identityKey;
+      return update(alias, key, patch);
+    };
+    const [s, r] = await h.register({}, await a.sign('register', { alias: 'movingname', name: 'Mallory' }));
+    expect(s).toBe(409);
+    expect(r.error).toBe('That name is no longer on this wallet');
+    expect(store.aliases.get('movingname').identity_key).toBe(b.identityKey);
+    expect(store.aliases.get('movingname').display_name).toBe('Alice');
+  });
+
+  test('an own profile update still works and never touches identity_key', async () => {
+    const store = memStore();
+    const h = pm.makeHandlers({ store, env: ENV });
+    const a = user();
+    expect((await h.register({}, await a.sign('register', { alias: 'mine1' })))[0]).toBe(200);
+    const seen = [];
+    const update = store.updateOwnAlias;
+    store.updateOwnAlias = async (alias, key, patch) => (seen.push([alias, key, patch]), update(alias, key, patch));
+    expect((await h.register({}, await a.sign('register', { alias: 'mine1', name: 'New Name' })))[0]).toBe(200);
+    expect(seen.length).toBe(1);
+    expect(seen[0][1]).toBe(a.identityKey);
+    expect(seen[0][2]).not.toHaveProperty('identity_key');
+    expect(store.aliases.get('mine1').display_name).toBe('New Name');
+  });
+});
+
+describe('b_feedback 67: destinations the payer can check', () => {
+  test('each P2P output carries the derivation that re-derives its script from the identity key', async () => {
+    const store = memStore();
+    const h = pm.makeHandlers({ store, env: ENV });
+    const u = user();
+    await h.register({}, await u.sign('register', { alias: 'dora' }));
+    const [s, dest] = await h.p2pDestination({ handle: 'dora@pay.test' }, { satoshis: 500 });
+    expect(s).toBe(200);
+    const o = dest.outputs[0];
+    expect(typeof o.derivationPrefix).toBe('string');
+    expect(typeof o.derivationSuffix).toBe('string');
+    expect(o.senderIdentityKey).toBe(new PrivateKey(1).toPublicKey().toString());
+    const pub = new KeyDeriver(new PrivateKey(1)).derivePublicKey(
+      [2, '3241645161d8'],
+      `${o.derivationPrefix} ${o.derivationSuffix}`,
+      u.identityKey,
+      false,
+    );
+    expect(o.script).toBe(new P2PKH().lock(pub.toAddress()).toHex());
+  });
+
+  test('ord answers carry the owner-signed proof; a bad proof is refused', async () => {
+    const store = memStore();
+    store.setOrdProof = async (alias, key, proof) => {
+      const r = store.aliases.get(alias);
+      if (r && r.identity_key === key) r.ord_proof = proof;
+    };
+    const h = pm.makeHandlers({ store, env: ENV });
+    const u = user();
+    const ord = PrivateKey.fromRandom().toAddress();
+    const proof = await u.sign('ord', { ordAddress: ord });
+    const body = await u.sign('register', { alias: 'eve', ordAddress: ord });
+    const bad = {
+      timestamp: String(proof.timestamp),
+      signature: (await user().sign('ord', { ordAddress: ord })).signature,
+    };
+    expect((await h.register({}, { ...body, ordProof: bad }))[0]).toBe(400);
+    const good = { timestamp: String(proof.timestamp), signature: proof.signature };
+    // A signed request is used once (N3-6): the retry is signed afresh, as the wallet does.
+    const again = await u.sign('register', { alias: 'eve', ordAddress: ord, nonce: '0'.repeat(32) });
+    expect((await h.register({}, { ...again, ordProof: good }))[0]).toBe(200);
+    const [, r] = await h.ord({ handle: 'eve@pay.test' });
+    expect(r.address).toBe(ord);
+    expect(r.ordProof).toEqual(good);
+    // The address changed without a new proof: the old proof is not served for it.
+    store.aliases.get('eve').ord_address = PrivateKey.fromRandom().toAddress();
+    expect((await h.ord({ handle: 'eve@pay.test' }))[1].ordProof).toBeUndefined();
+  });
+});
+
+describe('reserved alias held for a designated key', () => {
+  const setup = () => {
+    const owner = user();
+    const store = memStore();
+    const h = pm.makeHandlers({ store, env: ENV, reservedOwners: { bwalletx: owner.identityKey } });
+    return { owner, store, h };
+  };
+  test('the real allowlist maps bwalletx, bcorp and touman to their keys', () => {
+    expect(pm.RESERVED_OWNERS).toEqual({
+      bwalletx: '029c1abd9470d485719c512c0d704e6ccf6c1533461eb5884a5d09a6dc3dca55b7',
+      bcorp: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      b: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      terrornode: '030dd811f969987f2f6ec023535cb8839c496fccf4feb7799293ec13ff09d263b7',
+      bitchat: '030dd811f969987f2f6ec023535cb8839c496fccf4feb7799293ec13ff09d263b7',
+      bitchatx: '030dd811f969987f2f6ec023535cb8839c496fccf4feb7799293ec13ff09d263b7',
+      money: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      cash: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      gold: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      news: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      shop: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      store: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      market: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      exchange: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      token: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      tokens: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      ai: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      crypto: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      nft: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      dex: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      bsvex: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      blog: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      features: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      hodlmyb: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      og: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      bads: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      releases: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      support: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      ops: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      bugs: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      partners: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      kintsugi: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      agents: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      swarm: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      ideas: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      touman: '030f8d4f47ae853abf8adc939520d360213193709fc846989a436add16d0b946e7',
+    });
+  });
+  test('availability shows Reserved for everyone else, and for no key at all', async () => {
+    const { h } = setup();
+    const other = user();
+    for (const key of [undefined, other.identityKey]) {
+      const [s, r] = await h.available({ alias: 'bwalletx', key });
+      expect(s).toBe(200);
+      expect(r.available).toBe(false);
+      expect(r.reason).toBe('reserved');
+      expect(r.message).toContain('kept for the bWalletX team');
+    }
+    expect((await h.available({ alias: 'admin', key: other.identityKey }))[1].reason).toBe('reserved');
+    expect((await h.available({ alias: 'freename', key: other.identityKey }))[1].available).toBe(true);
+    expect((await h.available({ alias: 'a.b', key: other.identityKey }))[1].reason).toBe('invalid');
+  });
+  test('availability is open for the designated key', async () => {
+    const { h, owner } = setup();
+    expect((await h.available({ alias: 'bwalletx', key: owner.identityKey }))[1]).toMatchObject({
+      alias: 'bwalletx',
+      available: true,
+      reason: null,
+    });
+  });
+  test('the designated key claims it with a valid signature; others are refused', async () => {
+    const { h, owner, store } = setup();
+    const other = user();
+    expect((await h.register({}, await other.sign('register', { alias: 'bwalletx' })))[1].error).toBe(
+      'That alias is reserved',
+    );
+    const [s, r] = await h.register({}, await owner.sign('register', { alias: 'bwalletx' }));
+    expect(s).toBe(200);
+    expect(r.paymail).toBe('bwalletx@pay.test');
+    expect(store.aliases.get('bwalletx').identity_key).toBe(owner.identityKey);
+    expect((await h.available({ alias: 'bwalletx', key: owner.identityKey }))[1].reason).toBe('mine');
+    expect((await h.available({ alias: 'bwalletx', key: other.identityKey }))[1].reason).toBe('reserved');
+  });
+  test('a forged signature for the designated key fails', async () => {
+    const { h, owner, store } = setup();
+    const forger = user();
+    const body = await forger.sign('register', { alias: 'bwalletx' });
+    const [s, r] = await h.register({}, { ...body, identityKey: owner.identityKey });
+    expect(s).toBe(401);
+    expect(r.error).toBe('Bad signature');
+    expect(store.aliases.has('bwalletx')).toBe(false);
+  });
+  test('the social form bwalletx.x stays reserved even for the designated key', async () => {
+    const { h, owner } = setup();
+    expect((await h.register({}, await owner.sign('register', { alias: 'bwalletx.x' })))[0]).toBe(400);
+  });
+});
+
+describe('signed requests are used once (b-Aware 26 Oct 2026, N3-6)', () => {
+  test('the same signed request is refused the second time; a fresh nonce is accepted', async () => {
+    const h = pm.makeHandlers({ store: memStore(), env: ENV });
+    const u = user();
+    const a = await u.sign('apps-get', { nonce: 'a'.repeat(32) });
+    expect((await h.appsGet({}, a))[0]).toBe(200);
+    const replay = await h.appsGet({}, a);
+    expect(replay[0]).not.toBe(200);
+    expect(JSON.stringify(replay[1])).toMatch(/already used/);
+    expect((await h.appsGet({}, await u.sign('apps-get', { nonce: 'b'.repeat(32) })))[0]).toBe(200);
+  });
+
+  test('an older wallet without a nonce: the exact same signature is refused', async () => {
+    const h = pm.makeHandlers({ store: memStore(), env: ENV });
+    const a = await user().sign('apps-get', {});
+    expect((await h.appsGet({}, a))[0]).toBe(200);
+    expect((await h.appsGet({}, a))[0]).not.toBe(200);
+  });
+
+  test('a malformed nonce is refused', async () => {
+    const h = pm.makeHandlers({ store: memStore(), env: ENV });
+    const a = await user().sign('apps-get', { nonce: 'not-a-nonce' });
+    expect((await h.appsGet({}, a))[0]).not.toBe(200);
+  });
+});
+
+describe('P2P destination hourly limits', () => {
+  test('business accounts (npg, bcorp) get 20000/h, everyone else 200', () => {
+    expect(pm.P2P_HOURLY_LIMITS).toEqual({ npg: 20000, bcorp: 20000, scammers: 20000 });
+  });
+});
+
+// ---- anti-impersonation (owner, 28 Oct 2026: "the fake and phishing problems are real, fix those first") ----
+describe('anti-impersonation handles', () => {
+  const BCORP = '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880';
+  test('look-alikes of reserved names are refused', () => {
+    for (const a of [
+      'adrnin',
+      'he1p',
+      'supp0rt',
+      's3curity',
+      'b-corp',
+      'bc0rp',
+      'b_c_o_r_p',
+      'm0ney',
+      'rnoney',
+      'vvallet',
+      'touma_n',
+    ])
+      expect([a, pm.validAlias(a)]).toEqual([a, 'That alias is reserved']);
+  });
+  test('brand + role word is refused, either way round', () => {
+    for (const a of [
+      'bwalletsupport',
+      'bcorp-help',
+      'bchatx_official',
+      'kintsugiteam',
+      'supportbwallet',
+      'bmailrefund',
+      'b-support',
+      'bsecurity',
+      'bwalletx',
+      'bitcoincorp',
+      'bgitx',
+      'bsignx',
+    ])
+      expect([a, pm.validAlias(a)]).toEqual([a, 'That alias is reserved']);
+  });
+  test('the social suffixes are refused the same way', () => {
+    for (const a of ['bcorpsupport.x', 'bwa11et.x', 'kintsugi.gmail', 'ab.x'])
+      expect([a, pm.validAlias(a)]).toEqual([a, 'That alias is reserved']);
+  });
+  test('every two-character name (00-99 too) is reserved, and anything folding to two', () => {
+    for (const a of ['ab', 'zz', '00', '42', '99', 'a1', 'a-b', 'o_0'])
+      expect([a, pm.validAlias(a)]).toEqual([a, 'That alias is reserved']);
+  });
+  test('1 is read as both l and i', () => {
+    for (const a of ['adm1n', 'k1ntsugi', 'he1p', 'b1tcoincorp', 'offic1al'])
+      expect([a, pm.validAlias(a)]).toEqual([a, 'That alias is reserved']);
+  });
+  test('both brand keys are one list: bCorp and the bWalletX brand account', () => {
+    expect(pm.BRAND_KEYS).toEqual([BCORP, pm.RESERVED_OWNERS.bwalletx]);
+  });
+  test('the bWalletX brand account may claim a held name; others still cannot', async () => {
+    const h = pm.makeHandlers({ store: memStore(), env: ENV });
+    expect((await h.available({ alias: 'bwalletsupport', key: pm.RESERVED_OWNERS.bwalletx }))[1].status).toBe('free');
+    expect((await h.available({ alias: 'bwalletsupport', key: user().identityKey }))[1].status).toBe('reserved');
+  });
+  test('false-positive guards: ordinary names still pass', () => {
+    for (const a of [
+      'bob',
+      'bella',
+      'ab12cd',
+      'bi11y',
+      'mi1es',
+      'a1autos',
+      'abc',
+      'bobcorp',
+      'barbara',
+      'mike_b',
+      'helpful',
+      'walleted',
+      'b0asex',
+    ])
+      expect([a, pm.validAlias(a)]).toEqual([a, null]);
+  });
+  test('bCorp may claim a held name; nobody else can; an existing holder keeps theirs', async () => {
+    const store = memStore();
+    const h = pm.makeHandlers({ store, env: ENV });
+    const u = user();
+    expect((await h.register({}, await u.sign('register', { alias: 'bwalletsupport' })))[0]).toBe(400);
+    expect((await h.available({ alias: 'bwalletsupport', key: u.identityKey }))[1].status).toBe('reserved');
+    expect((await h.available({ alias: 'zz', key: BCORP }))[1].status).toBe('free');
+    // Someone who held "ab" before the rule can still update it.
+    const old = user();
+    store.aliases.set('ab', { alias: 'ab', identity_key: old.identityKey, kind: 'plain', display_name: 'Ab' });
+    expect(
+      (await h.register({}, await old.sign('register', { alias: 'ab', avatar: 'https://img.test/a.png' })))[0],
+    ).toBe(200);
+  });
+  test('renaming away from a now-reserved name leaves no forward; old forwards stay', async () => {
+    const store = memStore();
+    const h = pm.makeHandlers({ store, env: ENV });
+    const u = user();
+    store.aliases.set('bcorp-help', { alias: 'bcorp-help', identity_key: u.identityKey, kind: 'plain' });
+    store.forwards.set('oldfwd', {
+      from_alias: 'oldfwd',
+      to_alias: 'bcorp-help',
+      identity_key: u.identityKey,
+      expires_at: new Date(Date.now() + 1e9).toISOString(),
+    });
+    expect((await h.register({}, await u.sign('register', { alias: 'freshname' })))[0]).toBe(200);
+    expect(store.forwards.has('bcorp-help')).toBe(false);
+    expect(store.forwards.get('oldfwd').to_alias).toBe('freshname');
+    // An ordinary rename still forwards.
+    expect((await h.register({}, await u.sign('register', { alias: 'freshname2' })))[0]).toBe(200);
+    expect(store.forwards.get('freshname').to_alias).toBe('freshname2');
+  });
+});
+
+describe('anti-impersonation display names', () => {
+  test('a brand in the display name is refused at register and set-name', async () => {
+    const store = memStore();
+    store.setDisplayNameByKey = async (k, n) => {
+      for (const r of store.aliases.values()) if (r.identity_key === k) r.display_name = n;
+    };
+    const h = pm.makeHandlers({ store, env: ENV });
+    const u = user();
+    for (const name of [
+      'bCorp Support',
+      'B Wallet',
+      'Bitcoin Corp',
+      'Kintsugi',
+      'bChat0fficial',
+      'b support',
+      'BWALLETX2',
+      'Official B',
+    ])
+      expect([name, (await h.register({}, await u.sign('register', { alias: 'mikename', name })))[0]]).toEqual([
+        name,
+        400,
+      ]);
+    expect((await h.register({}, await u.sign('register', { alias: 'mikename', name: 'Mike B' })))[0]).toBe(200);
+    expect((await h['set-name']({}, await u.sign('set-name', { name: 'bCorp Staff' })))[0]).toBe(400);
+    for (const name of ['Bob', 'Bella Corp', 'Bob Corp', 'Barbara Wallet']) {
+      const [s, r] = await h['set-name']({}, await u.sign('set-name', { name }));
+      expect([name, s, r.name]).toEqual([name, 200, name]);
+    }
+  });
+  test('the guard itself: brand words, spacing and look-alikes; ordinary names pass', async () => {
+    const { brandInDisplayName } = await import('../lib/brandGuard.js');
+    for (const n of [
+      'The Bitcoin Corporation',
+      'bCorp',
+      'b-wallet x',
+      'B C0RP',
+      'K1ntsugi',
+      'Adm1n bCorp',
+      'bmail help desk',
+    ])
+      expect([n, brandInDisplayName(n)]).toEqual([n, true]);
+    for (const n of ['Bob', 'Bella', 'Mike B', 'B. B. King', 'Bob Corp', 'Ab12cd'])
+      expect([n, brandInDisplayName(n)]).toEqual([n, false]);
+  });
+});
+
+describe('daily new-name cap per wallet', () => {
+  test('a 4th new name from one key in 24h is refused with a clear message', async () => {
+    const s = antiStore();
+    s.countKeyClaims = async (k, since) => s.events.filter((e) => e.identity_key === k && e.created_at >= since).length;
+    s.insertExtraAlias = async (r) => {
+      const row = { ...r, kind: 'plain', is_primary: false };
+      s.aliases.set(r.alias, row);
+      return row;
+    };
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    const u = user();
+    expect((await h.register({}, await u.sign('register', { alias: 'mainname' })))[0]).toBe(200);
+    expect((await h['names-add']({}, await u.sign('names-add', { alias: 'extraone' })))[0]).toBe(200);
+    expect((await h['names-add']({}, await u.sign('names-add', { alias: 'extratwo' })))[0]).toBe(200);
+    const [st, r] = await h['names-add']({}, await u.sign('names-add', { alias: 'extrathree' }));
+    expect(st).toBe(429);
+    expect(r.error).toBe('This wallet has taken 3 new names today. Try again tomorrow.');
+  });
+  test('three new names per network per day by default', async () => {
+    const s = antiStore();
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    const ctx = { ip: '203.0.113.9' };
+    for (const a of ['netone', 'nettwo', 'netthree'])
+      expect((await h.register({}, await user().sign('register', { alias: a }), ctx))[0]).toBe(200);
+    expect((await h.register({}, await user().sign('register', { alias: 'netfour' }), ctx))[0]).toBe(429);
+  });
+});
+
+describe('available: forwards are taken except to their own key (28 Oct 2026)', () => {
+  test('a live forward reads taken to anyone else and "yours (forward)" to its key, which can claim it', async () => {
+    const store = memStore();
+    store.insertExtraAlias = async (r) => {
+      if (await store.getAlias(r.alias)) throw new Error('supabase 409');
+      const row = { ...r, kind: 'plain', is_primary: false };
+      store.aliases.set(r.alias, row);
+      return row;
+    };
+    const h = pm.makeHandlers({ store, env: ENV });
+    const u = user();
+    const other = user();
+    expect((await h.register({}, await u.sign('register', { alias: 'mainname' })))[0]).toBe(200);
+    await store.putForward({ from_alias: 'oldname', to_alias: 'mainname', identity_key: u.identityKey });
+    const noKey = (await h.available({ alias: 'oldname' }))[1];
+    expect([noKey.status, noKey.available, noKey.reason]).toEqual(['taken', false, 'taken']);
+    expect((await h.available({ alias: 'oldname', key: other.identityKey }))[1].status).toBe('taken');
+    const mine = (await h.available({ alias: 'oldname', key: u.identityKey }))[1];
+    expect([mine.status, mine.available, mine.reason]).toEqual(['mine-forward', true, 'forward']);
+    expect(mine.message).toBe('Yours (forwards to mainname@pay.test)');
+    // Another key can't take it; its own key can claim it back.
+    expect((await h['names-add']({}, await other.sign('names-add', { alias: 'oldname' })))[0]).not.toBe(200);
+    expect((await h['names-add']({}, await u.sign('names-add', { alias: 'oldname' })))[0]).toBe(200);
+    expect((await h.available({ alias: 'oldname' }))[1].status).toBe('taken');
+    expect((await h.available({ alias: 'oldname', key: u.identityKey }))[1].status).toBe('mine');
+  });
+  test('an existing alias row is taken to anyone but its key', async () => {
+    const store = memStore();
+    const h = pm.makeHandlers({ store, env: ENV });
+    const u = user();
+    await h.register({}, await u.sign('register', { alias: 'rowname' }));
+    expect((await h.available({ alias: 'rowname' }))[1].status).toBe('taken');
+    expect((await h.available({ alias: 'rowname', key: user().identityKey }))[1].status).toBe('taken');
+    expect((await h.available({ alias: 'rowname', key: u.identityKey }))[1].status).toBe('mine');
   });
 });

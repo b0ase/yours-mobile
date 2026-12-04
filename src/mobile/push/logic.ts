@@ -5,6 +5,7 @@
  * Mentions (bell: All / Mentions / Off), DMs always notify, message previews off by default.
  */
 import type { Channel } from '../channel';
+import { bchatxRoomTicker, bchatxRoomUrl, meetingPhase } from '../bmail/meeting';
 
 export const PUSH_ORIGIN = 'https://push.bwalletx.com';
 
@@ -64,7 +65,25 @@ export const deviceBody = (o: {
 
 /** 'signins' = Settings › Chat › Recent sign-ins (the "New sign-in to bChat" alert); ticker is ''. */
 /** `space`: ticker is the Space slug (push kind space_live → bwalletx://space/<slug>). */
-export type PushRoute = { segment: 'rooms' | 'dms' | 'signins' | 'space'; ticker: string };
+/** `partner`: a partnership's shared account request (kind partner_account_*, url /m/lock); id = the request. */
+/**
+ * `mail`: the bMail Inbox, opening the meeting invite for room `ticker` when it is there (kind meeting_invite before
+ * the meeting starts). `openUrl`: a bChatX room page to ALSO open in a browser tab (meeting already live; Desktop and
+ * the extension only, PushEngine.tsx). Owner, 26 Oct 2026.
+ */
+/**
+ * `chat`: the Chat tab (a chat notification that names no usable room); `calls`: Chat › Calls (a missed call notice).
+ * Both have ticker ''. A `mail` route with ticker '' opens the bMail Inbox (a local "New mail" notice).
+ */
+export type PushRoute = {
+  segment: 'rooms' | 'dms' | 'signins' | 'space' | 'partner' | 'mail' | 'chat' | 'calls';
+  ticker: string;
+  id?: string;
+  openUrl?: string;
+  /** rooms / dms: a document in that room to open for signature (bit-sign kind sign_request, data.documentId). */
+  doc?: string;
+};
+const REQUEST_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const SPACE_SLUG_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 const TICKER_RE = /^[A-Z0-9_.-]{1,64}$/;
@@ -80,9 +99,57 @@ const truthy = (v: unknown) => v === true || v === 'true' || v === '1';
  * The room a notification is about: data.ticker (or data.room, or a `/room/<TICKER>` url), as a DM
  * when data.dm is set. Null when it isn't about a room (calls ring through CallScreen instead).
  */
-export const routeFromData = (data: Record<string, unknown> | null | undefined): PushRoute | null => {
+/**
+ * The custom data of a tapped notification, whichever way the platform hands it over.
+ *
+ * ⚠ iOS NESTS IT. bwalletx-push sends APNs `{aps, data: {...}}`, and Capacitor gives the tap the WHOLE userInfo, so
+ * on an iPhone the ticker sits at `data.data.ticker`, not `data.ticker`. Read only at the top level, every room tap
+ * on iOS routed nowhere (owner, 28 Oct 2026: a $BCORPBOARD signing push opened nothing). FCM and Web Push put the
+ * fields at the top level already; a JSON string (FCM stringifies nested values) is parsed.
+ */
+export const pushData = (data: Record<string, unknown> | null | undefined): Record<string, unknown> | null => {
   if (!data || typeof data !== 'object') return null;
+  let inner: unknown = data.data;
+  if (typeof inner === 'string') {
+    try {
+      inner = JSON.parse(inner);
+    } catch {
+      inner = null;
+    }
+  }
+  if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+    const { aps: _aps, data: _data, ...rest } = data;
+    void _aps;
+    void _data;
+    return { ...rest, ...(inner as Record<string, unknown>) };
+  }
+  return data;
+};
+
+const DOC_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
+/** data.documentId (bit-sign sign_request), else a `?doc=<id>` on its /room url. */
+const docFromData = (data: Record<string, unknown>): string | undefined => {
+  const d = typeof data.documentId === 'string' ? data.documentId : undefined;
+  if (d && DOC_ID_RE.test(d)) return d;
+  if (typeof data.url === 'string') {
+    const m = /[?&]doc=([A-Za-z0-9-]{1,64})(?:[&#]|$)/.exec(data.url);
+    if (m) return m[1];
+  }
+  return undefined;
+};
+
+/** Kinds that are chat messages: a tap opens Chat even when the room is missing. */
+const CHAT_KINDS = new Set(['room_message', 'room_mention', 'b_answer', 'message', 'dm', 'chat', 'mention']);
+const CHAT_ROUTE: PushRoute = { segment: 'chat', ticker: '' };
+
+export const routeFromData = (
+  raw: Record<string, unknown> | null | undefined,
+  now: number = Date.now(),
+): PushRoute | null => {
+  const data = pushData(raw);
+  if (!data) return null;
   if (data.kind === 'call') return null;
+  if (data.kind === 'meeting_invite') return meetingRoute(data, now);
   if (data.kind === 'sign_in') return { segment: 'signins', ticker: '' };
   if (data.kind === 'space_live') {
     // Prefer url (bwalletx://space/<slug>), fall back to slug.
@@ -90,25 +157,85 @@ export const routeFromData = (data: Record<string, unknown> | null | undefined):
     const slug = fromUrl ?? data.slug;
     return typeof slug === 'string' && SPACE_SLUG_RE.test(slug) ? { segment: 'space', ticker: slug } : null;
   }
+  if ((typeof data.kind === 'string' && data.kind.startsWith('partner_account')) || data.url === '/m/lock') {
+    const t = normTicker(data.ticker);
+    if (!t) return null;
+    return typeof data.id === 'string' && REQUEST_ID_RE.test(data.id)
+      ? { segment: 'partner', ticker: t, id: data.id }
+      : { segment: 'partner', ticker: t };
+  }
   let ticker = normTicker(data.ticker) ?? normTicker(data.room);
   if (!ticker && typeof data.url === 'string') {
     const m = /\/room\/([^/?#]+)/.exec(data.url);
     if (m) ticker = normTicker(decodeURIComponent(m[1]));
   }
+  // A chat notification without a usable room still opens Chat rather than nothing (owner, 3 Nov 2026: tapping a
+  // message notification did not open the chat). Other kinds without a route (payments…) just open the app.
+  if (!ticker) return CHAT_KINDS.has(String(data.kind ?? '')) || truthy(data.dm) ? CHAT_ROUTE : null;
+  const doc = docFromData(data);
+  return { segment: truthy(data.dm) ? 'dms' : 'rooms', ticker, ...(doc ? { doc } : {}) };
+};
+
+/**
+ * meeting_invite {ticker, startsAt (ISO), durationMin, url}: live → the room now (plus the bChatX page on Desktop and
+ * the extension); not started yet, over, or no usable start → the bMail Inbox on that invite (owner, 26 Oct 2026).
+ */
+export const meetingRoute = (data: Record<string, unknown>, now: number): PushRoute | null => {
+  const ticker = normTicker(data.ticker) ?? bchatxRoomTicker(data.url);
   if (!ticker) return null;
-  return { segment: truthy(data.dm) ? 'dms' : 'rooms', ticker };
+  const startsAt = typeof data.startsAt === 'string' ? Date.parse(data.startsAt) : NaN;
+  const phase = meetingPhase(startsAt, Number(data.durationMin), now);
+  if (phase !== 'live') return { segment: 'mail', ticker };
+  // Only ever a bchatx.com room page, rebuilt from the ticker: data.url itself is never opened.
+  return { segment: 'rooms', ticker, openUrl: bchatxRoomUrl(ticker) };
+};
+
+/**
+ * A tapped LOCAL notification (notify/engine.ts schedules them while the app runs, `extra: {notifyId, target}`) → where
+ * to go, through the same queue as push taps so it works from a cold start too. Room → that room (DMs page when `dm`),
+ * calls → Chat › Calls, bmail → the Inbox. Posts and wallet notices just open the app.
+ */
+export const routeFromLocalExtra = (extra: unknown): PushRoute | null => {
+  const t = (extra && typeof extra === 'object' ? (extra as { target?: unknown }).target : null) as {
+    type?: unknown;
+    ticker?: unknown;
+    dm?: unknown;
+  } | null;
+  if (!t || typeof t !== 'object') return null;
+  if (t.type === 'room') {
+    const ticker = normTicker(t.ticker);
+    return ticker ? { segment: t.dm === true ? 'dms' : 'rooms', ticker } : CHAT_ROUTE;
+  }
+  if (t.type === 'calls') return { segment: 'calls', ticker: '' };
+  if (t.type === 'bmail') return { segment: 'mail', ticker: '' };
+  return null;
 };
 
 /** Web Push click → `?push=dms:ABC` on the page it opens, read back with routeFromQuery. */
-export const routeToQuery = (r: PushRoute) => `push=${r.segment}:${encodeURIComponent(r.ticker)}`;
+export const routeToQuery = (r: PushRoute) =>
+  `push=${r.segment}:${encodeURIComponent(r.ticker)}${
+    r.segment === 'partner' && r.id
+      ? `/${r.id}`
+      : (r.segment === 'rooms' || r.segment === 'dms') && r.doc && DOC_ID_RE.test(r.doc)
+        ? `/${r.doc}`
+        : ''
+  }`;
 export const routeFromQuery = (search: string): PushRoute | null => {
   const v = new URLSearchParams(search).get('push');
   if (v === 'signins:' || v === 'signins') return { segment: 'signins', ticker: '' };
+  if (v === 'chat:' || v === 'chat') return CHAT_ROUTE;
   const sp = v ? /^space:([A-Za-z0-9_-]{1,64})$/.exec(v) : null;
   if (sp) return { segment: 'space', ticker: sp[1] };
-  const m = v ? /^(rooms|dms):(.+)$/.exec(v) : null;
+  const ml = v ? /^mail:(.+)$/.exec(v) : null;
+  const mt = ml ? normTicker(ml[1]) : null;
+  if (mt) return { segment: 'mail', ticker: mt };
+  const pa = v ? /^partner:([^/]+)(?:\/([A-Za-z0-9-]{1,64}))?$/.exec(v) : null;
+  const pt = pa ? normTicker(pa[1]) : null;
+  if (pa && pt) return pa[2] ? { segment: 'partner', ticker: pt, id: pa[2] } : { segment: 'partner', ticker: pt };
+  const m = v ? /^(rooms|dms):([^/]+)(?:\/([A-Za-z0-9-]{1,64}))?$/.exec(v) : null;
   const ticker = m ? normTicker(m[2]) : null;
-  return m && ticker ? { segment: m[1] as PushRoute['segment'], ticker } : null;
+  if (!m || !ticker) return null;
+  return { segment: m[1] as PushRoute['segment'], ticker, ...(m[3] ? { doc: m[3] } : {}) };
 };
 
 /** What a Web Push service worker shows (the server's webPushPayload: {title, body, tag, data, urgent}). */
@@ -150,6 +277,26 @@ export interface UiPrefs {
   quietTo: string;
   categories: Record<string, boolean>;
 }
+
+/**
+ * A local copy of "Show message previews" so notices built on this device (notify/engine.ts) honour it too,
+ * not only the push server. Off unless the user turned it on.
+ */
+const PREVIEWS_KEY = 'bwx:notify:previews';
+export const localPreviews = (): boolean => {
+  try {
+    return globalThis.localStorage?.getItem(PREVIEWS_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+export const setLocalPreviews = (on: boolean): void => {
+  try {
+    globalThis.localStorage?.setItem(PREVIEWS_KEY, on ? '1' : '0');
+  } catch {
+    /* private mode: stays off */
+  }
+};
 
 export const DEFAULT_QUIET = { from: '22:00', to: '07:00' } as const;
 export const DEFAULT_UI_PREFS: UiPrefs = {

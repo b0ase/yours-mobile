@@ -14,7 +14,7 @@ import {
   ArrowLeft,
   Coins,
   Flag,
-  Flame,
+  ArrowLeftRight,
   Image as ImageIcon,
   Palette,
   Rocket,
@@ -48,6 +48,7 @@ import {
   type Listing,
   type RoomMarket,
 } from './indexer';
+import { hotRoomSafe, roomListingSafe } from './roomSafety';
 import { categoryOf, listingsIn, nftFeed, type Feed as BaseFeed, type NftCategory, type NftListing } from './classify';
 import { onSafetyChange, refreshSafety, reportItem, safety } from './safety';
 import { Blurred, ContentImg, NftCard } from './NftCard';
@@ -71,6 +72,10 @@ import {
   marketTradingEnabled,
 } from '../storeBuild';
 import { MyTokenListings } from '../sell/MyTokenListings';
+import { TokenDetails } from '../exchange/TokenDetails';
+import { TokenBoard } from '../exchange/TokenBoard';
+import { STALE_LISTING_MESSAGE, listingSpendState } from './tokenPage';
+import { useSellSheet } from '../sell/useSellSheet';
 import { SELL_ENABLED, ticketResaleFeeOptions, ticketResaleFeeSats } from '../sell/sell';
 import { TicketsPanel } from '../tickets/TicketsPanel';
 import { openTicketRoomInChat } from '../tickets/ticketRoom';
@@ -79,6 +84,7 @@ import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { PullToRefresh } from '../ui/PullToRefresh';
 import { openDappBrowser } from '../dappBrowser';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from './walletOutpoint';
+import { checkedOrdinalPurchaseContext, checkedPurchaseContext, feeFromOptions } from '../p2p/checkedPurchase';
 import { ContractsMarket } from '../contracts/ContractsMarket';
 import { GamesMarket } from '../games/GamesMarket';
 import { ErrorActions } from '../errors/ErrorActions';
@@ -175,12 +181,7 @@ const readKind = (): Kind => {
 const isTokenOutput = (o: WalletOutput) => !!o.tags?.some((t) => t === 'bsv21' || t.startsWith('bsv21:'));
 
 /** Market-side safety check for a trending room (token or collection). */
-const roomSafe = (r: HotRoom) =>
-  !safety().check({
-    ids: [r.ref.id],
-    collectionId: r.ref.kind === 'coll' ? r.ref.id : null,
-    texts: [r.title, r.subtitle],
-  }).blocked;
+const roomSafe = (r: HotRoom) => hotRoomSafe(r);
 const nftSafe = (n: NftListing) =>
   !safety().check({ ids: [n.outpoint, n.origin], collectionId: n.collectionId, texts: [n.name, n.collectionName] })
     .blocked;
@@ -194,6 +195,11 @@ const MarketPage = () => {
   const [rooms, setRooms] = useState<HotRoom[] | null>(null);
   const [error, setError] = useState('');
   const [room, setRoom] = useState<HotRoom | null>(null);
+  // The room on screen, read after an await (openRoom) to drop a stale market answer.
+  const roomRef = useRef<HotRoom | null>(null);
+  // "List mine for sale" opens the sell sheet here (owner, 13 Nov 2026), not the trade screen.
+  const { openSell, sellSheet } = useSellSheet();
+  roomRef.current = room;
   const [market, setMarket] = useState<RoomMarket | null>(null);
   const [gamesOpen, setGamesOpen] = useState(false);
   // Strategies / Contracts / Bonds: panels that replace the token list (bWalletX only).
@@ -321,9 +327,14 @@ const MarketPage = () => {
 
   const openRoom = async (r: HotRoom, ticket: { ticket: Ticket; holder: boolean } | null = null) => {
     setTicketPage(ticket);
+    // Re-opening the same room (pull to refresh, after a buy) keeps its listings on screen while they reload,
+    // instead of blanking them to "Loading listings…" and back.
+    const same = roomRef.current?.ref.key === r.ref.key;
+    roomRef.current = r;
     setRoom(r);
-    setMarket(null);
-    setMarket(await roomMarket(r.ref));
+    if (!same) setMarket(null);
+    const m = await roomMarket(r.ref);
+    if (roomRef.current?.ref.key === r.ref.key) setMarket(m);
   };
 
   // Open a token / collection page by id (never by ticker: tickers aren't unique).
@@ -367,8 +378,28 @@ const MarketPage = () => {
       // Ticket resales use the ticket resale fee (default 0), not the general Market fee.
       const fee = ticketPage ? ticketResaleFeeOptions() : marketFeeOptions();
       const outpoint = walletOutpoint(listing.outpoint);
-      const ctx = purchaseContext(apiContext, outpoint);
+      // Pre-buy: drop a listing someone already bought (1Sat's search can lag a sale).
+      if ((await listingSpendState(listing.outpoint)) === 'spent') {
+        addSnackbar(STALE_LISTING_MESSAGE, 'info');
+        setMarket((m) => (m ? { ...m, listings: m.listings.filter((x) => x.outpoint !== listing.outpoint) } : m));
+        setPending(null);
+        clearMarketCache();
+        return;
+      }
       await assertOrdLockV2(outpoint);
+      // Checked before signing: the wallet pays exactly the price on the sheet (and the fee it showed), or nothing.
+      const shownFee = feeFromOptions(fee, listing.priceSats);
+      const checked =
+        r.ref.kind === 'bsv21'
+          ? await checkedPurchaseContext(apiContext, {
+              tokenId: r.ref.id,
+              outpoint,
+              amount: BigInt(listing.amount ?? '0'),
+              priceSats: listing.priceSats,
+              fee: shownFee,
+            })
+          : await checkedOrdinalPurchaseContext(apiContext, { outpoint, priceSats: listing.priceSats, fee: shownFee });
+      const ctx = purchaseContext(checked, outpoint);
       const res =
         r.ref.kind === 'bsv21'
           ? await buyBsv21.execute(ctx, {
@@ -515,7 +546,7 @@ const MarketPage = () => {
     <div className="flex gap-1 rounded-xl p-1 bg-[var(--bw-surface)]">
       {(
         [
-          ['trending', 'Trending'],
+          ['trending', 'Browse'],
           ['mine', 'My listings'],
         ] as const
       ).map(([id, label]) => (
@@ -655,7 +686,16 @@ const MarketPage = () => {
     : tokenFilter === 'bapps'
       ? tokenRows.filter((r) => isBappToken(r.ref.id))
       : tokenRows;
-  const visibleTokens = filteredTokens.slice(0, shown);
+  // All tokens, no search: the card board (exchange/TokenBoard), which loads its own prices. Personal tokens keep
+  // their rows above it (social / access only, no price talk).
+  const boardMode = kind === 'tokens' && tokenFilter === 'all' && !searched;
+  const boardTokens = useMemo(
+    () => (boardMode ? filteredTokens.filter((r) => !isPersonalTokenId(r.ref.id, knownPersonal())) : []),
+    [boardMode, filteredTokens],
+  );
+  const visibleTokens = boardMode
+    ? filteredTokens.filter((r) => isPersonalTokenId(r.ref.id, knownPersonal()))
+    : filteredTokens.slice(0, shown);
   // Tickers are not unique: flag every ticker more than one token id uses (issuer check on those rows).
   const dupTickers = useMemo(
     () =>
@@ -722,7 +762,9 @@ const MarketPage = () => {
       {tokenRows.length === 0 && (rooms === null || directory === null) && (
         <p className="text-xs text-[#98A2B3] text-center py-8">Loading tokens…</p>
       )}
-      {loadingBoard && tokenRows.length > 0 && <p className="text-[10px] text-[#667085] text-center">Still ranking…</p>}
+      {loadingBoard && tokenRows.length > 0 && !boardMode && (
+        <p className="text-[10px] text-[#667085] text-center">Still ranking…</p>
+      )}
       {error && (
         <div className="flex flex-col gap-1.5">
           <p className="text-xs text-[#F97066]">{error}</p>
@@ -757,6 +799,15 @@ const MarketPage = () => {
         rooms !== null &&
         directory !== null &&
         !error && <p className="text-xs text-[#98A2B3] text-center py-8">No tokens found.</p>}
+      {boardMode && boardTokens.length > 0 && (
+        <TokenBoard
+          list={boardTokens}
+          rate={cachedExchangeRate()}
+          onOpen={(r) => void openRoom(r)}
+          onBuy={(r) => void openRoom(r)}
+          settled={!loadingBoard}
+        />
+      )}
       {visibleTokens.map((r, i) => {
         // Personal tokens ($BOASE): social / access only. Badge, no floor, no price talk.
         if (isPersonalTokenId(r.ref.id, personalLinks)) return personalRow(r, i);
@@ -777,10 +828,7 @@ const MarketPage = () => {
             <span className="w-6 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
             <Art outpoint={r.icon} kind="bsv21" collectionId={r.ref.id} />
             <div className="min-w-0 flex-1">
-              <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>
-                {r.title}
-                {r.heat > 0 && <Flame size={11} className="inline ml-1" style={{ color: '#A1FF8B' }} />}
-              </div>
+              <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>{r.title}</div>
               <div className={`text-[11px] text-[#98A2B3] ${ELLIPSIS}`}>{['Token', ...stats].join(' · ')}</div>
               {dupFor(r.title) && (
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -836,7 +884,7 @@ const MarketPage = () => {
         </div>
       )}
       {rooms?.length === 0 && !error && (
-        <p className="text-xs text-[#98A2B3] text-center py-8">Nothing trending right now.</p>
+        <p className="text-xs text-[#98A2B3] text-center py-8">No recent sales or listings.</p>
       )}
       {rooms
         ?.filter(roomSafe)
@@ -879,7 +927,7 @@ const MarketPage = () => {
         }}
         className="flex items-center gap-1 text-xs text-[#98A2B3] self-start"
       >
-        <ArrowLeft size={14} /> {ticketPage ? 'Tickets' : 'Trending'}
+        <ArrowLeft size={14} /> {ticketPage ? 'Tickets' : 'Back'}
       </button>
       <div className="flex items-center gap-3">
         <Art outpoint={room.icon} kind={room.ref.kind} collectionId={room.ref.id} />
@@ -914,7 +962,25 @@ const MarketPage = () => {
           onPick={(id) => openRoomById('bsv21', id)}
         />
       )}
-      {room.ref.kind === 'bsv21' && !ticketPage && <TokenLinks tokenId={room.ref.id} sym={room.title} />}
+      {room.ref.kind === 'bsv21' && !ticketPage && (
+        <TokenDetails
+          tokenId={room.ref.id}
+          sym={room.title.replace(/^\$/, '')}
+          rate={cachedExchangeRate()}
+          facts={{ priceSats: market?.floorSats ?? null }}
+          audit={!isPersonalTokenId(room.ref.id, personalLinks)}
+        />
+      )}
+      {room.ref.kind === 'bsv21' && !ticketPage && SELL_ENABLED && TRADING && (
+        <button
+          type="button"
+          onClick={() => void openSell(room.ref.id, room.title)}
+          className="rounded-xl py-2.5 text-xs font-bold border"
+          style={{ background: '#2a2208', color: 'var(--bw-accent-hi)', borderColor: '#3a2f0c' }}
+        >
+          <Tag size={12} className="inline mr-1" /> List mine for sale
+        </button>
+      )}
       {ticketPage && (
         <div className="text-[11px] leading-relaxed text-[#98A2B3] rounded-xl bg-[var(--bw-surface)] px-3 py-2.5">
           {TICKET_COPY}
@@ -932,7 +998,7 @@ const MarketPage = () => {
           ? "Personal token · holding one opens its holders' room. Not an investment; issuers may reward holders with airdrops."
           : `Floor ${market?.floorLabel ?? '—'} · ${market?.live ?? 0} live · ${market?.buyableCount ?? 0} buyable in-app`}
       </div>
-      {market === null && <p className="text-xs text-[#98A2B3] text-center py-6">Loading listings…</p>}
+      {market === null && <p className="text-xs text-[#98A2B3] text-center py-6 min-h-[120px]">Loading listings…</p>}
       {market?.listings.length === 0 && (
         <p className="text-xs text-[#98A2B3] text-center py-6">
           {ticketPage ? 'No tickets listed for sale right now. Ask a holder to send you one.' : 'No live listings.'}
@@ -942,9 +1008,7 @@ const MarketPage = () => {
         .filter(
           (l) =>
             room.ref.kind === 'bsv21' ||
-            (!!categoryOf(l.contentType) &&
-              !safety().check({ ids: [l.outpoint, l.origin], collectionId: room.ref.id, texts: [l.label, room.title] })
-                .blocked),
+            (!!categoryOf(l.contentType) && roomListingSafe(l, { id: room.ref.id, title: room.title })),
         )
         .map((l) => (
           <div key={l.outpoint} className="flex items-center gap-3 rounded-xl bg-[var(--bw-surface)] px-3 py-2.5">
@@ -984,6 +1048,8 @@ const MarketPage = () => {
             )}
           </div>
         ))}
+      {/* Links load from the chain and can grow: below the listings, so they never push them down. */}
+      {room.ref.kind === 'bsv21' && !ticketPage && <TokenLinks tokenId={room.ref.id} sym={room.title} />}
     </section>
   );
 
@@ -1072,7 +1138,7 @@ const MarketPage = () => {
 
   return (
     <div
-      className="flex w-full flex-col items-center overflow-x-hidden overflow-y-auto pb-36"
+      className="bw-exchange flex w-full flex-col items-center overflow-x-hidden overflow-y-auto pb-36"
       style={{ height: '100%', background: 'var(--bw-bg)' }}
     >
       <PullToRefresh
@@ -1086,10 +1152,11 @@ const MarketPage = () => {
       />
       <TopNav />
       {busy && <PageLoader theme={theme} message={busy} />}
+      {sellSheet}
       <div className="w-full px-4 pt-16 flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <h1 className="text-lg font-bold text-white flex items-center gap-1.5">
-            <Flame size={18} style={{ color: '#A1FF8B' }} /> {marketLabel()}
+            <ArrowLeftRight size={18} style={{ color: 'var(--bw-accent)' }} /> {marketLabel()}
           </h1>
         </div>
         {section === 'trending' && !room && categoryTiles}
@@ -1138,8 +1205,10 @@ const MarketPage = () => {
               {tokenList}
               <div className="h-16" />
               <div
-                className="fixed left-0 right-0 z-[60] px-4 py-2"
+                className="fixed right-0 z-[60] px-4 py-2"
                 style={{
+                  // Beside the landscape rail (phone/landscape.ts) when it shows; 0 otherwise.
+                  left: 'var(--rail-w, 0px)',
                   bottom: 'calc(var(--dock-h, 3.75rem) + env(safe-area-inset-bottom))',
                   background: 'linear-gradient(transparent, #010101 35%)',
                 }}

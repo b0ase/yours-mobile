@@ -1,3 +1,4 @@
+import { useNavigate } from 'react-router-dom';
 import { useAvatarPlayback } from '../names/useAvatarPlayback';
 import { setFeedLatest } from '../tabs/tabBadges';
 import {
@@ -48,6 +49,8 @@ import {
   Clock,
   Trophy,
   EyeOff,
+  Plus,
+  Star,
 } from 'lucide-react';
 import { inscribe } from '@1sat/actions';
 import { SendConfirmation } from '../../components/SendConfirmation';
@@ -58,11 +61,12 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import { resolveImageUrl, useIdentity } from '../../hooks/useIdentity';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { getErrorMessage } from '../../utils/tools';
+import { locationVerdict, postBlockedMessage } from '../private/location';
 import { openDappBrowser } from '../dappBrowser';
 import { REMOTE_ACTIONS, actionLabel, postActions, type PostAction } from './sources';
 import { fileToBase64, formatBytes, txFeeSats } from '../mint/mint';
 import { PostMedia } from './FeedMedia';
-import { FEED_APP, SOURCE_REGISTRY, migrateSourceId, textOn } from './sources';
+import { FEED_APP, SOURCE_REGISTRY } from './sources';
 import { kindOf, MAX_POST_IMAGES, planAv } from './media';
 import { onSafetyChange, refreshSafety, reportItem, safety } from '../market/safety';
 import { ReportSheet } from '../ugc/UgcSheets';
@@ -103,10 +107,16 @@ import {
   fetchTwetchPost,
   fetchThread,
   lockToPost,
+  oneAtATime,
   publish,
+  postAfterPaidSteps,
   PostCancelledError,
   setIdentitySetupHandler,
 } from './feedApi';
+import { assertNameToPost, ensureFeedAuthorBinding, NameNeededError, needsNameToPost } from './authorBinding';
+import { isAgentAccount } from '../agents/agentAccounts';
+import { HandleFlow } from '../names/HandleFlow';
+import { useAccountNames } from '../names/accountNames';
 import {
   BLOCKS_PER_DAY,
   formatLocked,
@@ -123,13 +133,13 @@ import { loadPrefs, initialFeed, savePrefs } from '../settings/prefs';
 import {
   homeShareFor,
   payDestination,
-  planPayment,
   TIP_MIN_SATS,
   TIP_PRESETS_SATS,
   TIP_PRESETS_USD,
   validateAmount,
   type PayKind,
 } from './tip';
+import { checkedPayment } from './authorCheck';
 import { oneClick } from '../settings/oneClick';
 import { isMe, rankPeople, rankPosts, TIMEFRAMES, cutoff, type LeaderboardData, type Timeframe } from './leaderboard';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
@@ -151,6 +161,11 @@ import {
   loadMutes,
   toggleFollow,
   visiblePosts,
+  filterFavourites,
+  isFavourite,
+  loadFavourites,
+  toggleFavourite,
+  type Favourite,
   type Follow,
 } from './store';
 import { bookmarkClient, syncBookmarks, toggleSyncedBookmark } from './bookmarkSync';
@@ -169,6 +184,7 @@ import {
   destSummary,
   TIP_MESSAGE_MAX,
   tipDestinations,
+  replyByName,
   tipMailBody,
   toggleDest,
   validateTipMessage,
@@ -193,6 +209,7 @@ import {
   feedColor,
   feedDef,
   hasCustomView,
+  sourceOfFeed,
   loadPins,
   migrateFeedId,
   savePins,
@@ -202,7 +219,7 @@ import {
   movePin,
   type FeedId,
 } from './feeds';
-import { BEX_REEL_ENABLED, BMOVIES_FEED_ENABLED, TOKENBLASTER_ENABLED } from '../storeBuild';
+import { BEX_REEL_ENABLED, BMOVIES_FEED_ENABLED, MARKET_ENABLED, TOKENBLASTER_ENABLED } from '../storeBuild';
 
 // bWalletX only: the store build has no bMovies reel, not even as code (storeBuild.ts).
 const BmoviesReel = BMOVIES_FEED_ENABLED ? lazy(() => import('./bmovies/BmoviesReel')) : null;
@@ -235,24 +252,6 @@ const HOME_FILTERS: { id: Tab; label: string }[] = [
   { id: 'following', label: 'Following' },
   { id: 'foryou', label: 'For you' },
 ];
-const SOURCE_KEY = 'bwallet.feed.source';
-const loadSource = (): Source | 'all' => {
-  try {
-    const v = migrateSourceId(localStorage.getItem(SOURCE_KEY));
-    // No saved choice → Twetch, the one source still live (owner, 6 Oct 2026: the bmap indexer behind
-    // bChat and Treechat stopped in April). A choice the person made is kept.
-    return SOURCES.some((s) => s.id === v) ? (v as Source | 'all') : v === 'all' ? 'all' : 'twetch';
-  } catch {
-    return 'twetch';
-  }
-};
-const saveSource = (v: Source | 'all') => {
-  try {
-    localStorage.setItem(SOURCE_KEY, v);
-  } catch {
-    // storage unavailable
-  }
-};
 
 /**
  * Source badge: the app's bundled logo (sources.ts registry) inline on the author row, between the
@@ -301,8 +300,7 @@ const Via = ({ post }: { post: FeedPost }) => {
   );
 };
 
-/** Selected source chip colour: the source's brand colour ("All" is gold). */
-const chipColor = (id: Source | 'all') => (id === 'all' ? GOLD : (SOURCE_REGISTRY[id].color ?? GOLD));
+const chipOff = { background: PANEL, color: MUTED, border: `1px solid ${LINE}` };
 
 type FeedSort = 'latest' | 'popular' | 'locked';
 
@@ -313,7 +311,7 @@ const SORT_OPTIONS: { id: FeedSort; label: string; hint: string; icon: ReactNode
 ];
 
 /** Feed sort: a gold pill left of the source chips that opens a small styled popover. */
-const SortMenu = ({ sort, onChange }: { sort: FeedSort; onChange: (s: FeedSort) => void }) => {
+const SortMenu = ({ sort, onChange, on = true }: { sort: FeedSort; onChange: (s: FeedSort) => void; on?: boolean }) => {
   const btn = useRef<HTMLButtonElement>(null);
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   useBackClose(!!at, () => setAt(null));
@@ -330,12 +328,20 @@ const SortMenu = ({ sort, onChange }: { sort: FeedSort; onChange: (s: FeedSort) 
         aria-haspopup="menu"
         aria-expanded={!!at}
         aria-label={`Sort: ${current.label}`}
-        className="bw-feed-sort shrink-0 flex items-center gap-1 rounded-full pl-3 pr-2 py-1 text-[12px] font-semibold"
-        style={{ background: '#1a1408', color: GOLD, border: `1px solid ${GOLD}` }}
+        className="bw-feed-sort flex w-full min-w-0 items-center justify-center gap-1 rounded-full px-1.5 py-1 text-[12px] font-semibold"
+        style={
+          on
+            ? { background: '#1a1408', color: GOLD, border: `1px solid ${GOLD}` }
+            : { background: PANEL, color: MUTED, border: `1px solid ${LINE}` }
+        }
       >
-        {sort === 'locked' && <Lock size={12} />}
-        {current.label}
-        <ChevronDown size={12} style={{ transform: at ? 'rotate(180deg)' : undefined, transition: 'transform .15s' }} />
+        {sort === 'locked' && <Lock size={12} className="shrink-0" />}
+        <span className="truncate">{current.label}</span>
+        <ChevronDown
+          size={12}
+          className="shrink-0"
+          style={{ transform: at ? 'rotate(180deg)' : undefined, transition: 'transform .15s' }}
+        />
       </button>
       {at &&
         createPortal(
@@ -415,8 +421,11 @@ const Avatar = ({
   const [broken, setBroken] = useState(false);
   // Treechat exposes no avatar (not on chain, not in the overlay): its authors get a gold bAvatar
   // seeded by username, with a Treechat-purple ring. Never a bare letter.
-  const ring = source === 'treechat' ? `2px solid ${SOURCE_REGISTRY.treechat.color}` : `1px solid ${LINE}`;
-  const photo = avatarUrl(author.avatar);
+  const ring =
+    source === 'treechat' || source === 'coingeek' ? `2px solid ${SOURCE_REGISTRY[source].color}` : `1px solid ${LINE}`;
+  // CoinGeek posts wear CoinGeek's official CG logo (bundled; owner, 25 Oct 2026). avatarUrl would read a
+  // bundled /assets path as a Treechat one, so it is used as is.
+  const photo = source === 'coingeek' ? SOURCE_REGISTRY.coingeek.icon : avatarUrl(author.avatar);
   // Feeds: a still first frame of an animated picture, played on press/hover (names/animatedAvatar.ts).
   const play = useAvatarPlayback(photo, place);
   const real = photo && !broken;
@@ -729,7 +738,7 @@ const PostCardBody = ({
                   onClick={() => a.onLock(post)}
                   className={cls}
                   style={{ color: locked?.total ? GOLD : MUTED }}
-                  aria-label="Lock BSV to back this post"
+                  aria-label={LOCK_TITLE}
                 >
                   <Lock size={16} /> {locked?.total ? '' : 'Lock'}
                 </button>
@@ -891,6 +900,28 @@ const Composer = ({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  // A post or a reply needs a $name (authorBinding.ts needsNameToPost): without one, the Post button is the way to
+  // get one. publish() refuses too, so this is the friendly half of the rule, not the rule.
+  const composerIdentity = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress;
+  const { paymail } = useAccountNames(composerIdentity, '', '', false);
+  const needsName = needsNameToPost(paymail);
+  // No name cached is not yet "no name": the server is asked (assertNameToPost), and only its definite answer takes
+  // the Post button away. A name it finds goes back in the cache; "couldn't tell" leaves posting open.
+  const [noName, setNoName] = useState(false);
+  useEffect(() => {
+    if (!needsName) return setNoName(false);
+    let live = true;
+    assertNameToPost(apiContext).then(
+      () => live && setNoName(false),
+      (e) => live && setNoName(e instanceof NameNeededError),
+    );
+    return () => {
+      live = false;
+    };
+  }, [needsName, apiContext, composerIdentity]);
+  // An agent account or a pot is never linked to a name (authorBinding.ts), so it isn't steered to claim one.
+  const agentOrPot = isAgentAccount(composerIdentity);
+  const [naming, setNaming] = useState(false);
   const itemsRef = useRef(items);
   itemsRef.current = items;
   useEffect(() => () => itemsRef.current.forEach((i) => URL.revokeObjectURL(i.preview)), []);
@@ -930,12 +961,18 @@ const Composer = ({
       if (/^image\//i.test(file.type)) {
         if (items.filter((i) => i.kind === 'image').length >= MAX_POST_IMAGES)
           throw new Error(`Up to ${MAX_POST_IMAGES} images per post.`);
+        // Re-drawn on a canvas: the JPEG that goes out carries no EXIF / GPS. Checked anyway (P0, 5 Nov 2026).
         const blob = await shrinkImage(file);
         const part = await toPart(blob, 'image/jpeg', `image${items.length + 1}.jpg`);
+        const v = locationVerdict(part.bytes, 'image/jpeg');
+        if (v !== 'none') throw new Error(postBlockedMessage('image/jpeg', v));
         return { ...base, kind: 'image' as const, mime: 'image/jpeg', bytes: blob.size, part };
       }
       const plan = planAv(file.size, file.type);
       if (plan.mode === 'reject') throw new Error(plan.message);
+      // Video / audio go out byte for byte: refuse any with location metadata (©xyz, ISO 6709, XMP GPS…).
+      const v = locationVerdict(new Uint8Array(await file.arrayBuffer()), file.type);
+      if (v !== 'none') throw new Error(postBlockedMessage(file.type, v));
       const av = kind as 'video' | 'audio';
       const poster = av === 'video' ? await videoPoster(file) : null;
       if (plan.mode === 'inline')
@@ -967,46 +1004,67 @@ const Composer = ({
       return list.filter((i) => i.id !== id);
     });
 
-  const send = async () => {
-    setError('');
-    if (invalid) return setError(invalid);
-    if (safety().check({ texts: [text, ...items.map((i) => i.name)] }).blocked)
-      return setError("This can't be posted from bWallet.");
-    try {
-      // 1. Large video / audio → 1Sat ordinals (one wallet approval each), through the Mint inscribe path.
-      const refs: { outpoint: string; mime: string }[] = [];
-      for (const [n, i] of inscribed.entries()) {
-        setBusy(`Inscribing ${i.kind} ${n + 1}/${inscribed.length}…`);
-        const res = await inscribe.execute(apiContext, {
-          base64Content: fileToBase64(await i.file!.arrayBuffer()),
-          contentType: i.mime,
-          map: { app: FEED_APP, type: 'ord', name: i.name.slice(0, 100), context: 'feed' },
-        });
-        if (!res.txid || res.error) throw new Error(res.error || 'Inscribing the media failed');
-        refs.push({ outpoint: `${res.txid}_0`, mime: i.mime });
+  // One send at a time, from its first statement (feedApi.oneAtATime): the name check is awaited before anything
+  // shows as busy on screen, and a double tap in that gap paid for the media twice and posted twice.
+  const sending = useRef({ running: false });
+  const send = () =>
+    oneAtATime(sending.current, async () => {
+      setError('');
+      if (noName) return;
+      if (invalid) return setError(invalid);
+      if (safety().check({ texts: [text, ...items.map((i) => i.name)] }).blocked)
+        return setError("This can't be posted from bWallet.");
+      setBusy('Checking…');
+      try {
+        const tags = [
+          'app:bWallet',
+          'type:post',
+          ...(input.quote ? [`quote:${input.quote}`] : []),
+          ...(input.replyTo ? [`context:tx`, `contextValue:${input.replyTo}`] : []),
+        ];
+        // The name is checked first, with the wallet that will sign, before any media is paid for; publish() gets
+        // the pass and does not check again (feedApi.postAfterPaidSteps).
+        const txid = await postAfterPaidSteps(
+          apiContext,
+          async () => {
+            // 1. Large video / audio → 1Sat ordinals (one wallet approval each), through the Mint inscribe path.
+            const refs: { outpoint: string; mime: string }[] = [];
+            for (const [n, i] of inscribed.entries()) {
+              setBusy(`Inscribing ${i.kind} ${n + 1}/${inscribed.length}…`);
+              const res = await inscribe.execute(apiContext, {
+                base64Content: fileToBase64(await i.file!.arrayBuffer()),
+                contentType: i.mime,
+                map: { app: FEED_APP, type: 'ord', name: i.name.slice(0, 100), context: 'feed' },
+              });
+              if (!res.txid || res.error) throw new Error(res.error || 'Inscribing the media failed');
+              refs.push({ outpoint: `${res.txid}_0`, mime: i.mime });
+            }
+            return refs;
+          },
+          (refs, nameChecked) => {
+            // 2. The post: text, inline parts, and the ordinals by outpoint.
+            setBusy('Posting…');
+            return publish(
+              apiContext,
+              buildPostScript({ ...input, refs }),
+              replyTo ? 'Feed reply' : quote ? 'Feed quote' : 'Feed post',
+              tags,
+              undefined,
+              undefined,
+              nameChecked,
+            );
+          },
+        );
+        onPosted(txid);
+      } catch (e) {
+        if (e instanceof PostCancelledError) return;
+        // Nothing was signed or paid: show the way to a name in place of an error.
+        if (e instanceof NameNeededError) return setNoName(true);
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy('');
       }
-      // 2. The post: text, inline parts, and the ordinals by outpoint.
-      setBusy('Posting…');
-      const tags = [
-        'app:bWallet',
-        'type:post',
-        ...(input.quote ? [`quote:${input.quote}`] : []),
-        ...(input.replyTo ? [`context:tx`, `contextValue:${input.replyTo}`] : []),
-      ];
-      const txid = await publish(
-        apiContext,
-        buildPostScript({ ...input, refs }),
-        replyTo ? 'Feed reply' : quote ? 'Feed quote' : 'Feed post',
-        tags,
-      );
-      onPosted(txid);
-    } catch (e) {
-      if (e instanceof PostCancelledError) return;
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy('');
-    }
-  };
+    });
 
   return (
     <Sheet
@@ -1041,7 +1099,7 @@ const Composer = ({
         style={{ background: PANEL, border: `1px solid ${LINE}` }}
       />
       {items.length > 0 && (
-        <div className="mt-2 flex gap-2 overflow-x-auto">
+        <div className="mt-2 flex flex-wrap gap-2">
           {items.map((i) => (
             <div
               key={i.id}
@@ -1105,14 +1163,34 @@ const Composer = ({
           <ErrorActions message={String(error)} />
         </div>
       )}
-      <button
-        onClick={() => void send()}
-        disabled={!!busy || !!invalid}
-        className="mt-3 w-full rounded-2xl py-3 text-sm font-bold disabled:opacity-40"
-        style={{ background: GOLD, color: '#1a1300' }}
-      >
-        {busy || (replyTo ? 'Reply' : quote ? 'Quote' : link ? 'Post to thread' : 'Post')}
-      </button>
+      {noName && agentOrPot ? (
+        <p data-post-agent-no-name className="text-xs mt-3" style={{ color: MUTED }}>
+          Agent accounts and pots without a $name can’t post to the Feed.
+        </p>
+      ) : noName ? (
+        <div data-post-needs-name>
+          <p className="text-xs mt-3" style={{ color: MUTED }}>
+            {replyTo ? 'Choose your $name to reply.' : 'Choose your $name to post.'} It’s how people find you.
+          </p>
+          <button
+            onClick={() => setNaming(true)}
+            className="mt-2 w-full rounded-2xl py-3 text-sm font-bold"
+            style={{ background: GOLD, color: '#1a1300' }}
+          >
+            Get your $name
+          </button>
+        </div>
+      ) : (
+        <button
+          onClick={() => void send()}
+          disabled={!!busy || !!invalid}
+          className="mt-3 w-full rounded-2xl py-3 text-sm font-bold disabled:opacity-40"
+          style={{ background: GOLD, color: '#1a1300' }}
+        >
+          {busy || (replyTo ? 'Reply' : quote ? 'Quote' : link ? 'Post to thread' : 'Post')}
+        </button>
+      )}
+      {naming && <HandleFlow onClose={() => setNaming(false)} />}
     </Sheet>
   );
 };
@@ -1121,7 +1199,8 @@ type ApiCtx = ReturnType<typeof useServiceContext>['apiContext'];
 /**
  * Tip or paid like (BCHAT-PROTOCOL-v2 §5): MAP `type tip` / `type like … paid 1`, signed by the
  * posting identity, and the payment to the author in the SAME transaction. planPayment refuses
- * Treechat (shared relay signer) and anything without a payable author address.
+ * Treechat (shared relay signer) and anything without a payable author address; checkedPayment
+ * also refuses an address the post's own AIP signature doesn't prove (b-Aware row 111).
  */
 const sendPayment = async (
   apiContext: ApiCtx,
@@ -1129,7 +1208,7 @@ const sendPayment = async (
   sats: number,
   kind: PayKind = 'tip',
 ): Promise<string> => {
-  const plan = planPayment(kind, post, sats);
+  const plan = await checkedPayment(kind, post, sats);
   return publish(
     apiContext,
     plan.script,
@@ -1152,7 +1231,7 @@ const TipSheet = ({
   onClose: () => void;
   onLiked: (p: FeedPost) => void;
 }) => {
-  const { apiContext } = useServiceContext();
+  const { apiContext, chromeStorageService } = useServiceContext();
   const { addSnackbar } = useSnackbar();
   const rate = useBsvUsd();
   const presets = tipPresets(rate);
@@ -1166,7 +1245,19 @@ const TipSheet = ({
   const likeSats = loadPrefs().paidLikeSats;
   // Optional message with the tip, and where it goes (tipMessage.ts).
   const [message, setMessage] = useState('');
-  const [dests, setDests] = useState(() => tipDestinations(post));
+  // A reply under the post is a post of your own, so it needs a $name (authorBinding.ts); the tip itself does not.
+  const { paymail: myPaymail } = useAccountNames(
+    chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress,
+    '',
+    '',
+    false,
+  );
+  const tipNeedsName = needsNameToPost(myPaymail);
+  const [dests, setDests] = useState(() => replyByName(tipDestinations(post), tipDestinations(post), tipNeedsName));
+  // The name can arrive after the sheet opens (the name sync, a claim): "Under their post" follows it.
+  useEffect(() => {
+    setDests((d) => replyByName(d, tipDestinations(post), tipNeedsName));
+  }, [tipNeedsName, post]);
   const msgError = validateTipMessage(message);
   const sendingMessage = willSendMessage(message, dests);
   /** Deliver the message after the tip landed. Returns what failed (the tip itself already went). */
@@ -1400,6 +1491,12 @@ const TipSheet = ({
   );
 };
 
+/**
+ * The lock sheet's title and the Lock button's label. Store wording (CTO decision 2, 16 Nov 2026): locking is "on" a
+ * post, never "backing" it (MARKET_ENABLED is a literal, so the bWalletX words are not in a store bundle).
+ */
+const LOCK_TITLE = MARKET_ENABLED ? 'Lock BSV to back this post' : 'Lock BSV on this post';
+
 const LockSheet = ({
   post,
   height,
@@ -1443,12 +1540,20 @@ const LockSheet = ({
   const pill = (on: boolean) =>
     on ? { background: GOLD, color: '#1a1300' } : { background: PANEL, color: 'white', border: `1px solid ${LINE}` };
   return (
-    <Sheet title="Lock BSV to back this post" onClose={onClose}>
-      <p className="text-xs mb-3" style={{ color: MUTED }}>
-        Back <AuthorName name={post.author.name} className="" />
-        's post with your own coins. Nothing is sent to anyone: the BSV is locked in your wallet, and the post shows how
-        much is locked behind it.
-      </p>
+    <Sheet title={LOCK_TITLE} onClose={onClose}>
+      {MARKET_ENABLED ? (
+        <p className="text-xs mb-3" style={{ color: MUTED }}>
+          Back <AuthorName name={post.author.name} className="" />
+          's post with your own coins. Nothing is sent to anyone: the BSV is locked in your wallet, and the post shows
+          how much is locked behind it.
+        </p>
+      ) : (
+        <p className="text-xs mb-3" style={{ color: MUTED }}>
+          Lock your own coins on <AuthorName name={post.author.name} className="" />
+          's post. Nothing is sent to anyone: the BSV is locked in your wallet, and the post shows how much is locked on
+          it.
+        </p>
+      )}
       <p className="text-[12px] font-semibold text-white mb-1">Amount</p>
       <div className="flex gap-2">
         {LOCK_AMOUNTS.map((v) => (
@@ -1518,8 +1623,10 @@ const LockSheet = ({
         Your BSV stays yours. It's locked until {date}, then you can unlock it.
         <span className="block mt-1" style={{ color: MUTED }}>
           {blocks.toLocaleString()} blocks{height ? `, until block ${(height + blocks).toLocaleString()}` : ''}. The
-          date is an estimate (about 10 minutes a block). Locked coins can't be spent early. Locking backs a post; it
-          earns nothing.
+          date is an estimate (about 10 minutes a block). Locked coins can't be spent early.{' '}
+          {MARKET_ENABLED
+            ? 'Locking backs a post; it earns nothing.'
+            : 'Locking shows support for the post. The coins stay yours.'}
         </span>
       </div>
       {error && (
@@ -1633,7 +1740,7 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
   const identity = useIdentity(apiContext, chromeStorageService);
   const online = useOnline();
   const [start] = useState(() => initialFeed(loadPrefs().defaultFeed, loadFollows().length > 0));
-  const [tab, setTab] = useState<Tab>(start.tab);
+  const [homeTab, setTab] = useState<Tab>(start.tab);
   const [follows, setFollows] = useState<Follow[]>(loadFollows);
   const [mutes, setMutes] = useState<string[]>(loadMutes);
   const [liked, setLiked] = useState<string[]>(loadLiked);
@@ -1643,7 +1750,6 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
     foryou: readListCache<FeedPost>('feed:foryou'),
   }));
   const [error, setError] = useState('');
-  const [source, setSource] = useState<Source | 'all'>(loadSource);
   const [safetyTick, setSafetyTick] = useState(0);
   const [composing, setComposing] = useState<{
     replyTo: FeedPost | null;
@@ -1659,8 +1765,21 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
   const [pins, setPins] = useState<FeedId[]>(loadPins);
   const [allFeeds, setAllFeeds] = useState(false);
   const news = feed === 'bnews';
+  const navigate = useNavigate();
+  // One app picked in the row: just its posts, newest first, none of Home's filters.
+  const appSource = sourceOfFeed(feed);
+  const source: Source | 'all' = appSource ?? 'all';
+  const tab: Tab = appSource ? 'foryou' : homeTab;
   const pickFeed = (picked: FeedId) => {
-    const id = migrateFeedId(picked);
+    const next = migrateFeedId(picked);
+    // The bApps tile opens the app browser (owner, 9 Nov 2026).
+    if (next === 'bapps') {
+      setAllFeeds(false);
+      navigate('/m/apps');
+      return;
+    }
+    // Tapping the open app again goes back to every app.
+    const id = next === feed ? 'home' : next;
     setFeed(id);
     setAllFeeds(false);
     saveNewsMode(id === 'bnews');
@@ -1701,11 +1820,29 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
     setIdentitySetupHandler(() => new Promise<boolean>((resolve) => setSettingUp(() => resolve)));
     return () => setIdentitySetupHandler(null);
   }, []);
+  // Accounts that have already posted: link the posting address to the $name on Feed open (authorBinding.ts). An
+  // account that has never posted sends nothing here (it is linked after its first post), nor does an agent account,
+  // a pot, or one with no name. Silent. Waits for the identity load (the wallet is open by then).
+  useEffect(() => {
+    if (!identity.loading) void ensureFeedAuthorBinding(apiContext);
+  }, [apiContext, identity.loading, identity.isPublished]);
   const [locking, setLocking] = useState<FeedPost | null>(null);
-  const [sort, setSort] = useState<FeedSort>(start.sort);
+  const [homeSort, setSort] = useState<FeedSort>(start.sort);
+  const sort: FeedSort = appSource ? 'latest' : homeSort;
   const [blocks, setBlocks] = useState<HiddenAccount[]>(loadBlocks);
   const [bookmarks, setBookmarks] = useState<FeedPost[]>(loadBookmarks);
   const [showBookmarks, setShowBookmarks] = useState(false);
+  // Row-1 filters (owner, 25 Oct 2026): Favourites (sources + people the user picked) and
+  // Leaderboard (the 'Most locked' ranking as one tap). 'feed' = everything.
+  const [homeView, setView] = useState<'feed' | 'favourites' | 'leaderboard'>('feed');
+  const view = appSource ? 'feed' : homeView;
+  const [favs, setFavs] = useState<Favourite[]>(loadFavourites);
+  const [pickingFavs, setPickingFavs] = useState(false);
+  const toggleFav = (f: Favourite) => {
+    const on = isFavourite(favs, f);
+    setFavs((x) => toggleFavourite(x, f));
+    addSnackbar(on ? 'Removed from favourites' : 'Added to favourites', 'success');
+  };
   // Pull bookmarks saved on this account's other devices when the Feed opens and when the list opens.
   useEffect(() => {
     void syncBookmarks(bookmarkClient()).then(setBookmarks);
@@ -1750,10 +1887,12 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
   const shown = useMemo(
     () =>
       raw[tab]
-        ? filterFeed(visiblePosts(raw[tab]!, hidden), source, (a) => tab === 'foryou' && isFollowing(follows, a))
+        ? view === 'favourites'
+          ? filterFavourites(visiblePosts(raw[tab]!, hidden), favs)
+          : filterFeed(visiblePosts(raw[tab]!, hidden), source, (a) => tab === 'foryou' && isFollowing(follows, a))
         : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [raw, tab, hidden, safetyTick, source, follows],
+    [raw, tab, hidden, safetyTick, source, follows, view, favs],
   );
   const likedSet = useMemo(() => new Set(liked), [liked]);
 
@@ -1805,12 +1944,12 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
   const knownPosts = useMemo(() => [...(raw.foryou ?? []), ...(raw.following ?? [])], [raw]);
   const sorted = useMemo(
     () =>
-      shown && tab === 'foryou' && sort === 'locked'
+      shown && (view === 'leaderboard' || (tab === 'foryou' && sort === 'locked'))
         ? rankByLocked(shown, lockSummaries)
         : shown && tab === 'foryou' && sort === 'popular'
           ? [...shown].sort((a, b) => b.likes + b.replies - (a.likes + a.replies) || b.at - a.at)
           : shown,
-    [shown, tab, sort, lockSummaries],
+    [shown, tab, sort, lockSummaries, view],
   );
 
   const like = async (p: FeedPost) => {
@@ -1970,7 +2109,7 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
 
   return (
     <div
-      className="isolate flex w-full flex-col items-center overflow-x-hidden overflow-y-auto pb-36"
+      className="bw-feed isolate flex w-full flex-col items-center overflow-x-hidden overflow-y-auto pb-36"
       style={{ height: '100%', background: 'var(--bw-bg)' }}
     >
       <PullToRefresh onRefresh={() => load(tab)} />
@@ -2028,26 +2167,53 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
           </div>
         )}
         {feed === 'home' && (
-          <div className="flex items-center gap-2 px-4 py-2 overflow-x-auto">
-            {tab === 'foryou' && <SortMenu sort={sort} onChange={setSort} />}
-            <div className="flex gap-2" role="tablist" aria-label="Source">
-              {SOURCES.map((s) => (
+          <div className="flex flex-col gap-2 px-4 py-2">
+            {/* Row 1: All, sort, Favourites, Leaderboard in four equal cells. */}
+            <div className="grid grid-cols-4 gap-2">
+              <button
+                onClick={() => setView('feed')}
+                className={`bw-feed-chip min-w-0 truncate rounded-full px-1.5 py-1 text-[12px] font-semibold${view === 'feed' ? ' is-on' : ''}`}
+                style={view === 'feed' ? { background: GOLD, color: '#1a1300' } : chipOff}
+              >
+                All
+              </button>
+              <SortMenu
+                sort={sort}
+                on={view === 'feed'}
+                onChange={(s) => {
+                  setSort(s);
+                  setView('feed');
+                }}
+              />
+              <div
+                className={`bw-feed-chip flex min-w-0 items-center rounded-full text-[12px] font-semibold${view === 'favourites' ? ' is-on' : ''}`}
+                style={view === 'favourites' ? { background: GOLD, color: '#1a1300' } : chipOff}
+              >
                 <button
-                  key={s.id}
-                  onClick={() => {
-                    setSource(s.id);
-                    saveSource(s.id);
-                  }}
-                  className={`bw-feed-chip shrink-0 rounded-full px-3 py-1 text-[12px] font-semibold${source === s.id ? ' is-on' : ''}`}
-                  style={
-                    source === s.id
-                      ? { background: chipColor(s.id), color: textOn(chipColor(s.id)) }
-                      : { background: PANEL, color: MUTED, border: `1px solid ${LINE}` }
-                  }
+                  onClick={() => setView('favourites')}
+                  className="min-w-0 flex-1 truncate py-1 pl-2 text-left"
+                  aria-pressed={view === 'favourites'}
                 >
-                  {s.label}
+                  Favourites
                 </button>
-              ))}
+                <button
+                  onClick={() => setPickingFavs(true)}
+                  aria-label="Add favourites"
+                  className="shrink-0 py-1 pl-0.5 pr-1.5"
+                >
+                  <Plus size={13} />
+                </button>
+              </div>
+              <button
+                onClick={() => setView('leaderboard')}
+                aria-pressed={view === 'leaderboard'}
+                aria-label="Leaderboard: most BSV locked"
+                className={`bw-feed-chip flex min-w-0 items-center justify-center gap-1 rounded-full px-1.5 py-1 text-[12px] font-semibold${view === 'leaderboard' ? ' is-on' : ''}`}
+                style={view === 'leaderboard' ? { background: GOLD, color: '#1a1300' } : chipOff}
+              >
+                <span className="truncate">Leaderboard</span>
+                <Lock size={12} className="shrink-0" />
+              </button>
             </div>
           </div>
         )}
@@ -2108,12 +2274,29 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
               a={actions}
               empty={
                 <div className="px-8 pt-14 text-center">
-                  <p className="text-sm text-white font-semibold">
-                    {tab === 'following' && !follows.length ? 'Nobody followed yet' : 'Nothing here yet'}
-                  </p>
-                  <p className="text-xs mt-1" style={{ color: MUTED }}>
-                    {tab === 'following' ? 'Tap a name in For you and follow them.' : 'Pull refresh in a moment.'}
-                  </p>
+                  {view === 'favourites' ? (
+                    <>
+                      <p className="text-sm text-white font-semibold">
+                        {favs.length ? 'Nothing from your favourites yet' : 'No favourites yet'}
+                      </p>
+                      <button
+                        onClick={() => setPickingFavs(true)}
+                        className="text-xs mt-1 inline-flex items-center gap-1"
+                        style={{ color: MUTED }}
+                      >
+                        <Plus size={12} /> Tap + to add feeds or people you like
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-sm text-white font-semibold">
+                        {tab === 'following' && !follows.length ? 'Nobody followed yet' : 'Nothing here yet'}
+                      </p>
+                      <p className="text-xs mt-1" style={{ color: MUTED }}>
+                        {tab === 'following' ? 'Tap a name in For you and follow them.' : 'Pull refresh in a moment.'}
+                      </p>
+                    </>
+                  )}
                 </div>
               }
             />
@@ -2243,6 +2426,28 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
             )}
             {isBookmarked(bookmarks, more.txid) ? 'Remove bookmark' : 'Save to bookmarks'}
           </button>
+          {more.author.address &&
+            (() => {
+              const fav: Favourite = {
+                kind: 'author',
+                address: more.author.address,
+                bapId: more.author.bapId,
+                name: more.author.name,
+              };
+              const on = isFavourite(favs, fav);
+              return (
+                <button
+                  onClick={() => {
+                    toggleFav(fav);
+                    setMore(null);
+                  }}
+                  className="w-full flex items-center gap-3 py-3 text-sm text-white"
+                >
+                  <Star size={18} color={on ? GOLD : MUTED} fill={on ? GOLD : 'none'} />
+                  {on ? 'Remove from favourites' : 'Add to favourites'}
+                </button>
+              );
+            })()}
           {more.author.address && (
             <button
               onClick={() => block(more)}
@@ -2274,6 +2479,42 @@ export const FeedPage = ({ header }: { header?: ReactNode }) => {
             />
           )}
         />
+      )}
+      {pickingFavs && (
+        <Sheet title="Favourites" onClose={() => setPickingFavs(false)}>
+          {SOURCES.filter((x) => x.id !== 'all').map((x) => {
+            const f: Favourite = { kind: 'source', id: x.id as Source };
+            const on = isFavourite(favs, f);
+            return (
+              <button
+                key={x.id}
+                onClick={() => setFavs((v) => toggleFavourite(v, f))}
+                aria-pressed={on}
+                className="w-full flex items-center gap-3 py-3 text-sm text-white"
+              >
+                <Star size={18} color={on ? GOLD : MUTED} fill={on ? GOLD : 'none'} />
+                <span className="flex-1 text-left">{x.label}</span>
+                {on && <Check size={16} color={GOLD} />}
+              </button>
+            );
+          })}
+          {favs
+            .filter((f): f is Extract<Favourite, { kind: 'author' }> => f.kind === 'author')
+            .map((f) => (
+              <button
+                key={f.address}
+                onClick={() => setFavs((v) => toggleFavourite(v, f))}
+                className="w-full flex items-center gap-3 py-3 text-sm text-white"
+              >
+                <Star size={18} color={GOLD} fill={GOLD} />
+                <span className="min-w-0 flex-1 truncate text-left">{safeName(f.name)}</span>
+                <Check size={16} color={GOLD} />
+              </button>
+            ))}
+          <p className="pt-2 text-xs" style={{ color: MUTED }}>
+            Add people from a post's ••• menu.
+          </p>
+        </Sheet>
       )}
       {showBookmarks && (
         <Layer title="Bookmarks" onBack={() => setShowBookmarks(false)}>

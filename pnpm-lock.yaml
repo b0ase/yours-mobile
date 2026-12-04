@@ -496,7 +496,7 @@ overrides:
   util-deprecate@^1: 1.0.2
   util@~0.12: 0.12.5
   vite-plugin-node-polyfills@~0.24: 0.24.0
-  vite@^7: 7.3.6
+  vite@^7: 7.3.7
   vm-browserify@^1: 1.1.2
   webdriver-bidi-protocol@~0.4: 0.4.3
   which-module@^2: 2.0.1
@@ -515,7 +515,7 @@ overrides:
   zod@^3: 3.25.76
 
 patchedDependencies:
-  '@bopen-io/wallet-toolbox-client@2.14.5': 74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6
+  '@bopen-io/wallet-toolbox-client@2.14.5': f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619
 
 importers:
 
@@ -523,22 +523,22 @@ importers:
     dependencies:
       '@1sat/actions':
         specifier: 0.0.234
-        version: 0.0.234(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
+        version: 0.0.234(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
       '@1sat/client':
         specifier: 0.0.63
         version: 0.0.63(@bsv/sdk@2.8.11)
       '@1sat/connect':
         specifier: 0.0.105
-        version: 0.0.105(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(typescript@5.9.3)(zod@4.6.5)
+        version: 0.0.105(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(typescript@5.9.3)(zod@4.6.5)
       '@1sat/permission-module':
         specifier: 0.0.77
-        version: 0.0.77(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
+        version: 0.0.77(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
       '@1sat/permission-module-ui':
         specifier: 0.0.72
-        version: 0.0.72(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
+        version: 0.0.72(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
       '@1sat/sweep-ui':
         specifier: 0.0.112
-        version: 0.0.112(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(@types/react@18.3.31)(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)(typescript@5.9.3)(zod@4.6.5)
+        version: 0.0.112(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(@types/react@18.3.31)(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)(typescript@5.9.3)(zod@4.6.5)
       '@1sat/templates':
         specifier: 0.0.43
         version: 0.0.43(@bsv/sdk@2.8.11)
@@ -550,10 +550,10 @@ importers:
         version: 0.0.42(@bsv/sdk@2.8.11)
       '@1sat/wallet':
         specifier: 0.0.120
-        version: 0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
+        version: 0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
       '@1sat/wallet-browser':
         specifier: 0.0.106
-        version: 0.0.106(@1sat/client@0.0.63(@bsv/sdk@2.8.11))(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
+        version: 0.0.106(@1sat/client@0.0.63(@bsv/sdk@2.8.11))(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
       '@bsv/message-box-client':
         specifier: 2.5.4
         version: 2.5.4(@bsv/sdk@2.8.11)(supports-color@7.2.0)
@@ -562,7 +562,7 @@ importers:
         version: 2.8.11
       '@bsv/wallet-toolbox-client':
         specifier: npm:@bopen-io/wallet-toolbox-client@2.14.5
-        version: '@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11)'
+        version: '@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11)'
       '@capacitor-community/keep-awake':
         specifier: 8.0.1
         version: 8.0.1(@capacitor/core@8.5.2)
@@ -602,6 +602,9 @@ importers:
       '@capacitor/status-bar':
         specifier: ^8.0.3
         version: 8.0.3(@capacitor/core@8.5.2)
+      '@fontsource/chakra-petch':
+        specifier: ^5.3.0
+        version: 5.3.0
       '@fontsource/space-grotesk':
         specifier: ^5.3.0
         version: 5.3.0
@@ -705,8 +708,8 @@ importers:
         specifier: 5.6.0
         version: 5.6.0(react@18.3.1)
       react-router-dom:
-        specifier: 6.30.6
-        version: 6.30.6(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        specifier: 7.18.4
+        version: 7.18.4(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       satoshi-token:
         specifier: 0.0.7
         version: 0.0.7
@@ -740,7 +743,7 @@ importers:
         version: 9.39.5
       '@tailwindcss/vite':
         specifier: 4.3.3
-        version: 4.3.3(vite@7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))
+        version: 4.3.3(vite@7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))
       '@tauri-apps/cli':
         specifier: ^2.12.3
         version: 2.12.3
@@ -779,7 +782,7 @@ importers:
         version: 0.186.0
       '@vitejs/plugin-react':
         specifier: 5.2.0
-        version: 5.2.0(supports-color@7.2.0)(vite@7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))
+        version: 5.2.0(supports-color@7.2.0)(vite@7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))
       '@zxing/library':
         specifier: 0.21.3
         version: 0.21.3
@@ -817,8 +820,8 @@ importers:
         specifier: 25.12.0
         version: 25.12.0(yauzl@2.10.0)
       sharp:
-        specifier: 0.34.4
-        version: 0.34.4
+        specifier: 0.35.5
+        version: 0.35.5(@types/node@22.20.5)
       source-map:
         specifier: 0.7.6
         version: 0.7.6
@@ -835,11 +838,11 @@ importers:
         specifier: ^8.71.1
         version: 8.71.1(eslint@9.39.5(jiti@2.7.0)(supports-color@7.2.0))(supports-color@7.2.0)(typescript@5.9.3)
       vite:
-        specifier: 7.3.6
-        version: 7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)
+        specifier: 7.3.7
+        version: 7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)
       vite-plugin-node-polyfills:
         specifier: 0.24.0
-        version: 0.24.0(rollup@4.63.6)(vite@7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))
+        version: 0.24.0(rollup@4.63.6)(vite@7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))
 
 packages:
 
@@ -1410,6 +1413,9 @@ packages:
     resolution: {integrity: sha512-43/qtrDUokr7LJqoF2c3+RInu/t4zfrpYdoSDfYyhg52rwLV6TnOvdG4fXm7IkSB3wErkcmJS9iEhjVtOSEjjA==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
 
+  '@fontsource/chakra-petch@5.3.0':
+    resolution: {integrity: sha512-QZvbM/q2R6n1pg2x+TJPftZmBNS+ADU37L4Z4L/6UJIz+JZ/SRaEf8usPFRiP7Ht28sIideMu/Bm1SnGlSrwNw==}
+
   '@fontsource/space-grotesk@5.3.0':
     resolution: {integrity: sha512-ksnGizDPXIDuvqcTYTSrmZ+evx9sDlS8rp7+42BQ7wU+spt3twEoXfbJz672C+5CLg6VeUQwRy5RXshWb67LcQ==}
 
@@ -1461,139 +1467,161 @@ packages:
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
     engines: {node: '>=18'}
 
-  '@img/sharp-darwin-arm64@0.34.4':
-    resolution: {integrity: sha512-sitdlPzDVyvmINUdJle3TNHl+AG9QcwiAMsXmccqsCOMZNIdW2/7S26w0LyU8euiLVzFBL3dXPwVCq/ODnf2vA==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-darwin-arm64@0.35.5':
+    resolution: {integrity: sha512-QRUlFQ0WxvdWyqqG/WtI3iupfD5rBzmCHXSdPsY91sAtVtTo7Q4cb6zOccZ3gqEqkr0f1As1ehLqmEpDsRf+lg==}
+    engines: {node: '>=20.9.0'}
     cpu: [arm64]
     os: [darwin]
 
-  '@img/sharp-darwin-x64@0.34.4':
-    resolution: {integrity: sha512-rZheupWIoa3+SOdF/IcUe1ah4ZDpKBGWcsPX6MT0lYniH9micvIU7HQkYTfrx5Xi8u+YqwLtxC/3vl8TQN6rMg==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-darwin-x64@0.35.5':
+    resolution: {integrity: sha512-+BR255RhDlpygUpOc/Jdt1nT6DQ3XG/ERo5wbcdOf5Q320dKtPCKPLR1LJs9VGXRaMa8l1uUa0tkCNOXiAxZUw==}
+    engines: {node: '>=20.9.0'}
     cpu: [x64]
     os: [darwin]
 
-  '@img/sharp-libvips-darwin-arm64@1.2.3':
-    resolution: {integrity: sha512-QzWAKo7kpHxbuHqUC28DZ9pIKpSi2ts2OJnoIGI26+HMgq92ZZ4vk8iJd4XsxN+tYfNJxzH6W62X5eTcsBymHw==}
+  '@img/sharp-freebsd-wasm32@0.35.5':
+    resolution: {integrity: sha512-Y/z91nEZ4uIBX5X3nfTovjU9lHNKFYbL2lpHCLVNmXQK03VIZvXBBt0KxbPGp2SdGSF+2mQU4e+hQaWOt86iAw==}
+    engines: {node: '>=20.9.0'}
+    os: [freebsd]
+
+  '@img/sharp-libvips-darwin-arm64@1.3.4':
+    resolution: {integrity: sha512-5R89nBYiRdUlSWJxPhO+GVtaXzXSxKnRu/xqMn3KTA3L9EB9Oy/P+Nn2f2vlhPuUdy/Zusb2DarbyTpGCfEDuw==}
     cpu: [arm64]
     os: [darwin]
 
-  '@img/sharp-libvips-darwin-x64@1.2.3':
-    resolution: {integrity: sha512-Ju+g2xn1E2AKO6YBhxjj+ACcsPQRHT0bhpglxcEf+3uyPY+/gL8veniKoo96335ZaPo03bdDXMv0t+BBFAbmRA==}
+  '@img/sharp-libvips-darwin-x64@1.3.4':
+    resolution: {integrity: sha512-iR2OKH80yi0U+dUplyh3/xdpFvps6YkCwsXenIJxqxR1v9o+xtKTGbS9H7cps+2Vxjc8B1j96p75NmTGjIhtpQ==}
     cpu: [x64]
     os: [darwin]
 
-  '@img/sharp-libvips-linux-arm64@1.2.3':
-    resolution: {integrity: sha512-I4RxkXU90cpufazhGPyVujYwfIm9Nk1QDEmiIsaPwdnm013F7RIceaCc87kAH+oUB1ezqEvC6ga4m7MSlqsJvQ==}
+  '@img/sharp-libvips-linux-arm64@1.3.4':
+    resolution: {integrity: sha512-Y3dgX/6lE2QhQb+Gxy0WZxfg9MEm/JBjamZpS2IklP7xIQoKN4hzAm7KcMVGtaVDt3neE9OKBC7vAfonA/Lr1A==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-libvips-linux-arm@1.2.3':
-    resolution: {integrity: sha512-x1uE93lyP6wEwGvgAIV0gP6zmaL/a0tGzJs/BIDDG0zeBhMnuUPm7ptxGhUbcGs4okDJrk4nxgrmxpib9g6HpA==}
+  '@img/sharp-libvips-linux-arm@1.3.4':
+    resolution: {integrity: sha512-LmRtTsOHuvM2+wlO2Db37dx5MiZhB0FvSunciw48YjdOkZz9KAiRbm8ujeMOA1INqmei5NapFxYEK1D1ZSidmw==}
     cpu: [arm]
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-libvips-linux-ppc64@1.2.3':
-    resolution: {integrity: sha512-Y2T7IsQvJLMCBM+pmPbM3bKT/yYJvVtLJGfCs4Sp95SjvnFIjynbjzsa7dY1fRJX45FTSfDksbTp6AGWudiyCg==}
+  '@img/sharp-libvips-linux-ppc64@1.3.4':
+    resolution: {integrity: sha512-Le6boB8Tai0Nis+gIxIpKx68UDVVIqdR8Tin5Yf1z2LJJQLDJvCDRqRu+jC2qCoD+eIomonmOwB4smBRxfVpYQ==}
     cpu: [ppc64]
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-libvips-linux-s390x@1.2.3':
-    resolution: {integrity: sha512-RgWrs/gVU7f+K7P+KeHFaBAJlNkD1nIZuVXdQv6S+fNA6syCcoboNjsV2Pou7zNlVdNQoQUpQTk8SWDHUA3y/w==}
+  '@img/sharp-libvips-linux-riscv64@1.3.4':
+    resolution: {integrity: sha512-aHkkIEHPRdQEegJN20MLmGtxYD9R2wQr3Cwpddnu5+YKMt6Uzax7S9h5gpZTo8wyrGuZSlfQ63OevL5mTyOC7Q==}
+    cpu: [riscv64]
+    os: [linux]
+    libc: [glibc]
+
+  '@img/sharp-libvips-linux-s390x@1.3.4':
+    resolution: {integrity: sha512-ra/mB6MikESDUO7Yg+Mi95bFBb9GsObURuhnOv3OqknjGe9sZrG8tCe9q0xSIGrtLgvgw0gKnFWcK4blSgQOuQ==}
     cpu: [s390x]
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-libvips-linux-x64@1.2.3':
-    resolution: {integrity: sha512-3JU7LmR85K6bBiRzSUc/Ff9JBVIFVvq6bomKE0e63UXGeRw2HPVEjoJke1Yx+iU4rL7/7kUjES4dZ/81Qjhyxg==}
+  '@img/sharp-libvips-linux-x64@1.3.4':
+    resolution: {integrity: sha512-GJ//SSXbnwSDes02umB3nDJLFcQzw8a18V8fyhqr6tV515tOEMdImjjxj1AoafMRz56F3PHgftnj1QEKSU1zkw==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-libvips-linuxmusl-arm64@1.2.3':
-    resolution: {integrity: sha512-F9q83RZ8yaCwENw1GieztSfj5msz7GGykG/BA+MOUefvER69K/ubgFHNeSyUu64amHIYKGDs4sRCMzXVj8sEyw==}
+  '@img/sharp-libvips-linuxmusl-arm64@1.3.4':
+    resolution: {integrity: sha512-hvulFwtjUcagsis6BBxHwGFwWoNZjgYmULGVrZcyfNbjA8hKILbRxGg15/7w5HDyXHXUos/j6baAWqnCyQ2DWA==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@img/sharp-libvips-linuxmusl-x64@1.2.3':
-    resolution: {integrity: sha512-U5PUY5jbc45ANM6tSJpsgqmBF/VsL6LnxJmIf11kB7J5DctHgqm0SkuXzVWtIY90GnJxKnC/JT251TDnk1fu/g==}
+  '@img/sharp-libvips-linuxmusl-x64@1.3.4':
+    resolution: {integrity: sha512-6zXKeE/p39I1AmA3cJG35eyBGNqNddLnUXjhwBnsGjFPWqf5VKkDBEqaEkPDoTEtkxwi2vv8Tcr2mDyP4So7Fg==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@img/sharp-linux-arm64@0.34.4':
-    resolution: {integrity: sha512-YXU1F/mN/Wu786tl72CyJjP/Ngl8mGHN1hST4BGl+hiW5jhCnV2uRVTNOcaYPs73NeT/H8Upm3y9582JVuZHrQ==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-linux-arm64@0.35.5':
+    resolution: {integrity: sha512-LYVx5JTsOM2CBzmxreh+nl64/3H6Xb09iSLknqH47z2T2DFFxDeFLP5y4dJwe6H7uGQlHPyEEtIqyo3DYsRwdQ==}
+    engines: {node: '>=20.9.0'}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-linux-arm@0.34.4':
-    resolution: {integrity: sha512-Xyam4mlqM0KkTHYVSuc6wXRmM7LGN0P12li03jAnZ3EJWZqj83+hi8Y9UxZUbxsgsK1qOEwg7O0Bc0LjqQVtxA==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-linux-arm@0.35.5':
+    resolution: {integrity: sha512-LEaXK2WdXVK5ykcw0buWyPMsmLLL2vpHLD6yrNSW+JGEL3BZPA4tpKN6iaMc4AxTTAoaX/sU1rOL51lcIz48ZQ==}
+    engines: {node: '>=20.9.0'}
     cpu: [arm]
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-linux-ppc64@0.34.4':
-    resolution: {integrity: sha512-F4PDtF4Cy8L8hXA2p3TO6s4aDt93v+LKmpcYFLAVdkkD3hSxZzee0rh6/+94FpAynsuMpLX5h+LRsSG3rIciUQ==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-linux-ppc64@0.35.5':
+    resolution: {integrity: sha512-QVxAAq8evVRI9ia2vqgwrmWucn5Dfv+JdWzj75pD8omHLPSP7f8p20O8jxzjCcuCEQEOtYOZUmX1hkiZ0kdevA==}
+    engines: {node: '>=20.9.0'}
     cpu: [ppc64]
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-linux-s390x@0.34.4':
-    resolution: {integrity: sha512-qVrZKE9Bsnzy+myf7lFKvng6bQzhNUAYcVORq2P7bDlvmF6u2sCmK2KyEQEBdYk+u3T01pVsPrkj943T1aJAsw==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-linux-riscv64@0.35.5':
+    resolution: {integrity: sha512-LtdreXguaavKODPIfzJ4kffx7UNt1omwtK0rch4EBbbSTXPnxWmYSayXdLJw0fJzQ97kHt1gL/yh4tvU+nCyRQ==}
+    engines: {node: '>=20.9.0'}
+    cpu: [riscv64]
+    os: [linux]
+    libc: [glibc]
+
+  '@img/sharp-linux-s390x@0.35.5':
+    resolution: {integrity: sha512-UZasTOFiYzotTsGOCu42BfUzP6Tu6Do/947iRm1RsLKvlllxwGcn4RN27LibGWceix4Y+Pmw3jsnTcCQIgWjqA==}
+    engines: {node: '>=20.9.0'}
     cpu: [s390x]
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-linux-x64@0.34.4':
-    resolution: {integrity: sha512-ZfGtcp2xS51iG79c6Vhw9CWqQC8l2Ot8dygxoDoIQPTat/Ov3qAa8qpxSrtAEAJW+UjTXc4yxCjNfxm4h6Xm2A==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-linux-x64@0.35.5':
+    resolution: {integrity: sha512-SxFtLTeJInhAA9Q836kux2vZNeOBQEx658qvbboZScr0wIARym3IcGmW7KpVD5sbVg0Ojy+udFQdayYIZyoNog==}
+    engines: {node: '>=20.9.0'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@img/sharp-linuxmusl-arm64@0.34.4':
-    resolution: {integrity: sha512-8hDVvW9eu4yHWnjaOOR8kHVrew1iIX+MUgwxSuH2XyYeNRtLUe4VNioSqbNkB7ZYQJj9rUTT4PyRscyk2PXFKA==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-linuxmusl-arm64@0.35.5':
+    resolution: {integrity: sha512-9HbMclmI1zlNkFRs3z9/eBtDjfD0sGlrX1z6b1qwmiFY5ElDLh4BC0LPBdVp7z1DXFiKlIcznf+ZlsuZzLxQqg==}
+    engines: {node: '>=20.9.0'}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@img/sharp-linuxmusl-x64@0.34.4':
-    resolution: {integrity: sha512-lU0aA5L8QTlfKjpDCEFOZsTYGn3AEiO6db8W5aQDxj0nQkVrZWmN3ZP9sYKWJdtq3PWPhUNlqehWyXpYDcI9Sg==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-linuxmusl-x64@0.35.5':
+    resolution: {integrity: sha512-4KOphqB035HrVdqLZfCgMzzERrQkkzOwRhl4OAkRO1YCldbaFjySXMaK534Mo0V+LndnlJk+sbUyLeU0ULyD1A==}
+    engines: {node: '>=20.9.0'}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@img/sharp-wasm32@0.34.4':
-    resolution: {integrity: sha512-33QL6ZO/qpRyG7woB/HUALz28WnTMI2W1jgX3Nu2bypqLIKx/QKMILLJzJjI+SIbvXdG9fUnmrxR7vbi1sTBeA==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-wasm32@0.35.5':
+    resolution: {integrity: sha512-Ptsga1su4tQx+LLF1ECS9U6nz5kmrXKo6XVbtR48Ke3ZRxxgaWBu7IDtEe1quo8hiupwm6WFqxVlXaSf7IINGQ==}
+    engines: {node: '>=20.9.0'}
+
+  '@img/sharp-webcontainers-wasm32@0.35.5':
+    resolution: {integrity: sha512-hfhF/FmoQyTUkA0bIKFOtw536BQSeBMe6BF6QyWlrPxT754+TFLaZ7sKKTfvvM0yJgKgaYTwnFCIZ/GuDw5SUA==}
+    engines: {node: '>=20.9.0'}
     cpu: [wasm32]
 
-  '@img/sharp-win32-arm64@0.34.4':
-    resolution: {integrity: sha512-2Q250do/5WXTwxW3zjsEuMSv5sUU4Tq9VThWKlU2EYLm4MB7ZeMwF+SFJutldYODXF6jzc6YEOC+VfX0SZQPqA==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-win32-arm64@0.35.5':
+    resolution: {integrity: sha512-X4t7g+7ZA5DKblCBEXGjUqqemj4vczING/5viFwAL8h4N3qYeyjwdCvRLHi4EdOUI+2Z7UFlp1VM+p/AuEtm6Q==}
+    engines: {node: '>=20.9.0'}
     cpu: [arm64]
     os: [win32]
 
-  '@img/sharp-win32-ia32@0.34.4':
-    resolution: {integrity: sha512-3ZeLue5V82dT92CNL6rsal6I2weKw1cYu+rGKm8fOCCtJTR2gYeUfY3FqUnIJsMUPIH68oS5jmZ0NiJ508YpEw==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-win32-ia32@0.35.5':
+    resolution: {integrity: sha512-5Zm82LoBc43nhwNybZlG7Y1KO//Zhsn306fQl29ZOuStHLGTo3BWL83q3cznX0poxSAMuYL1On/BHBxkBeKr6A==}
+    engines: {node: ^20.9.0}
     cpu: [ia32]
     os: [win32]
 
-  '@img/sharp-win32-x64@0.34.4':
-    resolution: {integrity: sha512-xIyj4wpYs8J18sVN3mSQjwrw7fKUqRw+Z5rnHNCy5fYTxigBz81u5mOMPmFumwjcn8+ld1ppptMBCLic1nz6ig==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  '@img/sharp-win32-x64@0.35.5':
+    resolution: {integrity: sha512-x76eH0vEiHlcMQu8Y8IenntaACtddpT6W0wmXtWrnKcnKI7ME5DdgqhAD6SEWOEl1v2zDvkZDhFA9KnURwpfqg==}
+    engines: {node: '>=20.9.0'}
     cpu: [x64]
     os: [win32]
 
@@ -1835,10 +1863,6 @@ packages:
     peerDependencies:
       react: 18.3.1
       react-dom: 18.3.1
-
-  '@remix-run/router@1.23.4':
-    resolution: {integrity: sha512-q7j5geK7xs3UJSdm9/iytUNclBnLmYx1EnSeCFXHPeutdqgIMeFeHtUZgS3EhlKxdBEAu8OwtJCwmLrEzpSs7Q==}
-    engines: {node: '>=14.0.0'}
 
   '@rolldown/pluginutils@1.0.0-rc.3':
     resolution: {integrity: sha512-eybk3TjzzzV97Dlj5c+XrBFW57eTNhzod66y9HrBlzJ6NsCrWCp/2kaPS3K9wJmurBC0Tdw4yPjXKZqlznim3Q==}
@@ -2125,7 +2149,7 @@ packages:
   '@tailwindcss/vite@4.3.3':
     resolution: {integrity: sha512-yYU8cogLeSh/ms2jh8Fj7jaba/EWa7Ja6GoUqYZaraEuCI5YS6ms6ObZgjjedm+jm6XZjdNRWBpPP6Z86oOxcw==}
     peerDependencies:
-      vite: 7.3.6
+      vite: 7.3.7
 
   '@tauri-apps/api@2.12.4':
     resolution: {integrity: sha512-pVmfis+4zT8H0Qhp3xPZx9Ju7kpzvA6rr/PSJPyuwfvucTQ8sVt61NYU9KMkK703UFlYadFmjKA4HhybOtN0gg==}
@@ -2387,7 +2411,7 @@ packages:
     resolution: {integrity: sha512-YmKkfhOAi3wsB1PhJq5Scj3GXMn3WvtQ/JC0xoopuHoXSdmtdStOpFrYaT1kie2YgFBcIe64ROzMYRjCrYOdYw==}
     engines: {node: ^20.19.0 || >=22.12.0}
     peerDependencies:
-      vite: 7.3.6
+      vite: 7.3.7
 
   '@xmldom/xmldom@0.9.12':
     resolution: {integrity: sha512-5AXjrcMClTryPe9LgZrygpB1lj7s0S9E0+W+AHaVKAVyHanafK86iPSvG5xHVSp/jC+VH1UXu0TAEmY279xH7A==}
@@ -2739,6 +2763,10 @@ packages:
 
   convert-source-map@2.0.0:
     resolution: {integrity: sha512-Kvp459HrV2FEJ1CAsi1Ku+MY3kasH19TFykTz2xWmMeq6bk2NU3XXvfJ+Q61m0xktWwt+1HSYf3JZsTms3aRJg==}
+
+  cookie@1.1.1:
+    resolution: {integrity: sha512-ei8Aos7ja0weRpFzJnEA9UHJ/7XQmqglbRwnf2ATjcB9Wq874VKH9kfjjirM6UhU2/E5fFYadylyhFldcqSidQ==}
+    engines: {node: '>=18'}
 
   core-util-is@1.0.3:
     resolution: {integrity: sha512-ZQBvi1DcpJ4GDqanjucZ2Hj3wEO5pZDS89BWbkcrvdxksJorwUDDZamX9ldFkp9aw2lmBDLgkObEA4DWNJ9FYQ==}
@@ -3750,18 +3778,22 @@ packages:
     resolution: {integrity: sha512-QgT5//D3jfjJb6Gsjxv0Slpj23ip+HtOpnNgnb2S5zU3CB26G/IDPGoy4RJB42wzFE46DRsstbW6tKHoKbhAxw==}
     engines: {node: '>=0.10.0'}
 
-  react-router-dom@6.30.6:
-    resolution: {integrity: sha512-0RHKZz7wwffvkU+2MFVT2NnjK44ssLEV+m0CAJaS2Ksmorrwj7WxH00jO0SOCW26/tINUnJHToXblDs33I38YQ==}
-    engines: {node: '>=14.0.0'}
+  react-router-dom@7.18.4:
+    resolution: {integrity: sha512-yrfmJHIpDG7taCpqKjT1G5B6q3O2K+RN8/fgNf0lTjCwiPbQ0ei6vXX9ZjQR+7ld8Tr7Z5xmyMnZ8YJrphWQUw==}
+    engines: {node: '>=20.0.0'}
     peerDependencies:
       react: 18.3.1
       react-dom: 18.3.1
 
-  react-router@6.30.6:
-    resolution: {integrity: sha512-5HfK7k5im7LTOB0EqCQmfvy4C13G92Ssj1VTmouTK3AJvyjKTnFuCV0vcMAD/JS+JC4DvDIBRrlAeJIFjh5VWg==}
-    engines: {node: '>=14.0.0'}
+  react-router@7.18.4:
+    resolution: {integrity: sha512-PUPQcMhMGRAslLcvtlPz/kmzBEWPhLdgLFrL7pLNepBL6dX0lWj4WD2cUYVgYCuT3jxvghYFg81cDTj44DhetQ==}
+    engines: {node: '>=20.0.0'}
     peerDependencies:
       react: 18.3.1
+      react-dom: 18.3.1
+    peerDependenciesMeta:
+      react-dom:
+        optional: true
 
   react@18.3.1:
     resolution: {integrity: sha512-wS+hAgJShR0KhEvPJArfuPVN1+Hz1t0Y6n5jLrGQbkb4urgPE/0Rve+1kMB1v/oWgHgm4WIcV+i7F2pTVj+2iQ==}
@@ -3862,6 +3894,9 @@ packages:
   set-blocking@2.0.0:
     resolution: {integrity: sha512-KiKBS8AnWGEyLzofFfmvKwpdPzqiy16LvQfK3yv/fVH7Bj13/wl3JSR1J+rfgRE9q7xUJK4qvgS8raSOeLUehw==}
 
+  set-cookie-parser@2.7.3:
+    resolution: {integrity: sha512-irZHtTqurLna57KQG/s+fzOwv/J6XSH4cs8M/vsrY3uCaQ3S6+QJguAH0WdN47SXlk82voMZ4naWMQf8fdEoIg==}
+
   set-cookie-parser@3.1.2:
     resolution: {integrity: sha512-5/r/lTwbJ3zQ+qwdUFZYeRNqda7P5HD8zQKqlSjdGt1/S0cjLAphHusj4Y58ahDtWn/g32xrIS58/ikOvwl0Lw==}
 
@@ -3880,9 +3915,14 @@ packages:
   sha256-uint8array@0.10.7:
     resolution: {integrity: sha512-1Q6JQU4tX9NqsDGodej6pkrUVQVNapLZnvkwIhddH/JqzBZF1fSaxSWNY6sziXBE8aEa2twtGkXUrwzGeZCMpQ==}
 
-  sharp@0.34.4:
-    resolution: {integrity: sha512-FUH39xp3SBPnxWvd5iib1X8XY7J0K0X7d93sie9CJg2PO8/7gmg89Nve6OjItK53/MlAushNNxteBYfM6DEuoA==}
-    engines: {node: ^18.17.0 || ^20.3.0 || >=21.0.0}
+  sharp@0.35.5:
+    resolution: {integrity: sha512-Ywn4OnzGukp7CDMrp08RQ50YKmuwG47brZgIVPTvBaaAfQlRlygrRqSrxdCiL9M+LlzLBiJ68IR1QqvzHyjC7g==}
+    engines: {node: '>=20.9.0'}
+    peerDependencies:
+      '@types/node': '*'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
 
   shebang-command@2.0.0:
     resolution: {integrity: sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==}
@@ -4144,10 +4184,10 @@ packages:
   vite-plugin-node-polyfills@0.24.0:
     resolution: {integrity: sha512-GA9QKLH+vIM8NPaGA+o2t8PDfFUl32J8rUp1zQfMKVJQiNkOX4unE51tR6ppl6iKw5yOrDAdSH7r/UIFLCVhLw==}
     peerDependencies:
-      vite: 7.3.6
+      vite: 7.3.7
 
-  vite@7.3.6:
-    resolution: {integrity: sha512-4XP60spRGjSZFf1qYH+dJIkK2znL3zQfl9KkOV9MkkRR/3Dls0dxaBsQPTloEc5BLXWPL9vsOxopxyKoMmDueg==}
+  vite@7.3.7:
+    resolution: {integrity: sha512-AHEzTORMbi7/7aXp7w7KZ5+DCUdSeLsJz0grY8xHpc9DHdYb0vQu6DqJfm2tOw3gDExNgPgnJTXxM6syYFHaCA==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
     peerDependencies:
@@ -4321,13 +4361,13 @@ packages:
 
 snapshots:
 
-  '@1sat/actions@0.0.234(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)':
+  '@1sat/actions@0.0.234(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)':
     dependencies:
       '@1sat/client': 0.0.63(@bsv/sdk@2.8.11)
       '@1sat/templates': 0.0.43(@bsv/sdk@2.8.11)
       '@1sat/types': 0.0.52(@bsv/sdk@2.8.11)
       '@1sat/utils': 0.0.42(@bsv/sdk@2.8.11)
-      '@1sat/wallet': 0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
+      '@1sat/wallet': 0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
       '@bsv/message-box-client': 2.5.4(@bsv/sdk@2.8.11)(supports-color@7.2.0)
       '@bsv/sdk': 2.8.11
       '@ipld/dag-cbor': 10.0.2
@@ -4345,9 +4385,9 @@ snapshots:
       '@bsv/sdk': 2.8.11
       '@bsv/wallet-toolbox-client': '@bopen-io/wallet-toolbox-client@2.14.8(@bsv/sdk@2.8.11)'
 
-  '@1sat/connect@0.0.105(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(typescript@5.9.3)(zod@4.6.5)':
+  '@1sat/connect@0.0.105(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(typescript@5.9.3)(zod@4.6.5)':
     dependencies:
-      '@1sat/wallet': 0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
+      '@1sat/wallet': 0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
       '@bsv/sdk': 2.8.11
       '@sigma-auth/better-auth-plugin': 0.0.92(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bsv/sdk@2.8.11)(better-auth@1.7.7(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(typescript@5.9.3)(zod@4.6.5)
       better-auth: 1.7.7(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -4385,9 +4425,9 @@ snapshots:
       - vue
       - zod
 
-  '@1sat/permission-module-ui@0.0.72(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)':
+  '@1sat/permission-module-ui@0.0.72(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)':
     dependencies:
-      '@1sat/permission-module': 0.0.77(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
+      '@1sat/permission-module': 0.0.77(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
       '@1sat/types': 0.0.52(@bsv/sdk@2.8.11)
       react: 18.3.1
     transitivePeerDependencies:
@@ -4398,13 +4438,13 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@1sat/permission-module@0.0.77(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)':
+  '@1sat/permission-module@0.0.77(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)':
     dependencies:
-      '@1sat/actions': 0.0.234(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
+      '@1sat/actions': 0.0.234(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
       '@1sat/templates': 0.0.43(@bsv/sdk@2.8.11)
       '@1sat/types': 0.0.52(@bsv/sdk@2.8.11)
       '@1sat/utils': 0.0.42(@bsv/sdk@2.8.11)
-      '@1sat/wallet': 0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
+      '@1sat/wallet': 0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
       '@bsv/sdk': 2.8.11
     transitivePeerDependencies:
       - '@bsv/wallet-toolbox-client'
@@ -4413,11 +4453,11 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@1sat/sweep-ui@0.0.112(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(@types/react@18.3.31)(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)(typescript@5.9.3)(zod@4.6.5)':
+  '@1sat/sweep-ui@0.0.112(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(@types/react@18.3.31)(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)(typescript@5.9.3)(zod@4.6.5)':
     dependencies:
-      '@1sat/actions': 0.0.234(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
+      '@1sat/actions': 0.0.234(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(supports-color@7.2.0)
       '@1sat/client': 0.0.63(@bsv/sdk@2.8.11)
-      '@1sat/connect': 0.0.105(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(typescript@5.9.3)(zod@4.6.5)
+      '@1sat/connect': 0.0.105(@better-auth/core@1.7.7(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(better-call@1.4.0(zod@4.6.5))(jose@6.2.12)(kysely@0.29.6)(nanostores@1.5.4))(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.2)(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(better-call@1.4.0(zod@4.6.5))(nanostores@1.5.4)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))(typescript@5.9.3)(zod@4.6.5)
       '@1sat/types': 0.0.52(@bsv/sdk@2.8.11)
       '@1sat/utils': 0.0.42(@bsv/sdk@2.8.11)
       '@bsv/sdk': 2.8.11
@@ -4485,23 +4525,23 @@ snapshots:
 
   '@1sat/vault@0.0.3': {}
 
-  '@1sat/wallet-browser@0.0.106(@1sat/client@0.0.63(@bsv/sdk@2.8.11))(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))':
+  '@1sat/wallet-browser@0.0.106(@1sat/client@0.0.63(@bsv/sdk@2.8.11))(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))':
     dependencies:
       '@1sat/client': 0.0.63(@bsv/sdk@2.8.11)
-      '@1sat/wallet': 0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
+      '@1sat/wallet': 0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
       '@bsv/sdk': 2.8.11
-      '@bsv/wallet-toolbox-client': '@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11)'
+      '@bsv/wallet-toolbox-client': '@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11)'
     transitivePeerDependencies:
       - sigma-protocol
 
-  '@1sat/wallet@0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))':
+  '@1sat/wallet@0.0.120(@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11))(@bsv/sdk@2.8.11)(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))':
     dependencies:
       '@1sat/client': 0.0.63(@bsv/sdk@2.8.11)
       '@1sat/templates': 0.0.43(@bsv/sdk@2.8.11)
       '@1sat/types': 0.0.52(@bsv/sdk@2.8.11)
       '@bopen-io/templates': 1.2.3(sigma-protocol@0.1.10(@bsv/sdk@2.8.11))
       '@bsv/sdk': 2.8.11
-      '@bsv/wallet-toolbox-client': '@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11)'
+      '@bsv/wallet-toolbox-client': '@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11)'
       '@msgpack/msgpack': 3.1.3
       fflate: 0.8.3
     transitivePeerDependencies:
@@ -4706,7 +4746,7 @@ snapshots:
     optionalDependencies:
       sigma-protocol: 0.1.10(@bsv/sdk@2.8.11)
 
-  '@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=74543b15bca4a3a27fb511f98dc8a90cd3590e46942580c3cf0880824f4354f6)(@bsv/sdk@2.8.11)':
+  '@bopen-io/wallet-toolbox-client@2.14.5(patch_hash=f0d96f4fd6db8d70c6afb08a14d72cae78261befe5263f4ed9bae723cfe80619)(@bsv/sdk@2.8.11)':
     dependencies:
       '@bsv/sdk': 2.8.11
       '@noble/hashes': 2.4.0
@@ -4955,6 +4995,8 @@ snapshots:
       '@eslint/core': 0.17.0
       levn: 0.4.1
 
+  '@fontsource/chakra-petch@5.3.0': {}
+
   '@fontsource/space-grotesk@5.3.0': {}
 
   '@fortawesome/fontawesome-common-types@7.3.1': {}
@@ -5001,90 +5043,108 @@ snapshots:
 
   '@img/colour@1.1.0': {}
 
-  '@img/sharp-darwin-arm64@0.34.4':
+  '@img/sharp-darwin-arm64@0.35.5':
     optionalDependencies:
-      '@img/sharp-libvips-darwin-arm64': 1.2.3
+      '@img/sharp-libvips-darwin-arm64': 1.3.4
     optional: true
 
-  '@img/sharp-darwin-x64@0.34.4':
+  '@img/sharp-darwin-x64@0.35.5':
     optionalDependencies:
-      '@img/sharp-libvips-darwin-x64': 1.2.3
+      '@img/sharp-libvips-darwin-x64': 1.3.4
     optional: true
 
-  '@img/sharp-libvips-darwin-arm64@1.2.3':
+  '@img/sharp-freebsd-wasm32@0.35.5':
+    dependencies:
+      '@img/sharp-wasm32': 0.35.5
     optional: true
 
-  '@img/sharp-libvips-darwin-x64@1.2.3':
+  '@img/sharp-libvips-darwin-arm64@1.3.4':
     optional: true
 
-  '@img/sharp-libvips-linux-arm64@1.2.3':
+  '@img/sharp-libvips-darwin-x64@1.3.4':
     optional: true
 
-  '@img/sharp-libvips-linux-arm@1.2.3':
+  '@img/sharp-libvips-linux-arm64@1.3.4':
     optional: true
 
-  '@img/sharp-libvips-linux-ppc64@1.2.3':
+  '@img/sharp-libvips-linux-arm@1.3.4':
     optional: true
 
-  '@img/sharp-libvips-linux-s390x@1.2.3':
+  '@img/sharp-libvips-linux-ppc64@1.3.4':
     optional: true
 
-  '@img/sharp-libvips-linux-x64@1.2.3':
+  '@img/sharp-libvips-linux-riscv64@1.3.4':
     optional: true
 
-  '@img/sharp-libvips-linuxmusl-arm64@1.2.3':
+  '@img/sharp-libvips-linux-s390x@1.3.4':
     optional: true
 
-  '@img/sharp-libvips-linuxmusl-x64@1.2.3':
+  '@img/sharp-libvips-linux-x64@1.3.4':
     optional: true
 
-  '@img/sharp-linux-arm64@0.34.4':
+  '@img/sharp-libvips-linuxmusl-arm64@1.3.4':
+    optional: true
+
+  '@img/sharp-libvips-linuxmusl-x64@1.3.4':
+    optional: true
+
+  '@img/sharp-linux-arm64@0.35.5':
     optionalDependencies:
-      '@img/sharp-libvips-linux-arm64': 1.2.3
+      '@img/sharp-libvips-linux-arm64': 1.3.4
     optional: true
 
-  '@img/sharp-linux-arm@0.34.4':
+  '@img/sharp-linux-arm@0.35.5':
     optionalDependencies:
-      '@img/sharp-libvips-linux-arm': 1.2.3
+      '@img/sharp-libvips-linux-arm': 1.3.4
     optional: true
 
-  '@img/sharp-linux-ppc64@0.34.4':
+  '@img/sharp-linux-ppc64@0.35.5':
     optionalDependencies:
-      '@img/sharp-libvips-linux-ppc64': 1.2.3
+      '@img/sharp-libvips-linux-ppc64': 1.3.4
     optional: true
 
-  '@img/sharp-linux-s390x@0.34.4':
+  '@img/sharp-linux-riscv64@0.35.5':
     optionalDependencies:
-      '@img/sharp-libvips-linux-s390x': 1.2.3
+      '@img/sharp-libvips-linux-riscv64': 1.3.4
     optional: true
 
-  '@img/sharp-linux-x64@0.34.4':
+  '@img/sharp-linux-s390x@0.35.5':
     optionalDependencies:
-      '@img/sharp-libvips-linux-x64': 1.2.3
+      '@img/sharp-libvips-linux-s390x': 1.3.4
     optional: true
 
-  '@img/sharp-linuxmusl-arm64@0.34.4':
+  '@img/sharp-linux-x64@0.35.5':
     optionalDependencies:
-      '@img/sharp-libvips-linuxmusl-arm64': 1.2.3
+      '@img/sharp-libvips-linux-x64': 1.3.4
     optional: true
 
-  '@img/sharp-linuxmusl-x64@0.34.4':
+  '@img/sharp-linuxmusl-arm64@0.35.5':
     optionalDependencies:
-      '@img/sharp-libvips-linuxmusl-x64': 1.2.3
+      '@img/sharp-libvips-linuxmusl-arm64': 1.3.4
     optional: true
 
-  '@img/sharp-wasm32@0.34.4':
+  '@img/sharp-linuxmusl-x64@0.35.5':
+    optionalDependencies:
+      '@img/sharp-libvips-linuxmusl-x64': 1.3.4
+    optional: true
+
+  '@img/sharp-wasm32@0.35.5':
     dependencies:
       '@emnapi/runtime': 1.11.3
     optional: true
 
-  '@img/sharp-win32-arm64@0.34.4':
+  '@img/sharp-webcontainers-wasm32@0.35.5':
+    dependencies:
+      '@img/sharp-wasm32': 0.35.5
     optional: true
 
-  '@img/sharp-win32-ia32@0.34.4':
+  '@img/sharp-win32-arm64@0.35.5':
     optional: true
 
-  '@img/sharp-win32-x64@0.34.4':
+  '@img/sharp-win32-ia32@0.35.5':
+    optional: true
+
+  '@img/sharp-win32-x64@0.35.5':
     optional: true
 
   '@ionic/cli-framework-output@2.2.8(supports-color@7.2.0)':
@@ -5377,8 +5437,6 @@ snapshots:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
 
-  '@remix-run/router@1.23.4': {}
-
   '@rolldown/pluginutils@1.0.0-rc.3': {}
 
   '@rollup/plugin-inject@5.0.5(rollup@4.63.6)':
@@ -5567,12 +5625,12 @@ snapshots:
       '@tailwindcss/oxide-win32-arm64-msvc': 4.3.3
       '@tailwindcss/oxide-win32-x64-msvc': 4.3.3
 
-  '@tailwindcss/vite@4.3.3(vite@7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))':
+  '@tailwindcss/vite@4.3.3(vite@7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))':
     dependencies:
       '@tailwindcss/node': 4.3.3
       '@tailwindcss/oxide': 4.3.3
       tailwindcss: 4.3.3
-      vite: 7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)
+      vite: 7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)
 
   '@tauri-apps/api@2.12.4': {}
 
@@ -5845,7 +5903,7 @@ snapshots:
       '@typescript-eslint/types': 8.71.1
       eslint-visitor-keys: 5.0.1
 
-  '@vitejs/plugin-react@5.2.0(supports-color@7.2.0)(vite@7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))':
+  '@vitejs/plugin-react@5.2.0(supports-color@7.2.0)(vite@7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15))':
     dependencies:
       '@babel/core': 7.29.7(supports-color@7.2.0)
       '@babel/plugin-transform-react-jsx-self': 7.29.7(@babel/core@7.29.7(supports-color@7.2.0))
@@ -5853,7 +5911,7 @@ snapshots:
       '@rolldown/pluginutils': 1.0.0-rc.3
       '@types/babel__core': 7.20.5
       react-refresh: 0.18.0
-      vite: 7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)
+      vite: 7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)
     transitivePeerDependencies:
       - supports-color
 
@@ -6182,6 +6240,8 @@ snapshots:
   constants-browserify@1.0.0: {}
 
   convert-source-map@2.0.0: {}
+
+  cookie@1.1.1: {}
 
   core-util-is@1.0.3: {}
 
@@ -7215,17 +7275,19 @@ snapshots:
 
   react-refresh@0.18.0: {}
 
-  react-router-dom@6.30.6(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
+  react-router-dom@7.18.4(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
     dependencies:
-      '@remix-run/router': 1.23.4
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
-      react-router: 6.30.6(react@18.3.1)
+      react-router: 7.18.4(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
 
-  react-router@6.30.6(react@18.3.1):
+  react-router@7.18.4(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
     dependencies:
-      '@remix-run/router': 1.23.4
+      cookie: 1.1.1
       react: 18.3.1
+      set-cookie-parser: 2.7.3
+    optionalDependencies:
+      react-dom: 18.3.1(react@18.3.1)
 
   react@18.3.1:
     dependencies:
@@ -7348,6 +7410,8 @@ snapshots:
 
   set-blocking@2.0.0: {}
 
+  set-cookie-parser@2.7.3: {}
+
   set-cookie-parser@3.1.2: {}
 
   set-function-length@1.2.2:
@@ -7369,34 +7433,38 @@ snapshots:
 
   sha256-uint8array@0.10.7: {}
 
-  sharp@0.34.4:
+  sharp@0.35.5(@types/node@22.20.5):
     dependencies:
       '@img/colour': 1.1.0
       detect-libc: 2.1.2
       semver: 7.8.5
     optionalDependencies:
-      '@img/sharp-darwin-arm64': 0.34.4
-      '@img/sharp-darwin-x64': 0.34.4
-      '@img/sharp-libvips-darwin-arm64': 1.2.3
-      '@img/sharp-libvips-darwin-x64': 1.2.3
-      '@img/sharp-libvips-linux-arm': 1.2.3
-      '@img/sharp-libvips-linux-arm64': 1.2.3
-      '@img/sharp-libvips-linux-ppc64': 1.2.3
-      '@img/sharp-libvips-linux-s390x': 1.2.3
-      '@img/sharp-libvips-linux-x64': 1.2.3
-      '@img/sharp-libvips-linuxmusl-arm64': 1.2.3
-      '@img/sharp-libvips-linuxmusl-x64': 1.2.3
-      '@img/sharp-linux-arm': 0.34.4
-      '@img/sharp-linux-arm64': 0.34.4
-      '@img/sharp-linux-ppc64': 0.34.4
-      '@img/sharp-linux-s390x': 0.34.4
-      '@img/sharp-linux-x64': 0.34.4
-      '@img/sharp-linuxmusl-arm64': 0.34.4
-      '@img/sharp-linuxmusl-x64': 0.34.4
-      '@img/sharp-wasm32': 0.34.4
-      '@img/sharp-win32-arm64': 0.34.4
-      '@img/sharp-win32-ia32': 0.34.4
-      '@img/sharp-win32-x64': 0.34.4
+      '@img/sharp-darwin-arm64': 0.35.5
+      '@img/sharp-darwin-x64': 0.35.5
+      '@img/sharp-freebsd-wasm32': 0.35.5
+      '@img/sharp-libvips-darwin-arm64': 1.3.4
+      '@img/sharp-libvips-darwin-x64': 1.3.4
+      '@img/sharp-libvips-linux-arm': 1.3.4
+      '@img/sharp-libvips-linux-arm64': 1.3.4
+      '@img/sharp-libvips-linux-ppc64': 1.3.4
+      '@img/sharp-libvips-linux-riscv64': 1.3.4
+      '@img/sharp-libvips-linux-s390x': 1.3.4
+      '@img/sharp-libvips-linux-x64': 1.3.4
+      '@img/sharp-libvips-linuxmusl-arm64': 1.3.4
+      '@img/sharp-libvips-linuxmusl-x64': 1.3.4
+      '@img/sharp-linux-arm': 0.35.5
+      '@img/sharp-linux-arm64': 0.35.5
+      '@img/sharp-linux-ppc64': 0.35.5
+      '@img/sharp-linux-riscv64': 0.35.5
+      '@img/sharp-linux-s390x': 0.35.5
+      '@img/sharp-linux-x64': 0.35.5
+      '@img/sharp-linuxmusl-arm64': 0.35.5
+      '@img/sharp-linuxmusl-x64': 0.35.5
+      '@img/sharp-webcontainers-wasm32': 0.35.5
+      '@img/sharp-win32-arm64': 0.35.5
+      '@img/sharp-win32-ia32': 0.35.5
+      '@img/sharp-win32-x64': 0.35.5
+      '@types/node': 22.20.5
 
   shebang-command@2.0.0:
     dependencies:
@@ -7669,15 +7737,15 @@ snapshots:
 
   uuid@7.0.3: {}
 
-  vite-plugin-node-polyfills@0.24.0(rollup@4.63.6)(vite@7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)):
+  vite-plugin-node-polyfills@0.24.0(rollup@4.63.6)(vite@7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)):
     dependencies:
       '@rollup/plugin-inject': 5.0.5(rollup@4.63.6)
       node-stdlib-browser: 1.3.1
-      vite: 7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)
+      vite: 7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15)
     transitivePeerDependencies:
       - rollup
 
-  vite@7.3.6(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15):
+  vite@7.3.7(@types/node@22.20.5)(jiti@2.7.0)(lightningcss@1.32.0)(tsx@4.23.15):
     dependencies:
       esbuild: 0.28.2
       fdir: 6.5.0(picomatch@4.0.7)

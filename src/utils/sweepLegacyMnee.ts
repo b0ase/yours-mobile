@@ -21,6 +21,7 @@ import {
   Utils,
 } from '@bsv/sdk';
 import type { MneeClient, MneeConfig } from '@1sat/client';
+import { assertNotPaused, FeaturePausedError } from '../mobile/config/killSwitch';
 
 // ─── Cosign tx helpers (mirrored from @1sat/actions/mnee) ────
 
@@ -117,6 +118,19 @@ function signCosignInputLegacy(tx: Transaction, inputIndex: number, privateKey: 
 
 // ─── Public API ──────────────────────────────────────────────
 
+/**
+ * The fee tier, amount and recipient come from the MNEE API's live config, and the "Legacy MNEE Found" prompt shows
+ * only the gross balance, so a wrong or hostile config could take nearly all of it (b-Aware report, 24 Oct 2026).
+ * The sweep refuses any fee above 1 MNEE, or above the larger of 0.01 MNEE and 1% of the balance. Atomic units
+ * (5 decimals: 100_000 = 1 MNEE).
+ */
+export const MAX_SWEEP_FEE_ATOMIC = 100_000;
+export const sweepFeeOk = (tokensIn: number, fee: number): boolean =>
+  Number.isSafeInteger(fee) &&
+  fee >= 0 &&
+  fee <= MAX_SWEEP_FEE_ATOMIC &&
+  fee <= Math.max(1_000, Math.floor(tokensIn / 100));
+
 export interface SweepLegacyMneeInput {
   /** The MneeClient instance (from apiContext.services.mnee) */
   mneeClient: MneeClient;
@@ -158,6 +172,8 @@ export async function sweepLegacyMnee(input: SweepLegacyMneeInput): Promise<Swee
   const legacyAddress = legacyPrivateKey.toPublicKey().toAddress();
 
   try {
+    // The sweep signs with the raw legacy key, outside the wallet, so it checks the spending pause itself (b-Aware 505).
+    await assertNotPaused('spending');
     onProgress?.('Fetching MNEE configuration...');
     const config = await mneeClient.getConfig();
     if (!config?.approver) return { error: 'Failed to get MNEE config' };
@@ -176,6 +192,9 @@ export async function sweepLegacyMnee(input: SweepLegacyMneeInput): Promise<Swee
 
     // Calculate fee (sweep entire balance to one address)
     const fee = config.fees.find((f) => tokensIn >= f.min && tokensIn <= f.max)?.fee ?? 0;
+    if (!sweepFeeOk(tokensIn, fee))
+      return { error: `MNEE asked for a fee of ${fee / 100_000} MNEE, which is too high. Nothing was sent.` };
+    if (fee > 0) onProgress?.(`Network fee: ${fee / 100_000} MNEE`);
     const sweepAmount = tokensIn - fee;
     if (sweepAmount <= 0) return { error: 'MNEE balance too small to cover fees' };
 
@@ -214,6 +233,7 @@ export async function sweepLegacyMnee(input: SweepLegacyMneeInput): Promise<Swee
     }
 
     // Submit to MNEE for cosigner signature + broadcast
+    await assertNotPaused('spending');
     onProgress?.('Submitting to MNEE...');
     const rawTx = tx.toHex();
     const submitResult = await mneeClient.submitRawTx(rawTx, { broadcast: true });
@@ -243,6 +263,8 @@ export async function sweepLegacyMnee(input: SweepLegacyMneeInput): Promise<Swee
 
     return { ticketId, error: 'Timed out waiting for confirmation' };
   } catch (err) {
+    // A pause is not a failure: let it through unchanged so the caller can say so. The funds stay where they are.
+    if (err instanceof FeaturePausedError) throw err;
     console.error('[sweepLegacyMnee]', err);
     return { error: err instanceof Error ? err.message : 'Unknown error' };
   }

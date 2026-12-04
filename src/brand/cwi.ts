@@ -16,6 +16,12 @@ import type { WalletInterface } from '@bsv/sdk';
 import { createCWI, CWIEventName } from '@1sat/wallet-browser';
 import icon from '../../assets/bwalletx-ext/icon128.png?inline';
 import { announceWallet, claimWindowCwi } from './discovery';
+import { replyError } from '../services/userDenied';
+import { attachMintPrivate } from '../mintPrivatePage';
+import { attachTwetch } from '../twetchPage';
+import { attachSwap } from '../swapPage';
+import { attachProveHoldings } from '../proveHoldingsPage';
+import { attachOpenWallet } from '../openWalletPage';
 
 export { CWIEventName };
 
@@ -30,10 +36,10 @@ const transport = (action: string, params: unknown) =>
     self.addEventListener(
       messageId,
       (e) => {
-        const { success, data, error } = (e as CustomEvent<{ success: boolean; data?: unknown; error?: string }>)
-          .detail;
-        if (success) resolve(data);
-        else reject(new Error(error || 'Unknown error'));
+        const detail = (e as CustomEvent<{ success: boolean; data?: unknown; error?: string; code?: unknown }>).detail;
+        // A refusal by the user rejects with code ERR_PERMISSION_DENIED (services/userDenied.ts).
+        if (detail.success) resolve(detail.data);
+        else reject(replyError(detail));
       },
       { once: true },
     );
@@ -41,8 +47,20 @@ const transport = (action: string, params: unknown) =>
   });
 
 export const CWI: WalletInterface = createCWI(transport as Parameters<typeof createCWI>[0]);
+// wallet.mintPrivate (services/mintPrivateSite.ts): same transport, same originator checks.
+attachMintPrivate(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.twetch.{status, loginSign, buildPost} (services/twetchSite.ts): same transport, origin from Chrome.
+attachTwetch(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.swap.{offer, accept} (services/swapSite.ts): bChatX contract swaps, origin from Chrome.
+attachSwap(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.proveHoldings() (services/proveHoldingsSite.ts): bChatX / bit-sign link token addresses, origin from Chrome.
+attachProveHoldings(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
+attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 
-if (typeof window !== 'undefined') {
+// In a sub-frame, nothing is exposed until the content script says the background allowed this frame (an https
+// frame inside an https top-level page; services/frameAccess.ts). Every call is re-checked there anyway.
+const exposeWallet = () => {
   const w = window as unknown as { CWI?: WalletInterface };
   let take = true; // until the content script says otherwise
   let other: WalletInterface | undefined; // another wallet's window.CWI, kept to hand back
@@ -66,4 +84,8 @@ if (typeof window !== 'undefined') {
     self.dispatchEvent(new CustomEvent(BWALLETX_REQUEST, { detail: (e as CustomEvent<Detail>).detail }));
   });
   announceWallet({ name: 'bWalletX', icon, rdns: 'com.bwalletx.extension', kind: 'extension' }, CWI);
+};
+if (typeof window !== 'undefined') {
+  if (window.top === window) exposeWallet();
+  else self.addEventListener('bwalletx:frame-ok', exposeWallet, { once: true });
 }

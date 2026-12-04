@@ -1,7 +1,9 @@
 import { bsv21FieldsFromOutput, deployBsv21Mint, syncAddresses, type OneSatContext } from '@1sat/actions';
 import { BSV21_BASKET } from '@1sat/types';
 import { isNative } from '../native';
-import { inscribeIcon } from '../tickets/mintTicket';
+import { inscribeIcon, withMapOutput } from '../tickets/mintTicket';
+import { CURVE_MAP_DESCRIPTION, curveMapScript } from '../curves/curveMap';
+import type { Curve } from '../../lib/curves';
 import { iconFile } from '../mint/mint';
 import { getLocalAvatar, isDefaultAvatar } from './avatar';
 import { withIssuerSignature } from '../issuer/issuerSign';
@@ -11,6 +13,7 @@ import { BchatClient, defaultHttp, loadSession, saveSession } from '../chat/api'
 import { walletSigner } from '../chat/signer';
 import { proveHoldings } from '../chat/holdings';
 import { requestRoomByTicker } from '../chat/segmentNav';
+import { PAID_FEATURES_ENABLED, STORE_BUILD, STORE_NAME_NOTE, TOKEN_ROOMS_ENABLED } from '../storeBuild';
 import {
   bsv20TakenError,
   bsv20TickExists,
@@ -32,10 +35,12 @@ import {
   BWALLET_MARK_ICON,
   cleanSupply,
   getPersonalLink,
+  linkFromBound,
   personalKey,
   personalTicker,
   pickOwnDeploy,
   rememberPersonal,
+  secondPersonalError,
   type OwnDeploy,
   setPersonalLink,
   validateSupply,
@@ -60,6 +65,15 @@ export const PERSONAL_NETWORK_FEE_SATS = 110;
  * later, as a separate confirmed payment (tokens/roomSetup.ts).
  */
 export const PERSONAL_FEE_ESTIMATE_SATS = PERSONAL_NETWORK_FEE_SATS;
+
+/**
+ * Settings › Identity: does binding `name` also mint the personal token (the "Also mint my personal token" tick, or
+ * the token-only button)? Never in a store build: it has no personal token and no holders' room (storeBuild.ts).
+ */
+export const bindMintsToken = (
+  o: { tokenOnly?: boolean; withToken: boolean; linked: boolean; name: string },
+  paid: boolean = PAID_FEATURES_ENABLED,
+): boolean => paid && (!!o.tokenOnly || (o.withToken && !o.linked && !!personalTicker(o.name)));
 
 /** Did a mint fail only because the wallet can't pay its network fee? */
 export const isFundsError = (e: string | undefined) => !!e && /insufficient|not enough|no (utxos|funds)|funds/i.test(e);
@@ -87,10 +101,23 @@ export async function deployPersonalToken(
     acceptDuplicate?: boolean;
     /** Tests / callers that already decided: skips the lookup. */
     choice?: ExistingChoice;
+    /** Launch curve, committed on the deploy tx as its own MAP output; fixed from then on. */
+    curve?: Curve | null;
   },
+  store = STORE_BUILD,
 ): Promise<PersonalLink> {
+  // Fungible token minting is bWalletX only (storeBuild.ts FUNGIBLE_MINT_ENABLED; S8): refused before any lookup,
+  // sponsor request or wallet call.
+  if (store) throw new Error(STORE_NAME_NOTE);
   const ticker = personalTicker(input.name);
   if (!ticker) throw new Error('That name cannot be a token ticker');
+  // One personal token per identity: another device may already have made it (the link is per device).
+  const second = secondPersonalError(
+    input.choice
+      ? getPersonalLink(input.identityAddress)
+      : await discoverPersonalLink(ctx, input.identityAddress, input.name),
+  );
+  if (second) throw new Error(second);
   // Never a silent duplicate (owner, 13 Oct 2026): an existing token this account controls is imported, a
   // BSV-20 tick is unique by protocol, and someone else's ticker needs the note first.
   const choice = input.choice ?? (await existingChoice(ctx, input.name));
@@ -104,8 +131,10 @@ export async function deployPersonalToken(
   const supply = cleanSupply(input.supply);
   // Never mint with our logo when the person has a picture: inscribe it as the token's icon.
   const icon = input.icon || (await personalIcon(ctx, ticker, input).catch(() => undefined));
+  // Fresh wrapper per attempt: the MAP proxies add their output to one createAction only.
+  const withCurve = () => (input.curve ? withMapOutput(ctx, curveMapScript(input.curve), CURVE_MAP_DESCRIPTION) : ctx);
   const deploy = () =>
-    deployBsv21Mint.execute(withIssuerSignature(withPersonalMap(ctx, input.name, ticker), 'bsv21'), {
+    deployBsv21Mint.execute(withIssuerSignature(withPersonalMap(withCurve(), input.name, ticker), 'bsv21'), {
       symbol: ticker,
       amount: supply,
       decimals: PERSONAL_DECIMALS,
@@ -218,13 +247,18 @@ async function chatClient(ctx: OneSatContext): Promise<BchatClient> {
   return client;
 }
 
-/** Open (idempotently) the personal room for a link. Returns its ticker, or null if not yet. */
+/**
+ * Open (idempotently) the personal room for a link. Returns its ticker, or null if not yet. A store build has no
+ * token rooms (storeBuild.ts TOKEN_ROOMS_ENABLED): it returns null before signing in or asking the server.
+ */
 export async function openPersonalRoom(
   ctx: OneSatContext,
   identityAddress: string,
   link: PersonalLink,
   client?: BchatClient,
+  rooms: boolean = TOKEN_ROOMS_ENABLED,
 ): Promise<string | null> {
+  if (!rooms) return null;
   const c = client ?? (await chatClient(ctx));
   const key = `bsv21:${link.tokenId}`;
   await proveHoldings(ctx, c, key).catch(() => 0);
@@ -241,10 +275,16 @@ export async function openPersonalRoom(
 }
 
 /** Chat tab: finish a personal room that could not be opened right after the deploy. */
-export async function retryPersonalRoom(ctx: OneSatContext, identityAddress: string, client: BchatClient) {
+export async function retryPersonalRoom(
+  ctx: OneSatContext,
+  identityAddress: string,
+  client: BchatClient,
+  rooms: boolean = TOKEN_ROOMS_ENABLED,
+) {
+  if (!rooms) return null;
   const link = getPersonalLink(identityAddress);
   if (!link || link.roomTicker) return null;
-  return openPersonalRoom(ctx, identityAddress, link, client).catch(() => null);
+  return openPersonalRoom(ctx, identityAddress, link, client, rooms).catch(() => null);
 }
 
 /** Learn (and cache) the token bound to a name from bit-sign. */
@@ -310,4 +350,34 @@ async function personalIcon(
   const blob = await (await fetch(raw)).blob();
   if (!blob.type.startsWith('image/')) return undefined;
   return inscribeIcon(ctx, await iconFile(new File([blob], 'icon', { type: blob.type })), ticker, 'token');
+}
+
+const discovering = new Map<string, Promise<PersonalLink | null>>();
+
+/**
+ * Find this identity's personal token when this device has no link (restored on a second device): the wallet's own
+ * deploy of $HANDLE on chain (BSV-21 basket), else bit-sign's name → token binding for this account's own name.
+ * Caches what it finds (setPersonalLink). Read-only on chain; one lookup at a time per identity.
+ */
+export function discoverPersonalLink(
+  ctx: OneSatContext,
+  identityAddress: string,
+  handle: string,
+  client?: BchatClient,
+): Promise<PersonalLink | null> {
+  const local = getPersonalLink(identityAddress);
+  if (local) return Promise.resolve(local);
+  const key = `${identityAddress}:${personalKey(handle)}`;
+  const running = discovering.get(key);
+  if (running) return running;
+  const run = (async () => {
+    const own = await recoverPersonalLink(ctx, identityAddress, handle).catch(() => null);
+    if (own) return own;
+    const c = client ?? new BchatClient(defaultHttp(isNative), loadSession());
+    const link = linkFromBound(handle, await c.personalToken(personalKey(handle)).catch(() => null));
+    if (link) setPersonalLink(identityAddress, link);
+    return link;
+  })().finally(() => discovering.delete(key));
+  discovering.set(key, run);
+  return run;
 }

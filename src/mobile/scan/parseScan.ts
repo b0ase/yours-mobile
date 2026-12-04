@@ -1,6 +1,8 @@
 import { parseRecipient } from '../names/names';
 import { PAIR_HOST } from '../../pair/protocol';
 import { parseAppLink, type AppLink } from '../spaces/invite';
+import { isPeerPayUri, parsePeerPay } from './peerpay';
+import { parseSignLink, parseWebBappLink, type SignLink } from '../chat/signLink';
 
 /**
  * What a scanned QR (or pasted text) means to bWallet. Pure: no network, no side effects.
@@ -8,11 +10,43 @@ import { parseAppLink, type AppLink } from '../spaces/invite';
  */
 export type Scan =
   | { kind: 'pair'; text: string }
-  | { kind: 'pay'; to: string; amountSats?: number; label?: string; message?: string }
+  /** "Open on computer" (passkey/openHere.ts, VITE_SEEDLESS builds act on it). */
+  | { kind: 'open'; text: string }
+  /** The computer's "Put this wallet on your phone" code (https://web.bwalletx.com/restore?passkey=1&…). */
+  | { kind: 'restore'; url: string }
+  | { kind: 'pay'; to: string; amountSats?: number; label?: string; message?: string; peerpay?: true }
   | { kind: 'person'; handle: string; to: string }
   /** A Space page, invite or room link (https /s/ /i/ /r/ on our hosts, or bwalletx://space|invite|room/…). */
   | { kind: 'join'; url: string; link: AppLink }
+  /** bChatX "Sign on your phone" (web.bwalletx.com/bapp/bchatx?to=/room/<T>?sign=&h=, or the older bare /room/ and /r/
+   * forms): the room on that document and the read, sign and seal page (chat/useSignLinks.ts). */
+  | { kind: 'sign'; url: string; sign: SignLink }
+  /** Any other web.bwalletx.com/bapp/<slug>?to=… link: that bApp's frame screen in the app. */
+  | { kind: 'bapp'; url: string; route: string }
   | { kind: 'text'; text: string };
+
+/** https://www.bwallet.space/open?… (passkey/openHere.ts isOpenLink; inlined to keep this module dependency-free). */
+const isOpenLink = (s: string) => {
+  try {
+    const u = new URL(s);
+    return (u.host === PAIR_HOST || u.host === 'bwallet.space') && u.pathname === '/open';
+  } catch {
+    return false;
+  }
+};
+
+/** Only the two wallet web hosts, the /restore page and the passkey flag. Opened in the browser, never acted on here. */
+const restoreUrl = (s: string): string | null => {
+  try {
+    const u = new URL(s);
+    const hostOk = u.protocol === 'https:' && ['web.bwalletx.com', 'desktop.bwalletx.com'].includes(u.host);
+    return hostOk && u.pathname.replace(/\/$/, '') === '/restore' && u.searchParams.get('passkey') === '1'
+      ? u.href
+      : null;
+  } catch {
+    return null;
+  }
+};
 
 const SATS = 100_000_000;
 const PERSON_HOSTS = new Set(['bwalletx.com', 'www.bwalletx.com']);
@@ -25,6 +59,19 @@ const isPairLink = (s: string) => {
     return (u.host === PAIR_HOST || u.host === 'bwallet.space') && u.pathname === '/pair';
   } catch {
     return false;
+  }
+};
+
+/** bwalletx://pair?<params> → https://<PAIR_HOST>/pair?<params> (same as pair/links.ts pairLinkFrom). */
+const appSchemePair = (s: string): string | null => {
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'bwalletx:' || !(u.host === 'pair' || u.pathname.replace(/^\/+/, '') === 'pair')) return null;
+    const q = u.searchParams;
+    q.delete('bwxpair');
+    return `https://${PAIR_HOST}/pair?${q}`;
+  } catch {
+    return null;
   }
 };
 
@@ -54,10 +101,29 @@ export const parseScan = (raw: string | null | undefined): Scan => {
   const text = (raw ?? '').trim();
   if (!text) return { kind: 'text', text: '' };
 
-  if (isPairLink(text) || /^bwallet:.*pair/i.test(text)) return { kind: 'pair', text };
+  if (isPairLink(text) || /^bwallet:.*pair/i.test(text) || /^BWX1:/i.test(text)) return { kind: 'pair', text };
+  // bwalletx://pair?… (site/pair.html's app-scheme button; pair/links.ts pairLinkFrom): the same https pair URL.
+  const appPair = appSchemePair(text);
+  if (appPair) return { kind: 'pair', text: appPair };
+  if (isOpenLink(text)) return { kind: 'open', text };
+  const restore = restoreUrl(text);
+  if (restore) return { kind: 'restore', url: restore };
+
+  // Before room links: a sign QR on /r/<T>?sign=&h= is a document, not a plain room.
+  const sign = parseSignLink(text);
+  if (sign) return { kind: 'sign', url: text, sign };
+  const bapp = parseWebBappLink(text);
+  if (bapp) return { kind: 'bapp', url: text, route: bapp.route };
 
   const link = parseAppLink(text);
   if (link) return { kind: 'join', url: text, link };
+
+  // BRC-125: peerpay:<identity key>?sats=<n>. Pre-fills Send only; an invalid key is shown as text, never paid.
+  if (isPeerPayUri(text)) {
+    const pp = parsePeerPay(text);
+    if (!pp) return { kind: 'text', text };
+    return { kind: 'pay', to: pp.key, ...(pp.amountSats ? { amountSats: pp.amountSats } : {}), peerpay: true };
+  }
 
   // BIP21: bitcoin:<address>?amount=0.01&label=…&message=… (also bsv:, payto:).
   const uri = text.match(/^(?:bitcoin|bsv|payto):(?:\/\/)?([^?]*)(?:\?(.*))?$/i);

@@ -21,7 +21,7 @@ import {
   signIssueWithKey,
   verifyIssueTx,
 } from './issuer';
-import { withIssuerSignature, type IssueRecord } from './issuerSign';
+import { ISSUER_REQUIRED_MESSAGE, checkIssuerSigning, withIssuerSignature, type IssueRecord } from './issuerSign';
 import {
   clearIssuerCache,
   duplicateTickers,
@@ -148,8 +148,8 @@ describe('1Sat compatibility', () => {
   });
 });
 
-/** ProtoWallet does the real BRC-42 signing; createAction just records its args. */
-function fakeCtx() {
+/** ProtoWallet does the real BRC-42 signing; createAction just records its args. `failSigning` breaks createSignature. */
+function fakeCtx(failSigning = false) {
   const proto = new ProtoWallet(owner);
   const calls: CreateActionArgs[] = [];
   const wallet = new Proxy(proto, {
@@ -158,6 +158,10 @@ function fakeCtx() {
         return async (a: CreateActionArgs) => {
           calls.push(a);
           return { txid: 'f'.repeat(64) };
+        };
+      if (p === 'createSignature' && failSigning)
+        return async () => {
+          throw new Error('signing unavailable');
         };
       const v = Reflect.get(t, p);
       return typeof v === 'function' ? v.bind(t) : v;
@@ -197,6 +201,55 @@ describe('withIssuerSignature (wallet signing path, @1sat/actions applyAip)', ()
     await w.createAction({ description: 'b', outputs: [{ ...plain[0], lockingScript: deployScript(), satoshis: 1 }] });
     expect(calls[0].outputs!.length).toBe(1);
     expect(calls[1].outputs!.length).toBe(1);
+  });
+});
+
+describe('withIssuerSignature required (Mint › A domain)', () => {
+  const deployOutputs = (): CreateActionOutput[] => [
+    { lockingScript: deployScript(), satoshis: 1, outputDescription: 'token' },
+    { lockingScript: new P2PKH().lock(addr).toHex(), satoshis: 10, outputDescription: 'fee' },
+  ];
+
+  test('signing fails → throws before createAction: nothing is built or broadcast', async () => {
+    const { ctx, calls } = fakeCtx(true);
+    const w = withIssuerSignature(ctx, 'bsv21', undefined, { required: true }).wallet;
+    await expect(w.createAction({ description: 'deploy', outputs: deployOutputs() })).rejects.toThrow(
+      ISSUER_REQUIRED_MESSAGE,
+    );
+    expect(calls.length).toBe(0);
+  });
+
+  test('no inscription output → throws before createAction', async () => {
+    const { ctx, calls } = fakeCtx();
+    const w = withIssuerSignature(ctx, 'bsv21', undefined, { required: true }).wallet;
+    const plain = [{ lockingScript: new P2PKH().lock(addr).toHex(), satoshis: 5, outputDescription: 'x' }];
+    await expect(w.createAction({ description: 'deploy', outputs: plain })).rejects.toThrow(ISSUER_REQUIRED_MESSAGE);
+    expect(calls.length).toBe(0);
+  });
+
+  test('signing works → one createAction carrying a statement that verifies', async () => {
+    const { ctx, calls } = fakeCtx();
+    const w = withIssuerSignature(ctx, 'bsv21', undefined, { required: true }).wallet;
+    await w.createAction({ description: 'deploy', outputs: deployOutputs() });
+    expect(calls.length).toBe(1);
+    const outs = calls[0].outputs!;
+    expect(outs.length).toBe(3);
+    const tx = new Transaction();
+    for (const o of outs) tx.addOutput({ lockingScript: Script.fromHex(o.lockingScript), satoshis: o.satoshis });
+    const v = verifyIssueTx(tx, `${tx.id('hex')}_0`);
+    expect(v.ok && v.identityKey).toBe(identityKey);
+  });
+
+  test('other mints unchanged: without required, a signing failure still mints unsigned', async () => {
+    const { ctx, calls } = fakeCtx(true);
+    await withIssuerSignature(ctx, 'bsv21').wallet.createAction({ description: 'deploy', outputs: deployOutputs() });
+    expect(calls.length).toBe(1);
+    expect(calls[0].outputs!.length).toBe(2);
+  });
+
+  test('checkIssuerSigning: passes when the wallet can sign, throws the plain message when it cannot', async () => {
+    await expect(checkIssuerSigning(fakeCtx().ctx)).resolves.toBeUndefined();
+    await expect(checkIssuerSigning(fakeCtx(true).ctx)).rejects.toThrow(ISSUER_REQUIRED_MESSAGE);
   });
 });
 

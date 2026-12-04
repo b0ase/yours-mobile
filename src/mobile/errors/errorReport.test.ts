@@ -3,7 +3,8 @@ import * as bip39 from 'bip39';
 import { askBMessage, errorReportText, redactSecrets } from './errorReport';
 
 const PHRASE12 = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
-const PHRASE24 = bip39.generateMnemonic(256);
+// Fixed, not random (22 Nov 2026): a random phrase could hold "restore", which the error text below also holds.
+const PHRASE24 = bip39.entropyToMnemonic('7d3f0a9c51e2b84f6a0c9d1e2f3a4b5c6d7e8f9011223344556677889900aabb');
 const WIF = 'L1aW4aubDFB7yfras2S1mN3bqg9nwySY8nkoLmJebSLD5BWv3ENZ';
 const HEX = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
@@ -14,6 +15,14 @@ describe('redactSecrets', () => {
     expect(out).not.toContain('accident');
     expect(out).toContain('[recovery words hidden]');
     expect(redactSecrets(PHRASE12.toUpperCase())).not.toContain('ABANDON');
+    const numbered = PHRASE12.split(' ')
+      .map((w, i) => `${i + 1}. ${w[0].toUpperCase()}${w.slice(1)}`)
+      .join(' ');
+    const out2 = redactSecrets(`Invalid Mnemonic! input: ${numbered}`);
+    expect(out2.toLowerCase()).not.toContain('abandon');
+    expect(out2.toLowerCase()).not.toContain('accident');
+    expect(out2).not.toMatch(/\b12\./);
+    expect(out2).toContain('[recovery words hidden]');
   });
   test('hides a 24-word phrase', () => {
     const out = redactSecrets(`restore failed for ${PHRASE24}`);
@@ -74,5 +83,29 @@ describe('Ask b bug report', () => {
       'xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi';
     const m = askBMessage(`failed ${WIF} ${xprv} ${HEX} ${PHRASE12} balance 1.5 BSV`, ctx);
     for (const s of [WIF, xprv, HEX, 'abandon', '1.5']) expect(m).not.toContain(s);
+  });
+});
+
+describe('secrets written without spaces (audit 25 Oct 2026)', () => {
+  const variants = {
+    dots: PHRASE12.split(' ').join('.'),
+    plus: PHRASE12.split(' ').join('+'),
+    underscores: PHRASE12.split(' ').join('_'),
+    wifInUnderscores: `key_${WIF}_`,
+    hexAfterLetters: `priv0x${HEX}`,
+    hexInUnderscores: `k_${HEX}_x`,
+  };
+  for (const [name, text] of Object.entries(variants)) {
+    test(`redacts ${name}`, () => {
+      const out = redactSecrets(text);
+      expect(out).not.toContain(WIF);
+      expect(out).not.toContain(HEX);
+      expect(out).not.toContain('absurd');
+    });
+  }
+  test('ordinary dotted prose is left alone', () => {
+    expect(redactSecrets('See the docs at example.com. It works, e.g. on phones.')).toBe(
+      'See the docs at example.com. It works, e.g. on phones.',
+    );
   });
 });

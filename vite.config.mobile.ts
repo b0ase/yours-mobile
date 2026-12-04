@@ -1,11 +1,11 @@
 import { defineConfig, loadEnv, mergeConfig, type Plugin } from 'vite';
 import { themeTokens } from './vite.theme';
 import { nodePolyfills } from 'vite-plugin-node-polyfills';
-import { resolve } from 'path';
-import { copyFileSync, existsSync, readFileSync, renameSync } from 'fs';
+import { dirname, resolve } from 'path';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'fs';
 import baseConfig from './vite.config.base';
 import { BRAND, brand as sharedBrand, bcorpText, bcorpColours, brandDefines } from './vite.brand';
-import { splashScript } from './src/mobile/theme/splash';
+import { splashScript, STORE_SPLASH_SKIP } from './src/mobile/theme/splash';
 
 // The app's name in build-time text patches: bWallet in a store build, bWalletX otherwise (src/mobile/storeBuild.ts).
 const STORE_APP_NAME =
@@ -61,6 +61,39 @@ if (STORE_CHANNEL) {
     __dirname,
     'src/mobile/games/gamesCatalogX.store.ts',
   );
+  // Launch curve picker (its presets, fair-launch and "if all sell" text): a store build mints with no curve.
+  MOBILE_SWAPS[resolve(__dirname, 'src/mobile/curves/CurvePicker.tsx')] = resolve(
+    __dirname,
+    'src/mobile/curves/CurvePicker.store.tsx',
+  );
+  // Example trading strategies (agents are bWalletX only): not in the store bundle, not even as data.
+  MOBILE_SWAPS[resolve(__dirname, 'src/mobile/strategies/examples/index.ts')] = resolve(
+    __dirname,
+    'src/mobile/strategies/examples/index.store.ts',
+  );
+  // TERRORNODE hero on the bApps page: not in the store bundle, art included.
+  MOBILE_SWAPS[resolve(__dirname, 'src/mobile/games/TerrornodeHeroX.tsx')] = resolve(
+    __dirname,
+    'src/mobile/games/TerrornodeHeroX.store.tsx',
+  );
+  // TokenBlaster shop and theme packs in the Store: not in the store bundle, art included.
+  MOBILE_SWAPS[resolve(__dirname, 'src/mobile/theme/tokenblasterX.ts')] = resolve(
+    __dirname,
+    'src/mobile/theme/tokenblasterX.store.ts',
+  );
+  MOBILE_SWAPS[resolve(__dirname, 'src/mobile/theme/tokenblasterShopX.ts')] = resolve(
+    __dirname,
+    'src/mobile/theme/tokenblasterShopX.store.ts',
+  );
+  // Leanne The Dark (owner, 25 Oct 2026): deliberately bWalletX only, pack and art.
+  MOBILE_SWAPS[resolve(__dirname, 'src/mobile/theme/leanneX.ts')] = resolve(
+    __dirname,
+    'src/mobile/theme/leanneX.store.ts',
+  );
+  MOBILE_SWAPS[resolve(__dirname, 'src/mobile/theme/leanneArtX.ts')] = resolve(
+    __dirname,
+    'src/mobile/theme/leanneArtX.store.ts',
+  );
 }
 const brand = () => sharedBrand(MOBILE_SWAPS);
 
@@ -86,16 +119,18 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       "import { CoinHistory } from './CoinHistory';\nimport { BuyTokenButton, OpenTokenRoomButton } from '../mobile/chat/OpenTokenRoomButton';",
     ],
     [
-      '{/* Action buttons */}\n            <div className="flex gap-2 mt-1">',
-      '{/* Action buttons */}\n            <div className="flex gap-2 mt-1">\n<BuyTokenButton id={token.info.id} />',
+      '{/* Action buttons */}\n            <div className="flex gap-2 px-4 mt-3 mb-4">',
+      '{/* Action buttons */}\n            <div className="flex gap-2 px-4 mt-3 mb-4">\n<BuyTokenButton id={token.info.id} />',
     ],
     [
       'onClick={() => window.open(`${ONE_SAT_MARKET_URL}/bsv21/${token.info.id}`, \'_blank\')}\n                className="flex items-center justify-center gap-2 flex-1 h-11 rounded-xl text-sm font-bold outline-none border cursor-pointer"',
       'onClick={() => window.open(`${ONE_SAT_MARKET_URL}/bsv21/${token.info.id}`, \'_blank\')}\n                className="hidden"',
     ],
+    // Send is the big pinned button at the bottom now (29 Oct 2026). "Join the holders room" (2 Dec 2026) is too long
+    // for a third of the action row, so it has its own full-width row under it.
     [
-      "{isProcessing ? 'Sending...' : 'Send'}\n              </motion.button>",
-      "{isProcessing ? 'Sending...' : 'Send'}\n              </motion.button>\n<OpenTokenRoomButton id={token.info.id} />",
+      '                Trade\n              </motion.button>\n            </div>\n            {/* /Action buttons */}',
+      '                Trade\n              </motion.button>\n            </div>\n<OpenTokenRoomButton id={token.info.id} row />\n            {/* /Action buttons */}',
     ],
     // Token links (website / app / X / Telegram / bChat) under the action buttons, when the issuer set any.
     [
@@ -107,32 +142,24 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       '<div className="mx-4 mb-3 empty:hidden"><TokenLinks tokenId={token.info.id} sym={token.info.sym} /></div>\n          {/* Market chart */}',
     ],
   ],
-  // Inscription HTML/SVG: an explicitly empty sandbox (no scripts, opaque origin); upstream's "true" only
-  // worked because it is not a valid token (security audit, 8 Oct 2026).
-  'src/components/Ordinal.tsx': [['sandbox="true"', 'sandbox=""']],
   // Wallet tab: gold "Mint" beside Receive / Send (src/mobile/mint).
   'src/pages/BsvWallet.tsx': [
     [
       "import { getPlatform } from '../platform';",
-      "import { getPlatform } from '../platform';\nimport { MintButton } from '../mobile/mint/MintButton';\nimport { SectionBoundary } from '../mobile/wallet/SectionBoundary';",
+      "import { getPlatform } from '../platform';\nimport { MintButton } from '../mobile/mint/MintButton';\nimport { WalletLockButton } from '../mobile/wallet/WalletLockButton';\nimport { SectionBoundary } from '../mobile/wallet/SectionBoundary';",
     ],
     [
       '            Send\n          </motion.button>\n        </motion.div>',
-      '            Send\n          </motion.button>\n<SectionBoundary name="Mint"><MintButton exchangeRate={exchangeRate} /></SectionBoundary>\n        </motion.div>',
+      '            Send\n          </motion.button>\n<SectionBoundary name="Mint"><MintButton exchangeRate={exchangeRate} /></SectionBoundary>\n<SectionBoundary name="Lock"><WalletLockButton /></SectionBoundary>\n        </motion.div>',
     ],
-    // Button order: Send · Receive · Mint (flex order; upstream renders Receive first).
+    // Button order, 2×2: Send · Receive, then Mint · Lock (grid order; upstream renders Receive first).
     [
       "onClick={() => setPageState('receive')}\n            className=\"flex flex-1",
       "onClick={() => setPageState('receive')}\n            className=\"order-2 flex flex-1",
     ],
     [
       "onClick={() => setPageState('asset-picker')}\n            className=\"flex flex-1",
-      "onClick={() => setPageState('asset-picker')}\n            className=\"order-1 flex flex-1",
-    ],
-    // Credits row under the action buttons: balance, Top up, history (src/mobile/credits).
-    [
-      "import { MintButton } from '../mobile/mint/MintButton';",
-      "import { MintButton } from '../mobile/mint/MintButton';\nimport { CreditsRow } from '../mobile/credits/CreditsRow';",
+      "onClick={() => setPageState('asset-picker')}\n            className=\"bw-act-send order-1 flex flex-1",
     ],
     // Send to a name now lives in the Send card itself (src/mobile/wallet/send/SendCard → NameInput).
     [
@@ -162,8 +189,8 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
     ['      <OrdinalsAddress />\n    </motion.div>\n  );', '    </motion.div>\n  );'],
     // "Choose your handle" after create / restore, else a dismissible "Get your $name" card (src/mobile/names).
     [
-      "import { CreditsRow } from '../mobile/credits/CreditsRow';",
-      "import { CreditsRow } from '../mobile/credits/CreditsRow';\nimport { HandleOnboarding } from '../mobile/names/HandleOnboarding';\nimport { SweepPrompt } from '../mobile/sweep/SweepPrompt';",
+      "import { MintButton } from '../mobile/mint/MintButton';",
+      "import { MintButton } from '../mobile/mint/MintButton';\nimport { HandleOnboarding } from '../mobile/names/HandleOnboarding';\nimport { SweepPrompt } from '../mobile/sweep/SweepPrompt';",
     ],
     // Wide web layout: the token table and totals beside the wallet read this page's balances (wide/walletFeed.ts).
     [
@@ -171,10 +198,10 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       '  useWideWalletFeed({ bsvBalance, mneeBalance, exchangeRate, bsv21s });\n  if (showWelcome) {',
     ],
     [
-      "import { CreditsRow } from '../mobile/credits/CreditsRow';",
-      "import { CreditsRow } from '../mobile/credits/CreditsRow';\nimport { useWideWalletFeed } from '../mobile/wide/walletFeed';",
+      "import { MintButton } from '../mobile/mint/MintButton';",
+      "import { MintButton } from '../mobile/mint/MintButton';\nimport { useWideWalletFeed } from '../mobile/wide/walletFeed';",
     ],
-    // Under Receive / Send / Mint, outside the Tokens / NFTs / Credits gates so it shows on every view.
+    // Under Receive / Send / Mint, outside the Tokens / NFTs gates so it shows on every view.
     [
       '</SectionBoundary>\n        </motion.div>',
       '</SectionBoundary>\n        </motion.div>\n<SectionBoundary name="Handle"><HandleOnboarding /></SectionBoundary>\n<SectionBoundary name="Sweep"><SweepPrompt /></SectionBoundary>\n<SectionBoundary name="Airdrops"><AirdropsRow /></SectionBoundary>',
@@ -238,11 +265,21 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
     ],
     [
       "      markHandlePrompt(keys.identityAddress, 'create');",
-      "      markHandlePrompt(keys.identityAddress, 'create');\n      if (newWallet) void saveWalletPassword(accountName, password);",
+      "      markHandlePrompt(keys.identityAddress, 'create');\n      if (newWallet) if (!password.startsWith('pk1.')) void saveWalletPassword(accountName, password);",
     ],
-    // No "Continue with X / Google" here any more (owner, 18 Oct 2026: bWalletX isn't an OAuth sign-in, so those
-    // buttons misled). Create = master password + optional photo + 12 words; accounts are linked after the wallet
-    // exists, in the "Claim your name" step (social/LinkAccountsStep.tsx) and Settings › Identity.
+    // "Link your X (Twitter)" is back beside Account name / Add a photo (owner, 24 Oct 2026, reversing the 18 Oct
+    // password-only screen). Optional, never a sign-in: fills the editable name + photo, and "Claim your name"
+    // then offers $handle if handle@bwalletx.com is free (social/xHandle.ts). Off in store builds (socialLoginEnabled).
+    // Owner, 26 Oct 2026: Google is back beside X ("Link X" / "Link Google", SocialSignIn `create`); Google fills the
+    // name + photo the same way and its Gmail local part is offered on Choose your handle (social/linkedHandles.ts).
+    [
+      "import { useNavigate } from 'react-router-dom';",
+      "import { useNavigate } from 'react-router-dom';\nimport { SocialSignIn } from '../../mobile/social/SocialSignIn';",
+    ],
+    [
+      '        <AccountNameField\n          theme={theme}',
+      "        <SocialSignIn create onProfile={(p) => { if (p.name) setAccountName(p.name); if (p.avatar) setIconURL(p.avatar); }} onClear={(a) => setIconURL((v) => (a && v === a ? '' : v))} onRestore={newWallet ? () => navigate('/restore-wallet') : undefined} />\n        <AccountNameField\n          theme={theme}",
+    ],
     // Recovery phrase "Next": don't wait on the background wallet switch (a new wallet's first
     // storage connection can hang), so the button never silently does nothing.
     [
@@ -307,8 +344,8 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       "import { useNavigate } from 'react-router-dom';\nimport { markHandlePrompt } from '../../mobile/names/handlePrompt';",
     ],
     [
-      '      await chromeStorageService.switchAccount(keys.identityAddress || identityPk);\n',
-      "      await chromeStorageService.switchAccount(keys.identityAddress || identityPk);\n      markHandlePrompt(keys.identityAddress, 'restore');\n",
+      '      await switchBeforeReload(chromeStorageService, keys.identityAddress || identityPk);\n',
+      "      await switchBeforeReload(chromeStorageService, keys.identityAddress || identityPk);\n      markHandlePrompt(keys.identityAddress, 'restore');\n",
     ],
   ],
   'src/pages/onboarding/MasterRestore.tsx': [
@@ -358,16 +395,8 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       "import twetchLogo from '../../assets/twetch.svg';",
       "import twetchLogo from '../../mobile/brand/apps/twetch.png';",
     ],
-    // Check with X / Google on Restore (owner, 4 + 18 Oct 2026): an optional check that the phrase owns the verified
-    // name, worded as a check, not a sign-in; disabled in the Desktop app where the redirect can't return.
-    [
-      "import { useNavigate } from 'react-router-dom';",
-      "import { useNavigate } from 'react-router-dom';\nimport { SocialSignIn } from '../../mobile/social/SocialSignIn';",
-    ],
-    [
-      '      <form onSubmit={handleRestore} className="flex flex-col items-center w-full">',
-      '      <SocialSignIn check onProfile={(p) => { setAccountName(p.name); if (p.avatar) setIconURL(p.avatar); }} onClear={(a) => setIconURL((v) => (a && v === a ? \'\' : v))} />\n      <form onSubmit={handleRestore} className="flex flex-col items-center w-full">',
-    ],
+    // Check with X / Google on Restore was REMOVED (owner, 20 Oct 2026): it looked like a sign-in and confused people.
+    // The same check lives in Settings › Link your accounts (src/mobile/social/SocialSignIn.tsx).
     // Restore › SimplyCash: create a bWallet, then sweep the SimplyCash wallet into it (src/mobile/sweep).
     [
       "import { useNavigate } from 'react-router-dom';",
@@ -388,7 +417,7 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
     ],
     [
       '        <Input\n          theme={theme}\n          placeholder="Icon URL"\n          type="text"\n          value={iconURL}\n          onChange={(e) => setIconURL(e.target.value)}\n        />',
-      '        <AccountIconField value={iconURL} onChange={setIconURL} />',
+      '        {!viaExt && <AccountIconField value={iconURL} onChange={setIconURL} />}',
     ],
     [
       "import { useNavigate } from 'react-router-dom';",
@@ -416,18 +445,24 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
     // Balance as a membership card (src/mobile/wallet/WalletCard); the old balance block below it is hidden.
     [
       '        {/* ── USD balance ── */}',
-      '<SectionBoundary name="Card"><WalletCard usd={bsvBalance * exchangeRate + (services.mnee ? mneeBalance : 0)} sats={Math.round(bsvBalance * 100_000_000)} view={balanceView({ loading: balanceLoading, failed: balanceFailed, known: balanceKnown })} syncing={isSyncing} failed={balanceFailed} onRetry={() => void getAndSetBsvBalance()} receiveAddress={receiveAddress} onRefresh={(manual) => void refreshUtxos({ notifyIfUnchanged: manual })} refreshing={isRefreshing} rate={exchangeRate} /></SectionBoundary>\n        {/* ── USD balance ── */}',
+      '<SectionBoundary name="Card"><WalletCard usd={balanceUsd(satsOf(bsvBalance), headlineRate, services.mnee ? mneeBalance : 0)} sats={satsOf(bsvBalance)} view={balanceView({ loading: balanceLoading, failed: balanceFailed, known: balanceKnown })} syncing={isSyncing} failed={showSyncRetry({ failed: balanceFailed, known: balanceKnown })} stale={staleHint} onRetry={() => void getAndSetBsvBalance()} receiveAddress={receiveAddress} onRefresh={(manual) => void refreshUtxos({ notifyIfUnchanged: manual, quiet: !manual })} upToDate={upToDate} refreshing={isRefreshing} rate={headlineRate} /></SectionBoundary>\n        {/* ── USD balance ── */}',
     ],
     [
       'className="text-4xl font-bold tracking-tight select-none"',
       'className="text-4xl font-bold tracking-tight select-none bw-balance-amount"',
+    ],
+    // The truth lines show under WalletCard on the phone and web (src/components/BalanceTruthLines): not a second copy
+    // polling inside the hidden balance block.
+    [
+      '{(balanceKnown || !!restoreMessage) && (\n            <BalanceTruthLines',
+      '{false && (balanceKnown || !!restoreMessage) && (\n            <BalanceTruthLines',
     ],
     // Receive / Send: gold gradient pills with glow.
     [
       'items-center justify-center gap-2 py-3 rounded-2xl font-semibold text-sm border-0 outline-none cursor-pointer"',
       'items-center justify-center gap-2 py-3 rounded-2xl font-semibold text-sm border-0 outline-none cursor-pointer bw-pill bw-pill-gold"',
     ],
-    ['className="flex items-center gap-4 mt-6 w-[88%]"', 'className="flex items-center gap-3 mt-3 w-[90%]"'],
+    ['className="flex items-center gap-4 mt-6 w-[88%]"', 'className="bw-sendrow grid grid-cols-2 gap-3 mt-3 w-[90%]"'],
     // Section label.
     [
       '              Assets\n            </span>\n            <div className="flex-1 ml-3 h-px opacity-20" style={{ backgroundColor: theme.color.global.gray }} />',
@@ -461,8 +496,8 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       "import { getPlatform } from '../platform';\nimport { WalletIndexing } from '../mobile/tokens/WalletIndexing';",
     ],
     [
-      '<MintButton exchangeRate={exchangeRate} /></SectionBoundary>\n        </motion.div>',
-      '<MintButton exchangeRate={exchangeRate} /></SectionBoundary>\n        </motion.div>\n<SectionBoundary name="Indexing"><WalletIndexing exchangeRate={exchangeRate} /></SectionBoundary>',
+      '<WalletLockButton /></SectionBoundary>\n        </motion.div>',
+      '<WalletLockButton /></SectionBoundary>\n        </motion.div>\n<SectionBoundary name="Indexing"><WalletIndexing exchangeRate={exchangeRate} /></SectionBoundary>',
     ],
   ],
   // UnlockWallet's mark is src/mobile/ui/UnlockMark (bare gold b, no tile).
@@ -488,19 +523,19 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       'const favs = account?.settings?.favoriteTokens ?? [];\n    const hidden = (account?.settings as { hiddenTokens?: string[] } | undefined)?.hiddenTokens ?? [];\n    const held = bsv21s.filter((t) => t.id && (favs.includes(t.id) || (BigInt(t.amt || "0") > 0n && !hidden.includes(t.id))));\n    const filtered = [...held].sort((a, b) => (favs.indexOf(a.id!) + 1 || 1e9) - (favs.indexOf(b.id!) + 1 || 1e9));',
     ],
   ],
-  // Wallet tab: Tokens | NFTs | Names (+ Tickets | Credits | Shares from the cards). NFTs is the media library (src/mobile/wallet, src/mobile/media).
+  // Wallet tab: Tokens | NFTs | Names (+ Tickets | Shares from the cards). NFTs is the media library (src/mobile/wallet, src/mobile/media).
   'src/pages/BsvWallet.tsx#kinds': [
     [
       "import { ManageTokens } from '../components/ManageTokens';",
-      "import { ManageTokens } from '../components/ManageTokens';\nimport { WalletKindGate, WalletKindSwitch } from '../mobile/wallet/KindSwitch';\nimport { MediaSection } from '../mobile/media/MediaSection';\nimport { TicketsSection } from '../mobile/wallet/TicketsSection';\nimport { NamesSection } from '../mobile/wallet/NamesSection';\nimport { SharesSection } from '../mobile/wallet/SharesSection';",
+      "import { ManageTokens } from '../components/ManageTokens';\nimport { WalletKindGate, WalletKindSwitch } from '../mobile/wallet/KindSwitch';\nimport { MediaSection } from '../mobile/media/MediaSection';\nimport { TicketsSection } from '../mobile/wallet/TicketsSection';\nimport { NamesSection } from '../mobile/wallet/NamesSection';\nimport { SharesSection } from '../mobile/wallet/SharesSection';\nimport { RewardsSection } from '../mobile/wallet/rewards/RewardsSection';",
     ],
     [
       '        {/* ── Assets section ── */}',
-      '        <SectionBoundary name="Kind switch"><WalletKindSwitch /></SectionBoundary>\n        <WalletKindGate kind="tokens">\n<SectionBoundary name="Tokens">\n        {/* ── Assets section ── */}',
+      '        <SectionBoundary name="Kind switch"><WalletKindSwitch /></SectionBoundary>\n        <WalletKindGate kind="tokens">\n<SectionBoundary name="Rewards"><RewardsSection /></SectionBoundary>\n<SectionBoundary name="Tokens">\n        {/* ── Assets section ── */}',
     ],
     [
       '        {/* Bottom breathing room */}',
-      '</SectionBoundary>\n        </WalletKindGate>\n        <WalletKindGate kind="nfts">\n          <SectionBoundary name="NFTs"><MediaSection /></SectionBoundary>\n        </WalletKindGate>\n        <WalletKindGate kind="names">\n          <SectionBoundary name="Names"><NamesSection /></SectionBoundary>\n        </WalletKindGate>\n        <WalletKindGate kind="tickets">\n          <SectionBoundary name="Tickets"><TicketsSection /></SectionBoundary>\n        </WalletKindGate>\n        <WalletKindGate kind="credits">\n          <SectionBoundary name="Credits"><CreditsRow /></SectionBoundary>\n        </WalletKindGate>\n        <WalletKindGate kind="shares">\n          <SectionBoundary name="Shares"><SharesSection /></SectionBoundary>\n        </WalletKindGate>\n        {/* Bottom breathing room */}',
+      '</SectionBoundary>\n        </WalletKindGate>\n        <WalletKindGate kind="nfts">\n          <SectionBoundary name="NFTs"><MediaSection /></SectionBoundary>\n        </WalletKindGate>\n        <WalletKindGate kind="names">\n          <SectionBoundary name="Names"><NamesSection /></SectionBoundary>\n        </WalletKindGate>\n        <WalletKindGate kind="tickets">\n          <SectionBoundary name="Tickets"><TicketsSection /></SectionBoundary>\n        </WalletKindGate>\n        <WalletKindGate kind="shares">\n          <SectionBoundary name="Shares"><SharesSection /></SectionBoundary>\n        </WalletKindGate>\n        {/* Bottom breathing room */}',
     ],
     // The switch replaces the section label and its top margin.
     [
@@ -537,8 +572,8 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
     ],
     ['<SectionBoundary name="Card"><WalletCard ', '<SectionBoundary name="Card"><HomeTop><WalletCard '],
     [
-      'refreshing={isRefreshing} rate={exchangeRate} /></SectionBoundary>',
-      'refreshing={isRefreshing} rate={exchangeRate} /></HomeTop></SectionBoundary>',
+      'refreshing={isRefreshing} rate={headlineRate} /></SectionBoundary>',
+      'refreshing={isRefreshing} rate={headlineRate} /></HomeTop></SectionBoundary>',
     ],
     [
       '<SectionBoundary name="Indexing"><WalletIndexing exchangeRate={exchangeRate} /></SectionBoundary>',
@@ -587,6 +622,7 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       `<NameInput
                     theme={theme}
                     asset="token"
+                    big
                     onChange={(v) => updateRecipient(recipient.id, 'address', v)}
                     value={recipient.address}
                     style={{ width: '100%', margin: 0 }}
@@ -635,8 +671,8 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       '          description="Apps connected to this account and their permissions"',
     ],
     [
-      '      <Section title="Security">\n        <SettingRow\n          icon={<Key size={16} />}\n          label="Wallet Backup"\n          description="Backup seed, download JSON, or QR code"\n          onClick={() => setPage(\'export-keys-options\')}\n          isFirst\n          isLast={!usbSupported}\n        />',
-      '      <FeedSettings part="account" Section={Section} Row={SettingRow} Divider={Divider} />\n      <SettingsGroup title="All accounts (wallet)" note="One password and these preferences for every account on this device." />\n      <FeedSettings part="notify" Section={Section} Row={SettingRow} Divider={Divider} />\n      <Section title="Wallet">\n        <SettingRow\n          icon={<Users size={16} />}\n          label="Manage Accounts"\n          description="Create, restore, or edit accounts"\n          onClick={() => setPage(\'manage-accounts\')}\n          isFirst\n          isLast={!usbSupported}\n        />',
+      '      <Section title="Security">\n        <SettingRow\n          icon={<Key size={16} />}\n          label="Wallet Backup"\n          description="Backup seed, download JSON, or QR code"\n          onClick={() => setPage(\'export-keys-options\')}\n          isFirst\n          isLast={!usbSupported && !quick?.enable}\n        />',
+      '      <FeedSettings part="account" Section={Section} Row={SettingRow} Divider={Divider} />\n      <SettingsGroup title="All accounts (wallet)" note="One password and these preferences for every account on this device." />\n      <FeedSettings part="notify" Section={Section} Row={SettingRow} Divider={Divider} />\n      <Section title="Wallet">\n        <SettingRow\n          icon={<Users size={16} />}\n          label="Manage Accounts"\n          description="Create, restore, or edit accounts"\n          onClick={() => setPage(\'manage-accounts\')}\n          isFirst\n          isLast={!usbSupported && !quick?.enable}\n        />',
     ],
     [
       '      <Section title="Preferences">\n        <SettingRow\n          icon={<Fingerprint size={16} />}\n          label="Posting profile"\n          description="Your on-chain name and photo that sign your posts"\n          onClick={() => setPage(\'identity\')}\n          isFirst\n        />\n        <Divider />\n        <SettingRow\n          icon={<Gauge size={16} />}\n          label="Custom Fee Rate"\n          description="Default: 100 sat/kb"',
@@ -735,7 +771,8 @@ const mobilePages = (): Plugin => ({
       // Upstream's PWA manifest link points at extension icons; not used in-app.
       out = out.replace(/\s*<link rel="manifest"[^>]*>/, '');
       // The in-app splash follows the saved theme pack (src/mobile/theme/splash.ts); Gold paints nothing.
-      if (isShell) out = out.replace('</head>', `    ${splashScript()}\n  </head>`);
+      if (isShell)
+        out = out.replace('</head>', `    ${splashScript(STORE_CHANNEL ? STORE_SPLASH_SKIP : [])}\n  </head>`);
       if (!isShell) {
         out = out.replace('<head>', `<head>\n    ${FRAME_SHIM}`);
         out = out.replace('</head>', '    <link rel="stylesheet" href="./src/mobile/mobile.css" />\n  </head>');
@@ -777,6 +814,11 @@ export const MOBILE_DEFINES = {
   // Set BWALLET_PAYMAIL_DOMAIN='' to build with paymail off.
   __PAYMAIL_DOMAIN__: JSON.stringify(process.env.BWALLET_PAYMAIL_DOMAIN ?? 'bwalletx.com'),
   __PAYMAIL_API__: JSON.stringify(process.env.BWALLET_PAYMAIL_API ?? 'https://pay.bwallet.space'),
+  // Provable names (src/mobile/names/proof.ts): our OAuth client ids, the `aud` a provider-signed name proof must
+  // carry. Public identifiers, not secrets; set at build time. Empty = this build can't check proofs, so it refuses
+  // to pay provable names (it never pays one it couldn't check).
+  __GOOGLE_CLIENT_ID__: JSON.stringify(process.env.BWALLET_GOOGLE_CLIENT_ID ?? ''),
+  __LINKEDIN_CLIENT_ID__: JSON.stringify(process.env.BWALLET_LINKEDIN_CLIENT_ID ?? ''),
 };
 
 /**
@@ -811,15 +853,56 @@ const bwalletxIcons = (): Plugin => {
   };
 };
 
+// Moves every *.map out of build-mobile/ into build-mobile-maps/ (same relative paths) once the
+// bundle is written, so debug maps stay on this machine and never ship inside the phone app.
+const mapsOutsideApp = (): Plugin => {
+  let outDir = resolve(__dirname, 'build-mobile');
+  return {
+    name: 'maps-outside-app',
+    apply: 'build',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      const mapsDir = `${outDir}-maps`;
+      rmSync(mapsDir, { recursive: true, force: true });
+      const walk = (dir: string) => {
+        for (const e of readdirSync(dir, { withFileTypes: true })) {
+          const from = resolve(dir, e.name);
+          if (e.isDirectory()) walk(from);
+          else if (e.name.endsWith('.map')) {
+            const to = resolve(mapsDir, from.slice(outDir.length + 1));
+            mkdirSync(dirname(to), { recursive: true });
+            renameSync(from, to);
+          }
+        }
+      };
+      if (existsSync(outDir)) walk(outDir);
+    },
+  };
+};
+
 export default mergeConfig(
   baseConfig,
   defineConfig({
-    plugins: [brand(), mobileText(), themeTokens(), bcorpText(), bcorpColours(), mobilePages(), bwalletxIcons()],
+    plugins: [
+      brand(),
+      mobileText(),
+      themeTokens(),
+      bcorpText(),
+      bcorpColours(),
+      mobilePages(),
+      bwalletxIcons(),
+      mapsOutsideApp(),
+    ],
     build: {
       outDir: 'build-mobile',
       target: 'es2022',
-      // No source maps in a store app: they carry the source comments of code the store build drops.
-      sourcemap: !STORE_CHANNEL,
+      // No source maps inside the app (they were ~59 MB of build-mobile). Store builds make none: they
+      // carry the source comments of code the store build drops. Private builds make 'hidden' maps
+      // (no sourceMappingURL in the JS) and mapsOutsideApp() moves them to build-mobile-maps/, so
+      // `cap sync` never copies them into the app.
+      sourcemap: STORE_CHANNEL ? false : 'hidden',
       rollupOptions: {
         input: {
           main: resolve(__dirname, 'mobile.html'),

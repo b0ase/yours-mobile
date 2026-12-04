@@ -1,4 +1,4 @@
-import { MARKET_ENABLED } from './storeBuild';
+import { GAMES_ENABLED, MARKET_ENABLED } from './storeBuild';
 import { MARKET_APPS } from './exchangeAppsX';
 import r_lamint from './brand/apps/radar/lamint.png';
 import r_authsig from './brand/apps/radar/authsig.png';
@@ -33,7 +33,6 @@ import r_21e8 from './brand/apps/radar/21e8.png';
 import r_anvilcast from './brand/apps/radar/anvilcast.png';
 import r_bicomedia from './brand/apps/radar/bicomedia.png';
 import r_edwinpai from './brand/apps/radar/edwinpai.png';
-import r_etched from './brand/apps/radar/etched.png';
 import r_foundry from './brand/apps/radar/foundry.png';
 import r_gaialog from './brand/apps/radar/gaialog.png';
 import r_immutify from './brand/apps/radar/immutify.png';
@@ -82,7 +81,6 @@ import r_foxplorer from './brand/apps/radar/foxplorer.png';
 import r_gaiaexplorer from './brand/apps/radar/gaiaexplorer.png';
 import r_teranode_explorer from './brand/apps/radar/teranode-explorer.png';
 import r_quickstart_docs from './brand/apps/radar/quickstart-docs.png';
-import r_bitschool from './brand/apps/radar/bitschool.png';
 import r_higher_learning_bsv from './brand/apps/radar/higher-learning-bsv.png';
 import r_the_ai_bitcoin_revolution_book from './brand/apps/radar/the-ai-bitcoin-revolution-book.png';
 import r_bitcoinsvwiki from './brand/apps/radar/bitcoinsvwiki.png';
@@ -136,7 +134,8 @@ export const RADAR_GROUPS: { id: RadarGroup; label: string }[] = [
   // { id: 'buy', label: 'Buy BSV' },
   { id: 'explore', label: 'Explorers' },
   { id: 'learn', label: 'Learn' },
-  { id: 'games', label: 'Games' },
+  // bWalletX only: a store build has no Games (GAMES_ENABLED).
+  ...(GAMES_ENABLED ? [{ id: 'games' as const, label: 'Games' }] : []),
 ];
 
 /** Where an app was discovered: BSVRadar (bsvradar.com) or the Metanet Apps overlay (metanetapps.com). */
@@ -321,13 +320,23 @@ const BSVRADAR_APPS: Omit<RadarApp, 'source'>[] = [
     icon: r_who_i_am,
   },
   { name: 'Wonkerly', url: 'https://wonkerly.com/', desc: 'Tolerate with style', group: 'media', icon: r_wonkerly },
-  {
-    name: 'ZedVibe',
-    url: 'https://zedvibe.org',
-    desc: 'Pay per second music streaming with gamified rev share',
-    group: 'media',
-    icon: r_zedvibe_music_streaming,
-  },
+  // Revenue share. bWalletX only: not in a store bundle even as data (literal env check;
+  // storeBuild.ts STORE_BANNED_WORDS, storeBuild.test.ts).
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          name: 'ZedVibe',
+          url: 'https://zedvibe.org',
+          desc: 'Pay per second music streaming with gamified rev share',
+          group: 'media' as const,
+          icon: r_zedvibe_music_streaming,
+        },
+      ]
+    : []),
   {
     name: 'Indelible.one',
     url: 'https://indelible.one/',
@@ -356,13 +365,6 @@ const BSVRADAR_APPS: Omit<RadarApp, 'source'>[] = [
     desc: 'Decentralized AI ownership and execution',
     group: 'tools',
     icon: r_edwinpai,
-  },
-  {
-    name: 'Etched',
-    url: 'https://etched.page',
-    desc: 'An internet archive tool that permanently timestamps and stores web pages',
-    group: 'tools',
-    icon: r_etched,
   },
   {
     name: 'Foundry',
@@ -441,13 +443,23 @@ const BSVRADAR_APPS: Omit<RadarApp, 'source'>[] = [
     group: 'tools',
     icon: r_timestampedio,
   },
-  {
-    name: 'ToDo',
-    url: 'https://todo.metanet.app',
-    desc: 'Create and complete TODO items, with a reward',
-    group: 'tools',
-    icon: r_todo,
-  },
+  // Paid rewards. bWalletX only: not in a store bundle even as data (literal env check;
+  // storeBuild.ts STORE_BANNED_WORDS, storeBuild.test.ts).
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          name: 'ToDo',
+          url: 'https://todo.metanet.app',
+          desc: 'Create and complete TODO items, with a reward',
+          group: 'tools' as const,
+          icon: r_todo,
+        },
+      ]
+    : []),
   {
     name: 'UNISOT',
     url: 'https://unisot.com',
@@ -469,13 +481,23 @@ const BSVRADAR_APPS: Omit<RadarApp, 'source'>[] = [
     group: 'money',
     icon: r_casheio,
   },
-  {
-    name: 'DXS',
-    url: 'https://dxs.app',
-    desc: 'Earn Bitcoins on Brokerless Trading Platform',
-    group: 'money',
-    icon: r_dxs,
-  },
+  // A trading platform. bWalletX only: not in a store bundle even as data (literal env check;
+  // storeBuild.ts STORE_BANNED_WORDS, storeBuild.test.ts).
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          name: 'DXS',
+          url: 'https://dxs.app',
+          desc: 'Earn Bitcoins on Brokerless Trading Platform',
+          group: 'money' as const,
+          icon: r_dxs,
+        },
+      ]
+    : []),
   {
     name: 'PaiyBit',
     url: 'https://www.paiybit.com',
@@ -483,13 +505,18 @@ const BSVRADAR_APPS: Omit<RadarApp, 'source'>[] = [
     group: 'money',
     icon: r_paiybit,
   },
-  {
-    name: '1Satchel',
-    url: 'https://1satchel.com',
-    desc: 'Sell anything. On-chain. Like Linktree — but every link can charge for itself',
-    group: 'money',
-    icon: r_1satchel,
-  },
+  // A marketplace ("Sell anything"): bWalletX only, like the Markets group (App Review 3.1.5(iii)).
+  ...(MARKET_ENABLED
+    ? [
+        {
+          name: '1Satchel',
+          url: 'https://1satchel.com',
+          desc: 'Sell anything. On-chain. Like Linktree — but every link can charge for itself',
+          group: 'money' as const,
+          icon: r_1satchel,
+        },
+      ]
+    : []),
   {
     name: 'BitChart',
     url: 'https://bitchart.org',
@@ -616,13 +643,6 @@ const BSVRADAR_APPS: Omit<RadarApp, 'source'>[] = [
     desc: 'Interactive developer documentation for the BSV WalletClient',
     group: 'learn',
     icon: r_quickstart_docs,
-  },
-  {
-    name: 'BitSchool',
-    url: 'https://bitschool.online',
-    desc: 'Master Bitcoin SV through interactive learning',
-    group: 'learn',
-    icon: r_bitschool,
   },
   {
     name: 'Higher Learning BSV',
@@ -918,4 +938,5 @@ export const RADAR_APPS: RadarApp[] = [
   ...OWNER_APPS,
   ...[...MARKET_APPS, ...BSVRADAR_APPS, ...BUY_APPS].map((a): RadarApp => ({ ...a, source: 'bsvradar' })),
   ...METANET_APPS,
-];
+  // Store build: no games, ours or anyone's (GAMES_ENABLED), so none of the 'games' tiles is in the list.
+].filter((a) => GAMES_ENABLED || a.group !== 'games');

@@ -1,8 +1,20 @@
 {
   "rewrites": [
     {
+      "source": "/api/agent/:op",
+      "destination": "/api/agent-buy?op=:op"
+    },
+    {
+      "source": "/api/library/:op",
+      "destination": "/api/library?op=:op"
+    },
+    {
       "source": "/api/theme-orders/:op",
       "destination": "/api/theme-orders?op=:op"
+    },
+    {
+      "source": "/api/theme-sites",
+      "destination": "/api/themes?list=sites"
     },
     {
       "source": "/api/shops/:op",
@@ -69,6 +81,66 @@
       ]
     },
     {
+      "source": "/x",
+      "destination": "/api/auth?op=x",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
+      "source": "/x/callback",
+      "destination": "/api/auth?op=x-callback",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
+      "source": "/x/pending",
+      "destination": "/api/auth?op=x-pending",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
+      "source": "/x/link",
+      "destination": "/api/auth?op=x-link",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
+      "source": "/x/verify",
+      "destination": "/api/auth?op=x-verify",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
+      "source": "/.well-known/bwalletx-attest.json",
+      "destination": "/api/auth?op=attest-keys",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.bwalletx.com"
+        }
+      ]
+    },
+    {
       "source": "/api/auth/:op",
       "destination": "/api/auth?op=:op",
       "has": [
@@ -81,6 +153,10 @@
     {
       "source": "/pair",
       "destination": "/pair.html"
+    },
+    {
+      "source": "/browse",
+      "destination": "/browse.html"
     },
     {
       "source": "/social",
@@ -129,10 +205,59 @@
           "value": "application/json"
         }
       ]
+    },
+    {
+      "source": "/.well-known/security.txt",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        }
+      ]
     }
   ],
   "cleanUrls": true,
   "redirects": [
+    {
+      "source": "/.well-known/security.txt",
+      "destination": "https://bwalletx.com/.well-known/security.txt",
+      "permanent": true
+    },
+    {
+      "source": "/b-aware",
+      "destination": "https://www.bwalletx.com/b-aware",
+      "permanent": true
+    },
+    {
+      "source": "/b-Aware",
+      "destination": "https://www.bwalletx.com/b-aware",
+      "permanent": true
+    },
+    {
+      "source": "/b-aware.html",
+      "destination": "https://www.bwalletx.com/b-aware",
+      "permanent": true
+    },
+    {
+      "source": "/disclosure",
+      "destination": "https://www.bwalletx.com/b-aware",
+      "permanent": true
+    },
+    {
+      "source": "/security",
+      "destination": "https://www.bwalletx.com/b-aware",
+      "permanent": true
+    },
+    {
+      "source": "/bounty",
+      "destination": "https://www.bwalletx.com/b-aware",
+      "permanent": true
+    },
+    {
+      "source": "/bugs",
+      "destination": "https://www.bwalletx.com/bugs",
+      "permanent": true
+    },
     {
       "source": "/download/:file*",
       "destination": "https://bwalletx.com/download/:file*",
@@ -218,5 +343,9 @@
       "destination": "https://bwalletx.com/get",
       "permanent": false
     }
-  ]
+  ],
+  "functions": {
+    "api/theme-orders.js": { "maxDuration": 30 },
+    "api/agent-buy.js": { "maxDuration": 30 }
+  }
 }

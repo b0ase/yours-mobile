@@ -62,9 +62,11 @@ export type SwapRecord = {
   payoutTxid: string | null;
   validUntil: string | null;
   notified?: boolean;
+  /** Next hop from a swap link (then=bsvex:…, swapLink.ts), kept so it survives a restart. */
+  then?: string | null;
 };
 
-export const FINAL: ReadonlySet<SwapStage> = new Set(['done', 'failed', 'refunded', 'expired']);
+export const FINAL: ReadonlySet<SwapStage> = /* @__PURE__ */ new Set(['done', 'failed', 'refunded', 'expired']);
 export const POLL_MS = 20_000;
 
 /** The four Track steps; index of the step reached for a stage (-1 = not started). */

@@ -37,9 +37,9 @@ import { ONESAT, search, type SearchRow } from '../market/indexer';
 import { rememberedTicketIds } from '../wallet/walletTickets';
 import { loadPrefs } from '../settings/prefs';
 import type { WalletInterface } from '@bsv/sdk';
-import { myKey, openMail, peekMail } from '../bmail/client';
+import { myKey, openMail, peekGapMs, peekMail } from '../bmail/client';
 import { route } from '../bmail/route';
-import { loadMail, openBMail, savePending } from '../bmail/store';
+import { loadMail, loadRelaySeen, savePending, usedStamps } from '../bmail/store';
 import { fetchPeerBPhone } from '../calls/bphone';
 import { getFriends, isFriend as isCallFriend } from '../calls/friends';
 import { shortKey } from '../calls/machine';
@@ -55,6 +55,8 @@ import {
   isMe,
   mentionsMe,
   nativeId,
+  osNoticeBody,
+  saleNotice,
   type IncomingRow,
   type MeKeys,
   type NotifyItem,
@@ -62,6 +64,7 @@ import {
 import { clearChatBadges, setChatRooms, setFeedLatest } from '../tabs/tabBadges';
 import { loadPollState, pushItems, savePollState, setAsked, wasAsked, type PollState } from './store';
 import { IS_TAURI } from '../desktop/ipc';
+import { localPreviews } from '../push/logic';
 
 export type Me = MeKeys & {
   /** Names to match mentions on (paymail, $handle, OpNS name, profile name). */
@@ -82,7 +85,6 @@ let unsubFeed: (() => void) | null = null;
 let roomTickers = new Map<string, string>();
 
 let resumeSub: { remove: () => Promise<void> } | null = null;
-let tapSub: { remove: () => Promise<void> } | null = null;
 
 const now = () => Date.now();
 /** Longer text for the Desktop Notifications page (wraps to 2 lines there); the phone list and OS notices keep body. */
@@ -367,7 +369,7 @@ async function bchat(m: Me, st: PollState, out: NotifyItem[]) {
           body: excerpt(last?.body ?? ''),
           full: excerpt(last?.body ?? '', FULL),
           at: Date.parse(last?.created_at ?? '') || now(),
-          target: { type: 'room', ticker: r.ticker },
+          target: { type: 'room', ticker: r.ticker, ...(/↔/.test(r.name || '') ? { dm: true } : {}) },
         }),
       );
     }
@@ -426,8 +428,7 @@ async function incoming(m: Me, st: PollState, out: NotifyItem[]) {
         item({
           id: `sale:${s.value.o}`,
           kind: 'sale',
-          title: 'Your listing sold',
-          body: price ? `Sold for ${formatSatsShort(price)}` : 'A buyer took your listing',
+          ...saleNotice(price, formatSatsShort),
           target: { type: 'wallet' },
         }),
       );
@@ -454,7 +455,8 @@ async function myTxids(m: Me): Promise<Set<string>> {
 
 // ── bMail ────────────────────────────────────────────────────────────────────
 // Peeks the 'bmail' message box (never acknowledges or internalizes: the bMail screen does that) and notifies
-// only for mail that routes to Inbox. Requests (unstamped, under-priced) stay quiet.
+// only for mail that routes to Inbox. Requests (unstamped, under-priced) stay quiet. Mail stays on the relay for the
+// user's other devices, so what this device already has is skipped: new here means not yet stored on this device.
 // TODO(bmail closed-app push, owner 9 Oct): the PHONE decrypts the subject (iOS Notification Service Extension /
 // Android FCM data handler using the wallet's BRC-2 key); the push server only relays the sealed envelope and never
 // sees plaintext. Not built yet: needs push-server work (docs/NOTIFICATIONS.md, bwalletx-push-project).
@@ -467,15 +469,24 @@ const bmailLabel = async (key: string): Promise<string> => {
   return p?.name || shortKey(key);
 };
 
+/** Per account: no bMail peek before this time (a large box is peeked less often: peekGapMs). */
+const bmailPeekAfter = new Map<string, number>();
+
 async function bmail(m: Me, st: PollState, out: NotifyItem[]) {
   const wallet = m.ctx?.wallet as unknown as WalletInterface | undefined;
   if (!wallet) return;
   const me = await myKey(wallet);
+  if (now() < (bmailPeekAfter.get(me) ?? 0)) return;
   const mail = loadMail(me);
   const known = new Set(mail.received.map((r) => r.id));
   const priceSats = usdToSats(mail.priceUsd, cachedExchangeRate()) ?? 0;
   const isFriend = (k: string) => isCallFriend(k) || mail.contacts.includes(k);
-  const peek = (await peekMail(wallet, me)).filter((p) => !known.has(p.env.id));
+  const peek = await peekMail(wallet, me, {
+    known,
+    seen: loadRelaySeen(me),
+    stamps: usedStamps(mail),
+    onListed: (count) => void bmailPeekAfter.set(me, now() + peekGapMs(count)),
+  });
   const inbox = peek.filter(({ env, sats }) => {
     const replyCredit =
       !!env.usesReplyCredit &&
@@ -576,7 +587,10 @@ function watchCalls() {
 
 async function deliver(found: NotifyItem[]) {
   const on = allowed(found, loadPrefs().notify);
-  const added = pushItems(on);
+  const stored = pushItems(on);
+  // OS notices honour "Show message previews"; the in-app list (pushItems above) keeps the full text.
+  const previews = localPreviews();
+  const added = stored.map((i) => ({ ...i, body: osNoticeBody(i, previews) }));
   if (added.length && IS_TAURI) {
     // Desktop (Tauri): OS notifications through the Rust side (desktop/notify.ts).
     void import('../desktop/notify')
@@ -661,13 +675,7 @@ export function startNotify(next: Me) {
       void App.addListener('resume', () => me && schedule(1_500))
         .then((h) => (resumeSub = h))
         .catch(() => undefined);
-    if (Capacitor.isNativePlatform())
-      void LocalNotifications.addListener('localNotificationActionPerformed', (a) => {
-        const t = (a.notification?.extra as { target?: { type?: string } } | undefined)?.target;
-        if (t?.type === 'bmail') openBMail();
-      })
-        .then((h) => (tapSub = h))
-        .catch(() => undefined);
+    // Taps on these notices: push/register.ts initPushTaps (one queue with push taps, works from a cold start).
     schedule(5_000);
     // Live chat (chat/live.ts): a new message in an unmuted room polls now instead of in 90 s.
     const lh = liveHub();
@@ -721,8 +729,6 @@ export function stopNotify() {
   feedCheckedAt = 0;
   void resumeSub?.remove();
   resumeSub = null;
-  void tapSub?.remove();
-  tapSub = null;
   if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
 }
 

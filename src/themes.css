@@ -386,6 +386,17 @@
   color: var(--bw-text) !important;
   --bc-ink: var(--bw-text);
 }
+:root[data-bw-pack='light'] .bw-wcard-face.is-themed {
+  /* Light packs (COO report, 7 Nov 2026: a light site theme kept the dark shade over its card): the card's own
+     muted and OK inks come from the pack, the dark shade goes, and so does the accent glow, which put the Scan
+     pill's accent ink on its own hue. Mono packs replace this with the tint card below. */
+  background: linear-gradient(160deg, var(--bw-card) 0%, var(--bw-card2) 100%);
+  border: 1px solid var(--bw-line);
+  box-shadow: var(--bw-shadow);
+  color: var(--bw-text);
+  --bw-wcard-muted: var(--bw-muted);
+  --bw-wcard-ok: var(--bw-success);
+}
 :root[data-bw-tone='mono'] .bw-wcard-face.is-themed {
   background:
     radial-gradient(120% 90% at 100% 0%, var(--bw-tint) 0%, transparent 60%),
@@ -396,12 +407,47 @@
   --bw-wcard-muted: var(--bw-muted);
   --bw-wcard-ok: var(--bw-success);
 }
-:root[data-bw-tone='mono'] .is-themed .bw-wcard-art {
+:root[data-bw-pack='light'] .is-themed .bw-wcard-art {
   opacity: 0.28;
   filter: none !important;
 }
-:root[data-bw-tone='mono'] .is-themed .bw-wcard-art-shade {
+:root[data-bw-pack='light'] .is-themed .bw-wcard-art-shade {
   background: none;
+}
+/* Light packs outside Mono (Nautical, White/Black) draw a dark design under ink text: fainter still, so the card's
+   muted ink and accent keep 4.5:1 (Mono keeps the owner's 0.28; paper packs show their light designs at full). */
+:root[data-bw-pack='light']:not([data-bw-tone='mono']):not([data-bw-paper]) .is-themed .bw-wcard-art {
+  opacity: 0.1;
+}
+/* The card's embossed address (#d9d4c5 with a dark drop shadow) is for the dark card: on a light card it is the
+   card's muted ink, flat. */
+:root[data-bw-pack='light'] .is-themed .bw-wcard-addr {
+  color: var(--bw-wcard-muted);
+  text-shadow: none;
+}
+/* The store edition's yellow card (bWallet, WalletCard YELLOW_CARD) is never themed and always light: its accent
+   ink is the card's own black (mobile.css .is-yellow: #0b0b0c, 8.9:1 on its darkest yellow), with gold on the black
+   chips, not the pack's accent (a light pack's red, green or blue on yellow is 2.6-4:1). */
+:root[data-bw-pack='light'] .bw-wcard.is-yellow .bw-wcard-face {
+  --bw-accent-hi: #0b0b0c;
+  --bw-accent-hi-rgb: 11 11 12;
+  --bw-accent-lo: #0b0b0c;
+  --bw-accent-lo-rgb: 11 11 12;
+  --bw-on-accent: #ffd24d;
+}
+/* …and a card face that keeps its dark look in a light pack (an own picture under the dark shade) keeps light ink
+   (never the store edition's yellow card, which is unthemed too but light, with its own black ink):
+   the pack's ink and accent stop would be dark on dark. --bw-dark-ground-* is the accent moved until it reads on the
+   dark face (contrastGuard.ts darkGroundInks), so the handle, Scan pill and $/BSV switch stay readable. */
+:root[data-bw-pack='light'] .bw-wcard:not(.is-yellow) .bw-wcard-face:not(.is-themed) {
+  --bw-accent-hi: var(--bw-dark-ground-hi);
+  --bw-accent-hi-rgb: var(--bw-dark-ground-hi-rgb);
+  --bw-accent-lo: var(--bw-dark-ground-lo);
+  --bw-accent-lo-rgb: var(--bw-dark-ground-lo-rgb);
+  --bw-on-accent: var(--bw-dark-ground-on);
+  --bw-text: #f2f2f0;
+  --bw-text-rgb: 242 242 240;
+  --bw-muted: #98a2b3;
 }
 :root[data-bw-tone='mono'] .bw-bc.is-themed {
   background: var(--bw-card) !important;
@@ -468,16 +514,103 @@
   svg:is([stroke='#fff'], [stroke='#FFFFFF'], [stroke='#F2F2F0'], [stroke='white']) {
   stroke: var(--bw-text);
 }
-/* Mono sweep: inline white text (style={{ color: '#fff' }}) on the pack's white panels and pages takes the ink.
-   Mono has no dark fills (accent fills become a light tint above), so this cannot land dark on dark; text on photos,
-   video and scrims keeps its white. */
-:root[data-bw-tone='mono']
+/* Light sweep: inline white text (style={{ color: '#fff' }}) on the pack's light panels and pages takes the ink.
+   Every light pack, not only Mono (COO report, 7 Nov 2026: a light site theme left the price, History and "Swap into
+   BSV" white on paper). Hard-coded dark fills turn light below, and Gold-era code never puts white on an accent fill
+   (gold is bright), so this cannot land dark on dark; text on photos, video, scrims and the dark card face keeps its
+   white. */
+:root[data-bw-pack='light']
   :is([style*='color: rgb(255, 255, 255)'], [style*='color: rgb(242, 242, 240)'], [style*='color: white']):not(
-    :is(.bg-black\/50, .bg-black\/60, .bg-black\/65, .bg-black\/70, .bg-black\/80, .bw-videobg, .bw-pack) *
-  ):not(.bw-pack):not(.bw-unread-badge):not([style*='background: rgb(240, 68, 56)']):not(
-    [style*='background-color: rgb(240, 68, 56)']
+    :is(
+        .bg-black\/50,
+        .bg-black\/60,
+        .bg-black\/65,
+        .bg-black\/70,
+        .bg-black\/80,
+        .bw-videobg,
+        .bw-pack,
+        .bw-wcard:not(.is-yellow) .bw-wcard-face:not(.is-themed)
+      )
+      *
+  ):not(.bw-pack):not(.bw-unread-badge):not(
+    :is(
+      [style*='background: rgb(240, 68, 56)'],
+      [style*='background-color: rgb(240, 68, 56)'],
+      [style*='background: rgb(217, 45, 32)'],
+      [style*='background-color: rgb(217, 45, 32)'],
+      [style*='background: rgb(229, 36, 43)'],
+      [style*='background-color: rgb(229, 36, 43)'],
+      [style*='background: rgb(239, 68, 68)'],
+      [style*='background-color: rgb(239, 68, 68)'],
+      [style*='background: rgb(220, 38, 38)'],
+      [style*='background-color: rgb(220, 38, 38)']
+    )
   ) {
+  /* Red pills (LIVE, recording, unread: #D92D20, #F04438 …) keep their white text: ink on red is under 4.5:1. */
   color: var(--bw-text) !important;
+}
+/* …and the Gold base's inline greys (#98A2B3, #8E8E89: 2.5:1 on white) take the pack's checked muted ink. */
+:root[data-bw-pack='light']
+  :is([style*='color: rgb(152, 162, 179)'], [style*='color: rgb(142, 142, 137)']):not(
+    :is(
+        .bg-black\/50,
+        .bg-black\/60,
+        .bg-black\/65,
+        .bg-black\/70,
+        .bg-black\/80,
+        .bw-videobg,
+        .bw-pack,
+        .bw-wcard:not(.is-yellow) .bw-wcard-face:not(.is-themed)
+      )
+      *
+  ) {
+  color: var(--bw-muted) !important;
+}
+/* Accent fills in a light pack whose accent is dark (a light site theme's navy, Nautical's red): Gold-era code puts
+   black text on the bright gold fill (color: #000 / #010101), which is black on navy here. The fill keeps its colour
+   and the text takes the pack's on-accent ink (contrast-checked against all three accent stops). Mono packs turn
+   these fills into a light tint instead (above). */
+:root[data-bw-pack='light']:not([data-bw-tone='mono'])
+  :is(
+    .bw-bc-stop,
+    [style*='var(--bw-accent-hi), var(--bw-accent-lo)'],
+    [style*='var(--bw-accent-lo), var(--bw-accent-hi)'],
+    [style*='var(--bw-accent-hi) 0%, var(--bw-accent-lo)'],
+    [style*='var(--bw-accent-lo) 0%, var(--bw-accent-hi)'],
+    [style*='background: var(--bw-accent)'],
+    [style*='background: var(--bw-accent-hi)'],
+    [style*='background: var(--bw-accent-lo)'],
+    [style*='background-color: var(--bw-accent)'],
+    [style*='background-color: var(--bw-accent-hi)'],
+    [style*='background-color: var(--bw-accent-lo)'],
+    .bg-\[var\(--bw-accent\)\],
+    .bg-\[var\(--bw-accent-hi\)\],
+    .bg-\[var\(--bw-accent-lo\)\],
+    .bw-wcard-getname,
+    .askb-send,
+    .askb-bubble.user,
+    .bw-cdes-done,
+    .bw-idwarn-go,
+    .bw-mixer-base button.on,
+    .bw-sigpad-btns .is-primary,
+    .bw-bc-logo,
+    .bw-wcard-unit button.is-on
+  ) {
+  /* (On the store edition's yellow card the on-accent ink is its gold, on its black chips: see .is-yellow below.) */
+  color: var(--bw-on-accent) !important;
+}
+/* The Gold base's dock bar (#0A0B0D) is the pack's nav in a light pack, like the tab bar (Mono packs keep the swept
+   white / paper-shade bar the owner approved, 16 Oct 2026). */
+:root[data-bw-pack='light']:not([data-bw-tone='mono']) nav[data-phone-dock][data-bw-bottom-nav] {
+  background: var(--bw-nav) !important;
+  border-color: var(--bw-line) !important;
+}
+/* Wallet top row: today's % change in the pack's checked success / danger (the Gold greens and reds are for black). */
+:root[data-bw-pack='light'] .bw-daychange.is-up {
+  color: var(--bw-success) !important;
+}
+:root[data-bw-pack='light'] .bw-daychange.is-down {
+  color: var(--bw-danger) !important;
 }
 /* Screens over the dark obsidian pool (unlock, welcome, create, restore; ui/ObsidianBackdrop without a pack) keep
    Gold's light-on-dark ink in every pack, so headings and labels never land dark on the dark art. */
@@ -533,8 +666,9 @@
 
 /* Mono sweep for hard-coded dark fills (owner, 16 Oct 2026, Exchange › Names: selected chips were near-black pills).
    Inline dark / dark-gold backgrounds (#2a2100 chips, #0b0c0f panels …) take the white surface, the pack's ink and
-   a dark hairline, so a selected chip reads as a white pill with a dark outline. Gold and dark packs are untouched. */
-:root[data-bw-tone='mono']
+   a dark hairline, so a selected chip reads as a white pill with a dark outline. Every light pack (7 Nov 2026); Gold
+   and dark packs are untouched. */
+:root[data-bw-pack='light']
   :is(
     [style*='background: rgb(11, 11, 13)'],
     [style*='background-color: rgb(11, 11, 13)'],
@@ -679,6 +813,33 @@
   color: var(--bw-text) !important;
   text-decoration: underline;
 }
+/* Warm room bubbles (owner, 28 Oct 2026; same palette as bChatX, chat/bubbleShades.ts). Name and reply author
+   wear the sender's shade: bright ink on dark themes, the deep ink on White (>= 5.5:1). */
+.bw-shade-name {
+  color: var(--bw-shade-ink);
+}
+:root[data-bw-paper] .bw-chat-bubble .bw-shade-name,
+:root[data-bw-paper] .bw-shade-name {
+  color: var(--bw-shade-ink-light) !important;
+}
+/* White: other people's bubbles are white washed with their shade (text #111 on it >= 15:1), $b is cream ringed
+   in gold, agents a neutral warm grey. Your own bubble keeps the White theme's light grey above. */
+:root[data-bw-paper] .bw-chat-bubble.is-shaded {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bw-shade-tint) 7%, #fff) 0%,
+    color-mix(in srgb, var(--bw-shade-tint) 11%, #fff) 100%
+  ) !important;
+  border: 1px solid color-mix(in srgb, var(--bw-shade-ink-light) 18%, transparent) !important;
+}
+:root[data-bw-paper] .bw-chat-bubble.is-b {
+  background: linear-gradient(180deg, #fffbf0 0%, #fff5de 100%) !important;
+  border: 1.5px solid #c9961a !important;
+}
+:root[data-bw-paper] .bw-chat-bubble.is-agent {
+  background: linear-gradient(180deg, #f6f4f0 0%, #efebe5 100%) !important;
+  border: 1px solid rgb(60 50 40 / 0.16) !important;
+}
 /* Help Desk card and the live Space banner: white cards. */
 :root[data-bw-paper] :is(.bw-helpdesk-card, .bw-live-banner) {
   background: var(--bw-card) !important;
@@ -731,7 +892,7 @@
 }
 
 /* dark-fills:begin (generated by scripts/dark-fills.ts; do not edit by hand) */
-:root[data-bw-tone='mono']
+:root[data-bw-pack='light']
   :is(
     [style*='background: rgb(0, 0, 17)'],
     [style*='background-color: rgb(0, 0, 17)'],
@@ -745,6 +906,8 @@
     [style*='background-color: rgb(10, 0, 40)'],
     [style*='background: rgb(10, 10, 10)'],
     [style*='background-color: rgb(10, 10, 10)'],
+    [style*='background: rgb(10, 10, 11)'],
+    [style*='background-color: rgb(10, 10, 11)'],
     [style*='background: rgb(10, 10, 12)'],
     [style*='background-color: rgb(10, 10, 12)'],
     [style*='background: rgb(10, 10, 26)'],
@@ -753,8 +916,16 @@
     [style*='background-color: rgb(10, 10, 46)'],
     [style*='background: rgb(10, 11, 13)'],
     [style*='background-color: rgb(10, 11, 13)'],
+    [style*='background: rgb(10, 18, 28)'],
+    [style*='background-color: rgb(10, 18, 28)'],
+    [style*='background: rgb(10, 2, 3)'],
+    [style*='background-color: rgb(10, 2, 3)'],
     [style*='background: rgb(10, 26, 10)'],
     [style*='background-color: rgb(10, 26, 10)'],
+    [style*='background: rgb(10, 34, 40)'],
+    [style*='background-color: rgb(10, 34, 40)'],
+    [style*='background: rgb(10, 37, 32)'],
+    [style*='background-color: rgb(10, 37, 32)'],
     [style*='background: rgb(10, 5, 9)'],
     [style*='background-color: rgb(10, 5, 9)'],
     [style*='background: rgb(10, 8, 0)'],
@@ -775,10 +946,12 @@
     [style*='background-color: rgb(11, 12, 15)'],
     [style*='background: rgb(11, 27, 51)'],
     [style*='background-color: rgb(11, 27, 51)'],
+    [style*='background: rgb(11, 34, 48)'],
+    [style*='background-color: rgb(11, 34, 48)'],
+    [style*='background: rgb(11, 36, 51)'],
+    [style*='background-color: rgb(11, 36, 51)'],
     [style*='background: rgb(11, 5, 9)'],
     [style*='background-color: rgb(11, 5, 9)'],
-    [style*='background: rgb(11, 9, 5)'],
-    [style*='background-color: rgb(11, 9, 5)'],
     [style*='background: rgb(12, 12, 12)'],
     [style*='background-color: rgb(12, 12, 12)'],
     [style*='background: rgb(12, 36, 51)'],
@@ -795,16 +968,28 @@
     [style*='background-color: rgb(13, 14, 16)'],
     [style*='background: rgb(13, 14, 17)'],
     [style*='background-color: rgb(13, 14, 17)'],
+    [style*='background: rgb(13, 15, 19)'],
+    [style*='background-color: rgb(13, 15, 19)'],
+    [style*='background: rgb(13, 29, 42)'],
+    [style*='background-color: rgb(13, 29, 42)'],
+    [style*='background: rgb(13, 42, 34)'],
+    [style*='background-color: rgb(13, 42, 34)'],
     [style*='background: rgb(13, 5, 6)'],
     [style*='background-color: rgb(13, 5, 6)'],
     [style*='background: rgb(13, 6, 6)'],
     [style*='background-color: rgb(13, 6, 6)'],
     [style*='background: rgb(14, 14, 14)'],
     [style*='background-color: rgb(14, 14, 14)'],
+    [style*='background: rgb(14, 21, 48)'],
+    [style*='background-color: rgb(14, 21, 48)'],
     [style*='background: rgb(14, 23, 48)'],
     [style*='background-color: rgb(14, 23, 48)'],
+    [style*='background: rgb(14, 34, 51)'],
+    [style*='background-color: rgb(14, 34, 51)'],
     [style*='background: rgb(15, 10, 7)'],
     [style*='background-color: rgb(15, 10, 7)'],
+    [style*='background: rgb(15, 13, 7)'],
+    [style*='background-color: rgb(15, 13, 7)'],
     [style*='background: rgb(15, 15, 15)'],
     [style*='background-color: rgb(15, 15, 15)'],
     [style*='background: rgb(15, 16, 18)'],
@@ -813,8 +998,12 @@
     [style*='background-color: rgb(15, 16, 19)'],
     [style*='background: rgb(15, 17, 21)'],
     [style*='background-color: rgb(15, 17, 21)'],
+    [style*='background: rgb(15, 17, 22)'],
+    [style*='background-color: rgb(15, 17, 22)'],
     [style*='background: rgb(15, 30, 22)'],
     [style*='background-color: rgb(15, 30, 22)'],
+    [style*='background: rgb(15, 42, 27)'],
+    [style*='background-color: rgb(15, 42, 27)'],
     [style*='background: rgb(15, 42, 29)'],
     [style*='background-color: rgb(15, 42, 29)'],
     [style*='background: rgb(15, 42, 31)'],
@@ -823,6 +1012,12 @@
     [style*='background-color: rgb(15, 46, 24)'],
     [style*='background: rgb(16, 17, 20)'],
     [style*='background-color: rgb(16, 17, 20)'],
+    [style*='background: rgb(16, 18, 22)'],
+    [style*='background-color: rgb(16, 18, 22)'],
+    [style*='background: rgb(16, 26, 38)'],
+    [style*='background-color: rgb(16, 26, 38)'],
+    [style*='background: rgb(16, 38, 28)'],
+    [style*='background-color: rgb(16, 38, 28)'],
     [style*='background: rgb(17, 0, 34)'],
     [style*='background-color: rgb(17, 0, 34)'],
     [style*='background: rgb(17, 10, 3)'],
@@ -831,10 +1026,14 @@
     [style*='background-color: rgb(17, 17, 17)'],
     [style*='background: rgb(17, 17, 20)'],
     [style*='background-color: rgb(17, 17, 20)'],
+    [style*='background: rgb(17, 18, 20)'],
+    [style*='background-color: rgb(17, 18, 20)'],
     [style*='background: rgb(17, 18, 21)'],
     [style*='background-color: rgb(17, 18, 21)'],
     [style*='background: rgb(17, 18, 22)'],
     [style*='background-color: rgb(17, 18, 22)'],
+    [style*='background: rgb(17, 27, 39)'],
+    [style*='background-color: rgb(17, 27, 39)'],
     [style*='background: rgb(17, 34, 51)'],
     [style*='background-color: rgb(17, 34, 51)'],
     [style*='background: rgb(18, 13, 0)'],
@@ -843,6 +1042,8 @@
     [style*='background-color: rgb(18, 16, 10)'],
     [style*='background: rgb(18, 18, 18)'],
     [style*='background-color: rgb(18, 18, 18)'],
+    [style*='background: rgb(18, 18, 20)'],
+    [style*='background-color: rgb(18, 18, 20)'],
     [style*='background: rgb(18, 19, 22)'],
     [style*='background-color: rgb(18, 19, 22)'],
     [style*='background: rgb(18, 19, 23)'],
@@ -873,12 +1074,16 @@
     [style*='background-color: rgb(20, 22, 26)'],
     [style*='background: rgb(20, 22, 31)'],
     [style*='background-color: rgb(20, 22, 31)'],
+    [style*='background: rgb(20, 5, 8)'],
+    [style*='background-color: rgb(20, 5, 8)'],
     [style*='background: rgb(20, 8, 16)'],
     [style*='background-color: rgb(20, 8, 16)'],
     [style*='background: rgb(21, 19, 11)'],
     [style*='background-color: rgb(21, 19, 11)'],
     [style*='background: rgb(21, 19, 12)'],
     [style*='background-color: rgb(21, 19, 12)'],
+    [style*='background: rgb(21, 23, 28)'],
+    [style*='background-color: rgb(21, 23, 28)'],
     [style*='background: rgb(21, 32, 43)'],
     [style*='background-color: rgb(21, 32, 43)'],
     [style*='background: rgb(22, 20, 12)'],
@@ -895,6 +1100,8 @@
     [style*='background-color: rgb(22, 24, 29)'],
     [style*='background: rgb(22, 33, 63)'],
     [style*='background-color: rgb(22, 33, 63)'],
+    [style*='background: rgb(22, 34, 10)'],
+    [style*='background-color: rgb(22, 34, 10)'],
     [style*='background: rgb(23, 15, 4)'],
     [style*='background-color: rgb(23, 15, 4)'],
     [style*='background: rgb(23, 20, 14)'],
@@ -905,6 +1112,8 @@
     [style*='background-color: rgb(23, 41, 31)'],
     [style*='background: rgb(23, 8, 9)'],
     [style*='background-color: rgb(23, 8, 9)'],
+    [style*='background: rgb(24, 24, 27)'],
+    [style*='background-color: rgb(24, 24, 27)'],
     [style*='background: rgb(25, 25, 25)'],
     [style*='background-color: rgb(25, 25, 25)'],
     [style*='background: rgb(26, 0, 0)'],
@@ -921,8 +1130,12 @@
     [style*='background-color: rgb(26, 15, 10)'],
     [style*='background: rgb(26, 16, 0)'],
     [style*='background-color: rgb(26, 16, 0)'],
+    [style*='background: rgb(26, 16, 51)'],
+    [style*='background-color: rgb(26, 16, 51)'],
     [style*='background: rgb(26, 18, 0)'],
     [style*='background-color: rgb(26, 18, 0)'],
+    [style*='background: rgb(26, 18, 48)'],
+    [style*='background-color: rgb(26, 18, 48)'],
     [style*='background: rgb(26, 19, 0)'],
     [style*='background-color: rgb(26, 19, 0)'],
     [style*='background: rgb(26, 20, 0)'],
@@ -935,6 +1148,8 @@
     [style*='background-color: rgb(26, 21, 5)'],
     [style*='background: rgb(26, 22, 10)'],
     [style*='background-color: rgb(26, 22, 10)'],
+    [style*='background: rgb(26, 22, 16)'],
+    [style*='background-color: rgb(26, 22, 16)'],
     [style*='background: rgb(26, 22, 48)'],
     [style*='background-color: rgb(26, 22, 48)'],
     [style*='background: rgb(26, 22, 8)'],
@@ -945,16 +1160,26 @@
     [style*='background-color: rgb(26, 26, 26)'],
     [style*='background: rgb(26, 27, 31)'],
     [style*='background-color: rgb(26, 27, 31)'],
+    [style*='background: rgb(26, 27, 33)'],
+    [style*='background-color: rgb(26, 27, 33)'],
+    [style*='background: rgb(26, 29, 36)'],
+    [style*='background-color: rgb(26, 29, 36)'],
     [style*='background: rgb(26, 8, 8)'],
     [style*='background-color: rgb(26, 8, 8)'],
-    [style*='background: rgb(27, 22, 8)'],
-    [style*='background-color: rgb(27, 22, 8)'],
+    [style*='background: rgb(27, 27, 27)'],
+    [style*='background-color: rgb(27, 27, 27)'],
+    [style*='background: rgb(27, 27, 29)'],
+    [style*='background-color: rgb(27, 27, 29)'],
     [style*='background: rgb(27, 28, 32)'],
     [style*='background-color: rgb(27, 28, 32)'],
+    [style*='background: rgb(27, 29, 34)'],
+    [style*='background-color: rgb(27, 29, 34)'],
     [style*='background: rgb(28, 10, 21)'],
     [style*='background-color: rgb(28, 10, 21)'],
     [style*='background: rgb(28, 17, 5)'],
     [style*='background-color: rgb(28, 17, 5)'],
+    [style*='background: rgb(28, 20, 8)'],
+    [style*='background-color: rgb(28, 20, 8)'],
     [style*='background: rgb(28, 22, 6)'],
     [style*='background-color: rgb(28, 22, 6)'],
     [style*='background: rgb(28, 28, 30)'],
@@ -965,14 +1190,22 @@
     [style*='background-color: rgb(29, 20, 48)'],
     [style*='background: rgb(29, 22, 6)'],
     [style*='background-color: rgb(29, 22, 6)'],
+    [style*='background: rgb(29, 29, 10)'],
+    [style*='background-color: rgb(29, 29, 10)'],
+    [style*='background: rgb(29, 29, 32)'],
+    [style*='background-color: rgb(29, 29, 32)'],
     [style*='background: rgb(29, 30, 35)'],
     [style*='background-color: rgb(29, 30, 35)'],
+    [style*='background: rgb(29, 31, 37)'],
+    [style*='background-color: rgb(29, 31, 37)'],
     [style*='background: rgb(29, 32, 37)'],
     [style*='background-color: rgb(29, 32, 37)'],
     [style*='background: rgb(29, 32, 38)'],
     [style*='background-color: rgb(29, 32, 38)'],
     [style*='background: rgb(29, 41, 57)'],
     [style*='background-color: rgb(29, 41, 57)'],
+    [style*='background: rgb(29, 42, 14)'],
+    [style*='background-color: rgb(29, 42, 14)'],
     [style*='background: rgb(3, 16, 10)'],
     [style*='background-color: rgb(3, 16, 10)'],
     [style*='background: rgb(3, 6, 5)'],
@@ -981,18 +1214,26 @@
     [style*='background-color: rgb(30, 25, 15)'],
     [style*='background: rgb(30, 26, 51)'],
     [style*='background-color: rgb(30, 26, 51)'],
+    [style*='background: rgb(30, 52, 66)'],
+    [style*='background-color: rgb(30, 52, 66)'],
     [style*='background: rgb(31, 20, 20)'],
     [style*='background-color: rgb(31, 20, 20)'],
     [style*='background: rgb(31, 26, 10)'],
     [style*='background-color: rgb(31, 26, 10)'],
+    [style*='background: rgb(31, 26, 5)'],
+    [style*='background-color: rgb(31, 26, 5)'],
     [style*='background: rgb(31, 33, 39)'],
     [style*='background-color: rgb(31, 33, 39)'],
     [style*='background: rgb(31, 33, 40)'],
     [style*='background-color: rgb(31, 33, 40)'],
     [style*='background: rgb(31, 61, 42)'],
     [style*='background-color: rgb(31, 61, 42)'],
+    [style*='background: rgb(33, 31, 29)'],
+    [style*='background-color: rgb(33, 31, 29)'],
     [style*='background: rgb(34, 29, 12)'],
     [style*='background-color: rgb(34, 29, 12)'],
+    [style*='background: rgb(34, 29, 19)'],
+    [style*='background-color: rgb(34, 29, 19)'],
     [style*='background: rgb(34, 34, 34)'],
     [style*='background-color: rgb(34, 34, 34)'],
     [style*='background: rgb(34, 37, 43)'],
@@ -1007,16 +1248,28 @@
     [style*='background-color: rgb(35, 36, 46)'],
     [style*='background: rgb(35, 38, 44)'],
     [style*='background-color: rgb(35, 38, 44)'],
+    [style*='background: rgb(36, 27, 6)'],
+    [style*='background-color: rgb(36, 27, 6)'],
+    [style*='background: rgb(36, 34, 31)'],
+    [style*='background-color: rgb(36, 34, 31)'],
     [style*='background: rgb(36, 57, 44)'],
     [style*='background-color: rgb(36, 57, 44)'],
+    [style*='background: rgb(37, 20, 51)'],
+    [style*='background-color: rgb(37, 20, 51)'],
+    [style*='background: rgb(37, 32, 12)'],
+    [style*='background-color: rgb(37, 32, 12)'],
     [style*='background: rgb(38, 38, 38)'],
     [style*='background-color: rgb(38, 38, 38)'],
     [style*='background: rgb(38, 39, 43)'],
     [style*='background-color: rgb(38, 39, 43)'],
+    [style*='background: rgb(38, 42, 50)'],
+    [style*='background-color: rgb(38, 42, 50)'],
     [style*='background: rgb(4, 18, 43)'],
     [style*='background-color: rgb(4, 18, 43)'],
     [style*='background: rgb(4, 33, 15)'],
     [style*='background-color: rgb(4, 33, 15)'],
+    [style*='background: rgb(40, 37, 34)'],
+    [style*='background-color: rgb(40, 37, 34)'],
     [style*='background: rgb(41, 47, 51)'],
     [style*='background-color: rgb(41, 47, 51)'],
     [style*='background: rgb(42, 15, 15)'],
@@ -1041,8 +1294,12 @@
     [style*='background-color: rgb(42, 29, 11)'],
     [style*='background: rgb(42, 29, 5)'],
     [style*='background-color: rgb(42, 29, 5)'],
+    [style*='background: rgb(42, 32, 5)'],
+    [style*='background-color: rgb(42, 32, 5)'],
     [style*='background: rgb(42, 33, 0)'],
     [style*='background-color: rgb(42, 33, 0)'],
+    [style*='background: rgb(42, 33, 10)'],
+    [style*='background-color: rgb(42, 33, 10)'],
     [style*='background: rgb(42, 34, 7)'],
     [style*='background-color: rgb(42, 34, 7)'],
     [style*='background: rgb(42, 34, 8)'],
@@ -1071,12 +1328,20 @@
     [style*='background-color: rgb(43, 38, 71)'],
     [style*='background: rgb(43, 47, 54)'],
     [style*='background-color: rgb(43, 47, 54)'],
+    [style*='background: rgb(44, 15, 24)'],
+    [style*='background-color: rgb(44, 15, 24)'],
+    [style*='background: rgb(44, 31, 5)'],
+    [style*='background-color: rgb(44, 31, 5)'],
+    [style*='background: rgb(44, 41, 38)'],
+    [style*='background-color: rgb(44, 41, 38)'],
     [style*='background: rgb(46, 37, 16)'],
     [style*='background-color: rgb(46, 37, 16)'],
     [style*='background: rgb(46, 46, 46)'],
     [style*='background-color: rgb(46, 46, 46)'],
     [style*='background: rgb(49, 55, 61)'],
     [style*='background-color: rgb(49, 55, 61)'],
+    [style*='background: rgb(5, 1, 2)'],
+    [style*='background-color: rgb(5, 1, 2)'],
     [style*='background: rgb(5, 10, 4)'],
     [style*='background-color: rgb(5, 10, 4)'],
     [style*='background: rgb(5, 13, 9)'],
@@ -1093,6 +1358,8 @@
     [style*='background-color: rgb(5, 5, 5)'],
     [style*='background: rgb(5, 5, 6)'],
     [style*='background-color: rgb(5, 5, 6)'],
+    [style*='background: rgb(5, 9, 15)'],
+    [style*='background-color: rgb(5, 9, 15)'],
     [style*='background: rgb(5, 9, 22)'],
     [style*='background-color: rgb(5, 9, 22)'],
     [style*='background: rgb(51, 51, 51)'],
@@ -1101,16 +1368,24 @@
     [style*='background-color: rgb(54, 24, 42)'],
     [style*='background: rgb(56, 15, 9)'],
     [style*='background-color: rgb(56, 15, 9)'],
+    [style*='background: rgb(58, 10, 14)'],
+    [style*='background-color: rgb(58, 10, 14)'],
+    [style*='background: rgb(58, 10, 16)'],
+    [style*='background-color: rgb(58, 10, 16)'],
     [style*='background: rgb(58, 16, 16)'],
     [style*='background-color: rgb(58, 16, 16)'],
     [style*='background: rgb(58, 20, 20)'],
     [style*='background-color: rgb(58, 20, 20)'],
     [style*='background: rgb(58, 26, 23)'],
     [style*='background-color: rgb(58, 26, 23)'],
+    [style*='background: rgb(58, 3, 6)'],
+    [style*='background-color: rgb(58, 3, 6)'],
     [style*='background: rgb(58, 31, 31)'],
     [style*='background-color: rgb(58, 31, 31)'],
     [style*='background: rgb(58, 42, 0)'],
     [style*='background-color: rgb(58, 42, 0)'],
+    [style*='background: rgb(58, 42, 38)'],
+    [style*='background-color: rgb(58, 42, 38)'],
     [style*='background: rgb(58, 42, 5)'],
     [style*='background-color: rgb(58, 42, 5)'],
     [style*='background: rgb(58, 42, 8)'],
@@ -1119,6 +1394,8 @@
     [style*='background-color: rgb(58, 44, 5)'],
     [style*='background: rgb(58, 45, 8)'],
     [style*='background-color: rgb(58, 45, 8)'],
+    [style*='background: rgb(58, 47, 11)'],
+    [style*='background-color: rgb(58, 47, 11)'],
     [style*='background: rgb(58, 47, 12)'],
     [style*='background-color: rgb(58, 47, 12)'],
     [style*='background: rgb(58, 47, 18)'],
@@ -1127,6 +1404,10 @@
     [style*='background-color: rgb(58, 48, 12)'],
     [style*='background: rgb(58, 61, 68)'],
     [style*='background-color: rgb(58, 61, 68)'],
+    [style*='background: rgb(58, 63, 74)'],
+    [style*='background-color: rgb(58, 63, 74)'],
+    [style*='background: rgb(59, 20, 20)'],
+    [style*='background-color: rgb(59, 20, 20)'],
     [style*='background: rgb(6, 0, 18)'],
     [style*='background-color: rgb(6, 0, 18)'],
     [style*='background: rgb(6, 10, 26)'],
@@ -1143,14 +1424,20 @@
     [style*='background-color: rgb(61, 48, 0)'],
     [style*='background: rgb(61, 61, 61)'],
     [style*='background-color: rgb(61, 61, 61)'],
+    [style*='background: rgb(63, 63, 70)'],
+    [style*='background-color: rgb(63, 63, 70)'],
     [style*='background: rgb(68, 68, 68)'],
     [style*='background-color: rgb(68, 68, 68)'],
+    [style*='background: rgb(7, 11, 26)'],
+    [style*='background-color: rgb(7, 11, 26)'],
     [style*='background: rgb(7, 17, 12)'],
     [style*='background-color: rgb(7, 17, 12)'],
     [style*='background: rgb(7, 4, 15)'],
     [style*='background-color: rgb(7, 4, 15)'],
     [style*='background: rgb(7, 8, 10)'],
     [style*='background-color: rgb(7, 8, 10)'],
+    [style*='background: rgb(74, 15, 26)'],
+    [style*='background-color: rgb(74, 15, 26)'],
     [style*='background: rgb(74, 24, 52)'],
     [style*='background-color: rgb(74, 24, 52)'],
     [style*='background: rgb(74, 34, 53)'],
@@ -1170,7 +1457,7 @@
   color: var(--bw-text) !important;
   border-color: rgb(0 0 0 / 0.18) !important;
 }
-:root[data-bw-tone='mono']
+:root[data-bw-pack='light']
   :is(
     .bg-\[\#08090b\],
     .bg-\[\#0B0B0D\],
@@ -1191,7 +1478,7 @@
   background: var(--bw-surface) !important;
   color: var(--bw-text) !important;
 }
-:root[data-bw-tone='mono']
+:root[data-bw-pack='light']
   :is(
     .active\:bg-\[\#111\]:active,
     .bg-\[\#1d2026\],
@@ -1211,8 +1498,8 @@
 /* dark-fills:end */
 
 /* White: dark gradient cards (bChat token cards, credits cards, bMovies register banner) go white with a hairline.
-   Full-screen stages (Spaces, Calls, Sent) and artwork placeholders keep their dark art. */
-:root[data-bw-tone='mono']
+   Full-screen stages (Spaces, Calls, Sent) and artwork placeholders keep their dark art. Every light pack. */
+:root[data-bw-pack='light']
   :is(
     [style*='rgb(42, 34, 8), rgb(13, 11, 4)'],
     [style*='rgb(27, 22, 8) 0%, rgb(11, 10, 8) 60%'],
@@ -1298,6 +1585,36 @@
   letter-spacing: 0.04em;
   text-shadow: 0 0 10px rgb(255 45 58 / 0.55);
 }
+/* bDojoX: bdojox.com's navy (#070b1a) with its blue and red washes, blue hairlines (free edition). */
+:root[data-bw-theme='bdojox'] body {
+  background-color: #070b1a;
+  background-image:
+    radial-gradient(120% 60% at 100% 0%, rgb(58 107 240 / 0.16), transparent 60%),
+    radial-gradient(90% 50% at 0% 100%, rgb(224 38 47 / 0.08), transparent 60%);
+  background-attachment: fixed;
+}
+:root[data-bw-theme='bdojox'] .bw-wcard-face.is-themed {
+  box-shadow:
+    0 0 20px rgb(58 107 240 / 0.25),
+    inset 0 0 0 1px var(--bw-trim);
+}
+:root[data-bw-theme='bdojox'] :is(h1, h2) {
+  letter-spacing: 0.02em;
+}
+
+/* Leanne The Dark: serif headings, blood-red glow on near-black. */
+:root[data-bw-theme='leannethedark'] body {
+  background-image: radial-gradient(110% 55% at 0% 0%, rgb(200 30 58 / 0.12), transparent 60%);
+  background-attachment: fixed;
+}
+:root[data-bw-theme='leannethedark'] .bw-wcard-face.is-themed {
+  box-shadow:
+    0 0 20px rgb(200 30 58 / 0.3),
+    inset 0 0 0 1px var(--bw-trim);
+}
+:root[data-bw-theme='leannethedark'] :is(h1, h2) {
+  text-shadow: 0 0 10px rgb(138 15 34 / 0.7);
+}
 
 /* Media player on light packs (owner, 16 Oct 2026): track titles over the VexVoid stills banner were dark ink on
    dark art (text-white maps to --bw-text in every pack). Light packs get a paper scrim so ink reads at >=4.5:1;
@@ -1347,7 +1664,7 @@ input:-webkit-autofill {
 /* White and paper packs: stylesheet cards that were hard-coded dark (owner, 16 Oct 2026: the Hidden tokens head card
    stayed black). The sweep in scripts/dark-fills.ts only reads inline hex, so cardPatternsLight.test.ts now also fails
    on any dark background in src/*.css without a pack override here (or a CSS_KEEP reason for scrims and stages). */
-:root[data-bw-tone='mono']
+:root[data-bw-pack='light']
   :is(
     .bw-hid,
     .bw-hid-head,
@@ -1366,22 +1683,22 @@ input:-webkit-autofill {
   background: var(--bw-surface) !important;
   color: var(--bw-text) !important;
 }
-:root[data-bw-tone='mono'] :is(.bw-hid-head, .ww-card, .ww-cmd, .bx-tip, .bw-pull-cue[data-ready='1']) {
+:root[data-bw-pack='light'] :is(.bw-hid-head, .ww-card, .ww-cmd, .bx-tip, .bw-pull-cue[data-ready='1']) {
   border: 1px solid rgb(0 0 0 / 0.14);
   box-shadow:
     0 1px 2px rgb(0 0 0 / 0.05),
     0 8px 22px rgb(0 0 0 / 0.07) !important;
 }
-:root[data-bw-tone='mono'] .bw-hid {
+:root[data-bw-pack='light'] .bw-hid {
   background: var(--bw-bg) !important;
 }
-:root[data-bw-tone='mono'] :is(.ww-sidebar, .bx-dock, .bwx-bapp-sections) {
+:root[data-bw-pack='light'] :is(.ww-sidebar, .bx-dock, .bwx-bapp-sections) {
   border-color: rgb(0 0 0 / 0.12) !important;
 }
-:root[data-bw-tone='mono'] .bw-hid-sub {
+:root[data-bw-pack='light'] .bw-hid-sub {
   color: var(--bw-muted);
 }
-:root[data-bw-tone='mono'] .bw-hid-close {
+:root[data-bw-pack='light'] .bw-hid-close {
   color: var(--bw-text);
   background: rgb(0 0 0 / 0.06);
 }
@@ -1406,7 +1723,7 @@ input:-webkit-autofill {
 :root[data-bw-pack='light'] .bw-room-head .text-white {
   color: var(--bw-text) !important;
 }
-:root[data-bw-pack='light'] .bw-room-list {
+:root[data-bw-pack='light'] .bw-room-list:not([data-room-look]) {
   background: var(--bw-pack-bg) !important;
 }
 
@@ -1417,4 +1734,204 @@ input:-webkit-autofill {
   background-color: #e5242b !important;
   color: #ffffff !important;
   font-weight: 700 !important;
+}
+
+/* The X and TikTok marks are white on the dark Gold/Dark tiles; on the White (mono) surface they turn to ink
+   (both brands allow a black mark on light). Colour marks (YouTube, Facebook...) never change. */
+:root[data-bw-tone='mono'] svg path[data-brand-ink] {
+  fill: #111;
+}
+
+/* b0ase (owner-approved, 27 Oct 2026): techy black and white. The main buttons stay upright with no fill of their
+   own; a ::before skewed -14deg draws the slanted, softly rounded shape behind the text. None of these classes use
+   ::before elsewhere (mobile.css), so the pseudo-element is free. */
+:root[data-bw-theme='b0ase'] .bw-pill-gold,
+:root[data-bw-theme='b0ase'] .yours-sheet-primary,
+:root[data-bw-theme='b0ase'] .bw-pill-outline,
+:root[data-bw-theme='b0ase'] .yours-sheet-secondary {
+  position: relative;
+  isolation: isolate;
+  background: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  color: #fff !important;
+  font-family: var(--bw-font-num, ui-monospace, monospace) !important;
+  /* Mono caps run wide: 13px (the preview's size) keeps RECEIVE inside the three-across row. */
+  font-size: 13px !important;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  transition: color 0.2s;
+}
+:root[data-bw-theme='b0ase'] .bw-pill-gold::before,
+:root[data-bw-theme='b0ase'] .yours-sheet-primary::before,
+:root[data-bw-theme='b0ase'] .bw-pill-outline::before,
+:root[data-bw-theme='b0ase'] .yours-sheet-secondary::before {
+  content: '';
+  position: absolute;
+  inset: 0 6px;
+  z-index: -1;
+  transform: skewX(-14deg);
+  border-radius: 5px;
+  background: #000;
+  border: 1px solid rgb(255 255 255 / 0.5);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.5);
+  transition:
+    background 0.2s,
+    border-color 0.2s,
+    box-shadow 0.2s;
+  pointer-events: none;
+}
+@media (min-resolution: 2dppx) {
+  :root[data-bw-theme='b0ase'] .bw-pill-gold::before,
+  :root[data-bw-theme='b0ase'] .yours-sheet-primary::before,
+  :root[data-bw-theme='b0ase'] .bw-pill-outline::before,
+  :root[data-bw-theme='b0ase'] .yours-sheet-secondary::before {
+    border-width: 0.5px;
+  }
+}
+:root[data-bw-theme='b0ase'] .bw-pill-gold:hover:not(:disabled),
+:root[data-bw-theme='b0ase'] .yours-sheet-primary:hover:not(:disabled) {
+  color: #000 !important;
+}
+:root[data-bw-theme='b0ase'] .bw-pill-gold:hover:not(:disabled)::before,
+:root[data-bw-theme='b0ase'] .yours-sheet-primary:hover:not(:disabled)::before {
+  background: #fff;
+  border-color: #fff;
+  box-shadow: 0 0 22px rgb(255 255 255 / 0.14);
+}
+:root[data-bw-theme='b0ase'] .bw-pill-gold:active::before,
+:root[data-bw-theme='b0ase'] .yours-sheet-primary:active::before {
+  transform: skewX(-14deg) translateY(1px);
+}
+:root[data-bw-theme='b0ase'] .bw-pill-outline::before,
+:root[data-bw-theme='b0ase'] .yours-sheet-secondary::before {
+  border-color: rgb(255 255 255 / 0.2);
+  background: rgb(0 0 0 / 0.6);
+}
+:root[data-bw-theme='b0ase'] .bw-pill-outline:hover::before,
+:root[data-bw-theme='b0ase'] .yours-sheet-secondary:hover::before {
+  border-color: rgb(255 255 255 / 0.45);
+  background: rgb(255 255 255 / 0.08);
+  box-shadow: none;
+}
+:root[data-bw-theme='b0ase'] .bw-pill-gold:focus-visible,
+:root[data-bw-theme='b0ase'] .yours-sheet-primary:focus-visible,
+:root[data-bw-theme='b0ase'] .bw-pill-outline:focus-visible,
+:root[data-bw-theme='b0ase'] .yours-sheet-secondary:focus-visible {
+  outline: none;
+}
+:root[data-bw-theme='b0ase'] .bw-pill-gold:focus-visible::before,
+:root[data-bw-theme='b0ase'] .yours-sheet-primary:focus-visible::before,
+:root[data-bw-theme='b0ase'] .bw-pill-outline:focus-visible::before,
+:root[data-bw-theme='b0ase'] .yours-sheet-secondary:focus-visible::before {
+  box-shadow:
+    0 0 0 2px #000,
+    0 0 0 3px #fff;
+}
+/* Wallet card, sheets and panels: asymmetric corners. */
+:root[data-bw-theme='b0ase'] .bw-wcard-face.is-themed {
+  border-radius: 4px 20px 4px 20px;
+  box-shadow: inset 0 0 0 1px #262626;
+}
+:root[data-bw-theme='b0ase'] .yours-sheet,
+:root[data-bw-theme='b0ase'] .bw-talk-sheet,
+:root[data-bw-theme='b0ase'] .bw-sigpad-sheet,
+:root[data-bw-theme='b0ase'] .bw-idwarn-sheet,
+:root[data-bw-theme='b0ase'] .bw-home-panel,
+:root[data-bw-theme='b0ase'] .bw-cdes-panel {
+  border-radius: 6px 28px 6px 28px !important;
+}
+/* Small chips: the slanted shape is drawn behind, so the text stays upright. */
+:root[data-bw-theme='b0ase'] .bw-home-chip,
+:root[data-bw-theme='b0ase'] .bw-feed-chip,
+:root[data-bw-theme='b0ase'] .bw-theme-chip,
+:root[data-bw-theme='b0ase'] .bw-hid-chip {
+  position: relative;
+  isolation: isolate;
+  border-color: transparent !important;
+  background: transparent !important;
+  border-radius: 3px;
+}
+:root[data-bw-theme='b0ase'] .bw-home-chip::before,
+:root[data-bw-theme='b0ase'] .bw-feed-chip::before,
+:root[data-bw-theme='b0ase'] .bw-theme-chip::before,
+:root[data-bw-theme='b0ase'] .bw-hid-chip::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  transform: skewX(-14deg);
+  border-radius: 3px;
+  background: var(--bw-surface2, #121212);
+  box-shadow: inset 0 0 0 1px #262626;
+  pointer-events: none;
+}
+:root[data-bw-theme='b0ase'] .bw-theme-chip.on {
+  color: #000 !important;
+}
+:root[data-bw-theme='b0ase'] .bw-theme-chip.on::before {
+  background: #fff;
+}
+/* Cards: a short white accent line along the top. */
+:root[data-bw-theme='b0ase'] .bw-card {
+  position: relative;
+}
+:root[data-bw-theme='b0ase'] .bw-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 14px;
+  width: 56px;
+  height: 2px;
+  border-radius: 2px;
+  background: #fff;
+  pointer-events: none;
+}
+:root[data-bw-theme='b0ase'] h1,
+:root[data-bw-theme='b0ase'] h2 {
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+/* ── VexVoid (owner, 17 Oct 2026: "buttons should be black too") ─────────────────────────────────────────
+   Accent fills (buttons, pills, send) turn black with white ink and a white hairline, so they match the
+   pack's black. The accent itself stays white, so icons, rings and highlights keep their white ink. */
+:root[data-bw-theme='vexvoid']
+  :is(
+    .bw-pill-gold,
+    .yours-sheet-primary,
+    .bw-bc-stop,
+    [style*='var(--bw-accent-hi), var(--bw-accent-lo)'],
+    [style*='var(--bw-accent-lo), var(--bw-accent-hi)'],
+    [style*='var(--bw-accent-hi) 0%, var(--bw-accent-lo)'],
+    [style*='var(--bw-accent-lo) 0%, var(--bw-accent-hi)'],
+    [style*='background: var(--bw-accent)'],
+    [style*='background: var(--bw-accent-hi)'],
+    [style*='background: var(--bw-accent-lo)'],
+    [style*='background-color: var(--bw-accent)'],
+    [style*='background-color: var(--bw-accent-hi)'],
+    [style*='background-color: var(--bw-accent-lo)'],
+    .bg-\[var\(--bw-accent\)\],
+    .bg-\[var\(--bw-accent-hi\)\],
+    .bg-\[var\(--bw-accent-lo\)\],
+    .bw-wcard-getname,
+    .askb-send,
+    .askb-bubble.user,
+    .bw-cdes-done,
+    .bw-idwarn-go,
+    .bw-mixer-base button.on,
+    .bw-sigpad-btns .is-primary,
+    .bw-wcard-unit button.is-on,
+    .bw-theme-pv-toggle
+  ) {
+  background: #000 !important;
+  color: #fff !important;
+  border: 1px solid #fff !important;
+  box-shadow: none !important;
+}
+:root[data-bw-theme='vexvoid']
+  :is(.bw-pill-gold, .yours-sheet-primary, .askb-send, [style*='background: var(--bw-accent'])
+  * {
+  color: #fff !important;
 }

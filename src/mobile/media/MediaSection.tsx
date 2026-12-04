@@ -1,3 +1,6 @@
+import { useWithoutHidden } from '../albums/useAlbums';
+import { OpnsNameCard } from '../names/OpnsNameCard';
+import { isOpnsType } from '../names/opnsName';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FileQuestion, Music, Play, RefreshCw, Send } from 'lucide-react';
@@ -10,7 +13,7 @@ import { refreshMessage } from './nftActions';
 import { playMusic, useWalletMedia, type MediaItem } from './useWalletMedia';
 import { getTagValue } from '../../utils/format';
 import type { Weapon } from '../three3d/ordnance';
-import { TOKENBLASTER_ENABLED } from '../storeBuild';
+import { MARKET_ENABLED, TOKENBLASTER_ENABLED } from '../storeBuild';
 import { KeptAirdrops } from '../airdrops/AirdropNft';
 import { inWalletList, keptNfts } from '../airdrops/inbox';
 import { useAirdrops } from '../airdrops/useAirdrops';
@@ -42,7 +45,8 @@ const ELLIPSIS = 'overflow-hidden text-ellipsis whitespace-nowrap';
 
 export const MediaSection = () => {
   const navigate = useNavigate();
-  const { items, hasMore, loading, error, loadMore, reload, refresh, hiddenUnbroadcast } = useWalletMedia();
+  const { items: shownRaw, hasMore, loading, error, loadMore, reload, refresh, hiddenUnbroadcast } = useWalletMedia();
+  const items = useWithoutHidden(shownRaw);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState('');
   const doRefresh = async () => {
@@ -133,7 +137,8 @@ export const MediaSection = () => {
             <img src={item.url} alt={item.name} loading="lazy" className="w-full h-full object-cover" />
           )}
           {item.kind === 'video' && <VideoPoster outpoint={item.origin || item.output.outpoint} title={item.name} />}
-          {(item.kind === 'music' || item.kind === 'other') && (
+          {isOpnsType(item.type) && <OpnsNameCard url={item.url} fallback={item.name} compact />}
+          {(item.kind === 'music' || (item.kind === 'other' && !isOpnsType(item.type))) && (
             <div className="w-full h-full flex items-center justify-center">
               {item.kind === 'music' ? (
                 <Music size={28} style={{ color: '#A1FF8B' }} />
@@ -188,7 +193,7 @@ export const MediaSection = () => {
           mintedOutpoint={items.find((i) => isBavatarItem(i.name))?.output.outpoint.replace('.', '_')}
           onOpen={(op) => navigate(`/m/nfts/${op}`)}
         />
-        <div className="flex gap-1.5 overflow-x-auto">
+        <div className="flex flex-wrap gap-1.5">
           {FILTERS.filter((f) => f.id !== '3d' || guns.size > 0).map((f) => (
             <button
               key={f.id}
@@ -220,7 +225,10 @@ export const MediaSection = () => {
           <div className="rounded-2xl p-5 flex flex-col gap-3 text-center" style={{ background: '#101114' }}>
             <p className="text-sm text-white font-semibold m-0">Nothing here yet.</p>
             <p className="text-xs text-[#98A2B3] m-0">
-              Music, video and pictures you buy or mint live here and play from here.
+              {/* Store wording (CTO decision 4, 16 Nov 2026): nothing is bought in the store edition. */}
+              {MARKET_ENABLED
+                ? 'Music, video and pictures you buy or mint live here and play from here.'
+                : 'Music, video and pictures you mint or receive live here and play from here.'}
             </p>
             <div className="flex flex-wrap justify-center gap-2 mt-1">
               <button

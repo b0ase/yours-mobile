@@ -11,6 +11,11 @@ import {
   trimPostageBeef,
 } from './delivery';
 import { friendlyMailError } from './friendlyError';
+import { decodeEnvelope, stampPrefix } from './envelope';
+import { keepGlobals } from '../../testing/stubGlobals';
+
+// bun runs every test file in one process: put back the globals this file swaps so they can't leak into the next.
+keepGlobals('localStorage');
 
 const mem = new Map<string, string>();
 (globalThis as { localStorage?: unknown }).localStorage = {
@@ -129,6 +134,33 @@ describe('sendMail: pay only after the relay accepts', () => {
     expect(loadPending(ME)).toEqual([]);
   });
 
+  test('the stamp is bound to its letter: its key is derived from the letter id, and the envelope says so', async () => {
+    const { gp, child, sign } = chain(10);
+    mined(gp);
+    await sign();
+    const w = fakeWallet(Utils.toHex(child.toAtomicBEEF()), child.id('hex'), []);
+    const keyIDs: string[] = [];
+    const real = w.getPublicKey.bind(w);
+    (w as unknown as { getPublicKey: unknown }).getPublicKey = async (a: { identityKey?: boolean; keyID?: string }) => {
+      if (a.keyID) keyIDs.push(a.keyID);
+      return real(a as never);
+    };
+    let body = '';
+    const sent = await sendMail(w, letter, {
+      limit: DEFAULT_MAX_BODY_BYTES,
+      fetchProof: null,
+      deliver: async (b) => void (body = b),
+    });
+    const env = decodeEnvelope(body)!;
+    expect(env.id).toBe(sent.id);
+    expect(env.postage?.bound).toBe(true);
+    expect(env.postage?.derivationPrefix).toBe(stampPrefix(sent.id));
+    expect(keyIDs).toEqual([`${stampPrefix(sent.id)} ${env.postage?.derivationSuffix}`]);
+    // A wallet from before this (its parsePostage drops fields it does not know) reads the same stamp, unbound.
+    const { bound: _b, ...older } = env.postage!;
+    expect(decodeEnvelope({ ...env, postage: older })?.postage).toEqual(older);
+  });
+
   test('too large: never delivered or broadcast, stamp released, clear message', async () => {
     const { child, sign } = chain(70_000); // unconfirmed parent with a big ancestor, as in the Bureau test
     await sign();
@@ -193,11 +225,35 @@ describe('sendMail: pay only after the relay accepts', () => {
       deliver: async () => {
         throw new Error('Message Box send failed with HTTP 413 (ERR_MESSAGE_TOO_LARGE).');
       },
+      unsent: { lookups: [async () => 'missing'], sleep: async () => {}, log: () => {} },
     }).catch((e) => e);
     expect(friendlyMailError(err)).toMatch(/too large to send/);
     expect(calls).toContain(`abort:${child.id('hex')}`);
     expect(calls.some((c) => c.startsWith('broadcast'))).toBe(false);
     expect(loadPending(ME)).toEqual([]);
+  });
+
+  test('relay refusal but the chain already has the stamp: kept, never aborted (unsentGuard)', async () => {
+    const { gp, child, sign } = chain(10);
+    mined(gp);
+    await sign();
+    const calls: Call[] = [];
+    const w = fakeWallet(Utils.toHex(child.toAtomicBEEF()), child.id('hex'), calls);
+    await sendMail(w, letter, {
+      limit: DEFAULT_MAX_BODY_BYTES,
+      fetchProof: null,
+      deliver: async () => {
+        throw new Error('Message Box send failed with HTTP 413 (ERR_MESSAGE_TOO_LARGE).');
+      },
+      unsent: {
+        lookups: [async () => 'seen'],
+        sleep: async () => {},
+        log: () => {},
+        settleDelaysMs: [],
+        background: false,
+      },
+    }).catch((e) => e);
+    expect(calls).not.toContain(`abort:${child.id('hex')}`);
   });
 
   test('wallet does not send it: the BEEF goes to ARC', async () => {

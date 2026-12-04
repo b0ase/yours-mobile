@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
   coldStartRedirect,
   LANDING,
@@ -7,6 +8,7 @@ import {
   screenById,
   screenForPath,
   screenForSelected,
+  startRoute,
   stripFor,
 } from './screens';
 
@@ -26,6 +28,21 @@ describe('phone layout screens', () => {
     expect(coldStartRedirect('wallet', 'home')).toBe('home');
   });
 
+  test('bWalletX phone layout opens on Ask b, once; the store edition and later starts open on the Wallet', () => {
+    expect(startRoute(true, false, false)).toBe('/m/ask-b');
+    // A later unlock or an account switch.
+    expect(startRoute(true, true, false)).toBe('/bsv-wallet');
+    // The store edition.
+    expect(startRoute(true, false, true)).toBe('/bsv-wallet');
+    // Classic / wide layout.
+    expect(startRoute(false, false, false)).toBe('/bsv-wallet');
+  });
+
+  test('only the phone app opens on Ask b: the extension popup and a web reload open on the Wallet (review, 11 Nov)', () => {
+    const start = readFileSync(new URL('../../pages/onboarding/Start.tsx', import.meta.url), 'utf8');
+    expect(start).toContain('startRoute(phoneLayoutOn() && isNative, hasLanded())');
+  });
+
   test('strip order: Wallet · Exchange · HOME · Apps · Games · People · Feed · Chat', () => {
     expect(ids(stripFor(false, true))).toEqual([
       'wallet',
@@ -39,8 +56,8 @@ describe('phone layout screens', () => {
     ]);
   });
 
-  test('store build: no Exchange, everything else in the same order', () => {
-    expect(ids(stripFor(true, false))).toEqual(['wallet', 'home', 'apps', 'games', 'people', 'feed', 'chat']);
+  test('store build: no Exchange and no Games, everything else in the same order', () => {
+    expect(ids(stripFor(true, false))).toEqual(['wallet', 'home', 'apps', 'people', 'feed', 'chat']);
     // Even if the market flag were on, a store build hides Exchange.
     expect(ids(stripFor(true, true))).not.toContain('exchange');
     // And a build without the Market never shows it.

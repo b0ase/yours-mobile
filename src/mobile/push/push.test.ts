@@ -7,6 +7,7 @@ import {
   pushEnvFor,
   roomNotifyFor,
   routeFromData,
+  routeFromLocalExtra,
   routeFromQuery,
   routeToQuery,
   toServerPrefs,
@@ -93,7 +94,8 @@ describe('payload → route', () => {
     expect(routeFromData({ room: 'abc' })).toEqual({ segment: 'rooms', ticker: 'ABC' });
     expect(routeFromData({ kind: 'b_answer', url: '/room/HELP?x=1' })).toEqual({ segment: 'rooms', ticker: 'HELP' });
     expect(routeFromData({ kind: 'call', ticker: 'ABC' })).toBeNull();
-    expect(routeFromData({ kind: 'room_message', ticker: 'bad ticker!' })).toBeNull();
+    // A chat message whose room is unusable still opens the Chat tab.
+    expect(routeFromData({ kind: 'room_message', ticker: 'bad ticker!' })).toEqual({ segment: 'chat', ticker: '' });
     expect(routeFromData(undefined)).toBeNull();
     expect(routeFromData({})).toBeNull();
   });
@@ -166,5 +168,106 @@ describe('sign-in alert taps', () => {
     const r = routeFromData({ kind: 'sign_in', url: '/settings/chat/sign-ins', device: 'ios-app' });
     expect(r).toEqual({ segment: 'signins', ticker: '' });
     expect(routeFromQuery(`?${routeToQuery(r!)}`)).toEqual({ segment: 'signins', ticker: '' });
+  });
+});
+
+describe('shared account request taps', () => {
+  test('partner_account_request opens that partnership request (not the chat room), and survives Web Push', () => {
+    const id = 'b1d0c2e4-0000-4000-8000-000000000001';
+    const r = routeFromData({ kind: 'partner_account_request', ticker: 'acme', id, url: '/m/lock' });
+    expect(r).toEqual({ segment: 'partner', ticker: 'ACME', id });
+    expect(routeFromQuery(`?${routeToQuery(r!)}`)).toEqual(r);
+    expect(routeFromData({ kind: 'partner_account_sent', ticker: 'ACME' })).toEqual({
+      segment: 'partner',
+      ticker: 'ACME',
+    });
+    expect(routeFromData({ kind: 'partner_account_request', ticker: 'ACME', id: '../x' })).toEqual({
+      segment: 'partner',
+      ticker: 'ACME',
+    });
+    expect(routeFromQuery('?push=partner:ACME/..%2Fx')).toBeNull();
+  });
+});
+
+describe('iOS taps and documents to sign (owner, 28 Oct 2026)', () => {
+  const ID = '04ea9a26-6e55-4b19-8c16-ee76b8d7397a';
+  test('iOS: Capacitor hands the whole APNs userInfo, with the fields under data', () => {
+    const userInfo = {
+      aps: { alert: { title: 'Board', body: '$bcorp sent minute.html' }, sound: 'default' },
+      data: { kind: 'room_media', ticker: 'BCORPBOARD', room: 'BCORPBOARD', url: '/chat?room=BCORPBOARD' },
+    };
+    expect(routeFromData(userInfo)).toEqual({ segment: 'rooms', ticker: 'BCORPBOARD' });
+  });
+  test('nested data as a JSON string is read too', () => {
+    expect(routeFromData({ data: JSON.stringify({ ticker: 'NPG', dm: true }) })).toEqual({
+      segment: 'dms',
+      ticker: 'NPG',
+    });
+  });
+  test('sign_request carries the document (documentId, or ?doc= on the url)', () => {
+    expect(
+      routeFromData({
+        aps: {},
+        data: { kind: 'sign_request', ticker: 'BCORPBOARD', documentId: ID, url: `/room/BCORPBOARD?doc=${ID}` },
+      }),
+    ).toEqual({ segment: 'rooms', ticker: 'BCORPBOARD', doc: ID });
+    expect(routeFromData({ url: `/room/BCORPBOARD?doc=${ID}` })).toEqual({
+      segment: 'rooms',
+      ticker: 'BCORPBOARD',
+      doc: ID,
+    });
+    expect(routeFromData({ ticker: 'X', documentId: '../../evil' })).toEqual({ segment: 'rooms', ticker: 'X' });
+  });
+  test('Web Push query round-trips the document', () => {
+    const r = { segment: 'rooms' as const, ticker: 'BCORPBOARD', doc: ID };
+    expect(routeToQuery(r)).toBe(`push=rooms:BCORPBOARD/${ID}`);
+    expect(routeFromQuery(`?${routeToQuery(r)}`)).toEqual(r);
+    expect(routeFromQuery('?push=rooms:BCORPBOARD')).toEqual({ segment: 'rooms', ticker: 'BCORPBOARD' });
+  });
+});
+
+describe('notification tap → where it opens (owner, 3 Nov 2026)', () => {
+  test('iOS push: the room fields sit under data (whole userInfo), DMs open the DMs page', () => {
+    const userInfo = {
+      aps: { alert: { title: '$alice', body: '$alice sent you a message' }, badge: 3 },
+      data: { kind: 'room_message', ticker: 'ALICEBOB', room: 'ALICEBOB', url: 'https://x/room/ALICEBOB', dm: true },
+    };
+    expect(routeFromData(userInfo)).toEqual({ segment: 'dms', ticker: 'ALICEBOB' });
+    const group = { aps: {}, data: { kind: 'room_message', ticker: 'builders', dm: false } };
+    expect(routeFromData(group)).toEqual({ segment: 'rooms', ticker: 'BUILDERS' });
+  });
+  test('Android push: flat string data', () => {
+    expect(routeFromData({ kind: 'room_mention', ticker: 'NPG', dm: 'false' })).toEqual({
+      segment: 'rooms',
+      ticker: 'NPG',
+    });
+  });
+  test('a chat push without a room opens the Chat tab; other kinds without a route open nothing', () => {
+    expect(routeFromData({ kind: 'room_message' })).toEqual({ segment: 'chat', ticker: '' });
+    expect(routeFromData({ aps: {}, data: { kind: 'b_answer' } })).toEqual({ segment: 'chat', ticker: '' });
+    expect(routeFromData({ dm: 'true' })).toEqual({ segment: 'chat', ticker: '' });
+    expect(routeFromData({ kind: 'payment' })).toBeNull();
+    expect(routeFromData({ kind: 'call' })).toBeNull();
+  });
+  test('local notices (notify/engine.ts extra.target)', () => {
+    expect(routeFromLocalExtra({ notifyId: 'chat:BUILD:1', target: { type: 'room', ticker: 'build' } })).toEqual({
+      segment: 'rooms',
+      ticker: 'BUILD',
+    });
+    expect(routeFromLocalExtra({ target: { type: 'room', ticker: 'DM-AB', dm: true } })).toEqual({
+      segment: 'dms',
+      ticker: 'DM-AB',
+    });
+    expect(routeFromLocalExtra({ target: { type: 'room', ticker: '<bad>' } })).toEqual({ segment: 'chat', ticker: '' });
+    expect(routeFromLocalExtra({ target: { type: 'calls' } })).toEqual({ segment: 'calls', ticker: '' });
+    expect(routeFromLocalExtra({ target: { type: 'bmail' } })).toEqual({ segment: 'mail', ticker: '' });
+    expect(routeFromLocalExtra({ target: { type: 'post', txid: 'x' } })).toBeNull();
+    expect(routeFromLocalExtra({ target: null })).toBeNull();
+    expect(routeFromLocalExtra(undefined)).toBeNull();
+    expect(routeFromLocalExtra('junk')).toBeNull();
+  });
+  test('the Chat route survives a Web Push click query', () => {
+    const r = { segment: 'chat' as const, ticker: '' };
+    expect(routeFromQuery(`?${routeToQuery(r)}`)).toEqual(r);
   });
 });

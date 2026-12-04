@@ -9,8 +9,33 @@ import WebKit
 
 /// Root view controller: registers the app's own plugin with the bridge.
 class YoursBridgeViewController: CAPBridgeViewController {
+    private var bridgeGate: MainFrameBridgeGate?
+
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(YoursNativePlugin())
+        bridge?.registerPluginInstance(PasskeysPlugin())
+        bridge?.registerPluginInstance(AppBadgePlugin())
+        // Inert until JS turns the switch on (src/mobile/nativeChat/flag.ts).
+        bridge?.registerPluginInstance(NativeChatPlugin())
+        #if DEBUG
+        NCBench.maybeLoad(self)
+        #endif
+        installBridgeGate()
+    }
+
+    /// b-Aware row 56. WKScriptMessageHandlers are visible to every frame, and Capacitor's iOS
+    /// bridge (8.5.2) neither checks the frame nor escapes the callbackId it splices into the
+    /// main-frame reply. So a framed bApp or video embed could run JavaScript as the wallet.
+    /// Swap Capacitor's "bridge" handler for a gate that only forwards main-frame messages from the
+    /// app's own origin whose callbackId is a plain number (what native-bridge.js generates).
+    private func installBridgeGate() {
+        guard let capBridge = bridge as? CapacitorBridge,
+              let controller = webView?.configuration.userContentController else { return }
+        let gate = MainFrameBridgeGate(
+            inner: capBridge.webViewDelegationHandler, appURL: capBridge.config.localURL)
+        controller.removeScriptMessageHandler(forName: MainFrameBridgeGate.handlerName)
+        controller.add(gate, name: MainFrameBridgeGate.handlerName)
+        bridgeGate = gate
     }
 
     /// Live Spaces (src/mobile/spaces/background.ts) float the active speaker's <video> as
@@ -20,6 +45,40 @@ class YoursBridgeViewController: CAPBridgeViewController {
         let config = super.webViewConfiguration(for: instanceConfiguration)
         config.allowsPictureInPictureMediaPlayback = true
         return config
+    }
+}
+
+/// Forwards a bridge message to Capacitor only when it comes from the wallet itself.
+/// Checked statically by src/mobile/iosBridgeGate.test.ts.
+final class MainFrameBridgeGate: NSObject, WKScriptMessageHandler {
+    static let handlerName = "bridge"
+    private weak var inner: WKScriptMessageHandler?
+    private let appScheme: String
+    private let appHost: String
+    private let appPort: Int
+
+    init(inner: WKScriptMessageHandler, appURL: URL) {
+        self.inner = inner
+        appScheme = (appURL.scheme ?? "").lowercased()
+        appHost = (appURL.host ?? "").lowercased()
+        appPort = appURL.port ?? 0
+    }
+
+    static func isSafeCallbackId(_ id: String) -> Bool {
+        guard !id.isEmpty, id.count <= 20 else { return false }
+        let digits = id.hasPrefix("-") ? String(id.dropFirst()) : id
+        return !digits.isEmpty && digits.allSatisfy { $0 >= "0" && $0 <= "9" }
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else { return }
+        let origin = message.frameInfo.securityOrigin
+        guard origin.protocol.lowercased() == appScheme, origin.host.lowercased() == appHost,
+              origin.port == appPort else { return }
+        if let dict = message.body as? [String: Any], (dict["type"] as? String) == "message" {
+            guard let id = dict["callbackId"] as? String, Self.isSafeCallbackId(id) else { return }
+        }
+        inner?.userContentController(controller, didReceive: message)
     }
 }
 
@@ -42,6 +101,7 @@ public class YoursNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "biometricSet", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "biometricGet", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "biometricRemove", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "deviceOwnerAuth", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "browserOpen", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "browserClose", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "browserSetHidden", returnType: CAPPluginReturnPromise),
@@ -118,8 +178,10 @@ public class YoursNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func secureRemove(_ call: CAPPluginCall) {
         guard let key = call.getString("key") else { return call.reject("Must provide key") }
-        SecItemDelete(query(storageService, key) as CFDictionary)
-        call.resolve()
+        // A delete that failed must not be reported as done: JS would drop the key while the Keychain keeps it.
+        let status = SecItemDelete(query(storageService, key) as CFDictionary)
+        status == errSecSuccess || status == errSecItemNotFound
+            ? call.resolve() : call.reject("Secure remove failed (\(status))")
     }
 
     @objc func secureKeys(_ call: CAPPluginCall) {
@@ -371,6 +433,41 @@ public class YoursNativePlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("Cancelled", "cancelled")
         default:
             call.reject("Biometric unlock failed (\(status))", "failed")
+        }
+    }
+
+    /// Face ID / Touch ID OR the phone's passcode (LAPolicy.deviceOwnerAuthentication). Used to confirm the owner
+    /// when the wallet password is forgotten (Change password). Resolves { ok }; a cancel resolves ok: false.
+    /// Face ID / Touch ID first, the phone passcode as the fallback (or straight away when no biometrics are
+    /// enrolled). Resolves { ok, method: "biometric" | "passcode", available }. available false = no biometrics and
+    /// no passcode on this phone. Nothing biometric leaves the device: the OS only answers yes or no.
+    @objc func deviceOwnerAuth(_ call: CAPPluginCall) {
+        let reason = call.getString("reason") ?? "Confirm it's you"
+        let bio = LAContext()
+        var error: NSError?
+        if bio.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) {
+            bio.localizedFallbackTitle = "Use Passcode"
+            bio.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { ok, err in
+                if ok { return call.resolve(["ok": true, "method": "biometric", "available": true]) }
+                let code = (err as? LAError)?.code
+                if code == .userFallback || code == .biometryLockout {
+                    return self.passcodeAuth(call, reason)
+                }
+                call.resolve(["ok": false, "available": true])
+            }
+            return
+        }
+        passcodeAuth(call, reason)
+    }
+
+    private func passcodeAuth(_ call: CAPPluginCall, _ reason: String) {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            return call.resolve(["ok": false, "available": false])
+        }
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in
+            call.resolve(["ok": ok, "method": "passcode", "available": true])
         }
     }
 

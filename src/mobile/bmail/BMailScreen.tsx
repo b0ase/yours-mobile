@@ -34,10 +34,12 @@ import { SwipeRow, type SwipeAction } from '../swipe/SwipeRow';
 import { showUndo, UndoToastHost } from '../swipe/undo';
 import { binDaysLeft } from './store';
 import { mailSegments } from './links';
+import { asksForSecrets, LOOKALIKE_TEXT, SECRETS_TEXT, senderTrust, VERIFIED_TEXT } from './senderTrust';
 import { listShortcut } from '../swipe/listKeys';
 import { useBackClose } from '../backStack';
 import { isFriend as isCallFriend } from '../calls/friends';
 import { AirdropsList } from '../airdrops/AirdropsInbox';
+import { quarantineIsEmpty, quarantineTotal } from './quarantineCount';
 import { airdropPointer } from '../airdrops/inbox';
 import { useAirdrops } from '../airdrops/useAirdrops';
 import { fetchPeerBPhone } from '../calls/bphone';
@@ -82,15 +84,32 @@ import {
   type TierId,
 } from './route';
 import type { Received, Sent } from './store';
-import { OPEN_BMAIL_EVENT, takeBMailComposeTo } from './store';
+import { SentReader } from './SentReader';
+import { OPEN_BMAIL_EVENT, takeBMailComposeTo, takeBMailDraft, takeBMailMeeting } from './store';
+import { canJoinMeeting, findMeetingLink, MEETING_EARLY_MS } from './meeting';
+import { takeRouteFrom } from '../push/register';
 import { useBMail } from './useBMail';
 import { PULL_THRESHOLD, usePullToRefresh } from './usePullToRefresh';
 import { BMAIL_OFFLINE_ACTION, friendlyMailError } from './friendlyError';
 import { ErrorActions } from '../errors/ErrorActions';
 import { APP_NAME } from '../storeBuild';
 import { isNative } from '../native';
+import { saveBackupFile, saveRoute } from '../backup/backupFile';
+import { noteFileName, verifyNote, type SignedNote } from '../notes/signedNote';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
 import { useServiceContext } from '../../hooks/useServiceContext';
+import type { WalletInterface } from '@bsv/sdk';
+import type { Sealed, SealedOrdinal } from './envelope';
+import {
+  deliveriesFor,
+  hideReceipt,
+  internalizeSealedOrdinal,
+  keepReceipt,
+  receiptAccepted,
+  receiptHidden,
+} from './ordinalReceipt';
+import { loadInbox } from '../airdrops/inbox';
+import { notifyMinted } from '../mint/mint';
 import { accountNamesFor } from '../names/accountNames';
 import { shareText } from '../chat/shareLink';
 
@@ -103,7 +122,16 @@ const f = (u: string, i?: RequestInit) => fetch(u, i);
 const AgreementsBox = BUREAU_ENABLED ? lazy(() => import('../bureau/AgreementsBox')) : null;
 
 type Tab = 'inbox' | 'requests' | 'sent' | 'archive' | 'quarantine' | 'bin';
-type Draft = { to?: string; toLabel?: string; subject?: string; inReplyTo?: string; credit?: boolean };
+/** `body`: a compose link's pre-filled text (meeting.ts); the user still reviews and presses Send (owner, 26 Oct 2026). */
+type Draft = {
+  to?: string;
+  toLabel?: string;
+  subject?: string;
+  body?: string;
+  inReplyTo?: string;
+  credit?: boolean;
+  note?: unknown;
+};
 
 const btn = 'min-h-[44px] rounded-lg px-4 py-2 text-sm font-semibold bg-[#2b2f36] text-white';
 const gold = 'min-h-[44px] rounded-lg px-4 py-2 text-sm font-bold';
@@ -154,10 +182,15 @@ const chipsFor = (r: Received, rate: number, friend: boolean): { kind: StampKind
     const pri = rate > 0 && (r.verifiedSats / 1e8) * rate > 0.015;
     out.push({
       kind: pri ? 'priority' : 'penny',
-      text: `${pri ? 'Priority' : 'Penny post'} ${money(r.verifiedSats, rate)}`,
+      // A stamp not in a block yet (client.ts settleConfirmations) says so until it is.
+      text: `${pri ? 'Priority' : 'Penny post'} ${money(r.verifiedSats, rate)}${r.settling ? ' · confirming' : ''}`,
     });
   } else if (friend) out.push({ kind: 'free' });
-  else out.push({ kind: 'none', text: r.verifyNote ? 'Stamp not valid' : 'Unstamped' });
+  else
+    out.push({
+      kind: 'none',
+      text: r.recheck ? 'Stamp not checked yet' : r.verifyNote ? 'Stamp not valid' : 'Unstamped',
+    });
   if (r.env.replyPaidSats && !r.replyCredit) out.push({ kind: 'reply' });
   return out;
 };
@@ -240,9 +273,14 @@ const Row = ({
   >
     {avatar}
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-      <div className="flex items-center gap-1.5">
+      <div className={`flex items-center gap-1.5${tag ? ' flex-wrap' : ''}`}>
         {bold && <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: GOLD }} />}
-        <span className={`${ONE} text-sm text-white ${bold ? 'font-bold' : 'font-medium'}`}>{title}</span>
+        {/* Example senders wrap to a second line rather than cut off "· example" on a phone. */}
+        <span
+          className={`${tag ? 'min-w-0 break-words' : ONE} text-sm text-white ${bold ? 'font-bold' : 'font-medium'}`}
+        >
+          {title}
+        </span>
         {pinned && <Pin size={12} color={PIN} aria-label="Pinned" className="shrink-0" />}
         {tag && <ExampleBadge text={tag} />}
         {!amount && (
@@ -361,7 +399,7 @@ const exAmount = (e: ExampleMail): Amount => ({
 const ExampleRow = ({ e, onOpen }: { e: ExampleMail; onOpen: () => void }) => (
   <Row
     avatar={<Avatar label={e.name} color={e.color} />}
-    title={`${e.name} (example sender)`}
+    title={`${e.name} · example`}
     bold={!!e.unread}
     subject={e.subject}
     preview={oneLine(e.body)}
@@ -488,6 +526,47 @@ const ExampleReader = ({ e, onHide, onDelete }: { e: ExampleMail; onHide: () => 
   </div>
 );
 
+/**
+ * "Join meeting" for a letter that links a bChatX room (owner, 26 Oct 2026). On from 10 minutes before its stated
+ * start (always on when none is stated). Opens the room in the app; Desktop and the extension also open the bChatX
+ * page (PushEngine.tsx), always the canonical https://www.bchatx.com/room/<TICKER> rebuilt from the ticker.
+ */
+const JoinMeeting = ({ body }: { body: string }) => {
+  const link = useMemo(() => findMeetingLink(body), [body]);
+  const [now, setNow] = useState(() => Date.now());
+  const open = link ? canJoinMeeting(link.startsAt, now) : false;
+  useEffect(() => {
+    if (!link?.startsAt || open) return;
+    const t = window.setTimeout(
+      () => setNow(Date.now()),
+      Math.min(60_000, Math.max(1_000, link.startsAt - MEETING_EARLY_MS - Date.now())),
+    );
+    return () => window.clearTimeout(t);
+  }, [link, open, now]);
+  if (!link) return null;
+  const when = link.startsAt
+    ? new Date(link.startsAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+    : '';
+  return (
+    <div className="flex flex-col gap-1">
+      <button
+        type="button"
+        disabled={!open}
+        onClick={() => takeRouteFrom({ segment: 'rooms', ticker: link.ticker, openUrl: link.url })}
+        className={gold}
+        style={{ background: GOLD, opacity: open ? 1 : 0.5 }}
+      >
+        Join meeting
+      </button>
+      {when && (
+        <span className="text-[11px]" style={{ color: MUTED }}>
+          {open ? `Started or starting at ${when}` : `Opens 10 minutes before ${when}`}
+        </span>
+      )}
+    </div>
+  );
+};
+
 const Reader = ({
   r,
   label,
@@ -501,7 +580,7 @@ const Reader = ({
   r: Received;
   label: string;
   rate: number;
-  open: (r: Received) => Promise<{ subject: string; body: string }>;
+  open: (r: Received) => Promise<Sealed>;
   creditUsed: boolean;
   onReply: (d: Draft) => void;
   /** Links are clickable only from a trusted sender (links.ts). */
@@ -519,10 +598,27 @@ const Reader = ({
       .finally(() => setBusy(false));
   };
   const credit = !!r.env.replyPaidSats && r.verifiedSats > 0 && !creditUsed;
+  // Display-only anti-phishing (owner, 28 Oct 2026): never blocks delivery.
+  const trust = senderTrust(r.from, label);
   return (
     <div className="flex flex-col gap-3">
       <div className="bw-mail-card p-4 flex flex-col gap-1.5">
         <div className="text-sm text-white font-semibold">From {label}</div>
+        {trust === 'verified' && (
+          <div className="text-[11px] font-semibold" style={{ color: '#32D583' }} data-testid="bmail-verified">
+            ✓ {VERIFIED_TEXT}
+          </div>
+        )}
+        {trust === 'lookalike' && (
+          <div
+            role="alert"
+            className="text-[12px] font-semibold rounded-md px-2 py-1"
+            style={{ color: '#fff', background: '#D92D20' }}
+            data-testid="bmail-lookalike"
+          >
+            {LOOKALIKE_TEXT}
+          </div>
+        )}
         <div className="text-[11px] break-all" style={{ color: MUTED }}>
           {r.from}
         </div>
@@ -545,6 +641,16 @@ const Reader = ({
       ) : (
         <div className="bw-mail-card bw-mail-letter flex flex-col gap-3">
           <div className="text-lg font-bold text-white">{mail.subject || '(no subject)'}</div>
+          {asksForSecrets(`${mail.subject ?? ''}\n${mail.body ?? ''}`) && (
+            <div
+              role="alert"
+              className="text-[12px] font-semibold rounded-md px-3 py-2"
+              style={{ color: '#fff', background: '#B42318' }}
+              data-testid="bmail-secrets-warning"
+            >
+              {SECRETS_TEXT}
+            </div>
+          )}
           <div className="bw-mail-body whitespace-pre-wrap break-words">
             {mailSegments(mail.body, trusted).map((seg, n) =>
               seg.href ? (
@@ -560,6 +666,9 @@ const Reader = ({
               ),
             )}
           </div>
+          {mail.ordinal && <ReceivedNft r={r} ordinal={mail.ordinal} />}
+          {mail.note !== undefined && <ReceivedNote note={mail.note} from={r.from} />}
+          <JoinMeeting body={mail.body} />
           {!trusted && mailSegments(mail.body, false).some((x) => x.link) && (
             <div className="flex items-center gap-2 text-[11px]" style={{ color: MUTED }}>
               <span className="flex-1">Links from senders you haven&apos;t trusted are shown as text only.</span>
@@ -619,7 +728,7 @@ const Compose = ({
     draft.to ? { key: draft.to, label: draft.toLabel ?? shortKey(draft.to), priceSats: 0 } : null,
   );
   const [subject, setSubject] = useState(draft.subject ?? '');
-  const [body, setBody] = useState('');
+  const [body, setBody] = useState(draft.body ?? '');
   const [tier, setTier] = useState<TierId | 'free'>(draft.credit ? 'free' : 'standard');
   const [replyPaid, setReplyPaid] = useState(false);
   const [busy, setBusy] = useState('');
@@ -656,7 +765,7 @@ const Compose = ({
       await send({
         to: p.key,
         toLabel: p.label,
-        sealed: { subject: subject.trim(), body },
+        sealed: { subject: subject.trim(), body, ...(draft.note ? { note: draft.note } : {}) },
         sats: q.total,
         replyPaidSats: q.replyPaid,
         inReplyTo: draft.inReplyTo,
@@ -697,6 +806,11 @@ const Compose = ({
         value={body}
         onChange={(e) => setBody(e.target.value)}
       />
+      {draft.note !== undefined && (
+        <div className="text-xs font-semibold" style={{ color: '#32D583' }}>
+          ✓ Signed note attached
+        </div>
+      )}
       <div className="text-xs" style={{ color: MUTED }}>
         Postage
       </div>
@@ -754,8 +868,9 @@ const Compose = ({
   );
 };
 
-const SentRow = ({ s, rate }: { s: Sent; rate: number }) => (
+const SentRow = ({ s, rate, onOpen }: { s: Sent; rate: number; onOpen: () => void }) => (
   <Row
+    onOpen={onOpen}
     avatar={<Avatar label={s.toLabel} color={keyColor(s.to)} />}
     title={`To ${s.toLabel}`}
     bold={false}
@@ -917,12 +1032,14 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
   const m = useBMail();
   const drops = useAirdrops();
   const dropsLine = airdropPointer(drops.visible);
-  const quarantineCount = m.boxes.quarantine.length + drops.visible.length;
+  const quarantineCount = quarantineTotal(m.boxes.quarantine.length, drops.visible.length);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [reading, setReading] = useState<Received | null>(null);
+  const [readingSent, setReadingSent] = useState<Sent | null>(null);
   const [example, setExample] = useState<ExampleMail | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [settings, setSettings] = useState(false);
+  const [meetingWanted, setMeetingWanted] = useState<string | null>(null);
   // Examples are remembered per account (owner, 19 Oct): Delete all / Delete one persist; Settings brings them back.
   const { chromeStorageService } = useServiceContext();
   const acct = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
@@ -942,17 +1059,38 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
     const take = () => {
       const to = takeBMailComposeTo();
       if (to) setDraft({ toLabel: to });
+      // A compose link (bChatX meeting invite): the fields filled in, the recipient still looked up on Send.
+      const d = takeBMailDraft();
+      if (d) setDraft({ toLabel: d.to, subject: d.subject, body: d.body, note: d.note });
+      // A meeting_invite tap before the meeting: the Inbox, on that invite when it has been opened here before.
+      const ticker = takeBMailMeeting();
+      if (ticker) {
+        setDraft(null);
+        setTab('inbox');
+        setMeetingWanted(ticker);
+      }
     };
     take();
     window.addEventListener(OPEN_BMAIL_EVENT, take);
     return () => window.removeEventListener(OPEN_BMAIL_EVENT, take);
   }, []);
+  // The invite for a tapped meeting_invite: the newest opened letter linking that bChatX room. Unopened letters can't
+  // be matched (their subject and body are sealed), so then the Inbox simply stays open.
+  useEffect(() => {
+    if (!meetingWanted) return;
+    const hit = [...m.boxes.inbox, ...m.boxes.requests]
+      .filter((r) => r.opened && findMeetingLink(r.opened.body)?.ticker === meetingWanted)
+      .sort((a, b) => b.at - a.at)[0];
+    if (hit) setReading(hit);
+    if (hit || !m.loading) setMeetingWanted(null);
+  }, [meetingWanted, m.boxes, m.loading]);
   // bPhone friends only (owner, 9 Oct): people I wrote to are not pinned for that alone.
   const isContact = (k: string) => isCallFriend(k);
   const myPriceSats = m.priceSats;
-  const sub = reading || draft || settings || example;
+  const sub = reading || readingSent || draft || settings || example;
   const back = () => {
     setReading(null);
+    setReadingSent(null);
     setExample(null);
     setDraft(null);
     setSettings(false);
@@ -975,7 +1113,9 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
       ? 'Settings'
       : example
         ? 'Example'
-        : 'Mail';
+        : readingSent
+          ? 'Sent'
+          : 'Mail';
   // Swipe right from the left edge (first 24px) goes back.
   const edgeStart = useRef<{ x: number; y: number } | null>(null);
   const edge = {
@@ -999,20 +1139,40 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
     setExamplesHidden(true, acct);
     setExVer((v) => v + 1);
     setExample(null);
-    showUndo('Examples deleted', () => {
-      setExamplesHidden(false, acct);
-      goneExamples.forEach((id) => hideExample(id, acct));
-      setExVer((v) => v + 1);
-    });
+    exUndo(
+      'Examples deleted',
+      () => {
+        setExamplesHidden(false, acct);
+        goneExamples.forEach((id) => hideExample(id, acct));
+        setExVer((v) => v + 1);
+      },
+      true,
+    );
+  };
+  // When the clean empty inbox takes over, Undo sits inside it (a toast would cover its buttons on a phone).
+  const [inlineUndo, setInlineUndo] = useState<{ text: string; undo: () => void } | null>(null);
+  useEffect(() => {
+    if (!inlineUndo) return;
+    const t = setTimeout(() => setInlineUndo(null), 6000);
+    return () => clearTimeout(t);
+  }, [inlineUndo]);
+  const exUndo = (text: string, undo: () => void, emptiesList: boolean) => {
+    const realMail = tab === 'requests' ? view('requests').length : view('inbox').length;
+    if (emptiesList && !realMail && tab === 'inbox') setInlineUndo({ text, undo });
+    else showUndo(text, undo);
   };
   const deleteExample = (id: string, verb = 'deleted') => {
     hideExample(id, acct);
     setExVer((v) => v + 1);
     setExample(null);
-    showUndo(`Example ${verb}`, () => {
-      unhideExample(id, acct);
-      setExVer((v) => v + 1);
-    });
+    exUndo(
+      `Example ${verb}`,
+      () => {
+        unhideExample(id, acct);
+        setExVer((v) => v + 1);
+      },
+      exInbox.filter((x) => !goneExamples.includes(x.id)).length <= 1,
+    );
   };
   const showExamplesAgain = () => {
     setExamplesHidden(false, acct);
@@ -1216,7 +1376,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
   const ptrH = ptr.refreshing ? 40 : ptr.pull;
 
   // In-frame sub-views (reader, settings, example) sit in the content area; Compose is a full-screen sheet over the bars.
-  const inFrameSub = !draft && !!(reading || settings || example);
+  const inFrameSub = !draft && !!(reading || readingSent || settings || example);
   const subHeader = (top: string) => (
     <div
       className="bw-mail-bar sticky top-0 z-10 grid grid-cols-[44px_1fr_44px] items-center gap-2 px-3 pb-2"
@@ -1392,6 +1552,8 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
           </>
         ) : example ? (
           <ExampleReader e={example} onHide={hideExamples} onDelete={() => deleteExample(example.id)} />
+        ) : readingSent ? (
+          <SentReader s={readingSent} money={(sats) => money(sats, m.rate)} />
         ) : reading ? (
           <Reader
             r={m.state.received.find((x) => x.id === reading.id) ?? reading}
@@ -1606,15 +1768,32 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
                         Share your address
                       </button>
                     </div>
-                    {examplesOff && (
-                      <button
-                        type="button"
-                        className="min-h-[44px] px-2 text-xs underline"
-                        style={{ color: MUTED }}
-                        onClick={showExamplesAgain}
-                      >
-                        Show examples again
-                      </button>
+                    {inlineUndo ? (
+                      <div role="status" aria-live="polite" className="flex items-center gap-2 text-xs text-white">
+                        <span>{inlineUndo.text}</span>
+                        <button
+                          type="button"
+                          className="min-h-[44px] px-2 font-bold"
+                          style={{ color: GOLD }}
+                          onClick={() => {
+                            inlineUndo.undo();
+                            setInlineUndo(null);
+                          }}
+                        >
+                          Undo
+                        </button>
+                      </div>
+                    ) : (
+                      examplesOff && (
+                        <button
+                          type="button"
+                          className="min-h-[44px] px-2 text-xs underline"
+                          style={{ color: MUTED }}
+                          onClick={showExamplesAgain}
+                        >
+                          Show examples again
+                        </button>
+                      )
                     )}
                   </div>
                 )}
@@ -1663,7 +1842,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
             )}
             {tab === 'sent' &&
               (m.state.sent.length ? (
-                m.state.sent.map((s) => <SentRow key={s.id} s={s} rate={m.rate} />)
+                m.state.sent.map((s) => <SentRow key={s.id} s={s} rate={m.rate} onOpen={() => setReadingSent(s)} />)
               ) : (
                 <Empty
                   title="Nothing sent yet"
@@ -1770,7 +1949,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
                   accepted. Mail stays sealed until you open it. Quarantined tokens are not in your balance and are
                   never spent with your own coins. Nothing here is burned or moved.
                 </p>
-                {!m.boxes.quarantine.length && (
+                {quarantineIsEmpty(m.boxes.quarantine.length, drops.visible.length) && (
                   <Empty
                     title="Quarantine is empty"
                     text="Swipe a letter right and tap Quarantine (or use … › Spam or Block): that letter and their future mail land here, sealed. Tokens and NFTs from senders you haven't accepted wait here too, out of your balance."
@@ -1832,6 +2011,119 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
           </>
         )}
       </div>
+    </div>
+  );
+};
+
+/**
+ * An NFT that came with this letter (send to a public key). From a trusted sender it goes straight into
+ * Wallet › NFTs; otherwise it waits in Quarantine (airdrops rules) until Keep. Nothing is spent either way.
+ */
+/** A signed note in a letter: checked here, against the sender's identity key. */
+const ReceivedNote = ({ note, from }: { note: unknown; from: string }) => {
+  const n = note as SignedNote;
+  const ok = verifyNote(n);
+  const bySender = ok && n.signer.toLowerCase() === from.toLowerCase();
+  const save = () => {
+    const f = new File([JSON.stringify(n, null, 2)], noteFileName(n), { type: 'application/json' });
+    void saveBackupFile(f, saveRoute(f, isNative)).catch(() => undefined);
+  };
+  return (
+    <div
+      className="rounded-lg p-3 flex flex-col gap-2"
+      style={{ border: `1px solid ${bySender ? '#32D583' : '#F97066'}` }}
+    >
+      <div className="text-xs font-semibold" style={{ color: bySender ? '#32D583' : '#F97066' }}>
+        {bySender
+          ? '✓ Signed note: signed by the sender, unchanged'
+          : ok
+            ? '⚠ Signed note: signed by someone other than the sender'
+            : '✗ Signed note: the signature does not match'}
+      </div>
+      {ok && <div className="text-sm whitespace-pre-wrap break-words text-white">{n.text}</div>}
+      {ok && (
+        <div className="text-[11px]" style={{ color: MUTED }}>
+          Signed {new Date(n.date).toLocaleString()}
+        </div>
+      )}
+      {ok && (
+        <button type="button" className={`${btn} self-start`} onClick={save}>
+          Save the note
+        </button>
+      )}
+    </div>
+  );
+};
+
+const ReceivedNft = ({ r, ordinal }: { r: Received; ordinal: SealedOrdinal }) => {
+  const { chromeStorageService, apiContext } = useServiceContext();
+  const account = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
+  const valid = deliveriesFor(ordinal, r.env.to, r.from).length > 0;
+  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'hidden'>(() =>
+    receiptHidden(loadInbox(account), ordinal.txid) ? 'hidden' : 'idle',
+  );
+  const [err, setErr] = useState('');
+  const accepted = receiptAccepted(loadInbox(account), ordinal.txid, r.from);
+  const receive = async (keep: boolean) => {
+    setState('busy');
+    setErr('');
+    try {
+      if (keep) keepReceipt(account, ordinal.txid);
+      await internalizeSealedOrdinal(apiContext.wallet as unknown as WalletInterface, ordinal, r.from, r.env.to, {
+        getBeef: async (txid) => Array.from(await apiContext.services!.beef.getBeef(txid)),
+      });
+      setState('done');
+      notifyMinted();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      setState('idle');
+    }
+  };
+  useEffect(() => {
+    if (valid && accepted && state === 'idle' && !err) void receive(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valid, accepted]);
+  if (!valid)
+    return <div className="text-[11px] text-[#F97066]">This letter mentions an NFT that isn&apos;t for you.</div>;
+  if (state === 'hidden') return null;
+  return (
+    <div data-testid="received-nft" className="flex flex-col gap-2 rounded-lg border border-white/10 p-3">
+      <div className="text-sm font-semibold text-white">{ordinal.name || 'An NFT'} came with this letter</div>
+      {state === 'done' ? (
+        <div className="text-xs text-[#A1FF8B]">It&apos;s in Wallet › NFTs.</div>
+      ) : accepted ? (
+        <div className="text-xs" style={{ color: MUTED }}>
+          {state === 'busy' ? 'Adding it to your NFTs…' : 'Adding it to your NFTs.'}
+        </div>
+      ) : (
+        <>
+          <div className="text-xs" style={{ color: MUTED }}>
+            In Quarantine: you haven&apos;t trusted this sender, so it stays out of your NFTs until you Keep it.
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={state === 'busy'}
+              onClick={() => void receive(true)}
+              className="min-h-[44px] flex-1 rounded-lg text-xs font-semibold text-black disabled:opacity-50"
+              style={{ background: GOLD }}
+            >
+              {state === 'busy' ? 'Keeping…' : 'Keep'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                hideReceipt(account, ordinal.txid);
+                setState('hidden');
+              }}
+              className="min-h-[44px] flex-1 rounded-lg text-xs font-semibold bg-[#2b2f36] text-white"
+            >
+              Hide
+            </button>
+          </div>
+        </>
+      )}
+      {err && <div className="text-[11px] text-[#F97066]">{err}</div>}
     </div>
   );
 };

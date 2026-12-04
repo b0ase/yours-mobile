@@ -83,6 +83,21 @@ GS=$HOME/Secrets/bwalletx-push/google-services.json
 
 echo "▸ web build ($CH)"
 VITE_CHANNEL=$CH VITE_STORE_BUILD=${STORE:+1} pnpm build:mobile >/dev/null
+# Store channels: read the built bundle for wording the store edition must not ship (scripts/store-bundle-check.mjs).
+# A hit stops the release here, before anything is synced, signed or archived.
+# A pass must exit 0 AND print "build-mobile is clean": a checker that silently did nothing must not pass.
+if [[ -n $STORE ]]; then
+  echo "▸ store bundle check"
+  if ! check_out=$(node scripts/store-bundle-check.mjs build-mobile); then
+    echo "    ✗ store bundle check failed: $CH not built (fix the gate, or allowlist with a reason)" >&2
+    exit 1
+  fi
+  printf '%s\n' "$check_out"
+  if ! grep -q '^store-bundle-check: build-mobile is clean ' <<<"$check_out"; then
+    echo "    ✗ store bundle check printed no \"is clean\" line: $CH not built" >&2
+    exit 1
+  fi
+fi
 pnpm exec cap sync >/dev/null
 mkdir -p dist
 
@@ -129,7 +144,7 @@ else
   NAME=bWallet
   ICON=AppIcon
   if [[ $CH == ios-private ]]; then
-    APP_ID=$APP_ID.private; NAME="bWalletX"; ICON=AppIconX
+    APP_ID=${IOS_PRIVATE_APP_ID:-$APP_ID.private}; NAME="bWalletX"; ICON=AppIconX
     # The launch storyboard names the "Splash" image: swap in the b+x splash for this build only.
     SPL=ios/App/App/Assets.xcassets
     cp "$SPL"/SplashX.imageset/*.png "$SPL/Splash.imageset/"
@@ -161,10 +176,10 @@ else
     done
     # No iPhone connected right now is not a failure (under pipefail an empty grep would end the run silently).
     PHONES=$(xcrun devicectl list devices 2>/dev/null | awk '/available \(paired\)|connected/' \
-      | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}' || true)
+      | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}|[0-9A-F]{8}-[0-9A-F]{16}' | head -1 || true)
     [[ -z $PHONES ]] && echo "  (no iPhone available: skipped)"
     for DEV in $PHONES; do
-      UDID=$(xcrun devicectl device info details --device "$DEV" 2>/dev/null | awk -F': ' '/udid/ {print $2; exit}' || true)
+      UDID=$(xcrun devicectl device info details --device "$DEV" 2>/dev/null | awk -F': ' 'tolower($0) ~ /udid/ {print $2; exit}' || true)
       [[ -z $UDID ]] && { echo "    ✗ iPhone $DEV dropped out before install (unlock it and retry)"; continue; }
       echo "▸ iPhone $DEV"
       xb -configuration Debug -destination "id=$UDID" -derivedDataPath "/tmp/bw-$CH-dev" build

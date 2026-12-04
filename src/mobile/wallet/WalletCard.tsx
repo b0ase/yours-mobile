@@ -1,3 +1,5 @@
+import { publishBalance } from './balanceStore';
+import { RefreshGlyph, UpToDateAnnouncer } from '../../components/RefreshGlyph';
 import * as qr from 'qrcode';
 import { isLightPattern } from './cardPatternsLight';
 import { cardArtQrSvg, cardPaymail, svgDataUri } from './cardBackQr';
@@ -12,6 +14,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
@@ -54,10 +57,17 @@ import { usePictureReturn } from './pictureReturn';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { formatUSD } from '../../utils/format';
+import { bsvCents, rateLine, usdCents } from '../../utils/balanceUsd';
+import { exchangeRateAgeMs } from '../../utils/exchangeRate';
+import { pendingSatsNow, subscribePendingSats } from '../../utils/pendingBalance';
+import { PendingLine } from './PendingLine';
+import { BalanceTruthLines } from '../../components/BalanceTruthLines';
+import { HeldPayments } from '../../components/HeldPayments';
 import { useDisplayCurrency } from '../../hooks/useDisplayCurrency';
 import { useKyc } from '../kyc/useKyc';
 import { kycValid } from '../kyc/kyc';
 import { AccountAvatar } from '../names/AccountAvatar';
+import { bavatarVariant, onAvatarChange } from '../names/avatar';
 import { useAvatar } from '../names/useAvatar';
 import { HandleFlow } from '../names/HandleFlow';
 import { useAccountNames } from '../names/accountNames';
@@ -80,12 +90,12 @@ import { BottomMenuContext } from '../../contexts/BottomMenuContext';
 import { asMenuItem } from '../tabs/tabs';
 import { requestIdentityMap } from '../settings/signIns';
 import { LiveTicker } from './live/LiveTicker';
-import { noteBalance, useLive } from './live/liveBus';
-import { displayedSats, refreshDelay } from './live/liveLogic';
+import { liveCardSats, noteAccount, useLive } from './live/liveBus';
+import { refreshDelay } from './live/liveLogic';
 import { useCountUp } from './live/useCountUp';
 import { BALANCE_CARDS_ENABLED } from '../storeBuild';
 import { AddressBookPull } from './AddressBook';
-import { cardSats, memberSince, cardBsv } from './walletCardText';
+import { cardSats, memberSince, cardBsv, MAIN_CARD_UNIT } from './walletCardText';
 import { useCardUnit } from './cardValue';
 import { CardUnitSwitch } from './CardUnitSwitch';
 /** Balance cards: a lazy chunk, absent from store builds (storeBuild.ts). */
@@ -102,11 +112,15 @@ export type WalletCardProps = {
   view: BalanceView;
   syncing: boolean;
   failed: boolean;
+  /** Quiet line under a cached amount while fresh loads fail (staleBalanceHint): "Last updated 14:05 · may be out of date". */
+  stale?: string | null;
   onRetry: () => void;
   receiveAddress: string;
   /** Manual refresh (icon on the card); also run quietly every minute and when the wallet comes back into view. */
   onRefresh?: (manual: boolean) => void;
   refreshing?: boolean;
+  /** A manual refresh just found nothing new: the refresh icon shows a tick and the sats line says "Up to date". */
+  upToDate?: boolean;
   /** Balance hidden (privacy): the card shows a neutral gold so its colour does not reveal the balance. */
   balanceHidden?: boolean;
   /** USD per BSV, so an optimistic spend moves the dollar figure too (live/). 0 or absent: dollars follow the fetch. */
@@ -141,10 +155,12 @@ const WalletCardInner = ({
   view,
   syncing,
   failed,
+  stale,
   onRetry,
   receiveAddress,
   onRefresh,
   refreshing = false,
+  upToDate = false,
   balanceHidden = false,
   rate = 0,
 }: WalletCardProps) => {
@@ -154,14 +170,20 @@ const WalletCardInner = ({
   const live = useLive();
   const sessionsOpen = Object.keys(live.sessions).length;
   const known = view === 'amount';
-  useEffect(() => {
-    if (known) noteBalance(sats);
-  }, [sats, known]);
-  const pendingSats = sats - displayedSats(sats, live.pending);
-  const shownSats = known ? sats - pendingSats : sats;
+
+  // Received and counted, not yet in a block (services/receiveWatch.ts): shown as "pending" under the amount.
+  const incoming = useSyncExternalStore(subscribePendingSats, pendingSatsNow, () => 0);
+  // The last real balance read for this account minus the spends not yet in it (liveBus.ts liveCardSats), never the page's
+  // number minus them: the page may already have lowered it (review of #558 round 3).
+  const liveAccount =
+    useServiceContext().chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress;
+  const shownSats = known ? liveCardSats(live, sats, liveAccount) : sats;
   const count = useCountUp(shownSats, known);
   const animSats = known ? count.value : sats;
-  const animUsd = rate > 0 ? usd + ((animSats - sats) * rate) / 100_000_000 : usd;
+  // Settled, the card shows `usd` exactly as given (utils/balanceUsd.ts, the extension's figure too); counting up, the
+  // difference is added in whole cents by the same rule.
+  const animUsd =
+    rate > 0 && animSats !== sats ? (usdCents(usd) + bsvCents(animSats, rate) - bsvCents(sats, rate)) / 100 : usd;
 
   // Quiet refresh: every 5 s while something is happening (a spend, a live session, just opened), else every
   // 20 s; never while hidden (balances otherwise only loaded once: owner, 4 Oct 2026). Battery/rate: the fast
@@ -229,6 +251,9 @@ const WalletCardInner = ({
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const account = chromeStorageService.getCurrentAccountObject().account;
   const id = account?.addresses.identityAddress;
+  // Live balance: the spends shown as pending are this account's only. Balance reads reach liveBus by themselves
+  // (utils/balanceReads.ts), never this card's props, which may be a cached or fallback number (review of #558).
+  useEffect(() => noteAccount(id), [id]);
   const names = useAccountNames(id, account?.name ?? '', account?.settings?.socialProfile?.displayName ?? '', false);
   const avatar = useAvatar(id);
   // Agent accounts wear a ghost in their colour (agents/PixelGhost); re-read when agent settings change.
@@ -245,10 +270,18 @@ const WalletCardInner = ({
 
   // The front's art: the account's bAvatar (bWalletX only; bWallet keeps its yellow card). Cached per key.
   const accentId = useAccentId();
+  // The minted design: redraw as soon as a mint changes it.
+  const identityPubKey = account?.pubKeys?.identityPubKey ?? '';
+  const [artVariant, setArtVariant] = useState(() => bavatarVariant(identityPubKey));
+  useEffect(() => {
+    const read = () => setArtVariant(bavatarVariant(identityPubKey));
+    read();
+    return onAvatarChange(read);
+  }, [identityPubKey]);
   const bavatarArt = useMemo(
     () => cardFrontArtUri(account?.pubKeys?.identityPubKey, YELLOW_CARD),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the art is tinted to the current accent
-    [account?.pubKeys?.identityPubKey, accentId],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the art is tinted to the current accent and shows the minted design
+    [account?.pubKeys?.identityPubKey, accentId, artVariant],
   );
   // How the art sits: the account's own adjustment, else bright art dimmed and its core moved top-right.
   const artKey = account?.pubKeys?.identityPubKey ?? '';
@@ -513,46 +546,22 @@ const WalletCardInner = ({
                     <AccountAvatar src={avatar} size={31} id={id} />
                   </button>
                 )}
-                {t.tag ? (
+                {fingerprint && (
                   <>
-                    {/* Copy sits LEFT of the paymail (owner rule); the front shows the FULL bWalletX paymail
-                        (owner, 13 Oct 2026) so it never reads as a universal BSV handle. */}
-                    <button
-                      type="button"
-                      onClick={copy(t.copy)}
-                      aria-label={`Copy ${t.copy}`}
-                      className="bw-wcard-icon"
+                    {/* Fingerprint only: not selectable, not copyable (the full key is on the back). */}
+                    <span
+                      className="bw-wcard-idtext bw-wcard-fingerprint"
+                      {...idLinePress}
+                      aria-label={`Identity key fingerprint ${fingerprint}. Long-press for the identity map`}
                     >
-                      <Copy size={15} color="var(--bw-wcard-muted, #98A2B3)" />
-                    </button>
-                    <span className={`bw-wcard-handle${t.front.includes('@') ? ' is-paymail' : ''}`} title={t.front}>
-                      {t.front}
+                      {fingerprint}
                     </span>
-                    {verified && (
-                      <span
-                        aria-label="Verified identity"
-                        title="Verified identity"
-                        style={{ color: 'var(--bw-wcard-ok, #2ecc71)' }}
-                      >
-                        <Check size={13} strokeWidth={3} />
-                      </span>
-                    )}
                   </>
-                ) : (
-                  <button
-                    type="button"
-                    className="bw-wcard-getname"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setHandleOpen(true);
-                    }}
-                  >
-                    Get your $name
-                  </button>
                 )}
               </div>
               <div className="bw-wcard-tr">
-                {/* Scan to pay (owner, 9 Oct 2026): 44px target, gold-ring icon like the top bar. */}
+                {/* Scan to pay (owner, 9 Oct 2026): 44px target, gold ring. Owner, 27 Oct 2026: easier to spot,
+                    especially for older eyes, so a bigger icon and a "Scan" word, still gold rather than white. */}
                 <button
                   type="button"
                   aria-label="Scan to pay"
@@ -564,22 +573,51 @@ const WalletCardInner = ({
                   }}
                 >
                   <span>
-                    <ScanLine size={16} />
+                    <ScanLine size={18} strokeWidth={2.25} />
+                    Scan
                   </span>
                 </button>
               </div>
             </div>
-            {fingerprint && (
-              <div className="bw-wcard-idline">
-                {/* Fingerprint only: not selectable, not copyable (the full key is on the back). */}
-                <span
-                  className="bw-wcard-idtext bw-wcard-fingerprint"
-                  {...idLinePress}
-                  aria-label={`Identity key fingerprint ${fingerprint}. Long-press for the identity map`}
+          </div>
+          {/* Its own row (owner, 9 Nov 2026): the full paymail fits, with even space above and below. */}
+          <div className="bw-wcard-idline">
+            {t.tag ? (
+              <>
+                {/* Copy sits LEFT of the paymail (owner rule); the front shows the FULL bWalletX paymail
+                        (owner, 13 Oct 2026) so it never reads as a universal BSV handle. */}
+                <button
+                  type="button"
+                  onClick={copy(t.copy)}
+                  aria-label={`Copy ${t.copy}`}
+                  className="bw-wcard-icon bw-wcard-copyicon"
                 >
-                  {fingerprint}
+                  <Copy size={14} color="var(--bw-wcard-muted, #98A2B3)" />
+                </button>
+                <span className={`bw-wcard-handle${t.front.includes('@') ? ' is-paymail' : ''}`} title={t.front}>
+                  {t.front}
                 </span>
-              </div>
+                {verified && (
+                  <span
+                    aria-label="Verified identity"
+                    title="Verified identity"
+                    style={{ color: 'var(--bw-wcard-ok, #2ecc71)' }}
+                  >
+                    <Check size={13} strokeWidth={3} />
+                  </span>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                className="bw-wcard-getname"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setHandleOpen(true);
+                }}
+              >
+                Get your $name
+              </button>
             )}
           </div>
           <div className="bw-wcard-centre">
@@ -598,37 +636,41 @@ const WalletCardInner = ({
                 <span
                   key={`flash-${count.flashKey}`}
                   className={`bw-wcard-usd${unit === 'bsv' ? ' is-bsv' : ''}${count.dir && count.flashKey ? ` bw-live-flash-${count.dir}` : ''}`}
-                  title={syncing ? 'Syncing…' : 'Balance'}
+                  title={syncing ? 'Syncing…' : rateLine(rate, exchangeRateAgeMs()) || 'Balance'}
                   style={(() => {
                     // Same size as the $ balance; long amounts shrink to stay on one line.
-                    const len = (unit === 'usd' ? formatUSD(animUsd) : cardBsv(animSats)).length;
+                    const len = (unit === 'usd' ? formatUSD(animUsd) : cardBsv(animSats, MAIN_CARD_UNIT)).length;
                     return len > 11
                       ? { fontSize: `clamp(18px, ${Math.min(10, 120 / len).toFixed(2)}vw, 42px)` }
                       : undefined;
                   })()}
                 >
-                  {unit === 'usd' ? formatUSD(animUsd) : cardBsv(animSats)}
+                  {unit === 'usd' ? formatUSD(animUsd) : cardBsv(animSats, MAIN_CARD_UNIT)}
                   {syncing && (
                     <Loader2 size={16} className="animate-spin bw-wcard-sync" color="var(--bw-wcard-muted, #8e8e89)" />
                   )}
                   {onRefresh && !syncing && (
                     <button
                       type="button"
-                      aria-label="Refresh balance"
-                      title="Refresh balance"
+                      aria-label={upToDate ? 'Balance is up to date' : 'Refresh balance'}
+                      title={upToDate ? 'Up to date' : 'Refresh balance'}
                       disabled={refreshing}
                       onClick={(e) => {
                         e.stopPropagation();
                         onRefresh(true);
                       }}
-                      className="bw-wcard-sync bg-transparent border-0 p-1 cursor-pointer"
+                      className={`bw-wcard-sync bg-transparent border-0 p-1 cursor-pointer${upToDate ? ' is-uptodate' : ''}`}
                       style={{ color: 'var(--bw-wcard-muted, #8e8e89)', lineHeight: 0 }}
                     >
-                      <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
+                      <RefreshGlyph refreshing={refreshing} done={upToDate} />
                     </button>
                   )}
                 </span>
-                <span className="bw-wcard-sats">{unit === 'usd' ? cardSats(animSats) : formatUSD(animUsd)}</span>
+                <span className={`bw-wcard-sats${upToDate ? ' is-uptodate' : ''}`}>
+                  {upToDate ? 'Up to date' : unit === 'usd' ? cardSats(animSats) : formatUSD(animUsd)}
+                </span>
+                <PendingLine sats={sats} pending={incoming} unit={unit} rate={rate} hidden={balanceHidden} />
+                <UpToDateAnnouncer done={upToDate} label="Balance is up to date" />
                 <LiveTicker hidden={balanceHidden} />
               </>
             )}
@@ -636,6 +678,11 @@ const WalletCardInner = ({
               <span className="bw-wcard-sighint">
                 <PenLine size={11} aria-hidden="true" />
                 Flip the card to add your signature
+              </span>
+            )}
+            {stale && !failed && (
+              <span className="bw-wcard-stale" role="status">
+                {stale}
               </span>
             )}
             {failed && (
@@ -673,13 +720,13 @@ const WalletCardInner = ({
                         <Copy size={14} color="var(--bw-wcard-muted, #98A2B3)" aria-hidden="true" />
                       </button>
                       <span className="bw-wcard-addr" aria-label="Your BSV address">
-                        {receiveAddress}
+                        {`${receiveAddress.slice(0, 12)}…${receiveAddress.slice(-10)}`}
                       </span>
                     </div>
                   )}
                 </div>
                 {/* $/BSV switch: same row as the address, right (owner, 9 Oct 2026). */}
-                <CardUnitSwitch fx={fx} />
+                <CardUnitSwitch fx={fx} bsvLabel={MAIN_CARD_UNIT} />
               </div>
               {since && (
                 <div className="bw-wcard-since">
@@ -832,6 +879,22 @@ const WalletCardInner = ({
           </button>
         </div>
       </div>
+      {/* Under the card, one small line each when it applies: held by an unsent payment, arriving from the other device,
+          last sync with the other devices (services/balanceTruth.ts, plan fix 5, 13 Nov 2026). */}
+      {/* Not gated on `known`: while a restored wallet moves to this device the balance can't load, and the backup's total shows here. */}
+      <BalanceTruthLines
+        fmt={(n) => (unit === 'usd' && rate > 0 ? formatUSD((n * rate) / 100_000_000) : cardSats(n))}
+        hidden={balanceHidden}
+        refreshKey={sats}
+      />
+      {/* Payments this device holds and never sends by itself (restored from a backup): Send now or Cancel. */}
+      {known && (
+        <HeldPayments
+          fmt={(n) => (unit === 'usd' && rate > 0 ? formatUSD((n * rate) / 100_000_000) : cardSats(n))}
+          hidden={balanceHidden}
+          refreshKey={sats}
+        />
+      )}
       {/* History moved to the wallet's top row (wallet/BuyBsv.tsx BsvPriceBar, owner round 6). */}
       {handleOpen && <HandleFlow onClose={() => setHandleOpen(false)} />}
       {adjusting && (
@@ -850,7 +913,7 @@ const WalletCardInner = ({
                     look={look}
                     isDefault={!savedLook && !cardImage && !design}
                     handle={t.tag || cardPaymail(names.paymail)}
-                    balance={unit === 'usd' ? formatUSD(animUsd) : cardBsv(animSats)}
+                    balance={unit === 'usd' ? formatUSD(animUsd) : cardBsv(animSats, MAIN_CARD_UNIT)}
                     sub={unit === 'usd' ? cardSats(animSats) : formatUSD(animUsd)}
                     onChange={setLook}
                     onReset={() => {
@@ -928,11 +991,15 @@ class WalletCardBoundary extends Component<
   }
 }
 
-const RealWalletCard = (p: WalletCardProps) => (
-  <WalletCardBoundary usd={p.usd} sats={p.sats} onRetry={p.onRetry}>
-    <WalletCardInner {...p} />
-  </WalletCardBoundary>
-);
+const RealWalletCard = (p: WalletCardProps) => {
+  // The connected game's room shows a short balance card (chat/SiteRoomViews.tsx) from this.
+  useEffect(() => publishBalance('bsv', p.sats, 'sats'), [p.sats]);
+  return (
+    <WalletCardBoundary usd={p.usd} sats={p.sats} onRetry={p.onRetry}>
+      <WalletCardInner {...p} />
+    </WalletCardBoundary>
+  );
+};
 
 // Balance cards (bWalletX only, never in store builds): the real card becomes the first slide of a multi-balance carousel.
 export const WalletCard = (p: WalletCardProps) =>

@@ -1,20 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useBackClose } from '../backStack';
 import { createPortal } from 'react-dom';
 import { listOrdinals } from '@1sat/actions';
 import { mintMedia } from './mintMedia';
+import { MAX_PRIVATE_BYTES, mintPrivateMedia, privateMediaBytes } from '../private/privateMint';
+import { mediaKindFor, mintIsPrivate } from '../private/records';
+import { PrivacyChoice } from '../private/PrivacyChoice';
+import {
+  locationVerdict,
+  privateMintLocationNote,
+  publicMintBlockedMessage,
+  type LocationVerdict,
+} from '../private/location';
 import {
   AppWindow,
   BookOpen,
+  Bot,
+  ChevronLeft,
   Box,
   Clapperboard,
   Coins,
   ExternalLink,
   FileSignature,
   FileText,
+  Gift,
+  Megaphone,
   Globe,
   Image as ImageIcon,
   LineChart,
+  Link as LinkIcon,
   Music,
   Sparkles,
   Ticket,
@@ -22,14 +36,29 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { setAgentDraft } from '../agent/handoff';
-import { isBWalletX } from '../storeBuild';
+import { openAgentCreate } from '../agents/agentCreate';
+import { BottomMenuContext } from '../../contexts/BottomMenuContext';
+import { routeFor } from '../tabs/tabs';
+import {
+  DOMAIN_MINT_ENABLED,
+  FUNGIBLE_MINT_ENABLED,
+  GREETING_CARDS_ENABLED,
+  isBWalletX,
+  MARKET_ENABLED,
+  STORE_BUILD,
+} from '../storeBuild';
 import { SendConfirmation } from '../../components/SendConfirmation';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { getOutputName } from '../../utils/format';
 import { TicketMint } from '../tickets/TicketMint';
 import { TokenMint } from '../tokens/TokenMint';
+import { DomainMint } from '../domains/DomainMint';
 import { mintChoicesFor } from '../storeBuild';
+
+/** Greeting cards (bWalletX only): lazy chunks, absent from a store build. */
+const CardMaker = GREETING_CARDS_ENABLED ? lazy(() => import('../cards/CardMaker')) : null;
+const CardSend = GREETING_CARDS_ENABLED ? lazy(() => import('../cards/CardSend')) : null;
 
 /** Store build: media (NFT) only (storeBuild.ts). */
 const CHOICES = new Set(mintChoicesFor());
@@ -66,6 +95,12 @@ import {
   validateKindFields,
   type MintKind,
 } from './mintKinds';
+import { chooserTitle, MintChooser, type ChooserView } from './MintChooser';
+import type { MintAction } from './mintCatalog';
+
+/** Upload your archive › one file from a data download: anything the private mint keeps (§9 kinds). */
+const UPLOAD_ACCEPT =
+  'image/*,video/*,audio/*,application/pdf,application/epub+zip,text/plain,text/markdown,.txt,.md,.pdf,.epub';
 
 /** Cover / poster picture: a small JPEG so the companion inscription stays cheap. */
 const POSTER_EDGE = 512;
@@ -103,7 +138,7 @@ const GOLD = 'var(--bw-accent-hi)';
 const PANEL = '#17191E';
 const BORDER = '#3a2f0c';
 
-type Step = 'choose' | 'ticket' | 'token' | 'media' | 'done';
+type Step = 'choose' | 'ticket' | 'token' | 'domain' | 'media' | 'done' | 'card' | 'picture' | 'ad';
 /** `type` is the content type to inscribe (3D: from magic bytes, not the browser's guess). */
 type Picked = { file: File; url: string; type: string };
 
@@ -127,7 +162,7 @@ export const MintButton = ({ exchangeRate = 0 }: { exchangeRate?: number }) => {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="order-3 flex flex-1 items-center justify-center gap-2 py-3 font-semibold text-sm outline-none cursor-pointer bw-pill bw-pill-gold"
+        className="bw-act-mint order-3 flex flex-1 items-center justify-center gap-2 py-3 font-semibold text-sm outline-none cursor-pointer bw-pill bw-pill-gold"
       >
         <Sparkles size={16} strokeWidth={2.5} />
         Mint
@@ -146,10 +181,13 @@ export const MintSheet = ({
   onClose,
   start,
   file,
+  domain,
 }: {
   exchangeRate: number;
   onClose: () => void;
   start?: string;
+  /** start='domain' only: the domain the deep link carried (/m/mint/domain?d=…). */
+  domain?: string;
   /** A file already chosen (bMint's drop zone): the media step opens with it picked, through the same checks. */
   file?: File | null;
 }) => {
@@ -159,6 +197,18 @@ export const MintSheet = ({
   const startTile = start ? MINT_TILES.find((t) => t.id === start && t.when() && (t.media || t.step)) : undefined;
   const [step, setStep] = useState<Step>(startTile ? (startTile.media ? 'media' : startTile.step!) : 'choose');
   const navigate = useNavigate();
+  const selectTab = useContext(BottomMenuContext)?.handleSelect;
+  // An agent account: close this sheet, then Settings › Add account with the Agent switch on.
+  const openElsewhere = () => {
+    onClose();
+    openAgentCreate(selectTab, navigate, routeFor('settings'));
+  };
+  // The bMint hub links /m/bmint/mint/agent-account: hand straight over.
+  useEffect(() => {
+    if (start && MINT_TILES.some((t) => t.id === start && t.when() && t.opens)) openElsewhere();
+    // Once, on open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // What the media step accepts and calls itself, set by the tile that opened it.
   const [media, setMedia] = useState<{ accept: string; label: string }>(
     startTile?.media ?? {
@@ -168,6 +218,11 @@ export const MintSheet = ({
   );
   const [picked, setPicked] = useState<Picked | null>(null);
   const [kindSel, setKindSel] = useState<MintKind | null>(startTile?.kind ?? null);
+  // Where the chooser is (home › a tile's card › an app…); kept while a flow runs, so its Back returns to the card.
+  const [views, setViews] = useState<ChooserView[]>([{ k: 'home' }]);
+  const view = views[views.length - 1];
+  const pushView = (v: ChooserView) => setViews((vs) => [...vs, v]);
+  const popView = () => setViews((vs) => (vs.length > 1 ? vs.slice(0, -1) : vs));
   const [artist, setArtist] = useState('');
   const [album, setAlbum] = useState('');
   const [track, setTrack] = useState('');
@@ -186,12 +241,34 @@ export const MintSheet = ({
   const [existingId, setExistingId] = useState('');
   const [collections, setCollections] = useState<{ id: string; name: string }[]>([]);
   const [formError, setFormError] = useState('');
+  // Private by default (owner, 25 Oct 2026): encrypted to this wallet; "Make public now" per mint.
+  const [makePublic, setMakePublic] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [txid, setTxid] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  // Set when a greeting card was handed to this mint ("Who's it for?" as a $name, or ''): Done offers Send it.
+  const [cardTo, setCardTo] = useState<string | null>(null);
 
   useEffect(() => () => void (picked && URL.revokeObjectURL(picked.url)), [picked]);
+
+  // Location metadata in the picked file (P0, CEO ruling 5 Nov 2026): a public mint is refused, a private one gets a
+  // note. null = not checked yet (or no file).
+  const [location, setLocation] = useState<LocationVerdict | null>(null);
+  useEffect(() => {
+    setLocation(null);
+    if (!picked) return;
+    // Photos, videos and audio carry location metadata; documents, pages and 3D models are not checked.
+    if (!/^(image|video|audio)\//i.test(picked.type)) return setLocation('none');
+    let live = true;
+    picked.file
+      .arrayBuffer()
+      .then((buf) => live && setLocation(locationVerdict(new Uint8Array(buf), picked.type)))
+      .catch(() => live && setLocation('unknown'));
+    return () => {
+      live = false;
+    };
+  }, [picked]);
 
   // The wallet's own collections (parents it holds), for "Add to existing collection".
   useEffect(() => {
@@ -216,13 +293,19 @@ export const MintSheet = ({
   }, [collKind, newColl, existingId, collections]);
 
   const satsPerKb = chromeStorageService.getCustomFeeRate();
-  const maxBytes = maxBytesFor(kindSel);
-  const editionCount = collection.kind === 'none' ? Math.max(1, Math.floor(Number(editions)) || 1) : 1;
+  const privKind = picked ? mediaKindFor(picked.type, kindSel) : mediaKindFor('', kindSel);
+  const isPrivate = mintIsPrivate(makePublic, picked ? picked.type : null, kindSel);
+  const maxBytes = isPrivate ? Math.min(MAX_PRIVATE_BYTES, maxBytesFor(kindSel)) : maxBytesFor(kindSel);
+  const editionCount = !isPrivate && collection.kind === 'none' ? Math.max(1, Math.floor(Number(editions)) || 1) : 1;
   const plan = planEditions(editionCount, picked?.file.size ?? 0);
-  const usePoster = !!poster && collection.kind === 'none';
-  const txBytes = picked ? mintTxBytes(picked.file.size, plan, usePoster ? poster!.file.size : 0) : 0;
+  const usePoster = !isPrivate && !!poster && collection.kind === 'none';
+  const txBytes = picked
+    ? isPrivate
+      ? privateMediaBytes(picked.file.size)
+      : mintTxBytes(picked.file.size, plan, usePoster ? poster!.file.size : 0)
+    : 0;
   const cost = picked
-    ? estimateCost(txBytes, satsPerKb, exchangeRate, { newCollection: collection.kind === 'new' })
+    ? estimateCost(txBytes, satsPerKb, exchangeRate, { newCollection: !isPrivate && collection.kind === 'new' })
     : null;
   const kindFields = {
     artist,
@@ -236,6 +319,45 @@ export const MintSheet = ({
       if (old) URL.revokeObjectURL(old.url);
       return f ? { file: f, url: URL.createObjectURL(f) } : null;
     });
+  };
+
+  const openTile = (t: MintTile) => {
+    if (t.media) {
+      setMedia(t.media);
+      setKindSel(t.kind ?? null);
+      setStep('media');
+    } else if (t.step) setStep(t.step);
+    else if (t.opens) openElsewhere();
+    else if (t.agent) {
+      setAgentDraft(t.agent);
+      onClose();
+      navigate('/m/ask-b');
+    }
+  };
+  const hasFlow = (id: string) => MINT_TILES.some((t) => t.id === id && t.when());
+  // A card's brand chip opens that service's site as a bApp (bWalletX only: a store build has no outbound links, and
+  // Rollup drops this and the lazy import).
+  const openSite = !STORE_BUILD
+    ? (name: string, url: string) => {
+        onClose();
+        void import('../bappFrame/bappFrame').then((m) => m.openBapp(name, url));
+      }
+    : undefined;
+  // The chooser's cards (mintCatalog.ts) start real flows through here.
+  const run = (a: MintAction) => {
+    if ('flow' in a) {
+      const t = MINT_TILES.find((x) => x.id === a.flow && x.when());
+      if (t) openTile(t);
+    } else if ('go' in a) {
+      onClose();
+      navigate(a.go);
+    } else if ('site' in a) {
+      openSite?.(a.name, `https://${a.site}`);
+    } else if ('upload' in a) {
+      setMedia({ accept: UPLOAD_ACCEPT, label: 'a photo, video, chat or document' });
+      setKindSel(null);
+      setStep('media');
+    }
   };
 
   const pick = async (file: File | undefined) => {
@@ -285,6 +407,17 @@ export const MintSheet = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on open
   }, []);
 
+  // Greeting card → the Picture mint, with the card picked and its title filled in.
+  const mintCard = async (f: File, cardTitle: string, to: string) => {
+    setKindSel('picture');
+    setMedia({ accept: 'image/*', label: 'an image' });
+    setStep('media');
+    setCardTo(to);
+    await pick(f);
+    setTitle(cardTitle);
+    titleTouched.current = true;
+  };
+
   const takeFrame = async () => {
     const el = videoRef.current;
     if (!el) return;
@@ -322,9 +455,16 @@ export const MintSheet = ({
     if (!picked) return setFormError('Pick a file to mint.');
     const size = checkSize(picked.file.size, maxBytes);
     if (!size.ok) return setFormError(size.message);
-    if (collKind === 'existing' && collection.kind !== 'existing') return setFormError('Choose a collection.');
-    const err =
-      validateForm({ title, description, collection }) ?? (kindSel ? validateKindFields(kindSel, kindFields) : null);
+    if (!isPrivate && collKind === 'existing' && collection.kind !== 'existing')
+      return setFormError('Choose a collection.');
+    if (!(isPrivate && privKind)) {
+      if (location === null) return setFormError('Checking this file for location data… try again in a moment.');
+      if (location !== 'none') return setFormError(publicMintBlockedMessage(picked.type, location));
+    }
+    const err = isPrivate
+      ? validateForm({ title, description, collection: { kind: 'none' } })
+      : (validateForm({ title, description, collection }) ??
+        (kindSel ? validateKindFields(kindSel, kindFields) : null));
     setFormError(err ?? '');
     if (!err) setConfirming(true);
   };
@@ -336,8 +476,28 @@ export const MintSheet = ({
       setConfirming(false);
       return setFormError(BLOCKED_MESSAGE);
     }
+    // A public mint never publishes location metadata (re-checked here: the file may have changed since review).
+    if (!(isPrivate && privKind) && location !== 'none') {
+      setConfirming(false);
+      return setFormError(publicMintBlockedMessage(picked.type, location ?? 'unknown'));
+    }
     setBusy(true);
     try {
+      if (isPrivate && privKind) {
+        // Encrypted on this device with the wallet's own keys; only ciphertext goes on chain.
+        const res = await mintPrivateMedia(apiContext, {
+          file: Array.from(new Uint8Array(await picked.file.arrayBuffer())),
+          mime: picked.type,
+          name: picked.file.name,
+          kind: privKind,
+          feeSats: cost.feeSats,
+        });
+        setTxid(res.txid);
+        setConfirming(false);
+        setStep('done');
+        notifyMinted();
+        return;
+      }
       const none = collection.kind === 'none';
       const posterVout = usePoster ? plan.outputs : undefined;
       const res = await mintMedia(apiContext, {
@@ -384,27 +544,50 @@ export const MintSheet = ({
 
   return (
     // z above the bottom tab bar (BottomMenu z-[100]) so the sheet's lower options aren't hidden.
-    <div className="fixed inset-0 z-[150] flex items-end justify-center" style={{ background: 'rgba(0,0,0,0.6)' }}>
+    // One fixed size for every step (owner's prototype, 1 Nov 2026): a bottom sheet on a phone, a centred card
+    // (680 wide, up to 860 tall) from 640px; the header stays put and the step scrolls inside.
+    <div
+      className="fixed inset-0 z-[150] flex items-end justify-center sm:items-center sm:p-4"
+      // The web wallet's beta banner (--web-banner-height, web.css) keeps its strip at the top.
+      style={{ background: 'rgba(0,0,0,0.6)', paddingTop: 'var(--web-banner-height, 0px)' }}
+    >
       <div
-        className="w-full max-w-md rounded-t-2xl p-4 overflow-y-auto"
-        style={{
-          background: PANEL,
-          color: '#fff',
-          maxHeight: 'calc(100dvh - env(safe-area-inset-top) - 24px)',
-          paddingBottom: 'calc(16px + env(safe-area-inset-bottom))',
-        }}
+        className="flex h-[calc(100dvh_-_env(safe-area-inset-top)_-_var(--web-banner-height,0px)_-_24px)] w-full max-w-md flex-col overflow-hidden rounded-t-[22px] border sm:h-[min(860px,calc(100dvh_-_var(--web-banner-height,0px)_-_32px))] sm:max-w-[680px] sm:rounded-[22px]"
+        style={{ background: '#101216', color: '#fff', borderColor: '#262a32' }}
       >
-        <div className="flex items-center justify-between mb-3">
-          <span className="font-bold text-lg" style={{ color: GOLD }}>
-            {step === 'ticket'
-              ? 'Mint tickets'
-              : step === 'token'
-                ? 'Mint a token'
-                : step === 'choose'
-                  ? 'Mint'
-                  : step === 'done'
-                    ? 'Minted'
-                    : 'Mint'}
+        <div className="flex flex-none items-center gap-2 border-b px-4 py-3" style={{ borderColor: '#262a32' }}>
+          {/* The file mint has no Back of its own: this one returns to the card that opened it. */}
+          {((step === 'choose' && views.length > 1) || (step === 'media' && !busy)) && (
+            <button
+              type="button"
+              onClick={() => (step === 'media' ? setStep('choose') : popView())}
+              className="-ml-1 grid h-8 w-8 place-items-center rounded-lg border-0 bg-transparent cursor-pointer"
+              aria-label="Back"
+            >
+              <ChevronLeft size={20} color="#aaa" />
+            </button>
+          )}
+          <span
+            className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap text-[17px] font-bold"
+            style={{ color: GOLD }}
+          >
+            {step === 'choose'
+              ? chooserTitle(view)
+              : FUNGIBLE_MINT_ENABLED && step === 'ticket'
+                ? 'Mint tickets'
+                : FUNGIBLE_MINT_ENABLED && step === 'token'
+                  ? 'Mint a token'
+                  : DOMAIN_MINT_ENABLED && step === 'domain'
+                    ? 'Tokenise a domain'
+                    : step === 'card'
+                      ? 'Greeting card'
+                      : step === 'picture' && GREETING_CARDS_ENABLED
+                        ? 'AI picture'
+                        : step === 'ad' && GREETING_CARDS_ENABLED
+                          ? 'Order a bAd'
+                          : step === 'done'
+                            ? 'Minted'
+                            : 'Mint'}
           </span>
           <button type="button" onClick={onClose} className="bg-transparent border-0 cursor-pointer" aria-label="Close">
             <X size={20} color="#aaa" />
@@ -412,364 +595,419 @@ export const MintSheet = ({
         </div>
 
         {step === 'choose' && (
-          <div className="flex flex-col gap-2">
-            <p className="text-xs m-0 mb-1" style={{ color: '#999' }}>
-              What do you want to make? Everything you mint is yours on chain: sell it, send it, or let people collect
-              it.
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              {MINT_TILES.filter((t) => t.when()).map((t) => (
-                <Tile
-                  key={t.id}
-                  icon={t.icon}
-                  title={t.title}
-                  sub={t.sub}
-                  onClick={() => {
-                    if (t.media) {
-                      setMedia(t.media);
-                      setKindSel(t.kind ?? null);
-                      setStep('media');
-                    } else if (t.step) setStep(t.step);
-                    else if (t.agent) {
-                      setAgentDraft(t.agent);
-                      onClose();
-                      navigate('/m/ask-b');
-                    }
-                  }}
+          <MintChooser view={view} push={pushView} back={popView} run={run} hasFlow={hasFlow} openSite={openSite} />
+        )}
+
+        {step !== 'choose' && (
+          <div
+            className="min-h-0 flex-1 overflow-y-auto px-4 pt-3"
+            style={{ paddingBottom: 'calc(16px + env(safe-area-inset-bottom))' }}
+          >
+            {step === 'card' && CardMaker && (
+              <Suspense fallback={null}>
+                <CardMaker onBack={() => setStep('choose')} onMint={(f, t, to) => void mintCard(f, t, to)} />
+              </Suspense>
+            )}
+            {step === 'picture' && CardMaker && (
+              <Suspense fallback={null}>
+                <CardMaker
+                  initialKind="image"
+                  onBack={() => setStep('choose')}
+                  onMint={(f, t, to) => void mintCard(f, t, to)}
                 />
-              ))}
-            </div>
-          </div>
-        )}
-
-        {step === 'ticket' && CHOICES.has('ticket') && (
-          <TicketMint exchangeRate={exchangeRate} onBack={() => setStep('choose')} onClose={onClose} />
-        )}
-
-        {step === 'token' && CHOICES.has('token') && (
-          <TokenMint exchangeRate={exchangeRate} onBack={() => setStep('choose')} onClose={onClose} />
-        )}
-
-        {step === 'media' && (
-          <div className="flex flex-col gap-3 text-sm">
-            {kindSel && (
-              <div
-                className="grid grid-cols-4 gap-1 rounded-xl p-1 border"
-                style={{ borderColor: BORDER }}
-                role="tablist"
-              >
-                {MINT_KINDS.map((k) => (
-                  <button
-                    key={k.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={kindSel === k.id}
-                    onClick={() => {
-                      if (k.id === kindSel) return;
-                      setKindSel(k.id);
-                      setMedia({ accept: k.accept, label: k.hint });
-                      setPicked(null);
-                      setPosterFile(null);
-                      setFileError('');
-                    }}
-                    className="rounded-lg py-2 text-xs font-bold border-0 cursor-pointer"
-                    style={
-                      kindSel === k.id
-                        ? { background: GOLD, color: '#1a1400' }
-                        : { background: 'transparent', color: '#ccc' }
-                    }
-                  >
-                    {k.label}
-                  </button>
-                ))}
-              </div>
+              </Suspense>
             )}
-            <input
-              ref={inputRef}
-              type="file"
-              accept={media.accept}
-              className="hidden"
-              onChange={(e) => void pick(e.target.files?.[0])}
-            />
-            <button
-              type="button"
-              onClick={() => inputRef.current?.click()}
-              className="rounded-xl border border-dashed py-4 cursor-pointer bg-transparent"
-              style={{ borderColor: GOLD, color: GOLD }}
-            >
-              {picked ? 'Choose a different file' : `Choose ${media.label}`}
-            </button>
-            <p className="text-xs" style={{ color: '#999' }}>
-              Don't mint anything you don't own or that's illegal — inscriptions are permanent.
-            </p>
-            {picked && (
-              <div className="rounded-xl overflow-hidden border" style={{ borderColor: BORDER }}>
-                {kind === 'image' && (
-                  <img src={picked.url} alt="" className="w-full max-h-64 object-contain bg-black" />
-                )}
-                {kind === 'video' && (
-                  <video ref={videoRef} src={picked.url} controls playsInline className="w-full max-h-64 bg-black" />
-                )}
-                {kind === 'model' && (
-                  <div className="flex items-center gap-2 px-3 py-4 text-sm" style={{ color: '#ddd' }}>
-                    {poster ? (
-                      <img src={poster.url} alt="" className="w-16 h-16 object-contain rounded-lg bg-black" />
-                    ) : (
-                      <Box size={20} color={GOLD} />
-                    )}{' '}
-                    {picked.file.name}
-                  </div>
-                )}
-                {kind === 'audio' && <audio src={picked.url} controls className="w-full" />}
-                {(kind === 'application' || kind === 'text') && (
-                  <div className="flex items-center gap-2 px-3 py-4 text-sm" style={{ color: '#ddd' }}>
-                    <FileText size={20} color={GOLD} /> {picked.file.name}
-                  </div>
-                )}
-                <div className="px-3 py-2 text-xs" style={{ color: '#bbb' }}>
-                  {picked.type} · {formatBytes(picked.file.size)}
-                  {kind === 'image' && picked.file.size > DOWNSCALE_SUGGEST_BYTES && (
-                    <button
-                      type="button"
-                      onClick={shrink}
-                      className="ml-2 bg-transparent border-0 cursor-pointer underline"
-                      style={{ color: GOLD }}
-                    >
-                      Shrink photo (cheaper)
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-            {fileError && <p style={{ color: '#ff6b6b' }}>{fileError}</p>}
-            {picked && slowLandWarning(txBytes) && (
-              <p className="text-xs m-0" style={{ color: '#FFB020' }}>
-                {slowLandWarning(txBytes)}
-              </p>
+            {step === 'ad' && CardMaker && (
+              <Suspense fallback={null}>
+                <CardMaker
+                  initialKind="ad"
+                  onBack={() => setStep('choose')}
+                  onMint={(f, t, to) => void mintCard(f, t, to)}
+                />
+              </Suspense>
             )}
 
-            {picked && (kindSel === 'music' || kindSel === 'video') && (
-              <div className="flex items-center gap-2">
-                {poster ? (
-                  <img src={poster.url} alt="Cover" className="w-14 h-14 object-cover rounded-lg" />
-                ) : (
+            {FUNGIBLE_MINT_ENABLED && step === 'ticket' && CHOICES.has('ticket') && (
+              <TicketMint exchangeRate={exchangeRate} onBack={() => setStep('choose')} onClose={onClose} />
+            )}
+
+            {FUNGIBLE_MINT_ENABLED && step === 'token' && CHOICES.has('token') && (
+              <TokenMint exchangeRate={exchangeRate} onBack={() => setStep('choose')} onClose={onClose} />
+            )}
+
+            {DOMAIN_MINT_ENABLED && step === 'domain' && CHOICES.has('token') && (
+              <DomainMint
+                exchangeRate={exchangeRate}
+                onBack={() => setStep('choose')}
+                onClose={onClose}
+                initialDomain={domain}
+              />
+            )}
+
+            {step === 'media' && (
+              <div className="flex flex-col gap-3 text-sm">
+                {kindSel && (
                   <div
-                    className="w-14 h-14 rounded-lg flex items-center justify-center"
-                    style={{ background: 'radial-gradient(circle at 30% 20%, #4a3806 0%, #1a1405 60%, #0b0c0f 100%)' }}
+                    className="grid grid-cols-4 gap-1 rounded-xl p-1 border"
+                    style={{ borderColor: BORDER }}
+                    role="tablist"
                   >
-                    {kindSel === 'music' ? <Music size={20} color={GOLD} /> : <Clapperboard size={20} color={GOLD} />}
+                    {MINT_KINDS.map((k) => (
+                      <button
+                        key={k.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={kindSel === k.id}
+                        onClick={() => {
+                          if (k.id === kindSel) return;
+                          setKindSel(k.id);
+                          setMedia({ accept: k.accept, label: k.hint });
+                          setPicked(null);
+                          setPosterFile(null);
+                          setFileError('');
+                        }}
+                        className="rounded-lg py-2 text-xs font-bold border-0 cursor-pointer"
+                        style={
+                          kindSel === k.id
+                            ? { background: GOLD, color: '#1a1400' }
+                            : { background: 'transparent', color: '#ccc' }
+                        }
+                      >
+                        {k.label}
+                      </button>
+                    ))}
                   </div>
                 )}
-                {kindSel === 'music' ? (
-                  <>
-                    <input
-                      ref={coverRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => void pickCover(e.target.files?.[0])}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => coverRef.current?.click()}
-                      className="bg-transparent border rounded-xl px-3 py-2 cursor-pointer text-xs"
-                      style={{ borderColor: BORDER, color: GOLD }}
-                    >
-                      {poster ? 'Change cover art' : 'Add cover art (or keep gold)'}
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void takeFrame()}
-                    className="bg-transparent border rounded-xl px-3 py-2 cursor-pointer text-xs"
-                    style={{ borderColor: BORDER, color: GOLD }}
-                  >
-                    Use the current frame as the cover
-                  </button>
+                <PrivacyChoice
+                  isPublic={makePublic}
+                  onChange={setMakePublic}
+                  available={!picked || privKind !== null}
+                />
+                <input
+                  ref={inputRef}
+                  type="file"
+                  accept={media.accept}
+                  className="hidden"
+                  onChange={(e) => void pick(e.target.files?.[0])}
+                />
+                <button
+                  type="button"
+                  onClick={() => inputRef.current?.click()}
+                  className="rounded-xl border border-dashed py-4 cursor-pointer bg-transparent"
+                  style={{ borderColor: GOLD, color: GOLD }}
+                >
+                  {picked ? 'Choose a different file' : `Choose ${media.label}`}
+                </button>
+                <p className="text-xs" style={{ color: '#999' }}>
+                  {isPrivate
+                    ? 'Only you can see it: it is encrypted on this device before it goes on chain. You can reveal it later.'
+                    : "Public: anyone can see it on chain, for good. Don't mint anything you don't own or that's illegal."}
+                </p>
+                {picked && location && location !== 'none' && (
+                  <p className="text-xs m-0" role="status" style={{ color: '#FFB020' }}>
+                    {isPrivate && privKind
+                      ? privateMintLocationNote(picked.type, location)
+                      : publicMintBlockedMessage(picked.type, location)}
+                  </p>
                 )}
-                {poster && (
-                  <button
-                    type="button"
-                    onClick={() => setPosterFile(null)}
-                    className="bg-transparent border-0 cursor-pointer text-xs underline"
-                    style={{ color: '#999' }}
-                  >
-                    Remove
-                  </button>
+                {picked && (
+                  <div className="rounded-xl overflow-hidden border" style={{ borderColor: BORDER }}>
+                    {kind === 'image' && (
+                      <img src={picked.url} alt="" className="w-full max-h-64 object-contain bg-black" />
+                    )}
+                    {kind === 'video' && (
+                      <video
+                        ref={videoRef}
+                        src={picked.url}
+                        controls
+                        playsInline
+                        className="w-full max-h-64 bg-black"
+                      />
+                    )}
+                    {kind === 'model' && (
+                      <div className="flex items-center gap-2 px-3 py-4 text-sm" style={{ color: '#ddd' }}>
+                        {poster ? (
+                          <img src={poster.url} alt="" className="w-16 h-16 object-contain rounded-lg bg-black" />
+                        ) : (
+                          <Box size={20} color={GOLD} />
+                        )}{' '}
+                        {picked.file.name}
+                      </div>
+                    )}
+                    {kind === 'audio' && <audio src={picked.url} controls className="w-full" />}
+                    {(kind === 'application' || kind === 'text') && (
+                      <div className="flex items-center gap-2 px-3 py-4 text-sm" style={{ color: '#ddd' }}>
+                        <FileText size={20} color={GOLD} /> {picked.file.name}
+                      </div>
+                    )}
+                    <div className="px-3 py-2 text-xs" style={{ color: '#bbb' }}>
+                      {picked.type} · {formatBytes(picked.file.size)}
+                      {kind === 'image' && picked.file.size > DOWNSCALE_SUGGEST_BYTES && (
+                        <button
+                          type="button"
+                          onClick={shrink}
+                          className="ml-2 bg-transparent border-0 cursor-pointer underline"
+                          style={{ color: GOLD }}
+                        >
+                          Shrink photo (cheaper)
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 )}
-              </div>
-            )}
-            {posterNote && (
-              <p className="text-xs m-0" style={{ color: '#999' }}>
-                {posterNote}
-              </p>
-            )}
+                {fileError && <p style={{ color: '#ff6b6b' }}>{fileError}</p>}
+                {picked && slowLandWarning(txBytes) && (
+                  <p className="text-xs m-0" style={{ color: '#FFB020' }}>
+                    {slowLandWarning(txBytes)}
+                  </p>
+                )}
 
-            <input
-              className={input}
-              style={inputStyle}
-              placeholder="Title (required)"
-              value={title}
-              maxLength={100}
-              onChange={(e) => setTitle(e.target.value)}
-              onFocus={(e) => {
-                // The file name is only a suggestion: select it on first focus so typing replaces it.
-                if (shouldSelectTitleOnFocus(titleTouched.current, title)) e.currentTarget.select();
-                titleTouched.current = true;
-              }}
-            />
-            {kindSel === 'music' && (
-              <>
+                {picked && !isPrivate && (kindSel === 'music' || kindSel === 'video') && (
+                  <div className="flex items-center gap-2">
+                    {poster ? (
+                      <img src={poster.url} alt="Cover" className="w-14 h-14 object-cover rounded-lg" />
+                    ) : (
+                      <div
+                        className="w-14 h-14 rounded-lg flex items-center justify-center"
+                        style={{
+                          background: 'radial-gradient(circle at 30% 20%, #4a3806 0%, #1a1405 60%, #0b0c0f 100%)',
+                        }}
+                      >
+                        {kindSel === 'music' ? (
+                          <Music size={20} color={GOLD} />
+                        ) : (
+                          <Clapperboard size={20} color={GOLD} />
+                        )}
+                      </div>
+                    )}
+                    {kindSel === 'music' ? (
+                      <>
+                        <input
+                          ref={coverRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => void pickCover(e.target.files?.[0])}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => coverRef.current?.click()}
+                          className="bg-transparent border rounded-xl px-3 py-2 cursor-pointer text-xs"
+                          style={{ borderColor: BORDER, color: GOLD }}
+                        >
+                          {poster ? 'Change cover art' : 'Add cover art (or keep gold)'}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void takeFrame()}
+                        className="bg-transparent border rounded-xl px-3 py-2 cursor-pointer text-xs"
+                        style={{ borderColor: BORDER, color: GOLD }}
+                      >
+                        Use the current frame as the cover
+                      </button>
+                    )}
+                    {poster && (
+                      <button
+                        type="button"
+                        onClick={() => setPosterFile(null)}
+                        className="bg-transparent border-0 cursor-pointer text-xs underline"
+                        style={{ color: '#999' }}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                )}
+                {posterNote && (
+                  <p className="text-xs m-0" style={{ color: '#999' }}>
+                    {posterNote}
+                  </p>
+                )}
+
                 <input
                   className={input}
                   style={inputStyle}
-                  placeholder="Artist"
-                  value={artist}
+                  placeholder="Title (required)"
+                  value={title}
                   maxLength={100}
-                  onChange={(e) => setArtist(e.target.value)}
+                  onChange={(e) => setTitle(e.target.value)}
+                  onFocus={(e) => {
+                    // The file name is only a suggestion: select it on first focus so typing replaces it.
+                    if (shouldSelectTitleOnFocus(titleTouched.current, title)) e.currentTarget.select();
+                    titleTouched.current = true;
+                  }}
                 />
-                <div className="flex gap-2">
+                {kindSel === 'music' && (
+                  <>
+                    <input
+                      className={input}
+                      style={inputStyle}
+                      placeholder="Artist"
+                      value={artist}
+                      maxLength={100}
+                      onChange={(e) => setArtist(e.target.value)}
+                    />
+                    <div className="flex gap-2">
+                      <input
+                        className={input}
+                        style={inputStyle}
+                        placeholder="Album"
+                        value={album}
+                        maxLength={100}
+                        onChange={(e) => setAlbum(e.target.value)}
+                      />
+                      <input
+                        className={input}
+                        style={{ ...inputStyle, maxWidth: 96 }}
+                        placeholder="Track #"
+                        inputMode="numeric"
+                        value={track}
+                        maxLength={3}
+                        onChange={(e) => setTrack(e.target.value.replace(/\D/g, ''))}
+                      />
+                    </div>
+                  </>
+                )}
+                {kindSel && !isPrivate && collKind === 'none' && (
+                  <div className="flex gap-2 items-center">
+                    <label className="flex items-center gap-2 text-xs flex-1" style={{ color: '#bbb' }}>
+                      Editions
+                      <input
+                        className={input}
+                        style={{ ...inputStyle, maxWidth: 88 }}
+                        inputMode="numeric"
+                        aria-label="Editions"
+                        value={editions}
+                        maxLength={4}
+                        onChange={(e) => setEditions(e.target.value.replace(/\D/g, ''))}
+                      />
+                    </label>
+                    {/* A sale price is bWalletX only: a store build mints with no price (S8). */}
+                    {MARKET_ENABLED && kindSel === 'music' && (
+                      <input
+                        className={input}
+                        style={{ ...inputStyle, maxWidth: 170 }}
+                        placeholder="Original price (sats)"
+                        inputMode="numeric"
+                        value={price}
+                        onChange={(e) => setPrice(e.target.value.replace(/\D/g, ''))}
+                      />
+                    )}
+                  </div>
+                )}
+                {kindSel && !isPrivate && editionCount > 1 && (
+                  <p className="text-xs m-0" style={{ color: '#999' }}>
+                    {plan.mode === 'inline'
+                      ? `1 of ${editionCount}: ${editionCount} copies in one transaction, each its own NFT.`
+                      : `1 of ${editionCount}: one numbered master inscription (copies of a big file would multiply the fee).`}
+                  </p>
+                )}
+                <textarea
+                  className={input}
+                  style={inputStyle}
+                  placeholder="Description"
+                  rows={3}
+                  value={description}
+                  maxLength={1000}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+                {!isPrivate && (
+                  <select
+                    className={input}
+                    style={{ ...inputStyle, background: PANEL }}
+                    value={collKind}
+                    onChange={(e) => setCollKind(e.target.value as Collection['kind'])}
+                  >
+                    <option value="none">No collection</option>
+                    <option value="new">New collection…</option>
+                    {collections.length > 0 && <option value="existing">Add to my collection…</option>}
+                  </select>
+                )}
+                {!isPrivate && collKind === 'new' && (
                   <input
                     className={input}
                     style={inputStyle}
-                    placeholder="Album"
-                    value={album}
+                    placeholder="Collection name"
+                    value={newColl}
                     maxLength={100}
-                    onChange={(e) => setAlbum(e.target.value)}
-                  />
-                  <input
-                    className={input}
-                    style={{ ...inputStyle, maxWidth: 96 }}
-                    placeholder="Track #"
-                    inputMode="numeric"
-                    value={track}
-                    maxLength={3}
-                    onChange={(e) => setTrack(e.target.value.replace(/\D/g, ''))}
-                  />
-                </div>
-              </>
-            )}
-            {kindSel && collKind === 'none' && (
-              <div className="flex gap-2 items-center">
-                <label className="flex items-center gap-2 text-xs flex-1" style={{ color: '#bbb' }}>
-                  Editions
-                  <input
-                    className={input}
-                    style={{ ...inputStyle, maxWidth: 88 }}
-                    inputMode="numeric"
-                    aria-label="Editions"
-                    value={editions}
-                    maxLength={4}
-                    onChange={(e) => setEditions(e.target.value.replace(/\D/g, ''))}
-                  />
-                </label>
-                {kindSel === 'music' && (
-                  <input
-                    className={input}
-                    style={{ ...inputStyle, maxWidth: 170 }}
-                    placeholder="Original price (sats)"
-                    inputMode="numeric"
-                    value={price}
-                    onChange={(e) => setPrice(e.target.value.replace(/\D/g, ''))}
+                    onChange={(e) => setNewColl(e.target.value)}
                   />
                 )}
+                {!isPrivate && collKind === 'existing' && (
+                  <select
+                    className={input}
+                    style={{ ...inputStyle, background: PANEL }}
+                    value={existingId}
+                    onChange={(e) => setExistingId(e.target.value)}
+                  >
+                    <option value="">Choose a collection</option>
+                    {collections.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {cost && (
+                  <p className="text-xs" style={{ color: '#bbb' }}>
+                    Estimated network fee: {money(cost.networkSats, exchangeRate)} ({fmtBsv(cost.networkSats)})
+                    {cost.txCount > 1 ? ' (2 transactions: collection + item)' : ''}
+                    {cost.feeSats > 0 && <> · bWallet mint fee (1%): {money(cost.feeSats, exchangeRate)}</>} · Total ≈{' '}
+                    {moneyWithSats(cost.totalSats, exchangeRate)}
+                  </p>
+                )}
+                {formError && <p style={{ color: '#ff6b6b' }}>{formError}</p>}
+                <button
+                  type="button"
+                  onClick={review}
+                  className="h-11 rounded-xl font-bold border-0 cursor-pointer"
+                  style={{ background: `linear-gradient(135deg, #FFE27A, #E0A800)`, color: '#1a1400' }}
+                >
+                  {isPrivate ? 'Review private mint' : 'Review public mint'}
+                </button>
               </div>
             )}
-            {kindSel && editionCount > 1 && (
-              <p className="text-xs m-0" style={{ color: '#999' }}>
-                {plan.mode === 'inline'
-                  ? `1 of ${editionCount}: ${editionCount} copies in one transaction, each its own NFT.`
-                  : `1 of ${editionCount}: one numbered master inscription (copies of a big file would multiply the fee).`}
-              </p>
-            )}
-            <textarea
-              className={input}
-              style={inputStyle}
-              placeholder="Description"
-              rows={3}
-              value={description}
-              maxLength={1000}
-              onChange={(e) => setDescription(e.target.value)}
-            />
-            <select
-              className={input}
-              style={{ ...inputStyle, background: PANEL }}
-              value={collKind}
-              onChange={(e) => setCollKind(e.target.value as Collection['kind'])}
-            >
-              <option value="none">No collection</option>
-              <option value="new">New collection…</option>
-              {collections.length > 0 && <option value="existing">Add to my collection…</option>}
-            </select>
-            {collKind === 'new' && (
-              <input
-                className={input}
-                style={inputStyle}
-                placeholder="Collection name"
-                value={newColl}
-                maxLength={100}
-                onChange={(e) => setNewColl(e.target.value)}
-              />
-            )}
-            {collKind === 'existing' && (
-              <select
-                className={input}
-                style={{ ...inputStyle, background: PANEL }}
-                value={existingId}
-                onChange={(e) => setExistingId(e.target.value)}
-              >
-                <option value="">Choose a collection</option>
-                {collections.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            )}
-            {cost && (
-              <p className="text-xs" style={{ color: '#bbb' }}>
-                Estimated network fee: {money(cost.networkSats, exchangeRate)} ({fmtBsv(cost.networkSats)})
-                {cost.txCount > 1 ? ' (2 transactions: collection + item)' : ''}
-                {cost.feeSats > 0 && <> · bWallet mint fee (1%): {money(cost.feeSats, exchangeRate)}</>} · Total ≈{' '}
-                {moneyWithSats(cost.totalSats, exchangeRate)}
-              </p>
-            )}
-            {formError && <p style={{ color: '#ff6b6b' }}>{formError}</p>}
-            <button
-              type="button"
-              onClick={review}
-              className="h-11 rounded-xl font-bold border-0 cursor-pointer"
-              style={{ background: `linear-gradient(135deg, #FFE27A, #E0A800)`, color: '#1a1400' }}
-            >
-              Review mint
-            </button>
-          </div>
-        )}
 
-        {step === 'done' && (
-          <div className="flex flex-col gap-3 text-sm">
-            <p>
-              "{title.trim()}" was inscribed. It will appear in Media{kindSel === 'music' ? ' › Music' : ''} shortly
-              {txBytes > 10 * 1024 * 1024 ? ' (Pending until it lands, which can take a few minutes)' : ''}.
-            </p>
-            <a
-              href={wocTxUrl(txid)}
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-1 break-all"
-              style={{ color: GOLD }}
-            >
-              {txid} <ExternalLink size={12} />
-            </a>
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-11 rounded-xl font-bold border cursor-pointer bg-transparent"
-              style={{ borderColor: BORDER, color: GOLD }}
-            >
-              Done
-            </button>
+            {step === 'done' && (
+              <div className="flex flex-col gap-3 text-sm">
+                {isPrivate ? (
+                  <p>
+                    "{title.trim()}" is minted privately: only you can see it. It is in bMint › Your vault › Private,
+                    where you can reveal it later.
+                  </p>
+                ) : (
+                  <p>
+                    "{title.trim()}" was inscribed publicly. It will appear in Media
+                    {kindSel === 'music' ? ' › Music' : ''} shortly
+                    {txBytes > 10 * 1024 * 1024 ? ' (Pending until it lands, which can take a few minutes)' : ''}.
+                  </p>
+                )}
+                <a
+                  href={wocTxUrl(txid)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center gap-1 break-all"
+                  style={{ color: GOLD }}
+                >
+                  {txid} <ExternalLink size={12} />
+                </a>
+                {cardTo !== null && CardSend && (
+                  <Suspense fallback={null}>
+                    <CardSend txid={txid} title={title.trim()} to={cardTo} />
+                  </Suspense>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-11 rounded-xl font-bold border cursor-pointer bg-transparent"
+                  style={{ borderColor: BORDER, color: GOLD }}
+                >
+                  Done
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -778,7 +1016,12 @@ export const MintSheet = ({
         show={confirming}
         theme={theme}
         lineItems={[
-          { address: `Inscribe "${title.trim()}"`, amount: picked ? formatBytes(txBytes) : '' },
+          {
+            address: isPrivate
+              ? `Mint "${title.trim()}" privately (only you can see it)`
+              : `Inscribe "${title.trim()}" publicly`,
+            amount: picked ? formatBytes(txBytes) : '',
+          },
           ...(cost
             ? [
                 {
@@ -811,6 +1054,8 @@ type MintTile = {
   kind?: MintKind;
   step?: Step;
   agent?: string;
+  /** Opens a flow outside this sheet: 'agent-account' = Account menu › Add agent account (agents/agentCreate.ts). */
+  opens?: 'agent-account';
 };
 
 /**
@@ -818,6 +1063,37 @@ type MintTile = {
  * Media-like ones open the file mint with the right picker; contracts, strategies and apps open b with the request typed.
  */
 const MINT_TILES: MintTile[] = [
+  // In the store bundle not even as data (GREETING_CARDS_ENABLED inlines to false).
+  ...(GREETING_CARDS_ENABLED
+    ? [
+        // Split (owner, 1 Nov 2026): someone making pictures all day and someone sending Granny a birthday card
+        // are different jobs, so they get different doors into the same maker.
+        {
+          id: 'picture',
+          icon: <Sparkles size={18} />,
+          title: 'AI pictures',
+          sub: 'Describe it, b paints it, you mint it',
+          when: () => GREETING_CARDS_ENABLED,
+          step: 'picture' as Step,
+        },
+        {
+          id: 'card',
+          icon: <Gift size={18} />,
+          title: 'Greeting cards',
+          sub: 'Birthdays, Christmas, thank-yous; send it to their $name',
+          when: () => GREETING_CARDS_ENABLED,
+          step: 'card' as Step,
+        },
+        {
+          id: 'ad',
+          icon: <Megaphone size={18} />,
+          title: 'Order a bAd',
+          sub: 'Describe your business, b makes the ad',
+          when: () => GREETING_CARDS_ENABLED,
+          step: 'ad' as Step,
+        },
+      ]
+    : []),
   {
     id: 'art',
     icon: <ImageIcon size={18} />,
@@ -873,22 +1149,40 @@ const MINT_TILES: MintTile[] = [
     when: () => true,
     media: { accept: 'text/html', label: 'an HTML page' },
   },
-  {
-    id: 'tickets',
-    icon: <Ticket size={18} />,
-    title: 'Tickets & passes',
-    sub: 'Entry to your chatroom, event or site',
-    when: () => CHOICES.has('ticket'),
-    step: 'ticket',
-  },
-  {
-    id: 'coin',
-    icon: <Coins size={18} />,
-    title: 'A coin or memecoin',
-    sub: 'Your own token, fixed supply',
-    when: () => CHOICES.has('token'),
-    step: 'token',
-  },
+  // Fungible tokens (tickets, coins) are bWalletX only (FUNGIBLE_MINT_ENABLED; S8): not in a store build, not even as text.
+  ...(FUNGIBLE_MINT_ENABLED
+    ? [
+        {
+          id: 'tickets',
+          icon: <Ticket size={18} />,
+          title: 'Tickets & passes',
+          sub: 'Entry to your chatroom, event or site',
+          when: () => CHOICES.has('ticket'),
+          step: 'ticket' as const,
+        },
+        {
+          id: 'coin',
+          icon: <Coins size={18} />,
+          title: 'A token or memecoin',
+          sub: 'Your own token, fixed supply',
+          when: () => CHOICES.has('token'),
+          step: 'token' as const,
+        },
+      ]
+    : []),
+  // bWalletX only (DOMAIN_MINT_ENABLED): not in a store build, not even as text.
+  ...(DOMAIN_MINT_ENABLED
+    ? [
+        {
+          id: 'domain',
+          icon: <LinkIcon size={18} />,
+          title: 'A domain',
+          sub: 'Prove you own it, then tokenise it',
+          when: () => CHOICES.has('token'),
+          step: 'domain' as const,
+        },
+      ]
+    : []),
   {
     id: 'contract',
     icon: <FileSignature size={18} />,
@@ -908,6 +1202,14 @@ const MINT_TILES: MintTile[] = [
       'Help me create a strategy to mint and sell. Ask me what it should do, which tokens, the budget, when it stops and the price.',
   },
   {
+    id: 'agent-account',
+    icon: <Bot size={18} />,
+    title: 'An agent account',
+    sub: 'A wallet account your agent trades from, at machine speed',
+    when: () => isBWalletX(),
+    opens: 'agent-account',
+  },
+  {
     id: 'app',
     icon: <AppWindow size={18} />,
     title: 'An app',
@@ -922,28 +1224,3 @@ const MINT_TILES: MintTile[] = [
 // eslint-disable-next-line react-refresh/only-export-components -- the hub reads the same list the sheet shows
 export const mintTilesShown = () =>
   MINT_TILES.filter((t) => t.when()).map(({ id, icon, title, sub, agent }) => ({ id, icon, title, sub, agent }));
-
-const Tile = ({
-  icon,
-  title,
-  sub,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  title: string;
-  sub: string;
-  onClick: () => void;
-}) => (
-  <button
-    type="button"
-    onClick={onClick}
-    className="flex flex-col items-start gap-1 p-3 rounded-xl border text-left cursor-pointer bg-transparent"
-    style={{ borderColor: BORDER, color: '#fff' }}
-  >
-    <span style={{ color: GOLD }}>{icon}</span>
-    <span className="font-bold text-sm leading-tight">{title}</span>
-    <span className="text-[11px] leading-snug" style={{ color: '#999' }}>
-      {sub}
-    </span>
-  </button>
-);

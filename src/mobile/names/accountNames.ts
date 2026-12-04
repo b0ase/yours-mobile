@@ -7,9 +7,12 @@ import {
   collectPaymailNow,
   ctxIdentityAddress,
   getCachedProfileName,
+  getOwnedNames,
   getPaymail,
+  getPrimaryName,
   onAccountNamesChange,
   payableLabel,
+  pickPrimary,
   syncAccountNames,
 } from './accountName';
 
@@ -27,20 +30,38 @@ export type AccountNames = {
   payable: string;
   /** "Testytester · testytester" (or just the display name). */
   label: string;
+  /** Every name this identity can be shown as (paymail name, then OpNS names), for the primary-name picker. */
+  names: string[];
 };
+
+/** The paymail name first, then each OpNS name, without repeats. */
+export const nameCandidates = (paymailName: string, opns: readonly string[]): string[] =>
+  [paymailName, ...opns].filter((n, i, all) => !!n && all.findIndex((m) => m.toLowerCase() === n.toLowerCase()) === i);
 
 /** Names for an account from the cache (no network). Also used for the drawer rows of other accounts. */
 export const accountNamesFor = (identityAddress?: string, accountName = '', profileName = ''): AccountNames => {
   const handle = getMyName(identityAddress);
   const paymail = getPaymail(identityAddress);
   const short = bareName(paymail);
+  const names = nameCandidates(
+    short,
+    getOwnedNames(identityAddress).map((o) => o.name),
+  );
+  const payable = pickPrimary(names, getPrimaryName(identityAddress)) || short || handle;
   // A placeholder ("Anonymous", "Account 1") is never shown as the name: the paymail name wins over it.
   const displayName =
     [getCachedProfileName(identityAddress), profileName, accountName].find((n) => n && !isPlaceholderName(n)) ||
-    short ||
-    handle ||
+    payable ||
     accountName;
-  return { displayName, handle, paymail, payable: short || handle, label: payableLabel(displayName, handle, short) };
+  const primaryIsOpns = payable !== short && payable !== '';
+  return {
+    displayName,
+    handle,
+    paymail,
+    payable,
+    label: primaryIsOpns ? payableLabel(displayName, payable, '') : payableLabel(displayName, handle, short),
+    names,
+  };
 };
 
 /**
@@ -48,7 +69,7 @@ export const accountNamesFor = (identityAddress?: string, accountName = '', prof
  * chain: BAP profile, the opns basket, and the paymail server (which also collects paymail payments).
  */
 export const useAccountNames = (identityAddress?: string, accountName = '', profileName = '', sync = true) => {
-  const { apiContext } = useServiceContext();
+  const { apiContext, chromeStorageService } = useServiceContext();
   const [names, setNames] = useState(() => accountNamesFor(identityAddress, accountName, profileName));
   useEffect(() => {
     const update = () => setNames(accountNamesFor(identityAddress, accountName, profileName));
@@ -57,11 +78,16 @@ export const useAccountNames = (identityAddress?: string, accountName = '', prof
   }, [identityAddress, accountName, profileName]);
   useEffect(() => {
     if (!sync || !apiContext || !identityAddress) return;
-    const run = () => syncAccountNames(apiContext, identityAddress).catch(() => undefined);
+    const run = () => {
+      // This account's own ordinals address, only when the current account is the one being synced.
+      const a = chromeStorageService?.getCurrentAccountObject().account?.addresses;
+      const ordAddress = a?.identityAddress === identityAddress ? a.ordAddress : undefined;
+      return syncAccountNames(apiContext, identityAddress, { ordAddress }).catch(() => undefined);
+    };
     run();
     const t = setInterval(run, 150_000);
     return () => clearInterval(t);
-  }, [apiContext, identityAddress, sync]);
+  }, [apiContext, chromeStorageService, identityAddress, sync]);
   // Paymail payments arrive on our server, not on chain addresses: check that inbox every 15 s while
   // visible and at once on return to the app, instead of only inside the 150 s name sync above.
   useEffect(() => {

@@ -25,6 +25,7 @@ import {
   type MeltStatus,
 } from '../../sweep/npgMelt';
 import type { IdentifiedJig } from '../../sweep/runIdentify';
+import { APP_NAME } from '../storeBuild';
 
 /**
  * "Melt into element cards" for one identified NPG (owner, 17 Oct 2026). One approval sheet, drawn like a share
@@ -86,10 +87,12 @@ export function NpgMelt({
     if (!apiContext.services)
       return setP({ k: 'error', msg: 'Wallet services are not ready yet. Try again in a moment.', q });
     let reference = '';
+    let meltTxid = '';
     try {
       setP({ k: 'working', q, step: 'Signing…' });
       const built = await buildMeltTx(apiContext.wallet, apiContext.services, q, { location: jig.location, wif });
       reference = built.reference;
+      meltTxid = built.txid;
       setP({ k: 'working', q, step: 'Sending to NPG…' });
       await commitMelt(fetch, { quote_id: q.quote_id, rawtx_ef: built.ef, signature: signChallenge(q.challenge, wif) });
       setP({ k: 'working', q, step: 'Minting your element cards…' });
@@ -104,7 +107,7 @@ export function NpgMelt({
       setP({ k: 'done', q, s });
     } catch (e) {
       // Free the wallet's inputs only when NPG refused cleanly (4xx): it may have broadcast otherwise.
-      if (reference && e instanceof MeltRefusedError) await releaseMelt(apiContext.wallet, reference);
+      if (reference && e instanceof MeltRefusedError) await releaseMelt(apiContext.wallet, reference, meltTxid);
       setP({ k: 'error', msg: e instanceof Error ? e.message : String(e), q });
     }
   };
@@ -233,17 +236,21 @@ export function NpgMelt({
           <ul className="m-0 p-0 list-none flex flex-col gap-1.5 text-xs text-white">
             <li className="text-[13px] leading-snug">
               <b>What happens:</b> her old RelayX NFT (a Run token) is destroyed, and each of her parts is minted fresh
-              as a <b>1Sat Ordinal</b>, the NFT standard bWalletX and today&apos;s BSV wallets use.
+              as a <b>1Sat Ordinal</b>, the NFT standard {APP_NAME} and today&apos;s BSV wallets use.
             </li>
             <li style={{ color: '#FF8A80' }}>
               <b>The RelayX NFT will be destroyed</b> (burned on chain). It can&apos;t be undone.
             </li>
             {q.note && <li style={{ color: '#F7A8CF' }}>{q.note}</li>}
-            <li>Melt fee: free</li>
-            <li>
-              Minting and network fees: {q.fee_sats.toLocaleString()} sats
-              {usd(q.fee_sats) ? ` (${usd(q.fee_sats)})` : ''}, plus a few sats for the network, at cost
-            </li>
+            {q.fee_sats > 0 ? (
+              <li>
+                Minting fees: {q.fee_sats.toLocaleString()} sats
+                {usd(q.fee_sats) ? ` (${usd(q.fee_sats)})` : ''} to NPG at{' '}
+                <span className="font-mono break-all">{q.fee_to}</span>, plus a few sats for the network
+              </li>
+            ) : (
+              <li>No melt or minting fee. You pay only a few sats for the network.</li>
+            )}
             <li>The new 1Sat Ordinals arrive in Collectibles.</li>
           </ul>
         )}

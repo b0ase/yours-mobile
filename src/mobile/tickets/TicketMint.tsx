@@ -28,6 +28,7 @@ import {
 } from './tickets';
 import { hasRate, money, moneyWithSats, satsNote, usdToSats } from '../money/money';
 import { ErrorActions } from '../errors/ErrorActions';
+import { TOKEN_ROOMS_ENABLED } from '../storeBuild';
 
 /**
  * MINT → "Start a room": mint a ticket (BSV-21, fixed supply, 0 decimals) and open its holders'
@@ -131,9 +132,11 @@ export const TicketMint = ({
       <div className="flex flex-col gap-3 text-sm">
         <p>
           ${done.ticket.ticker} is minted: {Number(done.ticket.supply ?? 0).toLocaleString()} tickets in your wallet.{' '}
-          {done.room
-            ? `The room "${done.ticket.name}" is open.`
-            : 'Set up its room (Settings › My tokens) to list it in other wallets and the Market and open its chat.'}
+          {!TOKEN_ROOMS_ENABLED
+            ? ''
+            : done.room
+              ? `The room "${done.ticket.name}" is open.`
+              : 'Set up its room (Settings › My tokens) to list it in other wallets and the Market and open its chat.'}
         </p>
         <p className="text-xs" style={{ color: '#999' }}>
           {TICKET_COPY}
@@ -419,10 +422,14 @@ export const TicketMint = ({
           // SendConfirmation truncates labels over 16 characters: keep them short.
           { address: `$${form.ticker.trim()}`.slice(0, 16), amount: `${form.supply.trim() || '0'} tickets` },
           ...(icon ? [{ address: 'Icon', amount: formatBytes(icon.file.size) }] : []),
-          { address: 'Network fee', amount: `${money(cost.networkSats, exchangeRate)}` },
-          ...(cost.feeSats > 0 ? [{ address: 'Mint fee (1%)', amount: `${money(cost.feeSats, exchangeRate)}` }] : []),
+          { address: 'Network fee', amount: `${money(cost.networkSats, exchangeRate)}`, sats: cost.networkSats },
+          ...(cost.feeSats > 0
+            ? [{ address: 'Mint fee (1%)', amount: `${money(cost.feeSats, exchangeRate)}`, sats: cost.feeSats }]
+            : []),
         ]}
         total={moneyWithSats(cost.totalSats, exchangeRate)}
+        totalSats={cost.totalSats}
+        usdPerBsv={exchangeRate}
         isProcessing={!!busy}
         onConfirm={() => void mint()}
         onCancel={() => !busy && setConfirming(false)}

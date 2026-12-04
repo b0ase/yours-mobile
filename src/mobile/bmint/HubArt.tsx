@@ -244,13 +244,16 @@ const withB = () => (
 
 const CHIP: Record<string, string> = {
   art: 'Art',
+  picture: 'AI',
+  card: 'Cards',
   music: 'Music',
   video: 'Video',
   '3d': '3D',
   books: 'Books',
   website: 'Web',
   tickets: 'Tickets',
-  coin: 'Coin',
+  coin: 'Token',
+  'agent-account': 'Agent',
   bpics: 'Photos',
   release: 'Release',
   notes: 'Notes',

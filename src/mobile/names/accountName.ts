@@ -1,8 +1,18 @@
-import { getProfile, listOpns, resolveBapId, type OneSatContext } from '@1sat/actions';
+import { listOpns, type OneSatContext } from '@1sat/actions';
+import { loadBapIdentity } from '../../utils/bapIdentityCache';
 import { PublicKey, type WalletOutput } from '@bsv/sdk';
 import { getMyName, setMyName } from './myName';
-import { bindMyNames, collectPaymailInbox, lookupPaymail, paymailEnabled } from './paymail';
+import { opnsNameOf } from './opnsName';
+import {
+  bindMyNames,
+  collectPaymailInbox,
+  lookupPaymailState,
+  paymailEnabled,
+  proveMyOrdAddress,
+  type PaymailLookup,
+} from './paymail';
 import { syncBchatHandle } from './bchatHandle';
+import { authorNameSigned } from '../feed/authorBindingState';
 import { requestBalanceRefresh } from '../../hooks/balanceRefresh';
 
 /**
@@ -19,6 +29,7 @@ const K = {
   profile: (id: string) => `bwallet.profile.${id}`,
   opns: (id: string) => `bwallet.opns.${id}`,
   paymail: (id: string) => `bwallet.paymail.${id}`,
+  primary: (id: string) => `bwallet.primaryName.${id}`,
 };
 const EVENT = 'bwallet-name-changed';
 
@@ -37,7 +48,13 @@ const write = (k: string, v: string) => {
     /* storage unavailable */
   }
 };
-const changed = () => window.dispatchEvent(new Event(EVENT));
+const changed = () => {
+  try {
+    window.dispatchEvent(new Event(EVENT));
+  } catch {
+    /* no window (tests) */
+  }
+};
 
 export type OwnedName = { name: string; id: string; published: boolean };
 
@@ -62,6 +79,21 @@ export const setPaymail = (id: string, p: string) => {
 };
 
 /**
+ * Primary name (24 Oct 2026): an identity with several names ($b0asey paymail, $richardwboase OpNS) picks the one
+ * shown. Kept per identity on this device; there is no server or on-chain field for it yet (see PR notes).
+ */
+export const getPrimaryName = (id?: string) => (id ? read(K.primary(id)) : '');
+export const setPrimaryName = (id: string, name: string) => {
+  write(K.primary(id), name);
+  changed();
+};
+/** The chosen name if this identity still has it, else '' (the usual paymail-then-OpNS order applies). */
+export const pickPrimary = (candidates: readonly string[], preferred: string): string => {
+  const p = (preferred || '').trim().toLowerCase();
+  return (p && candidates.find((c) => c.toLowerCase() === p)) || '';
+};
+
+/**
  * Which OpNS name to show. Keep the cached choice if this identity still owns it; else the
  * single bound (published) name; else the only name owned; else nothing (the user picks).
  */
@@ -74,13 +106,12 @@ export const pickName = (owned: OwnedName[], cached: string): string => {
   return '';
 };
 
-const nameOf = (o: WalletOutput) => o.tags?.find((t) => t.startsWith('name:'))?.slice(5);
 const idOf = (o: WalletOutput) => o.tags?.find((t) => t.startsWith('id:'))?.slice(3) ?? o.outpoint;
 
 export const ownedFromOutputs = (outputs: WalletOutput[]): OwnedName[] => {
   const byName = new Map<string, OwnedName>();
   for (const o of outputs) {
-    const name = nameOf(o);
+    const name = opnsNameOf(o);
     if (!name) continue;
     const published = !!o.tags?.includes('opns:published');
     const prev = byName.get(name);
@@ -139,6 +170,28 @@ export const ctxIdentityAddress = async (ctx: OneSatContext): Promise<string | n
 };
 
 /**
+ * Bring the cached paymail name in line with the server. The cache is cleared ONLY on the server's definite "no
+ * name" (paymail.ts PaymailLookup): a 429, a 5xx or no network used to wipe a named account's name here, and the Feed
+ * then refused its posts (review, 15 Nov 2026). "Couldn't tell" leaves the cache as it is and throws, so the sync
+ * reports that it could not check. Returns the name, or '' for a definite none.
+ */
+export const syncPaymailCache = async (
+  f: (u: string, i?: RequestInit) => Promise<Response>,
+  identityAddress: string,
+  identityKey: string,
+  lookup: (
+    f: (u: string, i?: RequestInit) => Promise<Response>,
+    key: string,
+  ) => Promise<PaymailLookup> = lookupPaymailState,
+): Promise<string> => {
+  const r = await lookup(f, identityKey);
+  if (r.state === 'unknown') throw new Error('Could not check the name just now');
+  const p = r.state === 'name' ? r.paymail : '';
+  if (p !== read(K.paymail(identityAddress))) setPaymail(identityAddress, p);
+  return p;
+};
+
+/**
  * Refresh profile name, OpNS names and paymail for the current account; collect paymail inbox.
  * Resolves true only when every lookup answered (false: skipped or something failed), so callers can
  * tell "has no name" from "couldn't check yet".
@@ -146,7 +199,8 @@ export const ctxIdentityAddress = async (ctx: OneSatContext): Promise<string | n
 export const syncAccountNames = async (
   ctx: OneSatContext,
   identityAddress: string,
-  opts: { force?: boolean; minIntervalMs?: number } = {},
+  /** ordAddress: this account's own ordinals address, signed for its names when the host has no proof (b-Aware 102). */
+  opts: { force?: boolean; minIntervalMs?: number; ordAddress?: string } = {},
 ): Promise<boolean> => {
   if (!identityAddress) return false;
   const now = Date.now();
@@ -159,9 +213,11 @@ export const syncAccountNames = async (
   const results = await Promise.allSettled([
     (async () => {
       // Unpublished: no profile name (also clears a name cached here by mistake for another account).
-      if ((await resolveBapId(ctx)) === null) return setCachedProfileName(identityAddress, '');
-      const res = await getProfile.execute(ctx, {});
-      if (res.error) return;
+      // Shared with the profile screens: one BAP load per session unless forced (utils/bapIdentityCache.ts).
+      const bap = await loadBapIdentity(ctx, identityAddress, { force: opts.force });
+      if (!bap.isPublished) return setCachedProfileName(identityAddress, '');
+      const res = bap.profile;
+      if (!res || res.error) return;
       // Always this identity's own answer, even '': a name cached here for another account (before the
       // ctxIdentityAddress guard) is replaced, not kept forever (owner, 8 Oct 2026: "b0ase" on another account's Receive).
       const name = typeof res.profile?.name === 'string' ? res.profile.name.trim() : '';
@@ -178,13 +234,17 @@ export const syncAccountNames = async (
     (async () => {
       if (!paymailEnabled()) return;
       const { publicKey } = await ctx.wallet.getPublicKey({ identityKey: true });
-      const p = await lookupPaymail(f, publicKey);
-      if ((p ?? '') !== read(K.paymail(identityAddress))) setPaymail(identityAddress, p ?? '');
+      const p = await syncPaymailCache(f, identityAddress, publicKey);
       if (p) {
         // One identity: a bChat session still on its `yours-*` default takes the paymail name.
         void syncBchatHandle(ctx, p);
         // Sign "my names -> my key" so payers can check it without trusting our server (NAME-BINDINGS.md).
-        void bindMyNames(f, ctx.wallet, publicKey).catch(() => undefined);
+        void bindMyNames(f, ctx.wallet, publicKey)
+          // A name just signed: a feed-author binding refused for "name not signed" may be tried again.
+          .then((signed) => signed > 0 && authorNameSigned(identityAddress))
+          .catch(() => undefined);
+        // b-Aware 102/250: payers refuse an unsigned ord address, so sign this account's own one where it has none.
+        void proveMyOrdAddress(f, ctx.wallet, opts.ordAddress).catch(() => undefined);
         await collectPaymailNow(ctx);
       }
     })(),

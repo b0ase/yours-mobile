@@ -8,7 +8,7 @@ import {
   CHROME_STORAGE_OBJECT_VERSION,
   ACCOUNT_DATA_VERSION,
 } from '../utils/constants';
-import { decrypt, encrypt, generateRandomSalt } from '../utils/crypto';
+import { decrypt, encrypt, generateWalletSalt } from '../utils/crypto';
 import { derivePassKey } from './passKey';
 import { generateKeysFromTag, getKeys, getKeysFromWifs, Keys } from '../utils/keys';
 import { ChromeStorageService } from './ChromeStorage.service';
@@ -46,6 +46,11 @@ export class KeysService {
       showWelcome: false,
       deviceId: crypto.randomUUID(),
       accountNumber,
+      // A new or restored wallet starts unlocked and active. Without lastActiveTime, isSessionExpired treated the
+      // session as expired even with auto-lock Never (the default): the inactivity alarm and the worker's startup
+      // locked the wallet within a minute of Create (bChatX fresh-install E2E, 30 Oct 2026).
+      isLocked: false,
+      lastActiveTime: Date.now(),
     });
     // passKey goes to session storage (memory-only, not written to disk)
     await this.chromeStorageService.setPassKey(passKey);
@@ -87,7 +92,7 @@ export class KeysService {
       if (!salt || !passKey) throw new Error('Credentials not found');
     } else {
       const acctObj = this.chromeStorageService.getCurrentAccountObject();
-      salt = acctObj?.salt || generateRandomSalt();
+      salt = acctObj?.salt || generateWalletSalt();
       // A brand-new wallet can't have USB security on; if storage says it is,
       // refuse rather than write an account under a password-only key.
       passKey = await derivePassKey(password, salt, this.chromeStorageService.getUsbSecurity());

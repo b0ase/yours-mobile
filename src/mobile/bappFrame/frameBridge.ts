@@ -10,6 +10,17 @@
  * Only origins in the bApps tile list may frame, and only the frame we created may call.
  */
 import { isCWIEventName } from '@1sat/wallet-browser';
+import { isMintPrivateAction, isMintPrivateCode } from '../../services/mintPrivateAction';
+import { USER_DENIED_CODE, USER_DENIED_MESSAGE, isUserDenied } from '../../services/userDenied';
+import { ONE_APPROVAL_SEAL } from '../../services/sealPass';
+import { NATIVE_SEAL_ENABLED } from '../storeBuild';
+import { isRefusalCode } from '../../services/refusalCodes';
+import {
+  CONFIRM_USER_CALL,
+  LAST_VERIFICATION_CALL,
+  SITE_CALL_TIMEOUT_CODE,
+  VERIFICATION_TIMEOUT_CODE,
+} from '../siteGate';
 
 /** Exact origins (scheme://host[:port]) of the given URLs; invalid or non-https URLs are skipped. */
 export const frameAllowlist = (urls: readonly string[]): Set<string> => {
@@ -50,6 +61,26 @@ export const frameOriginFor = (url: string, allowlist: ReadonlySet<string>): str
 
 export type XdmRequest = { id: string; call: string; args: Record<string, unknown> };
 
+/**
+ * bit-sign asks the frame `bitsign.capabilities` (its native-pad probe, bit-sign src/lib/native-pad.ts). The frame has
+ * no native pad, so it says so at once (bChatX opens its own pad over the block straight away instead of waiting 3 s
+ * for an answer that never came), and that the seal's sign and payment are approved on ONE sheet
+ * (services/sealPass.ts). Answered by the frame host itself; it reaches no wallet code.
+ */
+export const FRAME_BITSIGN_CAPABILITIES_CALL = 'bitsign.capabilities';
+/** bChatX asks the wallet for its session (chat/frameSession.ts). Must match bit-sign src/lib/frame-session-rules.ts. */
+export const FRAME_SESSION_CALL = 'bchatx.frameSession';
+/**
+ * `frameSession`: this wallet answers `bchatx.frameSession` (chat/frameSession.ts), so bChatX in the frame signs in
+ * as the wallet's account by itself. A wallet without it says nothing, and bChatX stops waiting at once.
+ */
+export const FRAME_BITSIGN_CAPABILITIES = Object.freeze({
+  drawSignature: false,
+  // One Seal sheet: bWalletX only; a store build has none, so bit-sign keeps its own two prompts (review 24, S1).
+  [ONE_APPROVAL_SEAL]: NATIVE_SEAL_ENABLED,
+  frameSession: true,
+});
+
 const MAX_ID = 128;
 
 /** Validates an XDM invocation; returns null for anything that is not a well-formed BRC-100 call. */
@@ -58,7 +89,18 @@ export const parseXdmRequest = (data: unknown): XdmRequest | null => {
   const d = data as Record<string, unknown>;
   if (d.type !== 'CWI' || d.isInvocation !== true) return null;
   if (typeof d.id !== 'string' || d.id.length === 0 || d.id.length > MAX_ID) return null;
-  if (typeof d.call !== 'string' || !isCWIEventName(d.call)) return null;
+  if (
+    typeof d.call !== 'string' ||
+    !(
+      isCWIEventName(d.call) ||
+      isMintPrivateAction(d.call) ||
+      d.call === LAST_VERIFICATION_CALL ||
+      d.call === CONFIRM_USER_CALL ||
+      d.call === FRAME_BITSIGN_CAPABILITIES_CALL ||
+      d.call === FRAME_SESSION_CALL
+    )
+  )
+    return null;
   const args = d.args === undefined ? {} : d.args;
   if (typeof args !== 'object' || args === null || Array.isArray(args)) return null;
   return { id: d.id, call: d.call, args: args as Record<string, unknown> };
@@ -70,9 +112,30 @@ export const toXdmResponse = (id: string, reply: unknown) => {
     success?: boolean;
     data?: unknown;
     error?: unknown;
+    code?: unknown;
   };
   if (r.success === true) return { type: 'CWI', isInvocation: false, id, status: 'success', result: r.data } as const;
+  // The user declined: the standard code, never the generic 1 (services/userDenied.ts).
+  if (r.code === USER_DENIED_CODE || isUserDenied(r.error))
+    return {
+      type: 'CWI',
+      isInvocation: false,
+      id,
+      status: 'error',
+      description: USER_DENIED_MESSAGE,
+      code: USER_DENIED_CODE,
+    } as const;
   const description = typeof r.error === 'string' && r.error ? r.error : 'Request failed';
+  // wallet.mintPrivate refusals keep their code so the site can read it (services/mintPrivateAction.ts).
+  // Timeouts keep their code so the site can offer Retry (mobile/siteGate.ts, docs/BIOMETRIC-GATE.md).
+  // The wallet's own refusals (stale sheet, blocked site, payees unreadable…) keep theirs: never read as "you cancelled".
+  if (
+    isMintPrivateCode(r.code) ||
+    isRefusalCode(r.code) ||
+    r.code === SITE_CALL_TIMEOUT_CODE ||
+    r.code === VERIFICATION_TIMEOUT_CODE
+  )
+    return { type: 'CWI', isInvocation: false, id, status: 'error', description, code: r.code } as const;
   return { type: 'CWI', isInvocation: false, id, status: 'error', description, code: 1 } as const;
 };
 
@@ -124,3 +187,49 @@ const sourceListAllows = (sources: string[], parentOrigin: string): boolean => {
 };
 
 const defaultPort = (protocol: string) => (protocol === 'https:' ? '443' : protocol === 'http:' ? '80' : '');
+
+/**
+ * In-frame wallet discovery (docs/BIOMETRIC-GATE.md). The brc100:requestWallet CustomEvent can't cross into a
+ * cross-origin iframe, so bChatX's discovery found nothing in the phone frame (29 Oct 2026). The same names travel
+ * by postMessage instead: the page posts { type: 'brc100:requestWallet' } to window.parent; the wallet answers (and
+ * says so unasked once the frame loads) with { type: 'brc100:announceWallet', info }. info.substrate 'XDM' tells the
+ * page to talk to it with `new WalletClient('XDM')`.
+ */
+export const isWalletRequestMessage = (data: unknown): boolean =>
+  typeof data === 'object' && data !== null && (data as { type?: unknown }).type === 'brc100:requestWallet';
+
+export const walletAnnounceMessage = (info: { name: string; icon: string; rdns: string; uuid: string }) =>
+  ({
+    type: 'brc100:announceWallet',
+    info: { ...info, kind: 'in-app', substrate: 'XDM' },
+  }) as const;
+
+/**
+ * Sibling origins a landing page hands off to (b_feedback #183/#185, 29 Oct 2026): treechat.com frames fine, but every
+ * link on it goes to app.treechat.com, which sends X-Frame-Options: DENY, so the iframe showed
+ * net::ERR_BLOCKED_BY_RESPONSE. Returns up to `max` other https origins under the same parent domain that the page
+ * links to, so the probe can check those too.
+ */
+export const handoffOrigins = (html: string, pageUrl: string, max = 3): string[] => {
+  let page: URL;
+  try {
+    page = new URL(pageUrl);
+  } catch {
+    return [];
+  }
+  const parent = page.hostname.split('.').slice(-2).join('.');
+  const out: string[] = [];
+  for (const m of String(html || '').matchAll(/href\s*=\s*["']?(https:\/\/[^"'\s>]+)/gi)) {
+    let u: URL;
+    try {
+      u = new URL(m[1]);
+    } catch {
+      continue;
+    }
+    const sibling = u.hostname === parent || u.hostname.endsWith(`.${parent}`);
+    if (!sibling || u.origin === page.origin || out.includes(u.origin)) continue;
+    out.push(u.origin);
+    if (out.length >= max) break;
+  }
+  return out;
+};

@@ -11,9 +11,27 @@
   /* Theme surfaces (src/mobile/theme/accents.ts); Classic values. */
   --bw-bg: #010101;
   --bw-surface: #17191e;
+  /* Gold's ink and lines. Packs override these inline on <html> (applyAccent); without defaults here Gold left
+     var(--bw-text) undefined, so text inside <button> cards fell back to the UA's black on #17191e. */
+  --bw-text: #ffffff;
+  --bw-text-rgb: 255 255 255;
+  --bw-muted: #98a2b3;
+  --bw-line: #2b2f36;
+  --bw-card: #17191e;
+  --bw-card2: #1f2128;
   --bw-trim: transparent;
   --bw-glow: none;
   --bw-font-num: inherit;
   --bw-font-head: inherit;
   --bw-radius-btn: 12px;
+}
+/* Manual refresh found nothing new: the refresh icon turns into a tick + "Up to date" (RefreshGlyph.tsx).
+   Gold on the black base; ink on light packs, where gold text on paper is too faint. */
+.bw-uptodate {
+  color: var(--bw-accent) !important;
+  opacity: 1 !important;
+}
+:root[data-bw-pack='light'] .bw-uptodate,
+:root[data-bw-paper] .bw-uptodate {
+  color: var(--bw-text) !important;
 }

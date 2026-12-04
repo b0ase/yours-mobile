@@ -1,19 +1,85 @@
 /* global chrome */
 
 import { isCWIEventName } from '@1sat/wallet-browser';
-import { CustomListenerName, RequestEventDetail, RequestParams, ResponseEventDetail } from './inject';
+import { isSpendingAuthAction } from './services/streamGrants';
+import { isMintPrivateAction } from './services/mintPrivateAction';
+import { isTwetchAction } from './mobile/twetch/twetchAction';
+import { isSwapAction } from './services/swapAction';
+import { isProveHoldingsAction } from './services/proveHoldingsAction';
+import { isThemeOfferAction } from './services/themeOfferAction';
+import { isOpenWalletAction } from './services/openWalletAction';
+import { CustomListenerName, RequestEventDetail, RequestParams } from './inject';
 import { originatorForOrigin } from './services/originKey';
-import { SUBSCRIPTIONS_ENABLED } from './mobile/storeBuild';
+import { forwardCwiCall } from './services/cwiForward';
+import { chromeLocalStore, markAndDetect } from './services/duplicateExtension';
+import { APP_NAME, SUBSCRIPTIONS_ENABLED } from './mobile/storeBuild';
+import { HANDOFF_ENABLED, HANDOFF_WEB_ORIGIN } from './mobile/passkey/extHandoff';
+import {
+  ROOM_PLAYING_ACTION,
+  ROOM_PLAYING_TYPE,
+  ROOM_QUERY_ACTION,
+  ROOM_QUERY_TYPE,
+  parseRoomPlaying,
+  roomTabOrigin,
+} from './mobile/chat/gameRoomLive';
 
 console.log('🌱 Yours Wallet Loaded');
 
 // inject.js runs as a MAIN-world content script (see manifest.json), so
 // window.CWI is bound before any page script executes.
 
+// Sub-frames (manifest all_frames, services/frameAccess.ts): the provider is offered only after the background,
+// reading Chrome's own sender (frame origin, tab URL, document state), says this frame may use the wallet: an https
+// frame inside an https top-level page. The MAIN-world script waits for FRAME_OK_EVENT before setting window.CWI.
+// The background re-checks every call the same way, so a page faking FRAME_OK_EVENT gains nothing.
+const IS_TOP_FRAME = window.top === window;
+// A second wallet extension in this profile (services/duplicateExtension.ts): mark the page, note any other one.
+if (IS_TOP_FRAME) {
+  const store = chromeLocalStore();
+  if (store) markAndDetect(document, chrome.runtime?.id, store);
+}
+let frameOk = IS_TOP_FRAME;
+if (!IS_TOP_FRAME) {
+  try {
+    chrome.runtime.sendMessage({ action: 'bwxFrameCheck' }, (r: { ok?: boolean } | undefined) => {
+      if (chrome.runtime.lastError || r?.ok !== true) return;
+      frameOk = true;
+      const send = () => self.dispatchEvent(new CustomEvent('bwalletx:frame-ok'));
+      send();
+      setTimeout(send, 300); // the MAIN-world script may not be listening yet
+    });
+  } catch {
+    /* extension reloaded */
+  }
+}
+
 // Forward CWI requests from page to background service worker
 self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   const { type, messageId, params: originalParams = {} } = (e as CustomEvent<RequestEventDetail>).detail;
-  if (!type || !isCWIEventName(type)) return;
+  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isThemeOfferAction(type) || isOpenWalletAction(type))) return;
+  // A theme offer must come from a tap on the page (read here, in the isolated world, where the page can't fake it).
+  if (isThemeOfferAction(type) && !(navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive) {
+    self.dispatchEvent(
+      new CustomEvent(messageId, { detail: { success: false, error: 'Offer a theme from a tap on the page' } }),
+    );
+    return;
+  }
+  // Opening the wallet must come from a tap on the page too, and from the page itself (services/openWalletSite.ts).
+  if (
+    isOpenWalletAction(type) &&
+    (!IS_TOP_FRAME || !(navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive)
+  ) {
+    self.dispatchEvent(
+      new CustomEvent(messageId, { detail: { success: false, error: 'Open the wallet from a tap on the page' } }),
+    );
+    return;
+  }
+  if (!frameOk) {
+    self.dispatchEvent(
+      new CustomEvent(messageId, { detail: { success: false, error: `${APP_NAME} only works inside a secure (https) site` } }),
+    );
+    return;
+  }
 
   let params: RequestParams = {};
 
@@ -31,18 +97,76 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
     return;
   }
 
-  chrome.runtime.sendMessage({ action: type, params, originator }, buildResponseCallback(messageId));
+  // Always answers the page, even when the extension was reloaded under this tab (services/cwiForward.ts).
+  forwardCwiCall(chrome.runtime as unknown as Parameters<typeof forwardCwiCall>[0], { action: type, params, originator }, (detail) =>
+    self.dispatchEvent(new CustomEvent(messageId, { detail })),
+  );
+  try {
+    siteThemeConnected();
+  } catch {
+    /* extension reloaded */
+  }
 });
 
-const buildResponseCallback = (messageId: string) => {
-  return (response: ResponseEventDetail) => {
-    const detail = chrome.runtime.lastError
-      ? { success: false, error: chrome.runtime.lastError.message || 'Message channel closed' }
-      : (response ?? { success: false, error: 'No response from service worker' });
-    const responseEvent = new CustomEvent(messageId, { detail });
-    self.dispatchEvent(responseEvent);
-  };
+// Connected-site theme (src/mobile/theme/connectTheme.ts): once this page has talked to the wallet, tell the
+// background which theme it declares (<meta name="bwalletx-theme" content="npgx">), and again when that changes
+// (@bwalletx/connect removes it on disconnect). Only the id is sent; the background takes the origin from Chrome
+// and paints only a pack the wallet bundles. Top frame only.
+let themeWatch: MutationObserver | undefined;
+let themeTimer: ReturnType<typeof setInterval> | undefined;
+let sentTheme: string | null | undefined;
+// Path sub-themes (docs/SITE-THEME.md): a single-page app changing route re-sends, so the background reads the new
+// path from Chrome's sender.url. Nothing about the path is taken from this message.
+let sentPath: string | undefined;
+const sendSiteTheme = () => {
+  const v = document.querySelector('meta[name="bwalletx-theme"]')?.getAttribute('content')?.trim() || null;
+  const theme = v && v.length <= 32 ? v : null;
+  if (theme === sentTheme && location.pathname === sentPath) return;
+  sentPath = location.pathname;
+  // The meta going away is NOT a disconnect (25 Oct 2026): a React re-render or a route to a page without it removes
+  // it mid-session, and that made the wallet ask "Reconnect?" in the middle of a paid game. Sites post
+  // bwallet:disconnect instead (below; services/reconnectGate.ts).
+  sentTheme = theme;
+  try {
+    chrome.runtime.sendMessage({ action: 'bwxSiteTheme', theme })?.catch(() => undefined);
+  } catch {
+    /* extension reloaded */
+  }
 };
+function sendDisconnect() {
+  // Signed out: stop telling the background about this page's theme until it talks to the wallet again
+  // (siteThemeConnected). Before 27 Nov the watch kept running, so the meta change that comes with a sign-out
+  // re-announced the page a moment later and the panel put the WEBSITE's look back on (RB on scammerscartel.com).
+  themeWatch?.disconnect();
+  themeWatch = undefined;
+  if (themeTimer !== undefined) clearInterval(themeTimer);
+  themeTimer = undefined;
+  sentTheme = undefined;
+  sentPath = undefined;
+  try {
+    chrome.runtime.sendMessage({ action: 'bwxSiteDisconnect' })?.catch(() => undefined);
+  } catch {
+    /* extension reloaded */
+  }
+}
+// A site's own Disconnect button: window.postMessage({ type: 'bwallet:disconnect' }, location.origin). Top frame
+// only; the background takes the origin from Chrome. It only makes the next identity-key request ask first.
+window.addEventListener('message', (e: MessageEvent) => {
+  if (e.source !== window || window.top !== window) return;
+  if ((e.data as { type?: unknown } | null)?.type === 'bwallet:disconnect') sendDisconnect();
+});
+function siteThemeConnected() {
+  if (themeWatch || window.top !== window) return;
+  themeWatch = new MutationObserver(sendSiteTheme);
+  themeWatch.observe(document.head ?? document.documentElement, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ['content', 'name'],
+  });
+  sendSiteTheme();
+  themeTimer = setInterval(sendSiteTheme, 1000);
+}
 
 // bWalletX: tell the page whether to be the wallet websites connect to (window.CWI over another
 // wallet such as Yours). Default on; Settings › Websites turns it off (src/brand/cwi.ts).
@@ -60,7 +184,7 @@ chrome.storage?.local.get('bwalletxTakeCwi', (r) => {
 let liveSec = 0;
 let liveN = 0;
 window.addEventListener('message', (e: MessageEvent) => {
-  if (e.source !== window || (e.data as { type?: unknown } | null)?.type !== 'bwallet:session-spend') return;
+  if (e.source !== window || !frameOk || (e.data as { type?: unknown } | null)?.type !== 'bwallet:session-spend') return;
   const sec = Math.floor(Date.now() / 1000);
   if (sec !== liveSec) {
     liveSec = sec;
@@ -83,7 +207,7 @@ if (SUBSCRIPTIONS_ENABLED) {
   let subBusy = false;
   window.addEventListener('message', (e: MessageEvent) => {
     const d = e.data as { type?: unknown; isInvocation?: unknown; id?: unknown } | null;
-    if (e.source !== window || d?.type !== 'BWX_SUBSCRIBE' || d.isInvocation !== true) return;
+    if (e.source !== window || !IS_TOP_FRAME || d?.type !== 'BWX_SUBSCRIBE' || d.isInvocation !== true) return;
     const reply = (r: unknown) => window.postMessage(r, location.origin);
     const error = (description: string) =>
       reply({ type: 'BWX_SUBSCRIBE', isInvocation: false, id: d.id, status: 'error', description });
@@ -98,6 +222,53 @@ if (SUBSCRIPTIONS_ENABLED) {
     } catch {
       subBusy = false;
       error('bWalletX was updated: reload this page');
+    }
+  });
+}
+
+// One player at a time (mobile/chat/gameRoomLive.ts): a bChatX room tab says whether it is playing the room's live
+// video, so the side panel shows "Watching in tab" instead of a second player. Only bChatX origins, only the top
+// frame, only the page's own window; the shape is checked here and again in the background (which takes the
+// origin from Chrome). At most 5 a second.
+let roomSec = 0;
+let roomN = 0;
+if (window.top === window && roomTabOrigin(location.origin)) {
+  window.addEventListener('message', (e: MessageEvent) => {
+    if (e.source !== window || e.origin !== location.origin) return;
+    if ((e.data as { type?: unknown } | null)?.type !== ROOM_PLAYING_TYPE) return;
+    const data = parseRoomPlaying(e.data);
+    if (!data) return;
+    const sec = Math.floor(Date.now() / 1000);
+    if (sec !== roomSec) {
+      roomSec = sec;
+      roomN = 0;
+    }
+    if (++roomN > 5) return;
+    try {
+      chrome.runtime.sendMessage({ action: ROOM_PLAYING_ACTION, data })?.catch(() => undefined);
+    } catch {
+      /* extension reloaded */
+    }
+  });
+}
+
+// Passkey hand-off (notes/extension-passkey-handoff.md, VITE_SEEDLESS=1 builds only). web.bwalletx.com posts
+// { type: 'BWX_EXT_HANDOFF', isInvocation: true, msg } to its own window; ONLY that exact origin, from its own window
+// (not a child frame), is forwarded, over Chrome's internal route, to the background, which re-checks sender.origin
+// and the one-time request. The reply carries only ok true/false. The words are never logged here.
+if (HANDOFF_ENABLED) {
+  window.addEventListener('message', (e: MessageEvent) => {
+    const d = e.data as { type?: unknown; isInvocation?: unknown; msg?: unknown } | null;
+    if (e.source !== window || !IS_TOP_FRAME || e.origin !== HANDOFF_WEB_ORIGIN || d?.type !== 'BWX_EXT_HANDOFF') return;
+    if (d.isInvocation !== true) return;
+    const reply = (ok: boolean) =>
+      window.postMessage({ type: 'BWX_EXT_HANDOFF', isInvocation: false, ok }, HANDOFF_WEB_ORIGIN);
+    try {
+      chrome.runtime.sendMessage({ action: 'bwxExtHandoff', data: d.msg }, (r: { ok?: boolean } | undefined) =>
+        reply(!chrome.runtime.lastError && r?.ok === true),
+      );
+    } catch {
+      reply(false);
     }
   });
 }
@@ -145,6 +316,19 @@ try {
       // Always the wallet's own prompt page, never an address from the message.
       showSheet(`${chrome.runtime.getURL('prompt.html')}?${msg.query}`);
       sendResponse({ ok: true });
+      return false;
+    }
+    // The panel asks open bChatX room tabs to re-announce what they play (mobile/chat/gameRoomLive.ts).
+    if (msg?.action === ROOM_QUERY_ACTION) {
+      if (window.top === window && roomTabOrigin(location.origin))
+        window.postMessage({ type: ROOM_QUERY_TYPE }, location.origin);
+      return false;
+    }
+    if (msg?.action === 'BWX_EXIT_FULLSCREEN') {
+      // A fullscreen page hides the wallet's approval surfaces; only the wallet's own background can ask.
+      const wasFullscreen = !!document.fullscreenElement;
+      if (wasFullscreen) document.exitFullscreen().catch(() => undefined);
+      sendResponse({ ok: true, wasFullscreen });
       return false;
     }
     if (msg?.action === 'BWX_INPAGE_SHEET_HIDE') {

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useContext, useState } from 'react';
+import { SEEDLESS_ENABLED } from '../passkey/prf';
 import { createPortal } from 'react-dom';
 import { MyFlipBavatar } from '../bavatar/FlipBavatar';
 import { ArrowLeft, Copy, Mail, QrCode, ScanLine, Send } from 'lucide-react';
@@ -13,10 +14,14 @@ import { useAccountNames } from '../names/accountNames';
 import { Scanner } from './Scanner';
 import { parseScan, type Scan } from './parseScan';
 import { offerAppLink } from '../spaces/inviteLinks';
+import { offerSignOrBappLink } from '../chat/useSignLinks';
 import { parseXInviteLink } from '../chat/xInvites';
 import { APP_NAME, XINVITES_ENABLED } from '../storeBuild';
 
 const PairSheet = lazy(() => import('../pair/PairSheet'));
+const OpenHereSheet = SEEDLESS_ENABLED
+  ? lazy(() => import('../passkey/OpenHereSheet').then((m) => ({ default: m.OpenHereSheet })))
+  : null;
 
 const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
@@ -71,11 +76,23 @@ export default function ScanSheet({
     // A plain payment code goes straight to the Send card (still needs the user's confirm there).
     if (s.kind === 'pay') pay(s.to, s.amountSats);
     // A Space / invite / room link opens its join flow (inviteLinks.ts: Space card, or the room's buy-to-enter screen).
-    else if (s.kind === 'join') {
+    // A bChatX sign QR or another bApp link: routed inside the app (chat/useSignLinks.ts), like the phone camera.
+    else if (s.kind === 'sign' || s.kind === 'bapp') {
+      offerSignOrBappLink(s.url);
+      onClose();
+    } else if (s.kind === 'join') {
       offerAppLink(s.url);
       onClose();
     } else setStage({ k: 'result', s });
   };
+
+  if (OpenHereSheet && stage.k === 'result' && stage.s.kind === 'open') {
+    return (
+      <Suspense fallback={null}>
+        <OpenHereSheet scanned={stage.s.text} onClose={onClose} />
+      </Suspense>
+    );
+  }
 
   if (stage.k === 'result' && stage.s.kind === 'pair') {
     return (
@@ -202,6 +219,30 @@ export default function ScanSheet({
             Pay {stage.s.to}
             {stage.s.amountSats ? ` ${stage.s.amountSats / SATS} BSV` : ''}
           </button>
+        )}
+
+        {stage.k === 'result' && stage.s.kind === 'restore' && (
+          <div className="mt-10 flex flex-col">
+            <p className="text-base font-semibold text-white">This puts a wallet on a device</p>
+            <p className="mt-1 text-sm" style={{ color: MUTED }}>
+              The computer is offering to move its wallet to a phone. It opens in your browser, where you restore with
+              your passkey. It does not change the wallet you are signed into here.
+            </p>
+            <button
+              onClick={() => stage.s.kind === 'restore' && window.open(stage.s.url, '_blank')}
+              className={`${big} mt-5`}
+              style={{ background: GOLD, color: '#000' }}
+            >
+              Open in browser
+            </button>
+            <button
+              onClick={() => setStage({ k: 'scan' })}
+              className={`${big} mt-3 text-white`}
+              style={{ background: PANEL }}
+            >
+              Scan again
+            </button>
+          </div>
         )}
 
         {stage.k === 'result' && stage.s.kind === 'text' && (

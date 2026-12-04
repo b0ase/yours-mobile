@@ -58,56 +58,87 @@ export const BAPPS: BApp[] = [
     name: 'bChatX',
     url: 'https://www.bchatx.com',
     webFrame: true,
-    verb: 'Chat rooms, Spaces and feeds for every token',
+    // Store wording names no trading, stakes, backing or tokenising (storeBuild.ts STORE_BANNED_WORDS).
+    verb:
+      import.meta.env.VITE_STORE_BUILD === '1' ||
+      import.meta.env.VITE_CHANNEL === 'ios-store' ||
+      import.meta.env.VITE_CHANNEL === 'android-play'
+        ? 'Chat with friends, groups and open rooms'
+        : 'Chat rooms, Spaces and feeds for every token',
     group: 'featured',
     status: 'live',
     icon: bappIconUrl('bchatx'),
   },
+  // Films are tokenised and backed there. bWalletX only: not in a store bundle even as data (literal env check).
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          // One entry per product (24 Oct 2026): the live b*X site, not bmovies.app.
+          name: 'bMoviesX',
+          url: 'https://www.bmoviesx.com',
+          verb: 'Watch and back tokenised films',
+          group: 'featured' as const,
+          status: 'live' as const,
+          icon: bappIconUrl('bmovies'),
+        },
+      ]
+    : []),
+  // Music is tokenised there. bWalletX only: not in a store bundle even as data (literal env check).
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          name: 'bMusicX',
+          url: 'https://bmusicx.com',
+          // frame-ancestors doesn't list the wallet (24 Oct 2026).
+          noFrame: true,
+          verb: 'Tokenise your music; fans who hold it make the video with you',
+          group: 'featured' as const,
+          status: 'live' as const,
+          icon: bappIconUrl('bmusic'),
+        },
+      ]
+    : []),
   {
-    name: 'bChat',
-    url: 'https://www.bchatx.com',
-    noFrame: true,
-    verb: 'Chat, voice and video messages, tokenised group chats',
-    group: 'featured',
-    status: 'live',
-    icon: bappIconUrl('bchat'),
-  },
-  {
-    name: 'bMovies',
-    url: 'https://www.bmovies.app',
-    noFrame: true,
-    verb: 'Watch and back tokenised films',
-    group: 'featured',
-    status: 'live',
-    icon: bappIconUrl('bmovies'),
-  },
-  {
-    name: 'bMusic',
-    url: 'https://www.bmovies.app/bmusic',
-    noFrame: true,
-    verb: 'Tokenise your music; fans who hold it make the video with you',
-    group: 'featured',
-    status: 'live',
-    icon: bappIconUrl('bmusic'),
-  },
-  {
-    name: 'bMint',
-    // In the wallet (bmint/BmintPage.tsx), not bitcoin-mint.com: a path opens by route (BrowserPage bappTile).
+    name: 'bMintX',
+    // A tile opens the tool that works (owner, 24 Oct 2026): the in-wallet minter; bmintx.com lives inside it.
     url: '/m/bmint',
-    verb: 'Design, stamp and mint tokens, currency and media on-chain',
+    // Store wording names no trading, stakes, backing or tokenising (storeBuild.ts STORE_BANNED_WORDS).
+    verb:
+      import.meta.env.VITE_STORE_BUILD === '1' ||
+      import.meta.env.VITE_CHANNEL === 'ios-store' ||
+      import.meta.env.VITE_CHANNEL === 'android-play'
+        ? 'Mint tokens and media on-chain'
+        : 'Design, stamp and mint tokens, currency and media on-chain',
     group: 'featured',
     status: 'live',
     icon: bappIconUrl('bmint'),
   },
-  // bTrust (btrust/BTrustPage.tsx): recovery slices, passing on, papers. Same route in every edition (/m/btrust).
-  {
-    name: 'bTrust',
-    url: '/m/btrust',
-    verb: 'Recovery slices and passing your coins on to your heirs',
-    group: 'featured',
-    status: 'live',
-    icon: bappIconUrl('btrust'),
-  },
+  // bTrust (btrust/BTrustPage.tsx): recovery slices, passing on, papers. bWalletX only (BTRUST_ENABLED, owner 23 Oct 2026).
+  // Literal env check (not the imported flag) so Rollup drops the entry from the store bundle.
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          name: 'bTrust',
+          url: '/m/btrust',
+          verb: 'Recovery slices and passing your coins on to your heirs',
+          group: 'featured' as const,
+          status: 'live' as const,
+          icon: bappIconUrl('btrust'),
+        },
+      ]
+    : []),
   // bShares (docs/BCORP-PLACEMENT.md): share registers for any company; first register in testing is The Bitcoin
   // Corporation Ltd. For registered members and directors. Restricted, never in the store edition (no route or tile there: PLACEMENT_ENABLED).
   // Literal env check (not the imported flag) so Rollup drops the entry from the store bundle.
@@ -118,14 +149,14 @@ export const BAPPS: BApp[] = [
   )
     ? [
         {
-          name: 'bShares',
+          // The in-wallet register (members only, the screen checks); bsharesx.com lives inside it.
+          name: 'bSharesX',
           url: '/m/bshares',
-          verb: 'Share registers for any company. Restricted: registered members only',
+          verb: 'Share registers for any company',
           group: 'featured' as const,
           status: 'live' as const,
           icon: bappIconUrl('bshares'),
           privateOnly: true,
-          restricted: 'Restricted · members only',
         },
       ]
     : []),
@@ -156,13 +187,12 @@ export const BAPPS: BApp[] = [
     icon: bappIconUrl('names'),
   },
   {
-    name: 'bWriter',
-    url: 'https://bitcoin-writer.com/',
+    name: 'bWriterX',
+    url: 'https://bwriterx.com',
     verb: 'Write and save documents on-chain',
     group: 'featured',
     status: 'live',
     icon: bappIconUrl('bwriter'),
-    source: 'https://github.com/b0ase/bitcoin-writer',
   },
   // Work
   {
@@ -175,40 +205,37 @@ export const BAPPS: BApp[] = [
     source: suite('bitcoin-spreadsheet'),
   },
   {
-    name: 'bMail',
-    // In the wallet (bmail/BMailScreen.tsx), not the bitcoin-email site: a path opens by route (BrowserPage bappTile).
+    name: 'bMailX',
+    // The in-wallet mailbox (bmail/BMailScreen.tsx); bmailx.com lives inside it.
     url: '/m/bmail',
     verb: 'Send email that pays and gets paid',
     group: 'work',
     status: 'live',
     icon: bappIconUrl('bmail'),
-    source: suite('bitcoin-email'),
   },
   {
-    name: 'bDrive',
-    url: 'https://bitcoin-drive.vercel.app',
+    name: 'bDriveX',
+    url: 'https://bdrivex.com',
     verb: 'Store and share files on-chain',
     group: 'work',
     status: 'live',
     icon: bappIconUrl('bdrive'),
-    source: suite('bitcoin-drive'),
   },
   {
-    name: 'bCal',
-    // bWalletX: the one calendar of scheduled Spaces, in the wallet (spaces/CalendarPage.tsx, owner 18 Oct 2026).
-    // The store edition has no bSpaces (BSPACES_ENABLED), so it keeps the bitcoin-calendar site. Literal env check.
+    name: 'bCalX',
+    // The in-wallet calendar of scheduled Spaces (spaces/CalendarPage.tsx); bcalx.com lives inside it.
+    // The store edition has no Spaces calendar (BSPACES_ENABLED), so it opens bcalx.com. Literal env check.
     url: !(
       import.meta.env.VITE_STORE_BUILD === '1' ||
       import.meta.env.VITE_CHANNEL === 'ios-store' ||
       import.meta.env.VITE_CHANNEL === 'android-play'
     )
       ? '/m/calendar'
-      : 'https://bitcoin-calendar.vercel.app',
+      : 'https://bcalx.com',
     verb: 'Keep a calendar on Bitcoin',
     group: 'work',
     status: 'live',
     icon: bappIconUrl('bcal'),
-    source: suite('bitcoin-calendar'),
   },
   {
     name: 'bCode',
@@ -220,13 +247,12 @@ export const BAPPS: BApp[] = [
     source: suite('bitcoin-code'),
   },
   {
-    name: 'bJobs',
-    url: 'https://bitcoin-jobs.vercel.app',
+    name: 'bJobsX',
+    url: 'https://bjobsx.com',
     verb: 'Find work and hire, paid in BSV',
     group: 'work',
     status: 'live',
     icon: bappIconUrl('bjobs'),
-    source: suite('bitcoin-jobs'),
   },
   {
     name: 'bID',
@@ -246,38 +272,56 @@ export const BAPPS: BApp[] = [
     icon: bappIconUrl('bsearch'),
     source: suite('bitcoin-search'),
   },
-  {
-    name: 'bDNS',
-    url: 'https://bitcoin-dns.vercel.app',
-    verb: 'Register and trade names on Bitcoin',
-    group: 'work',
-    status: 'live',
-    icon: bappIconUrl('bdns'),
-    source: suite('bitcoin_dns'),
-  },
+  // Names are traded there. bWalletX only: not in a store bundle even as data (literal env check).
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          name: 'bDNS',
+          url: 'https://bitcoin-dns.vercel.app',
+          verb: 'Register and trade names on Bitcoin',
+          group: 'work' as const,
+          status: 'live' as const,
+          icon: bappIconUrl('bdns'),
+          source: suite('bitcoin_dns'),
+        },
+      ]
+    : []),
   // Media
   {
-    name: 'bVideo',
-    url: 'https://bitcoin-video-nine.vercel.app',
+    name: 'bVideoX',
+    url: 'https://bvideox.com',
     verb: 'Watch and publish video',
     group: 'media',
     status: 'live',
+    // Connect bWalletX (owner, 25 Oct 2026): bvideox.com signs in with @bwalletx/connect 0.5.0, which looks for the
+    // in-app browser's injected wallet (window.CWI / brc100 announce) and has no in-frame (XDM) route. Inside the
+    // wallet frame it found nothing and fell back to the pairing QR. Full screen gets the injected wallet. Remove once
+    // the site loads a @bwalletx/connect that also tries XDM when framed (bwalletx-connect PR).
+    noFrame: true,
     icon: bappIconUrl('bvideo'),
-    source: suite('bitcoin-video'),
   },
   {
-    name: 'bRadio',
-    url: 'https://bitcoin-radio.vercel.app',
+    name: 'bRadioX',
+    url: 'https://bradiox.com',
     verb: 'Listen to and run Bitcoin radio',
     group: 'media',
     status: 'live',
     icon: bappIconUrl('bradio'),
-    source: suite('bitcoin-radio'),
   },
   {
     name: 'bPhotos',
     url: 'https://bitcoin-photos.vercel.app',
-    verb: 'Turn photos into tradable NFTs',
+    // Store wording names no trading, stakes, backing or tokenising (storeBuild.ts STORE_BANNED_WORDS).
+    verb:
+      import.meta.env.VITE_STORE_BUILD === '1' ||
+      import.meta.env.VITE_CHANNEL === 'ios-store' ||
+      import.meta.env.VITE_CHANNEL === 'android-play'
+        ? 'Turn photos into NFTs'
+        : 'Turn photos into tradable NFTs',
     group: 'media',
     status: 'live',
     icon: bappIconUrl('bphotos'),
@@ -319,15 +363,6 @@ export const BAPPS: BApp[] = [
     icon: bappIconUrl('bbooks'),
     source: suite('bitcoin-books'),
   },
-  {
-    name: 'bEdu',
-    url: 'https://bitcoin-education-psi.vercel.app',
-    verb: 'Learn and teach courses',
-    group: 'media',
-    status: 'demo',
-    icon: bappIconUrl('bedu'),
-    source: suite('bitcoin-education'),
-  },
   // Social & money
   {
     // bAgents (owner, 6 Oct 2026; docs/BAGENTS-PLAN.md): the home for agent accounts. The only origin the wallet's
@@ -341,23 +376,31 @@ export const BAPPS: BApp[] = [
     privateOnly: true,
   },
   {
-    name: 'bSocial',
-    url: 'https://bitcoin-social.vercel.app',
+    name: 'bSocialX',
+    url: 'https://bsocialx.com',
     verb: 'Post and follow on Bitcoin',
     group: 'social',
     status: 'live',
     icon: bappIconUrl('bsocial'),
-    source: suite('bitcoin-social'),
   },
-  {
-    name: 'bGames',
-    url: 'https://bitcoin-gaming.vercel.app',
-    verb: 'Play games with real stakes',
-    group: 'social',
-    status: 'live',
-    icon: bappIconUrl('bgames'),
-    source: suite('bitcoin-gaming'),
-  },
+  // Games with real stakes (and a store build has no Games at all: GAMES_ENABLED). bWalletX only: not in a store bundle even as data (literal env check).
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          name: 'bGames',
+          url: 'https://bitcoin-gaming.vercel.app',
+          verb: 'Play games with real stakes',
+          group: 'social' as const,
+          status: 'live' as const,
+          icon: bappIconUrl('bgames'),
+          source: suite('bitcoin-gaming'),
+        },
+      ]
+    : []),
   // bWalletX only (exchangeAppsX.ts; a store build has an empty stand-in).
   ...EXCHANGE_BAPPS,
   {
@@ -369,6 +412,14 @@ export const BAPPS: BApp[] = [
     icon: bappIconUrl('bmaps'),
     source: suite('bitcoin-maps'),
   },
+];
+
+/**
+ * Not ready (checked 24 Oct 2026: the site answered 404): shown as a non-tappable "Coming" chip with gold
+ * bApp art, never as a tile. Move an entry back into BAPPS once its site answers 200 with a real page.
+ */
+export const COMING_BAPPS: { name: string; verb: string; icon: string }[] = [
+  { name: 'bEdu', verb: 'Learn and teach courses', icon: bappIconUrl('bedu') },
 ];
 
 export const bappsIn = (group: BAppGroup) => BAPPS.filter((a) => a.group === group && !(STORE_BUILD && a.privateOnly));

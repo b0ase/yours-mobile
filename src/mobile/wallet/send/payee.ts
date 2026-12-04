@@ -1,4 +1,4 @@
-import { isOurDomain } from '../../names/names';
+import { isOurDomain, trustedKey, type Resolved } from '../../names/names';
 import { keyFingerprint } from '../identityLine';
 
 /**
@@ -117,6 +117,31 @@ export type PayeeNote = {
   firstTime?: boolean;
   /** A different, known name with the same shape. */
   lookalike?: { name: string; avatar?: string };
+  /** The name resolves to this wallet's own identity key (SELF_PAY_NOTE). Informational: the payment is not blocked. */
+  self?: boolean;
+};
+
+/**
+ * Shown when the payee is this wallet itself (owner, 11 Nov 2026: 1¢ to his own boase@bwalletx.com read as the wallet
+ * paying itself a penny). The payment comes straight back; only the fee leaves.
+ */
+export const SELF_PAY_NOTE = 'This is you. Only the network fee will be spent.';
+
+/** Same compressed public key (hex, any case). */
+export const sameKey = (a: string | undefined, b: string | undefined): boolean =>
+  !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * What the Send card remembers about a resolved payee for the confirm sheet (notePending → payeeNote). The key is
+ * trustedKey: an OpNS name's owner writes opns.idKey, so a key only the index vouches for could be the payer's own
+ * ("This is you") or anyone else's fingerprint while the BSV goes to the name's holder.
+ */
+export const sendPayeeMeta = (
+  r: Pick<Resolved, 'input' | 'avatar' | 'via' | 'pubkey' | 'opnsChecked' | 'opnsKeySigned'>,
+  label: string,
+): { input: string; label: string; avatar?: string; pubkey?: string } => {
+  const pubkey = trustedKey(r);
+  return { input: r.input, label, avatar: r.avatar, ...(pubkey ? { pubkey } : {}) };
 };
 
 export const payeeNote = (
@@ -125,10 +150,13 @@ export const payeeNote = (
   meta: { label?: string; avatar?: string; pubkey?: string } | undefined,
   s: Store | null = storage(),
   contacts: KnownPayee[] = contactPayees,
+  /** This wallet's identity key (getPublicKey({ identityKey: true })), to say when the payee is the wallet itself. */
+  ownKey?: string,
 ): PayeeNote | undefined => {
   const isPaymail = !!canonPaymail(target);
   const fingerprint = keyFingerprint(meta?.pubkey) || undefined;
   if (!isPaymail && !meta) return undefined;
+  if (sameKey(meta?.pubkey, ownKey)) return { name: meta?.label, avatar: meta?.avatar, fingerprint, self: true };
   const paid = loadPaid(acct, s);
   const look = isPaymail ? lookalikeOf(target, [...paid, ...contacts]) : null;
   return {

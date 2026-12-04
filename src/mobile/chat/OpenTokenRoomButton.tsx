@@ -5,28 +5,34 @@ import { asMenuItem } from '../tabs/tabs';
 import { requestChatRoom, requestMarketToken } from './nav';
 import { MARKET_ENABLED } from '../storeBuild';
 import { tokenKey } from './tokenRooms';
+import { HOLDERS_ROOM_LABEL } from './roomClass';
 
 /**
- * "Chat" — opens (or starts) this token's chatroom in the Chat tab. Mounted on the Wallet's
- * token page by a build-time insert (vite.config.mobile.ts → SendBsv21View) and on Market token
- * pages.
+ * "Join the holders room" — opens (or starts) this token's holders room in the Chat tab. Mounted on the Wallet's
+ * token page by a build-time insert (vite.config.mobile.ts → SendBsv21View, on its own full-width row: `row`) and
+ * on Market token pages. The label may wrap to two lines in a narrow button rather than push the row sideways.
  */
 export const OpenTokenRoomButton = ({
   kind = 'bsv21',
   id,
   className,
   style,
+  label = HOLDERS_ROOM_LABEL,
+  row = false,
 }: {
   kind?: 'bsv21' | 'coll';
   id: string | undefined;
   className?: string;
   style?: React.CSSProperties;
+  label?: string;
+  /** Its own full-width row under an action row (the Wallet token page). */
+  row?: boolean;
 }) => {
   const { handleSelect } = useBottomMenu();
   const key = id ? tokenKey(kind, id) : null;
   // Store build: token rooms don't open (storeBuild.ts).
   if (!key || !tokenRoomsEnabled()) return null;
-  return (
+  const button = (
     <button
       type="button"
       onClick={() => {
@@ -35,14 +41,15 @@ export const OpenTokenRoomButton = ({
       }}
       className={
         className ??
-        'flex items-center justify-center gap-2 flex-1 h-11 rounded-xl text-sm font-bold outline-none border cursor-pointer'
+        'flex items-center justify-center gap-2 flex-1 min-w-0 min-h-11 px-2 rounded-xl text-sm font-bold leading-tight text-center outline-none border cursor-pointer'
       }
       style={style ?? { background: 'var(--bw-surface)', borderColor: '#3a2f0c', color: 'var(--bw-accent-hi)' }}
     >
-      <MessageCircle size={14} />
-      Chat
+      <MessageCircle size={14} className="shrink-0" />
+      {label}
     </button>
   );
+  return row ? <div className="flex px-4 -mt-2 mb-4">{button}</div> : button;
 };
 
 /** Token page "Buy": that token's page in bWalletX's own Market tab (not the external 1Sat site). */

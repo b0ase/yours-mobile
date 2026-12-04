@@ -28,10 +28,18 @@ import {
   LogOut,
   Network,
   AtSign,
+  PenLine,
+  Send,
+  Plug,
+  Wallet,
+  Fingerprint,
 } from 'lucide-react';
-import { openDappBrowser } from '../dappBrowser';
 import { ChangePassword } from './ChangePassword';
+import { SEEDLESS_ENABLED } from '../passkey/prf';
+import { PasskeySettings } from '../passkey/PasskeySettings';
 import { ConnectSocial } from './ConnectSocial';
+import { LinkedWallets } from './LinkedWallets';
+import { KINTSUGI_URL } from './linkedWalletsApi';
 import { HandleFlow } from '../names/HandleFlow';
 import { onSocialChange, takeSocialReturn } from '../social/socialLogin';
 import { LinkedBadges } from '../social/LinkAccounts';
@@ -40,22 +48,32 @@ import { asMenuItem } from '../tabs/tabs';
 import { socialCloseTarget } from '../names/handlePrompt';
 import { BchatClient, defaultHttp, saveSession, type SignInItem } from '../chat/api';
 import { isNative } from '../native';
+import { deviceOwnerAuth } from '../deviceOwnerAuth';
 import { IDMAP_OPEN_EVENT, SIGNINS_OPEN_EVENT, signInRow, takeIdentityMapRequest, takeSignInsRequest } from './signIns';
 import { AgentsScreen } from '../agents/AgentsScreen';
 import { WalletNames } from './WalletNames';
 import { DisplayNameField } from './DisplayNameField';
 import { IdentityMap } from './IdentityMap';
+import { IdentityVerification } from '../kyc/IdentityVerification';
+import { SignNoteScreen } from '../notes/SignNoteScreen';
+import { WagesScreen } from '../wages/WagesScreen';
+import { TwetchSettings } from '../twetch/TwetchSettings';
 import {
+  APP_NAME,
   B_AGENT_DESC,
+  INDEXING_ENABLED,
+  LINK_ACCOUNTS_ENABLED,
   MY_TOKENS_DESC,
   MY_TOKENS_NOTE,
+  SUBSCRIPTIONS_DESC,
+  SUBSCRIPTIONS_ENABLED,
+  TOKEN_ROOMS_ENABLED,
+  TWETCH_POST_ENABLED,
+  WAGES_ENABLED,
   isBWalletX,
   languageSettingsEnabled,
   potsEnabled,
   socialLoginEnabled,
-  LINK_ACCOUNTS_ENABLED,
-  SUBSCRIPTIONS_DESC,
-  SUBSCRIPTIONS_ENABLED,
 } from '../storeBuild';
 import { onSubscribeRequest, peekSubscribeRequest } from '../pots/subscribeLink';
 import { CATEGORIES, CATEGORY_LABELS } from '../notify/notify';
@@ -75,15 +93,13 @@ import { testersEnabled } from '../testers/checkin';
 import { PairedSitesList } from '../pair/PairedSitesList';
 import { IS_EXTENSION } from '../extension';
 
-/** bit-sign's branded Verify-your-identity page (Veriff). Shows only verified / not and the date. */
-const KYC_URL = 'https://bit-sign.online/kyc';
-
 const PairSheet = lazy(() => import('../pair/PairSheet'));
 const PotsScreen = lazy(() => import('../pots/PotsScreen'));
 import { TermsScreen } from '../ugc/UgcSheets';
-import { SUPPORT_EMAIL } from '../ugc/ugc';
+import { SECURITY_URL, SUPPORT_EMAIL } from '../ugc/ugc';
 import { DeleteAccountScreen } from '../account/DeleteAccountScreen';
 import { HdSweepScreen } from '../sweep/HdSweepScreen';
+import { OriginsScreen } from '../origins/OriginsScreen';
 import { hasRate, money, useBsvUsd } from '../money/money';
 import {
   loadBlocks,
@@ -152,13 +168,18 @@ const FEED_SETTINGS_SEARCH: SettingsEntry[] = [
     keywords: ['browser', 'web', 'bweb', 'sites'],
     target: { kind: 'screen', screen: 'bweb' },
   },
-  {
-    id: 'feed-indexing',
-    label: 'Token indexing',
-    description: 'One-tap indexing fee',
-    keywords: ['index', 'indexing', 'token', 'fee'],
-    target: { kind: 'screen', screen: 'indexing' },
-  },
+  // Paid indexing is bWalletX only (INDEXING_ENABLED).
+  ...(INDEXING_ENABLED
+    ? [
+        {
+          id: 'feed-indexing',
+          label: 'Token indexing',
+          description: 'One-tap indexing fee',
+          keywords: ['index', 'indexing', 'token', 'fee'],
+          target: { kind: 'screen', screen: 'indexing' },
+        } satisfies SettingsEntry,
+      ]
+    : []),
   {
     id: 'feed-bookmarks',
     label: 'Bookmarks',
@@ -187,13 +208,17 @@ const FEED_SETTINGS_SEARCH: SettingsEntry[] = [
     keywords: ['sign in', 'login', 'sessions', 'devices'],
     target: { kind: 'screen', screen: 'signins' },
   },
-  {
-    id: 'feed-tokens',
-    label: 'My tokens',
-    description: 'Tokens you launched',
-    keywords: ['tokens', 'my tokens', 'coins'],
-    target: { kind: 'screen', screen: 'tokens' },
-  },
+  ...(INDEXING_ENABLED
+    ? [
+        {
+          id: 'feed-tokens',
+          label: 'My tokens',
+          description: 'Tokens you launched',
+          keywords: ['tokens', 'my tokens', 'coins'],
+          target: { kind: 'screen', screen: 'tokens' },
+        } satisfies SettingsEntry,
+      ]
+    : []),
   {
     id: 'feed-sweep',
     label: 'Sweep into this account',
@@ -485,11 +510,17 @@ const MyTokenRow = ({ token, onDone }: { token: OwnToken; onDone: () => void }) 
       ? 'Checking…'
       : s.status === null
         ? 'The indexer didn’t answer. Try again later.'
-        : s.open
-          ? 'Room open'
-          : s.waiting
-            ? 'Setting up… (usually under a minute)'
-            : 'Not set up';
+        : !TOKEN_ROOMS_ENABLED
+          ? s.open
+            ? 'Indexed'
+            : s.waiting
+              ? 'Indexing… (usually under a minute)'
+              : 'Not indexed'
+          : s.open
+            ? 'Room open'
+            : s.waiting
+              ? 'Setting up… (usually under a minute)'
+              : 'Not set up';
   return (
     <div className="mb-2 rounded-xl px-3 py-3" style={{ background: PANEL, border: `1px solid ${LINE}` }}>
       <div className="flex items-center gap-3">
@@ -602,15 +633,18 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
   const [prefs, setPrefs] = usePrefs();
   const [screen, setScreen] = useState<
     | 'bookmarks'
+    | 'passkey'
     | 'hidden'
     | 'terms'
     | 'delete'
     | 'sweep'
+    | 'origins'
     | 'tokens'
     | 'paired'
     | 'scan'
     | 'password'
     | 'social'
+    | 'linkedWallets'
     | 'agents'
     | 'pots'
     | 'notifications'
@@ -622,6 +656,10 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
     | 'websites'
     | 'idmap'
     | 'signins'
+    | 'verify'
+    | 'note'
+    | 'pay'
+    | 'twetch'
     | null
   >(null);
   // A Settings search result opens one of these screens. Only the "wallet" instance takes it, so it opens once.
@@ -730,12 +768,50 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
             </>
           )}
           <Row
+            icon={<Wallet size={16} />}
+            label="Linked wallets"
+            description="Ethereum, BNB Chain, Solana and TRON wallets you've proven are yours. Private to you and bChatX"
+            onClick={() => setScreen('linkedWallets')}
+          />
+          <Divider />
+          <Row
+            icon={<Plug size={16} />}
+            label="Connected services"
+            description="Connect repos to Kintsugi (opens bChatX)"
+            onClick={() => window.open(KINTSUGI_URL, '_blank', 'noopener')}
+          />
+          <Divider />
+          <Row
             icon={<ShieldCheck size={16} />}
             label="Verify your identity"
             description="A two-minute ID check. Shows a Verified identity badge on contracts you sign and unlocks higher limits"
-            onClick={() => void openDappBrowser(KYC_URL)}
-            isLast
+            onClick={() => setScreen('verify')}
           />
+          <Row
+            icon={<PenLine size={16} />}
+            label="Sign a note"
+            description="An IOU or promise signed with your identity key. Send it by bMail; anyone can check it"
+            onClick={() => setScreen('note')}
+            isLast={!TWETCH_POST_ENABLED && !WAGES_ENABLED}
+          />
+          {WAGES_ENABLED && (
+            <Row
+              icon={<FileText size={16} />}
+              label="Pay"
+              description="Pay a worker with a signed pay statement, or check, export and dispute the statements you were paid with"
+              onClick={() => setScreen('pay')}
+              isLast={!TWETCH_POST_ENABLED}
+            />
+          )}
+          {TWETCH_POST_ENABLED && (
+            <Row
+              icon={<Send size={16} />}
+              label="Twetch"
+              description="Keep your Twetch key here so bChatX can post to Twetch for you. Each post asks first"
+              onClick={() => setScreen('twetch')}
+              isLast
+            />
+          )}
         </Section>
       )}
       {acct && (
@@ -764,7 +840,8 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
           />
         </Section>
       )}
-      {acct && (
+      {/* My tokens offers paid indexing / room set-up: bWalletX only (INDEXING_ENABLED). */}
+      {INDEXING_ENABLED && acct && (
         <Section title="Tokens">
           <Row
             icon={<Coins size={16} />}
@@ -781,9 +858,16 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
           <Row
             icon={<Download size={16} />}
             label="Sweep into this account"
-            description="Move coins, NFTs and tokens from bWalletX, Yours, SimplyCash or any wallet: paste its phrase or private key"
+            description={`Move coins, NFTs and tokens from ${APP_NAME}, Yours, SimplyCash or any wallet: paste its phrase or private key`}
             onClick={() => setScreen('sweep')}
             isFirst
+          />
+          <Divider />
+          <Row
+            icon={<History size={16} />}
+            label="Where this account came from"
+            description="What is still at older wallets this recovery phrase was used with: Yours, RelayX, Twetch, Money Button"
+            onClick={() => setScreen('origins')}
           />
           <Divider />
           <Row
@@ -853,14 +937,20 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
               label="bWeb"
               description="Your dock, your Feed's bApps, what b can see, add-ons"
               onClick={() => setScreen('bweb')}
+              isLast={!INDEXING_ENABLED && !IS_EXTENSION}
             />
-            <Divider />
-            <Row
-              icon={<Coins size={16} />}
-              label="Token indexing"
-              description="One-tap fee for your own tokens"
-              onClick={() => setScreen('indexing')}
-            />
+            {INDEXING_ENABLED && (
+              <>
+                <Divider />
+                <Row
+                  icon={<Coins size={16} />}
+                  label="Token indexing"
+                  description="One-tap fee for your own tokens"
+                  onClick={() => setScreen('indexing')}
+                  isLast={!IS_EXTENSION}
+                />
+              </>
+            )}
             {IS_EXTENSION && (
               <>
                 <Divider />
@@ -869,17 +959,61 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
                   label="Websites"
                   description="Which wallet sites connect to"
                   onClick={() => setScreen('websites')}
+                  isLast
                 />
               </>
             )}
-            <Divider />
+          </Section>
+          <Section title="Security">
             <Row
               icon={<LockKeyhole size={16} />}
               label="Change password"
               description="One password unlocks every account"
               onClick={() => setScreen('password')}
-              isLast
+              isFirst
+              isLast={!SEEDLESS_ENABLED && !isNative}
             />
+            {isNative && (
+              <>
+                <Divider />
+                <Row
+                  icon={<Fingerprint size={16} />}
+                  label="Face ID / fingerprint for signing and payments"
+                  description={
+                    prefs.confirmWithBiometrics
+                      ? "A site's sign or pay request asks Face ID, fingerprint or your passcode first"
+                      : "Sites' sign and pay requests use the wallet's approval sheet only"
+                  }
+                  right={
+                    <Toggle
+                      label="Face ID / fingerprint for signing and payments"
+                      on={prefs.confirmWithBiometrics}
+                      onChange={(v) => {
+                        // Turning it off needs the owner too, so someone holding an unlocked phone can't.
+                        if (v) setPrefs({ confirmWithBiometrics: true });
+                        else
+                          void deviceOwnerAuth("Confirm it's you to turn this off").then((ok) => {
+                            if (ok) setPrefs({ confirmWithBiometrics: false });
+                          });
+                      }}
+                    />
+                  }
+                  isLast={!SEEDLESS_ENABLED}
+                />
+              </>
+            )}
+            {SEEDLESS_ENABLED && (
+              <>
+                <Divider />
+                <Row
+                  icon={<LockKeyhole size={16} />}
+                  label="Passkey"
+                  description="Unlock with Face ID / fingerprint; seal your 12 words"
+                  onClick={() => setScreen('passkey')}
+                  isLast
+                />
+              </>
+            )}
           </Section>
           <Section title="Appearance">
             <PhoneLayoutToggle />
@@ -914,8 +1048,8 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
                 label={IS_EXTENSION ? 'Connect the CLI / an AI assistant' : 'Scan to connect'}
                 description={
                   IS_EXTENSION
-                    ? 'Pair the bWalletX CLI or an AI assistant (MCP): paste the link from bwalletx login'
-                    : 'Pair the bWalletX CLI, an AI assistant (MCP) or a website: scan its QR code'
+                    ? `Pair the ${APP_NAME} CLI or an AI assistant (MCP): paste the link from bwalletx login`
+                    : `Pair the ${APP_NAME} CLI, an AI assistant (MCP) or a website: scan its QR code`
                 }
                 onClick={() => setScreen('scan')}
                 isFirst
@@ -944,6 +1078,13 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
               label="Contact and reports"
               description={SUPPORT_EMAIL}
               onClick={() => (window.location.href = `mailto:${SUPPORT_EMAIL}`)}
+            />
+            <Divider />
+            <Row
+              icon={<ShieldCheck size={16} />}
+              label="Report a security issue"
+              description="b-Aware: responsible disclosure, rewards paid in BSV"
+              onClick={() => window.open(SECURITY_URL, '_blank', 'noopener')}
               isLast
             />
           </Section>
@@ -1072,7 +1213,7 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
           </Section>
         </Screen>
       )}
-      {screen === 'indexing' && (
+      {INDEXING_ENABLED && screen === 'indexing' && (
         <Screen title="Token indexing" onBack={() => setScreen(null)}>
           <Section title="Token indexing">
             <Row
@@ -1122,7 +1263,7 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
               label="Be the wallet websites connect to"
               description={
                 takeCwi
-                  ? 'Sites without a wallet picker connect to bWalletX, even with Yours installed'
+                  ? `Sites without a wallet picker connect to ${APP_NAME}, even with Yours installed`
                   : 'Another wallet (e.g. Yours) answers sites without a picker'
               }
               right={<Toggle label="Be the wallet websites connect to" on={takeCwi} onChange={setTakeCwi} />}
@@ -1200,14 +1341,37 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
       {screen === 'terms' && <TermsScreen onBack={() => setScreen(null)} />}
       {screen === 'delete' && <DeleteAccountScreen onBack={() => setScreen(null)} />}
       {screen === 'sweep' && <HdSweepScreen onBack={() => setScreen(null)} />}
+      {screen === 'origins' && <OriginsScreen onBack={() => setScreen(null)} />}
       {screen === 'bookmarks' && <BookmarksScreen onBack={() => setScreen(null)} />}
       {screen === 'hidden' && <HiddenScreen onBack={() => setScreen(null)} />}
       {screen === 'signins' && <SignInsScreen onBack={() => setScreen(null)} />}
-      {screen === 'tokens' && <MyTokensScreen onBack={() => setScreen(null)} />}
+      {INDEXING_ENABLED && screen === 'tokens' && <MyTokensScreen onBack={() => setScreen(null)} />}
       {screen === 'password' && <ChangePassword onClose={() => setScreen(null)} />}
+      {SEEDLESS_ENABLED && screen === 'passkey' && <PasskeySettings onClose={() => setScreen(null)} />}
       {LINK_ACCOUNTS_ENABLED && screen === 'social' && <ConnectSocial onClose={closeSocial} />}
       {handleOpen && <HandleFlow title="Change handle" onClose={() => setHandleOpen(false)} />}
       {screen === 'idmap' && <IdentityMap onClose={() => setScreen(null)} />}
+      {screen === 'linkedWallets' && <LinkedWallets onClose={() => setScreen(null)} />}
+      {screen === 'note' && (
+        <Screen title="Sign a note" onBack={() => setScreen(null)}>
+          <SignNoteScreen onSent={() => setScreen(null)} />
+        </Screen>
+      )}
+      {WAGES_ENABLED && screen === 'pay' && (
+        <Screen title="Pay" onBack={() => setScreen(null)}>
+          <WagesScreen />
+        </Screen>
+      )}
+      {TWETCH_POST_ENABLED && screen === 'twetch' && (
+        <Screen title="Twetch" onBack={() => setScreen(null)}>
+          <TwetchSettings />
+        </Screen>
+      )}
+      {screen === 'verify' && (
+        <Screen title="Verify your identity" onBack={() => setScreen(null)}>
+          <IdentityVerification />
+        </Screen>
+      )}
       {screen === 'agents' && <AgentsScreen onClose={() => setScreen(null)} />}
       {screen === 'paired' && (
         <Screen title="Paired websites" onBack={() => setScreen(null)}>
@@ -1221,7 +1385,7 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
       )}
       {screen === 'scan' && (
         <Suspense fallback={null}>
-          <PairSheet onClose={() => setScreen('paired')} />
+          <PairSheet allowCli onClose={() => setScreen('paired')} />
         </Suspense>
       )}
     </>

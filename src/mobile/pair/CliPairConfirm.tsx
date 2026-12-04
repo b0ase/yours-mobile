@@ -1,8 +1,9 @@
+import { formatPairCode } from '../../pair/protocol';
 import { APP_NAME, MARKET_ENABLED } from '../storeBuild';
 import { useState } from 'react';
 import { Terminal } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
-import { isAgentAccount } from '../agents/agentAccounts';
+import { isPairableAgent } from '../agents/agentAccounts';
 import { makeGrant, type AgentGrant, type AgentScope } from './agentPairing';
 import { describeMintLimits, makeMintLimits, MAX_MINT_ITEMS, MAX_MINT_USD } from './mintScope';
 
@@ -10,24 +11,36 @@ const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
 const PANEL = '#17191E';
 
+const originHost = (origin: string): string => {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return origin;
+  }
+};
+
 /**
  * Confirm a bWalletX CLI / MCP pairing: it's bound to the agent account open right now, with the scopes
  * and lifetime chosen here. Keys stay on the phone; the computer sends requests, the phone checks and signs.
  */
 export const CliPairConfirm = ({
   code,
+  origin,
   onCancel,
   onConnect,
 }: {
   code: string;
+  /** The origin that asked to pair; shown so a website can't pass itself off as the CLI. */
+  origin: string;
   onCancel: () => void;
   onConnect: (g: AgentGrant) => void;
 }) => {
   const { chromeStorageService } = useServiceContext();
   const account = chromeStorageService.getCurrentAccountObject().account;
   const id = account?.addresses.identityAddress;
-  const agent = isAgentAccount(id);
+  const agent = isPairableAgent(id); // never a pot: pots keep no daily cap
   const [trade, setTrade] = useState(MARKET_ENABLED);
+  const [strategy, setStrategy] = useState(false);
   const [send, setSend] = useState(false);
   const [days, setDays] = useState(7);
   // Minting works on any account (e.g. the owner's main one), within the limits set here.
@@ -37,6 +50,7 @@ export const CliPairConfirm = ({
   const limits = makeMintLimits(maxItems, maxUsd);
   const scopes: AgentScope[] = [
     ...(agent && trade ? ['trade' as AgentScope] : []),
+    ...(agent && MARKET_ENABLED && strategy ? ['strategy' as AgentScope] : []),
     ...(agent && send ? ['send' as AgentScope] : []),
     ...(mint ? ['mint' as AgentScope] : []),
   ];
@@ -97,15 +111,24 @@ export const CliPairConfirm = ({
       >
         <Terminal size={28} color={GOLD} />
       </span>
-      <p className="mt-4 text-xl font-bold text-white">Pair the bWalletX CLI</p>
+      <p className="mt-4 text-xl font-bold text-white">Pair the {APP_NAME} CLI</p>
+      <p className="mt-1 break-all font-mono text-sm text-white">{originHost(origin)}</p>
       <p className="mt-1 text-sm" style={{ color: MUTED }}>
         A program on a computer (CLI or an AI agent through MCP)
       </p>
-      <p className="mt-5 text-sm" style={{ color: MUTED }}>
-        Check the terminal shows the same code:
+      <p className="mt-3 text-sm font-semibold" style={{ color: '#FDA29B' }}>
+        Only pair if you just ran <span className="font-mono">bwalletx login</span> on your own computer. Any program
+        can call itself the CLI; a website or a stranger asking you to scan this is a scam.
       </p>
-      <p className="mt-2 font-mono text-4xl font-bold tracking-[0.3em]" style={{ color: GOLD }}>
-        {code}
+      <p className="mt-5 text-sm" style={{ color: MUTED }}>
+        Does the terminal show this code?
+      </p>
+      <p
+        className={`mt-2 whitespace-nowrap font-mono font-bold ${code.length > 4 ? 'text-3xl tracking-[0.15em]' : 'text-4xl tracking-[0.3em]'}`}
+        style={{ color: GOLD }}
+        data-testid="pair-code"
+      >
+        {formatPairCode(code)}
       </p>
       <p className="mt-6 text-sm text-white">
         For <b>{account?.name || 'this account'}</b> only.{' '}
@@ -120,10 +143,20 @@ export const CliPairConfirm = ({
           toggle(
             trade,
             setTrade,
-            'Buy tokens and load strategies',
-            'Within the account’s limits and its strategy’s rules',
+            MARKET_ENABLED ? 'Buy tokens' : '',
+            MARKET_ENABLED
+              ? 'Within the account’s limits and its strategy’s rules, except the percent stop, which isn’t active yet'
+              : '',
           )}
-        {agent && toggle(send, setSend, 'Send BSV', 'To anyone, unless a strategy limits who')}
+        {agent &&
+          MARKET_ENABLED &&
+          toggle(
+            strategy,
+            setStrategy,
+            'Suggest strategies',
+            'It can only send a strategy for you to read and approve here. Nothing changes until you tap Approve',
+          )}
+        {agent && toggle(send, setSend, 'Send BSV', "To anyone, up to the account's daily cap")}
         {toggle(mint, setMint, 'Mint NFTs', 'Photos, music, video, PDFs: signed here, within the limits below')}
         {mint && (
           <div className="rounded-xl px-3 py-3" style={{ background: PANEL }}>
@@ -143,8 +176,10 @@ export const CliPairConfirm = ({
       </div>
       {!canPair && (
         <p className="mt-4 text-sm" style={{ color: '#FDA29B' }}>
-          Trading and sending need an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for
-          minting only.
+          {/* Store wording (CTO decision 8, 16 Nov 2026): no trading in the store edition. */}
+          {MARKET_ENABLED
+            ? 'Trading and sending need an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for minting only.'
+            : 'Sending needs an agent account (Settings › Agents). Turn on Mint NFTs to pair this account for minting only.'}
         </p>
       )}
       <div className="mt-4 flex w-full items-center gap-2 text-sm" style={{ color: MUTED }}>
@@ -171,7 +206,7 @@ export const CliPairConfirm = ({
           className="flex-1 rounded-xl py-3 font-semibold text-white"
           style={{ background: PANEL }}
         >
-          Cancel
+          No
         </button>
         <button
           disabled={!canPair || !id}
@@ -183,7 +218,7 @@ export const CliPairConfirm = ({
           className="flex-1 rounded-xl py-3 font-bold"
           style={{ background: GOLD, color: '#000', opacity: canPair ? 1 : 0.4 }}
         >
-          Pair
+          Yes, pair
         </button>
       </div>
     </div>

@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Copy, Eye, Fingerprint, Lock } from 'lucide-react';
+import { PasskeyUnlockButton } from '../mobile/passkey/PasskeyCreate';
+import { SEEDLESS_ENABLED } from '../mobile/passkey/prf';
 import { getPlatform } from '../platform';
 import { copyWithAutoClear, revealSeed, SeedRevealError } from '../utils/seedReveal';
+import { DeviceDataNote } from './DeviceDataNote';
+import { APP_NAME } from '../mobile/storeBuild';
 
 /**
  * Settings › Show my 12 words (owner, 19 Oct 2026). Warning → password (or Face ID / fingerprint where it is set up)
@@ -18,6 +22,11 @@ export type ShowSeedWordsProps = {
   readMnemonic: () => Promise<string | undefined>;
   onDone: () => void;
   onCopied?: (text: string) => void;
+  /**
+   * Show where this account's records are (DeviceDataNote: on the online backup, on this device only, or Up to date):
+   * the words alone may not bring back change that only this device's data holds (services/localFirst.ts).
+   */
+  showDeviceData?: boolean;
 };
 
 type Step = 'warn' | 'confirm' | 'show';
@@ -26,7 +35,14 @@ const CARD = { backgroundColor: 'var(--bw-surface, #17191E)', border: '1px solid
 const MUTED = { color: 'var(--bw-muted, #98A2B3)' };
 const TEXT = { color: 'var(--bw-text, #FFFFFF)' };
 
-export const ShowSeedWords = ({ accountLabel, verifyPassword, readMnemonic, onDone, onCopied }: ShowSeedWordsProps) => {
+export const ShowSeedWords = ({
+  accountLabel,
+  verifyPassword,
+  readMnemonic,
+  onDone,
+  onCopied,
+  showDeviceData,
+}: ShowSeedWordsProps) => {
   const [step, setStep] = useState<Step>('warn');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -121,6 +137,7 @@ export const ShowSeedWords = ({ accountLabel, verifyPassword, readMnemonic, onDo
     return (
       <div className="w-full">
         {header}
+        {showDeviceData && <DeviceDataNote />}
         <div
           className="rounded-xl p-4 mb-4"
           style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.3)' }}
@@ -134,7 +151,7 @@ export const ShowSeedWords = ({ accountLabel, verifyPassword, readMnemonic, onDo
           <ul className="text-xs leading-relaxed m-0 pl-4 space-y-1" style={MUTED}>
             <li>Anyone with these 12 words can take everything in this account.</li>
             <li>Never share them, type them into a website or send them in a chat.</li>
-            <li>We will never ask for them. Nobody from bWalletX, b or support ever will.</li>
+            <li>We will never ask for them. Nobody from {APP_NAME}, b or support ever will.</li>
             <li>Write them on paper and keep it somewhere safe. Check nobody can see your screen.</li>
           </ul>
         </div>
@@ -184,6 +201,12 @@ export const ShowSeedWords = ({ accountLabel, verifyPassword, readMnemonic, onDo
             {busy ? 'Checking…' : 'Show my 12 words'}
           </button>
         </form>
+        {/* A wallet made with "Continue with a passkey" has a derived password nobody ever saw (23 Oct 2026). */}
+        {SEEDLESS_ENABLED && (
+          <div className="mt-3">
+            <PasskeyUnlockButton label="Use my passkey" onPassword={(pw) => void reveal({ password: pw })} />
+          </div>
+        )}
         {bioReady && quick?.verify && (
           <button
             className={`${secondary} mt-2 flex items-center justify-center gap-2`}
@@ -238,7 +261,7 @@ export const ShowSeedWords = ({ accountLabel, verifyPassword, readMnemonic, onDo
         )}
       </div>
       <p className="text-[11px] mt-3 mb-3" style={MUTED}>
-        Write the words down in this order. With them you can restore this account in bWalletX on any device.
+        Write the words down in this order. With them you can restore this account in {APP_NAME} on any device.
       </p>
       <button
         className={`${secondary} flex items-center justify-center gap-2`}

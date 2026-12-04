@@ -1,4 +1,5 @@
 import { routeFor } from './tabs';
+import { twetchStoreFor } from '../twetch/twetchLink';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useInPeek } from '../phone/pageEl';
@@ -14,9 +15,9 @@ import { useKyc } from '../kyc/useKyc';
 import { kycValid } from '../kyc/kyc';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  BadgeCheck,
   Bot,
   ChevronRight,
+  LayoutGrid,
   Lock,
   LogOut,
   Phone,
@@ -31,18 +32,34 @@ import {
 import { agentMenuTarget, showAgentInMenu } from './agentEntry';
 import { phoneLayoutOn, usePhoneLayout } from '../phone/flag';
 import { BappAppButton } from '../phone/BappBar';
+import { appIndexForPath, appScreenRoute } from '../phone/screens';
 import { topBarBappForPath } from '../phone/bappBarModel';
 import { startAgentCreate } from '../agents/agentCreate';
 import { AGENT_TOOLS_TITLE, AgentToolsSheet } from '../agents/AgentToolsSheet';
 import { AirdropsNavButton } from '../airdrops/AirdropsNavButton';
-import { isBWalletX } from '../storeBuild';
+import { SIGNED_ENABLED, TWETCH_POST_ENABLED, isBWalletX } from '../storeBuild';
+import { QuietBoundary } from '../signed/QuietBoundary';
 import { IS_EXTENSION } from '../extension';
 import { initPairing, setAgentPairDeps } from '../pair/sessions';
 import { onPairLink, takePairLink } from '../pair/links';
 import { useSpaceInviteLinks } from '../spaces/inviteLinks';
+import { useSignLinks } from '../chat/useSignLinks';
 import { useSubscribeLinks } from '../pots/subscribeLink';
+import { usePeerPayLinks } from '../scan/peerpayLinks';
 import { AuthRequestHost } from '../auth/AuthSheet';
+import { BrowseLinkHost } from '../browse/BrowseLinkHost';
+import { SwapLinkHost } from '../swap/SwapLinkHost';
+import { BitsignHost } from '../pair/BitsignHost';
+import { TwetchHost } from '../twetch/TwetchHost';
+import { PairLoginHost } from '../pair/PairLoginHost';
 
+// ☰ › Signed (signed/): a lazy bWalletX-only chunk, so a store bundle has none of it (storeBuild.ts SIGNED_ENABLED).
+const SignedMenuRow = SIGNED_ENABLED
+  ? lazy(() => import('../signed/SignedMenu').then((m) => ({ default: m.SignedMenuRow })))
+  : null;
+const SignedBadgeKeeper = SIGNED_ENABLED
+  ? lazy(() => import('../signed/SignedMenu').then((m) => ({ default: m.SignedBadgeKeeper })))
+  : null;
 const PairSheet = lazy(() => import('../pair/PairSheet'));
 const ScanSheet = lazy(() => import('../scan/ScanSheet'));
 import { useTheme } from '../../hooks/useTheme';
@@ -52,7 +69,6 @@ import { CALLS_ROUTE } from '../calls/route';
 import { DrawerHandle } from '../names/DrawerHandle';
 import { HandleFlow } from '../names/HandleFlow';
 
-const BavatarMintSheet = lazy(() => import('../bavatar/BavatarMintSheet'));
 import { useLocation, useNavigate } from 'react-router-dom';
 import { MenuAvatarButton } from './MenuAvatarButton';
 import { WIDE_ON, WW_OPEN, type WwOpen } from '../wide/flag';
@@ -105,7 +121,8 @@ const TopNavBar = () => {
   const navigate = useNavigate();
   const pathname = useLocation().pathname;
   const onMedia = pathname.startsWith('/m/media');
-  const onLock = pathname.startsWith('/m/lock');
+  // Any app screen (Home, /m/screen/n, /browser, games): the count only caps the index, so 1 is enough here.
+  const onApps = appIndexForPath(pathname, 1) !== null;
   const [drawer, setDrawer] = useState(false);
   const [handleOpen, setHandleOpen] = useState(false);
   // bPhone Calls opens in the content area (/m/calls, owner 9 Oct 2026, as bMail); tapping the button again leaves.
@@ -113,8 +130,8 @@ const TopNavBar = () => {
   /** In a bApp (phone layout): its icon sits after the bPhone button and opens the app's sections. bPhone stays put. */
   const bapp = phone ? topBarBappForPath(pathname) : null;
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [mintOpen, setMintOpen] = useState(false);
   const [pairOpen, setPairOpen] = useState(false);
+  const [pairCli, setPairCli] = useState(false);
   // Phone: ☰ "Scan to connect a website" opens the one Scan sheet (pay codes, people, pairing).
   // Extension keeps the paste-first pairing screen (a desktop can't scan its own screen).
   const [scanOpen, setScanOpen] = useState(false);
@@ -131,7 +148,9 @@ const TopNavBar = () => {
   // Phone layout: PhoneShell owns pair links, pairing and the CLI wallet context, once (phone/useAppServices.ts).
   // Space invite links (spaces/inviteLinks.ts); PhoneShell owns them in the phone layout.
   useSpaceInviteLinks(!phoneLayoutOn());
+  useSignLinks(!phoneLayoutOn());
   useSubscribeLinks(!phoneLayoutOn());
+  usePeerPayLinks(!phoneLayoutOn());
   useEffect(() => {
     if (phoneLayoutOn()) return;
     const show = () => {
@@ -186,7 +205,14 @@ const TopNavBar = () => {
   // Paired bWalletX CLI / MCP calls run on the open account with this wallet context (pair/agentPairing.ts).
   useEffect(() => {
     if (phoneLayoutOn()) return;
-    setAgentPairDeps({ ctx: apiContext, currentId: current, feeRate: () => chromeStorageService.getCustomFeeRate() });
+    setAgentPairDeps({
+      ctx: apiContext,
+      currentId: current,
+      feeRate: () => chromeStorageService.getCustomFeeRate(),
+      accountCount: chromeStorageService.getAllAccounts().length,
+      accountIds: chromeStorageService.getAllAccounts().map((a) => a.addresses.identityAddress),
+      twetch: TWETCH_POST_ENABLED ? twetchStoreFor(chromeStorageService) : undefined,
+    });
   }, [apiContext, current, chromeStorageService]);
   // Display name = BAP profile name (else account name); payable handle = OpNS name / paymail. Synced from chain.
   const names = useAccountNames(
@@ -337,14 +363,14 @@ const TopNavBar = () => {
         // Portalled to <body> so a page drag (phone/pager.tsx) never moves the bar.
         createPortal(
           // Phone layout (test switch, owner round 3): one row, evenly spaced, icons only:
-          // Accounts · Calls · Airdrops · Media · Lock. No account strip above it.
+          // Accounts · Calls · Airdrops · Media · Apps. No account strip above it.
           <div
             className="bw-topnav grid items-center justify-items-center fixed top-0 w-full z-10 px-2 h-14 overflow-hidden"
             style={{
               backgroundColor: BAR_BG ?? theme.color.global.walletBackground,
               top: 'var(--wallet-inset-top)',
               // One row always: five slots, six when a bApp's own button is in (bMail…). A fixed 5-column grid
-              // wrapped the sixth (Lock BSV) onto a second row over the page's back button (18 Oct 2026).
+              // wrapped the sixth (then Lock BSV) onto a second row over the page's back button (18 Oct 2026).
               gridTemplateColumns: `repeat(${bapp ? 6 : 5}, minmax(0, 1fr))`,
             }}
           >
@@ -380,30 +406,16 @@ const TopNavBar = () => {
             >
               <Play size={16} color={ACCENT} fill={ACCENT} />
             </button>
-            {/* Owner, 7 Oct 2026: this is Lock BSV (time-locks, /m/lock). Locking the app moved to the Accounts menu. */}
+            {/* Owner, 9 Nov 2026: the apps page here; Lock BSV moved to the wallet's action buttons and bApps. */}
             <button
               type="button"
-              aria-label="Lock BSV"
-              onClick={() => (onLock ? navigate(-1) : navigate('/m/lock'))}
-              aria-pressed={onLock}
-              className="relative w-9 h-9 rounded-full flex items-center justify-center bg-transparent cursor-pointer"
+              aria-label="Apps"
+              onClick={() => (onApps ? navigate(-1) : navigate(appScreenRoute(0)))}
+              aria-pressed={onApps}
+              className="bw-topnav-apps w-9 h-9 rounded-full flex items-center justify-center bg-transparent cursor-pointer"
               style={{ border: RING }}
             >
-              {/* Owner, 15 Oct 2026: a clear padlock like its neighbours (the coin badge read as a smudge on light
-                  themes); the coin is now a small corner dot that leaves the shape alone. */}
-              <Lock size={16} color={ACCENT} strokeWidth={2.25} />
-              <span
-                aria-hidden
-                className="absolute rounded-full"
-                style={{
-                  top: 3,
-                  right: 3,
-                  width: 7,
-                  height: 7,
-                  background: ACCENT,
-                  boxShadow: '0 0 0 1.5px var(--bw-pack-bg, #010101)',
-                }}
-              />
+              <LayoutGrid size={16} color={ACCENT} />
             </button>
           </div>,
           document.body,
@@ -493,6 +505,8 @@ const TopNavBar = () => {
                 identityAddress={current}
                 paymail={names.paymail}
                 handle={names.handle}
+                names={names.names}
+                shown={names.payable}
                 onNavigate={() => setDrawer(false)}
                 onGetName={() => {
                   setDrawer(false);
@@ -530,13 +544,21 @@ const TopNavBar = () => {
                 ))}
               </div>
               <div className="shrink-0 border-t border-white/5 px-2 pt-2 pb-2">
+                {/* Signed (owner, 23 Nov 2026): a top-level item, first, with what's waiting for me. */}
+                {SignedMenuRow && (
+                  <QuietBoundary name="Signed menu row">
+                    <Suspense fallback={null}>
+                      <SignedMenuRow
+                        onOpen={() => {
+                          setDrawer(false);
+                          navigate('/m/signed');
+                        }}
+                      />
+                    </Suspense>
+                  </QuietBoundary>
+                )}
                 {/* Owner, 9 Oct 2026: Add account, Add agent account, Connect CLI & MCP, then Settings. */}
                 {action(<Plus size={16} color="#fff" />, 'Add account', () => go('restore-account'))}
-                {/* bAvatar mint (owner, 11 Oct 2026): this account's art, $name and signup number as a 1-sat ordinal. */}
-                {action(<BadgeCheck size={16} color="#fff" />, 'Mint my bAvatar', () => {
-                  setDrawer(false);
-                  setMintOpen(true);
-                })}
                 {X_MARK &&
                   action(<Bot size={16} color="#fff" />, 'Add agent account', () => {
                     startAgentCreate();
@@ -555,6 +577,7 @@ const TopNavBar = () => {
                     if (to === -1) navigate(-1);
                     else navigate(to);
                   })}
+                {/* Owner, 28 Oct 2026: no "Play TERRORNODE" in the accounts menu. The game stays on Home, in bApps and in its room. */}
                 {/* Store builds have no agent tools: pairing stays a menu row, as before. */}
                 {!X_MARK &&
                   action(<ScanLine size={16} color="#fff" />, PAIR_LABEL, () => {
@@ -708,28 +731,40 @@ const TopNavBar = () => {
           }
         />
       )}
-      {mintOpen && (
-        <Suspense fallback={null}>
-          <BavatarMintSheet onClose={() => setMintOpen(false)} />
-        </Suspense>
-      )}
       {toolsOpen && (
         <AgentToolsSheet
           onClose={() => setToolsOpen(false)}
           pairLabel={PAIR_LABEL}
           onPair={() => {
             setToolsOpen(false);
-            openScan();
+            // The owner chose to connect the CLI here, so this scanner accepts a CLI code (the general one refuses it).
+            setPairCli(true);
+            setPairOpen(true);
           }}
         />
       )}
+      {/* The ☰ › Signed badge (waiting for me + held), kept current (signed/SignedMenu.tsx). */}
+      {SignedBadgeKeeper && (
+        <QuietBoundary name="Signed badge">
+          <Suspense fallback={null}>
+            <SignedBadgeKeeper />
+          </Suspense>
+        </QuietBoundary>
+      )}
       {!phoneLayoutOn() && <AuthRequestHost />}
+      {!phoneLayoutOn() && <BrowseLinkHost />}
+      {!phoneLayoutOn() && <SwapLinkHost />}
+      {!phoneLayoutOn() && <BitsignHost />}
+      {!phoneLayoutOn() && TWETCH_POST_ENABLED && <TwetchHost />}
+      {!phoneLayoutOn() && <PairLoginHost />}
       {pairOpen && (
         <Suspense fallback={null}>
           <PairSheet
             initial={pairLink ?? undefined}
+            allowCli={pairCli}
             onClose={() => {
               setPairOpen(false);
+              setPairCli(false);
               setPairLink(null);
             }}
           />

@@ -1,5 +1,5 @@
 {
-  "version": "5.2.34",
+  "version": "5.2.64",
   "manifest_version": 3,
   "name": "Yours Wallet",
   "description": "A non-custodial and open-source wallet for BSV and 1Sat Ordinals",
@@ -16,12 +16,16 @@
     {
       "matches": ["<all_urls>"],
       "js": ["content.js"],
-      "run_at": "document_start"
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": false
     },
     {
       "matches": ["<all_urls>"],
       "js": ["inject.js"],
       "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": false,
       "world": "MAIN"
     }
   ],

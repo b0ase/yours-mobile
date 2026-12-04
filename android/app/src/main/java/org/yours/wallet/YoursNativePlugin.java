@@ -184,8 +184,11 @@ public class YoursNativePlugin extends Plugin {
         try {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, storageKey());
+            SharedPreferences p = prefs(STORAGE_PREFS);
+            String before = p.getString(key, null);
             // commit(): the keystore must be on disk before JS is told it was saved.
-            if (!prefs(STORAGE_PREFS).edit().putString(key, seal(cipher, value)).commit()) {
+            if (!p.edit().putString(key, seal(cipher, value)).commit()) {
+                restore(p, key, before);
                 call.reject("Secure write failed");
                 return;
             }
@@ -202,8 +205,27 @@ public class YoursNativePlugin extends Plugin {
             call.reject("Must provide key");
             return;
         }
-        prefs(STORAGE_PREFS).edit().remove(key).commit();
+        SharedPreferences p = prefs(STORAGE_PREFS);
+        String before = p.getString(key, null);
+        if (before != null && !p.edit().remove(key).commit()) {
+            restore(p, key, before);
+            call.reject("Secure remove failed");
+            return;
+        }
         call.resolve();
+    }
+
+    /**
+     * commit() returned false: SharedPreferences has already changed its in-memory copy (later reads return the new
+     * value) and the next commit of ANY key would write it to disk, while JS was told the write failed and keeps the
+     * old value. Put the old value back in memory so reads, later writes and JS agree with what is stored. If this
+     * commit fails too, memory still holds the old value and the file was never changed.
+     */
+    private static void restore(SharedPreferences p, String key, String before) {
+        SharedPreferences.Editor e = p.edit();
+        if (before == null) e.remove(key);
+        else e.putString(key, before);
+        e.commit();
     }
 
     @PluginMethod
@@ -358,6 +380,60 @@ public class YoursNativePlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Biometric unlock failed", "failed", e);
         }
+    }
+
+    /**
+     * Fingerprint / face OR the phone's PIN, pattern or password (BiometricPrompt with DEVICE_CREDENTIAL). Used to
+     * confirm the owner when the wallet password is forgotten (Change password). Resolves { ok }.
+     */
+    @PluginMethod
+    public void deviceOwnerAuth(PluginCall call) {
+        String reason = call.getString("reason", "Confirm it's you");
+        // Site sign/pay gate (docs/BIOMETRIC-GATE.md) passes the site's host: the reason becomes the title.
+        String subtitle = call.getString("subtitle");
+        int allowed = BiometricManager.Authenticators.BIOMETRIC_WEAK | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+        if (BiometricManager.from(getContext()).canAuthenticate(allowed) != BiometricManager.BIOMETRIC_SUCCESS) {
+            JSObject no = new JSObject();
+            no.put("ok", false);
+            no.put("available", false);
+            call.resolve(no);
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            BiometricPrompt prompt = new BiometricPrompt(
+                (AppCompatActivity) getActivity(),
+                ContextCompat.getMainExecutor(getContext()),
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        ret.put("available", true);
+                        ret.put(
+                            "method",
+                            result.getAuthenticationType() == BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC
+                                ? "biometric"
+                                : "passcode"
+                        );
+                        call.resolve(ret);
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int code, @NonNull CharSequence message) {
+                        JSObject ret = new JSObject();
+                        ret.put("ok", false);
+                        ret.put("available", true);
+                        call.resolve(ret);
+                    }
+                }
+            );
+            BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                .setTitle(subtitle != null ? reason : "Confirm it's you")
+                .setSubtitle(subtitle != null ? subtitle : reason)
+                .setAllowedAuthenticators(allowed)
+                .build();
+            prompt.authenticate(info);
+        });
     }
 
     @PluginMethod
@@ -888,6 +964,56 @@ public class YoursNativePlugin extends Plugin {
         JSObject out = new JSObject();
         out.put("installer", installer);
         call.resolve(out);
+    }
+
+    /**
+     * Return-to-site after a phone pairing (src/pair/returnTo.ts): open an intent://…#Intent;scheme=https;package=…;
+     * S.browser_fallback_url=…;end URL in the browser the user came from. Only an https VIEW of a browsable URL is
+     * started (no component, selector or extras are copied); if that browser is gone, the https fallback opens in the
+     * default browser.
+     */
+    @PluginMethod
+    public void openIntentUri(PluginCall call) {
+        String uri = call.getString("uri");
+        if (uri == null || !uri.startsWith("intent://")) {
+            call.reject("Must provide an intent:// url");
+            return;
+        }
+        Intent parsed;
+        try {
+            parsed = Intent.parseUri(uri, Intent.URI_INTENT_SCHEME);
+        } catch (Exception e) {
+            call.reject("Bad intent url");
+            return;
+        }
+        Uri data = parsed.getData();
+        String fallback = parsed.getStringExtra("browser_fallback_url");
+        if (data == null || !"https".equals(data.getScheme())) {
+            call.reject("Return must be https");
+            return;
+        }
+        Intent view = new Intent(Intent.ACTION_VIEW, data);
+        view.addCategory(Intent.CATEGORY_BROWSABLE);
+        view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (parsed.getPackage() != null) view.setPackage(parsed.getPackage());
+        try {
+            getContext().startActivity(view);
+            call.resolve();
+            return;
+        } catch (android.content.ActivityNotFoundException e) {
+            // that browser isn't installed: fall through to the https fallback
+        }
+        Uri fb = fallback != null ? Uri.parse(fallback) : data;
+        if (!"https".equals(fb.getScheme())) fb = data;
+        try {
+            Intent plain = new Intent(Intent.ACTION_VIEW, fb);
+            plain.addCategory(Intent.CATEGORY_BROWSABLE);
+            plain.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(plain);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("No browser to return to");
+        }
     }
 
     /** Open this app's details page in Android Settings (Permissions lives there). */
