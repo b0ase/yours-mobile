@@ -20,7 +20,7 @@ import { useTabBadges } from '../tabs/useTabBadges';
 import { setWalletKind } from '../wallet/walletKind';
 import { AddToDockSheet } from './AddToDockSheet';
 import { Dock } from './Dock';
-import { addToDock, dockKey, type DockItem } from './dockModel';
+import { addToDock, dockKey, savedDockFrom, shownDockFor, type DockItem } from './dockModel';
 import { useDock } from './dockStore';
 import { APPS_PAGED, usePhoneLayout } from './flag';
 import { PHONE_ADD_TO_DOCK, PHONE_APPS_TOP, PHONE_GO, PHONE_TOAST } from './events';
@@ -115,12 +115,10 @@ const Shell = () => {
   const { apiContext, chromeStorageService } = useServiceContext();
   const { pairLink, clearPairLink } = useAppServices();
   const [dock, setDock] = useDock();
-  // UK gate (region/region.ts): no Exchange in the dock for a restricted visitor, fail closed while the lookup runs.
+  // UK gate (region/region.ts), fail closed while the lookup runs: a restricted visitor sees Apps in Exchange's slot.
+  // The gate swaps the slot, it never drops it: the dock is always four tiles around the b (dockModel.ts).
   const marketOk = useMarketAllowed();
-  const shownDock = useMemo(
-    () => (marketOk ? dock : dock.filter((i) => !(i.kind === 'screen' && i.id === 'exchange'))),
-    [dock, marketOk],
-  );
+  const shownDock = useMemo(() => shownDockFor(dock, marketOk), [dock, marketOk]);
   const [sendReceive, setSendReceive] = useState(false);
   const [adding, setAdding] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -572,7 +570,7 @@ const Shell = () => {
               if (i.kind === 'app' && !next.some((n) => n.kind === 'app' && n.url === i.url))
                 placed = placeFirstFree(placed, i.url);
             if (placed !== getAppScreens()) setAppScreens(placed);
-            setDock(next);
+            setDock(savedDockFrom(next, dock, marketOk));
           }}
           onAdd={() => setAdding(true)}
           pageKey={pathname}

@@ -358,12 +358,12 @@ describe('store build has no Market', () => {
     expect(bar).toMatch(/BUY_CRYPTO_ENABLED \? 'Buy BSV' : 'Receive'/);
     expect(bar).toMatch(/BUY_CRYPTO_ENABLED && open && \(/);
   });
-  test('store tabs: no Market tab, and market ids land on Wallet', () => {
+  test('store tabs: no Market tab (Media takes its slot, still five tabs), and market ids land on Wallet', () => {
     const t = storeEval(
       '{ order: t.TAB_ORDER, tab: t.tabFor("market"), route: t.routeFor("market"), m: s.MARKET_ENABLED }',
     );
     expect(t.m).toBe(false);
-    expect(t.order).toEqual(['bsv', 'browser', 'feed', 'chat']);
+    expect(t.order).toEqual(['bsv', 'media', 'browser', 'feed', 'chat']);
     expect(t.tab).toBe('bsv');
     expect(t.route).toBe('/bsv-wallet');
     expect(storeEval('t.TAB_ORDER', { VITE_CHANNEL: 'ios-store' })).not.toContain('market');
@@ -1798,7 +1798,7 @@ describe('A2: Ask b describes the store edition as it is', () => {
       const d = await import('./src/mobile/phone/dockModel.ts'); const sc = await import('./src/mobile/phone/screens.ts');
       const label = (id) => sc.SCREENS.find((s) => s.id === id).label;
       const dock = d.DEFAULT_DOCK.map((i) => label(i.id)); dock.splice(d.DOCK_LEFT, 0, 'b');
-      const classic = { bsv: 'Wallet', market: 'Market', browser: 'Apps', feed: 'Feed', chat: 'Chat' };
+      const classic = { bsv: 'Wallet', market: 'Market', media: 'Media', browser: 'Apps', feed: 'Feed', chat: 'Chat' };
       console.log(JSON.stringify({ guide: g.BWALLET_GUIDE, dock: dock.join(' · '), strip: sc.STRIP.map((s) => s.label).join(' · '),
         classic: t.TAB_ORDER.map((id) => classic[id]).join(' · ') }));`;
     const r = Bun.spawnSync(['bun', '-e', code], {
@@ -1811,7 +1811,7 @@ describe('A2: Ask b describes the store edition as it is', () => {
       const t = read(env);
       expect(t.dock).toBe('Wallet · bApps · b · Feed · Chat');
       expect(t.strip).toBe('Wallet · Home · bApps · People · Feed · Chat');
-      expect(t.classic).toBe('Wallet · Apps · Feed · Chat');
+      expect(t.classic).toBe('Wallet · Media · Apps · Feed · Chat');
       expect(t.guide).toContain(`Bottom bar, left to right: ${t.dock}.`);
       expect(t.guide).toContain(`Swipe sideways between the pages ${t.strip}.`);
       expect(t.guide).toContain(`the bottom bar is ${t.classic} and`);
