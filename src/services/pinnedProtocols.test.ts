@@ -103,6 +103,20 @@ describe('pinned protocols', () => {
     expect(knownProtocol(CHAT_KEY)?.label).toBe('Your private messages (bChatX)');
     expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(4);
   });
+  test('bChatX encrypted-room keys (message signature, owner actions) are pinned to bChatX origins only', () => {
+    for (const name of ['bchatx room sig', 'bchatx room owner']) {
+      const args = { protocolID: [2, name], keyID: '1', counterparty: 'anyone', data: [1, 2, 3] };
+      for (const o of ['www.bchatx.com', 'bchatx.com', 'chat.bwalletx.com'])
+        expect(pinnedProtocolRefusal('createSignature', args, o)).toBeNull();
+      for (const o of ['evil.com', 'bchatx.com.evil.com', 'id.bwalletx.com'])
+        for (const m of ['getPublicKey', 'createSignature', 'encrypt'])
+          expect(pinnedProtocolRefusal(m, args, o)).toContain(PINNED_REFUSAL);
+      // The SDK derives the same key for any case or spacing: so does the pin.
+      expect(pinnedAllowed([2, ` ${name.toUpperCase()} `], 'evil.com')).toBe(false);
+      expect(knownProtocol([2, name])?.label).toMatch(/bChatX/);
+    }
+    expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(8);
+  });
   test('the Scammers Cartel battle keys are pinned to scammerscartel.com (CTO review of scammerscartel PR 244)', () => {
     const BATTLE = [2, 'scammers battle'] as const;
     const args = { protocolID: BATTLE, keyID: '0123456789abcdef', counterparty: 'self' };
