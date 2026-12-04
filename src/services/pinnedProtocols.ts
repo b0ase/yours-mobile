@@ -11,6 +11,7 @@
  * Originators are compared after normalizeOriginator (host[:port], lowercase, default port stripped).
  */
 
+import { APP_NAME } from '../mobile/storeBuild';
 import { HUB_DEV_ORIGIN, HUB_ORIGIN, HUB_PROTOCOL, hubOrigins } from './signInBinding';
 
 type Protocol = readonly [number, string];
@@ -117,8 +118,8 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     // never stored (signInBinding.ts guardSignInProtocols).
     protocolID: HUB_PROTOCOL,
     origins: hubOrigins().map((o) => new URL(o).host),
-    label: 'Sign in to bWalletX ID (id.bwalletx.com)',
-    description: `Signs you in to the bWalletX sign-on hub at ${new URL(HUB_ORIGIN).host}${
+    label: `Sign in to ${APP_NAME} ID (id.bwalletx.com)`,
+    description: `Signs you in to the ${APP_NAME} sign-on hub at ${new URL(HUB_ORIGIN).host}${
       hubOrigins().includes(HUB_DEV_ORIGIN) ? ' (or the local dev hub)' : ''
     }, which then signs you in to b*X sites. It proves you hold this wallet; nothing is spent.`,
   },
