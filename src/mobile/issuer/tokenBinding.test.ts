@@ -7,10 +7,8 @@ import {
   ISSUER_PROTOCOL,
   issueMapScript,
   issuerSigningPrivateKey,
-  parseIssueScript,
   scriptSha256,
   signIssueWithKey,
-  verifyIssueTx,
 } from './issuer';
 import { issuerLabel } from './issuerVerify';
 import { BINDING_KEY_ID, tokenBindingScript, verifyBoundIssue } from './tokenBinding';
@@ -57,17 +55,9 @@ const bind = (tokenId: string, who = issuer, signer = bindingKey(who)) =>
   );
 const genuine = bind(real.id);
 
-describe('the in-mint statement on its own', () => {
-  test('KNOWN GAP: copied onto a second, identical token it still passes verifyIssueTx', () => {
-    expect(copy.id).not.toBe(real.id);
-    expect(parseIssueScript(statement)?.fields.token_id).toBeUndefined();
-    expect(verifyIssueTx(real.tx, real.id).ok).toBe(true);
-    expect(verifyIssueTx(copy.tx, copy.id).ok).toBe(true);
-  });
-});
-
 describe('verifyBoundIssue: the statement counts only for the token id it signs', () => {
   test('the correct token is accepted', () => {
+    expect(copy.id).not.toBe(real.id);
     const v = verifyBoundIssue(real.tx, real.id, [genuine]);
     expect(v.ok && [v.tokenId, v.identityKey, v.ticker]).toEqual([real.id, identityKey, 'TWIN']);
     expect(verifyBoundIssue(real.tx, real.id.replace('_', '.'), [genuine]).ok).toBe(true);

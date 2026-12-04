@@ -25,8 +25,8 @@ import {
  * Signed by its own child of the issuer's identity key (key id 'token 1'). Not key id '1': room admin signs
  * challenge messages with that one (chat/issuerKey.ts), so it could be coaxed into signing a binding.
  *
- * Published by bindingPublish.ts (behind ISSUER_BINDING_ENABLED). No index serves it yet, so the screens still use
- * verifyIssueTx. Pure: no network, no wallet.
+ * Published by bindingPublish.ts (behind ISSUER_BINDING_ENABLED) and required by every "Issued by" check
+ * (issuerVerify.ts, bmint/check/verify.ts). Pure: no network, no wallet.
  */
 export const BINDING_TYPE = 'issue_token';
 export const BINDING_KEY_ID = 'token 1';

@@ -1,5 +1,6 @@
 import { Beef, Hash, OP, Script, Utils, type MerklePath, type Transaction } from '@bsv/sdk';
 import { expandChunks, isTokenId, MAP_PREFIX, normTokenId, verifyIssueTx } from '../../issuer/issuer';
+import { verifyBoundIssue } from '../../issuer/tokenBinding';
 import { checkBeef, GuardError } from './guard';
 
 /**
@@ -54,6 +55,8 @@ export interface BlockFacts {
 export type Verdict =
   | ({ status: 'VERIFIED' } & MintFacts & BlockFacts)
   | ({ status: 'PENDING'; reason: string } & MintFacts)
+  /** Everything else checks out, but nothing signed names this exact mint. Block facts only once it is mined. */
+  | ({ status: 'UNVERIFIED'; reason: string } & MintFacts & Partial<BlockFacts>)
   | { status: 'REFUSED'; code: RefuseCode; reason: string; outpoint?: string }
   | { status: 'UNREACHABLE'; reason: string; outpoint?: string };
 
@@ -72,6 +75,8 @@ export interface Evidence {
   headers: HeaderAnswer[];
   /** sha256 (hex) of a local file to compare with the inscribed bytes. */
   fileSha256?: string;
+  /** Candidate token-id bindings (issuer/tokenBinding.ts), checked here. Null: they could not be looked up. */
+  bindings?: Script[] | null;
 }
 
 export interface Options {
@@ -230,6 +235,9 @@ const refuse = (code: RefuseCode, reason: string, outpoint?: string): Verdict =>
   outpoint,
 });
 
+export const UNBOUND_REASON =
+  'Unverified issuer. The signature in this mint can be copied, and nothing signed by that key names this exact mint.';
+
 const SIG_REASONS: Record<string, string> = {
   'invalid signature': 'The signature does not verify.',
   'signature is not from the stated identity': 'The signature is not from the identity key it names.',
@@ -240,7 +248,8 @@ const SIG_REASONS: Record<string, string> = {
 /**
  * Decide, from bytes alone. In order: bounded parse; the BEEF holds the tx; the output is an inscription;
  * the issuer signature verifies for this exact output; the file (if given) matches; the merkle path leads
- * to a header whose proof of work we check and that enough sources agree on. Signatures come before the
+ * to a header whose proof of work we check and that enough sources agree on; last, a signed statement names
+ * this exact outpoint (otherwise UNVERIFIED, never VERIFIED or PENDING). Signatures come before the
  * block proof, as bfinger orders them: never decide who should have signed and then look for a match.
  */
 export function verifyMintEvidence(ev: Evidence, opts: Options = {}): Verdict {
@@ -305,6 +314,12 @@ export function verifyMintEvidence(ev: Evidence, opts: Options = {}): Verdict {
   } catch {
     bump = undefined;
   }
+  const bound = verifyBoundIssue(tx, outpoint, ev.bindings ?? []).ok;
+  const unbound = (block?: BlockFacts): Verdict =>
+    ev.bindings === null
+      ? { status: 'UNREACHABLE', reason: "Couldn't look up the issuer's proof for this mint.", outpoint }
+      : { status: 'UNVERIFIED', reason: UNBOUND_REASON, ...facts, ...block };
+  if (!bump && !bound) return unbound();
   if (!bump)
     return {
       status: 'PENDING',
@@ -338,14 +353,13 @@ export function verifyMintEvidence(ev: Evidence, opts: Options = {}): Verdict {
   if (header.merkleRoot !== root)
     return refuse('proof-mismatch', "The merkle proof does not lead to the block's merkle root.", outpoint);
 
-  return {
-    status: 'VERIFIED',
-    ...facts,
+  const block: BlockFacts = {
     height: bump.blockHeight,
     blockHash: header.hash,
     blockTime: header.time,
     headerSources: forHeight.map((h) => h.source),
   };
+  return bound ? { status: 'VERIFIED', ...facts, ...block } : unbound(block);
 }
 
 /** sha256 hex of a file's bytes, in the browser (the file never leaves the device). */

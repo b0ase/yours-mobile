@@ -38,7 +38,7 @@ A statement is valid only if all of these hold:
 
 1. The AIP signature checks against `<address>`.
 2. `<address>` is the address of the icon child key of `identity_key`. Anyone can derive that public key from `identity_key`: `KeyDeriver(any).derivePublicKey([2,"bwallet issuer"], "icon 1", identity_key, forSelf=false)`.
-3. `identity_key` equals the `identity_key` in the issuer statement found in the token's own deploy transaction (verified there with its own AIP signature and script hash).
+3. `identity_key` equals the `identity_key` in the issuer statement found in the token's own deploy transaction (verified there with its own AIP signature and script hash), **and** a token-id binding signed by that identity names this exact `tokenId` (`src/mobile/issuer/tokenBinding.ts`). The deploy statement alone can be copied into a second transaction, so a token without a binding has no verified issuer and its icon statements are ignored.
 4. `tokenId` equals the token being shown.
 5. The layout and every value are canonical (above).
 6. `ts` is not later than the transaction's own time plus 2 hours of skew. For a confirmed transaction that is the confirming block's time. For an unconfirmed one it is when the reader's node first saw it (or the reader's clock, if it has no better figure). A `ts` later than that bound is invalid **for good**: it does not become valid as the reader's clock catches up, so a far-future `ts` can never freeze the icon.

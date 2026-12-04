@@ -3,6 +3,7 @@ import { Transaction, type Script, type WalletAction } from '@bsv/sdk';
 import { ISSUER_BINDING_ENABLED } from '../storeBuild';
 import { withTimeout } from '../withTimeout';
 import { isTokenId, ISSUER_PROTOCOL, normTokenId, verifyIssueTx } from './issuer';
+import { registerIssuer } from './issuerVerify';
 import { BINDING_KEY_ID, tokenBindingScript, verifyBoundIssue } from './tokenBinding';
 
 /**
@@ -36,9 +37,28 @@ export type PastMintState = 'offer' | 'published' | 'not-ours';
 const identityOf = async (ctx: OneSatContext) =>
   (await ctx.wallet.getPublicKey({ identityKey: true })).publicKey.toLowerCase();
 
-export async function bindingPublished(ctx: OneSatContext, tokenId: string): Promise<boolean> {
+/**
+ * Tell bit-sign's registry which tx holds a token's binding: without that pointer no screen can find it, and the
+ * token reads "Unverified issuer". Free, best-effort, never blocks. An object so tests can stand in for the network.
+ */
+export const registryNotice = {
+  send: (tokenId: string, bindingTxid: string): void => void registerIssuer(tokenId, { bindingTxid }),
+};
+const told = new Set<string>();
+function tellRegistry(tokenId: string, bindingTxid: string) {
+  const key = `${tokenId}:${bindingTxid}`;
+  if (told.has(key)) return;
+  told.add(key);
+  registryNotice.send(tokenId, bindingTxid);
+}
+
+async function sentBinding(ctx: OneSatContext, tokenId: string) {
   const res = await ctx.wallet.listActions({ labels: [bindingLabel(tokenId)], limit: 100 });
-  return res.actions.some((a) => SENT.has(a.status));
+  return res.actions.find((a) => SENT.has(a.status));
+}
+
+export async function bindingPublished(ctx: OneSatContext, tokenId: string): Promise<boolean> {
+  return !!(await sentBinding(ctx, tokenId));
 }
 
 /** The mint tx, only if its own issuer statement verifies AND is signed by this wallet's identity. */
@@ -81,7 +101,11 @@ async function mintTxOf(ctx: OneSatContext, tokenId: string): Promise<Transactio
 /** What the token page shows for `tokenId`. Reads only. */
 async function pastMint(ctx: OneSatContext, tokenId: string): Promise<{ state: PastMintState; tx?: Transaction }> {
   if (!isTokenId(tokenId)) return { state: 'not-ours' };
-  if (await bindingPublished(ctx, tokenId)) return { state: 'published' };
+  const sent = await sentBinding(ctx, tokenId);
+  if (sent) {
+    if (sent.txid) tellRegistry(tokenId, sent.txid); // again, in case the first notice never arrived
+    return { state: 'published' };
+  }
   const tx = await mintTxOf(ctx, tokenId);
   if (!ownStatement(tx, tokenId, await identityOf(ctx))) return { state: 'not-ours' };
   const script = tx.outputs[Number(tokenId.split('_')[1])].lockingScript.toHex();
@@ -118,6 +142,7 @@ async function send(ctx: OneSatContext, tokenId: string, tx: Transaction): Promi
   });
   if (res.sendWithResults?.some((r) => r.status === 'failed') || !res.txid)
     throw new Error("The issuer proof wasn't sent. Try again.");
+  tellRegistry(tokenId, res.txid);
   return res.txid;
 }
 
