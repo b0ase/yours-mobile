@@ -29,6 +29,7 @@ import { PublishStrategy } from '../strategies/PublishStrategy';
 import { myStrategies } from '../strategies/myStrategies';
 import { MARKET_ENABLED } from '../storeBuild';
 import { useServiceContext } from '../../hooks/useServiceContext';
+import { useMarketAllowed } from '../region/useRegion';
 
 const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
@@ -376,9 +377,13 @@ const ProposalSheet = ({ id }: { id: string }) => {
   );
 };
 
-export const StrategySection = ({ id }: { id: string }) => (
-  <>
-    <ProposalSheet id={id} />
-    <StrategyBody id={id} />
-  </>
-);
+export const StrategySection = ({ id }: { id: string }) => {
+  // UK gate (region/region.ts): no trading strategies for a restricted visitor (fail closed).
+  if (!useMarketAllowed()) return null;
+  return (
+    <>
+      <ProposalSheet id={id} />
+      <StrategyBody id={id} />
+    </>
+  );
+};

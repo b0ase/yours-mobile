@@ -92,3 +92,38 @@ SETTINGS (account drawer › Settings)
 - Sweep from another wallet (Settings › Account & safety): move coins and tokens from an old 12/24-word wallet such as SimplyCash into this account. The phrase is typed into that screen only, never into this chat. Restore › SimplyCash on the restore page starts the same thing for a new wallet.
 
 If you are not sure how something works in bWallet, say so rather than guessing.${MARKET_ENABLED ? MAKING_THINGS : ''}`;
+
+/**
+ * UK gate (region/region.ts, exchangeAllowed): the guide for a visitor the region check restricts (UK, or unknown).
+ * The Exchange, Swap, Buy BSV and the coin Launchpad are taken out of the text and b is told to answer "not available
+ * in the UK" instead of linking to them. Minting a token for themselves stays (owner, 9 Nov 2026: b helps users
+ * launch tokens). Behind the literal MARKET_ENABLED, so a store build keeps none of the replaced text.
+ */
+export const UK_GUIDE_LINE = `The Exchange, Swap, Buy BSV, Get BSV and the coin Launchpad are not available in the UK for this visitor. If asked about any of them, answer in one line that it is not available in the UK: no steps, no buttons, no links, no other way round. Never suggest buying, selling, swapping or trading anything. Holding, sending, receiving, balances, minting and rooms work as usual.`;
+
+/** Lines of the full guide that walk someone to a gated screen; dropped for a restricted visitor. */
+const UK_DROP = /Exchange|Launchpad|\bSwap|Buy BSV|Get BSV/i;
+
+/** MAKING_THINGS without the gated parts: contracts and listing a bApp stay, with no Exchange or Launchpad steps. */
+const ukMakingThings = (text: string): string =>
+  text
+    .replace(
+      /^- Contracts and trading strategies:.*$/m,
+      '- Contracts: Wallet › Mint › Contracts. Help them write it: who it is between and what each side agrees to.',
+    )
+    .replace('(Launchpad, or Mint › A token or memecoin)', '(Wallet › Mint › A token or memecoin)')
+    .split('\n')
+    .filter((l) => !UK_DROP.test(l))
+    .join('\n');
+
+export const ukRestrictedGuide = (guide: string): string =>
+  MARKET_ENABLED
+    ? `${guide
+        .replace(MARKET_LINE, STORE_MARKET_LINE.replace('This edition is a wallet', 'For this visitor the wallet'))
+        .replace(TICKET_SELL, '')
+        .replace(BOTTOM_BAR, BOTTOM_BAR.replace(' · Market', ''))
+        .replace(MAKING_THINGS, ukMakingThings(MAKING_THINGS))
+        .split('\n')
+        .filter((l) => !UK_DROP.test(l))
+        .join('\n')}\n\n${UK_GUIDE_LINE}`
+    : guide;

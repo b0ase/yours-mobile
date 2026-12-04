@@ -1,3 +1,5 @@
+import { useSwapAllowed } from '../../region/useRegion';
+import { NotInRegion } from '../../region/RegionGate';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDownToLine, Copy, Repeat, X } from 'lucide-react';
@@ -152,12 +154,14 @@ export const AddFundsSheet = ({
       clearInterval(t);
     };
   }, [enoughSats]);
+  // UK gate (region/region.ts): no swap offer for a restricted visitor; receiving works as usual.
+  const swapOk = useSwapAllowed();
   useEffect(() => {
     if (mode === 'receive' && address === null) void receiveAddress().then(setAddress);
   }, [mode, address]);
 
   const cost = usdLabel(satsToUsd(neededSats, rate)) || `${neededSats.toLocaleString()} sats`;
-  if (mode === 'swap' && SwapFlow)
+  if (mode === 'swap' && SwapFlow && swapOk)
     return (
       <Suspense fallback={null}>
         <SwapFlow getAddress={receiveAddress} onClose={() => setMode('pick')} />
@@ -174,7 +178,8 @@ export const AddFundsSheet = ({
       </p>
       {mode === 'pick' ? (
         <div className="flex flex-col gap-2">
-          {SwapFlow && (
+          <NotInRegion />
+          {SwapFlow && swapOk && (
             <Row
               icon={<Repeat size={18} />}
               title="Swap other crypto into BSV"

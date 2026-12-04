@@ -1,3 +1,6 @@
+import { NotInRegion } from '../region/RegionGate';
+import { isExchangeSite } from '../region/region';
+import { useMarketAllowed } from '../region/useRegion';
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -211,6 +214,8 @@ function Editions({ ids = EDITION_IDS }: { ids?: readonly string[] }) {
 
 /** One shop in the mall: banner, logo, name, who runs it, and everything it sells. */
 function ShopPage({ shop, onBack }: { shop: Shop; onBack: () => void }) {
+  // UK gate (region/region.ts): no way to a launchpad from a shop page for a restricted visitor.
+  const market = useMarketAllowed();
   return (
     <>
       <button type="button" onClick={onBack} className={BACK}>
@@ -235,18 +240,21 @@ function ShopPage({ shop, onBack }: { shop: Shop; onBack: () => void }) {
       </div>
       <h2 className="text-sm font-bold text-white m-0">Themes</h2>
       <Editions ids={shop.themes} />
+      {!market && shop.links?.some((l) => isExchangeSite(l.href)) && <NotInRegion />}
       {!!shop.links?.length && (
         <div className="grid grid-cols-2 gap-1.5">
-          {shop.links.map((l) => (
-            <button
-              key={l.href}
-              type="button"
-              onClick={() => openExternal(l.href)}
-              className="bw-pill bw-pill-gold flex min-h-[40px] items-center justify-center gap-1.5 py-2 text-xs font-bold"
-            >
-              {l.label} <ExternalLink size={12} aria-hidden="true" />
-            </button>
-          ))}
+          {shop.links
+            .filter((l) => market || !isExchangeSite(l.href))
+            .map((l) => (
+              <button
+                key={l.href}
+                type="button"
+                onClick={() => openExternal(l.href)}
+                className="bw-pill bw-pill-gold flex min-h-[40px] items-center justify-center gap-1.5 py-2 text-xs font-bold"
+              >
+                {l.label} <ExternalLink size={12} aria-hidden="true" />
+              </button>
+            ))}
         </div>
       )}
       {shop.items?.map((it) => (
