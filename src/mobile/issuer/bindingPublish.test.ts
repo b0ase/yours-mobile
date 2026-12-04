@@ -4,7 +4,7 @@ import { LockingScript, PrivateKey, ProtoWallet, Script, Transaction, type Creat
 import { deployBsv21 } from '../tickets/mintTicket';
 import { deployPersonalToken } from '../names/claimPersonal';
 import { ISSUER_BINDING_ENABLED } from '../storeBuild';
-import { emptyTokenForm, tokenCost } from '../tokens/token';
+import { emptyTokenForm } from '../tokens/token';
 import { approvalLines, costSummary } from '../exchange/launch/launch';
 import { withFeeOutput } from '../mint/mint';
 import { BINDING_FEE_LABEL, bindingFeeSats } from './bindingFee';
