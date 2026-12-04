@@ -92,5 +92,6 @@ describe('store build gate', () => {
     const fl = readFileSync(join(import.meta.dir, 'FundLike.tsx'), 'utf8');
     expect(fl).toMatch(/if \(!marketTradingEnabled\(\)\) return null;/);
     expect(fl).toMatch(/oneClick\.take\(plan\.totalSats\)/);
-  });
+    // Reads every source file in src: over bun's 5 s default on a slow or busy disk.
+  }, 60_000);
 });
