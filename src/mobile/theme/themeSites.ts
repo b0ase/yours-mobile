@@ -3,6 +3,8 @@
  * (served at bwalletx.com/api/theme-sites); themeSites.test.ts keeps the two equal. Only these hosts are ever asked
  * for /.well-known/bwalletx-theme.json, so a random page can't push colours into the wallet.
  */
+import { STORE_BUILD } from '../storeBuild';
+
 export interface ThemeSite {
   /** The id the site's theme file must carry. */
   id: string;
@@ -44,7 +46,8 @@ export const THEME_SITES: readonly ThemeSite[] = [
   { id: 'bradiox', host: 'bradiox.com' },
   { id: 'badvertisingx', host: 'badvertisingx.com' },
   { id: 'bsearchx', host: 'bsearchx.com' },
-  { id: 'bmodelx', host: 'bmodelx.com' },
+  // bmodelx.com never appears in a store build, not even as code (docs/STORE-AUDIT.md).
+  ...(STORE_BUILD ? [] : [{ id: 'bmodelx', host: 'bmodelx.com' }]),
 ];
 
 /** Other hosts that serve the same deployment as a family site (same theme file): chat.bwalletx.com is bChatX. */
