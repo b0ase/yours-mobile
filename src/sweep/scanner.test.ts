@@ -1,0 +1,191 @@
+import { describe, expect, test } from 'bun:test';
+import type { OneSatServices } from '@1sat/client';
+import type { IndexedOutput, TxoQueryOptions } from '@1sat/types';
+import { bsv21Amount, bsv21SweepInputs, mergeTokenBalances, scanAddress, type TokenBalance } from './scanner';
+
+const ADDR = '1JAkpKrMKUWy7Fon8CjLd9Ue89EuGaFa1B';
+const SCAMMERS = '1d468d38277e6a7a80cccdd8719b230b61a1370d3b61c2b2497fa06a7af7c479_0';
+const TXID = '87b725a3d1ed19ad50271a8c15196867a37144f3239d90b1f505cd1f1d630a7b';
+
+/** api.1sat.app/1sat/txo/search?key=own:…&tags=bsv21, 4 Dec 2026: the amount is in data.bsv21, there is no amt: event. */
+const realOutput = (): IndexedOutput => ({
+  outpoint: `${TXID}.0`,
+  score: 976528.000000953,
+  satoshis: 1,
+  events: [`txid:${TXID}`, 'insc', 'type:application', 'type:application/bsv-20', `bsv21:${SCAMMERS}`, `own:${ADDR}`],
+  data: { bsv21: { amt: '100000000', id: SCAMMERS, op: 'transfer' } },
+});
+
+const tokenOut = (outpoint: string, extra: Partial<IndexedOutput> = {}, tokenId = SCAMMERS): IndexedOutput => ({
+  outpoint,
+  score: 0,
+  satoshis: 1,
+  events: ['insc', 'type:application/bsv-20', `bsv21:${tokenId}`, `own:${ADDR}`],
+  ...extra,
+});
+
+type Calls = { search: TxoQueryOptions[]; getBatch: string[][] };
+
+const fakeServices = (
+  outputs: IndexedOutput[],
+  batch: (outpoints: string[]) => Promise<(IndexedOutput | null)[]> = async (ops) => ops.map(() => null),
+) => {
+  const calls: Calls = { search: [], getBatch: [] };
+  const services = {
+    owner: {
+      getTxos: async function* () {
+        yield { type: 'done', data: {} };
+      },
+    },
+    txo: {
+      search: async (_key: string, opts: TxoQueryOptions) => {
+        calls.search.push(opts);
+        return outputs;
+      },
+      getBatch: async (ops: string[]) => {
+        calls.getBatch.push(ops);
+        return batch(ops);
+      },
+    },
+    bsv21: {
+      lookupTokens: async (ids: string[]) =>
+        ids.map((tokenId) => ({ tokenId, token: { sym: 'SCAMMERS', dec: '0' }, status: { is_active: true } })),
+    },
+    beef: { getRawTx: async () => [] },
+  } as unknown as OneSatServices;
+  return { services, calls };
+};
+
+describe('bsv21Amount', () => {
+  test('reads data.bsv21.amt (the real response has no amt: event)', () => {
+    expect(bsv21Amount(realOutput())).toBe(100000000n);
+  });
+  test('falls back to an amt: event', () => {
+    expect(bsv21Amount(tokenOut('a.0', { events: [`bsv21:${SCAMMERS}`, 'amt:42'] }))).toBe(42n);
+  });
+  test('data wins over the event; missing, zero or malformed is undefined', () => {
+    expect(bsv21Amount(tokenOut('a.0', { events: ['amt:1'], data: { bsv21: { amt: '7' } } }))).toBe(7n);
+    expect(bsv21Amount(tokenOut('a.0'))).toBeUndefined();
+    expect(bsv21Amount(tokenOut('a.0', { data: { bsv21: { amt: '0' } } }))).toBeUndefined();
+    expect(bsv21Amount(tokenOut('a.0', { data: { bsv21: { amt: 'lots' } } }))).toBeUndefined();
+    expect(bsv21Amount(tokenOut('a.0', { data: { bsv21: null } }))).toBeUndefined();
+  });
+});
+
+describe('scanAddress BSV-21', () => {
+  test('the real $SCAMMERS output: 100,000,000 found, swept, asks the search for bsv21 tag data', async () => {
+    const { services, calls } = fakeServices([realOutput()]);
+    const r = await scanAddress(services, ADDR);
+    expect(calls.search[0].tags).toEqual(['bsv21']);
+    expect(r.bsv21Tokens).toHaveLength(1);
+    const t = r.bsv21Tokens[0];
+    expect(t.tokenId).toBe(SCAMMERS);
+    expect(t.symbol).toBe('SCAMMERS');
+    expect(t.totalAmount).toBe(100000000n);
+    expect(t.outputs.map((o) => o.outpoint)).toEqual([`${TXID}.0`]);
+    expect(t.unknown).toEqual([]);
+    expect(calls.getBatch).toEqual([]); // nothing missing, no extra lookups
+    expect(r.funding).toEqual([]);
+    expect(r.ordinals).toEqual([]);
+  });
+
+  test('falls back to an amt: event when the search returns no data', async () => {
+    const { services } = fakeServices([tokenOut('e.0', { events: [`bsv21:${SCAMMERS}`, 'amt:500'] })]);
+    const [t] = (await scanAddress(services, ADDR)).bsv21Tokens;
+    expect(t.totalAmount).toBe(500n);
+    expect(t.unknown).toEqual([]);
+  });
+
+  test('then to a per-outpoint lookup with bsv21 tag data', async () => {
+    const { services, calls } = fakeServices([tokenOut('l.0'), realOutput()], async (ops) =>
+      ops.map((op) => (op === 'l.0' ? { outpoint: op, score: 0, data: { bsv21: { amt: '25' } } } : null)),
+    );
+    const [t] = (await scanAddress(services, ADDR)).bsv21Tokens;
+    expect(calls.getBatch).toEqual([['l.0']]);
+    expect(t.totalAmount).toBe(100000025n);
+    expect(t.amounts.get('l.0')).toBe(25n);
+    expect(t.unknown).toEqual([]);
+  });
+
+  test('an amount nobody can read is kept as unknown, never dropped, never counted', async () => {
+    const { services } = fakeServices([tokenOut('u.0'), realOutput()], async () => {
+      throw new Error('indexer down');
+    });
+    const [t] = (await scanAddress(services, ADDR)).bsv21Tokens;
+    expect(t.totalAmount).toBe(100000000n);
+    expect(t.outputs.map((o) => o.outpoint)).toEqual([`${TXID}.0`]);
+    expect(t.unknown.map((o) => o.outpoint)).toEqual(['u.0']);
+  });
+
+  test('a token with no readable amount at all still shows up', async () => {
+    const { services } = fakeServices([tokenOut('u.0')]);
+    const [t] = (await scanAddress(services, ADDR)).bsv21Tokens;
+    expect(t.totalAmount).toBe(0n);
+    expect(t.outputs).toEqual([]);
+    expect(t.unknown.map((o) => o.outpoint)).toEqual(['u.0']);
+  });
+
+  test('several outputs of one token: the total adds up, each keeps its own amount', async () => {
+    const { services } = fakeServices([
+      tokenOut('a.0', { data: { bsv21: { amt: '10' } } }),
+      tokenOut('b.1', { data: { bsv21: { amt: '20' } } }),
+      tokenOut('c.0', { data: { bsv21: { amt: '3' } } }, 'other_0'),
+    ]);
+    const tokens = (await scanAddress(services, ADDR)).bsv21Tokens;
+    const t = tokens.find((x) => x.tokenId === SCAMMERS)!;
+    expect(t.totalAmount).toBe(30n);
+    expect([...t.amounts]).toEqual([
+      ['a.0', 10n],
+      ['b.1', 20n],
+    ]);
+    expect(tokens.find((x) => x.tokenId === 'other_0')!.totalAmount).toBe(3n);
+  });
+});
+
+const bal = (tokenId: string, amounts: Array<[string, bigint]>, unknown: string[] = []): TokenBalance => ({
+  tokenId,
+  decimals: 0,
+  totalAmount: amounts.reduce((a, [, n]) => a + n, 0n),
+  outputs: amounts.map(([outpoint]) => ({ outpoint, score: 0, satoshis: 1 })),
+  amounts: new Map(amounts),
+  unknown: unknown.map((outpoint) => ({ outpoint, score: 0, satoshis: 1 })),
+  isActive: true,
+});
+
+describe('bsv21SweepInputs', () => {
+  test('each input carries its own amount, so sweepBsv21 sums to the real total (not N x total)', () => {
+    const t = bal(SCAMMERS, [
+      ['a.0', 10n],
+      ['b.1', 20n],
+    ]);
+    const inputs = bsv21SweepInputs(t, [
+      { outpoint: 'a.0', satoshis: 1, lockingScript: '' },
+      { outpoint: 'b.1', satoshis: 1, lockingScript: '' },
+    ]);
+    expect(inputs.map((i) => [i.outpoint, i.tokenId, i.amount])).toEqual([
+      ['a.0', SCAMMERS, '10'],
+      ['b.1', SCAMMERS, '20'],
+    ]);
+    expect(inputs.reduce((s, i) => s + BigInt(i.amount), 0n)).toBe(t.totalAmount);
+  });
+  test('matches either outpoint spelling; an input with no known amount is left out', () => {
+    const t = bal(SCAMMERS, [['a.0', 10n]]);
+    expect(bsv21SweepInputs(t, [{ outpoint: 'a_0' }, { outpoint: 'z.0' }])).toEqual([
+      { outpoint: 'a_0', tokenId: SCAMMERS, amount: '10' },
+    ]);
+  });
+});
+
+describe('mergeTokenBalances', () => {
+  test('joins by token id across addresses, keeping amounts and unknowns', () => {
+    const m = mergeTokenBalances([bal('x', [['a.0', 1n]], ['u.0']), bal('y', [['b.0', 2n]]), bal('x', [['c.0', 4n]])]);
+    expect(m.map((t) => [t.tokenId, t.totalAmount])).toEqual([
+      ['x', 5n],
+      ['y', 2n],
+    ]);
+    const x = m[0];
+    expect(x.outputs.map((o) => o.outpoint)).toEqual(['a.0', 'c.0']);
+    expect(x.amounts.get('c.0')).toBe(4n);
+    expect(x.unknown.map((o) => o.outpoint)).toEqual(['u.0']);
+  });
+});

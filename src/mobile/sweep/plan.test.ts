@@ -7,6 +7,7 @@ import {
   defaultSelection,
   selectedWork,
   sweepButtonLabel,
+  tokenFeeNote,
   visibleResults,
   type OrdinalKind,
 } from './plan';
@@ -14,12 +15,14 @@ import {
 const out = (outpoint: string, satoshis = 1000): IndexedOutput => ({ outpoint, satoshis }) as IndexedOutput;
 const ord = (outpoint: string, origin?: string): EnrichedOrdinal =>
   ({ outpoint, satoshis: 1, origin }) as EnrichedOrdinal;
-const tok = (tokenId: string, amount: bigint): TokenBalance => ({
+const tok = (tokenId: string, amount: bigint, unknown: string[] = []): TokenBalance => ({
   tokenId,
   symbol: tokenId.toUpperCase(),
   decimals: 0,
   totalAmount: amount,
   outputs: amount ? [out(`${tokenId}_0`, 1)] : [],
+  amounts: amount ? new Map([[`${tokenId}_0`, amount]]) : new Map(),
+  unknown: unknown.map((o) => out(o, 1)),
   isActive: true,
 });
 const label = { bsv: 'BSV', token: (t: TokenBalance) => t.symbol ?? t.tokenId };
@@ -75,6 +78,46 @@ describe('sweep plan', () => {
     const safe = buildPlan({ ...assets, ordinals: [ord('n1')] }, kinds, label);
     expect(sweepButtonLabel(safe, defaultSelection(safe))).toBe('Sweep all to this account');
     expect(sweepButtonLabel(safe, new Set(['bsv']))).toBe('Sweep selected to this account');
+  });
+});
+
+describe('tokens with an unreadable amount', () => {
+  const kinds = new Map<string, OrdinalKind>();
+  test('listed as "amount unknown", never a class, never swept', () => {
+    const p = buildPlan(
+      { funding: [], ordinals: [], bsv21Tokens: [tok('nope', 0n, ['nope.0']), tok('part', 9n, ['part.1'])] },
+      kinds,
+      label,
+    );
+    expect(p.unknownAmountTokens.map((t) => [t.tokenId, t.outputs.map((o) => o.outpoint)])).toEqual([
+      ['nope', ['nope.0']],
+      ['part', ['part.1']],
+    ]);
+    expect(p.classes.map((c) => c.key)).toEqual(['token:part']);
+    const w = selectedWork(p, defaultSelection(p));
+    expect(w.tokens.flatMap((t) => t.outputs.map((o) => o.outpoint))).toEqual(['part_0']);
+    expect(sweepButtonLabel(p, defaultSelection(p))).toBe('Sweep selected to this account');
+  });
+  test('a readable token is offered with its amount', () => {
+    const p = buildPlan({ funding: [], ordinals: [], bsv21Tokens: [tok('scam', 100000000n)] }, kinds, label);
+    expect(p.classes.map((c) => c.key)).toEqual(['token:scam']);
+    expect(p.unknownAmountTokens).toEqual([]);
+    expect(sweepButtonLabel(p, defaultSelection(p))).toBe('Sweep all to this account');
+  });
+});
+
+describe('token fee note', () => {
+  const kinds = new Map<string, OrdinalKind>();
+  const p = buildPlan({ funding: [out('f1')], ordinals: [], bsv21Tokens: [tok('scam', 5n)] }, kinds, label);
+  test('none unless a token is ticked', () => {
+    expect(tokenFeeNote(p, new Set(['bsv']))).toBeUndefined();
+    expect(tokenFeeNote(p, new Set())).toBeUndefined();
+  });
+  test('tokens alone: the fee comes from this account, said before the sweep', () => {
+    expect(tokenFeeNote(p, new Set(['token:scam']))).toContain('paid from this account, not from the old address');
+  });
+  test('with BSV ticked too: the BSV arriving first covers it', () => {
+    expect(tokenFeeNote(p, new Set(['bsv', 'token:scam']))).toContain('including the BSV this sweep brings in');
   });
 });
 

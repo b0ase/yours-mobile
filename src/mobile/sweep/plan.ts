@@ -4,7 +4,9 @@
  *  - a class the user has not ticked is never swept;
  *  - a 1-sat "ordinal" whose origin traces to a BSV-20 / BSV-21 token, or whose origin could not be
  *    looked up, is a possible token: listed, never swept as an NFT (spending it as an NFT could burn it);
- *  - token classes with nothing in them (amount 0) are not offered and never show as failures.
+ *  - token classes with nothing in them (amount 0) are not offered and never show as failures;
+ *  - a BSV-21 output whose amount could not be read is never swept and never dropped silently: it is listed
+ *    as "token found, amount unknown, not swept" (we never guess an amount: a wrong one burns tokens).
  */
 import type { IndexedOutput } from '@1sat/types';
 import type { EnrichedOrdinal, ScannedAssets, TokenBalance } from '../../sweep/scanner';
@@ -39,10 +41,15 @@ export type SweepClass =
   | { key: 'nft'; label: string; safe: true; outputs: EnrichedOrdinal[] }
   | { key: `token:${string}`; label: string; safe: true; token: TokenBalance };
 
+/** A BSV-21 token found at the old address whose amount the indexer did not give us. */
+export type UnknownAmountToken = { tokenId: string; symbol?: string; outputs: IndexedOutput[] };
+
 export type Plan = {
   classes: SweepClass[];
   /** 1-sat outputs that may be tokens: shown with a warning, never swept. */
   possibleTokens: EnrichedOrdinal[];
+  /** BSV-21 outputs with no readable amount: shown, never swept. */
+  unknownAmountTokens: UnknownAmountToken[];
 };
 
 /** Classes worth offering. `kinds` maps an ordinal outpoint to its classification (missing = unknown). */
@@ -56,19 +63,37 @@ export function buildPlan(
   const classes: SweepClass[] = [];
   if (assets.funding.length) classes.push({ key: 'bsv', label: label.bsv, safe: true });
   if (nfts.length) classes.push({ key: 'nft', label: `NFTs (${nfts.length})`, safe: true, outputs: nfts });
+  const unknownAmountTokens: UnknownAmountToken[] = [];
   for (const t of assets.bsv21Tokens) {
+    if (t.unknown.length) unknownAmountTokens.push({ tokenId: t.tokenId, symbol: t.symbol, outputs: t.unknown });
     if (t.totalAmount <= 0n || !t.outputs.length) continue;
     classes.push({ key: `token:${t.tokenId}`, label: label.token(t), safe: true, token: t });
   }
-  return { classes, possibleTokens };
+  return { classes, possibleTokens, unknownAmountTokens };
 }
+
+/**
+ * Fee note for a token sweep. sweepBsv21 spends only the token outputs from the old address; the overlay fee and the
+ * network fee come from this account's own BSV (the wallet funds the rest of the transaction). When the same sweep
+ * also brings BSV in, that runs first. Otherwise the user is told before tapping Sweep, not after it fails.
+ */
+export function tokenFeeNote(p: Plan, selected: ReadonlySet<string>): string | undefined {
+  if (!p.classes.some((c) => c.key.startsWith('token:') && selected.has(c.key))) return undefined;
+  return tokenFeeText(selected.has('bsv'));
+}
+
+/** The note itself; `bsvToo` = this sweep also brings BSV in (swept first). */
+export const tokenFeeText = (bsvToo: boolean): string =>
+  bsvToo
+    ? 'Token fees come from this account’s BSV, including the BSV this sweep brings in first.'
+    : 'Moving tokens costs a small BSV fee, paid from this account, not from the old address. If this account has no BSV yet, add a little first (or tick BSV above if the old address has some).';
 
 /** Ticked by default: every known-safe class. (Possible tokens are not classes, so never ticked.) */
 export const defaultSelection = (p: Plan): Set<string> => new Set(p.classes.filter((c) => c.safe).map((c) => c.key));
 
 /** "Sweep all" only when everything found is known-safe and ticked; otherwise "Sweep selected". */
 export const sweepButtonLabel = (p: Plan, selected: ReadonlySet<string>): string =>
-  !p.possibleTokens.length && p.classes.every((c) => selected.has(c.key))
+  !p.possibleTokens.length && !p.unknownAmountTokens.length && p.classes.every((c) => selected.has(c.key))
     ? 'Sweep all to this account'
     : 'Sweep selected to this account';
 
