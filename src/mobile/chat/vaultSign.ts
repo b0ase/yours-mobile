@@ -13,8 +13,9 @@
  * id stays in the URL and opens the signing view). The frame's BRC-100 bridge reaches the wallet and its approval
  * sheets draw over the frame (signLink.bchatxFrameRoute).
  *
- * ⚠ HELD SEALS STILL FINISH NATIVELY. A seal held on this device (it may have been paid) goes to the native screen,
- * which recovers it; the Signed screen's Finish is untouched. Only NEW native seals stop, behind
+ * ⚠ HELD SEALS STILL FINISH NATIVELY, and that is decided BEFORE any room or ticker check: a held seal never reaches
+ * the vault, even from a row with no room (it could be sealed, and paid, twice). A seal held on this device (it may
+ * have been paid) goes to the native screen, which recovers it; the Signed screen's Finish is untouched. Only NEW native seals stop, behind
  * storeBuild.NATIVE_SEAL_NEW_ENABLED (off unless VITE_NATIVE_SEAL_NEW=1). Store builds are unchanged: no native
  * screen and no vault there, the room's own bChatX page as before.
  *
@@ -78,14 +79,19 @@ export type SignWhere =
   /** The vault (or, in a store build, the room's page) in the bChatX frame. */
   | { kind: 'frame'; route: string; url: string }
   /** bChatX can't be framed here: the same page in the wallet's browser. */
-  | { kind: 'browser'; url: string };
+  | { kind: 'browser'; url: string }
+  /** A held seal with no room known anywhere, so the native screen can't open: nothing opens, never the vault. */
+  | { kind: 'held' }
+  /** A store build and a row with no room: there is no room page to open. The caller shows the document itself. */
+  | { kind: 'needs-room' };
 
 /**
  * Where Review & sign for `docId` (a signature id) goes.
- *   - a seal of it held on this device → the native screen, which finishes it (never sign it twice);
+ *   - a seal of it held on this device → the native screen, which finishes it (never sign it twice), in the held
+ *     record's room, else the caller's; with neither, 'held';
  *   - new native seals switched back on (VITE_NATIVE_SEAL_NEW=1) → the native screen, as before 1 Dec;
  *   - bWalletX → the vault, `contracts/mine?openDoc=<id>`, in the bChatX frame;
- *   - a store build → the room's bChatX page on that document, unchanged.
+ *   - a store build → the room's bChatX page on that document, unchanged ('needs-room' for a row with no room).
  * Null for a bad ticker or id.
  */
 export const roomSignWhere = (o: {
@@ -95,14 +101,40 @@ export const roomSignWhere = (o: {
   hash?: string | null;
   /** A seal of this document is held on this device (sealStore.heldSealStateFor !== null). */
   held: boolean;
+  /** The held record itself (sealStore.heldSealRefFor): its document id and room win over the caller's. */
+  heldRef?: { documentId: string; ticker: string } | null;
   flags: SignFlags;
 }): SignWhere | null => {
-  const native = o.flags.nativeBuilt ? nativeSealPath(o.ticker, o.docId) : null;
-  if (native && (o.held || o.flags.nativeNew)) return { kind: 'native', route: native };
+  // ⚠ First, before any room or ticker check: a held seal only ever goes to be finished.
+  if (o.flags.nativeBuilt && o.held) {
+    const id = o.heldRef?.documentId || o.docId;
+    const route = nativeSealPath(o.heldRef?.ticker ?? '', id) ?? nativeSealPath(o.ticker, id);
+    return route ? { kind: 'native', route } : { kind: 'held' };
+  }
+  const native = o.flags.nativeBuilt && o.flags.nativeNew ? nativeSealPath(o.ticker, o.docId) : null;
+  if (native) return { kind: 'native', route: native };
   const url = o.flags.nativeBuilt ? vaultSignUrl(o.docId) : signDocUrl(o.ticker, o.docId, o.hash);
-  if (!url) return null;
+  if (!url) return !o.flags.nativeBuilt && !o.ticker && vaultSignUrl(o.docId) ? { kind: 'needs-room' } : null;
   const route = bchatxFrameRoute(url);
   return route ? { kind: 'frame', route, url } : { kind: 'browser', url };
+};
+
+/**
+ * Act on roomSignWhere's answer. True when it went somewhere. `noRoute` (the failure report) runs only for null: 'held'
+ * and 'needs-room' are handled answers, where the caller shows the document and its own words.
+ */
+export const followSignWhere = (
+  where: SignWhere | null,
+  deps: { navigate: (route: string) => void; browse: (url: string) => void; noRoute: () => void },
+): boolean => {
+  if (!where) {
+    deps.noRoute();
+    return false;
+  }
+  if (where.kind === 'held' || where.kind === 'needs-room') return false;
+  if (where.kind === 'browser') deps.browse(where.url);
+  else deps.navigate(where.route);
+  return true;
 };
 
 /**

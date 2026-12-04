@@ -9,9 +9,9 @@ import { isNative } from '../native';
 import { NATIVE_SEAL_ENABLED, NATIVE_SEAL_NEW_ENABLED } from '../storeBuild';
 import { BchatClient, ChatApiError, defaultHttp, loadSession, saveSession } from './api';
 import type { RoomReq } from './nativeSealSource';
-import { heldSealStateFor } from './sealStore';
+import { heldSealRefFor, heldSealStateFor, type HeldSealRef } from './sealStore';
 import { walletSigner } from './signer';
-import { reportVaultSignFailure, roomSignWhere, type VaultSignFailure } from './vaultSign';
+import { followSignWhere, reportVaultSignFailure, roomSignWhere, type VaultSignFailure } from './vaultSign';
 
 /**
  * Room Review & sign → the bChatX vault in the wallet's frame (chat/vaultSign.ts). One place for a document's own
@@ -36,6 +36,10 @@ export const reportVaultSign = (services: Services, f: VaultSignFailure) =>
 /** A document's held state on this device (sealStore), false wherever the native screen isn't built. */
 export const heldHere = (docId: string): boolean => SIGN_FLAGS.nativeBuilt && heldSealStateFor(docId) !== null;
 
+/** The held seal among these ids of one document (the first wins), null wherever the native screen isn't built. */
+export const heldRefHere = (...docIds: string[]): HeldSealRef | null =>
+  SIGN_FLAGS.nativeBuilt ? heldSealRefFor(docIds) : null;
+
 /** The wallet's silent bChatX session (as NativeSealPage's), as the room requests nativeSealSource needs. */
 export const roomRequester =
   (apiContext: ServiceContextProps['apiContext']): RoomReq =>
@@ -55,33 +59,36 @@ export const roomRequester =
     }
   };
 
-/** `open(ticker, docId, from)`: navigate to where Review & sign for that document goes. True when it went somewhere. */
+/**
+ * `open(ticker, docId, from, hash, otherIds)`: navigate to where Review & sign for that document goes. True when it
+ * went somewhere. `ticker` may be '' (a Signed row with no room). `otherIds`: the document's other ids, checked for a
+ * held seal too.
+ */
 export const useRoomSign = () => {
   const navigate = useNavigate();
   const { apiContext, chromeStorageService } = useServiceContext();
   return useCallback(
-    (ticker: string, docId: string, from: string, hash?: string | null): boolean => {
+    (ticker: string, docId: string, from: string, hash?: string | null, otherIds: string[] = []): boolean => {
+      const heldRef = heldRefHere(docId, ...otherIds);
       const where = roomSignWhere({
         ticker,
         docId,
         hash,
-        held: heldHere(docId),
+        held: heldHere(docId) || heldRef !== null,
+        heldRef,
         flags: SIGN_FLAGS,
       });
       const services = { apiContext, chromeStorageService };
-      if (!where) {
-        reportVaultSign(services, { step: 'route', error: 'No signing page for this document', ticker, docId, from });
-        return false;
-      }
-      if (where.kind !== 'browser') {
-        navigate(where.route);
-        return true;
-      }
-      openDappBrowser(where.url).catch((e) => {
-        console.error('[review & sign]', e);
-        reportVaultSign(services, { step: 'browser', error: e, ticker, docId, from });
+      return followSignWhere(where, {
+        navigate,
+        noRoute: () =>
+          reportVaultSign(services, { step: 'route', error: 'No signing page for this document', ticker, docId, from }),
+        browse: (url) =>
+          void openDappBrowser(url).catch((e) => {
+            console.error('[review & sign]', e);
+            reportVaultSign(services, { step: 'browser', error: e, ticker, docId, from });
+          }),
       });
-      return true;
     },
     [navigate, apiContext, chromeStorageService],
   );

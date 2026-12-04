@@ -7,11 +7,12 @@ import { Hash, Utils } from '@bsv/sdk';
 import type { ChatMessage } from './messages';
 import { MISMATCH, OTHER_PENDING, type RoomReq, type RoomRes } from './nativeSealSource';
 import { cardFileNames, docForMessage, signableDocs } from './signableDocs';
-import { heldSealStateFor } from './sealStore';
+import { heldSealRefFor, heldSealStateFor } from './sealStore';
 import type { PendingSeal, PendingSealStore } from './nativeSeal';
 import { NATIVE_SEAL_ENABLED, NATIVE_SEAL_NEW_ENABLED } from '../storeBuild';
 import {
   VAULT_SIGN_FAILURE_PREFIX,
+  followSignWhere,
   isVaultSignUrl,
   nativeSealPath,
   reportVaultSignFailure,
@@ -22,6 +23,7 @@ import {
   vaultSignFailureText,
   vaultSignRoute,
   vaultSignUrl,
+  type SignFlags,
 } from './vaultSign';
 
 const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
@@ -264,6 +266,110 @@ describe('held native seals still recover', () => {
     const hook = src('./useRoomSign.ts');
     expect(hook).toContain('held: heldHere(docId)');
     expect(hook).toContain('nativeNew: NATIVE_SEAL_NEW_ENABLED');
+  });
+});
+
+describe('a held seal is finished natively, room or not (never sealed, and paid, twice)', () => {
+  const rec = (documentId: string, ticker?: string) =>
+    ({ nonce: `N-${documentId}`, documentId, identityKey: '02ab', savedAt: 1, ticker }) as unknown as PendingSeal;
+  const store = (list: PendingSeal[]) => ({ list: () => list }) as unknown as PendingSealStore;
+
+  /** The hook's own steps (useRoomSign), with every effect recorded. */
+  const open = (o: { ticker: string; docId: string; otherIds?: string[]; held: PendingSeal[]; flags?: SignFlags }) => {
+    const heldRef = (o.flags ?? BWX).nativeBuilt
+      ? heldSealRefFor([o.docId, ...(o.otherIds ?? [])], store(o.held))
+      : null;
+    const where = roomSignWhere({
+      ticker: o.ticker,
+      docId: o.docId,
+      held: heldRef !== null,
+      heldRef,
+      flags: o.flags ?? BWX,
+    });
+    const went: string[] = [];
+    const browsed: string[] = [];
+    let reports = 0;
+    const opened = followSignWhere(where, {
+      navigate: (r) => void went.push(r),
+      browse: (u) => void browsed.push(u),
+      noRoute: () => void reports++,
+    });
+    return { where, opened, went, browsed, reports };
+  };
+
+  test('held + no room: native, in the room the held record names', () => {
+    const r = open({ ticker: '', docId: CERT, held: [rec(CERT, T)] });
+    expect(r).toMatchObject({ opened: true, went: [`/m/seal/${T}/${CERT}`], browsed: [], reports: 0 });
+  });
+
+  test('held + room: native', () => {
+    const r = open({ ticker: T, docId: CERT, held: [rec(CERT, T)] });
+    expect(r).toMatchObject({ opened: true, went: [`/m/seal/${T}/${CERT}`], reports: 0 });
+  });
+
+  test('held record without a room: the row room is used', () => {
+    expect(open({ ticker: T, docId: CERT, held: [rec(CERT)] }).went).toEqual([`/m/seal/${T}/${CERT}`]);
+  });
+
+  test("the held record's room wins over the row's", () => {
+    expect(open({ ticker: 'OTHER', docId: CERT, held: [rec(CERT, T)] }).went).toEqual([`/m/seal/${T}/${CERT}`]);
+  });
+
+  test('another record of the same document supplies the room', () => {
+    const held = [rec(CERT), { ...rec(CERT, T), nonce: 'N2' }];
+    expect(open({ ticker: '', docId: CERT, held }).went).toEqual([`/m/seal/${T}/${CERT}`]);
+  });
+
+  test('held and no room anywhere: nothing opens, never the vault, no report', () => {
+    const r = open({ ticker: '', docId: CERT, held: [rec(CERT)] });
+    expect(r).toMatchObject({ where: { kind: 'held' }, opened: false, went: [], browsed: [], reports: 0 });
+  });
+
+  test("held under the row's other document id: that held document is finished", () => {
+    const r = open({ ticker: '', docId: BUILT, otherIds: [CERT], held: [rec(CERT, T)] });
+    expect(r).toMatchObject({ went: [`/m/seal/${T}/${CERT}`], reports: 0 });
+  });
+
+  test("the row's own id wins over its other id", () => {
+    const r = open({ ticker: '', docId: BUILT, otherIds: [CERT], held: [rec(CERT, T), rec(BUILT, T)] });
+    expect(r.went).toEqual([`/m/seal/${T}/${BUILT}`]);
+  });
+
+  test('not held + no room: the vault, no report', () => {
+    const r = open({ ticker: '', docId: CERT, held: [rec(BUILT, T)] });
+    expect(r).toMatchObject({ opened: true, reports: 0 });
+    expect(framed(r.went[0]).searchParams.get('openDoc')).toBe(CERT);
+  });
+
+  test('a store build with no room: the page shows the document itself, no report', () => {
+    const r = open({ ticker: '', docId: CERT, held: [], flags: STORE });
+    expect(r).toMatchObject({ where: { kind: 'needs-room' }, opened: false, went: [], reports: 0 });
+  });
+
+  test('a real dead end is still reported', () => {
+    expect(open({ ticker: '', docId: '../x', held: [], flags: STORE }).reports).toBe(1);
+    expect(open({ ticker: T, docId: '../x', held: [] }).reports).toBe(1);
+    expect(open({ ticker: 'bad ticker', docId: CERT, held: [], flags: STORE }).reports).toBe(1);
+  });
+
+  test('unreadable storage reads as nothing held', () => {
+    const broken = {
+      list: () => {
+        throw new Error('blocked');
+      },
+    } as unknown as PendingSealStore;
+    expect(heldSealRefFor([CERT], broken)).toBeNull();
+    expect(heldSealRefFor([''], store([rec('')]))).toBeNull();
+  });
+
+  test('wiring: the hook looks up the held record, and Signed passes both ids and never says "sign it" when held', () => {
+    const hook = src('./useRoomSign.ts');
+    expect(hook).toContain('const heldRef = heldRefHere(docId, ...otherIds);');
+    expect(hook).toContain('return followSignWhere(where, {');
+    const page = src('../signed/SignedPage.tsx');
+    expect(page).toContain("openSign(room, r.signatureId, 'signed', hash, [r.documentId])");
+    expect(page).toContain('heldRefHere(open.signatureId, open.documentId)');
+    expect(page).toContain('heldRowNote(heldDocs.has(openHeld.documentId))');
   });
 });
 
