@@ -584,12 +584,17 @@ describe('review of fix/envelope-queue (13 Nov 2026): deadlines, carrying on, fa
   test('F1: a write that never answers keeps the lock (no unlocked read around it); later ops time out, never hang', async () => {
     const cell = sharedCell();
     const h = hangable(cell, 'bwxEnvelopes:acct-hang-write');
-    const store = new EnvelopeStore(h.backend, Date.now, { timeoutMs: 50 });
+    // A roomy deadline for the first op, so it surely REACHES its (hung) write: with 50 ms a busy machine let the
+    // deadline fire before the write, which then (correctly) wrote nothing and freed the lock, so the case under test
+    // never happened (full-suite flake, 4 Dec 2026).
+    const store = new EnvelopeStore(h.backend, Date.now, { timeoutMs: 1_000 });
     const other = new EnvelopeStore(cell.backend('bwxEnvelopes:acct-hang-write'), Date.now, { timeoutMs: 50 });
     await store.fill(A, 100);
     h.ctl.hangSave = true;
+    const savesBefore = h.ctl.saves;
     const first = store.trySpend(A, 100);
     await expect(first).rejects.toBeInstanceOf(EnvelopeUnavailableError);
+    expect(h.ctl.saves).toBe(savesBefore + 1); // the write was sent and never answered: the case under test
     // The other store would read the old 100 if it could get in: it can't, it is told "unavailable" instead.
     await expect(other.trySpend(A, 100)).rejects.toThrow(ENVELOPE_TIMED_OUT);
     expect(cell.raw()?.envelopes[A].balanceSats).toBe(100);
