@@ -28,7 +28,8 @@ import {
  * - script_sha256 = sha256 of the token output's locking script (the inscription). The token id
  *   (`<txid>_<vout>`) cannot be signed — it does not exist until the tx is built — so the
  *   signature binds the exact output instead, and the verifier finds it by hash (robust to
- *   output reordering).
+ *   output reordering). It does NOT bind the token id: the same output script and statement copied
+ *   into a second tx still verify here. tokenBinding.ts has the id-bound check (not yet wired in).
  * - The AIP key is the identity key's BRC-42 child [2,'bwallet issuer'] / '1' / counterparty
  *   'anyone' (the wallet never signs with its root key). Anyone can re-derive that child's
  *   public key from identity_key, so a verifier checks: AIP signature valid, AIP address ==
