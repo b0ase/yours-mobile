@@ -254,3 +254,19 @@ describe('token receipt + verifier', () => {
     expect(v.receiptValid).toBe(false);
   });
 });
+
+test('a token lock sent through sendBsv21 carries ONE BSV-21 envelope (sendBsv21 wraps the bare lock itself)', async () => {
+  const { BSV21 } = await import('@1sat/templates');
+  const { tokenLockScript, lockScriptFor } = await import('./tokenLocks');
+  const id = 'a'.repeat(64) + '_0';
+  const addr = '1KfFhsfxTXhF3UHzsV5Ci9hMWyT7swX7Ha';
+  // what @1sat/actions sendBsv21 builds for a lockingScript destination
+  const sent = BSV21.transfer(id, 5n).lock(lockScriptFor(addr, 900000)).toHex();
+  expect(sent).toBe(tokenLockScript(id, 5n, addr, 900000).toHex());
+  // and the old way (passing the full lock script) doubles the envelope
+  const doubled = BSV21.transfer(id, 5n)
+    .lock(tokenLockScript(id, 5n, addr, 900000))
+    .toHex();
+  expect(doubled.split('6f7264').length - 1).toBe(2);
+  expect(sent.split('6f7264').length - 1).toBe(1);
+});
