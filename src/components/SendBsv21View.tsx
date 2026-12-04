@@ -49,11 +49,13 @@ import { cleanNote, noteOutput, withExtraOutput } from '../mobile/airdrops/note'
 import { celebrateSend } from './sent/sent';
 import { P2PKH } from '@bsv/sdk';
 import { maxOverlayFee, withTokenSendGuard, type OverlayFee } from '../mobile/wallet/send/tokenFee';
-import { HOLDER_DROP_ENABLED, MARKET_ENABLED } from '../mobile/storeBuild';
+import { HOLDER_DROP_ENABLED, ISSUER_BINDING_ENABLED, MARKET_ENABLED } from '../mobile/storeBuild';
 import { tokenIconUrl } from '../mobile/tokens/officialTokens';
 
 // Issuer tools › Airdrop to holders: bWalletX only, a lazy chunk the store build drops (storeBuild.ts).
 const HolderDropSheet = HOLDER_DROP_ENABLED ? lazy(() => import('../mobile/holderDrop/HolderDropSheet')) : null;
+// "Verify your token" for a token this wallet minted earlier: off unless the build turns the issuer proof on.
+const VerifyTokenRow = ISSUER_BINDING_ENABLED ? lazy(() => import('../mobile/issuer/VerifyTokenRow')) : null;
 
 export interface Token {
   isConfirmed: boolean;
@@ -768,6 +770,12 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
           <Show when={!!token.info.id}>
             <TokenIndexButton tokenId={token.info.id!} ticker={tokenName} />
           </Show>
+
+          {ISSUER_BINDING_ENABLED && VerifyTokenRow && !!token.info.id && (
+            <Suspense fallback={null}>
+              <VerifyTokenRow tokenId={token.info.id} />
+            </Suspense>
+          )}
 
           {HOLDER_DROP_ENABLED && HolderDropSheet && !!token.info.id && (
             <div className="mx-4 mb-4 flex items-center justify-between gap-2 rounded-2xl px-4 py-3" style={{ background: row }}>

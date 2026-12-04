@@ -25,7 +25,7 @@ import {
  * Signed by its own child of the issuer's identity key (key id 'token 1'). Not key id '1': room admin signs
  * challenge messages with that one (chat/issuerKey.ts), so it could be coaxed into signing a binding.
  *
- * NOT WIRED IN YET: no wallet publishes this statement and no index serves it, so the screens still use
+ * Published by bindingPublish.ts (behind ISSUER_BINDING_ENABLED). No index serves it yet, so the screens still use
  * verifyIssueTx. Pure: no network, no wallet.
  */
 export const BINDING_TYPE = 'issue_token';
