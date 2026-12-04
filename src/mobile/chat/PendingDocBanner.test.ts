@@ -18,10 +18,20 @@ const offer = (status: string, extra: Record<string, unknown> = {}) => ({
 const room = (pending: Record<string, unknown> = {}) =>
   ({ ticker: 'DEAL', metadata: { pending_doc: { id: ID, ...pending } } }) as unknown as ChatRoom;
 
-const html = (r: ChatRoom, me: string, inChat = false) =>
-  renderToStaticMarkup(
-    createElement(MemoryRouter, null, createElement(PendingDocBanner, { room: r, me, inChat: () => inChat })),
-  );
+const html = (r: ChatRoom, me: string, inChat = false) => {
+  // The router's layout effects can't run in a server render, and React says so on every call: drop only that.
+  const log = console.error;
+  console.error = (...args: unknown[]) => {
+    if (!String(args[0]).includes('useLayoutEffect does nothing on the server')) log(...args);
+  };
+  try {
+    return renderToStaticMarkup(
+      createElement(MemoryRouter, null, createElement(PendingDocBanner, { room: r, me, inChat: () => inChat })),
+    );
+  } finally {
+    console.error = log;
+  }
+};
 const buttons = (markup: string) => [...markup.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1]);
 
 describe('offer', () => {
