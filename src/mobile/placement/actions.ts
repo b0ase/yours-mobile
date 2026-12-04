@@ -43,7 +43,12 @@ export function checkQuote(
  * Investor pays the tranche to the treasury multisig script with the quote's OP_RETURN memo, which is
  * what binds this payment to this investor's claim (bit-sign offers/[id]/claim). Returns the txid.
  */
-export async function payTreasury(
+/**
+ * Build and sign the treasury payment WITHOUT broadcasting it (noSend). The wallet keeps the signed transaction and
+ * holds its inputs as its own action, so a retry can send exactly this transaction again instead of a new one
+ * (payClaim.ts). Returns its txid; nothing has left the device yet.
+ */
+export async function buildTreasuryPayment(
   ctx: OneSatContext,
   company: Company,
   offer: PlacementOffer,
@@ -63,10 +68,26 @@ export async function payTreasury(
       { lockingScript: q.memo_script, satoshis: 0, outputDescription: 'bShares payment memo' },
     ],
     labels: ['bshares'],
-    options: { randomizeOutputs: false },
+    options: { randomizeOutputs: false, noSend: true, acceptDelayedBroadcast: false },
   });
   if (!r.txid) throw new Error('The wallet did not return a transaction');
   return r.txid;
+}
+
+export type SendOutcome = 'sent' | 'failed';
+
+/**
+ * Broadcast the payment the wallet already holds for `txid` (built by buildTreasuryPayment). Sending the same signed
+ * transaction again is idempotent: its inputs can only be spent once, so a resend can never pay twice. 'failed' is the
+ * wallet's broadcaster refusing it; a throw means the answer is unknown (it may be out).
+ */
+export async function sendTreasuryPayment(ctx: OneSatContext, txid: string): Promise<SendOutcome> {
+  const s = await ctx.wallet.createAction({
+    description: 'bShares: send payment',
+    options: { sendWith: [txid], acceptDelayedBroadcast: false },
+  });
+  const mine = s.sendWithResults?.find((x) => x.txid === txid);
+  return mine && mine.status !== 'failed' ? 'sent' : 'failed';
 }
 
 /** Director issues the locked $403 token for exactly the allotted shares into the investor's control. */
