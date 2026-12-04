@@ -47,6 +47,10 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [2, 'bwx partnership'],
   [2, 'bwx escrow'],
   [2, 'bwx commission terms'],
+  // Private token deal lock keys and the holder's seed-only beacon keys (src/mobile/deals/dealLock.ts). A site that
+  // could sign with them could co-sign a move of the user's deal-locked tokens.
+  [2, 'bwx deal'],
+  [2, 'bwx deal beacon'],
   [2, 'bshares director'],
   [2, 'bshares treasury'],
   [2, 'bshares partner'],
