@@ -47,8 +47,15 @@ const IS_DEV_BUILD = (() => {
 export const hubOrigins = (dev: boolean = IS_DEV_BUILD): readonly string[] =>
   dev ? [HUB_ORIGIN, HUB_DEV_ORIGIN] : [HUB_ORIGIN];
 
-/** bit-sign issues two-minute nonces; allow a little clock skew, refuse anything further out. */
-export const LOGIN_MAX_AHEAD_MS = 10 * 60 * 1000;
+/**
+ * The longest challenge a live site issues: bit-sign's folded challenge (FOLD_CHALLENGE_TTL_MS, 10 minutes; its plain
+ * nonces and @bwalletx/connect's live 2). A wallet clock a little BEHIND the server sees a fresh one as slightly more
+ * than this ahead, so the limit adds clock skew on top.
+ */
+export const LOGIN_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+export const LOGIN_CLOCK_SKEW_MS = 5 * 60 * 1000;
+/** Refuse an expiry further out than the longest challenge plus skew. */
+export const LOGIN_MAX_AHEAD_MS = LOGIN_CHALLENGE_TTL_MS + LOGIN_CLOCK_SKEW_MS;
 /** The hub line carries one time (issued or expiry): it must be within this of now, either way. */
 export const HUB_MAX_SKEW_MS = 10 * 60 * 1000;
 /** No real challenge is this long; a bound on what the validator reads. */

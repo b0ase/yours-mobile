@@ -191,6 +191,18 @@ describe('the shared validator', () => {
       ['hub line, newline smuggled', hub({}, hubMessage(HUB_ORIGIN, NONCE, '2026-11-02T12:00:30Z') + '\nPay')],
       ['hub line, other wording', hub({}, `Sign in to id.bwalletx.com - challenge ${NONCE} - 2026-11-02T12:00:30Z`)],
     ];
+    // A fresh 10-minute folded challenge (bit-sign FOLD_CHALLENGE_TTL_MS) signed by a wallet whose clock is BEHIND the
+    // server: its expiry is a little over 10 minutes ahead of the wallet's "now". Must pass.
+    const folded = new Date(NOW + 10 * 60 * 1000).toISOString();
+    for (const behindMs of [3_000, 45_000, 4 * 60 * 1000]) {
+      const p = login(GOOD, {}, loginMessage(GOOD, NONCE, folded));
+      expect(signInBindingRefusal('createSignature', p, GOOD, NOW - behindMs)).toBeNull();
+    }
+    // Further out than the challenge TTL plus 5 minutes of skew is still refused.
+    const tooFar = new Date(NOW + 15 * 60 * 1000 + 1_000).toISOString();
+    expect(
+      signInBindingRefusal('createSignature', login(GOOD, {}, loginMessage(GOOD, NONCE, tooFar)), GOOD, NOW),
+    ).toContain(SIGN_IN_REFUSAL);
     for (const [why, p] of bad) {
       const caller =
         (p as { protocolID: [number, string] }).protocolID[1] === 'bwalletx id sign in' ? HUB_ORIGIN : GOOD;
