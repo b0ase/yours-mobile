@@ -44,7 +44,8 @@ describe('the move notice shows on the phone and web home', () => {
     expect(notice).toBeGreaterThan(0);
     expect(notice < blockStart || notice > blockEnd).toBe(true);
     expect(notice).toBeLessThan(code.indexOf('── Action buttons ──'));
-  });
+    // Loads the whole phone build config (vite and its plugins): over bun's 5 s default when the machine is busy.
+  }, 60_000);
 });
 
 describe('the Store sheet: Retry on the first screen of a phone', () => {
