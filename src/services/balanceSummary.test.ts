@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { getBsv21Balances } from '@1sat/actions';
 import {
   BALANCE_CACHE_MS,
@@ -18,7 +19,7 @@ import {
 } from './balanceSummary';
 import { balanceSplit } from './depositBalance';
 import { approvalKindForSheet } from './approvalKind';
-import { buildSheetModel, type BundleRequest } from './permissionBundle';
+import { buildSheetModel, sheetAnswer, sheetView, type BundleRequest } from './permissionBundle';
 import { revokeBasketGrantsForOriginator, revokeReservedBasketGrants, isReservedBasket } from './reservedBaskets';
 import { SessionBasketDenials } from './sessionDenials';
 import { needsReconnect, noteDisconnect, noteReconnected, parseReconnectState } from './reconnectGate';
@@ -424,12 +425,14 @@ describe('getBalanceSummary: the sheet line', () => {
     protocolID: [1, 'identity key retrieval'],
     counterparty: 'self',
   });
-  test('reads "See your balance (read-only)", ticked, not risky, and joins the connect sheet', () => {
+  test('reads "See your balance (read-only)", unticked, not risky, and joins the connect sheet', () => {
     const model = buildSheetModel({ originator: 'game.example', items: [identity(), line()] });
     const l = model.lines.find((x) => x.requestID === 'reconnect-balance-1')!;
     expect(l.text).toBe(BALANCE_READ_LINE);
     expect(l.text).toBe('See your balance (read-only)');
-    expect(l.checked).toBe(true);
+    expect(l.checked).toBe(false);
+    // The sign-in line beside it is still ticked: only the balance starts off.
+    expect(model.lines.find((x) => x.requestID === 'r2')!.checked).toBe(true);
     expect(l.risky).toBe(false);
     expect(model.lines.length).toBe(2);
     expect(approvalKindForSheet(model)).not.toBe('careful');
@@ -438,5 +441,94 @@ describe('getBalanceSummary: the sheet line', () => {
     const model = buildSheetModel({ originator: 'game.example', items: [line()] });
     expect(model.lines.map((x) => x.text)).toEqual([BALANCE_READ_LINE]);
     expect(model.lines[0].detail).not.toContain('protocol');
+    expect(model.lines[0].checked).toBe(false);
+  });
+
+  /** The wallet's sheet as the background sees it answered: the person's ticks decide the balance line. */
+  const answered = (items: BundleRequest[], ticks: Record<string, boolean>): boolean => {
+    const model = buildSheetModel({ originator: 'game.example', items });
+    const kind = approvalKindForSheet(model);
+    // Non-careful sheets draw every line with its tick (BundleSheet: detailsSeen).
+    const view = sheetView(model, false, undefined, kind);
+    return sheetAnswer(model, 'allow', ticks, true, view).decisions['reconnect-balance-1'] === true;
+  };
+
+  test('Allow without touching the tick grants nothing; the sign-in beside it still goes through', () => {
+    expect(answered([identity(), line()], {})).toBe(false);
+    expect(answered([line()], {})).toBe(false);
+    const model = buildSheetModel({ originator: 'game.example', items: [identity(), line()] });
+    expect(sheetAnswer(model, 'allow', {}, true).decisions.r2).toBe(true);
+  });
+  test('it is never granted unseen: with no tick drawn, no card face describes it', () => {
+    const model = buildSheetModel({ originator: 'game.example', items: [identity(), line()] });
+    for (const kind of ['connect', 'signin', 'private', 'pay', 'mint', 'post'] as const) {
+      const view = sheetView(model, false, undefined, kind);
+      expect(sheetAnswer(model, 'allow', {}, false, view).decisions['reconnect-balance-1']).toBe(false);
+    }
+  });
+  test('joined to an open sheet, it is unticked too and left for the person to choose', () => {
+    const model = buildSheetModel({ originator: 'game.example', items: [identity(), { ...line(), addedLive: true }] });
+    expect(model.lines.find((x) => x.requestID === 'reconnect-balance-1')!.checked).toBe(false);
+  });
+  test('ticked, then Allow: the grant is stored for that site and that account only', async () => {
+    const ticked = answered([identity(), line()], { 'reconnect-balance-1': true });
+    expect(ticked).toBe(true);
+    // The background keeps grants in the active account's own store, keyed by the site.
+    const stores = new Map<string, Set<string>>();
+    let account = 'account-one';
+    const store = () => stores.get(account) ?? stores.set(account, new Set()).get(account)!;
+    const asked: string[] = [];
+    const depsFor = (tick: boolean): BalanceSummaryDeps => ({
+      ...makeDeps(false).depsFor('game.example'),
+      account: () => account,
+      granted: async (o) => store().has(o),
+      grant: async (o) => void store().add(o),
+      denied: async () => false,
+      ask: async (o) => {
+        asked.push(`${account} ${o}`);
+        return answered([line()], tick ? { 'reconnect-balance-1': true } : {}) ? {} : false;
+      },
+    });
+    expect((await runBalanceSummary('game.example', depsFor(true))).success).toBe(true);
+    expect([...stores.get('account-one')!]).toEqual(['game.example']);
+    // Another site, left unticked: refused, nothing stored for it.
+    expect((await runBalanceSummary('other.example', depsFor(false))).success).toBe(false);
+    expect([...stores.get('account-one')!]).toEqual(['game.example']);
+    // Another account has no grant for the first site: it is asked again.
+    account = 'account-two';
+    expect((await runBalanceSummary('game.example', depsFor(false))).success).toBe(false);
+    expect([...stores.get('account-two')!]).toEqual([]);
+    expect(asked).toEqual(['account-one game.example', 'account-one other.example', 'account-two game.example']);
+  });
+});
+
+describe('getBalanceSummary: only a site that asked gets the line', () => {
+  test('a connect request without a balance read draws no balance line', () => {
+    const model = buildSheetModel({
+      originator: 'game.example',
+      items: [
+        { requestID: 'r1', type: 'protocol', originator: 'game.example', protocolID: [1, 'identity key retrieval'] },
+        // A site naming its own protocol like ours gets an ordinary key line, never the balance one.
+        { requestID: 'r2', type: 'protocol', originator: 'game.example', protocolID: [1, 'balance read'] },
+        { requestID: 'r3', type: 'basket', originator: 'game.example', basket: 'game items' },
+      ],
+    });
+    expect(model.lines.map((l) => l.text)).not.toContain(BALANCE_READ_LINE);
+  });
+  test('in the background, the line is made in one place, reached only from the getBalanceSummary call', () => {
+    const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    const count = (re: RegExp) => bg.match(re)?.length ?? 0;
+    expect(count(/balanceRead: true/g)).toBe(1);
+    expect(count(/askBalanceRead\(/g)).toBe(1); // the deps' ask
+    expect(count(/balanceSummaryDeps\(\)/g)).toBe(1); // processCWIBalanceSummary
+    expect(bg).toContain('runBalanceSummary(origin, balanceSummaryDeps()');
+  });
+  test('in the background, a site Disconnect revokes the grant', () => {
+    const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    const start = bg.indexOf("message?.action === 'bwxSiteDisconnect'");
+    expect(start).toBeGreaterThan(0);
+    const handler = bg.slice(start, bg.indexOf('return false;', start));
+    expect(handler).toContain('noteDisconnect(s, originator');
+    expect(handler).toContain('revokeBalanceGrant(originator)');
   });
 });

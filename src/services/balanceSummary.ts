@@ -4,7 +4,8 @@
  *
  *   await window.CWI.getBalanceSummary() → { sats, tokens: [{ id, sym, dec, amountRaw }] }
  *
- * The first call per site shows one line, "See your balance (read-only)", on the wallet's connect sheet. Allow is
+ * The first call per site shows one line, "See your balance (read-only)", on the wallet's connect sheet. It starts
+ * unticked, and a site that never makes this call never gets the line. Ticking it and allowing is
  * remembered for that site only (a grant stored under its own originator, expiring like every grant, or for an hour
  * when the sheet's Remember is off), and Disconnect or Forget site removes it with the site's other grants. A blocked
  * site is refused before any sheet; a Not now stands for the browser session; one sheet is shared by calls that arrive

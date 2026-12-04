@@ -17,7 +17,9 @@ the separate repo `bwalletx-connect`, which a build run may not touch, so the sp
 - The first call per site opens one line, "See your balance (read-only)", on the connect sheet. If the app calls
   `connect()` and `balance()` together, both lines land on the same sheet (the wallet's merge window). Calls that
   arrive while the sheet is open share its one answer.
-- Allow is remembered for that site only, for the usual grant length (an hour if the sheet's Remember is off). It is
+- The line starts unticked. Only a site that calls `getBalanceSummary()` gets it. The person ticks it and then
+  presses the button; leaving it unticked is a Not now.
+- A ticked Allow is remembered for that site only, for the usual grant length (an hour if the sheet's Remember is off). It is
   removed by Disconnect or Forget site, and a site that has disconnected is asked again.
 - A blocked site is refused without a sheet. Not now stands for the browser session (cleared by Forget site).
 - The grant belongs to the account that was active when the sheet opened. If the account changed before Allow, nothing

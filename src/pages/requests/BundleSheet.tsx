@@ -786,7 +786,12 @@ export const BundleSheet = (props: {
     siteSub = 'Wants to connect';
     title = <>{gold(sheetTitleText('connect', name, model))}</>;
     // An action label (see or label payments in your history) uses no key: never a "Sign posts" tile.
-    const types = new Set(request.items.map((r) => (r.type === 'protocol' && actionLabelOf(r) ? 'history' : r.type)));
+    // The balance line uses no key and starts unticked: its own row says what it is, so it adds no tile.
+    const types = new Set(
+      request.items
+        .filter((r) => !r.balanceRead)
+        .map((r) => (r.type === 'protocol' && actionLabelOf(r) ? 'history' : r.type)),
+    );
     const tiles: { label: string; icon: ReactNode }[] = [
       { label: types.has('certificate') ? 'Your details' : 'Your name', icon: <PersonIcon /> },
     ];

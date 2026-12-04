@@ -897,12 +897,10 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     const sealAlone = !!r.seal && isSealRequestId(r.requestID) && !r.addedLive && bundle.items.length === 1;
     // An action label is never pre-ticked (review of #558, M1): its grant reads every payment with that label, from
     // any app; the user ticks it knowingly. A payment beside it still pays (its own labels ride on the payment).
-    // A read-only balance line is routine and ticked like the identity line: totals only, nothing moves.
+    // The balance line is never pre-ticked (privacy decision, 4 Dec 2026): how much someone holds is shared only
+    // when they tick it. It is drawn only for a site that asked (getBalanceSummary makes the line, nothing else does).
     const checked =
-      once ||
-      sealAlone ||
-      (!!r.balanceRead && !r.addedLive) ||
-      (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r));
+      !r.balanceRead && (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
     lines.push({
       requestID: r.requestID,
       ...(once ? { once: true } : {}),
