@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { AtSign, FileText, Github } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { BITSIGN_IMPORT_ROUTE } from '../bmail/documents';
 import { useTheme } from '../../hooks/useTheme';
 import { UNOFFICIAL_NOTICE } from '../brandText';
 import { openDappBrowser } from '../dappBrowser';
@@ -96,7 +97,7 @@ const SettingsHub = () => {
               // One-time import of documents signed on bit-sign (retired quietly, 18 Oct 2026); not on bMail's screen.
               <div className="px-4 pb-3">
                 <button
-                  onClick={() => navigate('/m/bmail/agreements/bit-sign')}
+                  onClick={() => navigate(BITSIGN_IMPORT_ROUTE)}
                   className="flex w-full items-center gap-3 rounded-xl bg-[var(--bw-surface)] px-4 py-3 text-left"
                 >
                   <FileText size={18} color="#98A2B3" />

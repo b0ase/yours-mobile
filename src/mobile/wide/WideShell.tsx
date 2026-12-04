@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { DOCUMENTS_ROUTE } from '../bmail/documents';
 import bgVideo from '../brand/bg/wallet-card.mp4';
 import bgPoster from '../brand/bg/wallet-card.jpg';
 import mark from '../brand/bwalletx-glyph.svg';
@@ -336,8 +337,9 @@ const WideShell = ({ children }: { children: ReactNode }) => {
       exchange: '/m/exchange',
       // bcalx.com "Open in bWalletX" lands on ?view=calendar.
       ...(BSPACES_ENABLED ? { calendar: '/m/calendar', spaces: '/m/spaces' } : {}),
-      // Agreements live in bMail (18 Oct 2026); ?view=bureau stays as a quiet alias.
-      ...(BUREAU_ENABLED ? { agreements: '/m/bmail/agreements', bureau: '/m/bmail/agreements' } : {}),
+      // bMail › Documents (4 Dec 2026, was Agreements): the bChatX vault in the wallet frame. ?view=agreements and
+      // ?view=bureau stay as quiet aliases.
+      ...(BUREAU_ENABLED ? { documents: DOCUMENTS_ROUTE, agreements: DOCUMENTS_ROUTE, bureau: DOCUMENTS_ROUTE } : {}),
     };
     if (v && to[v]) navigate(to[v]);
   }, [pathname, navigate]);

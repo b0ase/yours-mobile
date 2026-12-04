@@ -189,7 +189,7 @@ export const useOffers = () => {
         company.key,
         company.paymail,
         `To seal: offer ${m.documentRef}`,
-        `Offer ${m.documentRef}, signed by the director. Open bMail › Agreements › Offers to seal it and send it.`,
+        `Offer ${m.documentRef}, signed by the director. Open bMail › Older agreements › Offers to seal it and send it.`,
         draft,
       );
       return draft;
@@ -250,7 +250,7 @@ export const useOffers = () => {
       };
       delete (offer as { manifest?: unknown }).manifest;
       step('Sending to the offeree…');
-      const body = `${m.documentTitle}\n\nAn offer for you to read. To accept it, sign and pay in bMail › Agreements › Offers. It lapses on ${new Date(m.payment.expires).toUTCString()}.`;
+      const body = `${m.documentTitle}\n\nAn offer for you to read. To accept it, sign and pay in bMail › Older agreements › Offers. It lapses on ${new Date(m.payment.expires).toUTCString()}.`;
       await letter(
         d.offereeKey,
         d.offereeHandle || d.offereeKey.slice(0, 10),

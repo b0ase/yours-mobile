@@ -118,8 +118,10 @@ const GOLD = 'var(--bw-accent-hi)';
 /** Pinned letters: orange-gold border + pin icon. */
 const PIN = '#F79009';
 const f = (u: string, i?: RequestInit) => fetch(u, i);
-// bMail › Agreements box (bWalletX only; the chunk is not built for the stores).
-const AgreementsBox = BUREAU_ENABLED ? lazy(() => import('../bureau/AgreementsBox')) : null;
+// bMail › Documents box (opens the bChatX vault in the wallet frame) and, for anyone who has some, the link to the
+// older in-wallet agreements. bWalletX only; the chunks are not built for the stores.
+const DocumentsBox = BUREAU_ENABLED ? lazy(() => import('./DocumentsBox')) : null;
+const OlderAgreementsLink = BUREAU_ENABLED ? lazy(() => import('../bureau/OlderAgreementsLink')) : null;
 
 type Tab = 'inbox' | 'requests' | 'sent' | 'archive' | 'quarantine' | 'bin';
 /** `body`: a compose link's pre-filled text (meeting.ts); the user still reviews and presses Send (owner, 26 Oct 2026). */
@@ -1614,57 +1616,64 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
                 <span className="text-base font-bold text-white">Bin</span>
               </div>
             ) : (
-              <div
-                className={`grid ${AgreementsBox ? 'grid-cols-3 min-[480px]:grid-cols-6' : 'grid-cols-5'} gap-1.5`}
-                role="tablist"
-                aria-label="Mailboxes"
-              >
-                {/* Fixed boxes with icons; nothing scrolls sideways (owner, 14 Oct 2026: a left-right filter
-                    row "smacks of trying to squeeze everything in"). The count sits on the icon. Agreements
+              <>
+                <div
+                  className={`grid ${DocumentsBox ? 'grid-cols-3 min-[480px]:grid-cols-6' : 'grid-cols-5'} gap-1.5`}
+                  role="tablist"
+                  aria-label="Mailboxes"
+                >
+                  {/* Fixed boxes with icons; nothing scrolls sideways (owner, 14 Oct 2026: a left-right filter
+                    row "smacks of trying to squeeze everything in"). The count sits on the icon. Documents
                     (bWalletX) is the sixth: two rows of three on a phone. */}
-                {(
-                  [
-                    ['inbox', 'Inbox', TabInbox, m.unread],
-                    ['requests', 'Requests', TabRequests, m.boxes.requests.length],
-                    ['sent', 'Sent', TabSent, 0],
-                    ['archive', 'Archive', TabArchive, 0],
-                    ['quarantine', 'Quarantine', TabQuarantine, quarantineCount],
-                  ] as const
-                ).map(([id, label, Icon, n]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === id}
-                    aria-label={n ? `${label}, ${n}` : label}
-                    onClick={() => setTab(id)}
-                    className="relative h-[60px] flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold"
-                    style={
-                      tab === id
-                        ? { background: GOLD, color: '#1a1300' }
-                        : { border: '1px solid #2b2f36', color: '#fff' }
-                    }
-                  >
-                    <Icon size={18} aria-hidden="true" />
-                    <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap">{label}</span>
-                    {n > 0 && (
-                      <span
-                        className="absolute top-1 right-1 min-w-[16px] rounded-full px-1 text-[9px] font-bold leading-4 text-center"
-                        style={
-                          tab === id ? { background: '#1a1300', color: GOLD } : { background: GOLD, color: '#1a1300' }
-                        }
-                      >
-                        {n > 99 ? '99+' : n}
-                      </span>
-                    )}
-                  </button>
-                ))}
-                {AgreementsBox && (
+                  {(
+                    [
+                      ['inbox', 'Inbox', TabInbox, m.unread],
+                      ['requests', 'Requests', TabRequests, m.boxes.requests.length],
+                      ['sent', 'Sent', TabSent, 0],
+                      ['archive', 'Archive', TabArchive, 0],
+                      ['quarantine', 'Quarantine', TabQuarantine, quarantineCount],
+                    ] as const
+                  ).map(([id, label, Icon, n]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === id}
+                      aria-label={n ? `${label}, ${n}` : label}
+                      onClick={() => setTab(id)}
+                      className="relative h-[60px] flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold"
+                      style={
+                        tab === id
+                          ? { background: GOLD, color: '#1a1300' }
+                          : { border: '1px solid #2b2f36', color: '#fff' }
+                      }
+                    >
+                      <Icon size={18} aria-hidden="true" />
+                      <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap">{label}</span>
+                      {n > 0 && (
+                        <span
+                          className="absolute top-1 right-1 min-w-[16px] rounded-full px-1 text-[9px] font-bold leading-4 text-center"
+                          style={
+                            tab === id ? { background: '#1a1300', color: GOLD } : { background: GOLD, color: '#1a1300' }
+                          }
+                        >
+                          {n > 99 ? '99+' : n}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                  {DocumentsBox && (
+                    <Suspense fallback={null}>
+                      <DocumentsBox />
+                    </Suspense>
+                  )}
+                </div>
+                {OlderAgreementsLink && (
                   <Suspense fallback={null}>
-                    <AgreementsBox gold={GOLD} />
+                    <OlderAgreementsLink gold={GOLD} />
                   </Suspense>
                 )}
-              </div>
+              </>
             )}
             {(tab === 'inbox' || tab === 'requests') && (
               <>
