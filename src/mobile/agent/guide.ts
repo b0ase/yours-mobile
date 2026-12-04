@@ -104,18 +104,25 @@ export const UK_GUIDE_LINE = `The Exchange, Swap, Buy BSV, Get BSV and the coin 
 /** Lines of the full guide that walk someone to a gated screen; dropped for a restricted visitor. */
 const UK_DROP = /Exchange|Launchpad|\bSwap|Buy BSV|Get BSV/i;
 
+/** MAKING_THINGS without the gated parts: contracts and listing a bApp stay, with no Exchange or Launchpad steps. */
+const ukMakingThings = (text: string): string =>
+  text
+    .replace(
+      /^- Contracts and trading strategies:.*$/m,
+      '- Contracts: Wallet › Mint › Contracts. Help them write it: who it is between and what each side agrees to.',
+    )
+    .replace('(Launchpad, or Mint › A token or memecoin)', '(Wallet › Mint › A token or memecoin)')
+    .split('\n')
+    .filter((l) => !UK_DROP.test(l))
+    .join('\n');
+
 export const ukRestrictedGuide = (guide: string): string =>
   MARKET_ENABLED
     ? `${guide
         .replace(MARKET_LINE, STORE_MARKET_LINE.replace('This edition is a wallet', 'For this visitor the wallet'))
         .replace(TICKET_SELL, '')
         .replace(BOTTOM_BAR, BOTTOM_BAR.replace(' · Market', ''))
-        .replace(
-          MAKING_THINGS,
-          MAKING_THINGS.split('\n')
-            .filter((l) => !UK_DROP.test(l))
-            .join('\n'),
-        )
+        .replace(MAKING_THINGS, ukMakingThings(MAKING_THINGS))
         .split('\n')
         .filter((l) => !UK_DROP.test(l))
         .join('\n')}\n\n${UK_GUIDE_LINE}`

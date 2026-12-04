@@ -217,6 +217,8 @@ describe('UK region gate: effective gates and routes', () => {
       expect(rest).not.toMatch(banned);
     // The rest of the guide is still there, and a non-UK visitor's guide is untouched.
     expect(rest).toContain('MAKING THINGS');
+    expect(rest).toContain('- Contracts: Wallet › Mint › Contracts');
+    expect(rest).toContain('List an app as a bApp');
     expect(BWALLET_GUIDE).toContain('Exchange \u203a Launchpad');
   });
   test('Ask b: no button to the Market for a restricted visitor; other buttons stay', () => {
