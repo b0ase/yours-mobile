@@ -149,16 +149,16 @@ export const TokenIdentity = ({
           ]
             .filter(([label]) => market || label !== '1sat.market')
             .map(([label, url]) => (
-            <button
-              key={label}
-              type="button"
-              onClick={() => openOutside(url)}
-              title={url}
-              className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
-              style={{ background: '#0F1013', color: '#D0D5DD', border: '1px solid #2b2f36' }}
-            >
-              <ExternalLink size={11} aria-hidden /> {label}
-            </button>
+              <button
+                key={label}
+                type="button"
+                onClick={() => openOutside(url)}
+                title={url}
+                className="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                style={{ background: '#0F1013', color: '#D0D5DD', border: '1px solid #2b2f36' }}
+              >
+                <ExternalLink size={11} aria-hidden /> {label}
+              </button>
             ))}
         </div>
       )}

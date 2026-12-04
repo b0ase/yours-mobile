@@ -231,7 +231,11 @@ describe('UK region gate: effective gates and routes', () => {
     for (const st of ['uk', 'unknown', 'checking'] as const) expect(exchangeAllowed(st)).toBe(false);
   });
   test('outside marketplaces and the launchpad are recognised; games and other sites are not', () => {
-    for (const u of ['https://1sat.market/', 'https://www.tokenblaster.lol', 'https://www.tokenblaster.lol/launch?name=a'])
+    for (const u of [
+      'https://1sat.market/',
+      'https://www.tokenblaster.lol',
+      'https://www.tokenblaster.lol/launch?name=a',
+    ])
       expect(isExchangeSite(u)).toBe(true);
     for (const u of ['https://www.tokenblaster.lol/arcade/terrornode', 'https://bchatx.com'])
       expect(isExchangeSite(u)).toBe(false);
