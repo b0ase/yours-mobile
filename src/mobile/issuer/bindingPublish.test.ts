@@ -127,18 +127,19 @@ async function oldMint() {
 }
 
 describe('the flag', () => {
-  test('is off unless a build turns it on: no fee on the sheet, no second transaction', async () => {
-    expect(ISSUER_BINDING_ENABLED).toBe(false);
-    expect(bindingFeeSats(100)).toBe(0);
-    expect(tokenCost(0, 100).bindingSats).toBeUndefined();
+  test('ON by default (RB, 4 Dec 2026); turned off: no fee on the sheet, no second transaction', async () => {
+    expect(ISSUER_BINDING_ENABLED).toBe(true);
+    expect(bindingFeeSats(100)).toBeGreaterThan(0);
+    expect(bindingFeeSats(100, false)).toBe(0);
     const w = fakeWallet();
     const tokenId = await offline(() =>
       deployBsv21(w.ctx, { symbol: 'TEST', amount: '1', decimals: 0, icon: null, feeSats: 0 }, false),
     );
-    expect(w.asked).toHaveLength(1);
-    expect(await pastMintState(w.ctx, tokenId)).toBe('not-ours');
-    expect((await publishPastMint(w.ctx, tokenId)).ok).toBe(false);
-    expect(w.asked).toHaveLength(1);
+    // ON by default: the mint, then its proof. Turned off, nothing more is offered or asked.
+    expect(w.asked).toHaveLength(2);
+    expect(await pastMintState(w.ctx, tokenId, false)).toBe('not-ours');
+    expect((await publishPastMint(w.ctx, tokenId, false)).ok).toBe(false);
+    expect(w.asked).toHaveLength(2);
   });
 
   test('on, the fee is a positive whole number of sats', () => {
