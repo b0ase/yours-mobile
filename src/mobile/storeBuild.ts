@@ -326,11 +326,11 @@ export const fungibleMintEnabled = (store = STORE_BUILD) => !store;
 
 /**
  * Publishing the token-id issuer proof (issuer/bindingPublish.ts): one extra small transaction after a mint, and the
- * "Verify your token" row on earlier mints. It spends money, so it is OFF unless a build sets VITE_ISSUER_BINDING=1
- * (independent review and the owner's 1p test first). Never in a store build. Literal env check, as above.
+ * "Verify your token" row on earlier mints, plus the strict "Issued by" check. ON by default (RB, 4 Dec 2026: "switch it
+ * on"); a build can turn it off with VITE_ISSUER_BINDING=0. Never in a store build. Literal env check, as above.
  */
 export const ISSUER_BINDING_ENABLED: boolean =
-  import.meta.env.VITE_ISSUER_BINDING === '1' &&
+  import.meta.env.VITE_ISSUER_BINDING !== '0' &&
   !(
     import.meta.env.VITE_STORE_BUILD === '1' ||
     import.meta.env.VITE_CHANNEL === 'ios-store' ||

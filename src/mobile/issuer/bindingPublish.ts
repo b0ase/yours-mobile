@@ -3,7 +3,6 @@ import { Transaction, type Script, type WalletAction } from '@bsv/sdk';
 import { ISSUER_BINDING_ENABLED } from '../storeBuild';
 import { withTimeout } from '../withTimeout';
 import { isTokenId, ISSUER_PROTOCOL, normTokenId, verifyIssueTx } from './issuer';
-import { registerIssuer } from './issuerVerify';
 import { BINDING_KEY_ID, tokenBindingScript, verifyBoundIssue } from './tokenBinding';
 import { flushIssuerRegistrations, registerBinding } from './issuerRegister';
 
@@ -43,7 +42,9 @@ const identityOf = async (ctx: OneSatContext) =>
  * token reads "Unverified issuer". Free, best-effort, never blocks. An object so tests can stand in for the network.
  */
 export const registryNotice = {
-  send: (tokenId: string, bindingTxid: string): void => void registerIssuer(tokenId, { bindingTxid }),
+  // Queued and retried on the next app open if it fails (issuerRegister.ts); never awaited, never blocks a mint.
+  send: (tokenId: string, bindingTxid: string): void =>
+    void registerBinding(tokenId, bindingTxid).catch(() => undefined),
 };
 const told = new Set<string>();
 function tellRegistry(tokenId: string, bindingTxid: string) {
@@ -149,11 +150,6 @@ async function send(ctx: OneSatContext, tokenId: string, tx: Transaction): Promi
 
 const inflight = new Map<string, Promise<BindingResult>>();
 
-/** After a binding is out: tell bit-sign's registry (fire and forget; queued and retried on failure). Never awaited. */
-function announce(tokenId: string, txid: string | null) {
-  if (txid) void registerBinding(tokenId, txid).catch(() => undefined);
-}
-
 /** One publish at a time per token: a second tap (or the mint and a tap) shares the first one's result. */
 function once(tokenId: string, run: () => Promise<string | null>): Promise<BindingResult> {
   const running = inflight.get(tokenId);
@@ -184,9 +180,7 @@ export async function publishAfterMint(
     if (await bindingPublished(ctx, id)) return null;
     const tx = deployTx ? Transaction.fromAtomicBEEF(deployTx) : await mintTxOf(ctx, id);
     if (!ownStatement(tx, id, await identityOf(ctx))) throw new Error('The mint carries no issuer statement of ours');
-    const sent = await send(ctx, id, tx);
-    announce(id, sent);
-    return sent;
+    return send(ctx, id, tx);
   });
   const result = await withTimeout(publish, waitMs, 'issuer proof').catch(
     (e: Error): BindingResult => ({ ok: false, reason: e.message }),
@@ -207,8 +201,6 @@ export async function publishPastMint(
     const m = await pastMint(ctx, id);
     if (m.state === 'published') return null;
     if (m.state !== 'offer' || !m.tx) throw new Error("This wallet didn't mint this token.");
-    const sent = await send(ctx, id, m.tx);
-    announce(id, sent);
-    return sent;
+    return send(ctx, id, m.tx);
   });
 }
