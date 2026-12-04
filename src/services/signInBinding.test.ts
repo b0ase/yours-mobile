@@ -445,7 +445,8 @@ describe('inside the permissions manager', () => {
     expect(prompts).toEqual([HUB_SITE]);
     // Another site is not blocked by it, and gets its own sheet.
     const other = m.createSignature(fresh('https://other.example') as never, 'other.example');
-    await settle();
+    // The ordinary path looks for a stored grant first: wait for its sheet (bounded).
+    for (let i = 0; i < 100 && prompts.length < 2; i++) await settle();
     expect(prompts).toEqual([HUB_SITE, 'other.example']);
     await m.grantPermission({ requestID: ids[0], expiry: 0 });
     await m.grantPermission({ requestID: ids[1], expiry: 0 });
@@ -464,9 +465,9 @@ describe('inside the permissions manager', () => {
     // The toolbox keys requests by originator + protocol + counterparty + usage, so identical calls used to share one.
     const { m, ids } = realManager(true, true);
     const a = m.ensureProtocolPermission({
-      originator: 'good.example',
+      originator: HUB_SITE,
       privileged: false,
-      protocolID: [2, 'bwallet sign in'],
+      protocolID: [2, 'bwalletx id sign in'],
       counterparty: 'anyone',
       usageType: 'signing',
     } as never);
@@ -607,13 +608,13 @@ describe('the sign-in sheet names the caller', () => {
     // Only a signature reads "Sign in to": reading a key or encrypting under the name keeps its own words.
     for (const usageType of ['publicKey', 'encrypting', 'linkageRevelation', 'hmac']) {
       const notSigning = buildSheetModel({
-        originator: 'good.example',
+        originator: 'id.bwalletx.com',
         items: [
           {
             requestID: 'r3',
             type: 'protocol',
-            originator: 'good.example',
-            protocolID: [2, 'bwallet sign in'],
+            originator: 'id.bwalletx.com',
+            protocolID: [2, 'bwalletx id sign in'],
             counterparty: 'anyone',
             usageType,
           },

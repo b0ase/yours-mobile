@@ -23,7 +23,7 @@ import {
   isSignInShapedName,
   SIGN_IN_NAME,
 } from './sharedKeySigning';
-import { isSignInProtocol } from './signInBinding';
+import { isAlwaysAskSignIn } from './signInBinding';
 import { APP_NAME } from '../mobile/storeBuild';
 import { approvalKindForSheet } from './approvalKind';
 
@@ -463,8 +463,8 @@ export interface SheetLine {
   /** Part of a first post (identity basket or post signature): what the POST card's face describes. */
   post?: boolean;
   /**
-   * A signature under a sign-in protocol (services/signInBinding.ts): its text was already checked to be this
-   * originator's own challenge, so the line (and a SIGN IN card's title) reads "Sign in to <host>".
+   * The sign-on hub's sign-in (services/signInBinding.ts): its text was already checked to be the hub's own
+   * challenge, so the line (and a SIGN IN card's title) reads "Sign in to <host>".
    */
   boundSignIn?: boolean;
   /** An action label (actionLabelOf): the site sees or labels payments in your history; no key is used. */
@@ -603,11 +603,12 @@ const maySign = (r: BundleRequest) => {
 };
 
 /**
- * A site's own sign-in signature (signInBinding.ts): a sign-in protocol, 'anyone', and a use that is signing. A request
- * that says it reads a key, encrypts or reveals linkage is not one, so it never reads "Sign in to <host>".
+ * The sign-on hub's own sign-in signature (signInBinding.ts isAlwaysAskSignIn: the hub protocol, or the hub asking
+ * under the shared one): it reads "Sign in to <host>". Only a signature: reading a key, encrypting or revealing linkage
+ * keeps its own words, and so does every other site's [2, 'bwallet sign in'] line ("Prove it's you").
  */
-const isSignInSignature = (r: BundleRequest) =>
-  r.type === 'protocol' && isSignInProtocol(r.protocolID) && forAnyone(r) && maySign(r);
+const isHubSignInSignature = (r: BundleRequest) =>
+  r.type === 'protocol' && isAlwaysAskSignIn(r.protocolID, r.originator) && forAnyone(r) && maySign(r);
 
 /**
  * True for a line that really is a sign-in: nothing kept, nothing shared, only "this is you". A signature with
@@ -906,9 +907,8 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // An action label is never pre-ticked (review of #558, M1): its grant reads every payment with that label, from
     // any app; the user ticks it knowingly. A payment beside it still pays (its own labels ride on the payment).
     const checked = once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r));
-    // A signature under a sign-in protocol reads "Sign in to <host>" (signInBinding.ts). Only a signature: reading a
-    // key, encrypting or revealing linkage under the same name keeps its own words.
-    const boundSignIn = isSignInSignature(r);
+    // The hub's sign-in reads "Sign in to <host>" (signInBinding.ts).
+    const boundSignIn = isHubSignInSignature(r);
     const text = boundSignIn ? `Sign in to ${originHost(bundle.originator)}` : lineText(r);
     lines.push({
       requestID: r.requestID,
