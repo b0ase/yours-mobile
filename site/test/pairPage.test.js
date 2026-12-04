@@ -29,6 +29,17 @@ describe('site/pair.html on a phone', () => {
     expect(android.app).toContain(`S.browser_fallback_url=${encodeURIComponent('https://www.bwallet.space/get')}`);
   });
 
+  test('the sign-in folded into Connect (ln, lx) reaches the app and the web wallet', () => {
+    const folded = `${Q}&ln=nonce_nonce_nonce&lx=2026-12-02T12%3A00%3A00.000Z`;
+    const q = new URLSearchParams(page.pairQuery(folded));
+    expect(q.get('ln')).toBe('nonce_nonce_nonce');
+    expect(q.get('lx')).toBe('2026-12-02T12:00:00.000Z');
+    for (const kind of ['ios', 'android']) {
+      const l = page.links(folded, kind);
+      for (const href of [l.app, l.web]) expect(href).toContain('ln=nonce_nonce_nonce');
+    }
+  });
+
   test('a bare /pair visit has no request to hand on', () => {
     expect(page.links('', 'ios')).toBeNull();
   });

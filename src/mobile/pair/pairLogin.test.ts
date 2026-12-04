@@ -2,6 +2,8 @@
  * One tap per paired sign-in (owner, 27 Oct 2026): the login signature always shows the one sheet, the identity key
  * and the matching chat-key proof ride with it, and every other call keeps its normal approval path.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import { BSM, Utils } from '@bsv/sdk';
 import { MESSAGE_SIGNING_PROTOCOL } from '@1sat/types';
@@ -15,6 +17,7 @@ import {
   watchConnectCard,
   type LoginAsk,
   type PairLoginDeps,
+  PAIRED_HUB_REFUSAL,
 } from './pairLogin';
 
 const ORIGIN = 'https://www.bchatx.com';
@@ -138,6 +141,25 @@ describe('origin binding on the pairing path (security review, 2 Nov 2026)', () 
       expect(asks).toHaveLength(0);
       expect(calls).toHaveLength(0);
     }
+  });
+
+  test('an unproven pairing that only claims to be the hub gets no sign-in, under either protocol', async () => {
+    const shared = login({}, loginMessage(HUB, NONCE, EXP));
+    for (const call of [hubCall(), hubCall(loginMessage(HUB, NONCE, EXP)), shared]) {
+      const { d, asks, calls } = deps();
+      const r = await handlePairLoginCall('CHB5', HUB, 'createSignature', call, { ...d, proven: false }, NOW);
+      expect(r).toEqual({ error: { code: 'REJECTED', message: PAIRED_HUB_REFUSAL } });
+      expect(asks).toHaveLength(0);
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  test('an unproven pairing for an ordinary site still asks, and the sheet says the host is only claimed', async () => {
+    const { d, asks } = deps([true]);
+    await handlePairLoginCall('CHB6', ORIGIN, 'createSignature', login(), { ...d, proven: false }, NOW);
+    expect(asks).toEqual([{ host: 'www.bchatx.com', origin: ORIGIN, handle: '$b0asex', proven: false }]);
+    const sheet = readFileSync(join(import.meta.dir, 'PairLoginHost.tsx'), 'utf8');
+    expect(sheet).toContain("proven ? 'Sign in to ' : 'A site that claims to be '");
   });
 
   test("the hub's own pairing: one sheet naming it, signed under the hub protocol", async () => {

@@ -1,16 +1,27 @@
 /** The Chat tab's filter choice, remembered per device (SpacesFilter.tsx draws the chips). */
-// Rooms = your chats, token rooms and groups; Spaces = live Spaces; bApps = app-owned rooms (chat/bappRooms.ts).
-// Owner, 18 Oct 2026 (replaces All | Rooms | Spaces). Rooms is the default.
-export type RoomFilter = 'rooms' | 'spaces' | 'bapps';
-const FILTERS: readonly RoomFilter[] = ['rooms', 'spaces', 'bapps'];
-const FILTER_KEY = 'bw.chat.roomFilter';
-/** The last filter picked on this device; Rooms when unset or storage is blocked. */
+// All = every room you're in; Rooms = rooms anyone or members join, no token (public or private);
+// Holders = token-holder rooms ("$X holders"); Companies = registered companies you belong to (shown when you have
+// one); Spaces = live Spaces; bApps = app-owned rooms (chat/bappRooms.ts). Which room goes where: chat/roomClass.ts.
+// Owner, 2 Dec 2026: public rooms split from holders rooms (was Rooms | Spaces | bApps from 18 Oct). Default: All.
+export type RoomFilter = 'all' | 'rooms' | 'holders' | 'companies' | 'spaces' | 'bapps';
+const FILTERS: readonly RoomFilter[] = ['all', 'rooms', 'holders', 'companies', 'spaces', 'bapps'];
+// A new key: the old one's 'rooms' meant everything, which is All now.
+const FILTER_KEY = 'bw.chat.roomFilter.v2';
+const OLD_KEY = 'bw.chat.roomFilter';
+
+/** Pure: a stored value → a filter (an unknown or old value → All, except the old Spaces / bApps choices). */
+export const parseRoomFilter = (v: string | null, old: string | null = null): RoomFilter => {
+  if (FILTERS.includes(v as RoomFilter)) return v as RoomFilter;
+  if (old === 'spaces' || old === 'bapps') return old;
+  return 'all';
+};
+
+/** The last filter picked on this device; All when unset or storage is blocked. */
 export const loadRoomFilter = (): RoomFilter => {
   try {
-    const v = localStorage.getItem(FILTER_KEY);
-    return FILTERS.includes(v as RoomFilter) ? (v as RoomFilter) : 'rooms';
+    return parseRoomFilter(localStorage.getItem(FILTER_KEY), localStorage.getItem(OLD_KEY));
   } catch {
-    return 'rooms';
+    return 'all';
   }
 };
 export const saveRoomFilter = (f: RoomFilter): void => {

@@ -1,5 +1,8 @@
 /* global chrome */
+import './utils/abortSignalPolyfill'; // AbortSignal.timeout / any on iOS 15 (utils/abortTimeout.ts): before anything else
 import { siteAfterNavigation } from './mobile/theme/tabSiteNav';
+import { IS_EXTENSION } from './mobile/extension';
+import { CLOSE_FOR_RELOAD_ACTION, CLOSE_FOR_RELOAD_CAP_MS, settleWithin } from './mobile/account/closeForReload';
 import { SheetFirstGate } from './services/sheetFirst';
 import { chromeConsentStore } from './services/siteTokens';
 import {
@@ -19,12 +22,20 @@ import { siteThemeFor } from './mobile/theme/connectTheme';
 import {
   isBasketRead,
   ManifestOnce,
+  ONCE_DENIALS_KEY,
+  OnceDenials,
   SessionBasketDenials,
   SESSION_DENIALS_KEY,
   wantsManifestSheet,
 } from './services/sessionDenials';
 import { takeLabelsForSheet } from './services/labelsOnSpend';
-import { takeRecipientsForSheet } from './services/spendRecipients';
+import {
+  NO_PAYEES_REFUSAL,
+  recipientsForSheet,
+  releaseSpendRuns,
+  spendApprovalMatches,
+} from './services/spendRecipients';
+import { permissionSite } from './services/permissionSite';
 import type { AccentId } from './mobile/theme/accents';
 import { revokeOriginatorInAccounts } from './services/accountPermissionStore';
 import { routeBchatUrl } from './services/bchatOrigin';
@@ -50,7 +61,6 @@ import {
   withoutStreamOption,
   parseSpendingAuthRequest,
   parseStreamState,
-  passCovers,
   publicGrant,
   reserveStream,
   settleHold,
@@ -81,6 +91,15 @@ import { walletSigner } from './mobile/chat/signer';
 import { makeSwapQuote } from './services/swapQuote';
 import { isSwapAction, runSiteSwap } from './services/swapSite';
 import { isThemeOfferAction, runThemeOffer } from './services/themeOfferSite';
+import {
+  chromeOpenWalletDeps,
+  isOpenWalletAction,
+  isWalletWindowUrl,
+  OpenWalletLimiter,
+  runOpenWallet,
+  walletWindowUrl,
+  type OpenWalletChrome,
+} from './services/openWalletSite';
 import { EMPTY_MEMORY, type OfferMemory, type ThemeOfferResult } from './mobile/theme/themeOffer';
 import type { SwapRecord, SwapReservation } from './mobile/p2p/swap/swapActions';
 import { isTwetchAction, routeTwetchMessage } from './services/twetchSite';
@@ -89,7 +108,7 @@ import type { TwetchAsk, TwetchWallet } from './mobile/twetch/twetchCalls';
 import { isMintPrivateAction, runSiteMintPrivate, type Kv as MintKv } from './services/mintPrivateSite';
 import { createContext, type OneSatContext } from '@1sat/actions';
 import { ALLOWANCES_ENABLED } from './services/allowanceFlag';
-import { ENVELOPES_ENABLED } from './mobile/storeBuild';
+import { APP_NAME, ENVELOPES_ENABLED } from './mobile/storeBuild';
 import {
   DEFAULT_ENVELOPE_USD,
   ENVELOPE_PRESETS_USD,
@@ -97,6 +116,7 @@ import {
   markMicropayments,
   closeEnvelopeInAccounts,
 } from './services/envelopes';
+import { rejectStillPending, runEveryStep } from './services/everyStep';
 import {
   ADDRESS_RESYNC_ALARM,
   ADDRESS_RESYNC_PERIOD_MINUTES,
@@ -104,13 +124,53 @@ import {
   refreshShouldSync,
   shouldResync,
 } from './services/addressResync';
-import { balanceWithDeposits } from './services/depositBalance';
 import { arrivingSats } from './services/receiveGuard';
 import { abortTargetKnownOnChain, recoverySummary } from './services/recoverFailed';
 import { timedStep, txidRecoverySummary } from './services/recoverByTxid';
+import { storeFingerprint } from './services/lockScanStore';
+import { seedChangeSummary } from './services/seedChange';
+import { recoverOnDevice } from './services/recoverOnDevice';
 import { foundHeadline, restoredLine, scanNote, type ScanReport } from './services/findMissingCoins';
 import { paymailRestoreSummary } from './mobile/names/paymail';
-import { isEmpty, summarizeActive, switchToLocalVerified, type SwitchDeps } from './services/restoreFromRemote';
+import { isEmpty, outpointsOnDevice, summarizeActive, switchToLocalVerified, type SwitchDeps } from './services/restoreFromRemote';
+import { asRestore } from './services/fullPass';
+import {
+  PREVIEW_CALL_MS,
+  PREVIEW_PAGE,
+  boundCopyRequests,
+  clearRestoreView,
+  getRestoreView,
+  noteRestoreProgress,
+  setRestoreView,
+  withTimeout,
+} from './services/restoreProgress';
+import { isUncheckedPage } from './services/inboundSync';
+import {
+  SEND_WAIT_MS,
+  ensureLocalStore,
+  joinOrStartMove,
+  moveProgressTracker,
+  retryMoveAnswer,
+  type EnsureLocalResult,
+} from './services/localFirst';
+import {
+  recordMoveOutcome,
+  reportMoveFailure,
+  sameAccountStillOpen,
+  type MoveReportStore,
+} from './services/moveFailureReport';
+import { reportFromWallet } from './services/reportSink';
+import {
+  SNAPSHOT_SEND_WAIT,
+  addRemoteRefusal,
+  isOurServer,
+  normalizeStoreConfig,
+  spendableFirstOn,
+  withSnapshotRemote,
+} from './services/spendableFirst';
+import { ourBackupAttempt, ourBackupRetryTimer } from './services/spendableFirstWiring';
+import { ourServerControls, signOutStores } from './services/ourServerControls';
+import { markMayBeOut } from './services/refusalRecheck';
 import {
   fundingTimeoutError,
   SingleFlight,
@@ -138,21 +198,34 @@ import { recordCall, recordPayment, requestedSats, updateConnectionLog } from '.
 import { CWIEventName } from './cwi';
 import { describeWalletError } from './brand/walletError';
 import { userDeniedError, withDenialCode } from './services/userDenied';
+import {
+  internalRefusal,
+  pairingEndedError,
+  promptStaleError,
+  sealNotCoveredError,
+  sheetBuildRefusal,
+  siteBlockedError,
+  withRefusalCode,
+} from './services/refusalCodes';
 import { HANDOFF_ENABLED } from './mobile/passkey/extHandoff';
 import { HANDOFF_ALARM, handleExternalHandoff, sweepExpiredHandoff } from './mobile/passkey/extHandoffStore';
-import {
-  healInvalidSend,
-  withHealMessage,
-  isInvalidTxReview,
-  resyncMessage,
-  resyncSpent,
-  type HealReport,
-} from './services/invalidSendHeal';
-import { refusalFor } from './services/broadcastRefusals';
+import { isInvalidTxReview, resyncMessage, resyncSpent, type HealReport } from './services/invalidSendHeal';
 import { createExcludingUnprovable } from './services/unprovableCoinRetry';
 import { siteActionError } from './services/siteActionError';
-import { createWithSpentRetry, retryEligible } from './services/spentRetry';
-import { createWithStorageFailover, failoverEligible } from './services/storageFailover';
+import { retryEligible } from './services/spentRetry';
+import {
+  chainKnowsTx,
+  healRefusedInputs,
+  sendFailureText,
+  sendWithChecks,
+  type SendChecksContext,
+} from './services/ownSend';
+import {
+  createWithStorageFailover,
+  failoverEligible,
+  maybeSentAfterProcess,
+  processActionStarts,
+} from './services/storageFailover';
 import { isTruthyRequiredError } from './services/nullTxidRepair';
 
 /** Set once the message handlers are built (switchActiveStorage below); used by the createAction failover. */
@@ -160,13 +233,18 @@ let switchActiveStorageRef: ((ctx: AccountContext, target: 'local' | string) => 
 import {
   AUTO_RESYNC_DELAY_MS,
   AUTO_RESYNC_LIGHT_GAP_MS,
+  OWN_PENDING_STATUSES,
   readAutoResyncCoins,
   runAutoResyncIfDue,
   type AutoResyncDeps,
   type AutoResyncReader,
   type WocAnswer,
 } from './services/autoCoinResync';
+import { SELF_CHECK_EVENT, createSelfCheckRunner, type SelfCheckRead } from './services/selfCheck';
+import { cleanCommit, manifestVersion } from './utils/versionLabel';
 import { withCoinResyncLock } from './services/coinResyncLock';
+import { payTimer } from './services/payTiming';
+import { ownPayments } from './services/ownPayments';
 import type {
   ListOutputsArgs,
   RelinquishOutputArgs,
@@ -221,7 +299,6 @@ import {
   PermissionBundler,
   TRUST_SITE_BASKET,
   BLOCK_SITE_BASKET,
-  BLOCKED_SITE_REFUSAL,
   blockActive,
   trustCovers,
   trustedBasketsFrom,
@@ -234,23 +311,40 @@ import {
 import { normalizeOriginator } from '@1sat/wallet';
 import { withDefaultExpiry } from './services/grantExpiry';
 import { markPayeeMismatch, parsePayees, payeesAllowed } from './services/allowanceGuard';
-import { ADMIN_ORIGINATOR, initWallet, openAccountStorageForBackup, type AccountContext } from './initWallet';
+import { ADMIN_ORIGINATOR, initWallet, lastCloseSteps, openAccountStorageForBackup, type AccountContext } from './initWallet';
 import { isExtensionSender, reservedOriginatorRefusal } from './services/adminOriginator';
+import { answerFeedAuthorRelay, FEED_AUTHOR_RELAY_ACTION } from './services/feedAuthorRelay';
 import { ROOM_PLAYING_ACTION, ROOM_QUERY_ACTION, ROOM_TAB_ACTION, parseRoomPlaying, roomTabOrigin } from './mobile/chat/gameRoomLive';
 import { isReservedBasket, RESERVED_BASKET_REFUSAL, revokeBasketGrantsForOriginator } from './services/reservedBaskets';
+import {
+  isReservedLabelProtocol,
+  reservedLabelRefusal,
+  RESERVED_LABEL_REFUSAL,
+  withoutReservedLabels,
+} from './services/reservedLabels';
 import { pinnedProtocol, pinnedProtocolRefusal, PINNED_PROTOCOLS_VERSION, versionWithPins } from './services/pinnedProtocols';
 import {
   DeferredEncrypts,
-  labelCoveredByIntent,
   mintIntentFor,
   mintSheetFor,
   ProtocolCalls,
-  shouldDeferEncrypt,
   type MintIntent,
   type MintSheet,
 } from './services/pinnedMint';
-import { oneShotGrant } from './services/oneShotGrant';
+import { oneUseGrant } from './services/oneShotGrant';
 import { signInBindingRefusal } from './services/signInBinding';
+import { answerWithoutSheet, type SheetlessRequest } from './services/sheetlessAnswer';
+import { isOneUseRequestID } from './services/sharedKeySigning';
+import {
+  SEAL_PROTOCOL,
+  SEAL_REQUEST_PREFIX,
+  SealPasses,
+  isSealProtocol,
+  isSealRequestId,
+  readSealSign,
+  sealSheetFor,
+  type SealSheet,
+} from './services/sealPass';
 import {
   isReservedProtocol,
   refusalCode,
@@ -260,6 +354,7 @@ import {
 } from './services/reservedProtocols';
 import { healIndexFundActions } from './mobile/tokens/indexFundHeal';
 import { continuesChain, endChain, isAlreadyProcessedAbort, markChainStep, startsChain } from './services/dappChain';
+import { actionStatusByTxid, type TxidStatusStorage } from './services/actionStatusByTxid';
 import { HOSTED_YOURS_IMAGE } from './utils/constants';
 import { WalletBackupService } from './backup/WalletBackupService';
 import { repairStaleAccounts, usbRekey, type UsbRekeyRequest } from './services/usbRekeyBackground';
@@ -300,13 +395,30 @@ import {
   usbBackupSettings,
   type UsbBackupChunkRequest,
 } from './services/usbBackupBackground';
+import { installWocLimiter } from './services/wocLimiter';
 
+// Every WhatsOnChain request from this worker shares one ~3/s limit (services/wocLimiter.ts; review 17, F5). Before
+// the wallet's services are built, so the toolbox's own WhatsOnChain client is covered too.
+installWocLimiter(globalThis, { localPerSecond: 2 });
 
 let chromeStorageService = new ChromeStorageService();
 const isInServiceWorker = self?.document === undefined;
 
 // Account context - null if locked or not initialized
 let accountContext: AccountContext | null = null;
+/** Our storage server's rules for store switches, remote picks, Settings › Storage and sign-out. */
+const ourControls = ourServerControls({
+  flagOn: () => spendableFirstOn(chrome.storage?.local as never),
+  kv: { get: (k) => chrome.storage.local.get(k) as Promise<Record<string, unknown>> },
+  identityAddress: () => chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress,
+  ctx: () => accountContext,
+});
+
+/** chrome.storage.local, where the automatic coin check keeps its throttle and cleared list (autoCoinResync.ts). */
+const autoResyncKV = {
+  get: (k: string) => chrome.storage.local.get(k),
+  set: (items: Record<string, unknown>) => chrome.storage.local.set(items),
+};
 
 /** WhatsOnChain's spender for an outpoint (confirmed or mempool); null when unspent (404), throws when it can't tell. */
 async function wocSpend(outpoint: string): Promise<string | null> {
@@ -329,16 +441,6 @@ async function wocSpendStatus(outpoint: string): Promise<WocAnswer> {
   return { txid: j.txid, confirmed: j.status === 'confirmed' };
 }
 
-/** Is this txid known to WhatsOnChain (mempool or mined)? false only on 404; null when it can't tell. */
-async function wocTxKnown(txid: string): Promise<boolean | null> {
-  try {
-    const r = await fetch(`https://api.whatsonchain.com/v1/bsv/main/tx/hash/${txid}`);
-    if (r.status === 404) return false;
-    return r.ok ? true : null;
-  } catch {
-    return null;
-  }
-}
 
 /** The account's chain; WhatsOnChain lookups here are mainnet only. */
 const ctxChain = (ctx: AccountContext): string =>
@@ -374,31 +476,24 @@ async function setAsideChangeOf(ctx: AccountContext, txid: string): Promise<{ co
     },
   };
 }
-async function healRejectedInputs(ctx: AccountContext, error: unknown): Promise<HealReport | null> {
-  const { account } = chromeStorageService.getCurrentAccountObject();
-  const identityKey = account?.pubKeys?.identityPubKey || '';
-  const txo = (ctx.syncContext.services as unknown as { txo?: { getSpend: (o: string) => Promise<string | null> } }).txo;
-  if (!identityKey || !txo) return null;
-  try {
-    const rejected = (error as { reviewActionResults?: { txid?: string; status?: string }[] }).reviewActionResults?.find(
-      (r) => r?.status === 'invalidTx',
-    )?.txid;
-    return await healInvalidSend(error, (o) => txo.getSpend(o), {
-      markSpent: (txid, vout) =>
-        ctx.storage.runAsStorageProvider(async (sp) => {
-          const user = (await sp.findUsers({ partial: { identityKey } }))[0];
-          if (!user) return 0;
-          let n = 0;
-          for (const o of await sp.findOutputs({ partial: { userId: user.userId, txid, vout, spendable: true } }))
-            n += await sp.updateOutput(o.outputId, { spendable: false });
-          return n;
-        }),
-    }, { fallback: wocSpend, reason: refusalFor(rejected) });
-  } catch (err) {
-    console.error('[createAction] invalidTx heal failed:', err);
-    return null;
-  }
-}
+/** This account's storage and services for the send checks (services/ownSend.ts); null while not ready. */
+const sendChecksContext = (ctx: AccountContext | null): SendChecksContext | null =>
+  ctx
+    ? {
+        storage: ctx.storage,
+        services: ctx.syncContext.services,
+        identityKey: chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey || '',
+        mainnet: ctxChain(ctx) === 'main',
+        kv: autoResyncKV,
+        log: (m, d) => console.warn(m, d ?? ''),
+      }
+    : null;
+/**
+ * After a refusal (invalidTx or doubleSpend): clear the inputs the chain proves spent, recorded for undo. A coin the
+ * toolbox already set unspendable counts as cleared (ownSend.ts healRefusedInputs isSpendable; sign-and-seal 5cd462ce).
+ */
+const healRejectedInputs = (ctx: AccountContext, error: unknown): Promise<HealReport | null> =>
+  healRefusedInputs(sendChecksContext(ctx), error);
 /**
  * Clear every coin storage lists as spendable that the chain proves was spent (resyncSpent, fail closed: only coins
  * with a named spending txid). Owner's iPhone, 19 Oct 2026: ~$51 of coins spent from another device holding the same
@@ -447,13 +542,14 @@ const markSpentStore = (ctx: AccountContext, identityKey: string) => ({
 const AUTO_COIN_RESYNC_ALARM = 'auto-coin-resync';
 
 /** Unfinished actions: their txids are not "spenders", and the coins they hold are not checked. */
-const PENDING_STATUSES = ['unsigned', 'nosend', 'sending', 'unprocessed', 'failed'] as const;
+const PENDING_STATUSES = OWN_PENDING_STATUSES;
 
 /** Inputs for autoCoinResync from this account's storage: default-basket coins, pending actions. */
 async function autoResyncDeps(
   ctx: AccountContext,
   identityKey: string,
   cleared: Record<string, string>,
+  onRead?: (read: SelfCheckRead) => void,
 ): Promise<AutoResyncDeps | null> {
   const txo = (
     ctx.syncContext.services as unknown as {
@@ -474,6 +570,7 @@ async function autoResyncDeps(
     [...PENDING_STATUSES],
   );
   if (!read) return null;
+  onRead?.(read);
   const { userId } = read;
   const setSpendable = (outpoint: string, spendable: boolean, spender?: string) =>
     ctx.storage.runAsStorageProvider(async (sp) => {
@@ -486,6 +583,9 @@ async function autoResyncDeps(
     });
   return {
     coins: read.coins,
+    // The biggest coins are checked on WhatsOnChain even when the index says unspent (autoCoinResync.ts bigCoins);
+    // paced by the worker-wide WhatsOnChain limiter (services/wocLimiter.ts).
+    sats: read.sats,
     cleared,
     ownPendingTxids: read.ownPendingTxids,
     ownPendingInputs: read.ownPendingInputs,
@@ -493,6 +593,8 @@ async function autoResyncDeps(
     woc: ctxChain(ctx) === 'main' ? wocSpendStatus : undefined,
     markSpent: (o, by) => setSpendable(o, false, by),
     markUnspent: (o) => setSpendable(o, true),
+    // A coin set aside for a parent the network couldn't find comes back once that parent is seen (17d M1).
+    txSeen: (txid) => chainKnowsTx(sendChecksContext(ctx), txid),
   };
 }
 // Set while wallet is reinitializing (e.g. account switch) to prevent
@@ -543,6 +645,19 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 /**
+ * Instant receive (services/receiveWatch.ts): the wallet's pages say when they are in front (APP_FOREGROUND, repeated
+ * every 30 s while visible) and when they are not (APP_BACKGROUND), next to COIN_CHECK_DUE (App.tsx). The extension's
+ * service worker has no document to ask. Kept here too, for a wallet context that opens after the page said so.
+ */
+let appFrontUntil = 0;
+const APP_FRONT_LEASE_MS = 75_000;
+const appInFront = () => appFrontUntil > Date.now() && pageHidden() !== true;
+const setAppFront = (on: boolean) => {
+  appFrontUntil = on ? Date.now() + APP_FRONT_LEASE_MS : 0;
+  accountContext?.receiveWatch.foreground(on && pageHidden() !== true);
+};
+
+/**
  * Send a balance update notification to the popup.
  * Uses the SYNC_STATUS_UPDATE event which useSyncTracker listens for.
  */
@@ -565,15 +680,28 @@ const notifyBalanceUpdate = () => {
  */
 let lockGeneration = 0;
 
-const dropWalletContext = (reason: string) => {
+/** Drops the live context at once and returns its close, for the one caller that waits on it (close for reload). */
+const dropWalletContextAndClose = (reason: string): Promise<void> => {
   lockGeneration++;
   void closeUsbBackupReader();
   const ctx = accountContext;
   accountContext = null;
-  if (!ctx) return;
+  // Running site actions stop holding their sites (services/spendRecipients.ts); none of them is ever shown again.
+  releaseSpendRuns();
+  if (!ctx) return Promise.resolve();
   console.log(`[background] dropWalletContext (${reason}): gone immediately`);
-  void ctx.close().catch((err) => console.error(`[background] close after ${reason}:`, err));
+  return ctx.close().catch((err) => console.error(`[background] close after ${reason}:`, err));
 };
+const dropWalletContext = (reason: string) => {
+  void dropWalletContextAndClose(reason);
+};
+
+/**
+ * Set when the page is about to reload into another account (WALLET_CLOSE_FOR_RELOAD, in-page backgrounds only):
+ * nothing may open the wallet again before the reload ends this background (owner's iPhone, 13 Nov 2026: a switch
+ * during the first account's boot left a permanent black screen).
+ */
+let closedForReload = false;
 
 // Initialize wallet on startup (will be null if locked)
 /**
@@ -640,6 +768,10 @@ const pendingImports = new Map<string, Promise<void>>();
 
 const runInitializeWallet = async (): Promise<WalletInterface | null> => {
   console.log('[background] initializeWallet: starting, current accountContext:', !!accountContext);
+  if (closedForReload) {
+    console.log('[background] initializeWallet: closed for an account-switch reload; not opening');
+    return null;
+  }
   // Stage timings (owner, 6 Oct 2026: a restore took ~50 s); read them in the service worker console.
   const t0 = Date.now();
   const stage = (name: string) => console.log(`[background] initializeWallet: ${name} at ${((Date.now() - t0) / 1000).toFixed(1)}s`);
@@ -721,7 +853,9 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
       // The parked chunks may be the whole wallet: keep them for another try
       // (a transient failure, a worker killed mid-import). Give up only after
       // repeated failures so a broken backup cannot stall every unlock.
-      const attempts = await WalletBackupService.notePendingRestoreAttempt(currentIdentityKey);
+      // WhatsOnChain unreachable while the backup's rows were being checked (services/inboundSync.ts) is a pause, not
+      // a broken backup: it never counts toward giving up, so the parked data is not deleted over an outage (review 16 F5).
+      const attempts = isUncheckedPage(error) ? 0 : await WalletBackupService.notePendingRestoreAttempt(currentIdentityKey);
       if (attempts >= PENDING_IMPORT_MAX_ATTEMPTS) {
         console.error(`[background] initializeWallet: giving up on pending restore after ${attempts} attempts`);
         await WalletBackupService.clearAccountPendingRestore(currentIdentityKey);
@@ -799,6 +933,21 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
       await reviewRestoredUtxos(a);
     },
     startSyncsAfter: heavyWorkMayStart,
+    // No payment builds change on the remote store: this device's store first (services/localFirst.ts, P0 3 Nov 2026).
+    ensureLocalStore: () => ensureLocalForPayment(),
+    // An instant restore's first pages are still coming in: a short wait, never "Retry moving…" (spendableFirst.ts).
+    refusal: () => (accountContext?.snapshotLoading() ? SNAPSHOT_SEND_WAIT : moveProgress.message()),
+    // The restore's own coin checks: "N of M" on a send refused while the move runs (task 70 review, B2).
+    onAdmitReport: (r) => moveProgress.admission(r),
+    // One line on the balance card's sync label (a full re-pull over mobile data: services/fullPass.ts).
+    notice: (message) => {
+      chrome.runtime
+        .sendMessage({
+          action: YoursEventName.SYNC_STATUS_UPDATE,
+          data: { status: 'progress', pending: 0, done: 0, failed: 0, message },
+        })
+        .catch(() => undefined);
+    },
   });
   if (lockGeneration !== startedUnder || !(await chromeStorageService.getPassKey())) {
     // Locked while we were initialising (a restore's detached init can run
@@ -809,6 +958,8 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
   }
   stage('initWallet done');
   accountContext = ctx;
+  // The page said it was in front before this wallet existed: start watching the receive addresses now.
+  if (appInFront()) ctx.receiveWatch.foreground(true);
   mirror.services = ctx.syncContext.services as unknown as Parameters<typeof mirrorToMiner>[0];
   console.log('[background] initializeWallet: initWallet returned, accountContext:', !!accountContext);
 
@@ -834,8 +985,9 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
     void localReady.finally(() => {
       if (storageSwitch === localReady) storageSwitch = null;
     });
-    // Coins spent elsewhere (another device, same seed) stay "spendable" here until checked: check the default basket
-    // at most every 30 minutes per account (persisted), fail closed (services/autoCoinResync.ts). Off the unlock path:
+    // Coins spent elsewhere (another device, same seed) stay "spendable" here until checked: check the default and
+    // deposit baskets: at least a light run at every unlock (the self-check, services/selfCheck.ts), a full one at
+    // most every 30 minutes per account (persisted), fail closed (services/autoCoinResync.ts). Off the unlock path:
     // after this device's store is active, and a while after unlock so the first balance read and the address sync
     // are not queued behind its scan of every coin (owner's big wallet, 19 Oct 2026).
     {
@@ -843,7 +995,9 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
       void localReady
         .then(() => new Promise((r) => setTimeout(r, AUTO_RESYNC_DELAY_MS)))
         // Locked or switched account since: skip (the timer and the next foreground try again).
-        .then(() => (lockGeneration !== gen || accountContext !== ctx ? undefined : maybeAutoCoinResync()));
+        .then(() =>
+          lockGeneration !== gen || accountContext !== ctx ? undefined : maybeAutoCoinResync(false, true),
+        );
     }
     void (async () => {
       await localReady;
@@ -861,11 +1015,14 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
         .catch((err: unknown) => console.warn('[background] postage reconcile failed:', err));
       // Unbroadcast (nosend) payments past their deadline: released only once the chain shows they never went out
       // (BRC-177, services/unsentExpiry.ts). Rate-limited inside.
-      await ctx
-        .expireUnsent()
-        .then((x) =>
-          x.released.length || x.settled.length || x.lateSeen.length ? console.log('[background] nosend expiry:', x) : undefined,
-        )
+      // Never while storage is switching (the detach and abort must land on this device's store).
+      await (storageSwitching() ? Promise.resolve(null) : ctx.expireUnsent(false, { storageBusy: storageSwitching }))
+        .then((x) => {
+          if (!x) return;
+          if (!x.released.length && !x.settled.length && !x.lateSeen.length) return;
+          console.log('[background] nosend expiry:', x);
+          notifyBalanceUpdate();
+        })
         .catch((err: unknown) => console.warn('[background] nosend expiry failed:', err));
       // Give up on queued sends that never reached the network, and give the money back (services/stuckSends.ts).
       // Anything still queued keeps the send-retry alarm on (services/sendRetry.ts).
@@ -880,10 +1037,11 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
 /**
  * bWallet: keep the wallet's main copy on the device, 1Sat storage as the backup (owner, 4 Oct 2026).
  * 1Sat's remote storage caps BEEF depth at 12, so token buys with a deep ancestry fail while it is
- * active ("Maximum BEEF depth exceeded"). Once per account, switch a remote-active wallet to local,
+ * active ("Maximum BEEF depth exceeded"). On every open, switch a remote-active wallet to local,
  * but only after verifying the device holds everything the remote holds (services/restoreFromRemote.ts;
- * restore incident 14 Oct 2026). Short → stay remote-active and retry next open. Someone who later
- * picks remote again in Wallet Backup keeps that choice (the flag is set).
+ * restore incident 14 Oct 2026). Short → stay remote-active and retry next open. Since 3 Nov 2026 this applies to
+ * every account, including one that picked remote before: no payment builds change on the remote store
+ * (services/localFirst.ts).
  */
 /**
  * Wallets whose switch to this device failed in this session (22 Oct 2026: a brand-new wallet's switch broke the
@@ -891,6 +1049,19 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
  * until the next service-worker start, so a rebuild after the failure can't loop back into the same switch.
  */
 const switchFailedThisSession = new Set<string>();
+/**
+ * Review 4 Nov 2026 (F4): a failed move to this device is retried with backoff (1, 2, 5, 10, 30 minutes), and the user
+ * can retry at once ("Retry moving this account to this device": STORAGE_MOVE_TO_DEVICE). Never a silent permanent
+ * refusal: payments say why they wait and where the retry is.
+ */
+const MOVE_BACKOFF_MS = [60_000, 120_000, 300_000, 600_000, 1_800_000];
+const moveFailures = new Map<string, { failures: number; nextAt: number; reason?: string }>();
+const moveInBackoff = (id: string) => (moveFailures.get(id)?.nextAt ?? 0) > Date.now();
+const noteMoveFailed = (id: string, reason?: string) => {
+  const failures = (moveFailures.get(id)?.failures ?? 0) + 1;
+  const wait = MOVE_BACKOFF_MS[Math.min(failures - 1, MOVE_BACKOFF_MS.length - 1)];
+  moveFailures.set(id, { failures, nextAt: Date.now() + wait, reason: reason ?? moveFailures.get(id)?.reason });
+};
 
 /**
  * The switch to this device's store while it runs. A master backup closes the live wallet to export each account;
@@ -898,10 +1069,13 @@ const switchFailedThisSession = new Set<string>();
  * 22 Oct 2026 by making backups during sign-up), so the backup waits for it and a switch never starts during one.
  */
 let storageSwitch: Promise<void> | null = null;
+/** A switch of this account's storage is under way (read fresh: unsentExpiry's detach and abort wait for it). */
+const storageSwitching = (): boolean => storageSwitch !== null;
 
 /** After a failed switch: if the active store no longer answers, rebuild the wallet once (it stays on the backup). */
 const recoverAfterFailedSwitch = async (ctx: NonNullable<typeof accountContext>, id: string) => {
   switchFailedThisSession.add(id);
+  noteMoveFailed(id);
   const works = await summarizeActive(ctx.baseWallet as never).then(
     () => true,
     () => false,
@@ -912,49 +1086,234 @@ const recoverAfterFailedSwitch = async (ctx: NonNullable<typeof accountContext>,
   notifyBalanceUpdate();
 };
 
-const preferLocalStorage = async (ctx: NonNullable<typeof accountContext>) => {
-  try {
-    const { account } = chromeStorageService.getCurrentAccountObject();
-    if (account && switchFailedThisSession.has(account.addresses.identityAddress)) return;
-    if (masterBackupInFlight) return;
-    const config = account?.storageConfig as (StorageConfig & { localFirst?: boolean }) | undefined;
-    if (!account || !config) return;
-    const remoteUrl = config.activeRemote || config.remotes?.[0];
-    if (!remoteUrl) return;
-    const save = (storageConfig: StorageConfig & { localFirst?: boolean }) =>
-      chromeStorageService.updateNested('accounts', {
-        [account.addresses.identityAddress]: { storageConfig } as unknown as Account,
-      });
-    const remotes = config.remotes?.includes(remoteUrl) ? config.remotes : [...(config.remotes ?? []), remoteUrl];
-    const deps = restoreDeps(ctx, remoteUrl);
-
-    if (config.activeRemote && !config.localFirst) {
-      // First open on this device (or a retry after a short pull): switch only once the device holds it all.
+/**
+ * Every open, every account: this device's store is the active one, the remote only the backup (P0, 3 Nov 2026;
+ * services/localFirst.ts). An account still on the remote store, whatever its old localFirst flag, gets its device copy
+ * verified (or created) and switched to; an already-local account with an empty device store is pulled in.
+ */
+const settleLocalStore = async (ctx: NonNullable<typeof accountContext>): Promise<EnsureLocalResult> => {
+  const { account } = chromeStorageService.getCurrentAccountObject();
+  const config = account?.storageConfig as (StorageConfig & { localFirst?: boolean }) | undefined;
+  // Instant restore (services/spendableFirst.ts): offered only with its flag on; off, the call below is as before.
+  const instant = (await spendableFirstOn(chrome.storage?.local as never))
+    ? { spendableFirst: (remoteUrl: string) => ctx.spendableFirst(remoteUrl) }
+    : {};
+  return ensureLocalStore({
+    ...instant,
+    account: () => (account ? { id: account.addresses.identityAddress, config } : null),
+    // Backoff, not a lockout: the next open, payment or the user's Retry tries again (review F4).
+    failedThisSession: (id) => moveInBackoff(id),
+    backupInFlight: () => masterBackupInFlight,
+    isLocalActive: () => ctx.storage.isActiveStorageProvider(),
+    // Never our server unless the flag, the hold-out and the active store allow it (review of a95a1ff0, 1).
+    pickRemote: (c) => ourControls.pickRemote(c as StorageConfig | undefined),
+    switchVerified: (remoteUrl) => {
       console.log('[background] storage: switching active to this device after a verified copy of the backup');
-      const r = await switchToLocalVerified(deps);
-      sendRestoreStatus(r.ok ? undefined : null);
-      console.log('[background] storage: verified switch', r);
-      if (r.ok) await save({ ...config, activeRemote: undefined, remotes, localFirst: true });
-      else await recoverAfterFailedSwitch(ctx, account.addresses.identityAddress);
-      return;
-    }
+      return switchToLocalVerified(restoreDeps(ctx, remoteUrl)).then((r) => {
+        console.log('[background] storage: verified switch', r);
+        return r;
+      });
+    },
+    localIsEmpty: async () => isEmpty(await summarizeActive(ctx.baseWallet as never)),
+    // An empty device store: copy the backup in while this device stays active (never a switch to the remote).
+    pullIntoLocal: (remoteUrl) => {
+      console.log('[background] storage: this device is empty; pulling the backup into it (it stays active)');
+      return restoreDeps(ctx, remoteUrl).pullRemote();
+    },
+    save: (storageConfig) =>
+      chromeStorageService.updateNested('accounts', {
+        [account!.addresses.identityAddress]: { storageConfig } as unknown as Account,
+      }),
+    onFailed: (id) => recoverAfterFailedSwitch(ctx, id),
+    status: (m) => sendRestoreStatus(m),
+    log: (...a) => console.log(...a),
+  });
+};
 
-    if (!config.activeRemote) {
-      // Already local-active (switched before this fix): an EMPTY device store beside a backup is the incident
-      // state ($bug, 14 Oct 2026). Pull the backup in, verified; stay on the backup if that fails.
-      const local = await summarizeActive(ctx.baseWallet as never);
-      if (!isEmpty(local)) return;
-      console.log('[background] storage: this device holds nothing; loading from the backup');
-      const r = await switchToLocalVerified(deps);
-      sendRestoreStatus(r.ok ? undefined : null);
-      console.log('[background] storage: recovery from backup', r);
-      if (!r.ok && r.activeIsRemote) await save({ ...config, activeRemote: remoteUrl, remotes, localFirst: false });
-      if (!r.ok) await recoverAfterFailedSwitch(ctx, account.addresses.identityAddress);
-    }
-  } catch (err) {
-    sendRestoreStatus(null);
-    console.warn('[background] storage: could not settle the active store:', err);
+/**
+ * Where "already reported to b" is kept for move failures (services/moveFailureReport.ts): chrome.storage.local, so a
+ * service-worker start or app launch doesn't report the same failure again (review of #557, M1); memory only where
+ * there is no storage.
+ */
+const moveReportMemory = new Map<string, unknown>();
+const moveReportStore = (): MoveReportStore => {
+  const local = chrome.storage?.local;
+  if (local)
+    return {
+      get: (key) => local.get(key) as Promise<Record<string, unknown>>,
+      set: (items) => local.set(items),
+    };
+  return {
+    get: async (key) => ({ [key]: moveReportMemory.get(key) }),
+    set: async (items) => void Object.entries(items).forEach(([k, v]) => moveReportMemory.set(k, v)),
+  };
+};
+const currentAccountId = () => chromeStorageService.getCurrentAccountObject().account?.addresses.identityAddress;
+const preferLocalStorage = (ctx: NonNullable<typeof accountContext>) =>
+  moveProgress.track(() => preferLocalStorageOnce(ctx));
+const preferLocalStorageOnce = async (ctx: NonNullable<typeof accountContext>) => {
+  // The account this move runs under, read BEFORE it starts: a switch, lock or sign-out mid-move must not file this
+  // account's failure (or its backoff reason) under the next one (review of #557, M2). A failed switch reopening the
+  // wallet for the same account (recoverAfterFailedSwitch) is still this account: reported (N1).
+  const id = currentAccountId();
+  const stillCurrent = sameAccountStillOpen(currentAccountId, () => accountContext !== null);
+  const r = await settleLocalStore(ctx);
+  // In the background: our server's first fill can take a while, and nothing here waits for it.
+  if (r.ok) void addSnapshotRemote(ctx).catch((e) => console.warn('[background] storage: our server not added:', e));
+  if (!r.ok) console.warn('[background] storage: this device is not the active store yet:', r);
+  // b hears why a move failed (5.2.62: the owner's Retry ended back on the button with no reason anywhere): once per
+  // account and reason a day, at most 3 a day, kept in storage (services/moveFailureReport.ts).
+  void recordMoveOutcome({
+    r,
+    account: id,
+    stillCurrent,
+    failures: moveFailures,
+    report: (account, failures) =>
+      reportMoveFailure({
+        r,
+        account,
+        failures,
+        store: moveReportStore(),
+        send: (a, text, reportId) => reportFromWallet(a, text, reportId),
+      }),
+  }).catch((e) => console.warn('[background] storage: move outcome not recorded:', e));
+};
+
+/**
+ * With the instant-restore flag on, our storage server is a BACKUP beside 1Sat for an account on this device (README
+ * Phase 1). Its user row is pointed here, it is filled (services/backupFill.ts: the bulk outside the storage locks) and
+ * registered for this session; only then is it saved in the account's remotes, so a later open never connects a
+ * half-filled one whose first ordinary push would send everything inside the locks. Flag off: nothing.
+ */
+const addSnapshotRemote = async (ctx: NonNullable<typeof accountContext>) => {
+  if (!(await spendableFirstOn(chrome.storage?.local as never))) return;
+  if (!ctx.storage.isActiveStorageProvider()) return;
+  const before = chromeStorageService.getCurrentAccountObject().account;
+  const config = normalizeStoreConfig(before?.storageConfig as StorageConfig | undefined);
+  if (!before || !config) return;
+  if (withSnapshotRemote(config, true) === config) {
+    // Our server saved as a backup but left out of this session at init: the once-per-device check (and any repair)
+    // runs, then it joins (spendableFirstWiring ensureOurBackup). A repair that didn't finish arms the retry alarm.
+    if (!config.activeRemote && config.remotes?.some(isOurServer))
+      await ourBackupAttempt({
+        add: () => ctx.ensureOurBackup(),
+        timer: ourBackupTimer,
+        log: (...a) => console.warn('[background]', ...a),
+      })();
+    return;
   }
+  const tryAdd = ourBackupAttempt({
+    add: () => ctx.addOurBackup(),
+    timer: ourBackupTimer,
+    log: (...a) => console.warn('[background]', ...a),
+  });
+  if (!(await tryAdd())) return;
+  // Read again: the account may have changed while the fill ran.
+  const account = chromeStorageService.getCurrentAccountObject().account;
+  if (account?.addresses.identityAddress !== before.addresses.identityAddress) return;
+  const saved = normalizeStoreConfig(account.storageConfig as StorageConfig | undefined);
+  const next = withSnapshotRemote(saved, true);
+  if (!next || next === saved) return;
+  await chromeStorageService.updateNested('accounts', {
+    [account.addresses.identityAddress]: { storageConfig: next } as unknown as Account,
+  });
+};
+
+/**
+ * Our server's first fill didn't finish (refused, stalled or failed; mainnet 1p test, 22 Nov 2026): try again once its
+ * back-off (or the server's Retry-After) is over, from where it stopped. A chrome.alarms alarm, not a setTimeout: the
+ * extension's service worker sleeps long before a minute-plus timer would fire (review of f2de21bd, 4); the alarm wakes
+ * it. A worker woken with no open wallet does nothing, and the next open tries anyway (preferLocalStorage). One alarm;
+ * never sooner than the first back-off step (ourBackupRetryTimer).
+ */
+const OUR_BACKUP_RETRY_ALARM = 'bwx-our-backup-retry';
+const retryOurBackupNow = () => {
+  const ctx = accountContext;
+  if (ctx) void addSnapshotRemote(ctx).catch((e) => console.warn('[background] storage: our server not added:', e));
+};
+const ourBackupTimer = ourBackupRetryTimer({
+  retryAt: () => accountContext?.ourBackupRetryAt(),
+  run: retryOurBackupNow,
+  setTimer: (_run, ms) => {
+    void chrome.alarms.create(OUR_BACKUP_RETRY_ALARM, { delayInMinutes: ms / 60_000 });
+    return OUR_BACKUP_RETRY_ALARM;
+  },
+  clearTimer: () => void chrome.alarms.clear(OUR_BACKUP_RETRY_ALARM),
+});
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === OUR_BACKUP_RETRY_ALARM) retryOurBackupNow();
+});
+
+/** Where the move to this device stands, for the "Retry moving this account to this device" notice. */
+const moveStatus = () => {
+  const ctx = accountContext;
+  const id = chromeStorageService.getCurrentAccountObject().account?.addresses.identityAddress ?? '';
+  const f = moveFailures.get(id);
+  const backup = ctx?.backupState() ?? {
+    backupConfigured: false,
+    pendingPush: false,
+    failures: 0,
+    lastPushOkAt: 0,
+    paused: false,
+    storageBusy: false,
+  };
+  return {
+    onDevice: !!ctx?.storage.isActiveStorageProvider(),
+    // An instant restore is loading: the notice stays hidden (no "Retry moving…" while it runs).
+    snapshotLoading: !!ctx?.snapshotLoading(),
+    moving: !!storageSwitch,
+    failures: f?.failures ?? 0,
+    nextRetryAt: f?.nextAt ?? 0,
+    reason: f?.reason ?? null,
+    // The move's own counts while it runs ("Still moving: N of M"), null when none are known yet.
+    progress: moveProgress.current(),
+    // A move to this device holds the storage too (the seal's coin wait skips itself then, chat/coinWait.ts).
+    backup: { ...backup, storageBusy: backup.storageBusy || !!storageSwitch },
+  };
+};
+
+/**
+ * A payment would build change while the remote store is active: make this device's store active first, joining a
+ * switch already running (services/localFirst.ts). True once it is; the payment is refused otherwise.
+ */
+const ensureLocalForPayment = async (waitMs = SEND_WAIT_MS): Promise<boolean> => {
+  const ctx = accountContext;
+  if (!ctx) return false;
+  // Join the copy already running; never start a second one beside it.
+  return joinOrStartMove({
+    isLocal: () => ctx.storage.isActiveStorageProvider(),
+    running: () => storageSwitch,
+    start: () => {
+      const run = preferLocalStorage(ctx);
+      storageSwitch = run;
+      void run.finally(() => {
+        if (storageSwitch === run) storageSwitch = null;
+      });
+      return run;
+    },
+    waitMs,
+  });
+};
+
+/**
+ * How far the move and its coin checks have got, for the message a refused send shows. Counts come from the admission
+ * runs while a move runs (onAdmitReport) and are cleared when it ends, however it ends.
+ */
+const moveProgress = moveProgressTracker();
+
+/**
+ * Move this account to this device now, whatever the backoff says: "Retry moving this account to this device" and
+ * Recover change from my 12 words (services/recoverOnDevice.ts). True once this device's store is active. Waits at
+ * most `waitMs`; the move carries on in the background after that. Retry answers in localFirst RETRY_ANSWER_MS (the notice then
+ * shows "Still moving: N of M"); Recover change keeps the long wait, behind its "Waiting for your backup…".
+ */
+const moveToDeviceNow = async (waitMs = 90_000): Promise<boolean> => {
+  const id = chromeStorageService.getCurrentAccountObject().account?.addresses.identityAddress;
+  if (id) {
+    const f = moveFailures.get(id);
+    if (f) f.nextAt = 0;
+  }
+  return ensureLocalForPayment(waitMs);
 };
 
 /** "Loading your wallet from backup…" on the balance card; undefined = done, null = done without the copy. */
@@ -972,17 +1331,57 @@ const restoreDeps = (ctx: NonNullable<typeof accountContext>, remoteUrl: string)
   const activeRemoteUrl = () => ctx.storage.getStores().find((s) => s.isActive && !s.isConflicting)?.endpointURL;
   return {
     remoteUrl,
+    // One switch at a time for this account's store, whoever asks (restoreFromRemote.ts, task 70 review B1).
+    key: ctx.storage,
     activeRemoteUrl,
-    setActiveStorage: ctx.setActiveStorage,
+    // A restore's merges run whole, whatever re-pull is under way (services/fullPass.ts, re-check N2).
+    setActiveStorage: (target) =>
+      asRestore(async () => {
+        // The copy to this device asks the backup for small pages, each with a deadline, and counts them for the card.
+        const remote = (
+          ctx.storage as unknown as { _stores: { storage: { endpointUrl?: string } }[] }
+        )._stores.find((s) => s.storage.endpointUrl === remoteUrl)?.storage;
+        const unbound =
+          target === 'local' && remote
+            ? boundCopyRequests(remote as never, { onRows: (n) => noteRestoreProgress((getRestoreView()?.done ?? 0) + n) })
+            : () => undefined;
+        try {
+          // Never our server unless its whole fill ran here (review of a95a1ff0, 1): a failed restore would leave it active.
+          await ourControls.guardSetActive((t) => ctx.setActiveStorage(t))(target);
+        } finally {
+          unbound();
+        }
+      }),
     summarize: () => summarizeActive(ctx.baseWallet as never),
+    // The backup's first read: small pages, a deadline on each request (shown on the card before the copy starts).
+    summarizeBackup: () =>
+      summarizeActive(ctx.baseWallet as never, { callMs: PREVIEW_CALL_MS, pageSize: PREVIEW_PAGE }),
+    onPreview: (r) =>
+      setRestoreView({
+        phase: 'copying',
+        arrivingSats: r.spendableSats,
+        done: 0,
+        total: r.outputs + r.actions,
+      }),
+    onChecking: () => {
+      const v = getRestoreView();
+      if (v) setRestoreView({ ...v, phase: 'checking', done: v.total });
+    },
+    onFinished: () => clearRestoreView(),
     pullRemote: async () => {
       const store = (
         ctx.storage as unknown as { _stores: { storage: { endpointUrl?: string } }[] }
       )._stores.find((s) => s.storage.endpointUrl === remoteUrl)?.storage;
       if (!store) throw new Error('backup store not connected');
       const { identityKey } = await ctx.storage.getAuth();
-      await ctx.storage.syncFromReader(identityKey, store as never);
+      await asRestore(() => ctx.storage.syncFromReader(identityKey, store as never));
     },
+    // Coins the inbound check held back are on the device, just not spendable: not "missing". Read from the device's
+    // store, so an interrupted restore retried after a restart still completes (review 16 F5, 16b R1).
+    deviceHolds: outpointsOnDevice(ctx.storage as never),
+    // What the copy left for the chain to settle, worked through on the device's store (inboundSync.admitPending).
+    admit: () => ctx.admitBackupRows(),
+    onSwitched: () => void ctx.syncDevices?.().catch(() => undefined),
     progress: (m) => sendRestoreStatus(m),
     log: (...a) => console.log(...a),
   };
@@ -1011,6 +1410,9 @@ const startupInitPromise = chromeStorageService
       // The wallet setup window (Create / Restore for a site, showWalletSetupUi): the worker can restart while the
       // person writes down their words; closing it here threw them out of onboarding.
       if (w.tabs?.some((t) => t.url?.startsWith(setupUrl))) continue;
+      // The wallet's own window, opened for a site's "Open wallet" (services/openWalletSite.ts): the person's wallet,
+      // not a prompt left over from before.
+      if (w.tabs?.some((t) => isWalletWindowUrl(t.url, walletWindowUrl(chrome as unknown as OpenWalletChrome)))) continue;
       if (w.type === 'popup' && w.id && w.tabs?.some((t) => t.url?.startsWith(extOrigin))) {
         try {
           await chrome.windows.remove(w.id);
@@ -1188,8 +1590,29 @@ const pendingPermissionRequests = new Map<
 // merged into one bundle and shown as one sheet. Each request stays in pendingPermissionRequests and is
 // still answered through the manager's grantPermission / denyPermission.
 type BundledRequest = PermissionRequest & { requestID: string };
+/**
+ * A sheet is about to show (the bundler's onReady: new, carried or promoted from the site's queue). One with
+ * one-signature lines takes a slot of the per-minute cap (services/sessionDenials.ts ONCE_SHEETS_PER_MINUTE); past
+ * the cap its one-signature lines are refused without a sheet (the standard "Permission denied."). Counted here, after
+ * the blocked and trusted checks and only for what is really shown, so a blocked site or a long queue can't use the
+ * cap up for everyone (review of 276ee663). True when the sheet still has lines to show.
+ */
+const onceSheetAllowed = (bundle: { id: string; items: { requestID: string }[] }): boolean => {
+  const once = bundle.items.filter((i) => isOneUseRequestID(i.requestID));
+  if (once.length === 0 || onceDenials.allowSheet()) return true;
+  for (const r of once) {
+    const pending = pendingPermissionRequests.get(r.requestID);
+    pendingPermissionRequests.delete(r.requestID);
+    permissionBundler.removeRequest(r.requestID);
+    accountContext?.wallet.denyPermission(r.requestID).catch(() => undefined);
+    pending?.reject(userDeniedError());
+  }
+  return (permissionBundler.get(bundle.id)?.items.length ?? 0) > 0;
+};
 const permissionBundler = new PermissionBundler<BundledRequest & BundleRequest>({
-  onReady: (bundle) => showPromptUi('bundle', bundle.id),
+  onReady: (bundle) => {
+    if (onceSheetAllowed(bundle)) showPromptUi('bundle', bundle.id);
+  },
   // Requests that waited behind the site's last sheet get their own sheet now, with their companions.
   onPromote: (bundle) => askCompanionsFor(bundle),
   // Live sheet: a line joined the open sheet; it reloads, marks it "New" and holds its button for a moment.
@@ -1250,6 +1673,23 @@ const basketDenials = new SessionBasketDenials({
   },
 });
 const manifestOnce = new ManifestOnce();
+// A "Not now" to a one-signature request stands for that site for 10 minutes (services/sessionDenials.ts OnceDenials):
+// a site can't wear the user down with SIGN ONCE sheets one after another.
+const onceDenials = new OnceDenials({
+  load: async () => {
+    const got = await chrome.storage.session.get(ONCE_DENIALS_KEY);
+    const v = (got as Record<string, unknown>)[ONCE_DENIALS_KEY];
+    return Array.isArray(v) ? (v as [string, number][]) : [];
+  },
+  save: async (entries) => {
+    await chrome.storage.session.set({ [ONCE_DENIALS_KEY]: entries });
+  },
+});
+/** A one-signature request the user refused (services/sharedKeySigning.ts): remember it for the site. */
+const noteOnceDenial = (r: { requestID?: string; originator?: string }) => {
+  if (r.originator && r.originator !== ADMIN_ORIGINATOR && isOneUseRequestID(r.requestID))
+    void onceDenials.note(normalizeOriginator(r.originator));
+};
 /** A basket read the user refused: remember it for the session. */
 const noteBasketDenial = (r: { type?: string; basket?: unknown; usageType?: unknown; originator?: string }) => {
   if (r.originator && r.originator !== ADMIN_ORIGINATOR && isBasketRead(r))
@@ -1283,6 +1723,47 @@ const askReconnect = (originator: string): Promise<void> =>
       reject,
     });
     permissionBundler.add(request);
+  });
+
+/**
+ * One Seal sheet for bit-sign's sign-and-seal (services/sealPass.ts, owner 2 Nov 2026). sealPasses: per site, the
+ * approval that lets exactly that seal's sign and its very next matching payment through. The sheet is a synthetic
+ * line (never sent to the permissions manager) carrying the seal's words; it stores nothing.
+ */
+// Null in a store build (as storeBuild.ts NATIVE_SEAL_ENABLED, review 24 S1): no seal pass exists there, even as code.
+// NATIVE_SEAL_ENABLED written out (literal env) so the minifier drops the seal pass from a store bundle.
+const sealPasses: SealPasses | null = !(
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+)
+  ? // Every seal payment the pass does not cover is logged with its reason ([bwx-seal], services/sealPass.ts).
+    new SealPasses(Date.now, (line) => console.log(line))
+  : null;
+let sealSheetCounter = 0;
+const askSealSheet = (originator: string, seal: SealSheet): Promise<void> =>
+  new Promise<void>((resolve, reject) => {
+    const requestID = `${SEAL_REQUEST_PREFIX}${Date.now().toString(36)}-${(sealSheetCounter++).toString(36)}`;
+    const request = {
+      requestID,
+      type: 'protocol',
+      originator,
+      protocolID: [...SEAL_PROTOCOL],
+      counterparty: 'anyone',
+      reason: seal.title,
+      seal,
+    } as unknown as BundledRequest & BundleRequest;
+    pendingPermissionRequests.set(requestID, { request, resolve, reject });
+    // Unanswered, it expires like every other sheet (nothing was signed or paid).
+    setTimeout(() => {
+      if (pendingPermissionRequests.has(requestID)) expireSpendRequest(requestID);
+    }, PROMPT_EXPIRY_MS);
+    try {
+      permissionBundler.add(request);
+    } catch (error) {
+      pendingPermissionRequests.delete(requestID);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
   });
 
 // Framed sites (services/frameAccess.ts): approved (frame origin, top origin) pairs, and which parents each site was
@@ -1464,6 +1945,8 @@ let panelPromptOnConnect: { kind: PromptKind; requestID?: string } | undefined;
 // In-page sheet (docs/ONE-SHEET-PERMISSIONS.md §3d): prompt.html in an iframe the content script puts over
 // the site, used when the side panel is closed and Chrome won't open it without a click in the wallet.
 const dappTabs = new Map<string, { tabId: number; windowId: number }>();
+/** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
+const openWalletLimiter = new OpenWalletLimiter();
 let inPageSheet: { tabId: number; token: string } | undefined;
 const hideInPageSheet = () => {
   if (!inPageSheet) return;
@@ -1756,41 +2239,99 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (pageHidden() === false) maybeResyncAddresses();
 });
 
-/**
+/*
  * Coins spent elsewhere (another device, same seed) stay "spendable" here until checked (services/autoCoinResync.ts).
  * A full check at most every 30 min, a light batched-index check at most every 5 min, per account (persisted). Runs
  * after unlock, on a timer, and when the app or popup comes to the front (COIN_CHECK_DUE), so the balance drops by
  * itself without REFRESH WALLET (owner, 29 Oct 2026: phone $3.47 vs extension $1.95, same account). Never throws.
  */
-let autoCoinResyncBusy = false;
-const maybeAutoCoinResync = async (): Promise<void> => {
-  const ctx = accountContext;
-  if (!ctx || autoCoinResyncBusy) return;
-  const key = chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey || '';
-  if (!key) return;
-  autoCoinResyncBusy = true;
+/** The self-check's build stamp (services/selfCheck.ts fingerprint): the version, and the commit where known. */
+const selfCheckBuildId = () => {
+  const commit = typeof __BUILD_COMMIT__ === 'string' ? cleanCommit(__BUILD_COMMIT__) : '';
+  return commit ? `${manifestVersion()} · ${commit}` : manifestVersion();
+};
+const unlockedIdentityKey = (): string => {
   try {
-    const r = await runAutoResyncIfDue(
-      key,
-      { get: (k) => chrome.storage.local.get(k), set: (items) => chrome.storage.local.set(items) },
-      (cleared) => (accountContext === ctx ? autoResyncDeps(ctx, key, cleared) : Promise.resolve(null)),
-    );
-    if (r && (r.released || r.restored)) {
-      console.warn('[background] auto coin resync:', r);
-      notifyBalanceUpdate();
-    }
-  } catch (err) {
-    console.error('[background] auto coin resync failed:', err);
-  } finally {
-    autoCoinResyncBusy = false;
+    return chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey || '';
+  } catch {
+    return '';
   }
 };
+const selfCheckKv = {
+  get: (k: string) => chrome.storage.local.get(k),
+  set: (items: Record<string, unknown>) => chrome.storage.local.set(items),
+};
+/**
+ * The coin check and its self-check result (services/selfCheck.ts createSelfCheckRunner): one run at a time, a call
+ * while busy queues one follow-up, the result is stored per account and announced to open pages only while that
+ * account is still the unlocked one.
+ * foreground: the app/popup came to the front; with no run due, the biggest coins are still checked (≤ once a minute).
+ * unlock: a light run when the last one is older than AUTO_RESYNC_UNLOCK_FLOOR_MS, else the stored result again.
+ */
+const runSelfCheck = createSelfCheckRunner<AccountContext>({
+  kv: selfCheckKv,
+  current: () => {
+    const ctx = accountContext;
+    const key = unlockedIdentityKey();
+    return ctx && key ? { key, ctx } : null;
+  },
+  isCurrent: (key, ctx) => accountContext === ctx && unlockedIdentityKey() === key,
+  run: (key, ctx, o, onRead) =>
+    runAutoResyncIfDue(
+      key,
+      selfCheckKv,
+      (cleared) => (accountContext === ctx ? autoResyncDeps(ctx, key, cleared, onRead) : Promise.resolve(null)),
+      Date.now(),
+      o,
+    ),
+  buildId: selfCheckBuildId,
+  announce: (result) => {
+    if (result.differsBySats || result.unsentHolds.count || result.stuckSyncs)
+      console.warn('[background] self-check:', {
+        differsBySats: result.differsBySats,
+        mismatches: result.mismatchCount,
+        unsentHolds: result.unsentHolds,
+        stuckSyncs: result.stuckSyncs,
+      });
+    chrome.runtime.sendMessage({ action: SELF_CHECK_EVENT, data: result }).catch(() => undefined);
+  },
+  onChanged: (r) => {
+    console.warn('[background] auto coin resync:', { released: r.released, restored: r.restored });
+    notifyBalanceUpdate();
+  },
+  accounts: () =>
+    Object.values(chromeStorageService.storage?.accounts ?? {})
+      .map((a) => a?.pubKeys?.identityPubKey)
+      .filter((k): k is string => !!k),
+  onError: (err) => console.error('[background] auto coin resync failed:', err),
+});
+const maybeAutoCoinResync = (foreground = false, unlock = false): Promise<void> => runSelfCheck({ foreground, unlock });
 chrome.alarms.create(AUTO_COIN_RESYNC_ALARM, { periodInMinutes: AUTO_RESYNC_LIGHT_GAP_MS / 60_000 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === AUTO_COIN_RESYNC_ALARM && pageHidden() !== true) void maybeAutoCoinResync();
+  // Coins from the backup waiting on the chain: their next try, even if the worker slept through its timer (16d D2).
+  if (alarm.name === AUTO_COIN_RESYNC_ALARM) void accountContext?.admitBackupRows().catch(() => undefined);
+  // Unsent payments (services/unsentExpiry.ts) are looked at again while the wallet stays open, not only at unlock: a
+  // check the network or the Store couldn't answer (timeout, 429) is retried here instead of holding the coins until
+  // the next unlock (13 Nov 2026). At most every 10 minutes (rate-limited inside); never while storage is switching.
+  if (alarm.name === AUTO_COIN_RESYNC_ALARM && pageHidden() !== true) void maybeExpireUnsent();
 });
+const maybeExpireUnsent = async (): Promise<void> => {
+  const ctx = accountContext;
+  if (!ctx || storageSwitching()) return;
+  try {
+    const x = await ctx.expireUnsent(false, { storageBusy: storageSwitching });
+    if (x.released.length || x.settled.length || x.lateSeen.length) {
+      console.log('[background] nosend expiry:', x);
+      notifyBalanceUpdate();
+    }
+  } catch (err) {
+    console.warn('[background] nosend expiry failed:', err);
+  }
+};
 (globalThis as { document?: Document }).document?.addEventListener('visibilitychange', () => {
-  if (pageHidden() === false) void maybeAutoCoinResync();
+  if (pageHidden() === false) void maybeAutoCoinResync(true);
+  if (pageHidden() === false) void accountContext?.admitBackupRows().catch(() => undefined);
 });
 
 // Ring when the side panel is closed (services/callRinger.ts): every 30 s while unlocked and no
@@ -1858,7 +2399,8 @@ let cancelSitePrompts: (originator: string) => { cancelled: number; committed: b
 const payCallsInFlight = new Map<string, number>();
 const trackPayCall = (originator: unknown): (() => void) => {
   if (typeof originator !== 'string') return () => undefined;
-  const o = normalizeOriginator(originator);
+  // The manager's site key: the seal pass looks these up by the request's hostname (services/permissionSite.ts).
+  const o = permissionSite(originator);
   payCallsInFlight.set(o, (payCallsInFlight.get(o) ?? 0) + 1);
   let done = false;
   return () => {
@@ -1922,44 +2464,89 @@ const bindPermissionCallbacks = (manager: LocalWalletPermissionsManager) => {
  * Show a permission prompt popup and wait for user response.
  * Returns a promise that resolves when user grants permission or rejects when denied.
  */
+/**
+ * The wallet refuses a site's permission request on its own (not the person's No): the manager's waiting call is
+ * settled with `err`, which carries its own code (services/refusalCodes.ts), never the toolbox's ERR_PERMISSION_DENIED
+ * that denyPermission would give it. One [bwx-req] line with the reason. Rejects with `err`.
+ */
+const refuseRequest = (request: { requestID: string; type?: string; originator?: string }, err: Error): Promise<never> => {
+  console.warn(
+    `[bwx-req] refused ${request.type ?? 'request'} host=${siteHost(request.originator ?? '')} ` +
+      `code=${String((err as { code?: unknown }).code)} reason=${err.message}`,
+  );
+  const wallet = accountContext?.wallet;
+  if (wallet) rejectManagerRequest(wallet, request.requestID, err).catch(() => undefined);
+  return Promise.reject(err);
+};
+
 const showPermissionPrompt = (request: PermissionRequest & { requestID: string }): Promise<void> => {
   console.log('[background] showPermissionPrompt called, requestID:', request.requestID, 'type:', request.type);
   if (request.type === 'protocol' && isReservedProtocol(request.protocolID) && request.originator !== ADMIN_ORIGINATOR) {
-    accountContext?.wallet.denyPermission(request.requestID).catch(() => undefined);
-    return Promise.reject(new Error(RESERVED_REFUSAL));
+    return refuseRequest(request, internalRefusal(RESERVED_REFUSAL));
+  }
+  // The wallet's own action labels (bMail's stamp record) are never offered to a site (services/reservedLabels.ts).
+  if (
+    request.type === 'protocol' &&
+    isReservedLabelProtocol(request.protocolID) &&
+    request.originator !== ADMIN_ORIGINATOR
+  ) {
+    return refuseRequest(request, internalRefusal(RESERVED_LABEL_REFUSAL));
   }
   // The wallet's own baskets (coins, ordinals, tokens, locks, names) are never offered to a site.
   if (request.type === 'basket' && isReservedBasket(request.basket) && request.originator !== ADMIN_ORIGINATOR) {
-    accountContext?.wallet.denyPermission(request.requestID).catch(() => undefined);
-    return Promise.reject(new Error(RESERVED_BASKET_REFUSAL));
+    return refuseRequest(request, internalRefusal(RESERVED_BASKET_REFUSAL));
   }
   // A pinned site's paid action (services/pinnedMint.ts): its self-encrypts, and its own label while its
-  // createAction runs, go through for that one call (ephemeral, nothing stored); its spend is the one sheet.
+  // createAction runs, go through for that one request only (oneUseGrant: nothing stored, so a decrypt, signature or
+  // HMAC on the same protocol right after still asks; b-Aware row 207); its spend is the one sheet.
   const mintSite = request.originator && request.originator !== ADMIN_ORIGINATOR ? normalizeOriginator(request.originator) : '';
-  if (mintSite && accountContext?.wallet) {
-    const asSite = { ...request, originator: mintSite };
-    const now = Date.now();
-    if (shouldDeferEncrypt(asSite, protocolCalls, deferredEncrypts, now)) {
-      deferredEncrypts.note(mintSite, request.protocolID as [number, string], now);
-      return accountContext.wallet.grantPermission(oneShotGrant(request.requestID));
-    }
-    const intent = mintIntents.get(mintSite);
-    if (intent && !intent.spendSeen && labelCoveredByIntent(asSite, intent))
-      return accountContext.wallet.grantPermission(oneShotGrant(request.requestID));
-  }
+  // The manager's own site key (hostname only, services/permissionSite.ts): the seal pass, protocol and pay calls,
+  // spend recipients and labels are all keyed with it, so a port never makes a second site.
+  const permSite = mintSite ? permissionSite(request.originator) : '';
   // A stream-approved createAction is running for this site: its spend (within the budget) and its label are
-  // answered here, without a sheet. Nothing else is (services/streamGrants.ts passCovers).
+  // answered here too (services/streamGrants.ts passCovers). Nothing else is.
   // Streaming grants are allowances: with envelopes (the default) no pass ever answers a spend (allowanceFlag.ts).
-  const pass =
-    ALLOWANCES_ENABLED && request.originator ? streamPasses.get(normalizeOriginator(request.originator)) : undefined;
-  if (pass && accountContext?.wallet && passCovers(pass, { ...request, originator: normalizeOriginator(request.originator) })) {
-    if (request.type === 'spending') pass.charged = request.spending?.satoshis;
-    return accountContext.wallet.grantPermission(oneShotGrant(request.requestID));
-  }
+  // NO await may come before this call, here or above it in this function (services/sheetlessAnswer.ts): the answer
+  // must be decided and released in one turn, or a decrypt could join the encrypt's request and ride its answer.
+  const sheetless = answerWithoutSheet(request as SheetlessRequest, {
+    wallet: accountContext?.wallet,
+    mintSite,
+    protocolCalls,
+    deferredEncrypts,
+    mintIntents,
+    streamPass:
+      ALLOWANCES_ENABLED && request.originator ? streamPasses.get(normalizeOriginator(request.originator)) : undefined,
+    normalize: normalizeOriginator,
+  });
+  if (sheetless) return sheetless;
+  // The one Seal sheet already approved this seal's sign or its matching payment (services/sealPass.ts). Answered
+  // below, after the blocked-site check, for a current pairing only.
+  // Not in a store build (storeBuild.ts NATIVE_SEAL_ENABLED written out, literal env, so the minifier drops it; review
+  // 24 S1): there a seal gets its two usual sheets.
+  const sealCovered =
+    !(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  ) &&
+    sealPasses !== null &&
+    !!permSite &&
+    !!accountContext?.wallet &&
+    pairedGrantAllowed(request.originator) &&
+    (sealPasses.coversProtocol(
+      { ...request, originator: permSite },
+      protocolCalls.count(permSite, [SEAL_PROTOCOL[0], SEAL_PROTOCOL[1]]),
+    ) ||
+      sealPasses.coversSpend({ ...request, originator: permSite }, payCallsInFlight.get(permSite) ?? 0));
   const deniedThisSession =
     request.originator && request.originator !== ADMIN_ORIGINATOR && isBasketRead(request)
       ? basketDenials.has(normalizeOriginator(request.originator), request.basket)
-      : Promise.resolve(false);
+      : // A one-signature request from a site whose last one the user refused minutes ago: no new sheet
+        // (services/sessionDenials.ts OnceDenials). The per-minute cap is counted only when a sheet really shows
+        // (onceSheetAllowed, the bundler's onReady), never for a blocked site or a queued request.
+        request.originator && request.originator !== ADMIN_ORIGINATOR && isOneUseRequestID(request.requestID)
+        ? onceDenials.active(normalizeOriginator(request.originator))
+        : Promise.resolve(false);
   return Promise.all([siteBlocked(request.originator), siteTrustedFor(request), deniedThisSession]).then(
     ([blocked, trusted, denied]) =>
       new Promise<void>((resolve, reject) => {
@@ -1970,8 +2557,16 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
           return;
         }
         if (blocked) {
-          accountContext?.wallet.denyPermission(request.requestID).catch(() => undefined);
-          reject(new Error(BLOCKED_SITE_REFUSAL));
+          refuseRequest(request, siteBlockedError()).catch(reject);
+          return;
+        }
+        if (sealCovered && accountContext?.wallet) {
+          console.log(`[bwx-req] seal pass covers ${request.type} host=${siteHost(request.originator)}`);
+          // This one request only: the next seal-protocol signature asks (oneUseGrant, b-Aware triage 6 Nov 2026).
+          accountContext.wallet
+            .grantPermission(oneUseGrant(request.requestID))
+            .then(() => resolve())
+            .catch((error: unknown) => reject(error instanceof Error ? error : new Error(String(error))));
           return;
         }
         if (trusted && accountContext?.wallet) {
@@ -1985,18 +2580,34 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
         let bundle;
         try {
           // New labels of this payment's action go on its sheet (services/labelsOnSpend.ts), not a sheet of their own.
-          if (request.type === 'spending' && mintSite) {
-            const labels = takeLabelsForSheet(mintSite);
+          if (request.type === 'spending' && permSite) {
+            // Where THIS payment goes: its own action's outputs, bound to this request, never the site's latest
+            // (services/spendRecipients.ts, N3-3; 0xrard 6 Nov 2026). Refused when the wallet cannot tell which, and
+            // a paying sheet always lists its payees: none bound, no sheet.
+            const shown = recipientsForSheet(permSite, request as BundleRequest);
+            if (shown && 'refuse' in shown) throw new Error(shown.refuse);
+            if (!shown && (request.spending?.satoshis ?? 0) > 0) throw new Error(NO_PAYEES_REFUSAL);
+            if (shown) {
+              (request as BundleRequest).recipients = shown.recipients;
+              (request as BundleRequest).recipientsHash = shown.hash;
+            }
+            // Its own action's new labels (services/labelsOnSpend.ts), matched the same way.
+            const labels = takeLabelsForSheet(permSite, request as BundleRequest);
             if (labels.length > 0) (request as BundleRequest).labels = labels;
-            // Where the payment goes (services/spendRecipients.ts, N3-3).
-            const recipients = takeRecipientsForSheet(mintSite);
-            if (recipients.length > 0) (request as BundleRequest).recipients = recipients;
           }
-          // A request arriving while this site's sheet is open waits for its own sheet (never joins that one).
+          // Which calls raised a protocol request (decrypt, encrypt, sign...), so its line names the operation it is
+          // for (permissionBundle.ts keyOperation; Juann E-2, 13 Nov 2026). Display only.
+          if (request.type === 'protocol' && permSite && Array.isArray(request.protocolID))
+            (request as BundleRequest).calls = protocolCalls.methods(permSite, [
+              Number(request.protocolID[0]),
+              String(request.protocolID[1]),
+            ]);
+          // A request arriving while this site's sheet is open joins it live as a "New" line, unticked (a payment never
+          // does: it waits for its own PAY sheet), or after the user touched it waits for its own sheet (permissionBundle.ts).
           bundle = permissionBundler.add(request as BundledRequest & BundleRequest);
         } catch (error) {
-          accountContext?.wallet.denyPermission(request.requestID).catch(() => undefined);
-          reject(error instanceof Error ? error : new Error(String(error)));
+          // The wallet could not put this sheet together (payees unreadable, queue full…): its own code, never "denied".
+          refuseRequest(request, sheetBuildRefusal(error)).catch(reject);
           return;
         }
         pendingPermissionRequests.set(request.requestID, { request, resolve, reject });
@@ -2138,8 +2749,7 @@ const revokeBasketGrantsFor = async (originator: string): Promise<void> => {
 
 const showGroupedPermissionPrompt = async (request: GroupedPermissionRequest): Promise<void> => {
   if (await siteBlocked(request.originator)) {
-    accountContext?.wallet.denyGroupedPermission(request.requestID).catch(() => undefined);
-    throw new Error(BLOCKED_SITE_REFUSAL);
+    return refuseRequest({ ...request, type: 'grouped' }, siteBlockedError());
   }
   return new Promise((resolve, reject) => {
     pendingGroupedPermissionRequests.set(request.requestID, { request, resolve, reject });
@@ -2154,8 +2764,7 @@ const showGroupedPermissionPrompt = async (request: GroupedPermissionRequest): P
 
 const showCounterpartyPermissionPrompt = async (request: CounterpartyPermissionRequest): Promise<void> => {
   if (await siteBlocked(request.originator)) {
-    accountContext?.wallet.denyCounterpartyPermission(request.requestID).catch(() => undefined);
-    throw new Error(BLOCKED_SITE_REFUSAL);
+    return refuseRequest({ ...request, type: 'counterparty' }, siteBlockedError());
   }
   return new Promise((resolve, reject) => {
     pendingCounterpartyPermissionRequests.set(request.requestID, { request, resolve, reject });
@@ -2182,11 +2791,15 @@ if (isInServiceWorker) {
     console.log('All IndexedDB databases deleted.');
   };
 
-  const signOut = async () => {
-    dropWalletContext('signOut');
-    await chromeStorageService.clearPassKey();
-    await deleteAllIDBDatabases();
-  };
+  const signOut = async () =>
+    // The stores are deleted: so are the install's key and the repair records made for them (review of 6888544a, 3).
+    signOutStores({
+      dropWallet: () => dropWalletContext('signOut'),
+      clearPassKey: () => chromeStorageService.clearPassKey(),
+      deleteDatabases: deleteAllIDBDatabases,
+      area: chrome.storage.local as never,
+      cache: () => chromeStorageService.storage,
+    });
 
   const switchAccount = async () => {
     console.log('[background] switchAccount: starting');
@@ -2195,8 +2808,11 @@ if (isInServiceWorker) {
         // An envelope sheet asked under the old account must not be answered on the new one.
         failPendingStreamGrants();
         dropWalletContext('switchAccount');
-        chromeStorageService = new ChromeStorageService();
-        await chromeStorageService.getAndSetStorage();
+        // Loaded before it replaces the old one: a message handled while this read is in flight used to meet a service
+        // with no storage yet and throw "Storage is not initialized." (seen on the web wallet's Enter, 16 Nov 2026).
+        const loaded = new ChromeStorageService();
+        await loaded.getAndSetStorage();
+        chromeStorageService = loaded;
         console.log('[background] switchAccount: storage loaded, initializing wallet');
         await initializeWallet();
         console.log('[background] switchAccount: wallet initialized successfully');
@@ -2311,7 +2927,7 @@ if (isInServiceWorker) {
       chrome.notifications?.create('bwalletx-approval', {
         type: 'basic',
         iconUrl: 'icons/icon128.png',
-        title: 'bWalletX needs your approval',
+        title: `${APP_NAME} needs your approval`,
         message: 'A site is waiting for you to approve a request.',
       });
     } catch {
@@ -2424,7 +3040,7 @@ if (isInServiceWorker) {
     const failPermission = (id: string) => {
       const pending = pendingPermissionRequests.get(id);
       pendingPermissionRequests.delete(id);
-      if (!isReconnectRequestId(id)) rejectManagerRequest(wallet, id, err).catch(() => undefined);
+      if (!isReconnectRequestId(id) && !isSealRequestId(id)) rejectManagerRequest(wallet, id, err).catch(() => undefined);
       pending?.reject(err);
     };
     switch (kind) {
@@ -2511,7 +3127,7 @@ if (isInServiceWorker) {
       failUnshownPrompt(p, promptExpiredError());
       notifyPromptWindow(p.kind as PromptKind, p.requestID);
     }
-    const running = payCallsInFlight.get(site) ?? 0;
+    const running = payCallsInFlight.get(permissionSite(originator)) ?? 0;
     console.warn('[background] site call timed out: closed', prompts.length, 'sheet(s); pay calls running', running);
     // Each closed sheet stops at most one payment; any running beyond that were already approved.
     return { cancelled: prompts.length, committed: running > prompts.length };
@@ -2552,7 +3168,7 @@ if (isInServiceWorker) {
   chrome.runtime.onMessage.addListener(function onRuntimeMessage(message: any, sender, answer: CallbackResponse) {
     // Every refusal by the user carries code ERR_PERMISSION_DENIED (services/userDenied.ts), so a site can tell
     // "declined" from "failed" on every path (extension, phone dApp browser, bApp frames, pairing).
-    const sendResponse: CallbackResponse = (response) => answer(withPromptNotShownCode(withDenialCode(response)));
+    const sendResponse: CallbackResponse = (response) => answer(withPromptNotShownCode(withRefusalCode(withDenialCode(response))));
     console.log(
       '[background] Received message:',
       message.action,
@@ -2580,6 +3196,14 @@ if (isInServiceWorker) {
       const f = sender.id === chrome.runtime.id ? framePolicy(sender) : undefined;
       answer({ ok: !!f && f.ok && f.framed } as unknown as Parameters<CallbackResponse>[0]);
       return false;
+    }
+    // Feed-author binding (services/feedAuthorRelay.ts): the panel's signed claim is sent from here, because bChatX's
+    // CORS doesn't allow chrome-extension://. Only for the wallet's own pages, only to that one URL.
+    if (message?.action === FEED_AUTHOR_RELAY_ACTION) {
+      void answerFeedAuthorRelay(message, isExtensionSender(sender, chrome.runtime.id)).then((a) =>
+        answer(a as unknown as Parameters<CallbackResponse>[0]),
+      );
+      return true;
     }
     // Connected-site theme (mobile/theme/connectTheme.ts): the id comes from the page, the origin from Chrome.
     if (message?.action === 'bwxSiteTheme') {
@@ -2629,8 +3253,14 @@ if (isInServiceWorker) {
       if (sender.id === chrome.runtime.id && sender.frameId === 0 && sender.origin) {
         const { originator } = originatorForOrigin(sender.origin);
         if (originator) void updateReconnectState((s) => ({ state: noteDisconnect(s, originator, Date.now()), result: null }));
-        // Disconnected: the panel drops the site's look.
-        if (sender.tab?.id !== undefined && siteOriginTabs.delete(sender.tab.id)) void pushSiteTheme();
+        // Disconnected: the panel drops the site's look, its bundled pack and its path sub-theme too (the pack was
+        // left on before 27 Nov). content.ts stops re-announcing the page until it talks to the wallet again.
+        if (sender.tab?.id !== undefined) {
+          const t = sender.tab.id;
+          const had = siteThemeTabs.delete(t);
+          sitePathTabs.delete(t);
+          if (siteOriginTabs.delete(t) || had) void pushSiteTheme();
+        }
       }
       return false;
     }
@@ -2674,6 +3304,22 @@ if (!(
         sendResponse({ type: message.action, success: false, error: 'Origin mismatch' });
         return true;
       }
+    }
+
+    // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the person's own wallet.
+    // Before the framed-site check, so a frame is refused here instead of getting a pair sheet. Nothing is read from
+    // the message: the frame, tab and window are Chrome's. The side panel is opened before any await (it needs the tap).
+    if (isOpenWalletAction(message?.action)) {
+      if (isFromExtension) {
+        sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
+        return true;
+      }
+      void runOpenWallet(
+        { topFrame: sender.frameId === 0, tabId: sender.tab?.id, windowId: sender.tab?.windowId },
+        openWalletLimiter,
+        chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome),
+      ).then((r) => sendResponse({ type: message.action, ...r }));
+      return true;
     }
 
     // Sign-in signatures are bound to the caller's real origin (services/signInBinding.ts, security review 2 Nov 2026):
@@ -2739,6 +3385,8 @@ if (!(
     if (!isFromExtension && message?.originator !== ADMIN_ORIGINATOR) {
       const refusal =
         reservedProtocolRefusal(String(message?.action ?? ''), message?.params) ??
+        // The wallet's own action labels (services/reservedLabels.ts): refused the same way, before any sheet.
+        reservedLabelRefusal(String(message?.action ?? ''), message?.params) ??
         // Protocols pinned to their home site (services/pinnedProtocols.ts): a user's private archive keys.
         pinnedProtocolRefusal(
           String(message?.action ?? ''),
@@ -2931,10 +3579,11 @@ if (!(
       void (async () => {
         const ctx = accountContext;
         if (!ctx) throw new Error('Unlock your wallet first');
-        const m = message as { txid?: string; how?: 'send' | 'cancel' };
+        const m = message as { txid?: string; how?: 'send' | 'cancel'; confirmed?: boolean };
         if (!m.txid) return { queued: await ctx.listUnsent() };
         if (m.how !== 'send' && m.how !== 'cancel') throw new Error('Say send or cancel');
-        const out = await ctx.resolveUnsent(m.txid, m.how);
+        // `confirmed`: a held payment's Send now after the wallet's confirmation sheet (components/HeldPayments.tsx).
+        const out = await ctx.resolveUnsent(m.txid, m.how, { confirmed: m.confirmed === true });
         if (out.ok && out.result === 'cancelled') notifyBalanceUpdate();
         if (out.ok && out.result === 'still-queued') sendRetry.arm();
         return out;
@@ -2982,6 +3631,8 @@ if (!(
       // Wallet lock/unlock
       'WALLET_LOCKED',
       'WALLET_UNLOCKED',
+      // The page reloads into another account next (mobile/account/closeForReload.ts). Wallet pages only.
+      CLOSE_FOR_RELOAD_ACTION,
       // Master backup/restore
       'MASTER_BACKUP',
       'MASTER_RESTORE',
@@ -2993,15 +3644,27 @@ if (!(
       // Storage management (popup internal)
       'STORAGE_GET_INFO',
       'STORAGE_SYNC_BACKUPS',
+      'STORE_BACKUP_BEFORE_SEND',
+      'STORE_MAY_BE_OUT',
+      'STORE_ACTION_STATUS',
+      'STORAGE_MOVE_STATUS',
+      'STORAGE_MOVE_TO_DEVICE',
+      // The balance card's truth lines (services/balanceTruth.ts): read only.
+      'BALANCE_TRUTH',
       'STORAGE_REPAIR_WALLET',
       'STORAGE_REPAIR_SYNC',
       'STORAGE_RECOVER_MINED',
       'STORAGE_RECOVER_TXID',
+      'LOCK_SCAN_STORE',
+      'STORAGE_RECOVER_SEED_CHANGE',
       'STORAGE_FIND_MISSING_COINS',
       'STORAGE_RESTORE_MISSING_COINS',
       'STORAGE_RECONCILE_POSTAGE',
       'STORAGE_RESYNC_COINS',
       'COIN_CHECK_DUE',
+      // The wallet's own pages in front / not (services/receiveWatch.ts). Extension pages only.
+      'APP_FOREGROUND',
+      'APP_BACKGROUND',
       'STORAGE_RESTORE_BACKUP',
       'BSV21_FIX_STALE',
       'BSV21_FIX_UNSEEN',
@@ -3085,6 +3748,7 @@ if (!(
               trustSite?: boolean;
               block?: boolean;
               seenHash?: string;
+              seenIDs?: string[];
             },
             sendResponse,
           );
@@ -3262,6 +3926,28 @@ if (!(
           sendResponse({ type: 'WALLET_LOCKED', success: true });
           return true;
         }
+        case CLOSE_FOR_RELOAD_ACTION: {
+          // In-page backgrounds only (phone, web, Desktop): the reload that follows ends this background, so close the
+          // wallet's stores now instead of tearing them down mid-write. The extension's service worker outlives the
+          // page and SWITCH_ACCOUNT reopens it, so it never closes for good there.
+          if (IS_EXTENSION) {
+            sendResponse({ type: CLOSE_FOR_RELOAD_ACTION, success: false, error: 'Not used in the extension' });
+            return true;
+          }
+          closedForReload = true;
+          failPendingStreamGrants();
+          const opening = reinitPromise ?? initInFlight;
+          const closing = dropWalletContextAndClose(CLOSE_FOR_RELOAD_ACTION);
+          // An init still running (a switch during boot) closes its own wallet when it sees the bumped generation.
+          void settleWithin(
+            () => Promise.all([closing, opening?.catch(() => null)]),
+            CLOSE_FOR_RELOAD_CAP_MS - 250,
+          ).then((how) => {
+            console.log(`[background] ${CLOSE_FOR_RELOAD_ACTION}: ${how}`, lastCloseSteps);
+            sendResponse({ type: CLOSE_FOR_RELOAD_ACTION, success: true, data: { how, steps: [...lastCloseSteps] } });
+          });
+          return true;
+        }
         case 'WALLET_UNLOCKED':
           // If wallet context already exists and has pending requests, skip reinitialization
           // to preserve active CWI operations (e.g., createAction waiting for permission)
@@ -3361,6 +4047,103 @@ if (!(
         case 'STORAGE_SYNC_BACKUPS':
           processStorageSyncBackups(sendResponse);
           return true;
+        case 'STORE_MAY_BE_OUT':
+          // A Store payment about to be re-posted after the app died mid-post may already be out: a refusal of it
+          // must never free its coin on "missing" alone (services/refusalRecheck.ts, 06c M1).
+          void markMayBeOut(String((message as { txid?: unknown }).txid ?? '')).then(
+            () => sendResponse({ type: 'STORE_MAY_BE_OUT', success: true }),
+            (e: unknown) => sendResponse({ type: 'STORE_MAY_BE_OUT', success: false, error: String(e) }),
+          );
+          return true;
+        case 'STORE_ACTION_STATUS':
+          // A Store payment's status read by txid, not from the last 300 actions (services/actionStatusByTxid.ts).
+          // Any failure is an error answer: the Store then reads "can't tell", never "released".
+          (async () => {
+            try {
+              await ensureWallet(true);
+              if (!accountContext) throw new Error('Wallet not initialized');
+              const status = await actionStatusByTxid(
+                accountContext.storage as unknown as TxidStatusStorage,
+                String((message as { txid?: unknown }).txid ?? ''),
+              );
+              sendResponse({ type: 'STORE_ACTION_STATUS', success: true, data: { status } });
+            } catch (error) {
+              sendResponse({
+                type: 'STORE_ACTION_STATUS',
+                success: false,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          })();
+          return true;
+        case 'STORAGE_MOVE_STATUS':
+          // Not before the wallet is open: without an account context the store looked "not on this device", so the
+          // notice showed on every open for up to a minute (release click-through, 4 Nov 2026).
+          if (!accountContext) {
+            sendResponse({ type: 'STORAGE_MOVE_STATUS', success: false, error: 'The wallet is still opening' });
+            return true;
+          }
+          sendResponse({ type: 'STORAGE_MOVE_STATUS', success: true, data: moveStatus() });
+          return true;
+        case 'BALANCE_TRUTH':
+          // Unsent payments holding coins, coins arriving from the other device, the last device-sync pull. Reads
+          // only. Waits for the wallet to open, as GET_BALANCE does (the card shows nothing until it knows).
+          (async () => {
+            try {
+              await ensureWallet(true);
+              const ctx = accountContext;
+              if (!ctx) throw new Error('Wallet not initialized');
+              // The card's own line while a restored wallet moves to this device: from memory, so it never waits behind
+              // the copy's storage lock. The wallet's own reads get a few seconds, then the line stands alone.
+              const restore = getRestoreView();
+              const truth = restore
+                ? await withTimeout(ctx.balanceTruth(), 3_000, 'the wallet').catch(() => ({
+                    held: [],
+                    arrivingSats: 0,
+                    syncApplies: false,
+                  }))
+                : await ctx.balanceTruth();
+              sendResponse({ type: 'BALANCE_TRUTH', success: true, data: { ...truth, restore } });
+            } catch (error) {
+              sendResponse({
+                type: 'BALANCE_TRUTH',
+                success: false,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          })();
+          return true;
+        case 'STORAGE_MOVE_TO_DEVICE':
+          // "Retry moving this account to this device": now, whatever the backoff says (review F4).
+          (async () => {
+            try {
+              await ensureWallet(true);
+              // Answers in about 2 s; a move still running carries on and the notice shows how far it has got.
+              const answer = await retryMoveAnswer({ moveNow: moveToDeviceNow, status: moveStatus });
+              sendResponse({ type: 'STORAGE_MOVE_TO_DEVICE', ...answer });
+            } catch (error) {
+              sendResponse({ type: 'STORAGE_MOVE_TO_DEVICE', success: false, error: error instanceof Error ? error.message : String(error) });
+            }
+          })();
+          return true;
+        case 'STORE_BACKUP_BEFORE_SEND':
+          // A Store payment is broadcast only after its rows (change derivation) are in the backup (P0, 3 Nov 2026;
+          // mobile/themeOrder/storePay.ts). Fails closed: no wallet, no answer, or a failed push = don't broadcast.
+          (async () => {
+            try {
+              await ensureWallet(true);
+              if (!accountContext) throw new Error('Wallet not initialized');
+              const r = await accountContext.backupBeforeSend();
+              sendResponse({ type: 'STORE_BACKUP_BEFORE_SEND', success: r.ok, data: r, error: r.ok ? undefined : r.error });
+            } catch (error) {
+              sendResponse({
+                type: 'STORE_BACKUP_BEFORE_SEND',
+                success: false,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          })();
+          return true;
         case 'STORAGE_REPAIR_WALLET':
           (async () => {
             try {
@@ -3404,6 +4187,12 @@ if (!(
         case 'STORAGE_RECOVER_TXID':
           processRecoverTxid(typeof message.txid === 'string' ? message.txid : '', sendResponse);
           return true;
+        case 'LOCK_SCAN_STORE':
+          processLockScanStore(sendResponse);
+          return true;
+        case 'STORAGE_RECOVER_SEED_CHANGE':
+          processRecoverSeedChange(message.fresh === true, sendResponse);
+          return true;
         case 'STORAGE_FIND_MISSING_COINS':
           processFindMissingCoins(sendResponse);
           return true;
@@ -3414,9 +4203,16 @@ if (!(
           processResyncCoins(sendResponse);
           return true;
         case 'COIN_CHECK_DUE':
-          // The app/popup came to the front: a throttled check (no-op when one ran recently).
-          void maybeAutoCoinResync();
+          // The app/popup came to the front: a throttled check; with none due, its biggest coins on both sources
+          // (at most once a minute; services/autoCoinResync.ts foreground mode).
+          void maybeAutoCoinResync(true);
           sendResponse({ type: 'COIN_CHECK_DUE', success: true });
+          return true;
+        case 'APP_FOREGROUND':
+        case 'APP_BACKGROUND':
+          // The receive watcher looks every ~3 s while a wallet page is in front (services/receiveWatch.ts).
+          setAppFront(message.action === 'APP_FOREGROUND');
+          sendResponse({ type: message.action, success: true });
           return true;
         case 'STORAGE_RESTORE_BACKUP':
           processRestoreBackup(sendResponse);
@@ -3462,6 +4258,8 @@ if (!(
           return true;
         }
         case 'PERMISSIONS_LIST_ALL':
+          // The user opened Permissions in the wallet: a refused SIGN ONCE may ask again (sessionDenials.ts).
+          if (isFromExtension) void onceDenials.clear();
           processPermissionsListAll(sendResponse);
           return true;
         case 'PERMISSIONS_QUERY_SPENT':
@@ -3475,7 +4273,13 @@ if (!(
           return true;
         // Connections: which sites may see which token balances (services/siteTokens.ts), and revoking that alone.
         case 'SITE_TOKEN_CONSENT_LIST':
-          chromeConsentStore()
+          // The active account's answers only (the same id initWallet files them under).
+          chromeConsentStore(
+            undefined,
+            chromeStorageService.getCurrentAccountObject().selectedAccount ||
+              chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ||
+              'no-account',
+          )
             .list()
             .then((data) => sendResponse({ type: message.action, success: true, data }))
             .catch((e: unknown) => sendResponse({ type: message.action, success: false, error: String(e) }));
@@ -3486,6 +4290,7 @@ if (!(
             sendResponse({ type: message.action, success: false, error: 'No site' });
             return true;
           }
+          // No account id: Revoke drops the site's answers on every account (it must ask again everywhere).
           chromeConsentStore()
             .forget(normalizeOriginator(o))
             .then(() => sendResponse({ type: message.action, success: true }))
@@ -3589,7 +4394,7 @@ if (!(
     const trackProtocolCall = (run: () => Promise<unknown>): Promise<unknown> => {
       const end =
         !isFromExtension && typeof message?.originator === 'string' && message.originator !== ADMIN_ORIGINATOR
-          ? protocolCalls.start(String(message.action), normalizeOriginator(message.originator), message.params)
+          ? protocolCalls.start(String(message.action), permissionSite(message.originator), message.params)
           : () => undefined;
       return Promise.resolve()
         .then(run)
@@ -3693,7 +4498,19 @@ if (!(
               console.log('[createAction] identical call already running: joined it');
               return true;
             }
-            const donePay = trackPayCall(message.originator);
+            const donePayCall = trackPayCall(message.originator);
+            // The site's next payment after a Seal sheet: its spend rides that sheet only if it is that seal
+            // (services/sealPass.ts). Either way this call uses the pass up.
+            const sealSiteKey =
+              sealPasses !== null && typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR
+                ? permissionSite(message.originator)
+                : '';
+            if (sealSiteKey && sealPasses?.beginAction(sealSiteKey, message.params))
+              console.log(`[createAction] seal pass: this is the approved seal of ${siteHost(sealSiteKey)}`);
+            const donePay = () => {
+              if (sealSiteKey) sealPasses?.endAction(sealSiteKey);
+              donePayCall();
+            };
             runDappRequest(processCWICreateAction(message, respond).finally(donePay));
             return true;
           }
@@ -3781,9 +4598,11 @@ if (!(
         // Surface the persisted per-account config so the UI can render
         // from the same source of truth used at init time.
         const { account } = chromeStorageService.getCurrentAccountObject();
-        const storageConfig: StorageConfig = account?.storageConfig ?? {
+        const storageConfig: StorageConfig = normalizeStoreConfig(account?.storageConfig) ?? {
           remotes: [],
         };
+        // Remotes whose "Make active" is refused (our server not whole on this device): the row shows why instead.
+        const refusedActive = await ourControls.refusedActive(storageConfig);
 
         let outputCount = 0;
         let transactionCount = 0;
@@ -3837,6 +4656,7 @@ if (!(
             outputCount,
             transactionCount,
             syncStates,
+            refusedActive,
             storageConfig,
           },
         });
@@ -3891,7 +4711,7 @@ if (!(
    * (services/recoverFailed.ts), on demand, with a one-line result (dkg sweep, 14 Oct 2026).
    */
   /** Live step text for Settings › Troubleshooting (owner, 15 Oct 2026: no more silent "Checking…"). */
-  const sendRecoverProgress = (kind: 'txid' | 'mined', step: string) => {
+  const sendRecoverProgress = (kind: 'txid' | 'mined' | 'seed', step: string) => {
     chrome.runtime.sendMessage({ action: 'RECOVER_PROGRESS', data: { kind, step } }).catch(() => undefined);
   };
 
@@ -3927,6 +4747,59 @@ if (!(
       });
     } catch (err) {
       sendResponse({ type: 'STORAGE_RECOVER_TXID', success: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  /** Find my locks (mobile/locks/lockFinder.ts): which store a scan files into, so a recreated store is scanned again. */
+  const processLockScanStore = async (sendResponse: CallbackResponse) => {
+    try {
+      await ensureWallet(true);
+      if (!accountContext) throw new Error('Wallet not initialized');
+      const identityKey = chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey || '';
+      const store = await storeFingerprint(accountContext.storage as never, identityKey);
+      sendResponse({ type: 'LOCK_SCAN_STORE', success: true, data: { store } });
+    } catch (err) {
+      sendResponse({ type: 'LOCK_SCAN_STORE', success: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  /**
+   * Settings › Troubleshooting › Recover change from my 12 words (services/seedChange.ts). Read only on chain; adds
+   * only change it can prove is this wallet's. Resumable: a run that hits its time budget carries on next tap.
+   * It runs on this device's store only: "Waiting for your backup…" while the account moves here, never a refusal
+   * and never the toolbox's raw store error (services/recoverOnDevice.ts, release click-through 4 Nov 2026).
+   */
+  const processRecoverSeedChange = async (fresh: boolean, sendResponse: CallbackResponse) => {
+    try {
+      await ensureWallet(true);
+      if (!accountContext) throw new Error('Wallet not initialized');
+      const progress = (step: string) => sendRecoverProgress('seed', step);
+      const gate = await recoverOnDevice({
+        isLocal: () => !!accountContext?.storage.isActiveStorageProvider(),
+        moveNow: () => moveToDeviceNow(),
+        run: () => {
+          if (!accountContext) throw new Error('Wallet not initialized');
+          return accountContext.recoverSeedChange(progress, { fresh });
+        },
+        progress,
+        log: (...a) => console.warn(...a),
+      });
+      if (!gate.ran) {
+        sendResponse({ type: 'STORAGE_RECOVER_SEED_CHANGE', success: false, data: { summary: gate.message, paused: true } });
+        return;
+      }
+      const report = gate.report;
+      sendResponse({
+        type: 'STORAGE_RECOVER_SEED_CHANGE',
+        success: !report.error,
+        data: { report, summary: seedChangeSummary(report), paused: report.paused || !report.done },
+      });
+    } catch (err) {
+      sendResponse({
+        type: 'STORAGE_RECOVER_SEED_CHANGE',
+        success: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   };
 
@@ -3987,14 +4860,14 @@ if (!(
       if (report.skipped) {
         const { account } = chromeStorageService.getCurrentAccountObject();
         const config = account?.storageConfig as (StorageConfig & { localFirst?: boolean }) | undefined;
-        const remoteUrl = config?.activeRemote || config?.remotes?.[0];
+        const remoteUrl = await ourControls.pickRemote(config);
         if (account && config && remoteUrl) {
           say('Copying your backup to this device…');
           const r = await timedStep(
             'switch to device',
             90_000,
             'Copying the backup to this device took too long',
-            () => switchToLocalVerified(restoreDeps(ctx, remoteUrl)),
+            () => moveProgress.track(() => switchToLocalVerified(restoreDeps(ctx, remoteUrl))),
           ).catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }));
           console.log('[STORAGE_RECOVER_MINED] verified switch', r);
           if (r.ok) {
@@ -4053,11 +4926,11 @@ if (!(
       if (!ctx) throw new Error('Wallet not initialized');
       const { account } = chromeStorageService.getCurrentAccountObject();
       const config = account?.storageConfig;
-      const remoteUrl = config?.activeRemote || config?.remotes?.[0];
+      const remoteUrl = await ourControls.pickRemote(config);
       const parts: string[] = [];
       let ok = true;
       if (remoteUrl) {
-        const r = await switchToLocalVerified(restoreDeps(ctx, remoteUrl));
+        const r = await moveProgress.track(() => switchToLocalVerified(restoreDeps(ctx, remoteUrl)));
         sendRestoreStatus(r.ok ? undefined : null);
         console.log('[STORAGE_RESTORE_BACKUP] store', r);
         if (r.ok) {
@@ -4108,8 +4981,9 @@ if (!(
 
     try {
       const { account } = chromeStorageService.getCurrentAccountObject();
-      const config: StorageConfig = account?.storageConfig ?? { remotes: [] };
-      const remoteUrl = config.activeRemote || config.remotes?.[0];
+      const config: StorageConfig = normalizeStoreConfig(account?.storageConfig) ?? { remotes: [] };
+      // Never our server while it is held out of the session for its one-time repair.
+      const remoteUrl = await ourControls.pickRemote(config);
       // After the reconcile (or alone, with no remote): token outputs on chain
       // that no store recorded, searched over the wider window too. Then a final
       // pass relinquishes token outputs the overlay or chain reports spent: the
@@ -4249,7 +5123,8 @@ if (!(
     const { account } = chromeStorageService.getCurrentAccountObject();
     if (!account) throw new Error('No account loaded');
     const identityAddress = account.addresses.identityAddress;
-    const existing: StorageConfig = account.storageConfig ?? { remotes: [] };
+    // Our server in any spelling as its one URL (review of 6888544a, 2): saved that way from here on.
+    const existing: StorageConfig = normalizeStoreConfig(account.storageConfig) ?? { remotes: [] };
     const next = patch(existing);
     await chromeStorageService.updateNested('accounts', {
       [identityAddress]: { storageConfig: next } as unknown as Account,
@@ -4258,8 +5133,11 @@ if (!(
   };
 
   /** Make `target` the active store (toolbox merge-then-flip) and persist it in the account's storageConfig. */
+  /** Settings › Storage "Make active" for `url`: why it can't be (our server not whole here), else undefined. */
   const switchActiveStorage = async (ctx: AccountContext, target: 'local' | string): Promise<StorageConfig> => {
-    await ctx.setActiveStorage(target);
+    // Never our server unless its whole fill ran on this device (review of 6888544a, 1): the toolbox's switch copies
+    // only from the last sync point, so a half-filled server would become the account's store.
+    await ourControls.guardSetActive((t) => ctx.setActiveStorage(t))(target);
     return updateStorageConfig((current) => {
       if (target === 'local') {
         return { ...current, activeRemote: undefined, remotes: current.remotes ?? [] };
@@ -4307,6 +5185,12 @@ if (!(
   };
 
   const processStorageAddRemote = async (url: string, sendResponse: CallbackResponse) => {
+    // Our server joins only through its fill and hold-out (spendableFirstWiring), never by hand (review of f42df01f, 3).
+    const refused = addRemoteRefusal(url);
+    if (refused) {
+      sendResponse({ type: 'STORAGE_ADD_REMOTE', success: false, error: refused });
+      return;
+    }
     try {
       await ensureWallet(true);
     } catch (err) {
@@ -4468,30 +5352,47 @@ if (!(
       const wpm = (await ensureWallet(true)) as LocalWalletPermissionsManager;
       // Open sheets for this originator are denied first, so approving one afterwards writes nothing.
       denyPendingPromptsFor(message.originator);
-      const revoked = await wpm.revokeAllForOriginator(message.originator);
-      // Forget site removes its basket grants and site-trust record too, whatever form the originator was
-      // stored under, and drops the manager's short-lived memory of recent grants.
-      await revokeBasketGrantsFor(message.originator);
       // Envelopes and streaming grants are spend rights too: Forget site / Revoke all / unpair ends them (Coin
       // return) and revokes the site's streaming grants (b-Aware rows 53, 62, 24 Oct 2026).
       const site = normalizeOriginator(message.originator);
-      // Session memory too: its basket-read No's and its manifest sheet (services/sessionDenials.ts).
-      await basketDenials.forget(site);
-      manifestOnce.forget(site);
-      // "Let this site see my $SYM balance" answers (services/siteTokens.ts) go too: it must ask again.
-      await chromeConsentStore().forget(site);
-      await accountContext?.envelopes.close(site);
-      await updateStreamState((st) => ({ state: revokeGrantsForOriginator(st, site, Date.now()), result: undefined }));
-      // Grants are per account; a device-wide pairing is withdrawn from the other accounts' stores too.
-      if (message.allAccounts) {
-        const ids = chromeStorageService
-          .getAllAccounts()
-          .map((a) => a.addresses?.identityAddress)
-          .filter((x): x is string => !!x);
-        await revokeOriginatorInAccounts(ids, site);
-        await closeEnvelopeInAccounts(ids, site);
-      }
-      sendResponse({ type: 'PERMISSIONS_REVOKE_ALL', success: true, data: { revokedCount: revoked.length } });
+      const ids = message.allAccounts
+        ? chromeStorageService
+            .getAllAccounts()
+            .map((a) => a.addresses?.identityAddress)
+            .filter((x): x is string => !!x)
+        : [];
+      let revokedCount = 0;
+      // Every step runs whatever the others do, and the failures are reported at the end (review F2, 13 Nov 2026):
+      // one step that throws (an envelope close on a web wallet without Web Locks) never leaves grants in place.
+      const failed = await runEveryStep([
+        ['site grants', async () => void (revokedCount = (await wpm.revokeAllForOriginator(message.originator)).length)],
+        // Forget site removes its basket grants and site-trust record too, whatever form the originator was
+        // stored under, and drops the manager's short-lived memory of recent grants.
+        ['basket grants', () => revokeBasketGrantsFor(message.originator)],
+        // Session memory too: its basket-read No's and its manifest sheet (services/sessionDenials.ts).
+        ['basket answers', () => basketDenials.forget(site)],
+        ['one-signature answers', () => onceDenials.forget(site)],
+        ['manifest sheet', () => manifestOnce.forget(site)],
+        // "Let this site see my $SYM balance" answers (services/siteTokens.ts) go too: it must ask again.
+        ['token consent', () => chromeConsentStore().forget(site)],
+        [
+          'streaming grants',
+          () => updateStreamState((st) => ({ state: revokeGrantsForOriginator(st, site, Date.now()), result: undefined })),
+        ],
+        // Grants are per account; a device-wide pairing is withdrawn from the other accounts' stores too.
+        ...(message.allAccounts ? ([['other accounts', () => revokeOriginatorInAccounts(ids, site)]] as const) : []),
+        // Envelopes last: no grant waits on them.
+        ['envelope', () => accountContext?.envelopes.close(site)],
+        ...(message.allAccounts ? ([['other accounts\' envelopes', () => closeEnvelopeInAccounts(ids, site)]] as const) : []),
+      ]);
+      if (failed.length)
+        sendResponse({
+          type: 'PERMISSIONS_REVOKE_ALL',
+          success: false,
+          error: `Everything else was revoked, but these steps failed: ${failed.join('; ')}`,
+          data: { revokedCount },
+        });
+      else sendResponse({ type: 'PERMISSIONS_REVOKE_ALL', success: true, data: { revokedCount } });
     } catch (error) {
       console.error('[PERMISSIONS_REVOKE_ALL] Error:', error);
       sendResponse({
@@ -4514,17 +5415,28 @@ if (!(
     pendingPermissionRequests.delete(response.requestID);
     permissionBundler.removeRequest(response.requestID);
 
-    if (isReconnectRequestId(response.requestID)) {
+    if (isReconnectRequestId(response.requestID) || isSealRequestId(response.requestID)) {
       if (response.granted) pending.resolve();
-      else pending.reject(new Error('Permission denied by user'));
+      else pending.reject(isSealRequestId(response.requestID) ? userDeniedError() : new Error('Permission denied by user'));
       closeDappPopupIfNoUi();
       return true;
     }
 
     // A paired originator is granted only while its pairing is current (checked at approve time).
     if (response.granted && !pairedGrantAllowed(pending.request.originator)) {
-      accountContext?.wallet.denyPermission(response.requestID).catch(console.error);
-      pending.reject(new Error('This pairing has ended'));
+      const err = pairingEndedError();
+      refuseRequest(pending.request, err).catch(() => undefined);
+      pending.reject(err);
+      closeDappPopupIfNoUi();
+      return true;
+    }
+
+    // A payment's answer pays only the outputs its sheet listed (services/spendRecipients.ts, review of 0xrard).
+    if (response.granted && !spendApprovalMatches(pending.request as BundleRequest)) {
+      console.warn(`[bwx-req] payment list no longer its own action host=${siteHost(pending.request.originator)}`);
+      const err = promptStaleError();
+      refuseRequest(pending.request, err).catch(() => undefined);
+      pending.reject(err);
       closeDappPopupIfNoUi();
       return true;
     }
@@ -4532,11 +5444,13 @@ if (!(
     if (response.granted) {
       // Grant the permission through the manager
       // No expiry given: the grant lasts GRANT_DEFAULT_DAYS (services/grantExpiry.ts, audit 24 Oct B1), never for ever.
+      // A one-signature request (services/sharedKeySigning.ts) answers that signature only, whatever expiry came back.
       accountContext?.wallet
-        .grantPermission({
-          requestID: response.requestID,
-          expiry: withDefaultExpiry(response.expiry),
-        })
+        .grantPermission(
+          isOneUseRequestID(response.requestID)
+            ? oneUseGrant(response.requestID)
+            : { requestID: response.requestID, expiry: withDefaultExpiry(response.expiry) },
+        )
         .then(() => {
           pending.resolve();
         })
@@ -4545,6 +5459,7 @@ if (!(
         });
     } else {
       noteBasketDenial(pending.request);
+      noteOnceDenial(pending.request);
       // Deny the permission
       accountContext?.wallet
         .denyPermission(response.requestID)
@@ -5139,6 +6054,8 @@ if (!(
       block?: boolean;
       /** sheetHash of the lines on screen when the user tapped. A mismatch grants nothing. */
       seenHash?: string;
+      /** The requestIDs on screen when the user tapped: lines that joined after them get their own sheet. */
+      seenIDs?: string[];
     },
     sendResponse: CallbackResponse,
   ) => {
@@ -5161,8 +6078,37 @@ if (!(
         trustSite: false,
       };
     }
+    // A Seal sheet answers this one seal: nothing remembered, no allowance, envelope or trust (services/sealPass.ts).
+    if (bundle?.items.some((i) => isSealRequestId(i.requestID))) {
+      response = {
+        ...response,
+        allowanceUsd: 0,
+        allowancePerPaymentUsd: 0,
+        allowancePayees: undefined,
+        envelopeUsd: 0,
+        trustSite: false,
+        remember: false,
+      };
+    }
     // Bound to exactly what was on screen: a missing or different hash grants nothing (permissionBundle.ts).
-    const result = permissionBundler.resolve(response.bundleID, response.decisions ?? {}, response.seenHash ?? '');
+    const seenIDs =
+      Array.isArray(response.seenIDs) && response.seenIDs.every((id) => typeof id === 'string')
+        ? response.seenIDs
+        : undefined;
+    const resolved = permissionBundler.resolve(
+      response.bundleID,
+      response.decisions ?? {},
+      response.seenHash ?? '',
+      seenIDs,
+    );
+    // A payment's Allow pays only the outputs its sheet listed: the list must still be its own action's (0xrard,
+    // services/spendRecipients.ts). If not, nothing on the sheet is granted and it says the request changed.
+    const mismatch = !!resolved?.granted.some((r) => !spendApprovalMatches(r as BundleRequest));
+    if (mismatch && bundle) console.warn(`[bwx-req] payment list no longer its own action host=${siteHost(bundle.originator)}`);
+    const result =
+      resolved && mismatch
+        ? { ...resolved, granted: [], denied: [...resolved.denied, ...resolved.granted], stale: true }
+        : resolved;
     // Duplicate sign-in prompt (owner, 26 Oct 2026: Approve did nothing, the same sheet came back, the second Approve
     // worked; bChatX saw one challenge + one verify). Trace each answer: which bundle, whether it still existed, stale
     // hash, and whether each granted request still had a waiting caller. Host + counts only, nothing secret.
@@ -5182,8 +6128,10 @@ if (!(
       for (const r of [...result.granted, ...result.denied]) {
         const pending = pendingPermissionRequests.get(r.requestID);
         pendingPermissionRequests.delete(r.requestID);
-        accountContext?.wallet.denyPermission(r.requestID).catch(console.error);
-        pending?.reject(new Error('This pairing has ended'));
+        const err = pairingEndedError();
+        if (isReconnectRequestId(r.requestID) || isSealRequestId(r.requestID)) console.warn(`[bwx-req] refused ${r.requestID}: ${err.message}`);
+        else refuseRequest(r, err).catch(() => undefined);
+        pending?.reject(err);
       }
       sendResponse({ type: 'BUNDLE_PERMISSION_RESPONSE', success: false, error: 'This pairing has ended' });
       closeDappPopupIfNoUi();
@@ -5213,6 +6161,9 @@ if (!(
       } as Parameters<typeof store.putGrant>[0]);
     };
 
+    // Set when the requests start being settled. A failure before that refused everything (below); a failure after it
+    // must never tell the user "ask the site to try again": a payment in this bundle may already have gone (N2).
+    let settling = false;
     const work = (async () => {
       await blockSite().catch((error) => console.error('[background] block site failed:', error));
       const usd = Number(response.allowanceUsd ?? 0);
@@ -5253,7 +6204,12 @@ if (!(
         // host-only permission key, so "shop.com:8443" would otherwise fill "shop.com"'s envelope; b-Aware row 58).
         const spendReq = result.granted.find((r) => (r as BundleRequest).type === 'spending') as BundleRequest;
         const site = normalizeOriginator(spendReq.displayOriginator ?? bundle.originator);
-        if (sats > 0) await accountContext.envelopes.fill(site, sats);
+        // A fill that fails (review F3, 13 Nov 2026) leaves the approved payment on its normal path: it is granted
+        // once, below, and only the earmark is missing, so the site's next payment asks again.
+        if (sats > 0)
+          await accountContext.envelopes
+            .fill(site, sats)
+            .catch((error) => console.error('[background] envelope fill failed; the approved payment goes on:', error));
       }
       // "Don't ask again": routine requests from this site are granted without a sheet from now on.
       if (
@@ -5272,15 +6228,20 @@ if (!(
           baskets: trustedBasketsFrom(result.granted as (BundledRequest & BundleRequest)[]),
         } as Parameters<typeof accountContext.permissionStore.putGrant>[0]);
       }
+      settling = true;
       await Promise.all([
         ...result.granted.map(async (r) => {
           const pending = pendingPermissionRequests.get(r.requestID);
           pendingPermissionRequests.delete(r.requestID);
           if (!pending) return;
-          if (isReconnectRequestId(r.requestID)) return pending.resolve();
+          if (isReconnectRequestId(r.requestID) || isSealRequestId(r.requestID)) return pending.resolve();
           try {
             if (!wallet) throw new Error('Wallet is locked');
-            await wallet.grantPermission({ requestID: r.requestID, expiry });
+            // A sign-in-token signature (services/sharedKeySigning.ts): this one signature only, stored already
+            // expired, so the next token asks again (oneUseGrant, as the Seal sheet does; b-Aware 13 Nov 2026).
+            await wallet.grantPermission(
+              isOneUseRequestID(r.requestID) ? oneUseGrant(r.requestID) : { requestID: r.requestID, expiry },
+            );
             pending.resolve();
           } catch (error) {
             pending.reject(error instanceof Error ? error : new Error(String(error)));
@@ -5291,10 +6252,25 @@ if (!(
           pendingPermissionRequests.delete(r.requestID);
           if (!pending) return;
           if (isReconnectRequestId(r.requestID)) return pending.reject(new Error('Permission denied by user'));
-          // A blocked sheet is handled by the block itself; a plain No to a basket read stands for the session.
-          if (!response.block) noteBasketDenial(r as BundleRequest);
+          // Refused because the sheet changed under the tap (not the person's No): ERR_PROMPT_STALE.
+          if (isSealRequestId(r.requestID)) return pending.reject(result.stale ? promptStaleError() : userDeniedError());
+          if (result.stale) {
+            const err = promptStaleError();
+            await refuseRequest(r, err).catch(() => undefined);
+            return pending.reject(err);
+          }
+          // A blocked sheet is handled by the block itself; a plain No to a basket read stands for the session, and
+          // to a one-signature request for 10 minutes.
+          if (!response.block) {
+            noteBasketDenial(r as BundleRequest);
+            noteOnceDenial(r as BundleRequest);
+          }
           try {
             await wallet?.denyPermission(r.requestID);
+          } catch (error) {
+            // The manager no longer holds it ("Request ID not found."): nothing left to deny. Never fail the whole
+            // answer for it once grants in this bundle have gone through (review N2).
+            console.warn('[background] denyPermission failed:', r.requestID, error);
           } finally {
             pending.reject(userDeniedError());
           }
@@ -5302,8 +6278,28 @@ if (!(
       ]);
     })();
 
+    let workFailed = false;
+    const BUNDLE_UNFINISHED =
+      'Something went wrong finishing this approval. Any request it could not finish was refused; ask the site to try again.';
     work
-      .catch((error) => console.error('[background] bundle response failed:', error))
+      .catch((error) => {
+        console.error('[background] bundle response failed:', error);
+        if (settling) return; // grants may have gone through: the sheet is not told to retry (N2)
+        workFailed = true;
+        // Every waiting request gets an outcome (review F3, N1): any this answer did not settle is refused, both the
+        // background's caller and the permissions manager's own request (as failUnshownPrompt does), so the site's call
+        // rejects instead of hanging, and a later identical request can't piggyback on a hung one. Nothing is granted.
+        const err = new Error(BUNDLE_UNFINISHED);
+        rejectStillPending(
+          [...result.granted, ...result.denied].map((r) => r.requestID),
+          pendingPermissionRequests,
+          err,
+          (id) => {
+            if (!isReconnectRequestId(id) && !isSealRequestId(id))
+              rejectManagerRequest(wallet, id, err).catch(() => undefined);
+          },
+        );
+      })
       .finally(() => {
         sendResponse(
           result.stale
@@ -5312,7 +6308,13 @@ if (!(
                 success: false,
                 error: 'This request changed while you were answering, so nothing was allowed. Ask the site to try again.',
               }
-            : { type: 'BUNDLE_PERMISSION_RESPONSE', success: true },
+            : workFailed
+              ? {
+                  type: 'BUNDLE_PERMISSION_RESPONSE',
+                  success: false,
+                  error: BUNDLE_UNFINISHED,
+                }
+              : { type: 'BUNDLE_PERMISSION_RESPONSE', success: true },
         );
         // A stale answer keeps the window open (holdPopupOpenUntil, set above) so the sheet can show why; it closes itself.
         if (!result.stale) closeDappPopupIfNoUi();
@@ -5342,8 +6344,9 @@ if (!(
     pendingGroupedPermissionRequests.delete(response.requestID);
 
     if (response.granted && !pairedGrantAllowed(pending.request.originator)) {
-      accountContext?.wallet.denyGroupedPermission(response.requestID).catch(console.error);
-      pending.reject(new Error('This pairing has ended'));
+      const err = pairingEndedError();
+      refuseRequest(pending.request, err).catch(() => undefined);
+      pending.reject(err);
       closeDappPopupIfNoUi();
       return true;
     }
@@ -5357,7 +6360,9 @@ if (!(
             response.granted.protocolPermissions
               ? {
                   ...response.granted,
-                  protocolPermissions: withoutReservedProtocols(response.granted.protocolPermissions),
+                  protocolPermissions: withoutReservedLabels(
+                    withoutReservedProtocols(response.granted.protocolPermissions),
+                  ),
                 }
               : response.granted,
           ),
@@ -5398,8 +6403,9 @@ if (!(
     pendingCounterpartyPermissionRequests.delete(response.requestID);
 
     if (response.granted && !pairedGrantAllowed(pending.request.originator)) {
-      accountContext?.wallet.denyCounterpartyPermission(response.requestID).catch(console.error);
-      pending.reject(new Error('This pairing has ended'));
+      const err = pairingEndedError();
+      refuseRequest(pending.request, err).catch(() => undefined);
+      pending.reject(err);
       closeDappPopupIfNoUi();
       return true;
     }
@@ -5453,13 +6459,19 @@ if (!(
       });
       return;
     }
-    // Received-but-not-yet-swept deposits count too (services/depositBalance.ts).
-    balanceWithDeposits(accountContext.baseWallet)
-      .then((satoshis) => {
+    // Received-but-not-yet-swept deposits count too, and money still arriving, each once (services/depositBalance.ts).
+    // `data` stays the total (sites read it); `pending` is the part not yet in a block, for the card; `account` is whose
+    // balance it is, so a read that answers after an account switch never lands on the other card (liveBus.ts).
+    const forAccount = currentAccountId();
+    accountContext
+      .balanceSplit()
+      .then(({ total, pending }) => {
         sendResponse({
           type: YoursEventName.GET_BALANCE,
           success: true,
-          data: satoshis,
+          data: total,
+          pending,
+          ...(forAccount ? { account: forAccount } : {}),
         });
       })
       .catch((error) => {
@@ -5602,6 +6614,7 @@ if (!(
     const closeLiveWallet = async (reason: string) => {
       const ctx = accountContext;
       accountContext = null;
+      releaseSpendRuns();
       if (!ctx) return;
       console.log(`[MasterBackup] closing live wallet (${reason})`);
       // The USB backup reader shares the database the export is about to walk.
@@ -6203,20 +7216,79 @@ if (!(
     message: { params: CreateSignatureArgs; originator?: string },
     sendResponse: CallbackResponse,
   ) => {
+    let sealSite = '';
+    let sealRecord = '';
     try {
       console.log('[background] processCWICreateSignature: entering, originator:', message.originator);
       const w = await ensureWallet();
+      // bit-sign's sign-and-seal (services/sealPass.ts): ONE Seal sheet now, for this sign and its payment. Only a
+      // site's call, for this account's own identity key, from a site that is not blocked; anything else as before.
+      // The manager's site key (hostname only), as every seal check uses (services/permissionSite.ts).
+      sealSite = message.originator && message.originator !== ADMIN_ORIGINATOR ? permissionSite(message.originator) : '';
+      // While an approved seal's own signature is being made, no other seal-protocol signature from the site may
+      // share its one answer (services/sealPass.ts signing).
+      // Literal env (storeBuild.ts NATIVE_SEAL_ENABLED): a store bundle carries no seal protocol name (review 24 S1).
+      if (
+        !(
+          import.meta.env.VITE_STORE_BUILD === '1' ||
+          import.meta.env.VITE_CHANNEL === 'ios-store' ||
+          import.meta.env.VITE_CHANNEL === 'android-play'
+        ) &&
+        sealSite &&
+        isSealProtocol(message.params?.protocolID) &&
+        sealPasses?.signing(sealSite)
+      )
+        throw sealNotCoveredError();
+      // Store builds: no Seal sheet (storeBuild.ts NATIVE_SEAL_ENABLED written out, literal env, review 24 S1); the
+      // sign asks as before.
+      const seal =
+        !(
+          import.meta.env.VITE_STORE_BUILD === '1' ||
+          import.meta.env.VITE_CHANNEL === 'ios-store' ||
+          import.meta.env.VITE_CHANNEL === 'android-play'
+        ) &&
+        sealPasses !== null &&
+        sealSite
+        ? readSealSign(
+            message.params,
+            chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey || '',
+          )
+        : null;
+      // NATIVE_SEAL_ENABLED written out (literal env) so the minifier drops the Seal sheet from a store bundle.
+      if (
+        !(
+          import.meta.env.VITE_STORE_BUILD === '1' ||
+          import.meta.env.VITE_CHANNEL === 'ios-store' ||
+          import.meta.env.VITE_CHANNEL === 'android-play'
+        ) &&
+        seal &&
+        message.originator &&
+        !(await siteBlocked(message.originator))
+      ) {
+        console.log('[bwx-seal] createSignature: asking the one Seal sheet', sealSite);
+        await askSealSheet(message.originator, sealSheetFor(seal, sealSite));
+        sealPasses?.approve(sealSite, seal);
+        sealRecord = seal.recordHash;
+        console.log('[bwx-seal] createSignature: Seal sheet approved, pass open', sealSite);
+      } else {
+        console.log('[bwx-seal] createSignature: not a seal sign (or site blocked)', sealSite || '(extension)', !!seal);
+      }
       await ensureUsbSeen('sign with your keys', message.originator);
+      console.log('[bwx-seal] createSignature: key check passed, signing', sealSite);
       console.log('[background] processCWICreateSignature: ensureWallet resolved, calling w.createSignature...');
       const result = await w.createSignature(message.params, message.originator);
       console.log('[background] processCWICreateSignature: success');
+      if (sealRecord) sealPasses?.signed(sealSite, sealRecord);
       sendResponse({
         type: CWIEventName.CREATE_SIGNATURE,
         success: true,
         data: result,
+        // For the phone bridge only (mobile/dappBrowser.ts): keep the Face ID pass for the seal payment. Not sent on.
+        ...(sealRecord ? { sealApproved: true } : {}),
       });
     } catch (error) {
       console.error('[background] processCWICreateSignature: error:', error);
+      if (sealRecord) sealPasses?.drop(sealSite);
       sendResponse({
         type: CWIEventName.CREATE_SIGNATURE,
         success: false,
@@ -6302,12 +7374,21 @@ if (!(
     let fundingSnap: FundingSnapshot | undefined;
     let streamPass: StreamPassRun | undefined;
     let spentHeal: HealReport | null | undefined;
+    /** The retry stack's plain sentence (an earlier payment went out, a pending double spend), shown instead. */
+    let spentNotice: string | undefined;
     let releasePayeeMark: (() => void) | undefined;
     let releaseMicropay: (() => void) | undefined;
     let ownMintIntent: MintIntent | undefined;
+    // Whose payment this is, taken before any await: the live balance ignores it on another account's card.
+    const spendAccount = currentAccountId();
+    // Own payments only: where the time goes, one warn line (services/payTiming.ts; owner's seal, 7 Nov 2026).
+    const timing = message.originator === ADMIN_ORIGINATOR ? payTimer() : null;
+    // And they go first: the device sync lets go of the storage queue at its next page (services/ownPayments.ts).
+    const endOwnPayment = message.originator === ADMIN_ORIGINATOR ? ownPayments.begin() : null;
     try {
       const w = message.originator === ADMIN_ORIGINATOR ? await ensureWallet() : await walletForSiteRequest();
       await ensureUsbSeen('build and sign a transaction', message.originator);
+      timing?.mark('wallet+usb');
       // A monthly allowance with a payee allowlist covers only payments to those payees; this call asks otherwise
       // (services/allowanceGuard.ts, payment-safety audit 24 Oct 2026 B2).
       if (
@@ -6443,6 +7524,7 @@ if (!(
         const t0 = Date.now();
         fundingSnap = isAdmin ? await prep : await withStepTimeout(prep, STEP_TIMEOUT_MS, fundingTimeoutError);
         console.log(`[createAction] funding preparation took ${Date.now() - t0} ms`);
+        timing?.mark('funding');
       } else {
         console.warn('[createAction] no account context: skipping funding preparation');
       }
@@ -6467,9 +7549,12 @@ if (!(
 
       let result: Awaited<ReturnType<typeof signer.createAction>>;
       try {
-        // UTXO_SPENT (coins spent from another device): heal, then retry ONCE when safe (services/spentRetry.ts).
+        // The money path in one place (services/ownSend.ts): for the wallet's own send the coins storage picks are
+        // checked on chain before signing (coinPreflight.ts), and a refusal is healed, judged and retried at most once
+        // (spentRetry.ts). A manual re-tap is guarded on the Send page (utils/uncertainSends.ts).
         const ctxForHeal = accountContext;
-        const outcome = await createWithSpentRetry({
+        const ownSend = retryEligible({ isAdmin, continuing, delayed, sendAll: usesSendAllSentinel, args });
+        const outcome = await sendWithChecks({
           // A coin whose parent can't be loaded is set aside for one retry instead of failing the payment
           // (services/unprovableCoinRetry.ts, TERRORNODE audit 29 Oct 2026).
           create: () =>
@@ -6492,6 +7577,9 @@ if (!(
                   },
                   remoteActive: () => !!ctxForHeal && !ctxForHeal.storage.isActiveStorageProvider(),
                   eligible: !!ctxForHeal && failoverEligible({ continuing, args }),
+                  // Once the signed payment reached processAction (which broadcasts on the online storage), a failure
+                  // is never retried or failed over: it reads "can't confirm" (17d P1).
+                  processStarts: processActionStarts(ctxForHeal?.storage),
                   switchToLocal: async () => {
                     if (!ctxForHeal || !switchActiveStorageRef) throw new Error('No local store');
                     await switchActiveStorageRef(ctxForHeal, 'local');
@@ -6502,17 +7590,20 @@ if (!(
               setAside: (txid) => (ctxForHeal ? setAsideChangeOf(ctxForHeal, txid) : Promise.resolve(NOTHING_SET_ASIDE)),
               log: (m, d) => console.warn(m, d ?? ''),
             }),
-          heal: (e) => (ctxForHeal ? healRejectedInputs(ctxForHeal, e) : Promise.resolve(null)),
-          txKnown: (txid) => (ctxForHeal && ctxChain(ctxForHeal) === 'main' ? wocTxKnown(txid) : Promise.resolve(null)),
-          reason: (txid) => refusalFor(txid),
-          eligible: retryEligible({ isAdmin, continuing, delayed, sendAll: usesSendAllSentinel, args }),
+          outputs: args.outputs,
+          ownSend,
+          context: sendChecksContext(ctxForHeal),
           log: (m, d) => console.warn(m, d ?? ''),
         });
         spentHeal = outcome.heal;
-        if (spentHeal?.released) notifyBalanceUpdate();
+        if (!outcome.ok) spentNotice = outcome.notice;
+        if (spentHeal?.released || outcome.cleared) notifyBalanceUpdate();
         if (!outcome.ok) throw outcome.error;
         if (outcome.retried) console.warn('[createAction] sent on retry after clearing spent coins', spentHeal);
         result = outcome.result;
+        // Storage queue + build + sign + broadcast; a slow broadcast logs its own share (bigBroadcast.ts).
+        timing?.mark('build+sign+broadcast');
+        if (timing) console.warn(timing.line('own createAction'));
       } catch (err) {
         // Queued to retry is not a failure: the wallet will send it. Say so, and guard against paying again.
         if (queuedSend(err)) {
@@ -6570,6 +7661,7 @@ if (!(
                 txid: result.txid,
                 label: message.params.description?.slice(0, 60) ?? '',
                 origin: message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined,
+                account: spendAccount,
               },
             })
             ?.catch(() => {
@@ -6596,6 +7688,7 @@ if (!(
       // describeWalletError: WERR_REVIEW_ACTIONS' per-tx status (doubleSpend, invalidTx…) only survives as text here.
       const errorMessage = error instanceof Error ? describeWalletError(error) : JSON.stringify(error);
       const errorStack = error instanceof Error ? error.stack : undefined;
+      if (timing) console.warn(timing.line('own createAction (failed)'));
       console.error('[createAction] Error:', errorName, errorMessage);
       if (errorStack) console.error('[createAction] Stack:', errorStack);
       const friendly = fundingSnap && isInsufficientFunds(error) ? insufficientFundsMessage(error, fundingSnap) : null;
@@ -6613,15 +7706,23 @@ if (!(
         type: CWIEventName.CREATE_ACTION,
         success: false,
         // Heal outcome first: the page cuts long errors, and a long broadcaster reason hid "tap Send again" (19 Oct).
+        // The retry stack's own sentence for a refusal (may have gone out, double spend pending, an earlier payment),
+        // else the heal's words over the error (services/ownSend.ts sendFailureText). Sites never see another
+        // payment's txid.
         ...(message.originator && message.originator !== ADMIN_ORIGINATOR
           ? // Sites get a plain, specific sentence and the original WERR code (services/siteActionError.ts).
-            siteActionError(error, withHealMessage(friendly ?? errorMessage, heal))
-          : { error: withHealMessage(friendly ?? errorMessage, heal) }),
+            siteActionError(
+              error,
+              sendFailureText({ errorText: friendly ?? errorMessage, heal, notice: spentNotice, isSite: true }),
+            )
+          : { error: sendFailureText({ errorText: friendly ?? errorMessage, heal, notice: spentNotice, isSite: false }) }),
         // For the wallet page's Details panel only (never to sites): which error and where it was thrown (a bare
         // WERR_INTERNAL says neither).
         detail: message.originator !== ADMIN_ORIGINATOR ? undefined : `${String((error as { code?: unknown })?.code ?? errorName)}\n${errorStack?.split('\n').slice(0, 6).join('\n') ?? ''}`,
       });
     } finally {
+      // Succeeded, failed or refused: the device sync carries on from its checkpoint.
+      endOwnPayment?.();
       releasePayeeMark?.();
       releaseMicropay?.();
       if (ownMintIntent && mintIntents.get(ownMintIntent.origin) === ownMintIntent) mintIntents.delete(ownMintIntent.origin);
@@ -6661,10 +7762,16 @@ if (!(
       const w = await ensureWallet();
       await ensureUsbSeen('sign a transaction', message.originator);
 
-      markChainStep();
+      const site = !!message.originator && message.originator !== ADMIN_ORIGINATOR;
+      // Only a connected SITE's multi-step action holds the wallet's background work (services/dappChain.ts). The
+      // wallet's own pages (token / ordinal / lock / OpNS sends all sign through signAction) marked it too, so for 5
+      // minutes after any of them every device sync was deferred and a Store payment's backup-before-send failed with
+      // "a site action is in progress" (incident 10 Nov 2026). Own createActions were already excluded.
+      // As createAction decides it (isAdmin): anything but the wallet's own pages, a missing originator included.
+      const chainStep = message.originator !== ADMIN_ORIGINATOR;
+      if (chainStep) markChainStep();
       // Big: the background sender uploads it (services/bigDelayed.ts).
       const bytes = (await signableBytes(message.params.reference)) + signActionBytes(message.params);
-      const site = !!message.originator && message.originator !== ADMIN_ORIGINATOR;
       // As createAction: a site's acceptDelayedBroadcast is not honoured; small sends go out now (withBroadcastNow).
       const delayed = shouldDelay(
         bytes,
@@ -6672,10 +7779,20 @@ if (!(
       );
       if (delayed) console.log(`[signAction] ${bytes} bytes: sending in the background`);
       bigRefBytes.delete(message.params.reference);
+      // A storage failure after the signed payment reached the online storage's processAction may have gone out: it
+      // reads "can't confirm", never "nothing was sent" (17d P1).
+      const signCtx = accountContext;
+      const processStarts = processActionStarts(signCtx?.storage);
+      const startsBefore = processStarts();
       let result = await w.signAction(
         delayed ? withDelayedBroadcast(message.params) : site ? withBroadcastNow(message.params) : message.params,
         message.originator,
-      );
+      ).catch((e: unknown) => {
+        throw maybeSentAfterProcess(e, {
+          remoteActive: !!signCtx && !signCtx.storage.isActiveStorageProvider(),
+          processStarted: processStarts() > startsBefore,
+        });
+      });
       if (result?.txid && (delayed || (site && resultIsQueued(result)))) {
         result = pendingShape(result);
         if (accountContext) {
@@ -6687,7 +7804,7 @@ if (!(
       await withRepeatGuard((g) => g.signed(message.params.reference, result?.txid));
       // The step that broadcasts the batch ends the chain; otherwise it stays active for the next step.
       if (result?.sendWithResults?.length) endChain();
-      else markChainStep();
+      else if (chainStep) markChainStep();
       sendResponse({
         type: CWIEventName.SIGN_ACTION,
         success: true,
@@ -7000,7 +8117,8 @@ if (!(
   // closed the side panel while a prompt was showing in it.
   denyAllPendingPrompts = () => {
       for (const [requestID, pending] of pendingPermissionRequests) {
-        if (!isReconnectRequestId(requestID)) accountContext?.wallet.denyPermission(requestID).catch(console.error);
+        if (!isReconnectRequestId(requestID) && !isSealRequestId(requestID))
+          accountContext?.wallet.denyPermission(requestID).catch(console.error);
         pending.reject(new Error('User dismissed the request'));
       }
       pendingPermissionRequests.clear();
@@ -7131,7 +8249,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
       type: 'basic',
       iconUrl: 'icons/icon128.png',
       title: 'Pairing link received',
-      message: 'Open bWalletX (toolbar icon) to check the code and pair.',
+      message: `Open ${APP_NAME} (toolbar icon) to check the code and pair.`,
     });
   if (sp?.open) Promise.resolve(sp.open({ tabId, windowId: tab.windowId })).catch(nudge);
   else nudge();
@@ -7164,7 +8282,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
       type: 'basic',
       iconUrl: 'icons/icon128.png',
       title: 'Sign-in request',
-      message: 'Open bWalletX (toolbar icon) to approve.',
+      message: `Open ${APP_NAME} (toolbar icon) to approve.`,
     });
   if (sp?.open) Promise.resolve(sp.open({ tabId, windowId: tab.windowId })).catch(nudge);
   else nudge();

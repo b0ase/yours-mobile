@@ -20,29 +20,21 @@ import { createPortal } from 'react-dom';
 import { ArrowDownToLine, CreditCard, ExternalLink, Users, X } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { openDappBrowser } from '../dappBrowser';
-import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
+import { cachedDisplayRate, fetchDisplayRate, startAlignedRateRefresh } from '../../utils/exchangeRate';
 import { HistoryButton } from './HistoryButton';
 import { formatUSD } from '../../utils/format';
 
 const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
 
-/** Live BSV price for the bar (re-read every minute while shown). */
+/**
+ * Live BSV price for the bar: re-read at the same moment of every minute as the balance and every other device, so the
+ * tile and the balance never use two different prices (utils/exchangeRate.ts startAlignedRateRefresh).
+ */
 const useLivePrice = () => {
-  const [rate, setRate] = useState(cachedExchangeRate);
-  useEffect(() => {
-    let live = true;
-    const read = () =>
-      fetchExchangeRate('main')
-        .then((r) => live && r > 0 && setRate(r))
-        .catch(() => undefined);
-    void read();
-    const t = setInterval(read, 60_000);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, []);
+  // Display only (the price on the Buy card): the shared per-minute price, the same as the balance.
+  const [rate, setRate] = useState(cachedDisplayRate);
+  useEffect(() => startAlignedRateRefresh(setRate, () => fetchDisplayRate('main')), []);
   return rate;
 };
 
@@ -127,7 +119,7 @@ const CELL = 'flex-1 basis-0 min-w-0 h-14 rounded-xl flex items-center justify-c
  * Today's BSV price; opens Portfolio vs market. With `change` the small line shows today's % change in green / red
  * instead of "per BSV".
  */
-const PriceCell = ({ rate, onOpen, change }: { rate: number; onOpen: () => void; change?: number | null }) => (
+export const PriceCell = ({ rate, onOpen, change }: { rate: number; onOpen: () => void; change?: number | null }) => (
   <button
     type="button"
     onClick={onOpen}
@@ -141,7 +133,11 @@ const PriceCell = ({ rate, onOpen, change }: { rate: number; onOpen: () => void;
         per BSV
       </span>
     ) : (
-      <span className="text-[10px] font-bold" style={{ color: change >= 0 ? '#2ecc71' : '#F04438' }}>
+      // bw-daychange: light packs repaint it in their checked success / danger ink (themes.css).
+      <span
+        className={`bw-daychange ${change >= 0 ? 'is-up' : 'is-down'} text-[10px] font-bold`}
+        style={{ color: change >= 0 ? '#2ecc71' : '#F04438' }}
+      >
         {change >= 0 ? '+' : ''}
         {change.toFixed(2)}% today
       </span>

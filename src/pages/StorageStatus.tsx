@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { MoveToDeviceNotice } from '../components/MoveToDeviceNotice';
 import { motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -20,6 +21,7 @@ import { ProviderPicker } from '../components/ProviderPicker';
 import { KNOWN_PROVIDERS } from '../components/storageProviders';
 import { SpeedBump } from '../components/SpeedBump';
 import { FindMissingCoins } from '../components/FindMissingCoins';
+import { TopUpRefusedNotice } from '../components/TopUpRefusedNotice';
 import { useTheme } from '../hooks/useTheme';
 import { useSnackbar } from '../hooks/useSnackbar';
 import { useServiceContext } from '../hooks/useServiceContext';
@@ -46,6 +48,8 @@ interface StorageInfo {
   transactionCount: number;
   syncStates: SyncStateInfo[];
   storageConfig: StorageConfig;
+  /** Remotes that can't be made active, with why (our server before its whole fill ran on this device). */
+  refusedActive?: Record<string, string>;
 }
 
 // Re-export for use in UI rendering
@@ -502,15 +506,21 @@ export const StorageStatus = ({ onBack }: StorageStatusProps) => {
 
           {/* Actions */}
           <div className="flex flex-col gap-2 mt-3">
-            {!isActive && (
-              <Button
-                theme={theme}
-                type="primary"
-                label="Make Active"
-                onClick={() => requestSetActive(isLocal ? 'local' : url)}
-                disabled={busy}
-                loading={busyAction === 'active'}
-              />
+            {!isActive && !isLocal && info?.refusedActive?.[url] ? (
+              <p className="text-[9px] text-center" style={{ color: gray }}>
+                {info.refusedActive[url]}
+              </p>
+            ) : (
+              !isActive && (
+                <Button
+                  theme={theme}
+                  type="primary"
+                  label="Make Active"
+                  onClick={() => requestSetActive(isLocal ? 'local' : url)}
+                  disabled={busy}
+                  loading={busyAction === 'active'}
+                />
+              )
             )}
             {!isLocal && !isActive && (
               <Button
@@ -623,6 +633,9 @@ export const StorageStatus = ({ onBack }: StorageStatusProps) => {
           Remote Backup
         </h2>
       </div>
+
+      {/* A full store whose top-up was refused (services/storagePaymentGuard.ts). */}
+      <TopUpRefusedNotice />
 
       {/* Empty remotes: local-only, no backup configured. */}
       {localIsActive && remotes.length === 0 && (
@@ -866,6 +879,7 @@ export const StorageStatus = ({ onBack }: StorageStatusProps) => {
           <RefreshCw size={11} className={syncing ? 'animate-spin' : ''} />
           {syncing ? 'Syncing…' : 'Sync with my other devices'}
         </motion.button>
+        <MoveToDeviceNotice />
         {localIsActive && (
           <motion.button
             whileTap={{ scale: 0.98 }}

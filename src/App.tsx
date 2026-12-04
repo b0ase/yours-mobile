@@ -1,7 +1,7 @@
 import { lazy, Suspense, useContext, useEffect, useState } from 'react';
 import { SiteRoomChip } from './mobile/chat/SiteRoomViews';
 import { keepPanelPort } from './services/panelPrompt';
-import { STORE_BUILD } from './mobile/storeBuild';
+import { APP_NAME, STORE_BUILD } from './mobile/storeBuild';
 import { wearActiveSite } from './mobile/theme/siteLook';
 import { MemoryRouter as Router, Route, Routes } from 'react-router-dom';
 import { Show } from './components/Show';
@@ -31,6 +31,7 @@ import { SnackbarProvider } from './contexts/providers/SnackbarProvider';
 import { SentHost } from './components/sent/SentScreen';
 import { SweepMigration } from './pages/SweepMigration';
 import { PANEL_PROMPT_EVENT, PanelPrompt } from './mobile/PanelPrompt';
+import { UpdateNoticeMount } from './mobile/update/UpdateNoticeMount';
 import { wearConnectedSiteTheme, wearingSiteLook } from './mobile/theme/accent';
 import { accentById } from './mobile/theme/accents';
 import { IS_EXTENSION } from './mobile/extension';
@@ -41,6 +42,7 @@ import { isHandoffNotLive } from './mobile/passkey/handoffNotLive';
 import { UrlSync } from './mobile/url/UrlSync';
 import { CrashResume } from './mobile/url/ResumeAfterCrash';
 import { isNative } from './mobile/native';
+import { TermsOnceSheet } from './mobile/ugc/UgcSheets';
 
 import { PAY_STREAM_ENABLED } from './mobile/storeBuild';
 import { guestMusicRoute } from './mobile/media/artists/guestRoute';
@@ -60,6 +62,8 @@ const GuestNames = lazy(() => import('./mobile/names/store/GuestNames'));
 // Check this mint (/bmint/check?o=…) works signed out too: a shared check link must open for anyone.
 const GuestCheck = lazy(() => import('./mobile/bmint/check/GuestCheck'));
 
+// Signs the native Chat in to bChatX in the background once the wallet is open (chat/ChatSessionWarmer.tsx).
+const ChatSessionWarmer = lazy(() => import('./mobile/chat/ChatSessionWarmer'));
 // Mobile-only (theme.settings.services.browser); lazy so the extension never loads it.
 const BrowserPage = lazy(() => import('./mobile/BrowserPage'));
 // Lazy, the same chunk as the phone pager's (mobile/phone/pager.tsx), so onboarding and unlock don't parse it.
@@ -101,19 +105,34 @@ export const App = () => {
   // Coins spent from another device (same seed) leave this device's balance high until checked: ask the background
   // for its throttled coin check whenever the app/popup is shown (owner, 29 Oct 2026: phone $3.47 vs extension $1.95
   // until REFRESH WALLET). The background decides whether one is due (services/autoCoinResync.ts).
+  // The same moments tell the background whether a wallet page is in front (APP_FOREGROUND / APP_BACKGROUND): while it
+  // is, the receive watcher asks the indexer about the receive addresses every ~3 s, so a payment shows at once as
+  // pending (services/receiveWatch.ts; owner, 5 Nov 2026). Repeated every 30 s while visible: the worker holds it on a
+  // lease, so a page that closes without saying so stops the watcher by itself.
   useEffect(() => {
     if (!hasWallet || isLocked) return;
-    const ask = () => {
-      if (document.visibilityState === 'hidden') return;
+    const send = (action: 'COIN_CHECK_DUE' | 'APP_FOREGROUND' | 'APP_BACKGROUND') => {
       try {
-        void Promise.resolve(chrome.runtime.sendMessage({ action: 'COIN_CHECK_DUE' })).catch(() => undefined);
+        void Promise.resolve(chrome.runtime.sendMessage({ action })).catch(() => undefined);
       } catch {
         /* worker not up yet: its own timer covers it */
       }
     };
+    const ask = () => {
+      if (document.visibilityState === 'hidden') return send('APP_BACKGROUND');
+      send('COIN_CHECK_DUE');
+      send('APP_FOREGROUND');
+    };
     ask();
+    const beat = setInterval(() => {
+      if (document.visibilityState !== 'hidden') send('APP_FOREGROUND');
+    }, 30_000);
     document.addEventListener('visibilitychange', ask);
-    return () => document.removeEventListener('visibilitychange', ask);
+    return () => {
+      clearInterval(beat);
+      document.removeEventListener('visibilitychange', ask);
+      send('APP_BACKGROUND');
+    };
   }, [hasWallet, isLocked]);
 
   // Establish a port connection so the background knows the popup is open.
@@ -198,7 +217,7 @@ export const App = () => {
         <div className="flex flex-col gap-4 max-w-sm text-center" style={{ color: theme.color.global.contrast }}>
           <h1 className="text-xl font-bold m-0">Passkey sign-in isn&rsquo;t available yet</h1>
           <p className="text-sm m-0" style={{ color: theme.color.global.gray }}>
-            Close this tab and go back to bWalletX in Chrome. Choose <strong>Restore Wallet</strong> to use your 12
+            Close this tab and go back to {APP_NAME} in Chrome. Choose <strong>Restore Wallet</strong> to use your 12
             words or backup file, or <strong>Create New Wallet</strong> to start a new one with a password.
           </p>
           <button
@@ -238,6 +257,8 @@ export const App = () => {
                 <StorageRepairOverlay />
                 <SentHost />
                 {IS_EXTENSION && <PanelPrompt />}
+                {/* "A newer bWalletX is available" (mobile/update/updateNotice.ts); never in a store build. */}
+                <UpdateNoticeMount />
                 {showGuest && guestNames && guest && (
                   <Suspense fallback={<PageLoader message="Loading..." theme={theme} />}>
                     <GuestNames route={guest} onWallet={() => setGuest(null)} />
@@ -266,6 +287,14 @@ export const App = () => {
                       <Router>
                         {isWebApp() && <UrlSync />}
                         {isNative && !IS_EXTENSION && <CrashResume />}
+                        {/* Terms of Use once, right after unlock, for a wallet that never agreed at setup (owner, 3 Nov 2026). */}
+                        <TermsOnceSheet hasWallet={hasWallet} locked={isLocked} />
+                        {/* The native Chat's bChatX session, fetched silently for the active account (chat/chatSession.ts). */}
+                        {hasWallet && (
+                          <Suspense fallback={null}>
+                            <ChatSessionWarmer />
+                          </Suspense>
+                        )}
                         <Routes>
                           <Route path="/" element={<Start />} />
                           <Route

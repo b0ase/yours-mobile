@@ -1,6 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { singleFlight } from './addressResync';
 import { isRetryable, prioritySync, type PrioritySyncDeps, type SyncOutputLike } from './prioritySync';
+import { consoleGate } from '../testing/captureConsole';
+import { HeldAsFailedError } from './failedRowRepair';
+
+// prioritySync warns once per transaction it could not load (and carries on). The tests that make lookups fail
+// declare exactly those warnings; any other error or warning fails the test.
+const gate = consoleGate(['error', 'warn']);
+const notLoaded = (part: 'coins' | 'names', why: string) =>
+  new RegExp(`^warn \\[prioritySync\\] ${part}: [0-9a-f]{64} not loaded: (${why})$`);
 
 const txid = (n: number) => n.toString(16).padStart(64, '0');
 const noSleep = async () => undefined;
@@ -100,11 +108,12 @@ describe('prioritySync', () => {
       await wait(1);
       if (coinIds.has(o.outpoint.slice(0, 64)) && ++got === coinIds.size) oldBalanceMs = performance.now() - b0;
     }
-    console.log(`[timing] before: balance complete after ${oldBalanceMs.toFixed(0)} ms`);
-    console.log(`[timing] after: balance complete after ${coinsMs.toFixed(0)} ms; whole sync ${totalMs.toFixed(0)} ms`);
+    // (Printed before as "[timing] before/after"; asserted instead: ~3000 ms one by one against ~30 ms here.)
+    expect(coinsMs).toBeLessThan(oldBalanceMs / 5);
   }, 60_000);
 
   test('a 429 or timeout on names never blocks the balance', async () => {
+    gate.expectRepeated(200, notLoaded('names', 'Request failed: 429|timeout'));
     const { outs, coinIds } = bigWallet(200, 5);
     let coinsReady = false;
     const { d, balance } = deps(outs, coinIds, {
@@ -156,6 +165,7 @@ describe('prioritySync', () => {
   });
 
   test('retry is not a no-op: a second run redoes exactly what failed', async () => {
+    gate.expectRepeated(50, notLoaded('names', 'names indexer: 503')); // the first run only
     const { outs, coinIds } = bigWallet(50, 5);
     const store = memStore();
     let down = true;
@@ -189,6 +199,7 @@ describe('prioritySync', () => {
   });
 
   test('a run cut short resumes from what it saved', async () => {
+    gate.expectRepeated(64, notLoaded('names', 'service worker stopped')); // the first run: 104 transactions, 40 saved
     const { outs, coinIds } = bigWallet(100, 4);
     const store = memStore();
     let n = 0;
@@ -307,5 +318,100 @@ describe('prioritySync: coins use the lean internalizer', () => {
     expect(new Set(coinCalls)).toEqual(coinIds);
     expect(nameCalls).toHaveLength(40);
     expect(nameCalls.some((t) => coinIds.has(t))).toBe(false);
+  });
+});
+
+// Owner, 5 Nov 2026: with names never loaded by the address sync (namesPerRun 0), the deferred names held the cursor at
+// 0, so every minute's run re-read the wallet's whole history before a new payment could show.
+describe('prioritySync: the cursor moves when names are not loaded here', () => {
+  const streamFrom = (outs: SyncOutputLike[], froms: (number | undefined)[]) =>
+    async function* (_a: string[], from: number | undefined) {
+      froms.push(from);
+      for (const o of outs) if (from === undefined || o.score >= from) yield o;
+    };
+
+  test('namesPerRun 0: a clean run moves the cursor past the classified names; the next run reads only from there', async () => {
+    const { outs, coinIds } = bigWallet(300, 3);
+    const froms: (number | undefined)[] = [];
+    const { d, store, balance } = deps(outs, coinIds, { namesPerRun: 0, stream: streamFrom(outs, froms) });
+    const r = await prioritySync(d);
+    expect(r.names).toMatchObject({ total: 300, deferred: 300 });
+    expect(balance.sats).toBe(3_000_000);
+    expect(store.score()).toBe(800_302);
+    let ours = 0;
+    const again = await prioritySync(
+      deps(outs, coinIds, {
+        namesPerRun: 0,
+        store,
+        stream: streamFrom(outs, froms),
+        ourOutputs: async (t) => (ours++, coinIds.has(t) ? [1_000_000] : [1]),
+      }).d,
+    );
+    expect(froms).toEqual([undefined, 800_302]);
+    expect(again.coins.found).toBe(0);
+    expect(ours).toBeLessThanOrEqual(1); // only the last transaction, at the cursor itself
+  });
+
+  test('a failed coin still holds the cursor, and a sync that loads names still waits for its slices', async () => {
+    gate.expectRepeated(2, notLoaded('coins', 'invalid beef'));
+    const { outs, coinIds } = bigWallet(50, 2);
+    const failing = deps(outs, coinIds, {
+      namesPerRun: 0,
+      retries: 0,
+      fetchBeef: async (t) => {
+        if (coinIds.has(t)) throw new Error('invalid beef');
+        return [1];
+      },
+    });
+    expect((await prioritySync(failing.d)).coins.failed).toBe(2);
+    expect(failing.store.score()).toBe(0);
+    const slices = deps(outs, coinIds, { namesPerRun: 10 });
+    expect((await prioritySync(slices.d)).names.deferred).toBe(40);
+    expect(slices.store.score()).toBe(0);
+  });
+});
+
+describe('prioritySync: a transaction held as failed (report #385 review, 4)', () => {
+  const heldList = () => {
+    const s = new Set<string>();
+    return {
+      s,
+      list: async () => [...s],
+      add: async (t: string) => void s.add(t),
+      remove: async (t: string) => void s.delete(t),
+    };
+  };
+
+  test('it is kept aside, never counted as failed, and the cursor still moves; a later run retries it once due', async () => {
+    const coin = txid(1);
+    const outs: SyncOutputLike[] = [{ outpoint: `${coin}_0`, score: 800_000 }];
+    const held = heldList();
+    let refuse = true;
+    let due = false;
+    let tries = 0;
+    const { d, store, balance } = deps(outs, new Set([coin]), {
+      held,
+      heldDue: () => due,
+      internalizeCoin: async () => {
+        tries++;
+        if (refuse) throw new HeldAsFailedError(coin, 'not-mined');
+        balance.sats += 1_000_000;
+      },
+    });
+    const r1 = await prioritySync(d);
+    expect(r1.failed).toBe(0);
+    expect(held.s.has(coin)).toBe(true);
+    expect(store.score()).toBe(800_000); // the cursor moved past it
+    // Not due yet: the next run leaves it alone (no download, no internalize).
+    const r2 = await prioritySync(d);
+    expect(tries).toBe(1);
+    expect(r2.failed).toBe(0);
+    // Due, and now it goes in: taken off the held list.
+    due = true;
+    refuse = false;
+    await prioritySync(d);
+    expect(tries).toBe(2);
+    expect(held.s.has(coin)).toBe(false);
+    expect(balance.sats).toBe(1_000_000);
   });
 });

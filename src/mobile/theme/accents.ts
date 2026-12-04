@@ -2,6 +2,7 @@ import { contrast, ensureContrast, hexToHsl, hslToHex, mix, pickReadable, rgbTri
 import { EMOJI_PACK_IDS, EMOJI_THEMES, type EmojiPackId, type EmojiTheme } from './emojiThemes';
 import { tokenblasterEditions } from './tokenblasterX';
 import { leanneEditions } from './leanneX';
+import { darkGroundInks } from './contrastGuard';
 
 export { contrast, rgbTriplet };
 
@@ -45,6 +46,7 @@ export type PackId =
   | 'tokenblaster'
   | 'terrornode'
   | 'b0ase'
+  | 'bdojox'
   | EmojiPackId;
 export type AccentId = PackId | 'silver' | 'rose' | 'emerald' | 'sapphire' | 'violet' | 'custom';
 
@@ -79,6 +81,7 @@ export type CardPatternId =
   | 'leannethedark'
   | 'tokenblaster'
   | 'terrornode'
+  | 'bdojox'
   | EmojiPackId;
 
 export interface Accent {
@@ -146,6 +149,7 @@ export const DEFAULT_ACCENT: AccentId = 'gold';
 
 const SANS = 'inherit';
 const MONO = "'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace";
+const CHAKRA = "'Chakra Petch', 'IBM Plex Sans Condensed', 'Arial Narrow', sans-serif";
 const SERIF = "'Cormorant Garamond', 'Iowan Old Style', Georgia, 'Times New Roman', serif";
 /** The Gold look (today's app), the base every pack starts from. */
 const BASE: Omit<Accent, 'id' | 'label' | 'accent' | 'hi' | 'lo'> = {
@@ -414,6 +418,40 @@ const EDITIONS: readonly Accent[] = [
   ...leanneEditions(BASE, SERIF),
   // TokenBlaster (owner, 25 Oct 2026): bWalletX only, empty in a store build (tokenblasterX.store.ts).
   ...tokenblasterEditions(BASE),
+  {
+    // bDojoX (19 Oct 2026): our own dojo for companies' share registers (bdojox.com). Free (it promotes our own
+    // product and costs nothing). Matches bdojox.com: navy #070b1a, Dojo red #e0262f (brightened to #FF5A62 here
+    // for AA on navy), blue #3a6bf0 / #7ea0ff, Chakra Petch headings (the site's nav/wordmark face), and the site's ensō/torii/seal logo on the
+    // card (cardPatternsEdition.ts, scripts/bdojox-art.mjs).
+    ...BASE,
+    id: 'bdojox',
+    kind: 'theme',
+    group: 'edition',
+    edition: 'bDojoX edition',
+    label: 'bDojoX',
+    blurb: 'Red and blue torii on navy',
+    accent: '#FF5A62',
+    hi: '#FF7A80',
+    lo: '#FF4C55',
+    on: '#000000',
+    bg: '#000000',
+    surface: '#070B1A',
+    surface2: '#0E1530',
+    nav: '#070B1A',
+    text: '#FFFFFF',
+    muted: '#B4C3E6',
+    line: '#24366B',
+    success: '#7CFFB2',
+    danger: '#FF8A80',
+    shadow: '0 0 24px rgb(58 107 240 / 0.16)',
+    trim: 'rgb(126 160 255 / 0.55)',
+    glow: '0 0 14px rgb(255 90 98 / 0.5), 0 0 3px rgb(255 90 98 / 0.9)',
+    fontHead: CHAKRA,
+    weightHead: 700,
+    radius: '6px',
+    radiusCard: '12px',
+    pattern: 'bdojox',
+  },
 ];
 
 /** Duo cross-overs: black surfaces with a white accent, and the reverse. Square-ish and stark. */
@@ -731,7 +769,7 @@ export const ACCENTS: readonly Accent[] = [
     blurb: 'White, navy and signal red',
     scheme: 'light',
     accent: '#C8102E',
-    hi: '#B00E28',
+    hi: '#A80D26',
     lo: '#9E0C24',
     on: '#FFFFFF',
     bg: '#F7F9FC',
@@ -862,7 +900,22 @@ export const packVars = (a: Accent): Record<string, string> => ({
   '--bw-radius-card': a.radiusCard,
   '--bw-weight-head': String(a.weightHead),
   '--bw-tint': a.tint ?? a.surface2,
+  // Inks for the wallet card face that stays dark inside a light pack (an own picture under its shade): the accent
+  // stop moved until it reads on that dark ground, and the ink on it. Only light packs use them (themes.css), so
+  // dark packs and Gold are unchanged.
+  ...darkInkVars(a),
 });
+
+const darkInkVars = (a: Accent): Record<string, string> => {
+  const d = darkGroundInks(a);
+  return {
+    '--bw-dark-ground-hi': d.hi,
+    '--bw-dark-ground-hi-rgb': rgbTriplet(d.hi),
+    '--bw-dark-ground-lo': d.lo,
+    '--bw-dark-ground-lo-rgb': rgbTriplet(d.lo),
+    '--bw-dark-ground-on': d.on,
+  };
+};
 
 /** Every variable any pack may set (so switching packs can clear the previous one's). */
 export const ALL_VARS = Object.keys(packVars(ACCENTS[0] as Accent));

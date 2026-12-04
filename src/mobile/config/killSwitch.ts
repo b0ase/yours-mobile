@@ -55,8 +55,10 @@ export const parseStatus = (raw: unknown, version: string | null): Set<KillFeatu
   return out;
 };
 
-let cache: { at: number; paused: Set<KillFeature> } | null = null;
+let cache: { at: number; paused: Set<KillFeature>; read: boolean } | null = null;
 let inflight: Promise<Set<KillFeature>> | null = null;
+/** Bumped by resetKillSwitchCache, so a status read begun before a reset never writes its answer after it. */
+let generation = 0;
 
 /** Paused features, from a fresh (<10 min) in-memory copy or the network. Never throws. */
 export const getPaused = async (
@@ -65,24 +67,44 @@ export const getPaused = async (
 ): Promise<Set<KillFeature>> => {
   if (cache && now - cache.at < STATUS_TTL) return cache.paused;
   if (inflight) return inflight;
+  const gen = generation;
   inflight = (async () => {
     let paused = new Set<KillFeature>();
+    let read = false;
     try {
       const ctl = new AbortController();
       const t = setTimeout(() => ctl.abort(), FETCH_TIMEOUT);
       const r = await f(STATUS_URL, { cache: 'no-store', signal: ctl.signal }).finally(() => clearTimeout(t));
-      if (r.ok) paused = parseStatus(await r.json(), appVersion());
+      if (r.ok) {
+        paused = parseStatus(await r.json(), appVersion());
+        read = true;
+      }
     } catch {
       /* fail open */
     }
-    cache = { at: now, paused };
-    inflight = null;
+    // A read begun before resetKillSwitchCache never writes its answer afterwards (see `generation`).
+    if (gen === generation) {
+      cache = { at: now, paused, read };
+      inflight = null;
+    }
     return paused;
   })();
   return inflight;
 };
 
 export const isPaused = async (feature: KillFeature): Promise<boolean> => (await getPaused()).has(feature);
+
+/**
+ * Fail CLOSED: paused, or the status file could not be read. For payments nobody is waiting on (automatic storage
+ * top-ups, services/storagePaymentGuard.ts), where refusing while offline costs nothing.
+ */
+export const isPausedOrUnknown = async (
+  feature: KillFeature,
+  f?: (url: string, init: RequestInit) => Promise<Response>,
+): Promise<boolean> => {
+  const paused = await getPaused(f);
+  return paused.has(feature) || !cache?.read;
+};
 
 /** Throws FeaturePausedError when `feature` is paused. */
 export const assertNotPaused = async (feature: KillFeature): Promise<void> => {
@@ -119,6 +141,7 @@ export function guardSpending<T extends object>(
 
 /** Test hook. */
 export const resetKillSwitchCache = () => {
+  generation++;
   cache = null;
   inflight = null;
 };

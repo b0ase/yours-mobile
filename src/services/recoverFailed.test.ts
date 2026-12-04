@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
 import { knownOnChain, recoverMinedFailedActions, recoverySummary, type FailedAction } from './recoverFailed';
 import { healStrandedStreamActions } from './streamHeal';
 import { prepareFunding, resetRecoverThrottle } from './fundingPrep';
+import { captureConsole, msgOf } from '../testing/captureConsole';
 
 const T1 = 'c13ecd5bd63283685c8c699305fc98c701cee539d13aa2cf0ff7f9413c08f955';
 const T2 = 'a'.repeat(64);
@@ -61,16 +63,23 @@ describe('restore failed actions that are mined', () => {
   });
 
   test('errors never throw', async () => {
-    const r = await recoverMinedFailedActions({
-      listFailed: async () => {
-        throw new Error('db');
-      },
-      queueUnfail: async () => 0,
-      isMined: async () => true,
-      runUnFail: async () => '',
-      log: () => undefined,
-    });
+    const { result: r, logs } = await captureConsole(() =>
+      recoverMinedFailedActions({
+        listFailed: async () => {
+          throw new Error('db');
+        },
+        queueUnfail: async () => 0,
+        isMined: async () => true,
+        runUnFail: async () => '',
+        log: () => undefined,
+      }),
+    );
     expect(r.error).toBe('db');
+    expect(r.restored).toEqual([]);
+    expect(logs.warn).toEqual([]);
+    expect(logs.error).toHaveLength(1);
+    expect(logs.error[0][0]).toBe('[recover] failed:');
+    expect(msgOf(logs.error[0][1])).toBe('db');
   });
 });
 
@@ -131,19 +140,31 @@ describe('restored means spendable, read back (dkg, 14 Oct 2026)', () => {
 });
 
 describe('never abort what the network already has', () => {
-  test('knownOnChain', async () => {
-    expect(await knownOnChain(T1, async () => ({ rawTx: [1] }))).toBe(true);
-    expect(await knownOnChain(T1, async () => '0100')).toBe(true);
-    expect(await knownOnChain(T1, async () => ({ rawTx: undefined }))).toBe(false);
-    expect(await knownOnChain(T1, async () => undefined)).toBe(false);
-    expect(await knownOnChain('not-a-txid', async () => ({ rawTx: [1] }))).toBe(false);
-    // fails closed: errors count as known, so nothing is aborted
-    expect(await knownOnChain(T1, async () => ({ error: 'service down' }))).toBe(true);
+  test('knownOnChain asks the chain: "not found" everywhere is not known; anything else is (fails closed)', async () => {
+    const say = (...answers: ('seen' | 'missing' | 'unclear')[]) => answers.map((a) => async () => a);
+    expect(await knownOnChain(T1, say('missing', 'missing'))).toBe(false);
+    expect(await knownOnChain(T1, say('missing', 'seen'))).toBe(true);
+    expect(await knownOnChain(T1, say('seen', 'missing'))).toBe(true);
+    // ARC holding it (QUEUED / ANNOUNCED) or any error is unclear: never abort on doubt.
+    expect(await knownOnChain(T1, say('missing', 'unclear'))).toBe(true);
     expect(
-      await knownOnChain(T1, async () => {
-        throw new Error('offline');
-      }),
+      await knownOnChain(T1, [
+        async () => 'missing',
+        async () => {
+          throw new Error('offline');
+        },
+      ]),
     ).toBe(true);
+    expect(await knownOnChain('not-a-txid', say('seen'))).toBe(false);
+    expect(await knownOnChain(T1, [])).toBe(true);
+  });
+
+  test("knownOnChain never reads the wallet's own copy or 1Sat's BEEF store (P0, 3 Nov 2026)", () => {
+    const src = readFileSync('src/services/recoverFailed.ts', 'utf8');
+    const fn = src.slice(src.indexOf('export async function knownOnChain'));
+    expect(fn.slice(0, 300)).not.toMatch(/getRawTx|oneSat/);
+    const init = readFileSync('src/initWallet.ts', 'utf8');
+    expect(init).not.toContain('knownOnChain(txid, (t) => toolboxServices.getRawTx(t))');
   });
 
   test('stream heal skips a step already on chain', async () => {
@@ -206,5 +227,18 @@ describe('recoverMinedFailedActions with a remote active store', () => {
     expect(r.skipped).toBeTruthy();
     expect(r.restored).toEqual([]);
     expect(s.calls.runs).toBe(0);
+  });
+});
+
+describe('a mined action whose coins another payment spent (#385 second review, 4)', () => {
+  test('reported as contested, not as "no proven-tx request" or "proof rejected"', async () => {
+    const s = fakeStore([{ txid: T1 }, { txid: T2 }], [T1, T2]);
+    s.deps.queueUnfail = async (txids: string[]) => ({ queued: txids.length - 1, contested: [T2] }) as never;
+    const r = await recoverMinedFailedActions(s.deps);
+    expect(r.restored).toEqual([T1]);
+    expect(r.notRestored).toEqual([
+      { txid: T2, reason: 'another payment of this wallet spent the same coins; the sync settles it' },
+    ]);
+    expect(recoverySummary(r)).toMatch(/another payment of this wallet spent the same coins/);
   });
 });

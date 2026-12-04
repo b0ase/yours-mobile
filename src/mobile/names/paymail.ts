@@ -3,6 +3,7 @@ import { Beef, Utils } from '@bsv/sdk';
 import { BWALLET_PAYMAIL_API, BWALLET_PAYMAIL_DOMAIN } from './config';
 import { gistStatement } from './proof';
 import type { Fetch } from './names';
+import { SIGN_KEY_ID, SIGN_PROTOCOL, signRequest } from './signRequest';
 
 /**
  * Client for the bWallet paymail server (site/api/paymail.js).
@@ -17,8 +18,9 @@ import type { Fetch } from './names';
  * basket as a "wallet payment" (sender = anyone key), then acks so the server marks it collected.
  */
 
-export const SIGN_PROTOCOL: [2, string] = [2, 'bwallet paymail'];
-export const SIGN_KEY_ID = '1';
+// The request signing (BRC-43 [2,'bwallet paymail']) lives in signRequest.ts so modules that only sign (the Store's
+// "heard of it?" check in the wallet's background) don't load this client and its build-time config.
+export { NONCE_ACTIONS, SIGN_KEY_ID, SIGN_PROTOCOL, signRequest, signedMessage } from './signRequest';
 
 export const paymailEnabled = () => !!BWALLET_PAYMAIL_DOMAIN && !!BWALLET_PAYMAIL_API;
 export const paymailFor = (alias: string) => (paymailEnabled() ? `${alias}@${BWALLET_PAYMAIL_DOMAIN}` : undefined);
@@ -34,58 +36,6 @@ export const toAlias = (s: string) =>
     .replace(/[^a-z0-9_-]+/g, '')
     .replace(/^[-_]+|[-_]+$/g, '')
     .slice(0, 32);
-
-export const signedMessage = (action: string, fields: Record<string, string>) => {
-  const keys = Object.keys(fields).sort();
-  return ['bwallet-paymail', 'v1', action, ...keys.map((k) => `${k}=${fields[k] ?? ''}`)].join('|');
-};
-
-/**
- * Actions our paymail server (site/lib/paymail.js verifySigned) checks with the request's own fields, whose signature
- * is not kept as a standing proof: these carry a random nonce, and the server refuses one it has seen (b-Aware
- * 26 Oct 2026, N3-6). 'ord', 'bind' and 'release' signatures are stored and re-checked later over fixed fields, and
- * other services build their own field lists, so those don't get one (the server still refuses an exact replay).
- */
-export const NONCE_ACTIONS: ReadonlySet<string> = new Set([
-  'register',
-  'names-add',
-  'names-primary',
-  'names-remove',
-  'delete',
-  'unlink',
-  'set-name',
-  'inbox',
-  'history',
-  'ack',
-  'apps-get',
-  'apps-put',
-  'release-cancel',
-  'offer-register',
-  'offer-receipts',
-  'prove',
-  'prove-gist',
-]);
-
-const newNonce = () => Utils.toHex([...crypto.getRandomValues(new Uint8Array(16))]);
-
-export const signRequest = async (
-  wallet: Pick<WalletInterface, 'getPublicKey' | 'createSignature'>,
-  action: string,
-  fields: Record<string, string>,
-  now = Date.now(),
-) => {
-  const { publicKey: identityKey } = await wallet.getPublicKey({ identityKey: true });
-  const timestamp = now;
-  if (NONCE_ACTIONS.has(action) && fields.nonce === undefined) fields = { ...fields, nonce: newNonce() };
-  const all = { ...fields, identityKey, timestamp: String(timestamp) };
-  const { signature } = await wallet.createSignature({
-    data: Utils.toArray(signedMessage(action, all), 'utf8'),
-    protocolID: SIGN_PROTOCOL,
-    keyID: SIGN_KEY_ID,
-    counterparty: 'anyone',
-  });
-  return { identityKey, timestamp, fields, signature: Utils.toHex(signature) };
-};
 
 /** "This identity key receives ordinals at ordAddress", signed by the key (action 'ord'; names.ts checkOrdProof). */
 export const signOrdProof = async (
@@ -119,6 +69,11 @@ export const claimPaymail = async (
     name?: string;
     avatar?: string;
     social?: { ticket: string; secret: string };
+    /**
+     * A name reserved for an X account (names/xClaim.ts): the signed x-link attestation from auth.bwalletx.com/x
+     * (the #bwx_x value). The server checks it is for the reserved X id and this wallet's key.
+     */
+    xAttestation?: string;
     /** The 1¢ name-fee payment (paymailConfig().nameFee): txid is signed; the tx hex helps a fresh tx through. */
     feeTxid?: string;
     feeTx?: string;
@@ -139,6 +94,7 @@ export const claimPaymail = async (
     ...signed,
     ...(ordProof ? { ordProof } : {}),
     ...(extra.social ? { social: extra.social } : {}),
+    ...(extra.xAttestation ? { xAttestation: extra.xAttestation } : {}),
     ...(extra.feeTx ? { feeTx: extra.feeTx } : {}),
   });
   return String(j.paymail);
@@ -157,6 +113,31 @@ export const deletePaymail = async (
   const j = await postJson(f, api('delete'), await signRequest(wallet, 'delete', { confirm: 'DELETE' }));
   return { alias: typeof j.alias === 'string' ? j.alias : null };
 };
+
+/**
+ * What the server says about an identity key's name. 'none' is ONLY the server's definite answer: the lookup handler's
+ * 404 {"error":"not-found"} (site/lib/paymail.js `lookup`: no alias row for the key). Everything else that isn't a
+ * name (429 rate-limited, 5xx, a 404 that isn't that body, bad JSON, no network, a timeout) is 'unknown': the wallet
+ * couldn't tell, and must not treat a named account as unnamed because our server was slow.
+ */
+export type PaymailLookup = { state: 'name'; paymail: string } | { state: 'none' } | { state: 'unknown' };
+
+/** The lookup at `url` (…/lookup?key=<identity key>). Never throws. */
+export const lookupPaymailStateAt = async (f: Fetch, url: string): Promise<PaymailLookup> => {
+  try {
+    const r = await f(url);
+    const j = (await r.json().catch(() => null)) as { paymail?: unknown; error?: unknown } | null;
+    if (r.ok)
+      return typeof j?.paymail === 'string' && j.paymail ? { state: 'name', paymail: j.paymail } : { state: 'unknown' };
+    return r.status === 404 && j?.error === 'not-found' ? { state: 'none' } : { state: 'unknown' };
+  } catch {
+    return { state: 'unknown' };
+  }
+};
+
+/** The name registered for this identity key, "definitely none", or "couldn't tell" (also when paymail is off). */
+export const lookupPaymailState = async (f: Fetch, identityKey: string): Promise<PaymailLookup> =>
+  paymailEnabled() ? lookupPaymailStateAt(f, `${api('lookup')}?key=${identityKey}`) : { state: 'unknown' };
 
 /** The paymail already registered for this identity key (public lookup), or undefined. */
 export const lookupPaymail = async (f: Fetch, identityKey: string): Promise<string | undefined> => {
@@ -201,6 +182,8 @@ export const addPaymail = async (
   wallet: NameSigner,
   alias: string,
   fee: { feeTxid?: string; feeTx?: string } = {},
+  /** A name reserved for an X account: the signed x-link attestation (names/xClaim.ts), as for claimPaymail. */
+  proof: { xAttestation?: string } = {},
 ): Promise<string> => {
   if (!paymailEnabled()) throw new Error('Paymail is not configured');
   const a = alias.trim().toLowerCase();
@@ -208,7 +191,11 @@ export const addPaymail = async (
   const fields: Record<string, string> = { alias: a };
   if (fee.feeTxid) fields.feeTxid = fee.feeTxid;
   const signed = await signRequest(wallet, 'names-add', fields);
-  const j = await postJson(f, api('names-add'), fee.feeTx ? { ...signed, feeTx: fee.feeTx } : signed);
+  const j = await postJson(f, api('names-add'), {
+    ...signed,
+    ...(fee.feeTx ? { feeTx: fee.feeTx } : {}),
+    ...(proof.xAttestation ? { xAttestation: proof.xAttestation } : {}),
+  });
   return String(j.added);
 };
 
@@ -301,6 +288,32 @@ export const paymailAvailability = async (
   }
   const pki = await f(api(`id/${alias}@${BWALLET_PAYMAIL_DOMAIN}`));
   return { state: pki.status === 404 ? 'free' : 'taken' };
+};
+
+/** A name reserved for an X account: its public status (site/lib/paymail.js `x-hold`), or null if unreadable. */
+export const fetchXHold = async (
+  f: Fetch,
+  alias: string,
+): Promise<{
+  alias: string;
+  status: 'none' | 'held' | 'claimed' | 'expired' | 'taken';
+  xHandle?: string | null;
+} | null> => {
+  if (!paymailEnabled()) return null;
+  const r = await f(api(`x-hold?alias=${encodeURIComponent(alias)}`)).catch(() => null);
+  return r && r.ok ? r.json().catch(() => null) : null;
+};
+
+/** The server's raw `available` answer for this wallet (status + available), or null if unreadable. */
+export const paymailAvailableRaw = async (
+  f: Fetch,
+  alias: string,
+  identityKey: string,
+): Promise<{ status?: string; available?: boolean; message?: string } | null> => {
+  if (!paymailEnabled()) return null;
+  const q = new URLSearchParams({ alias, key: identityKey });
+  const r = await f(api(`available?${q.toString()}`)).catch(() => null);
+  return r && r.ok ? r.json().catch(() => null) : null;
 };
 
 /** Could anyone claim `alias@domain` right now? (reserved and taken names are not free) */
@@ -599,6 +612,57 @@ export const bindMyNames = (
     bindFlight = null;
   });
   return bindFlight;
+};
+
+let ordProofFlight: Promise<number> | null = null;
+/**
+ * b-Aware 102/250: payers refuse an ord address the host serves without its owner's signature (names.ts
+ * UNSIGNED_ORD). Names registered before the proof existed, or from an older app, have none, so tokens to them would
+ * be refused. On each name sync the owner's wallet signs its OWN ord address for every name of this wallet whose ord
+ * answer is that address without a valid proof (a profile update of its own name: no fee, name and picture kept).
+ * It never signs whatever the host serves: an address that isn't this account's is left alone. Returns how many.
+ */
+export const proveMyOrdAddress = (
+  f: Fetch,
+  wallet: NameSigner,
+  ordAddress: string | undefined,
+  at: { api: string; domain: string } = { api: BWALLET_PAYMAIL_API, domain: BWALLET_PAYMAIL_DOMAIN },
+): Promise<number> => {
+  if (!ordAddress || !at.api || !at.domain) return Promise.resolve(0);
+  if (ordProofFlight) return ordProofFlight;
+  const url = (path: string) => `${at.api}/api/paymail/${path}`;
+  ordProofFlight = (async () => {
+    const { checkOrdProof } = await import('./names');
+    const { publicKey } = await wallet.getPublicKey({ identityKey: true });
+    const r = await f(`${url('lookup')}?key=${publicKey}`).catch(() => null);
+    const j = r?.ok ? ((await r.json().catch(() => null)) as { names?: { paymail?: unknown }[] } | null) : null;
+    let signed = 0;
+    for (const n of Array.isArray(j?.names) ? j.names : []) {
+      if (typeof n?.paymail !== 'string' || !n.paymail) continue;
+      const alias = aliasOf(n.paymail);
+      const o = await f(url(`ord/${alias}@${at.domain}`)).catch(() => null);
+      const ord = o?.ok
+        ? ((await o.json().catch(() => null)) as { address?: unknown; ordProof?: unknown } | null)
+        : null;
+      if (!ord || ord.address !== ordAddress) continue;
+      if (ord.ordProof !== undefined && (await checkOrdProof(publicKey, ordAddress, ord.ordProof)) === 'ok') continue;
+      const body = {
+        ...(await signRequest(wallet, 'register', { alias, ordAddress })),
+        ordProof: await signOrdProof(wallet, ordAddress),
+      };
+      if (
+        await postJson(f, url('register'), body).then(
+          () => true,
+          () => false,
+        )
+      )
+        signed++;
+    }
+    return signed;
+  })().finally(() => {
+    ordProofFlight = null;
+  });
+  return ordProofFlight;
 };
 
 /** Two-party handovers (docs/NAME-BINDINGS.md): the owner releases a name to a key; that key accepts. */

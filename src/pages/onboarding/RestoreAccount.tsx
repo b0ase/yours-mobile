@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { enterWalletNow } from './enterWallet';
+import { DeviceDataNote } from '../../components/DeviceDataNote';
+import { isOnDeviceStore } from '../../services/localFirst';
 import { AccountNameField } from '../../components/AccountNameField';
 import {
   accountNameError,
@@ -9,6 +12,8 @@ import {
 } from '../../utils/accountNameRules';
 import { BetaGate } from '../../mobile/sweep/BetaGate';
 import { useNavigate } from 'react-router-dom';
+import { TermsLine } from '../../mobile/ugc/UgcSheets';
+import { acceptTerms, termsAccepted } from '../../mobile/ugc/ugc';
 import { PasswordFields } from '../../mobile/names/PasswordFields';
 import { useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -51,6 +56,7 @@ import { keystorePasswordFromPrf, passkeyName, savePasskeyUnlock } from '../../m
 import { offerSavePassword } from '../../mobile/passkey/passkeyUi';
 import { takeTransferredWallet } from '../../mobile/passkey/session';
 import { switchBeforeReload } from './finishSwitch';
+import { APP_NAME } from '../../mobile/storeBuild';
 
 const TRACE_ENABLED = SEEDLESS_ENABLED && import.meta.env.VITE_SEEDLESS_TRACE === '1';
 
@@ -322,7 +328,9 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
 
   const getRestoreDescription = () => {
     return importWallet === 'yours'
-      ? 'Enter your 12 words. They are all you need; the Yours extension is not required.'
+      ? // Not "the 12 words are enough" (release click-through, 4 Nov 2026): change from before this update can live only on
+        // the device that made it. Same advice as bwalletx.com's restore copy (bwalletx-site 49f9c9a).
+        `Enter your 12 words; the Yours extension is not required. If your old device still works, keep ${APP_NAME} on it until this one shows the right balance: some change from before this update is recorded only on the device that made it.`
       : importWallet
       ? 'Enter your seed phrase'
       : 'Enter a seed phrase and use custom derivation paths to import a wallet from anywhere!';
@@ -709,7 +717,7 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
   const passwordStep = (
     <div className={`flex flex-col items-center w-full ${newWallet ? 'pb-6' : 'pb-20'}`}>
       <SubStepHeader
-        title={viaExt ? 'Master password for this extension' : newWallet ? 'Create Password' : 'Your bWalletX password'}
+        title={viaExt ? 'Master password for this extension' : newWallet ? 'Create Password' : `Your ${APP_NAME} password`}
         onBack={() => setStep(2)}
       />
       <p className="text-xs mb-4 text-center px-4" style={{ color: gray }}>
@@ -717,7 +725,7 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
           ? 'Your passkey brought your wallet here. This password unlocks all your accounts in this Chrome. Pick one your password manager will keep. Everything else on this page is optional.'
           : newWallet
           ? 'This will be used to unlock your wallet.'
-          : `The password you use to unlock bWalletX${currentAccountName ? ` (checked against ${currentAccountName})` : ''}.`}
+          : `The password you use to unlock ${APP_NAME}${currentAccountName ? ` (checked against ${currentAccountName})` : ''}.`}
       </p>
 
       {SEEDLESS_ENABLED && !newWallet && <PasskeyUnlockButton label="Use passkey" onPassword={applyPasskeyPassword} />}
@@ -765,7 +773,7 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
         {!viaExt && (<>
         <Input
           theme={theme}
-          placeholder={newWallet ? 'Password' : 'bWalletX password'}
+          placeholder={newWallet ? 'Password' : `${APP_NAME} password`}
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -816,6 +824,12 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
       >
         Your wallet has been successfully restored.
       </motion.p>
+      {/* A restored account starts on the online backup and moves to this device when it opens (services/localFirst.ts). */}
+      {!isOnDeviceStore(chromeStorageService.getCurrentAccountObject().account?.storageConfig) && (
+        <div className="w-full">
+          <DeviceDataNote state="remote" />
+        </div>
+      )}
 
       <motion.div
         initial={{ opacity: 0, y: 8 }}
@@ -823,12 +837,15 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
         transition={{ delay: 0.42 }}
         className="w-full"
       >
+        {/* Terms of Use at setup (owner, 3 Nov 2026): Enter agrees, so Feed, Chat, DMs and Calls just open later. */}
+        {(newWallet || !termsAccepted()) && <TermsLine className="mb-3 px-4" />}
         <Button
           theme={theme}
           type="primary"
           label="Enter"
           onClick={() => {
-            window.location.reload();
+            acceptTerms();
+            enterWalletNow(newWallet);
           }}
         />
       </motion.div>
@@ -915,11 +932,14 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
 };
 
 /** Beta: a one-tap "start small" notice before restoring an existing wallet (15 Oct 2026). */
-export const RestoreAccount = (p: RestoreAccountProps) => (
-  <BetaGate>
-    <RestoreAccountInner {...p} />
-  </BetaGate>
-);
+export const RestoreAccount = (p: RestoreAccountProps) => {
+  const navigate = useNavigate();
+  return (
+    <BetaGate onBack={() => navigate('/')}>
+      <RestoreAccountInner {...p} />
+    </BetaGate>
+  );
+};
 
 async function rememberRelayx(storage: ChromeStorageService, words: string) {
   try {

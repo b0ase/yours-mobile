@@ -15,7 +15,17 @@
  */
 
 import { BLOCK_SITE_BASKET, basketDisplayName, isReservedBasket } from './reservedBaskets';
+import { isSealRequestId, type SealSheet } from './sealPass';
+import {
+  isAnyoneCounterparty,
+  isOneTapSignIn,
+  isOneUseRequestID,
+  isSignInShapedName,
+  SIGN_IN_NAME,
+} from './sharedKeySigning';
 import { isSignInProtocol } from './signInBinding';
+import { APP_NAME } from '../mobile/storeBuild';
+import { approvalKindForSheet } from './approvalKind';
 
 export { BLOCK_SITE_BASKET };
 
@@ -28,6 +38,18 @@ export interface BundleRequest {
   privileged?: boolean;
   protocolID?: [number, string] | (string | number)[];
   counterparty?: string;
+  /**
+   * What the key use is for, as the toolbox names it ('signing', 'encrypting', 'hmac', 'publicKey', 'identityKey',
+   * 'linkageRevelation', 'generic'). A grant does not depend on it: it covers every use of that protocol.
+   */
+  usageType?: string;
+  /**
+   * The wallet methods this site has running on this protocol when the request arrived (pinnedMint.ts ProtocolCalls),
+   * e.g. ['decrypt']: they tell a decrypt from an encrypt, which share one usageType. Display only.
+   */
+  calls?: string[];
+  /** Set by services/sharedKeySigning.ts on a one-signature request. Informational: its "once:" requestID decides. */
+  oneUse?: boolean;
   basket?: string;
   certificate?: { verifier: string; certType: string; fields: string[] };
   spending?: { satoshis: number; lineItems?: { type: string; description: string; satoshis: number }[] };
@@ -35,6 +57,8 @@ export interface BundleRequest {
   labels?: string[];
   /** Where this payment's outputs go (services/spendRecipients.ts), shown on its sheet. */
   recipients?: { to: string; satoshis: number }[];
+  /** sha256 of the scripts + amounts of the action those recipients were read from; Allow checks it (0xrard). */
+  recipientsHash?: string;
   reason?: string;
   /**
    * Joined the sheet while it was on screen (live sheet). Shown as "New: …", never pre-ticked, and never covered
@@ -48,6 +72,11 @@ export interface BundleRequest {
    * the top-level host. Never a grant, never "Don't ask again".
    */
   framePair?: string;
+  /**
+   * The wallet's own one Seal sheet for bit-sign's sign-and-seal (services/sealPass.ts): the words to show. A synthetic
+   * line, never sent to the permissions manager; nothing is stored when it is allowed.
+   */
+  seal?: SealSheet;
 }
 
 /** Most lines that may join one open sheet. More queue for their own sheet. */
@@ -57,9 +86,10 @@ export const MAX_LIVE_CHANGES = 3;
  * A short, stable fingerprint of exactly the requests a sheet shows (order-independent). The sheet sends the
  * hash of what was on screen when the user tapped; the background answers only if it still matches.
  */
-export const sheetHash = (items: Pick<BundleRequest, 'requestID'>[]): string => {
+export const sheetHash = (items: Pick<BundleRequest, 'requestID' | 'recipientsHash'>[]): string => {
   const text = items
-    .map((i) => i.requestID)
+    // A payment's line covers the recipient list it showed (services/spendRecipients.ts).
+    .map((i) => (i.recipientsHash ? `${i.requestID}#${i.recipientsHash}` : i.requestID))
     .sort()
     .join('\n');
   let h = 0x811c9dc5;
@@ -70,6 +100,57 @@ export const sheetHash = (items: Pick<BundleRequest, 'requestID'>[]): string => 
   return `${items.length}:${h.toString(16)}`;
 };
 
+/**
+ * The sheet says which lines it showed (`seenIDs`, review of #558, L5): the tap is bound to exactly those when their hash
+ * is the tap's, it answers only lines among them, and every line it did not show joined live after its view was built.
+ * The lines it did not show are then left to their own sheet. Unlike tapPredatesLiveLines this holds when a live line
+ * the sheet showed (New, unanswered) is followed by another mid-tap.
+ */
+export const tapSawExactly = (
+  items: Pick<BundleRequest, 'requestID' | 'recipientsHash' | 'addedLive'>[],
+  decisions: Record<string, boolean>,
+  seenHash: string,
+  seenIDs: readonly string[] | undefined,
+): boolean => {
+  if (!Array.isArray(seenIDs) || seenIDs.length === 0) return false;
+  const ids = new Set(seenIDs);
+  if (ids.size !== seenIDs.length) return false;
+  const shown = items.filter((i) => ids.has(i.requestID));
+  if (shown.length !== ids.size || sheetHash(shown) !== seenHash) return false;
+  if (Object.keys(decisions).some((id) => !ids.has(id))) return false;
+  return items.every((i) => ids.has(i.requestID) || i.addedLive);
+};
+
+/**
+ * The tap's hash is exactly the sheet's lines before some live-joined lines arrived, and the tap answers none of
+ * those late lines: the user's view simply predates them. Never true when an answered or original line changed (a
+ * payment's recipients are in the hash), or when nothing joined live.
+ */
+export const tapPredatesLiveLines = (
+  items: Pick<BundleRequest, 'requestID' | 'recipientsHash' | 'addedLive'>[],
+  decisions: Record<string, boolean>,
+  seenHash: string,
+): boolean => {
+  const late = items.filter((i) => i.addedLive && !(i.requestID in decisions));
+  if (late.length === 0) return false;
+  return sheetHash(items.filter((i) => !late.includes(i))) === seenHash;
+};
+
+/**
+ * May this request join the site's sheet while it is on screen? Only when the card stays the same kind of card
+ * (RB on scammerscartel.com, 23 Nov 2026; review of #558, M2). The payment joined a history read's sheet as an
+ * unticked red "New: pay" line: the card turned CAREFUL ("Wants more than usual"), its big button became "Not now"
+ * under the user's finger, and the payment came back cancelled. Likewise a plain line joining a SIGN ONCE card turned
+ * it CAREFUL. Never a payment, and never onto the wallet's one Seal sheet (its face is for that seal alone). Anything
+ * else waits and gets its own sheet once this one is answered.
+ */
+const joinsLive = (items: BundleRequest[], request: BundleRequest): boolean => {
+  if (request.type === 'spending' || request.seal || items.some((i) => i.seal)) return false;
+  const kindOf = (list: BundleRequest[]) =>
+    approvalKindForSheet(buildSheetModel({ originator: request.originator, items: list }));
+  return kindOf([...items, { ...request, addedLive: true }]) === kindOf(items);
+};
+
 /** Most requests one site may have waiting behind its open sheet. More are refused, so nothing can starve. */
 export const MAX_QUEUED_PER_SITE = 10;
 
@@ -77,7 +158,7 @@ export const MAX_QUEUED_PER_SITE = 10;
 export class PermissionQueueFullError extends Error {
   constructor(originator: string) {
     super(
-      `Too many permission requests from ${originator} are waiting for an answer. Answer the open request in bWalletX, then try again.`,
+      `Too many permission requests from ${originator} are waiting for an answer. Answer the open request in ${APP_NAME}, then try again.`,
     );
     this.name = 'PermissionQueueFullError';
   }
@@ -162,7 +243,12 @@ export class PermissionBundler<R extends BundleRequest = BundleRequest> {
       existing.items.push(request);
       return existing;
     }
-    if (existing && !existing.frozen && (existing.liveChanges ?? 0) < MAX_LIVE_CHANGES) {
+    if (
+      existing &&
+      !existing.frozen &&
+      joinsLive(existing.items, request) &&
+      (existing.liveChanges ?? 0) < MAX_LIVE_CHANGES
+    ) {
       existing.items.push({ ...request, addedLive: true });
       existing.liveChanges = (existing.liveChanges ?? 0) + 1;
       this.opts.onUpdate?.(existing);
@@ -259,11 +345,21 @@ export class PermissionBundler<R extends BundleRequest = BundleRequest> {
     id: string,
     decisions: Record<string, boolean>,
     seenHash?: string,
+    /** The requestIDs the sheet showed when the user tapped (tapSawExactly). */
+    seenIDs?: readonly string[],
   ): { granted: R[]; denied: R[]; carried?: PermissionBundle<R>; stale?: boolean } | undefined {
     const bundle = this.bundles.get(id);
     if (!bundle) return undefined;
-    // The tap was for a different set of lines than the sheet now holds: grant nothing.
-    if (seenHash !== undefined && seenHash !== sheetHash(bundle.items)) {
+    // The tap was for a different set of lines than the sheet now holds: grant nothing. Except when the only
+    // difference is lines that joined live after the tap's view was built and that it does not answer: the tap is
+    // bound to exactly what was on screen, so it decides those lines, and the late ones get their own sheet (unseen,
+    // below). A history read joining a payment's sheet mid-tap no longer cancels the payment (RB, 23 Nov 2026).
+    if (
+      seenHash !== undefined &&
+      seenHash !== sheetHash(bundle.items) &&
+      !tapSawExactly(bundle.items, decisions, seenHash, seenIDs) &&
+      !tapPredatesLiveLines(bundle.items, decisions, seenHash)
+    ) {
       this.forget(id);
       this.promote(bundle.originator);
       return { granted: [], denied: [...bundle.items], stale: true };
@@ -360,6 +456,8 @@ export interface SheetLine {
   signIn?: boolean;
   /** Joined while the sheet was open: shown as "New: …" with its own tick, never covered by Allow alone. */
   isNew?: boolean;
+  /** The only line on its sheet and a one-signature request: the SIGN ONCE card, one tap (buildSheetModel). */
+  once?: boolean;
   /** For a key used only for your own data (counterparty self): what it keeps private, e.g. "Ask b chats". */
   privateLabel?: string;
   /** Part of a first post (identity basket or post signature): what the POST card's face describes. */
@@ -369,6 +467,8 @@ export interface SheetLine {
    * originator's own challenge, so the line (and a SIGN IN card's title) reads "Sign in to <host>".
    */
   boundSignIn?: boolean;
+  /** An action label (actionLabelOf): the site sees or labels payments in your history; no key is used. */
+  historyLabel?: string;
 }
 
 export interface SheetPayment {
@@ -407,6 +507,9 @@ export const isRiskyRequest = (r: BundleRequest): boolean => {
   // your key and moves nothing; anything "encrypted for anyone" is readable from your public key
   // anyway. Flagging it red and unticked made sign-in fail with "permission denied".
   if (r.type === 'certificate' && (r.certificate?.fields ?? []).some((f) => PRIVATE_CERT_FIELDS.test(f))) return true;
+  // A one-signature request sharing a sheet with other lines: never pre-ticked, on the careful card. Alone on its
+  // sheet it gets the calm SIGN ONCE card instead (buildSheetModel).
+  if (isOneUseRequest(r)) return true;
   return false;
 };
 
@@ -423,16 +526,104 @@ export const isIdentityKeyRequest = (r: BundleRequest): boolean =>
   (r.counterparty === undefined || r.counterparty === 'self');
 
 /** Protocol names that are a sign-in (the site checks who you are), not general key use. */
-const SIGN_IN_PROTOCOL = /\b(auth|authentication|sign[- ]?in|login|log[- ]?in)\b/i;
+const SIGN_IN_PROTOCOL = SIGN_IN_NAME;
 
-/** True for a line that really is a sign-in: nothing kept, nothing shared, only "this is you". */
+/** What a protocol request asks the keys to do. 'other' when the request does not say (no usageType). */
+export type KeyOperation =
+  | 'sign'
+  | 'verify'
+  | 'encrypt'
+  | 'decrypt'
+  | 'encryptDecrypt'
+  | 'hmac'
+  | 'linkage'
+  | 'publicKey'
+  | 'generic'
+  | 'other';
+
+/**
+ * The operation a protocol request is for, from the toolbox's usageType and, when the wallet saw it, the call that
+ * raised it (encrypt and decrypt share 'encrypting'; createSignature and verifySignature share 'signing'). Unknown
+ * calls count as the stronger operation (sign, or encrypt and decrypt).
+ */
+export const keyOperation = (r: Pick<BundleRequest, 'usageType' | 'calls'>): KeyOperation => {
+  const calls = r.calls ?? [];
+  const only = (...m: string[]) => calls.length > 0 && calls.every((c) => m.includes(c));
+  switch (r.usageType) {
+    case 'signing':
+      return only('verifySignature') ? 'verify' : 'sign';
+    case 'encrypting':
+      return only('encrypt') ? 'encrypt' : only('decrypt') ? 'decrypt' : 'encryptDecrypt';
+    case 'hmac':
+      return 'hmac';
+    case 'linkageRevelation':
+      return 'linkage';
+    case 'publicKey':
+      return 'publicKey';
+    case 'generic':
+      return 'generic';
+    default:
+      return 'other';
+  }
+};
+
+/** The request's counterparty is 'anyone', in any spelling (the word or the written-out 'anyone' key). */
+const forAnyone = (r: BundleRequest) => isAnyoneCounterparty(r.counterparty);
+
+/**
+ * Keys every app shares (b-Aware, Limenelo, 13 Nov 2026): never pre-ticked. Signatures with them can be checked by
+ * anybody with your public key, so other services may accept them as you (BitPlan: level-1 'bitcoin auth', keyID = a
+ * timestamp, counterparty 'anyone'). A grant covers every use of its protocol (the store keeps no usageType), so the
+ * request's own use doesn't matter:
+ *  - level 2 with counterparty 'anyone', except our own one-tap sign-ins (sharedKeySigning.ts ONE_TAP_SIGN_INS);
+ *  - every one-signature request (sharedKeySigning.ts).
+ * Not level 1 (consent polish, 13 Nov 2026): a level-1 grant still covers every counterparty, but every level-1
+ * signature not made as 'self' asks on its own at signing time (sharedKeySigning.ts), whatever is stored. So a
+ * level-1 line is pre-ticked again like any other key use, and level-1 apps don't get "Permission denied".
+ * Not: the public identity key, the first-post signature (its own POST card), 'generic' names (action labels,
+ * certificate acquisition: no key is used). A level-0 signature reaches a sheet only as a one-signature request.
+ */
+export const isSharedKeyRequest = (r: BundleRequest): boolean => {
+  if (r.type !== 'protocol') return false;
+  if (isOneUseRequest(r)) return true;
+  if (isIdentityKeyRequest(r) || isPostSignature(r) || r.usageType === 'generic' || r.usageType === 'identityKey')
+    return false;
+  // A level-1 sign-in-shaped name (review of fc614295): never pre-ticked, the same rule as the upgrade's revocation.
+  if (protoLevel(r) === 1) return isSignInShapedName(protoName(r));
+  return protoLevel(r) === 2 && forAnyone(r) && !isOneTapSignIn(r.protocolID);
+};
+
+/** A request that answers one signature only (its sheet's Allow never stores a working grant). */
+export const isOneUseRequest = (r: Pick<BundleRequest, 'requestID'>): boolean => isOneUseRequestID(r.requestID);
+
+/** The request may sign (or does not say what it is for). */
+const maySign = (r: BundleRequest) => {
+  const op = keyOperation(r);
+  return op === 'sign' || op === 'other';
+};
+
+/**
+ * A site's own sign-in signature (signInBinding.ts): a sign-in protocol, 'anyone', and a use that is signing. A request
+ * that says it reads a key, encrypts or reveals linkage is not one, so it never reads "Sign in to <host>".
+ */
+const isSignInSignature = (r: BundleRequest) =>
+  r.type === 'protocol' && isSignInProtocol(r.protocolID) && forAnyone(r) && maySign(r);
+
+/**
+ * True for a line that really is a sign-in: nothing kept, nothing shared, only "this is you". A signature with
+ * counterparty 'anyone' (Sign in with bWalletX), the public identity key, or a sign-in protocol's own signature. Not
+ * an encrypt, decrypt, HMAC or key reveal with 'anyone' (Juann E-2, 13 Nov 2026), and never keys every app shares.
+ */
 export const isSignInRequest = (r: BundleRequest): boolean =>
   r.type === 'protocol' &&
   !r.privileged &&
-  (r.counterparty === 'anyone' ||
-    isIdentityKeyRequest(r) ||
-    (SIGN_IN_PROTOCOL.test(protoName(r)) &&
-      (r.counterparty === undefined || r.counterparty === 'self' || r.counterparty === 'anyone')));
+  !isSharedKeyRequest(r) &&
+  (isIdentityKeyRequest(r) ||
+    // Never a level-1 key: its signatures are not a sign-in to this site (they ask on their own, sharedKeySigning.ts).
+    (protoLevel(r) !== 1 &&
+      maySign(r) &&
+      (forAnyone(r) ||
+        (SIGN_IN_PROTOCOL.test(protoName(r)) && (r.counterparty === undefined || r.counterparty === 'self')))));
 
 /** Self-only keys we can name in plain words (protocol name → what the keys are used for). */
 const PRIVATE_LABELS: [RegExp, string][] = [
@@ -442,9 +633,55 @@ const PRIVATE_LABELS: [RegExp, string][] = [
   [/\b(history|private|backup|vault|encrypt)/i, 'data'],
 ];
 
+/** How the permissions manager names an action label it asks about: protocol [1, 'action label <label>']. */
+const ACTION_LABEL_PREFIX = 'action label ';
+
+/**
+ * The manager's request to list or apply an action label (toolbox ensureLabelAccess: protocol [1, 'action label
+ * <label>'], counterparty 'self', usageType 'generic'): the label, else undefined. No key is used: it lets the site
+ * read its payments with that label from the wallet's history and put the label on its own. A request under the same
+ * name for any other use (signing, encrypting…) is a key operation and keeps the key wording (streamGrants.ts).
+ */
+export const actionLabelOf = (r: BundleRequest): string | undefined => {
+  if (r.type !== 'protocol' || r.privileged || r.usageType !== 'generic' || protoLevel(r) !== 1) return undefined;
+  if (r.counterparty !== undefined && r.counterparty !== 'self') return undefined;
+  const name = protoName(r);
+  if (!name.startsWith(ACTION_LABEL_PREFIX)) return undefined;
+  return name.slice(ACTION_LABEL_PREFIX.length).trim() || undefined;
+};
+
+/**
+ * A site-chosen label as the sheet shows it (review of #558, L6): no quotes or control characters (it sits inside
+ * quotes in the headline), white space collapsed, at most LABEL_SHOWN_MAX characters.
+ */
+export const LABEL_SHOWN_MAX = 40;
+export const shownLabel = (label: string): string => {
+  const clean = [...label]
+    .map((c) => {
+      const code = c.charCodeAt(0);
+      if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return code === 0x09 || code === 0x0a ? ' ' : '';
+      return /["'`\u2018\u2019\u201c\u201d\u00ab\u00bb]/.test(c) ? '' : c;
+    })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.length > LABEL_SHOWN_MAX ? `${clean.slice(0, LABEL_SHOWN_MAX - 1)}…` : clean;
+};
+
+/**
+ * An action-label line in plain words, never "Sign and encrypt anything with your … keys" (RB, scammerscartel.com,
+ * 23 Nov 2026). Worded by what the grant covers whatever the call was (review of #558, M1): one grant on
+ * [1, 'action label <label>'] lets the site both list X and put X on payments, and labels are wallet-wide, so it also sees
+ * payments other apps labelled X.
+ */
+const labelLineText = (label: string): string =>
+  `See and add to payments labelled "${shownLabel(label)}" (from any app)`;
+
 /** "Use your wallet keys for your …" label for a key used only on your own data, or undefined. */
 export const privateLabelFor = (r: BundleRequest): string | undefined => {
   if (r.type !== 'protocol' || r.privileged || r.counterparty !== 'self' || isSignInRequest(r)) return undefined;
+  // An action label is no key (actionLabelOf): "history" in a label never makes it "your private data".
+  if (actionLabelOf(r)) return undefined;
   const name = protoName(r);
   return PRIVATE_LABELS.find(([re]) => re.test(name))?.[1];
 };
@@ -476,18 +713,74 @@ export const postPackCompanions = (
   return missing;
 };
 
+/** "Decrypt with your "docs" keys": the operation in plain words, for lines that name it. */
+const OPERATION_WORDS: Record<Exclude<KeyOperation, 'sign' | 'generic' | 'other'>, string> = {
+  verify: 'Check signatures with',
+  encrypt: 'Encrypt with',
+  decrypt: 'Decrypt with',
+  encryptDecrypt: 'Encrypt and decrypt with',
+  hmac: 'Make and check HMAC codes with',
+  linkage: 'Reveal how others can link',
+  publicKey: 'See a public key from',
+};
+
+/** "<site>" as the line says it: the host the request came from. */
+const hostOf = (r: BundleRequest) => r.originator;
+
+/**
+ * Keys every app shares (isSharedKeyRequest), in calm, plain words with the site named. A one-signature line says
+ * the risk in words: other sites could accept it as you (b-Aware, Limenelo, 13 Nov 2026). A standing line doesn't
+ * need to: its grant never covers a signature anyone can check under level 1 or a token-shaped one under level 2
+ * (each of those asks on its own, sharedKeySigning.ts).
+ */
+const sharedLineText = (r: BundleRequest): string => {
+  const name = protoName(r);
+  const site = hostOf(r);
+  if (isOneUseRequest(r))
+    return keyOperation(r) === 'hmac'
+      ? `Make one code as you for ${site} ("${name}"). The service it is for could accept it as you`
+      : `Sign once as you for ${site} ("${name}"). Other sites could accept this too`;
+  const op = keyOperation(r);
+  if (op === 'sign' || op === 'other')
+    return forAnyone(r)
+      ? `Sign as you for ${site} ("${name}"), a signature anyone can check`
+      : `Sign with your "${name}" keys for ${site}`;
+  const words = op === 'generic' ? 'Use' : OPERATION_WORDS[op];
+  return `${words} your "${name}" keys for ${site}`;
+};
+
 const lineText = (r: BundleRequest): string => {
   switch (r.type) {
     case 'protocol': {
       if (isIdentityKeyRequest(r)) return 'See your public identity (the key that names you)';
-      if (r.counterparty === 'anyone') return "Prove it's you (a signature anyone can check)";
+      const label = actionLabelOf(r);
+      if (label) return labelLineText(label);
+      if (isSharedKeyRequest(r)) return sharedLineText(r);
+      const op = keyOperation(r);
+      const name = protoName(r);
+      const named = op !== 'sign' && op !== 'generic' && op !== 'other' ? OPERATION_WORDS[op] : '';
+      // A level-1 key (keys every app shares): plain words, the site named. Its signatures to anyone but 'self' ask
+      // one at a time (sharedKeySigning.ts), so "sign with" here means as yourself.
+      if (protoLevel(r) === 1 && !isPostSignature(r) && op !== 'generic')
+        return named
+          ? `${named} your "${name}" keys for ${hostOf(r)}`
+          : `Sign with your "${name}" keys for ${hostOf(r)}`;
+      if (forAnyone(r)) {
+        // "Prove it's you" is only for a real signature (Juann E-2: a decrypt with 'anyone' said it too).
+        if (op === 'sign' || op === 'other') return "Prove it's you (a signature anyone can check)";
+        if (op === 'encrypt') return `Encrypt with your "${name}" keys, readable by anyone`;
+        if (named) return `${named} your "${name}" keys`;
+      }
       if (isPostSignature(r)) return 'Sign your posts and likes as you';
       const kept = privateLabelFor(r);
       if (kept) return `Use keys from your wallet for your ${kept}`;
-      if (protoLevel(r) === 2 && r.counterparty && r.counterparty !== 'self')
-        return `Sign and encrypt with your "${protoName(r)}" keys, shared with one named person or service`;
+      if (protoLevel(r) === 2 && r.counterparty && r.counterparty !== 'self' && !forAnyone(r))
+        return named
+          ? `${named} your "${name}" keys, shared with one named person or service`
+          : `Sign and encrypt with your "${name}" keys, shared with one named person or service`;
+      if (named) return `${named} your "${name}" keys`;
       // Not "sign in": this lets the app sign anything with keys derived from your wallet (audit C1).
-      return `Sign and encrypt anything with your "${protoName(r)}" keys`;
+      return `Sign and encrypt anything with your "${name}" keys`;
     }
     case 'basket':
       if (isPostBasket(r)) return 'Use your public profile (name and picture) on its posts';
@@ -500,6 +793,13 @@ const lineText = (r: BundleRequest): string => {
       return 'Spend from your wallet';
   }
 };
+
+/** Recipients largest first (stable), so the biggest payees always lead (0xrard #2). */
+export const sortedRecipients = <T extends { satoshis: number }>(list: T[] | undefined): T[] =>
+  (list ?? [])
+    .map((x, i) => ({ x, i }))
+    .sort((a, b) => b.x.satoshis - a.x.satoshis || a.i - b.i)
+    .map(({ x }) => x);
 
 const lineDetail = (r: BundleRequest): string => {
   const parts: string[] = [];
@@ -560,14 +860,20 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
           description: r.spending?.lineItems?.find((l) => l.description)?.description ?? r.reason,
           detail: lineDetail(r),
           ...(r.labels?.length ? { labels: [...r.labels] } : {}),
-          ...(r.recipients?.length ? { recipients: r.recipients.map((x) => ({ ...x })) } : {}),
+          // Bound (recipientsHash) even when empty: an action with no outputs pays only the network fee.
+          ...(r.recipients?.length || r.recipientsHash !== undefined
+            ? { recipients: (r.recipients ?? []).map((x) => ({ ...x })) }
+            : {}),
         };
       } else {
         // A second (or live-added) spend: shown as its own line, never pre-ticked.
         lines.push({
           requestID: r.requestID,
           text: `${r.addedLive ? 'New: pay' : 'Also pay'} ${sats.toLocaleString()} sats`,
-          detail: lineDetail(r),
+          // Its payees too, every one, largest first (0xrard: never hide where money goes).
+          detail: [lineDetail(r), ...sortedRecipients(r.recipients).map((x) => `to ${x.to}: ${x.satoshis} sats`)].join(
+            ' · ',
+          ),
           risky: true,
           checked: false,
           ...(r.addedLive ? { isNew: true } : {}),
@@ -575,10 +881,15 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       }
       continue;
     }
-    const risky = isRiskyRequest(r);
+    // A one-signature request alone on its sheet: the SIGN ONCE card. Its main button ("Sign once") answers that one
+    // signature and stores nothing, so it is the line's tick (one tap, owner rule; review of ae664e79). With other
+    // lines it is risky: unticked, on the careful card.
+    const once = isOneUseRequest(r) && !r.addedLive && bundle.items.length === 1;
+    const risky = once ? false : isRiskyRequest(r);
     // Protocol (key use) lines are not pre-ticked: the user ticks them knowingly (audit C1). The one exception is
     // "Prove it's you" (counterparty 'anyone'), which Sign in with bWalletX needs; reserved wallet protocols never
-    // reach a sheet at all (services/reservedProtocols.ts).
+    // reach a sheet at all (services/reservedProtocols.ts). Keys every app shares are never pre-ticked
+    // (isSharedKeyRequest, b-Aware 13 Nov 2026).
     // The public identity key is the other exception: Sign in with bWalletX asks for it first, and an unticked line
     // made Allow answer "denied" for it ("Permission denied." on every site since 5.2.35, 20 Oct 2026).
     // Owner, 26 Oct 2026: every line is now drawn with its tick on every sheet (BundleSheet, no "Show details"), so a
@@ -586,11 +897,22 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // in plain view. bchatx.com's Connect left "bchat documents" unticked behind Hide details, so Connect granted
     // nothing it asked for and the site's encrypt failed "Permission denied". Risky and live-joined lines (and any
     // spend) stay unticked: payments still ask first.
-    const checked = !risky && !r.addedLive;
-    const boundSignIn = r.type === 'protocol' && isSignInProtocol(r.protocolID);
+    // The wallet's own one Seal sheet (services/sealPass.ts), alone on its sheet: its Allow IS the approval of that
+    // seal, and the sheet draws no tick to untick (SealSheetBody). Its line has the shape of a key every app shares
+    // ([2,'bitsign seal'], 'anyone'), so without this ae664e79 left it unticked and every Allow answered the seal
+    // "denied" (RB's seals, 20 Nov 2026: ERR_PERMISSION_DENIED, "You cancelled in your wallet"). Only the wallet-made
+    // seal- id counts; a site's request never carries one.
+    const sealAlone = !!r.seal && isSealRequestId(r.requestID) && !r.addedLive && bundle.items.length === 1;
+    // An action label is never pre-ticked (review of #558, M1): its grant reads every payment with that label, from
+    // any app; the user ticks it knowingly. A payment beside it still pays (its own labels ride on the payment).
+    const checked = once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r));
+    // A signature under a sign-in protocol reads "Sign in to <host>" (signInBinding.ts). Only a signature: reading a
+    // key, encrypting or revealing linkage under the same name keeps its own words.
+    const boundSignIn = isSignInSignature(r);
     const text = boundSignIn ? `Sign in to ${originHost(bundle.originator)}` : lineText(r);
     lines.push({
       requestID: r.requestID,
+      ...(once ? { once: true } : {}),
       text: r.addedLive ? `New: ${text}` : text,
       ...(boundSignIn ? { boundSignIn: true } : {}),
       ...(r.addedLive ? { isNew: true } : {}),
@@ -600,6 +922,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       signIn: isSignInRequest(r),
       privateLabel: privateLabelFor(r),
       ...(isPostSignature(r) || isPostBasket(r) ? { post: true } : {}),
+      ...(actionLabelOf(r) ? { historyLabel: shownLabel(actionLabelOf(r)!) } : {}),
     });
   }
   const mode: SheetModel['mode'] = payment ? (lines.length ? 'connectAndPay' : 'pay') : 'connect';
@@ -637,7 +960,7 @@ export interface SheetView {
 }
 
 /** Card kind, as approvalKindForSheet names it (kept as a string here to avoid an import cycle). */
-type FaceKind = 'signin' | 'connect' | 'pay' | 'mint' | 'careful' | 'post' | 'private';
+type FaceKind = 'signin' | 'connect' | 'pay' | 'mint' | 'careful' | 'post' | 'private' | 'signonce';
 
 /** The lines a card's face describes without drawing them (see SheetView.summarised). Fails closed. */
 export const faceSummary = (model: Pick<SheetModel, 'lines'>, kind?: FaceKind): Set<string> => {
@@ -752,8 +1075,7 @@ export const sheetAnswer = (
 export const blockActive = (grant: { expiry: number } | null | undefined, nowMs: number = Date.now()): boolean =>
   !!grant && (grant.expiry === 0 || grant.expiry * 1000 > nowMs);
 
-export const BLOCKED_SITE_REFUSAL =
-  'You blocked this site in bWalletX. To unblock it, open Permissions in bWalletX settings and choose Revoke all for this site.';
+export const BLOCKED_SITE_REFUSAL = `You blocked this site in ${APP_NAME}. To unblock it, open Permissions in ${APP_NAME} settings and choose Revoke all for this site.`;
 
 /** Convert a dollar allowance to satoshis at a USD-per-BSV rate. 0 or no rate → 0. */
 export const allowanceSats = (usd: number, usdPerBsv: number | undefined): number => {

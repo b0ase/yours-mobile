@@ -49,11 +49,12 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
   },
   {
     // bjobsx.com (24 Oct 2026): imported LinkedIn profile sections, encrypted with these keys (counterparty self).
+    // It also signs the profile the user publishes on chain (keyID 'public profile', counterparty 'anyone').
     protocolID: [2, 'bjobsx records'],
     origins: ['bjobsx.com', 'www.bjobsx.com'],
     label: 'Your work records (bJobsX)',
     description:
-      'bJobsX wants to lock your profile records with your own keys before they go on chain. Only your 12 words can open them; nothing is made public unless you choose.',
+      'bJobsX wants to lock your profile records with your own keys before they go on chain, and to sign your public profile when you publish it. Only your 12 words can open them; nothing is made public unless you choose.',
     // bjobsx.com mint: description `bJobsX: 3 private profile records`.
     mint: { verb: 'Mint', noun: 'profile record', countFrom: /(\d+) private profile records?/i },
   },
@@ -76,6 +77,38 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
       'bCalX wants to lock your calendar records with your own keys before they go on chain. Only your 12 words can open them; nothing is made public unless you choose.',
     // bx-starter-kit mint: description `bCalX: 3 private calendar records`.
     mint: { verb: 'Mint', noun: 'calendar record', countFrom: /(\d+) private (?:calendar )?records?/i },
+  },
+  {
+    // bChatX (15 Nov 2026): the backup of the key that opens the user's encrypted DMs is encrypted with these keys
+    // (bit-sign lib/e2ee-chat-crypto.ts: keyID 'chat-key-v1', counterparty self). Unpinned, any site could ask for
+    // it and, on one Allow, read every DM. The hosts are the ones that serve the bChatX room page; a new one needs
+    // the owner's word.
+    protocolID: [2, 'bchatx chat key'],
+    origins: ['www.bchatx.com', 'bchatx.com', 'chat.bwalletx.com', 'scammerscartel.com', 'www.scammerscartel.com'],
+    label: 'Your private messages (bChatX)',
+    description:
+      'bChatX wants to keep a locked copy of the key to your private messages, so you can read them on your other devices. Only your 12 words can open it.',
+  },
+  {
+    // scammerscartel.com Battle for BSV (CTO review of scammerscartel PR 244, 25 Nov 2026): each player's stake is locked to a 2-of-3
+    // under a fresh key of this protocol (keyID = battle id), and the page signs payouts and refunds with it through
+    // hashToDirectlySign (the site is on BLIND_HASH_SITES, so no sheet shows those digests). Unpinned, any site the
+    // user gave this protocol to could sign with the same battle keys.
+    protocolID: [2, 'scammers battle'],
+    origins: ['scammerscartel.com', 'www.scammerscartel.com'],
+    label: 'Your fight keys (Scammers Cartel)',
+    description:
+      'Scammers Cartel wants keys of yours for its fights: what you put into a fight is locked to one, and you sign with it to collect or to get it back. No other site can use these keys.',
+  },
+  {
+    // scammerscartel.com player-to-player messages (CTO design, 1 Dec 2026): each conversation's key is wrapped with
+    // these keys (keyID 'thread <id>', counterparty = the other player), and the messages are encrypted under it.
+    // Unpinned, any site the user gave this protocol to could unwrap a leaked conversation key and read it.
+    protocolID: [1, 'scam city dm'],
+    origins: ['scammerscartel.com', 'www.scammerscartel.com'],
+    label: 'Your private messages (Scam City)',
+    description:
+      'Scam City wants to lock your messages with other players using your own keys. Only you and the player you write to can read them; Scam City can’t, and no other site can use these keys.',
   },
   {
     // The b*X single sign-on hub (security review, 2 Nov 2026). Its sign-in signs every b*X site in, so only the hub
@@ -105,10 +138,12 @@ export const pinnedProtocol = (protocolID: unknown): PinnedProtocol | undefined 
 /**
  * Advertised in getVersion's result so a site can check the wallet pins its protocol. Bumped whenever a protocol is
  * added: 1 = bmintx archive (bmintx.com checks >= 1), 2 = + bvideox records (bvideox.com checks >= 2),
- * 3 = + bjobsx, bdrivex, bcalx records (those sites check >= 3), 4 = + bwalletx id sign in, origin-bound sign-in on
- * every transport (id.bwalletx.com checks >= 4).
+ * 3 = + bjobsx, bdrivex, bcalx records (those sites check >= 3), 4 = + bchatx chat key, 5 = + scammers battle
+ * (scammerscartel.com's battle page checks >= 5 before a stake), 6 = + scam city dm (scammerscartel.com checks >= 6
+ * before it keeps a conversation), 7 = + bwalletx id sign in, origin-bound sign-in on every transport
+ * (id.bwalletx.com checks >= 7).
  */
-export const PINNED_PROTOCOLS_VERSION = 4;
+export const PINNED_PROTOCOLS_VERSION = 7;
 
 /** BRC-205 `base`: vendor "-" major.minor.patch, no leading zeroes, 7–30 ASCII bytes. */
 const BRC205_BASE = /^[A-Za-z0-9][A-Za-z0-9._-]*-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;

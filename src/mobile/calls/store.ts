@@ -1,5 +1,5 @@
 import { sendMnee, type OneSatContext } from '@1sat/actions';
-import { sendBsv } from '../../utils/guardedSendBsv';
+import { sendBsv, type PaymailRequest } from '../../utils/guardedSendBsv';
 import { isNative } from '../native';
 import { isPermissionDenied, type MediaKind } from '../permissions/mediaPermission';
 import { defaultHttp } from '../chat/api';
@@ -9,16 +9,17 @@ import { usdToSats } from '../money/money';
 import { PAID_CALLS_ENABLED } from '../storeBuild';
 import { CallsClient, walletCallSigner, type BlockEntry } from './api';
 import { fetchPeerBPhone, myRateCard } from './bphone';
+import { bindPayee } from './payee';
 // Type only: the class (and livekit-client, ~0.55 MB) loads when a call joins (joinMedia), not at app start.
 import type { CallMedia } from './media';
 import { verifyCaller } from './peer';
 import { isShareCancelled } from './screenShare';
 import {
   calleeShouldHangUp,
+  checkCardToken,
   decideMeterPayment,
   parsePayNotice,
   payNotice,
-  payToFor,
   recordPayment,
   type Meter,
   type PayTo,
@@ -78,6 +79,16 @@ let myLabel: string | undefined;
 let mneeKeyCount = 5;
 let payFailures = 0;
 const seenIncoming = new Set<string>();
+/** Token decimals this wallet looked up itself (dial), by token id; pay() sends nothing on any other value. */
+const checkedTokenDec = new Map<string, number>();
+
+/** The token's details from this wallet's own indexer (deploy data, cached), or null when unavailable. */
+async function lookupToken(id: string): Promise<unknown> {
+  const bsv21 = (
+    ctxRef?.services as unknown as { bsv21?: { getTokenDetails(id: string): Promise<unknown> } } | undefined
+  )?.bsv21;
+  return bsv21 ? bsv21.getTokenDetails(id).catch(() => null) : null;
+}
 
 const set = (patch: Partial<Snapshot>) => {
   snap = { ...snap, ...patch };
@@ -248,14 +259,27 @@ export async function dial(peer: Peer, opts: { video?: boolean } = {}) {
   if (!client || busy(snap.call)) return;
   if (PAID_CALLS_ENABLED) {
     const bp = await fetchPeerBPhone(f, peer.key).catch(() => null);
-    const card = bp?.profile.rate ?? null;
-    if (card) {
-      const payTo = payToFor(card, bp?.paymail ?? null);
-      if (!payTo) {
-        set({ error: `${peer.label} charges for calls but has nowhere to be paid yet` });
+    const offered = bp?.profile.rate ?? null;
+    if (offered) {
+      // A token card's decimals come from our own lookup, never from the callee (checkCardToken).
+      const checked =
+        offered.asset.kind === 'bsv21'
+          ? checkCardToken(offered, await lookupToken(offered.asset.id))
+          : { ok: true as const, card: offered };
+      if (!checked.ok) {
+        set({ error: `${peer.label}: ${checked.error}` });
         return;
       }
-      dispatch({ type: 'QUOTE', peer, card, payTo, video: !!opts.video });
+      const card = checked.card;
+      if (card.asset.kind === 'bsv21') checkedTokenDec.set(card.asset.id, card.asset.dec);
+      // The payee is bound to the key this call goes to, or the call isn't paid at all (calls/payee.ts, row 114).
+      const sameKey = bp?.key.toLowerCase() === peer.key.toLowerCase();
+      const bound = await bindPayee(card, sameKey ? (bp?.paymail ?? null) : null, peer.key);
+      if (!bound.ok) {
+        set({ error: `${peer.label} ${bound.error}` });
+        return;
+      }
+      dispatch({ type: 'QUOTE', peer, card, payTo: bound.payTo, video: !!opts.video });
       return;
     }
   }
@@ -375,12 +399,18 @@ async function meterTick(s: Extract<CallState, { phase: 'active' }>) {
 async function pay(ctx: OneSatContext, card: RateCard, payTo: PayTo, units: number): Promise<string | null> {
   const asset = card.asset;
   if (asset.kind === 'bsv') {
-    if (!('paymail' in payTo)) throw new Error('No paymail to pay');
+    if (!('paymail' in payTo) || !payTo.identityKey) throw new Error('No paymail to pay');
     const rate = cachedExchangeRate() || (await fetchExchangeRate('main').catch(() => 0));
     const sats = usdToSats(units, rate);
     if (sats === null) throw new Error('BSV price unavailable');
+    // identityKey: the paymail host's outputs must derive from the callee's own key (row 114), not the paymail's.
+    const request: PaymailRequest = {
+      paymail: payTo.paymail,
+      satoshis: Math.max(sats, MIN_PAY_SATS),
+      identityKey: payTo.identityKey,
+    };
     const res = await sendBsv.execute(ctx, {
-      requests: [{ paymail: payTo.paymail, satoshis: Math.max(sats, MIN_PAY_SATS) }],
+      requests: [request],
       requireVerified: true,
     } as Parameters<typeof sendBsv.execute>[1]);
     if (res.error || !res.txid) throw new Error(String(res.error ?? 'send failed'));
@@ -395,6 +425,7 @@ async function pay(ctx: OneSatContext, card: RateCard, payTo: PayTo, units: numb
     if (res.error) throw new Error(res.error);
     return res.txid ?? null;
   }
+  if (checkedTokenDec.get(asset.id) !== asset.dec) throw new Error(`${asset.sym}'s details were not checked`);
   const raw = BigInt(Math.round(units * 10 ** asset.dec));
   const res = await guardedSendBsv21.execute(ctx, {
     tokenId: asset.id,

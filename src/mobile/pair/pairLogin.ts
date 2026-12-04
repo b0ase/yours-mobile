@@ -8,8 +8,9 @@
  * - The login signature ALWAYS shows one sheet, "Sign in to <host> as $handle?", and is never remembered. It is
  *   recognised by its content, not by a label the site chose: protocol [2, 'bwallet sign in'], counterparty 'anyone',
  *   and data that is exactly bit-sign's challenge text (bit-sign src/lib/bwallet-login.ts bwalletLoginMessage) for
- *   THIS pairing's verified origin, with keyID = its nonce and an expiry in the next few minutes. The SSO hub's
- *   [2, 'bwalletx id sign in'] is taken only from a pairing whose origin is the hub. The check is the one every
+ *   THIS pairing's origin, with keyID = its nonce and an expiry in the next few minutes. The SSO hub's
+ *   [2, 'bwalletx id sign in'] is taken only from a pairing whose origin is the hub AND proven; the origin of every
+ *   pairing today is only claimed (proven: false), so the hub cannot be signed in to over the relay. The check is the one every
  *   transport shares (services/signInBinding.ts).
  * - getPublicKey({ identityKey: true }) is answered for a pairing the user already Connected, with no sheet: Connect is
  *   the consent to share who you are with that site.
@@ -21,10 +22,19 @@
  * originator, so the signature is the same one the site would have got through the permission manager, and no grant
  * is written that could make the next sign-in silent.
  */
-import { BSM, Utils } from '@bsv/sdk';
+import { BSM, PublicKey, Utils } from '@bsv/sdk';
 import { MESSAGE_SIGNING_PROTOCOL } from '@1sat/types';
 import { USER_DENIED_CODE, USER_DENIED_MESSAGE } from '../../services/userDenied';
-import { isSignInCall, parseSignInRequest } from '../../services/signInBinding';
+import { APP_NAME } from '../storeBuild';
+import {
+  hubOrigins,
+  isSignInCall,
+  LOGIN_PROTOCOL_NAME,
+  loginMessage,
+  parseLoginRequest,
+  parseSignInRequest,
+  type LoginRequest,
+} from '../../services/signInBinding';
 
 // The validator is shared by every transport (services/signInBinding.ts); re-exported for existing callers.
 export {
@@ -51,6 +61,13 @@ const bytes = (v: unknown): number[] | null =>
  * [2, 'bwalletx id sign in'], in any case or spacing (the SDK derives the same key for ' Bwallet Sign In ').
  */
 export const isLoginProtocolCall = (action: string, params: unknown) => isSignInCall(action, params);
+
+/**
+ * A pairing's origin is only what the relay read from a header that any non-browser client can set (audit H1). The
+ * sign-on hub's signature signs every b*X site in, so a claim is not enough for it: an unproven pairing that says it is
+ * the hub gets no sign-in at all, under either sign-in protocol (security review of PR #512, 4 Dec 2026).
+ */
+export const PAIRED_HUB_REFUSAL = `${APP_NAME} can't sign you in to id.bwalletx.com over a paired link: it can't confirm which site is asking. Use the ${APP_NAME} extension.`;
 
 /** getPublicKey({ identityKey: true }) and nothing that changes what is returned. */
 export const isIdentityKeyCall = (action: string, params: unknown) => {
@@ -181,7 +198,7 @@ export type PairLoginDeps = {
 };
 export type PairLoginReply = { result: unknown } | { error: { code: string; message: string } };
 
-const LOCKED = { error: { code: 'LOCKED', message: 'bWalletX is locked. Unlock it on your phone.' } };
+const LOCKED = { error: { code: 'LOCKED', message: `${APP_NAME} is locked. Unlock it on your phone.` } };
 
 /**
  * A paired, Connected site's call, if it is part of a sign-in (see the top of this file); null for every other call,
@@ -200,6 +217,8 @@ export async function handlePairLoginCall(
     // protocol only for a pairing whose origin is the hub.
     const req = parseSignInRequest(params, sessionOrigin, now);
     if (typeof req === 'string') return { error: { code: 'REJECTED', message: req } };
+    if (!deps.proven && hubOrigins().includes(req.origin))
+      return { error: { code: 'REJECTED', message: PAIRED_HUB_REFUSAL } };
     if (!deps.wallet) return LOCKED;
     const raw = deps.handle().trim();
     const handle = raw ? (raw.startsWith('$') ? raw : `$${raw}`) : '';
@@ -240,4 +259,76 @@ export async function handlePairLoginCall(
     };
   }
   return null;
+}
+
+/* ---------- sign-in folded into Connect (same phone, @bwalletx/connect 0.9.0; P0 22 Nov 2026) ---------- */
+
+/**
+ * The sign-in a pairing link asks for with Connect (`ln` nonce, `lx` expiry), as the same createSignature params the
+ * site would otherwise send after pairing. Checked exactly like that request (parseLoginRequest): the text is rebuilt
+ * here for the relay-verified origin, so the link chooses nothing but the nonce and a near expiry. null when the link
+ * asks for none, or for one that can't be signed (expired, too far ahead, malformed).
+ */
+export const foldedLoginRequest = (
+  ln: string | undefined,
+  lx: string | undefined,
+  sessionOrigin: string,
+  now = Date.now(),
+): LoginRequest | null => {
+  if (!ln || !lx) return null;
+  let origin: string;
+  try {
+    origin = new URL(sessionOrigin).origin;
+  } catch {
+    return null;
+  }
+  const params = {
+    protocolID: [2, LOGIN_PROTOCOL_NAME],
+    keyID: ln,
+    counterparty: 'anyone',
+    data: Utils.toArray(loginMessage(origin, ln, lx), 'utf8'),
+  };
+  const req = parseLoginRequest(params, sessionOrigin, now);
+  return typeof req === 'string' ? null : req;
+};
+
+/**
+ * Sign a folded sign-in. The user approved it on the Connect card itself ("Connect and sign in to <host>"), which
+ * names the host and the account just like the separate sign-in sheet, so there is no second sheet. Not remembered as
+ * a grant, and it arms no follow-up: a chat-key proof the site asks for next gets its own sheet.
+ */
+export async function signFoldedLogin(
+  channel: string,
+  req: LoginRequest,
+  wallet: WalletLike | undefined,
+  now = Date.now(),
+  /** The card's account (identity address). The signing wallet's identity key must be that account's (review 4, L6). */
+  expectAccount?: string,
+): Promise<{ k: string; sig: string } | 'wrong-account' | null> {
+  if (!wallet) return null; // locked: plain Connect; the site then asks the usual way
+  // Review 22 Nov 2026: never sign a challenge that expired while the card was up.
+  const m = /\nExpires: (\S+)$/.exec(req.message);
+  if (!m || !(Date.parse(m[1]) > now)) return null;
+  const { publicKey } = await wallet.getPublicKey({ identityKey: true } as never);
+  if (expectAccount !== undefined) {
+    let address = '';
+    try {
+      address = PublicKey.fromString(publicKey).toAddress();
+    } catch {
+      address = '';
+    }
+    if (address !== expectAccount) return 'wrong-account';
+  }
+  const [{ signature }] = await Promise.all([
+    wallet.createSignature({
+      protocolID: [2, LOGIN_PROTOCOL_NAME],
+      keyID: req.nonce,
+      counterparty: 'anyone',
+      data: Utils.toArray(req.message, 'utf8'),
+    } as never),
+  ]);
+  // Review 3 (22 Nov 2026): a one-tap sign-in never arms the silent chat-key (BSM) follow-up (it would be answered
+  // over the relay with no sheet). If the site asks for it, it gets the usual sheet.
+  void channel;
+  return { k: publicKey, sig: Utils.toHex(signature) };
 }

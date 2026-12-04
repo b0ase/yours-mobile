@@ -4,6 +4,7 @@
  * Copy rule: no profit / price-goes-up wording. "Early seats", "be early in rooms you care about".
  */
 import { useEffect, useMemo, useState } from 'react';
+import { HOLDERS_ROOM_LABEL } from '../chat/roomClass';
 import { MessageCircle, ShieldCheck } from 'lucide-react';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { asMenuItem } from '../tabs/tabs';
@@ -165,7 +166,7 @@ export const TokenFacts = ({
       )}
 
       <div className="flex items-center justify-between text-xs">
-        <span style={{ color: MUTED }}>Room: hold 1 ${sym} to enter</span>
+        <span style={{ color: MUTED }}>Holders room: hold 1 ${sym} to enter</span>
         {h !== null && h > 0n ? (
           <button
             type="button"
@@ -173,7 +174,7 @@ export const TokenFacts = ({
             className="flex items-center gap-1 rounded-lg px-2.5 py-1 font-bold border-0 cursor-pointer"
             style={{ background: GOLD, color: 'var(--bw-on-accent, #010101)' }}
           >
-            <MessageCircle size={13} /> Open room
+            <MessageCircle size={13} /> {HOLDERS_ROOM_LABEL}
           </button>
         ) : (
           <span style={{ color: MUTED }}>Buy some to join</span>

@@ -13,7 +13,9 @@
  *   [2, 'bwallet sign in'], or the SSO hub's line for [2, 'bwalletx id sign in'];
  * - anything else is refused before any sheet;
  * - [2, 'bwalletx id sign in'] belongs to the hub alone: any protocol method from another origin is refused;
- * - grants for sign-in protocols are never stored, so every sign-in shows its sheet ("never remembered").
+ * - grants for the hub protocol are never stored, so every hub sign-in shows its sheet ("never remembered"): that one
+ *   signature opens every b*X site. [2, 'bwallet sign in'] keeps its one tap (sharedKeySigning.ts ONE_TAP_SIGN_INS,
+ *   13 Nov 2026): the site is asked once, and a remembered grant can only ever sign that site's own challenge.
  *
  * Pure and dependency-free (no @bsv/sdk) so background.ts, the dApp browser, the pairing path and the permission
  * manager guard all share the one validator.
@@ -74,6 +76,16 @@ export const signInKind = (protocolID: unknown): SignInKind | null => {
 };
 
 export const isSignInProtocol = (protocolID: unknown): boolean => signInKind(protocolID) !== null;
+
+/**
+ * A sign-in no stored grant may ever answer, because its signature signs every b*X site in: the hub protocol, and any
+ * sign-in protocol asked by the hub itself (it may use [2, 'bwallet sign in'] while it moves over).
+ */
+export const isAlwaysAskSignIn = (protocolID: unknown, originator?: string, dev?: boolean): boolean => {
+  const kind = signInKind(protocolID);
+  if (!kind) return false;
+  return kind === 'hub' || originsForOriginator(originator).some((o) => hubOrigins(dev).includes(o));
+};
 
 /** A createSignature that names a sign-in protocol at all (valid or not). */
 export const isSignInCall = (method: string, args: unknown): boolean =>
@@ -303,8 +315,8 @@ type GrantStore = {
 };
 
 /**
- * Remove every stored grant an outside originator holds for a sign-in protocol (upgrade migration, and before each
- * sign-in check so nothing stored can make a sign-in silent). Returns how many were removed.
+ * Remove every stored grant an outside originator holds for the hub protocol (upgrade migration, and before each hub
+ * check so nothing stored can make a hub sign-in silent). Returns how many were removed.
  */
 export const revokeSignInGrants = async (store: GrantStore, adminOriginator: string) => {
   const grants = await store.listGrants({ type: 'protocol' });
@@ -312,7 +324,7 @@ export const revokeSignInGrants = async (store: GrantStore, adminOriginator: str
   for (const g of grants) {
     const k = g.key;
     if (k.type !== 'protocol' || k.originator === adminOriginator) continue;
-    if (!isSignInProtocol([k.protocolLevel, k.protocolName])) continue;
+    if (!isAlwaysAskSignIn([k.protocolLevel, k.protocolName], k.originator)) continue;
     await store.deleteGrant(k as never);
     removed++;
   }
@@ -337,10 +349,10 @@ export const SIGN_IN_PENDING_REFUSAL =
  * Wrap the permissions manager (initWallet.ts) so that, whatever path reached it:
  * - createSignature under a sign-in protocol from an outside originator must be bound to that originator's origin;
  * - the hub protocol is refused for any other originator, on every protocol method and before any sheet;
- * - a sign-in grant is never stored: the approval covers the call in flight only (no "don't ask again", no grant that
+ * - a hub grant is never stored: the approval covers the call in flight only (no "don't ask again", no grant that
  *   makes the next sign-in silent), and grouped (manifest) and counterparty grants drop sign-in protocols;
- * - no stored grant, cached grant, recent-grant cover or on-chain permission token ever answers a sign-in protocol:
- *   every call asks on its own sheet, never coalesced with another call, and a second sign-in from the same site
+ * - no stored grant, cached grant, recent-grant cover or on-chain permission token ever answers the hub protocol:
+ *   every call asks on its own sheet, never coalesced with another call, and a second hub call from the same site
  *   while one is waiting is refused (one sheet per signature).
  */
 export function guardSignInProtocols<T extends object>(
@@ -409,12 +421,9 @@ export function guardSignInProtocols<T extends object>(
   const ensure = m.ensureProtocolPermission;
   if (typeof ensure === 'function') {
     m.ensureProtocolPermission = async (args: EnsureArgs) => {
-      const kind = signInKind(args?.protocolID);
-      if (kind && isOutside(args?.originator)) {
-        if (kind === 'hub') {
-          const ok = originsForOriginator(args.originator).some((o) => hubOrigins(opts.dev).includes(o));
-          if (!ok) throw new Error(HUB_PROTOCOL_REFUSAL);
-        }
+      if (isAlwaysAskSignIn(args?.protocolID, args?.originator, opts.dev) && isOutside(args?.originator)) {
+        const ok = originsForOriginator(args.originator).some((o) => hubOrigins(opts.dev).includes(o));
+        if (!ok) throw new Error(HUB_PROTOCOL_REFUSAL);
         // Old stored grants are removed too, so no other path can ever find one.
         await forget();
         if (args.seekPermission === false) throw new Error(`${SIGN_IN_REFUSAL}: a sign-in always asks`);
@@ -430,7 +439,11 @@ export function guardSignInProtocols<T extends object>(
     m.grantPermission = async (params: { requestID?: string; ephemeral?: boolean; expiry?: number }) => {
       const pending = m.pendingSingle as Map<string, { type?: string; originator?: string; protocolID?: unknown }>;
       const req = pending instanceof Map && params?.requestID ? pending.get(params.requestID) : undefined;
-      if (req?.type === 'protocol' && isSignInProtocol(req.protocolID) && isOutside(req.originator)) {
+      if (
+        req?.type === 'protocol' &&
+        isAlwaysAskSignIn(req.protocolID, req.originator, opts.dev) &&
+        isOutside(req.originator)
+      ) {
         // LocalWalletPermissionsManager writes the grant only for a request it still holds: drop it, so the approval
         // resolves the call in flight (super.grantPermission ephemeral) and nothing is stored.
         pending.delete(params.requestID!);
@@ -450,7 +463,7 @@ export function guardSignInProtocols<T extends object>(
           ...params,
           granted: {
             ...params.granted,
-            protocolPermissions: params.granted.protocolPermissions.filter((p) => !isSignInProtocol(p.protocolID)),
+            protocolPermissions: params.granted.protocolPermissions.filter((p) => !isAlwaysAskSignIn(p.protocolID)),
           },
         };
       return (grouped as Fn).call(manager, params);
@@ -468,7 +481,7 @@ export function guardSignInProtocols<T extends object>(
           granted: {
             ...params.granted,
             protocols: params.granted.protocols.filter(
-              (p) => !isSignInProtocol(p.protocolID ?? [2, String(p.protocolName ?? '')]),
+              (p) => !isAlwaysAskSignIn(p.protocolID ?? [2, String(p.protocolName ?? '')]),
             ),
           },
         };

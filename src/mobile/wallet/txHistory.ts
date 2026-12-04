@@ -35,6 +35,25 @@ export type LocalInfo = {
    * tx it funded this is the only place the amount shows up.
    */
   satoshis?: number;
+  /** The wallet's status for it ('nosend' = signed, never sent: not on chain, so never a History row). */
+  status?: string;
+};
+
+/**
+ * Payments the wallet signed but never sent ('nosend'): they hold part of the wallet balance, yet the chain has no
+ * copy, so History (built from the chain) can't list them and its closing balance is higher than the wallet's by
+ * their amount (owner, 10 Nov 2026: two unsent Store payments kept "History may be incomplete" up through every
+ * Refresh). Pure.
+ */
+export const unsentHeld = (local: Map<string, LocalInfo>): { count: number; sats: number } => {
+  let count = 0;
+  let sats = 0;
+  for (const i of local.values())
+    if (i.status === 'nosend' && typeof i.satoshis === 'number' && i.satoshis < 0) {
+      count++;
+      sats += -i.satoshis;
+    }
+  return { count, sats };
 };
 
 export type HistoryRow = {
@@ -106,7 +125,7 @@ export const labelFor = (direction: Direction, local: LocalInfo | undefined, tx?
     [/listing|\bbuy\b|purchase|\bsale\b/, 'market'],
     [/ordinal|inscri|\bnft\b|1sat ord/, 'NFT'],
     [/bsv-?21|bsv-?20|token/, 'token transfer'],
-    [/paymail/, direction === 'in' ? 'receive' : 'send'],
+    [/paymail/, direction === 'in' ? 'receive' : direction === 'self' ? 'self' : 'send'],
   ];
   for (const [re, l] of rules) if (re.test(text)) return l;
   if (tx) {
@@ -179,15 +198,16 @@ export const classify = (
     }
     const net = local.satoshis;
     const walletFee = net < 0 && known ? Math.max(0, Math.min(-net, inSum - totalOut)) : 0;
-    direction = net >= 0 ? 'in' : 'out';
     amountSats = net + walletFee;
+    // Only the fee left the wallet: a payment to its own paymail (utils/actionNet.ts, P0 11 Nov 2026).
+    direction = net >= 0 ? 'in' : amountSats === 0 ? 'self' : 'out';
     return {
       txid: tx.txid,
       time: tx.time ? tx.time * 1000 : now,
       direction,
       amountSats,
       feeSats: walletFee,
-      counterparty: net < 0 ? counterparty : '',
+      counterparty: direction === 'out' ? counterparty : '',
       label: labelFor(direction, local, tx),
       note: local.description ?? '',
       blockHeight: tx.blockHeight,

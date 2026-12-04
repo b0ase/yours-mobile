@@ -7,6 +7,12 @@ import { MAX_PRIVATE_BYTES, mintPrivateMedia, privateMediaBytes } from '../priva
 import { mediaKindFor, mintIsPrivate } from '../private/records';
 import { PrivacyChoice } from '../private/PrivacyChoice';
 import {
+  locationVerdict,
+  privateMintLocationNote,
+  publicMintBlockedMessage,
+  type LocationVerdict,
+} from '../private/location';
+import {
   AppWindow,
   BookOpen,
   Bot,
@@ -33,7 +39,14 @@ import { setAgentDraft } from '../agent/handoff';
 import { openAgentCreate } from '../agents/agentCreate';
 import { BottomMenuContext } from '../../contexts/BottomMenuContext';
 import { routeFor } from '../tabs/tabs';
-import { GREETING_CARDS_ENABLED, isBWalletX, STORE_BUILD } from '../storeBuild';
+import {
+  DOMAIN_MINT_ENABLED,
+  FUNGIBLE_MINT_ENABLED,
+  GREETING_CARDS_ENABLED,
+  isBWalletX,
+  MARKET_ENABLED,
+  STORE_BUILD,
+} from '../storeBuild';
 import { SendConfirmation } from '../../components/SendConfirmation';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
@@ -149,7 +162,7 @@ export const MintButton = ({ exchangeRate = 0 }: { exchangeRate?: number }) => {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="order-3 flex flex-1 items-center justify-center gap-2 py-3 font-semibold text-sm outline-none cursor-pointer bw-pill bw-pill-gold"
+        className="bw-act-mint order-3 flex flex-1 items-center justify-center gap-2 py-3 font-semibold text-sm outline-none cursor-pointer bw-pill bw-pill-gold"
       >
         <Sparkles size={16} strokeWidth={2.5} />
         Mint
@@ -238,6 +251,24 @@ export const MintSheet = ({
   const [cardTo, setCardTo] = useState<string | null>(null);
 
   useEffect(() => () => void (picked && URL.revokeObjectURL(picked.url)), [picked]);
+
+  // Location metadata in the picked file (P0, CEO ruling 5 Nov 2026): a public mint is refused, a private one gets a
+  // note. null = not checked yet (or no file).
+  const [location, setLocation] = useState<LocationVerdict | null>(null);
+  useEffect(() => {
+    setLocation(null);
+    if (!picked) return;
+    // Photos, videos and audio carry location metadata; documents, pages and 3D models are not checked.
+    if (!/^(image|video|audio)\//i.test(picked.type)) return setLocation('none');
+    let live = true;
+    picked.file
+      .arrayBuffer()
+      .then((buf) => live && setLocation(locationVerdict(new Uint8Array(buf), picked.type)))
+      .catch(() => live && setLocation('unknown'));
+    return () => {
+      live = false;
+    };
+  }, [picked]);
 
   // The wallet's own collections (parents it holds), for "Add to existing collection".
   useEffect(() => {
@@ -426,6 +457,10 @@ export const MintSheet = ({
     if (!size.ok) return setFormError(size.message);
     if (!isPrivate && collKind === 'existing' && collection.kind !== 'existing')
       return setFormError('Choose a collection.');
+    if (!(isPrivate && privKind)) {
+      if (location === null) return setFormError('Checking this file for location data… try again in a moment.');
+      if (location !== 'none') return setFormError(publicMintBlockedMessage(picked.type, location));
+    }
     const err = isPrivate
       ? validateForm({ title, description, collection: { kind: 'none' } })
       : (validateForm({ title, description, collection }) ??
@@ -440,6 +475,11 @@ export const MintSheet = ({
     if (blockedText({ title, description, collection })) {
       setConfirming(false);
       return setFormError(BLOCKED_MESSAGE);
+    }
+    // A public mint never publishes location metadata (re-checked here: the file may have changed since review).
+    if (!(isPrivate && privKind) && location !== 'none') {
+      setConfirming(false);
+      return setFormError(publicMintBlockedMessage(picked.type, location ?? 'unknown'));
     }
     setBusy(true);
     try {
@@ -533,11 +573,11 @@ export const MintSheet = ({
           >
             {step === 'choose'
               ? chooserTitle(view)
-              : step === 'ticket'
+              : FUNGIBLE_MINT_ENABLED && step === 'ticket'
                 ? 'Mint tickets'
-                : step === 'token'
+                : FUNGIBLE_MINT_ENABLED && step === 'token'
                   ? 'Mint a token'
-                  : step === 'domain'
+                  : DOMAIN_MINT_ENABLED && step === 'domain'
                     ? 'Tokenise a domain'
                     : step === 'card'
                       ? 'Greeting card'
@@ -587,15 +627,15 @@ export const MintSheet = ({
               </Suspense>
             )}
 
-            {step === 'ticket' && CHOICES.has('ticket') && (
+            {FUNGIBLE_MINT_ENABLED && step === 'ticket' && CHOICES.has('ticket') && (
               <TicketMint exchangeRate={exchangeRate} onBack={() => setStep('choose')} onClose={onClose} />
             )}
 
-            {step === 'token' && CHOICES.has('token') && (
+            {FUNGIBLE_MINT_ENABLED && step === 'token' && CHOICES.has('token') && (
               <TokenMint exchangeRate={exchangeRate} onBack={() => setStep('choose')} onClose={onClose} />
             )}
 
-            {step === 'domain' && CHOICES.has('token') && (
+            {DOMAIN_MINT_ENABLED && step === 'domain' && CHOICES.has('token') && (
               <DomainMint
                 exchangeRate={exchangeRate}
                 onBack={() => setStep('choose')}
@@ -663,6 +703,13 @@ export const MintSheet = ({
                     ? 'Only you can see it: it is encrypted on this device before it goes on chain. You can reveal it later.'
                     : "Public: anyone can see it on chain, for good. Don't mint anything you don't own or that's illegal."}
                 </p>
+                {picked && location && location !== 'none' && (
+                  <p className="text-xs m-0" role="status" style={{ color: '#FFB020' }}>
+                    {isPrivate && privKind
+                      ? privateMintLocationNote(picked.type, location)
+                      : publicMintBlockedMessage(picked.type, location)}
+                  </p>
+                )}
                 {picked && (
                   <div className="rounded-xl overflow-hidden border" style={{ borderColor: BORDER }}>
                     {kind === 'image' && (
@@ -837,7 +884,8 @@ export const MintSheet = ({
                         onChange={(e) => setEditions(e.target.value.replace(/\D/g, ''))}
                       />
                     </label>
-                    {kindSel === 'music' && (
+                    {/* A sale price is bWalletX only: a store build mints with no price (S8). */}
+                    {MARKET_ENABLED && kindSel === 'music' && (
                       <input
                         className={input}
                         style={{ ...inputStyle, maxWidth: 170 }}
@@ -1101,30 +1149,40 @@ const MINT_TILES: MintTile[] = [
     when: () => true,
     media: { accept: 'text/html', label: 'an HTML page' },
   },
-  {
-    id: 'tickets',
-    icon: <Ticket size={18} />,
-    title: 'Tickets & passes',
-    sub: 'Entry to your chatroom, event or site',
-    when: () => CHOICES.has('ticket'),
-    step: 'ticket',
-  },
-  {
-    id: 'coin',
-    icon: <Coins size={18} />,
-    title: 'A token or memecoin',
-    sub: 'Your own token, fixed supply',
-    when: () => CHOICES.has('token'),
-    step: 'token',
-  },
-  {
-    id: 'domain',
-    icon: <LinkIcon size={18} />,
-    title: 'A domain',
-    sub: 'Prove you own it, then tokenise it',
-    when: () => CHOICES.has('token'),
-    step: 'domain',
-  },
+  // Fungible tokens (tickets, coins) are bWalletX only (FUNGIBLE_MINT_ENABLED; S8): not in a store build, not even as text.
+  ...(FUNGIBLE_MINT_ENABLED
+    ? [
+        {
+          id: 'tickets',
+          icon: <Ticket size={18} />,
+          title: 'Tickets & passes',
+          sub: 'Entry to your chatroom, event or site',
+          when: () => CHOICES.has('ticket'),
+          step: 'ticket' as const,
+        },
+        {
+          id: 'coin',
+          icon: <Coins size={18} />,
+          title: 'A token or memecoin',
+          sub: 'Your own token, fixed supply',
+          when: () => CHOICES.has('token'),
+          step: 'token' as const,
+        },
+      ]
+    : []),
+  // bWalletX only (DOMAIN_MINT_ENABLED): not in a store build, not even as text.
+  ...(DOMAIN_MINT_ENABLED
+    ? [
+        {
+          id: 'domain',
+          icon: <LinkIcon size={18} />,
+          title: 'A domain',
+          sub: 'Prove you own it, then tokenise it',
+          when: () => CHOICES.has('token'),
+          step: 'domain' as const,
+        },
+      ]
+    : []),
   {
     id: 'contract',
     icon: <FileSignature size={18} />,

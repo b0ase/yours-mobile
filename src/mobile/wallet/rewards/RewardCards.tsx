@@ -1,10 +1,9 @@
-import { ONESAT_MAINNET_CONTENT_URL } from '@1sat/actions';
 import { Gamepad2, Send, ShoppingCart, Tag, Trophy } from 'lucide-react';
-import { isUri } from '../../../utils/uri';
+import { tokenIconUrl } from '../../tokens/officialTokens';
 import { earnLabel, formatAmount, unlockLine, type Reward } from './rewards';
+import { MARKET_ENABLED } from '../../storeBuild';
 
 const GOLD = 'var(--bw-accent-hi)';
-const iconUrl = (icon: string | null) => (!icon ? null : isUri(icon) ? icon : `${ONESAT_MAINNET_CONTENT_URL}/${icon}`);
 
 export type RewardCardsProps = {
   rewards: readonly Reward[];
@@ -36,7 +35,7 @@ export const RewardCards = ({ rewards, showUnlock, showEarn, onSend, onEarn, onB
       </h2>
       <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 260px), 1fr))' }}>
         {rewards.map((r) => {
-          const src = iconUrl(r.icon);
+          const src = tokenIconUrl(r.id, r.symbol, r.icon);
           const unlock = showUnlock ? unlockLine(r) : null;
           return (
             <article
@@ -46,13 +45,7 @@ export const RewardCards = ({ rewards, showUnlock, showEarn, onSend, onEarn, onB
               style={{ background: 'var(--bw-surface)', border: '1px solid #3a2f0c' }}
             >
               <div className="flex items-center gap-3 min-w-0">
-                {src ? (
-                  <img src={src} alt="" className="w-12 h-12 rounded-full object-cover flex-shrink-0" />
-                ) : (
-                  <div className="w-12 h-12 rounded-full flex items-center justify-center flex-shrink-0 bg-[#2b2f36]">
-                    <Trophy size={22} color={GOLD} />
-                  </div>
-                )}
+                <img src={src} alt="" className="w-12 h-12 rounded-full object-cover flex-shrink-0" />
                 <div className="min-w-0">
                   <div className="text-2xl font-bold text-white break-words">{formatAmount(r.amountRaw, r.dec)}</div>
                   <div className="text-base font-semibold break-words" style={{ color: GOLD }}>
@@ -63,7 +56,9 @@ export const RewardCards = ({ rewards, showUnlock, showEarn, onSend, onEarn, onB
               {unlock && <p className="text-base text-white m-0">{unlock}</p>}
               <p className="text-sm text-[#98A2B3] m-0">
                 Earned by playing.{' '}
-                {onBuy || onSell ? 'Send it, sell it, or buy more from players.' : 'You can send it to a friend.'}
+                {MARKET_ENABLED && (onBuy || onSell)
+                  ? 'Send it, sell it, or buy more from players.'
+                  : 'You can send it to a friend.'}
               </p>
               <div className="flex flex-wrap gap-2">
                 {showEarn && r.earnUrl && (
@@ -85,15 +80,15 @@ export const RewardCards = ({ rewards, showUnlock, showEarn, onSend, onEarn, onB
                 >
                   <Send size={16} /> Send
                 </button>
-                {onBuy && (
+                {MARKET_ENABLED && onBuy && (
                   <button
                     type="button"
-                    aria-label={`Buy ${r.symbol} from players`}
+                    aria-label={MARKET_ENABLED ? `Buy ${r.symbol} from players` : undefined}
                     onClick={() => onBuy(r)}
                     className={SECONDARY}
                     style={{ background: 'var(--bw-surface)', borderColor: '#3a2f0c', color: GOLD }}
                   >
-                    <ShoppingCart size={16} /> Buy from players
+                    <ShoppingCart size={16} /> {MARKET_ENABLED ? 'Buy from players' : ''}
                   </button>
                 )}
                 {onSell && BigInt(r.amountRaw || '0') > 0n && (

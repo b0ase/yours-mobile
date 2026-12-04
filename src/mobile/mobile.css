@@ -449,6 +449,7 @@ body,
   color: #ffd24d;
   background: #0b0b0c;
 }
+/* Scan's gold ink vanished on the yellow card: black ring and text, as the rest of this card's ink. */
 .bw-wcard.is-yellow .bw-wcard-retry {
   color: #0b0b0c;
   background: rgba(0, 0, 0, 0.08);
@@ -655,6 +656,14 @@ body,
   font-size: 11px;
   color: var(--bw-wcard-muted, #8e8e89);
 }
+/* Money received and counted, not yet in a block (services/receiveWatch.ts): "$1.00 pending", in the card's own ink. */
+.bw-wcard-pending {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bw-wcard-muted, #8e8e89);
+}
 /* A manual refresh found nothing new: the sats line briefly reads "Up to date" in the card's own ink. */
 .bw-wcard-face .bw-wcard-sync.is-uptodate {
   color: inherit !important;
@@ -833,7 +842,10 @@ body,
   background: linear-gradient(135deg, var(--bw-accent-hi), var(--bw-accent-lo));
   border: 0;
   border-radius: 999px;
-  padding: 5px 10px;
+  /* The same height as Scan beside it (.bw-wcard-scan > span); the margin keeps the header row's height. */
+  height: 34px;
+  margin-block: -3px;
+  padding: 0 12px;
   cursor: pointer;
 }
 .bw-wcard-since {
@@ -945,6 +957,25 @@ body,
   line-height: 0;
 }
 
+/* Native seal page (src/mobile/chat/NativeSealPage.tsx): nothing may interrupt drawing. No selection, no long-press
+   callout, no magnifier anywhere on the signing page (owner's iPhone, 3 Nov 2026). Text fields stay selectable. */
+.bw-seal-noselect,
+.bw-seal-noselect * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.bw-seal-noselect input,
+.bw-seal-noselect textarea,
+.bw-seal-noselect [contenteditable='true'] {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+.bw-seal-pad canvas {
+  touch-action: none;
+}
+
 /* Signature pad (src/mobile/signature) */
 .bw-sigpad {
   position: fixed;
@@ -955,6 +986,9 @@ body,
   justify-content: center;
   padding: 16px;
   background: rgba(0, 0, 0, 0.78);
+  /* Fixed while drawing: no scroll, rubber-band bounce or pinch-zoom (SignaturePad.tsx also stops touchmove). */
+  touch-action: none;
+  overscroll-behavior: none;
 }
 .bw-sigpad-sheet {
   width: min(100%, 760px);
@@ -1025,6 +1059,162 @@ body,
 }
 .bw-sigpad.is-rotated .bw-sigpad-box {
   max-height: none;
+}
+/* Document signing (SignaturePad sideways): lengthwise on a landscape phone, fixed, the strip on the left and the
+   buttons in a column on the right. A portrait phone shows only the turn prompt (.bw-sigpad-turn). */
+.bw-sigpad.is-sideways {
+  /* Full screen and opaque: nothing of the page behind shows, in either orientation. */
+  background: var(--bw-bg, #0b0b0d);
+  padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+    max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+}
+.bw-sigpad.is-sideways .bw-sigpad-sheet {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 980px;
+  max-height: 100%;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 12px;
+  padding: 12px;
+}
+.bw-sigpad-main {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+.bw-sigpad.is-sideways .bw-sigpad-box {
+  /* The strip keeps its 4:1 shape inside whatever height a landscape phone leaves. */
+  width: min(100%, calc((100dvh - 150px) * 4));
+  max-height: none;
+  align-self: center;
+}
+.bw-sigpad.is-sideways .bw-sigpad-side {
+  display: flex;
+  width: 128px;
+  flex: none;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+.bw-sigpad-side button {
+  min-height: 40px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--bw-text, #f2f2f0);
+  background: rgb(var(--bw-text-rgb, 255 255 255) / 0.08);
+  border: 1px solid rgb(var(--bw-text-rgb, 255 255 255) / 0.16);
+  border-radius: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.bw-sigpad-side button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.bw-sigpad-side .is-primary {
+  min-height: 48px;
+  color: #000;
+  background: linear-gradient(135deg, var(--bw-accent-hi), var(--bw-accent-lo));
+  border: 0;
+}
+.bw-sigpad-side-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.bw-sigpad-side-row button {
+  min-height: 32px;
+  padding: 4px 6px;
+  font-size: 11px;
+}
+.bw-sigpad-side .bw-sigpad-side-cancel {
+  background: transparent;
+  border-color: transparent;
+  color: var(--bw-wcard-muted, #8e8e89);
+}
+/* Portrait prompt: full screen, centred, calm; two plain stacked buttons at the bottom. */
+.bw-sigpad-turn {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: max(24px, env(safe-area-inset-top)) 24px max(20px, env(safe-area-inset-bottom));
+  background: var(--bw-bg, #0b0b0d);
+  color: var(--bw-text, #f2f2f0);
+  text-align: center;
+}
+.bw-sigpad-turn-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+.bw-sigpad-turn-phone {
+  color: var(--bw-accent-hi, #f5b800);
+  animation: bw-sigpad-turn 900ms ease-in-out 400ms 1 both;
+}
+@keyframes bw-sigpad-turn {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-90deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bw-sigpad-turn-phone {
+    animation: none;
+  }
+}
+.bw-sigpad-turn-title {
+  margin: 0;
+  max-width: 320px;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+.bw-sigpad-turn-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--bw-wcard-muted, #8e8e89);
+}
+.bw-sigpad-turn-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.bw-sigpad-turn-btns {
+  display: flex;
+  width: 100%;
+  max-width: 380px;
+  flex-direction: column;
+  gap: 8px;
+}
+.bw-sigpad-turn-secondary,
+.bw-sigpad-turn-text {
+  min-height: 48px;
+  font-size: 16px;
+  font-weight: 600;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.bw-sigpad-turn-secondary {
+  color: var(--bw-text, #f2f2f0);
+  background: rgb(var(--bw-text-rgb, 255 255 255) / 0.08);
+  border: 1px solid rgb(var(--bw-text-rgb, 255 255 255) / 0.16);
+}
+.bw-sigpad-turn-text {
+  color: var(--bw-wcard-muted, #8e8e89);
+  background: transparent;
+  border: 0;
 }
 .bw-sigpad-title {
   font-size: 13px;
@@ -1150,12 +1340,13 @@ body,
   justify-content: center;
   font-size: 13px;
   font-weight: 700;
-  color: var(--bw-accent-hi);
-  border: 1.5px solid rgb(var(--bw-accent-hi-rgb) / 0.8);
-  background: rgb(var(--bw-accent-hi-rgb) / 0.12);
+  /* Owner, 9 Nov 2026: legible whatever art is behind it, so its own dark plate and fixed gold in every theme. */
+  color: #f9dd63;
+  border: 1.5px solid #f9dd63;
+  background: rgb(11 11 12 / 0.86);
 }
 .bw-wcard-scan:active > span {
-  background: rgb(var(--bw-accent-hi-rgb) / 0.18);
+  background: rgb(11 11 12 / 0.7);
 }
 .bw-wcard-unit {
   display: inline-flex;
@@ -1201,6 +1392,15 @@ body,
 .bw-wcard-addrline > .bw-wcard-unit {
   flex-shrink: 0;
   margin-right: -4px;
+}
+/* 320px wide: the card is 169px tall, so the $/BSV switch needs this room to stay inside the card's edge. */
+@media (max-width: 359px) {
+  .bw-wcard-front {
+    padding-block: 9px;
+  }
+  .bw-wcard-addrline {
+    margin-bottom: 0;
+  }
 }
 /* 44px tap target around each small pill. */
 .bw-wcard-unit button {
@@ -2302,7 +2502,8 @@ html.ww-on .bw-cdes {
 .bw-wcard-front .bw-wcard-addrslot {
   margin-right: 20px;
 }
-.bw-wcard-front .bw-wcard-addrrow .bw-wcard-copyicon {
+.bw-wcard-front .bw-wcard-addrrow .bw-wcard-copyicon,
+.bw-wcard-idline .bw-wcard-copyicon {
   margin: -14px -8px -14px -14px;
 }
 
@@ -3544,4 +3745,46 @@ html[data-rail] .bw-dock-pad:has(> .bw-bcar) > .bw-backup-banner {
 }
 html[data-rail] .bw-dock-pad:has(> .bw-bcar) > .bw-sendrow {
   grid-row: 4;
+}
+
+/* A vertical swipe that starts on a bottom bar (tab bar, dock, bApp bar) must not drag the page: on iOS it scrolled
+   the document and the bar rode up the screen over black (owner's phone, 3 Nov 2026). pan-x keeps the dock's
+   sideways scroll; taps, long-presses and the bars' own pointer gestures are unaffected. */
+[data-bw-bottom-nav] {
+  touch-action: pan-x;
+}
+
+/* Card front layout (design review, owner 9 Nov 2026): one left and one right edge, the top and bottom space equal. The
+   paymail row is a direct child of the face, so the face's space-between keeps it midway between avatar and balance. */
+.bw-wcard-idline {
+  padding-left: 0;
+  gap: 2px;
+}
+.bw-wcard-avatarbtn {
+  position: relative;
+  z-index: 3;
+}
+.bw-wcard-holder {
+  gap: 10px;
+}
+.bw-wcard-handle.is-paymail {
+  font-size: clamp(14px, 4.1vw, 17px);
+  line-height: 1.2;
+}
+.bw-wcard-addrline {
+  margin-bottom: 0;
+}
+.bw-wcard-tr,
+.bw-wcard-addrline > .bw-wcard-unit {
+  margin-right: 0;
+}
+.bw-wcard-penflip {
+  right: 8px;
+}
+.bw-wcard-front .bw-wcard-addr {
+  display: block;
+  font-size: 11px;
+}
+.bw-wcard-front .bw-wcard-sats {
+  margin-top: 8px;
 }

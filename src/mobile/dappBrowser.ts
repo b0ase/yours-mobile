@@ -19,9 +19,11 @@ import {
 } from './siteGate';
 import { siteGate as nativeSiteGate } from './siteGateNative';
 import type { SiteGate } from './siteGate';
+import { answerDappBitsign } from './bappFrame/frameBitsign';
+import { SITE_MARKET_ACTIONS_ENABLED } from './storeBuild';
 
 // Swappable for tests only (dappBrowser.gate.test.ts).
-let siteGate: Pick<SiteGate, 'check' | 'lastVerification'> = nativeSiteGate;
+let siteGate: Pick<SiteGate, 'check' | 'lastVerification'> & Partial<Pick<SiteGate, 'extendPass'>> = nativeSiteGate;
 let ceilingFor = siteCallTimeoutFor;
 export const __setSiteGateForTests = (g: typeof siteGate, ceiling?: typeof ceilingFor) => {
   siteGate = g;
@@ -56,7 +58,27 @@ export const lastUrlFor = (origin: string) => lastUrls.get(origin);
 
 export const isDappBrowserOpen = () => open;
 
-export const openDappBrowser = async (rawUrl: string) => {
+/**
+ * ⚠ EVERY bChatX PAGE OPENS IN THE bApp FRAME ON THE PHONE (owner's iPhone, 3 Nov 2026, 05:36Z): he tapped a document
+ * card in the Chat tab, which opened chat.bwalletx.com in THIS native dApp browser; there the seal's approval sheet
+ * was answered and the wallet then sat on "Waiting for request…" for minutes with nothing committed. DocSignButton and
+ * PendingDocBanner already went to the frame; every other way in (card links, window.open, room links) came here.
+ * Now any bChatX page URL is handed to the frame (bappFrame.openBapp) unless the caller is the frame's own fallback.
+ */
+export const isBchatPageUrl = (raw: string): boolean => {
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === 'www.bchatx.com' || host === 'bchatx.com' || host === 'chat.bwalletx.com';
+  } catch {
+    return false;
+  }
+};
+
+export const openDappBrowser = async (rawUrl: string, opts: { noFrame?: boolean } = {}) => {
+  if (isNative && !opts.noFrame && isBchatPageUrl(rawUrl)) {
+    const { openBapp } = await import('./bappFrame/bappFrame');
+    return openBapp('bChatX', rawUrl);
+  }
   // bChatX links follow the live origin (chat.bwalletx.com while www.bchatx.com is unreachable). Sync: pop-up blockers.
   const url = liveBchatUrl(rawUrl);
   // Web wallet and extension: no in-app browser, and dapp-provider.js isn't in those builds. Open a tab
@@ -138,6 +160,13 @@ export const handleSiteCall = async (origin: string, url: string, type: string, 
     chrome = contextFactory(`dapp:${o.origin}`, o.origin, url);
     contexts.set(o.origin, chrome);
   }
+  // Store edition (CTO, A9): a site's purchase, listing or cancelled listing is refused BEFORE Face ID, by the same
+  // check the wallet-side backstop runs (services/storeMarketGate.ts storeMarketRefusal). SITE_MARKET_ACTIONS_ENABLED is
+  // a literal, so the branch and its import are not in a bWalletX bundle.
+  if (!SITE_MARKET_ACTIONS_ENABLED && type === 'createAction') {
+    const gate = await import('../services/storeMarketGate');
+    if (await gate.storeMarketRefusal(params)) return { success: false, error: gate.STORE_MARKET_REFUSAL };
+  }
   // Sign / pay: Face ID, fingerprint or the phone passcode first (siteGate.ts). One prompt per user action;
   // cancel = the standard denial, no answer = a timeout error. Never reaches the wallet unless it passed.
   // Ungated calls skip it entirely (no extra await on the hot path).
@@ -154,6 +183,14 @@ export const handleSiteCall = async (origin: string, url: string, type: string, 
     chrome.runtime.sendMessage({ action: type, params: params ?? {}, originator: key.originator }),
   );
   const first = await withSiteCeiling(work, ceilingFor(type));
+  // The person approved this site's one Seal sheet (services/sealPass.ts): its seal payment, next, rides the same
+  // Face ID however long the sheet was read. The marker is the background's, never the site's, and is not passed on.
+  if (type === 'createSignature' && (first as { sealApproved?: unknown } | undefined)?.sealApproved === true) {
+    siteGate.extendPass?.(o.origin);
+    const { sealApproved: _drop, ...rest } = first as Record<string, unknown>;
+    void _drop;
+    return rest;
+  }
   if ((first as { code?: unknown } | undefined)?.code !== SITE_CALL_TIMEOUT_CODE) return first;
   // Timed out: close this site's open sheets so nothing can be approved after the site was told "timed out".
   const answer = await withSiteCeiling(
@@ -192,7 +229,11 @@ export const initDappBrowser = (createContext: ContextFactory) => {
         type === 'BWX_SUBSCRIBE'
       )
         response = await (await import('./pots/siteSubscribe')).answerSiteSubscribe(req.origin, params);
-      else response = await handleSiteCall(req.origin, req.url ?? '', type, params);
+      // bit-sign phone signing (bappFrame/frameBitsign.ts): the wallet's card-back pad; returns a drawing only.
+      else
+        response =
+          (await answerDappBitsign(req.origin, type, params, { cover: sheetOverBrowser })) ??
+          (await handleSiteCall(req.origin, req.url ?? '', type, params));
     } catch (error) {
       response = { success: false, error: error instanceof Error ? error.message : String(error) };
     }

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { LogIn } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { answerLogin, currentLogin, onLoginAsk } from './pairLogin';
+import { APP_NAME } from '../storeBuild';
 
 const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
@@ -31,7 +32,9 @@ function Sheet({ host, origin, handle, proven }: { host: string; origin: string;
         </span>
         {/* The site the signature is bound to, from the pairing (services/signInBinding.ts), never from the page. */}
         <p id="pair-login-title" className="mt-4 break-all text-lg font-bold text-white" data-testid="pair-login-title">
-          Sign in to <span style={{ color: GOLD }}>{host}</span>
+          {proven ? 'Sign in to ' : 'A site that claims to be '}
+          <span style={{ color: GOLD }}>{host}</span>
+          {proven ? '' : ' wants to sign you in'}
           {handle ? ` as ${handle}` : ''}
         </p>
         <p className="mt-1 break-all text-xs" style={{ color: MUTED }} data-testid="pair-login-origin">
@@ -39,7 +42,7 @@ function Sheet({ host, origin, handle, proven }: { host: string; origin: string;
         </p>
         {!proven && (
           <p className="mt-2 text-xs" style={{ color: AMBER }}>
-            bWalletX can&apos;t confirm this site. Only sign in if you started it on that site yourself.
+            {APP_NAME} can&apos;t confirm this site. Only sign in if you started it on that site yourself.
           </p>
         )}
         <p className="mt-3 text-sm" style={{ color: MUTED }}>

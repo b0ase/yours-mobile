@@ -11,22 +11,35 @@ import { listOrdinals, type OneSatContext } from '@1sat/actions';
 import { heldBsv21Balances } from '../airdrops/heldBalances';
 import { checkSize, estimateCost, isMintableType, notifyMinted, validateForm, type Collection } from '../mint/mint';
 import { mintMedia } from '../mint/mintMedia';
+import { APP_NAME, STORE_BUILD, STORE_NAME_NOTE } from '../storeBuild';
 import {
   checkMintBudget,
   MintLimitError,
-  recordMint,
+  releaseMint,
   remaining,
+  reserveMint,
+  settleMint,
   UPLOAD_CHUNK_BYTES,
   UploadStore,
   type MintLimits,
 } from './mintScope';
-import { getAgentAccount, getAgentLog, isPairableAgent } from '../agents/agentAccounts';
-import { runAgentAction } from '../agents/agentTrade';
+import {
+  allAgentsStopped,
+  appendAgentLog,
+  checkAgentSpend,
+  getAgentAccount,
+  getAgentLog,
+  isPairableAgent,
+} from '../agents/agentAccounts';
+import { isPaused, PAUSED_MESSAGE } from '../config/killSwitch';
+import { runAgentAction, type AgentActionHooks } from '../agents/agentTrade';
 import { serialSpend } from '../agents/spendQueue';
-import { getLoadedStrategy, getPaperBook, loadStrategy, parseStrategy } from '../agents/strategy';
+import { getLoadedStrategy, getPaperBook, parseStrategy } from '../agents/strategy';
+import { proposeStrategy } from '../agents/strategyProposal';
 
 export const CLI_ORIGIN = 'https://cli.bwalletx.com';
-export type AgentScope = 'read' | 'trade' | 'send' | 'mint';
+/** `strategy` lets a computer PROPOSE a strategy (the owner approves it in the app); it is not part of `trade`. */
+export type AgentScope = 'read' | 'trade' | 'strategy' | 'send' | 'mint';
 export const MAX_GRANT_DAYS = 30;
 
 /** `mint` is set exactly when the scopes include 'mint': the limits chosen at pairing and what's used. */
@@ -58,7 +71,7 @@ const NEEDS: Record<string, AgentScope> = {
   balance: 'read',
   log: 'read',
   strategy_show: 'read',
-  strategy_load: 'trade',
+  strategy_load: 'strategy',
   buy: 'trade',
   send: 'send',
   mint_quote: 'mint',
@@ -86,7 +99,7 @@ export const checkGrant = (grant: AgentGrant, action: string, currentId: string 
   if (!(mintOnly(grant) && grant.mint) && !isPairableAgent(grant.agentId))
     throw new AgentCallError('NOT_AGENT', `${grant.name} is no longer an agent account.`);
   if (currentId !== grant.agentId)
-    throw new AgentCallError('NOT_OPEN', `bWalletX is open on another account. Switch to ${grant.name} in the app.`);
+    throw new AgentCallError('NOT_OPEN', `${APP_NAME} is open on another account. Switch to ${grant.name} in the app.`);
 };
 
 type P = Record<string, unknown>;
@@ -102,6 +115,54 @@ export type AgentDeps = {
   saveGrant?: (g: AgentGrant) => void;
   /** Swappable for tests. */
   mintMedia?: typeof mintMedia;
+  /** The `spending` kill switch (config/killSwitch.ts); swappable for tests. */
+  spendingPaused?: () => Promise<boolean>;
+  /**
+   * Is this pairing still live (not unpaired, lapsed or parked, same account and wallet open)? sessions.ts sets it per
+   * request. A spend waits in the queue behind other spends, so it is asked again inside the queued job and right
+   * before signing (b-Aware report, 13 Nov 2026). Missing = live (direct callers and tests with no session).
+   */
+  isLive?: () => boolean;
+  /** The pairing session this call came from (its channel id), recorded on strategy proposals. */
+  session?: { id: string };
+  /** Swappable for tests: the trade run's own outside calls (agentTrade.ts AgentTradeIo). */
+  tradeIo?: AgentActionHooks['io'];
+};
+
+const NOT_PAIRED = `This computer is no longer paired with ${APP_NAME}. Run \`bwalletx login\` again.`;
+
+/** Refuse when the pairing was removed (or the account switched) since the request came in. Fails closed. */
+const assertLive = (deps: AgentDeps) => {
+  let ok: boolean;
+  try {
+    ok = deps.isLive ? deps.isLive() : true;
+  } catch {
+    ok = false;
+  }
+  if (!ok) throw new AgentCallError('UNPAIRED', NOT_PAIRED);
+};
+
+/**
+ * Refuse a paired-CLI spend (buy, send, mint) while "Stop all agents", the account's own Stop or the `spending`
+ * pause is on. Checked before anything is assembled or signed, for agent and mint-only pairings alike.
+ */
+const assertMaySpend = async (grant: AgentGrant, deps: AgentDeps) => {
+  if (allAgentsStopped()) throw new AgentCallError('STOPPED', `All agents are stopped in ${APP_NAME}.`);
+  if (getAgentAccount(grant.agentId)?.stopped)
+    throw new AgentCallError('STOPPED', `${grant.name} is stopped in ${APP_NAME}.`);
+  const paused = deps.spendingPaused ?? (() => isPaused('spending'));
+  if (await paused().catch(() => true)) throw new AgentCallError('PAUSED', PAUSED_MESSAGE);
+};
+
+/**
+ * First thing inside a queued spend job, and its last look: the pairing is still live, the grant still allows the call
+ * (expiry, agent status), and Stop all / Stop / pause are off. Throws AgentCallError.
+ */
+const assertSpendJob = async (grant: AgentGrant, action: string, deps: AgentDeps) => {
+  assertLive(deps);
+  checkGrant(grant, action, deps.currentId);
+  await assertMaySpend(grant, deps);
+  assertLive(deps);
 };
 
 const uploads = new UploadStore();
@@ -115,13 +176,20 @@ const asCollection = (v: unknown): Collection => {
   return { kind: 'none' };
 };
 
+/** Agent actions a store build refuses outright: buying tokens and loading trading strategies (round A8, S6). */
+export const STORE_REFUSED_AGENT_ACTIONS: readonly string[] = ['buy', 'strategy_load'];
+
 /** Run one paired-CLI call on the phone. */
 export async function handleAgentCall(
   grant: AgentGrant,
   action: string,
   params: unknown,
   deps: AgentDeps,
+  store = STORE_BUILD,
 ): Promise<unknown> {
+  // A store build has no trading: refused before the grant, the account or the wallet is read. (CliPairConfirm also
+  // offers no trade scope there, so checkGrant would refuse these with SCOPE; this does not depend on that.)
+  if (store && STORE_REFUSED_AGENT_ACTIONS.includes(action)) throw new AgentCallError('SCOPE', STORE_NAME_NOTE);
   checkGrant(grant, action, deps.currentId);
   const p = (params && typeof params === 'object' ? params : {}) as P;
   const id = grant.agentId;
@@ -162,11 +230,23 @@ export async function handleAgentCall(
     case 'strategy_show':
       return getLoadedStrategy(id);
     case 'strategy_load': {
-      // From a computer, strategies load on paper only; going live is a tap in the app.
+      // From a computer a strategy is only a proposal: the owner approves it (with a diff) in the app, and it then
+      // loads on paper. Nothing active, and no spend ledger, changes here (b-Aware 315).
       const r = parseStrategy(p.strategy);
       if (!r.ok) throw new AgentCallError('INVALID', r.errors.join('; '));
-      loadStrategy(id, r.strategy, 'paper');
-      return { loaded: r.strategy.name, version: r.strategy.version, mode: 'paper' };
+      // Named by the pairing (grant.name, chosen by the owner when pairing), never by the host the computer reports.
+      // No session (direct callers): 'unknown', which approval refuses as not a live pairing.
+      const from = { computer: grant.name, session: deps.session?.id ?? 'unknown', expiresAt: grant.expiresAt };
+      if (!proposeStrategy(id, r.strategy, from))
+        throw new AgentCallError(
+          'RATE_LIMITED',
+          'One strategy proposal every 5 seconds: the owner is looking at your last one. Wait and send it again.',
+        );
+      return {
+        proposed: r.strategy.name,
+        version: r.strategy.version,
+        status: 'waiting for the owner to approve it in the app',
+      };
     }
     case 'buy':
     case 'send': {
@@ -176,11 +256,30 @@ export async function handleAgentCall(
         action === 'buy'
           ? { kind: 'buy' as const, token: String(p.tokenId ?? ''), usd }
           : { kind: 'send' as const, token: 'BSV', usd, to: String(p.to ?? '') };
+      await assertMaySpend(grant, deps);
       // Serialised like mint: checkAgentAction reads the log and the spend is logged only after it is
       // signed, so two parallel requests could both pass the daily cap (18 Oct 2026 review).
       const rate = await deps.bsvUsd();
-      const r = await serial(() => runAgentAction(deps.ctx, id, block, rate));
-      if (!r.ok) throw new AgentCallError('REFUSED', r.text);
+      // The last look's own error (UNPAIRED, STOPPED, PAUSED…), so the computer is told why, not just REFUSED.
+      let lastLookError: AgentCallError | undefined;
+      const r = await serial(async () => {
+        // The job may have waited behind a slow mint: unpaired, expired or Stopped meanwhile → nothing runs.
+        await assertSpendJob(grant, action, deps);
+        return runAgentAction(deps.ctx, id, block, rate, {
+          // Again after the listing / destination checks, right before signing (agentTrade.ts lastLook).
+          beforeSign: async () => {
+            try {
+              await assertSpendJob(grant, action, deps);
+              return null;
+            } catch (e) {
+              if (e instanceof AgentCallError) lastLookError ??= e;
+              throw e;
+            }
+          },
+          io: { ...(deps.spendingPaused && { spendingPaused: deps.spendingPaused }), ...deps.tradeIo },
+        });
+      });
+      if (!r.ok) throw lastLookError ?? new AgentCallError('REFUSED', r.text);
       return { text: r.text, txid: r.txid ?? null };
     }
     case 'mint_quote': {
@@ -198,7 +297,10 @@ export async function handleAgentCall(
     case 'mint_upload':
       return wrapLimit(() => uploads.put(p as Parameters<UploadStore['put']>[0]));
     case 'mint':
-      return serial(() => runMint(grant, p, deps));
+      return serial(async () => {
+        await assertSpendJob(grant, action, deps);
+        return runMint(grant, p, deps);
+      });
   }
   throw new AgentCallError('UNKNOWN', `Unknown action "${action}"`);
 }
@@ -217,10 +319,22 @@ const wrapLimit = <T>(fn: () => T): T => {
   }
 };
 
+/**
+ * On an agent account a mint is an agent spend too: the account's daily cap and hourly limit apply, refusals are
+ * logged, and the spend is logged after broadcast so it counts against them. Mint-only pairings on an ordinary
+ * account keep only the pairing's own limits (it has no agent cap).
+ */
+const assertAgentCap = (grant: AgentGrant, usd: number) => {
+  if (!getAgentAccount(grant.agentId)) return;
+  const r = checkAgentSpend(grant.agentId, usd);
+  if (r.ok) return;
+  appendAgentLog(grant.agentId, { at: Date.now(), action: 'refused', detail: `Refused mint: ${r.reason}`, usd: 0 });
+  throw new AgentCallError('REFUSED', r.reason);
+};
+
 /** `mint`: checks, budget BEFORE signing, the Mint screen's own routine, then the actual spend is recorded. */
 async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
-  const acct = getAgentAccount(grant.agentId);
-  if (acct?.stopped) throw new AgentCallError('STOPPED', `${grant.name} is stopped in bWalletX.`);
+  await assertMaySpend(grant, deps);
   const contentType = String(p.contentType ?? '');
   if (!isMintableType(contentType))
     throw new AgentCallError(
@@ -241,6 +355,7 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
   const satsPerKb = deps.feeRate?.() ?? 100;
   const est = estimateCost(declared > 0 ? declared : 1, satsPerKb, rate, { newCollection: collection.kind === 'new' });
   wrapLimit(() => checkMintBudget(g0, est.usd));
+  assertAgentCap(grant, est.usd ?? 0);
 
   let base64Content: string;
   if (p.uploadId !== undefined) base64Content = await wrapLimitAsync(() => uploads.take(p.uploadId));
@@ -262,19 +377,45 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
     if (!outputs.some((o) => o.outpoint.replace('.', '_') === collection.id))
       throw new AgentCallError('INVALID', "That collection isn't in this wallet.");
   }
+  // Last look right before signing: Stop all / Stop / pause may have been turned on, or the computer unpaired,
+  // while the file came in.
+  await assertSpendJob(grant, 'mint', deps);
+  assertAgentCap(grant, cost.usd ?? 0);
 
-  const r = await (deps.mintMedia ?? mintMedia)(deps.ctx, {
-    base64Content,
-    contentType,
-    ...form,
-    feeSats: cost.feeSats,
-  });
+  // Hold the budget before signing, saved with the pairing: an app killed after the broadcast but before the record
+  // below still has this mint counted (b-Aware row 245). Settled on the actual cost after; given back only when
+  // nothing was sent.
+  const hold = { id: `hold-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at: Date.now() };
+  const held: AgentGrant = {
+    ...grant,
+    mint: reserveMint(grant.mint!, { ...hold, name: form.title.trim(), usd: cost.usd ?? 0 }),
+  };
+  grant.mint = held.mint;
+  deps.saveGrant?.(held);
+  const watch = watchSends(deps.ctx);
+  let r: Awaited<ReturnType<typeof mintMedia>>;
+  try {
+    r = await (deps.mintMedia ?? mintMedia)(watch.ctx, {
+      base64Content,
+      contentType,
+      ...form,
+      feeSats: cost.feeSats,
+    });
+  } catch (e) {
+    // A tx that may be out (a new collection minted before the item failed) keeps its hold on the budget.
+    if (!watch.sent()) {
+      const back: AgentGrant = { ...grant, mint: releaseMint(grant.mint!, hold.id) };
+      grant.mint = back.mint;
+      deps.saveGrant?.(back);
+    }
+    throw e;
+  }
   const spentSats = r.networkSats === null ? cost.totalSats : r.networkSats + cost.feeSats;
   const usd = rate > 0 ? (spentSats / 1e8) * rate : (cost.usd ?? 0);
   // The grant may have been replaced while minting; record on the latest copy.
   const next: AgentGrant = {
     ...grant,
-    mint: recordMint(grant.mint!, {
+    mint: settleMint(grant.mint!, hold.id, {
       at: Date.now(),
       name: form.title.trim(),
       txid: r.txid,
@@ -285,6 +426,14 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
   };
   grant.mint = next.mint;
   deps.saveGrant?.(next);
+  if (getAgentAccount(grant.agentId))
+    appendAgentLog(grant.agentId, {
+      at: Date.now(),
+      action: 'mint',
+      detail: `Minted ${form.title.trim()} from a paired computer`,
+      usd,
+      txid: r.txid,
+    });
   notifyMinted();
   return {
     txid: r.txid,
@@ -297,6 +446,41 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
     mint: remainingOf(next.mint!),
   };
 }
+
+/**
+ * The wallet context a mint runs on, watched: sent() is true once a tx may be on the network. That is as soon as
+ * signAction is called (the @1sat/actions path: createAction with signAndProcess:false only builds, signAction signs
+ * and broadcasts, and can throw after broadcasting), or a createAction that signs and processes itself is called (it
+ * too can broadcast and then throw), or any createAction comes back with a tx. A createAction with
+ * signAndProcess:false that throws or returns only a signableTransaction has sent nothing. A context with no wallet
+ * (tests with a stub mint) is passed as it is.
+ */
+const watchSends = (ctx: OneSatContext) => {
+  let sent = false;
+  const w = (ctx as { wallet?: object }).wallet;
+  if (!w) return { ctx, sent: () => sent };
+  const wallet = new Proxy(w, {
+    get(target, prop, recv) {
+      const v = Reflect.get(target, prop, recv) as unknown;
+      if ((prop !== 'createAction' && prop !== 'signAction') || typeof v !== 'function')
+        return typeof v === 'function' ? v.bind(target) : v;
+      return async (...args: unknown[]) => {
+        if (prop === 'signAction') sent = true;
+        else {
+          const opts = (args[0] as { options?: { signAndProcess?: boolean } } | undefined)?.options;
+          if (opts?.signAndProcess !== false) sent = true;
+        }
+        const res = (await (v as (...a: unknown[]) => Promise<unknown>).apply(target, args)) as {
+          txid?: string;
+          tx?: unknown;
+        } | null;
+        if (res?.txid || res?.tx) sent = true;
+        return res;
+      };
+    },
+  });
+  return { ctx: { ...ctx, wallet } as OneSatContext, sent: () => sent };
+};
 
 const wrapLimitAsync = async <T>(fn: () => Promise<T>): Promise<T> => {
   try {

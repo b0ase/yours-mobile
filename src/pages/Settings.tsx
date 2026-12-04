@@ -1,6 +1,6 @@
 import { manifestVersion, settingsBuildInfo } from '../utils/versionLabel';
 import { requestThemeSheet } from '../mobile/theme/themeNav';
-import { ENVELOPES_ENABLED, THEME_ORDERS_ENABLED } from '../mobile/storeBuild';
+import { APP_NAME, ENVELOPES_ENABLED, THEME_ORDERS_ENABLED } from '../mobile/storeBuild';
 import { AvatarTooBigError } from '../mobile/names/animatedAvatar';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -41,8 +41,10 @@ import {
   X as XIcon,
   Play,
   Wallet,
+  ScanFace,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
+import { getPlatform } from '../platform';
 import { requestIgnoreBattery } from '../mobile/spaces/battery';
 import { FaEnvelope } from 'react-icons/fa';
 import { Button } from '../components/Button';
@@ -337,6 +339,10 @@ export const Settings = () => {
     recoverTxidResult,
     recoverFailedTxid,
     handleRecoverTxid,
+    recoveringSeed,
+    seedResult,
+    seedPaused,
+    handleRecoverSeedChange,
     resyncing,
     resyncResult,
     handleResyncCoins,
@@ -388,6 +394,24 @@ export const Settings = () => {
   const [customFeeRate, setCustomFeeRate] = useState(currentAccount.account?.settings.customFeeRate ?? FEE_PER_KB);
   const [displayCurrency, setDisplayCurrencyState] = useState<DisplayCurrency>(getDisplayCurrency);
   // 0 = Never (the default): chat, Spaces, feed and mail need the wallet to stay open.
+  // Face ID / Touch ID / fingerprint (mobile/biometricUnlock.ts). Absent on the extension and on devices without it.
+  const quick = getPlatform().quickUnlock;
+  const [quickOn, setQuickOn] = useState<boolean>();
+  const [quickBusy, setQuickBusy] = useState(false);
+  useEffect(() => {
+    if (quick?.enable) void quick.isAvailable().then(setQuickOn, () => setQuickOn(false));
+  }, [quick]);
+  const toggleQuickUnlock = async () => {
+    if (!quick?.enable || quickBusy) return;
+    setQuickBusy(true);
+    try {
+      if (quickOn) await quick.disable?.();
+      else await quick.enable();
+      setQuickOn(await quick.isAvailable().catch(() => false));
+    } finally {
+      setQuickBusy(false);
+    }
+  };
   const [lockTimeout, setLockTimeout] = useState(() => lockTimeoutMinutes(currentAccount.account?.settings));
   const [selectedAccountIdentityAddress, setSelectedAccountIdentityAddress] = useState<string | undefined>();
 
@@ -1084,8 +1108,20 @@ export const Settings = () => {
           description="Backup seed, download JSON, or QR code"
           onClick={() => setPage('export-keys-options')}
           isFirst
-          isLast={!usbSupported}
+          isLast={!usbSupported && !quick?.enable}
         />
+        {quick?.enable && quick.settingLabel && (
+          <>
+            <Divider />
+            <SettingRow
+              icon={<ScanFace size={16} />}
+              label={quick.settingLabel}
+              description="Your password still works and is still needed for backups"
+              right={<ToggleSwitch theme={theme} on={!!quickOn} onChange={() => void toggleQuickUnlock()} />}
+              isLast={!usbSupported}
+            />
+          </>
+        )}
         {usbSupported && (
           <>
             <Divider />
@@ -1170,7 +1206,7 @@ export const Settings = () => {
             <SettingRow
               icon={<Radio size={16} />}
               label="Spaces with the screen off"
-              description="Let bWalletX keep a live Space running when the screen sleeps"
+              description={`Let ${APP_NAME} keep a live Space running when the screen sleeps`}
               onClick={() => void requestIgnoreBattery()}
             />
             <Divider />
@@ -1425,6 +1461,35 @@ export const Settings = () => {
                 label={recoveringTxid ? 'Checking…' : recoverFailedTxid ? 'Try again' : 'Recover'}
                 disabled={!/^[0-9a-fA-F]{64}$/.test(recoverTxid.trim()) || recoveringTxid}
                 onClick={() => void handleRecoverTxid()}
+              />
+            </div>
+          </div>
+          <Divider />
+          <div className="flex flex-col gap-2 px-4 py-3">
+            <span className="text-sm font-semibold">Recover change from my 12 words</span>
+            <span className="text-xs opacity-70">
+              {recoveringSeed
+                ? `${recoverStep.seed ?? 'Checking…'}${elapsed('seed')}`
+                : seedResult ||
+                  'Lost change after a wiped, restored or new device? Change from payments made since this update can be found again from your 12 words alone. This only reads the chain and adds coins to this wallet; nothing is sent. It can’t find change from payments made before this update: for those, use Restore from backup or Recover a payment by transaction ID.'}
+            </span>
+            {/* One button per line: side by side, "Recover change" wrapped onto two lines on a phone (click-through, 4 Nov 2026). */}
+            <div className="flex flex-col gap-1">
+              <Button
+                theme={theme}
+                type="secondary"
+                label={recoveringSeed ? 'Checking…' : seedPaused ? 'Carry on' : 'Recover change'}
+                disabled={recoveringSeed}
+                onClick={() => void handleRecoverSeedChange()}
+                style={{ margin: 0, whiteSpace: 'nowrap' }}
+              />
+              <Button
+                theme={theme}
+                type="secondary"
+                label="Start fresh"
+                disabled={recoveringSeed}
+                onClick={() => void handleRecoverSeedChange(true)}
+                style={{ margin: 0, whiteSpace: 'nowrap' }}
               />
             </div>
           </div>
@@ -2109,6 +2174,7 @@ export const Settings = () => {
         readMnemonic={async () => (await keysService.retrieveKeys()).mnemonic}
         onDone={() => setPage('main')}
         onCopied={(text) => addSnackbar(text, 'info')}
+        showDeviceData
       />
     </motion.div>
   );

@@ -13,7 +13,10 @@ import { getPlatform } from '../../platform';
 import { ObsidianBackdrop } from '../../mobile/ui/ObsidianBackdrop';
 import { SEEDLESS_ENABLED } from '../../mobile/passkey/prf';
 import { SeedlessWelcome } from '../../mobile/passkey/SeedlessWelcome';
-import { SignupLinkPanel } from '../../mobile/social/SignupLinkPanel';
+import { phoneLayoutOn } from '../../mobile/phone/flag';
+import { hasLanded } from '../../mobile/phone/pageEl';
+import { startRoute, WALLET_ROUTE } from '../../mobile/phone/screens';
+import { isNative } from '../../mobile/native';
 import { setupHost, setupReason } from '../../services/walletSetupWait';
 
 /** Set when a site's request opened this screen (background showWalletSetupUi): the asking site's host. */
@@ -54,7 +57,12 @@ export const Start = () => {
   useEffect(() => {
     if (encryptedKeys) {
       setShowStart(false);
-      navigate('/bsv-wallet');
+      // Only the phone app opens on the b: the extension popup and a web reload start a fresh page each time, so
+      // `landed` is always false there and they would land on Ask b on every open.
+      const to = startRoute(phoneLayoutOn() && isNative, hasLanded());
+      // Ask b replaces this route, so it is the bottom of the history and shows no Back (mobile/agent/AgentPage.tsx).
+      if (to === WALLET_ROUTE) navigate(to);
+      else navigate(to, { replace: true, state: { opening: true } });
       return;
     }
     setShowStart(true);
@@ -96,13 +104,12 @@ export const Start = () => {
 
         {/* Bottom section — actions */}
         <div className="flex flex-col items-center gap-3 w-full max-w-[420px] mx-auto mb-2 px-1 overflow-visible">
-          {/* Optional link on the first screen, finished after the seed step (owner, 27 Oct 2026). */}
+          {/* No account linking here: the welcome screen is create or restore only; linking lives in the app's Link page (owner, 20 Nov 2026). */}
           {SETUP_FOR && (
             <p role="status" className="w-full text-sm text-center font-semibold px-2" style={{ color: contrast }}>
               {setupReason(SETUP_FOR)}
             </p>
           )}
-          <SignupLinkPanel color={contrast} gray={gray} />
           {SEEDLESS_ENABLED ? (
             <SeedlessWelcome />
           ) : (

@@ -1,6 +1,7 @@
 import { useIssuer } from './useIssuer';
 import { BadgeCheck, ShieldQuestion, TriangleAlert } from 'lucide-react';
 import { issuerLabel } from './issuerVerify';
+import { APP_NAME } from '../storeBuild';
 
 const GOLD = '#d4af37';
 const GREY = '#8a8a8a';
@@ -15,9 +16,11 @@ export function IssuerBadge({ tokenId, compact = false }: { tokenId: string | nu
     <span
       data-testid="issuer-badge"
       title={
-        verified && info?.identityKey
-          ? `Signed in the mint tx by identity key ${info.identityKey}`
-          : (info?.reason ?? text)
+        info?.official
+          ? `First-party token: this exact token id is built into ${APP_NAME}`
+          : verified && info?.identityKey
+            ? `Signed in the mint tx by identity key ${info.identityKey}`
+            : (info?.reason ?? text)
       }
       style={{
         display: 'inline-flex',

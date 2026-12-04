@@ -19,6 +19,7 @@ import type { ChatMessage, ChatRoom } from './messages';
 
 import type { BchatContact } from './contacts';
 import { BCHAT_PRIMARY_ORIGIN, routeBchatUrl } from '../../services/bchatOrigin';
+import { cleanDataUrlForUpload, cleanFileForUpload, type MediaRecorderOnly } from './uploadLocation';
 
 /** Primary bChatX origin; requests are moved to the live one (chat.bwalletx.com fallback) by services/bchatOrigin. */
 export const BCHAT_ORIGIN = BCHAT_PRIMARY_ORIGIN;
@@ -64,6 +65,90 @@ const fetchHttp: Http = async ({ method, url, headers, body }) => {
 };
 
 export const defaultHttp = (native: boolean): Http => (native ? nativeHttp : fetchHttp);
+
+/** One multipart field: text, or a file (or a slice of one). */
+export type FormPart = { key: string; value: string } | { key: string; file: Blob; fileName: string };
+export type FormPost = (url: string, authorization: string, parts: FormPart[]) => Promise<HttpResponse>;
+
+const fetchFormPost: FormPost = async (url, Authorization, parts) => {
+  const form = new FormData();
+  for (const p of parts) {
+    if ('file' in p) form.append(p.key, p.file, p.fileName);
+    else form.append(p.key, p.value);
+  }
+  const res = await fetch(url, { method: 'POST', headers: { Authorization }, body: form, credentials: 'omit' });
+  return { status: res.status, data: await res.json().catch(() => null) };
+};
+
+/** Bytes → base64 in 32 KB steps (one String.fromCharCode over megabytes overflows the stack). */
+export const bytesToBase64 = (bytes: Uint8Array): string => {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+};
+
+/**
+ * The phone apps' multipart form, as Capacitor's native HTTP wants it (`dataType: 'formData'`): one entry per field,
+ * every value a string, files as base64. Both native layers write no body without a multipart Content-Type, and add
+ * the boundary themselves.
+ */
+export const nativeFormData = async (parts: FormPart[]) =>
+  Promise.all(
+    parts.map(async (p) =>
+      'file' in p
+        ? {
+            key: p.key,
+            type: 'base64File',
+            value: bytesToBase64(new Uint8Array(await p.file.arrayBuffer())),
+            fileName: p.fileName.replace(/["\r\n]/g, '_'),
+            contentType: p.file.type || 'application/octet-stream',
+          }
+        : { key: p.key, type: 'string', value: p.value },
+    ),
+  );
+
+const nativeFormPost: FormPost = async (url, Authorization, parts) => {
+  const res = await CapacitorHttp.request({
+    method: 'POST',
+    url: await routeBchatUrl(url),
+    headers: { Authorization, 'Content-Type': 'multipart/form-data' },
+    data: await nativeFormData(parts),
+    dataType: 'formData',
+    responseType: 'json',
+  });
+  return { status: res.status, data: res.data };
+};
+
+/** cleanDataUrlForUpload, its refusal as a ChatApiError (nothing is sent). */
+const locationSafeDataUrl = (dataUrl: string) => {
+  try {
+    return cleanDataUrlForUpload(dataUrl);
+  } catch (e) {
+    throw new ChatApiError(e instanceof Error ? e.message : 'This picture could not be checked for location', 422);
+  }
+};
+
+/** A GIF from bit-sign's GIPHY proxy: a small preview for the grid and the GIF URL that is sent. */
+export type GifResult = { id: string; preview: string; url: string };
+
+/** `{ gifs: [...] }` → GIFs whose preview and URL are https GIPHY addresses (anything else is dropped). */
+export const parseGifResults = (data: unknown): GifResult[] => {
+  const list = (data as { gifs?: unknown } | null)?.gifs;
+  if (!Array.isArray(list)) return [];
+  const giphy = (s: unknown): s is string => {
+    if (typeof s !== 'string') return false;
+    try {
+      const u = new URL(s);
+      return u.protocol === 'https:' && /(^|\.)giphy\.com$/i.test(u.hostname);
+    } catch {
+      return false;
+    }
+  };
+  return list
+    .filter((g): g is Record<string, unknown> => !!g && typeof g === 'object')
+    .filter((g) => giphy(g.preview) && giphy(g.url))
+    .map((g) => ({ id: String(g.id ?? g.url), preview: g.preview as string, url: g.url as string }));
+};
 
 export class ChatApiError extends Error {
   constructor(
@@ -255,6 +340,13 @@ export class BchatClient {
 
   get current() {
     return this.session;
+  }
+
+  /** Take a session another client saved for this same account (the Wallet card's follow, Settings). */
+  adopt(s: ChatSession | null) {
+    const active = getChatAccount();
+    if (!s?.token || !s.handle || (s.account && active && s.account !== active)) return;
+    this.session = s;
   }
 
   protected async call<T>(
@@ -572,50 +664,90 @@ export class BchatClient {
   }
 
   /**
-   * Upload a photo or video into a room (bit-sign POST rooms/[ticker]/media, or /media/chunk in
+   * Upload a photo, video, voice note or file into a room (bit-sign POST rooms/[ticker]/media, or /media/chunk in
    * 3 MB parts above 4 MB, as bChatX does). Free; the room's members see it in the thread.
-   * Browser builds only (web, desktop, extension): the phone apps' HTTP bridge has no multipart.
+   * Browser builds (web, desktop, extension) post FormData with fetch. The phone apps send the same multipart form
+   * through native HTTP (`dataType: 'formData'`, which Capacitor's iOS and Android layers turn into multipart), as
+   * every other bChat call there does, so the WebView's origin never meets CORS.
+   * Location first (chat/uploadLocation.ts, b-Aware #288): a JPEG goes without its metadata, a video / HEIC with its
+   * location blanked, anything else that has or may have location is refused before any request.
+   * ⚠ `mediaRecorderOutput` is for the app's own voice recordings only (chat/uploadLocation.ts sendVoiceNote): it
+   * turns refusal off. Never pass it for a picked file. Returns the file actually sent.
    */
-  async uploadMedia(ticker: string, file: File, onProgress?: (fraction: number) => void): Promise<void> {
-    if (file.size > ROOM_UPLOAD_MAX_BYTES)
+  async uploadMedia(
+    ticker: string,
+    original: File,
+    onProgress?: (fraction: number) => void,
+    opts: MediaRecorderOnly = {},
+  ): Promise<File> {
+    if (original.size > ROOM_UPLOAD_MAX_BYTES)
       throw new ChatApiError(`Files can be up to ${ROOM_UPLOAD_MAX_BYTES / 1024 / 1024} MB.`, 413);
     const Authorization = this.bearer();
+    let file: File;
+    try {
+      file = await cleanFileForUpload(original, opts);
+    } catch (e) {
+      throw new ChatApiError(e instanceof Error ? e.message : 'This file could not be checked for location', 422);
+    }
     const base = `${this.origin}${BchatClient.path(ticker)}/media`;
-    const post = async (url: string, form: FormData) => {
-      const res = await fetch(url, { method: 'POST', headers: { Authorization }, body: form, credentials: 'omit' });
-      const data = (await res.json().catch(() => null)) as {
-        error?: string;
-        skipped?: { reason: string }[];
-        assembled?: boolean;
-      } | null;
-      if (!res.ok) throw new ChatApiError(data?.error || `Upload failed (${res.status})`, res.status, data);
+    const send = this.formPost ?? (Capacitor.isNativePlatform() ? nativeFormPost : fetchFormPost);
+    const post = async (url: string, parts: FormPart[]) => {
+      let res: HttpResponse;
+      try {
+        res = await send(url, Authorization, parts);
+      } catch (e) {
+        throw new ChatApiError(e instanceof Error ? e.message : 'Network error', 0);
+      }
+      const data = res.data as { error?: string; skipped?: { reason: string }[]; assembled?: boolean } | null;
+      if (res.status < 200 || res.status >= 300)
+        throw new ChatApiError(data?.error || `Upload failed (${res.status})`, res.status, data);
       if (data?.skipped?.length) throw new ChatApiError(data.skipped[0].reason, 400, data);
       return data;
     };
+    const name = file.name || 'file';
     if (file.size <= ROOM_SINGLE_REQUEST_BYTES) {
-      const form = new FormData();
-      form.append('file', file, file.name);
       onProgress?.(0.1);
-      await post(base, form);
+      await post(base, [{ key: 'file', file, fileName: name }]);
       onProgress?.(1);
-      return;
+      return file;
     }
     const uploadId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     const total = Math.ceil(file.size / ROOM_CHUNK_BYTES);
     for (let seq = 0; seq < total; seq++) {
-      const form = new FormData();
-      form.append('uploadId', uploadId);
-      form.append('seq', String(seq));
-      form.append('total', String(total));
-      form.append('chunk', file.slice(seq * ROOM_CHUNK_BYTES, (seq + 1) * ROOM_CHUNK_BYTES), `${file.name}.part${seq}`);
-      if (seq === total - 1) {
-        form.append('filename', file.name);
-        form.append('mime', file.type || '');
-      }
-      const data = await post(`${base}/chunk`, form);
+      const parts: FormPart[] = [
+        { key: 'uploadId', value: uploadId },
+        { key: 'seq', value: String(seq) },
+        { key: 'total', value: String(total) },
+        {
+          key: 'chunk',
+          file: file.slice(seq * ROOM_CHUNK_BYTES, (seq + 1) * ROOM_CHUNK_BYTES),
+          fileName: `${name}.part${seq}`,
+        },
+      ];
+      if (seq === total - 1) parts.push({ key: 'filename', value: name }, { key: 'mime', value: file.type || '' });
+      const data = await post(`${base}/chunk`, parts);
       onProgress?.((seq + 1) / total);
       if (seq === total - 1 && !data?.assembled) throw new ChatApiError('Upload did not complete', 500);
     }
+    return file;
+  }
+
+  /** Tests: replace the multipart transport. */
+  formPost: FormPost | null = null;
+
+  /**
+   * Open Graph previews for links in a room message (bit-sign GET /api/bitsign/unfurl). Signed in, so bit-sign may
+   * fetch a page it has not cached; it refuses private hosts and caches per URL. Callers gate it first
+   * (chat/linkify.ts loadLinkCard: never in an encrypted room).
+   */
+  async unfurl(url: string): Promise<unknown> {
+    return this.call('GET', `/api/bitsign/unfurl?url=${encodeURIComponent(url)}`);
+  }
+
+  /** GIF search through bit-sign's GIPHY proxy (the key stays on the server). Empty query: trending. */
+  async gifSearch(query: string, limit = 24): Promise<GifResult[]> {
+    const q = encodeURIComponent(query.trim());
+    return parseGifResults(await this.call<unknown>('GET', `/api/bitsign/giphy/search?q=${q}&limit=${limit}`));
   }
 
   /** Toggle my emoji reaction on a message (bit-sign appends a `reaction` event; toggled server-side). */
@@ -651,9 +783,10 @@ export class BchatClient {
    * Upload my own picture (bit-sign PUT /api/bitsign/me/avatar, PR #264): the file's original bytes as a data URL,
    * animated GIF / WebP / APNG kept as they are. The server checks type (magic bytes), ≤ 512 px and ≤ 2 MB, stores
    * it and sets my avatar_url. 503 until its migration runs: the caller treats that as "not available yet".
+   * Public, so the location gate runs first (chat/uploadLocation.ts): a JPEG goes without metadata, else refused.
    */
   async uploadAvatar(dataUrl: string): Promise<AvatarUploaded> {
-    return this.call('PUT', '/api/bitsign/me/avatar', { avatar: dataUrl });
+    return this.call('PUT', '/api/bitsign/me/avatar', { avatar: locationSafeDataUrl(dataUrl) });
   }
 
   /** My public bio (bit-sign GET /api/bitsign/me/bio, PR #270). 404 until that ships: the caller hides the field. */
@@ -812,6 +945,15 @@ export class BchatClient {
     return this.call('GET', `/api/bitsign/space-pages/${encodeURIComponent(slug)}`, undefined, false);
   }
 
+  /**
+   * Claim a one-use invite link (`/room/<ref>?invite=<token>`, bit-sign lib/invite-link-rules.ts): binds this
+   * signed-in handle to the pending member slot, so the room is mine. Idempotent for the same handle. `ref` is the
+   * ticker or the room's clean address.
+   */
+  async claimRoomInvite(ref: string, token: string): Promise<unknown> {
+    return this.call('POST', `${BchatClient.path(ref)}/claim`, { token });
+  }
+
   /** A room's public page (token / discoverable rooms). `{ page }`. */
   async roomPage(ticker: string): Promise<unknown> {
     return this.call('GET', `/api/bitsign/room-pages/${encodeURIComponent(ticker)}`, undefined, false);
@@ -936,9 +1078,9 @@ export class BchatClient {
     await this.call('POST', `${BchatClient.path(ticker)}/history`, { history_visibility: visibility });
   }
 
-  /** Issuer only (token rooms): set or clear (null) the cover image, an image data URL. */
+  /** Issuer only (token rooms): set or clear (null) the cover image, an image data URL (location gate first). */
   async setRoomCover(ticker: string, dataUrl: string | null): Promise<void> {
-    await this.call('POST', `${BchatClient.path(ticker)}/cover`, { dataUrl });
+    await this.call('POST', `${BchatClient.path(ticker)}/cover`, { dataUrl: dataUrl && locationSafeDataUrl(dataUrl) });
   }
 
   /** Link wallet keys to the account: each proof is a DER signature over `message` by that key. */
@@ -987,22 +1129,6 @@ export class BchatClient {
   /** After the wallet broadcast: record the txid (server marks the bounty paid, once). */
   async confirmBountyPayout(ticker: string, no: number, txid: string): Promise<void> {
     await this.call('POST', `${BchatClient.path(ticker)}/bounty/${no}/payout`, { txid });
-  }
-
-  // ── bCredits (bit-sign lib/credits.ts; src/mobile/credits) ──
-
-  /** Balance + public config (treasury, price, cap, terms, this account's deposit reference). */
-  async credits(): Promise<unknown> {
-    return this.call('GET', '/api/bitsign/credits');
-  }
-
-  async creditLedger(limit = 50): Promise<unknown> {
-    return this.call('GET', `/api/bitsign/credits/ledger?limit=${limit}`);
-  }
-
-  /** After the wallet sent BSV + the reference output to the treasury: bit-sign verifies the tx and credits once. */
-  async depositCredits(txid: string): Promise<unknown> {
-    return this.call('POST', '/api/bitsign/credits/deposit', { txid });
   }
 
   // ── Verified identity (src/mobile/kyc) ──
@@ -1186,6 +1312,15 @@ export class BchatClient {
     const r = await this.call<{ ticker: string }>('POST', '/api/bitsign/rooms/direct', {
       handle: handle.trim().replace(/^\$/, ''),
     });
+    return r.ticker;
+  }
+
+  /**
+   * Your own private 1:1 with b, found or created (bit-sign POST /api/bitsign/b/direct). Everything typed there goes
+   * to b without `$b`. Called when the pinned b row is opened, never on list load. Returns its ticker.
+   */
+  async openBDirect(): Promise<string> {
+    const r = await this.call<{ ticker: string }>('POST', '/api/bitsign/b/direct', {});
     return r.ticker;
   }
 

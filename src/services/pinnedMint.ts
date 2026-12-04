@@ -15,7 +15,9 @@
  *    that home site, and only while no other call on the same site+protocol is in flight (so the request the manager
  *    raises is known to be the encrypt). Encrypting to yourself discloses nothing: the site already holds the
  *    plaintext, and the ciphertext opens only with a decrypt, which still needs the real grant.
- *  - the grant is ephemeral (one call, nothing stored), and at most MAX_DEFERRED_ENCRYPTS per site per window.
+ *  - the answer covers that one request only (sheetlessAnswer.ts, oneUseGrant: nothing is stored), and at most
+ *    MAX_DEFERRED_ENCRYPTS per site per window. The manager keys a protocol grant by protocol, never by operation, so
+ *    any grant that outlived the call would let decrypt, sign or HMAC on that protocol ride it (rows 120, 207).
  *  - the label is let through only while that site's own createAction carrying that label and naming that pinned
  *    protocol is running. A label only tags the action in your history; if the spend is refused the action is
  *    aborted, so nothing is written and nothing is paid.
@@ -25,7 +27,8 @@
  * Pure (no chrome APIs) so it can be unit tested.
  */
 
-import { pinnedProtocol } from './pinnedProtocols';
+import { isOneUseRequestID } from './sharedKeySigning';
+import { PINNED_PROTOCOLS, pinnedProtocol } from './pinnedProtocols';
 
 /** How long encrypts for one site may be let through before the rate cap below resets. */
 export const DEFER_WINDOW_MS = 10 * 60_000;
@@ -52,18 +55,19 @@ const PROTOCOL_CALLS = new Set([
 
 /** In-flight protocol calls per site+protocol, split into encrypt and everything else. */
 export class ProtocolCalls {
-  private calls = new Map<string, { encrypt: number; other: number }>();
+  private calls = new Map<string, { encrypt: number; other: number; methods: Map<string, number> }>();
 
   /** Note a call starting; returns the function that ends it. `origin` must be normalised and browser-derived. */
   start(method: string, origin: string | undefined, args: unknown): () => void {
     const pid = asPid((args as { protocolID?: unknown } | null)?.protocolID);
     if (!origin || !pid || !PROTOCOL_CALLS.has(method)) return () => undefined;
     const k = keyOf(origin, pid);
-    const c = this.calls.get(k) ?? { encrypt: 0, other: 0 };
+    const c = this.calls.get(k) ?? { encrypt: 0, other: 0, methods: new Map<string, number>() };
     const counterpartySelf = ((args as { counterparty?: unknown }).counterparty ?? 'self') === 'self';
     const isEncrypt = method === 'encrypt' && counterpartySelf;
     if (isEncrypt) c.encrypt++;
     else c.other++;
+    c.methods.set(method, (c.methods.get(method) ?? 0) + 1);
     this.calls.set(k, c);
     let ended = false;
     return () => {
@@ -73,8 +77,26 @@ export class ProtocolCalls {
       if (!cur) return;
       if (isEncrypt) cur.encrypt--;
       else cur.other--;
+      const left = (cur.methods.get(method) ?? 1) - 1;
+      if (left > 0) cur.methods.set(method, left);
+      else cur.methods.delete(method);
       if (cur.encrypt <= 0 && cur.other <= 0) this.calls.delete(k);
     };
+  }
+
+  /**
+   * Which methods this site has running on this protocol (e.g. ['decrypt']), so a protocol sheet can name the
+   * operation it is for (permissionBundle.ts keyOperation). Display only: never a reason to grant anything.
+   */
+  methods(origin: string, pid: Pid): string[] {
+    const c = this.calls.get(keyOf(origin, pid));
+    return c ? [...c.methods.keys()].sort() : [];
+  }
+
+  /** How many protocol calls this site has running on this protocol (services/sealPass.ts: the seal's sign is alone). */
+  count(origin: string, pid: Pid): number {
+    const c = this.calls.get(keyOf(origin, pid));
+    return c ? c.encrypt + c.other : 0;
   }
 
   /** True when only self-encrypts are running for this site+protocol (so a protocol request is one of them). */
@@ -111,12 +133,22 @@ export type MintPermissionRequest = {
   privileged?: boolean;
   protocolID?: unknown;
   counterparty?: string;
+  /**
+   * The manager's usage type: 'encrypting' for encrypt and decrypt, 'signing', 'hmac', ..., and 'generic' for an
+   * action label (ensureLabelAccess). shouldDeferEncrypt lets through 'encrypting' only; the label covers 'generic' only.
+   */
+  usageType?: string;
+  /** A 'once:' id is a one-signature request (services/sharedKeySigning.ts), never a label. */
+  requestID?: string;
 };
 
 /**
  * Let this protocol request through for one call, without a sheet? Only a self-encrypt by a pinned protocol's home
  * site on a protocol that has a mint action, with nothing else in flight on it, inside the rate cap.
  * `req.originator` must already be normalised.
+ * The request must be the manager's 'encrypting' kind whatever the call tracking says (review of 8155671a): a
+ * signature, HMAC or key linkage is never let through. A decrypt is 'encrypting' too; it is kept out by
+ * calls.onlyEncrypt (any decrypt in flight on the protocol means a sheet).
  */
 export const shouldDeferEncrypt = (
   req: MintPermissionRequest,
@@ -125,6 +157,7 @@ export const shouldDeferEncrypt = (
   now: number,
 ): boolean => {
   if (req.type !== 'protocol' || req.privileged || !req.originator) return false;
+  if (req.usageType !== 'encrypting') return false;
   if ((req.counterparty ?? 'self') !== 'self') return false;
   const pid = asPid(req.protocolID);
   const pin = pid ? pinnedProtocol(pid) : undefined;
@@ -132,6 +165,78 @@ export const shouldDeferEncrypt = (
   if (!pin.origins.includes(req.originator)) return false;
   if (!calls.onlyEncrypt(req.originator, pid)) return false;
   return deferred.canDefer(req.originator, pid, now);
+};
+
+type GrantStore = {
+  listGrants(filter?: { type?: 'protocol' }): Promise<
+    {
+      key: { type: string; originator: string; protocolLevel?: number; protocolName?: string };
+      expiry: number;
+    }[]
+  >;
+  deleteGrant(key: never): Promise<void>;
+};
+
+/**
+ * A never-expiring grant a pinned mint site may hold only because of the old let-through: builds before 5.2.44
+ * answered its encrypts and labels with `ephemeral: true` and no expiry, which the manager stores as a grant for
+ * ever (b-Aware 25 Oct 2026, row 120). The pinned protocol itself, or an action label, held by that protocol's home
+ * site with expiry 0. Every sheet since the 24 Oct audit (grantExpiry.ts) stores an expiry, so nothing a user
+ * approved since then matches.
+ */
+export const isLegacyPinnedMintGrant = (
+  g: { key: { type: string; originator: string; protocolLevel?: number; protocolName?: string }; expiry: number },
+  adminOriginator: string,
+): boolean => {
+  const k = g.key;
+  if (g.expiry || k.type !== 'protocol' || k.originator === adminOriginator) return false;
+  const site = String(k.originator).toLowerCase();
+  const name = String(k.protocolName ?? '')
+    .trim()
+    .toLowerCase();
+  return PINNED_PROTOCOLS.some(
+    (p) =>
+      !!p.mint &&
+      p.origins.includes(site) &&
+      ((k.protocolLevel === p.protocolID[0] && name === p.protocolID[1].toLowerCase()) ||
+        (k.protocolLevel === 1 && name.startsWith('action label '))),
+  );
+};
+
+/** Remove every isLegacyPinnedMintGrant; returns how many. The site asks again (fails closed). */
+export const revokeLegacyPinnedMintGrants = async (store: GrantStore, adminOriginator: string): Promise<number> => {
+  let removed = 0;
+  for (const g of await store.listGrants({ type: 'protocol' })) {
+    if (!isLegacyPinnedMintGrant(g, adminOriginator)) continue;
+    await store.deleteGrant(g.key as never);
+    removed++;
+  }
+  return removed;
+};
+
+export const PINNED_MINT_MIGRATION_KEY = (accountId: string) => `bwx-pinned-mint-grants-revoked-v1:${accountId}`;
+
+/**
+ * revokeLegacyPinnedMintGrants, once per account (upgrade migration). The done-flag is written only after the sweep
+ * succeeded; if it can't be read, the sweep runs (removing a grant only means the site asks again).
+ */
+export const revokeLegacyPinnedMintGrantsOnce = async (
+  store: GrantStore,
+  adminOriginator: string,
+  kv: { get: (k: string) => Promise<Record<string, unknown>>; set: (items: Record<string, unknown>) => Promise<void> },
+  accountId: string,
+): Promise<number> => {
+  const flag = PINNED_MINT_MIGRATION_KEY(accountId || 'no-account');
+  let done = false;
+  try {
+    done = (await kv.get(flag))?.[flag] === true;
+  } catch {
+    done = false;
+  }
+  if (done) return 0;
+  const n = await revokeLegacyPinnedMintGrants(store, adminOriginator);
+  await kv.set({ [flag]: true });
+  return n;
 };
 
 export type MintIntent = {
@@ -186,9 +291,16 @@ export const mintIntentFor = (origin: string | undefined, params: CreateParams):
   };
 };
 
-/** Let a label request through while its mint's createAction runs? Only that site, only that action's labels. */
+/**
+ * Let a label request through while its mint's createAction runs? Only that site, only that action's labels, and only
+ * a label use (usageType 'generic', as ensureLabelAccess asks): a level-1 decrypt, HMAC or signature a site makes
+ * under the same 'action label …' name (or a one-signature 'once:' request) is a key operation, not a label, and
+ * gets its own sheet (coordinator note on
+ * rows 120/207, 14 Nov 2026).
+ */
 export const labelCoveredByIntent = (req: MintPermissionRequest, intent: MintIntent | undefined): boolean => {
   if (!intent || req.type !== 'protocol' || req.privileged || req.originator !== intent.origin) return false;
+  if (req.usageType !== 'generic' || isOneUseRequestID(req.requestID)) return false;
   if ((req.counterparty ?? 'self') !== 'self') return false;
   const pid = asPid(req.protocolID);
   return !!pid && pid[0] === 1 && intent.labels.some((l) => pid[1] === `action label ${l}`);

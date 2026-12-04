@@ -19,6 +19,8 @@
  * redoes only what failed. The resume cursor moves only after a run with no failures, as before.
  */
 
+import { isHeldAsFailed } from './heldAsFailed';
+
 export type SyncOutputLike = { outpoint: string; score: number; spendTxid?: string };
 
 export type SyncPart = 'scan' | 'coins' | 'names';
@@ -80,9 +82,25 @@ export type PrioritySyncDeps = {
    * every input's whole source transaction (big OpNS mints) and expands it ~40x, so even a few coins killed the
    * iPhone web view; coins need only their own outputs.
    */
-  internalizeCoin?: (txid: string, beef: number[]) => Promise<void>;
+  internalizeCoin?: (txid: string, beef: number[]) => Promise<void | 'skipped'>;
   /** Names in flight at once (default NAMES_CONCURRENCY). */
   namesConcurrency?: number;
+  /**
+   * A transaction just classified as paying us a coin: its unspent outputs, before its download. Coin candidates only:
+   * never names (review 20, second re-check, R1: every name output went to the spend check first, 3,002 WhatsOnChain
+   * lookups before the first coin with the index rate-limited).
+   */
+  checkCoin?: (outpoints: string[]) => Promise<void>;
+  /**
+   * Transactions held as failed on this device (services/failedRowRepair.ts; review of fix/385, 4): kept here, not
+   * counted as failures, so the cursor moves on; each run retries the ones `heldDue` says are due, and drops one once it
+   * goes in. Without it a held transaction counts as failed (and holds the cursor) as before.
+   */
+  held?: { list(): Promise<string[]>; add(txid: string): Promise<void>; remove(txid: string): Promise<void> };
+  /** May a held transaction be tried now (the shared internalize back-off)? Default: yes. */
+  heldDue?: (txid: string) => boolean;
+  /** A held transaction was refused again: back it off. */
+  heldFailed?: (txid: string, err: unknown) => void;
 };
 
 export type PrioritySyncResult = {
@@ -90,6 +108,8 @@ export type PrioritySyncResult = {
   failed: number;
   coins: { found: number; failed: number };
   names: { total: number; failed: number; deferred?: number };
+  /** Transactions kept aside as held as failed this run (not failures; review of fix/385, 4). */
+  held?: number;
   lastScore: number;
   addresses: string[];
 };
@@ -192,11 +212,32 @@ export const prioritySync = async (deps: PrioritySyncDeps): Promise<PrioritySync
     if (await store.has(txid)) continue;
     todo.push(txid);
   }
+  // Held ones (behind the cursor now) whose back-off is over: tried again with the coins.
+  // Held ones whose back-off is not over are left alone, even when the stream lists them again.
+  const heldBefore = new Set(deps.held ? await deps.held.list().catch(() => [] as string[]) : []);
+  const heldWaiting = new Set([...heldBefore].filter((t) => !(deps.heldDue?.(t) ?? true)));
+  for (let i = todo.length - 1; i >= 0; i--) if (heldWaiting.has(todo[i])) todo.splice(i, 1);
+  for (const txid of heldBefore) if (!todo.includes(txid) && !heldWaiting.has(txid)) todo.push(txid);
+  let held = 0;
+  /** True when `err` is a held refusal kept aside (not a failure). */
+  const keepHeld = async (txid: string, err: unknown) => {
+    if (!deps.held || !isHeldAsFailed(err)) return false;
+    await deps.held.add(txid).catch(() => undefined);
+    deps.heldFailed?.(txid, err);
+    held++;
+    console.log(`[prioritySync] ${txid} held: ${err instanceof Error ? err.message : String(err)}`);
+    return true;
+  };
+  const released = async (txid: string) => {
+    if (heldBefore.has(txid)) await deps.held?.remove(txid).catch(() => undefined);
+  };
 
   // 2. Coins: classify each (raw tx, parallel) and take the ones paying >1 sat at once.
   let checked = 0;
   let coinsFound = 0;
   let coinsFailed = 0;
+  /** Coins left out because they are already spent elsewhere (review 20, H1): not recorded; they hold the cursor. */
+  let coinsSkipped = 0;
   let processed = 0;
   const names: string[] = [];
   const coinsMsg = () =>
@@ -219,19 +260,26 @@ export const prioritySync = async (deps: PrioritySyncDeps): Promise<PrioritySync
       }
       const sats = await withRetry(() => deps.ourOutputs(txid), retries, sleep);
       if (sats.some((s) => s > 1)) {
+        await deps.checkCoin?.(unspent).catch(() => undefined);
         const beef = await withRetry(() => deps.fetchBeef(txid), retries, sleep);
         const internalizeCoin = deps.internalizeCoin ?? deps.internalize;
-        await serial(() => withRetry(() => internalizeCoin(txid, beef), retries, sleep));
-        await store.add(txid);
-        coinsFound++;
-        processed++;
+        const r = await serial(() => withRetry(() => internalizeCoin(txid, beef), retries, sleep));
+        if (r === 'skipped') coinsSkipped++;
+        else {
+          await store.add(txid);
+          await released(txid);
+          coinsFound++;
+          processed++;
+        }
       } else {
         names.push(txid);
         await deps.classified?.add(txid);
       }
     } catch (err) {
-      coinsFailed++;
-      console.warn(`[prioritySync] coins: ${txid} not loaded:`, err instanceof Error ? err.message : String(err));
+      if (!(await keepHeld(txid, err))) {
+        coinsFailed++;
+        console.warn(`[prioritySync] coins: ${txid} not loaded:`, err instanceof Error ? err.message : String(err));
+      }
     }
     checked++;
     report({ part: 'coins', done: checked, total: todo.length, failed: coinsFailed, message: coinsMsg() });
@@ -251,22 +299,34 @@ export const prioritySync = async (deps: PrioritySyncDeps): Promise<PrioritySync
       const beef = await withRetry(() => deps.fetchBeef(txid), retries, sleep);
       await serial(() => withRetry(() => deps.internalize(txid, beef), retries, sleep));
       await store.add(txid);
+      await released(txid);
       processed++;
     } catch (err) {
-      namesFailed++;
-      console.warn(`[prioritySync] names: ${txid} not loaded:`, err instanceof Error ? err.message : String(err));
+      if (!(await keepHeld(txid, err))) {
+        namesFailed++;
+        console.warn(`[prioritySync] names: ${txid} not loaded:`, err instanceof Error ? err.message : String(err));
+      }
     }
     namesDone++;
     report({ part: 'names', done: namesDone, total: names.length, failed: namesFailed, message: namesMsg() });
   });
 
   const failed = coinsFailed + namesFailed;
-  if (failed === 0 && deferred === 0 && maxSafeScore > lastScore) await store.setLastScore(maxSafeScore);
+  // Deferred names hold the cursor only when this sync loads names (namesPerRun > 0), so a later slice is streamed again.
+  // With names not loaded here at all (the default), holding it for them meant every run re-read the whole history
+  // (owner, 5 Nov 2026: a minute-long rescan behind every payment). They stay classified; failures still hold it.
+  const namesHold = deferred > 0 && (deps.namesPerRun ?? DEFAULT_NAMES_PER_RUN) > 0;
+  // (Review 20, L7.) The cursor also trusts the indexer to have taken in every event at or below it when it answers
+  // (its lazy JungleBus sync). Name transactions behind it are never streamed again: a caller that later sets
+  // namesPerRun above 0 must reset the cursor first (services/addressScan.ts resetSyncCursor).
+  if (failed === 0 && coinsSkipped === 0 && !namesHold && maxSafeScore > lastScore)
+    await store.setLastScore(maxSafeScore);
   return {
     processed,
     failed,
     coins: { found: coinsFound, failed: coinsFailed },
     names: { total: namesTotal, failed: namesFailed, ...(deferred ? { deferred } : {}) },
+    ...(held ? { held } : {}),
     lastScore: maxSafeScore,
     addresses,
   };

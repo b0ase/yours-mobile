@@ -250,14 +250,14 @@ describe('originators (the permission manager knows only "host[:port]")', () => 
 });
 
 describe('the hub protocol is pinned and classified', () => {
-  test('pinned to id.bwalletx.com (and advertised as pin level 4)', () => {
+  test('pinned to id.bwalletx.com (and advertised as pin level 7)', () => {
     const HUB = [2, 'bwalletx id sign in'];
     expect(pinnedAllowed(HUB, 'id.bwalletx.com')).toBe(true);
     for (const o of ['evil.example', 'bwalletx.com', 'localhost:3400', undefined]) {
       expect(pinnedAllowed(HUB, o)).toBe(false);
       expect(pinnedProtocolRefusal('createSignature', { protocolID: HUB }, o)).not.toBeNull();
     }
-    expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(4);
+    expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(7);
   });
 
   test('shared, not reserved: the hub (a site) may use it, and the reserved list does not block sign-in', () => {
@@ -313,6 +313,8 @@ describe('inside the permissions manager', () => {
     x.hasRecentOrPendingGrant = async () => true;
   };
   const settle = () => new Promise((r) => setTimeout(r, 20));
+  const HUB_SITE = 'id.bwalletx.com';
+  const freshHub = () => hub({}, hubMessage(HUB_ORIGIN, NONCE, new Date().toISOString()));
   const fresh = (origin: string) =>
     login(origin, {}, loginMessage(origin, NONCE, new Date(Date.now() + 60_000).toISOString()));
 
@@ -324,32 +326,47 @@ describe('inside the permissions manager', () => {
     expect(await store.listGrants()).toHaveLength(1);
   });
 
-  test('no remembered grant: every sign-in asks, nothing is stored', async () => {
+  test("[2, 'bwallet sign in'] keeps one tap, and the remembered grant only ever signs this site's challenge", async () => {
     const { m, store, prompts } = realManager(true);
-    const a = await m.createSignature(fresh(GOOD) as never, 'good.example');
-    const b = await m.createSignature(fresh(GOOD) as never, 'good.example');
+    await m.createSignature(fresh(GOOD) as never, 'good.example');
+    await m.createSignature(fresh(GOOD) as never, 'good.example');
+    expect(prompts).toEqual(['good.example']);
+    expect(await store.listGrants()).toHaveLength(1);
+    // The grant exists; another site's challenge, the hub's line and free text are still refused.
+    for (const bad of [fresh(EVIL), fresh(HUB_ORIGIN), login(GOOD, {}, 'hello'), freshHub()])
+      await expect(m.createSignature(bad as never, 'good.example')).rejects.toThrow();
+    // And it gives another site nothing: evil.example can't sign good.example's challenge, and is asked for its own.
+    await expect(m.createSignature(fresh(GOOD) as never, 'evil.example')).rejects.toThrow(SIGN_IN_REFUSAL);
+    await m.createSignature(fresh(EVIL) as never, 'evil.example');
+    expect(prompts).toEqual(['good.example', 'evil.example']);
+  });
+
+  test('no remembered grant: every hub sign-in asks, nothing is stored', async () => {
+    const { m, store, prompts } = realManager(true);
+    const a = await m.createSignature(freshHub() as never, HUB_SITE);
+    const b = await m.createSignature(freshHub() as never, HUB_SITE);
     expect(a.signature.length).toBeGreaterThan(0);
     expect(b.signature.length).toBeGreaterThan(0);
-    expect(prompts).toEqual(['good.example', 'good.example']);
+    expect(prompts).toEqual([HUB_SITE, HUB_SITE]);
     expect(await store.listGrants()).toEqual([]);
   });
 
-  test('a grant stored before this fix never answers a sign-in', async () => {
+  test('a grant stored before this fix never answers a hub sign-in', async () => {
     const { m, store, prompts } = realManager(true);
     await store.putGrant({
       key: {
         type: 'protocol',
-        originator: 'good.example',
+        originator: HUB_SITE,
         privileged: false,
         protocolLevel: 2,
-        protocolName: 'bwallet sign in',
+        protocolName: 'bwalletx id sign in',
         counterparty: 'anyone',
       },
       expiry: 0,
       grantedAt: Date.now(),
     });
-    await m.createSignature(fresh(GOOD) as never, 'good.example');
-    expect(prompts).toEqual(['good.example']);
+    await m.createSignature(freshHub() as never, HUB_SITE);
+    expect(prompts).toEqual([HUB_SITE]);
     expect(await store.listGrants()).toEqual([]);
   });
 
@@ -384,24 +401,22 @@ describe('inside the permissions manager', () => {
     // Without the guard the injected token signs silently (proves the injection works).
     const open = realManager(false);
     injectTokens(open.m);
-    await open.m.createSignature(fresh(GOOD) as never, 'good.example');
+    await open.m.createSignature(freshHub() as never, HUB_SITE);
     expect(open.prompts).toEqual([]);
     // With the guard: every sign-in asks, both protocols.
     const { m, prompts } = realManager(true);
     injectTokens(m);
-    await m.createSignature(fresh(GOOD) as never, 'good.example');
-    await m.createSignature(fresh(GOOD) as never, 'good.example');
-    await m.createSignature(
-      hub({}, hubMessage(HUB_ORIGIN, NONCE, new Date().toISOString())) as never,
-      'id.bwalletx.com',
-    );
-    expect(prompts).toEqual(['good.example', 'good.example', 'id.bwalletx.com']);
+    await m.createSignature(freshHub() as never, HUB_SITE);
+    await m.createSignature(freshHub() as never, HUB_SITE);
+    // The hub asking under the shared protocol (while it moves over) is asked every time too.
+    await m.createSignature(fresh(HUB_ORIGIN) as never, HUB_SITE);
+    expect(prompts).toEqual([HUB_SITE, HUB_SITE, HUB_SITE]);
     // And a token is never accepted as "already granted" (hasProtocolPermission asks with seekPermission false).
     expect(
       await (m as unknown as { hasProtocolPermission: (p: unknown) => Promise<boolean> }).hasProtocolPermission({
-        originator: 'good.example',
+        originator: HUB_SITE,
         privileged: false,
-        protocolID: [2, 'bwallet sign in'],
+        protocolID: [2, 'bwalletx id sign in'],
         counterparty: 'anyone',
       }),
     ).toBe(false);
@@ -415,7 +430,7 @@ describe('inside the permissions manager', () => {
 
   test('a declined sheet signs nothing', async () => {
     const { m, ids } = realManager(true, true);
-    const p = m.createSignature(fresh(GOOD) as never, 'good.example');
+    const p = m.createSignature(freshHub() as never, HUB_SITE);
     await settle();
     await m.denyPermission(ids[0]);
     await expect(p).rejects.toThrow();
@@ -423,23 +438,23 @@ describe('inside the permissions manager', () => {
 
   test('one sheet per signature: parallel sign-ins never share a sheet', async () => {
     const { m, prompts, ids } = realManager(true, true);
-    const first = m.createSignature(fresh(GOOD) as never, 'good.example');
+    const first = m.createSignature(freshHub() as never, HUB_SITE);
     await settle();
     // The second, while the first is waiting: refused, never joined to the first sheet.
-    await expect(m.createSignature(fresh(GOOD) as never, 'good.example')).rejects.toThrow(SIGN_IN_PENDING_REFUSAL);
-    expect(prompts).toEqual(['good.example']);
+    await expect(m.createSignature(freshHub() as never, HUB_SITE)).rejects.toThrow(SIGN_IN_PENDING_REFUSAL);
+    expect(prompts).toEqual([HUB_SITE]);
     // Another site is not blocked by it, and gets its own sheet.
     const other = m.createSignature(fresh('https://other.example') as never, 'other.example');
     await settle();
-    expect(prompts).toEqual(['good.example', 'other.example']);
+    expect(prompts).toEqual([HUB_SITE, 'other.example']);
     await m.grantPermission({ requestID: ids[0], expiry: 0 });
     await m.grantPermission({ requestID: ids[1], expiry: 0 });
     expect((await first).signature.length).toBeGreaterThan(0);
     expect((await other).signature.length).toBeGreaterThan(0);
     // After the answer, the next sign-in gets a fresh sheet with its own request ID.
-    const next = m.createSignature(fresh(GOOD) as never, 'good.example');
+    const next = m.createSignature(freshHub() as never, HUB_SITE);
     await settle();
-    expect(prompts).toEqual(['good.example', 'other.example', 'good.example']);
+    expect(prompts).toEqual([HUB_SITE, 'other.example', HUB_SITE]);
     expect(new Set(ids).size).toBe(3);
     await m.grantPermission({ requestID: ids[2], expiry: 0 });
     await next;
@@ -458,9 +473,9 @@ describe('inside the permissions manager', () => {
     await settle();
     const b = m
       .ensureProtocolPermission({
-        originator: 'good.example',
+        originator: HUB_SITE,
         privileged: false,
-        protocolID: [2, 'bwallet sign in'],
+        protocolID: [2, 'bwalletx id sign in'],
         counterparty: 'anyone',
         usageType: 'signing',
       } as never)
@@ -488,7 +503,7 @@ describe('inside the permissions manager', () => {
     expect(prompts).toEqual([]);
   });
 
-  test('grouped (manifest) and counterparty grants drop sign-in protocols', async () => {
+  test('grouped (manifest) and counterparty grants drop the hub protocol', async () => {
     const seen: unknown[] = [];
     const m = guardSignInProtocols(
       {
@@ -520,13 +535,18 @@ describe('inside the permissions manager', () => {
     expect(seen).toEqual([
       {
         requestID: 'g',
-        granted: { protocolPermissions: [{ protocolID: [2, 'bchat documents'], counterparty: 'self' }] },
+        granted: {
+          protocolPermissions: [
+            { protocolID: [2, 'bwallet sign in'], counterparty: 'anyone' },
+            { protocolID: [2, 'bchat documents'], counterparty: 'self' },
+          ],
+        },
       },
-      { requestID: 'c', granted: { protocols: [{ protocolID: [2, 'chat'] }] } },
+      { requestID: 'c', granted: { protocols: [{ protocolID: [2, 'bwallet sign in'] }, { protocolID: [2, 'chat'] }] } },
     ]);
   });
 
-  test('revokeSignInGrants removes only outside sign-in grants (upgrade migration)', async () => {
+  test("revokeSignInGrants removes only outside hub grants (upgrade migration); a site's one tap is kept", async () => {
     const grants = [
       { key: { type: 'protocol', originator: 'a.example', protocolLevel: 2, protocolName: 'bwallet sign in' } },
       { key: { type: 'protocol', originator: 'a.example', protocolLevel: 2, protocolName: 'bchat documents' } },
@@ -534,6 +554,7 @@ describe('inside the permissions manager', () => {
       {
         key: { type: 'protocol', originator: 'id.bwalletx.com', protocolLevel: 2, protocolName: 'bwalletx id sign in' },
       },
+      { key: { type: 'protocol', originator: 'id.bwalletx.com', protocolLevel: 2, protocolName: 'bwallet sign in' } },
     ];
     const deleted: unknown[] = [];
     const n = await revokeSignInGrants(
@@ -541,7 +562,7 @@ describe('inside the permissions manager', () => {
       ADMIN,
     );
     expect(n).toBe(2);
-    expect(deleted).toEqual([grants[0].key, grants[3].key]);
+    expect(deleted).toEqual([grants[3].key, grants[4].key]);
   });
 
   test('works alongside the reserved-protocol guard (as initWallet.ts stacks them)', async () => {
@@ -582,6 +603,25 @@ describe('the sign-in sheet names the caller', () => {
     expect(model.lines[0]).toMatchObject({ text: 'Sign in to id.bwalletx.com', boundSignIn: true, signIn: true });
     expect(approvalKindForSheet(model)).toBe('signin');
     expect(sheetTitleText('signin', 'id', model, 'id.bwalletx.com')).toBe('Sign in to id.bwalletx.com');
+    expect(model.lines[0].checked).toBe(true);
+    // Only a signature reads "Sign in to": reading a key or encrypting under the name keeps its own words.
+    for (const usageType of ['publicKey', 'encrypting', 'linkageRevelation', 'hmac']) {
+      const notSigning = buildSheetModel({
+        originator: 'good.example',
+        items: [
+          {
+            requestID: 'r3',
+            type: 'protocol',
+            originator: 'good.example',
+            protocolID: [2, 'bwallet sign in'],
+            counterparty: 'anyone',
+            usageType,
+          },
+        ],
+      } as never);
+      expect(notSigning.lines[0].boundSignIn).toBeUndefined();
+      expect(notSigning.lines[0].text).not.toStartWith('Sign in to');
+    }
     // Unbound sheets keep their wording.
     const other = buildSheetModel({
       originator: 'good.example',
