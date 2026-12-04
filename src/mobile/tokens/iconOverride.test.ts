@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { BigNumber, ECDSA, KeyDeriver, OP, P2PKH, PrivateKey, Script, Transaction, Utils } from '@bsv/sdk';
 import type { OneSatContext } from '@1sat/actions';
 import {
@@ -14,6 +14,10 @@ import { PNEE_TOKEN_ID } from '../notes/pnee';
 import {
   cachedOverride,
   clearOverrideCache,
+  iconDecodes,
+  iconSizeProblem,
+  knownOverride,
+  watchOverride,
   iconOverrideScript,
   iconSigningKey,
   iconSigningPrivateKey,
@@ -104,7 +108,14 @@ function fakeFetch(txs: Transaction[], net: Net = {}) {
   }) as unknown as typeof fetch;
 }
 
-// Other test files leave their own localStorage shims on globalThis; start each test from a clean one.
+// Other test files leave their own localStorage shims on globalThis; start each test from a clean one, and put
+// back whatever was there so this file does not do the same to the files after it.
+const priorStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+afterAll(() => {
+  clearOverrideCache();
+  if (priorStorage) Object.defineProperty(globalThis, 'localStorage', priorStorage);
+  else delete (globalThis as { localStorage?: unknown }).localStorage;
+});
 let store = new Map<string, string>();
 beforeEach(() => {
   store = new Map<string, string>();
@@ -573,5 +584,116 @@ describe('icon override: publishing from the wallet (real applyAip path)', () =>
     const res = await publishIconOverride(ctx, TOKEN, 'https://evil.example/x.png', NOW);
     expect(res.error).toBeTruthy();
     expect(made).toHaveLength(0);
+  });
+});
+
+describe('icon override: token lists ask the network for nothing', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 20));
+  const yes = () => Promise.resolve(true);
+
+  test('a list with nothing verified shows the deploy icon and makes no request', async () => {
+    const f = fakeFetch([overrideTx({ ts: secs - 5 })]);
+    const shown: (string | null)[] = [];
+    const stop = watchOverride(TOKEN, issuerKey, false, (o) => shown.push(o?.icon ?? null), { fetch: f, decodes: yes });
+    await flush();
+    stop();
+    expect(shown).toEqual([null]);
+    expect(calls).toEqual([]);
+  });
+
+  test('a list shows what the token page verified, even when stale, without asking again', async () => {
+    const f = fakeFetch([overrideTx({ ts: secs - 5 })]);
+    await resolveIconOverride(TOKEN, issuerKey, f, NOW);
+    calls = [];
+    const later = NOW + 48 * 3600_000;
+    expect(cachedOverride(TOKEN, issuerKey, later)).toBeUndefined();
+    expect(knownOverride(TOKEN, issuerKey)?.icon).toBe(ICON_A);
+    const shown: (string | null)[] = [];
+    const stop = watchOverride(TOKEN, issuerKey, false, (o) => shown.push(o?.icon ?? null), {
+      fetch: f,
+      now: () => later,
+      decodes: yes,
+    });
+    await flush();
+    stop();
+    expect(shown).toEqual([ICON_A]);
+    expect(calls).toEqual([]);
+  });
+
+  test('an open list picks up an answer the token page finds', async () => {
+    const f = fakeFetch([overrideTx({ ts: secs - 5 })]);
+    const shown: (string | null)[] = [];
+    const stop = watchOverride(TOKEN, issuerKey, false, (o) => shown.push(o?.icon ?? null), { decodes: yes });
+    await resolveIconOverride(TOKEN, issuerKey, f, NOW);
+    await flush();
+    stop();
+    expect(shown).toEqual([null, ICON_A]);
+  });
+
+  test('the token page does look it up', async () => {
+    const f = fakeFetch([overrideTx({ ts: secs - 5 })]);
+    const shown: (string | null)[] = [];
+    const stop = watchOverride(TOKEN, issuerKey, true, (o) => shown.push(o?.icon ?? null), {
+      fetch: f,
+      now: () => NOW,
+      decodes: yes,
+    });
+    await flush();
+    stop();
+    expect(shown.at(-1)).toBe(ICON_A);
+    expect(calls).toContain(`${REGISTRY}/${TOKEN}/icon`);
+  });
+});
+
+describe('icon override: an image that will not draw', () => {
+  const flush = () => new Promise((r) => setTimeout(r, 20));
+  const probe = (event: 'onload' | 'onerror') => () => {
+    const img = {
+      onload: null as unknown,
+      onerror: null as unknown,
+      referrerPolicy: '',
+      set src(_: string) {
+        queueMicrotask(() => (img[event] as () => void)());
+      },
+      get src() {
+        return '';
+      },
+    };
+    return img;
+  };
+
+  test('iconDecodes follows the browser: load is yes, error is no', async () => {
+    expect(await iconDecodes('x', probe('onload'))).toBe(true);
+    expect(await iconDecodes('x', probe('onerror'))).toBe(false);
+  });
+
+  test('an override that will not draw is never shown: the deploy icon stays', async () => {
+    const f = fakeFetch([overrideTx({ ts: secs - 5 })]);
+    const shown: (string | null)[] = [];
+    const stop = watchOverride(TOKEN, issuerKey, true, (o) => shown.push(o?.icon ?? null), {
+      fetch: f,
+      now: () => NOW,
+      decodes: (url) => iconDecodes(url, probe('onerror')),
+    });
+    await flush();
+    stop();
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.every((i) => i === null)).toBe(true);
+  });
+});
+
+describe('icon override: nothing is paid for an icon readers refuse', () => {
+  test('the picker uses the same size cap as the reader', () => {
+    expect(iconSizeProblem(MAX_ICON_BYTES)).toBe('');
+    expect(iconSizeProblem(MAX_ICON_BYTES + 1)).toContain('too big');
+  });
+});
+
+describe('icon override: a holder cannot take over the issuer', () => {
+  test('the recorded issuer comes from the deploy tx: a holder statement for the same token never counts', () => {
+    const holder = PrivateKey.fromRandom();
+    const holderKey = holder.toPublicKey().toString();
+    const tx = overrideTx({ ts: secs - 5, signer: holder, claim: holderKey });
+    expect(overridesInTx(tx, TOKEN, issuerKey, secs)).toEqual([]);
   });
 });

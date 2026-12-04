@@ -38,6 +38,9 @@ export const TS_SKEW_SECS = 2 * 3600;
 export const MAX_CANDIDATES = 10;
 /** An override icon bigger than this is not used. */
 export const MAX_ICON_BYTES = 1_048_576;
+/** Why a picked image cannot be published as an icon ('' if it can): nothing is paid for a file readers refuse. */
+export const iconSizeProblem = (bytes: number): string =>
+  bytes > MAX_ICON_BYTES ? 'That picture is too big for a token icon. Pick one under 1 MB.' : '';
 
 const { toArray } = Utils;
 const isOutpoint = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{64}_\d{1,6}$/.test(s);
@@ -192,6 +195,65 @@ export const cachedOverride = (
   mem.set(cacheKey(tokenId, issuerKey), e);
   return e.value;
 };
+
+/** The last override this wallet verified, however old, without any network: what token LISTS show. */
+export const knownOverride = (tokenId: string, issuerKey: string): IconOverride | null =>
+  readEntry(tokenId, issuerKey)?.value ?? null;
+
+type ImageProbe = { onload: unknown; onerror: unknown; referrerPolicy: string; src: string };
+const browserImage = (): ImageProbe | null => (typeof Image === 'undefined' ? null : new Image());
+
+/**
+ * Does the browser actually draw the image at `url`? An `image/*` header and a small size do not prove that, and a
+ * broken override must leave the deploy icon in place. True where there is no Image to ask (nothing is drawn there).
+ */
+export const iconDecodes = (url: string, make: () => ImageProbe | null = browserImage): Promise<boolean> => {
+  const img = make();
+  if (!img) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    img.onload = () => resolve(true);
+    img.onerror = () => resolve(false);
+    img.referrerPolicy = 'no-referrer';
+    img.src = url;
+  });
+};
+
+/**
+ * Feed `show` the override a screen should draw for a token, now and whenever the cache changes, until stopped.
+ * Without `lookup` (token lists, drawn on wallet open) only what was verified before is read: no index or tx
+ * requests. With it (the token's own page) the newest statement is looked up. Either way an override is only shown
+ * once its image has loaded; otherwise `show(null)`, which means the deploy icon.
+ */
+export function watchOverride(
+  tokenId: string,
+  issuerKey: string,
+  lookup: boolean,
+  show: (o: IconOverride | null) => void,
+  deps: { fetch?: Fetch; now?: () => number; decodes?: (url: string) => Promise<boolean> } = {},
+): () => void {
+  const decodes = deps.decodes ?? iconDecodes;
+  const now = deps.now ?? Date.now;
+  let live = true;
+  let turn = 0;
+  const offer = (o: IconOverride | null) => {
+    const mine = ++turn;
+    if (!o) return show(null);
+    void decodes(overrideIconUrl(o)).then((ok) => {
+      if (live && mine === turn) show(ok ? o : null);
+    });
+  };
+  offer(knownOverride(tokenId, issuerKey));
+  const off = onOverrideChange((id) => {
+    if (live && id === normTokenId(tokenId)) offer(knownOverride(tokenId, issuerKey));
+  });
+  if (lookup) {
+    void resolveIconOverride(tokenId, issuerKey, deps.fetch ?? fetch, now()).then((o) => live && offer(o));
+  }
+  return () => {
+    live = false;
+    off();
+  };
+}
 
 /** Is `listener` told when a token's cached override changes (so an open screen can refresh)? Returns the unsubscribe. */
 export const onOverrideChange = (listener: (tokenId: string) => void): (() => void) => {

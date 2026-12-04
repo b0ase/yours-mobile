@@ -12,7 +12,7 @@ import { useIdentity } from '../../hooks/useIdentity';
 import { SendConfirmation } from '../../components/SendConfirmation';
 import { txFeeSats } from '../mint/mint';
 import { moneyNow } from '../money/money';
-import { publishIconOverride, resolveIconOverride } from './iconOverride';
+import { iconSizeProblem, publishIconOverride, resolveIconOverride } from './iconOverride';
 
 /**
  * Token page header icon. Your own personal token gets "Change icon": the icon is your profile
@@ -28,7 +28,7 @@ export const TokenIconHeader = ({
   ticker: string;
   onchain: string;
 }) => {
-  const icon = useTokenIcon(tokenId, ticker, onchain);
+  const icon = useTokenIcon(tokenId, ticker, onchain, { lookup: true });
   const issuer = useIssuer(icon.fromProfile && !icon.own ? tokenId : null);
   const [editing, setEditing] = useState(false);
   const [issuerEditing, setIssuerEditing] = useState(false);
@@ -134,6 +134,8 @@ const IssuerIconSheet = ({ tokenId, onClose }: { tokenId: string; onClose: () =>
     if (!file) return;
     try {
       const p = await identity.prepareAvatar(file);
+      const tooBig = iconSizeProblem(p.byteSize);
+      if (tooBig) throw new Error(tooBig);
       setImg({ base64: p.base64, mime: p.mimeType, bytes: p.byteSize });
       setMsg('');
     } catch (e) {

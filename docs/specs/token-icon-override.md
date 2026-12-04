@@ -26,7 +26,7 @@ OP_FALSE OP_RETURN
   - Why: AIP signs the pushes before the separator with no boundaries. A reader that takes "the first MAP anywhere" accepts a real signature replayed behind an `OP_0` or a re-split prefix push, followed by an attacker's unsigned MAP. Canonical layout closes that. It is the same rule the issuer statement now uses.
 - Field names are case-sensitive. `tokenId` and `icon` use `_` between txid and vout (a `.` is read as `_`).
 - AIP signs: the `OP_RETURN` byte, every non-empty push after it up to the AIP separator, then `|`. This is the same signed-bytes rule as the AIP spec.
-- `icon` points at an inscription whose content type is `image/*` and whose size is at most 1 MiB (1,048,576 bytes). Readers fetch it from an ORDFS gateway and check both before using it. A statement whose icon fails either check is skipped, and the next newest valid statement is considered. If the icon cannot be fetched at all, the reader shows the deploy icon and tries again later.
+- `icon` points at an inscription whose content type is `image/*` and whose size is at most 1 MiB (1,048,576 bytes). Readers fetch it from an ORDFS gateway and check both before using it. A statement whose icon fails either check is skipped, and the next newest valid statement is considered. If the icon cannot be fetched at all, the reader shows the deploy icon and tries again later. A reader also keeps the deploy icon when the file passes both checks but cannot be drawn as an image.
 
 ## Who may sign
 
@@ -62,6 +62,8 @@ bit-sign serves `GET <bit-sign>/api/bitsign/issuers/<tokenId>/icon` and returns 
 A reader still verifies each listed transaction itself (it fetches the tx from a public node API and checks the returned transaction really has the requested txid). It reads at most the first 10. Requests to the public node go through the wallet's shared throttle. Any indexer that watches for `p=bsv-21-meta` can serve the same list.
 
 A reader keeps what it has already verified. If a later lookup is hidden or partly fails, a statement it verified before is not lost, and nothing is cached as "no override" unless every fetch worked.
+
+In bWalletX only a token's own page looks statements up. Token lists, including the one drawn when the wallet opens, make no request for them: they show an override the wallet has already verified on that device, and the deploy icon otherwise.
 
 ## Publishing
 

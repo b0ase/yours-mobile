@@ -4,13 +4,9 @@ import { useAvatar } from '../names/useAvatar';
 import { getPersonalLink, normId, personalTicker } from '../names/personalToken';
 import { BWALLET_PAYMAIL_API } from '../names/config';
 import { useIssuer } from '../issuer/useIssuer';
-import {
-  cachedOverride,
-  onOverrideChange,
-  overrideIconUrl,
-  resolveIconOverride,
-  type IconOverride,
-} from './iconOverride';
+import { overrideIconUrl, watchOverride, type IconOverride } from './iconOverride';
+import { cachedIssuer } from '../issuer/issuerVerify';
+import { normTokenId } from '../issuer/issuer';
 import { hasPinnedArt } from './officialTokens';
 
 /**
@@ -50,29 +46,32 @@ export const isPersonalFor = (ticker: string, paymail: string | null | undefined
 
 export type TokenIcon = { url: string; fromProfile: boolean; own: boolean; fromOverride?: boolean };
 
-/** The newest valid issuer-signed icon for a token (tokens/iconOverride), once its issuer is verified. */
-export const useIconOverride = (tokenId: string | undefined): IconOverride | null => {
-  const issuer = useIssuer(hasPinnedArt(tokenId) ? undefined : tokenId);
+/**
+ * The issuer-signed icon for a token (tokens/iconOverride), once its issuer is verified. Without `lookup` nothing
+ * is requested: it reads the issuer and the override this wallet already has.
+ */
+const useIconOverride = (tokenId: string | undefined, lookup: boolean): IconOverride | null => {
+  const wanted = tokenId && !hasPinnedArt(tokenId) ? tokenId : undefined;
+  const looked = useIssuer(lookup ? wanted : undefined);
+  // In a list, useTokenIcon's own issuer check re-renders this once it has cached an answer.
+  const issuer = lookup ? looked : wanted ? cachedIssuer(wanted) : null;
   const key = issuer?.status === 'verified' ? issuer.identityKey : undefined;
   const [found, setFound] = useState<IconOverride | null>(null);
   useEffect(() => {
-    if (!tokenId || !key) return setFound(null);
-    let live = true;
-    setFound(cachedOverride(tokenId, key) ?? null);
-    void resolveIconOverride(tokenId, key).then((o) => live && setFound(o));
-    // A publish (or any fresh lookup) updates the cache: show it without a reload.
-    const off = onOverrideChange((id) => {
-      if (live && id === tokenId.trim().toLowerCase().replace('.', '_')) setFound(cachedOverride(tokenId, key) ?? null);
-    });
-    return () => {
-      live = false;
-      off();
-    };
-  }, [tokenId, key]);
-  return found;
+    setFound(null);
+    if (!wanted || !key) return;
+    return watchOverride(wanted, key, lookup, setFound);
+  }, [wanted, key, lookup]);
+  return wanted && found?.tokenId === normTokenId(wanted) ? found : null;
 };
 
-export const useTokenIcon = (tokenId: string | undefined, ticker: string, onchain: string): TokenIcon => {
+/** `lookup`: true only on a token's own page. Lists (drawn on wallet open) must not ask the network for overrides. */
+export const useTokenIcon = (
+  tokenId: string | undefined,
+  ticker: string,
+  onchain: string,
+  { lookup = false }: { lookup?: boolean } = {},
+): TokenIcon => {
   const { chromeStorageService } = useServiceContext();
   const me = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress;
   const ownId = useOwnPersonalTokenId();
@@ -80,7 +79,7 @@ export const useTokenIcon = (tokenId: string | undefined, ticker: string, onchai
   const own = !pinned && !!tokenId && !!ownId && normId(tokenId) === ownId;
   const myAvatar = useAvatar(me);
   const issuer = useIssuer(own ? null : tokenId);
-  const override = useIconOverride(tokenId);
+  const override = useIconOverride(tokenId, lookup);
   const [theirs, setTheirs] = useState('');
   const personal = !pinned && !own && issuer?.status === 'verified' && isPersonalFor(ticker, issuer.paymail);
   useEffect(() => {

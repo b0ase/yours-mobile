@@ -142,7 +142,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
 
   // The on-chain icon, then what this wallet shows (issuer-signed update, profile picture) instead.
   const onchainIcon = tokenIconUrl(token.info.id, getTokenName(token.info), token.info.icon);
-  const shownIcon = useTokenIcon(token.info.id, getTokenName(token.info), onchainIcon).url;
+  const shownIcon = useTokenIcon(token.info.id, getTokenName(token.info), onchainIcon, { lookup: true }).url;
 
   const maxAmount = token.isConfirmed ? token.info.all.confirmed : token.info.all.pending;
   const maxDisplay = showAmount(maxAmount, token.info.dec);
