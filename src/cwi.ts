@@ -11,6 +11,7 @@ import { attachMintPrivate } from './mintPrivatePage';
 import { attachTwetch } from './twetchPage';
 import { attachSwap } from './swapPage';
 import { attachThemeOffer } from './themeOfferPage';
+import { attachBalanceSummary } from './balanceSummaryPage';
 import { attachOpenWallet } from './openWalletPage';
 
 // Re-export for backwards compatibility
@@ -47,6 +48,8 @@ attachTwetch(CWI as unknown as Record<string, unknown>, transport);
 attachSwap(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.theme.offer (services/themeOfferSite.ts): a family site offers its look, one sheet, origin from Chrome.
 attachThemeOffer(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.getBalanceSummary() (services/balanceSummary.ts): totals only, behind a read-only grant per site.
+attachBalanceSummary(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
 attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 
