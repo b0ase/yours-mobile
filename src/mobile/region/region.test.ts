@@ -194,9 +194,10 @@ describe('UK region gate: effective gates and routes', () => {
       expect(gateView(kind, 'checking')).toBe('checking');
     }
   });
-  test('tabs: no Exchange tab and market ids land on Wallet when restricted', () => {
+  test('tabs: Media in the Exchange slot (still five tabs) and market ids land on Wallet when restricted', () => {
     expect(visibleTabs(true)).toEqual(TAB_ORDER);
-    expect(visibleTabs(false)).toEqual(TAB_ORDER.filter((t) => t !== 'market'));
+    expect(visibleTabs(false)).toEqual(TAB_ORDER.map((t) => (t === 'market' ? 'media' : t)));
+    expect(visibleTabs(false)).toHaveLength(5);
     expect(visibleTabs(false)).not.toContain('market');
     expect(tabFor('market', false)).toBe('bsv');
     expect(routeFor('market', false)).toBe('/bsv-wallet');
@@ -341,7 +342,7 @@ describe('UK region gate: wiring', () => {
     expect(banner).toContain("if (a === 'swap' && SWAP_ENABLED && swapAllowed())");
     expect(banner).toContain("if (a === 'buy' && BUY_CRYPTO_ENABLED && buyCryptoAllowed())");
   });
-  test('the bottom bar and Desktop sidebar drop the Exchange for a restricted visitor', () => {
+  test('the bottom bar swaps and the Desktop sidebar drops the Exchange for a restricted visitor', () => {
     expect(src('../tabs/BottomMenu.tsx')).toMatch(/const shown = visibleTabs\(market\);/);
     expect(src('../wide/WideShell.tsx')).toContain('hidden: !MARKET_ENABLED || !market }');
   });

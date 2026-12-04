@@ -1,9 +1,9 @@
-import { Wallet, Store, LayoutGrid, Newspaper, MessageCircle } from 'lucide-react';
+import { Wallet, Store, LayoutGrid, Music, Newspaper, MessageCircle } from 'lucide-react';
 import Menu, { type BottomMenuProps } from '../../components/BottomMenu';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { usePendingIndexing } from '../tokens/pendingIndexing';
 import { indexingEnabled, marketLabel } from '../storeBuild';
-import { asMenuItem, TAB_ORDER, TAB_TAP, tabFor, visibleTabs } from './tabs';
+import { asMenuItem, TAB_TAP, tabFor, visibleTabs } from './tabs';
 import { useMarketAllowed } from '../region/useRegion';
 import { usePhoneLayout } from '../phone/flag';
 import { WIDE_ON } from '../wide/flag';
@@ -12,28 +12,30 @@ import { badgeLabel, badgeText, walletBadgeLabel } from './tabBadges';
 import { useTabBadges } from './useTabBadges';
 
 /**
- * Mobile swap for BottomMenu's export (vite.config.mobile.ts). Five tabs:
- * Apps · Market · Wallet · Feed · Chat (Settings lives in the account drawer). Reuses upstream's Menu item.
+ * Mobile swap for BottomMenu's export (vite.config.mobile.ts). Always five tabs:
+ * Wallet · Market · Apps · Feed · Chat, with Media in Market's slot where Market is gated (store build, UK).
+ * Settings lives in the account drawer. Reuses upstream's Menu item.
  */
 const TAB_INFO: Record<string, { label: string; icon: typeof Wallet }> = {
   bsv: { label: 'Wallet', icon: Wallet },
   market: { label: marketLabel(), icon: Store },
+  media: { label: 'Media', icon: Music },
   browser: { label: 'Apps', icon: LayoutGrid },
   feed: { label: 'Feed', icon: Newspaper },
   chat: { label: 'Chat', icon: MessageCircle },
 };
-const TABS = TAB_ORDER.map((id) => ({ id, ...TAB_INFO[id] }));
 
 export type { BottomMenuProps };
 export default Menu;
 
 export const BottomMenu = ({ selected, handleSelect, theme }: BottomMenuProps) => {
   const phone = usePhoneLayout();
-  // UK gate (region/region.ts): no Exchange tab for a restricted visitor, fail closed while the lookup runs.
+  // UK gate (region/region.ts), fail closed while the lookup runs: Media takes the Exchange tab's slot for a
+  // restricted visitor. Always five tabs (tabs.ts TAB_COUNT): a gate swaps a tab, it never drops one.
   const market = useMarketAllowed();
   const active = tabFor(selected, market);
   const shown = visibleTabs(market);
-  const tabs = TABS.filter((t) => shown.includes(t.id));
+  const tabs = shown.map((id) => ({ id, ...TAB_INFO[id] }));
   // Own tokens whose room isn't set up (minus "Not now"): count on the Wallet tab.
   const { apiContext, chromeStorageService } = useServiceContext();
   const pending = usePendingIndexing(

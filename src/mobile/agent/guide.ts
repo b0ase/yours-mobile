@@ -32,7 +32,7 @@ const TICKET_SELL = ` Sell tickets you hold from the ticket's menu (Sell); the l
  * swipe pages: phone/screens.ts stripFor.
  */
 const BOTTOM_BAR = `Bottom bar, left to right: Apps · Market · Wallet · Feed · Chat. Wallet (centre) is the home tab. The top bar's account picture opens the account drawer (switch or add accounts, Settings). The centre b in the top bar opens this assistant.`;
-const STORE_BOTTOM_BAR = `Bottom bar, left to right: Wallet · bApps · b · Feed · Chat. The b in the middle opens this assistant. Swipe sideways between the pages Wallet · Home · bApps · People · Feed · Chat. Long-press a tile in the bar to rearrange it. The app opens on Wallet. In the classic layout (Settings › Appearance › Classic layout) the bottom bar is Wallet · Apps · Feed · Chat and the centre b in the top bar opens this assistant. The top bar's account picture opens the account drawer (switch or add accounts, Settings).`;
+const STORE_BOTTOM_BAR = `Bottom bar, left to right: Wallet · bApps · b · Feed · Chat. The b in the middle opens this assistant. Swipe sideways between the pages Wallet · Home · bApps · People · Feed · Chat. Long-press a tile in the bar to rearrange it. The app opens on Wallet. In the classic layout (Settings › Appearance › Classic layout) the bottom bar is Wallet · Media · Apps · Feed · Chat and the centre b in the top bar opens this assistant. The top bar's account picture opens the account drawer (switch or add accounts, Settings).`;
 const TICKETS_LINE = `
 - Tickets: tokens that get you into a room. Send one ticket to invite someone.`;
 const MINT_LINE = `- Mint: the Mint button creates an NFT from a photo, video, song or document, or "Start a room" mints a ticket token (name, supply, optional event date and price). The cost (network fee, plus any clearly labelled mint fee) is shown before confirming.`;
@@ -121,7 +121,7 @@ export const ukRestrictedGuide = (guide: string): string =>
     ? `${guide
         .replace(MARKET_LINE, STORE_MARKET_LINE.replace('This edition is a wallet', 'For this visitor the wallet'))
         .replace(TICKET_SELL, '')
-        .replace(BOTTOM_BAR, BOTTOM_BAR.replace(' · Market', ''))
+        .replace(BOTTOM_BAR, BOTTOM_BAR.replace(' · Market', ' · Media'))
         .replace(MAKING_THINGS, ukMakingThings(MAKING_THINGS))
         .split('\n')
         .filter((l) => !UK_DROP.test(l))
