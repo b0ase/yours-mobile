@@ -30,6 +30,7 @@ The signature covers the hash of the whole inscription output (content, content 
 5. **File** (if one was given). The SHA-256 of the inscribed body must equal the file's.
 6. **Merkle proof.** The BUMP in the BEEF must compute a merkle root from this txid.
 7. **Block header**, fetched by the BUMP's height from **two independent sources** (WhatsOnChain and Bitails). We rebuild or take the 80 bytes ourselves, and both sources must give the same bytes for that height. The header's double-SHA256 must be at or below the target in its `bits`, and that target must be no easier than `0x1900ffff` (difficulty ≈ 4.3 billion; recent BSV blocks run near 37 billion, so a cheap fake header fails). Its merkle root must equal the root from step 6.
+8. **Issuer binding.** The statement in step 4 can be copied into a second transaction, so a further statement signed by the same identity must name this exact outpoint (`issuer/tokenBinding.ts`). bit-sign's registry only points at its transaction; WhatsOnChain serves it, it must hash to that txid, and the signature is checked on the device. Without it the verdict is UNVERIFIED. If it cannot be looked up, UNREACHABLE.
 
 ## Verdicts
 
@@ -37,6 +38,7 @@ The signature covers the hash of the whole inscription output (content, content 
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **VERIFIED**       | Every check passed. Shows the height H, block time, signing key, content type, size and hash, whether your file matched, and which header sources agreed.                                  |
 | **PENDING**        | Signature (and file, if given) check out, but there is no block proof yet. Shown in amber and never as verified.                                                                           |
+| **UNVERIFIED**     | Shown as "Unverified issuer". Steps 1 to 7 pass, but nothing signed names this exact mint. Never shown as verified.                                                                        |
 | **REFUSED** + code | A check failed. Codes: `malformed`, `not-in-proof`, `no-output`, `not-a-mint`, `unsigned`, `bad-signature`, `content-mismatch`, `proof-mismatch`, `header-pow-invalid`, `header-mismatch`. |
 | **UNREACHABLE**    | We could not fetch the transaction, or fewer than two header sources answered. This is not a pass, and the screen says so.                                                                 |
 
@@ -57,6 +59,7 @@ A source that is down gives UNREACHABLE. A source that lies gives REFUSED, becau
 ## Gaps (v1)
 
 - **No full header chain.** We check each header's own work, apply a difficulty floor, and require two sources to agree. We do not walk the chain back to a checkpoint or compare chainwork. A future version can keep a small header store (or use a block-headers service) and check the header's ancestry and depth.
+- **No bindings for bMint mints yet.** The wallet publishes the step 8 statement only for BSV-21 deploys, so picture and file mints currently read UNVERIFIED.
 - **Mints only.** Notes, OpNS names and BSV-21 deploys use other formats, and the verifier refuses them as `not-a-mint` or `unsigned`. Old mints made before issuer signatures existed show as `unsigned`.
 - **Streamed inscriptions** (multi-transaction OrdFS) are not supported. bMint does not make them today.
 - **No $401 identity yet.** When it lands, a VERIFIED result can add "K belongs to <identity>" as a separate, separately checked line.

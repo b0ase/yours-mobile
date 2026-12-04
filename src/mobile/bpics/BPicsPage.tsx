@@ -281,8 +281,12 @@ const Masonry = ({ children }: { children: ReactNode }) => (
 const matches = (it: Item, q: string) =>
   !q || [it.name, it.description, it.who ?? '', it.owner ?? ''].some((s) => s.toLowerCase().includes(q));
 
-const minterKeys = (p: Pic, info: IssuerInfo | null | undefined) => ({
-  keys: [info?.status === 'verified' ? info.identityKey : undefined, p.owner].filter((k): k is string => !!k),
+// `hiding`: also match the key an unverified mint names, so an earlier block still hides it. Never used to add a
+// block, since a copy can name someone else's key.
+const minterKeys = (p: Pic, info: IssuerInfo | null | undefined, hiding = false) => ({
+  keys: [info?.status === 'verified' ? info.identityKey : hiding ? info?.claimedKey : undefined, p.owner].filter(
+    (k): k is string => !!k,
+  ),
   handle: info?.status === 'verified' ? (info.handle ?? null) : null,
 });
 
@@ -588,7 +592,7 @@ const Library = ({ q, onMint }: { q: string; onMint: () => void }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pics]);
 
-  const shown = visibleFeed(pics, hidden, (p) => minterKeys(p, issuers[p.origin]), isBlocked);
+  const shown = visibleFeed(pics, hidden, (p) => minterKeys(p, issuers[p.origin], true), isBlocked);
   const items: Item[] = shown
     .map((p): Item => {
       const info = issuers[p.origin];

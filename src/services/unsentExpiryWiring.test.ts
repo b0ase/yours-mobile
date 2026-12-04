@@ -26,6 +26,9 @@ const wiring = (o: { storePaid: boolean; created?: Record<string, { quoteId: str
   storePaid: o.storePaid,
 });
 
+// These tests start a second bun process. On a busy machine that alone passes bun's 5 s default.
+const SLOW_MS = 60_000;
+
 describe('unsentExpiryWiring: Store payments in a build that sells Store items', () => {
   test("storePaid: the Store is asked under the payment's lock; 'mine' only from this device's record", async () => {
     const deps = makeExpiryDeps(wiring({ storePaid: true, created: { [TX]: { quoteId: QUOTE, at: 1 } } }));
@@ -76,11 +79,19 @@ describe('unsentExpiryWiring in a store build (VITE_STORE_BUILD=1 process)', () 
     });
     return JSON.parse(r.stdout.toString()) as { ask: string; lock: string; store: string; send: string };
   };
-  test('no Store question or lock even if asked; a synced Store payment (even one recorded here) gets the longer hold', () => {
-    for (const env of [{ VITE_STORE_BUILD: '1' }, { VITE_CHANNEL: 'ios-store' }, { VITE_CHANNEL: 'android-play' }])
-      expect(run(env)).toEqual({ ask: 'undefined', lock: 'undefined', store: 'other-device', send: 'not-store' });
-  });
-  test('the same process without the store env is the full wiring', () => {
-    expect(run({})).toEqual({ ask: 'function', lock: 'function', store: 'mine', send: 'not-store' });
-  });
+  test(
+    'no Store question or lock even if asked; a synced Store payment (even one recorded here) gets the longer hold',
+    () => {
+      for (const env of [{ VITE_STORE_BUILD: '1' }, { VITE_CHANNEL: 'ios-store' }, { VITE_CHANNEL: 'android-play' }])
+        expect(run(env)).toEqual({ ask: 'undefined', lock: 'undefined', store: 'other-device', send: 'not-store' });
+    },
+    SLOW_MS,
+  );
+  test(
+    'the same process without the store env is the full wiring',
+    () => {
+      expect(run({})).toEqual({ ask: 'function', lock: 'function', store: 'mine', send: 'not-store' });
+    },
+    SLOW_MS,
+  );
 });

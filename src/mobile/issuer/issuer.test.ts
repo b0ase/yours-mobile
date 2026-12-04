@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { OneSatContext } from '@1sat/actions';
 import { AIP, BitCom, BSV21, Inscription } from '@1sat/templates';
 import {
+  KeyDeriver,
   P2PKH,
   PrivateKey,
   ProtoWallet,
@@ -12,6 +13,7 @@ import {
 } from '@bsv/sdk';
 import {
   inscriptionTicker,
+  ISSUER_PROTOCOL,
   isInscriptionScript,
   issueMapScript,
   issuerSigningKey,
@@ -21,6 +23,7 @@ import {
   signIssueWithKey,
   verifyIssueTx,
 } from './issuer';
+import { BINDING_KEY_ID, tokenBindingScript } from './tokenBinding';
 import { ISSUER_REQUIRED_MESSAGE, checkIssuerSigning, withIssuerSignature, type IssueRecord } from './issuerSign';
 import {
   clearIssuerCache,
@@ -55,6 +58,14 @@ function deployTx(
   const ret = { lockingScript: signed, satoshis: 0 };
   for (const o of opts.mapLast === false ? [ret, change, token] : [token, change, ret]) tx.addOutput(o);
   return { tx, tokenHex, signed };
+}
+
+/** The owner's token-id binding for `tokenId`, in its own tx. */
+function bindingTx(tokenId: string) {
+  const key = new KeyDeriver(owner).derivePrivateKey(ISSUER_PROTOCOL, BINDING_KEY_ID, 'anyone');
+  const tx = new Transaction();
+  tx.addOutput({ lockingScript: signIssueWithKey(tokenBindingScript({ tokenId, identityKey }), key), satoshis: 0 });
+  return tx;
 }
 
 describe('issuer statement: sign → verify round-trip', () => {
@@ -264,8 +275,12 @@ describe('verifyIssuer (network, mocked)', () => {
     const f = (async (url: string) => {
       if (url === WOC_TX_HEX(tx.id('hex'))) return new Response(tx.toHex());
       if (url === WOC_TX_HEX(unsigned.id('hex'))) return new Response(unsigned.toHex());
+      const bound = bindingTx(id);
+      if (url === WOC_TX_HEX(bound.id('hex'))) return new Response(bound.toHex());
       if (url.endsWith(`/issuers/${id}`))
-        return Response.json({ issuer: { handle: 'testy', kyc_verified: true, identity_key: identityKey } });
+        return Response.json({
+          issuer: { handle: 'testy', kyc_verified: true, identity_key: identityKey, binding: bound.id('hex') },
+        });
       return new Response('nope', { status: 404 });
     }) as never;
     const i = await verifyIssuer(id, f);
@@ -282,11 +297,17 @@ describe('verifyIssuer (network, mocked)', () => {
     clearIssuerCache();
     const { tx } = deployTx({ sym: 'MINE' });
     const id = `${tx.id('hex')}_0`;
+    const bound = bindingTx(id);
     const f = (async (url: string) =>
       url.includes('whatsonchain')
-        ? new Response(tx.toHex())
+        ? new Response(url === WOC_TX_HEX(bound.id('hex')) ? bound.toHex() : tx.toHex())
         : Response.json({
-            issuer: { handle: 'imposter', kyc_verified: true, identity_key: '02'.padEnd(66, '1') },
+            issuer: {
+              handle: 'imposter',
+              kyc_verified: true,
+              identity_key: '02'.padEnd(66, '1'),
+              binding: bound.id('hex'),
+            },
           })) as never;
     const i = await verifyIssuer(id, f);
     expect(i.status).toBe('verified');

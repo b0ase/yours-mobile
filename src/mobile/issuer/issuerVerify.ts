@@ -1,20 +1,27 @@
 import { Transaction } from '@bsv/sdk';
-import { BCHAT_ORIGIN } from '../chat/api';
 import { lookupPaymail } from '../names/paymail';
 import type { Fetch } from '../names/names';
 import { isTokenId, normTokenId, verifyIssueTx } from './issuer';
+import { findBindings, REGISTRY, WOC_TX_HEX } from './bindingLookup';
+import { verifyBoundIssue } from './tokenBinding';
 import { officialToken } from '../tokens/officialTokens';
+
+export { REGISTRY, WOC_TX_HEX };
 
 /**
  * "Issued by $handle ✓": given a token id, fetch its deploy/mint tx, verify the issuer
- * signature locally (issuer.ts — nothing trusted), then resolve the signing identity key to a
+ * signature locally (issuer.ts) AND a signed statement naming this exact token id (tokenBinding.ts,
+ * found through bindingLookup.ts — nothing trusted), then resolve the signing identity key to a
  * name: bit-sign's issuer registry (handle + KYC, which bit-sign itself re-verified from the
  * tx), falling back to the key's bwallet paymail. Cached in memory + localStorage.
  */
 export interface IssuerInfo {
   tokenId: string;
   status: 'verified' | 'unverified' | 'unknown';
+  /** The verified issuer's key. Only set when status is 'verified'. */
   identityKey?: string;
+  /** Not verified: the key the mint's own statement names, which a copy can carry too. Never shown as the issuer. */
+  claimedKey?: string;
   handle?: string | null;
   paymail?: string | null;
   kyc?: boolean;
@@ -27,18 +34,17 @@ export interface IssuerInfo {
   at: number;
 }
 
-export const WOC_TX_HEX = (txid: string) => `https://api.whatsonchain.com/v1/bsv/main/tx/${txid}/hex`;
-export const REGISTRY = `${BCHAT_ORIGIN}/api/bitsign/issuers`;
 const VERIFIED_TTL = 24 * 3600_000;
 const UNVERIFIED_TTL = 3600_000;
 const UNKNOWN_TTL = 5 * 60_000;
-const LS = 'bwallet.issuer.v1.';
+// v2: answers cached before the token-id binding was required must not be read again.
+const LS = 'bwallet.issuer.v2.';
 
 const mem = new Map<string, IssuerInfo>();
 // WhatsOnChain rate-limits; a wallet list can ask for dozens of tokens at once.
 let active = 0;
 const waiting: (() => void)[] = [];
-async function limited<T>(fn: () => Promise<T>, max = 2): Promise<T> {
+export async function limited<T>(fn: () => Promise<T>, max = 2): Promise<T> {
   if (active >= max) await new Promise<void>((r) => waiting.push(r));
   active++;
   try {
@@ -88,16 +94,15 @@ function store(i: IssuerInfo) {
 
 export const clearIssuerCache = () => mem.clear();
 
-type RegistryRow = { handle?: string | null; kyc_verified?: boolean; identity_key?: string; verified?: boolean };
-
-async function registryLookup(f: Fetch, tokenId: string): Promise<RegistryRow | null> {
+/** Drop what is cached (or being worked out) for one token, so the next look checks again. */
+export function forgetIssuer(tokenId: string) {
+  const id = normTokenId(tokenId);
+  mem.delete(id);
+  inflight.delete(id);
   try {
-    const r = await f(`${REGISTRY}/${tokenId}`, { signal: AbortSignal.timeout(8000) });
-    if (!r.ok) return null;
-    const j = (await r.json()) as { issuer?: RegistryRow };
-    return j?.issuer ?? null;
+    globalThis.localStorage?.removeItem(LS + id);
   } catch {
-    return null;
+    /* storage blocked */
   }
 }
 
@@ -124,10 +129,18 @@ export async function verifyIssuer(tokenId: string, f: Fetch = fetch, now = Date
     }
     const v = verifyIssueTx(tx, id);
     if (!v.ok) return { tokenId: id, status: 'unverified', reason: v.reason, at: now };
-    const [reg, paymail] = await Promise.all([
-      registryLookup(f, id),
-      lookupPaymail(f, v.identityKey).catch(() => undefined),
-    ]);
+    const found = await findBindings(f, id, limited);
+    const bound = verifyBoundIssue(tx, id, found.scripts);
+    if (!bound.ok)
+      return {
+        tokenId: id,
+        status: found.complete ? 'unverified' : 'unknown',
+        claimedKey: v.identityKey,
+        reason: bound.reason,
+        at: now,
+      };
+    const reg = found.row;
+    const paymail = await lookupPaymail(f, v.identityKey).catch(() => undefined);
     // Only trust the registry's name if it agrees on WHO signed.
     const agree = reg && (!reg.identity_key || reg.identity_key.toLowerCase() === v.identityKey);
     return {
@@ -145,10 +158,10 @@ export async function verifyIssuer(tokenId: string, f: Fetch = fetch, now = Date
   inflight.set(id, p);
   try {
     const i = await p;
-    store(i);
+    if (inflight.get(id) === p) store(i); // not if forgetIssuer ran meanwhile
     return i;
   } finally {
-    inflight.delete(id);
+    if (inflight.get(id) === p) inflight.delete(id);
   }
 }
 
@@ -189,7 +202,7 @@ export function duplicateTickers(
  */
 export async function registerIssuer(
   tokenId: string,
-  opts: { rawtx?: string; f?: Fetch; delays?: number[] } = {},
+  opts: { rawtx?: string; bindingTxid?: string; f?: Fetch; delays?: number[] } = {},
 ): Promise<boolean> {
   const f = opts.f ?? fetch;
   const id = normTokenId(tokenId);
@@ -199,9 +212,16 @@ export async function registerIssuer(
       const r = await f(`${REGISTRY}/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tokenId: id, ...(opts.rawtx ? { rawtx: opts.rawtx } : {}) }),
+        body: JSON.stringify({
+          tokenId: id,
+          ...(opts.rawtx ? { rawtx: opts.rawtx } : {}),
+          ...(opts.bindingTxid ? { bindingTxid: opts.bindingTxid } : {}),
+        }),
       });
-      if (r.ok) return true;
+      if (r.ok) {
+        if (opts.bindingTxid) forgetIssuer(id);
+        return true;
+      }
       if (r.status === 400 || r.status === 422) return false; // unsigned / not ours: retrying won't help
     } catch {
       /* network: retry */

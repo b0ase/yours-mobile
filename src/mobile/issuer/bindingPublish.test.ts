@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { OneSatContext } from '@1sat/actions';
 import { LockingScript, PrivateKey, ProtoWallet, Script, Transaction, type CreateActionArgs } from '@bsv/sdk';
 import { deployBsv21 } from '../tickets/mintTicket';
@@ -8,7 +8,7 @@ import { emptyTokenForm, tokenCost } from '../tokens/token';
 import { approvalLines, costSummary } from '../exchange/launch/launch';
 import { withFeeOutput } from '../mint/mint';
 import { BINDING_FEE_LABEL, bindingFeeSats } from './bindingFee';
-import { bindingLabel, pastMintState, publishAfterMint, publishPastMint } from './bindingPublish';
+import { bindingLabel, pastMintState, publishAfterMint, publishPastMint, registryNotice } from './bindingPublish';
 import { parseCanonicalSigned } from './issuer';
 import { tokenBindingScript, verifyBoundIssue } from './tokenBinding';
 
@@ -25,6 +25,16 @@ type Action = {
 };
 
 let nonce = 1;
+
+// The notice to bit-sign's registry is recorded, never sent.
+const notices: [string, string][] = [];
+const realSend = registryNotice.send;
+beforeAll(() => {
+  registryNotice.send = (tokenId, txid) => void notices.push([tokenId, txid]);
+});
+afterAll(() => {
+  registryNotice.send = realSend;
+});
 
 function fakeWallet() {
   const key = PrivateKey.fromRandom();
@@ -252,6 +262,28 @@ describe('an earlier mint', () => {
     for (let i = 0; i < 600; i++) w.record(w.build([]), true);
     const tokenId = await mint(w, false);
     expect(await pastMintState(w.ctx, tokenId, true)).toBe('offer');
+  });
+});
+
+describe('telling the registry', () => {
+  test('a publish sends the binding txid, and a later look does not send it again', async () => {
+    const w = fakeWallet();
+    const before = notices.length;
+    const tokenId = await mint(w, true);
+    const sent = w.actions.find((a) => a.labels.includes(bindingLabel(tokenId)))!;
+    expect(notices.slice(before)).toEqual([[tokenId, sent.txid]]);
+    expect(await pastMintState(w.ctx, tokenId, true)).toBe('published');
+    expect(notices.length).toBe(before + 1);
+  });
+
+  test('a binding found only in history (an earlier session) is sent when its token page is opened', async () => {
+    const w = fakeWallet();
+    const tokenId = `${'9a'.repeat(32)}_0`;
+    const txid = w.record(w.build([{ lockingScript: '006a', satoshis: 0 }]), true, [bindingLabel(tokenId)]);
+    const before = notices.length;
+    expect(await pastMintState(w.ctx, tokenId, true)).toBe('published');
+    expect(notices.slice(before)).toEqual([[tokenId, txid]]);
+    expect(w.asked.length).toBe(0);
   });
 });
 
