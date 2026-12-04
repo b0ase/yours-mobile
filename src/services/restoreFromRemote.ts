@@ -89,6 +89,44 @@ export const outpointsOnDevice =
     });
   };
 
+/**
+ * How many of the account's transactions the device's store holds, in ANY state (failed included). The backup's
+ * count (listActions) leaves out only failed ones, so a payment this device failed (its own abandoned-payment sweep,
+ * an abort, the chain check) while the backup still lists it ('unsigned', 'nosend', never pushed there) is on the
+ * device, but the device's own listing doesn't count it. Owner's iPhone, 2 Dec 2026: every try ended "device still
+ * holds less than the backup" for ever, and every payment waited.
+ */
+export const actionsOnDevice = (storage: DeviceStorage) => async (): Promise<number> => {
+  const { userId } = await storage.getAuth();
+  return storage.runAsStorageProvider(async (sp: never) =>
+    (sp as { countTransactions(a: unknown): Promise<number> }).countTransactions({ partial: { userId } }),
+  );
+};
+
+/** Thousands separators, for the reason a person reads. */
+const n = (x: number) => x.toLocaleString('en-GB');
+
+/**
+ * Which count is short, in words (the notice shows it in brackets): "device still holds less than the backup: 3 of
+ * 1,204 payments not on this device", "… 2 of 85 coins …", or the spendable total. Report dedupe strips digits.
+ */
+export function shortfall(
+  local: StoreSummary,
+  remote: StoreSummary,
+  o: { actionsHeld?: number; missingCoins?: number } = {},
+): string {
+  const parts: string[] = [];
+  const held = Math.max(local.actions, o.actionsHeld ?? 0);
+  if (held < remote.actions) parts.push(`${n(remote.actions - held)} of ${n(remote.actions)} payments`);
+  if (o.missingCoins) parts.push(`${n(o.missingCoins)} of ${n(remote.coins?.length ?? 0)} coins`);
+  if (parts.length) return `device still holds less than the backup: ${parts.join(' and ')} not on this device`;
+  if (local.spendableSats < remote.spendableSats)
+    return `device still holds less than the backup: ${n(local.spendableSats)} of ${n(remote.spendableSats)} sats`;
+  if (local.outputs < remote.outputs)
+    return `device still holds less than the backup: ${n(local.outputs)} of ${n(remote.outputs)} coins`;
+  return 'device still holds less than the backup';
+}
+
 export type SwitchDeps = {
   remoteUrl: string;
   /**
@@ -115,6 +153,8 @@ export type SwitchDeps = {
   pullRemote: () => Promise<void>;
   /** Which of these outpoints the device's store holds in any state (outpointsOnDevice). */
   deviceHolds?: (outpoints: string[]) => Promise<Set<string>>;
+  /** How many of the account's transactions the device's store holds in any state (actionsOnDevice). */
+  deviceActions?: () => Promise<number>;
   /**
    * Work through what the inbound check left for the chain to settle (inboundSync.admitPending), right after each copy
    * (review 16c, C6). `pendingActions`: transactions the backup counts that the device still holds as failed while the
@@ -223,14 +263,32 @@ async function switchVerified(d: SwitchDeps): Promise<SwitchResult> {
     const r = await d.admit?.().catch((e: unknown) => log('[restore] inbound admissions not worked through:', e));
     heldActions = (r && r.pendingActions) || 0;
   };
+  /** Which count was short at the last check (the failure's reason). */
+  let short = 'device still holds less than the backup';
   const complete = async (found: StoreSummary): Promise<boolean> => {
     const local = { ...found, actions: found.actions + heldActions };
     if (covers(local, remote)) return true;
-    if (!remote.coins || !d.deviceHolds || local.actions < remote.actions) return false;
+    // Payments: the device's own count in any state (2 Dec 2026). The merge never deletes, so a payment the backup
+    // lists is on the device; the inbound check may hold it as failed, as it may hold a coin back. Its coins are what
+    // money depends on, and they are checked one by one below.
+    const actionsHeld = d.deviceActions ? await d.deviceActions().catch(() => 0) : 0;
+    const actionsShort = Math.max(local.actions, actionsHeld) < remote.actions;
+    if (!remote.coins || !d.deviceHolds || actionsShort) {
+      short = shortfall(local, remote, { actionsHeld });
+      return false;
+    }
     const have = await d.deviceHolds(remote.coins).catch(() => new Set<string>());
     const missing = remote.coins.filter((c) => !have.has(c));
-    if (!missing.length) log('[restore] every backup coin is on the device; some are held back by the inbound check');
-    return missing.length === 0;
+    if (missing.length) {
+      short = shortfall(local, remote, { actionsHeld, missingCoins: missing.length });
+      return false;
+    }
+    log('[restore] every backup payment and coin is on the device; some are held back by the inbound check', {
+      listed: local.actions,
+      held: actionsHeld,
+      backup: remote.actions,
+    });
+    return true;
   };
   d.progress?.('Loading your wallet from backup… copying to this device');
   try {
@@ -253,7 +311,7 @@ async function switchVerified(d: SwitchDeps): Promise<SwitchResult> {
       return backToRemote(`second pull failed: ${String(e)}`, remote, local);
     }
   }
-  if (!(await complete(local))) return backToRemote('device still holds less than the backup', remote, local);
+  if (!(await complete(local))) return backToRemote(short, remote, local);
   log('[restore] device verified', local);
   d.onSwitched?.();
   return { ok: true, remote, local };
