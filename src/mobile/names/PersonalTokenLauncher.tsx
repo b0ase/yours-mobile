@@ -1,3 +1,4 @@
+import { BINDING_FEE_LABEL } from '../issuer/bindingFee';
 import { createPortal } from 'react-dom';
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
@@ -6,6 +7,7 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import { useLegacyKeys } from './useLegacyKeys';
 import { getPaymail } from './accountName';
 import {
+  PERSONAL_BINDING_FEE_SATS,
   PERSONAL_FEE_ESTIMATE_SATS,
   PERSONAL_NETWORK_FEE_SATS,
   deployPersonalToken,
@@ -305,6 +307,9 @@ export const PersonalTokenLauncher = ({ onClose }: { onClose: () => void }) => {
             },
             { address: 'Curve (fixed)', amount: `${usd(curve.floorUsd)} → ${usd(maxPrice(curve))}` },
             { address: 'Network fee', amount: `~${moneyNow(PERSONAL_NETWORK_FEE_SATS)}` },
+            ...(PERSONAL_BINDING_FEE_SATS > 0
+              ? [{ address: BINDING_FEE_LABEL, amount: `~${moneyNow(PERSONAL_BINDING_FEE_SATS)}` }]
+              : []),
           ]}
           total={`~${moneyNow(PERSONAL_FEE_ESTIMATE_SATS)}`}
           isProcessing={busy}

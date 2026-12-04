@@ -1,3 +1,4 @@
+import { bindingFeeSats } from '../issuer/bindingFee';
 import validate from 'bitcoin-address-validation';
 import { LockingScript, OP, Utils } from '@bsv/sdk';
 import { safety, type SafetyFilter } from '../market/safety';
@@ -184,6 +185,8 @@ export function ticketMapScript(f: TicketForm): LockingScript {
 export type TicketCost = {
   networkSats: number;
   feeSats: number;
+  /** The issuer proof's own small tx (issuer/bindingFee.ts); absent while it is off. Part of totalSats. */
+  bindingSats?: number;
   totalSats: number;
   usd: number | null;
   txCount: number;
@@ -201,10 +204,12 @@ export function ticketCost(
   const networkSats = icon + txFeeSats(deployBytes, satsPerKb);
   const feeSats = mintFeeFor(networkSats, feeAddress);
   // No indexing at mint: the room / listing is set up later (tokens/roomSetup.ts).
-  const totalSats = networkSats + feeSats;
+  const bindingSats = bindingFeeSats(satsPerKb);
+  const totalSats = networkSats + feeSats + bindingSats;
   return {
     networkSats,
     feeSats,
+    ...(bindingSats > 0 ? { bindingSats } : {}),
     totalSats,
     usd: usdPerBsv > 0 ? (totalSats / 1e8) * usdPerBsv : null,
     txCount: iconBytes > 0 ? 2 : 1,

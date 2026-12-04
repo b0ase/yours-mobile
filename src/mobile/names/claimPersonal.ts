@@ -1,3 +1,4 @@
+import { bindingFeeSats } from '../issuer/bindingFee';
 import { bsv21FieldsFromOutput, deployBsv21Mint, syncAddresses, type OneSatContext } from '@1sat/actions';
 import { BSV21_BASKET } from '@1sat/types';
 import { isNative } from '../native';
@@ -8,6 +9,7 @@ import { iconFile } from '../mint/mint';
 import { getLocalAvatar, isDefaultAvatar } from './avatar';
 import { withIssuerSignature } from '../issuer/issuerSign';
 import { registerIssuer } from '../issuer/issuerVerify';
+import { publishAfterMint } from '../issuer/bindingPublish';
 import { rememberOwnToken } from '../tokens/indexFund';
 import { BchatClient, defaultHttp, loadSession, saveSession } from '../chat/api';
 import { walletSigner } from '../chat/signer';
@@ -64,7 +66,8 @@ export const PERSONAL_NETWORK_FEE_SATS = 110;
  * Everything the confirm sheet shows for the token + room. No indexing at mint: the room is set up
  * later, as a separate confirmed payment (tokens/roomSetup.ts).
  */
-export const PERSONAL_FEE_ESTIMATE_SATS = PERSONAL_NETWORK_FEE_SATS;
+export const PERSONAL_BINDING_FEE_SATS = bindingFeeSats(100);
+export const PERSONAL_FEE_ESTIMATE_SATS = PERSONAL_NETWORK_FEE_SATS + PERSONAL_BINDING_FEE_SATS;
 
 /**
  * Settings › Identity: does binding `name` also mint the personal token (the "Also mint my personal token" tick, or
@@ -103,6 +106,8 @@ export async function deployPersonalToken(
     choice?: ExistingChoice;
     /** Launch curve, committed on the deploy tx as its own MAP output; fixed from then on. */
     curve?: Curve | null;
+    /** Publish the token-id issuer proof after the deploy (default: ISSUER_BINDING_ENABLED). */
+    binding?: boolean;
   },
   store = STORE_BUILD,
 ): Promise<PersonalLink> {
@@ -173,6 +178,8 @@ export async function deployPersonalToken(
   setPersonalLink(input.identityAddress, link);
   // Minting no longer pays indexing; "Set up $X's room" offers it later.
   rememberOwnToken({ tokenId: res.tokenId, ticker });
+  // The token-id issuer proof, after the link is saved. Never throws: the token page offers it again.
+  await publishAfterMint(ctx, res.tokenId, res.tx, input.binding);
   return link;
 }
 
