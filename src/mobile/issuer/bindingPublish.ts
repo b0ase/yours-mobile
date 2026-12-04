@@ -4,6 +4,7 @@ import { ISSUER_BINDING_ENABLED } from '../storeBuild';
 import { withTimeout } from '../withTimeout';
 import { isTokenId, ISSUER_PROTOCOL, normTokenId, verifyIssueTx } from './issuer';
 import { BINDING_KEY_ID, tokenBindingScript, verifyBoundIssue } from './tokenBinding';
+import { flushIssuerRegistrations, registerBinding } from './issuerRegister';
 
 /**
  * Publishing the token-id binding (tokenBinding.ts) for a token THIS wallet minted: one small transaction holding
@@ -123,6 +124,11 @@ async function send(ctx: OneSatContext, tokenId: string, tx: Transaction): Promi
 
 const inflight = new Map<string, Promise<BindingResult>>();
 
+/** After a binding is out: tell bit-sign's registry (fire and forget; queued and retried on failure). Never awaited. */
+function announce(tokenId: string, txid: string | null) {
+  if (txid) void registerBinding(tokenId, txid).catch(() => undefined);
+}
+
 /** One publish at a time per token: a second tap (or the mint and a tap) shares the first one's result. */
 function once(tokenId: string, run: () => Promise<string | null>): Promise<BindingResult> {
   const running = inflight.get(tokenId);
@@ -147,12 +153,15 @@ export async function publishAfterMint(
   waitMs: number = MINT_WAIT_MS,
 ): Promise<BindingResult> {
   if (!enabled) return { ok: false, reason: 'off' };
+  void flushIssuerRegistrations().catch(() => undefined);
   const id = normTokenId(tokenId);
   const publish = once(id, async () => {
     if (await bindingPublished(ctx, id)) return null;
     const tx = deployTx ? Transaction.fromAtomicBEEF(deployTx) : await mintTxOf(ctx, id);
     if (!ownStatement(tx, id, await identityOf(ctx))) throw new Error('The mint carries no issuer statement of ours');
-    return send(ctx, id, tx);
+    const sent = await send(ctx, id, tx);
+    announce(id, sent);
+    return sent;
   });
   const result = await withTimeout(publish, waitMs, 'issuer proof').catch(
     (e: Error): BindingResult => ({ ok: false, reason: e.message }),
@@ -173,6 +182,8 @@ export async function publishPastMint(
     const m = await pastMint(ctx, id);
     if (m.state === 'published') return null;
     if (m.state !== 'offer' || !m.tx) throw new Error("This wallet didn't mint this token.");
-    return send(ctx, id, m.tx);
+    const sent = await send(ctx, id, m.tx);
+    announce(id, sent);
+    return sent;
   });
 }

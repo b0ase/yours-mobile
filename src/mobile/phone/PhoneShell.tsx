@@ -177,7 +177,11 @@ const Shell = () => {
     }
     if (coldStartRedirect(current?.id ?? null) === 'home') goHome();
     // Prefetch Wallet, Feed and Chat once the start has settled (idle): mounted hidden, so they open with their data.
-    const warm = () => prewarmPages(['wallet', 'feed', 'chat']);
+    const warm = () => {
+      prewarmPages(['wallet', 'feed', 'chat']);
+      // Issuer bindings whose registration failed last time (issuer/issuerRegister.ts): retried once per app open.
+      void import('../issuer/issuerRegister').then((m) => m.flushIssuerRegistrations()).catch(() => undefined);
+    };
     const t = window.setTimeout(() => {
       const ric = (window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number })
         .requestIdleCallback;
