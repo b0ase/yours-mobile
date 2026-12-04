@@ -8,7 +8,7 @@ const company = { name: 'Co', ticker: 'CO', treasury: { lockingScriptHex: T, m: 
 const offer = { id: 'o1', sats: 1000, shares: 10, status: 'accepted' } as unknown as PlacementOffer;
 const q = (p: Partial<PlacementQuote> = {}): PlacementQuote => ({
   quote_id: 'q',
-  expires_at: '',
+  expires_at: '2999-01-01T00:00:00Z',
   outputs: [{ lockingScript: T, satoshis: 1000 }],
   memo: 'bitsign-bshares n',
   memo_script: '006a11' + 'aa'.repeat(17),

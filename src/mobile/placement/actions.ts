@@ -15,8 +15,19 @@ export async function shareLockKey(ctx: OneSatContext, offerId: string): Promise
   return publicKey;
 }
 
-/** Checks a bit-sign quote pays exactly this offer's treasury amount and carries a data-only memo. */
-export function checkQuote(company: Company, offer: PlacementOffer, q: PlacementQuote): string | null {
+/** Time left on a quote below which we don't start paying: the wallet approval and broadcast take a while. */
+export const QUOTE_MARGIN_MS = 30_000;
+
+/** Checks a bit-sign quote is live, pays exactly this offer's treasury amount and carries a data-only memo. */
+export function checkQuote(
+  company: Company,
+  offer: PlacementOffer,
+  q: PlacementQuote,
+  now = Date.now(),
+): string | null {
+  if (!q.quote_id) return 'The quote has no reference';
+  const expires = Date.parse(q.expires_at);
+  if (!(expires > now + QUOTE_MARGIN_MS)) return 'The quote has expired. Tap Pay again';
   if (!company.treasury) return 'The treasury multisig is not set up yet';
   if (q.outputs.length !== 1) return 'The quote must have exactly one treasury output';
   const [o] = q.outputs;
@@ -24,7 +35,7 @@ export function checkQuote(company: Company, offer: PlacementOffer, q: Placement
     return 'The quote does not pay the company treasury';
   if (o.satoshis !== offer.sats) return 'The quote amount does not match the offer';
   const m = q.memo_script.toLowerCase();
-  if (!(m.startsWith('006a') || m.startsWith('6a'))) return 'The quote memo is not a data output';
+  if (!/^(00)?6a([0-9a-f]{2})+$/.test(m)) return 'The quote memo is not a data output';
   return null;
 }
 
