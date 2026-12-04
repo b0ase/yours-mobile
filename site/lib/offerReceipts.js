@@ -239,8 +239,8 @@ async function notifyDirector(handle, receipt, env = process.env, f = fetch) {
     handles: [String(handle).replace(/^\$/, '')],
     payload: {
       title: 'Offer payment received',
-      body: `A payment for offer ${receipt.offerRef} has arrived. Open bWalletX › bMail › Agreements.`,
-      data: { kind: 'offer_receipt', offerRef: receipt.offerRef, url: '/m/bmail/agreements' },
+      body: `A payment for offer ${receipt.offerRef} has arrived. Open bWalletX › bMail › Offers.`,
+      data: { kind: 'offer_receipt', offerRef: receipt.offerRef, url: '/m/bmail/offers' },
     },
   });
   const t = Math.floor(Date.now() / 1000);

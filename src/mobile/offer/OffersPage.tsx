@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
+import { OLDER_AGREEMENTS_ROUTE } from '../bmail/documents';
 import { BadgeCheck, ChevronLeft, FileSignature, ShieldAlert, X } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { TopNav } from '../../components/TopNav';
@@ -31,7 +32,7 @@ import '../bureau/agreements.css';
 import './offers.css';
 
 /**
- * bMail › Agreements › Offers (/m/bmail/offers): company offers, accepted by signing to pay. bWalletX only
+ * bMail › Older agreements › Offers (/m/bmail/offers): company offers, accepted by signing to pay. bWalletX only
  * (OFFERS_ENABLED), and shown only to the company's directors, the company account and the named offeree.
  * Styled sheets only: no browser dialogs.
  */
@@ -562,7 +563,7 @@ const OffersPage = () => {
     <div className={`ag ag-pane-${pane} of`}>
       <TopNav />
       <header className="ag-top">
-        <button type="button" className="ag-btn ag-back" onClick={() => navigate('/m/bmail/agreements')}>
+        <button type="button" className="ag-btn ag-back" onClick={() => navigate(OLDER_AGREEMENTS_ROUTE)}>
           <ChevronLeft size={16} aria-hidden="true" /> Agreements
         </button>
         <h1 className="ag-title">Offers</h1>

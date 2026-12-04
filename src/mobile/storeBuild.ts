@@ -720,12 +720,14 @@ export const BIZ_AGENT_ACCOUNT_ENABLED: boolean = !(
 );
 
 /**
- * bMail › Agreements (/m/bmail/agreements, was the Bureau at /m/bureau; code in src/mobile/bureau): agreements over
- * bMail (sign with the card signature + identity key, seal a hashes-only receipt on chain), the bMail Agreements box,
+ * bMail › Documents and Older agreements (4 Dec 2026; was Agreements at /m/bmail/agreements, the Bureau at /m/bureau;
+ * code in src/mobile/bureau and bmail/documents.ts). Documents opens the bChatX vault in the wallet frame; Older
+ * agreements (/m/bmail/older-agreements) is the wallet's own page: agreements over bMail (sign with the card signature
+ * + identity key, seal a hashes-only receipt on chain), the bMail Documents box and Older agreements link,
  * and the one-time "Import from bit-sign" view (Settings › Tools). bWalletX only (owner, 18 Oct 2026: the
  * desktop app's bureau); absent from a store build even as code. Literal env check so Vite inlines it and Rollup
- * drops the lazy AgreementsPage / AgreementsBox / BitSignImportPage chunks.
- * Store grep: `Review & sign|bwallet.bureau|Seal on chain|Import from bit-sign|bwallet agreement|Needs my signature`.
+ * drops the lazy AgreementsPage / DocumentsBox / OlderAgreementsLink / BitSignImportPage chunks.
+ * Store grep: `Review & sign|bwallet.bureau|Seal on chain|Import from bit-sign|bwallet agreement|Needs my signature|data-bw-older-agreements|data-bw-documents`.
  */
 /**
  * Company offers paid by signature (offer/, 24 Oct 2026): a director composes, the company account seals, the named
