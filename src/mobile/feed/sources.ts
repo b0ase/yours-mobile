@@ -7,6 +7,7 @@ import fwetchIcon from '../brand/sources/fwetch.png';
 import peckIcon from '../brand/sources/peck.png';
 import treechatIcon from '../brand/sources/treechat.png';
 import twetchIcon from '../brand/sources/twetch.png';
+import { STORE_BUILD } from '../storeBuild';
 
 /**
  * Feed sources: one entry per app a post can come from (MAP `app`). Adding a syndicated feed
@@ -240,11 +241,18 @@ export function sourceUrl(p: { source: Source; threadId: string | null; txid: st
   return SOURCE_REGISTRY[p.source].postUrl(p);
 }
 
-/** A post's actions: its source's list, minus link actions when there is no original-post link. */
-export function postActions(p: { source: Source; threadId: string | null; txid: string }): SourceActions {
+/**
+ * A post's actions: its source's list, minus link actions when there is no original-post link. A store build has no
+ * "Unlock paid content in Twetch": it steers the user to pay for digital content outside the app (Apple 3.1.1 / 3.1.3,
+ * docs/STORE-AUDIT.md).
+ */
+export function postActions(
+  p: { source: Source; threadId: string | null; txid: string },
+  store = STORE_BUILD,
+): SourceActions {
   const info = SOURCE_REGISTRY[p.source] ?? SOURCE_REGISTRY.other;
   const linked = !!info.postUrl(p);
-  const keep = (a: PostAction) => linked || !LINK_ACTIONS.has(a);
+  const keep = (a: PostAction) => (linked || !LINK_ACTIONS.has(a)) && !(store && a === 'unlock');
   return { row: info.actions.row.filter(keep), more: info.actions.more.filter(keep) };
 }
 
