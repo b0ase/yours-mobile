@@ -104,6 +104,15 @@ import { walletSigner } from './mobile/chat/signer';
 import { makeSwapQuote } from './services/swapQuote';
 import { isSwapAction, runSiteSwap } from './services/swapSite';
 import { isThemeOfferAction, runThemeOffer } from './services/themeOfferSite';
+import {
+  chromeOpenWalletDeps,
+  isOpenWalletAction,
+  isWalletWindowUrl,
+  OpenWalletLimiter,
+  runOpenWallet,
+  walletWindowUrl,
+  type OpenWalletChrome,
+} from './services/openWalletSite';
 import { EMPTY_MEMORY, type OfferMemory, type ThemeOfferResult } from './mobile/theme/themeOffer';
 import type { SwapRecord, SwapReservation } from './mobile/p2p/swap/swapActions';
 import { isTwetchAction, routeTwetchMessage } from './services/twetchSite';
@@ -1413,6 +1422,9 @@ const startupInitPromise = chromeStorageService
       // The wallet setup window (Create / Restore for a site, showWalletSetupUi): the worker can restart while the
       // person writes down their words; closing it here threw them out of onboarding.
       if (w.tabs?.some((t) => t.url?.startsWith(setupUrl))) continue;
+      // The wallet's own window, opened for a site's "Open wallet" (services/openWalletSite.ts): the person's wallet,
+      // not a prompt left over from before.
+      if (w.tabs?.some((t) => isWalletWindowUrl(t.url, walletWindowUrl(chrome as unknown as OpenWalletChrome)))) continue;
       if (w.type === 'popup' && w.id && w.tabs?.some((t) => t.url?.startsWith(extOrigin))) {
         try {
           await chrome.windows.remove(w.id);
@@ -1984,6 +1996,8 @@ let panelPromptOnConnect: { kind: PromptKind; requestID?: string } | undefined;
 // In-page sheet (docs/ONE-SHEET-PERMISSIONS.md §3d): prompt.html in an iframe the content script puts over
 // the site, used when the side panel is closed and Chrome won't open it without a click in the wallet.
 const dappTabs = new Map<string, { tabId: number; windowId: number }>();
+/** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
+const openWalletLimiter = new OpenWalletLimiter();
 let inPageSheet: { tabId: number; token: string } | undefined;
 const hideInPageSheet = () => {
   if (!inPageSheet) return;
@@ -3295,8 +3309,14 @@ if (isInServiceWorker) {
           // reads as absent (needsReconnect) even where the store was not open to delete it.
           void revokeBalanceGrant(originator);
         }
-        // Disconnected: the panel drops the site's look.
-        if (sender.tab?.id !== undefined && siteOriginTabs.delete(sender.tab.id)) void pushSiteTheme();
+        // Disconnected: the panel drops the site's look, its bundled pack and its path sub-theme too (the pack was
+        // left on before 27 Nov). content.ts stops re-announcing the page until it talks to the wallet again.
+        if (sender.tab?.id !== undefined) {
+          const t = sender.tab.id;
+          const had = siteThemeTabs.delete(t);
+          sitePathTabs.delete(t);
+          if (siteOriginTabs.delete(t) || had) void pushSiteTheme();
+        }
       }
       return false;
     }
@@ -3340,6 +3360,22 @@ if (!(
         sendResponse({ type: message.action, success: false, error: 'Origin mismatch' });
         return true;
       }
+    }
+
+    // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the person's own wallet.
+    // Before the framed-site check, so a frame is refused here instead of getting a pair sheet. Nothing is read from
+    // the message: the frame, tab and window are Chrome's. The side panel is opened before any await (it needs the tap).
+    if (isOpenWalletAction(message?.action)) {
+      if (isFromExtension) {
+        sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
+        return true;
+      }
+      void runOpenWallet(
+        { topFrame: sender.frameId === 0, tabId: sender.tab?.id, windowId: sender.tab?.windowId },
+        openWalletLimiter,
+        chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome),
+      ).then((r) => sendResponse({ type: message.action, ...r }));
+      return true;
     }
 
     // Framed sites (services/frameAccess.ts). Everything comes from Chrome's sender (frameId, origin, tab.url,

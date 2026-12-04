@@ -5,6 +5,7 @@ import { quarantineFor, setQuarantineAccount } from '../mobile/airdrops/inbox';
 import { withoutQuarantined } from '../mobile/airdrops/quarantine';
 import { BsvPriceBar, BuyBsvButton, BuyBsvSheet } from '../mobile/wallet/BuyBsv';
 import { BUY_CRYPTO_ENABLED } from '../mobile/storeBuild';
+import { opensGetBsv, withoutGetBsv } from '../mobile/wallet/getBsvLink';
 import { phoneLayoutOn } from '../mobile/phone/flag';
 import { loadTokenCache, saveTokenCache } from '../mobile/wallet/tokenCache';
 import { requestBackupThen as gateReceive } from '../mobile/backup/backupState';
@@ -915,6 +916,12 @@ export const BsvWallet = () => {
   // Manual refresh that found nothing new: the refresh icon turns into a tick for a moment (no toast).
   const [upToDate, showUpToDate] = useUpToDate();
   const [getBsvOpen, setGetBsvOpen] = useState(false);
+  // web.bwalletx.com/wallet?get=bsv (Scam City's BSV ATMs): open the Get BSV sheet, then drop the param.
+  useEffect(() => {
+    if (!BUY_CRYPTO_ENABLED || !opensGetBsv(location.search)) return;
+    setGetBsvOpen(true);
+    navigate(location.pathname + withoutGetBsv(location.search), { replace: true });
+  }, [location.pathname, location.search, navigate]);
   const [tokenLock, setTokenLock] = useState<Bsv21Balance | null>(null);
 
   /**

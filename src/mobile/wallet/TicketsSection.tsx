@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { HOLDERS_ROOM_LABEL } from '../chat/roomClass';
 import { ONESAT_MAINNET_CONTENT_URL } from '@1sat/actions';
 import { MessageCircle, RefreshCw, Tag, Ticket as TicketIcon } from 'lucide-react';
 import { SellSheet, type SellTarget } from '../sell/SellSheet';
@@ -34,7 +35,7 @@ const iconUrl = (icon: string | null) => (!icon ? null : isUri(icon) ? icon : `$
 
 type State = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; rows: WalletTicket[] };
 
-/** Wallet → Tickets: tokens this wallet holds that get it into a room, with "Open room". */
+/** Wallet → Tickets: tokens this wallet holds that get it into a room, with "Join the holders room". */
 export const TicketsSection = () => {
   const { apiContext, chromeStorageService } = useServiceContext();
   const { handleSelect } = useBottomMenu();
@@ -201,7 +202,7 @@ export const TicketsSection = () => {
               style={{ background: 'var(--bw-surface)', borderColor: '#3a2f0c', color: GOLD }}
             >
               <MessageCircle size={13} />
-              Open room
+              {HOLDERS_ROOM_LABEL}
             </button>
           </div>
         );

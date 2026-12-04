@@ -103,6 +103,44 @@ describe('pinned protocols', () => {
     expect(knownProtocol(CHAT_KEY)?.label).toBe('Your private messages (bChatX)');
     expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(4);
   });
+  test('the Scammers Cartel battle keys are pinned to scammerscartel.com (CTO review of scammerscartel PR 244)', () => {
+    const BATTLE = [2, 'scammers battle'] as const;
+    const args = { protocolID: BATTLE, keyID: '0123456789abcdef', counterparty: 'self' };
+    for (const o of ['scammerscartel.com', 'www.scammerscartel.com'])
+      for (const m of ['getPublicKey', 'createSignature']) expect(pinnedProtocolRefusal(m, args, o)).toBeNull();
+    for (const o of [
+      'www.bchatx.com',
+      'bchatx.com',
+      'evil.com',
+      'x.scammerscartel.com',
+      'scammerscartel.com.evil.com',
+      undefined,
+    ])
+      for (const m of ['getPublicKey', 'createSignature', 'encrypt', 'createHmac'])
+        expect(pinnedProtocolRefusal(m, args, o)).toContain(PINNED_REFUSAL);
+    expect(
+      pinnedProtocolRefusal('createSignature', { ...args, protocolID: [2, ' Scammers Battle '] }, 'evil.com'),
+    ).toContain(PINNED_REFUSAL);
+    expect(pinnedAllowed(BATTLE, 'scammerscartel.com')).toBe(true);
+    expect(knownProtocol(BATTLE)?.label).toBe('Your fight keys (Scammers Cartel)');
+    expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(5);
+  });
+  test('the Scam City message keys are pinned to scammerscartel.com (CTO design, 1 Dec 2026)', () => {
+    const DM = [1, 'scam city dm'] as const;
+    const other = '02' + 'ab'.repeat(32);
+    const args = { protocolID: DM, keyID: 'thread 0123456789abcdef0123456789abcdef', counterparty: other };
+    for (const o of ['scammerscartel.com', 'www.scammerscartel.com'])
+      for (const m of ['encrypt', 'decrypt']) expect(pinnedProtocolRefusal(m, args, o)).toBeNull();
+    for (const o of ['www.bchatx.com', 'evil.com', 'x.scammerscartel.com', 'scammerscartel.com.evil.com', undefined])
+      for (const m of ['encrypt', 'decrypt', 'getPublicKey', 'createHmac', 'createSignature'])
+        expect(pinnedProtocolRefusal(m, args, o)).toContain(PINNED_REFUSAL);
+    expect(pinnedProtocolRefusal('decrypt', { ...args, protocolID: [1, ' Scam City DM '] }, 'evil.com')).toContain(
+      PINNED_REFUSAL,
+    );
+    expect(pinnedAllowed(DM, 'scammerscartel.com')).toBe(true);
+    expect(knownProtocol(DM)?.label).toBe('Your private messages (Scam City)');
+    expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(6);
+  });
   test('the advertised version covers bvideox records (bvideox.com checks >= 2)', () => {
     expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(2);
   });

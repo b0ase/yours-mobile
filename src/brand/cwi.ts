@@ -22,6 +22,7 @@ import { attachTwetch } from '../twetchPage';
 import { attachSwap } from '../swapPage';
 import { attachProveHoldings } from '../proveHoldingsPage';
 import { attachBalanceSummary } from '../balanceSummaryPage';
+import { attachOpenWallet } from '../openWalletPage';
 
 export { CWIEventName };
 
@@ -57,6 +58,8 @@ attachSwap(CWI as unknown as Record<string, unknown>, transport);
 attachProveHoldings(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.getBalanceSummary() (services/balanceSummary.ts): totals only, behind a read-only grant per site.
 attachBalanceSummary(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
+attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 
 // In a sub-frame, nothing is exposed until the content script says the background allowed this frame (an https
 // frame inside an https top-level page; services/frameAccess.ts). Every call is re-checked there anyway.

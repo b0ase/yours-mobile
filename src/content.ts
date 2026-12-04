@@ -8,6 +8,7 @@ import { isSwapAction } from './services/swapAction';
 import { isProveHoldingsAction } from './services/proveHoldingsAction';
 import { isBalanceSummaryAction } from './services/balanceSummary';
 import { isThemeOfferAction } from './services/themeOfferAction';
+import { isOpenWalletAction } from './services/openWalletAction';
 import { CustomListenerName, RequestEventDetail, RequestParams } from './inject';
 import { originatorForOrigin } from './services/originKey';
 import { forwardCwiCall } from './services/cwiForward';
@@ -56,11 +57,21 @@ if (!IS_TOP_FRAME) {
 // Forward CWI requests from page to background service worker
 self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   const { type, messageId, params: originalParams = {} } = (e as CustomEvent<RequestEventDetail>).detail;
-  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isBalanceSummaryAction(type) || isThemeOfferAction(type))) return;
+  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isBalanceSummaryAction(type) || isThemeOfferAction(type) || isOpenWalletAction(type))) return;
   // A theme offer must come from a tap on the page (read here, in the isolated world, where the page can't fake it).
   if (isThemeOfferAction(type) && !(navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive) {
     self.dispatchEvent(
       new CustomEvent(messageId, { detail: { success: false, error: 'Offer a theme from a tap on the page' } }),
+    );
+    return;
+  }
+  // Opening the wallet must come from a tap on the page too, and from the page itself (services/openWalletSite.ts).
+  if (
+    isOpenWalletAction(type) &&
+    (!IS_TOP_FRAME || !(navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive)
+  ) {
+    self.dispatchEvent(
+      new CustomEvent(messageId, { detail: { success: false, error: 'Open the wallet from a tap on the page' } }),
     );
     return;
   }
@@ -103,6 +114,7 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
 // (@bwalletx/connect removes it on disconnect). Only the id is sent; the background takes the origin from Chrome
 // and paints only a pack the wallet bundles. Top frame only.
 let themeWatch: MutationObserver | undefined;
+let themeTimer: ReturnType<typeof setInterval> | undefined;
 let sentTheme: string | null | undefined;
 // Path sub-themes (docs/SITE-THEME.md): a single-page app changing route re-sends, so the background reads the new
 // path from Chrome's sender.url. Nothing about the path is taken from this message.
@@ -123,6 +135,15 @@ const sendSiteTheme = () => {
   }
 };
 function sendDisconnect() {
+  // Signed out: stop telling the background about this page's theme until it talks to the wallet again
+  // (siteThemeConnected). Before 27 Nov the watch kept running, so the meta change that comes with a sign-out
+  // re-announced the page a moment later and the panel put the WEBSITE's look back on (RB on scammerscartel.com).
+  themeWatch?.disconnect();
+  themeWatch = undefined;
+  if (themeTimer !== undefined) clearInterval(themeTimer);
+  themeTimer = undefined;
+  sentTheme = undefined;
+  sentPath = undefined;
   try {
     chrome.runtime.sendMessage({ action: 'bwxSiteDisconnect' })?.catch(() => undefined);
   } catch {
@@ -145,7 +166,7 @@ function siteThemeConnected() {
     attributeFilter: ['content', 'name'],
   });
   sendSiteTheme();
-  setInterval(sendSiteTheme, 1000);
+  themeTimer = setInterval(sendSiteTheme, 1000);
 }
 
 // bWalletX: tell the page whether to be the wallet websites connect to (window.CWI over another

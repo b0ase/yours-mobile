@@ -22,6 +22,8 @@ export interface PublicRoom {
   official: boolean;
   memberCount: number;
   joined: boolean;
+  /** Set when the listed room is token-gated (the row's token_gate): it lists under Holders, as "$X holders". */
+  gateSymbol?: string;
 }
 
 /** GET /api/bitsign/rooms/open/[ticker]. */
@@ -63,14 +65,19 @@ export const parsePublicRooms = (data: unknown): PublicRoom[] => {
   const rows = (data as { rooms?: unknown } | null)?.rooms;
   if (!Array.isArray(rows)) return [];
   return rows
-    .map((r: Record<string, unknown>) => ({
-      ticker: str(r.ticker),
-      name: str(r.name) || str(r.ticker),
-      description: str(r.description) || null,
-      official: r.official === true,
-      memberCount: Number(r.member_count) || 0,
-      joined: r.joined === true,
-    }))
+    .map((r: Record<string, unknown>) => {
+      const g = (r.token_gate ?? null) as { key?: unknown; symbol?: unknown } | null;
+      const gated = !!g && typeof g === 'object' && typeof g.key === 'string' && !!g.key;
+      return {
+        ticker: str(r.ticker),
+        name: str(r.name) || str(r.ticker),
+        description: str(r.description) || null,
+        official: r.official === true,
+        memberCount: Number(r.member_count) || 0,
+        joined: r.joined === true,
+        ...(gated ? { gateSymbol: str(g.symbol).replace(/^\$+/, '') || 'TOKEN' } : {}),
+      };
+    })
     .filter((r) => r.ticker);
 };
 

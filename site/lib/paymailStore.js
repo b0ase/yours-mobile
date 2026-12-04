@@ -231,6 +231,17 @@ function supabaseStore(env = process.env, f = fetch) {
         throw e;
       }
     },
+    // The current Continue with X link for an X id (site/migrations-proposed/20261202_x_links.sql, lib/xFront.js):
+    // { x_id, identity_key } or null. No table yet = no link (the other proofs still work); other errors throw and
+    // lib/xHolds.js treats them as "no proof".
+    getXLink: async (xId) => {
+      try {
+        return await one(`bwallet_x_links?x_id=eq.${q(xId)}&select=x_id,identity_key&limit=1`);
+      } catch (e) {
+        if (holdsTableMissing(e)) return null;
+        throw e;
+      }
+    },
     // A new hold only: a plain INSERT (an existing hold for the alias is a 409, never overwritten here).
     insertXHold: async (row) =>
       (

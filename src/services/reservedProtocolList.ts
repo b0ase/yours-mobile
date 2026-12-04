@@ -25,6 +25,9 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [2, 'bwalletx presign'],
   // bChatX / bit-sign sign-in for the wallet itself (src/mobile/auth/authApi.ts).
   [2, 'bwalletx auth'],
+  // Continue with X link statement (src/mobile/auth/xLink.ts): "my key ↔ X user …". Reserved so no site can link the
+  // user's key to the site's own X login.
+  [2, 'bwalletx x link'],
   [2, 'bwalletx business agent'],
   [2, 'bwallet calls'],
   // dns-dex.com domain token requests (src/mobile/domains/dnsdex.ts): an app must not sign these as the user.
@@ -79,8 +82,9 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
  */
 export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
   [2, 'bwallet sign in', 'Sign in with bWalletX (bwalletx-connect, bit-sign, bChatX)'],
-  // Level 0: apps may read/verify it, but createSignature at level 0 is refused for apps (bit-sign is retired).
-  [0, 'fwetch identity', 'bit-sign fwetch feed signatures (verify only for apps)'],
+  // Level 0: apps may verify it; a site's level-0 signature asks every time, naming the site (sharedKeySigning.ts,
+  // 30 Nov 2026). The Fwetch post proof is exactly that, so a site can sign one only on its own sheet.
+  [0, 'fwetch identity', 'Fwetch feed signatures (one sheet per signature for apps)'],
   [2, '3241645161d8', 'BRC-29 payments: every BRC-100 payer derives these keys'],
   [2, 'bmintx archive', 'bMintX private archive: pinned to bmintx.com only (pinnedProtocols.ts)'],
   [2, 'bvideox records', 'bVideoX private video records: pinned to bvideox.com only (pinnedProtocols.ts)'],
@@ -88,6 +92,8 @@ export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
   [2, 'bdrivex records', 'bDriveX private file records: pinned to bdrivex.com only (pinnedProtocols.ts)'],
   [2, 'bcalx records', 'bCalX private calendar records: pinned to bcalx.com only (pinnedProtocols.ts)'],
   [2, 'bchatx chat key', 'bChatX DM key backup: pinned to the bChatX room hosts only (pinnedProtocols.ts)'],
+  [2, 'scammers battle', 'Battle for BSV fight keys: pinned to scammerscartel.com only (pinnedProtocols.ts)'],
+  [1, 'scam city dm', 'Scam City player messages: pinned to scammerscartel.com only (pinnedProtocols.ts)'],
   // Token receive keys for sites (services/siteTokens.ts, docs/SITE-TOKENS.md): getPublicKey only, answered with a
   // fresh wallet token key the wallet picks; every signing/crypto method with it is refused for apps.
   [1, 'bwalletx token receive', 'Site token receive keys: getPublicKey only (siteTokens.ts)'],

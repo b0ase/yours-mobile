@@ -104,6 +104,7 @@ export function createRelay({
   const channels = new Map();
   const perIp = new Map();
   const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.maxFrame });
+  wss.on('error', () => {});
   let closed = false;
 
   const send = (ws, obj) => ws && ws.readyState === 1 && ws.send(JSON.stringify(obj));
@@ -380,6 +381,9 @@ export function createRelay({
   }
 
   function attach(ws, { role, ch, claim, wc = null, nc = null }) {
+    // b-Aware 1 Dec 2026: ws emits 'error' on an oversize or malformed frame, and with no listener Node throws and the
+    // whole relay exits (every pairing drops). Drop just that socket; its 'close' handler below tidies the role.
+    ws.on('error', () => ws.terminate());
     // Re-check: another socket may have claimed the role between admit and the upgrade finishing.
     if (!claimOk(ch, role, claim ?? null)) return ws.close(4003, 'role claimed');
     // Only a site claim the relay already held may move the wallet binding, never one this attach is pinning now, and

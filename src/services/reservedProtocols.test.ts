@@ -11,6 +11,7 @@ import {
   HISTORY_REFUSAL,
   LEVEL0_SIGN_REFUSAL,
   listActionsNamesNoLabel,
+  P_MODULE_PROTOCOL_REFUSAL,
   RAW_HASH_REFUSAL,
   refusalCode,
   RESERVED_PROTOCOL_CODE,
@@ -147,12 +148,13 @@ describe('reserved protocols (audit C1)', () => {
     expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'some app'], hashToDirectlySign: [1] })).toBe(
       LEVEL0_SIGN_REFUSAL,
     );
-    // The data path too: sha256(data) with data = sha256(preimage) is a sighash.
-    expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'some app'], data: [1] })).toBe(
-      LEVEL0_SIGN_REFUSAL,
-    );
-    expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'fwetch identity'], data: [1] })).toBe(
-      LEVEL0_SIGN_REFUSAL,
+    // A level-0 message goes on to its one-signature sheet (sharedKeySigning.ts; LOW, 30 Nov 2026). Its data path's
+    // sighash (32 bytes of data) is the cross-site guard's refusal, tested there and in sharedKeySigning.test.ts.
+    expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'some app'], data: [1] })).toBeNull();
+    expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'fwetch identity'], data: [1] })).toBeNull();
+    // A level-0 module name never reaches its module for a signature: the legacy 1Sat keys hold coins (PR 571 review).
+    expect(reservedProtocolRefusal('createSignature', { protocolID: [0, 'p 1sat'], data: [1, 2, 3] })).toBe(
+      P_MODULE_PROTOCOL_REFUSAL,
     );
     expect(reservedProtocolRefusal('verifySignature', { protocolID: [0, 'some app'], data: [1] })).toBeNull();
     expect(

@@ -578,7 +578,7 @@ const forAnyone = (r: BundleRequest) => isAnyoneCounterparty(r.counterparty);
  * signature not made as 'self' asks on its own at signing time (sharedKeySigning.ts), whatever is stored. So a
  * level-1 line is pre-ticked again like any other key use, and level-1 apps don't get "Permission denied".
  * Not: the public identity key, the first-post signature (its own POST card), 'generic' names (action labels,
- * certificate acquisition: no key is used). Level 0 never reaches a sheet, and level-0 signing is refused for sites.
+ * certificate acquisition: no key is used). A level-0 signature reaches a sheet only as a one-signature request.
  */
 export const isSharedKeyRequest = (r: BundleRequest): boolean => {
   if (r.type !== 'protocol') return false;

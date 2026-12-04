@@ -1,4 +1,5 @@
 import { TruthLinesOn } from '../../components/truthLinesContext';
+import { HOLDERS_ROOM_LABEL } from '../chat/roomClass';
 import {
   createContext,
   useCallback,
@@ -610,7 +611,7 @@ export const BalanceCarousel = ({ bsvCard }: { bsvCard: ReactNode }) => {
   // MNEE / PNEEs holders' rooms (bWalletX; a store build has no token rooms).
   const holdersBtn = (coin: HoldersCoin): BackButton[] =>
     holdersRoomsEnabled()
-      ? [{ label: 'Holders room', run: () => openHoldersRoom(coin, () => navigate(routeFor('chat') ?? '/m/chat')) }]
+      ? [{ label: HOLDERS_ROOM_LABEL, run: () => openHoldersRoom(coin, () => navigate(routeFor('chat') ?? '/m/chat')) }]
       : [];
   const cards: CardDef[] = [
     {

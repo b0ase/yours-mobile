@@ -87,6 +87,27 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     description:
       'bChatX wants to keep a locked copy of the key to your private messages, so you can read them on your other devices. Only your 12 words can open it.',
   },
+  {
+    // scammerscartel.com Battle for BSV (CTO review of scammerscartel PR 244, 25 Nov 2026): each player's stake is locked to a 2-of-3
+    // under a fresh key of this protocol (keyID = battle id), and the page signs payouts and refunds with it through
+    // hashToDirectlySign (the site is on BLIND_HASH_SITES, so no sheet shows those digests). Unpinned, any site the
+    // user gave this protocol to could sign with the same battle keys.
+    protocolID: [2, 'scammers battle'],
+    origins: ['scammerscartel.com', 'www.scammerscartel.com'],
+    label: 'Your fight keys (Scammers Cartel)',
+    description:
+      'Scammers Cartel wants keys of yours for its fights: what you put into a fight is locked to one, and you sign with it to collect or to get it back. No other site can use these keys.',
+  },
+  {
+    // scammerscartel.com player-to-player messages (CTO design, 1 Dec 2026): each conversation's key is wrapped with
+    // these keys (keyID 'thread <id>', counterparty = the other player), and the messages are encrypted under it.
+    // Unpinned, any site the user gave this protocol to could unwrap a leaked conversation key and read it.
+    protocolID: [1, 'scam city dm'],
+    origins: ['scammerscartel.com', 'www.scammerscartel.com'],
+    label: 'Your private messages (Scam City)',
+    description:
+      'Scam City wants to lock your messages with other players using your own keys. Only you and the player you write to can read them; Scam City can’t, and no other site can use these keys.',
+  },
 ];
 
 const key = (p: Protocol) => `${p[0]}:${p[1].trim().toLowerCase()}`;
@@ -103,9 +124,11 @@ export const pinnedProtocol = (protocolID: unknown): PinnedProtocol | undefined 
 /**
  * Advertised in getVersion's result so a site can check the wallet pins its protocol. Bumped whenever a protocol is
  * added: 1 = bmintx archive (bmintx.com checks >= 1), 2 = + bvideox records (bvideox.com checks >= 2),
- * 3 = + bjobsx, bdrivex, bcalx records (those sites check >= 3), 4 = + bchatx chat key.
+ * 3 = + bjobsx, bdrivex, bcalx records (those sites check >= 3), 4 = + bchatx chat key, 5 = + scammers battle
+ * (scammerscartel.com's battle page checks >= 5 before a stake), 6 = + scam city dm (scammerscartel.com checks >= 6
+ * before it keeps a conversation).
  */
-export const PINNED_PROTOCOLS_VERSION = 4;
+export const PINNED_PROTOCOLS_VERSION = 6;
 
 /** BRC-205 `base`: vendor "-" major.minor.patch, no leading zeroes, 7–30 ASCII bytes. */
 const BRC205_BASE = /^[A-Za-z0-9][A-Za-z0-9._-]*-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
