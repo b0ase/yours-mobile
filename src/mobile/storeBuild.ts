@@ -401,6 +401,16 @@ export const LINK_ACCOUNTS_ENABLED: boolean = !(
   import.meta.env.VITE_CHANNEL === 'ios-store' ||
   import.meta.env.VITE_CHANNEL === 'android-play'
 );
+/**
+ * Claim a name reserved for an X account (names/ClaimXNamePage.tsx, /claim/<alias>; owner 3 Dec 2026): Continue with
+ * X on auth.bwalletx.com, the same store gate as Continue with X, as a literal so the store bundle drops the page and
+ * the start-up fragment reader. Store grep: `xclaim|reserved for its X owner|/x?client=bwalletx`.
+ */
+export const X_NAME_CLAIM_ENABLED: boolean = !(
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+);
 export const BUY_CRYPTO_ENABLED: boolean = !(
   import.meta.env.VITE_STORE_BUILD === '1' ||
   import.meta.env.VITE_CHANNEL === 'ios-store' ||

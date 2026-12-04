@@ -5,6 +5,9 @@ request with their identity key; your app gets an ES256 `id_token` with their id
 There's no password and nothing is paid. Keys never leave the wallet.
 
 Server: `site/api/auth.js` + `site/lib/auth.js` (the same Vercel project as the paymail server).
+
+X front door: **Continue with X** (`/x`, a passkey bWalletX with X linked and a signed link attestation) is in
+[CONTINUE-WITH-X.md](CONTINUE-WITH-X.md). Same host, same client registry.
 Wallet: `src/mobile/auth/` (link parsing, signing, the approval sheet). Extension hand-off: `src/background.ts`.
 
 ## Status
