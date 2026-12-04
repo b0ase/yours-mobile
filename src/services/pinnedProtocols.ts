@@ -91,6 +91,24 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
       'bChatX wants to keep a locked copy of the key to your private messages, so you can read them on your other devices. Only your 12 words can open it.',
   },
   {
+    // bChatX encrypted PRIVATE ROOMS (bit-sign docs/E2EE-PRIVATE-ROOMS.md, 4 Dec 2026): each sealed room message is signed
+    // with this key (lib/e2ee-room-sig.ts). Unpinned, any site could sign room messages as the user (keyID '1', anyone).
+    protocolID: [2, 'bchatx room sig'],
+    origins: ['www.bchatx.com', 'bchatx.com', 'chat.bwalletx.com', 'scammerscartel.com', 'www.scammerscartel.com'],
+    label: 'Your messages in encrypted rooms (bChatX)',
+    description:
+      'bChatX signs each message you send in an encrypted room, so members can tell it really came from you.',
+  },
+  {
+    // bChatX encrypted rooms: the OWNER's signature that turns a room's encryption on, or deletes its readable history
+    // (bit-sign lib/e2ee-room-owner.ts). Unpinned, any site could switch your rooms or delete their history.
+    protocolID: [2, 'bchatx room owner'],
+    origins: ['www.bchatx.com', 'bchatx.com', 'chat.bwalletx.com', 'scammerscartel.com', 'www.scammerscartel.com'],
+    label: 'Your rooms’ encryption (bChatX)',
+    description:
+      'bChatX wants you to sign, as the room’s owner, to turn on encryption or to delete readable history from its server.',
+  },
+  {
     // scammerscartel.com Battle for BSV (CTO review of scammerscartel PR 244, 25 Nov 2026): each player's stake is locked to a 2-of-3
     // under a fresh key of this protocol (keyID = battle id), and the page signs payouts and refunds with it through
     // hashToDirectlySign (the site is on BLIND_HASH_SITES, so no sheet shows those digests). Unpinned, any site the
@@ -141,10 +159,11 @@ export const pinnedProtocol = (protocolID: unknown): PinnedProtocol | undefined 
  * added: 1 = bmintx archive (bmintx.com checks >= 1), 2 = + bvideox records (bvideox.com checks >= 2),
  * 3 = + bjobsx, bdrivex, bcalx records (those sites check >= 3), 4 = + bchatx chat key, 5 = + scammers battle
  * (scammerscartel.com's battle page checks >= 5 before a stake), 6 = + scam city dm (scammerscartel.com checks >= 6
- * before it keeps a conversation), 7 = + bwalletx id sign in, origin-bound sign-in on every transport
+ * before it keeps a conversation), 7 = + bwalletx id sign in, origin-bound sign-in on every transport, 8 = + bchatx room
+ * sig and bchatx room owner (encrypted rooms; bChatX checks >= 8 before offering them)
  * (id.bwalletx.com checks >= 7).
  */
-export const PINNED_PROTOCOLS_VERSION = 7;
+export const PINNED_PROTOCOLS_VERSION = 8;
 
 /** BRC-205 `base`: vendor "-" major.minor.patch, no leading zeroes, 7–30 ASCII bytes. */
 const BRC205_BASE = /^[A-Za-z0-9][A-Za-z0-9._-]*-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
