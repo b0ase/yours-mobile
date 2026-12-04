@@ -151,6 +151,14 @@ export function dealLockScript(lock: DealLock): LockingScript {
   return LockingScript.fromBinary(s.toBinary());
 }
 
+/**
+ * The lock WITHOUT the inscription envelope, for @1sat/actions sendBsv21: it wraps a `lockingScript` destination in
+ * BSV21.transfer(id, amt).lock(…) itself, so passing dealLockScript there would inscribe twice and the strict parser
+ * would no longer read the output. BSV21.transfer(tokenId, amt).lock(dealLockSuffix(lock)) === dealLockScript(lock).
+ */
+export const dealLockSuffix = (lock: DealLock): LockingScript =>
+  new LockingScript(dealBody(normaliseDealLock(lock)).chunks);
+
 /** The same lock with termsHash blanked (32 zero bytes): what templateHash commits to. */
 export const dealLockTemplate = (lock: Omit<DealLock, 'termsHash'>) =>
   dealLockScript({ ...lock, termsHash: ZERO_HASH });
