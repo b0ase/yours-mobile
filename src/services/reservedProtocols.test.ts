@@ -351,5 +351,6 @@ describe('registry covers every wallet protocol', () => {
     }
     const missing = [...found].filter((p) => !known.has(p));
     expect(missing).toEqual([]);
-  });
+    // Scans every file in src: over bun's 5 s default on a slow or busy disk.
+  }, 60_000);
 });

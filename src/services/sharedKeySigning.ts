@@ -77,10 +77,17 @@ export const canonicalCounterparty = (method: string, cp: unknown): unknown => {
  *  - 'bwallet sign in' (bChatX, bit-sign): its text names the site it is for, and the cross-site guard
  *    (crossSiteSignGuard.ts) refuses one naming another site, so it can't be replayed at a different service.
  *  - 'bads session' (badvertisingx.com): the same, its challenge text carries "Origin: <site>".
+ *  - 'bwalletx id sign in' (id.bwalletx.com only): signInBinding.ts guards it instead, more strictly: refused from
+ *    any other origin, its own sheet every time, no grant ever stored. Listed so that sheet reads as the sign-in it is.
  *  - 'auth message signature': BRC-103/104 mutual auth. Its counterparty is the server's key, never 'anyone', so it
  *    never reaches this check; listed so a later change can't make it one-use by accident.
  */
-const ONE_TAP_SIGN_INS = new Set(['2:bwallet sign in', '2:bads session', '2:auth message signature']);
+const ONE_TAP_SIGN_INS = new Set([
+  '2:bwallet sign in',
+  '2:bwalletx id sign in',
+  '2:bads session',
+  '2:auth message signature',
+]);
 
 /**
  * Level-1 'anyone' signatures that may be remembered, by name, and only for the hosts listed (and their subdomains).

@@ -81,7 +81,14 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
  * and hashToDirectlySign is refused for the ones in NO_RAW_HASH.
  */
 export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
-  [2, 'bwallet sign in', 'Sign in with bWalletX (bwalletx-connect, bit-sign, bChatX)'],
+  // Sign-in protocols: createSignature only over the caller's own challenge, bound to its real origin
+  // (services/signInBinding.ts).
+  [2, 'bwallet sign in', 'Sign in with bWalletX (bwalletx-connect, bit-sign, bChatX): origin-bound (signInBinding.ts)'],
+  [
+    2,
+    'bwalletx id sign in',
+    'The b*X sign-on hub: pinned to id.bwalletx.com only (pinnedProtocols.ts, signInBinding.ts)',
+  ],
   // Level 0: apps may verify it; a site's level-0 signature asks every time, naming the site (sharedKeySigning.ts,
   // 30 Nov 2026). The Fwetch post proof is exactly that, so a site can sign one only on its own sheet.
   [0, 'fwetch identity', 'Fwetch feed signatures (one sheet per signature for apps)'],
