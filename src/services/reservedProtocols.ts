@@ -29,7 +29,7 @@ const RESERVED_HASHES = new Set<number>(
     0xf7be44e7, 0xd59296c1, 0x8ef2a248, 0x3f7de0fa, 0x9220f557, 0x5e9de672, 0xd057f30f, 0x82eb9c44, 0xbd16812f,
     0xed10a363, 0x7dcea8b8, 0x94347fb5, 0xeb45ebe9, 0xb9a0b206, 0xcb1fe820, 0x7ce83ef7, 0x37432cf7, 0x4bb19af2,
     0xae00f773, 0x86730eac, 0x13a25b95, 0xaf904c6c, 0x82c6d7ec, 0xa3b7765b, 0x79245a8c, 0x844bd408, 0x814485bf,
-    0xae8bba8a, 0xb9ae2015, 0xbebe2a11, 0x548f9b2e, 0x747206cb,
+    0xae8bba8a, 0xb9ae2015, 0xbebe2a11, 0x548f9b2e, 0x747206cb, 0x4a540b64,
   ].map((h) => h >>> 0),
 );
 
@@ -69,7 +69,7 @@ export const RESERVED_PROTOCOL_CODE = 'ERR_RESERVED_PROTOCOL';
 export const PROTOCOL_REFUSED_CODE = 'ERR_PROTOCOL_REFUSED';
 export const refusalCode = (refusal: string): string =>
   refusal.startsWith(RESERVED_REFUSAL) ? RESERVED_PROTOCOL_CODE : PROTOCOL_REFUSED_CODE;
-export const LEVEL0_SIGN_REFUSAL = `Level-0 keys are shared by every app and are never asked about; ${APP_NAME} does not sign with them for apps`;
+export const LEVEL0_SIGN_REFUSAL = `Level-0 keys are shared by every app; ${APP_NAME} signs a message with them for an app after asking, never a raw hash`;
 export const HISTORY_REFUSAL = `Name at least one label: ${APP_NAME} does not share your whole history with apps`;
 
 /** BRC-114 time-range labels (toolbox parseBrc114ActionTimeLabels): they filter by time, not by label. */
@@ -141,11 +141,16 @@ export const reservedProtocolRefusal = (method: string, args: unknown): string |
     if (method !== 'createSignature' || !routesToPModule(p[1])) return P_MODULE_PROTOCOL_REFUSAL;
   }
   if (method === 'createSignature') {
-    // Level-0 keys are shared by every app and the wallet, and the permissions manager never asks for level 0, so
-    // any site could get signatures with no sheet. BRC-29 keys receive the user's payments. Both paths are refused:
-    // the data path signs sha256(data), so data = sha256(preimage) yields a transaction sighash just like
-    // hashToDirectlySign (b-Aware report, 24 Oct 2026). verifySignature stays open.
-    if (p[0] === 0) return LEVEL0_SIGN_REFUSAL;
+    // Level-0 keys are shared by every app, and the permissions manager never asks for level 0 (b-Aware, 24 Oct
+    // 2026: a promptless signing oracle). A site's level-0 message signature now asks every time instead, one sheet
+    // per signature (sharedKeySigning.ts), so BRC-100 apps that sign in at level 0 work (LOW, bsvarcade.com, 30 Nov
+    // 2026). A raw hash is still refused. The data path's sighash (data = sha256(preimage)) is refused by the
+    // cross-site guard (32 bytes of data is a hash) and by pendingSighash.ts (no level-0 coins). The wallet's own
+    // level-0 protocols ([0, 'onesat']...) are reserved above. BRC-29 keys receive the user's payments: no raw hash.
+    // A level-0 module name ("p …") is refused outright (review of PR 571): it would skip the one-signature sheet and
+    // go to the module, and level-0 'p 1sat' is the legacy 1Sat key space the wallet still holds coins under.
+    if (p[0] === 0 && modulesKeys(p[1])) return P_MODULE_PROTOCOL_REFUSAL;
+    if (p[0] === 0 && a.hashToDirectlySign !== undefined && a.hashToDirectlySign !== null) return LEVEL0_SIGN_REFUSAL;
     if (RAW_HASH_REFUSED.has(key(p))) return RAW_HASH_REFUSAL;
   }
   return null;

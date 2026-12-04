@@ -19,8 +19,12 @@
     return null;
   }
 
-  /** Only the known pairing params, so nothing else rides along into the app or the web wallet. */
-  var PARAMS = ['v', 'r', 'c', 'k', 'o', 'e', 's', 'ret', 'rid', 'b', 's2'];
+  /**
+   * Only the known pairing params, so nothing else rides along into the app or the web wallet. `ln` / `lx` are the
+   * sign-in folded into Connect (@bwalletx/connect 0.9.0): without them the app shows Connect only, and the site has
+   * to send the user back to the app a second time for the signature.
+   */
+  var PARAMS = ['v', 'r', 'c', 'k', 'o', 'e', 's', 'ret', 'rid', 'b', 's2', 'ln', 'lx'];
   function pairQuery(search) {
     var src = new URLSearchParams(search);
     var out = new URLSearchParams();

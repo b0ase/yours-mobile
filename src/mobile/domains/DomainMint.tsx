@@ -141,6 +141,7 @@ export const DomainMint = ({
           onClose={onClose}
           initial={{ name: domain, ticker: suggestDomainTicker(domain), description: domainTokenDescription(domain) }}
           map={{ script: domainMapScript(domain), description: 'bWallet domain token (MAP)' }}
+          requireIssuer
           onMinted={(t) => minted(domain, t.tokenId)}
         />
       </div>

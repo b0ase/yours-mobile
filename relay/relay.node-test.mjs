@@ -754,3 +754,30 @@ test('review 22 Nov: frames queued for the site by a wallet that lost the role a
     await done();
   }
 });
+
+// b-Aware 1 Dec 2026: an oversize or malformed frame used to throw an unhandled 'error' and exit the relay.
+test('an oversize or malformed frame drops only that socket; the relay keeps serving', async () => {
+  const { base, done } = await boot();
+  try {
+    const big = await open(`${base}/v1/c/${C}?role=site&e=${exp()}`, 'https://a.lol');
+    const gone = new Promise((r) => big.ws.on('close', r));
+    big.ws.on('error', () => {});
+    big.ws.send('x'.repeat(LIMITS.maxFrame + 1));
+    await gone;
+    const bad = await open(`${base}/v1/c/BBBBBBBBBBBBBBBBBBBBBB?role=site&e=${exp()}`, 'https://b.lol');
+    const gone2 = new Promise((r) => bad.ws.on('close', r));
+    bad.ws.on('error', () => {});
+    // A masked frame with a reserved opcode (0x3): ws rejects it as invalid.
+    bad.ws._socket.write(Buffer.from([0x83, 0x80, 0, 0, 0, 0]));
+    await gone2;
+    // Still up: a fresh pair works.
+    const site = await open(`${base}/v1/c/CCCCCCCCCCCCCCCCCCCCCC?role=site&e=${exp()}`, 'https://c.lol');
+    const phone = await open(`${base}/v1/c/CCCCCCCCCCCCCCCCCCCCCC?role=wallet`);
+    await until(() => phone.inbox.length);
+    assert.equal(phone.inbox[0].verifiedOrigin, 'https://c.lol');
+    site.ws.close();
+    phone.ws.close();
+  } finally {
+    await done();
+  }
+});

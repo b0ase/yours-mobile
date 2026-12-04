@@ -10,6 +10,7 @@ import { asMenuItem } from '../tabs/tabs';
 import { requestChatRoom } from '../chat/nav';
 import { checkSize, formatBytes, iconFile, notifyMinted, wocTxUrl } from '../mint/mint';
 import { inscribeIcon } from '../tickets/mintTicket';
+import { checkIssuerSigning } from '../issuer/issuerSign';
 import { MAX_ICON_BYTES, TICKET_BLOCKED, suggestTicker } from '../tickets/tickets';
 import { curveForDeploy, deployToken, openRoomAfterMint, type MintedToken } from './mintToken';
 import { TOKEN_COPY, emptyTokenForm, tokenCost, validateToken, type TokenForm } from './token';
@@ -38,6 +39,7 @@ export const TokenMint = ({
   initial,
   map,
   onMinted,
+  requireIssuer = false,
   curvePreset = DEFAULT_PRESET,
 }: {
   exchangeRate: number;
@@ -49,6 +51,11 @@ export const TokenMint = ({
   map?: { script: LockingScript; description: string };
   /** When set, called with the minted token instead of showing this form's own "minted" screen. */
   onMinted?: (token: MintedToken) => void;
+  /**
+   * Mint › A domain: the issuer statement is what lets dns-dex.com list the token, so the mint stops before
+   * anything is spent or broadcast if the wallet can't sign it (issuerSign.ts). Other mints are unchanged.
+   */
+  requireIssuer?: boolean;
   /** Preselected climb (Standard unless a caller says otherwise). */
   curvePreset?: PresetId;
 }) => {
@@ -111,11 +118,13 @@ export const TokenMint = ({
     }
     setBusy('Minting…');
     try {
+      if (requireIssuer) await checkIssuerSigning(apiContext);
       const iconOutpoint = icon ? await inscribeIcon(apiContext, icon.file, form.ticker.trim(), 'token') : null;
       const token = await deployToken(apiContext, form, {
         icon: iconOutpoint,
         feeSats: cost.feeSats,
         ...(map ? { map } : {}),
+        ...(requireIssuer ? { requireIssuer: true } : {}),
         curve: curveForDeploy(curve),
       });
       void showOnWallet(chromeStorageService, token.tokenId);

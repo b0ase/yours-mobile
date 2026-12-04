@@ -796,7 +796,13 @@ function makeHandlers({
         return { hold: h, near: true };
     return null;
   };
-  const holdRefusal = (gate) => (gate.near ? xHolds.nearMessage(gate.hold) : xHolds.holdMessage(gate.hold));
+  // An X sign-in that was offered for the held name itself but is not its X account gets the plain refusal.
+  const holdRefusal = (gate, body) =>
+    gate.near
+      ? xHolds.nearMessage(gate.hold)
+      : body && body.xAttestation
+        ? xHolds.X_OWNER_ONLY
+        : xHolds.holdMessage(gate.hold);
   // Record the first claim under a hold. A failure is logged and retried; holdLive also keeps the hold alive while the
   // name has a row and re-marks it from there, so a lost mark can never let the hold lapse under its holder.
   const markHeldClaimed = async (hold, alias, key) => {
@@ -1604,7 +1610,8 @@ function makeHandlers({
       const fwd = taken ? null : await liveForward(alias);
       if (fwd && fwd.identity_key !== identityKey) return [409, { error: 'That name is taken' }];
       // A name held for an X account (owner, 11 Nov 2026; lib/xHolds.js): only a wallet that proves that X account
-      // (by its numeric id: a verified X link on this key, or a fresh X sign-in ticket) takes it, free.
+      // (by its numeric id: a verified X link on this key, a fresh X sign-in ticket, or, owner 3 Dec 2026, Continue
+      // with X on auth.bwalletx.com: its current link or the signed attestation in `xAttestation`) takes it, free.
       // A name that reads as a held one (kurtt, kurtjr…) needs the same proof, at the normal price.
       const gate = ownsIt ? null : await governingHold(alias);
       if (gate) {
@@ -1612,11 +1619,12 @@ function makeHandlers({
           hold: gate.hold,
           identityKey,
           social: body.social,
+          xAttestation: body.xAttestation,
           store,
           env,
           now: now(),
         });
-        if (!proved.ok) return [403, { error: holdRefusal(gate), reason: 'x-hold' }];
+        if (!proved.ok) return [403, { error: holdRefusal(gate, body), reason: 'x-hold' }];
       }
       const xHold = gate && !gate.near ? gate.hold : null;
       // Verified social names sit beside the plain name (one of each kind per wallet): b0asex.x is
@@ -1879,7 +1887,8 @@ function makeHandlers({
     },
     // Admin only (x-admin-secret = PAYMAIL_ADMIN_SECRET): hold a FREE plain name for an X account by its numeric id.
     // Body { alias, x_user_id, x_handle?, days? (default 90, 0 = no end), note?, near? (default true: near variants such
-    // as kurtt / kurtjr are held too; false for a common word) }. Never overwrites a hold or a name.
+    // as kurtt / kurtjr are held too; false for a common word), reserved_by? (operator label, e.g. 'rb') }. Never
+    // overwrites a hold or a name. scripts/reserve-x-name.mjs prints this call (and the SQL) for an X @name.
     'x-hold-put': async (_q, body, ctx = {}) => {
       if (!adminOk(ctx.adminSecret, env)) return [401, { error: 'unauthorized' }];
       if (!store.insertXHold || !store.getXHold) return [501, { error: 'holds not available' }];
@@ -2075,11 +2084,12 @@ function makeHandlers({
           hold: gate.hold,
           identityKey: key,
           social: body.social,
+          xAttestation: body.xAttestation,
           store,
           env,
           now: now(),
         });
-        if (!proved.ok) return [403, { error: holdRefusal(gate), reason: 'x-hold' }];
+        if (!proved.ok) return [403, { error: holdRefusal(gate, body), reason: 'x-hold' }];
       }
       const xHold = gate && !gate.near ? gate.hold : null;
       const ipHash = hashIp(ctx.ip, env);
