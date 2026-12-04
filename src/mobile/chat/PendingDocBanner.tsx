@@ -3,20 +3,20 @@ import { FileSignature } from 'lucide-react';
 import type { ChatRoom } from './messages';
 import { docToOffer, signDocUrl } from './pendingDoc';
 import { takeRoomDoc } from './segmentNav';
-import { bchatxFrameRoute, docHashFor } from './signLink';
-import { openDappBrowser } from '../dappBrowser';
+import { docHashFor } from './signLink';
 import { nativeSealRoute } from './nativeSeal';
 import { FINISHING_SEAL_LINE, PAID_REFUSED_CARD_LINE, heldSealStateFor } from './sealStore';
-import { useNavigate } from 'react-router-dom';
+import { useRoomSign } from './useRoomSign';
 
 /**
  * "A document is waiting for your signature" at the top of a room: the room's pinned pending_doc, or the one a tapped
  * notification named (owner, 28 Oct 2026: a signable minute posted to $BCORPBOARD rang the phone, and the tap had
- * nowhere to land). Review & sign opens the room's bChatX page on that document (chat/pendingDoc.ts).
+ * nowhere to land). Review & sign opens the bChatX vault on that document in the frame (owner, 1 Dec 2026,
+ * chat/vaultSign.ts); a seal of it held on this device opens the native screen to finish.
  */
 const PendingDocBanner = ({ room, inChat }: { room: ChatRoom; inChat?: (docId: string) => boolean }) => {
   // Taken once, when this room opens: a tap for this room (and this document) highlights the banner.
-  const navigate = useNavigate();
+  const openSign = useRoomSign();
   const [fromPush] = useState(() => takeRoomDoc(room.ticker));
   const doc = docToOffer(room, fromPush);
   const href = doc ? signDocUrl(room.ticker, doc, docHashFor(room.ticker, doc)) : null;
@@ -51,18 +51,11 @@ const PendingDocBanner = ({ room, inChat }: { room: ChatRoom; inChat?: (docId: s
               : 'Read it, sign your block and seal on bChatX.'}
         </div>
       </div>
-      {/* bChatX in the bApp frame, where the seal's approval reaches the wallet (signLink.bchatxFrameRoute); the dApp
-          browser / a tab only when bChatX can't be framed. */}
+      {/* The bChatX vault in the bApp frame, where the seal's approval reaches the wallet (signLink.bchatxFrameRoute);
+          the dApp browser / a tab only when bChatX can't be framed. */}
       <button
         type="button"
-        onClick={() => {
-          // ⚠ Signed and sealed NATIVELY in the wallet (chat/NativeSealPage.tsx, 3 Nov 2026), never through a web page.
-          const native = doc ? nativeSealRoute(room.ticker, doc) : null;
-          if (native) return navigate(native);
-          const route = bchatxFrameRoute(href);
-          if (route) return navigate(route);
-          openDappBrowser(href).catch((e) => console.error('[review & sign]', e));
-        }}
+        onClick={() => void openSign(room.ticker, doc, 'banner', docHashFor(room.ticker, doc))}
         className="shrink-0 rounded-xl px-3 py-2 text-[13px] font-bold border-0"
         style={
           finishing

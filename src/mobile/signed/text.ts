@@ -84,3 +84,12 @@ export const artFor = (seed: string, size: number) => {
   }
   return a;
 };
+
+/**
+ * A waiting document with a seal held on this device and no room to open it in. `inList`: it is under Held, with
+ * Finish (this account's records only).
+ */
+export const heldRowNote = (inList: boolean): string =>
+  `Your seal is saved on this phone and may have been paid. Don't sign it again. ${
+    inList ? 'Go back and tap Finish.' : 'Open it in its bChatX room to finish it.'
+  }`;

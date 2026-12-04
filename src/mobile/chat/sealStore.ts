@@ -209,3 +209,24 @@ export const heldSealStateFor = (
     return null;
   }
 };
+
+/** The held seal a screen should finish: the document it was saved for, and its room when the record has one. */
+export type HeldSealRef = { documentId: string; ticker: string };
+
+/** The first of `documentIds` (in order) with a seal held on this device, or null. Any signer, as heldSealStateFor. */
+export const heldSealRefFor = (
+  documentIds: readonly string[],
+  store: PendingSealStore = localStore(),
+): HeldSealRef | null => {
+  try {
+    const list = store.list();
+    for (const documentId of documentIds) {
+      if (!documentId) continue;
+      const mine = list.filter((p) => p.documentId === documentId);
+      if (mine.length) return { documentId, ticker: mine.find((p) => !!p.ticker)?.ticker ?? '' };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
