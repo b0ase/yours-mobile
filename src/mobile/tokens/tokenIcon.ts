@@ -4,7 +4,7 @@ import { useAvatar } from '../names/useAvatar';
 import { getPersonalLink, normId, personalTicker } from '../names/personalToken';
 import { BWALLET_PAYMAIL_API } from '../names/config';
 import { useIssuer } from '../issuer/useIssuer';
-import { overrideIconUrl, watchOverride, type IconOverride } from './iconOverride';
+import { overrideIconUrl, overrideIssuerKey, watchOverride, type IconOverride } from './iconOverride';
 import { cachedIssuer } from '../issuer/issuerVerify';
 import { normTokenId } from '../issuer/issuer';
 import { hasPinnedArt } from './officialTokens';
@@ -55,7 +55,7 @@ const useIconOverride = (tokenId: string | undefined, lookup: boolean): IconOver
   const looked = useIssuer(lookup ? wanted : undefined);
   // In a list, useTokenIcon's own issuer check re-renders this once it has cached an answer.
   const issuer = lookup ? looked : wanted ? cachedIssuer(wanted) : null;
-  const key = issuer?.status === 'verified' ? issuer.identityKey : undefined;
+  const key = overrideIssuerKey(issuer);
   const [found, setFound] = useState<IconOverride | null>(null);
   useEffect(() => {
     setFound(null);

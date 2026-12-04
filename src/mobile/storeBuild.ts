@@ -324,6 +324,19 @@ export const FUNGIBLE_MINT_ENABLED: boolean = !(
 );
 export const fungibleMintEnabled = (store = STORE_BUILD) => !store;
 
+/**
+ * Publishing the token-id issuer proof (issuer/bindingPublish.ts): one extra small transaction after a mint, and the
+ * "Verify your token" row on earlier mints, plus the strict "Issued by" check. ON by default (RB, 4 Dec 2026: "switch it
+ * on"); a build can turn it off with VITE_ISSUER_BINDING=0. Never in a store build. Literal env check, as above.
+ */
+export const ISSUER_BINDING_ENABLED: boolean =
+  import.meta.env.VITE_ISSUER_BINDING !== '0' &&
+  !(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  );
+
 /** Wallet › Mint choices: media only in a store build (no tokens, no chatroom tickets; S8). */
 export type MintChoice = 'ticket' | 'token' | 'media';
 export const mintChoicesFor = (store = STORE_BUILD): MintChoice[] => (store ? ['media'] : ['ticket', 'token', 'media']);
