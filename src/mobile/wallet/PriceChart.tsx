@@ -2,6 +2,7 @@ import { fetchSeries } from '../portfolio/market';
 import { useEffect, useState } from 'react';
 import { Header, Ranges, Spark } from './ChartParts';
 import { MUTED, usd } from './chartFormat';
+import { useChartsAllowed } from '../region/useRegion';
 
 /**
  * The BSV price chart (BSV page, Home, wide shell). A token's market-sales chart is TokenPriceChart.tsx, which is
@@ -11,7 +12,7 @@ const BSV_RANGES = { '7D': 7, '30D': 30 } as const;
 type BsvRange = keyof typeof BSV_RANGES;
 
 /** BSV in dollars over the last 30 days (CoinGecko, WhatsOnChain fallback), on the BSV page. */
-export const BsvPriceChart = () => {
+const BsvPriceChartImpl = () => {
   const [rates, setRates] = useState<{ t: number; p: number }[] | null>(null);
   const [range, setRange] = useState<BsvRange>('30D');
   useEffect(() => {
@@ -55,4 +56,13 @@ export const BsvPriceChart = () => {
       <Ranges value={range} options={Object.keys(BSV_RANGES) as BsvRange[]} onChange={setRange} />
     </div>
   );
+};
+
+/**
+ * UK gate (region/region.ts): no price charts for a restricted visitor (fail closed), wherever the chart is mounted
+ * (token page, BSV view, Home module, Desktop side pane). Holdings still show their balance.
+ */
+export const BsvPriceChart = () => {
+  // UK gate (region/region.ts): no price chart for a restricted visitor (fail closed).
+  return useChartsAllowed() ? <BsvPriceChartImpl /> : null;
 };

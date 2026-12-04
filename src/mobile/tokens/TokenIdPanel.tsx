@@ -4,6 +4,7 @@
  * an "N tokens use $X" warning with a picker keyed on id. Owner, 15 Oct 2026: users couldn't tell the
  * real $SCAM from a copycat with the same ticker.
  */
+import { useMarketAllowed } from '../region/useRegion';
 import { useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, TriangleAlert } from 'lucide-react';
 import { openDappBrowser } from '../dappBrowser';
@@ -37,6 +38,8 @@ export const TokenIdentity = ({
   /** Open another token (by id) from the collision picker. */
   onPick: (id: string) => void;
 }) => {
+  // UK gate (region/region.ts): no link to a market for a restricted visitor.
+  const market = useMarketAllowed();
   const [facts, setFacts] = useState<TokenFacts | null>(null);
   const [same, setSame] = useState<TokenFacts[] | null>(null);
   const [copied, setCopied] = useState(false);
@@ -143,7 +146,9 @@ export const TokenIdentity = ({
             // The token's market page: bWalletX only (a store build links to no market, MARKET_ENABLED).
             ...(MARKET_ENABLED ? [['1sat.market', links.market]] : []),
             ['Deploy tx', links.deployTx],
-          ].map(([label, url]) => (
+          ]
+            .filter(([label]) => market || label !== '1sat.market')
+            .map(([label, url]) => (
             <button
               key={label}
               type="button"
@@ -154,7 +159,7 @@ export const TokenIdentity = ({
             >
               <ExternalLink size={11} aria-hidden /> {label}
             </button>
-          ))}
+            ))}
         </div>
       )}
     </div>

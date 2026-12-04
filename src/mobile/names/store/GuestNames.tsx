@@ -1,3 +1,4 @@
+import { RegionGate } from '../../region/RegionGate';
 import { lazy, Suspense, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -36,7 +37,9 @@ const GuestNames = ({ route, onWallet }: { route: string; onWallet: () => void }
                 path="/m/names/store"
                 element={
                   <Suspense fallback={null}>
-                    <StockPage />
+                    <RegionGate kind="market">
+                      <StockPage />
+                    </RegionGate>
                   </Suspense>
                 }
               />
