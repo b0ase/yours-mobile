@@ -15,6 +15,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Flag,
   Grid3x3,
   Loader2,
   MessageCircle,
@@ -45,6 +46,8 @@ import { blockCaller, dial, listBlocked, unblockCaller } from './store';
 import { useCalls } from './useCalls';
 import { busy, formatDuration, isShortKey, shortKey, type ServerCall } from './machine';
 import type { BlockEntry } from './api';
+import { ReportSheet } from '../ugc/UgcSheets';
+import { callerReport } from '../ugc/ugc';
 import { fetchDirectory, loadMyProfile, type PeerBPhone } from './bphone';
 import { rateShort, type BPhoneProfile } from './rateCard';
 import { addFriend, isFriend, refreshFriends } from './friends';
@@ -136,6 +139,7 @@ const RecentRow = ({
   onDelete,
   onAdd,
   onBlock,
+  onReport,
 }: {
   c: ServerCall;
   name: string;
@@ -145,6 +149,7 @@ const RecentRow = ({
   onDelete: () => void;
   onAdd: (() => void) | null;
   onBlock: (() => void) | null;
+  onReport: (() => void) | null;
 }) => {
   const hold = useLongPress(onDelete);
   return (
@@ -170,6 +175,11 @@ const RecentRow = ({
       {!editing && onBlock && (
         <button aria-label="Block caller" className="p-2" onClick={onBlock}>
           <Ban size={15} color="#8a8f98" />
+        </button>
+      )}
+      {!editing && onReport && (
+        <button aria-label="Report caller" className="p-2" onClick={onReport}>
+          <Flag size={15} color="#8a8f98" />
         </button>
       )}
       {!editing && (
@@ -320,6 +330,8 @@ export const CallsList = ({
   const [resolving, setResolving] = useState(false);
   const [problem, setProblem] = useState('');
   const [blocks, setBlocks] = useState<BlockEntry[] | null>(null);
+  // Recents › Report caller (Apple 1.2), beside Block caller.
+  const [reporting, setReporting] = useState<{ c: ServerCall; name: string } | null>(null);
   const [editing, setEditing] = useState(false);
   const [settings, setSettings] = useState(false);
   const [mine, setMine] = useState<BPhoneProfile | null>(null);
@@ -481,6 +493,7 @@ export const CallsList = ({
               )
       }
       onBlock={c.direction === 'incoming' ? () => void block(c) : null}
+      onReport={c.direction === 'incoming' ? () => setReporting({ c, name: nameOf(c) }) : null}
     />
   );
   const contactRow = (c: Contact) => (
@@ -831,6 +844,13 @@ export const CallsList = ({
       </div>
 
       <TabBar tab={tab} onTab={switchTab} />
+      {reporting && (
+        <ReportSheet
+          title={`Report ${reporting.name}`}
+          report={callerReport(reporting.c)}
+          onClose={() => setReporting(null)}
+        />
+      )}
     </div>
   );
 };

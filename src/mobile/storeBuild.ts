@@ -23,6 +23,18 @@ export const agentModeFor = <M extends string>(mode: M, store = STORE_BUILD): M 
 /** Shown in Settings › b agent in place of the mode / daily-limit pickers. */
 export const STORE_AGENT_NOTE = 'Use your own AI provider key';
 
+/**
+ * Settings › Help & safety › "Report a security issue": a store build drops "rewards paid in BSV" ("rewards" is in
+ * STORE_BANNED_WORDS; App Review 3.1.1). bWalletX keeps its wording. Literal env check so Rollup folds it and the
+ * store bundle carries only the store text.
+ */
+export const SECURITY_ISSUE_DESC: string =
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+    ? 'b-Aware: responsible disclosure'
+    : 'b-Aware: responsible disclosure, rewards paid in BSV';
+
 /** Fee addresses that pay bCorp (Mint, Market, ticket resale): none in a store build. */
 export const bcorpFeeAddress = (address: string, store = STORE_BUILD): string => (store ? '' : address);
 
