@@ -26,26 +26,32 @@ function enclosing(code: string, openAt: number, tag: string): [number, number] 
   throw new Error(`unclosed <${tag}>`);
 }
 
+// The first test loads the phone build config (and Vite with it). On a busy machine that alone passes bun's 5 s default.
+const SLOW_MS = 60_000;
+
 describe('the move notice shows on the phone and web home', () => {
-  test('after the phone-build rewrite, the notice is outside the hidden balance block and above Send / Receive', async () => {
-    const { mobileText } = await import(join(root, 'vite.config.mobile.ts'));
-    const handler = (mobileText().transform as { handler: (code: string, id: string) => { code: string } }).handler;
-    const id = join(root, 'src/pages/BsvWallet.tsx');
-    const ctx = {
-      error: (m: string) => {
-        throw new Error(m);
-      },
-    };
-    const { code } = handler.call(ctx, readFileSync(id, 'utf8'), id);
-    const hiddenAt = code.indexOf('className="hidden"');
-    expect(hiddenAt).toBeGreaterThan(0);
-    const [blockStart, blockEnd] = enclosing(code, code.lastIndexOf('<motion.div', hiddenAt), 'motion.div');
-    const notice = code.indexOf('<MoveToDeviceNotice');
-    expect(notice).toBeGreaterThan(0);
-    expect(notice < blockStart || notice > blockEnd).toBe(true);
-    expect(notice).toBeLessThan(code.indexOf('── Action buttons ──'));
-    // Loads the whole phone build config (vite and its plugins): over bun's 5 s default when the machine is busy.
-  }, 60_000);
+  test(
+    'after the phone-build rewrite, the notice is outside the hidden balance block and above Send / Receive',
+    async () => {
+      const { mobileText } = await import(join(root, 'vite.config.mobile.ts'));
+      const handler = (mobileText().transform as { handler: (code: string, id: string) => { code: string } }).handler;
+      const id = join(root, 'src/pages/BsvWallet.tsx');
+      const ctx = {
+        error: (m: string) => {
+          throw new Error(m);
+        },
+      };
+      const { code } = handler.call(ctx, readFileSync(id, 'utf8'), id);
+      const hiddenAt = code.indexOf('className="hidden"');
+      expect(hiddenAt).toBeGreaterThan(0);
+      const [blockStart, blockEnd] = enclosing(code, code.lastIndexOf('<motion.div', hiddenAt), 'motion.div');
+      const notice = code.indexOf('<MoveToDeviceNotice');
+      expect(notice).toBeGreaterThan(0);
+      expect(notice < blockStart || notice > blockEnd).toBe(true);
+      expect(notice).toBeLessThan(code.indexOf('── Action buttons ──'));
+    },
+    SLOW_MS,
+  );
 });
 
 describe('the Store sheet: Retry on the first screen of a phone', () => {

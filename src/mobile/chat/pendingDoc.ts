@@ -54,3 +54,114 @@ export const storeSignLink = (room: Pick<ChatRoom, 'ticker' | 'metadata'>): stri
   const doc = pendingDocOf(room);
   return doc ? signDocUrl(room.ticker, doc.id) : null;
 };
+
+/**
+ * Offer-first room contracts (bit-sign room-offer-server.ts mirrors the state onto metadata.pending_doc.offer). The
+ * banner words an offer or an agreed draft; every other state keeps the plain "waiting for signature" banner. Nothing
+ * here moves money or signs: each action only names which existing door the banner opens.
+ */
+export type PendingOffer = {
+  status: string;
+  from: string | null;
+  to: string[];
+  roles: Record<string, string>;
+};
+
+const norm = (h: unknown) => (typeof h === 'string' ? h.trim().replace(/^\$/, '').toLowerCase().slice(0, 64) : '');
+
+const rawPendingDoc = (room: Pick<ChatRoom, 'metadata'>) =>
+  (room.metadata as { pending_doc?: Record<string, unknown> | null } | null | undefined)?.pending_doc;
+
+const rawOffer = (room: Pick<ChatRoom, 'metadata'>) => {
+  const o = rawPendingDoc(room)?.offer;
+  return o && typeof o === 'object' ? (o as Record<string, unknown>) : null;
+};
+
+export const pendingOfferOf = (room: Pick<ChatRoom, 'metadata'>): PendingOffer | null => {
+  const o = rawOffer(room);
+  if (!o || typeof o.status !== 'string') return null;
+  const roles: Record<string, string> = {};
+  if (o.roles && typeof o.roles === 'object') {
+    for (const [k, v] of Object.entries(o.roles as Record<string, unknown>)) {
+      if (norm(k) && typeof v === 'string') roles[norm(k)] = v.slice(0, 40);
+    }
+  }
+  return {
+    status: o.status,
+    from: norm(o.from) || null,
+    to: Array.isArray(o.to) ? o.to.map(norm).filter(Boolean) : [],
+    roles,
+  };
+};
+
+/** bit-sign's agreedDraft mark, on the pending document or its offer: any value but empty / false counts. */
+const isAgreedDraft = (room: Pick<ChatRoom, 'metadata'>) =>
+  !!(rawOffer(room)?.agreedDraft || rawPendingDoc(room)?.agreedDraft);
+
+/** `review`: today's Review & sign path (native seal, else bChatX). `page`: bChatX's page on the document. */
+export type BannerAction = { label: string; opens: 'review' | 'page' };
+export type BannerView = {
+  kind: 'offer' | 'agreed' | 'plain';
+  title: string;
+  line: string;
+  youAre: string | null;
+  actions: BannerAction[];
+};
+
+export const PLAIN_BANNER: BannerView = {
+  kind: 'plain',
+  title: 'Document waiting for signature',
+  line: 'Read it, sign your block and seal on bChatX.',
+  youAre: null,
+  actions: [{ label: 'Review & sign', opens: 'review' }],
+};
+
+const who = (h: string, roles: Record<string, string>) =>
+  roles[h] && roles[h] !== 'Party' ? `$${h} (${roles[h]})` : `$${h}`;
+const names = (hs: string[], roles: Record<string, string>) => {
+  const xs = hs.map((h) => who(h, roles));
+  return xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
+};
+
+/** What the banner says to this viewer about document `docId`. */
+export const bannerViewFor = (room: Pick<ChatRoom, 'metadata'>, docId: string, viewer: string): BannerView => {
+  // The offer state describes the pinned document only: a tapped notification may name another one.
+  if (pendingDocOf(room)?.id !== docId) return PLAIN_BANNER;
+  const o = pendingOfferOf(room);
+  const me = norm(viewer);
+  const role = o?.roles[me];
+  const youAre = role && role !== 'Party' ? `You are the ${role}` : null;
+
+  if (o && (o.status === 'offered' || o.status === 'accepting')) {
+    if (!o.from || !o.to.length) return PLAIN_BANNER;
+    const open: BannerAction[] = [{ label: 'Open', opens: 'page' }];
+    if (me === o.from) {
+      return {
+        kind: 'offer',
+        title: `Offer sent to ${names(o.to, o.roles)}`,
+        line: `Waiting for ${o.to.length > 1 ? 'their signatures' : 'their signature'}.`,
+        youAre,
+        actions: open,
+      };
+    }
+    const mine = o.status === 'offered' && o.to.includes(me);
+    return {
+      kind: 'offer',
+      title: `Offer from ${who(o.from, o.roles)}`,
+      line: mine ? 'Read it, then accept or counter.' : `Waiting for ${names(o.to, o.roles)}.`,
+      youAre,
+      actions: mine
+        ? [
+            { label: 'Accept', opens: 'review' },
+            // The wallet's own sign screen can only sign: a counter-offer is written on bChatX.
+            { label: 'Counter', opens: 'page' },
+          ]
+        : open,
+    };
+  }
+
+  if (isAgreedDraft(room) && (!o || o.status === 'draft' || o.status === 'offering')) {
+    return { ...PLAIN_BANNER, kind: 'agreed', title: 'Agreed draft, ready to sign', youAre };
+  }
+  return PLAIN_BANNER;
+};
