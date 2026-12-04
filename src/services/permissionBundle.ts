@@ -23,6 +23,7 @@ import {
   isSignInShapedName,
   SIGN_IN_NAME,
 } from './sharedKeySigning';
+import { isAlwaysAskSignIn } from './signInBinding';
 import { APP_NAME } from '../mobile/storeBuild';
 import { BALANCE_READ_DETAIL, BALANCE_READ_LINE } from './balanceSummary';
 import { approvalKindForSheet } from './approvalKind';
@@ -467,6 +468,11 @@ export interface SheetLine {
   privateLabel?: string;
   /** Part of a first post (identity basket or post signature): what the POST card's face describes. */
   post?: boolean;
+  /**
+   * The sign-on hub's sign-in (services/signInBinding.ts): its text was already checked to be the hub's own
+   * challenge, so the line (and a SIGN IN card's title) reads "Sign in to <host>".
+   */
+  boundSignIn?: boolean;
   /** An action label (actionLabelOf): the site sees or labels payments in your history; no key is used. */
   historyLabel?: string;
 }
@@ -494,6 +500,9 @@ export interface SheetModel {
 }
 
 const protoName = (r: BundleRequest) => String(r.protocolID?.[1] ?? 'unknown');
+/** The host an originator names ("https://id.bwalletx.com" or "id.bwalletx.com" → "id.bwalletx.com"). Display only. */
+export const originHost = (originator: string): string =>
+  originator.replace(/^[a-z][a-z\d+.-]*:\/\//i, '').split(/[/?#]/)[0];
 const protoLevel = (r: BundleRequest) => Number(r.protocolID?.[0] ?? 0);
 
 /** True when a request should never be pre-ticked (plan §3c). */
@@ -598,6 +607,14 @@ const maySign = (r: BundleRequest) => {
   const op = keyOperation(r);
   return op === 'sign' || op === 'other';
 };
+
+/**
+ * The sign-on hub's own sign-in signature (signInBinding.ts isAlwaysAskSignIn: the hub protocol, or the hub asking
+ * under the shared one): it reads "Sign in to <host>". Only a signature: reading a key, encrypting or revealing linkage
+ * keeps its own words, and so does every other site's [2, 'bwallet sign in'] line ("Prove it's you").
+ */
+const isHubSignInSignature = (r: BundleRequest) =>
+  r.type === 'protocol' && isAlwaysAskSignIn(r.protocolID, r.originator) && forAnyone(r) && maySign(r);
 
 /**
  * True for a line that really is a sign-in: nothing kept, nothing shared, only "this is you". A signature with
@@ -901,10 +918,14 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // when they tick it. It is drawn only for a site that asked (getBalanceSummary makes the line, nothing else does).
     const checked =
       !r.balanceRead && (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
+    // The hub's sign-in reads "Sign in to <host>" (signInBinding.ts).
+    const boundSignIn = isHubSignInSignature(r);
+    const text = boundSignIn ? `Sign in to ${originHost(bundle.originator)}` : lineText(r);
     lines.push({
       requestID: r.requestID,
       ...(once ? { once: true } : {}),
-      text: r.addedLive ? `New: ${lineText(r)}` : lineText(r),
+      text: r.addedLive ? `New: ${text}` : text,
+      ...(boundSignIn ? { boundSignIn: true } : {}),
       ...(r.addedLive ? { isNew: true } : {}),
       detail: lineDetail(r),
       risky,

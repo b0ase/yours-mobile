@@ -7,6 +7,8 @@ import { ReportOutboxRunner } from '../agent/reportSend';
 import { setAgentDraft } from '../agent/handoff';
 import { OpenPartnerRequest } from '../placement/partnership/OpenPartnerRequest';
 import { QuietBoundary } from '../signed/QuietBoundary';
+import { RegionGate } from '../region/RegionGate';
+import { BITSIGN_IMPORT_ROUTE, DOCUMENTS_ROUTE } from '../bmail/documents';
 import {
   ARTIST_PROGRAMME_ENABLED,
   BPOSITIVE_ENABLED,
@@ -45,6 +47,13 @@ const CalendarPage = BSPACES_ENABLED ? lazy(() => import('../spaces/CalendarPage
 const BPositivePage = BPOSITIVE_ENABLED ? lazy(() => import('../bpositive/BPositivePage')) : null;
 // No Market in a store build (storeBuild.ts MARKET_ENABLED): the chunk is not even built.
 const ExchangePage = MARKET_ENABLED ? lazy(() => import('../exchange/ExchangePage')) : null;
+// UK gate (region/RegionGate.tsx): a restricted visitor's deep link to /m/exchange/* gets "Not available in the UK".
+const ExchangeRoute = () =>
+  ExchangePage ? (
+    <RegionGate kind="market">
+      <ExchangePage />
+    </RegionGate>
+  ) : null;
 // bPics (Apps › bPics): picture ordinals; mint, shared library, mine.
 const BPicsPage = lazy(() => import('../bpics/BPicsPage'));
 const FeedTab = lazy(() => import('../feed/FeedTab'));
@@ -60,7 +69,7 @@ const JoinArtistPage = ARTIST_PROGRAMME_ENABLED
 const AddReleasePage = RELEASES_ENABLED ? lazy(() => import('../media/releases/AddReleasePage')) : null;
 const AgentPage = lazy(() => import('../agent/AgentPage'));
 const MyReportsPage = lazy(() => import('../agent/MyReportsPage'));
-// bMail › Agreements (was the Bureau): bWalletX only (storeBuild.ts BUREAU_ENABLED); not built for the stores.
+// bMail › Older agreements (was Agreements, the Bureau before that): bWalletX only (storeBuild.ts BUREAU_ENABLED); not built for the stores.
 const AgreementsPage = BUREAU_ENABLED ? lazy(() => import('../bureau/AgreementsPage')) : null;
 const BitSignImportPage = BUREAU_ENABLED ? lazy(() => import('../bureau/BitSignImportPage')) : null;
 // Native Review & sign: bWalletX only (storeBuild.ts NATIVE_SEAL_ENABLED); not built for the stores (review 24, S1).
@@ -73,7 +82,7 @@ const SignedPage = SIGNED_ENABLED ? lazy(() => import('../signed/SignedPage')) :
 const SignedRecorder = SIGNED_ENABLED
   ? lazy(() => import('../signed/SignedMenu').then((m) => ({ default: m.SignedRecorder })))
   : null;
-// bMail › Agreements › Offers: company offers accepted by signing to pay. bWalletX only (storeBuild.ts OFFERS_ENABLED).
+// bMail › Older agreements › Offers: company offers accepted by signing to pay. bWalletX only (storeBuild.ts OFFERS_ENABLED).
 const OffersPage = OFFERS_ENABLED ? lazy(() => import('../offer/OffersPage')) : null;
 // The top bar's mailbox: bMail in the content area, between the top bar and the tab bar.
 const BMailPage = lazy(() => import('../bmail/BMailPage'));
@@ -171,11 +180,16 @@ const MobileRoutes = () => (
         <Route path="ask-b" element={<AskB />} />
         {/* Everything you told b, and where each report stands (18 Oct 2026). */}
         <Route path="reports" element={<MyReportsPage />} />
-        {AgreementsPage && <Route path="bmail/agreements" element={<AgreementsPage />} />}
-        {BitSignImportPage && <Route path="bmail/agreements/bit-sign" element={<BitSignImportPage />} />}
+        {/* bMail › Documents (4 Dec 2026) opens the bChatX vault in the wallet frame (bmail/documents.ts); the wallet's
+            own Agreements page lives on as Older agreements. Old links (/m/bmail/agreements, the Bureau) go to Documents. */}
+        {AgreementsPage && <Route path="bmail/older-agreements" element={<AgreementsPage />} />}
+        {BitSignImportPage && <Route path="bmail/older-agreements/bit-sign" element={<BitSignImportPage />} />}
+        {AgreementsPage && <Route path="bmail/agreements" element={<Navigate to={DOCUMENTS_ROUTE} replace />} />}
+        {BitSignImportPage && (
+          <Route path="bmail/agreements/bit-sign" element={<Navigate to={BITSIGN_IMPORT_ROUTE} replace />} />
+        )}
         {OffersPage && <Route path="bmail/offers" element={<OffersPage />} />}
-        {/* The Bureau moved into bMail (18 Oct 2026): old links land there. */}
-        {AgreementsPage && <Route path="bureau" element={<Navigate to="/m/bmail/agreements" replace />} />}
+        {AgreementsPage && <Route path="bureau" element={<Navigate to={DOCUMENTS_ROUTE} replace />} />}
         {/* Old links (/agent, /m/agent) keep working (renamed Ask b, 12 Oct 2026). */}
         <Route path="agent" element={<Navigate to="/m/ask-b" replace />} />
         <Route path="bmail" element={<BMailPage />} />
@@ -188,7 +202,16 @@ const MobileRoutes = () => (
         <Route path="names" element={<NameStorePage />} />
         {ClaimXNamePage && <Route path="claim/:alias" element={<ClaimXNamePage />} />}
         <Route path="store" element={<ThemeStorePage />} />
-        {StockPage && <Route path="names/store" element={<StockPage />} />}
+        {StockPage && (
+          <Route
+            path="names/store"
+            element={
+              <RegionGate kind="market">
+                <StockPage />
+              </RegionGate>
+            }
+          />
+        )}
         <Route path="calls" element={<CallsPage />} />
         <Route path="you" element={<YouPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
@@ -220,7 +243,7 @@ const MobileRoutes = () => (
         />
         <Route path="people" element={<PeopleScreen />} />
         {/* The Exchange (was Market, 12 Oct 2026): /m/exchange, /m/exchange/swap, /m/exchange/<token>… */}
-        {ExchangePage && <Route path="exchange/*" element={<ExchangePage />} />}
+        {ExchangePage && <Route path="exchange/*" element={<ExchangeRoute />} />}
         {ExchangePage && <Route path="market/*" element={<Navigate to="/m/exchange" replace />} />}
         {BPositivePage && <Route path="bpositive" element={<BPositivePage />} />}
         {SpacesPage && <Route path="spaces" element={<SpacesPage />} />}

@@ -1,3 +1,5 @@
+import { useMarketAllowed } from '../region/useRegion';
+import { NotInRegion } from '../region/RegionGate';
 import { useWithoutHidden } from '../albums/useAlbums';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -134,6 +136,9 @@ export function CollectionsPanel({
   const { items: shownRaw } = useWalletMedia();
   const nfts = useWithoutHidden(shownRaw);
   const navigate = useNavigate();
+  // UK gate (region/region.ts): a pack unlocked on the Exchange shows the not-available line, not a way there.
+  const market = useMarketAllowed();
+  const open = (to: string) => market || !to.startsWith('/m/exchange');
   const holdings = useMemo(() => ({ tokens: heldTokenSymbols(), nftNames: nfts.map((n) => n.name) }), [nfts]);
   if (!mod) return <p className="bw-cdes-empty">Loading collections…</p>;
   return (
@@ -144,7 +149,8 @@ export function CollectionsPanel({
           <section key={p.id} className="bw-cdes-pack">
             <h4>
               {p.name}
-              {!owned && (
+              {!owned && !open(p.getAt) && <NotInRegion />}
+              {!owned && open(p.getAt) && (
                 <button type="button" className="bw-cdes-unlock" onClick={() => navigate(p.getAt)}>
                   <Lock size={12} aria-hidden="true" /> {p.unlock}
                 </button>
@@ -160,7 +166,10 @@ export function CollectionsPanel({
                     className={`bw-cdes-tile${on ? ' is-on' : ''}${owned ? '' : ' is-locked'}`}
                     aria-pressed={on}
                     aria-label={owned ? it.title : `${it.title}. ${p.unlock}`}
-                    onClick={() => (owned ? onDesign({ kind: 'pack', pack: p.id, id: it.id }) : navigate(p.getAt))}
+                    onClick={() => {
+                      if (owned) onDesign({ kind: 'pack', pack: p.id, id: it.id });
+                      else if (open(p.getAt)) navigate(p.getAt);
+                    }}
                   >
                     <img src={it.src} alt="" loading="lazy" draggable={false} />
                     <span>{it.title}</span>

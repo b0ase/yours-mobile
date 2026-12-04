@@ -32,6 +32,7 @@ import { ALL_VIEW, filterView, liveView, tokenKey, viewCounts, type AlbumView } 
 import { useListCoin } from '../mobile/wallet/useListCoin';
 import { rowMatchesCoin } from '../mobile/wallet/cardFilter';
 import { clearFocusedToken, getFocusedToken, hasFocusHost, setFocusedToken } from '../mobile/wallet/cardFocus';
+import { useMarketAllowed } from '../mobile/region/useRegion';
 
 
 type PriceData = {
@@ -87,6 +88,8 @@ const TokenAssetRow = ({ t, usdBalance, still }: { t: Bsv21Balance; usdBalance: 
 
 export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
   const navigate = useNavigate();
+  // UK gate (region/region.ts): no buying or selling for a restricted visitor (fail closed).
+  const market = useMarketAllowed();
   const { tokens: tokensProp, theme, onTokenClick, hideStatusLabels = false } = props;
   const { chromeStorageService, apiContext } = useServiceContext();
   const [priceData, setPriceData] = useState<PriceData[]>([]);
@@ -218,7 +221,7 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
     const listed = confirmedTokens.filter((t) => !rowsState.archived.includes(t.id));
     const inFolder = folderView.kind === 'album' ? filterView(listed, folderKey, albums, folderView) : listed;
     const groups = arrange(inFolder, (t) => t.id, rowsState.pinned, rowsState.archived);
-    const trading = marketTradingEnabled();
+    const trading = market && marketTradingEnabled();
     const row = (t: Bsv21Balance) => {
       const onSell =
         SELL_ENABLED && trading

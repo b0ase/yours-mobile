@@ -6,6 +6,7 @@ import { requestChatRoom, requestMarketToken } from './nav';
 import { MARKET_ENABLED } from '../storeBuild';
 import { tokenKey } from './tokenRooms';
 import { HOLDERS_ROOM_LABEL } from './roomClass';
+import { useMarketAllowed } from '../region/useRegion';
 
 /**
  * "Join the holders room" — opens (or starts) this token's holders room in the Chat tab. Mounted on the Wallet's
@@ -55,7 +56,10 @@ export const OpenTokenRoomButton = ({
 /** Token page "Buy": that token's page in bWalletX's own Market tab (not the external 1Sat site). */
 export const BuyTokenButton = ({ kind = 'bsv21', id }: { kind?: 'bsv21' | 'coll'; id: string | undefined }) => {
   const { handleSelect } = useBottomMenu();
+  // UK gate (region/region.ts): no Buy for a restricted visitor (fail closed).
+  const market = useMarketAllowed();
   if (!id || !MARKET_ENABLED) return null;
+  if (!market) return null;
   return (
     <button
       type="button"

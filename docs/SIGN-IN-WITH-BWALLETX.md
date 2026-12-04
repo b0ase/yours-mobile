@@ -158,6 +158,24 @@ const { signature } = await wallet.createSignature({
 });
 ```
 
+The text is checked against the calling page's real origin on every transport (the extension, the in-app browser,
+framed bApps, the web wallet and a paired phone): the origin comes from the browser or the pairing, never from the
+page. Text naming any other origin, any other wording, an expired challenge, `hashToDirectlySign` or a counterparty
+other than `anyone` is refused with `code: 'ERR_PROTOCOL_REFUSED'` before any sheet
+(`src/services/signInBinding.ts`). Through the extension and the in-app browser, `[2, 'bwallet sign in']` asks once and
+may then be remembered for that site; a remembered answer only ever signs that site's own challenge. A paired phone asks
+every time, and its sheet says the site only "claims to be" the host, because a pairing can't prove it.
+
+Site owners: build the challenge from the page's exact origin (scheme, host and port, e.g. `https://www.example.com`,
+not `https://example.com`), or the wallet refuses it.
+
+The b\*X sign-on hub has its own protocol, `[2, 'bwalletx id sign in']`, pinned to `https://id.bwalletx.com`
+(plus `http://localhost:3400` in dev builds); any other site is refused for it. Its text is
+`Sign in to id.bwalletx.com · challenge <nonce> · <ISO time>`, the time within 10 minutes of now. The hub's sign-in is
+never remembered: each one shows its own sheet, and a second one while the first is waiting is refused. It is not signed
+over a paired phone link. Wallets that do this advertise pin level 7 or higher in `getVersion` (`; pin=7;`); levels 4 to
+6 do NOT bind sign-ins, so the hub must require 7.
+
 Sites must not request `[1, 'message signing']` (no `signBsm`): that key is reserved for the wallet and is refused with
 `code: 'ERR_RESERVED_PROTOCOL'`. Other protocol refusals carry `ERR_PROTOCOL_REFUSED`; the user saying no is
 `ERR_PERMISSION_DENIED`. Show the user your own message for those codes.

@@ -57,7 +57,13 @@ export const siteName = (originator: string): string => {
  * person, signing in IS connecting). Pure, display only: nothing here changes what is granted.
  */
 export const keysName = (text: string): string => /"([^"]+)"/.exec(text)?.[1] ?? '';
-export const sheetTitleText = (kind: string, site: string, model: Pick<SheetModel, 'lines'>): string => {
+export const sheetTitleText = (
+  kind: string,
+  site: string,
+  model: Pick<SheetModel, 'lines'>,
+  /** The caller's full host: a bound sign-in (services/signInBinding.ts) names it whole, "Sign in to id.bwalletx.com". */
+  host?: string,
+): string => {
   // An action label is no key (permissionBundle.ts actionLabelOf): its quoted name is never called "keys".
   const keys = model.lines
     .filter((l) => !l.historyLabel)
@@ -66,6 +72,7 @@ export const sheetTitleText = (kind: string, site: string, model: Pick<SheetMode
   const history = model.lines.find((l) => l.historyLabel)?.historyLabel;
   switch (kind) {
     case 'signin':
+      if (host && model.lines.some((l) => l.boundSignIn)) return `Sign in to ${host}`;
       return `Connect and sign in to ${site}`;
     case 'private':
       return `Open your private ${privateTitleLabel(model)} on ${site}`;

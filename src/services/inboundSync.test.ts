@@ -33,7 +33,7 @@ import {
   WalletStorageManager,
 } from '@bsv/wallet-toolbox-client';
 import { createWalletCore } from '@1sat/wallet';
-import { outpointsOnDevice, summarizeActive, switchToLocalVerified } from './restoreFromRemote';
+import { actionsOnDevice, outpointsOnDevice, summarizeActive, switchToLocalVerified } from './restoreFromRemote';
 import {
   NO_VERIFIER,
   UNCHECKED_PAGE,
@@ -852,6 +852,93 @@ describe('F5: held-back coins do not strand a restore, and a WhatsOnChain outage
     );
     expect(bg).toMatch(/deviceHolds: outpointsOnDevice\(ctx\.storage as never\)/);
     expect(bg).toMatch(/admit: \(\) => ctx\.admitBackupRows\(\)/);
+  });
+});
+
+/**
+ * INCIDENT (owner's iPhone, 2 Dec 2026): "Not moved yet (device still holds less than the backup)" on every try, so
+ * every payment and room seal waited. The move compared the number of payments the device LISTS (failed ones are not
+ * listed) with the number the backup lists. A payment this device holds as failed (its own abandoned-payment sweep,
+ * an abort, the chain check) while the backup still lists it ('unsigned', 'nosend': never pushed there) is on the
+ * device, but was counted as missing, and every pull after the first carries only newer rows: short for ever.
+ */
+describe('2 Dec 2026: a payment this device holds as failed never strands the move to this device', () => {
+  test('the backup lists an abandoned payment the device failed long ago: the device holds it, so the move completes', async () => {
+    const d = await phoneWithBackup();
+    d.chain.answer = 'unspent';
+    const ru = (await d.remote.findUsers({ partial: { identityKey: d.kd.identityKey } }))[0].userId;
+    const legitTx = (await d.remote.findTransactions({ partial: { userId: ru, txid: d.coin } }))[0];
+    // An abandoned payment on the backup (built, never signed: a room seal whose signing failed), two days old.
+    const old = new Date(Date.now() - 48 * HOUR);
+    const reference = Utils.toBase64(Random(12));
+    await d.remote.insertTransaction({
+      ...legitTx,
+      transactionId: 0,
+      txid: Utils.toHex(Random(32)),
+      reference,
+      status: 'unsigned',
+      isOutgoing: true,
+      satoshis: -1000,
+      description: 'Room seal',
+      rawTx: undefined,
+      inputBEEF: undefined,
+      provenTxId: undefined,
+      created_at: old,
+      updated_at: old,
+    } as never);
+    // This device took it in on an earlier pull, then its own sweep failed it; the backup never heard.
+    await d.pull();
+    const userId = (await d.phone.findUsers({ partial: { identityKey: d.kd.identityKey } }))[0].userId;
+    const [T] = await d.phone.findTransactions({ partial: { userId, reference }, noRawTx: true });
+    expect(T.status).toBe('unsigned');
+    await d.phone.updateTransaction(T.transactionId, { status: 'failed', updated_at: old } as never);
+    // Now on the backup (a failed switch went back to it): both user rows name the backup as the active store.
+    const remoteSik = d.remote.getSettings().storageIdentityKey;
+    await d.phone.updateUser(userId, { activeStorage: remoteSik } as never);
+    await d.remote.updateUser(ru, { activeStorage: remoteSik } as never);
+    const remoteUrl = 'https://wallet.1sat.test';
+    (d.remote as unknown as { endpointUrl: string }).endpointUrl = remoteUrl;
+    class FakeStorageClient {
+      constructor() {
+        return d.remote;
+      }
+    }
+    const core = await createWalletCore(
+      { privateKey: d.root.toWif(), chain: 'main', activeRemote: remoteUrl, backups: [] } as never,
+      d.phone,
+      { Services, StorageClient: FakeStorageClient, StorageProvider, Wallet, WalletStorageManager } as never,
+    );
+    core.storage.setServices(services);
+    (core.wallet as unknown as { services: unknown }).services = services;
+    const deps = (wired: boolean) => ({
+      remoteUrl,
+      activeRemoteUrl: () => core.storage.getStores().find((s) => s.isActive && !s.isConflicting)?.endpointURL,
+      setActiveStorage: core.setActiveStorage,
+      summarize: () => summarizeActive(core.wallet as never),
+      pullRemote: async () => {
+        await core.storage.syncFromReader((await core.storage.getAuth()).identityKey, d.remote as never);
+      },
+      deviceHolds: outpointsOnDevice(core.storage as never),
+      // As background.ts restoreDeps wires it. Absent: the count check as it was before 2 Dec 2026.
+      ...(wired ? { deviceActions: actionsOnDevice(core.storage as never) } : {}),
+      admit: () => admit(d.phone, d.kd.identityKey, d.verifier),
+    });
+    // The incident, reproduced: without the device's own count of what it holds, every try ends short (and says which).
+    const before = await switchToLocalVerified(deps(false));
+    expect(before.ok).toBe(false);
+    expect(before.ok ? '' : before.reason).toBe(
+      'device still holds less than the backup: 1 of 4 payments not on this device',
+    );
+    expect(before.ok ? false : before.activeIsRemote).toBe(true);
+    // Fixed: the payment is on this device (as failed) and every coin is here, so the move completes.
+    const after = await switchToLocalVerified(deps(true));
+    expect(after.ok).toBe(true);
+    expect(core.storage.isActiveStorageProvider()).toBe(true);
+    expect((await d.row(d.phone, d.coin)).spendable).toBe(true);
+    expect((await d.row(d.phone, d.coin2)).spendable).toBe(true);
+    const [still] = await d.phone.findTransactions({ partial: { userId, reference }, noRawTx: true });
+    expect(still.status).toBe('failed'); // the move changes nothing about it
+    d.unregister();
   });
 });
 

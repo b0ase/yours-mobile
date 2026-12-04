@@ -64,6 +64,11 @@ export function safeTarget(href: string): string | null {
   return screen === 'chat' && room ? `${rawPath}?room=${room[1]}` : rawPath;
 }
 
+/** Screens that lead to the Exchange / Market: no button for a restricted visitor (UK gate, region/region.ts). */
+const EXCHANGE_SCREEN = /^\/m\/(market|exchange)(\/|\?|$)/;
+export const regionActions = (actions: InlineAction[], exchangeOk: boolean): InlineAction[] =>
+  exchangeOk ? actions : actions.filter((a) => !EXCHANGE_SCREEN.test(a.href));
+
 export const isSafeTarget = (href: string) => safeTarget(href) !== null;
 
 /** Split a reply into its text (tokens removed) and up to four safe buttons. */

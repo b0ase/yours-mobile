@@ -3,6 +3,7 @@ import {
   frameAllowlist,
   frameOriginFor,
   framingAllowed,
+  framingProbeSiblings,
   handoffOrigins,
   isAllowedFrameOrigin,
   parseXdmRequest,
@@ -163,6 +164,29 @@ describe('landing pages that hand off to another origin', () => {
     expect(handoffOrigins(html, 'https://treechat.com', 1)).toEqual(['https://app.treechat.com']);
     expect(handoffOrigins('', 'https://treechat.com')).toEqual([]);
     expect(handoffOrigins(html, 'not a url')).toEqual([]);
+  });
+  // Owner's iPhone, 4 Dec 2026 10:39Z: a bChatX sign QR opened chat.bwalletx.com (the fallback origin). Its mobile dock
+  // links the wallet (web.bwalletx.com: frame-ancestors 'none', XFO DENY) and bwalletx.com/get, both under bwalletx.com,
+  // so the probe read them as hand-offs, refused the frame and opened the native browser, where the seal hung.
+  const bchatxDock = `<div bchatx-dock=""><a href="https://web.bwalletx.com/" data-bwalletx-out="">Wallet</a></div>
+    <a href="https://bwalletx.com/get">Get bWalletX</a><a href="https://desk.bwalletx.com/">Desk</a>`;
+  test("the wallet's own app origins are never a hand-off (they frame bApps, they are never framed)", () => {
+    const found = handoffOrigins(bchatxDock, 'https://agents.bwalletx.com/');
+    expect(found).not.toContain('https://web.bwalletx.com');
+    expect(found).toEqual(['https://bwalletx.com', 'https://desk.bwalletx.com']);
+  });
+  test('bChatX, on either origin, is not probed for hand-offs: its links to the bwalletx.com family are not hand-offs', () => {
+    for (const page of [
+      'https://chat.bwalletx.com/contracts/mine?openDoc=138e9249-3204-4b08-ab82-e24732e63a44',
+      'https://www.bchatx.com/contracts/mine',
+    ])
+      expect(framingProbeSiblings(bchatxDock, page, new URL(page).origin)).toEqual([]);
+  });
+  test('other bApps keep the hand-off probe (Treechat)', () => {
+    expect(framingProbeSiblings(html, 'https://treechat.com', 'https://treechat.com')).toEqual([
+      'https://app.treechat.com',
+      'https://docs.treechat.com',
+    ]);
   });
   test('the refusal that broke Treechat is caught by the header check', () => {
     const appHeaders = { 'content-security-policy': "frame-ancestors 'none'", 'x-frame-options': 'DENY' };

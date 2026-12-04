@@ -30,6 +30,7 @@ import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../market/wall
 import { marketFeeOptions } from '../market/fee';
 import { checkedPurchaseContext as realCheckedPurchaseContext } from '../p2p/checkedPurchase';
 import { isPaused } from '../config/killSwitch';
+import { marketAllowed } from '../region/region';
 
 export type AgentActionBlock = { kind: StrategyAction; token: string; usd: number; to?: string; amount?: number };
 
@@ -209,6 +210,9 @@ export const runAgentAction = async (
   if (a.kind === 'sell' || a.kind === 'list') return { ok: false, text: 'Selling from chat isn’t available yet.' };
   // Buying tokens is exchange functionality: bWalletX only (MARKET_ENABLED, App Review 3.1.5(iii)).
   if (!MARKET_ENABLED && a.kind !== 'send') return { ok: false, text: 'This edition can only send BSV.' };
+  // UK gate (region/region.ts): no buying for a restricted visitor (fail closed); sending works as usual.
+  if (!marketAllowed() && a.kind !== 'send')
+    return { ok: false, text: 'Buying tokens: Not available in the UK. Sending BSV works as usual.' };
   const io: AgentTradeIo = { ...realIo, ...hooks.io };
 
   /**

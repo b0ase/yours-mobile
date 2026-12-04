@@ -12,8 +12,11 @@ import {
   moveInDock,
   normaliseDock,
   removeFromDock,
+  savedDockFrom,
   serialiseDock,
+  shownDockFor,
   splitDock,
+  swapGatedSlots,
   type DockItem,
 } from './dockModel';
 import { stripFor } from './screens';
@@ -121,12 +124,15 @@ describe('phone dock model', () => {
     if (!r.ok) expect(r.reason).toBe('full');
   });
 
-  test('store build: Exchange is dropped from a saved dock and cannot be added', () => {
+  test('store build: Exchange in a saved dock is swapped for Apps (never dropped) and cannot be added', () => {
     const saved = serialiseDock([
       { kind: 'screen', id: 'exchange' },
       { kind: 'screen', id: 'wallet' },
     ]);
-    expect(normaliseDock(saved, true)).toEqual([{ kind: 'screen', id: 'wallet' }]);
+    expect(normaliseDock(saved, true)).toEqual([
+      { kind: 'screen', id: 'apps' },
+      { kind: 'screen', id: 'wallet' },
+    ]);
     expect(normaliseDock(saved, false)).toHaveLength(2);
     const r = addToDock([], { kind: 'screen', id: 'exchange' }, true);
     expect(r.ok).toBe(false);
@@ -154,5 +160,69 @@ describe('phone dock model', () => {
     expect(isDefaultDock(moveInDock(defaultDock(false), 0, 1), false)).toBe(false);
     expect(resetDock(true)).toEqual(defaultDock(true));
     expect(isDefaultDock(resetDock(true), true)).toBe(true);
+  });
+
+  describe('always five slots: four tiles around the b (owner rule)', () => {
+    const exchange: DockItem = { kind: 'screen', id: 'exchange' };
+    const apps: DockItem = { kind: 'screen', id: 'apps' };
+    const people: DockItem = { kind: 'screen', id: 'people' };
+
+    test('default, store and UK docks all hold four tiles', () => {
+      expect(defaultDock(false)).toHaveLength(DOCK_MAX);
+      expect(normaliseDock(null, true)).toHaveLength(DOCK_MAX);
+      expect(shownDockFor(defaultDock(false), true, false)).toHaveLength(DOCK_MAX);
+      expect(shownDockFor(defaultDock(false), false, false)).toHaveLength(DOCK_MAX);
+      expect(shownDockFor(defaultDock(true), false, true)).toHaveLength(DOCK_MAX);
+    });
+
+    test('UK: Apps takes the Exchange slot, in place, exactly like the store default', () => {
+      expect(shownDockFor(defaultDock(false), false, false)).toEqual(defaultDock(true));
+      expect(splitDock(shownDockFor(defaultDock(false), false, false)).left).toEqual([
+        { kind: 'screen', id: 'wallet' },
+        apps,
+      ]);
+      // Allowed: the saved dock as it is.
+      expect(shownDockFor(defaultDock(false), true, false)).toEqual(defaultDock(false));
+    });
+
+    test('UK: a dock that already has Apps gets the next stand-in instead, never a duplicate', () => {
+      const saved: DockItem[] = [exchange, { kind: 'screen', id: 'wallet' }, apps, { kind: 'screen', id: 'chat' }];
+      const shown = shownDockFor(saved, false, false);
+      expect(shown).toEqual([people, { kind: 'screen', id: 'wallet' }, apps, { kind: 'screen', id: 'chat' }]);
+      expect(new Set(shown.map((i) => JSON.stringify(i))).size).toBe(shown.length);
+    });
+
+    test('UK: rearranging the shown dock saves Exchange back in its slot, not the stand-in', () => {
+      const saved = defaultDock(false);
+      const shown = shownDockFor(saved, false, false);
+      const moved = moveInDock(shown, 1, 3);
+      expect(savedDockFrom(moved, saved, false, false)).toEqual([
+        { kind: 'screen', id: 'wallet' },
+        { kind: 'screen', id: 'feed' },
+        { kind: 'screen', id: 'chat' },
+        exchange,
+      ]);
+      // Allowed visitor: edits are saved as made.
+      expect(savedDockFrom(moveInDock(saved, 1, 3), saved, true, false)).toEqual(moveInDock(saved, 1, 3));
+    });
+
+    test('a store build cannot get Games as a stand-in, and allowed items are untouched', () => {
+      const all = (i: DockItem) => !(i.kind === 'screen' && (i.id === 'exchange' || i.id === 'games'));
+      const items: DockItem[] = [exchange, apps, people, { kind: 'screen', id: 'home' }];
+      expect(swapGatedSlots(items, all)).toEqual([
+        { kind: 'screen', id: 'feed' },
+        apps,
+        people,
+        { kind: 'screen', id: 'home' },
+      ]);
+      expect(swapGatedSlots(defaultDock(false), () => true)).toEqual(defaultDock(false));
+    });
+
+    test('the shell shows the swapped dock and saves edits through savedDockFrom', async () => {
+      const src = await Bun.file(new URL('./PhoneShell.tsx', import.meta.url)).text();
+      expect(src).toContain('shownDockFor(dock, marketOk)');
+      expect(src).toContain('setDock(savedDockFrom(next, dock, marketOk))');
+      expect(src).not.toMatch(/dock\.filter\(\(i\) => !\(i\.kind === 'screen' && i\.id === 'exchange'\)\)/);
+    });
   });
 });

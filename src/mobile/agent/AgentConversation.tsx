@@ -22,7 +22,9 @@ import {
   transcript,
   type AgentMessage,
 } from './agent';
-import { BWALLET_GUIDE } from './guide';
+import { BWALLET_GUIDE, ukRestrictedGuide } from './guide';
+import { useMarketAllowed } from '../region/useRegion';
+import { NotInRegion } from '../region/RegionGate';
 import { PROVIDERS, callProvider } from './providers';
 import { loadKey } from './keyStore';
 import { KeyScreen } from '../settings/AgentSettings';
@@ -52,7 +54,7 @@ import { ObsidianHero } from './ObsidianHero';
 import { AskBar } from './AskBar';
 import { loadThread, saveThread, screenContext, threadId } from './thread';
 import { chatName } from './chatName';
-import { INLINE_ACTIONS_PROMPT, parseInlineActions, type InlineAction } from './inlineActions';
+import { INLINE_ACTIONS_PROMPT, parseInlineActions, regionActions, type InlineAction } from './inlineActions';
 import { useBWeb } from '../bweb/useBWeb';
 import { bwebContext } from '../bweb/bweb';
 import { FINAL_CODES, clearPending, errorCode, finalText, loadPending, savePending, type PendingPaid } from './pending';
@@ -221,6 +223,7 @@ export const AgentConversation = ({
   const account = chromeStorageService.getCurrentAccountObject().account;
   const accountId = account?.addresses.identityAddress;
   // bWalletX only: in an agent account b may act, within the account's limits and loaded strategy (agents/agentTrade.ts).
+  const market = useMarketAllowed();
   const baseSystem = MARKET_ENABLED
     ? BWALLET_GUIDE + agentAccountPrompt(accountId, account?.name || 'Agent account')
     : BWALLET_GUIDE;
@@ -235,28 +238,35 @@ export const AgentConversation = ({
   const chatId = messages.length ? threadId(accountId) : null;
   const name = chatId ? chatName(chatId, null) : null;
   // Inline buttons (inlineActions.ts): b may add [[Label|/m/screen]]; a tap only opens that screen, never acts.
+  // UK gate (region/region.ts): a restricted visitor's b gets the guide without Exchange, buying or coin launches.
   const system =
-    baseSystem +
+    (market ? baseSystem : ukRestrictedGuide(baseSystem)) +
     (bweb.privacy.shareScreen ? screenContext(screen) : '') +
-    bwebContext(bweb) +
+    bwebContext(market ? bweb : { ...bweb, addOns: { ...bweb.addOns, exchange: false } }) +
     INLINE_ACTIONS_PROMPT +
     (name ? `\n\nThis chat is called "${name}".` : '');
-  const actionRow = (actions: InlineAction[]) =>
-    actions.length > 0 && (
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        {actions.map((a) => (
-          <button
-            key={a.href}
-            type="button"
-            onClick={() => navigate(a.href)}
-            className="rounded-full px-3 py-1 text-[12px] font-semibold"
-            style={{ border: `1px solid ${LINE}`, color: GOLD, background: 'transparent' }}
-          >
-            {a.label}
-          </button>
-        ))}
-      </div>
+  const actionRow = (all: InlineAction[]) => {
+    // UK gate: a button to the Exchange is replaced by the not-available line.
+    const actions = regionActions(all, market);
+    return (
+      all.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {actions.length < all.length && <NotInRegion />}
+          {actions.map((a) => (
+            <button
+              key={a.href}
+              type="button"
+              onClick={() => navigate(a.href)}
+              className="rounded-full px-3 py-1 text-[12px] font-semibold"
+              style={{ border: `1px solid ${LINE}`, color: GOLD, background: 'transparent' }}
+            >
+              {a.label}
+            </button>
+          ))}
+        </div>
+      )
     );
+  };
   // A request handed over from elsewhere (e.g. Mint › Contracts) arrives typed in, ready to send (page only).
   const [input, setInput] = useState(() => (float ? '' : takeAgentDraft()));
   const [busy, setBusy] = useState(false);
@@ -764,7 +774,7 @@ export const AgentConversation = ({
         <div className="absolute inset-0 z-0">
           <ObsidianHero
             compact={compact}
-            extra={MARKET_ENABLED ? QUICK_STARTS : []}
+            extra={MARKET_ENABLED && market ? QUICK_STARTS : []}
             options={starters}
             onPick={(prompt) => {
               setInput(prompt);
@@ -916,7 +926,7 @@ export const AgentConversation = ({
         </div>
       </div>
 
-      {MARKET_ENABLED && !input && !busy && messages.length > 0 && (
+      {MARKET_ENABLED && market && !input && !busy && messages.length > 0 && (
         <div className="askb-chips relative z-10 shrink-0 flex flex-wrap gap-1.5 px-3 pb-2">
           {QUICK_STARTS.map((q) => (
             <button

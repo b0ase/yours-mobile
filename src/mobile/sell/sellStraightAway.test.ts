@@ -31,5 +31,6 @@ describe('Sell opens the sell sheet straight away (owner, 13 Nov 2026)', () => {
       .filter((f) => /navigate\(\s*sellRoute\(/.test(readFileSync(f, 'utf8')))
       .map((f) => relative(root, f));
     expect(hits).toEqual([]);
-  });
+    // Scans every file in src: over bun's 5 s default on a slow or busy disk.
+  }, 60_000);
 });
