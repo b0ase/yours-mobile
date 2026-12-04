@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { BSV21 } from '@1sat/templates';
 import { KeyDeriver, P2PKH, PrivateKey, Script, Transaction } from '@bsv/sdk';
 import {
@@ -79,7 +79,25 @@ function net(rows: Record<string, Row | number>, opts: { txs?: Record<string, st
 }
 const row = (extra: Row = {}) => ({ handle: 'twin', identity_key: identityKey, verified: true, ...extra });
 
+// Each test gets its own empty storage: other test files leave a localStorage behind, and a cached answer for the
+// same token id would otherwise carry from one test into the next.
+let store = new Map<string, string>();
+const outside = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+afterAll(() => {
+  if (outside) Object.defineProperty(globalThis, 'localStorage', outside);
+  else delete (globalThis as { localStorage?: unknown }).localStorage;
+});
+
 beforeEach(() => {
+  store = new Map();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    },
+  });
   clearIssuerCache();
   clearOverrideCache();
 });
@@ -105,6 +123,7 @@ describe('verifyIssuer needs the token-id binding', () => {
   test('no binding, or no registry row at all: Unverified, whatever the registry claims', async () => {
     for (const rows of [{ [realId]: row({ binding: null, issued_by: '$twin' }) }, {}] as Record<string, Row>[]) {
       clearIssuerCache();
+      store.clear();
       const i = await verifyIssuer(realId, net(rows).f);
       expect(issuerLabel(i)).toEqual({ text: 'Unverified issuer', verified: false });
     }
@@ -119,26 +138,9 @@ describe('verifyIssuer needs the token-id binding', () => {
   });
 
   test('an answer cached before the binding was required is not read', async () => {
-    const store = new Map([
-      [
-        `bwallet.issuer.v1.${copyId}`,
-        JSON.stringify({ tokenId: copyId, status: 'verified', identityKey, at: Date.now() }),
-      ],
-    ]);
-    const before = globalThis.localStorage;
-    Object.defineProperty(globalThis, 'localStorage', {
-      configurable: true,
-      value: {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => void store.set(k, v),
-        removeItem: (k: string) => void store.delete(k),
-      },
-    });
-    try {
-      expect((await verifyIssuer(copyId, net({}).f)).status).toBe('unverified');
-    } finally {
-      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: before });
-    }
+    const old = { tokenId: copyId, status: 'verified', identityKey, at: Date.now() };
+    store.set(`bwallet.issuer.v1.${copyId}`, JSON.stringify(old));
+    expect((await verifyIssuer(copyId, net({}).f)).status).toBe('unverified');
   });
 
   test('registering a binding sends its txid and drops the old Unverified answer', async () => {
