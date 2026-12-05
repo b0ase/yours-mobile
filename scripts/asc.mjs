@@ -176,7 +176,9 @@ async function submit(version, buildNumber, notes) {
   if (current?.id === build.id) console.log(`· build ${buildNumber} already attached`);
   else {
     await api('PATCH', `/v1/appStoreVersions/${v.id}/relationships/build`, { type: 'builds', id: build.id });
-    console.log(`✓ build ${buildNumber} attached${current ? ` (was ${current.attributes?.version ?? current.id})` : ''}`);
+    console.log(
+      `✓ build ${buildNumber} attached${current ? ` (was ${current.attributes?.version ?? current.id})` : ''}`,
+    );
   }
 
   if (notes) {
@@ -264,7 +266,12 @@ async function submissionsWithItems(app, state) {
       submitted: s.attributes.submittedDate ?? null,
       items: r.data.map((i) => {
         const versionId = i.relationships?.appStoreVersion?.data?.id ?? null;
-        return { id: i.id, state: i.attributes?.state, versionId, version: versionId ? (vers[versionId] ?? '?') : null };
+        return {
+          id: i.id,
+          state: i.attributes?.state,
+          versionId,
+          version: versionId ? (vers[versionId] ?? '?') : null,
+        };
       }),
     });
   }
@@ -317,7 +324,9 @@ async function reviewStatus(version) {
   for (const s of subs) {
     console.log(`  ${s.id} · ${s.state}${s.submitted ? ` · submitted ${s.submitted}` : ''}`);
     for (const i of s.items)
-      console.log(`    item ${i.id} · ${i.state}${i.version ? ` · version ${i.version}${i.versionId === v.id ? ' (this one)' : ''}` : ''}`);
+      console.log(
+        `    item ${i.id} · ${i.state}${i.version ? ` · version ${i.version}${i.versionId === v.id ? ' (this one)' : ''}` : ''}`,
+      );
     if (!s.items.length) console.log('    (no items)');
   }
 
