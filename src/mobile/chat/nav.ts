@@ -8,8 +8,9 @@ import type { NftListing } from '../market/classify';
 export type TokenRef = { kind: 'bsv21' | 'coll'; id: string };
 
 const EVENT = 'bwallet:token-nav';
-const pending: { chat: string | null; market: TokenRef | null; nft: NftListing | null } = {
+const pending: { chat: string | null; channel: string | null; market: TokenRef | null; nft: NftListing | null } = {
   chat: null,
+  channel: null,
   market: null,
   nft: null,
 };
@@ -31,6 +32,17 @@ export const takeChatRoom = (): string | null => {
   const k = pending.chat;
   pending.chat = null;
   return k;
+};
+
+/** Ask the Chat tab to open a token's channel by its room ticker (Wallet token page › Channel; chat/ChannelLinks.tsx). */
+export const requestChatChannel = (ticker: string) => {
+  pending.channel = ticker;
+  fire();
+};
+export const takeChatChannel = (): string | null => {
+  const t = pending.channel;
+  pending.channel = null;
+  return t;
 };
 
 /** Ask the Market tab to open a token's page. */
