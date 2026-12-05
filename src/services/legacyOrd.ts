@@ -136,12 +136,22 @@ export const takenInLegacy = (): Set<string> => {
     return new Set();
   }
 };
+/** Told when the taken-in list grows (airdrops/inbox.ts re-mirrors what a site may not see: collectiblesSummary.ts). */
+let takenInListener: (() => void) | null = null;
+export const onLegacyTakenIn = (fn: (() => void) | null) => {
+  takenInListener = fn;
+};
 const rememberTakenIn = (ops: string[]) => {
   if (!ops.length) return;
   try {
     globalThis.localStorage?.setItem(TAKEN_KEY, JSON.stringify([...new Set([...takenInLegacy(), ...ops])]));
   } catch {
     // no storage here: the list then hides nothing extra, the inbox's Quarantine still applies on screen
+  }
+  try {
+    takenInListener?.();
+  } catch {
+    /* the mirror is best effort; the background keeps its last copy */
   }
 };
 

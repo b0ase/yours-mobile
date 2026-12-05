@@ -12,6 +12,7 @@ import { attachTwetch } from './twetchPage';
 import { attachSwap } from './swapPage';
 import { attachThemeOffer } from './themeOfferPage';
 import { attachBalanceSummary } from './balanceSummaryPage';
+import { attachCollectiblesSummary } from './collectiblesSummaryPage';
 import { attachOpenWallet } from './openWalletPage';
 
 // Re-export for backwards compatibility
@@ -50,6 +51,8 @@ attachSwap(CWI as unknown as Record<string, unknown>, transport);
 attachThemeOffer(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.getBalanceSummary() (services/balanceSummary.ts): totals only, behind a read-only grant per site.
 attachBalanceSummary(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.getCollectiblesSummary() (services/collectiblesSummary.ts): NFTs by origin only, behind its own read-only grant.
+attachCollectiblesSummary(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
 attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 

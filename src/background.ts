@@ -96,8 +96,20 @@ import {
   runBalanceSummary,
   type BalanceAnswer,
 } from './services/balanceSummary';
+import {
+  COLLECTIBLES_READ_BASKET,
+  COLLECTIBLES_READ_PROTOCOL_NAME,
+  COLLECTIBLES_REQUEST_PREFIX,
+  COLLECTIBLES_SUMMARY_ACTION,
+  CollectiblesSummaryMemory,
+  isCollectiblesReadRequestId,
+  readCollectiblesSummary,
+  runCollectiblesSummary,
+} from './services/collectiblesSummary';
 import { heldBsv21BalancesWithout } from './mobile/airdrops/heldBalances';
-import { readQuarantineMirror } from './mobile/airdrops/inbox';
+import { readNftHoldMirror, readQuarantineMirror } from './mobile/airdrops/inbox';
+import { walletTxStates } from './mobile/media/unbroadcast';
+import { cachedMeta, resolveMeta } from './mobile/media/resolveMeta';
 import { proveHoldings } from './mobile/chat/holdings';
 import { BchatClient, defaultHttp } from './mobile/chat/api';
 import { walletSigner } from './mobile/chat/signer';
@@ -120,7 +132,7 @@ import { isTwetchAction, routeTwetchMessage } from './services/twetchSite';
 import { twetchStoreFor } from './mobile/twetch/twetchLink';
 import type { TwetchAsk, TwetchWallet } from './mobile/twetch/twetchCalls';
 import { isMintPrivateAction, runSiteMintPrivate, type Kv as MintKv } from './services/mintPrivateSite';
-import { createContext, type OneSatContext } from '@1sat/actions';
+import { createContext, listOrdinals, type OneSatContext } from '@1sat/actions';
 import { ALLOWANCES_ENABLED } from './services/allowanceFlag';
 import { APP_NAME, ENVELOPES_ENABLED, PRIVATE_OFFERS_ENABLED } from './mobile/storeBuild';
 import {
@@ -1748,26 +1760,33 @@ const askReconnect = (originator: string): Promise<void> =>
     permissionBundler.add(request);
   });
 
-let balanceReadCounter = 0;
+let siteReadCounter = 0;
 /**
- * "See your balance (read-only)" (services/balanceSummary.ts): one line on the site's connect sheet. Rides the reconnect
- * request plumbing (RECONNECT_ID_PREFIX: answered here, never sent to the permission manager). Resolves with the
- * expiry the sheet's Remember choice gives the grant on Allow, false on Not now, close or timeout. A blocked site is
- * refused before any sheet, like every other sheet path.
+ * A read-only "See your …" line on the site's connect sheet (services/siteRead.ts): the balance
+ * (services/balanceSummary.ts) or the collectibles (services/collectiblesSummary.ts). Rides the reconnect request
+ * plumbing (RECONNECT_ID_PREFIX: answered here, never sent to the permission manager). Resolves with the expiry the
+ * sheet's Remember choice gives the grant on Allow, false on Not now, close or timeout. A blocked site is refused before
+ * any sheet, like every other sheet path.
  */
-const askBalanceRead = async (originator: string): Promise<BalanceAnswer> => {
+const askSiteReadLine = async (
+  originator: string,
+  prefix: string,
+  protocolName: string,
+  reason: string,
+  flag: { balanceRead?: true; collectiblesRead?: true },
+): Promise<BalanceAnswer> => {
   if (await siteBlocked(originator)) return false;
   return new Promise<BalanceAnswer>((resolve) => {
-    const requestID = `${BALANCE_REQUEST_PREFIX}${Date.now().toString(36)}-${(balanceReadCounter++).toString(36)}`;
+    const requestID = `${prefix}${Date.now().toString(36)}-${(siteReadCounter++).toString(36)}`;
     const request = {
       requestID,
       type: 'protocol',
       originator,
-      // Display only: the sheet reads balanceRead. No key is derived from it.
-      protocolID: [1, BALANCE_READ_PROTOCOL_NAME],
+      // Display only: the sheet reads the flag. No key is derived from it.
+      protocolID: [1, protocolName],
       counterparty: 'self',
-      balanceRead: true,
-      reason: 'Read your balance',
+      ...flag,
+      reason,
     } as unknown as BundledRequest & BundleRequest;
     pendingPermissionRequests.set(requestID, {
       request,
@@ -1786,6 +1805,20 @@ const askBalanceRead = async (originator: string): Promise<BalanceAnswer> => {
     }
   });
 };
+/** "See your balance (read-only)" (services/balanceSummary.ts). */
+const askBalanceRead = (originator: string) =>
+  askSiteReadLine(originator, BALANCE_REQUEST_PREFIX, BALANCE_READ_PROTOCOL_NAME, 'Read your balance', {
+    balanceRead: true,
+  });
+/** "See your collectibles (read-only)" (services/collectiblesSummary.ts). */
+const askCollectiblesRead = (originator: string) =>
+  askSiteReadLine(
+    originator,
+    COLLECTIBLES_REQUEST_PREFIX,
+    COLLECTIBLES_READ_PROTOCOL_NAME,
+    'See your collectibles',
+    { collectiblesRead: true },
+  );
 
 /**
  * One Seal sheet for bit-sign's sign-and-seal (services/sealPass.ts, owner 2 Nov 2026). sealPasses: per site, the
@@ -4513,6 +4546,15 @@ if (!(
       runDappRequest(processCWIBalanceSummary(message, sendResponse));
       return true;
     }
+    // The collectibles read likewise (services/collectiblesSummary.ts): its own path, LOCKED at once when locked.
+    if (!isFromExtension && message?.action === COLLECTIBLES_SUMMARY_ACTION) {
+      if (typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR) {
+        const origin = message.originator;
+        void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
+      }
+      runDappRequest(processCWICollectiblesSummary(message, sendResponse));
+      return true;
+    }
 
     let gateAsk: Promise<boolean> | undefined;
     // A site's call never waits silently on the wallet: settling is capped at 5 s, a locked wallet shows its unlock
@@ -4545,6 +4587,14 @@ if (!(
               return true;
             }
             runDappRequest(processCWIBalanceSummary(message, sendResponse));
+            return true;
+          case COLLECTIBLES_SUMMARY_ACTION:
+            // A site only; our own pages have their own NFT library.
+            if (isFromExtension) {
+              sendResponse({ type: COLLECTIBLES_SUMMARY_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
+              return true;
+            }
+            runDappRequest(processCWICollectiblesSummary(message, sendResponse));
             return true;
           case CWIEventName.GET_HEIGHT:
             runDappRequest(processCWIGetHeight(message, sendResponse));
@@ -5706,15 +5756,17 @@ if (!(
     return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
   };
   /**
-   * What window.CWI.getBalanceSummary needs (services/balanceSummary.ts). The grant is a record under the site's own
-   * originator in the account's permission store, so it is per site and per account. Disconnect and Forget site remove
-   * it (revokeBalanceGrant, revokeBasketGrantsFor), and a site that has disconnected reads as ungranted until the
-   * connect sheet is answered again (needsReconnect).
+   * What the read-only site calls need (services/siteRead.ts): window.CWI.getBalanceSummary (services/balanceSummary.ts)
+   * and window.CWI.getCollectiblesSummary (services/collectiblesSummary.ts). Each grant is a record under the site's own
+   * originator in the account's permission store, under its own name, so it is per site, per account and per call.
+   * Disconnect and Forget site remove them (revokeBalanceGrant, revokeBasketGrantsFor), and a site that has disconnected
+   * reads as ungranted until the connect sheet is answered again (needsReconnect).
    */
   const balanceMemory = new BalanceSummaryMemory();
+  const collectiblesMemory = new CollectiblesSummaryMemory();
   const balanceAccountId = () =>
     chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
-  const balanceSummaryDeps = () => ({
+  const siteReadGrantDeps = (basket: string, reason: string, ask: (o: string) => Promise<BalanceAnswer>) => ({
     locked: async () => !(await checkIsAuthenticated()),
     account: balanceAccountId,
     blocked: (o: string) => siteBlocked(o),
@@ -5726,7 +5778,7 @@ if (!(
       const grant = await store.findGrant({
         type: 'basket',
         originator: normalizeOriginator(o),
-        basket: BALANCE_READ_BASKET,
+        basket,
       });
       return blockActive(grant as { expiry: number } | null);
     },
@@ -5734,20 +5786,41 @@ if (!(
       const store = accountContext?.permissionStore;
       if (!store) throw new Error('Wallet is locked');
       await store.putGrant({
-        key: { type: 'basket', originator: normalizeOriginator(o), basket: BALANCE_READ_BASKET },
+        key: { type: 'basket', originator: normalizeOriginator(o), basket },
         // The sheet's Remember choice: an hour when off, the usual grant length when on.
         expiry: withDefaultExpiry(expiry ?? 0),
         grantedAt: Date.now(),
-        reason: 'See your balance (read-only)',
+        reason,
       } as Parameters<typeof store.putGrant>[0]);
       // The person just answered this site's connect sheet: it is connected again.
       await updateReconnectState((s) => ({ state: noteReconnected(s, o, Date.now()), result: null })).catch(
         () => undefined,
       );
     },
-    denied: (o: string) => basketDenials.has(normalizeOriginator(o), BALANCE_READ_BASKET),
-    noteDenied: (o: string) => basketDenials.add(normalizeOriginator(o), BALANCE_READ_BASKET),
-    ask: (o: string) => askBalanceRead(o),
+    denied: (o: string) => basketDenials.has(normalizeOriginator(o), basket),
+    noteDenied: (o: string) => basketDenials.add(normalizeOriginator(o), basket),
+    ask,
+  });
+  /** The open wallet, every call made as the wallet itself (never as a site): the readers' own view of it. */
+  const adminReadContext = async () => {
+    const ctx = accountContext;
+    if (!ctx) throw new Error('The wallet is still starting up. Try again in a moment.');
+    const wpm = (await ensureWallet()) as unknown as Record<string, unknown>;
+    const admin = new Proxy(
+      {},
+      {
+        get: (_t, m: string) =>
+          typeof wpm[m] === 'function'
+            ? (args: unknown) => (wpm[m] as (a: unknown, o?: string) => unknown)(args, ADMIN_ORIGINATOR)
+            : wpm[m],
+      },
+    ) as unknown as Parameters<typeof createContext>[0];
+    const services = ctx.syncContext.services;
+    if (!services) throw new Error('The wallet is still starting up. Try again in a moment.');
+    return { admin, oneSat: createContext(admin, { chain: 'main', services }) };
+  };
+  const balanceSummaryDeps = () => ({
+    ...siteReadGrantDeps(BALANCE_READ_BASKET, 'See your balance (read-only)', (o) => askBalanceRead(o)),
     read: () => {
       const ctx = accountContext;
       if (!ctx) throw new Error('The wallet is still starting up. Try again in a moment.');
@@ -5757,32 +5830,44 @@ if (!(
         // The phone background has no localStorage: the UI mirrors the quarantined ids into storage.
         quarantined: () => readQuarantineMirror(balanceAccountId()),
         // The held amounts as the wallet's own token list shows them (getBsv21Balances, quarantine removed).
-        held: async (quarantined) => {
-          const wpm = (await ensureWallet()) as unknown as Record<string, unknown>;
-          const admin = new Proxy(
-            {},
-            {
-              get: (_t, m: string) =>
-                typeof wpm[m] === 'function'
-                  ? (args: unknown) => (wpm[m] as (a: unknown, o?: string) => unknown)(args, ADMIN_ORIGINATOR)
-                  : wpm[m],
-            },
-          ) as unknown as Parameters<typeof createContext>[0];
-          const services = ctx.syncContext.services;
-          if (!services) throw new Error('The wallet is still starting up. Try again in a moment.');
-          return heldBsv21BalancesWithout(createContext(admin, { chain: 'main', services }), quarantined);
+        held: async (quarantined) => heldBsv21BalancesWithout((await adminReadContext()).oneSat, quarantined),
+      });
+    },
+  });
+  const collectiblesSummaryDeps = () => ({
+    ...siteReadGrantDeps(COLLECTIBLES_READ_BASKET, 'See your collectibles (read-only)', (o) => askCollectiblesRead(o)),
+    read: async () => {
+      const { admin, oneSat } = await adminReadContext();
+      return readCollectiblesSummary({
+        // The phone background has no localStorage: the UI mirrors what is still in Quarantine into storage.
+        hold: () => readNftHoldMirror(balanceAccountId()),
+        // Mints that never reached the chain, or are still going out, are not the person's yet (media/unbroadcast.ts).
+        txStates: () => walletTxStates(admin as never),
+        // The NFT library's own listing: the ordinals basket only, as the wallet itself (media/useWalletMedia.ts).
+        page: async (offset, limit) => (await listOrdinals.execute(oneSat, { limit, offset })).outputs,
+        // Untagged NFTs (from other sites and markets): their origin, type and name from the indexer, as the library does.
+        meta: async (outpoints) => {
+          await resolveMeta(outpoints);
+          const out = new Map<string, { origin?: string; type?: string; name?: string }>();
+          for (const o of outpoints) {
+            const m = cachedMeta(o);
+            if (m) out.set(o, m);
+          }
+          return out;
         },
       });
     },
   });
-  /** Disconnect: the site's balance grant is deleted (when the account is open) and its cached answer dropped. */
+  /** Disconnect: the site's read-only grants are deleted (when the account is open) and their cached answers dropped. */
   const revokeBalanceGrant = async (originator: string): Promise<void> => {
     balanceMemory.forget(normalizeOriginator(originator));
+    collectiblesMemory.forget(normalizeOriginator(originator));
     const store = accountContext?.permissionStore;
     if (!store) return;
-    await store
-      .deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket: BALANCE_READ_BASKET } as never)
-      .catch(() => undefined);
+    for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET])
+      await store
+        .deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket } as never)
+        .catch(() => undefined);
   };
 
   const proveHoldingsDeps = {
@@ -6424,7 +6509,8 @@ if (!(
           if (!pending) return;
           // A balance line carries the sheet's Remember choice: its grant expires as the other lines' grants do.
           // (askBalanceRead's resolve takes that expiry; every other line's resolve ignores arguments.)
-          if (isBalanceReadRequestId(r.requestID)) return (pending.resolve as (e?: number) => void)(expiry);
+          if (isBalanceReadRequestId(r.requestID) || isCollectiblesReadRequestId(r.requestID))
+            return (pending.resolve as (e?: number) => void)(expiry);
           if (isReconnectRequestId(r.requestID) || isSealRequestId(r.requestID)) return pending.resolve();
           try {
             if (!wallet) throw new Error('Wallet is locked');
@@ -7165,6 +7251,15 @@ if (!(
         error: error instanceof Error ? error.message : JSON.stringify(error),
       });
     }
+    return true;
+  };
+
+  /** window.CWI.getCollectiblesSummary(): NFTs by origin only, behind the site's own read-only grant (services/collectiblesSummary.ts). */
+  const processCWICollectiblesSummary = async (message: { originator?: string }, sendResponse: CallbackResponse) => {
+    const origin = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
+    const r = await runCollectiblesSummary(origin, collectiblesSummaryDeps(), APP_NAME, collectiblesMemory);
+    sendResponse({ type: COLLECTIBLES_SUMMARY_ACTION, ...r });
+    if (origin) reconnectSeen(origin);
     return true;
   };
 

@@ -53,6 +53,7 @@ import { useTheme } from '../../hooks/useTheme';
 import { getOutputName } from '../../utils/format';
 import { TicketMint } from '../tickets/TicketMint';
 import { TokenMint } from '../tokens/TokenMint';
+import type { MintLink } from '../tokens/mintLink';
 import { DomainMint } from '../domains/DomainMint';
 import { mintChoicesFor } from '../storeBuild';
 
@@ -182,12 +183,15 @@ export const MintSheet = ({
   start,
   file,
   domain,
+  tokenLink,
 }: {
   exchangeRate: number;
   onClose: () => void;
   start?: string;
   /** start='domain' only: the domain the deep link carried (/m/mint/domain?d=…). */
   domain?: string;
+  /** start='coin' only: what a mint link filled in, and where to send the player back (tokens/mintLink.ts). */
+  tokenLink?: MintLink;
   /** A file already chosen (bMint's drop zone): the media step opens with it picked, through the same checks. */
   file?: File | null;
 }) => {
@@ -632,7 +636,14 @@ export const MintSheet = ({
             )}
 
             {FUNGIBLE_MINT_ENABLED && step === 'token' && CHOICES.has('token') && (
-              <TokenMint exchangeRate={exchangeRate} onBack={() => setStep('choose')} onClose={onClose} />
+              <TokenMint
+                exchangeRate={exchangeRate}
+                onBack={() => setStep('choose')}
+                onClose={onClose}
+                initial={tokenLink?.initial}
+                iconUrl={tokenLink?.iconUrl}
+                returnUrl={tokenLink?.returnUrl}
+              />
             )}
 
             {DOMAIN_MINT_ENABLED && step === 'domain' && CHOICES.has('token') && (

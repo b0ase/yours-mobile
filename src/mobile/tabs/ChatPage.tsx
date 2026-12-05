@@ -54,6 +54,9 @@ import { hasInvitePrefill, onXInvite, takeXInvite, type XInviteLink } from '../c
 import { InvitesApi } from '../chat/invitesApi';
 import { BuyTokenButton } from '../chat/OpenTokenRoomButton';
 import { LinkedTokenChip } from '../chat/LinkedTokenChip';
+import { ChannelScreen } from '../chat/ChannelScreen';
+import { ChannelChip, FollowedChannels } from '../chat/ChannelLinks';
+import { channelsApiFor, channelsEnabled, useFollowedChannels } from '../chat/channels';
 import { TopNav } from '../../components/TopNav';
 import { useInPeek } from '../phone/pageEl';
 import { readListCache, writeListCache } from '../ui/listCache';
@@ -142,7 +145,7 @@ import { resolveCallee } from '../calls/peer';
 import { mediaPayload } from '../chat/roomMediaInfo';
 import { walletSigner } from '../chat/signer';
 import { proveHoldings, walletHoldings } from '../chat/holdings';
-import { onTokenNav, requestChatRoom, requestMarketToken, takeChatRoom } from '../chat/nav';
+import { onTokenNav, requestChatRoom, requestMarketToken, takeChatChannel, takeChatRoom } from '../chat/nav';
 import { onRoomTicker, requestRoomByTicker, takeDmDraft, takeRoomTicker } from '../chat/segmentNav';
 import {
   findLinkedRoom,
@@ -406,6 +409,8 @@ const Conversation = ({
   onMessageMenu = null,
   bell = true,
   autoJoinSpace = false,
+  initialDraft = '',
+  onChannel = null,
 }: {
   client: BchatClient;
   room: ChatRoom;
@@ -437,6 +442,10 @@ const Conversation = ({
   bell?: boolean;
   /** Opened from the Lounge card's Join: go straight into the room's always-open Space. */
   autoJoinSpace?: boolean;
+  /** Text already in the composer when the room opens (a token channel post's "Discuss"; chat/ChannelScreen.tsx). */
+  initialDraft?: string;
+  /** A holders room: open its token's channel. The header's "Channel" chip shows only once bit-sign has one. */
+  onChannel?: ((ticker: string) => void) | null;
 }) => {
   const bountyBadge = useBountyBadge(client, room.ticker, me);
   // Business agent (bit-sign lib/business-agent.ts): the shop button for its customers and the host's setup.
@@ -459,8 +468,9 @@ const Conversation = ({
   // Set when bit-sign floored this reader's history (since_join room; chat/history.ts).
   const [hiddenBefore, setHiddenBefore] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  // A DM opened with a prefilled reply (Airdrops › Reply, segmentNav.requestDm).
-  const [draft, setDraft] = useState(() => takeDmDraft(peer));
+  // A DM opened with a prefilled reply (Airdrops › Reply, segmentNav.requestDm), or a channel post's Discuss.
+  const [draft, setDraft] = useState(() => initialDraft || takeDmDraft(peer));
+  const channelsApi = useMemo(() => channelsApiFor(client), [client]);
   // Facebook / WhatsApp parity (chat/social.ts): reply quote, reaction bar, typing, mentions.
   const [replyTo, setReplyTo] = useState<ReplyRef | null>(null);
   const [acting, setActing] = useState<ChatMessage | null>(null);
@@ -957,6 +967,9 @@ const Conversation = ({
             {entry && entry.key.startsWith('bsv21:') && <IssuerBadge tokenId={entry.holding.id} compact />}
           </div>
           <LinkedTokenChip metadata={room.metadata} color={look?.text} />
+          {entry && onChannel && (
+            <ChannelChip api={channelsApi} ticker={room.ticker} onOpen={onChannel} color={look?.text} />
+          )}
         </div>
         <div className="bw-room-tools flex basis-full items-center justify-end gap-1">
           {/* LiveBanner puts Go live here, so Start a Space doesn't cost its own row. */}
@@ -2661,7 +2674,26 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   useEffect(() => {
     if (bappsRoute && BSPACES_ENABLED) setRoomFilterState('bapps');
   }, [bappsRoute]);
-  const [open, setOpen] = useState<{ room: ChatRoom; entry: TokenRoomEntry | null; joinSpace?: boolean } | null>(null);
+  const [open, setOpen] = useState<{
+    room: ChatRoom;
+    entry: TokenRoomEntry | null;
+    joinSpace?: boolean;
+    draft?: string;
+  } | null>(null);
+  // A token's channel (chat/ChannelScreen.tsx), over the list or a room. Never follows by itself.
+  const [channelTicker, setChannelTicker] = useState<string | null>(null);
+  const channelsApi = useMemo(() => channelsApiFor(client), [client]);
+  const [followReload, setFollowReload] = useState(0);
+  const followedChannels = useFollowedChannels(channelsApi, handle, followReload);
+  // "Channel" on the Wallet token page (chat/nav.ts requestChatChannel).
+  useEffect(() => {
+    const take = () => {
+      const t = takeChatChannel();
+      if (t && channelsEnabled()) setChannelTicker(t);
+    };
+    take();
+    return onTokenNav(take);
+  }, []);
   const [locked, setLocked] = useState<{ gate: TokenGate; heldRaw: string | null; members: number | null } | null>(
     null,
   );
@@ -2786,7 +2818,10 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   // Tapping the Chat tab inside a room goes back to the room list.
   useEffect(() => {
     const onTap = (e: Event) => {
-      if ((e as CustomEvent).detail === 'chat') setOpen(null);
+      if ((e as CustomEvent).detail === 'chat') {
+        setOpen(null);
+        setChannelTicker(null);
+      }
     };
     window.addEventListener(TAB_TAP, onTap);
     return () => window.removeEventListener(TAB_TAP, onTap);
@@ -3122,7 +3157,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   const yoursShown = scrolling ? stableOrder(shownKeys.current, yours, yourKey) : yours;
   shownKeys.current = yoursShown.map(yourKey);
 
-  const openOpenRoom = (room: ChatRoom, joinSpace = false) => {
+  const openOpenRoom = (room: ChatRoom, joinSpace = false, draft?: string) => {
     // A token-gated room I don't qualify for never opens: show its lock with the real terms instead.
     const k = roomTokenGate(room.metadata)?.key ?? '';
     const gate = lockedForMe(room, handle, gateHeld[k], gateLook[k]);
@@ -3132,7 +3167,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     }
     setRooms((cur) => cur?.map((r) => (r.ticker === room.ticker ? { ...r, unread: 0 } : r)) ?? cur);
     setHidden(new Set());
-    setOpen({ room, entry: null, joinSpace });
+    setOpen({ room, entry: null, joinSpace, draft });
   };
   /** The pinned Help Desk card: open (or first join) the Help Desk, optionally straight into its Space. */
   const openLounge = async (joinSpace: boolean) => {
@@ -3177,6 +3212,30 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     } finally {
       setOpening('');
     }
+  };
+  /**
+   * A channel post's "Discuss": the token's public room, the post quoted in its composer. A public room I'm not in yet
+   * is joined first, as its Join button does (my tap on Discuss). The channel itself is not followed.
+   */
+  const discussInRoom = async (target: { ticker: string; name: string }, draft: string) => {
+    if (!handle) return;
+    const mine = (rooms ?? []).find((r) => r.ticker.toUpperCase() === target.ticker.toUpperCase());
+    if (!mine) {
+      try {
+        await client.joinOpenRoom({ ticker: target.ticker });
+      } catch (e) {
+        setChannelTicker(null);
+        if (e instanceof ChatApiError && e.status === 401) return authLost();
+        return setListError(errText(e));
+      }
+    }
+    setChannelTicker(null);
+    openOpenRoom(
+      mine ?? stubRoom(target.ticker, target.name, { metadata: { kind: 'open', open: { visibility: 'public' } } }),
+      false,
+      draft,
+    );
+    if (!mine) refresh();
   };
   // bApp room cards (chat/BappRoomCards.tsx): open a room I'm in, or walk into a free one.
   const openBapp = (b: Bapp) => {
@@ -3716,6 +3775,9 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
               </ArchivedGroup>
               {yoursShown.map(renderYour)}
             </ul>
+            {!bappsView && (!listFilter || listFilter === 'all') && (
+              <FollowedChannels channels={followedChannels} onOpen={setChannelTicker} Label={ListLabel} />
+            )}
 
             {bappsView && (
               <>
@@ -3841,10 +3903,13 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       )}
       {open && handle && (
         <Conversation
+          key={open.room.ticker}
           client={client}
           room={openRoomView ?? open.room}
           entry={open.entry}
           autoJoinSpace={!!open.joinSpace}
+          initialDraft={open.draft}
+          onChannel={open.entry && channelsEnabled() ? setChannelTicker : null}
           me={handle}
           online={online}
           onAuthLost={authLost}
@@ -3875,6 +3940,18 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
             setOpen(null);
             refresh(true);
           }}
+        />
+      )}
+      {channelTicker && channelsEnabled() && (
+        <ChannelScreen
+          key={channelTicker}
+          api={channelsApi}
+          ticker={channelTicker}
+          myHandle={handle}
+          onBack={() => setChannelTicker(null)}
+          onHidden={() => setChannelTicker(null)}
+          onDiscuss={(room, draft) => void discussInRoom(room, draft)}
+          onFollowChange={() => setFollowReload((n) => n + 1)}
         />
       )}
       {NewSpaceSheet && newSpace && handle && (

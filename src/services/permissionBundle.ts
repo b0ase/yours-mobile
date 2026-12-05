@@ -26,6 +26,7 @@ import {
 import { isAlwaysAskSignIn } from './signInBinding';
 import { APP_NAME } from '../mobile/storeBuild';
 import { BALANCE_READ_DETAIL, BALANCE_READ_LINE } from './balanceSummary';
+import { COLLECTIBLES_READ_DETAIL, COLLECTIBLES_READ_LINE } from './collectiblesRead';
 import { approvalKindForSheet } from './approvalKind';
 
 export { BLOCK_SITE_BASKET };
@@ -73,6 +74,11 @@ export interface BundleRequest {
    * sent to the permissions manager; Allow stores that site's balance grant.
    */
   balanceRead?: boolean;
+  /**
+   * The wallet's own "See your collectibles (read-only)" line (services/collectiblesSummary.ts). Answered by the wallet,
+   * never sent to the permissions manager; Allow stores that site's collectibles grant.
+   */
+  collectiblesRead?: boolean;
   /**
    * The wallet's own "use your wallet inside <top>?" line for a site framed by another (services/frameAccess.ts):
    * the top-level host. Never a grant, never "Don't ask again".
@@ -760,6 +766,7 @@ const lineText = (r: BundleRequest): string => {
   switch (r.type) {
     case 'protocol': {
       if (r.balanceRead) return BALANCE_READ_LINE;
+      if (r.collectiblesRead) return COLLECTIBLES_READ_LINE;
       if (isIdentityKeyRequest(r)) return 'See your public identity (the key that names you)';
       const label = actionLabelOf(r);
       if (label) return labelLineText(label);
@@ -814,6 +821,7 @@ const lineDetail = (r: BundleRequest): string => {
   switch (r.type) {
     case 'protocol':
       if (r.balanceRead) return BALANCE_READ_DETAIL;
+      if (r.collectiblesRead) return COLLECTIBLES_READ_DETAIL;
       parts.push(`protocol "${protoName(r)}" level ${protoLevel(r)}`);
       if (r.counterparty) parts.push(`counterparty ${r.counterparty}`);
       break;
@@ -916,8 +924,11 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // any app; the user ticks it knowingly. A payment beside it still pays (its own labels ride on the payment).
     // The balance line is never pre-ticked (privacy decision, 4 Dec 2026): how much someone holds is shared only
     // when they tick it. It is drawn only for a site that asked (getBalanceSummary makes the line, nothing else does).
+    // The collectibles line likewise (getCollectiblesSummary makes it): never pre-ticked.
     const checked =
-      !r.balanceRead && (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
+      !r.balanceRead &&
+      !r.collectiblesRead &&
+      (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
     // The hub's sign-in reads "Sign in to <host>" (signInBinding.ts).
     const boundSignIn = isHubSignInSignature(r);
     const text = boundSignIn ? `Sign in to ${originHost(bundle.originator)}` : lineText(r);
