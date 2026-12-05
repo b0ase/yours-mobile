@@ -38,7 +38,8 @@ import { OFFERS_ENABLED } from '../storeBuild';
 import './agreements.css';
 
 /**
- * bMail › Agreements (/m/bmail/agreements; /m/bureau redirects here). Owner, 18 Oct 2026: the Bureau moves into bMail.
+ * bMail › Older agreements (/m/bmail/older-agreements). Owner, 18 Oct 2026: the Bureau moves into bMail; 4 Dec 2026:
+ * bMail's box is Documents (the bChatX vault) and this page stays for agreements already made here (bmail/documents.ts).
  * An agreement is a bMail letter carrying a document (protocol unchanged: agreement.ts, postage as any letter).
  * Wide: folders | list | document, the document pane gets the width. Phone: one pane at a time with Back.
  * Sign-first: what needs my signature sits on top with a Review & sign button; drafting with b lives in the composer.
@@ -166,7 +167,7 @@ const Composer = ({ bureau, onDone }: { bureau: Bureau; onDone: () => void }) =>
       await bureau.deliver(
         { doc, sigs: [] },
         `Agreement: ${doc.title}`,
-        `${doc.title}\n\nAn agreement for you to read and sign. Open it in bMail › Agreements.`,
+        `${doc.title}\n\nAn agreement for you to read and sign. Open it in bMail › Older agreements.`,
         labels,
       );
       onDone();
@@ -362,7 +363,11 @@ const AgreementView = ({ it, bureau, onBack }: { it: AgreementItem; bureau: Bure
     run('Signing…', async () => {
       const mine = await signAgreement(bureau.wallet, me, doc, svgPath, signatureSha256(svgPath));
       const part: AgreementPart = { doc, sigs: [...sigs.filter((x) => x.key !== me), mine], ...(seal ? { seal } : {}) };
-      await bureau.deliver(part, `Signed: ${doc.title}`, `I signed “${doc.title}”. Open it in bMail › Agreements.`);
+      await bureau.deliver(
+        part,
+        `Signed: ${doc.title}`,
+        `I signed “${doc.title}”. Open it in bMail › Older agreements.`,
+      );
     });
   const doSeal = () =>
     run('Sealing on chain…', async () => {
@@ -510,7 +515,7 @@ const AgreementsPage = () => {
         <button type="button" className="ag-btn ag-back" onClick={() => navigate('/m/bmail')}>
           <ChevronLeft size={16} aria-hidden="true" /> bMail
         </button>
-        <h1 className="ag-title">Agreements</h1>
+        <h1 className="ag-title">Older agreements</h1>
         <span className="ag-grow" />
         {OffersLink && (
           <Suspense fallback={null}>

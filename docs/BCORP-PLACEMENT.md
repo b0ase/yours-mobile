@@ -44,7 +44,8 @@ Director (bShares)            Investor (bShares)              bit-sign (register
                               2 Accept ────────────────────▶ accepted + investor share-lock pubkey
                                 (wallet derives key
                                  [2,'bshares lock'], "offer <id>")
-                              3 Pay sats → TREASURY ───────▶ paid (≥1 conf, pays treasury script ≥ sats,
+                              3 Quote → pay sats + memo
+                                → TREASURY → claim ────────▶ paid (≥1 conf, pays treasury script ≥ sats,
                                 multisig (createAction)       txid claimed once: payment-reuse)
 4 Approve allotment ─────────────────────────────────────▶  register-events invariants → allot_from_placement()
   board minute ref +                                         (one txn: holding + certificate + shares in issue
@@ -150,6 +151,8 @@ Each transition appends `{at, by, kind, note}` to `share_placements.events`. All
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Paid, but the director declines or never approves | Decline moves `paid → refund_due`. Treasury directors sign a refund from the multisig to the payer and record it with `refund {refundTxid}` → `refunded`. The register is never touched.                                                             |
 | Payment still in the mempool                      | 409 "Waiting for one confirmation". The investor submits again once it is mined.                                                                                                                                                                     |
+| Quote expired, wrong amount, payee or memo        | The wallet refuses before paying. It won't start on a quote with under 30 seconds left.                                                                                                                                                              |
+| Claim refused for good (e.g. replayed)            | The wallet never pays that offer again from that device, and shows the txid so the directors can refund it.                                                                                                                                          |
 | Underpaid, wrong script or reused txid            | Refused, and the status stays `accepted`.                                                                                                                                                                                                            |
 | Overpaid                                          | Accepted as paid. The investor's choice (made at payment) is recorded. Premium: the minute records it as premium, no further shares, not a loan. Refund: pending director action "Refund excess" until the refund txid is recorded (within 14 days). |
 | Offer passes its close date                       | Accept and pay are refused. Withdrawing is allowed.                                                                                                                                                                                                  |

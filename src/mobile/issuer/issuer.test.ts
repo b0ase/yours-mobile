@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { OneSatContext } from '@1sat/actions';
 import { AIP, BitCom, BSV21, Inscription } from '@1sat/templates';
 import {
+  KeyDeriver,
   P2PKH,
   PrivateKey,
   ProtoWallet,
@@ -12,6 +13,7 @@ import {
 } from '@bsv/sdk';
 import {
   inscriptionTicker,
+  ISSUER_PROTOCOL,
   isInscriptionScript,
   issueMapScript,
   issuerSigningKey,
@@ -21,7 +23,8 @@ import {
   signIssueWithKey,
   verifyIssueTx,
 } from './issuer';
-import { withIssuerSignature, type IssueRecord } from './issuerSign';
+import { BINDING_KEY_ID, tokenBindingScript } from './tokenBinding';
+import { ISSUER_REQUIRED_MESSAGE, checkIssuerSigning, withIssuerSignature, type IssueRecord } from './issuerSign';
 import {
   clearIssuerCache,
   duplicateTickers,
@@ -55,6 +58,14 @@ function deployTx(
   const ret = { lockingScript: signed, satoshis: 0 };
   for (const o of opts.mapLast === false ? [ret, change, token] : [token, change, ret]) tx.addOutput(o);
   return { tx, tokenHex, signed };
+}
+
+/** The owner's token-id binding for `tokenId`, in its own tx. */
+function bindingTx(tokenId: string) {
+  const key = new KeyDeriver(owner).derivePrivateKey(ISSUER_PROTOCOL, BINDING_KEY_ID, 'anyone');
+  const tx = new Transaction();
+  tx.addOutput({ lockingScript: signIssueWithKey(tokenBindingScript({ tokenId, identityKey }), key), satoshis: 0 });
+  return tx;
 }
 
 describe('issuer statement: sign → verify round-trip', () => {
@@ -148,8 +159,8 @@ describe('1Sat compatibility', () => {
   });
 });
 
-/** ProtoWallet does the real BRC-42 signing; createAction just records its args. */
-function fakeCtx() {
+/** ProtoWallet does the real BRC-42 signing; createAction just records its args. `failSigning` breaks createSignature. */
+function fakeCtx(failSigning = false) {
   const proto = new ProtoWallet(owner);
   const calls: CreateActionArgs[] = [];
   const wallet = new Proxy(proto, {
@@ -158,6 +169,10 @@ function fakeCtx() {
         return async (a: CreateActionArgs) => {
           calls.push(a);
           return { txid: 'f'.repeat(64) };
+        };
+      if (p === 'createSignature' && failSigning)
+        return async () => {
+          throw new Error('signing unavailable');
         };
       const v = Reflect.get(t, p);
       return typeof v === 'function' ? v.bind(t) : v;
@@ -200,6 +215,55 @@ describe('withIssuerSignature (wallet signing path, @1sat/actions applyAip)', ()
   });
 });
 
+describe('withIssuerSignature required (Mint › A domain)', () => {
+  const deployOutputs = (): CreateActionOutput[] => [
+    { lockingScript: deployScript(), satoshis: 1, outputDescription: 'token' },
+    { lockingScript: new P2PKH().lock(addr).toHex(), satoshis: 10, outputDescription: 'fee' },
+  ];
+
+  test('signing fails → throws before createAction: nothing is built or broadcast', async () => {
+    const { ctx, calls } = fakeCtx(true);
+    const w = withIssuerSignature(ctx, 'bsv21', undefined, { required: true }).wallet;
+    await expect(w.createAction({ description: 'deploy', outputs: deployOutputs() })).rejects.toThrow(
+      ISSUER_REQUIRED_MESSAGE,
+    );
+    expect(calls.length).toBe(0);
+  });
+
+  test('no inscription output → throws before createAction', async () => {
+    const { ctx, calls } = fakeCtx();
+    const w = withIssuerSignature(ctx, 'bsv21', undefined, { required: true }).wallet;
+    const plain = [{ lockingScript: new P2PKH().lock(addr).toHex(), satoshis: 5, outputDescription: 'x' }];
+    await expect(w.createAction({ description: 'deploy', outputs: plain })).rejects.toThrow(ISSUER_REQUIRED_MESSAGE);
+    expect(calls.length).toBe(0);
+  });
+
+  test('signing works → one createAction carrying a statement that verifies', async () => {
+    const { ctx, calls } = fakeCtx();
+    const w = withIssuerSignature(ctx, 'bsv21', undefined, { required: true }).wallet;
+    await w.createAction({ description: 'deploy', outputs: deployOutputs() });
+    expect(calls.length).toBe(1);
+    const outs = calls[0].outputs!;
+    expect(outs.length).toBe(3);
+    const tx = new Transaction();
+    for (const o of outs) tx.addOutput({ lockingScript: Script.fromHex(o.lockingScript), satoshis: o.satoshis });
+    const v = verifyIssueTx(tx, `${tx.id('hex')}_0`);
+    expect(v.ok && v.identityKey).toBe(identityKey);
+  });
+
+  test('other mints unchanged: without required, a signing failure still mints unsigned', async () => {
+    const { ctx, calls } = fakeCtx(true);
+    await withIssuerSignature(ctx, 'bsv21').wallet.createAction({ description: 'deploy', outputs: deployOutputs() });
+    expect(calls.length).toBe(1);
+    expect(calls[0].outputs!.length).toBe(2);
+  });
+
+  test('checkIssuerSigning: passes when the wallet can sign, throws the plain message when it cannot', async () => {
+    await expect(checkIssuerSigning(fakeCtx().ctx)).resolves.toBeUndefined();
+    await expect(checkIssuerSigning(fakeCtx(true).ctx)).rejects.toThrow(ISSUER_REQUIRED_MESSAGE);
+  });
+});
+
 describe('verifyIssuer (network, mocked)', () => {
   test('verified + registry handle/KYC; unsigned → Unverified issuer', async () => {
     clearIssuerCache();
@@ -211,8 +275,12 @@ describe('verifyIssuer (network, mocked)', () => {
     const f = (async (url: string) => {
       if (url === WOC_TX_HEX(tx.id('hex'))) return new Response(tx.toHex());
       if (url === WOC_TX_HEX(unsigned.id('hex'))) return new Response(unsigned.toHex());
+      const bound = bindingTx(id);
+      if (url === WOC_TX_HEX(bound.id('hex'))) return new Response(bound.toHex());
       if (url.endsWith(`/issuers/${id}`))
-        return Response.json({ issuer: { handle: 'testy', kyc_verified: true, identity_key: identityKey } });
+        return Response.json({
+          issuer: { handle: 'testy', kyc_verified: true, identity_key: identityKey, binding: bound.id('hex') },
+        });
       return new Response('nope', { status: 404 });
     }) as never;
     const i = await verifyIssuer(id, f);
@@ -229,11 +297,17 @@ describe('verifyIssuer (network, mocked)', () => {
     clearIssuerCache();
     const { tx } = deployTx({ sym: 'MINE' });
     const id = `${tx.id('hex')}_0`;
+    const bound = bindingTx(id);
     const f = (async (url: string) =>
       url.includes('whatsonchain')
-        ? new Response(tx.toHex())
+        ? new Response(url === WOC_TX_HEX(bound.id('hex')) ? bound.toHex() : tx.toHex())
         : Response.json({
-            issuer: { handle: 'imposter', kyc_verified: true, identity_key: '02'.padEnd(66, '1') },
+            issuer: {
+              handle: 'imposter',
+              kyc_verified: true,
+              identity_key: '02'.padEnd(66, '1'),
+              binding: bound.id('hex'),
+            },
           })) as never;
     const i = await verifyIssuer(id, f);
     expect(i.status).toBe('verified');

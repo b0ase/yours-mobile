@@ -71,11 +71,7 @@ export const TokenRoomStore = ({ id, sym, info = EMPTY_STORE }: { id: string; sy
   return (
     <div className="flex flex-col gap-2">
       <div className="grid grid-cols-2 gap-2">
-        {tokenRoomsEnabled() ? (
-          <OpenTokenRoomButton id={id} label="Room" className={BTN} style={BTN_STYLE} />
-        ) : (
-          <span />
-        )}
+        {tokenRoomsEnabled() ? <OpenTokenRoomButton id={id} className={BTN} style={BTN_STYLE} /> : <span />}
         <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className={BTN} style={BTN_STYLE}>
           <Store size={14} /> Store
         </button>

@@ -63,7 +63,73 @@ const valid = (x: unknown): x is DockItem => {
   return false;
 };
 
-/** Clean a list: unknown and duplicate items dropped, store-disallowed items dropped, capped at DOCK_LOAD_MAX. */
+/** True when this build may show the item in the dock (store builds hide Exchange, Games and some app tiles). */
+export const dockAllowed = (item: DockItem, store = STORE_BUILD): boolean => dockItemsFor([item], store).length > 0;
+
+/**
+ * Stand-ins for a slot a gate takes away, in order of preference. Apps first, exactly as defaultDock does for a
+ * store build. The first one the dock does not hold yet (and the gate allows) takes the slot.
+ */
+export const DOCK_STAND_INS: readonly ScreenId[] = ['apps', 'people', 'home', 'games', 'feed', 'chat', 'wallet'];
+
+/**
+ * Owner rule: the dock is always four slots around the b. A gate (store build, UK region) SWAPS a slot, it never
+ * removes one: each item `allowed` refuses is replaced, in place, by the first stand-in the dock does not hold yet.
+ * Only when every stand-in is already there is the item dropped (a dock that size is over DOCK_MAX anyway).
+ */
+export const swapGatedSlots = (items: readonly DockItem[], allowed: (i: DockItem) => boolean): DockItem[] => {
+  const out: DockItem[] = [];
+  const has = (c: DockItem) => items.some((i) => allowed(i) && sameItem(i, c)) || out.some((i) => sameItem(i, c));
+  for (const item of items) {
+    if (allowed(item)) {
+      out.push(item);
+      continue;
+    }
+    const sub = DOCK_STAND_INS.filter((id) => SCREEN_IDS.has(id))
+      .map((id): DockItem => ({ kind: 'screen', id }))
+      .find((c) => allowed(c) && !has(c));
+    if (sub) out.push(sub);
+  }
+  return out;
+};
+
+/** The UK gate (region/region.ts): Exchange may only show when the market is allowed for this visitor. */
+const marketGate = (marketOk: boolean, store: boolean) => (i: DockItem) =>
+  dockAllowed(i, store) && (marketOk || !(i.kind === 'screen' && i.id === 'exchange'));
+
+/**
+ * The dock on show. A restricted (UK) visitor sees Apps (or the next stand-in) in Exchange's slot, so the bar keeps
+ * its five places. Switch back to Exchange once the UK directory view ships. Display only: the saved dock is not
+ * changed, so Exchange is back in its slot as soon as the gate allows it.
+ */
+export const shownDockFor = (items: readonly DockItem[], marketOk: boolean, store = STORE_BUILD): DockItem[] =>
+  swapGatedSlots(items, marketGate(marketOk, store));
+
+/**
+ * Map an edit made on the shown dock back to the saved dock: a stand-in the gate put in becomes the item it stands in
+ * for again, so rearranging the dock in the UK never loses the saved Exchange slot.
+ */
+export const savedDockFrom = (
+  next: readonly DockItem[],
+  saved: readonly DockItem[],
+  marketOk: boolean,
+  store = STORE_BUILD,
+): DockItem[] => {
+  const allowed = marketGate(marketOk, store);
+  const shown = swapGatedSlots(saved, allowed);
+  const back = new Map<string, DockItem>();
+  // Positional: swapGatedSlots keeps every slot in place unless no stand-in is left (then nothing maps back).
+  if (shown.length === saved.length)
+    saved.forEach((s, n) => {
+      if (!allowed(s) && !sameItem(s, shown[n])) back.set(dockKey(shown[n]), s);
+    });
+  return next.map((i) => back.get(dockKey(i)) ?? i);
+};
+
+/**
+ * Clean a list: unknown and duplicate items dropped, store-disallowed items swapped for a stand-in (never dropped,
+ * swapGatedSlots), capped at DOCK_LOAD_MAX.
+ */
 export const cleanDock = (items: readonly unknown[], store = STORE_BUILD): DockItem[] => {
   const seen = new Set<string>();
   const out: DockItem[] = [];
@@ -78,7 +144,7 @@ export const cleanDock = (items: readonly unknown[], store = STORE_BUILD): DockI
     seen.add(k);
     out.push(item);
   }
-  return dockItemsFor(out, store).slice(0, DOCK_LOAD_MAX);
+  return swapGatedSlots(out, (i) => dockAllowed(i, store)).slice(0, DOCK_LOAD_MAX);
 };
 
 /**
@@ -109,7 +175,7 @@ export type AddResult =
 
 export const addToDock = (items: readonly DockItem[], item: DockItem, store = STORE_BUILD): AddResult => {
   if (items.some((i) => sameItem(i, item))) return { items: [...items], ok: false, reason: 'already' };
-  if (!cleanDock([item], store).length) return { items: [...items], ok: false, reason: 'blocked' };
+  if (!valid(item) || !dockAllowed(item, store)) return { items: [...items], ok: false, reason: 'blocked' };
   if (items.length >= DOCK_MAX) return { items: [...items], ok: false, reason: 'full' };
   return { items: [...items, item], ok: true };
 };

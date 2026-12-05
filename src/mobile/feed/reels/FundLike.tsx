@@ -6,6 +6,7 @@
  * checks marketTradingEnabled / tokenRoomsEnabled.
  */
 import { useState, type ReactNode } from 'react';
+import { HOLDERS_ROOM_LABEL } from '../../chat/roomClass';
 import { createPortal } from 'react-dom';
 import { buyBsv21 } from '@1sat/actions';
 import { Heart } from 'lucide-react';
@@ -189,10 +190,10 @@ export const FundLike = ({ tokenId, ticker, rate }: { tokenId: string; ticker: s
             onClose={() => setJoined(false)}
             hero={<PayHero amount={LIKE_DONE} sub={`$${ticker}`} />}
             title={<>{LIKE_DONE}</>}
-            primary={{ label: 'Open the room', onClick: openRoom }}
+            primary={{ label: HOLDERS_ROOM_LABEL, onClick: openRoom }}
             secondary={{ label: 'Done', onClick: () => setJoined(false) }}
           >
-            <p className="m-0 text-sm opacity-90">Thanks for supporting ${ticker}. Its room is open to you.</p>
+            <p className="m-0 text-sm opacity-90">Thanks for supporting ${ticker}. Its holders room is open to you.</p>
           </ApprovalCard>
         </Sheet>
       )}

@@ -498,6 +498,7 @@ describe('reserved action labels', () => {
         .filter((f) => f && !/\.test\.tsx?$/.test(f))
         .map((f) => f.slice(src.length));
       expect(hits.sort()).toEqual(['mobile/bmail/client.ts']);
-    });
+      // greps all of src: over bun's 5 s default on a slow or busy disk.
+    }, 60_000);
   });
 });

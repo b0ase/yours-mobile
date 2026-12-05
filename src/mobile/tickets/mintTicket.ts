@@ -8,6 +8,7 @@ import { proveHoldings } from '../chat/holdings';
 import { MINT_APP, fileToBase64, withFeeOutput } from '../mint/mint';
 import { withIssuerSignature } from '../issuer/issuerSign';
 import { registerIssuer } from '../issuer/issuerVerify';
+import { publishAfterMint } from '../issuer/bindingPublish';
 import { rememberOwnToken } from '../tokens/indexFund';
 import { CURVE_MAP_DESCRIPTION, curveMapScript } from '../curves/curveMap';
 import { STORE_BUILD, STORE_NAME_NOTE } from '../storeBuild';
@@ -87,13 +88,19 @@ export async function deployBsv21(
     map?: { script: LockingScript; description: string };
     /** The launch curve, committed on the deploy tx as its own MAP output (fixed from then on). */
     curve?: Curve | null;
+    /** Abort before broadcasting if the issuer statement can't be signed (domain mints; issuerSign.ts). */
+    requireIssuer?: boolean;
+    /** Publish the token-id issuer proof after the deploy (default: ISSUER_BINDING_ENABLED). */
+    binding?: boolean;
   },
   store = STORE_BUILD,
 ): Promise<string> {
   // Fungible token minting is bWalletX only (storeBuild.ts FUNGIBLE_MINT_ENABLED; S8): refused before the wallet,
   // the fee or the curve is touched.
   if (store) throw new Error(STORE_NAME_NOTE);
-  const withFee = withIssuerSignature(withFeeOutput(ctx, opts.feeSats), 'bsv21');
+  const withFee = withIssuerSignature(withFeeOutput(ctx, opts.feeSats), 'bsv21', undefined, {
+    required: !!opts.requireIssuer,
+  });
   const withCurve = opts.curve ? withMapOutput(withFee, curveMapScript(opts.curve), CURVE_MAP_DESCRIPTION) : withFee;
   const res = await deployBsv21Mint.execute(
     opts.map ? withMapOutput(withCurve, opts.map.script, opts.map.description) : withCurve,
@@ -111,6 +118,8 @@ export async function deployBsv21(
   void rememberDeployOutput(ctx, tokenId).catch(() => undefined);
   // Minting no longer pays indexing; remembered as own so "Set up $X's room" can offer it later.
   rememberOwnToken({ tokenId, ticker: opts.symbol });
+  // The token-id issuer proof, its own small tx. Never throws: the mint stands, the token page offers it again.
+  await publishAfterMint(ctx, tokenId, res.tx, opts.binding);
   return tokenId;
 }
 

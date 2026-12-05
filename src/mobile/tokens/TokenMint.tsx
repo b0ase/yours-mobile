@@ -1,3 +1,4 @@
+import { BINDING_FEE_LABEL } from '../issuer/bindingFee';
 import { useEffect, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { LockingScript } from '@bsv/sdk';
@@ -10,6 +11,7 @@ import { asMenuItem } from '../tabs/tabs';
 import { requestChatRoom } from '../chat/nav';
 import { checkSize, formatBytes, iconFile, notifyMinted, wocTxUrl } from '../mint/mint';
 import { inscribeIcon } from '../tickets/mintTicket';
+import { checkIssuerSigning } from '../issuer/issuerSign';
 import { MAX_ICON_BYTES, TICKET_BLOCKED, suggestTicker } from '../tickets/tickets';
 import { curveForDeploy, deployToken, openRoomAfterMint, type MintedToken } from './mintToken';
 import { TOKEN_COPY, emptyTokenForm, tokenCost, validateToken, type TokenForm } from './token';
@@ -38,6 +40,7 @@ export const TokenMint = ({
   initial,
   map,
   onMinted,
+  requireIssuer = false,
   curvePreset = DEFAULT_PRESET,
 }: {
   exchangeRate: number;
@@ -49,6 +52,11 @@ export const TokenMint = ({
   map?: { script: LockingScript; description: string };
   /** When set, called with the minted token instead of showing this form's own "minted" screen. */
   onMinted?: (token: MintedToken) => void;
+  /**
+   * Mint › A domain: the issuer statement is what lets dns-dex.com list the token, so the mint stops before
+   * anything is spent or broadcast if the wallet can't sign it (issuerSign.ts). Other mints are unchanged.
+   */
+  requireIssuer?: boolean;
   /** Preselected climb (Standard unless a caller says otherwise). */
   curvePreset?: PresetId;
 }) => {
@@ -111,11 +119,13 @@ export const TokenMint = ({
     }
     setBusy('Minting…');
     try {
+      if (requireIssuer) await checkIssuerSigning(apiContext);
       const iconOutpoint = icon ? await inscribeIcon(apiContext, icon.file, form.ticker.trim(), 'token') : null;
       const token = await deployToken(apiContext, form, {
         icon: iconOutpoint,
         feeSats: cost.feeSats,
         ...(map ? { map } : {}),
+        ...(requireIssuer ? { requireIssuer: true } : {}),
         curve: curveForDeploy(curve),
       });
       void showOnWallet(chromeStorageService, token.tokenId);
@@ -305,7 +315,8 @@ export const TokenMint = ({
       <p className="text-xs" style={{ color: '#bbb' }}>
         Estimated network fee: {money(cost.networkSats, exchangeRate)}
         {cost.txCount > 1 ? ' (2 transactions: icon + token)' : ''}
-        {cost.feeSats > 0 && <> · bWallet mint fee (1%): {money(cost.feeSats, exchangeRate)}</>} · Total ≈{' '}
+        {cost.feeSats > 0 && <> · bWallet mint fee (1%): {money(cost.feeSats, exchangeRate)}</>}
+        {cost.bindingSats ? ` · ${BINDING_FEE_LABEL}: ${money(cost.bindingSats, exchangeRate)}` : ''} · Total ≈{' '}
         {moneyWithSats(cost.totalSats, exchangeRate)}.
         {STORE_BUILD ? '' : ' Its room and Market listing can be set up later (Settings › My tokens).'}
       </p>
@@ -344,6 +355,7 @@ export const TokenMint = ({
           ...(icon ? [{ address: 'Icon', amount: formatBytes(icon.file.size) }] : []),
           { address: 'Network fee', amount: `${money(cost.networkSats, exchangeRate)}` },
           ...(cost.feeSats > 0 ? [{ address: 'Mint fee (1%)', amount: `${money(cost.feeSats, exchangeRate)}` }] : []),
+          ...(cost.bindingSats ? [{ address: BINDING_FEE_LABEL, amount: money(cost.bindingSats, exchangeRate) }] : []),
         ]}
         total={moneyWithSats(cost.totalSats, exchangeRate)}
         isProcessing={!!busy}

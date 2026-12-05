@@ -160,6 +160,7 @@ import {
 import { normalizeOriginator, parsePrivateKey, type StoragePaymentHook } from '@1sat/wallet';
 import { assertNotPaused, guardSpending } from './mobile/config/killSwitch';
 import { trackSpendsInFlight } from './services/spendsInFlight';
+import { guardSignInProtocols, revokeSignInGrants } from './services/signInBinding';
 import {
   syncMessages,
   sweepDeposit,
@@ -1490,41 +1491,46 @@ export const initWallet = async (
         guardReservedBaskets(
           guardReservedLabels(
             guardReservedProtocols(
-              // A message naming another site (a login challenge fetched from good.com) is never signed for evil.com
-              // (services/crossSiteSignGuard.ts, payment-safety audit 24 Oct 2026 B1).
-              guardCrossSiteSigning(
-                // A sign-in token other services accept (counterparty 'anyone' under a sign-in protocol, or a time as
-                // keyID) asks every time and the answer covers that one signature (services/sharedKeySigning.ts,
-                // b-Aware 13 Nov 2026). Inside the refusal guards, so a refused call never raises a sheet.
-                guardSharedKeySigning(
-                  preserveOriginalErrors(
-                    withLocalSpendLedger(
-                      // Envelopes by default: a site's payment goes through without a sheet only when it fits that site's
-                      // envelope; stored allowances grant nothing (services/envelopes.ts, owner 24 Oct 2026). With
-                      // ALLOWANCES_ENABLED, the old monthly allowance with its per-payment cap and payee allowlist
-                      // (services/allowanceGuard.ts, payment-safety audit 24 Oct 2026 B2).
-                      ALLOWANCES_ENABLED
-                        ? guardAllowance(sitePermissions, {
-                            store: permissionStore,
-                            adminOriginator: ADMIN_ORIGINATOR,
-                            normalize: normalizeOriginator,
-                          })
-                        : ENVELOPES_ENABLED
-                          ? guardEnvelopes(sitePermissions, {
-                              envelopes,
+              // A sign-in signature is bound to the caller's origin; the SSO hub's protocol is for id.bwalletx.com only
+              // and its grants are never stored (services/signInBinding.ts, security review 2 Nov 2026).
+              guardSignInProtocols(
+                // A message naming another site (a login challenge fetched from good.com) is never signed for evil.com
+                // (services/crossSiteSignGuard.ts, payment-safety audit 24 Oct 2026 B1).
+                guardCrossSiteSigning(
+                  // A sign-in token other services accept (counterparty 'anyone' under a sign-in protocol, or a time as
+                  // keyID) asks every time and the answer covers that one signature (services/sharedKeySigning.ts,
+                  // b-Aware 13 Nov 2026). Inside the refusal guards, so a refused call never raises a sheet.
+                  guardSharedKeySigning(
+                    preserveOriginalErrors(
+                      withLocalSpendLedger(
+                        // Envelopes by default: a site's payment goes through without a sheet only when it fits that site's
+                        // envelope; stored allowances grant nothing (services/envelopes.ts, owner 24 Oct 2026). With
+                        // ALLOWANCES_ENABLED, the old monthly allowance with its per-payment cap and payee allowlist
+                        // (services/allowanceGuard.ts, payment-safety audit 24 Oct 2026 B2).
+                        ALLOWANCES_ENABLED
+                          ? guardAllowance(sitePermissions, {
+                              store: permissionStore,
                               adminOriginator: ADMIN_ORIGINATOR,
                               normalize: normalizeOriginator,
                             })
-                          : // Store builds have no envelopes (storeBuild.ts ENVELOPES_ENABLED): every payment shows its sheet,
-                            // whatever old monthly grant is stored (services/everySpendAsks.ts, owner 25 Oct 2026).
-                            guardEverySpendAsks(sitePermissions, {
-                              adminOriginator: ADMIN_ORIGINATOR,
-                              normalize: normalizeOriginator,
-                            }),
-                      spendLedger,
+                          : ENVELOPES_ENABLED
+                            ? guardEnvelopes(sitePermissions, {
+                                envelopes,
+                                adminOriginator: ADMIN_ORIGINATOR,
+                                normalize: normalizeOriginator,
+                              })
+                            : // Store builds have no envelopes (storeBuild.ts ENVELOPES_ENABLED): every payment shows its sheet,
+                              // whatever old monthly grant is stored (services/everySpendAsks.ts, owner 25 Oct 2026).
+                              guardEverySpendAsks(sitePermissions, {
+                                adminOriginator: ADMIN_ORIGINATOR,
+                                normalize: normalizeOriginator,
+                              }),
+                        spendLedger,
+                      ),
                     ),
+                    { adminOriginator: ADMIN_ORIGINATOR },
                   ),
-                  { adminOriginator: ADMIN_ORIGINATOR },
+                  ADMIN_ORIGINATOR,
                 ),
                 ADMIN_ORIGINATOR,
               ),
@@ -1578,6 +1584,10 @@ export const initWallet = async (
   await revokeReservedProtocolGrants(permissionStore, ADMIN_ORIGINATOR)
     .then((n) => n && console.warn(`[initWallet] revoked ${n} app grant(s) for wallet-internal protocols`))
     .catch((e: unknown) => console.warn('[initWallet] reserved-protocol grant cleanup failed:', e));
+  // Upgrade migration (security review 2 Nov 2026): stored sign-on hub grants are removed; the hub always asks.
+  await revokeSignInGrants(permissionStore, ADMIN_ORIGINATOR)
+    .then((n) => n && console.warn(`[initWallet] revoked ${n} stored sign-on hub grant(s): the hub always asks`))
+    .catch((e: unknown) => console.warn('[initWallet] sign-in grant cleanup failed:', e));
   // Upgrade migration (owner 25 Oct 2026): old stored monthly spending grants are removed, so no build can pay a site
   // without a sheet even if a guard were bypassed. Allowances (ALLOWANCES_ENABLED, off in every build) keep theirs.
   if (!ALLOWANCES_ENABLED)

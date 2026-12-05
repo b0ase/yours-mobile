@@ -23,7 +23,9 @@ import {
   isSignInShapedName,
   SIGN_IN_NAME,
 } from './sharedKeySigning';
+import { isAlwaysAskSignIn } from './signInBinding';
 import { APP_NAME } from '../mobile/storeBuild';
+import { BALANCE_READ_DETAIL, BALANCE_READ_LINE } from './balanceSummary';
 import { approvalKindForSheet } from './approvalKind';
 
 export { BLOCK_SITE_BASKET };
@@ -66,6 +68,11 @@ export interface BundleRequest {
   addedLive?: boolean;
   /** The wallet's own "Reconnect to <site>?" line after a disconnect (services/reconnectGate.ts). */
   reconnect?: boolean;
+  /**
+   * The wallet's own "See your balance (read-only)" line (services/balanceSummary.ts). Answered by the wallet, never
+   * sent to the permissions manager; Allow stores that site's balance grant.
+   */
+  balanceRead?: boolean;
   /**
    * The wallet's own "use your wallet inside <top>?" line for a site framed by another (services/frameAccess.ts):
    * the top-level host. Never a grant, never "Don't ask again".
@@ -461,6 +468,11 @@ export interface SheetLine {
   privateLabel?: string;
   /** Part of a first post (identity basket or post signature): what the POST card's face describes. */
   post?: boolean;
+  /**
+   * The sign-on hub's sign-in (services/signInBinding.ts): its text was already checked to be the hub's own
+   * challenge, so the line (and a SIGN IN card's title) reads "Sign in to <host>".
+   */
+  boundSignIn?: boolean;
   /** An action label (actionLabelOf): the site sees or labels payments in your history; no key is used. */
   historyLabel?: string;
 }
@@ -488,6 +500,9 @@ export interface SheetModel {
 }
 
 const protoName = (r: BundleRequest) => String(r.protocolID?.[1] ?? 'unknown');
+/** The host an originator names ("https://id.bwalletx.com" or "id.bwalletx.com" → "id.bwalletx.com"). Display only. */
+export const originHost = (originator: string): string =>
+  originator.replace(/^[a-z][a-z\d+.-]*:\/\//i, '').split(/[/?#]/)[0];
 const protoLevel = (r: BundleRequest) => Number(r.protocolID?.[0] ?? 0);
 
 /** True when a request should never be pre-ticked (plan §3c). */
@@ -592,6 +607,14 @@ const maySign = (r: BundleRequest) => {
   const op = keyOperation(r);
   return op === 'sign' || op === 'other';
 };
+
+/**
+ * The sign-on hub's own sign-in signature (signInBinding.ts isAlwaysAskSignIn: the hub protocol, or the hub asking
+ * under the shared one): it reads "Sign in to <host>". Only a signature: reading a key, encrypting or revealing linkage
+ * keeps its own words, and so does every other site's [2, 'bwallet sign in'] line ("Prove it's you").
+ */
+const isHubSignInSignature = (r: BundleRequest) =>
+  r.type === 'protocol' && isAlwaysAskSignIn(r.protocolID, r.originator) && forAnyone(r) && maySign(r);
 
 /**
  * True for a line that really is a sign-in: nothing kept, nothing shared, only "this is you". A signature with
@@ -736,6 +759,7 @@ const sharedLineText = (r: BundleRequest): string => {
 const lineText = (r: BundleRequest): string => {
   switch (r.type) {
     case 'protocol': {
+      if (r.balanceRead) return BALANCE_READ_LINE;
       if (isIdentityKeyRequest(r)) return 'See your public identity (the key that names you)';
       const label = actionLabelOf(r);
       if (label) return labelLineText(label);
@@ -789,6 +813,7 @@ const lineDetail = (r: BundleRequest): string => {
   const parts: string[] = [];
   switch (r.type) {
     case 'protocol':
+      if (r.balanceRead) return BALANCE_READ_DETAIL;
       parts.push(`protocol "${protoName(r)}" level ${protoLevel(r)}`);
       if (r.counterparty) parts.push(`counterparty ${r.counterparty}`);
       break;
@@ -889,11 +914,18 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     const sealAlone = !!r.seal && isSealRequestId(r.requestID) && !r.addedLive && bundle.items.length === 1;
     // An action label is never pre-ticked (review of #558, M1): its grant reads every payment with that label, from
     // any app; the user ticks it knowingly. A payment beside it still pays (its own labels ride on the payment).
-    const checked = once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r));
+    // The balance line is never pre-ticked (privacy decision, 4 Dec 2026): how much someone holds is shared only
+    // when they tick it. It is drawn only for a site that asked (getBalanceSummary makes the line, nothing else does).
+    const checked =
+      !r.balanceRead && (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
+    // The hub's sign-in reads "Sign in to <host>" (signInBinding.ts).
+    const boundSignIn = isHubSignInSignature(r);
+    const text = boundSignIn ? `Sign in to ${originHost(bundle.originator)}` : lineText(r);
     lines.push({
       requestID: r.requestID,
       ...(once ? { once: true } : {}),
-      text: r.addedLive ? `New: ${lineText(r)}` : lineText(r),
+      text: r.addedLive ? `New: ${text}` : text,
+      ...(boundSignIn ? { boundSignIn: true } : {}),
       ...(r.addedLive ? { isNew: true } : {}),
       detail: lineDetail(r),
       risky,

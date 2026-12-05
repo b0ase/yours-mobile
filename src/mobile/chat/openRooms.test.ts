@@ -37,6 +37,24 @@ describe('open rooms', () => {
     expect(parsePublicRooms(null)).toEqual([]);
   });
 
+  test('a listed token-gated room carries its symbol (it lists under Holders)', () => {
+    const [gated, plain] = parsePublicRooms({
+      rooms: [
+        {
+          ticker: 'ASSAULT',
+          name: 'ASSAULT',
+          token_gate: { key: 'bsv21:abc_0', symbol: '$terrornode', dec: 0, min: '1' },
+        },
+        { ticker: 'CATS', name: 'Cats', token_gate: null },
+      ],
+    });
+    expect(gated.gateSymbol).toBe('terrornode');
+    expect('gateSymbol' in plain).toBe(false);
+    expect(parsePublicRooms({ rooms: [{ ticker: 'X', token_gate: { key: 'bsv21:x_0' } }] })[0].gateSymbol).toBe(
+      'TOKEN',
+    );
+  });
+
   test('browse list hides joined rooms, searches, puts official first', () => {
     const list = parsePublicRooms({
       rooms: [

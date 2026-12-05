@@ -1,3 +1,4 @@
+import { NotInRegion } from '../region/RegionGate';
 import { TipButton } from '../tip/TipButton';
 import { showPublicBHint, toPrivateB, PUBLIC_B_HINT, PRIVATE_B_ACTION } from '../chat/askBHint';
 import { mergeChatRooms } from './tabBadges';
@@ -171,6 +172,15 @@ import {
 import { LiveBanner } from '../spaces/LiveBanner';
 import { LoungeCard } from '../chat/LoungeCard';
 import { HELP_DESK_NAME, isLounge, LOUNGE_TICKER } from '../chat/loungeInfo';
+import {
+  classifyRoom,
+  holdersLabel,
+  holdersTitle,
+  inFilter,
+  plainRoomName,
+  type ListFilter,
+  type RoomClassInfo,
+} from '../chat/roomClass';
 import { setHelpDeskUnpinned, useHelpDeskPinned } from '../chat/helpDeskPin';
 import { roomSpaceOpen } from '../spaces/model';
 import { RoomFilterChips, SpacesRoomList } from '../spaces/SpacesFilter';
@@ -306,6 +316,7 @@ import { celebrateSend } from '../../components/sent/sent';
 import { ErrorActions } from '../errors/ErrorActions';
 import { LIST_TYPES, THREAD_TYPES, useLive, useLiveHealth, useLiveTyping } from '../chat/live';
 import { useRoomFeed } from '../chat/roomFeed';
+import { useMarketAllowed } from '../region/useRegion';
 
 /**
  * Chat › Chatrooms: open rooms (no token, every build) + token rooms (docs/TOKEN-ROOMS.md); 1:1 DMs + contacts live in the DMs
@@ -1094,7 +1105,7 @@ const Conversation = ({
           actions={null}
         />
       )}
-      {BUREAU_ENABLED && !peer && <PendingDocBanner room={room} inChat={(id) => roomDocs.byId.has(id)} />}
+      {BUREAU_ENABLED && !peer && <PendingDocBanner room={room} me={me} inChat={(id) => roomDocs.byId.has(id)} />}
       {!BUREAU_ENABLED && !peer && <StoreSignNotice room={room} />}
       <div
         ref={scroller}
@@ -1793,7 +1804,8 @@ const LockedRoom = ({
   gate: TokenGate;
   heldRaw: string | null;
   members: number | null;
-  onBuy: () => void;
+  /** Null when the Exchange is off for this visitor (store build or the UK gate). */
+  onBuy: (() => void) | null;
   onClose: () => void;
 }) => (
   <Sheet title={gate.key.startsWith('coll:') ? gate.symbol : `$${gate.symbol} room`} onClose={onClose}>
@@ -1811,7 +1823,7 @@ const LockedRoom = ({
           ? `You hold ${amountLabel(heldRaw, gate)}.`
           : 'Holding the token is your membership.'}
       </p>
-      {MARKET_ENABLED && ROOMS && (
+      {MARKET_ENABLED && ROOMS && onBuy && (
         <button
           onClick={onBuy}
           className="mt-2 w-full rounded-2xl py-3 font-bold flex items-center justify-center gap-2"
@@ -2444,14 +2456,36 @@ const BountiesSheet = ({
   );
 };
 
-/** "$BOASE ✓" for a verified personal token, else the room name / "$SYM". */
+/**
+ * A token-holder room's title (owner, 2 Dec 2026): "$SYM holders", with "✓" for a verified personal token; a room
+ * with a name of its own keeps it (chat/roomClass.ts holdersTitle). Never just "$SYM": the room is for the holders.
+ */
 const entryTitle = (entry: TokenRoomEntry | null, room: ChatRoom | null): string | null => {
   if (room && isLounge(room.ticker)) return HELP_DESK_NAME;
   if (!entry) return room?.name || null;
-  if (entry.key.startsWith('coll:')) return room?.name || entry.gate.symbol;
+  if (entry.key.startsWith('coll:')) return holdersTitle(room?.name, entry.gate.symbol);
   const label = tickerLabel(entry.gate.symbol, entry.holding.id, knownPersonal());
-  return label.endsWith('✓') ? label : room?.name || label;
+  return label.endsWith('✓') ? `${holdersLabel(entry.gate.symbol)} ✓` : holdersTitle(room?.name, entry.gate.symbol);
 };
+
+/** A listed room's class, as a token row (an entry from the wallet's holdings) or as a room row. */
+const tokenEntryClass = (e: TokenRoomEntry): RoomClassInfo =>
+  classifyRoom({
+    name: e.room?.name ?? null,
+    list_kind: e.room?.list_kind ?? null,
+    party_count: e.room?.party_count,
+    metadata: { tokenGate: { key: e.key, symbol: e.gate.symbol } },
+  });
+
+/** The subtle "Public" mark on a room anyone can find and join (owner, 2 Dec 2026). */
+const PublicMark = () => (
+  <span
+    className="shrink-0 rounded px-1 py-[1px] text-[9px] font-semibold uppercase tracking-wide"
+    style={{ color: MUTED, border: `1px solid ${LINE}` }}
+  >
+    Public
+  </span>
+);
 
 // ───────────────────────────── Token rooms list ─────────────────────────────
 
@@ -2477,7 +2511,15 @@ const OpenRoomRow = ({
 }) => {
   const info = openInfo(room);
   const unread = room.unread ?? 0;
-  const title = isLounge(room.ticker) ? HELP_DESK_NAME : room.name || `$${room.ticker}`;
+  // Public rooms vs holders rooms (chat/roomClass.ts). A store build has no holders rooms, so it keeps the room name.
+  const cls = classifyRoom(room);
+  const holders = TOKEN_ROOMS_ENABLED && cls.kind === 'holders';
+  const holdersName = holders ? holdersLabel(cls.symbol ?? room.ticker) : '';
+  const title = isLounge(room.ticker)
+    ? HELP_DESK_NAME
+    : holders
+      ? holdersTitle(room.name, cls.symbol ?? room.ticker)
+      : plainRoomName(room.name, room.ticker);
   const key = roomKeyOf(room.ticker);
   const muted = isMuted(commands.prefs, key);
   // A connected game's room shows the game's logo when it has no picture of its own (chat/roomLook.ts).
@@ -2500,7 +2542,11 @@ const OpenRoomRow = ({
               <span className={`flex-1 flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
                 <span className={ELLIPSIS}>{title}</span>
                 {info?.official && <ShieldCheck size={14} color={GOLD} className="shrink-0" />}
-                {info?.visibility === 'invite' && <Lock size={12} color={MUTED} className="shrink-0" />}
+                {holders && <Coins size={12} color={GOLD} className="shrink-0" aria-label="Holders room" />}
+                {cls.kind === 'room' && cls.visibility === 'private' && (
+                  <Lock size={12} color={MUTED} className="shrink-0" aria-label="Private" />
+                )}
+                {cls.kind === 'room' && cls.visibility === 'public' && !isLounge(room.ticker) && <PublicMark />}
                 <MutedMark muted={muted} />
               </span>
               <span className="text-[11px] shrink-0" style={{ color: unread && !muted ? GOLD : MUTED }}>
@@ -2508,6 +2554,15 @@ const OpenRoomRow = ({
               </span>
             </div>
             <div className="flex items-center gap-2 mt-[2px] min-h-5">
+              {/* A holders room with a name of its own says whose room it is. */}
+              {holders && title !== holdersName && (
+                <span
+                  className="shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[10px] font-bold"
+                  style={{ background: '#2a2208', color: GOLD, border: '1px solid #3a2f0c' }}
+                >
+                  <Coins size={10} /> {holdersName}
+                </span>
+              )}
               <span className={`flex-1 text-[13px] ${ELLIPSIS}`} style={{ color: MUTED }}>
                 {info?.closed ? 'Closed' : previewText(room, me)}
               </span>
@@ -2576,6 +2631,8 @@ const SetupRoomRow = ({ token, onDone }: { token: OwnToken; onDone: () => void }
  */
 const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   const myName = useChatDisplayName();
+  // UK gate (region/region.ts): no Buy / Sell / Exchange links for a restricted visitor.
+  const market = useMarketAllowed();
   const { apiContext } = useServiceContext();
   const { handleSelect } = useBottomMenu();
   const online = useOnline();
@@ -2981,15 +3038,29 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       },
     );
   }, [myOpen, tokenMine, prefs, helpDeskPinned]);
-  // Rooms hides bApp rooms; bApps shows only them. The store build has no chips, so nothing is filtered there.
+  // bApp rooms show only under bApps. The store build has no chips, so nothing is filtered there.
   const bappsView = BSPACES_ENABLED && roomFilter === 'bapps';
   const keepTicker = (t: string | null | undefined) => !BSPACES_ENABLED || isBappRoom(t) === bappsView;
+  // All · Rooms · Holders · Companies (owner, 2 Dec 2026): public / private rooms apart from token-holder rooms.
+  // Which room is which is decided in one place, chat/roomClass.ts. Null = no split (store build, Spaces, bApps).
+  const listFilter: ListFilter | null =
+    BSPACES_ENABLED && ROOMS && roomFilter !== 'spaces' && roomFilter !== 'bapps' ? roomFilter : null;
+  const showsList = (f: ListFilter) => !listFilter || listFilter === 'all' || listFilter === f;
+  const classOfYour = (y: (typeof arranged.main)[number]) =>
+    y.kind === 'open' ? classifyRoom(y.room) : tokenEntryClass(y.item.e);
   const keepYour = (y: (typeof arranged.main)[number]) =>
-    keepTicker(y.kind === 'open' ? y.room.ticker : (y.item.e.room?.ticker ?? y.item.e.gate.symbol));
+    keepTicker(y.kind === 'open' ? y.room.ticker : (y.item.e.room?.ticker ?? y.item.e.gate.symbol)) &&
+    (!listFilter || inFilter(classOfYour(y), listFilter));
   const yours = arranged.main.filter(keepYour);
   const archivedShown = arranged.archived.filter(keepYour);
-  const browseShown = browse.filter((r) => keepTicker(r.ticker));
+  // Listed rooms to join: plain ones under Rooms; token-gated ones under Holders (once split).
+  const browseShown = browse.filter((r) => keepTicker(r.ticker) && (!listFilter || !r.gateSymbol));
+  const browseHolders = listFilter ? browse.filter((r) => keepTicker(r.ticker) && !!r.gateSymbol) : [];
   const tokenOtherShown = tokenOther.filter(({ e }) => keepTicker(e.room?.ticker ?? e.gate.symbol));
+  const showPublic = !bappsView && showsList('rooms');
+  const showHolders = TOKEN_ROOMS_ENABLED && ROOMS && !bappsView && showsList('holders');
+  // Companies is a chip only for someone who belongs to a registered company's room.
+  const hasCompanies = useMemo(() => (rooms ?? []).some((r) => classifyRoom(r).kind === 'company'), [rooms]);
   // A new message brings an archived (not muted) or deleted chat back: record that.
   useEffect(() => {
     if (arranged.unarchive.length || arranged.unhide.length) updatePrefs((p) => settle(p, arranged));
@@ -3152,7 +3223,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   const buy = (key: string) => {
     const ref = parseTokenKey(key);
     setLocked(null);
-    if (!ref || !MARKET_ENABLED) return;
+    if (!ref || !MARKET_ENABLED || !market) return;
     requestMarketToken(ref);
     handleSelect(asMenuItem('market'));
   };
@@ -3411,6 +3482,39 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     );
   };
 
+  /**
+   * Rooms I'm in but lack the token for: never opened, shown as a locked card with the terms. Under Public rooms in
+   * a store build (unsplit, as before); under Holders once split, titled "$X holders".
+   */
+  const lockedOpenList = lockedOpen.length > 0 && (
+    <ul className="w-full">
+      {lockedOpen.map((r) => {
+        const g = roomTokenGate(r.metadata);
+        const name = listFilter && g ? holdersTitle(r.name, g.symbol) : r.name || `$${r.ticker}`;
+        return (
+          <li key={`locked:${r.ticker}`}>
+            <button
+              onClick={() => openOpenRoom(r)}
+              className="w-full flex items-center gap-3 px-4 py-[10px] text-left active:bg-[#111]"
+              data-locked-room={r.ticker}
+            >
+              <Avatar title={name} src={roomIcon(r)} />
+              <div className="flex-1 min-w-0">
+                <div className={`flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
+                  <span className={ELLIPSIS}>{name}</span>
+                  <Lock size={12} color={MUTED} className="shrink-0" />
+                </div>
+                <div className={`text-[12px] ${ELLIPSIS}`} style={{ color: MUTED }}>
+                  {g ? lockedLine(g, !!roomOwnerOrigin(r.metadata)) : ''}
+                </div>
+              </div>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+
   return (
     <div
       className="bw-chatlist flex w-full flex-col items-center overflow-x-hidden overflow-y-auto pb-36"
@@ -3536,7 +3640,9 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
             )}
           </>
         )}
-        {BSPACES_ENABLED && ROOMS && handle && rooms && <RoomFilterChips value={roomFilter} onChange={setRoomFilter} />}
+        {BSPACES_ENABLED && ROOMS && handle && rooms && (
+          <RoomFilterChips value={roomFilter} onChange={setRoomFilter} companies={hasCompanies} />
+        )}
         {BSPACES_ENABLED && ROOMS && handle && rooms && roomFilter === 'spaces' && (
           <SpacesRoomList
             client={client}
@@ -3555,12 +3661,24 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
 
         {handle && rooms && (!BSPACES_ENABLED || roomFilter !== 'spaces') && (
           <>
-            <ListLabel>{bappsView ? 'Your bApp rooms' : 'Your rooms'}</ListLabel>
+            <ListLabel>
+              {bappsView
+                ? 'Your bApp rooms'
+                : listFilter === 'holders'
+                  ? 'Your holders rooms'
+                  : listFilter === 'companies'
+                    ? 'Your companies'
+                    : 'Your rooms'}
+            </ListLabel>
             {yours.length === 0 && archivedShown.length === 0 && (
               <p className="px-4 pb-2 text-xs" style={{ color: MUTED }}>
                 {bappsView
                   ? 'No bApp rooms yet. Every bApp’s room is below.'
-                  : 'You haven’t joined any rooms yet. Pick a public room below or start your own.'}
+                  : listFilter === 'holders'
+                    ? 'You’re not in a holders room yet. Hold a token to join its holders room.'
+                    : listFilter === 'companies'
+                      ? 'You’re not in a company’s room yet.'
+                      : 'You haven’t joined any rooms yet. Pick a public room below or start your own.'}
               </p>
             )}
             <ul className="w-full">
@@ -3568,6 +3686,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
               {INDEXING_ENABLED &&
                 ROOMS &&
                 !bappsView &&
+                showsList('holders') &&
                 ownTokens(identityAddress).map((t) => (
                   <SetupRoomRow
                     key={t.tokenId}
@@ -3608,51 +3727,23 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
                 />
               </>
             )}
-            {!bappsView && <ListLabel>Public rooms</ListLabel>}
-            {!bappsView && browseShown.length === 0 && lockedOpen.length === 0 && (
+            {showPublic && <ListLabel>Public rooms</ListLabel>}
+            {showPublic && browseShown.length === 0 && (listFilter || lockedOpen.length === 0) && (
               <p className="px-4 pb-2 text-xs" style={{ color: MUTED }}>
-                {query
-                  ? 'No public rooms match.'
-                  : bappsView
-                    ? 'You’re in every bApp room open to the public.'
-                    : 'No other public rooms right now. Start one.'}
+                {query ? 'No public rooms match.' : 'No other public rooms right now. Start one.'}
               </p>
             )}
-            {!bappsView && lockedOpen.length > 0 && (
-              <ul className="w-full">
-                {lockedOpen.map((r) => {
-                  const g = roomTokenGate(r.metadata);
-                  return (
-                    <li key={`locked:${r.ticker}`}>
-                      <button
-                        onClick={() => openOpenRoom(r)}
-                        className="w-full flex items-center gap-3 px-4 py-[10px] text-left active:bg-[#111]"
-                        data-locked-room={r.ticker}
-                      >
-                        <Avatar title={r.name || `$${r.ticker}`} src={roomIcon(r)} />
-                        <div className="flex-1 min-w-0">
-                          <div className={`flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
-                            <span className={ELLIPSIS}>{r.name || `$${r.ticker}`}</span>
-                            <Lock size={12} color={MUTED} className="shrink-0" />
-                          </div>
-                          <div className={`text-[12px] ${ELLIPSIS}`} style={{ color: MUTED }}>
-                            {g ? lockedLine(g, !!roomOwnerOrigin(r.metadata)) : ''}
-                          </div>
-                        </div>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+            {/* Split (bWalletX): a room I lack the token for is a holders room, listed under Holders below. */}
+            {showPublic && !listFilter && lockedOpenList}
             <ul className="w-full">
-              {(bappsView ? [] : browseShown).map((r) => (
+              {(showPublic ? browseShown : []).map((r) => (
                 <li key={r.ticker} className="flex items-center gap-3 px-4 py-[10px]">
                   <Avatar title={r.name} />
                   <div className="flex-1 min-w-0">
                     <div className={`flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
-                      <span className={ELLIPSIS}>{r.name}</span>
+                      <span className={ELLIPSIS}>{listFilter ? plainRoomName(r.name, r.ticker) : r.name}</span>
                       {r.official && <ShieldCheck size={14} color={GOLD} className="shrink-0" />}
+                      {listFilter && !isLounge(r.ticker) && <PublicMark />}
                     </div>
                     <div className={`text-[12px] ${ELLIPSIS}`} style={{ color: MUTED }}>
                       {r.memberCount} member{r.memberCount === 1 ? '' : 's'}
@@ -3671,31 +3762,63 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
               ))}
             </ul>
 
-            {/* Token rooms: full build only. The store build hides the section entirely (storeBuild.ts). */}
-            {TOKEN_ROOMS_ENABLED && ROOMS && !bappsView && (
+            {/* Holders rooms: full build only. The store build hides the section entirely (storeBuild.ts). */}
+            {showHolders && (
               <>
-                <ListLabel>Token rooms</ListLabel>
-                {entries === null && <SkeletonRows count={3} label="Loading token rooms" />}
-                {entries && entries.length === 0 && (
-                  <div className="px-8 pt-4 pb-6 text-center">
-                    <p className="text-sm text-white font-semibold">No token rooms yet</p>
-                    <p className="text-xs mt-1" style={{ color: MUTED }}>
-                      Buy a token in Market to join its chatroom.
-                    </p>
-                    {MARKET_ENABLED && (
+                <ListLabel>Holders rooms to join</ListLabel>
+                {listFilter && lockedOpenList}
+                <ul className="w-full">
+                  {browseHolders.map((r) => (
+                    <li key={r.ticker} className="flex items-center gap-3 px-4 py-[10px]">
+                      <Avatar title={r.name} />
+                      <div className="flex-1 min-w-0">
+                        <div className={`flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
+                          <span className={ELLIPSIS}>{holdersTitle(r.name, r.gateSymbol ?? r.ticker)}</span>
+                          <Coins size={12} color={GOLD} className="shrink-0" aria-label="Holders room" />
+                        </div>
+                        <div className={`text-[12px] ${ELLIPSIS}`} style={{ color: MUTED }}>
+                          {holdersLabel(r.gateSymbol ?? r.ticker)} · {r.memberCount} member
+                          {r.memberCount === 1 ? '' : 's'}
+                        </div>
+                      </div>
                       <button
-                        onClick={() => handleSelect(asMenuItem('market'))}
-                        className="mt-4 rounded-2xl px-5 py-2 text-sm font-bold inline-flex items-center gap-2"
+                        onClick={() => void joinPublic(r)}
+                        disabled={!!opening}
+                        className="rounded-xl px-3 py-1 text-xs font-bold disabled:opacity-50"
                         style={{ background: GOLD, color: '#1a1300' }}
                       >
-                        <ShoppingCart size={15} /> {marketLabel()}
+                        {opening === r.ticker ? '…' : 'Join'}
                       </button>
-                    )}
-                  </div>
-                )}
-                {entries && entries.length > 0 && tokenOtherShown.length === 0 && (
+                    </li>
+                  ))}
+                </ul>
+                {entries === null && <SkeletonRows count={3} label="Loading holders rooms" />}
+                {entries &&
+                  entries.length === 0 &&
+                  browseHolders.length === 0 &&
+                  (!listFilter || lockedOpen.length === 0) && (
+                    <div className="px-8 pt-4 pb-6 text-center">
+                      <p className="text-sm text-white font-semibold">No holders rooms yet</p>
+                      <p className="text-xs mt-1" style={{ color: MUTED }}>
+                        {market
+                          ? `Buy a token in ${marketLabel()} to join its holders room.`
+                          : 'Rooms you hold appear here.'}
+                      </p>
+                      <NotInRegion className="mt-3" />
+                      {MARKET_ENABLED && market && (
+                        <button
+                          onClick={() => handleSelect(asMenuItem('market'))}
+                          className="mt-4 rounded-2xl px-5 py-2 text-sm font-bold inline-flex items-center gap-2"
+                          style={{ background: GOLD, color: '#1a1300' }}
+                        >
+                          <ShoppingCart size={15} /> {marketLabel()}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                {entries && entries.length > 0 && tokenOtherShown.length === 0 && browseHolders.length === 0 && (
                   <p className="px-4 pb-2 text-xs" style={{ color: MUTED }}>
-                    You’re in every token room you hold. They’re under Your rooms.
+                    You’re in the holders room of every token you hold. They’re under Your rooms.
                   </p>
                 )}
                 <ul className="w-full">{tokenOtherShown.map(renderTokenRow)}</ul>
@@ -3710,7 +3833,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           gate={locked.gate}
           heldRaw={locked.heldRaw}
           members={locked.members}
-          onBuy={() => buy(locked.gate.key)}
+          onBuy={market ? () => buy(locked.gate.key) : null}
           onClose={() => setLocked(null)}
         />
       )}
@@ -3726,7 +3849,9 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           onInvite={open.entry && open.entry.key.startsWith('bsv21:') ? () => setInviting(true) : null}
           onXInvites={xManage && xManage === open.room.ticker ? () => setXInvites(true) : null}
           onBans={!openTicker && open.entry ? () => setRoomSettings(true) : null}
-          onMarket={MARKET_ENABLED && open.entry?.key.startsWith('bsv21:') ? () => buy(open.entry!.key) : null}
+          onMarket={
+            MARKET_ENABLED && market && open.entry?.key.startsWith('bsv21:') ? () => buy(open.entry!.key) : null
+          }
           onBounties={openTicker ? null : () => setShowBounties(true)}
           openRoom={
             openTicker
@@ -3810,7 +3935,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           ticker={open.room.ticker}
           entry={open.entry}
           setup={!roomSettings && roomSetupOffer}
-          onSell={MARKET_ENABLED ? () => sellTickets(open.entry!.key) : null}
+          onSell={MARKET_ENABLED && market ? () => sellTickets(open.entry!.key) : null}
           onBans={() => {
             setRoomSettings(false);
             setRoomSetupOffer(false);

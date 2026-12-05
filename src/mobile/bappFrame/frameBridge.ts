@@ -10,7 +10,9 @@
  * Only origins in the bApps tile list may frame, and only the frame we created may call.
  */
 import { isCWIEventName } from '@1sat/wallet-browser';
+import { BCHAT_ORIGINS } from '../../services/bchatOrigin';
 import { isMintPrivateAction, isMintPrivateCode } from '../../services/mintPrivateAction';
+import { isBalanceSummaryAction } from '../../services/balanceSummary';
 import { USER_DENIED_CODE, USER_DENIED_MESSAGE, isUserDenied } from '../../services/userDenied';
 import { ONE_APPROVAL_SEAL } from '../../services/sealPass';
 import { NATIVE_SEAL_ENABLED } from '../storeBuild';
@@ -94,6 +96,7 @@ export const parseXdmRequest = (data: unknown): XdmRequest | null => {
     !(
       isCWIEventName(d.call) ||
       isMintPrivateAction(d.call) ||
+      isBalanceSummaryAction(d.call) ||
       d.call === LAST_VERIFICATION_CALL ||
       d.call === CONFIRM_USER_CALL ||
       d.call === FRAME_BITSIGN_CAPABILITIES_CALL ||
@@ -210,6 +213,16 @@ export const walletAnnounceMessage = (info: { name: string; icon: string; rdns: 
  * net::ERR_BLOCKED_BY_RESPONSE. Returns up to `max` other https origins under the same parent domain that the page
  * links to, so the probe can check those too.
  */
+/**
+ * The wallet's own app origins. They frame bApps and are never framed themselves (frame-ancestors 'none'), so a link to
+ * one (bChatX's dock "Wallet" button → web.bwalletx.com) is never a hand-off the frame has to survive.
+ */
+const WALLET_APP_ORIGINS: ReadonlySet<string> = new Set([
+  'https://web.bwalletx.com',
+  'https://desktop.bwalletx.com',
+  'https://beta.bwalletx.com',
+]);
+
 export const handoffOrigins = (html: string, pageUrl: string, max = 3): string[] => {
   let page: URL;
   try {
@@ -227,9 +240,19 @@ export const handoffOrigins = (html: string, pageUrl: string, max = 3): string[]
       continue;
     }
     const sibling = u.hostname === parent || u.hostname.endsWith(`.${parent}`);
-    if (!sibling || u.origin === page.origin || out.includes(u.origin)) continue;
+    if (!sibling || u.origin === page.origin || out.includes(u.origin) || WALLET_APP_ORIGINS.has(u.origin)) continue;
     out.push(u.origin);
     if (out.length >= max) break;
   }
   return out;
 };
+
+/**
+ * The sibling origins the frame probe checks before framing `pageUrl` (bappFrame.canFrame). None for bChatX: it is our
+ * own bApp, the probe has already read its frame-ancestors on the origin being framed, and on its fallback origin
+ * (chat.bwalletx.com) every link to the bwalletx.com family looked like a hand-off. Owner's iPhone, 4 Dec 2026 10:39Z:
+ * the dock's web.bwalletx.com link (frame-ancestors 'none') refused the frame, the sign QR opened the native browser
+ * instead, and the seal stopped after compose, as in November.
+ */
+export const framingProbeSiblings = (html: string, pageUrl: string, frameOrigin: string): string[] =>
+  (BCHAT_ORIGINS as readonly string[]).includes(frameOrigin) ? [] : handoffOrigins(html, pageUrl);

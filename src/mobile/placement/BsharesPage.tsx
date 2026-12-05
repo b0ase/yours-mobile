@@ -10,7 +10,8 @@ import { Lock, ShieldCheck } from 'lucide-react';
 import { TopNav } from '../../components/TopNav';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
-import { issueShareToken, payTreasury, shareLockKey } from './actions';
+import { issueShareToken, shareLockKey } from './actions';
+import { payAndClaim } from './payClaim';
 import { OVERPAYMENT_TERM, allotmentMinute, excessRefundDue, type ExcessChoice } from './minute';
 import {
   STATUS_LABEL,
@@ -159,8 +160,16 @@ const OfferCard = ({
     setBusy(true);
     try {
       if (step === 'Accept') await api.accept(offer.id, await shareLockKey(apiContext, offer.id));
-      else if (step === 'Pay') await api.paid(offer.id, await payTreasury(apiContext, me.company, offer), excessChoice);
-      else if (step === 'Approve allotment') {
+      else if (step === 'Pay') {
+        await payAndClaim({
+          ctx: apiContext,
+          api,
+          company: me.company,
+          offer,
+          excessChoice,
+          store: window.localStorage,
+        });
+      } else if (step === 'Approve allotment') {
         const no = Number(minuteNo);
         if (!Number.isInteger(no) || no < 1) throw new Error('Enter the next board minute number');
         await api.approve(offer.id, await shareLockKey(apiContext, offer.id), no);

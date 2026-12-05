@@ -1,6 +1,8 @@
 /**
- * The Chat tab's room filters: Rooms | Spaces | bApps. Spaces lists the token rooms you're in that have a space
- * on, live first with a LIVE badge; tapping one opens the room, where the Live now banner joins it.
+ * The Chat tab's room filters: All | Rooms | Holders | Companies | Spaces | bApps (roomFilterPref.ts says what each
+ * holds; chat/roomClass.ts decides which room goes where). Companies shows only for someone in one. Spaces lists the
+ * token rooms you're in that have a space on, live first with a LIVE badge; tapping one opens the room, where the
+ * Live now banner joins it.
  * bWalletX only: ChatPage mounts this behind BSPACES_ENABLED, so the store bundle drops it.
  */
 import { Radio } from 'lucide-react';
@@ -18,16 +20,28 @@ const PANEL = '#121316';
 const CLIP = 'overflow-hidden text-ellipsis whitespace-nowrap';
 
 const CHIPS: [RoomFilter, string][] = [
+  ['all', 'All'],
   ['rooms', 'Rooms'],
+  ['holders', 'Holders'],
+  ['companies', 'Companies'],
   ['spaces', 'Spaces'],
   ['bapps', 'bApps'],
 ];
 
 /** Chips wrap onto more lines if more are added: no sideways scrolling, nothing hidden. */
-export const RoomFilterChips = ({ value, onChange }: { value: RoomFilter; onChange: (f: RoomFilter) => void }) => (
+export const RoomFilterChips = ({
+  value,
+  onChange,
+  companies = false,
+}: {
+  value: RoomFilter;
+  onChange: (f: RoomFilter) => void;
+  /** Show Companies (the person belongs to a registered company's room, or it is the chip picked). */
+  companies?: boolean;
+}) => (
   <div className="w-full max-w-full px-4 pt-3 pb-2">
     <div className="flex flex-wrap gap-2" role="tablist">
-      {CHIPS.map(([k, label]) => (
+      {CHIPS.filter(([k]) => k !== 'companies' || companies || value === 'companies').map(([k, label]) => (
         <button
           key={k}
           role="tab"

@@ -16,8 +16,14 @@ export interface TokenBalance {
   tokenId: string;
   symbol?: string;
   decimals: number;
+  /** Sum of `amounts`: what a sweep of `outputs` moves. */
   totalAmount: bigint;
+  /** Outputs whose amount was read: the only ones a sweep spends. */
   outputs: IndexedOutput[];
+  /** Each output's own amount, by outpoint as the indexer wrote it. A sweep passes these per input, never the total. */
+  amounts: Map<string, bigint>;
+  /** BSV-21 outputs whose amount could not be read. Shown as found, never swept (we never guess an amount). */
+  unknown: IndexedOutput[];
   isActive: boolean;
 }
 
@@ -56,27 +62,60 @@ function enrichOrdinal(out: IndexedOutput): EnrichedOrdinal {
   return { ...out, origin, contentType, name };
 }
 
-async function groupBsv21Tokens(outputs: IndexedOutput[], services: OneSatServices): Promise<TokenBalance[]> {
-  const groups = new Map<string, { outputs: IndexedOutput[]; totalAmount: bigint }>();
+/** A positive whole token amount, or undefined (missing, malformed, zero or negative). */
+function parseAmount(v: unknown): bigint | undefined {
+  if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'bigint') return undefined;
+  try {
+    const n = BigInt(v);
+    return n > 0n ? n : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * An output's BSV-21 amount. api.1sat.app puts it in the bsv21 tag data (`data.bsv21.amt`, returned when the search
+ * asks for `tags: ['bsv21']`); older responses carried an `amt:` event. Undefined when neither is readable.
+ */
+export function bsv21Amount(out: IndexedOutput): bigint | undefined {
+  const bsv21 = out.data?.bsv21;
+  const fromData = bsv21 && typeof bsv21 === 'object' ? parseAmount((bsv21 as { amt?: unknown }).amt) : undefined;
+  return fromData ?? parseAmount(getEvent(out.events ?? [], 'amt:'));
+}
+
+const BATCH = 50;
+
+export async function groupBsv21Tokens(outputs: IndexedOutput[], services: OneSatServices): Promise<TokenBalance[]> {
+  const groups = new Map<string, IndexedOutput[]>();
+  const amounts = new Map<string, bigint>();
 
   for (const out of outputs) {
-    const events = out.events ?? [];
-    const tokenId = getEvent(events, 'bsv21:');
+    const tokenId = getEvent(out.events ?? [], 'bsv21:');
     if (!tokenId) continue;
-
-    const amtStr = getEvent(events, 'amt:');
-    const amount = amtStr ? BigInt(amtStr) : 0n;
-
-    let group = groups.get(tokenId);
-    if (!group) {
-      group = { outputs: [], totalAmount: 0n };
-      groups.set(tokenId, group);
-    }
-    group.outputs.push(out);
-    group.totalAmount += amount;
+    const group = groups.get(tokenId) ?? [];
+    group.push(out);
+    groups.set(tokenId, group);
+    const amt = bsv21Amount(out);
+    if (amt !== undefined) amounts.set(out.outpoint, amt);
   }
 
   if (groups.size === 0) return [];
+
+  // Last resort for outputs the search returned without an amount: look each one up with its bsv21 data.
+  const missing = [...groups.values()].flat().filter((o) => !amounts.has(o.outpoint));
+  for (let i = 0; i < missing.length; i += BATCH) {
+    const chunk = missing.slice(i, i + BATCH);
+    const got = await services.txo
+      .getBatch(
+        chunk.map((o) => o.outpoint),
+        { tags: ['bsv21'] },
+      )
+      .catch(() => null);
+    chunk.forEach((o, k) => {
+      const amt = got?.[k] ? bsv21Amount(got[k]) : undefined;
+      if (amt !== undefined) amounts.set(o.outpoint, amt);
+    });
+  }
 
   const tokenIds = [...groups.keys()];
   let details: Array<{
@@ -95,16 +134,56 @@ async function groupBsv21Tokens(outputs: IndexedOutput[], services: OneSatServic
 
   for (const [tokenId, group] of groups) {
     const detail = detailMap.get(tokenId);
+    const known = group.filter((o) => amounts.has(o.outpoint));
+    const own = new Map(known.map((o) => [o.outpoint, amounts.get(o.outpoint)!]));
     balances.push({
       tokenId,
       symbol: detail?.token?.sym,
       decimals: Number(detail?.token?.dec ?? 0),
-      totalAmount: group.totalAmount,
-      outputs: group.outputs,
+      totalAmount: [...own.values()].reduce((a, b) => a + b, 0n),
+      outputs: known,
+      amounts: own,
+      unknown: group.filter((o) => !amounts.has(o.outpoint)),
       isActive: detail?.status?.is_active ?? false,
     });
   }
   return balances;
+}
+
+/** Join token balances (several addresses, or several scans) by token id. */
+export function mergeTokenBalances(all: readonly TokenBalance[]): TokenBalance[] {
+  const by = new Map<string, TokenBalance>();
+  for (const t of all) {
+    const prev = by.get(t.tokenId);
+    by.set(
+      t.tokenId,
+      prev
+        ? {
+            ...prev,
+            symbol: prev.symbol ?? t.symbol,
+            isActive: prev.isActive || t.isActive,
+            totalAmount: prev.totalAmount + t.totalAmount,
+            outputs: [...prev.outputs, ...t.outputs],
+            amounts: new Map([...prev.amounts, ...t.amounts]),
+            unknown: [...prev.unknown, ...t.unknown],
+          }
+        : { ...t, outputs: [...t.outputs], amounts: new Map(t.amounts), unknown: [...t.unknown] },
+    );
+  }
+  return [...by.values()];
+}
+
+/** Sweep inputs for one token: each input carries its own output's amount (sweepBsv21 sums them). */
+export function bsv21SweepInputs<T extends { outpoint: string }>(
+  token: Pick<TokenBalance, 'tokenId' | 'amounts'>,
+  inputs: readonly T[],
+): Array<T & { tokenId: string; amount: string }> {
+  const key = (op: string) => op.replace('_', '.');
+  const by = new Map([...token.amounts].map(([op, amt]) => [key(op), amt]));
+  return inputs.flatMap((i) => {
+    const amt = by.get(key(i.outpoint));
+    return amt === undefined ? [] : [{ ...i, tokenId: token.tokenId, amount: amt.toString() }];
+  });
 }
 
 function categorizeOutputs(
@@ -206,11 +285,13 @@ export async function scanAddress(
 
   // Phase 2: Search for all unspent outputs with events
   onProgress?.({ phase: 'search', detail: 'Searching for assets...' });
+  // `tags: ['bsv21']` returns each token output's amount in data.bsv21.amt; the indexer no longer emits an amt: event.
   const allOutputs = await services.txo.search(`own:${address}`, {
     unspent: true,
     events: true,
     sats: true,
     limit: 0,
+    tags: ['bsv21'],
   });
 
   // Phase 3: Categorize
@@ -235,7 +316,7 @@ export async function scanAddresses(
     funding: allResults.flatMap((r) => r.funding),
     ordinals: allResults.flatMap((r) => r.ordinals),
     opnsNames: allResults.flatMap((r) => r.opnsNames),
-    bsv21Tokens: allResults.flatMap((r) => r.bsv21Tokens),
+    bsv21Tokens: mergeTokenBalances(allResults.flatMap((r) => r.bsv21Tokens)),
     bsv20Tokens: allResults.flatMap((r) => r.bsv20Tokens),
     locked: allResults.flatMap((r) => r.locked),
     runJigs: allResults.flatMap((r) => r.runJigs),

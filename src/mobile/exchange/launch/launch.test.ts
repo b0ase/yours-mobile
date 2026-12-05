@@ -10,6 +10,7 @@ import {
 } from './launch';
 import { exchangeView, LAUNCH_ROUTE } from '../exchangeData';
 import { defaultVestPlan } from './vesting';
+import { BINDING_FEE_LABEL } from '../../issuer/bindingFee';
 
 const ADDR = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
 const ok = { check: () => ({ blocked: false }) } as never;
@@ -32,9 +33,11 @@ describe('launch', () => {
     const b = launchCost(400_000, 100, ADDR);
     expect(a.launchFeeSats).toBe(b.launchFeeSats);
     expect(b.networkSats).toBeGreaterThan(a.networkSats);
-    expect(a.txCount).toBe(2);
-    expect(b.txCount).toBe(3);
-    expect(b.totalSats).toBe(b.networkSats + b.launchFeeSats + b.depositSats);
+    // The issuer proof (ON by default) is one more small tx and fee.
+    const proofTx = (x: { bindingSats?: number }) => (x.bindingSats ? 1 : 0);
+    expect(a.txCount).toBe(2 + proofTx(a));
+    expect(b.txCount).toBe(3 + proofTx(b));
+    expect(b.totalSats).toBe(b.networkSats + b.launchFeeSats + b.depositSats + (b.bindingSats ?? 0));
   });
 
   it('counts vesting and the deposit together: one sheet, a true total', () => {
@@ -44,7 +47,7 @@ describe('launch', () => {
     expect(both.txCount).toBe(plain.txCount + 1);
     expect(both.depositSats).toBe(plain.depositSats);
     expect(both.networkSats).toBeGreaterThan(plain.networkSats);
-    expect(both.totalSats).toBe(both.networkSats + both.launchFeeSats + both.depositSats);
+    expect(both.totalSats).toBe(both.networkSats + both.launchFeeSats + both.depositSats + (both.bindingSats ?? 0));
     const f = { ...emptyLaunchForm(), name: 'Frog', ticker: 'FROG' };
     const labels = approvalLines(f, both, (n) => `${n}`, false, undefined, vest).map((l) => l.label);
     expect(labels).toContain('Keep for yourself, locked');
@@ -59,7 +62,11 @@ describe('launch', () => {
 
   it('lists every step on one sheet', () => {
     const f = { ...emptyLaunchForm(), name: 'Frog', ticker: '$FROG' };
-    const lines = approvalLines(f, launchCost(10, 100, ADDR), (n) => `${n} sats`, true);
+    const cost = launchCost(10, 100, ADDR);
+    const all = approvalLines(f, cost, (n) => `${n} sats`, true);
+    // The issuer proof line (ON by default) is there exactly when its fee is.
+    expect(all.some((l) => l.label === BINDING_FEE_LABEL)).toBe(!!cost.bindingSats);
+    const lines = all.filter((l) => l.label !== BINDING_FEE_LABEL);
     expect(lines.map((l) => l.label)).toEqual([
       'Create token',
       'Supply to your wallet',
@@ -166,7 +173,7 @@ describe('advanced options', () => {
     const c = launchCost(0, 100, '');
     expect(c.launchFeeSats).toBe(0);
     expect(c.depositSats).toBe(10_010_000);
-    expect(c.totalSats).toBe(c.networkSats + c.depositSats);
+    expect(c.totalSats).toBe(c.networkSats + c.depositSats + (c.bindingSats ?? 0));
     expect(c.totalSats).toBeGreaterThan(10_000_000);
     expect(launchCost(0, 100, '', { depositSats: 250_000 }).depositSats).toBe(250_000);
   });

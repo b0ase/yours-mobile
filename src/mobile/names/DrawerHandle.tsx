@@ -148,7 +148,7 @@ export const DrawerHandle = ({
             style={{ color: 'var(--bw-accent-hi)' }}
           >
             <MessageCircle size={13} />
-            Your ${link?.ticker} room{link?.roomTicker ? '' : ' (opening…)'}
+            Your ${link?.ticker} holders room{link?.roomTicker ? '' : ' (opening…)'}
           </button>
         )}
       </div>

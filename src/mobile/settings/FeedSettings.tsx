@@ -65,6 +65,7 @@ import {
   LINK_ACCOUNTS_ENABLED,
   MY_TOKENS_DESC,
   MY_TOKENS_NOTE,
+  SECURITY_ISSUE_DESC,
   SUBSCRIPTIONS_DESC,
   SUBSCRIPTIONS_ENABLED,
   TOKEN_ROOMS_ENABLED,
@@ -1083,7 +1084,7 @@ export const FeedSettings = ({ Section, Row, Divider, part }: Props) => {
             <Row
               icon={<ShieldCheck size={16} />}
               label="Report a security issue"
-              description="b-Aware: responsible disclosure, rewards paid in BSV"
+              description={SECURITY_ISSUE_DESC}
               onClick={() => window.open(SECURITY_URL, '_blank', 'noopener')}
               isLast
             />

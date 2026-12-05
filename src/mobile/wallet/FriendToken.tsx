@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { HOLDERS_ROOM_LABEL } from '../chat/roomClass';
 import type { Bsv21Balance } from '@1sat/actions';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { asMenuItem } from '../tabs/tabs';
@@ -10,6 +11,7 @@ import { tokenKey } from '../chat/tokenRooms';
 import { normId, personalKey, personalTicker } from '../names/personalToken';
 import type { Contact } from '../chat/contacts';
 import { verifyIssuer } from '../issuer/issuerVerify';
+import { useMarketAllowed } from '../region/useRegion';
 
 /** name → their personal token id (bit-sign's link: the one real $NAME, not a copycat ticker). */
 const lookups = new Map<string, Promise<string | null>>();
@@ -39,6 +41,8 @@ const namesFor = (c: Contact) => {
  */
 export const FriendToken = ({ c, held }: { c: Contact; held: Bsv21Balance[] }) => {
   const { handleSelect } = useBottomMenu();
+  // UK gate (region/region.ts): no buying or selling for a restricted visitor (fail closed).
+  const market = useMarketAllowed();
   const [tokenId, setTokenId] = useState<string | null>(null);
   const names = namesFor(c);
   useEffect(() => {
@@ -70,7 +74,7 @@ export const FriendToken = ({ c, held }: { c: Contact; held: Bsv21Balance[] }) =
   const amount = mine ? Number(mine.all.confirmed) / 10 ** (mine.dec || 0) : 0;
   const btn = 'text-[11px] font-semibold rounded-md px-2 py-0.5 border-0 cursor-pointer';
   return (
-    <div className="flex items-center gap-2 mt-1.5 text-[11px]">
+    <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px]">
       <span className="font-bold" style={{ color: 'var(--bw-accent)' }}>
         ${ticker}
       </span>
@@ -86,9 +90,9 @@ export const FriendToken = ({ c, held }: { c: Contact; held: Bsv21Balance[] }) =
             handleSelect(asMenuItem('chat'));
           }}
         >
-          Room
+          {HOLDERS_ROOM_LABEL}
         </button>
-      ) : !MARKET_ENABLED ? null : (
+      ) : !MARKET_ENABLED ? null : !market ? null : (
         <button
           type="button"
           className={btn}

@@ -85,12 +85,34 @@ import type {
   TwetchPrompt,
 } from './promptProtocol';
 import { isProveHoldingsAction, runSiteProveHoldings } from './services/proveHoldingsSite';
+import {
+  BALANCE_READ_BASKET,
+  BALANCE_READ_PROTOCOL_NAME,
+  BALANCE_REQUEST_PREFIX,
+  BALANCE_SUMMARY_ACTION,
+  BalanceSummaryMemory,
+  isBalanceReadRequestId,
+  readBalanceSummary,
+  runBalanceSummary,
+  type BalanceAnswer,
+} from './services/balanceSummary';
+import { heldBsv21BalancesWithout } from './mobile/airdrops/heldBalances';
+import { readQuarantineMirror } from './mobile/airdrops/inbox';
 import { proveHoldings } from './mobile/chat/holdings';
 import { BchatClient, defaultHttp } from './mobile/chat/api';
 import { walletSigner } from './mobile/chat/signer';
 import { makeSwapQuote } from './services/swapQuote';
 import { isSwapAction, runSiteSwap } from './services/swapSite';
 import { isThemeOfferAction, runThemeOffer } from './services/themeOfferSite';
+import {
+  chromeOpenWalletDeps,
+  isOpenWalletAction,
+  isWalletWindowUrl,
+  OpenWalletLimiter,
+  runOpenWallet,
+  walletWindowUrl,
+  type OpenWalletChrome,
+} from './services/openWalletSite';
 import { EMPTY_MEMORY, type OfferMemory, type ThemeOfferResult } from './mobile/theme/themeOffer';
 import type { SwapRecord, SwapReservation } from './mobile/p2p/swap/swapActions';
 import { isTwetchAction, routeTwetchMessage } from './services/twetchSite';
@@ -123,7 +145,14 @@ import { seedChangeSummary } from './services/seedChange';
 import { recoverOnDevice } from './services/recoverOnDevice';
 import { foundHeadline, restoredLine, scanNote, type ScanReport } from './services/findMissingCoins';
 import { paymailRestoreSummary } from './mobile/names/paymail';
-import { isEmpty, outpointsOnDevice, summarizeActive, switchToLocalVerified, type SwitchDeps } from './services/restoreFromRemote';
+import {
+  actionsOnDevice,
+  isEmpty,
+  outpointsOnDevice,
+  summarizeActive,
+  switchToLocalVerified,
+  type SwitchDeps,
+} from './services/restoreFromRemote';
 import { asRestore } from './services/fullPass';
 import {
   PREVIEW_CALL_MS,
@@ -323,6 +352,7 @@ import {
   type MintSheet,
 } from './services/pinnedMint';
 import { oneUseGrant } from './services/oneShotGrant';
+import { signInBindingRefusal } from './services/signInBinding';
 import { answerWithoutSheet, type SheetlessRequest } from './services/sheetlessAnswer';
 import { isOneUseRequestID } from './services/sharedKeySigning';
 import {
@@ -1369,6 +1399,8 @@ const restoreDeps = (ctx: NonNullable<typeof accountContext>, remoteUrl: string)
     // Coins the inbound check held back are on the device, just not spendable: not "missing". Read from the device's
     // store, so an interrupted restore retried after a restart still completes (review 16 F5, 16b R1).
     deviceHolds: outpointsOnDevice(ctx.storage as never),
+    // Payments the device holds in any state, failed included: a failed one is on the device, not missing (2 Dec 2026).
+    deviceActions: actionsOnDevice(ctx.storage as never),
     // What the copy left for the chain to settle, worked through on the device's store (inboundSync.admitPending).
     admit: () => ctx.admitBackupRows(),
     onSwitched: () => void ctx.syncDevices?.().catch(() => undefined),
@@ -1400,6 +1432,9 @@ const startupInitPromise = chromeStorageService
       // The wallet setup window (Create / Restore for a site, showWalletSetupUi): the worker can restart while the
       // person writes down their words; closing it here threw them out of onboarding.
       if (w.tabs?.some((t) => t.url?.startsWith(setupUrl))) continue;
+      // The wallet's own window, opened for a site's "Open wallet" (services/openWalletSite.ts): the person's wallet,
+      // not a prompt left over from before.
+      if (w.tabs?.some((t) => isWalletWindowUrl(t.url, walletWindowUrl(chrome as unknown as OpenWalletChrome)))) continue;
       if (w.type === 'popup' && w.id && w.tabs?.some((t) => t.url?.startsWith(extOrigin))) {
         try {
           await chrome.windows.remove(w.id);
@@ -1712,6 +1747,45 @@ const askReconnect = (originator: string): Promise<void> =>
     permissionBundler.add(request);
   });
 
+let balanceReadCounter = 0;
+/**
+ * "See your balance (read-only)" (services/balanceSummary.ts): one line on the site's connect sheet. Rides the reconnect
+ * request plumbing (RECONNECT_ID_PREFIX: answered here, never sent to the permission manager). Resolves with the
+ * expiry the sheet's Remember choice gives the grant on Allow, false on Not now, close or timeout. A blocked site is
+ * refused before any sheet, like every other sheet path.
+ */
+const askBalanceRead = async (originator: string): Promise<BalanceAnswer> => {
+  if (await siteBlocked(originator)) return false;
+  return new Promise<BalanceAnswer>((resolve) => {
+    const requestID = `${BALANCE_REQUEST_PREFIX}${Date.now().toString(36)}-${(balanceReadCounter++).toString(36)}`;
+    const request = {
+      requestID,
+      type: 'protocol',
+      originator,
+      // Display only: the sheet reads balanceRead. No key is derived from it.
+      protocolID: [1, BALANCE_READ_PROTOCOL_NAME],
+      counterparty: 'self',
+      balanceRead: true,
+      reason: 'Read your balance',
+    } as unknown as BundledRequest & BundleRequest;
+    pendingPermissionRequests.set(requestID, {
+      request,
+      resolve: ((expiry?: number) => resolve({ expiry })) as () => void,
+      reject: () => resolve(false),
+    });
+    // Unanswered, it expires like every other sheet (nothing was read).
+    setTimeout(() => {
+      if (pendingPermissionRequests.has(requestID)) expireSpendRequest(requestID);
+    }, PROMPT_EXPIRY_MS);
+    try {
+      permissionBundler.add(request);
+    } catch {
+      pendingPermissionRequests.delete(requestID);
+      resolve(false);
+    }
+  });
+};
+
 /**
  * One Seal sheet for bit-sign's sign-and-seal (services/sealPass.ts, owner 2 Nov 2026). sealPasses: per site, the
  * approval that lets exactly that seal's sign and its very next matching payment through. The sheet is a synthetic
@@ -1932,6 +2006,8 @@ let panelPromptOnConnect: { kind: PromptKind; requestID?: string } | undefined;
 // In-page sheet (docs/ONE-SHEET-PERMISSIONS.md §3d): prompt.html in an iframe the content script puts over
 // the site, used when the side panel is closed and Chrome won't open it without a click in the wallet.
 const dappTabs = new Map<string, { tabId: number; windowId: number }>();
+/** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
+const openWalletLimiter = new OpenWalletLimiter();
 let inPageSheet: { tabId: number; token: string } | undefined;
 const hideInPageSheet = () => {
   if (!inPageSheet) return;
@@ -3237,7 +3313,12 @@ if (isInServiceWorker) {
     if (message?.action === 'bwxSiteDisconnect') {
       if (sender.id === chrome.runtime.id && sender.frameId === 0 && sender.origin) {
         const { originator } = originatorForOrigin(sender.origin);
-        if (originator) void updateReconnectState((s) => ({ state: noteDisconnect(s, originator, Date.now()), result: null }));
+        if (originator) {
+          void updateReconnectState((s) => ({ state: noteDisconnect(s, originator, Date.now()), result: null }));
+          // Disconnect revokes the site's balance read too: its grant is deleted, and until it reconnects the grant
+          // reads as absent (needsReconnect) even where the store was not open to delete it.
+          void revokeBalanceGrant(originator);
+        }
         // Disconnected: the panel drops the site's look, its bundled pack and its path sub-theme too (the pack was
         // left on before 27 Nov). content.ts stops re-announcing the page until it talks to the wallet again.
         if (sender.tab?.id !== undefined) {
@@ -3287,6 +3368,34 @@ if (!(
       }
       if (message.originator !== expected.originator) {
         sendResponse({ type: message.action, success: false, error: 'Origin mismatch' });
+        return true;
+      }
+    }
+
+    // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the person's own wallet.
+    // Before the framed-site check, so a frame is refused here instead of getting a pair sheet. Nothing is read from
+    // the message: the frame, tab and window are Chrome's. The side panel is opened before any await (it needs the tap).
+    if (isOpenWalletAction(message?.action)) {
+      if (isFromExtension) {
+        sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
+        return true;
+      }
+      void runOpenWallet(
+        { topFrame: sender.frameId === 0, tabId: sender.tab?.id, windowId: sender.tab?.windowId },
+        openWalletLimiter,
+        chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome),
+      ).then((r) => sendResponse({ type: message.action, ...r }));
+      return true;
+    }
+
+    // Sign-in signatures are bound to the caller's real origin (services/signInBinding.ts, security review 2 Nov 2026):
+    // createSignature under a sign-in protocol must sign exactly this origin's challenge, and the SSO hub's protocol is
+    // for id.bwalletx.com only. sender.origin is Chrome's (or the native WebView's / the bApp frame's), never the page's.
+    // Before the frame sheet below, any unlock and any permission sheet.
+    if (!isFromExtension && message?.originator !== ADMIN_ORIGINATOR) {
+      const refusal = signInBindingRefusal(String(message?.action ?? ''), message?.params, sender.origin);
+      if (refusal) {
+        sendResponse({ type: message?.action, success: false, error: refusal, code: refusalCode(refusal) });
         return true;
       }
     }
@@ -4371,6 +4480,17 @@ if (!(
         });
     };
 
+    // The balance read has its own path (services/balanceSummary.ts), ahead of the wallet-open below: a locked wallet
+    // answers LOCKED at once, so this call never opens the unlock window or waits the pre-approval 60 s.
+    if (!isFromExtension && message?.action === BALANCE_SUMMARY_ACTION) {
+      if (typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR) {
+        const origin = message.originator;
+        void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
+      }
+      runDappRequest(processCWIBalanceSummary(message, sendResponse));
+      return true;
+    }
+
     let gateAsk: Promise<boolean> | undefined;
     // A site's call never waits silently on the wallet: settling is capped at 5 s, a locked wallet shows its unlock
     // UI at once and the person has 60 s to unlock (services/preApprovalTimeout.ts). Our own pages wait as before.
@@ -4394,6 +4514,14 @@ if (!(
             return true;
           case CWIEventName.GET_NETWORK:
             runDappRequest(processCWIGetNetwork(message, sendResponse));
+            return true;
+          case BALANCE_SUMMARY_ACTION:
+            // A site only; our own pages have their own balance code.
+            if (isFromExtension) {
+              sendResponse({ type: BALANCE_SUMMARY_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
+              return true;
+            }
+            runDappRequest(processCWIBalanceSummary(message, sendResponse));
             return true;
           case CWIEventName.GET_HEIGHT:
             runDappRequest(processCWIGetHeight(message, sendResponse));
@@ -5554,6 +5682,86 @@ if (!(
     const list = (v as Record<string, unknown>)[k];
     return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
   };
+  /**
+   * What window.CWI.getBalanceSummary needs (services/balanceSummary.ts). The grant is a record under the site's own
+   * originator in the account's permission store, so it is per site and per account. Disconnect and Forget site remove
+   * it (revokeBalanceGrant, revokeBasketGrantsFor), and a site that has disconnected reads as ungranted until the
+   * connect sheet is answered again (needsReconnect).
+   */
+  const balanceMemory = new BalanceSummaryMemory();
+  const balanceAccountId = () =>
+    chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
+  const balanceSummaryDeps = () => ({
+    locked: async () => !(await checkIsAuthenticated()),
+    account: balanceAccountId,
+    blocked: (o: string) => siteBlocked(o),
+    granted: async (o: string) => {
+      const store = accountContext?.permissionStore;
+      if (!store) return false;
+      const now = Date.now();
+      if (await updateReconnectState((s) => ({ result: needsReconnect(s, o, now) })).catch(() => true)) return false;
+      const grant = await store.findGrant({
+        type: 'basket',
+        originator: normalizeOriginator(o),
+        basket: BALANCE_READ_BASKET,
+      });
+      return blockActive(grant as { expiry: number } | null);
+    },
+    grant: async (o: string, expiry?: number) => {
+      const store = accountContext?.permissionStore;
+      if (!store) throw new Error('Wallet is locked');
+      await store.putGrant({
+        key: { type: 'basket', originator: normalizeOriginator(o), basket: BALANCE_READ_BASKET },
+        // The sheet's Remember choice: an hour when off, the usual grant length when on.
+        expiry: withDefaultExpiry(expiry ?? 0),
+        grantedAt: Date.now(),
+        reason: 'See your balance (read-only)',
+      } as Parameters<typeof store.putGrant>[0]);
+      // The person just answered this site's connect sheet: it is connected again.
+      await updateReconnectState((s) => ({ state: noteReconnected(s, o, Date.now()), result: null })).catch(
+        () => undefined,
+      );
+    },
+    denied: (o: string) => basketDenials.has(normalizeOriginator(o), BALANCE_READ_BASKET),
+    noteDenied: (o: string) => basketDenials.add(normalizeOriginator(o), BALANCE_READ_BASKET),
+    ask: (o: string) => askBalanceRead(o),
+    read: () => {
+      const ctx = accountContext;
+      if (!ctx) throw new Error('The wallet is still starting up. Try again in a moment.');
+      return readBalanceSummary({
+        // The number the wallet card shows (funding basket, deposits waiting, change on its way), not the basket alone.
+        total: async () => (await ctx.balanceSplit()).total,
+        // The phone background has no localStorage: the UI mirrors the quarantined ids into storage.
+        quarantined: () => readQuarantineMirror(balanceAccountId()),
+        // The held amounts as the wallet's own token list shows them (getBsv21Balances, quarantine removed).
+        held: async (quarantined) => {
+          const wpm = (await ensureWallet()) as unknown as Record<string, unknown>;
+          const admin = new Proxy(
+            {},
+            {
+              get: (_t, m: string) =>
+                typeof wpm[m] === 'function'
+                  ? (args: unknown) => (wpm[m] as (a: unknown, o?: string) => unknown)(args, ADMIN_ORIGINATOR)
+                  : wpm[m],
+            },
+          ) as unknown as Parameters<typeof createContext>[0];
+          const services = ctx.syncContext.services;
+          if (!services) throw new Error('The wallet is still starting up. Try again in a moment.');
+          return heldBsv21BalancesWithout(createContext(admin, { chain: 'main', services }), quarantined);
+        },
+      });
+    },
+  });
+  /** Disconnect: the site's balance grant is deleted (when the account is open) and its cached answer dropped. */
+  const revokeBalanceGrant = async (originator: string): Promise<void> => {
+    balanceMemory.forget(normalizeOriginator(originator));
+    const store = accountContext?.permissionStore;
+    if (!store) return;
+    await store
+      .deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket: BALANCE_READ_BASKET } as never)
+      .catch(() => undefined);
+  };
+
   const proveHoldingsDeps = {
     locked: async () => !(await checkIsAuthenticated()),
     granted: async (origin: string) => (await proveGrants()).includes(origin),
@@ -6191,6 +6399,9 @@ if (!(
           const pending = pendingPermissionRequests.get(r.requestID);
           pendingPermissionRequests.delete(r.requestID);
           if (!pending) return;
+          // A balance line carries the sheet's Remember choice: its grant expires as the other lines' grants do.
+          // (askBalanceRead's resolve takes that expiry; every other line's resolve ignores arguments.)
+          if (isBalanceReadRequestId(r.requestID)) return (pending.resolve as (e?: number) => void)(expiry);
           if (isReconnectRequestId(r.requestID) || isSealRequestId(r.requestID)) return pending.resolve();
           try {
             if (!wallet) throw new Error('Wallet is locked');
@@ -6931,6 +7142,16 @@ if (!(
         error: error instanceof Error ? error.message : JSON.stringify(error),
       });
     }
+    return true;
+  };
+
+  /** window.CWI.getBalanceSummary(): totals only, behind the site's own read-only grant (services/balanceSummary.ts). */
+  const processCWIBalanceSummary = async (message: { originator?: string }, sendResponse: CallbackResponse) => {
+    const origin = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
+    const r = await runBalanceSummary(origin, balanceSummaryDeps(), APP_NAME, balanceMemory);
+    sendResponse({ type: BALANCE_SUMMARY_ACTION, ...r });
+    // A call from the site keeps it connected, after the gap above was measured to its previous call.
+    if (origin) reconnectSeen(origin);
     return true;
   };
 

@@ -15,6 +15,8 @@ import { installWocLimiter } from './services/wocLimiter';
 import { lazy, Suspense } from 'react';
 import { SEEDLESS_ENABLED } from './mobile/passkey/prf';
 import { takeHandCashWebReturn } from './mobile/passkey/handcashWeb';
+import { X_NAME_CLAIM_ENABLED } from './mobile/storeBuild';
+import { takeXClaimReturn } from './mobile/names/xClaim';
 global.Buffer = Buffer;
 global.process = process;
 window.Buffer = Buffer;
@@ -45,6 +47,8 @@ if (!root) throw new Error('Root element');
 const rootDiv = ReactDOM.createRoot(root);
 // Back from "Continue with HandCash" on the web welcome (identity only).
 if (SEEDLESS_ENABLED) takeHandCashWebReturn();
+// Back from "Continue with X" on a /claim/<alias> page (names/xClaim.ts): keep the result, clear the fragment.
+if (X_NAME_CLAIM_ENABLED) takeXClaimReturn();
 // Passkey PRF diagnostic (VITE_SEEDLESS=1 builds only), outside the wallet lock so it works on a fresh browser.
 const PasskeyCheck = SEEDLESS_ENABLED
   ? lazy(() => import('./mobile/passkey/PasskeyCheck').then((m) => ({ default: m.PasskeyCheck })))

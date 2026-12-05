@@ -28,6 +28,8 @@ export async function deployToken(
     feeSats: number;
     map?: { script: LockingScript; description: string };
     curve?: Curve | null;
+    /** Abort before broadcasting if the issuer statement can't be signed (Mint › A domain). */
+    requireIssuer?: boolean;
   },
 ): Promise<MintedToken> {
   const c = cleanToken(form);
@@ -39,6 +41,7 @@ export async function deployToken(
     feeSats: opts.feeSats,
     ...(opts.map ? { map: opts.map } : {}),
     curve: opts.curve ?? null,
+    ...(opts.requireIssuer ? { requireIssuer: true } : {}),
   });
   return {
     tokenId,

@@ -6,6 +6,8 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { useSwapWatcher as useSwapWatcherImpl } from '../swap/useSwapWatcher';
 import type { SwapRecord } from '../swap/swapApi';
+import { useBuyCryptoAllowed, useChartsAllowed, useSwapAllowed } from '../region/useRegion';
+import { NotInRegion } from '../region/RegionGate';
 
 // Portfolio vs market (owner, 10 Oct 2026): the price tile opens it; its own chunk.
 const PortfolioScreen = lazy(() => import('../portfolio/PortfolioScreen'));
@@ -68,6 +70,9 @@ export const BuyBsvCard = ({
 export const BuyBsvButton = ({ onReceive, className }: { onReceive: () => void; className?: string }) => {
   const rate = useLivePrice();
   const [open, setOpen] = useState(false);
+  // UK gate (region/region.ts): no Buy BSV card for a restricted visitor (fail closed).
+  const buyOk = useBuyCryptoAllowed();
+  if (!buyOk) return null;
   return (
     <>
       <BuyBsvCard rate={rate} onClick={() => setOpen(true)} className={className} />
@@ -175,7 +180,7 @@ export const BsvPriceBar = ({
   const change = useDayChange(rate);
   const [open, setOpen] = useState(false);
   const [swapOpen, setSwapOpen] = useState(false);
-  const [portfolioOpen, setPortfolioOpen] = useState(false);
+  const [portfolioOpen, setPortfolioOpenRaw] = useState(false);
   const [resume, setResume] = useState<SwapRecord | null>(null);
   const { addSnackbar } = useSnackbar();
   const { swaps, active } = useSwapWatcher((s) => {
@@ -183,7 +188,13 @@ export const BsvPriceBar = ({
     else if (s.stage === 'refunded') addSnackbar('Your swap was refunded', 'info');
     else if (s.stage === 'failed') addSnackbar('A swap needs attention. Open Swap to see it.', 'error');
   });
-  const swapOn = SWAP_ENABLED && !!SwapFlow && !!getAddress;
+  // UK gate (region/region.ts): Buy BSV becomes Receive and the Swap card goes for a restricted visitor.
+  const buyOk = useBuyCryptoAllowed();
+  const swapOk = useSwapAllowed();
+  // Portfolio vs market is a chart screen: a restricted visitor's price tile opens the plain BSV view instead.
+  const chartsOk = useChartsAllowed();
+  const setPortfolioOpen = (v: boolean) => (v && !chartsOk ? onPrice() : setPortfolioOpenRaw(v));
+  const swapOn = SWAP_ENABLED && swapOk && !!SwapFlow && !!getAddress;
   const row = swapRowButtons(swapOn && !!SwapPromo, false);
   const openSwap = () => {
     setResume(active[0] ?? (swaps[0] && !swaps[0].notified ? swaps[0] : null));
@@ -194,11 +205,11 @@ export const BsvPriceBar = ({
       {/* Wallet top row restored (owner, 19 Oct 2026, as in 5.2.33): price · Buy BSV · History, three equal tiles.
           Desktop hides it (wide.css .bw-toprow): its side pane has the chart and History. */}
       <div className="bw-toprow w-[92%] mb-2 flex items-stretch gap-2">
-        <PriceCell rate={rate} onOpen={() => setPortfolioOpen(true)} change={change} />
+        <PriceCell rate={rate} onOpen={() => setPortfolioOpen(true)} change={chartsOk ? change : null} />
         {/* Store edition (no buying, Apple 3.1.5 / Play): the same gold cell receives instead of buying. */}
         <button
           type="button"
-          onClick={BUY_CRYPTO_ENABLED ? () => setOpen(true) : onReceive}
+          onClick={buyOk && BUY_CRYPTO_ENABLED ? () => setOpen(true) : onReceive}
           className={`${CELL} text-sm font-extrabold`}
           style={{
             background: 'linear-gradient(135deg, var(--bw-accent-lo), var(--bw-accent-hi))',
@@ -206,7 +217,7 @@ export const BsvPriceBar = ({
             color: 'var(--bw-on-accent)',
           }}
         >
-          {BUY_CRYPTO_ENABLED ? 'Buy BSV' : 'Receive'}
+          {buyOk && BUY_CRYPTO_ENABLED ? 'Buy BSV' : 'Receive'}
         </button>
         <HistoryButton className={CELL} />
       </div>
@@ -226,7 +237,9 @@ export const BsvPriceBar = ({
       ) : (
         <div className="mb-2" />
       )}
-      {open && (
+      {/* UK or unknown region: the calm line where Buy and Swap were (Retry when the lookup failed). */}
+      <NotInRegion className="w-[92%] mb-2" />
+      {buyOk && open && (
         <BuyBsvSheet
           onClose={() => setOpen(false)}
           onReceive={() => {
@@ -235,7 +248,7 @@ export const BsvPriceBar = ({
           }}
         />
       )}
-      {portfolioOpen && (
+      {portfolioOpen && chartsOk && (
         <Suspense fallback={null}>
           <PortfolioScreen
             onClose={() => setPortfolioOpen(false)}
@@ -309,6 +322,9 @@ const Row = ({
 );
 
 const BuyBsvSheetImpl = ({ onClose, onReceive }: { onClose: () => void; onReceive: () => void }) => {
+  // UK gate (region/region.ts): a restricted visitor gets the receive rows and the not-available line, never the
+  // on-ramps, whatever the caller's own gate does. ?get=bsv lands here.
+  const buyOk = useBuyCryptoAllowed();
   useBackClose(true, onClose);
   return createPortal(
     <div className="fixed inset-0 z-[300] flex items-end" style={{ background: 'rgba(0,0,0,0.6)' }} onClick={onClose}>
@@ -336,10 +352,13 @@ const BuyBsvSheetImpl = ({ onClose, onReceive }: { onClose: () => void; onReceiv
           onClick={onReceive}
         />
         <BetaLine className="mt-1" />
-        <div className="text-xs font-semibold uppercase tracking-wide mt-1" style={{ color: MUTED }}>
-          Buy with a card or bank
-        </div>
-        {PROVIDERS.map((p) => (
+        <NotInRegion className="py-2" />
+        {buyOk && (
+          <div className="text-xs font-semibold uppercase tracking-wide mt-1" style={{ color: MUTED }}>
+            Buy with a card or bank
+          </div>
+        )}
+        {(buyOk ? PROVIDERS : []).map((p) => (
           <Row
             key={p.name}
             icon={<CreditCard size={18} />}
@@ -348,11 +367,13 @@ const BuyBsvSheetImpl = ({ onClose, onReceive }: { onClose: () => void; onReceiv
             onClick={() => void openDappBrowser(p.url)}
           />
         ))}
-        <p className="m-0 text-[11px] leading-relaxed" style={{ color: MUTED }}>
-          These are independent services, not {APP_NAME}. They check your identity and set their own fees and limits.
-          Copy your BSV address from Receive and paste it there. <ExternalLink size={10} className="inline" /> Opens in
-          the wallet browser.
-        </p>
+        {buyOk && (
+          <p className="m-0 text-[11px] leading-relaxed" style={{ color: MUTED }}>
+            These are independent services, not {APP_NAME}. They check your identity and set their own fees and limits.
+            Copy your BSV address from Receive and paste it there. <ExternalLink size={10} className="inline" /> Opens
+            in the wallet browser.
+          </p>
+        )}
       </div>
     </div>,
     document.body,

@@ -1,3 +1,4 @@
+import { useMarketAllowed } from '../region/useRegion';
 import { IssuerBadge } from '../issuer/IssuerBadge';
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -57,7 +58,7 @@ const ERR: Record<string, string> = {
 };
 
 /** Bottom sheet: list some of a BSV-21 token (a ticket, a $NAME token, any token) for sale. */
-export const SellSheet = ({
+const SellSheetImpl = ({
   target,
   onClose,
   onListed,
@@ -349,3 +350,7 @@ export const SellSheet = ({
     document.body,
   );
 };
+
+/** UK gate (region/region.ts): nobody restricted can list for sale, whichever screen asked for the sheet. */
+export const SellSheet = (p: Parameters<typeof SellSheetImpl>[0]) =>
+  useMarketAllowed() ? <SellSheetImpl {...p} /> : null;

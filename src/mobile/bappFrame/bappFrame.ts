@@ -4,7 +4,7 @@ import { STORE_BUILD } from '../storeBuild';
 import { openDappBrowser } from '../dappBrowser';
 import { isNative } from '../native';
 import { IS_EXTENSION } from '../extension';
-import { frameAllowlist, frameOriginFor, framingAllowed, handoffOrigins } from './frameBridge';
+import { frameAllowlist, frameOriginFor, framingAllowed, framingProbeSiblings } from './frameBridge';
 import { frameModeFor } from './webFrame';
 import { BCHAT_FALLBACK_ORIGIN, ensureBchatOrigin, liveBchatUrl } from '../../services/bchatOrigin';
 
@@ -82,7 +82,9 @@ const canFrame = async (url: string, origin: string): Promise<boolean> => {
     const first = await probe(url);
     ok = first.ok && framingAllowed(first.headers, window.location.origin);
     if (ok) {
-      const siblings = await Promise.all(handoffOrigins(first.body, url).map((o) => probe(`${o}/`).catch(() => null)));
+      const siblings = await Promise.all(
+        framingProbeSiblings(first.body, url, origin).map((o) => probe(`${o}/`).catch(() => null)),
+      );
       // Only a clear refusal counts: a sibling that is down or errors doesn't stop the landing page framing.
       ok = !siblings.some((p) => p?.ok && !framingAllowed(p.headers, window.location.origin));
     }

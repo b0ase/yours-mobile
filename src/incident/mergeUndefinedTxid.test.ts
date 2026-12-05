@@ -293,6 +293,9 @@ async function heal(dev: Device, o: Owner) {
   // The extension opens again: its open writes its own store into the backup's user row as the active one.
   const user = (await o.backup.findUsers({ partial: { identityKey: o.kd.identityKey } }))[0];
   await o.backup.setActive({ identityKey: o.kd.identityKey, userId: user.userId } as never, o.ext.sik);
+  // The extension opened before the heal, never within its millisecond: the toolbox moves the backup's user row only to
+  // a strictly newer time (EntityUser.mergeExisting), so on a warm run a tie left it naming the extension (a flake).
+  await sleep(5);
   const m = dev.sm as unknown as { _isAvailable: boolean; _stores: { isAvailable: boolean }[] };
   m._isAvailable = false; // the stores re-read, as when a late backup connect lands
   for (const st of m._stores) st.isAvailable = false;

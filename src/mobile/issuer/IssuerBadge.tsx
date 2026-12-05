@@ -19,7 +19,7 @@ export function IssuerBadge({ tokenId, compact = false }: { tokenId: string | nu
         info?.official
           ? `First-party token: this exact token id is built into ${APP_NAME}`
           : verified && info?.identityKey
-            ? `Signed in the mint tx by identity key ${info.identityKey}`
+            ? `Signed for this exact token by identity key ${info.identityKey}`
             : (info?.reason ?? text)
       }
       style={{

@@ -1,6 +1,8 @@
 import { createPortal } from 'react-dom';
 import { Check, Film } from 'lucide-react';
 import { useBackClose } from '../../backStack';
+import { BINDING_FEE_LABEL } from '../../issuer/bindingFee';
+import { ISSUER_BINDING_ENABLED } from '../../storeBuild';
 
 const YELLOW = '#facc15';
 const MUTED = '#8a8f98';
@@ -34,6 +36,7 @@ export const RegisterSheet = ({
     { label: 'Supply', value: '1,000,000,000 to your wallet' },
     { label: 'Registered to', value: 'you, the original poster' },
     { label: 'Cost', value: 'network fee only (under 1p)' },
+    ...(ISSUER_BINDING_ENABLED ? [{ label: BINDING_FEE_LABEL, value: 'a second small network fee' }] : []),
   ];
   return createPortal(
     <div className="fixed inset-0 z-[1000] flex items-end justify-center bg-black/70" onClick={onCancel}>

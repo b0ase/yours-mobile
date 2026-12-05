@@ -30,6 +30,7 @@ import {
   canUnlock,
   decodeTokenLock,
   loadTokenLocks,
+  lockScriptFor,
   markTokenLocksScanned,
   reconcileTokenLocks,
   recordFromLockTx,
@@ -113,7 +114,12 @@ export async function createTokenLock(
     { ...ctx, wallet },
     {
       tokenId: input.token.id,
-      recipients: [{ amount: input.amt, destination: { lockingScript: script.toHex() } }],
+      // sendBsv21 wraps the destination in the BSV-21 transfer envelope itself (BSV21.transfer(id, amt).lock(dest)),
+      // so pass the BARE time-lock. Passing tokenLockScript() here inscribed the envelope twice; the output it
+      // builds is exactly tokenLockScript(), which the vout search below relies on.
+      recipients: [
+        { amount: input.amt, destination: { lockingScript: lockScriptFor(lockAddress, input.until).toHex() } },
+      ],
       validateOverlay: input.validateOverlay,
     },
   );

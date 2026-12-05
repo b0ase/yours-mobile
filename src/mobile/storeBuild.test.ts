@@ -16,6 +16,7 @@ import {
   mintChoicesFor,
   ownerAppsFor,
   paidFeaturesEnabled,
+  storeBannedWord,
   tokenRoomsEnabled,
   walletKindsFor,
 } from './storeBuild';
@@ -273,7 +274,7 @@ describe('pots and subscriptions: pots + person standing orders everywhere, serv
 describe('store edition text', () => {
   const read = (env: Record<string, string>) => {
     const code =
-      "const m = await import('./src/mobile/storeBuild.ts'); console.log(JSON.stringify({ banner: m.handleCardText(false), named: m.handleCardText(true), tokens: m.MY_TOKENS_DESC, note: m.MY_TOKENS_NOTE, agent: m.B_AGENT_DESC, subs: m.SUBSCRIPTIONS_DESC, pots: m.POTS_INTRO, pot: m.POT_NAME_PLACEHOLDER, name: m.APP_NAME }));";
+      "const m = await import('./src/mobile/storeBuild.ts'); console.log(JSON.stringify({ banner: m.handleCardText(false), named: m.handleCardText(true), tokens: m.MY_TOKENS_DESC, note: m.MY_TOKENS_NOTE, agent: m.B_AGENT_DESC, subs: m.SUBSCRIPTIONS_DESC, pots: m.POTS_INTRO, pot: m.POT_NAME_PLACEHOLDER, name: m.APP_NAME, security: m.SECURITY_ISSUE_DESC }));";
     const r = Bun.spawnSync(['bun', '-e', code], {
       env: { ...process.env, VITE_STORE_BUILD: '', VITE_CHANNEL: '', ...env },
     });
@@ -290,6 +291,9 @@ describe('store edition text', () => {
     expect(t.subs).toBe('Regular payments to people, from pots you fill');
     expect(t.pots).not.toMatch(/subscri/i);
     expect(t.pot).not.toMatch(/bChat/);
+    // Settings › Help & safety: no "rewards" (STORE_BANNED_WORDS), still names b-Aware.
+    expect(t.security).toBe('b-Aware: responsible disclosure');
+    expect(storeBannedWord(t.security)).toBeNull();
     expect(Object.values(t).join(' ')).not.toMatch(/chat room|bWalletX|paid for|\$1|Buy BSV|trad/i);
   });
   test('ios-store channel gets the same text', () => {
@@ -301,6 +305,12 @@ describe('store edition text', () => {
     expect(t.banner).toBe('A free handle people can pay, plus your own chat room.');
     expect(t.agent).toBe('b, or use your own AI key');
     expect(t.tokens).toContain('their rooms');
+    expect(t.security).toBe('b-Aware: responsible disclosure, rewards paid in BSV');
+  });
+  test('Settings › Help & safety reads its b-Aware line from SECURITY_ISSUE_DESC', () => {
+    const s = readFileSync(new URL('./settings/FeedSettings.tsx', import.meta.url), 'utf8');
+    expect(s).toContain('description={SECURITY_ISSUE_DESC}');
+    expect(s).not.toContain('rewards paid in BSV');
   });
 });
 
@@ -358,12 +368,12 @@ describe('store build has no Market', () => {
     expect(bar).toMatch(/BUY_CRYPTO_ENABLED \? 'Buy BSV' : 'Receive'/);
     expect(bar).toMatch(/BUY_CRYPTO_ENABLED && open && \(/);
   });
-  test('store tabs: no Market tab, and market ids land on Wallet', () => {
+  test('store tabs: no Market tab (Media takes its slot, still five tabs), and market ids land on Wallet', () => {
     const t = storeEval(
       '{ order: t.TAB_ORDER, tab: t.tabFor("market"), route: t.routeFor("market"), m: s.MARKET_ENABLED }',
     );
     expect(t.m).toBe(false);
-    expect(t.order).toEqual(['bsv', 'browser', 'feed', 'chat']);
+    expect(t.order).toEqual(['bsv', 'media', 'browser', 'feed', 'chat']);
     expect(t.tab).toBe('bsv');
     expect(t.route).toBe('/bsv-wallet');
     expect(storeEval('t.TAB_ORDER', { VITE_CHANNEL: 'ios-store' })).not.toContain('market');
@@ -1798,7 +1808,7 @@ describe('A2: Ask b describes the store edition as it is', () => {
       const d = await import('./src/mobile/phone/dockModel.ts'); const sc = await import('./src/mobile/phone/screens.ts');
       const label = (id) => sc.SCREENS.find((s) => s.id === id).label;
       const dock = d.DEFAULT_DOCK.map((i) => label(i.id)); dock.splice(d.DOCK_LEFT, 0, 'b');
-      const classic = { bsv: 'Wallet', market: 'Market', browser: 'Apps', feed: 'Feed', chat: 'Chat' };
+      const classic = { bsv: 'Wallet', market: 'Market', media: 'Media', browser: 'Apps', feed: 'Feed', chat: 'Chat' };
       console.log(JSON.stringify({ guide: g.BWALLET_GUIDE, dock: dock.join(' · '), strip: sc.STRIP.map((s) => s.label).join(' · '),
         classic: t.TAB_ORDER.map((id) => classic[id]).join(' · ') }));`;
     const r = Bun.spawnSync(['bun', '-e', code], {
@@ -1811,7 +1821,7 @@ describe('A2: Ask b describes the store edition as it is', () => {
       const t = read(env);
       expect(t.dock).toBe('Wallet · bApps · b · Feed · Chat');
       expect(t.strip).toBe('Wallet · Home · bApps · People · Feed · Chat');
-      expect(t.classic).toBe('Wallet · Apps · Feed · Chat');
+      expect(t.classic).toBe('Wallet · Media · Apps · Feed · Chat');
       expect(t.guide).toContain(`Bottom bar, left to right: ${t.dock}.`);
       expect(t.guide).toContain(`Swipe sideways between the pages ${t.strip}.`);
       expect(t.guide).toContain(`the bottom bar is ${t.classic} and`);
@@ -2039,7 +2049,7 @@ describe('A8 (owner, 16 Nov 2026): no paid indexing anywhere in a store build', 
     );
     expect(srcOf('./tokens/TokenIndexButton.tsx')).toContain('INDEXING_ENABLED ? <Inner {...props} /> : null;');
     expect(srcOf('./tabs/ChatPage.tsx')).toMatch(
-      /\{INDEXING_ENABLED &&\s*ROOMS &&\s*!bappsView &&\s*ownTokens\(identityAddress\)\.map/,
+      /\{INDEXING_ENABLED &&\s*ROOMS &&\s*!bappsView &&\s*(showsList\('holders'\) &&\s*)?ownTokens\(identityAddress\)\.map/,
     );
     const f = srcOf('./settings/FeedSettings.tsx');
     expect(f).toContain('{INDEXING_ENABLED && acct && (');
@@ -2345,7 +2355,7 @@ describe('A7.8, A7.9, A7.11: pairing, site token balance and prove-holdings shee
 describe('A7.10: p2p swaps (and prove holdings) cannot reach the wallet in a store build', () => {
   // A store build is only the phone app (channel-build.sh: STORE=1 for ios-store / android-play, both `build:mobile`).
   // On the phone a site reaches the wallet only through handleSiteCall (dApp browser, bApp frames, paired sessions),
-  // which admits BRC-100 calls and mintPrivate only. window.CWI.swap / proveHoldings exist only in the Chrome
+  // which admits BRC-100 calls, mintPrivate and the read-only balance summary only. window.CWI.swap / proveHoldings exist only in the Chrome
   // extension's content script (content.ts), which no store build ships.
   const code = `const d = await import('./src/mobile/dappBrowser.ts'); const reached = [];
     d.initDappBrowser(() => ({ runtime: { sendMessage: (m) => (reached.push(m.action), Promise.resolve({ success: true })) } }));
@@ -2363,7 +2373,8 @@ describe('A7.10: p2p swaps (and prove holdings) cannot reach the wallet in a sto
   }, 60_000);
   test('the gate, the call sites and the store channels are as the allowlist reason says', () => {
     expect(srcOf('./dappBrowser.ts')).toContain(
-      'if (!isCWIEventName(type) && !isMintPrivateAction(type)) throw new Error(`Unsupported request: ${type}`);',
+      // getBalanceSummary (services/balanceSummary.ts) is the one read-only call added: totals only, behind its own per-site grant.
+      'if (!isCWIEventName(type) && !isMintPrivateAction(type) && !isBalanceSummaryAction(type))\n    throw new Error(`Unsupported request: ${type}`);',
     );
     const callers = ['./dappBrowser.ts', './bappFrame/BappFrameHost.tsx', './pair/sessions.ts'];
     for (const f of callers) expect(srcOf(f)).toContain('handleSiteCall(');

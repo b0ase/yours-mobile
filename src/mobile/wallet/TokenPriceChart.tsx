@@ -1,3 +1,4 @@
+import { useChartsAllowed } from '../region/useRegion';
 import { useEffect, useState } from 'react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { fetchExchangeRate } from '../../utils/wallet';
@@ -14,7 +15,7 @@ import { MUTED, usd } from './chartFormat';
 const TOKEN_RANGES = { '24H': 144, '7D': 1008, '30D': 4320, All: Infinity } as const;
 type TokenRange = keyof typeof TOKEN_RANGES;
 
-export const TokenPriceChart = ({ tokenId }: { tokenId: string }) => {
+const TokenPriceChartImpl = ({ tokenId }: { tokenId: string }) => {
   const { apiContext } = useServiceContext();
   const [sales, setSales] = useState<Sale[] | null>(null);
   const [usdPerBsv, setUsdPerBsv] = useState(0);
@@ -71,4 +72,9 @@ export const TokenPriceChart = ({ tokenId }: { tokenId: string }) => {
       <Ranges value={range} options={Object.keys(TOKEN_RANGES) as TokenRange[]} onChange={setRange} />
     </div>
   );
+};
+
+/** UK gate (region/region.ts): no token price chart for a restricted visitor (fail closed). */
+export const TokenPriceChart = ({ tokenId }: { tokenId: string }) => {
+  return useChartsAllowed() ? <TokenPriceChartImpl tokenId={tokenId} /> : null;
 };

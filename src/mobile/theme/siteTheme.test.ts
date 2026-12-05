@@ -211,9 +211,11 @@ describe('family sites', () => {
   it('every Sign in with bWalletX client site except localhost is a family site', () => {
     const req = createRequire(import.meta.url);
     const { CLIENTS } = req('../../../site/lib/authClients.js') as {
-      CLIENTS: Record<string, { site: string }>;
+      CLIENTS: Record<string, { site: string; redirectUris: string[] }>;
     };
-    for (const c of Object.values(CLIENTS)) if (c.site !== 'localhost') expect(familySite(c.site)).not.toBeNull();
+    // Continue-with-X-only clients (no OAuth redirect URIs, e.g. scammerscartel) never get the sign-in sheet's theme offer.
+    for (const c of Object.values(CLIENTS))
+      if (c.site !== 'localhost' && c.redirectUris.length > 0) expect(familySite(c.site)).not.toBeNull();
   });
 });
 
