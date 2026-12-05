@@ -130,6 +130,18 @@ export const errorReportText = (error: string, ctx: ErrorContext = errorContext(
   return `${redactSecrets(error)}${where ? `\n${where}` : ''}`;
 };
 
+/** Longest note a person can add to a report (the outbox keeps 4,000 characters in all). */
+export const REPORT_NOTE_MAX = 1000;
+
+/**
+ * A report with the person's own words after it (owner, 5 Dec 2026: let them explain what happened). An empty note
+ * adds nothing; the caller redacts the whole text before sending.
+ */
+export const reportWithNote = (report: string, note: string): string => {
+  const n = note.trim().slice(0, REPORT_NOTE_MAX);
+  return n ? `${report}\nWhat happened: ${n}` : report;
+};
+
 /**
  * b's first message: a bug report. It starts with "Bug report:" so b logs it with the platform
  * (bit-sign lib/b-feedback.ts, the b bug loop) as well as explaining the error and how to fix it.

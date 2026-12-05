@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import * as bip39 from 'bip39';
-import { askBMessage, errorReportText, redactSecrets } from './errorReport';
+import { REPORT_NOTE_MAX, askBMessage, errorReportText, redactSecrets, reportWithNote } from './errorReport';
 
 const PHRASE12 = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
 // Fixed, not random (22 Nov 2026): a random phrase could hold "restore", which the error text below also holds.
@@ -107,5 +107,21 @@ describe('secrets written without spaces (audit 25 Oct 2026)', () => {
     expect(redactSecrets('See the docs at example.com. It works, e.g. on phones.')).toBe(
       'See the docs at example.com. It works, e.g. on phones.',
     );
+  });
+});
+
+describe('reportWithNote (owner, 5 Dec 2026)', () => {
+  test('adds the person’s words after the report, trimmed and capped; an empty note adds nothing', () => {
+    expect(reportWithNote('Err\nScreen: /m/x', '  I set supply to 1000  ')).toBe(
+      'Err\nScreen: /m/x\nWhat happened: I set supply to 1000',
+    );
+    expect(reportWithNote('Err', '   ')).toBe('Err');
+    expect(reportWithNote('Err', 'x'.repeat(REPORT_NOTE_MAX + 50))).toHaveLength(
+      'Err\nWhat happened: '.length + REPORT_NOTE_MAX,
+    );
+  });
+  test('a seed phrase typed into the note is redacted with the rest', () => {
+    const seed = bip39.generateMnemonic();
+    expect(redactSecrets(reportWithNote('Err', `my words are ${seed}`))).not.toContain(seed);
   });
 });

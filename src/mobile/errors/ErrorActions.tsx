@@ -5,7 +5,7 @@ import bGlyph from '../brand/bwallet-glyph.svg';
 import { ServiceContext } from '../../contexts/ServiceContext';
 import { onOutboxChange, outboxText, queuedFor, type QueuedReport } from '../agent/reportOutbox';
 import { currentAccountId, retryOutbox, sendOrQueueReport } from '../agent/reportSend';
-import { copyError, errorReportText, redactSecrets } from './errorReport';
+import { REPORT_NOTE_MAX, copyError, errorReportText, redactSecrets, reportWithNote } from './errorReport';
 
 /**
  * "Copy" and "Ask b" for any error (owner, 10 Oct 2026). Use this (or ErrorNotice) wherever an error is
@@ -36,6 +36,9 @@ export const ErrorActions = ({
   const [sent, setSent] = useState<null | 'sending' | { ref: string } | { queued: QueuedReport; retrying?: boolean }>(
     null,
   );
+  // "Report to b" first opens a note box: the person can say what they were doing (optional), then sends.
+  const [noting, setNoting] = useState(false);
+  const [note, setNote] = useState('');
   const queuedId = sent && typeof sent === 'object' && 'queued' in sent ? sent.queued.id : null;
   // The background runner (or a Retry) sent it: show it as reported.
   useEffect(() => {
@@ -49,7 +52,9 @@ export const ErrorActions = ({
   const report = async () => {
     if (sent) return;
     setSent('sending');
-    const r = await sendOrQueueReport(apiContext, account, redactSecrets(errorReportText(message)));
+    setNoting(false);
+    const text = redactSecrets(reportWithNote(errorReportText(message), note));
+    const r = await sendOrQueueReport(apiContext, account, text);
     if ('queued' in r) return setSent({ queued: r.queued });
     // Owner 17 Oct: never just vanish. Confirm in its own full-width row, then close.
     setSent({ ref: (r.sent.ref ?? '').replace(/^#/, '') });
@@ -123,6 +128,44 @@ export const ErrorActions = ({
         </span>
       </span>
     );
+  if (noting)
+    return (
+      <span className="basis-full flex flex-col gap-1.5 rounded-lg px-3 py-2" style={{ background: color + '1a' }}>
+        <label className="text-xs font-semibold" style={{ color }} htmlFor="bw-report-note">
+          What were you doing? (optional)
+        </label>
+        <textarea
+          id="bw-report-note"
+          autoFocus
+          rows={3}
+          maxLength={REPORT_NOTE_MAX}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="e.g. I set the supply to 1000 and tapped Review"
+          className="w-full rounded-lg px-2 py-1.5 text-xs outline-none resize-y"
+          style={{ background: '#0B0A08', color: '#fff', border: `1px solid ${color}55` }}
+        />
+        <span className="flex items-center gap-1.5">
+          <button
+            type="button"
+            className={btn}
+            style={{ background: '#F5C542', color: '#0B0A08' }}
+            onClick={() => void report()}
+          >
+            <img src={bGlyph} alt="" width={12} height={12} />
+            Send report
+          </button>
+          <button
+            type="button"
+            className={btn}
+            style={{ background: 'transparent', color }}
+            onClick={() => setNoting(false)}
+          >
+            Cancel
+          </button>
+        </span>
+      </span>
+    );
   return (
     <span className="inline-flex items-center gap-1.5 shrink-0">
       <button
@@ -146,7 +189,7 @@ export const ErrorActions = ({
         className={btn}
         style={{ background: '#F5C542', color: '#0B0A08' }}
         disabled={sent === 'sending'}
-        onClick={() => report()}
+        onClick={() => setNoting(true)}
       >
         <img src={bGlyph} alt="" width={12} height={12} />
         {sent === 'sending' ? 'Reporting…' : 'Report to b'}
