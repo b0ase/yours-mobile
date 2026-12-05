@@ -17,7 +17,14 @@ import { sendBsv } from '../../utils/guardedSendBsv';
 import { assertOrdLockV2 } from '../market/ordlockVersion';
 import { appendAgentLog, checkAgentSpend, getAgentAccount } from './agentAccounts';
 import { serialSpend } from './spendQueue';
-import { checkAgentAction, getLoadedStrategy, getPaperBook, type ActionRequest, type StrategyAction } from './strategy';
+import {
+  checkAgentAction,
+  getLoadedStrategy,
+  getPaperBook,
+  tokenIdOf,
+  type ActionRequest,
+  type StrategyAction,
+} from './strategy';
 import { describeRules, inactiveRuleNotices, paperRuleGaps } from './describeRules';
 import { heldBsv21Balances } from '../airdrops/heldBalances';
 import {
@@ -113,16 +120,16 @@ The wallet checks every action before signing and may refuse it; the result is s
 /**
  * Tokens of the loaded live strategy's coins this account holds (whole tokens, after decimals), for
  * stop.holdTokens. Undefined when there is no such stop or the balances can't be read: the gate then refuses.
+ * Matched by token id only: a namesake token with the same ticker never counts (b-Aware 523).
  */
 export const strategyHolding = async (ctx: OneSatContext, id: string): Promise<number | undefined> => {
   const loaded = getLoadedStrategy(id);
   if (!loaded || loaded.mode === 'paper' || !loaded.strategy.rules.stop?.holdTokens) return undefined;
-  const norm = (t: string) => t.replace(/^\$/, '').toLowerCase();
-  const want = new Set(loaded.strategy.rules.tokens.map(norm));
+  const want = new Set(loaded.strategy.rules.tokens.map(tokenIdOf).filter(Boolean));
   try {
     const balances = await heldBsv21Balances(ctx);
     return balances
-      .filter((b) => want.has(norm(b.id)) || (b.sym !== undefined && want.has(norm(b.sym))))
+      .filter((b) => want.has(tokenIdOf(b.id)))
       .reduce((s, b) => {
         const dec = Number.isInteger(b.dec) && b.dec >= 0 && b.dec <= 18 ? b.dec : 0;
         const n = Number(BigInt(b.amt)) / 10 ** dec;

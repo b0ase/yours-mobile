@@ -7,7 +7,7 @@ const meta = { description: 'Buys slowly.', author: { name: 'b0ase', address: sa
 
 describe('strategy NFT', () => {
   test('seal → open round-trips; the program is not readable in the envelope', async () => {
-    const s = exampleStrategy('ABC');
+    const s = exampleStrategy();
     const { envelope, key } = await sealStrategy(s, meta);
     expect(JSON.stringify(envelope)).not.toContain('maxPerTradeUsd');
     expect(envelope.spec.risk).toBe('Medium');

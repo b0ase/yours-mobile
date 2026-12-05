@@ -2,10 +2,13 @@
   "format": "bwalletx.strategy/1",
   "name": "Two-token basket",
   "version": "1.0",
-  "description": "Builds a small, even position in two tokens, $B0ASEX and $NPG, by buying whichever one it holds less of, in $1 steps. At most $4 a day and $40 in total. It can lose money: token prices can fall and listings can be thin. Two tokens is not diversification.",
+  "description": "Builds a small, even position in two tokens, $B0ASEX and $NPG, by buying whichever one it holds less of, in $1 steps. At most $4 a day and $40 in total. It can lose money: token prices can fall and listings can be thin. Two tokens is not diversification. Put $B0ASEX's token id (txid_vout) in place of the placeholder before loading.",
   "goals": "Keep roughly equal dollar amounts of $B0ASEX and $NPG. Each time, buy $1 of the one this account holds less of (by value). Never sell.",
   "rules": {
-    "tokens": ["B0ASEX", "NPG"],
+    "tokens": [
+      "0000000000000000000000000000000000000000000000000000000000000000_0",
+      "b8747a4b356875cc90842c733ad2770b12bf50c17cf204afd0605f9dcba67d31_1"
+    ],
     "actions": ["buy"],
     "maxPerTradeUsd": 1,
     "maxPerDayUsd": 4,
@@ -17,7 +20,7 @@
     "spends": "$1 a buy, $4/day, $40 total",
     "often": "Up to 4 times a day",
     "stops": "$40 spent",
-    "needs": "Agent account with at least $10 of BSV"
+    "needs": "$B0ASEX's token id in place of the 000…_0 placeholder; agent account with at least $10 of BSV"
   },
   "changelog": [
     {
