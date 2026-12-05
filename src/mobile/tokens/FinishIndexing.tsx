@@ -19,8 +19,9 @@ type Props = {
   exchangeRate?: number;
   dismissible?: boolean;
   /**
-   * A just-minted token (Mint › done, RB 5 Dec 2026): say it isn't indexed yet while the indexer doesn't know it,
-   * and keep asking, so the payment card appears as soon as it can be priced. Otherwise unknown shows nothing.
+   * A just-minted token (Mint › done, RB 5 Dec 2026), or an own token 1Sat answered 404 for (Wallet card): say it
+   * isn't indexed yet while the indexer doesn't know it, and keep asking, so the payment card appears as soon as it
+   * can be priced. Otherwise unknown shows nothing.
    */
   justMinted?: boolean;
 };
@@ -52,6 +53,16 @@ const FinishIndexingInner = ({
           it appears here once the indexer sees your mint, usually after the next block. You can also do it later in
           Settings › My tokens.
         </p>
+        {dismissible && (
+          <button
+            type="button"
+            onClick={() => dismissRoomSetup(tokenId)}
+            className="self-start h-8 px-3 mt-1 rounded-xl text-xs font-semibold bg-transparent cursor-pointer"
+            style={{ color: '#98A2B3', border: '1px solid #2a2d35' }}
+          >
+            Not now
+          </button>
+        )}
       </div>
     );
   // Unknown (indexer slow or hasn't seen the token): say nothing rather than ask for money.

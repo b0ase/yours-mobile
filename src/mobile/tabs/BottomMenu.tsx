@@ -36,11 +36,13 @@ export const BottomMenu = ({ selected, handleSelect, theme }: BottomMenuProps) =
   const active = tabFor(selected, market);
   const shown = visibleTabs(market);
   const tabs = shown.map((id) => ({ id, ...TAB_INFO[id] }));
-  // Own tokens whose room isn't set up (minus "Not now"): count on the Wallet tab.
+  // Own tokens whose room isn't set up (or 1Sat hasn't seen yet): count on the Wallet tab.
   const { apiContext, chromeStorageService } = useServiceContext();
+  // Includes tokens whose Wallet card got "Not now": the badge and the token-row chip stay (RB, 5 Dec 2026).
   const pending = usePendingIndexing(
     apiContext,
     chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress,
+    { includeDismissed: true },
   ).length;
   // Unread on Chat and Feed (tabBadges.ts). Wallet keeps only its rooms-to-set-up count: new tokens show in bMail.
   const unread = useTabBadges();
