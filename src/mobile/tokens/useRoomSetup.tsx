@@ -158,7 +158,7 @@ export const useRoomSetup = (
   /** "Free: one of the first 1,000 rooms (N left)" for the issuer while the offer lasts, else ''. */
   const freeNote = issuer ? freeRoomNote(serverFee) : '';
 
-  return { status, needs, waiting, open, total, rate, busy, msg, start, sheet, freeNote };
+  return { status, needs, waiting, open, total, rate, busy, msg, start, sheet, freeNote, confirming };
 };
 
 /** "Set up · $1.93" */

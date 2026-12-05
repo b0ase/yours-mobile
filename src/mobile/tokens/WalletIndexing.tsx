@@ -6,8 +6,9 @@ import { FinishIndexing } from './FinishIndexing';
 import { notifyIfPermitted, recheckPendingIndexing, takeSessionReminder, usePendingIndexing } from './pendingIndexing';
 
 /**
- * Wallet screen: a "Set up $X's room" card for each of the user's own tokens whose room isn't set up
- * (and that didn't get "Not now"), plus one reminder per app session (snackbar, and a local notification when permission
+ * Wallet screen, right under the card and the Send / Receive / Mint row (above the home modules): a "Set up $X's
+ * room" card for each of the user's own tokens whose room isn't set up (and that didn't get "Not now"); one 1Sat
+ * hasn't seen yet says "$X isn't indexed yet" until it can be priced, plus one reminder per app session (snackbar, and a local notification when permission
  * was already granted). The Wallet tab badge reads the same list (src/mobile/tabs/BottomMenu.tsx).
  */
 /** bWalletX only: a store build has no paid indexing (storeBuild.ts INDEXING_ENABLED), so no card or reminder. */
@@ -46,6 +47,7 @@ const WalletIndexingInner = ({ exchangeRate = 0 }: { exchangeRate?: number }) =>
           ticker={t.ticker}
           exchangeRate={exchangeRate}
           compact
+          justMinted={!!t.unseen}
           onFunded={() => void recheckPendingIndexing(apiContext, identityAddress)}
         />
       ))}

@@ -179,6 +179,29 @@ export async function overlayStatus(
   return parseOverlayStatus(details);
 }
 
+/**
+ * Like overlayStatus, but tells "1Sat hasn't seen this token" (404, or no fee address yet: a deploy it hasn't
+ * picked up) apart from "1Sat didn't answer" (timeout, 5xx, no network). Own tokens in the first state still
+ * need indexing (RB, 5 Dec 2026: show it before 1Sat knows the token); the second says nothing.
+ */
+export type OverlayLookup = { state: 'known'; status: OverlayStatus } | { state: 'unseen' } | { state: 'error' };
+
+export async function overlayLookup(
+  ctx: OneSatContext,
+  tokenId: string,
+  timeoutMs = STATUS_TIMEOUT_MS,
+): Promise<OverlayLookup> {
+  const c = bsv21Client(ctx);
+  if (!c) return { state: 'error' };
+  try {
+    const details = await withTimeout(c.getTokenDetails(normId(tokenId)), timeoutMs, 'Indexer status');
+    const status = parseOverlayStatus(details);
+    return status ? { state: 'known', status } : { state: 'unseen' };
+  } catch (e) {
+    return (e as { status?: unknown } | null)?.status === 404 ? { state: 'unseen' } : { state: 'error' };
+  }
+}
+
 /** Poll until the indexer exposes the fee address (it learns the token from the deploy BEEF). */
 export async function waitForOverlayStatus(
   ctx: OneSatContext,

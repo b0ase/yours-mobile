@@ -1,4 +1,5 @@
 import { IssuerBadge } from '../mobile/issuer/IssuerBadge';
+import { IndexChip } from '../mobile/tokens/IndexChip';
 import { useOwnPersonalTokenId, useTokenIcon } from '../mobile/tokens/tokenIcon';
 import { normId } from '../mobile/names/personalToken';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -79,6 +80,8 @@ const TokenAssetRow = ({ t, usdBalance, still }: { t: Bsv21Balance; usdBalance: 
         <span className="inline-flex items-center">
           {icon.own && <YoursChip />}
           <IssuerBadge tokenId={t.id} compact />
+          {/* Own token 1Sat doesn't list yet: "Not indexed · Index" opens the pay sheet (mobile/tokens/IndexChip). */}
+          <IndexChip tokenId={t.id} ticker={t.sym || getTokenName(t)} />
         </span>
       }
       usdBalance={usdBalance}
@@ -340,7 +343,12 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
               showPointer={true}
               icon={tokenIconUrl(b.id, getTokenName(b), b.icon)}
               ticker={getTokenName(b)}
-              subline={<IssuerBadge tokenId={b.id} compact />}
+              subline={
+                <span className="inline-flex items-center">
+                  <IssuerBadge tokenId={b.id} compact />
+                  <IndexChip tokenId={b.id} ticker={b.sym || getTokenName(b)} />
+                </span>
+              }
               usdBalance={usdOf(b)}
             />
           </div>
@@ -477,7 +485,12 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
                           showPointer={true}
                           icon={tokenIconUrl(b.id, getTokenName(b), b.icon)}
                           ticker={getTokenName(b)}
-                          subline={<IssuerBadge tokenId={b.id} compact />}
+                          subline={
+                            <span className="inline-flex items-center">
+                              <IssuerBadge tokenId={b.id} compact />
+                              <IndexChip tokenId={b.id} ticker={b.sym || getTokenName(b)} />
+                            </span>
+                          }
                           usdBalance={
                             (priceData.find((p) => p.id === b.id)?.satPrice ?? 0) *
                             (exchangeRate / BSV_DECIMAL_CONVERSION) *

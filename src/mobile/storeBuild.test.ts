@@ -2044,6 +2044,13 @@ describe('A8 (owner, 16 Nov 2026): no paid indexing anywhere in a store build', 
       'INDEXING_ENABLED ? <WalletIndexingInner {...props} /> : null;',
     );
     expect(srcOf('./tokens/TokenIndexButton.tsx')).toContain('INDEXING_ENABLED ? <Inner {...props} /> : null;');
+    // The token-row "Not indexed · Index" chip (RB, 5 Dec 2026): same literal gate, on both token-row kinds.
+    expect(srcOf('./tokens/IndexChip.tsx')).toContain('INDEXING_ENABLED ? <Inner {...props} /> : null;');
+    const rows = srcOf('../components/Bsv21TokensList.tsx');
+    expect(rows).toContain("import { IndexChip } from '../mobile/tokens/IndexChip';");
+    expect(rows.match(/<IndexChip tokenId=\{(t|b)\.id\} ticker=\{\1\.sym \|\| getTokenName\(\1\)\} \/>/g)).toHaveLength(
+      3,
+    );
     // The open room's indexing card (RB, 5 Dec 2026): both literal flags in the component, and again where it mounts.
     expect(srcOf('./chat/RoomIndexCard.tsx')).toContain(
       'export const RoomIndexCard = (props: Props) => (INDEXING_ENABLED && TOKEN_ROOMS_ENABLED ? <Inner {...props} /> : null);',
@@ -2069,6 +2076,19 @@ describe('A8 (owner, 16 Nov 2026): no paid indexing anywhere in a store build', 
     expect(srcOf('./phone/PhoneShell.tsx')).toContain(
       "'screen:wallet': pending && indexingEnabled() ? String(pending) : undefined",
     );
+    // The Wallet card sits right under the Send / Receive / Mint row and above the home modules (RB, 5 Dec 2026).
+    const v = srcOf('../../vite.config.mobile.ts');
+    expect(v).toContain(
+      `'<WalletLockButton /></SectionBoundary>\\n        </motion.div>\\n<SectionBoundary name="Indexing"><WalletIndexing exchangeRate={exchangeRate} /></SectionBoundary>'`,
+    );
+    expect(v).toContain(
+      `'<SectionBoundary name="Indexing"><WalletIndexing exchangeRate={exchangeRate} /></SectionBoundary>\\n<SectionBoundary name="Home"><HomeRest /></SectionBoundary>'`,
+    );
+    // "Not now" hides a Wallet card, never the badge (RB, 5 Dec 2026).
+    for (const f of ['./tabs/BottomMenu.tsx', './phone/PhoneShell.tsx'])
+      expect(srcOf(f)).toMatch(
+        /usePendingIndexing\(\s*apiContext,\s*chromeStorageService[^\n]*\n\s*\{ includeDismissed: true \},?\s*\)\.length/,
+      );
     // The other fundIndexing callers are Exchange-only (no Exchange in a store build) and refused by fundIndexing too.
     expect(srcOf('./exchange/TradeView.tsx')).toContain('<IndexerFundPanel tokenId={id} ticker={sym} />');
   });

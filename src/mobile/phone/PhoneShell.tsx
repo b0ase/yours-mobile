@@ -130,9 +130,11 @@ const Shell = () => {
   const reduce = useReducedMotion();
   const visible = !!menu?.isVisible;
 
+  // Includes tokens whose Wallet card got "Not now": the badge and the token-row chip stay (RB, 5 Dec 2026).
   const pending = usePendingIndexing(
     apiContext,
     chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress,
+    { includeDismissed: true },
   ).length;
 
   /** Go to app screen i (replace). */
