@@ -32,14 +32,13 @@ import {
   checkClaim,
   checkTokenBalance,
   finishClaim,
-  payerSlotKeys,
   presignSlot,
-  serviceSlotKeys,
   tokenOf,
   verifyInput,
   verifyTx,
   withTransfer,
 } from '../src/mobile/presign';
+import { payerSlotKeys, serviceSlotKeys } from '../src/testing/childKeys';
 
 const DIR = join(homedir(), '.bwalletx', 'presign-test');
 const PAYER_FILE = process.env.PRESIGN_PAYER_WIF_FILE ?? join(DIR, 'payer.wif');

@@ -6,7 +6,6 @@ import {
   addDealSignature,
   buildDealCoSpend,
   dealBeaconScript,
-  dealKeys,
   dealLockScript,
   dealLockSuffix,
   dealSighash,
@@ -15,6 +14,7 @@ import {
   parseDealLock,
   toChecksig,
 } from './dealLock';
+import { dealKeys } from '../../testing/childKeys';
 import {
   BCORP_IDENTITY_KEY,
   BOASE_IDENTITY_KEY,

@@ -17,7 +17,7 @@
 //
 // Unlocking (CHECKSIGVERIFY takes the top item, CHECKMULTISIG the rest): OP_0 <issuerOrSuccessorSig> <holderSig>.
 //
-// Keys (dealKeys below): BRC-42 under DEAL_PROTOCOL [2, 'bwx deal'], keyID = ref. Each party derives its own lock
+// Keys (dealPubKeys below): BRC-42 under DEAL_PROTOCOL [2, 'bwx deal'], keyID = ref. Each party derives its own lock
 // key from its identity key with the other party's identity key as counterparty, and can compute the other
 // party's public lock key from public data. Successor keys are whatever the issuer named at mint.
 //
@@ -216,18 +216,17 @@ export const isDealLocked = (script: Script) => parseDealLock(script) !== null;
 const pubHex = (k: PublicKey | string) => (typeof k === 'string' ? k.toLowerCase() : k.toString());
 
 /**
- * BRC-42 deal lock keys from a root key (KeyDeriver). `counterparty` is the OTHER party's identity key:
- * own = this party's lock key (private, to sign), theirs = the other party's public lock key for the same deal.
- * The other party's own derivation with this party as counterparty gives exactly `theirs`.
+ * BRC-42 deal lock PUBLIC keys from a root key (KeyDeriver). `counterparty` is the OTHER party's identity key:
+ * ownPub = this party's lock key, theirsPub = the other party's lock key for the same deal. The other party's own
+ * derivation with this party as counterparty gives exactly `theirsPub`. Public keys only: a child private key plus
+ * the tweak (which the counterparty knows) gives the root, so the private side lives in src/testing/childKeys.ts.
  */
-export function dealKeys(root: PrivateKey, ref: string, counterparty: PublicKey | string) {
+export function dealPubKeys(root: PrivateKey, ref: string, counterparty: PublicKey | string) {
   const d = new KeyDeriver(root);
   const keyID = dealKeyId(ref);
   const cp = pubHex(counterparty);
-  const own = d.derivePrivateKey(DEAL_PROTOCOL, keyID, cp);
   return {
-    own,
-    ownPub: own.toPublicKey().toString(),
+    ownPub: d.derivePublicKey(DEAL_PROTOCOL, keyID, cp, true).toString(),
     theirsPub: d.derivePublicKey(DEAL_PROTOCOL, keyID, cp, false).toString(),
   };
 }
@@ -266,7 +265,7 @@ export function dealCounterpartyOf(
 ): string | null {
   for (const c of candidates) {
     try {
-      if (dealKeys(root, ref, c).ownPub === ownLockKey.toLowerCase()) return pubHex(c);
+      if (dealPubKeys(root, ref, c).ownPub === ownLockKey.toLowerCase()) return pubHex(c);
     } catch {
       /* not a key */
     }

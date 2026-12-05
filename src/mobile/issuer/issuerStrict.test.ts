@@ -1,15 +1,10 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { BSV21 } from '@1sat/templates';
 import { KeyDeriver, P2PKH, PrivateKey, Script, Transaction } from '@bsv/sdk';
-import {
-  iconOverrideScript,
-  iconSigningPrivateKey,
-  clearOverrideCache,
-  overrideIssuerKey,
-  resolveIconOverride,
-} from '../tokens/iconOverride';
+import { iconOverrideScript, clearOverrideCache, overrideIssuerKey, resolveIconOverride } from '../tokens/iconOverride';
+import { iconSigningPrivateKey, issuerSigningPrivateKey } from '../../testing/childKeys';
 import { bindingTxids } from './bindingLookup';
-import { ISSUER_PROTOCOL, issueMapScript, issuerSigningPrivateKey, scriptSha256, signIssueWithKey } from './issuer';
+import { ISSUER_PROTOCOL, issueMapScript, scriptSha256, signIssueWithKey } from './issuer';
 import { clearIssuerCache, issuerLabel, registerIssuer, REGISTRY, verifyIssuer, WOC_TX_HEX } from './issuerVerify';
 import { BINDING_KEY_ID, tokenBindingScript } from './tokenBinding';
 
