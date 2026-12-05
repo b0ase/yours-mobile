@@ -14,6 +14,7 @@
  * any history. Pure over deps: unit-tested in balanceSummary.test.ts.
  */
 import { BALANCE_READ_BASKET } from './reservedBaskets';
+import { SiteReadMemory, runSiteRead, type SiteReadAnswer, type SiteReadDeps, type SiteReadResult } from './siteRead';
 
 export { BALANCE_READ_BASKET };
 
@@ -101,97 +102,24 @@ export const publicSummary = (s: BalanceSummary): BalanceSummary => ({
 });
 
 /** The sheet's answer: false for Not now, close or timeout; else the expiry (unix seconds) the grant should carry. */
-export type BalanceAnswer = false | { expiry?: number };
+export type BalanceAnswer = SiteReadAnswer;
 
-export type BalanceSummaryDeps = {
-  /** True when no account is open: refused, never an unlock sheet just for this. */
-  locked: () => Promise<boolean>;
-  /** The account active now (any stable id). A grant is only given to the account that was active when the sheet opened. */
-  account: () => string;
-  /** The site is blocked: refused before any sheet, like every other request from it. */
-  blocked: (origin: string) => Promise<boolean>;
-  /** Has this origin's grant (unexpired, not disconnected, stored under its own originator)? */
-  granted: (origin: string) => Promise<boolean>;
-  /** Stores this origin's grant, expiring at `expiry` (unix seconds; absent: the usual grant length). */
-  grant: (origin: string, expiry?: number) => Promise<void>;
-  /** This origin said Not now earlier in the browser session. */
-  denied: (origin: string) => Promise<boolean>;
-  /** Remembers Not now for the session. */
-  noteDenied: (origin: string) => Promise<void>;
-  /** Shows the sheet line and resolves with the person's answer. */
-  ask: (origin: string) => Promise<BalanceAnswer>;
-  /** Reads the totals from the wallet's own numbers. */
-  read: () => Promise<BalanceSummary>;
-  /** Milliseconds clock, for the cache (tests pass their own). */
-  now?: () => number;
-};
+/** The flow's deps (services/siteRead.ts), reading the totals from the wallet's own numbers. */
+export type BalanceSummaryDeps = SiteReadDeps<BalanceSummary>;
 
 /** The state that outlives one call: the shared sheet per site and the short cache. One per background. */
-export class BalanceSummaryMemory {
-  private asks = new Map<string, Promise<BalanceAnswer>>();
-  private cache = new Map<string, { at: number; value: BalanceSummary }>();
-  /** One sheet per account+site: calls that arrive while it is open share its answer. */
-  ask(key: string, open: () => Promise<BalanceAnswer>): Promise<BalanceAnswer> {
-    let p = this.asks.get(key);
-    if (!p) {
-      p = open().finally(() => this.asks.delete(key));
-      this.asks.set(key, p);
-    }
-    return p;
-  }
-  fresh(key: string, now: number): BalanceSummary | undefined {
-    const c = this.cache.get(key);
-    return c && now - c.at >= 0 && now - c.at < BALANCE_CACHE_MS ? c.value : undefined;
-  }
-  put(key: string, value: BalanceSummary, now: number) {
-    if (this.cache.size > 200) this.cache.clear();
-    this.cache.set(key, { at: now, value });
-  }
-  /** Disconnect / Forget site: nothing is served from before it. */
-  forget(origin: string) {
-    for (const k of [...this.cache.keys()]) if (k.endsWith(`\n${origin}`)) this.cache.delete(k);
+export class BalanceSummaryMemory extends SiteReadMemory<BalanceSummary> {
+  constructor() {
+    super(BALANCE_CACHE_MS);
   }
 }
 
-export type BalanceSummaryResult =
-  | { success: true; data: BalanceSummary }
-  | { success: false; error: string; code: string };
+export type BalanceSummaryResult = SiteReadResult<BalanceSummary>;
 
-export async function runBalanceSummary(
+/** The shared read-only flow (services/siteRead.ts) with the balance's own answer shape. */
+export const runBalanceSummary = (
   origin: string | undefined,
   deps: BalanceSummaryDeps,
   walletName = 'your wallet',
   memory: BalanceSummaryMemory = new BalanceSummaryMemory(),
-): Promise<BalanceSummaryResult> {
-  if (!origin) return { success: false, error: 'This call needs a connected app', code: 'ORIGIN' };
-  try {
-    if (await deps.locked()) return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
-    if (await deps.blocked(origin))
-      return { success: false, error: 'This site is blocked', code: 'ERR_PERMISSION_DENIED' };
-    const account = deps.account();
-    const key = `${account}\n${origin}`;
-    if (!(await deps.granted(origin))) {
-      if (await deps.denied(origin)) return { success: false, error: 'Declined', code: 'ERR_PERMISSION_DENIED' };
-      const answer = await memory.ask(key, () => deps.ask(origin));
-      if (!answer) {
-        await deps.noteDenied(origin);
-        return { success: false, error: 'Declined', code: 'ERR_PERMISSION_DENIED' };
-      }
-      // Switched account while the sheet was open: it was about the other one, so it grants nothing here.
-      if (deps.account() !== account)
-        return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
-      if (await deps.locked()) return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
-      await deps.grant(origin, answer.expiry);
-    }
-    const now = (deps.now ?? Date.now)();
-    const cached = memory.fresh(key, now);
-    if (cached) return { success: true, data: publicSummary(cached) };
-    const value = publicSummary(await deps.read());
-    if (deps.account() !== account)
-      return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
-    memory.put(key, value, now);
-    return { success: true, data: value };
-  } catch (e) {
-    return { success: false, error: e instanceof Error ? e.message : String(e), code: 'ERROR' };
-  }
-}
+): Promise<BalanceSummaryResult> => runSiteRead(origin, deps, walletName, memory, publicSummary);

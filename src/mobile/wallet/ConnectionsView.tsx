@@ -3,6 +3,7 @@ import { Globe } from 'lucide-react';
 import { bsvString, type HistoryRow } from './txHistory';
 import {
   BALANCE_GRANT_KEY,
+  COLLECTIBLES_GRANT_KEY,
   loadConnectionLog,
   mergeConnections,
   readDeviceAppHosts,
@@ -16,6 +17,7 @@ import { ALLOWANCES_ENABLED } from '../../services/allowanceFlag';
 import type { Envelope } from '../../services/envelopes';
 import { ENVELOPES_ENABLED } from '../storeBuild';
 import { BALANCE_READ_LABEL } from '../../services/balanceSummary';
+import { COLLECTIBLES_READ_LABEL } from '../../services/collectiblesRead';
 
 const CARD = '#17191E';
 const LINE = '#2b2f36';
@@ -35,6 +37,7 @@ const GRANT_NAMES: Record<string, string> = {
   protocol: 'keys/signing',
   basket: 'data access',
   [BALANCE_GRANT_KEY]: BALANCE_READ_LABEL,
+  [COLLECTIBLES_GRANT_KEY]: COLLECTIBLES_READ_LABEL,
   spending: 'spending',
   certificate: 'identity',
 };

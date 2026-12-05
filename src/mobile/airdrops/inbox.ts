@@ -9,6 +9,7 @@ import type { Asset } from '../wallet/historyEvents';
 import type { HistoryRow, RawTx } from '../wallet/txHistory';
 import { dropMarker } from './note';
 import { quarantinedNfts, quarantinedTokenIds } from './quarantine';
+import { onLegacyTakenIn, takenInLegacy } from '../../services/legacyOrd';
 
 /** A plain BSV airdrop (holder drop): `qty` is the sats paid to us. */
 export type BsvDropAsset = { kind: 'bsv'; id: 'bsv'; qty: string };
@@ -327,7 +328,38 @@ const chromeLocal = (): MirrorArea | null => {
     return null;
   }
 };
-/** Writes this account's quarantined token ids where the background can read them. Called whenever its inputs change. */
+/**
+ * The NFTs a site may not see yet (services/collectiblesSummary.ts), mirrored per account like the token ids:
+ * airdropped NFTs in Quarantine (where they arrived and where they sit now), outpoints taken in from the legacy ord
+ * address (device-wide, services/legacyOrd.ts), and what was kept since. Until it is written, sites get no NFTs.
+ */
+export const NFT_HOLD_MIRROR_PREFIX = 'bw-nft-hold-mirror:';
+export type NftHoldMirror = {
+  quarantined: string[];
+  legacy: string[];
+  keptOrigins: string[];
+  kept: { txid: string; outpoint?: string }[];
+};
+export const nftHoldFor = (
+  account: string,
+  st: Store | null = store(),
+  legacy: Set<string> = takenInLegacy(),
+): NftHoldMirror => {
+  const items = loadItems(account, st).items;
+  const inbox = loadInbox(account, st);
+  const q = quarantinedNfts(items, inbox);
+  const ids = new Set(q);
+  for (const i of items)
+    if (i.asset.kind === 'nft' && q.has(normOp(i.asset.id)) && i.outpoint) ids.add(normOp(i.outpoint));
+  return {
+    quarantined: [...ids],
+    legacy: [...legacy].map(normOp),
+    keptOrigins: [...keptOriginSet(inbox)],
+    kept: keptNfts(items, inbox).map((i) => ({ txid: i.txid, ...(i.outpoint ? { outpoint: i.outpoint } : {}) })),
+  };
+};
+
+/** Writes this account's quarantined token ids (and NFT hold) where the background can read them. Called whenever its inputs change. */
 export const mirrorQuarantine = (
   account: string,
   st: Store | null = store(),
@@ -338,6 +370,41 @@ export const mirrorQuarantine = (
     void area.set({ [QUARANTINE_MIRROR_PREFIX + account]: [...quarantineFor(account, st)] }).catch(() => undefined);
   } catch {
     /* the background keeps failing closed until a write lands */
+  }
+  try {
+    void area.set({ [NFT_HOLD_MIRROR_PREFIX + account]: nftHoldFor(account, st) }).catch(() => undefined);
+  } catch {
+    /* the background keeps failing closed until a write lands */
+  }
+};
+/** The mirrored NFT hold, or null when it has never been written for this account (unknown: callers fail closed). */
+export const readNftHoldMirror = async (
+  account: string,
+  area: MirrorArea | null = chromeLocal(),
+): Promise<{
+  quarantined: Set<string>;
+  legacy: Set<string>;
+  keptOrigins: Set<string>;
+  kept: { txid: string; outpoint?: string }[];
+} | null> => {
+  if (!account || !area) return null;
+  try {
+    const v = (await area.get(NFT_HOLD_MIRROR_PREFIX + account))[NFT_HOLD_MIRROR_PREFIX + account] as
+      | Partial<NftHoldMirror>
+      | undefined;
+    if (!v || typeof v !== 'object' || !Array.isArray(v.quarantined) || !Array.isArray(v.legacy)) return null;
+    const strings = (xs: unknown) =>
+      new Set((Array.isArray(xs) ? xs : []).filter((x): x is string => typeof x === 'string').map(normOp));
+    return {
+      quarantined: strings(v.quarantined),
+      legacy: strings(v.legacy),
+      keptOrigins: strings(v.keptOrigins),
+      kept: (Array.isArray(v.kept) ? v.kept : [])
+        .filter((k): k is { txid: string; outpoint?: string } => !!k && typeof k.txid === 'string')
+        .map((k) => ({ txid: k.txid, ...(typeof k.outpoint === 'string' ? { outpoint: k.outpoint } : {}) })),
+    };
+  } catch {
+    return null;
   }
 };
 /** The mirrored set, or null when it has never been written for this account (unknown: callers fail closed). */
@@ -355,6 +422,10 @@ export const readQuarantineMirror = async (
 };
 
 let activeAccount = '';
+// A take-in from the legacy ord address changes what a site may see: re-mirror the open account's hold.
+onLegacyTakenIn(() => {
+  if (activeAccount) mirrorQuarantine(activeAccount);
+});
 /** The account whose Quarantine the send/list paths honour (set by useAirdrops and the wallet page). */
 export const setQuarantineAccount = (account: string) => {
   const changed = !!account && account !== activeAccount;
