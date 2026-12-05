@@ -25,6 +25,8 @@ interface ImportMetaEnv {
   readonly VITE_FEE_POT?: string;
   /** '1' = bMint "Make your own note" (user PoWNotes; off by default; never in store builds; needs bit-sign /api/bmint). */
   readonly VITE_BMINT_USER_NOTES?: string;
+  /** Scam City drops: '1' = live, 'test' = TEST mode (sheet only, nothing signed or reported). Off by default; never in store builds. */
+  readonly VITE_SCAMCITY_DROPS?: string;
   /** '1' = show "Find people you follow on X" (off by default; needs bit-sign #295 turned on). */
   readonly VITE_X_FOLLOWS_IMPORT?: string;
   /** '1' = passkey seed backup prototype + /passkey-check (off by default; never in store builds). */

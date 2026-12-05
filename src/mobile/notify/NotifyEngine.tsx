@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { lazy, Suspense, useEffect, useMemo } from 'react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useIdentity } from '../../hooks/useIdentity';
 import { useAccountNames } from '../names/accountNames';
@@ -7,8 +7,11 @@ import { loadSession } from '../chat/api';
 import { mentionNames } from './notify';
 import { startNotify, stopNotify } from './engine';
 import { startPots, stopPots } from '../pots/potsEngine';
-import { PAY_STREAM_ENABLED } from '../storeBuild';
+import { PAY_STREAM_ENABLED, SCAMCITY_DROPS_ENABLED } from '../storeBuild';
 import { linkAuthorAtUnlock } from '../feed/authorBinding';
+
+/** Scam City drops checker (drops/DropsHost.tsx): not even in the bundle unless the flag is on. */
+const DropsHost = SCAMCITY_DROPS_ENABLED ? lazy(() => import('../drops/DropsHost')) : null;
 
 /**
  * App-wide, renders nothing: keeps the notification poller (engine.ts) running for the unlocked
@@ -63,6 +66,12 @@ const NotifyEngine = () => {
       .then((s) => (s.listSessions().length ? s.recoverSessions(wallet) : null))
       .catch((e) => console.warn('[bmusic] session recovery failed', e));
   }, [apiContext, isLocked]);
+  if (DropsHost && !isLocked)
+    return (
+      <Suspense fallback={null}>
+        <DropsHost />
+      </Suspense>
+    );
   return null;
 };
 

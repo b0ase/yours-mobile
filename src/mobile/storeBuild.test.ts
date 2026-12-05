@@ -2445,6 +2445,41 @@ describe('A7.7: Portfolio "vs market" is price data, kept in both editions (CTO,
   });
 });
 
+describe('SCAMCITY_DROPS_ENABLED: Scam City drops are off by default and never in a store build', () => {
+  const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
+  const expr = (name: string) =>
+    new RegExp(`export const ${name}: boolean =([^;]*);`, 's')
+      .exec(src('./storeBuild.ts'))![1]
+      .replace(/import\.meta\.env/g, 'env');
+  const enabled = (env: Record<string, string>) =>
+    new Function('env', `return (${expr('SCAMCITY_DROPS_ENABLED')});`)(env) as boolean;
+  const live = (env: Record<string, string>) =>
+    new Function('env', 'SCAMCITY_DROPS_ENABLED', `return (${expr('SCAMCITY_DROPS_LIVE')});`)(
+      env,
+      enabled(env),
+    ) as boolean;
+  test.each([
+    [{}, false, false],
+    [{ VITE_SCAMCITY_DROPS: '0' }, false, false],
+    [{ VITE_SCAMCITY_DROPS: 'test' }, true, false],
+    [{ VITE_SCAMCITY_DROPS: '1' }, true, true],
+    [{ VITE_SCAMCITY_DROPS: '1', VITE_STORE_BUILD: '1' }, false, false],
+    [{ VITE_SCAMCITY_DROPS: '1', VITE_CHANNEL: 'ios-store' }, false, false],
+    [{ VITE_SCAMCITY_DROPS: 'test', VITE_CHANNEL: 'android-play' }, false, false],
+  ])('%o → enabled %p, live %p', (env, on, isLive) => {
+    expect(enabled(env)).toBe(on);
+    expect(live(env)).toBe(isLive);
+  });
+  test('the drops code is reached only through lazy imports behind the literal flag', () => {
+    expect(src('./notify/NotifyEngine.tsx')).toMatch(
+      /SCAMCITY_DROPS_ENABLED\s*\?\s*lazy\(\(\) => import\('\.\.\/drops\/DropsHost'\)\)/,
+    );
+    expect(src('./pots/PotsScreen.tsx')).toMatch(
+      /SCAMCITY_DROPS_ENABLED\s*\?\s*lazy\(\(\) => import\('\.\.\/drops\/DropsScreen'\)\)/,
+    );
+  });
+});
+
 describe('A7: no allowlist entry is left as a FOLLOW-UP', () => {
   test('every reason is a checked fact', () => {
     const raw = readFileSync(new URL('../../scripts/store-bundle-allow.json', import.meta.url), 'utf8');

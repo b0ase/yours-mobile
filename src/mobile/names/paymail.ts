@@ -615,12 +615,19 @@ export const bindMyNames = (
 };
 
 let ordProofFlight: Promise<number> | null = null;
+const ordPublishRefused = new Set<string>();
 /**
  * b-Aware 102/250: payers refuse an ord address the host serves without its owner's signature (names.ts
  * UNSIGNED_ORD). Names registered before the proof existed, or from an older app, have none, so tokens to them would
  * be refused. On each name sync the owner's wallet signs its OWN ord address for every name of this wallet whose ord
  * answer is that address without a valid proof (a profile update of its own name: no fee, name and picture kept).
  * It never signs whatever the host serves: an address that isn't this account's is left alone. Returns how many.
+ *
+ * A name with NO ord address at all (the host answers 404 `no-ord-address`) gets this account's own address published,
+ * with the proof, the same way (5 Dec 2026). Extra names (`names-add`, site/lib/paymailStore.js insertExtraAlias) are
+ * stored without one, and a main name made from an extra name keeps that empty row, so `boase@` answered
+ * no-ord-address and nobody could send tokens to it. Only names the lookup lists for this key are touched, and only
+ * on that exact answer: a failed or unreadable lookup changes nothing.
  */
 export const proveMyOrdAddress = (
   f: Fetch,
@@ -641,11 +648,20 @@ export const proveMyOrdAddress = (
       if (typeof n?.paymail !== 'string' || !n.paymail) continue;
       const alias = aliasOf(n.paymail);
       const o = await f(url(`ord/${alias}@${at.domain}`)).catch(() => null);
-      const ord = o?.ok
-        ? ((await o.json().catch(() => null)) as { address?: unknown; ordProof?: unknown } | null)
-        : null;
-      if (!ord || ord.address !== ordAddress) continue;
-      if (ord.ordProof !== undefined && (await checkOrdProof(publicKey, ordAddress, ord.ordProof)) === 'ok') continue;
+      if (!o) continue;
+      const ord = (await o.json().catch(() => null)) as {
+        address?: unknown;
+        ordProof?: unknown;
+        error?: unknown;
+      } | null;
+      const missing = o.status === 404 && ord?.error === 'no-ord-address';
+      if (!missing) {
+        if (!o.ok || !ord || ord.address !== ordAddress) continue;
+        if (ord.ordProof !== undefined && (await checkOrdProof(publicKey, ordAddress, ord.ordProof)) === 'ok') continue;
+      }
+      // A refused publish is tried once per session per name, not on every 150 s sync.
+      const once = `${publicKey}:${alias}:${ordAddress}`;
+      if (ordPublishRefused.has(once)) continue;
       const body = {
         ...(await signRequest(wallet, 'register', { alias, ordAddress })),
         ordProof: await signOrdProof(wallet, ordAddress),
@@ -657,6 +673,7 @@ export const proveMyOrdAddress = (
         )
       )
         signed++;
+      else ordPublishRefused.add(once);
     }
     return signed;
   })().finally(() => {

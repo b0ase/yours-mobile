@@ -644,6 +644,25 @@ export const USER_NOTES_ENABLED: boolean =
   );
 
 /**
+ * Scam City drops, the wallet side (src/mobile/drops, contract scamcity-drops v1): a dropper's wallet pays the pickups
+ * of its in-game drops in BSV-21 tokens. OFF by default; VITE_SCAMCITY_DROPS=1 is live, any other non-empty value
+ * (e.g. 'test') is TEST mode (the sheet renders, nothing is signed or reported). Never in a store build, not even as
+ * code: game token flows stay out of the store editions. Literal env checks so Vite inlines them and Rollup drops the
+ * lazy imports in notify/NotifyEngine.tsx and pots/PotsScreen.tsx.
+ * Store grep: `scamcity-drops|Pay pickups from|Check drops|bwx.drops`.
+ */
+export const SCAMCITY_DROPS_ENABLED: boolean =
+  !!import.meta.env.VITE_SCAMCITY_DROPS &&
+  import.meta.env.VITE_SCAMCITY_DROPS !== '0' &&
+  !(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  );
+/** Live drops: only `VITE_SCAMCITY_DROPS=1`. Any other enabled value is TEST mode (contract §8). */
+export const SCAMCITY_DROPS_LIVE: boolean = SCAMCITY_DROPS_ENABLED && import.meta.env.VITE_SCAMCITY_DROPS === '1';
+
+/**
  * bShares, share registers for any company (docs/BCORP-PLACEMENT.md): the /m/bshares bApp, the Lock page Vault and the
  * Exchange "Shares" filter. Securities never ship in a store build, not even as code: the lazy imports are dropped.
  * Store grep: `bShares|BCORP-PLACEMENT|bcorp-placement|Restricted · not offered publicly|locked 2-of-2|Partnership shares|bwx partnership`.

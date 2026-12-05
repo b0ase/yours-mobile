@@ -56,8 +56,34 @@ describe("b-Aware 102/250: the owner's wallet signs its own unsigned ord address
     const { f, posts } = host({
       alice: { address: SOMEONE_ELSE },
       bob: { address: MY_ORD, ordProof },
-      carol: null,
     });
+    expect(await proveMyOrdAddress(f, new ProtoWallet(OWNER), MY_ORD, AT)).toBe(0);
+    expect(posts).toHaveLength(0);
+  });
+
+  test('a name of this wallet with no ord address (an extra name): publishes our own address, with the proof', async () => {
+    // 5 Dec 2026: boase@ answered no-ord-address (extra names are stored without one), so no token could reach it.
+    const { f, posts } = host({ carol: null });
+    expect(await proveMyOrdAddress(f, new ProtoWallet(OWNER), MY_ORD, AT)).toBe(1);
+    const body = posts[0].body as { fields: Record<string, string>; ordProof: unknown };
+    const { nonce, ...fields } = body.fields;
+    expect(fields).toEqual({ alias: 'carol', ordAddress: MY_ORD });
+    expect(typeof nonce).toBe('string');
+    expect(await server.verifySigned(body, 'register')).toBeNull();
+    expect(await checkOrdProof(KEY, MY_ORD, body.ordProof)).toBe('ok');
+  });
+
+  test('only on the exact no-ord-address answer: a failed or other 404 lookup publishes nothing', async () => {
+    const posts: unknown[] = [];
+    const f = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/lookup?key='))
+        return new Response(JSON.stringify({ names: [{ paymail: `a@${AT.domain}` }, { paymail: `b@${AT.domain}` }] }));
+      if (url.includes('/ord/a@')) return new Response(JSON.stringify({ error: 'not-found' }), { status: 404 });
+      if (url.includes('/ord/b@')) return new Response('oops', { status: 500 });
+      if (init?.method === 'POST') posts.push(init.body);
+      return new Response('{}', { status: 404 });
+    };
     expect(await proveMyOrdAddress(f, new ProtoWallet(OWNER), MY_ORD, AT)).toBe(0);
     expect(posts).toHaveLength(0);
   });
