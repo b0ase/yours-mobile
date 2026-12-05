@@ -15,6 +15,7 @@ import { checkIssuerSigning } from '../issuer/issuerSign';
 import { MAX_ICON_BYTES, TICKET_BLOCKED, suggestTicker } from '../tickets/tickets';
 import { curveForDeploy, deployToken, openRoomAfterMint, type MintedToken } from './mintToken';
 import { TOKEN_COPY, emptyTokenForm, tokenCost, validateToken, type TokenForm } from './token';
+import { buildReturnUrl, fetchLinkIcon, returnLabel } from './mintLink';
 import { money, moneyWithSats } from '../money/money';
 import { RETURNS_BLOCK, RETURNS_WARNING, hasReturnsWording } from './returnsWording';
 import { ErrorActions } from '../errors/ErrorActions';
@@ -42,6 +43,8 @@ export const TokenMint = ({
   onMinted,
   requireIssuer = false,
   curvePreset = DEFAULT_PRESET,
+  iconUrl,
+  returnUrl,
 }: {
   exchangeRate: number;
   onBack: () => void;
@@ -59,6 +62,13 @@ export const TokenMint = ({
   requireIssuer?: boolean;
   /** Preselected climb (Standard unless a caller says otherwise). */
   curvePreset?: PresetId;
+  /** Mint link (mintLink.ts): an https icon to preselect; on any problem the icon just stays empty. */
+  iconUrl?: string | null;
+  /**
+   * Mint link: an allowed page to go back to (mintLink.ts RETURN_ORIGINS). Never automatic: a "Back to …" button on
+   * the minted screen carries the token id; the one on the form says it was cancelled.
+   */
+  returnUrl?: string | null;
 }) => {
   const { apiContext, chromeStorageService } = useServiceContext();
   const { theme } = useTheme();
@@ -77,6 +87,30 @@ export const TokenMint = ({
   const [curveOk, setCurveOk] = useState(false);
 
   useEffect(() => () => void (icon && URL.revokeObjectURL(icon.url)), [icon]);
+
+  // A mint link's icon: fetched once, through the same shrink and size check as a picked file; silent on failure,
+  // and never over an icon the player has already picked.
+  useEffect(() => {
+    if (!iconUrl) return;
+    let live = true;
+    void (async () => {
+      const file = await fetchLinkIcon(iconUrl);
+      if (!file || !live) return;
+      try {
+        const small = await iconFile(file);
+        if (!live || !checkSize(small.size, MAX_ICON_BYTES).ok) return;
+        setIcon((cur) => cur ?? { file: small, url: URL.createObjectURL(small) });
+      } catch {
+        /* not an image we can read: leave the icon empty */
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [iconUrl]);
+  const back = returnUrl
+    ? { label: `Back to ${returnLabel(returnUrl)}`, cancelled: buildReturnUrl(returnUrl, 'cancelled') }
+    : null;
 
   const set = (k: keyof TokenForm) => (v: string) =>
     setForm((f) => ({
@@ -161,6 +195,7 @@ export const TokenMint = ({
 
   if (done) {
     const { token } = done;
+    const home = buildReturnUrl(returnUrl, token);
     return (
       <div className="flex flex-col gap-3 text-sm">
         <p>
@@ -183,6 +218,16 @@ export const TokenMint = ({
         >
           {token.tokenId} <ExternalLink size={12} />
         </a>
+        {back && home && (
+          <a
+            href={home}
+            rel="noreferrer"
+            className="flex h-11 items-center justify-center rounded-xl font-bold no-underline"
+            style={primary}
+          >
+            {back.label}
+          </a>
+        )}
         <ListAfterMint
           tokenId={token.tokenId}
           symbol={token.ticker}
@@ -286,6 +331,16 @@ export const TokenMint = ({
           )}
         </span>
       </button>
+      {icon && (
+        <button
+          type="button"
+          onClick={() => setIcon(null)}
+          className="self-start text-xs bg-transparent border-0 cursor-pointer p-0"
+          style={{ color: '#999' }}
+        >
+          Remove icon
+        </button>
+      )}
       <textarea
         className={input}
         style={inputStyle}
@@ -342,6 +397,11 @@ export const TokenMint = ({
       >
         Back
       </button>
+      {back?.cancelled && !busy && (
+        <a href={back.cancelled} rel="noreferrer" className="text-center text-sm no-underline" style={{ color: GOLD }}>
+          {back.label}
+        </a>
+      )}
 
       <SendConfirmation
         show={confirming}

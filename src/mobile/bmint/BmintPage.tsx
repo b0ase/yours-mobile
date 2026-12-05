@@ -25,6 +25,7 @@ import musicImg from './assets/sales/music.webp';
 import photosImg from './assets/sales/photos.webp';
 import picsImg from './assets/sales/pics.webp';
 import { takeHandOff } from './lib/drop';
+import { parseMintLink } from '../tokens/mintLink';
 import { useChatHandle } from '../tabs/useTabBadges';
 import { DropHero, Vault } from './Studio';
 import './bmint.css';
@@ -302,6 +303,8 @@ const MintOpen = ({ owner }: { owner: boolean }) => {
   const navigate = useNavigate();
   // A file dropped on the hero (lib/drop.ts), taken once so a later open starts empty.
   const [file] = useState(takeHandOff);
+  // A mint link (/mint/coin?ticker=…&return=…, tokens/mintLink.ts, docs/MINT-LINK.md): read once; it only fills the form.
+  const [tokenLink] = useState(() => (type === 'coin' ? parseMintLink(params) : undefined));
   const close = () => navigate(BASE, { replace: true });
   const flow =
     type === 'bavatar' ? (
@@ -314,6 +317,7 @@ const MintOpen = ({ owner }: { owner: boolean }) => {
         start={type}
         file={file}
         domain={type === 'domain' ? (params.get('d') ?? undefined) : undefined}
+        tokenLink={tokenLink}
         onClose={close}
       />
     );
