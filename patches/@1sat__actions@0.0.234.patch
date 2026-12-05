@@ -1,0 +1,42 @@
+diff --git a/dist/utils/internalizeBeef.js b/dist/utils/internalizeBeef.js
+index 942b0ff5db67e7cbcd37de0eefd75e650e2b4d48..41a4a11d6d284effe4585ad6703d9df0fcea04d4 100644
+--- a/dist/utils/internalizeBeef.js
++++ b/dist/utils/internalizeBeef.js
+@@ -7,6 +7,7 @@
+  *
+  * Used by both address sync (external deposits) and message box sync (paymail payments).
+  */
++import { Inscription } from '@1sat/templates';
+ import { DEPOSIT_BASKET, OPNS_BASKET, ORDINALS_BASKET } from '@1sat/types';
+ import { Bsv21Indexer, CosignIndexer, FundIndexer, InscriptionIndexer, MapIndexer, OpNSIndexer, OrdLockIndexer, OriginIndexer, Outpoint, SigmaIndexer, } from '@1sat/wallet';
+ import { Beef, Transaction, } from '@bsv/sdk';
+@@ -156,8 +157,14 @@ async function parseTransaction(tx, indexers) {
+                 };
+                 if (result.owner && !txo.owner)
+                     txo.owner = result.owner;
+-                if (result.basket && !txo.basket)
++                // A BSV-21 token is a token however many sats it sits on. FundIndexer
++                // files every 2+ sat output as funds first, and in the deposit basket
++                // the sweep would spend the token as fee, burning it.
++                // (Back-port of b-open-io/1sat-sdk #110.)
++                const tokenBeatsFund = txo.basket === 'fund' && indexer.tag === 'bsv21';
++                if (result.basket && (!txo.basket || tokenBeatsFund)) {
+                     txo.basket = result.basket;
++                }
+                 if (result.protocol && !txo.protocol)
+                     txo.protocol = result.protocol;
+             }
+@@ -258,6 +265,13 @@ export function buildInternalizeOutput(txo, derivation, actionId) {
+             },
+         };
+     }
++    // A BSV-20 inscription that isn't a BSV-21 token here (tick-based BSV-20, or
++    // malformed) is still a token. Leave it on chain rather than let the sweep
++    // spend it as fee. (Back-port of b-open-io/1sat-sdk #110.)
++    if (Inscription.decode(txo.output.lockingScript)?.file.type ===
++        'application/bsv-20') {
++        return null;
++    }
+     // Plain BSV at the user's deposit address — park in the deposit basket
+     // for the sweep helper to pick up. customInstructions record the
+     // caller-supplied protocol/counterparty so the sweep signs correctly.

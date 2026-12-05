@@ -523,4 +523,5 @@ allowBuilds:
   '@1sat/vault': false
 
 patchedDependencies:
+  '@1sat/actions@0.0.234': patches/@1sat__actions@0.0.234.patch
   '@bopen-io/wallet-toolbox-client@2.14.5': patches/@bopen-io__wallet-toolbox-client@2.14.5.patch
