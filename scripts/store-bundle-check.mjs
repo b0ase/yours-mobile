@@ -185,6 +185,12 @@ export const BANNED = [
   // fix/hide-investor-status (cb3949e9); never allowlist these.
   'LEGAL REVIEW',
   'Placeholder for the FPO',
+  // Scam City drops (W4, 5 Dec 2026, SCAMCITY_DROPS_ENABLED): game drop payments never ship in a store edition.
+  'scamcity-drops',
+  'scamcity drops',
+  'Pay pickups from',
+  'bwx.drops.',
+  'bwx-drops-check',
 ];
 
 const TEXT = /\.(js|mjs|css|html|json|webmanifest|txt|svg)$/;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, ChevronRight, Copy, Plus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -31,7 +31,10 @@ import { PNEE_POTS_ENABLED, POTS_INTRO } from '../storeBuild';
 import { AddOrderSheet, CreatePotSheet } from './CreatePotSheet';
 import { BackFundSheet } from './BackFundSheet';
 import { fundAvailable } from './fund';
-import { SUBSCRIPTIONS_ENABLED } from '../storeBuild';
+import { SCAMCITY_DROPS_ENABLED, SUBSCRIPTIONS_ENABLED } from '../storeBuild';
+
+/** Pots › Drops (drops/DropsScreen.tsx): not even in the bundle unless the flag is on. */
+const DropsScreen = SCAMCITY_DROPS_ENABLED ? lazy(() => import('../drops/DropsScreen')) : null;
 import {
   clearSubscribeRequest,
   onSubscribeRequest,
@@ -153,6 +156,7 @@ export const PotsScreen = ({ onClose, openFund = false }: { onClose: () => void;
   const rate = useBsvUsd();
   const [open, setOpen] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [drops, setDrops] = useState(false);
   const [funding, setFunding] = useState(SUBSCRIPTIONS_ENABLED && openFund && fundAvailable());
   const pots = listPots();
   const request = useSubscribeRequest();
@@ -267,6 +271,22 @@ export const PotsScreen = ({ onClose, openFund = false }: { onClose: () => void;
             onOpen={() => setOpen(p.identityAddress)}
           />
         ))}
+        {DropsScreen && (
+          <button
+            type="button"
+            onClick={() => setDrops(true)}
+            className="flex items-center gap-3 rounded-2xl p-3 border-0 text-left cursor-pointer"
+            style={{ background: CARD }}
+          >
+            <div className="flex-1 min-w-0">
+              <div className="text-sm font-bold text-white">Drops</div>
+              <div className="text-[11px]" style={{ color: MUTED }}>
+                Scam City drop pickups: what pays without asking, and Check drops
+              </div>
+            </div>
+            <ChevronRight size={16} color={MUTED} />
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setCreating(true)}
@@ -276,6 +296,11 @@ export const PotsScreen = ({ onClose, openFund = false }: { onClose: () => void;
           <Plus size={16} /> New pot
         </button>
       </div>
+      {DropsScreen && drops && (
+        <Suspense fallback={null}>
+          <DropsScreen onClose={() => setDrops(false)} />
+        </Suspense>
+      )}
       {creating && <CreatePotSheet onClose={() => setCreating(false)} onCreate={create} />}
       {SUBSCRIPTIONS_ENABLED && funding && (
         <BackFundSheet

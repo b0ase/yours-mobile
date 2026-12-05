@@ -84,6 +84,9 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   // Deterministic change (toolbox patch; src/services/seedChange.ts): its HMAC key makes every change prefix. An app
   // allowed createHmac / encrypt under it could compute those prefixes and link this wallet's change addresses.
   [2, 'bwx change recovery'],
+  // Scam City drops (src/mobile/drops/api.ts): the dropper's list request and "paid" report to the game. Reserved so
+  // no site, the game's own page included, can sign them as the user.
+  [2, 'scamcity drops'],
 ];
 
 /**
