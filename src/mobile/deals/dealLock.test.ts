@@ -22,8 +22,8 @@ import {
   dealBeaconPubKey,
   dealBeaconScript,
   dealCounterpartyOf,
-  dealKeys,
   dealLockScript,
+  dealPubKeys,
   dealLocksInTx,
   dealSighash,
   dealUnlockingScript,
@@ -37,6 +37,7 @@ import {
   type DealLock,
   type DealTerms,
 } from './dealLock';
+import { dealKeys } from '../../testing/childKeys';
 import { escrowScript, parseEscrow } from '../locks/tokenEscrow';
 import { decodeTokenLock } from '../locks/tokenLocks';
 import { proposalTx } from '../placement/partnership/multisig';
@@ -320,7 +321,13 @@ describe('BRC-42 deal keys', () => {
   });
 
   test('a different deal reference gives different keys', () => {
-    expect(dealKeys(holderRoot, 'other-ref', pub(issuerRoot)).ownPub).not.toBe(holderSide.ownPub);
+    expect(dealPubKeys(holderRoot, 'other-ref', pub(issuerRoot)).ownPub).not.toBe(holderSide.ownPub);
+  });
+
+  test('dealPubKeys gives the same public keys and no private key', () => {
+    const p = dealPubKeys(holderRoot, REF, pub(issuerRoot));
+    expect(p).toEqual({ ownPub: holderSide.ownPub, theirsPub: holderSide.theirsPub });
+    expect(Object.values(p).every((v) => typeof v === 'string')).toBe(true);
   });
 
   test('the counterparty can be found again from candidates (seed-only recovery)', () => {

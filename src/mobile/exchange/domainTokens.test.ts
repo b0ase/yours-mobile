@@ -4,7 +4,8 @@ import { MAP_PREFIX } from '../names/personalToken';
 import { domainMapScript } from '../domains/dnsdex';
 import { LINK_KEY_ID, LINK_PROTOCOL, formatLinkValue, linkMessage } from '../domains/bdnsx';
 import { fetchVerifiedTx, mapFields, parseVerifiedTx } from '../market/chainTx';
-import { issueMapScript, issuerSigningPrivateKey, scriptSha256, signIssueWithKey } from '../issuer/issuer';
+import { issueMapScript, scriptSha256, signIssueWithKey } from '../issuer/issuer';
+import { issuerSigningPrivateKey } from '../../testing/childKeys';
 import { deployTags, domainOfTx, domainTokens, hasLiveLink, loadTags } from './domainTokens';
 
 const map = (...kv: string[]) => {

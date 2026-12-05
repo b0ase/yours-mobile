@@ -2355,22 +2355,46 @@ describe('A7.8, A7.9, A7.11: pairing, site token balance and prove-holdings shee
 describe('A7.10: p2p swaps (and prove holdings) cannot reach the wallet in a store build', () => {
   // A store build is only the phone app (channel-build.sh: STORE=1 for ios-store / android-play, both `build:mobile`).
   // On the phone a site reaches the wallet only through handleSiteCall (dApp browser, bApp frames, paired sessions),
-  // which admits BRC-100 calls, mintPrivate and the read-only balance summary only. window.CWI.swap / proveHoldings exist only in the Chrome
-  // extension's content script (content.ts), which no store build ships.
+  // which admits BRC-100 calls, mintPrivate and the read-only balance summary only in a store build. bWalletX also
+  // admits private offers (window.CWI.swap) from bChatX (PRIVATE_OFFERS_ENABLED, owner 5 Dec 2026); a store build
+  // folds that branch away, so the refusal below is exactly the one it always was.
   const code = `const d = await import('./src/mobile/dappBrowser.ts'); const reached = [];
+    d.__setSiteGateForTests({ check: async () => null, lastVerification: () => null });
     d.initDappBrowser(() => ({ runtime: { sendMessage: (m) => (reached.push(m.action), Promise.resolve({ success: true })) } }));
     const out = {};
     for (const a of ['bwxSwapOffer', 'bwxSwapAccept', 'bwxSwapRelease', 'bwxProveHoldings'])
       out[a] = await d.handleSiteCall('https://www.bchatx.com', 'https://www.bchatx.com/room/X', a, {}).then(() => 'reached', (e) => String(e?.message ?? e));
     console.log(JSON.stringify({ out, reached }));`;
   type R = { out: Record<string, string>; reached: string[] };
-  test('handleSiteCall refuses every swap and prove-holdings call from bChatX before the wallet is asked', () => {
-    for (const env of [...STORE_ENVS, {}]) {
+  test('a store build: handleSiteCall refuses every swap and prove-holdings call from bChatX before the wallet is asked', () => {
+    for (const env of STORE_ENVS) {
       const r = runA7<R>(code, env);
       expect(r.reached).toEqual([]);
       for (const [a, msg] of Object.entries(r.out)) expect(msg).toBe(`Unsupported request: ${a}`);
     }
   }, 60_000);
+  test('bWalletX: private offers from bChatX reach the wallet; prove holdings is still refused', () => {
+    const r = runA7<R>(code, {});
+    expect(r.reached).toEqual(['bwxSwapOffer', 'bwxSwapAccept', 'bwxSwapRelease']);
+    expect(r.out).toEqual({
+      bwxSwapOffer: 'reached',
+      bwxSwapAccept: 'reached',
+      bwxSwapRelease: 'reached',
+      bwxProveHoldings: 'Unsupported request: bwxProveHoldings',
+    });
+  }, 60_000);
+  test('the phone branch is behind the literal PRIVATE_OFFERS_ENABLED flag', () => {
+    expect(srcOf('./dappBrowser.ts')).toContain(
+      'if (PRIVATE_OFFERS_ENABLED && !paired && isSwapAction(type)) return siteSwap(o, url, type, params, key.originator);',
+    );
+    expect(srcOf('./storeBuild.ts')).toMatch(
+      /export const PRIVATE_OFFERS_ENABLED: boolean = !\(\s*import\.meta\.env\.VITE_STORE_BUILD === '1' \|\|\s*import\.meta\.env\.VITE_CHANNEL === 'ios-store' \|\|\s*import\.meta\.env\.VITE_CHANNEL === 'android-play'\s*\);/,
+    );
+    expect(srcOf('../background.ts')).toContain(
+      'if (PRIVATE_OFFERS_ENABLED && (message?.action === PRIVATE_OFFER_HELD || message?.action === PRIVATE_OFFER_WITHDRAW)) {',
+    );
+    expect(srcOf('./chat/PendingDocBanner.tsx')).toMatch(/const withdrawable =\s*PRIVATE_OFFERS_ENABLED &&/);
+  });
   test('the gate, the call sites and the store channels are as the allowlist reason says', () => {
     expect(srcOf('./dappBrowser.ts')).toContain(
       // getBalanceSummary and getCollectiblesSummary (services/balanceSummary.ts, services/collectiblesSummary.ts) are the

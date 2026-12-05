@@ -2,14 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { applyAip, type OneSatContext } from '@1sat/actions';
 import { BSV21 } from '@1sat/templates';
 import { KeyDeriver, OP, P2PKH, PrivateKey, ProtoWallet, Script, Transaction, Utils } from '@bsv/sdk';
-import {
-  ISSUER_KEY_ID,
-  ISSUER_PROTOCOL,
-  issueMapScript,
-  issuerSigningPrivateKey,
-  scriptSha256,
-  signIssueWithKey,
-} from './issuer';
+import { ISSUER_KEY_ID, ISSUER_PROTOCOL, issueMapScript, scriptSha256, signIssueWithKey } from './issuer';
+import { issuerSigningPrivateKey } from '../../testing/childKeys';
 import { issuerLabel } from './issuerVerify';
 import { BINDING_KEY_ID, tokenBindingScript, verifyBoundIssue } from './tokenBinding';
 

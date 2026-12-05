@@ -14,14 +14,8 @@ import {
   type HeaderAnswer,
   type Verdict,
 } from './verify';
-import {
-  ISSUER_PROTOCOL,
-  issueMapScript,
-  issuerSigningPrivateKey,
-  parseIssueScript,
-  scriptSha256,
-  signIssueWithKey,
-} from '../../issuer/issuer';
+import { ISSUER_PROTOCOL, issueMapScript, parseIssueScript, scriptSha256, signIssueWithKey } from '../../issuer/issuer';
+import { issuerSigningPrivateKey } from '../../../testing/childKeys';
 import { BINDING_KEY_ID, tokenBindingScript } from '../../issuer/tokenBinding';
 import { guestCheckRoute } from './guestRoute';
 

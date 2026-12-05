@@ -8,7 +8,10 @@ import { swapSheetRows } from './swapSheetText';
 
 export type SwapRequestProps = { request: SwapPrompt; onResponse: () => void };
 
-/** The one approval for a bChatX contract swap (services/swapSite.ts): every amount in BSV and USD, with the rate source. */
+/**
+ * The one approval for a bChatX private offer (services/swapSite.ts): every amount in BSV and USD, with the rate source,
+ * the counterparty, the contract hash and the fixed private-agreement line.
+ */
 export const SwapRequestPage = ({ request, onResponse }: SwapRequestProps) => {
   const { theme } = useTheme();
   const [busy, setBusy] = useState(false);
@@ -39,6 +42,13 @@ export const SwapRequestPage = ({ request, onResponse }: SwapRequestProps) => {
       </div>
       <p className="m-0 text-xs leading-relaxed text-center" style={{ color: gray, maxWidth: '20rem' }}>
         {t.note}
+      </p>
+      <p
+        className="m-0 text-xs font-semibold leading-relaxed text-center"
+        style={{ color: contrast, maxWidth: '20rem' }}
+        data-testid="private-agreement"
+      >
+        {t.agreement}
       </p>
       <div className="flex flex-col gap-2 w-full mt-2" style={{ maxWidth: '20rem' }}>
         <Button theme={theme} type="primary" label={t.action} disabled={busy} onClick={() => respond(true)} />

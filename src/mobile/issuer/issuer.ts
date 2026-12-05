@@ -171,10 +171,7 @@ export function signIssueWithKey(script: Script, key: PrivateKey): Script {
 export function issuerSigningKey(identityKey: string): PublicKey {
   return new KeyDeriver(new PrivateKey(1)).derivePublicKey(ISSUER_PROTOCOL, ISSUER_KEY_ID, identityKey, false);
 }
-/** Private side of issuerSigningKey (what the wallet's createSignature uses) — tests only. */
-export function issuerSigningPrivateKey(identityPriv: PrivateKey): PrivateKey {
-  return new KeyDeriver(identityPriv).derivePrivateKey(ISSUER_PROTOCOL, ISSUER_KEY_ID, 'anyone');
-}
+// Its private side (issuerSigningPrivateKey) is in src/testing/childKeys.ts: tests only, never shipped.
 
 export interface ParsedIssue {
   fields: Record<string, string>;

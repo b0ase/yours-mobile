@@ -1118,7 +1118,9 @@ const Conversation = ({
           actions={null}
         />
       )}
-      {BUREAU_ENABLED && !peer && <PendingDocBanner room={room} me={me} inChat={(id) => roomDocs.byId.has(id)} />}
+      {BUREAU_ENABLED && !peer && (
+        <PendingDocBanner room={room} me={me} client={client} inChat={(id) => roomDocs.byId.has(id)} />
+      )}
       {!BUREAU_ENABLED && !peer && <StoreSignNotice room={room} />}
       <div
         ref={scroller}

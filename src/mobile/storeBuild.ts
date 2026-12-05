@@ -147,6 +147,17 @@ export const SWAP_ENABLED: boolean = !(
   import.meta.env.VITE_CHANNEL === 'android-play'
 );
 /**
+ * Private offers on the phone (owner, 5 Dec 2026): a bChatX room's sale contract is paid and the tokens delivered in
+ * one transaction (mobile/p2p/swap), and the seller can withdraw an open offer. bWalletX only: a store build keeps the
+ * A7.10 refusal (App Review 3.1.5(iii) treats token-for-coin swaps as exchange functionality), so handleSiteCall, the
+ * dApp browser and the bApp frame never pass these calls to the wallet there. Literal env check so the branches fold.
+ */
+export const PRIVATE_OFFERS_ENABLED: boolean = !(
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+);
+/**
  * After a swap lands, an optional "Continue to bsvex to buy $TICKER" button for links that carry
  * then=bsvex:<TICKER> (swap/swapLink.ts). Off until bsvex's /t/<ticker>/buy page is ready: the `then` is still
  * stored with the swap record, nothing is shown. Never opens by itself.

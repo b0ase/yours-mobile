@@ -1,14 +1,8 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { BigNumber, ECDSA, KeyDeriver, OP, P2PKH, PrivateKey, Script, Transaction, Utils } from '@bsv/sdk';
 import type { OneSatContext } from '@1sat/actions';
-import {
-  aipMessage,
-  aipValid,
-  MAP_PREFIX,
-  issuerSigningPrivateKey,
-  parseIssueScript,
-  signIssueWithKey,
-} from '../issuer/issuer';
+import { aipMessage, aipValid, MAP_PREFIX, parseIssueScript, signIssueWithKey } from '../issuer/issuer';
+import { iconSigningPrivateKey, issuerSigningPrivateKey } from '../../testing/childKeys';
 import { REGISTRY, WOC_TX_HEX } from '../issuer/issuerVerify';
 import { PNEE_TOKEN_ID } from '../notes/pnee';
 import {
@@ -20,7 +14,6 @@ import {
   watchOverride,
   iconOverrideScript,
   iconSigningKey,
-  iconSigningPrivateKey,
   MAX_ICON_BYTES,
   newestOverride,
   onOverrideChange,

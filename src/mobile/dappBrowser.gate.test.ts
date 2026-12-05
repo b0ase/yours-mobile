@@ -129,3 +129,42 @@ describe('handleSiteCall and the reserved action labels', () => {
     }
   });
 });
+
+describe('private offers from bChatX (window.CWI.swap; bWalletX, owner 5 Dec 2026)', () => {
+  test('offer and accept pass Face ID first (sign / pay), then reach the wallet under bChatX', async () => {
+    gateAnswer = 'ok';
+    gateCalls.length = 0;
+    forwarded.length = 0;
+    const terms = {
+      ref: 'deal-1',
+      docHash: 'ab'.repeat(32),
+      tokenId: 'cd'.repeat(32) + '_0',
+      amount: '1',
+      priceSats: 1,
+    };
+    expect(await handleSiteCall(ORIGIN, URL_, 'bwxSwapOffer', { terms })).toMatchObject({ success: true });
+    expect(await handleSiteCall(ORIGIN, URL_, 'bwxSwapAccept', { terms, offer: {} })).toMatchObject({ success: true });
+    expect(await handleSiteCall(ORIGIN, URL_, 'bwxSwapRelease', { ref: 'deal-1' })).toMatchObject({ success: true });
+    expect(gateCalls).toEqual(['createSignature', 'createAction']);
+    expect(forwarded.map((m) => m.action)).toEqual(['bwxSwapOffer', 'bwxSwapAccept', 'bwxSwapRelease']);
+    expect(forwarded[0]).toMatchObject({ params: { terms }, originator: 'www.bchatx.com' });
+  });
+  test('cancelled Face ID: the wallet is never asked', async () => {
+    gateAnswer = 'deny';
+    forwarded.length = 0;
+    const r = await handleSiteCall(ORIGIN, URL_, 'bwxSwapAccept', {});
+    expect(r).toMatchObject({ success: false, code: 'ERR_PERMISSION_DENIED' });
+    expect(forwarded).toEqual([]);
+    gateAnswer = 'ok';
+  });
+  test('any other site is refused before Face ID and before the wallet', async () => {
+    gateCalls.length = 0;
+    forwarded.length = 0;
+    for (const o of ['https://bchatx.com.evil.example', 'https://example.com', 'https://preview.bchatx.com']) {
+      const r = await handleSiteCall(o, `${o}/`, 'bwxSwapAccept', {});
+      expect(r).toMatchObject({ success: false, code: 'ORIGIN' });
+    }
+    expect(gateCalls).toEqual([]);
+    expect(forwarded).toEqual([]);
+  });
+});

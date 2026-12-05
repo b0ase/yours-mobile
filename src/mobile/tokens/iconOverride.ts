@@ -59,10 +59,7 @@ export const overrideIssuerKey = (issuer: IssuerInfo | null | undefined): string
 export function iconSigningKey(identityKey: string): PublicKey {
   return new KeyDeriver(new PrivateKey(1)).derivePublicKey(ICON_PROTOCOL, ICON_KEY_ID, identityKey, false);
 }
-/** Private side of iconSigningKey (what the wallet's createSignature uses): tests only. */
-export function iconSigningPrivateKey(identityPriv: PrivateKey): PrivateKey {
-  return new KeyDeriver(identityPriv).derivePrivateKey(ICON_PROTOCOL, ICON_KEY_ID, 'anyone');
-}
+// Its private side (iconSigningPrivateKey) is in src/testing/childKeys.ts: tests only, never shipped.
 
 export interface IconOverride {
   tokenId: string;
