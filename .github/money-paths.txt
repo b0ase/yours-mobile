@@ -60,3 +60,6 @@
 # Private token deals and $SCAMMERS Royalty Token grants: the 2-of-2 deal lock (keys, script, co-spend) and the grant
 # tool that sends tokens into it (docs/deals/ROYALTY-GRANT-TOOL.md).
 ^src/mobile/deals/
+# Patched @1sat/actions: which received outputs go to the deposit basket that sweepDeposit spends as plain BSV
+# (a token filed there is burned; 1sat-sdk #110 back-port).
+^patches/@1sat__actions@
