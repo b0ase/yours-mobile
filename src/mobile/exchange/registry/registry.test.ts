@@ -80,6 +80,31 @@ describe('catalog', () => {
     expect(filterSearch({ cat: null, platforms: [], tag: '' })).toBe('');
   });
 
+  test('Domains: ?filter=domains, picked instead of a category; only tokens with a checked domain match', () => {
+    const f = parseFilter('?filter=domains&cat=games&tag=x');
+    expect(f).toEqual({ cat: null, platforms: [], tag: 'x', domains: true });
+    expect(filterSearch({ cat: null, platforms: [], tag: '', domains: true }, '?cat=games&x=1')).toBe(
+      '?x=1&filter=domains',
+    );
+    expect(filterSearch({ cat: 'games', platforms: [], tag: '', domains: false }, '?filter=domains')).toBe(
+      '?cat=games',
+    );
+    expect(parseFilter('?filter=other').domains).toBeUndefined();
+    const plain = resolveLabels({ platform: { platform: 'bwalletx', category: 'apps' } });
+    const domain = { ...plain, domain: 'example.com' };
+    const d = { cat: null, platforms: [], tag: '', domains: true };
+    expect(matches(domain, d)).toBe(true);
+    expect(matches(plain, d)).toBe(false);
+    expect(matches(domain, { ...d, platforms: ['tokenblaster'] })).toBe(false);
+    const counts = facetCounts([plain, domain, { ...domain, platform: 'tokenblaster' }], {
+      ...d,
+      platforms: ['bwalletx'],
+    });
+    expect(counts.domains).toBe(1);
+    // Category counts ignore the Domains choice (they are the other cells of the same grid).
+    expect(counts.cats.get('apps')).toBe(2);
+  });
+
   test('routes: /platform and /platform/<slug>', () => {
     expect(exchangeView('/platform')).toEqual({ tab: 'platforms' });
     expect(exchangeView('/platform/tokenblaster')).toEqual({ tab: 'platform', slug: 'tokenblaster' });

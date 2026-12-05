@@ -137,6 +137,17 @@ Design: **the person's own wallet pre-lists a tranche of their supply**; bit-sig
 - `/exchange/platform/<slug>`: the platform's whole catalogue, 50 rows at a time; names and icons for tokens
   not on the 1Sat board load only for the rows on screen.
 - Token page: category, platform badge (ticked when verified) and tags.
+- Domains (1 Dec 2026): a cell in the filter grid, URL `/exchange?filter=domains` (public link for dns-dex.com:
+  `https://web.bwalletx.com/exchange?filter=domains`; old `/market?filter=domains` links open it too). It lists the
+  tokens minted with Mint › "A domain" (`exchange/domainTokens.ts`): the deploy tx (bytes checked against the token
+  id) carries DomainMint's tag `MAP SET app bWallet type domain domain <d>`, and `<d>` still publishes a valid bDNSx
+  link record (`_bdnsx.<d>` TXT). The deploy answer is kept on the device; the DNS answer is rechecked each session.
+  The scan runs only when the filter grid opens or Domains is picked.
+- Message the seller (1 Dec 2026): the Sell sheet's "Let buyers message me" (on by default, remembered per device)
+  adds a 0-sat seller note to the listing tx, signed by the seller's identity key over the token id and the SHA-256
+  of the listing script (`sell/sellerNote.ts`). The trade screen and the phone Market's token page check the note
+  inside the listing's own tx and show "Message the seller" only when it verifies and the key has a $name; it opens
+  a Chat DM. No server is involved; listings without a note (other wallets, or opted out) get no button.
 
 Performance: the registry JSON is a separate chunk loaded on first use; the 1Sat board is fetched once (as
 before) and the table renders 40 rows at a time; prices load only for visible rows.

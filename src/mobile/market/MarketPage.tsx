@@ -76,6 +76,8 @@ import { TokenDetails } from '../exchange/TokenDetails';
 import { TokenBoard } from '../exchange/TokenBoard';
 import { STALE_LISTING_MESSAGE, listingSpendState } from './tokenPage';
 import { useSellSheet } from '../sell/useSellSheet';
+import { MessageSellerButton } from '../sell/MessageSeller';
+import { useListingSellers } from '../sell/useListingSellers';
 import { SELL_ENABLED, ticketResaleFeeOptions, ticketResaleFeeSats } from '../sell/sell';
 import { TicketsPanel } from '../tickets/TicketsPanel';
 import { openTicketRoomInChat } from '../tickets/ticketRoom';
@@ -201,6 +203,12 @@ const MarketPage = () => {
   const { openSell, sellSheet } = useSellSheet();
   roomRef.current = room;
   const [market, setMarket] = useState<RoomMarket | null>(null);
+  // Token listings whose seller chose "Let buyers message me" (verified seller notes, sell/sellerNote.ts).
+  const sellerOutpoints = useMemo(
+    () => (room?.ref.kind === 'bsv21' ? (market?.listings ?? []).map((l) => l.outpoint) : []),
+    [room, market],
+  );
+  const sellers = useListingSellers(room?.ref.id ?? '', sellerOutpoints, TRADING && room?.ref.kind === 'bsv21');
   const [gamesOpen, setGamesOpen] = useState(false);
   // Strategies / Contracts / Bonds: panels that replace the token list (bWalletX only).
   const [panel, setPanel] = useState<'contracts' | 'bonds' | 'strategies' | 'shares' | null>(null);
@@ -1034,6 +1042,9 @@ const MarketPage = () => {
               >
                 {l.buyable ? (ticketPage ? 'Buy ticket' : 'Buy') : 'Unavailable'}
               </button>
+            )}
+            {TRADING && room.ref.kind === 'bsv21' && sellers[l.outpoint] && (
+              <MessageSellerButton handle={sellers[l.outpoint]} compact />
             )}
             {room.ref.kind === 'coll' && (
               <button

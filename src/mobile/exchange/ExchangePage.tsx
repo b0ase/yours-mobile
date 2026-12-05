@@ -41,6 +41,7 @@ import { LaunchCoin } from './launch/LaunchCoin';
 import { FilterBar, PlatformPage, PlatformsView } from './Categories';
 import { useRegistry } from './registry/useRegistry';
 import { categoryLabel, filterSearch, matches, parseFilter, type Filter } from './registry/catalog';
+import { domainTokens } from './domainTokens';
 import type { Registry } from './registry/registry';
 import {
   EXCHANGE_ROUTE,
@@ -210,7 +211,31 @@ const Markets = ({
   const folder = liveView(albums, pickedFolder);
 
   const all = useMemo(() => board ?? [], [board]);
-  const labels = useMemo(() => (registry ? all.map((r) => registry.labels(r.ref.id)) : []), [all, registry]);
+  // Domain tokens (Mint › "A domain"), looked for once the filter grid opens or Domains is picked.
+  const [domainsWanted, setDomainsWanted] = useState(false);
+  const [domains, setDomains] = useState<Map<string, string> | null>(null);
+  const idsKey = all.map((r) => r.ref.id).join(',');
+  useEffect(() => {
+    if (!(domainsWanted || filter.domains) || !idsKey) return;
+    let live = true;
+    void domainTokens(idsKey.split(','))
+      .then((m) => live && setDomains(m))
+      .catch(() => live && setDomains(new Map()));
+    return () => {
+      live = false;
+    };
+  }, [domainsWanted, filter.domains, idsKey]);
+  const labels = useMemo(
+    () =>
+      registry
+        ? all.map((r) => {
+            const l = registry.labels(r.ref.id);
+            const domain = domains?.get(r.ref.id);
+            return domain ? { ...l, domain } : l;
+          })
+        : [],
+    [all, registry, domains],
+  );
   const list = useMemo(() => {
     const raw = q.trim().toLowerCase();
     // "#tag" or "tag:x" searches tags; anything else matches the symbol/id or a tag.
@@ -218,6 +243,7 @@ const Markets = ({
     const needle = tagQ ? '' : raw.replace(/^\$/, '');
     const hits = all.filter((r, i) => {
       const l = labels[i];
+      if (filter.domains && !domains?.has(r.ref.id)) return false;
       if (l && !matches(l, { ...filter, tag: tagQ || filter.tag })) return false;
       return (
         (!onlyFavs || favs.includes(r.ref.id)) &&
@@ -232,7 +258,7 @@ const Markets = ({
     const byFav = [...hits.filter((r) => favs.includes(r.ref.id)), ...hits.filter((r) => !favs.includes(r.ref.id))];
     const inFolder = folder.kind === 'album' ? filterView(byFav, (r) => exchangeKey(r.ref.id), albums, folder) : byFav;
     return arrangeRows(inFolder, (r) => r.ref.id, prefs, showHidden);
-  }, [all, labels, filter, q, onlyFavs, onlyMine, heldIds, favs, prefs, showHidden, folder, albums]);
+  }, [all, labels, domains, filter, q, onlyFavs, onlyMine, heldIds, favs, prefs, showHidden, folder, albums]);
   const folderCounts = useMemo(
     () => ({ ...viewCounts(all, (r) => exchangeKey(r.ref.id), albums), hidden: 0 }),
     [all, albums],
@@ -333,6 +359,8 @@ const Markets = ({
           onNames={openNames}
           shares={shares}
           onShares={SharesMarket ? setShares : undefined}
+          domainsKnown={domains !== null}
+          onOpen={() => setDomainsWanted(true)}
         />
       )}
       {!shares && (
@@ -377,15 +405,19 @@ const Markets = ({
         <>
           {loading ? (
             <Loading text="Loading markets…" />
+          ) : filter.domains && domains === null ? (
+            <Loading text="Looking for domain tokens…" />
           ) : !list.length ? (
             <p className="text-sm text-center py-8" style={{ color: MUTED }}>
               {showHidden
                 ? 'Nothing hidden.'
-                : onlyMine
-                  ? 'Buy a token to join its room; it shows here.'
-                  : onlyFavs
-                    ? 'Star a token to keep it here.'
-                    : 'No tokens match.'}
+                : filter.domains
+                  ? 'No domain tokens yet. Own a domain? Mint its token with Mint › A domain.'
+                  : onlyMine
+                    ? 'Buy a token to join its room; it shows here.'
+                    : onlyFavs
+                      ? 'Star a token to keep it here.'
+                      : 'No tokens match.'}
             </p>
           ) : cardsView ? (
             <TokenBoard

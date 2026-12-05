@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, AtSign, BadgeCheck, Lock, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, AtSign, BadgeCheck, Globe, Lock, SlidersHorizontal } from 'lucide-react';
 import { ONESAT, cached, roomMeta, type HotRoom } from '../market/indexer';
 import { TokenIcon } from './TokenIcon';
 import { platformRoute, tradeRoute } from './exchangeData';
@@ -39,7 +39,7 @@ const Chip = ({ on, onClick, children }: { on: boolean; onClick: () => void; chi
 
 /**
  * The one filter button (owner, 14 Oct 2026: "4×4 filters… but only one large yellow button that stretches the whole
- * width"): a full-width gold button naming the current filter, opening a 4×4 grid: All, Names, and the 14
+ * width"): a full-width gold button naming the current filter, opening a 4×4 grid: All, Names, Domains and the 14
  * categories (Games and Apps among them), each with its count. Platforms and the active tag stay below as before.
  */
 export const FilterBar = ({
@@ -50,6 +50,8 @@ export const FilterBar = ({
   onNames,
   shares,
   onShares,
+  domainsKnown,
+  onOpen,
 }: {
   labels: readonly TokenLabels[];
   filter: Filter;
@@ -60,13 +62,34 @@ export const FilterBar = ({
   /** The restricted Shares view (bShares; never offered for sale), when the page offers it (not in a store build). */
   shares?: boolean;
   onShares?: (on: boolean) => void;
+  /**
+   * Offers the Domains choice (domain tokens, exchange/domainTokens.ts) when set: true once the labels carry their
+   * domains, false while they are still being checked (no count shown yet).
+   */
+  domainsKnown?: boolean;
+  /** The grid was opened (the page starts checking for domain tokens). */
+  onOpen?: () => void;
 }) => {
-  const { cats, plats } = useMemo(() => facetCounts(labels, filter), [labels, filter]);
+  const { cats, plats, domains } = useMemo(() => facetCounts(labels, filter), [labels, filter]);
   const total = [...cats.values()].reduce((a, b) => a + b, 0);
   const platforms = registry.platforms.filter((p) => (plats.get(p.slug) ?? 0) > 0 || filter.platforms.includes(p.slug));
   const [grid, setGrid] = useState(false);
-  const current = shares ? 'Shares' : filter.cat ? categoryLabel(filter.cat) : 'All markets';
-  const currentCount = shares ? null : filter.cat ? (cats.get(filter.cat) ?? 0) : total;
+  const current = shares
+    ? 'Shares'
+    : filter.domains
+      ? 'Domains'
+      : filter.cat
+        ? categoryLabel(filter.cat)
+        : 'All markets';
+  const currentCount = shares
+    ? null
+    : filter.domains
+      ? domainsKnown
+        ? domains
+        : null
+      : filter.cat
+        ? (cats.get(filter.cat) ?? 0)
+        : total;
   const cell = (on: boolean, label: string, count: number | null, onClick: () => void, icon?: React.ReactNode) => (
     <button
       key={label}
@@ -96,7 +119,10 @@ export const FilterBar = ({
     <div className="flex flex-col gap-2">
       <button
         type="button"
-        onClick={() => setGrid(true)}
+        onClick={() => {
+          setGrid(true);
+          onOpen?.();
+        }}
         aria-haspopup="dialog"
         aria-expanded={grid}
         className="w-full min-h-[48px] rounded-xl px-4 flex items-center justify-between gap-3 text-sm font-bold cursor-pointer border-0"
@@ -124,17 +150,28 @@ export const FilterBar = ({
             >
               <p className="m-0 px-1 pt-1 text-sm font-bold text-white">Show which markets?</p>
               <div className="grid grid-cols-4 gap-1.5">
-                {cell(!shares && !filter.cat, 'All', total, () => {
+                {cell(!shares && !filter.cat && !filter.domains, 'All', total, () => {
                   onShares?.(false);
-                  onChange({ ...filter, cat: null });
+                  onChange({ ...filter, cat: null, domains: false });
                 })}
                 {onNames && cell(false, 'Names', null, onNames, <AtSign size={14} aria-hidden="true" />)}
                 {onShares &&
                   cell(!!shares, 'Shares', null, () => onShares(true), <Lock size={14} aria-hidden="true" />)}
+                {domainsKnown !== undefined &&
+                  cell(
+                    !shares && !!filter.domains,
+                    'Domains',
+                    domainsKnown ? domains : null,
+                    () => {
+                      onShares?.(false);
+                      onChange({ ...filter, cat: null, domains: true });
+                    },
+                    <Globe size={14} aria-hidden="true" />,
+                  )}
                 {CATEGORIES.map((c) =>
-                  cell(!shares && filter.cat === c.slug, c.label, cats.get(c.slug) ?? 0, () => {
+                  cell(!shares && !filter.domains && filter.cat === c.slug, c.label, cats.get(c.slug) ?? 0, () => {
                     onShares?.(false);
-                    onChange({ ...filter, cat: c.slug });
+                    onChange({ ...filter, cat: c.slug, domains: false });
                   }),
                 )}
               </div>
