@@ -94,6 +94,16 @@ export const pendingOfferOf = (room: Pick<ChatRoom, 'metadata'>): PendingOffer |
   };
 };
 
+/**
+ * The contract ref of an open sale offer (bit-sign prepare-doc mirrors trade { ref, terms, … } onto the offer), or
+ * null. The seller's banner offers Withdraw only when this device holds that ref (background PRIVATE_OFFER_HELD).
+ */
+export const pendingOfferRef = (room: Pick<ChatRoom, 'metadata'>): string | null => {
+  const t = rawOffer(room)?.trade;
+  const ref = t && typeof t === 'object' ? (t as { ref?: unknown }).ref : undefined;
+  return typeof ref === 'string' && /^[\w.:-]{1,100}$/.test(ref) ? ref : null;
+};
+
 /** bit-sign's agreedDraft mark, on the pending document or its offer: any value but empty / false counts. */
 const isAgreedDraft = (room: Pick<ChatRoom, 'metadata'>) =>
   !!(rawOffer(room)?.agreedDraft || rawPendingDoc(room)?.agreedDraft);

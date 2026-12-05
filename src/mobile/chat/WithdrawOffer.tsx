@@ -1,0 +1,94 @@
+import { useEffect, useState } from 'react';
+import { sendMessageAsync } from '../../utils/chromeHelpers';
+import {
+  PRIVATE_OFFER_HELD,
+  PRIVATE_OFFER_WITHDRAW,
+  WITHDRAW_OFFER_LABEL,
+  withdrawResultLine,
+} from '../../services/swapAction';
+
+type Held = { success?: boolean; data?: { held?: { ref: string }[] } };
+
+/**
+ * The seller's Withdraw on an open private offer (owner, 5 Dec 2026), under the room's offer banner. Shown only when
+ * this device holds the offer's tokens (background PRIVATE_OFFER_HELD). One confirm step, then the wallet spends the
+ * held output back to this wallet (swapActions withdrawSwap), so the signed half the room holds can't be completed.
+ * Un-reserving alone would leave that half valid. bWalletX only (PendingDocBanner renders it behind
+ * PRIVATE_OFFERS_ENABLED).
+ */
+const WithdrawOffer = ({ offerRef }: { offerRef: string }) => {
+  const [held, setHeld] = useState(false);
+  const [step, setStep] = useState<'idle' | 'confirm' | 'busy' | 'done'>('idle');
+  const [line, setLine] = useState('');
+  useEffect(() => {
+    let live = true;
+    sendMessageAsync<Held>({ action: PRIVATE_OFFER_HELD })
+      .then((r) => live && setHeld(!!r?.success && !!r.data?.held?.some((h) => h.ref === offerRef)))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [offerRef]);
+  if (!held && step !== 'done') return null;
+
+  const withdraw = async () => {
+    setStep('busy');
+    const r = await sendMessageAsync({ action: PRIVATE_OFFER_WITHDRAW, ref: offerRef }).catch((e: unknown) => ({
+      success: false,
+      error: e instanceof Error ? e.message : String(e),
+    }));
+    setLine(withdrawResultLine(r));
+    setStep(r?.success ? 'done' : 'idle');
+    if (r?.success) setHeld(false);
+  };
+
+  const quiet = { background: 'rgba(0,0,0,0.3)', color: 'var(--bw-accent-hi)' };
+  return (
+    <div className="mx-3 mt-1.5 flex flex-col gap-1.5" data-testid="withdraw-offer">
+      {step === 'confirm' || step === 'busy' ? (
+        <>
+          <div className="text-[11px]" style={{ color: '#8a8f98' }}>
+            The tokens move back to you in one small transaction (the wallet pays the network fee). The other party
+            can't complete this offer after that.
+          </div>
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              disabled={step === 'busy'}
+              onClick={() => void withdraw()}
+              className="flex-1 rounded-xl px-3 py-2 text-[13px] font-bold border-0"
+              style={{ background: 'var(--bw-accent-hi)', color: '#1a1300' }}
+            >
+              {step === 'busy' ? 'Withdrawing…' : 'Withdraw now'}
+            </button>
+            <button
+              type="button"
+              disabled={step === 'busy'}
+              onClick={() => setStep('idle')}
+              className="flex-1 rounded-xl px-3 py-2 text-[13px] font-bold border-0"
+              style={quiet}
+            >
+              Keep the offer
+            </button>
+          </div>
+        </>
+      ) : step === 'idle' ? (
+        <button
+          type="button"
+          onClick={() => setStep('confirm')}
+          className="rounded-xl px-3 py-2 text-[12px] font-bold border-0 text-left"
+          style={quiet}
+        >
+          {WITHDRAW_OFFER_LABEL}
+        </button>
+      ) : null}
+      {line && (
+        <div className="text-[11px]" style={{ color: '#8a8f98' }} role="status">
+          {line}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default WithdrawOffer;

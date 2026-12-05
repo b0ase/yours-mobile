@@ -47,9 +47,20 @@ describe('XDM request validation', () => {
   });
   test('bitsign.capabilities: accepted, answered by the frame (no native pad, one-approval seal)', () => {
     expect(parseXdmRequest({ ...ok, call: 'bitsign.capabilities', args: {} })?.call).toBe('bitsign.capabilities');
-    expect(FRAME_BITSIGN_CAPABILITIES).toEqual({ drawSignature: false, oneApprovalSeal: true, frameSession: true });
+    expect(FRAME_BITSIGN_CAPABILITIES).toEqual({
+      drawSignature: false,
+      oneApprovalSeal: true,
+      frameSession: true,
+      privateOffers: true,
+    });
     // Only the capabilities probe: the native pad itself is not offered in the frame.
     expect(parseXdmRequest({ ...ok, call: 'bitsign.drawSignature' })).toBeNull();
+  });
+  test('private offers (window.CWI.swap over XDM) are admitted; handleSiteCall decides per edition', () => {
+    for (const call of ['bwxSwapOffer', 'bwxSwapAccept', 'bwxSwapRelease'])
+      expect(parseXdmRequest({ ...ok, call, args: { ref: 'r' } })?.call).toBe(call);
+    expect(parseXdmRequest({ ...ok, call: 'bwxSwapWithdraw' })).toBeNull();
+    expect(parseXdmRequest({ ...ok, call: 'PRIVATE_OFFER_WITHDRAW' })).toBeNull();
   });
   test('rejects malformed or foreign messages', () => {
     expect(parseXdmRequest(null)).toBeNull();

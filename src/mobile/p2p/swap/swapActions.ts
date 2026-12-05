@@ -9,6 +9,8 @@
  * is a valid unspent token output, show the approval sheet, then ONE createAction (checked again by
  * verifyAcceptArgs) that the wallet funds, signs and broadcasts now. Save-before-commit: the ref is marked
  * "signing" before createAction and the txid is kept before the room is told, so a spend is never re-sent.
+ *
+ * Withdraw (seller, withdrawSwap): spend the held token output back to ourselves, so the signed half is dead.
  */
 import {
   BSV21_BASKET,
@@ -17,6 +19,7 @@ import {
   buildBsv21CustomInstructions,
   defaultPayAddress,
   ensurePlaintextCi,
+  signP2PKHInput,
   type OneSatContext,
 } from '@1sat/actions';
 import { Beef, P2PKH, PublicKey, Transaction, Utils, type WalletProtocol } from '@bsv/sdk';
@@ -46,6 +49,8 @@ import {
   type SwapTerms,
 } from './swap';
 import { APP_NAME } from '../../storeBuild';
+import type { WithdrawResult } from '../../../services/swapAction';
+export { WITHDRAW_OFFER_LABEL } from '../../../services/swapAction';
 
 const normId = (id: string) => id.trim().toLowerCase().replace('.', '_');
 const dotted = (op: string) => normId(op).replace('_', '.');
@@ -138,6 +143,8 @@ export type SwapSheet = {
   overlayFeeSats: number;
   /** Seller only: a token send to ourselves comes first, to make an output of exactly the amount. */
   split: boolean;
+  /** The other party's $handle as the room names it (shown on the sheet with the private-agreement line). */
+  counterparty?: string;
 };
 /** true = allowed; false = declined; 'expired' = the sheet timed out unanswered (nothing was signed). */
 export type Ask = (sheet: SwapSheet) => Promise<boolean | 'expired'>;
@@ -340,6 +347,8 @@ export async function offerSwap(
     now?: () => number;
     /** The token send for the set-aside. Tests hand in a stub; the default is the guarded send. */
     send?: Pick<typeof guardedSendBsv21, 'execute'>;
+    /** The buyer's $handle, for the sheet only. */
+    counterparty?: string;
   },
 ): Promise<SwapOffer> {
   if (!validTerms(a.terms)) throw new SwapError('the contract terms are incomplete');
@@ -374,6 +383,7 @@ export async function offerSwap(
     rateSource: a.quote.source,
     overlayFeeSats: found ? 0 : (info.status?.fee_per_output ?? 0) * 2,
     split: !found,
+    ...(a.counterparty ? { counterparty: a.counterparty } : {}),
   });
   refused(ok);
   await assertNotPaused('spending');
@@ -539,6 +549,8 @@ export async function acceptSwap(
     store: SwapStore;
     now?: () => number;
     spentBy?: SpentBy;
+    /** The seller's $handle, for the sheet only. */
+    counterparty?: string;
   },
 ): Promise<{ txid: string; recovered?: boolean }> {
   const now = a.now ?? Date.now;
@@ -578,6 +590,7 @@ export async function acceptSwap(
     rateSource: a.quote.source,
     overlayFeeSats: feeSats,
     split: false,
+    ...(a.counterparty ? { counterparty: a.counterparty } : {}),
   });
   refused(ok);
 
@@ -646,4 +659,126 @@ export async function acceptSwap(
       .overlay?.submitBsv21(Array.from(r.tx), tokenId)
       .catch(() => undefined);
   return { txid };
+}
+
+/** Unlocking a P2PKH input with a compressed key: up to 107 bytes; reserve 108. */
+const P2PKH_UNLOCK_LEN = 108;
+
+/**
+ * Withdraw an open offer FOR REAL: spend the held token output back to ourselves (a new self key per contract), so
+ * the seller half already handed to the room (signed over that exact outpoint) can never be completed. Putting the
+ * output back in the basket is not enough: the signed half would still be good until the tokens moved.
+ *
+ * One transaction the wallet funds (the 1 sat token output plus the indexing fee), signed SIGHASH_ALL with the held
+ * output's own key and broadcast now. The reservation is dropped only once the spend is in (or the indexer says the
+ * buyer already took it); any failure keeps it, so the person can try again.
+ */
+export async function withdrawSwap(ctx: OneSatContext, store: ReservationStore, ref: string): Promise<WithdrawResult> {
+  const r = (await store.list()).find((x) => x.ref === ref);
+  if (!r) return { withdrawn: false, alreadyCompleted: false };
+  const tokenId = normId(r.tokenId);
+  const [txid, v] = dotted(r.outpoint).split('.');
+  const vout = Number(v);
+  const outpoint = `${txid}_${vout}`;
+  const status = await svc(ctx)
+    .bsv21.getOutputStatus(tokenId, [outpoint])
+    .catch(() => null);
+  const state = status?.[0]?.state ?? 'unknown';
+  if (state === 'spent') {
+    // The buyer completed the offer (or an earlier withdraw got through): nothing is held any more.
+    await store.drop(ref);
+    return { withdrawn: false, alreadyCompleted: true };
+  }
+  if (state !== 'valid') throw new SwapError(STATE_TEXT[state] ?? STATE_TEXT.unknown);
+
+  const beef = Utils.toArray(r.beef, 'hex');
+  const source = Transaction.fromAtomicBEEF(beef);
+  if (source.id('hex') !== txid) throw new SwapError('the held offer record does not match its tokens');
+  const lock = source.outputs[vout]?.lockingScript;
+  const tok = lock ? tokenAmountOf(lock, outpoint) : null;
+  if (!tok || tok.id !== tokenId) throw new SwapError('the held offer record does not match its tokens');
+  const ci = parseCi(r.ci);
+  if (!ci) throw new SwapError('the held tokens have no spend key on this device');
+
+  const info = await indexedToken(ctx, tokenId);
+  const feeAddress = checkedServedFeeAddress(tokenId, info.status?.fee_address);
+  const feeSats = feeAddress && (info.status?.fee_per_output ?? 0) > 0 ? info.status!.fee_per_output! : 0;
+  const keyID = `${tokenId}-withdraw-${ref}`.slice(0, 800);
+  const { publicKey } = await ctx.wallet.getPublicKey({
+    protocolID: P1SAT_PROTOCOL,
+    keyID,
+    counterparty: 'self',
+    forSelf: true,
+  });
+  const backScript = tokenReceiveScript(tokenId, tok.amount, PublicKey.fromString(publicKey).toAddress()).toHex();
+  await assertNotPaused('spending');
+
+  const created = await ctx.wallet.createAction({
+    description: 'Withdraw offer: tokens back',
+    inputBEEF: beef,
+    inputs: [
+      { outpoint: `${txid}.${vout}`, unlockingScriptLength: P2PKH_UNLOCK_LEN, inputDescription: 'Offered tokens' },
+    ],
+    outputs: [
+      {
+        lockingScript: backScript,
+        satoshis: 1,
+        outputDescription: 'Offer withdrawn: tokens back',
+        basket: BSV21_BASKET,
+        tags: bsv21FilterTags({ tokenId }),
+        customInstructions: buildBsv21CustomInstructions({
+          token: { id: tokenId, amt: tok.amount.toString(), op: 'transfer', sym: info.token?.sym, dec: decOf(info) },
+          protocolID: P1SAT_PROTOCOL,
+          keyID,
+          counterparty: 'self',
+        }),
+      },
+      ...(feeSats && feeAddress
+        ? [
+            {
+              lockingScript: new P2PKH().lock(feeAddress).toHex(),
+              satoshis: feeSats,
+              outputDescription: 'Overlay processing fee',
+              tags: ['fee:overlay'],
+            },
+          ]
+        : []),
+    ],
+    options: { randomizeOutputs: false, signAndProcess: false },
+  });
+  const st = created.signableTransaction;
+  if (!st) throw new SwapError("the wallet didn't return a transaction to sign, so nothing was sent");
+  let out: Awaited<ReturnType<OneSatContext['wallet']['signAction']>>;
+  let signing = false;
+  try {
+    const tx = Transaction.fromAtomicBEEF(st.tx);
+    const i = tx.inputs.findIndex(
+      (x) => (x.sourceTXID ?? x.sourceTransaction?.id('hex')) === txid && x.sourceOutputIndex === vout,
+    );
+    if (i < 0) throw new SwapError('the held tokens are not in the withdraw transaction');
+    // The spend must move ALL of the held tokens back to us and nothing else of the token.
+    const moved = tx.outputs.map((o, n) => tokenAmountOf(o.lockingScript, `${n}`)).filter((t) => t?.id === tokenId);
+    if (moved.length !== 1 || tx.outputs[0]?.lockingScript.toHex() !== backScript)
+      throw new SwapError('the withdraw transaction does not send the tokens back to you');
+    const unlocking = await signP2PKHInput(ctx, tx, i, ci.protocolID, ci.keyID, (ci.counterparty ?? 'self') as never);
+    if (typeof unlocking !== 'string') throw new SwapError(`could not sign the held tokens (${unlocking.error})`);
+    signing = true;
+    out = await ctx.wallet.signAction(
+      withBroadcastNow({ reference: st.reference, spends: { [i]: { unlockingScript: unlocking } } }),
+    );
+  } catch (e) {
+    // Free the wallet's coins only when nothing can have gone out; a signAction failure that may have broadcast
+    // keeps the action (and the reservation), and the next tap asks the indexer first.
+    if (!signing || failedBeforeSigning(e))
+      await ctx.wallet.abortAction({ reference: st.reference }).catch(() => undefined);
+    throw e;
+  }
+  if (!out?.txid)
+    throw new SwapError('the wallet did not return a transaction, so check your activity before trying again');
+  await store.drop(ref);
+  if (out.tx)
+    await svc(ctx)
+      .overlay?.submitBsv21(Array.from(out.tx), tokenId)
+      .catch(() => undefined);
+  return { withdrawn: true, txid: out.txid.toLowerCase() };
 }

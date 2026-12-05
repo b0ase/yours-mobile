@@ -114,14 +114,15 @@ import {
   type OpenWalletChrome,
 } from './services/openWalletSite';
 import { EMPTY_MEMORY, type OfferMemory, type ThemeOfferResult } from './mobile/theme/themeOffer';
-import type { SwapRecord, SwapReservation } from './mobile/p2p/swap/swapActions';
+import { withdrawSwap, type SwapRecord, type SwapReservation } from './mobile/p2p/swap/swapActions';
+import { PRIVATE_OFFER_HELD, PRIVATE_OFFER_WITHDRAW } from './services/swapAction';
 import { isTwetchAction, routeTwetchMessage } from './services/twetchSite';
 import { twetchStoreFor } from './mobile/twetch/twetchLink';
 import type { TwetchAsk, TwetchWallet } from './mobile/twetch/twetchCalls';
 import { isMintPrivateAction, runSiteMintPrivate, type Kv as MintKv } from './services/mintPrivateSite';
 import { createContext, type OneSatContext } from '@1sat/actions';
 import { ALLOWANCES_ENABLED } from './services/allowanceFlag';
-import { APP_NAME, ENVELOPES_ENABLED } from './mobile/storeBuild';
+import { APP_NAME, ENVELOPES_ENABLED, PRIVATE_OFFERS_ENABLED } from './mobile/storeBuild';
 import {
   DEFAULT_ENVELOPE_USD,
   ENVELOPE_PRESETS_USD,
@@ -3580,6 +3581,28 @@ if (!(
       pending?.resolve(a === 'used' || a === 'never' ? a : 'declined');
       sendResponse({ type: message.action, success: !!pending });
       closeDappPopupIfNoUi();
+      return true;
+    }
+    // Private offers held on this device (the room's seller banner asks before it shows Withdraw), and Withdraw itself:
+    // the held token output is spent back to this wallet so the signed half can never complete (swapActions
+    // withdrawSwap). The wallet's own pages only, after the person confirmed on the banner; bWalletX only (literal).
+    if (PRIVATE_OFFERS_ENABLED && (message?.action === PRIVATE_OFFER_HELD || message?.action === PRIVATE_OFFER_WITHDRAW)) {
+      if (!isFromExtension) {
+        sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
+        return true;
+      }
+      const ref = String((message as { ref?: unknown }).ref ?? '');
+      void (async () => {
+        const d = await swapDeps();
+        if (message.action === PRIVATE_OFFER_HELD) {
+          const held = (await d.reservations.list()).map((r) => ({ ref: r.ref, tokenId: r.tokenId, expiresAt: r.expiresAt }));
+          return { success: true, data: { held } };
+        }
+        if (!/^[\w.:-]{1,100}$/.test(ref)) return { success: false, error: 'ref missing' };
+        return { success: true, data: await withdrawSwap(d.ctx, d.reservations, ref) };
+      })()
+        .catch((e: unknown) => ({ success: false, error: e instanceof Error ? e.message : String(e) }))
+        .then((r) => sendResponse({ type: message.action, ...r }));
       return true;
     }
     // The swap sheet's answer. Extension pages only: a site can never answer its own sheet.

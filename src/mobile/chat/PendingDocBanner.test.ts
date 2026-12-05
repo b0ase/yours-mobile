@@ -122,3 +122,32 @@ describe("anything else: today's banner", () => {
     });
   }
 });
+
+describe('private offer: Withdraw on the seller banner (owner, 5 Dec 2026)', () => {
+  test("the offer's contract ref comes from the mirrored trade, checked", async () => {
+    const { pendingOfferRef } = await import('./pendingDoc');
+    expect(pendingOfferRef(room({ offer: offer('offered', { trade: { ref: 'abc-1.x:2' } }) }))).toBe('abc-1.x:2');
+    expect(pendingOfferRef(room({ offer: offer('offered') }))).toBeNull();
+    expect(pendingOfferRef(room({ offer: offer('offered', { trade: { ref: '<script>' } }) }))).toBeNull();
+    expect(pendingOfferRef(room({ offer: offer('offered', { trade: { ref: 5 } }) }))).toBeNull();
+  });
+  test('nothing extra before the wallet says it holds the offer (no Withdraw for the recipient, ever)', () => {
+    const r = room({ offer: offer('offered', { trade: { ref: 'deal-1' } }) });
+    expect(buttons(html(r, 'alice'))).toEqual(['Open']);
+    expect(buttons(html(r, 'bob'))).toEqual(['Accept', 'Counter']);
+  });
+  test('what the banner says after a Withdraw tap', async () => {
+    const { withdrawResultLine } = await import('../../services/swapAction');
+    expect(withdrawResultLine({ success: true, data: { withdrawn: true, txid: 'ab' } })).toBe(
+      "Offer withdrawn. The tokens are back in your wallet, so the old offer can't be used.",
+    );
+    expect(withdrawResultLine({ success: true, data: { withdrawn: false, alreadyCompleted: true } })).toBe(
+      'The other party already completed this offer, so there was nothing to withdraw.',
+    );
+    expect(withdrawResultLine({ success: true, data: { withdrawn: false, alreadyCompleted: false } })).toBe(
+      'This device holds nothing for this offer.',
+    );
+    expect(withdrawResultLine({ success: false, error: 'offline' })).toBe("Couldn't withdraw the offer: offline");
+    expect(withdrawResultLine(null)).toBe("Couldn't withdraw the offer: no answer");
+  });
+});

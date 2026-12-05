@@ -13,6 +13,7 @@ import { CWI } from '../../cwi';
 import { announceWallet } from '../../brand/discovery';
 import { CONFIRM_USER_CALL, LAST_VERIFICATION_CALL } from '../siteGate';
 import { APP_NAME, SUBSCRIPTIONS_ENABLED, isBWalletX } from '../storeBuild';
+import { isSwapAction } from '../../services/swapAction';
 import { isBitsignAction } from '../pair/bitsignCalls';
 import { BCHAT_ORIGINS } from '../../services/bchatOrigin';
 import bIcon from '../../../assets/bwallet-ext/icon128.png?inline';
@@ -60,7 +61,10 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
       isBalanceSummaryAction(type) ||
       (type as string) === LAST_VERIFICATION_CALL ||
       (type as string) === CONFIRM_USER_CALL ||
-      isBitsignAction(type)
+      isBitsignAction(type) ||
+      // window.CWI.swap (cwi.ts attachSwap): private offers from bChatX. The wallet checks the origin itself (from the
+      // WebView) and a store build refuses the call, so the page gets an answer instead of waiting forever.
+      isSwapAction(type)
     )
   )
     return;
