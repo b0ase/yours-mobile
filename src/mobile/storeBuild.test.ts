@@ -1430,18 +1430,14 @@ describe('launch curves and example trading strategies are bWalletX only', () =>
     expect(t.labels).toEqual(['Standard', 'Big', 'Huge']);
     expect(t.copy).toBe('Create a BSV-21 token. Every token has a room for its holders.');
   });
-  test('Mint a token: a store build shows no curve picker, checks no curve, and deploys with no curve', () => {
+  test('Mint a token: a plain mint in every edition, with no curve picker, check or curve output (owner, 5 Dec 2026)', () => {
     const m = srcOf('./tokens/TokenMint.tsx');
-    expect(m).toMatch(/\{CURVE_COINS_ENABLED && \(\s*<CurvePicker/);
-    expect(m).toContain('(CURVE_COINS_ENABLED ? curveProblem(curve, curveOk, supplyNum) : null);');
-    expect(m).toContain('curve: curveForDeploy(curve),');
-    expect(m).toContain('curve={CURVE_COINS_ENABLED ? curve : null}');
-    expect(m).toMatch(/\.\.\.\(CURVE_COINS_ENABLED\s*\? \[\{ address: 'Curve \(fixed\)'/);
+    expect(m).not.toMatch(/<CurvePicker|curveProblem|curveForDeploy|Curve \(fixed\)/);
+    expect(m).toContain('curve: null,');
+    expect(m).not.toMatch(/curve=\{/);
     expect(m).toContain(
       "{STORE_BUILD ? '' : ' Its room and Market listing can be set up later (Settings › My tokens).'}",
     );
-    // The picker is used nowhere else a store build reaches without the flag.
-    expect(m.match(/<CurvePicker/g)).toHaveLength(1);
   });
   test('the picker and the example strategies are swapped for empty stand-ins in store builds', async () => {
     const v = readFileSync(new URL('../../vite.config.mobile.ts', import.meta.url), 'utf8');

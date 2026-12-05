@@ -13,17 +13,16 @@ import { checkSize, formatBytes, iconFile, notifyMinted, wocTxUrl } from '../min
 import { inscribeIcon } from '../tickets/mintTicket';
 import { checkIssuerSigning } from '../issuer/issuerSign';
 import { MAX_ICON_BYTES, TICKET_BLOCKED, suggestTicker } from '../tickets/tickets';
-import { curveForDeploy, deployToken, openRoomAfterMint, type MintedToken } from './mintToken';
+import { deployToken, openRoomAfterMint, type MintedToken } from './mintToken';
 import { TOKEN_COPY, emptyTokenForm, tokenCost, validateToken, type TokenForm } from './token';
 import { buildReturnUrl, fetchLinkIcon, returnLabel } from './mintLink';
 import { money, moneyWithSats } from '../money/money';
 import { RETURNS_BLOCK, RETURNS_WARNING, hasReturnsWording } from './returnsWording';
 import { ErrorActions } from '../errors/ErrorActions';
-import { CurvePicker } from '../curves/CurvePicker';
 import { ListAfterMint } from '../sell/ListAfterMint';
-import { STANDARD_SUPPLY, curveProblem } from '../curves/curveChoice';
-import { DEFAULT_PRESET, maxPrice, standardCurve, usd, type Curve, type PresetId } from '../../lib/curves';
-import { CURVE_COINS_ENABLED, STORE_BUILD, TOKEN_ROOMS_ENABLED } from '../storeBuild';
+import { FinishIndexing } from './FinishIndexing';
+import { STANDARD_SUPPLY } from '../curves/curveChoice';
+import { STORE_BUILD, TOKEN_ROOMS_ENABLED } from '../storeBuild';
 
 /**
  * MINT → "Mint a token": a plain BSV-21 token (name, ticker, supply, decimals, optional icon and
@@ -42,7 +41,6 @@ export const TokenMint = ({
   map,
   onMinted,
   requireIssuer = false,
-  curvePreset = DEFAULT_PRESET,
   iconUrl,
   returnUrl,
 }: {
@@ -60,8 +58,6 @@ export const TokenMint = ({
    * anything is spent or broadcast if the wallet can't sign it (issuerSign.ts). Other mints are unchanged.
    */
   requireIssuer?: boolean;
-  /** Preselected climb (Standard unless a caller says otherwise). */
-  curvePreset?: PresetId;
   /** Mint link (mintLink.ts): an https icon to preselect; on any problem the icon just stays empty. */
   iconUrl?: string | null;
   /**
@@ -73,7 +69,8 @@ export const TokenMint = ({
   const { apiContext, chromeStorageService } = useServiceContext();
   const { theme } = useTheme();
   const { handleSelect } = useBottomMenu();
-  // Every launch is the standard 1,000,000,000 supply, all on the curve (owner, 23 Oct 2026).
+  // A mint is just the mint (owner, 5 Dec 2026): ticker, name, supply, decimals, icon. 1,000,000,000 is only the
+  // starting supply, and a mint link's supply wins. No launch curve here: curve launches are Exchange › Launch.
   const [form, setForm] = useState<TokenForm>(() => ({ ...emptyTokenForm(), supply: STANDARD_SUPPLY, ...initial }));
   const [tickerTouched, setTickerTouched] = useState(!!initial?.ticker);
   const [icon, setIcon] = useState<{ file: File; url: string } | null>(null);
@@ -82,9 +79,6 @@ export const TokenMint = ({
   const [busy, setBusy] = useState('');
   const [done, setDone] = useState<{ token: MintedToken; room: string | null } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const supplyNum = Number((form.supply || '0').replace(/[,_\s]/g, '')) || 0;
-  const [curve, setCurve] = useState<Curve>(() => standardCurve(curvePreset));
-  const [curveOk, setCurveOk] = useState(false);
 
   useEffect(() => () => void (icon && URL.revokeObjectURL(icon.url)), [icon]);
 
@@ -138,10 +132,7 @@ export const TokenMint = ({
   const review = () => {
     // Hard block at sign time while returns wording is present (returnsWording.ts).
     const err =
-      validateToken(form) ??
-      (hasReturnsWording(`${form.name ?? ''} ${form.description ?? ''}`) ? RETURNS_BLOCK : null) ??
-      // A store build mints a plain token: no launch curve, nothing to accept (CURVE_COINS_ENABLED).
-      (CURVE_COINS_ENABLED ? curveProblem(curve, curveOk, supplyNum) : null);
+      validateToken(form) ?? (hasReturnsWording(`${form.name ?? ''} ${form.description ?? ''}`) ? RETURNS_BLOCK : null);
     setError(err ?? '');
     if (!err) setConfirming(true);
   };
@@ -160,7 +151,7 @@ export const TokenMint = ({
         feeSats: cost.feeSats,
         ...(map ? { map } : {}),
         ...(requireIssuer ? { requireIssuer: true } : {}),
-        curve: curveForDeploy(curve),
+        curve: null,
       });
       void showOnWallet(chromeStorageService, token.tokenId);
       setConfirming(false);
@@ -218,6 +209,8 @@ export const TokenMint = ({
         >
           {token.tokenId} <ExternalLink size={12} />
         </a>
+        {/* Minting doesn't pay indexing: say so at once and offer it here (RB, 5 Dec 2026). */}
+        <FinishIndexing tokenId={token.tokenId} ticker={token.ticker} dismissible={false} justMinted />
         {back && home && (
           <a
             href={home}
@@ -228,12 +221,7 @@ export const TokenMint = ({
             {back.label}
           </a>
         )}
-        <ListAfterMint
-          tokenId={token.tokenId}
-          symbol={token.ticker}
-          dec={token.decimals}
-          curve={CURVE_COINS_ENABLED ? curve : null}
-        />
+        <ListAfterMint tokenId={token.tokenId} symbol={token.ticker} dec={token.decimals} />
         {TOKEN_ROOMS_ENABLED && (
           <button
             type="button"
@@ -356,17 +344,6 @@ export const TokenMint = ({
         </p>
       )}
 
-      {CURVE_COINS_ENABLED && (
-        <CurvePicker
-          curve={curve}
-          onChange={setCurve}
-          accepted={curveOk}
-          onAccept={setCurveOk}
-          tokenSupply={supplyNum}
-          onUseStandardSupply={() => set('supply')(STANDARD_SUPPLY)}
-        />
-      )}
-
       <p className="text-xs" style={{ color: '#bbb' }}>
         Estimated network fee: {money(cost.networkSats, exchangeRate)}
         {cost.txCount > 1 ? ' (2 transactions: icon + token)' : ''}
@@ -409,9 +386,6 @@ export const TokenMint = ({
         lineItems={[
           // SendConfirmation truncates labels over 16 characters: keep them short.
           { address: `$${form.ticker.trim()}`.slice(0, 16), amount: `${form.supply.trim() || '0'} tokens` },
-          ...(CURVE_COINS_ENABLED
-            ? [{ address: 'Curve (fixed)', amount: `${usd(curve.floorUsd)} → ${usd(maxPrice(curve))}` }]
-            : []),
           ...(icon ? [{ address: 'Icon', amount: formatBytes(icon.file.size) }] : []),
           { address: 'Network fee', amount: `${money(cost.networkSats, exchangeRate)}` },
           ...(cost.feeSats > 0 ? [{ address: 'Mint fee (1%)', amount: `${money(cost.feeSats, exchangeRate)}` }] : []),

@@ -32,10 +32,13 @@ export const useRoomSetup = (
     exchangeRate = 0,
     onDone,
     issuer = true,
+    retryUnknown = false,
   }: {
     exchangeRate?: number;
     onDone?: () => void;
     /** false: a holder, not the issuer: no bCorp fee. */ issuer?: boolean;
+    /** Ask the indexer again every 30 s (up to 30 min) while it doesn't know the token: a just-minted one. */
+    retryUnknown?: boolean;
   } = {},
 ) => {
   const { addSnackbar } = useSnackbar();
@@ -50,6 +53,7 @@ export const useRoomSetup = (
   const [done, setDone] = useState(false);
   // The server decides the bCorp fee (first 1,000 rooms free). Loading or failed = free.
   const [serverFee, setServerFee] = useState<ServerSetupFee | undefined>(undefined);
+  const [tries, setTries] = useState(0);
 
   useEffect(() => {
     if (!issuer) return;
@@ -68,7 +72,13 @@ export const useRoomSetup = (
     return () => {
       on = false;
     };
-  }, [apiContext, tokenId]);
+  }, [apiContext, tokenId, tries]);
+
+  useEffect(() => {
+    if (!retryUnknown || status !== null || tries >= 60) return;
+    const t = window.setTimeout(() => setTries((n) => n + 1), 30_000);
+    return () => window.clearTimeout(t);
+  }, [retryUnknown, status, tries]);
 
   // Already paid from this device and waiting for the indexer: never offer to pay twice.
   const paid = !!getFundRecord(tokenId);
