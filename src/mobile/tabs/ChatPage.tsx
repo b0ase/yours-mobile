@@ -314,6 +314,7 @@ import { MessageMenu, NewRoomSheet, OpenRoomSheet } from '../chat/OpenRoomSheets
 import { useRoomCard } from '../chat/roomCard';
 import { RoomSettingsSheet } from '../chat/RoomSettingsSheet';
 import { WelcomeCard } from '../chat/WelcomeCard';
+import { RoomIndexCard } from '../chat/RoomIndexCard';
 import { AGREEMENT_DRAFT, dismissWelcome, shouldShowWelcome } from '../chat/roomWelcome';
 import { celebrateSend } from '../../components/sent/sent';
 import { ErrorActions } from '../errors/ErrorActions';
@@ -1122,6 +1123,16 @@ const Conversation = ({
         <PendingDocBanner room={room} me={me} client={client} inChat={(id) => roomDocs.byId.has(id)} />
       )}
       {!BUREAU_ENABLED && !peer && <StoreSignNotice room={room} />}
+      {/* Not listed by 1Sat yet: the indexing card, pinned above the messages until it is (chat/RoomIndexCard.tsx).
+          INDEXING_ENABLED literal, so a store bundle drops it. */}
+      {INDEXING_ENABLED && ROOMS && !peer && entry?.holding.kind === 'bsv21' && (
+        <RoomIndexCard
+          client={client}
+          roomTicker={room.ticker}
+          tokenId={entry.holding.id}
+          symbol={entry.holding.symbol}
+        />
+      )}
       <div
         ref={scroller}
         onScroll={onScroll}
