@@ -20,6 +20,7 @@ import { money, moneyWithSats } from '../money/money';
 import { RETURNS_BLOCK, RETURNS_WARNING, hasReturnsWording } from './returnsWording';
 import { ErrorActions } from '../errors/ErrorActions';
 import { ListAfterMint } from '../sell/ListAfterMint';
+import { FinishIndexing } from './FinishIndexing';
 import { STANDARD_SUPPLY } from '../curves/curveChoice';
 import { STORE_BUILD, TOKEN_ROOMS_ENABLED } from '../storeBuild';
 
@@ -208,6 +209,8 @@ export const TokenMint = ({
         >
           {token.tokenId} <ExternalLink size={12} />
         </a>
+        {/* Minting doesn't pay indexing: say so at once and offer it here (RB, 5 Dec 2026). */}
+        <FinishIndexing tokenId={token.tokenId} ticker={token.ticker} dismissible={false} justMinted />
         {back && home && (
           <a
             href={home}

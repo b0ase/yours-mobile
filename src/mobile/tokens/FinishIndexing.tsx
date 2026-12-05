@@ -18,6 +18,11 @@ type Props = {
   /** USD per BSV; 0 = use the live rate (unknown = no bCorp fee, always confirm). */
   exchangeRate?: number;
   dismissible?: boolean;
+  /**
+   * A just-minted token (Mint › done, RB 5 Dec 2026): say it isn't indexed yet while the indexer doesn't know it,
+   * and keep asking, so the payment card appears as soon as it can be priced. Otherwise unknown shows nothing.
+   */
+  justMinted?: boolean;
 };
 
 /** Nothing in a store build: no paid indexing there (storeBuild.ts INDEXING_ENABLED; Rollup drops the card). */
@@ -30,8 +35,25 @@ const FinishIndexingInner = ({
   compact = false,
   exchangeRate = 0,
   dismissible = true,
+  justMinted = false,
 }: Props) => {
-  const s = useRoomSetup(tokenId, ticker, { exchangeRate, onDone: onFunded });
+  const s = useRoomSetup(tokenId, ticker, { exchangeRate, onDone: onFunded, retryUnknown: justMinted });
+  if (justMinted && !s.status)
+    return (
+      <div
+        className="flex flex-col gap-1 rounded-2xl px-4 py-3"
+        style={{ background: 'var(--bw-surface)', border: '1px solid #3a2f0c' }}
+      >
+        <span className="text-sm font-bold" style={{ color: 'var(--bw-accent-hi)' }}>
+          ${ticker} isn't indexed yet
+        </span>
+        <p className="text-[11px] m-0" style={{ color: '#98A2B3' }}>
+          Other wallets can't see or receive ${ticker} until its indexing deposit with 1Sat is paid. The button to pay
+          it appears here once the indexer sees your mint, usually after the next block. You can also do it later in
+          Settings › My tokens.
+        </p>
+      </div>
+    );
   // Unknown (indexer slow or hasn't seen the token): say nothing rather than ask for money.
   if (!s.status || !s.total || (!s.needs && !s.msg)) return null;
 
