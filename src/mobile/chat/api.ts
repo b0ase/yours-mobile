@@ -568,6 +568,19 @@ export class BchatClient {
     }
   }
 
+  /**
+   * Tell the room its seller withdrew an open private offer (bit-sign #846, prepare-doc `withdrawn`): the self-send's
+   * txid and the seller wallet's signature (chat/offerWithdrawNotice.ts). Throws on any failure.
+   */
+  async offerWithdrawn(ticker: string, n: { ref: string; txid: string; signature: string }): Promise<void> {
+    await this.call('POST', `${BchatClient.path(ticker)}/prepare-doc`, {
+      action: 'withdrawn',
+      ref: n.ref,
+      txid: n.txid,
+      signature: n.signature,
+    });
+  }
+
   private static path(ticker: string) {
     return `/api/bitsign/rooms/${encodeURIComponent(ticker.replace(/^\$/, ''))}`;
   }

@@ -16,7 +16,8 @@ import { isBalanceSummaryAction } from '../../services/balanceSummary';
 import { isCollectiblesSummaryAction } from '../../services/collectiblesRead';
 import { USER_DENIED_CODE, USER_DENIED_MESSAGE, isUserDenied } from '../../services/userDenied';
 import { ONE_APPROVAL_SEAL } from '../../services/sealPass';
-import { NATIVE_SEAL_ENABLED } from '../storeBuild';
+import { NATIVE_SEAL_ENABLED, PRIVATE_OFFERS_ENABLED } from '../storeBuild';
+import { isSwapAction } from '../../services/swapAction';
 import { isRefusalCode } from '../../services/refusalCodes';
 import {
   CONFIRM_USER_CALL,
@@ -82,6 +83,8 @@ export const FRAME_BITSIGN_CAPABILITIES = Object.freeze({
   // One Seal sheet: bWalletX only; a store build has none, so bit-sign keeps its own two prompts (review 24, S1).
   [ONE_APPROVAL_SEAL]: NATIVE_SEAL_ENABLED,
   frameSession: true,
+  // Private offers (window.CWI.swap over XDM: bwxSwapOffer / bwxSwapAccept / bwxSwapRelease): bWalletX only.
+  privateOffers: PRIVATE_OFFERS_ENABLED,
 });
 
 const MAX_ID = 128;
@@ -102,7 +105,9 @@ export const parseXdmRequest = (data: unknown): XdmRequest | null => {
       d.call === LAST_VERIFICATION_CALL ||
       d.call === CONFIRM_USER_CALL ||
       d.call === FRAME_BITSIGN_CAPABILITIES_CALL ||
-      d.call === FRAME_SESSION_CALL
+      d.call === FRAME_SESSION_CALL ||
+      // Private offers: handleSiteCall admits them from bChatX in bWalletX and refuses them in a store build.
+      isSwapAction(d.call)
     )
   )
     return null;

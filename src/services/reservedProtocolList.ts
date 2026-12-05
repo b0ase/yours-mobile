@@ -54,6 +54,7 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   // could sign with them could co-sign a move of the user's deal-locked tokens.
   [2, 'bwx deal'],
   [2, 'bwx deal beacon'],
+  [2, 'bwx offer withdraw'],
   // bcorp@'s signature over a $SCAMMERS Royalty Token grant card (src/mobile/deals/royaltyGrant.ts): the lock keys a
   // grant sends to. A site that could mint one could steer a grant into a lock it controls.
   [2, 'bwx grant card'],

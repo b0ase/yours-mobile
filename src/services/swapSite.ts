@@ -14,7 +14,7 @@ import {
   type ReservationStore,
   type SwapStore,
 } from '../mobile/p2p/swap/swapActions';
-import { SWAP_ACCEPT_ACTION, SWAP_OFFER_ACTION, SWAP_RELEASE_ACTION, isSwapOrigin } from './swapAction';
+import { SWAP_ACCEPT_ACTION, SWAP_OFFER_ACTION, SWAP_RELEASE_ACTION, cleanHandle, isSwapOrigin } from './swapAction';
 
 export { isSwapAction, isSwapOrigin } from './swapAction';
 
@@ -100,12 +100,24 @@ async function runSwap(
         error: "Couldn't get the BSV price. Check your connection and try again",
         code: 'NO_RATE',
       };
+    // The other party's $handle, shown on the sheet with the private-agreement line. Display only: never a check.
+    // bChatX's room terms carry seller and buyer (bit-sign prepare-doc trade.terms); an explicit counterparty wins.
+    const named = terms as SwapTerms & { seller?: unknown; buyer?: unknown };
+    const counterparty =
+      cleanHandle(p.counterparty) ?? cleanHandle(action === SWAP_OFFER_ACTION ? named.buyer : named.seller);
     if (action === SWAP_OFFER_ACTION) {
-      const offer = await offerSwap(d.ctx, { terms, quote, ask: d.ask, reservations: d.reservations });
+      const offer = await offerSwap(d.ctx, { terms, quote, ask: d.ask, reservations: d.reservations, counterparty });
       return { success: true, data: { offer } };
     }
     if (action === SWAP_ACCEPT_ACTION) {
-      const r = await acceptSwap(d.ctx, { offer: p.offer as SwapOffer, terms, quote, ask: d.ask, store: d.store });
+      const r = await acceptSwap(d.ctx, {
+        offer: p.offer as SwapOffer,
+        terms,
+        quote,
+        ask: d.ask,
+        store: d.store,
+        counterparty,
+      });
       return { success: true, data: r };
     }
     return bad('unknown swap call');

@@ -1,7 +1,16 @@
 import { useState } from 'react';
 import { FileSignature } from 'lucide-react';
 import type { ChatRoom } from './messages';
-import { PLAIN_BANNER, bannerViewFor, docToOffer, signDocUrl, type BannerAction } from './pendingDoc';
+import type { BchatClient } from './api';
+import {
+  PLAIN_BANNER,
+  bannerViewFor,
+  docToOffer,
+  pendingOfferOf,
+  pendingOfferRef,
+  signDocUrl,
+  type BannerAction,
+} from './pendingDoc';
 import { takeRoomDoc } from './segmentNav';
 import { bchatxFrameRoute, docHashFor } from './signLink';
 import { openDappBrowser } from '../dappBrowser';
@@ -9,6 +18,8 @@ import { nativeSealRoute } from './nativeSeal';
 import { FINISHING_SEAL_LINE, PAID_REFUSED_CARD_LINE, heldSealStateFor } from './sealStore';
 import { useRoomSign } from './useRoomSign';
 import { useNavigate } from 'react-router-dom';
+import { PRIVATE_OFFERS_ENABLED } from '../storeBuild';
+import WithdrawOffer from './WithdrawOffer';
 
 /**
  * "A document is waiting for your signature" at the top of a room: the room's pinned pending_doc, or the one a tapped
@@ -21,10 +32,13 @@ const PendingDocBanner = ({
   room,
   me,
   inChat,
+  client,
 }: {
   room: ChatRoom;
   me: string;
   inChat?: (docId: string) => boolean;
+  /** Tells the room about a withdrawn offer (WithdrawOffer). */
+  client?: Pick<BchatClient, 'offerWithdrawn'>;
 }) => {
   // Taken once, when this room opens: a tap for this room (and this document) highlights the banner.
   const navigate = useNavigate();
@@ -51,7 +65,17 @@ const PendingDocBanner = ({
   // The bChatX vault (chat/useRoomSign.ts); a seal held on this phone still finishes on the native screen.
   const review = () => void openSign(room.ticker, doc, 'banner', docHashFor(room.ticker, doc));
   const actions: BannerAction[] = finishing ? [{ label: 'Open', opens: 'review' }] : view.actions;
-  return (
+  // The seller of an open private offer may withdraw it from here, when this device holds its tokens (WithdrawOffer).
+  const offerRef = pendingOfferRef(room);
+  const seller = pendingOfferOf(room)?.from;
+  const withdrawable =
+    PRIVATE_OFFERS_ENABLED &&
+    !finishing &&
+    view.kind === 'offer' &&
+    !!offerRef &&
+    !!seller &&
+    seller === me.trim().replace(/^\$/, '').toLowerCase();
+  const banner = (
     <div
       className="mx-3 mt-2 rounded-2xl px-3 py-2.5 flex items-center gap-3"
       style={{
@@ -97,6 +121,17 @@ const PendingDocBanner = ({
         ))}
       </div>
     </div>
+  );
+  if (!withdrawable || !offerRef) return banner;
+  return (
+    <>
+      {banner}
+      <WithdrawOffer
+        offerRef={offerRef}
+        ticker={room.ticker}
+        send={client ? (t, n) => client.offerWithdrawn(t, n) : undefined}
+      />
+    </>
   );
 };
 

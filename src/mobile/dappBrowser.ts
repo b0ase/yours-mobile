@@ -15,6 +15,7 @@ import {
   CONFIRM_USER_CALL,
   LAST_VERIFICATION_CALL,
   SITE_CALL_TIMEOUT_CODE,
+  SITE_PAY_TIMEOUT_MS,
   gateFor,
   siteCallTimeoutFor,
   withSiteCeiling,
@@ -22,7 +23,8 @@ import {
 import { siteGate as nativeSiteGate } from './siteGateNative';
 import type { SiteGate } from './siteGate';
 import { answerDappBitsign } from './bappFrame/frameBitsign';
-import { SITE_MARKET_ACTIONS_ENABLED } from './storeBuild';
+import { PRIVATE_OFFERS_ENABLED, SITE_MARKET_ACTIONS_ENABLED } from './storeBuild';
+import { SWAP_ACCEPT_ACTION, SWAP_OFFER_ACTION, isSwapAction, isSwapOrigin } from '../services/swapAction';
 
 // Swappable for tests only (dappBrowser.gate.test.ts).
 let siteGate: Pick<SiteGate, 'check' | 'lastVerification'> & Partial<Pick<SiteGate, 'extendPass'>> = nativeSiteGate;
@@ -149,6 +151,9 @@ export const handleSiteCall = async (origin: string, url: string, type: string, 
       const err = e as { message?: string; code?: string; status?: number };
       return { success: false, error: err.message || 'Not confirmed', code: err.code, status: err.status };
     }
+  // Private offers (window.CWI.swap, services/swapSite.ts): bWalletX only. PRIVATE_OFFERS_ENABLED is a literal, so a
+  // store build drops this branch and the call is refused just below, as before (storeBuild.test.ts A7.10).
+  if (PRIVATE_OFFERS_ENABLED && !paired && isSwapAction(type)) return siteSwap(o, url, type, params, key.originator);
   // wallet.mintPrivate (services/mintPrivateSite.ts) and the two read-only summaries (services/balanceSummary.ts,
   // services/collectiblesSummary.ts) are the only non-standard calls sites may make here.
   if (
@@ -163,12 +168,7 @@ export const handleSiteCall = async (origin: string, url: string, type: string, 
   // checks again with the sender origin this call carries.
   const signIn = signInBindingRefusal(type, params, o.origin);
   if (signIn) return { success: false, error: signIn, code: refusalCode(signIn) };
-  if (url.startsWith(o.origin)) lastUrls.set(o.origin, url);
-  let chrome = contexts.get(o.origin);
-  if (!chrome) {
-    chrome = contextFactory(`dapp:${o.origin}`, o.origin, url);
-    contexts.set(o.origin, chrome);
-  }
+  const chrome = contextFor(o, url);
   // Store edition (CTO, A9): a site's purchase, listing or cancelled listing is refused BEFORE Face ID, by the same
   // check the wallet-side backstop runs (services/storeMarketGate.ts storeMarketRefusal). SITE_MARKET_ACTIONS_ENABLED is
   // a literal, so the branch and its import are not in a bWalletX bundle.
@@ -212,6 +212,43 @@ export const handleSiteCall = async (origin: string, url: string, type: string, 
   // limit, so anything still running was approved; wait too.
   if (gateFor(type)?.kind === 'pay' && (data?.committed || !data)) return work;
   return first;
+};
+
+/** This site's hub endpoint (its sender origin is the site's real origin, so background.ts sees a web page). */
+const contextFor = (o: URL, url: string) => {
+  if (!contextFactory) throw new Error('Wallet not ready');
+  if (url.startsWith(o.origin)) lastUrls.set(o.origin, url);
+  let chrome = contexts.get(o.origin);
+  if (!chrome) {
+    chrome = contextFactory(`dapp:${o.origin}`, o.origin, url);
+    contexts.set(o.origin, chrome);
+  }
+  return chrome;
+};
+
+/**
+ * A private offer from bChatX (window.CWI.swap.offer / accept / release). The wallet runs the extension's own path
+ * (background.ts → services/swapSite.ts → mobile/p2p/swap/swapActions.ts) with its own sheet, which shows the
+ * counterparty, the contract hash and the private-agreement line. Face ID first, like any signature (offer) or
+ * payment (accept); release only puts held tokens back, so it has no gate. runSiteSwap answers within its own
+ * 5 minute limit, so the ceiling here only catches a wallet that never answers at all.
+ */
+const siteSwap = async (o: URL, url: string, type: string, params: unknown, originator: string) => {
+  if (!isSwapOrigin(o.origin))
+    return { success: false, error: 'Private offers are only available in bChatX', code: 'ORIGIN' };
+  const gate = type === SWAP_ACCEPT_ACTION ? 'createAction' : type === SWAP_OFFER_ACTION ? 'createSignature' : null;
+  if (gate)
+    try {
+      await siteGate.check(o.origin, gate);
+    } catch (e) {
+      const err = e as { message?: string; code?: string; status?: number };
+      return { success: false, error: err.message || 'Not confirmed', code: err.code, status: err.status };
+    }
+  const chrome = contextFor(o, url);
+  return withSiteCeiling(
+    Promise.resolve(chrome.runtime.sendMessage({ action: type, params: params ?? {}, originator })),
+    SITE_PAY_TIMEOUT_MS + 15_000,
+  );
 };
 
 export const initDappBrowser = (createContext: ContextFactory) => {
