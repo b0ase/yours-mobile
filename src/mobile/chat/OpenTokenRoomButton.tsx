@@ -7,11 +7,13 @@ import { MARKET_ENABLED } from '../storeBuild';
 import { tokenKey } from './tokenRooms';
 import { HOLDERS_ROOM_LABEL } from './roomClass';
 import { useMarketAllowed } from '../region/useRegion';
+import { TokenChannelButton } from './ChannelLinks';
 
 /**
  * "Join the holders room" — opens (or starts) this token's holders room in the Chat tab. Mounted on the Wallet's
  * token page by a build-time insert (vite.config.mobile.ts → SendBsv21View, on its own full-width row: `row`) and
  * on Market token pages. The label may wrap to two lines in a narrow button rather than push the row sideways.
+ * On the Wallet token page (`row`) the token's "Channel" sits beside it once bit-sign has one (chat/ChannelLinks.tsx).
  */
 export const OpenTokenRoomButton = ({
   kind = 'bsv21',
@@ -50,7 +52,14 @@ export const OpenTokenRoomButton = ({
       {label}
     </button>
   );
-  return row ? <div className="flex px-4 -mt-2 mb-4">{button}</div> : button;
+  return row ? (
+    <div className="flex gap-2 px-4 -mt-2 mb-4">
+      {button}
+      <TokenChannelButton kind={kind} id={id} />
+    </div>
+  ) : (
+    button
+  );
 };
 
 /** Token page "Buy": that token's page in bWalletX's own Market tab (not the external 1Sat site). */
