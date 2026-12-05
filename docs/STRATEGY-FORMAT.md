@@ -10,7 +10,7 @@ See SMART-WALLET-SPEC.md §3. Code: `src/mobile/agents/strategy.ts`.
   "version": "1.0",
   "goals": "Build a position in $B0ASEX slowly. Buy small amounts a few times a day, only while the price is low.",
   "rules": {
-    "tokens": ["B0ASEX"],
+    "tokens": ["<token id, txid_vout>"],
     "actions": ["buy"],
     "buyBelowUsd": 0.001,
     "maxPerTradeUsd": 2,
@@ -40,7 +40,7 @@ with **Run on a computer** (they sign outside this wallet).
 
 | Field             | Required  | Meaning                                                                  |
 | ----------------- | --------- | ------------------------------------------------------------------------ |
-| `tokens`          | yes       | Tickers or BSV-21 ids the agent may touch. Never "any".                  |
+| `tokens`          | yes       | BSV-21 ids the agent may touch (`"BSV"` for sends). Never "any". [1]     |
 | `actions`         | yes       | Any of `buy`, `sell`, `send`, `list`.                                    |
 | `maxPerTradeUsd`  | yes       | Most one action may spend.                                               |
 | `maxPerDayUsd`    |           | Most per UTC day while loaded, live only (the account's daily cap too).  |
@@ -50,6 +50,12 @@ with **Run on a computer** (they sign outside this wallet).
 | `sendTo`          | if `send` | Addresses / paymails it may send to.                                     |
 | `stop.holdTokens` |           | Finished once it holds this many of its tokens, live only.               |
 | `stop.downPct`    |           | **Not active yet.** Loads, shows a notice, and never stops anything.     |
+
+[1] Tickers aren't unique: anyone can deploy another token with the same ticker. So a rule names each token by its
+id (`<txid>_<vout>`), and the wallet matches ids only. The only tickers accepted are those the wallet pins itself
+(`PNEE`, `MNEE`); loading turns them into their ids. Any other ticker is refused when the strategy is loaded or
+proposed. A strategy saved before this rule that still names a ticker refuses every action until it is loaded again
+with ids (b-Aware 523).
 
 Unknown fields are dropped on load. Every refusal is written to the account's Activity log with the rule
 that refused it.

@@ -9,6 +9,8 @@
  * Pure helpers + localStorage, like agentAccounts.ts; nothing here signs.
  */
 import { canonicalJson, cleanDeep, cleanLine, cleanText, cut } from './strategyText';
+import { PNEE_TOKEN_ID } from '../notes/pnee';
+import { MNEE_TOKEN_ID } from '../wallet/holdersRoom';
 import {
   appendAgentLog,
   getAgentLog,
@@ -29,7 +31,10 @@ export type StrategyAction = 'buy' | 'sell' | 'send' | 'list';
 const ACTIONS: StrategyAction[] = ['buy', 'sell', 'send', 'list'];
 
 export type StrategyRules = {
-  /** Token tickers or BSV-21 ids the agent may touch. Required: a strategy never means "any token". */
+  /**
+   * BSV-21 ids (`<txid>_<vout>`) the agent may touch, or "BSV" for sends. Required: a strategy never means "any token".
+   * A file may name a token by ticker only when the wallet pins that ticker itself (pinToken); parseStrategy stores the id.
+   */
   tokens: string[];
   /** Which kinds of action are allowed. */
   actions: StrategyAction[];
@@ -70,6 +75,29 @@ export type Strategy = {
 
 export type Parsed = { ok: true; strategy: Strategy } | { ok: false; errors: string[] };
 
+const TOKEN_ID = /^[0-9a-f]{64}_\d{1,6}$/;
+/** A BSV-21 token id, normalised (lowercase, "txid.vout" accepted), or null. */
+export const tokenIdOf = (t: string): string | null => {
+  const id = t.trim().toLowerCase().replace('.', '_');
+  return TOKEN_ID.test(id) ? id : null;
+};
+/** Native BSV, what a send moves. Not a BSV-21 token, so nobody can deploy another one. */
+const NATIVE = 'BSV';
+const isNative = (t: string) => t.replace(/^\$/, '').toUpperCase() === NATIVE;
+/**
+ * Tickers the wallet pins to one id itself (compiled in, never looked up). BSV-21 tickers aren't unique: anyone can
+ * deploy another "VEX", so every other token must be named by its id (b-Aware 523).
+ */
+const PINNED_TICKERS = new Map<string, string>([
+  ['PNEE', PNEE_TOKEN_ID],
+  ['MNEE', MNEE_TOKEN_ID],
+]);
+/** A rules.tokens entry as stored: its token id, or "BSV". Null for a ticker the wallet can't pin, which is refused. */
+export const pinToken = (t: string): string | null =>
+  isNative(t) ? NATIVE : (tokenIdOf(t) ?? tokenIdOf(PINNED_TICKERS.get(t.replace(/^\$/, '').toUpperCase()) ?? ''));
+/** Entries of stored rules that aren't pinned: tickers saved before b-Aware 523. Such a strategy refuses everything. */
+export const unpinnedTokens = (rules: StrategyRules) => rules.tokens.filter((t) => !isNative(t) && !tokenIdOf(t));
+
 const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && v > 0;
 const strs = (v: unknown, max = 50) =>
   Array.isArray(v)
@@ -104,8 +132,14 @@ export const parseStrategy = (input: string | unknown): Parsed => {
   const goals = typeof o.goals === 'string' ? cut(cleanText(o.goals), 4000) : '';
   if (!goals) errors.push('goals are required');
   const r = (o.rules ?? {}) as Record<string, unknown>;
-  const tokens = strs(r.tokens);
-  if (!tokens.length) errors.push('rules.tokens must list at least one token');
+  const named = strs(r.tokens);
+  if (!named.length) errors.push('rules.tokens must list at least one token');
+  for (const t of named)
+    if (!pinToken(t))
+      errors.push(
+        `rules.tokens: "${t}" is only a ticker, and anyone can make another token with the same ticker. Use its token id (txid_vout) instead`,
+      );
+  const tokens = [...new Set(named.map(pinToken).filter((t): t is string => !!t))];
   const actions = strs(r.actions).filter((a): a is StrategyAction => ACTIONS.includes(a as StrategyAction));
   if (!actions.length) errors.push(`rules.actions must include one of: ${ACTIONS.join(', ')}`);
   if (!num(r.maxPerTradeUsd)) errors.push('rules.maxPerTradeUsd must be a positive number');
@@ -161,7 +195,7 @@ export const parseStrategy = (input: string | unknown): Parsed => {
 export type ActionRequest = {
   kind: StrategyAction;
   token: string;
-  /** The token's ticker, when `token` is an id: rules may name either. */
+  /** The token's ticker, when `token` is an id. Shown in messages only: it never matches a rule (b-Aware 523). */
   ticker?: string;
   /** Dollars this action spends (buy: cost; send: value sent; sell/list: 0). */
   usd: number;
@@ -186,8 +220,6 @@ export type RuleState = {
 
 export type RuleCheck = { ok: true } | { ok: false; reason: string; rule: string };
 
-const same = (a: string, b: string) => a.replace(/^\$/, '').toLowerCase() === b.replace(/^\$/, '').toLowerCase();
-
 /** Is the strategy's stop condition met? */
 export const stopMet = (rules: StrategyRules, st: RuleState): string | null => {
   if (rules.stop?.holdTokens && (st.holding ?? 0) >= rules.stop.holdTokens)
@@ -202,11 +234,20 @@ export const stopMet = (rules: StrategyRules, st: RuleState): string | null => {
 /** The strategy half of the gate: is this action inside the rules? Pure, so it is unit-tested. */
 export const checkRules = (rules: StrategyRules, a: ActionRequest, st: RuleState): RuleCheck => {
   const no = (rule: string, reason: string): RuleCheck => ({ ok: false, rule, reason });
+  // Fail closed for a strategy stored before tokens were pinned by id: its tickers must never match a namesake.
+  const loose = unpinnedTokens(rules);
+  if (loose.length)
+    return no(
+      'tokens',
+      `This strategy names ${loose.map((t) => `"${t}"`).join(', ')} by ticker only, and anyone can make a token with the same ticker. It needs re-approving: load it again with each token's id`,
+    );
   const stopped = stopMet(rules, st);
   if (stopped) return no('stop', `Strategy finished: ${stopped}`);
   if (!rules.actions.includes(a.kind)) return no('actions', `"${a.kind}" isn't allowed by this strategy`);
-  if (!rules.tokens.some((t) => same(t, a.token) || (a.ticker && same(t, a.ticker))))
-    return no('tokens', `${a.ticker ?? a.token} isn't one of this strategy's tokens`);
+  // By id only: a ticker, the request's or the rule's, never decides which token this is.
+  const want = isNative(a.token) && a.kind === 'send' ? NATIVE : tokenIdOf(a.token);
+  if (!want || !rules.tokens.some((t) => (isNative(t) ? NATIVE : tokenIdOf(t)) === want))
+    return no('tokens', `${a.ticker ? `$${a.ticker} (${a.token})` : a.token} isn't one of this strategy's tokens`);
   if (!(a.usd >= 0) || !Number.isFinite(a.usd)) return no('maxPerTradeUsd', 'Invalid amount');
   if (a.usd > rules.maxPerTradeUsd + 1e-9)
     return no('maxPerTradeUsd', `$${a.usd.toFixed(2)} is over the $${rules.maxPerTradeUsd} per-trade limit`);
@@ -362,12 +403,15 @@ const dayStart = (now: number) => {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
 };
 
+/** A token's key in a paper book: its id, or the upper-case name for anything else. */
+const bookKey = (t: string) => tokenIdOf(t) ?? t.replace(/^\$/, '').toUpperCase();
+
 /** Apply a paper fill to a book. Pure. Buys need cash; sells/sends/lists need tokens. */
 export const paperFill = (
   book: PaperBook,
   a: ActionRequest,
 ): { ok: true; book: PaperBook } | { ok: false; reason: string } => {
-  const key = a.token.replace(/^\$/, '').toUpperCase();
+  const key = bookKey(a.token);
   const held = book.tokens[key] ?? 0;
   const tokens = { ...book.tokens };
   if (a.kind === 'buy') {
@@ -424,10 +468,7 @@ export const checkAgentAction = (
     ? {
         spentTodayUsd: 0, // paper spending is tracked on the book, not per day
         spentTotalUsd: book!.spentUsd,
-        holding: loaded.strategy.rules.tokens.reduce(
-          (s, t) => s + (book!.tokens[t.replace(/^\$/, '').toUpperCase()] ?? 0),
-          0,
-        ),
+        holding: loaded.strategy.rules.tokens.reduce((s, t) => s + (book!.tokens[bookKey(t)] ?? 0), 0),
         ...extra,
       }
     : {
@@ -465,12 +506,15 @@ export const checkAgentAction = (
   return { ok: true, paper: true };
 };
 
-/** A starting file for "New strategy": buys a token slowly while it's cheap. */
-export const exampleStrategy = (token = 'B0ASEX'): Strategy => ({
+/** Stands in for a real token id in examples: no token has it, so a strategy left with it buys nothing. */
+export const PLACEHOLDER_TOKEN_ID = `${'0'.repeat(64)}_0`;
+
+/** A starting file for "New strategy": buys a token slowly while it's cheap. Put the real token id in place of `token`. */
+export const exampleStrategy = (token = PLACEHOLDER_TOKEN_ID): Strategy => ({
   format: STRATEGY_FORMAT,
   name: 'Slow accumulator',
   version: '1.0',
-  goals: `Build a position in $${token} slowly. Buy small amounts a few times a day, only while the price is low. Never chase the price.`,
+  goals: `Build a position in the token ${token} slowly. Buy small amounts a few times a day, only while the price is low. Never chase the price.`,
   rules: {
     tokens: [token],
     actions: ['buy'],
@@ -481,12 +525,12 @@ export const exampleStrategy = (token = 'B0ASEX'): Strategy => ({
     stop: { holdTokens: 100000 },
   },
   spec: {
-    trades: `$${token}; BSV-21 only`,
+    trades: 'One BSV-21 token, named by its id',
     risk: 'Medium',
     spends: '$10/day, $200 total',
     often: 'A few times a day',
     stops: 'Holds 100k tokens',
-    needs: 'Agent account with at least $20',
+    needs: 'Agent account with at least $20, and your token’s id in place of the placeholder',
   },
   changelog: [{ version: '1.0', note: 'First version' }],
 });

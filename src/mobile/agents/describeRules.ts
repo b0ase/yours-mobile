@@ -1,4 +1,4 @@
-import { type StrategyRules } from './strategy';
+import { tokenIdOf, type StrategyRules } from './strategy';
 
 /**
  * One line per rule the wallet really checks before b or a paired computer buys or sends, in the words the user sees
@@ -6,7 +6,7 @@ import { type StrategyRules } from './strategy';
  */
 export const describeRules = (r: StrategyRules) =>
   [
-    `Tokens: ${r.tokens.map((t) => `$${t.replace(/^\$/, '')}`).join(', ')}`,
+    `Tokens: ${r.tokens.map((t) => (tokenIdOf(t) ? t : `$${t.replace(/^\$/, '')}`)).join(', ')}`,
     `May: ${r.actions.join(', ')}`,
     r.buyBelowUsd !== undefined && `Buys only at or below $${r.buyBelowUsd}`,
     `Up to $${r.maxPerTradeUsd} per trade`,

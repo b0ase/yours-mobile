@@ -48,7 +48,8 @@ const CLAIMS_PERCENT_STOP = [
 
 describe('the percentage stop is not claimed', () => {
   test('a strategy with downPct still loads, keeping the rule', () => {
-    const s = { ...exampleStrategy('ABC'), rules: withDownPct };
+    // Tokens by id: a ticker file is refused on load (b-Aware 523).
+    const s = { ...exampleStrategy(), rules: { ...withDownPct, tokens: exampleStrategy().rules.tokens } };
     const r = parseStrategy(JSON.stringify(s));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
@@ -79,7 +80,7 @@ describe('the percentage stop is not claimed', () => {
 
   test('b is told it is not enforced, outside the enforced list', () => {
     markAgentAccount('1B', [], 1);
-    loadStrategy('1B', { ...exampleStrategy('ABC'), rules: withDownPct }, 'live', undefined, 1);
+    loadStrategy('1B', { ...exampleStrategy(), rules: withDownPct }, 'live', undefined, 1);
     const p = agentAccountPrompt('1B', 'Red');
     const enforced = p.slice(p.indexOf('Rules the wallet enforces'), p.indexOf('NOT enforced'));
     expect(enforced).not.toMatch(/down|%/i);
