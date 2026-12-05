@@ -18,10 +18,8 @@ import {
   finishClaim,
   memoryKV,
   nextRefundHeight,
-  payerSlotKeys,
   presignSlot,
   runDueRefunds,
-  serviceSlotKeys,
   signInput,
   slotKeyId,
   slotLockingScript,
@@ -32,6 +30,7 @@ import {
   withTransfer,
   type StoredSet,
 } from './index';
+import { payerSlotKeys, serviceSlotKeys } from '../../testing/childKeys';
 
 // Synthetic keys only. Nothing here touches a real key or the network.
 const payerRoot = PrivateKey.fromRandom();

@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import { OP, PrivateKey, Script, Transaction, Utils } from '@bsv/sdk';
 import {
   issueMapScript,
-  issuerSigningPrivateKey,
   MAP_PREFIX,
   parseIssueScript,
   scriptSha256,
@@ -10,6 +9,7 @@ import {
   signIssueWithKey,
   verifyIssueTx,
 } from './issuer';
+import { issuerSigningPrivateKey } from '../../testing/childKeys';
 
 // Regression for the forged-issuer review finding (24 Nov 2026): AIP signs the pushes before the separator with no
 // boundaries, so a parser that takes "the first MAP anywhere" accepted a replayed real signature followed by an

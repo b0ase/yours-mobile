@@ -17,12 +17,12 @@ import {
   isInscriptionScript,
   issueMapScript,
   issuerSigningKey,
-  issuerSigningPrivateKey,
   parseIssueScript,
   scriptSha256,
   signIssueWithKey,
   verifyIssueTx,
 } from './issuer';
+import { issuerSigningPrivateKey } from '../../testing/childKeys';
 import { BINDING_KEY_ID, tokenBindingScript } from './tokenBinding';
 import { ISSUER_REQUIRED_MESSAGE, checkIssuerSigning, withIssuerSignature, type IssueRecord } from './issuerSign';
 import {

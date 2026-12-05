@@ -12,7 +12,7 @@
 // must never sign for bCorp. So bcorp@ works them out on its own device and signs a GRANT CARD over them and the
 // grant facts (signGrantCard in royaltyGrantApi.ts); scammers@ verifies the card against bcorp@'s identity key, checks
 // the 50,000,000 cap (Licence 2.2) and builds the lock from the card. The member can check their own key and bCorp's
-// from their own seed (dealKeys(root, ref, BCORP_IDENTITY_KEY)).
+// from their own seed (dealPubKeys(root, ref, BCORP_IDENTITY_KEY)).
 //
 // Withdrawal (Licence 4.2): the member and bcorp@ (or $boase) co-sign the lock back to scammers@ (royaltyReturnPlan,
 // returnProblem below), on the #595 2-signature spend.

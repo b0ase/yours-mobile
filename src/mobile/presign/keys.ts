@@ -7,7 +7,7 @@
  *   S = service key       keyID `<setId>:<slot>`         counterparty = payer identity
  *   R = payer refund key  keyID `<setId>:<slot>:refund`  counterparty = self
  */
-import { KeyDeriver, type PrivateKey, type PublicKey, type WalletProtocol } from '@bsv/sdk';
+import type { WalletProtocol } from '@bsv/sdk';
 
 export const PRESIGN_PROTOCOL: WalletProtocol = [2, 'bwalletx presign'];
 
@@ -23,33 +23,5 @@ export function refundKeyId(setId: string, index: number): string {
   return `${slotKeyId(setId, index)}:refund`;
 }
 
-/** Payer side: private P and R plus the public S for one slot. */
-export function payerSlotKeys(
-  payerRoot: PrivateKey,
-  serviceIdentity: PublicKey,
-  setId: string,
-  index: number,
-): { P: PrivateKey; R: PrivateKey; S: PublicKey } {
-  const d = new KeyDeriver(payerRoot);
-  const keyId = slotKeyId(setId, index);
-  return {
-    P: d.derivePrivateKey(PRESIGN_PROTOCOL, keyId, serviceIdentity.toString()),
-    R: d.derivePrivateKey(PRESIGN_PROTOCOL, refundKeyId(setId, index), 'self'),
-    S: d.derivePublicKey(PRESIGN_PROTOCOL, keyId, serviceIdentity.toString(), false),
-  };
-}
-
-/** Service side: private S plus the public P for one slot. */
-export function serviceSlotKeys(
-  serviceRoot: PrivateKey,
-  payerIdentity: PublicKey,
-  setId: string,
-  index: number,
-): { S: PrivateKey; P: PublicKey } {
-  const d = new KeyDeriver(serviceRoot);
-  const keyId = slotKeyId(setId, index);
-  return {
-    S: d.derivePrivateKey(PRESIGN_PROTOCOL, keyId, payerIdentity.toString()),
-    P: d.derivePublicKey(PRESIGN_PROTOCOL, keyId, payerIdentity.toString(), false),
-  };
-}
+// The slot key derivations that return private keys (payer P/R, service S) live in src/testing/childKeys.ts:
+// tests and scripts only. The wallet signs a slot through createSignature and never hands out a child private key.
