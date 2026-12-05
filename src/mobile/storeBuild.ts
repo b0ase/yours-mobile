@@ -82,6 +82,17 @@ export const HOLDER_DROP_ENABLED: boolean = !(
 );
 
 /**
+ * $SCAMMERS Royalty Token grants (/m/royalty-grants, `deals/RoyaltyGrantsPage.tsx`): bCorp's own tool, used only on
+ * bcorp@ and scammers@. bWalletX only: a lazy chunk behind this literal env check, so the store bundle has none of
+ * it. Same env as STORE_BUILD.
+ */
+export const ROYALTY_GRANTS_ENABLED: boolean = !(
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+);
+
+/**
  * bPositive (/m/bpositive, site /bpositive, bit-sign PR #299): journeys with witnesses and pledges between
  * friends. bWalletX only, as the site page says ("Not in the store edition"): a lazy chunk behind this literal
  * env check, with its Apps tile behind the same check, so the store bundle has none of it. Same env as STORE_BUILD.

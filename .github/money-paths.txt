@@ -57,3 +57,6 @@
 ^src/mobile/swap/(swapApi|pickGate)\.ts$
 # Wage payments: pay statements, the payment sent with them and their reconciliation.
 ^src/mobile/wages/
+# Private token deals and $SCAMMERS Royalty Token grants: the 2-of-2 deal lock (keys, script, co-spend) and the grant
+# tool that sends tokens into it (docs/deals/ROYALTY-GRANT-TOOL.md).
+^src/mobile/deals/

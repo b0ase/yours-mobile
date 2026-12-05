@@ -12,6 +12,7 @@ import { BITSIGN_IMPORT_ROUTE, DOCUMENTS_ROUTE } from '../bmail/documents';
 import {
   ARTIST_PROGRAMME_ENABLED,
   BPOSITIVE_ENABLED,
+  ROYALTY_GRANTS_ENABLED,
   BSPACES_ENABLED,
   BUREAU_ENABLED,
   NATIVE_SEAL_ENABLED,
@@ -45,6 +46,7 @@ const SpacesPage = BSPACES_ENABLED ? lazy(() => import('../spaces/SpacesPage')) 
 const CalendarPage = BSPACES_ENABLED ? lazy(() => import('../spaces/CalendarPage')) : null;
 // bPositive (bpositive/): bWalletX only, not even built into a store edition.
 const BPositivePage = BPOSITIVE_ENABLED ? lazy(() => import('../bpositive/BPositivePage')) : null;
+const RoyaltyGrantsPage = ROYALTY_GRANTS_ENABLED ? lazy(() => import('../deals/RoyaltyGrantsPage')) : null;
 // No Market in a store build (storeBuild.ts MARKET_ENABLED): the chunk is not even built.
 const ExchangePage = MARKET_ENABLED ? lazy(() => import('../exchange/ExchangePage')) : null;
 // UK gate (region/RegionGate.tsx): a restricted visitor's deep link to /m/exchange/* gets "Not available in the UK".
@@ -246,6 +248,7 @@ const MobileRoutes = () => (
         {ExchangePage && <Route path="exchange/*" element={<ExchangeRoute />} />}
         {ExchangePage && <Route path="market/*" element={<Navigate to="/m/exchange" replace />} />}
         {BPositivePage && <Route path="bpositive" element={<BPositivePage />} />}
+        {RoyaltyGrantsPage && <Route path="royalty-grants" element={<RoyaltyGrantsPage />} />}
         {SpacesPage && <Route path="spaces" element={<SpacesPage />} />}
         {CalendarPage && <Route path="calendar" element={<CalendarPage />} />}
         {/* Shared spaces just open: the terms (zero tolerance, Apple 1.2) are agreed at setup / unlock (ugc/UgcSheets.tsx TermsOnceSheet). */}
