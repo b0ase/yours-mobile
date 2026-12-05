@@ -34,8 +34,26 @@ export const PRIVATE_OFFER_WITHDRAW = 'PRIVATE_OFFER_WITHDRAW';
 /** The seller's button for an open private offer (owner, 5 Dec 2026). */
 export const WITHDRAW_OFFER_LABEL = "Withdraw offer (moves the tokens back to you so the old offer can't be used)";
 
-/** What withdrawSwap (mobile/p2p/swap/swapActions.ts) answers. */
-export type WithdrawResult = { withdrawn: true; txid: string } | { withdrawn: false; alreadyCompleted: boolean };
+/**
+ * Telling the room (bit-sign #846, lib/offer-withdraw.ts): after the self-send, the seller's wallet signs this exact
+ * text with its identity key (the contract's terms.sellerKey), BRC-43 protocol [2,'bwx offer withdraw'], keyID '1',
+ * counterparty 'anyone', DER hex. The room verifies it and shows "Offer withdrawn" instead of an open offer.
+ */
+export const WITHDRAW_SIGN_PROTOCOL: [2, string] = [2, 'bwx offer withdraw'];
+export const WITHDRAW_SIGN_KEY_ID = '1';
+export const withdrawProofMessage = (ref: string, txid: string): string =>
+  ['bwx-offer', 'v1', 'withdrawn', `ref=${ref}`, `txid=${String(txid).toLowerCase()}`].join('|');
+
+/**
+ * What withdrawSwap (mobile/p2p/swap/swapActions.ts) answers. `signature` is the room proof above (hex); missing only
+ * when the wallet could not sign it, and then the room shows the offer until it expires (the chain still refuses it).
+ */
+export type WithdrawResult =
+  | { withdrawn: true; txid: string; signature?: string }
+  | { withdrawn: false; alreadyCompleted: boolean };
+
+/** The tokens are back, but the room hasn't heard yet (it is retried the next time the room opens). */
+export const WITHDRAWN_ROOM_PENDING_LINE = 'Withdrawn. The room will update shortly.';
 
 /** The banner's line after a Withdraw tap. Pure (swapAction.test.ts). */
 export const withdrawResultLine = (r: { success?: boolean; data?: unknown; error?: unknown } | null | undefined) => {

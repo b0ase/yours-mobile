@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { FileSignature } from 'lucide-react';
 import type { ChatRoom } from './messages';
+import type { BchatClient } from './api';
 import {
   PLAIN_BANNER,
   bannerViewFor,
@@ -31,10 +32,13 @@ const PendingDocBanner = ({
   room,
   me,
   inChat,
+  client,
 }: {
   room: ChatRoom;
   me: string;
   inChat?: (docId: string) => boolean;
+  /** Tells the room about a withdrawn offer (WithdrawOffer). */
+  client?: Pick<BchatClient, 'offerWithdrawn'>;
 }) => {
   // Taken once, when this room opens: a tap for this room (and this document) highlights the banner.
   const navigate = useNavigate();
@@ -122,7 +126,11 @@ const PendingDocBanner = ({
   return (
     <>
       {banner}
-      <WithdrawOffer offerRef={offerRef} />
+      <WithdrawOffer
+        offerRef={offerRef}
+        ticker={room.ticker}
+        send={client ? (t, n) => client.offerWithdrawn(t, n) : undefined}
+      />
     </>
   );
 };

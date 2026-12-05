@@ -39,8 +39,10 @@ beforeEach(() => {
   resetKillSwitchCache();
 });
 
-const { offerSwap, acceptSwap, withdrawSwap, _resetSetAsides, setAsideTiming, WITHDRAW_OFFER_LABEL } =
+const { offerSwap, acceptSwap, withdrawSwap, withdrawProof, _resetSetAsides, setAsideTiming, WITHDRAW_OFFER_LABEL } =
   await import('./swapActions');
+const { WITHDRAW_SIGN_PROTOCOL, WITHDRAW_SIGN_KEY_ID, withdrawProofMessage } =
+  await import('../../../services/swapAction');
 const { runSiteSwap } = await import('../../../services/swapSite');
 
 const TOKEN = `${'cd'.repeat(32)}_0`;
@@ -496,8 +498,18 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
     await res.store.put(r);
     const w = withdrawCtx({ log });
     const out = await withdrawSwap(w.ctx, res.store, r.ref);
-    expect(out).toEqual({ withdrawn: true, txid: 'aa'.repeat(32) });
+    expect(out).toMatchObject({ withdrawn: true, txid: 'aa'.repeat(32) });
     expect(log).toEqual(['createAction', 'signAction']);
+    // The room notice is signed by this wallet's identity key (the contract's sellerKey), the way bit-sign checks it.
+    const sellerKey = (await heldWallet.getPublicKey({ identityKey: true })).publicKey;
+    expect(
+      await bitsignVerifyWithdrawProof({
+        sellerKey,
+        ref: r.ref,
+        txid: 'aa'.repeat(32),
+        signature: (out as { signature?: string }).signature,
+      }),
+    ).toEqual({ ok: true });
     // The held outpoint is the (only) caller input, built but not signed or sent by createAction.
     expect(w.seen.create!.inputs).toEqual([
       expect.objectContaining({ outpoint: r.outpoint, unlockingScriptLength: 108 }),
@@ -615,6 +627,21 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
     expect(log).toEqual([]);
   });
 
+  test('signing the room notice fails: the withdraw still stands, just without a notice', async () => {
+    const { r } = await heldReservation('deal-nosig');
+    const res = memReservations();
+    await res.store.put(r);
+    const w = withdrawCtx({ log: [] });
+    const wallet = (w.ctx as unknown as { wallet: Record<string, unknown> }).wallet;
+    const real = wallet.createSignature as (a: { protocolID: WalletProtocol }) => Promise<unknown>;
+    wallet.createSignature = async (a: { protocolID: WalletProtocol }) => {
+      if (a.protocolID[1] === WITHDRAW_SIGN_PROTOCOL[1]) throw new Error('locked');
+      return real(a);
+    };
+    expect(await withdrawSwap(w.ctx, res.store, r.ref)).toEqual({ withdrawn: true, txid: 'aa'.repeat(32) });
+    expect(res.m.size).toBe(0);
+  });
+
   test('an unknown ref withdraws nothing', async () => {
     const log: string[] = [];
     const res = memReservations();
@@ -623,5 +650,64 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
       alreadyCompleted: false,
     });
     expect(log).toEqual([]);
+  });
+});
+
+/**
+ * bit-sign #846 lib/offer-withdraw.ts verifyWithdrawProof, copied verbatim in behaviour (origin/cto/private-offer-paymail,
+ * 5 Dec 2026): the wallet's notice must pass exactly these rules.
+ */
+async function bitsignVerifyWithdrawProof(i: {
+  sellerKey: string;
+  ref: string;
+  txid: string;
+  signature: unknown;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const key = String(i.sellerKey || '').toLowerCase();
+  if (!/^0[23][0-9a-f]{64}$/.test(key)) return { ok: false, error: 'no seller key' };
+  if (!/^[\w.:-]{1,100}$/.test(String(i.ref || ''))) return { ok: false, error: 'ref missing' };
+  if (!/^[0-9a-f]{64}$/.test(String(i.txid || '').toLowerCase())) return { ok: false, error: 'txid' };
+  const sig = typeof i.signature === 'string' ? i.signature.trim() : '';
+  if (!/^[0-9a-f]{16,200}$/i.test(sig)) return { ok: false, error: 'not signed' };
+  const bitsignMessage = ['bwx-offer', 'v1', 'withdrawn', `ref=${i.ref}`, `txid=${String(i.txid).toLowerCase()}`].join(
+    '|',
+  );
+  try {
+    const { valid } = await new ProtoWallet('anyone').verifySignature({
+      data: Utils.toArray(bitsignMessage, 'utf8'),
+      signature: Utils.toArray(sig, 'hex'),
+      protocolID: [2, 'bwx offer withdraw'],
+      keyID: '1',
+      counterparty: key,
+    });
+    return valid ? { ok: true } : { ok: false, error: 'not signed' };
+  } catch {
+    return { ok: false, error: 'not signed' };
+  }
+}
+
+describe('the room notice matches bit-sign lib/offer-withdraw.ts', () => {
+  const seller = new ProtoWallet(PrivateKey.fromHex('11'.repeat(32)));
+  const proofCtx = { wallet: seller } as unknown as OneSatContext;
+  const TX = 'AB'.repeat(32);
+
+  test('the exact message string', () => {
+    expect(WITHDRAW_SIGN_PROTOCOL).toEqual([2, 'bwx offer withdraw']);
+    expect(WITHDRAW_SIGN_KEY_ID).toBe('1');
+    expect(withdrawProofMessage('deal-1', TX)).toBe(`bwx-offer|v1|withdrawn|ref=deal-1|txid=${'ab'.repeat(32)}`);
+  });
+
+  test('a vector: DER hex by the identity key, verified with the contract sellerKey', async () => {
+    const sellerKey = (await seller.getPublicKey({ identityKey: true })).publicKey;
+    const signature = await withdrawProof(proofCtx, 'deal-1', TX.toLowerCase());
+    expect(signature).toMatch(/^30[0-9a-f]+$/);
+    expect(await bitsignVerifyWithdrawProof({ sellerKey, ref: 'deal-1', txid: TX, signature })).toEqual({ ok: true });
+    // Bound to the ref, the txid and the key.
+    expect((await bitsignVerifyWithdrawProof({ sellerKey, ref: 'deal-2', txid: TX, signature })).ok).toBe(false);
+    expect((await bitsignVerifyWithdrawProof({ sellerKey, ref: 'deal-1', txid: 'cd'.repeat(32), signature })).ok).toBe(
+      false,
+    );
+    const other = (await new ProtoWallet(PrivateKey.fromRandom()).getPublicKey({ identityKey: true })).publicKey;
+    expect((await bitsignVerifyWithdrawProof({ sellerKey: other, ref: 'deal-1', txid: TX, signature })).ok).toBe(false);
   });
 });

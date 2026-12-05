@@ -1,11 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
 import {
   PRIVATE_OFFER_HELD,
   PRIVATE_OFFER_WITHDRAW,
+  WITHDRAWN_ROOM_PENDING_LINE,
   WITHDRAW_OFFER_LABEL,
   withdrawResultLine,
+  type WithdrawResult,
 } from '../../services/swapAction';
+import { getChatAccount } from './chatAccount';
+import { flushWithdrawNotices, notifyOfferWithdrawn, type SendNotice } from './offerWithdrawNotice';
 
 type Held = { success?: boolean; data?: { held?: { ref: string }[] } };
 
@@ -15,11 +19,21 @@ type Held = { success?: boolean; data?: { held?: { ref: string }[] } };
  * held output back to this wallet (swapActions withdrawSwap), so the signed half the room holds can't be completed.
  * Un-reserving alone would leave that half valid. bWalletX only (PendingDocBanner renders it behind
  * PRIVATE_OFFERS_ENABLED).
+ *
+ * Then the room is told (bit-sign #846, chat/offerWithdrawNotice.ts) so it shows "Offer withdrawn". When that can't
+ * reach bChatX the withdraw still stands; the notice is sent again the next time a room opens.
  */
-const WithdrawOffer = ({ offerRef }: { offerRef: string }) => {
+const WithdrawOffer = ({ offerRef, ticker, send }: { offerRef: string; ticker: string; send?: SendNotice }) => {
   const [held, setHeld] = useState(false);
   const [step, setStep] = useState<'idle' | 'confirm' | 'busy' | 'done'>('idle');
   const [line, setLine] = useState('');
+  // Notices an earlier withdraw couldn't deliver go again whenever a room with an offer opens.
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    const s = sendRef.current;
+    if (s) void flushWithdrawNotices(s, getChatAccount());
+  }, []);
   useEffect(() => {
     let live = true;
     sendMessageAsync<Held>({ action: PRIVATE_OFFER_HELD })
@@ -37,7 +51,21 @@ const WithdrawOffer = ({ offerRef }: { offerRef: string }) => {
       success: false,
       error: e instanceof Error ? e.message : String(e),
     }));
-    setLine(withdrawResultLine(r));
+    let text = withdrawResultLine(r);
+    const d = (r as { data?: Partial<WithdrawResult> } | null)?.data;
+    if (r?.success && d?.withdrawn === true && d.txid && d.signature) {
+      const told =
+        !!send &&
+        (await notifyOfferWithdrawn(send, {
+          ticker,
+          ref: offerRef,
+          txid: d.txid,
+          signature: d.signature,
+          account: getChatAccount(),
+        }).catch(() => false));
+      if (!told) text = WITHDRAWN_ROOM_PENDING_LINE;
+    }
+    setLine(text);
     setStep(r?.success ? 'done' : 'idle');
     if (r?.success) setHeld(false);
   };

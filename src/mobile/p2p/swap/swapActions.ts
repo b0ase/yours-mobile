@@ -49,7 +49,12 @@ import {
   type SwapTerms,
 } from './swap';
 import { APP_NAME } from '../../storeBuild';
-import type { WithdrawResult } from '../../../services/swapAction';
+import {
+  WITHDRAW_SIGN_KEY_ID,
+  WITHDRAW_SIGN_PROTOCOL,
+  withdrawProofMessage,
+  type WithdrawResult,
+} from '../../../services/swapAction';
 export { WITHDRAW_OFFER_LABEL } from '../../../services/swapAction';
 
 const normId = (id: string) => id.trim().toLowerCase().replace('.', '_');
@@ -780,5 +785,23 @@ export async function withdrawSwap(ctx: OneSatContext, store: ReservationStore, 
     await svc(ctx)
       .overlay?.submitBsv21(Array.from(out.tx), tokenId)
       .catch(() => undefined);
-  return { withdrawn: true, txid: out.txid.toLowerCase() };
+  const done = out.txid.toLowerCase();
+  // The room's proof (bit-sign lib/offer-withdraw.ts). The tokens are already back, so a failure here never fails the
+  // withdraw: the room just keeps showing the offer until it expires, and the chain refuses it meanwhile.
+  const signature = await withdrawProof(ctx, ref, done).catch((e) => {
+    console.warn('[withdraw offer] could not sign the room notice', e);
+    return undefined;
+  });
+  return { withdrawn: true, txid: done, ...(signature ? { signature } : {}) };
+}
+
+/** BRC-43 signature (DER hex) by this wallet's identity key over withdrawProofMessage(ref, txid). */
+export async function withdrawProof(ctx: OneSatContext, ref: string, txid: string): Promise<string> {
+  const { signature } = await ctx.wallet.createSignature({
+    data: Utils.toArray(withdrawProofMessage(ref, txid), 'utf8'),
+    protocolID: WITHDRAW_SIGN_PROTOCOL,
+    keyID: WITHDRAW_SIGN_KEY_ID,
+    counterparty: 'anyone',
+  });
+  return Utils.toHex(signature);
 }
