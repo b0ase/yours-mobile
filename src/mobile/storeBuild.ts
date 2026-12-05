@@ -801,6 +801,15 @@ export const NATIVE_SEAL_ENABLED: boolean = !(
 );
 
 /**
+ * NEW native seals (owner, 1 Dec 2026: "go on a and c"): off. A room document's Review & sign opens the bChatX vault
+ * (www.bchatx.com/contracts/mine?openDoc=<id>) in the wallet's bChatX frame instead (chat/vaultSign.ts): the native
+ * path failed "sometimes" for a month (Share Certificate 012, 1 Dec 18:05Z) where the vault seals every time.
+ * The native screen stays BUILT (NATIVE_SEAL_ENABLED) so seals already held on a device still finish there, and the
+ * Signed screen's Finish still works; only starting a new one is off. VITE_NATIVE_SEAL_NEW=1 turns it back on.
+ */
+export const NATIVE_SEAL_NEW_ENABLED: boolean = NATIVE_SEAL_ENABLED && import.meta.env.VITE_NATIVE_SEAL_NEW === '1';
+
+/**
  * Signed (owner, 23 Nov 2026: "show them what they've signed in the past"): ☰ › Signed, /m/signed (signed/). Every
  * document this wallet is a party to: waiting for my signature, signed, sealed, and seals held for recovery. It opens
  * the native Sign page and finishes held seals, so it is the same class as NATIVE_SEAL_ENABLED and the Bureau:

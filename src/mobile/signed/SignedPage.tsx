@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { ChevronLeft } from 'lucide-react';
 import { TopNav } from '../../components/TopNav';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { getChatAccount } from '../chat/chatAccount';
 import { useBackClose } from '../backStack';
-import { nativeSealRoute } from '../chat/nativeSeal';
-import { signDocUrl } from '../chat/pendingDoc';
-import { bchatxFrameRoute, docHashFor } from '../chat/signLink';
-import { openDappBrowser } from '../dappBrowser';
+import { docHashFor } from '../chat/signLink';
+import { heldRefHere, useRoomSign } from '../chat/useRoomSign';
 import { DocView } from '../bureau/DocView';
 import type { DocContent } from '../bureau/api';
 import { bureauClient } from '../bureau/session';
@@ -19,7 +16,7 @@ import { refreshSignedBadge } from './refresh';
 import { syncSigned, type SyncState } from './sync';
 import { TABS, mergeRows, rowTitle, rowsIn, type SignedRow, type SignedTab } from './signedList';
 import { HashChip, HeldBanner, OlderHeldNote, PageStatus, Row, SealLink, SyncNote } from './SignedParts';
-import { EMPTY_TEXT, TAB_EMPTY, artFor, fmtDate, type FinishState } from './text';
+import { EMPTY_TEXT, TAB_EMPTY, artFor, fmtDate, heldRowNote, type FinishState } from './text';
 import './signed.css';
 
 /**
@@ -33,7 +30,6 @@ import './signed.css';
  */
 
 const SignedPage = () => {
-  const navigate = useNavigate();
   const { apiContext, chromeStorageService } = useServiceContext();
   const account = chromeStorageService.getCurrentAccountObject().account;
   const identityKey = account?.pubKeys?.identityPubKey ?? '';
@@ -133,15 +129,14 @@ const SignedPage = () => {
     void runSync(true);
   };
 
+  const openSign = useRoomSign();
   const openRow = (r: SignedRow) => {
-    if (r.status === 'waiting' && r.room) {
-      // The wallet's own Sign page; where that isn't built, bChatX's page for the same document.
-      const native = nativeSealRoute(r.room, r.signatureId);
-      if (native) return navigate(native);
-      const href = signDocUrl(r.room, r.signatureId, docHashFor(r.room, r.signatureId));
-      const route = bchatxFrameRoute(href);
-      if (route) return navigate(route);
-      if (href) return void openDappBrowser(href).catch(() => setOpen(r));
+    // Waiting for me: a seal of it held on this device opens the native screen to finish; else the bChatX vault on that
+    // document in the frame (owner, 1 Dec 2026, chat/vaultSign.ts). The vault needs only the id, so no room is needed.
+    if (r.status === 'waiting' && r.signatureId) {
+      const room = r.room ?? '';
+      const hash = room ? docHashFor(room, r.signatureId) : null;
+      if (openSign(room, r.signatureId, 'signed', hash, [r.documentId])) return;
     }
     setOpen(r);
   };
@@ -162,6 +157,9 @@ const SignedPage = () => {
       live = false;
     };
   }, [open, apiContext]);
+
+  // The open document has a seal held on this device that no screen could be opened for: say so, never "sign it".
+  const openHeld = open?.status === 'waiting' ? heldRefHere(open.signatureId, open.documentId) : null;
 
   const nothing = !rows.length && !held.length;
 
@@ -252,8 +250,13 @@ const SignedPage = () => {
           <div className="sg-row-chips sg-detail-chips">
             <HashChip hash={open.docHash} />
             {open.status === 'sealed' && <SealLink txid={open.sealTxid} />}
-            {open.status === 'waiting' && !open.room && (
-              <span className="sg-note">Open it in its bChatX room to sign it.</span>
+            {openHeld ? (
+              <span className="sg-note" data-testid="signed-row-held">
+                {paidRefusedFor(openHeld.documentId, held) ?? heldRowNote(heldDocs.has(openHeld.documentId))}
+              </span>
+            ) : (
+              open.status === 'waiting' &&
+              !open.room && <span className="sg-note">Open it in its bChatX room to sign it.</span>
             )}
           </div>
           <div className="sg-paper">

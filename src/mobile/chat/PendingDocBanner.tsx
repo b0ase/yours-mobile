@@ -7,13 +7,15 @@ import { bchatxFrameRoute, docHashFor } from './signLink';
 import { openDappBrowser } from '../dappBrowser';
 import { nativeSealRoute } from './nativeSeal';
 import { FINISHING_SEAL_LINE, PAID_REFUSED_CARD_LINE, heldSealStateFor } from './sealStore';
+import { useRoomSign } from './useRoomSign';
 import { useNavigate } from 'react-router-dom';
 
 /**
  * "A document is waiting for your signature" at the top of a room: the room's pinned pending_doc, or the one a tapped
  * notification named (owner, 28 Oct 2026: a signable minute posted to $BCORPBOARD rang the phone, and the tap had
- * nowhere to land). Review & sign opens the room's bChatX page on that document (chat/pendingDoc.ts). An offer or an
- * agreed draft says so (pendingDoc.bannerViewFor); Accept is the same Review & sign path.
+ * nowhere to land). Review & sign (and Accept) opens the bChatX vault on that document in the frame (owner, 1 Dec 2026,
+ * chat/vaultSign.ts); a seal of it held on this device opens the native screen to finish. An offer or an agreed draft
+ * says so (pendingDoc.bannerViewFor); Open and Counter open the room's bChatX page.
  */
 const PendingDocBanner = ({
   room,
@@ -26,6 +28,7 @@ const PendingDocBanner = ({
 }) => {
   // Taken once, when this room opens: a tap for this room (and this document) highlights the banner.
   const navigate = useNavigate();
+  const openSign = useRoomSign();
   const [fromPush] = useState(() => takeRoomDoc(room.ticker));
   const doc = docToOffer(room, fromPush);
   const href = doc ? signDocUrl(room.ticker, doc, docHashFor(room.ticker, doc)) : null;
@@ -45,12 +48,8 @@ const PendingDocBanner = ({
     if (route) return navigate(route);
     openDappBrowser(href).catch((e) => console.error('[review & sign]', e));
   };
-  // ⚠ Signed and sealed NATIVELY in the wallet (chat/NativeSealPage.tsx, 3 Nov 2026), never through a web page.
-  const review = () => {
-    const native = nativeSealRoute(room.ticker, doc);
-    if (native) return navigate(native);
-    openPage();
-  };
+  // The bChatX vault (chat/useRoomSign.ts); a seal held on this phone still finishes on the native screen.
+  const review = () => void openSign(room.ticker, doc, 'banner', docHashFor(room.ticker, doc));
   const actions: BannerAction[] = finishing ? [{ label: 'Open', opens: 'review' }] : view.actions;
   return (
     <div

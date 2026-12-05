@@ -3,6 +3,9 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { openBapp, setBappFrameVisible } from './bappFrame';
 import { resolveBappLink } from './bappLink';
 import { openDappBrowser } from '../dappBrowser';
+import { useServiceContext } from '../../hooks/useServiceContext';
+import { reportVaultSign } from '../chat/useRoomSign';
+import { isVaultSignUrl } from '../chat/vaultSign';
 
 /**
  * /bapp/<slug>?to=<path> (public, publicUrl.ts): opens our bApp at that path inside the wallet frame. Reached
@@ -14,11 +17,17 @@ const BappLinkPage = () => {
   const [params] = useSearchParams();
   const link = resolveBappLink(slug, params.get('to'));
   const [error, setError] = useState('');
+  const { apiContext, chromeStorageService } = useServiceContext();
 
   useEffect(() => {
     if (!link) return;
     setBappFrameVisible(true);
-    openBapp(link.name, link.url).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+    openBapp(link.name, link.url).catch((e: unknown) => {
+      setError(e instanceof Error ? e.message : String(e));
+      // Room signing opens the bChatX vault here (chat/vaultSign.ts): a frame that won't open it is reported to b.
+      if (isVaultSignUrl(link.url))
+        reportVaultSign({ apiContext, chromeStorageService }, { step: 'frame', error: e, from: 'frame' });
+    });
     return () => setBappFrameVisible(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [link?.url]);

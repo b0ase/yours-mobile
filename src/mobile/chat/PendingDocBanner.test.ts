@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
+import { ServiceContext, type ServiceContextProps } from '../../contexts/ServiceContext';
 import type { ChatRoom } from './messages';
 import PendingDocBanner from './PendingDocBanner';
 import { bannerViewFor, PLAIN_BANNER } from './pendingDoc';
@@ -26,7 +27,12 @@ const html = (r: ChatRoom, me: string, inChat = false) => {
   };
   try {
     return renderToStaticMarkup(
-      createElement(MemoryRouter, null, createElement(PendingDocBanner, { room: r, me, inChat: () => inChat })),
+      // Review & sign's hook (useRoomSign) reads the wallet's services; rendering never calls them.
+      createElement(
+        ServiceContext.Provider,
+        { value: {} as ServiceContextProps },
+        createElement(MemoryRouter, null, createElement(PendingDocBanner, { room: r, me, inChat: () => inChat })),
+      ),
     );
   } finally {
     console.error = log;
