@@ -2048,6 +2048,13 @@ describe('A8 (owner, 16 Nov 2026): no paid indexing anywhere in a store build', 
       'INDEXING_ENABLED ? <WalletIndexingInner {...props} /> : null;',
     );
     expect(srcOf('./tokens/TokenIndexButton.tsx')).toContain('INDEXING_ENABLED ? <Inner {...props} /> : null;');
+    // The open room's indexing card (RB, 5 Dec 2026): both literal flags in the component, and again where it mounts.
+    expect(srcOf('./chat/RoomIndexCard.tsx')).toContain(
+      'export const RoomIndexCard = (props: Props) => (INDEXING_ENABLED && TOKEN_ROOMS_ENABLED ? <Inner {...props} /> : null);',
+    );
+    expect(srcOf('./tabs/ChatPage.tsx')).toMatch(
+      /\{INDEXING_ENABLED && ROOMS && !peer && entry\?\.holding\.kind === 'bsv21' && \(\s*<RoomIndexCard\s/,
+    );
     expect(srcOf('./tabs/ChatPage.tsx')).toMatch(
       /\{INDEXING_ENABLED &&\s*ROOMS &&\s*!bappsView &&\s*(showsList\('holders'\) &&\s*)?ownTokens\(identityAddress\)\.map/,
     );
