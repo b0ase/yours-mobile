@@ -37,6 +37,7 @@ import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 import { checkedContext } from '../p2p/checkedWallet';
 import { verifyCancelArgs, verifyListingArgs } from '../p2p/verify';
 import { cappedOverlayFee } from '../wallet/send/tokenFee';
+import { sellerNoteOutput, withSellerNote } from './sellerNote';
 
 const normId = (id: string) => id.replace('.', '_');
 const dotted = (outpoint: string) => outpoint.replace('_', '.');
@@ -92,6 +93,8 @@ export type CreateListingInput = {
   maxOverlayFee: number;
   /** "Sell in lots": N equal listings of `amount` each (default 1). */
   lots?: number;
+  /** "Let buyers message me": add the signed seller note (sellerNote.ts) to the listing tx. */
+  sellerNote?: boolean;
 };
 
 /** Our own unspent token outputs ("txid.vout"): the only inputs a listing may spend. */
@@ -106,7 +109,11 @@ export async function createListing(ctx: OneSatContext, input: CreateListingInpu
   const [cancel, pay] = await Promise.all([cancelAddress(ctx, keyID), defaultPayAddress(ctx)]);
   const script = buildListingScript(tokenId, input.amount, cancel, pay, input.priceSats);
   const lots = Math.max(1, Math.min(20, Math.floor(input.lots ?? 1)));
-  const [own, details] = await Promise.all([ownTokenOutpoints(ctx), tokenDetails(ctx, tokenId)]);
+  const [own, details, note] = await Promise.all([
+    ownTokenOutpoints(ctx),
+    tokenDetails(ctx, tokenId),
+    input.sellerNote ? sellerNoteOutput(ctx.wallet, tokenId, script.toHex()) : null,
+  ]);
   const checked = checkedContext(ctx, (args) =>
     verifyListingArgs(args, {
       tokenId,
@@ -117,9 +124,16 @@ export async function createListing(ctx: OneSatContext, input: CreateListingInpu
       ownOutpoints: own,
       feeAddress: details?.status?.fee_address ?? null,
       maxOverlayFee: input.maxOverlayFee,
+      sellerNote: note?.lockingScript ?? null,
     }),
   );
-  const res = await guardedSendBsv21.execute(checked, {
+  // The note is added outside the check, so the check sees (and allows) exactly it.
+  const sending = note
+    ? (Object.assign(Object.create(Object.getPrototypeOf(checked)), checked, {
+        wallet: withSellerNote(checked.wallet, script.toHex(), note),
+      }) as typeof checked)
+    : checked;
+  const res = await guardedSendBsv21.execute(sending, {
     tokenId,
     recipients: Array.from({ length: lots }, () => ({
       amount: input.amount.toString(),

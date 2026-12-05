@@ -5,8 +5,9 @@
  * (checkedWallet.ts) hands those args to one of the checks below first; any surprise throws and nothing is signed.
  *
  * - Listing: exactly one listing output with the script we built (token, amount, price, payout to us, cancel key
- *   ours); every other token output is change of the SAME token back into our basket; the only other output is the
- *   token's overlay fee, at most what the sheet showed. Every input is one of our own token outputs.
+ *   ours); every other token output is change of the SAME token back into our basket; the only other outputs are the
+ *   token's overlay fee, at most what the sheet showed, and (when the seller opted in) our own 0-sat seller note.
+ *   Every input is one of our own token outputs.
  * - Purchase: one input, the listing the buyer picked; its script (in inputBEEF) is an OrdLock v2 of that token,
  *   amount and price; one output pays the seller exactly that price; one output gives the tokens to our key; the
  *   only extras are the marketplace fee and overlay fee, each at most what the sheet showed.
@@ -81,6 +82,8 @@ export type ListingExpect = {
   feeAddress: string | null;
   /** Most the overlay fee may total (what the sheet showed). */
   maxOverlayFee: number;
+  /** The seller note we signed (sell/sellerNote.ts), as hex: allowed once, at 0 sats. Null/absent: none allowed. */
+  sellerNote?: string | null;
 };
 
 export function verifyListingArgs(args: CheckArgs, e: ListingExpect): void {
@@ -92,10 +95,17 @@ export function verifyListingArgs(args: CheckArgs, e: ListingExpect): void {
 
   let listings = 0;
   let overlay = 0;
+  let notes = 0;
   for (const o of args.outputs ?? []) {
     if (o.lockingScript === e.listingScript) {
       listings += 1;
       if (o.satoshis !== 1) fail('listing output must carry 1 sat');
+      continue;
+    }
+    if (e.sellerNote && o.lockingScript === e.sellerNote) {
+      notes += 1;
+      if (o.satoshis !== 0) fail('the note output must carry 0 sats');
+      if (notes > 1) fail('more than one note output');
       continue;
     }
     const tok = tokenOf(o.lockingScript);

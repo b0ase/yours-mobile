@@ -34,6 +34,9 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [2, 'dnsdex domain'],
   // bDNSx domain link record (src/mobile/domains/bdnsx.ts): the signature in _bdnsx.<domain> that links it to the user.
   [2, 'bdnsx link'],
+  // Seller note on a token listing (src/mobile/sell/sellerNote.ts): "I listed this, message me". Reserved so no site
+  // can attach the user's identity to a listing it builds.
+  [2, 'bwallet listing seller'],
   [2, 'bwallet issuer'],
   [2, 'bwallet paymail'],
   // Contract listing author signature (src/mobile/contracts/contractNft.ts): "I listed this contract, pay me here".
@@ -47,6 +50,13 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [2, 'bwx partnership'],
   [2, 'bwx escrow'],
   [2, 'bwx commission terms'],
+  // Private token deal lock keys and the holder's seed-only beacon keys (src/mobile/deals/dealLock.ts). A site that
+  // could sign with them could co-sign a move of the user's deal-locked tokens.
+  [2, 'bwx deal'],
+  [2, 'bwx deal beacon'],
+  // bcorp@'s signature over a $SCAMMERS Royalty Token grant card (src/mobile/deals/royaltyGrant.ts): the lock keys a
+  // grant sends to. A site that could mint one could steer a grant into a lock it controls.
+  [2, 'bwx grant card'],
   [2, 'bshares director'],
   [2, 'bshares treasury'],
   [2, 'bshares partner'],

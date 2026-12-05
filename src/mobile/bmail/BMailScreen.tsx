@@ -18,6 +18,7 @@ import {
   ArchiveRestore,
   Ban,
   ChevronLeft,
+  Flag,
   Mail,
   MailOpen,
   Mailbox,
@@ -92,6 +93,8 @@ import { useBMail } from './useBMail';
 import { PULL_THRESHOLD, usePullToRefresh } from './usePullToRefresh';
 import { BMAIL_OFFLINE_ACTION, friendlyMailError } from './friendlyError';
 import { ErrorActions } from '../errors/ErrorActions';
+import { ReportSheet } from '../ugc/UgcSheets';
+import { bmailReport, type Report } from '../ugc/ugc';
 import { APP_NAME } from '../storeBuild';
 import { isNative } from '../native';
 import { saveBackupFile, saveRoute } from '../backup/backupFile';
@@ -1042,6 +1045,8 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [settings, setSettings] = useState(false);
   const [meetingWanted, setMeetingWanted] = useState<string | null>(null);
+  // More › Report (Apple 1.2): the letter chosen, with the sender's paymail and identity key.
+  const [reportMail, setReportMail] = useState<{ title: string; report: Omit<Report, 'reason'> } | null>(null);
   // Examples are remembered per account (owner, 19 Oct): Delete all / Delete one persist; Settings brings them back.
   const { chromeStorageService } = useServiceContext();
   const acct = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
@@ -1232,6 +1237,18 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
       `${ids.length > 1 ? `Deleted ${ids.length}` : 'Deleted'}${keepsPostage(ids)}`,
       m.flag(ids, { deleted: true }),
     );
+  const openReport = (r: Received) =>
+    void fetchPeerBPhone(f, r.from)
+      .then(
+        (p) => p?.paymail ?? null,
+        () => null,
+      )
+      .then((paymail) =>
+        setReportMail({
+          title: `Report mail from ${nameOf(r.from)}`,
+          report: bmailReport({ id: r.id, from: r.from, paymail, opened: r.opened }),
+        }),
+      );
   const mailActions = (r: Received, inArchive: boolean) => {
     const left: SwipeAction[] = [
       { id: 'reply', label: 'Reply', icon: <Reply size={18} />, color: '#475467', onPress: () => replyTo(r) },
@@ -1306,6 +1323,13 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
         color: '#7A271A',
         removes: true,
         onPress: () => undoable(`Blocked ${nameOf(r.from)}`, m.block(r.from)),
+      },
+      {
+        id: 'report',
+        label: 'Report',
+        icon: <Flag size={14} />,
+        color: '#7A271A',
+        onPress: () => openReport(r),
       },
     ];
     return { left, right, more, fullLeft: inArchive ? 'unarchive' : 'archive', fullRight: 'read' };
@@ -1515,6 +1539,9 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
         </div>
       )}
       <UndoToastHost />
+      {reportMail && (
+        <ReportSheet title={reportMail.title} report={reportMail.report} onClose={() => setReportMail(null)} />
+      )}
       {/* Owner, 9 Oct: a gold floating New mail button above the dock (same compose as before); Bin is in the header. */}
       {!inFrameSub && !draft && (
         <button

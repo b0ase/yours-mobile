@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
+import { bindingFeeSats } from '../issuer/bindingFee';
 import type { OneSatContext } from '@1sat/actions';
 import { P2PKH } from '@bsv/sdk';
 import { INDEX_FUND_NETWORK_SATS, INDEX_FUND_SATS, deriveFeeAddress } from './indexFund';
@@ -150,10 +151,10 @@ describe('payRoomSetup', () => {
 
 test('mint quotes no longer include indexing', () => {
   const c = ticketCost(0, 100, 0, '');
-  expect(c.totalSats).toBe(c.networkSats);
+  expect(c.totalSats).toBe(c.networkSats + (c.bindingSats ?? 0)); // + the issuer proof (ON by default)
   expect(c.totalSats).toBeLessThan(INDEX_FUND_SATS);
-  // Personal $NAME token: network fee only.
-  expect(PERSONAL_FEE_ESTIMATE_SATS).toBe(PERSONAL_NETWORK_FEE_SATS);
+  // Personal $NAME token: network fee, plus the issuer proof's own small fee (ON by default).
+  expect(PERSONAL_FEE_ESTIMATE_SATS).toBe(PERSONAL_NETWORK_FEE_SATS + bindingFeeSats(100));
 });
 
 describe('Index $X: only the issuer pays the bCorp setup fee', () => {

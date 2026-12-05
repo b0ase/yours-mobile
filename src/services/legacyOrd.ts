@@ -293,7 +293,8 @@ export const syncLegacyOrd = async (deps: LegacyOrdDeps): Promise<{ added: numbe
   // Only real ordinals (an origin the indexer knows).
   for (const o of assets.ordinals ?? []) if ((o.satoshis ?? 0) === 1 && o.origin) add(o.outpoint, 'nft');
   for (const o of assets.opnsNames ?? []) if ((o.satoshis ?? 0) === 1) add(o.outpoint, 'nft');
-  for (const t of assets.bsv21Tokens ?? []) for (const o of t.outputs) add(o.outpoint, 'other');
+  for (const t of assets.bsv21Tokens ?? [])
+    for (const o of [...t.outputs, ...(t.unknown ?? [])]) add(o.outpoint, 'other');
   for (const o of assets.funding ?? []) if ((o.satoshis ?? 0) > 1) add(o.outpoint, 'other');
   // Grouped per tx so one internalize takes all its vouts.
   const byTxid = new Map<string, Pick1[]>();

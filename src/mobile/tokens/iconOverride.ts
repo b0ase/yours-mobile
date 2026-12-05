@@ -1,7 +1,7 @@
 import { KeyDeriver, OP, PrivateKey, PublicKey, Script, Transaction, Utils, type WalletInterface } from '@bsv/sdk';
 import { applyAip, ONESAT_MAINNET_CONTENT_URL, type OneSatContext } from '@1sat/actions';
 import { aipValid, isIdentityKey, isTokenId, MAP_PREFIX, normTokenId, parseCanonicalSigned } from '../issuer/issuer';
-import { limited, REGISTRY, WOC_TX_HEX } from '../issuer/issuerVerify';
+import { limited, REGISTRY, WOC_TX_HEX, type IssuerInfo } from '../issuer/issuerVerify';
 import type { Fetch } from '../names/names';
 import { hasPinnedArt } from './officialTokens';
 
@@ -19,8 +19,8 @@ import { hasPinnedArt } from './officialTokens';
  *
  * Canonical layout only (MAP is part 0, AIP part 1, MAP byte-identical to iconOverrideScript of its
  * own fields). Valid only if the AIP signature checks, the signing address is the ICON child key of
- * identity_key (its own key id, never the one room admin signs with), and identity_key is the issuer
- * recorded in the token's own deploy tx. Anything else is ignored. The newest valid `ts` wins, and
+ * identity_key (its own key id, never the one room admin signs with), and identity_key is the token's
+ * verified issuer (overrideIssuerKey: the deploy tx's statement plus the token-id binding). Anything else is ignored. The newest valid `ts` wins, and
  * a `ts` later than the tx's block time (or first-seen time) plus skew never counts. Verification is
  * local to the txs; no indexer is trusted for validity, only for finding candidate txids.
  */
@@ -47,6 +47,13 @@ const isOutpoint = (s: unknown): s is string => typeof s === 'string' && /^[0-9a
 const isTsText = (s: unknown): s is string => typeof s === 'string' && /^(0|[1-9]\d{0,11})$/.test(s);
 const isTxid = (s: unknown): s is string => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 const isCompressedKey = (s: unknown): s is string => typeof s === 'string' && /^0[23][0-9a-f]{64}$/.test(s);
+
+/**
+ * Whose icon statements count for a token: the VERIFIED issuer's only, which needs the token-id binding
+ * (issuer/tokenBinding.ts). Undefined (no override) for an unbound, unverified or unknown issuer.
+ */
+export const overrideIssuerKey = (issuer: IssuerInfo | null | undefined): string | undefined =>
+  issuer?.status === 'verified' ? issuer.identityKey : undefined;
 
 /** The BRC-42 child (public) key an issuer signs icon updates with, derivable by anyone from the identity key. */
 export function iconSigningKey(identityKey: string): PublicKey {

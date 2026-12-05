@@ -10,7 +10,14 @@ import { useTheme } from '../../hooks/useTheme';
 import { bareName, checkOpnsAvailability, type Availability } from './names';
 import { getMyName, onMyNameChange, setMyName } from './myName';
 import { DEFAULT_SUPPLY, getPersonalLink, onPersonalChange, personalTicker, validateSupply } from './personalToken';
-import { PERSONAL_FEE_ESTIMATE_SATS, bindMintsToken, deployPersonalToken, openPersonalRoom } from './claimPersonal';
+import {
+  PERSONAL_BINDING_FEE_SATS,
+  PERSONAL_FEE_ESTIMATE_SATS,
+  bindMintsToken,
+  deployPersonalToken,
+  openPersonalRoom,
+} from './claimPersonal';
+import { BINDING_FEE_LABEL } from '../issuer/bindingFee';
 import { showOnWallet } from '../tokens/indexFund';
 import { getPaymail, ownedFromOutputs, setPaymail, syncAccountNames, type OwnedName } from './accountName';
 import { syncBchatHandle } from './bchatHandle';
@@ -343,6 +350,8 @@ export const GetYourName = ({
         address: `New token $${t} (${Number(supply).toLocaleString()}, to you) + your $${t} room`,
         amount: '1 sat (kept)',
       });
+      if (PERSONAL_BINDING_FEE_SATS > 0)
+        lines.push({ address: BINDING_FEE_LABEL, amount: `~${moneyNow(PERSONAL_BINDING_FEE_SATS)}` });
     }
     return lines;
   };

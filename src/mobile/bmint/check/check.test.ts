@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { Beef, Hash, Script, Transaction, Utils } from '@bsv/sdk';
+import { BSV21 } from '@1sat/templates';
+import { Beef, Hash, KeyDeriver, P2PKH, PrivateKey, Script, Transaction, Utils } from '@bsv/sdk';
 import fx from './fixtures/mint-971558.json';
 import { checkBeef, checkBump, checkTx, GuardError } from './guard';
 import { checkMint, type HeaderSource } from './sources';
@@ -13,7 +14,15 @@ import {
   type HeaderAnswer,
   type Verdict,
 } from './verify';
-import { parseIssueScript } from '../../issuer/issuer';
+import {
+  ISSUER_PROTOCOL,
+  issueMapScript,
+  issuerSigningPrivateKey,
+  parseIssueScript,
+  scriptSha256,
+  signIssueWithKey,
+} from '../../issuer/issuer';
+import { BINDING_KEY_ID, tokenBindingScript } from '../../issuer/tokenBinding';
 import { guestCheckRoute } from './guestRoute';
 
 // A real bMint mint (bWalletX "mint test: picture", 31 KB PNG) in block 971,558, recorded from
@@ -33,7 +42,7 @@ const mintTx = () => Beef.fromBinary(BEEF).findTxid(TXID)!.tx!;
 const tx = mintTx();
 const bodyHash = () => {
   const v = verifyMintEvidence({ outpoint: OUT, beef: BEEF, headers: headers() });
-  if (v.status !== 'VERIFIED') throw new Error('fixture does not verify');
+  if (v.status !== 'UNVERIFIED') throw new Error('fixture does not check out');
   return v.contentSha256;
 };
 const refused = (v: Verdict, code: string) => {
@@ -49,10 +58,12 @@ const unminedBeef = (t: Transaction) => {
 const issuerVout = () => tx.outputs.findIndex((o) => parseIssueScript(o.lockingScript));
 
 describe('the recorded mint', () => {
-  test('VERIFIED: signature, merkle proof, header work, two sources, height', () => {
+  // It was minted before token-id bindings, so it passes every other check and ends UNVERIFIED, never VERIFIED.
+  test('UNVERIFIED (no binding): signature, merkle proof, header work, two sources, height', () => {
     const v = verifyMintEvidence({ outpoint: OUT, beef: BEEF, headers: headers() });
-    expect(v.status).toBe('VERIFIED');
-    if (v.status !== 'VERIFIED') return;
+    expect(v.status).toBe('UNVERIFIED');
+    if (v.status !== 'UNVERIFIED') return;
+    expect(v.reason).toStartWith('Unverified issuer');
     expect(v.height).toBe(971558);
     expect(v.blockHash).toBe(fx.woc.hash);
     expect(v.blockTime).toBe(fx.woc.time);
@@ -68,8 +79,8 @@ describe('the recorded mint', () => {
   });
   test('a matching file: fileMatch true', () => {
     const v = verifyMintEvidence({ outpoint: OUT, beef: BEEF, headers: headers(), fileSha256: bodyHash() });
-    expect(v.status).toBe('VERIFIED');
-    if (v.status === 'VERIFIED') expect(v.fileMatch).toBe(true);
+    expect(v.status).toBe('UNVERIFIED');
+    if (v.status === 'UNVERIFIED') expect(v.fileMatch).toBe(true);
   });
 });
 
@@ -151,10 +162,62 @@ describe('never a quiet pass', () => {
     const v = verifyMintEvidence({ outpoint: OUT, beef: BEEF, headers: headers().slice(0, 1) });
     expect(v.status).toBe('UNREACHABLE');
   });
-  test('not mined yet: PENDING with the signer, not VERIFIED', () => {
+  test('not mined yet and unbound: UNVERIFIED with the key it names, no block facts', () => {
     const v = verifyMintEvidence({ outpoint: OUT, beef: unminedBeef(mintTx()), headers: [] });
-    expect(v.status).toBe('PENDING');
-    if (v.status === 'PENDING') expect(v.identityKey).toStartWith('024f45');
+    expect(v.status).toBe('UNVERIFIED');
+    if (v.status !== 'UNVERIFIED') return;
+    expect(v.identityKey).toStartWith('024f45');
+    expect(v.height).toBeUndefined();
+  });
+  test('the binding could not be looked up: UNREACHABLE', () => {
+    const v = verifyMintEvidence({ outpoint: OUT, beef: BEEF, headers: headers(), bindings: null });
+    expect(v.status).toBe('UNREACHABLE');
+  });
+});
+
+describe('the token-id binding', () => {
+  const minter = PrivateKey.fromRandom();
+  const identityKey = minter.toPublicKey().toString();
+  const picture = BSV21.deployMint('PIC', 1n, 0).lock(new P2PKH().lock(minter.toPublicKey().toAddress())).toHex();
+  const statement = signIssueWithKey(
+    issueMapScript({ kind: 'ordinal', scriptSha256: scriptSha256(picture), identityKey }),
+    issuerSigningPrivateKey(minter),
+  );
+  const make = (lockTime: number, outputs: Script[]) => {
+    const t = new Transaction(1, [], [], lockTime);
+    t.addInput({ sourceTXID: 'ab'.repeat(32), sourceOutputIndex: 0, unlockingScript: new Script(), sequence: 0 });
+    for (const lockingScript of outputs) t.addOutput({ lockingScript, satoshis: 1 });
+    return Transaction.fromHex(t.toHex());
+  };
+  const real = make(1, [Script.fromHex(picture), statement]);
+  const copy = make(2, [Script.fromHex(picture), statement]);
+  const out = (t: Transaction) => `${t.id('hex')}_0`;
+  const binding = make(3, [
+    signIssueWithKey(
+      tokenBindingScript({ tokenId: out(real), identityKey }),
+      new KeyDeriver(minter).derivePrivateKey(ISSUER_PROTOCOL, BINDING_KEY_ID, 'anyone'),
+    ),
+  ]);
+  const bindings = () => binding.outputs.map((o) => o.lockingScript);
+  const check = (t: Transaction) =>
+    verifyMintEvidence({ outpoint: out(t), beef: unminedBeef(t), headers: [], bindings: bindings() });
+
+  test('the bound mint passes (PENDING until mined); a lookalike with the copied statement is UNVERIFIED', () => {
+    expect(check(real).status).toBe('PENDING');
+    expect(check(copy).status).toBe('UNVERIFIED');
+  });
+
+  test('checkMint finds the binding through the registry pointer', async () => {
+    const f = (async (url: string) => {
+      if (url.includes('/issuers/')) return Response.json({ issuer: { binding: binding.id('hex') } });
+      if (url.endsWith(`/tx/${binding.id('hex')}/hex`)) return new Response(binding.toHex());
+      return new Response('', { status: 404 });
+    }) as unknown as typeof fetch;
+    const getBeef = (t: Transaction) => async () => toHex(unminedBeef(t));
+    expect((await checkMint(out(real), {}, { fetch: f, getBeef: getBeef(real) })).status).toBe('PENDING');
+    expect((await checkMint(out(copy), {}, { fetch: f, getBeef: getBeef(copy) })).status).toBe('UNVERIFIED');
+    const down = (async () => new Response('', { status: 503 })) as unknown as typeof fetch;
+    expect((await checkMint(out(real), {}, { fetch: down, getBeef: getBeef(real) })).status).toBe('UNREACHABLE');
   });
 });
 
@@ -225,14 +288,14 @@ describe('parseOutpoint', () => {
 describe('checkMint (fetching)', () => {
   const src = (name: string, raw: number[]): HeaderSource => ({ name, get: async () => raw });
   const res = (body: string, status = 200) => new Response(body, { status });
-  test('public sources → VERIFIED', async () => {
+  test('public sources, no binding on record → UNVERIFIED', async () => {
     const f = (async (url: string) => {
       if (url.includes('/block/height/')) return res(JSON.stringify(url.includes('bitails') ? fx.bitails : fx.woc));
       if (url.endsWith('/beef')) return res(fx.beef);
       return res('', 404);
     }) as typeof fetch;
     const v = await checkMint(`https://bmintx.com/check?o=${OUT}`, {}, { fetch: f });
-    expect(v.status).toBe('VERIFIED');
+    expect(v.status).toBe('UNVERIFIED');
   });
   test('network down → UNREACHABLE', async () => {
     const f = (async () => {
@@ -246,13 +309,14 @@ describe('checkMint (fetching)', () => {
   });
   test('a header source down → UNREACHABLE; a lying one → REFUSED', async () => {
     const getBeef = async () => fx.beef;
+    const fetch404 = (async () => res('', 404)) as unknown as typeof fetch;
     const down: HeaderSource = { name: 'down', get: async () => Promise.reject(new Error('x')) };
-    const v1 = await checkMint(OUT, {}, { getBeef, headerSources: [src('a', WOC_RAW), down] });
+    const v1 = await checkMint(OUT, {}, { fetch: fetch404, getBeef, headerSources: [src('a', WOC_RAW), down] });
     expect(v1.status).toBe('UNREACHABLE');
     const liar = WOC_RAW.slice();
     liar[40] ^= 1;
     refused(
-      await checkMint(OUT, {}, { getBeef, headerSources: [src('a', WOC_RAW), src('b', liar)] }),
+      await checkMint(OUT, {}, { fetch: fetch404, getBeef, headerSources: [src('a', WOC_RAW), src('b', liar)] }),
       'header-mismatch',
     );
   });

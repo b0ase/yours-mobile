@@ -14,6 +14,7 @@ import './check.css';
 const HEAD: Record<Verdict['status'], { title: string; tone: string }> = {
   VERIFIED: { title: 'Verified', tone: 'ok' },
   PENDING: { title: 'Signed, not in a block yet', tone: 'wait' },
+  UNVERIFIED: { title: 'Unverified issuer', tone: 'wait' },
   REFUSED: { title: 'Refused', tone: 'bad' },
   UNREACHABLE: { title: "Couldn't check", tone: 'off' },
 };
@@ -71,22 +72,20 @@ const VerdictCard = ({ v, paymail }: { v: Verdict; paymail: string | null }) => 
         <span className="ck-badge">{v.status}</span>
         <h2>{h.title}</h2>
       </div>
-      {v.status === 'REFUSED' || v.status === 'UNREACHABLE' || v.status === 'PENDING' ? (
-        <p className="ck-reason">{v.reason}</p>
-      ) : null}
+      {v.status !== 'VERIFIED' ? <p className="ck-reason">{v.reason}</p> : null}
       {v.status === 'UNREACHABLE' && <p className="ck-fine">This is not a pass. Try again later.</p>}
-      {(v.status === 'VERIFIED' || v.status === 'PENDING') && (
+      {(v.status === 'VERIFIED' || v.status === 'PENDING' || v.status === 'UNVERIFIED') && (
         <dl className="ck-facts">
           {v.name && <Row k="Title">{v.name}</Row>}
           <Row k="Signature">✓ valid</Row>
-          {v.status === 'VERIFIED' && (
+          {'height' in v && v.height !== undefined && v.blockTime !== undefined && v.headerSources && (
             <>
               <Row k="Merkle proof">✓ to block {v.height.toLocaleString()}</Row>
               <Row k="Block header">✓ proof of work checked here · {v.headerSources.join(' + ')} agree</Row>
               <Row k="In a block by">{fmtTime(v.blockTime)}</Row>
             </>
           )}
-          <Row k="Signed by">
+          <Row k={v.status === 'UNVERIFIED' ? 'Key named (unverified)' : 'Signed by'}>
             <code title={v.identityKey}>{short(v.identityKey, 8)}</code>
             {paymail && <span className="ck-label"> · paymail {paymail} (a label, not proof of identity)</span>}
           </Row>

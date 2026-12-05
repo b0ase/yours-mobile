@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Hash, Utils } from '@bsv/sdk';
 import { sdk as toolboxSdk } from '@bsv/wallet-toolbox-client';
 import { useServiceContext } from '../../hooks/useServiceContext';
@@ -11,7 +11,9 @@ import { askWalletPassword } from '../siteGatePassword';
 import { approveSealPaymentResult, approveSealWithSheetOutcome } from './sealApproval';
 import { reportSealFailure, type SealSettled } from './sealReport';
 import { currentAccountId, sendOrQueueReport } from '../agent/reportSend';
-import { localLedger, localStore } from './sealStore';
+import { heldSealStateFor, localLedger, localStore } from './sealStore';
+import { NATIVE_SEAL_NEW_ENABLED } from '../storeBuild';
+import { sealScreenRedirect } from './vaultSign';
 import { createRetryHold } from './sealRetryHold';
 import { useSheetPrice } from '../../components/DollarAmount';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
@@ -153,7 +155,7 @@ type Phase =
   | { k: 'paid_refused'; text: string; nonce: string; confirming: boolean }
   | { k: 'done'; out: NativeSealOutcome; roomError: string | null; feeSats: number | null };
 
-export const NativeSealPage = () => {
+const NativeSealScreen = () => {
   const { ticker = '', doc: docId = '' } = useParams();
   const navigate = useNavigate();
   const { apiContext, chromeStorageService } = useServiceContext();
@@ -1087,6 +1089,22 @@ export const NativeSealPage = () => {
       )}
     </div>
   );
+};
+
+/**
+ * /m/seal/:ticker/:doc. Since 1 Dec 2026 (owner: "go on a and c") this screen only FINISHES seals held on this device
+ * (they may have been paid); a new seal is started in the bChatX vault (chat/vaultSign.ts). An old link or bookmark to
+ * a document with nothing held goes to the vault in the frame instead. NATIVE_SEAL_NEW_ENABLED
+ * (VITE_NATIVE_SEAL_NEW=1) brings back new native seals.
+ */
+export const NativeSealPage = () => {
+  const { doc: docId = '' } = useParams();
+  // Decided once, on arrival: a seal held mid-screen must not bounce the screen that is finishing it.
+  const [vault] = useState(() =>
+    sealScreenRedirect(docId, { held: heldSealStateFor(docId) !== null, nativeNew: NATIVE_SEAL_NEW_ENABLED }),
+  );
+  if (vault) return <Navigate to={vault} replace />;
+  return <NativeSealScreen />;
 };
 
 export default NativeSealPage;
