@@ -1,3 +1,4 @@
+import { BINDING_FEE_LABEL, bindingFeeSats } from '../../issuer/bindingFee';
 import { mintFeeAddress, txFeeSats } from '../../mint/mint';
 import { DEFAULT_PRESET, PRESETS, maxPrice, usd, type Curve, type PresetId } from '../../../lib/curves';
 import { LockingScript, OP, Utils } from '@bsv/sdk';
@@ -42,6 +43,8 @@ export interface LaunchCost {
   /** Miner fees: icon inscription, deploy and the deposit payment. */
   networkSats: number;
   /** Our own flat launch fee (0 = none). */
+  /** The issuer proof's own small tx (issuer/bindingFee.ts); absent while it is off. Part of totalSats. */
+  bindingSats?: number;
   launchFeeSats: number;
   /** Indexing deposit paid to the token's indexer fee address (GorillaPool / 1Sat), not to us. */
   depositSats: number;
@@ -62,12 +65,14 @@ export function launchCost(
     icon + txFeeSats(TOKEN_DEPLOY_BYTES + (opts.mapBytes ?? 0), satsPerKb) + INDEX_FUND_NETWORK_SATS + vesting;
   const launchFeeSats = launchFeeFor(feeAddress);
   const depositSats = opts.depositSats ?? launchDepositSats();
+  const bindingSats = bindingFeeSats(satsPerKb);
   return {
     networkSats,
     launchFeeSats,
     depositSats,
-    totalSats: networkSats + launchFeeSats + depositSats,
-    txCount: (iconBytes > 0 ? 2 : 1) + 1 + (vesting > 0 ? 1 : 0),
+    ...(bindingSats > 0 ? { bindingSats } : {}),
+    totalSats: networkSats + launchFeeSats + depositSats + bindingSats,
+    txCount: (iconBytes > 0 ? 2 : 1) + 1 + (vesting > 0 ? 1 : 0) + (bindingSats > 0 ? 1 : 0),
   };
 }
 
@@ -88,6 +93,7 @@ export const costSummary = (cost: LaunchCost, fmt: (sats: number) => string): st
     `Indexing deposit ${fmt(cost.depositSats)} (to GorillaPool)`,
     `network ≈ ${fmt(cost.networkSats)}`,
     cost.launchFeeSats > 0 ? `our launch fee ${fmt(cost.launchFeeSats)}` : 'our launch fee: none',
+    ...(cost.bindingSats ? [`${BINDING_FEE_LABEL} ${fmt(cost.bindingSats)}`] : []),
   ].join(' · ');
 
 /** Form check before the approval sheet: token rules plus the returns-wording block. */
@@ -176,6 +182,7 @@ export function approvalLines(
     { label: 'List on the Launchpad', value: 'Public launch registry' },
     { label: DEPOSIT_LABEL, value: depositValue(cost.depositSats, fmt) },
     { label: 'Network fee', value: fmt(cost.networkSats) },
+    ...(cost.bindingSats ? [{ label: BINDING_FEE_LABEL, value: fmt(cost.bindingSats) }] : []),
     { label: 'Our launch fee', value: cost.launchFeeSats > 0 ? fmt(cost.launchFeeSats) : 'None' },
   ];
 }

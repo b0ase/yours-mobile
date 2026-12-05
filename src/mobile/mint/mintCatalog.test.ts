@@ -26,6 +26,9 @@ const text = (c: MintCard) =>
     ...(c.uses ?? []).flatMap((u) => [u.title, u.sub]),
   ].join(' ');
 
+// The store-build tests start a second bun process. On a busy machine that alone passes bun's 5 s default.
+const SLOW_MS = 60_000;
+
 describe('Mint sheet catalog (bWalletX build)', () => {
   test('ids are unique and every section and way names a card', () => {
     const ids = MINT_CARDS.map((c) => c.id);
@@ -122,42 +125,61 @@ describe('Mint sheet catalog (store build)', () => {
     return Object.assign(out.cards, { sections: out.sections });
   };
 
-  test('only what works today: no Link card, no currency, nothing not open yet', () => {
-    const cards = read({ VITE_STORE_BUILD: '1' });
-    expect(cards.sections).toEqual(['make', 'money']);
-    const ids = cards.map((c) => c.id);
-    for (const gone of ['link', 'currency', 'agent', 'sell', 'keep', 'heirs', 'picture', 'card', 'tickets', 'contract'])
-      expect(ids).not.toContain(gone);
-    expect(ids).toEqual(
-      expect.arrayContaining([
-        'upload',
-        'art',
-        'music',
-        'videos',
-        'movies',
-        '3d',
-        'books',
-        'website',
-        'name',
-        'bavatar',
-      ]),
-    );
-    for (const c of cards) {
-      expect(c.soon).toBeUndefined();
-      expect(c.later ?? []).toEqual([]);
-      for (const a of actions(c)) expect('soon' in a).toBe(false);
-      expect(text(c)).not.toMatch(/BSVEX|notes? and coins|PoW note|Fingerprint|room|Tokens can lose/i);
-      // Brand names stay; links to outside sites never ship in a store build.
-      for (const b of c.brands ?? []) expect(b.site).toBeUndefined();
-    }
-    expect(cards.find((c) => c.id === 'music')?.brands).toEqual([{ name: 'bMusicX' }]);
-    expect(cards.find((c) => c.id === 'token')?.brands).toEqual([]);
-  });
+  test(
+    'only what works today: no Link card, no currency, nothing not open yet',
+    () => {
+      const cards = read({ VITE_STORE_BUILD: '1' });
+      expect(cards.sections).toEqual(['make', 'money']);
+      const ids = cards.map((c) => c.id);
+      for (const gone of [
+        'link',
+        'currency',
+        'agent',
+        'sell',
+        'keep',
+        'heirs',
+        'picture',
+        'card',
+        'tickets',
+        'contract',
+      ])
+        expect(ids).not.toContain(gone);
+      expect(ids).toEqual(
+        expect.arrayContaining([
+          'upload',
+          'art',
+          'music',
+          'videos',
+          'movies',
+          '3d',
+          'books',
+          'website',
+          'name',
+          'bavatar',
+        ]),
+      );
+      for (const c of cards) {
+        expect(c.soon).toBeUndefined();
+        expect(c.later ?? []).toEqual([]);
+        for (const a of actions(c)) expect('soon' in a).toBe(false);
+        expect(text(c)).not.toMatch(/BSVEX|notes? and coins|PoW note|Fingerprint|room|Tokens can lose/i);
+        // Brand names stay; links to outside sites never ship in a store build.
+        for (const b of c.brands ?? []) expect(b.site).toBeUndefined();
+      }
+      expect(cards.find((c) => c.id === 'music')?.brands).toEqual([{ name: 'bMusicX' }]);
+      expect(cards.find((c) => c.id === 'token')?.brands).toEqual([]);
+    },
+    SLOW_MS,
+  );
 
-  test('the bWalletX build keeps the previews', () => {
-    const ids = read({}).map((c) => c.id);
-    expect(ids).toEqual(expect.arrayContaining(['link', 'currency', 'agent', 'sell', 'keep', 'heirs']));
-  });
+  test(
+    'the bWalletX build keeps the previews',
+    () => {
+      const ids = read({}).map((c) => c.id);
+      expect(ids).toEqual(expect.arrayContaining(['link', 'currency', 'agent', 'sell', 'keep', 'heirs']));
+    },
+    SLOW_MS,
+  );
 });
 
 describe('one brand system for our services', () => {
@@ -170,21 +192,30 @@ describe('one brand system for our services', () => {
     return JSON.parse(r.stdout.toString()) as Record<string, { word: string; accent: string; onAccent: string }>;
   };
 
-  test('every service: the name after the b mark, X in its accent; blue bMusicX, red bMoviesX, gold for the rest', () => {
-    const all = read({});
-    for (const c of MINT_CARDS) for (const b of c.brands ?? []) if (b.site) expect(Object.keys(all)).toContain(b.name);
-    for (const [name, st] of Object.entries(all)) {
-      expect(`b${st.word}X`).toBe(name);
-      const want = name === 'bMusicX' ? '#2f6bff' : name === 'bMoviesX' ? '#e50914' : '#ffd24d';
-      expect(st.accent).toBe(want);
-    }
-  });
+  test(
+    'every service: the name after the b mark, X in its accent; blue bMusicX, red bMoviesX, gold for the rest',
+    () => {
+      const all = read({});
+      for (const c of MINT_CARDS)
+        for (const b of c.brands ?? []) if (b.site) expect(Object.keys(all)).toContain(b.name);
+      for (const [name, st] of Object.entries(all)) {
+        expect(`b${st.word}X`).toBe(name);
+        const want = name === 'bMusicX' ? '#2f6bff' : name === 'bMoviesX' ? '#e50914' : '#ffd24d';
+        expect(st.accent).toBe(want);
+      }
+    },
+    SLOW_MS,
+  );
 
-  test('preview-only services are not in a store build', () => {
-    const store = read({ VITE_STORE_BUILD: '1' });
-    for (const n of ['bVaultX', 'bStoreX', 'bMarketX']) expect(store[n]).toBeUndefined();
-    expect(store.bMusicX.word).toBe('Music');
-  });
+  test(
+    'preview-only services are not in a store build',
+    () => {
+      const store = read({ VITE_STORE_BUILD: '1' });
+      for (const n of ['bVaultX', 'bStoreX', 'bMarketX']) expect(store[n]).toBeUndefined();
+      expect(store.bMusicX.word).toBe('Music');
+    },
+    SLOW_MS,
+  );
 
   test('no share art of ours: no art files, no art module, no per-site logos', () => {
     const { existsSync } = require('fs') as typeof import('fs');

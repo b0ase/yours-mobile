@@ -124,6 +124,41 @@ export const reportBody = (r: Report) => ({
   source: 'bwallet',
 });
 
+/**
+ * bMail › a letter's more menu › Report (Apple 1.2): the letter the user chose, its subject and body as the reviewer
+ * saw them (when it has been opened), and the sender's paymail and identity key. bit-sign has no bMail kind, so it
+ * goes as a private message (`dm_message`).
+ */
+export const bmailReport = (r: {
+  id: string;
+  /** The sender's identity key (bMail is keyed on it). */
+  from: string;
+  paymail?: string | null;
+  opened?: { subject?: string; body?: string } | null;
+}): Omit<Report, 'reason'> => {
+  const text = r.opened ? [r.opened.subject, r.opened.body].filter(Boolean).join('\n\n') : '';
+  return {
+    kind: 'dm_message',
+    target: `bmail:${r.id}`,
+    content: text || undefined,
+    details: `bMail from ${r.paymail || 'no paymail found'}; identity key ${r.from}${r.opened ? '' : '; not opened'}`,
+  };
+};
+
+/**
+ * Calls › Recents › Report caller (Apple 1.2): the caller's identity key (what a call is keyed on), the name they
+ * called as (a claim, not checked) and the call id.
+ */
+export const callerReport = (c: {
+  id: string;
+  peer_key: string;
+  peer_label?: string | null;
+}): Omit<Report, 'reason'> => ({
+  kind: 'user',
+  target: `key:${c.peer_key}`,
+  details: `bPhone call ${c.id}; caller ${c.peer_label || 'unnamed'}; identity key ${c.peer_key}`,
+});
+
 /** Sends a report. Throws a user-readable error when it did not reach the server. */
 export const sendReport = async (http: Http, r: Report, url = REPORT_URL): Promise<void> => {
   let status = 0;

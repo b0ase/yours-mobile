@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { OLDER_AGREEMENTS_ROUTE } from '../bmail/documents';
 import { ChevronLeft } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useBackClose } from '../backStack';
@@ -11,7 +12,7 @@ import type { DocContent, VaultItem } from './api';
 import './agreements.css';
 
 /**
- * Import from bit-sign (/m/bmail/agreements/bit-sign), opened once from Settings › Tools: the documents this identity
+ * Import from bit-sign (/m/bmail/older-agreements/bit-sign), opened once from Settings › Tools: the documents this identity
  * signed or stored on bit-sign, read-only, signed in with the wallet's identity key. Not on the Agreements screen
  * (owner, 18 Oct 2026: bit-sign is retired quietly; its documents are reachable, not branded on the main view).
  */
@@ -43,7 +44,7 @@ const BitSignImportPage = () => {
       {/* The wallet's top bar, as bMail (BMailPage): on the wide layout it is clipped by the shell. */}
       <TopNav />
       <header className="ag-top">
-        <button type="button" className="ag-btn ag-back" onClick={() => navigate('/m/bmail/agreements')}>
+        <button type="button" className="ag-btn ag-back" onClick={() => navigate(OLDER_AGREEMENTS_ROUTE)}>
           <ChevronLeft size={16} aria-hidden="true" /> Agreements
         </button>
         <h1 className="ag-title">Earlier documents</h1>

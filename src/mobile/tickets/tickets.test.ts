@@ -169,7 +169,8 @@ describe('cost', () => {
     const c = ticketCost(0, 100, 0, '');
     expect(c).toMatchObject({ feeSats: 0, txCount: 1, usd: null });
     // Minting no longer pays indexing (the room is set up later): network only.
-    expect(c.totalSats).toBe(c.networkSats);
+    // The issuer proof (ON by default) adds its own small fee to the total.
+    expect(c.totalSats).toBe(c.networkSats + (c.bindingSats ?? 0));
     expect(c).not.toHaveProperty('indexSats');
   });
 

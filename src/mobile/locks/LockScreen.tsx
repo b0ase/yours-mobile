@@ -87,7 +87,8 @@ import { verifyLockTx, type VerifyResult } from './verify';
 import { fmtToken } from './receipt';
 import { TokenLocksSection } from './TokenLocksSection';
 import { BsvLocksSection } from './BsvLocksSection';
-import { ARTIST_PROGRAMME_ENABLED } from '../storeBuild';
+import { ARTIST_PROGRAMME_ENABLED, ROYALTY_GRANTS_ENABLED } from '../storeBuild';
+import { grantDeskRole } from '../deals/grantDesk';
 import { registerBacking } from '../media/artists/programme/api';
 import { TEMPLATE_CONFIRM, TEMPLATE_NOTE, TEMPLATES, reviewAllowed, type LockTemplate } from './templates';
 import {
@@ -99,6 +100,7 @@ import {
   type Curve,
   type CurveKind,
 } from './curves';
+import { useMarketAllowed } from '../region/useRegion';
 
 /**
  * /m/lock — the phone top bar's Lock BSV button (docs/TIME-LOCK-PLAN.md).
@@ -176,9 +178,12 @@ const LockScreen = ({ initialVerify }: { initialVerify?: string }) => {
   // Wallet › PNEEs lock icon opens /m/lock?back=pnee: the Back PNEEs card first, then how much BSV, then the
   // builder filled in for the PNEEs pot (owner, 10 Oct 2026).
   // The router is a MemoryRouter, so the ?back=pnee lives on the router location, never window.location.
-  const [backPnee, setBackPnee] = useState<'card' | 'amount' | null>(() =>
+  const [backPneeState, setBackPnee] = useState<'card' | 'amount' | null>(() =>
     isBackPneeMode(location.search) ? 'card' : null,
   );
+  // UK gate (region/region.ts): Back PNEEs is an Exchange flow, so a restricted visitor never sees its sheets.
+  const market = useMarketAllowed();
+  const backPnee = market ? backPneeState : null;
   /** Entered from Wallet › PNEEs: closing returns to the Wallet, and a finished lock shows the done card. */
   const [pneeFromWallet, setPneeFromWallet] = useState(() => isBackPneeMode(location.search));
   const [pneeDone, setPneeDone] = useState<number | null>(null);
@@ -680,6 +685,16 @@ const LockScreen = ({ initialVerify }: { initialVerify?: string }) => {
               )}
               <BsvLocksSection height={height} plans={plans} onChanged={() => void refresh()} />
               <TokenLocksSection height={height} />
+              {/* bCorp's $SCAMMERS Royalty Token grants: only on bcorp@ and scammers@ (deals/RoyaltyGrantsPage.tsx). */}
+              {ROYALTY_GRANTS_ENABLED && grantDeskRole(acct?.pubKeys?.identityPubKey) && (
+                <button
+                  className="text-xs py-2 flex items-center gap-1 justify-center"
+                  style={{ color: 'var(--bw-accent)' }}
+                  onClick={() => navigate('/m/royalty-grants')}
+                >
+                  <ShieldCheck size={14} /> Royalty grants (bCorp)
+                </button>
+              )}
               <button
                 className="text-xs py-2 flex items-center gap-1 justify-center"
                 style={{ color: MUTED }}
@@ -892,7 +907,7 @@ const LockScreen = ({ initialVerify }: { initialVerify?: string }) => {
                         {t.name}
                       </button>
                     ))}
-                    {MARKET_ENABLED && (
+                    {MARKET_ENABLED && market && (
                       <button
                         onClick={() => setBackPnee('card')}
                         className="rounded-full px-3 py-2 text-xs font-bold"

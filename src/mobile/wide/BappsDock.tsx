@@ -3,6 +3,8 @@ import tokenblasterIcon from '../brand/apps/tokenblaster.png';
 import { TOKENBLASTER_ENABLED } from '../storeBuild';
 import { useThemedIcon } from '../brand/bappIcons';
 import { useBWeb } from '../bweb/useBWeb';
+import { isExchangeSite } from '../region/region';
+import { useMarketAllowed } from '../region/useRegion';
 
 /** Real tile icons from the wallet's own bApps list. */
 const ico = (name: string) => WALLET_BAPPS.find((a) => a.name === name)?.icon as string | undefined;
@@ -100,21 +102,25 @@ export default function BappsDock({
 }) {
   // bWeb (Settings › bWeb): bApps you hid stay out of the dock; the one you have open always shows.
   const [bweb] = useBWeb();
+  // UK gate (region/region.ts): no marketplace or launchpad tile for a restricted visitor.
+  const market = useMarketAllowed();
   return (
     <div className="bx-dockwrap">
       <nav className="bx-dock" aria-label="bApps dock">
-        {BAPPS.filter((a) => a.id === current || !bweb.dockHidden.includes(a.id)).map((a) => (
-          <button
-            key={a.id}
-            className={`bx-item${a.soon ? ' soon' : ''}${current === a.id ? ' on' : ''}`}
-            onClick={() => onPick(a.id)}
-            aria-label={a.name}
-          >
-            <span className="bx-tip">{a.soon ? `${a.name} · soon` : a.name}</span>
-            <BappIcon app={a} size={56} />
-            <span className={`bx-dot${running.includes(a.id) ? ' run' : ''}`} />
-          </button>
-        ))}
+        {BAPPS.filter((a) => market || !a.url || !isExchangeSite(a.url))
+          .filter((a) => a.id === current || !bweb.dockHidden.includes(a.id))
+          .map((a) => (
+            <button
+              key={a.id}
+              className={`bx-item${a.soon ? ' soon' : ''}${current === a.id ? ' on' : ''}`}
+              onClick={() => onPick(a.id)}
+              aria-label={a.name}
+            >
+              <span className="bx-tip">{a.soon ? `${a.name} · soon` : a.name}</span>
+              <BappIcon app={a} size={56} />
+              <span className={`bx-dot${running.includes(a.id) ? ' run' : ''}`} />
+            </button>
+          ))}
       </nav>
     </div>
   );

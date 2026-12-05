@@ -97,6 +97,16 @@ describe('source registry', () => {
     expect(tc.more).toContain('open');
     expect(postActions({ source: 'treechat', threadId: null, txid: TX }).more).not.toContain('copyLink');
   });
+  test('a store build has no "Unlock paid content in Twetch" (Apple 3.1.1 / 3.1.3); bWalletX keeps it', () => {
+    for (const id of Object.keys(SOURCE_REGISTRY) as Source[])
+      for (const threadId of [null, THREAD]) {
+        const a = postActions({ source: id, threadId, txid: TX }, true);
+        expect([...a.row, ...a.more]).not.toContain('unlock');
+      }
+    const store = postActions({ source: 'twetch', threadId: null, txid: TX }, true);
+    expect(store.more).toEqual(['quote', 'copyLink', 'open', 'bookmark', 'report', 'mute']);
+    expect(postActions({ source: 'twetch', threadId: null, txid: TX }, false).more).toContain('unlock');
+  });
 });
 
 describe('source colours', () => {

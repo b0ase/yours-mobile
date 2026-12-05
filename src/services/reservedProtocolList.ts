@@ -47,6 +47,13 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [2, 'bwx partnership'],
   [2, 'bwx escrow'],
   [2, 'bwx commission terms'],
+  // Private token deal lock keys and the holder's seed-only beacon keys (src/mobile/deals/dealLock.ts). A site that
+  // could sign with them could co-sign a move of the user's deal-locked tokens.
+  [2, 'bwx deal'],
+  [2, 'bwx deal beacon'],
+  // bcorp@'s signature over a $SCAMMERS Royalty Token grant card (src/mobile/deals/royaltyGrant.ts): the lock keys a
+  // grant sends to. A site that could mint one could steer a grant into a lock it controls.
+  [2, 'bwx grant card'],
   [2, 'bshares director'],
   [2, 'bshares treasury'],
   [2, 'bshares partner'],
@@ -81,7 +88,14 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
  * and hashToDirectlySign is refused for the ones in NO_RAW_HASH.
  */
 export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
-  [2, 'bwallet sign in', 'Sign in with bWalletX (bwalletx-connect, bit-sign, bChatX)'],
+  // Sign-in protocols: createSignature only over the caller's own challenge, bound to its real origin
+  // (services/signInBinding.ts).
+  [2, 'bwallet sign in', 'Sign in with bWalletX (bwalletx-connect, bit-sign, bChatX): origin-bound (signInBinding.ts)'],
+  [
+    2,
+    'bwalletx id sign in',
+    'The b*X sign-on hub: pinned to id.bwalletx.com only (pinnedProtocols.ts, signInBinding.ts)',
+  ],
   // Level 0: apps may verify it; a site's level-0 signature asks every time, naming the site (sharedKeySigning.ts,
   // 30 Nov 2026). The Fwetch post proof is exactly that, so a site can sign one only on its own sheet.
   [0, 'fwetch identity', 'Fwetch feed signatures (one sheet per signature for apps)'],
@@ -92,6 +106,16 @@ export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
   [2, 'bdrivex records', 'bDriveX private file records: pinned to bdrivex.com only (pinnedProtocols.ts)'],
   [2, 'bcalx records', 'bCalX private calendar records: pinned to bcalx.com only (pinnedProtocols.ts)'],
   [2, 'bchatx chat key', 'bChatX DM key backup: pinned to the bChatX room hosts only (pinnedProtocols.ts)'],
+  [
+    2,
+    'bchatx room sig',
+    'bChatX encrypted-room message signature: pinned to the bChatX room hosts only (pinnedProtocols.ts)',
+  ],
+  [
+    2,
+    'bchatx room owner',
+    'bChatX encrypted-room owner actions (turn on, delete history): pinned to the bChatX room hosts only',
+  ],
   [2, 'scammers battle', 'Battle for BSV fight keys: pinned to scammerscartel.com only (pinnedProtocols.ts)'],
   [1, 'scam city dm', 'Scam City player messages: pinned to scammerscartel.com only (pinnedProtocols.ts)'],
   // Token receive keys for sites (services/siteTokens.ts, docs/SITE-TOKENS.md): getPublicKey only, answered with a

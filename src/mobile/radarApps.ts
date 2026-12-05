@@ -940,3 +940,11 @@ export const RADAR_APPS: RadarApp[] = [
   ...METANET_APPS,
   // Store build: no games, ours or anyone's (GAMES_ENABLED), so none of the 'games' tiles is in the list.
 ].filter((a) => GAMES_ENABLED || a.group !== 'games');
+
+/**
+ * UK gate (region/region.ts): Apps tiles that lead to buying or trading (Markets & collectibles, on-ramps and the
+ * 1Satchel marketplace). bWalletX hides them from a restricted visitor at render time; a store build has none.
+ */
+export const UK_GATED_RADAR_URLS: readonly string[] = RADAR_APPS.filter(
+  (a) => a.group === 'market' || a.group === 'buy' || a.name === '1Satchel',
+).map((a) => a.url);

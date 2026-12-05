@@ -12,6 +12,7 @@
  *  - A name received as a plain NFT (a gift): "Add to my Names" moves it into the Names basket (opnsAdopt.ts, no
  *    transaction), after which the identity-key and sell rows work as for a minted name.
  */
+import { NotInRegion } from '../region/RegionGate';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { listOpns, registerOpns } from '@1sat/actions';
@@ -46,6 +47,7 @@ import { setMyName } from './myName';
 import { paymailEnabled } from './paymail';
 import { getPersonalLink, onPersonalChange, personalKey } from './personalToken';
 import { handlePaymail, nameBavatarUri, nameChips, nameIntro, nameOrigin, tokenblasterLaunchUrl } from './nameCard';
+import { useMarketAllowed } from '../region/useRegion';
 
 // After adopting a name: no selling in a store build. Module level (not inside the try below), so Rollup folds the
 // literal flag and a store bundle drops the bWalletX words (round A8, S5).
@@ -120,6 +122,10 @@ export const OpnsNameActions = ({
   /** The host's Send for this NFT, when it has one. */
   onSend?: () => void;
 }) => {
+  const market = useMarketAllowed();
+  // UK gate (region/region.ts): no selling or token launch for a restricted visitor.
+  const marketOk = useMarketAllowed();
+  const sellOn = MARKET_ENABLED && marketOk;
   const navigate = useNavigate();
   const { theme } = useTheme();
   const { apiContext, chromeStorageService } = useServiceContext();
@@ -362,18 +368,22 @@ export const OpnsNameActions = ({
         )}
 
         {/* 5. Token (TokenBlaster; not in the store edition) */}
-        {MARKET_ENABLED && TOKENBLASTER_ENABLED && (
+        {MARKET_ENABLED && marketOk && TOKENBLASTER_ENABLED && (
           <Row
             icon={<Coins size={20} color={GOLD} />}
             title="Launch a token with this name"
             sub={
               ownLink
                 ? `$${ownLink.ticker} is already yours.`
-                : `Start a $${name.toUpperCase()} token on TokenBlaster, with the name filled in.`
+                : market
+                  ? `Start a $${name.toUpperCase()} token on TokenBlaster, with the name filled in.`
+                  : ''
             }
             action={
               ownLink ? (
                 <Done>Token launched</Done>
+              ) : !market ? (
+                <NotInRegion />
               ) : (
                 <a
                   href={tokenblasterLaunchUrl(name)}
@@ -401,8 +411,8 @@ export const OpnsNameActions = ({
         {owned ? (
           <Row
             icon={<ShoppingBag size={20} color={GOLD} />}
-            title={MARKET_ENABLED ? 'Sell it' : 'Give it away'}
-            sub={MARKET_ENABLED ? 'List it for sale in Wallet › Names.' : 'Give it to someone from Wallet › Names.'}
+            title={sellOn ? 'Sell it' : 'Give it away'}
+            sub={sellOn ? 'List it for sale in Wallet › Names.' : 'Give it to someone from Wallet › Names.'}
             action={
               <button className={`${BIG} bg-[var(--bw-surface)] text-white`} onClick={() => navigate('/m/my-names')}>
                 <ShoppingBag size={16} /> Open Names
@@ -413,7 +423,7 @@ export const OpnsNameActions = ({
           owned === null && (
             <Row
               icon={<ShoppingBag size={20} color={GOLD} />}
-              title={MARKET_ENABLED ? 'Sell it' : 'Give it away'}
+              title={sellOn ? 'Sell it' : 'Give it away'}
               coming={!canAdopt}
               sub={
                 MARKET_ENABLED

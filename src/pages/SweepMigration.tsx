@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { PrivateKey } from '@bsv/sdk';
 import { prepareSweepInputs, sweepBsv, sweepOrdinals, sweepBsv21 } from '@1sat/actions';
 import { cancelOwnedOrdLockListings } from '../utils/cancelOrdLockListings';
-import { scanAddress, type ScannedAssets } from '../sweep/scanner';
+import { bsv21SweepInputs, mergeTokenBalances, scanAddress, type ScannedAssets } from '../sweep/scanner';
+import { tokenFeeText } from '../mobile/sweep/plan';
 import { heldOrdinals, normOutpoint } from '../services/legacyOrd';
 import { fundingOwners, sweepKeyWifs } from '../sweep/sweepKeys';
 import type { IndexedOutput } from '@1sat/types';
@@ -194,6 +195,7 @@ export const SweepMigration = () => {
       merged.runJigs.push(...r.runJigs);
       merged.totalBsv += r.totalBsv;
     }
+    merged.bsv21Tokens = mergeTokenBalances(merged.bsv21Tokens);
 
     // Ordinals the wallet already holds (the sync watches the legacy ord address, services/legacyOrd.ts) are in
     // Wallet › NFTs already: not offered again, not counted as "still at your old address".
@@ -305,16 +307,16 @@ export const SweepMigration = () => {
     }
 
     for (const token of assets.bsv21Tokens) {
-      if (!selection.selectedBsv21TokenIds.has(token.tokenId)) continue;
+      // Only outputs whose amount was read; the rest are shown as "amount unknown" and never swept.
+      if (!selection.selectedBsv21TokenIds.has(token.tokenId) || !token.outputs.length) continue;
       const label = token.symbol || token.tokenId.slice(0, 8);
       setCurrentSweepOp(`Sweeping ${label}...`);
       try {
-        const inputs = await prepareSweepInputs(apiContext, toSweepInputs(token.outputs));
+        const prepared = await prepareSweepInputs(apiContext, toSweepInputs(token.outputs));
         const tokenKey = PrivateKey.fromWif(legacyKeys.ordWif);
-        const resp = await sweepBsv21.execute(apiContext, {
-          inputs: inputs.map((inp) => ({ ...inp, tokenId: token.tokenId, amount: token.totalAmount.toString() })),
-          keys: inputs.map(() => tokenKey),
-        });
+        // Each input carries its own amount; sweepBsv21 adds them up.
+        const inputs = bsv21SweepInputs(token, prepared);
+        const resp = await sweepBsv21.execute(apiContext, { inputs, keys: inputs.map(() => tokenKey) });
         results.push({ type: 'bsv21', label: `${label} (${token.totalAmount})`, txid: resp.txid, error: resp.error });
       } catch (err) {
         results.push({ type: 'bsv21', label, error: String(err) });
@@ -901,13 +903,13 @@ export const SweepMigration = () => {
                       <label
                         key={t.tokenId}
                         className="flex items-center gap-3 cursor-pointer rounded-xl px-3 py-2 transition-colors hover:bg-white/5"
-                        style={{ opacity: t.isActive ? 1 : 0.45 }}
+                        style={{ opacity: t.isActive && t.outputs.length ? 1 : 0.45 }}
                       >
                         <input
                           type="checkbox"
                           checked={selection.selectedBsv21TokenIds.has(t.tokenId)}
                           onChange={() => toggleBsv21(t.tokenId)}
-                          disabled={!t.isActive}
+                          disabled={!t.isActive || !t.outputs.length}
                           className="w-4 h-4 rounded flex-shrink-0"
                           style={{ accentColor: accent }}
                         />
@@ -927,6 +929,24 @@ export const SweepMigration = () => {
                         </span>
                       </label>
                     ))}
+                    {assets.bsv21Tokens
+                      .filter((t) => t.unknown.length)
+                      .map((t) => (
+                        <p
+                          key={`${t.tokenId}-unknown`}
+                          className="flex items-center gap-1.5 text-xs px-3 py-1"
+                          style={{ color: gray }}
+                        >
+                          <AlertTriangle size={12} style={{ color: errorColor }} />
+                          {t.symbol || t.tokenId.slice(0, 8)}: token found, amount unknown, not swept (
+                          {t.unknown.length})
+                        </p>
+                      ))}
+                    <Show when={selection.selectedBsv21TokenIds.size > 0}>
+                      <p className="text-xs leading-relaxed px-3 pt-2" style={{ color: gray }}>
+                        {tokenFeeText(selection.sweepBsv && assets.funding.length > 0)}
+                      </p>
+                    </Show>
                   </div>
                 </Show>
 

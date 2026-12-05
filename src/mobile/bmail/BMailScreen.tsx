@@ -18,6 +18,7 @@ import {
   ArchiveRestore,
   Ban,
   ChevronLeft,
+  Flag,
   Mail,
   MailOpen,
   Mailbox,
@@ -92,6 +93,8 @@ import { useBMail } from './useBMail';
 import { PULL_THRESHOLD, usePullToRefresh } from './usePullToRefresh';
 import { BMAIL_OFFLINE_ACTION, friendlyMailError } from './friendlyError';
 import { ErrorActions } from '../errors/ErrorActions';
+import { ReportSheet } from '../ugc/UgcSheets';
+import { bmailReport, type Report } from '../ugc/ugc';
 import { APP_NAME } from '../storeBuild';
 import { isNative } from '../native';
 import { saveBackupFile, saveRoute } from '../backup/backupFile';
@@ -118,8 +121,10 @@ const GOLD = 'var(--bw-accent-hi)';
 /** Pinned letters: orange-gold border + pin icon. */
 const PIN = '#F79009';
 const f = (u: string, i?: RequestInit) => fetch(u, i);
-// bMail › Agreements box (bWalletX only; the chunk is not built for the stores).
-const AgreementsBox = BUREAU_ENABLED ? lazy(() => import('../bureau/AgreementsBox')) : null;
+// bMail › Documents box (opens the bChatX vault in the wallet frame) and, for anyone who has some, the link to the
+// older in-wallet agreements. bWalletX only; the chunks are not built for the stores.
+const DocumentsBox = BUREAU_ENABLED ? lazy(() => import('./DocumentsBox')) : null;
+const OlderAgreementsLink = BUREAU_ENABLED ? lazy(() => import('../bureau/OlderAgreementsLink')) : null;
 
 type Tab = 'inbox' | 'requests' | 'sent' | 'archive' | 'quarantine' | 'bin';
 /** `body`: a compose link's pre-filled text (meeting.ts); the user still reviews and presses Send (owner, 26 Oct 2026). */
@@ -1040,6 +1045,8 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [settings, setSettings] = useState(false);
   const [meetingWanted, setMeetingWanted] = useState<string | null>(null);
+  // More › Report (Apple 1.2): the letter chosen, with the sender's paymail and identity key.
+  const [reportMail, setReportMail] = useState<{ title: string; report: Omit<Report, 'reason'> } | null>(null);
   // Examples are remembered per account (owner, 19 Oct): Delete all / Delete one persist; Settings brings them back.
   const { chromeStorageService } = useServiceContext();
   const acct = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
@@ -1230,6 +1237,18 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
       `${ids.length > 1 ? `Deleted ${ids.length}` : 'Deleted'}${keepsPostage(ids)}`,
       m.flag(ids, { deleted: true }),
     );
+  const openReport = (r: Received) =>
+    void fetchPeerBPhone(f, r.from)
+      .then(
+        (p) => p?.paymail ?? null,
+        () => null,
+      )
+      .then((paymail) =>
+        setReportMail({
+          title: `Report mail from ${nameOf(r.from)}`,
+          report: bmailReport({ id: r.id, from: r.from, paymail, opened: r.opened }),
+        }),
+      );
   const mailActions = (r: Received, inArchive: boolean) => {
     const left: SwipeAction[] = [
       { id: 'reply', label: 'Reply', icon: <Reply size={18} />, color: '#475467', onPress: () => replyTo(r) },
@@ -1304,6 +1323,13 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
         color: '#7A271A',
         removes: true,
         onPress: () => undoable(`Blocked ${nameOf(r.from)}`, m.block(r.from)),
+      },
+      {
+        id: 'report',
+        label: 'Report',
+        icon: <Flag size={14} />,
+        color: '#7A271A',
+        onPress: () => openReport(r),
       },
     ];
     return { left, right, more, fullLeft: inArchive ? 'unarchive' : 'archive', fullRight: 'read' };
@@ -1513,6 +1539,9 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
         </div>
       )}
       <UndoToastHost />
+      {reportMail && (
+        <ReportSheet title={reportMail.title} report={reportMail.report} onClose={() => setReportMail(null)} />
+      )}
       {/* Owner, 9 Oct: a gold floating New mail button above the dock (same compose as before); Bin is in the header. */}
       {!inFrameSub && !draft && (
         <button
@@ -1614,57 +1643,64 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
                 <span className="text-base font-bold text-white">Bin</span>
               </div>
             ) : (
-              <div
-                className={`grid ${AgreementsBox ? 'grid-cols-3 min-[480px]:grid-cols-6' : 'grid-cols-5'} gap-1.5`}
-                role="tablist"
-                aria-label="Mailboxes"
-              >
-                {/* Fixed boxes with icons; nothing scrolls sideways (owner, 14 Oct 2026: a left-right filter
-                    row "smacks of trying to squeeze everything in"). The count sits on the icon. Agreements
+              <>
+                <div
+                  className={`grid ${DocumentsBox ? 'grid-cols-3 min-[480px]:grid-cols-6' : 'grid-cols-5'} gap-1.5`}
+                  role="tablist"
+                  aria-label="Mailboxes"
+                >
+                  {/* Fixed boxes with icons; nothing scrolls sideways (owner, 14 Oct 2026: a left-right filter
+                    row "smacks of trying to squeeze everything in"). The count sits on the icon. Documents
                     (bWalletX) is the sixth: two rows of three on a phone. */}
-                {(
-                  [
-                    ['inbox', 'Inbox', TabInbox, m.unread],
-                    ['requests', 'Requests', TabRequests, m.boxes.requests.length],
-                    ['sent', 'Sent', TabSent, 0],
-                    ['archive', 'Archive', TabArchive, 0],
-                    ['quarantine', 'Quarantine', TabQuarantine, quarantineCount],
-                  ] as const
-                ).map(([id, label, Icon, n]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    role="tab"
-                    aria-selected={tab === id}
-                    aria-label={n ? `${label}, ${n}` : label}
-                    onClick={() => setTab(id)}
-                    className="relative h-[60px] flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold"
-                    style={
-                      tab === id
-                        ? { background: GOLD, color: '#1a1300' }
-                        : { border: '1px solid #2b2f36', color: '#fff' }
-                    }
-                  >
-                    <Icon size={18} aria-hidden="true" />
-                    <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap">{label}</span>
-                    {n > 0 && (
-                      <span
-                        className="absolute top-1 right-1 min-w-[16px] rounded-full px-1 text-[9px] font-bold leading-4 text-center"
-                        style={
-                          tab === id ? { background: '#1a1300', color: GOLD } : { background: GOLD, color: '#1a1300' }
-                        }
-                      >
-                        {n > 99 ? '99+' : n}
-                      </span>
-                    )}
-                  </button>
-                ))}
-                {AgreementsBox && (
+                  {(
+                    [
+                      ['inbox', 'Inbox', TabInbox, m.unread],
+                      ['requests', 'Requests', TabRequests, m.boxes.requests.length],
+                      ['sent', 'Sent', TabSent, 0],
+                      ['archive', 'Archive', TabArchive, 0],
+                      ['quarantine', 'Quarantine', TabQuarantine, quarantineCount],
+                    ] as const
+                  ).map(([id, label, Icon, n]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={tab === id}
+                      aria-label={n ? `${label}, ${n}` : label}
+                      onClick={() => setTab(id)}
+                      className="relative h-[60px] flex flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1.5 text-[10px] font-semibold"
+                      style={
+                        tab === id
+                          ? { background: GOLD, color: '#1a1300' }
+                          : { border: '1px solid #2b2f36', color: '#fff' }
+                      }
+                    >
+                      <Icon size={18} aria-hidden="true" />
+                      <span className="max-w-full overflow-hidden text-ellipsis whitespace-nowrap">{label}</span>
+                      {n > 0 && (
+                        <span
+                          className="absolute top-1 right-1 min-w-[16px] rounded-full px-1 text-[9px] font-bold leading-4 text-center"
+                          style={
+                            tab === id ? { background: '#1a1300', color: GOLD } : { background: GOLD, color: '#1a1300' }
+                          }
+                        >
+                          {n > 99 ? '99+' : n}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                  {DocumentsBox && (
+                    <Suspense fallback={null}>
+                      <DocumentsBox />
+                    </Suspense>
+                  )}
+                </div>
+                {OlderAgreementsLink && (
                   <Suspense fallback={null}>
-                    <AgreementsBox gold={GOLD} />
+                    <OlderAgreementsLink gold={GOLD} />
                   </Suspense>
                 )}
-              </div>
+              </>
             )}
             {(tab === 'inbox' || tab === 'requests') && (
               <>

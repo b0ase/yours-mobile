@@ -12,6 +12,8 @@ import { getAgentLog, markAgentAccount, setAgentStopped, setAllAgentsStopped } f
 import { appendAgentLog, MAX_SPENDS_PER_HOUR } from '../agents/agentAccounts';
 import { runAgentAction, type AgentTradeIo } from '../agents/agentTrade';
 import { checkedPurchaseContext } from '../p2p/checkedPurchase';
+import { __setRegionStatusForTests } from '../region/region';
+import { __setRegionStatusForTests } from '../region/region';
 import { serialSpend } from '../agents/spendQueue';
 import { AgentCallError, handleAgentCall, makeGrant, type AgentDeps, type AgentGrant } from './agentPairing';
 import { makeMintLimits } from './mintScope';
@@ -51,6 +53,9 @@ stubGlobals({
 // A private copy of sessions.ts (bun shares one module registry across test files).
 const sessions = (await import('./sessions?agentSpendRecheck' as string)) as typeof import('./sessions');
 afterAll(() => sessions.__resetPairingForTests());
+// These buys are a non-UK visitor's (region/region.ts): the UK gate itself is tested in region/region.test.ts.
+beforeEach(() => __setRegionStatusForTests('allowed'));
+afterAll(() => __setRegionStatusForTests('checking'));
 
 const ID = '1AgentRecheckAccount';
 const RATE = 50; // USD per BSV

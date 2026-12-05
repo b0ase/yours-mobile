@@ -23,6 +23,18 @@ export const agentModeFor = <M extends string>(mode: M, store = STORE_BUILD): M 
 /** Shown in Settings › b agent in place of the mode / daily-limit pickers. */
 export const STORE_AGENT_NOTE = 'Use your own AI provider key';
 
+/**
+ * Settings › Help & safety › "Report a security issue": a store build drops "rewards paid in BSV" ("rewards" is in
+ * STORE_BANNED_WORDS; App Review 3.1.1). bWalletX keeps its wording. Literal env check so Rollup folds it and the
+ * store bundle carries only the store text.
+ */
+export const SECURITY_ISSUE_DESC: string =
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+    ? 'b-Aware: responsible disclosure'
+    : 'b-Aware: responsible disclosure, rewards paid in BSV';
+
 /** Fee addresses that pay bCorp (Mint, Market, ticket resale): none in a store build. */
 export const bcorpFeeAddress = (address: string, store = STORE_BUILD): string => (store ? '' : address);
 
@@ -76,6 +88,17 @@ export const TOKENBLASTER_ENABLED: boolean = !(
  * sheet is a lazy chunk behind this literal env check and not in the store bundle. Same env as STORE_BUILD.
  */
 export const HOLDER_DROP_ENABLED: boolean = !(
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+);
+
+/**
+ * $SCAMMERS Royalty Token grants (/m/royalty-grants, `deals/RoyaltyGrantsPage.tsx`): bCorp's own tool, used only on
+ * bcorp@ and scammers@. bWalletX only: a lazy chunk behind this literal env check, so the store bundle has none of
+ * it. Same env as STORE_BUILD.
+ */
+export const ROYALTY_GRANTS_ENABLED: boolean = !(
   import.meta.env.VITE_STORE_BUILD === '1' ||
   import.meta.env.VITE_CHANNEL === 'ios-store' ||
   import.meta.env.VITE_CHANNEL === 'android-play'
@@ -323,6 +346,19 @@ export const FUNGIBLE_MINT_ENABLED: boolean = !(
   import.meta.env.VITE_CHANNEL === 'android-play'
 );
 export const fungibleMintEnabled = (store = STORE_BUILD) => !store;
+
+/**
+ * Publishing the token-id issuer proof (issuer/bindingPublish.ts): one extra small transaction after a mint, and the
+ * "Verify your token" row on earlier mints, plus the strict "Issued by" check. ON by default (RB, 4 Dec 2026: "switch it
+ * on"); a build can turn it off with VITE_ISSUER_BINDING=0. Never in a store build. Literal env check, as above.
+ */
+export const ISSUER_BINDING_ENABLED: boolean =
+  import.meta.env.VITE_ISSUER_BINDING !== '0' &&
+  !(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  );
 
 /** Wallet › Mint choices: media only in a store build (no tokens, no chatroom tickets; S8). */
 export type MintChoice = 'ticket' | 'token' | 'media';
@@ -720,12 +756,14 @@ export const BIZ_AGENT_ACCOUNT_ENABLED: boolean = !(
 );
 
 /**
- * bMail › Agreements (/m/bmail/agreements, was the Bureau at /m/bureau; code in src/mobile/bureau): agreements over
- * bMail (sign with the card signature + identity key, seal a hashes-only receipt on chain), the bMail Agreements box,
+ * bMail › Documents and Older agreements (4 Dec 2026; was Agreements at /m/bmail/agreements, the Bureau at /m/bureau;
+ * code in src/mobile/bureau and bmail/documents.ts). Documents opens the bChatX vault in the wallet frame; Older
+ * agreements (/m/bmail/older-agreements) is the wallet's own page: agreements over bMail (sign with the card signature
+ * + identity key, seal a hashes-only receipt on chain), the bMail Documents box and Older agreements link,
  * and the one-time "Import from bit-sign" view (Settings › Tools). bWalletX only (owner, 18 Oct 2026: the
  * desktop app's bureau); absent from a store build even as code. Literal env check so Vite inlines it and Rollup
- * drops the lazy AgreementsPage / AgreementsBox / BitSignImportPage chunks.
- * Store grep: `Review & sign|bwallet.bureau|Seal on chain|Import from bit-sign|bwallet agreement|Needs my signature`.
+ * drops the lazy AgreementsPage / DocumentsBox / OlderAgreementsLink / BitSignImportPage chunks.
+ * Store grep: `Review & sign|bwallet.bureau|Seal on chain|Import from bit-sign|bwallet agreement|Needs my signature|data-bw-older-agreements|data-bw-documents`.
  */
 /**
  * Company offers paid by signature (offer/, 24 Oct 2026): a director composes, the company account seals, the named

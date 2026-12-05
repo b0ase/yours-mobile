@@ -1,0 +1,369 @@
+// bShares Pay: quote → pay → claim (audit M5). The wallet, server and storage are all stubs: nothing broadcasts.
+import { describe, expect, test } from 'bun:test';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import type { OneSatContext } from '@1sat/actions';
+import { BsharesApi } from './api';
+import type { PlacementQuote } from './api';
+import { ChatApiError } from '../chat/api';
+import { DEAD_PAYMENT, payAndClaim, RETRYABLE_CLAIM, UNCLEAR_PAYMENT, type ClaimStore, type PayDeps } from './payClaim';
+import type { BsharesMe, Company, PlacementOffer } from './placement';
+
+const T = '5221' + '00'.repeat(10) + 'ae';
+const TX = 'ab'.repeat(32);
+const MEMO = '006a04deadbeef';
+const company = { name: 'Co', ticker: 'CO', treasury: { lockingScriptHex: T, m: 2, n: 3 } } as unknown as Company;
+let n = 0;
+const newOffer = () => ({ id: `o${++n}`, sats: 1000, shares: 10, status: 'accepted' }) as unknown as PlacementOffer;
+const quote = (p: Partial<PlacementQuote> = {}): PlacementQuote => ({
+  quote_id: 'q1',
+  expires_at: new Date(Date.now() + 600_000).toISOString(),
+  outputs: [{ lockingScript: T, satoshis: 1000 }],
+  memo: 'memo',
+  memo_script: MEMO,
+  ...p,
+});
+const refusal = (code: string) => new ChatApiError(`refused: ${code}`, 409, { code });
+
+function memStore(broken: () => boolean = () => false): ClaimStore & { map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => {
+      if (broken()) throw new Error('quota');
+      map.set(k, v);
+    },
+    removeItem: (k) => void map.delete(k),
+  };
+}
+
+function rig(
+  o: {
+    q?: Partial<PlacementQuote>;
+    claim?: (Error | null)[];
+    me?: Partial<PlacementOffer>;
+    /** What each broadcast answers (default sent); 'throw' = no answer (it may be out). */
+    send?: ('sent' | 'failed' | 'throw')[];
+    deps?: PayDeps;
+  } = {},
+) {
+  const offer = newOffer();
+  /** Payments BUILT (each one a new transaction). Sends of an already-built txid are in `sends`. */
+  const paid: { outputs: { lockingScript: string; satoshis: number }[]; options?: { noSend?: boolean } }[] = [];
+  const sends: string[] = [];
+  const aborted: string[] = [];
+  const claims: unknown[] = [];
+  const answers = [...(o.claim ?? [])];
+  const sendAnswers = [...(o.send ?? [])];
+  const ctx = {
+    wallet: {
+      getPublicKey: async () => ({ publicKey: '02' + '11'.repeat(32) }),
+      createAction: async (a: (typeof paid)[number] & { options?: { sendWith?: string[] } }) => {
+        if (a.options?.sendWith) {
+          const txid = a.options.sendWith[0];
+          sends.push(txid);
+          const ans = sendAnswers.shift() ?? 'sent';
+          if (ans === 'throw') throw new Error('network gone');
+          return { sendWithResults: [{ txid, status: ans === 'sent' ? 'unproven' : 'failed' }] };
+        }
+        paid.push(a);
+        return { txid: TX };
+      },
+      abortAction: async ({ reference }: { reference: string }) => {
+        aborted.push(reference);
+        return { aborted: true };
+      },
+    },
+  } as unknown as OneSatContext;
+  const api = {
+    quote: async () => quote(o.q),
+    claim: async (_id: string, c: unknown) => {
+      claims.push(c);
+      const a = answers.shift();
+      if (a) throw a;
+      return offer;
+    },
+    me: async () => ({ offers: [{ ...offer, ...o.me }] }) as unknown as BsharesMe,
+  };
+  const store = memStore();
+  const deps: PayDeps = o.deps ?? {
+    actionStatus: async () => {
+      throw new Error('no status in this test');
+    },
+    chain: async () => 'unclear',
+  };
+  const run = (s: ClaimStore = store, dd: PayDeps = deps) =>
+    payAndClaim({ ctx, api, company, offer, excessChoice: 'refund', store: s, deps: dd });
+  return { offer, paid, sends, aborted, claims, store, run, ctx, api };
+}
+
+describe('bShares quote → pay → claim', () => {
+  test('pays exactly the quoted treasury output plus the memo, then claims with quote and txid', async () => {
+    const r = rig();
+    await r.run();
+    expect(r.paid.length).toBe(1);
+    expect(r.paid[0].outputs.map((x) => [x.lockingScript, x.satoshis])).toEqual([
+      [T, 1000],
+      [MEMO, 0],
+    ]);
+    expect(r.claims).toEqual([{ quote_id: 'q1', txid: TX, excessChoice: 'refund' }]);
+    expect(r.store.map.size).toBe(0);
+  });
+
+  test.each([
+    ['expired', { expires_at: new Date(Date.now() - 1000).toISOString() }],
+    ['about to expire', { expires_at: new Date(Date.now() + 5000).toISOString() }],
+    ['no expiry', { expires_at: '' }],
+    ['no reference', { quote_id: '' }],
+    ['underpaid', { outputs: [{ lockingScript: T, satoshis: 999 }] }],
+    ['wrong payee', { outputs: [{ lockingScript: '76a9', satoshis: 1000 }] }],
+    ['empty memo', { memo_script: '006a' }],
+    ['no memo', { memo_script: '' }],
+  ])('a bad quote (%s) pays nothing', async (_name, q) => {
+    const r = rig({ q });
+    await expect(r.run()).rejects.toThrow();
+    expect(r.paid.length).toBe(0);
+    expect(r.claims.length).toBe(0);
+  });
+
+  test.each([...RETRYABLE_CLAIM])('retryable refusal %s re-claims the same payment', async (code) => {
+    const r = rig({ claim: [refusal(code)] });
+    await expect(r.run()).rejects.toThrow(code);
+    await r.run();
+    expect(r.paid.length).toBe(1);
+    expect(r.claims.length).toBe(2);
+    expect(r.claims[1]).toEqual(r.claims[0]);
+  });
+
+  test('no answer from the server keeps the claim', async () => {
+    const r = rig({ claim: [new Error('network')] });
+    await expect(r.run()).rejects.toThrow('network');
+    await r.run();
+    expect(r.paid.length).toBe(1);
+  });
+
+  test.each(['replayed', 'underpaid', 'quote_expired'])(
+    'a claim refused for good (%s) is not replayed, never pays again and shows the txid',
+    async (code) => {
+      const r = rig({ claim: [refusal(code)] });
+      await expect(r.run()).rejects.toThrow(TX);
+      await expect(r.run()).rejects.toThrow(TX);
+      expect(r.paid.length).toBe(1);
+      expect(r.claims.length).toBe(1);
+    },
+  );
+
+  test('refused because an earlier claim already landed: success, no refund message', async () => {
+    const r = rig({ claim: [refusal('replayed')], me: { status: 'paid', paymentTxid: TX } });
+    await r.run();
+    expect(r.store.map.size).toBe(0);
+  });
+
+  test("the register showing a different payment doesn't count", async () => {
+    const r = rig({ claim: [refusal('replayed')], me: { status: 'paid', paymentTxid: 'cd'.repeat(32) } });
+    await expect(r.run()).rejects.toThrow(TX);
+  });
+
+  test('a second tap while paying does not pay twice', async () => {
+    const r = rig();
+    const first = r.run();
+    await expect(r.run()).rejects.toThrow('already in progress');
+    await first;
+    expect(r.paid.length).toBe(1);
+  });
+
+  test('storage that cannot be written: nothing is paid', async () => {
+    const r = rig();
+    await expect(r.run(memStore(() => true))).rejects.toThrow('nothing was paid');
+    expect(r.paid.length).toBe(0);
+  });
+
+  test('storage that fails after the money went: the retry still re-claims, no second payment', async () => {
+    const r = rig({ claim: [refusal('not_seen')] });
+    const store = memStore(() => r.sends.length > 0);
+    await expect(r.run(store)).rejects.toThrow('not_seen');
+    await r.run(store);
+    expect(r.paid.length).toBe(1);
+    expect(r.claims.length).toBe(2);
+  });
+
+  test('storage that fails after the build but before the send: nothing is sent, the build is released', async () => {
+    const r = rig();
+    const store = memStore(() => r.paid.length > 0);
+    await expect(r.run(store)).rejects.toThrow("can't save a payment record");
+    expect(r.sends.length).toBe(0);
+    expect(r.aborted).toEqual([TX]);
+    expect(r.claims.length).toBe(0);
+  });
+
+  test.each(['bshares-claim:', 'bshares-claim-failed:'])('an unreadable %s record pays nothing', async (prefix) => {
+    const r = rig();
+    r.store.map.set(prefix + r.offer.id, '{broken');
+    await expect(r.run()).rejects.toThrow("can't be read");
+    expect(r.paid.length).toBe(0);
+  });
+
+  test('a wallet that refuses leaves no record, so the person can try again', async () => {
+    const r = rig();
+    const ctx = {
+      wallet: {
+        ...r.ctx.wallet,
+        getPublicKey: async () => ({ publicKey: '02' }),
+        createAction: async () => {
+          throw new Error('declined');
+        },
+      },
+    } as unknown as OneSatContext;
+    await expect(
+      payAndClaim({ ctx, api: r.api, company, offer: r.offer, excessChoice: 'refund', store: r.store }),
+    ).rejects.toThrow('declined');
+    expect(r.store.map.size).toBe(0);
+    await r.run();
+    expect(r.paid.length).toBe(1);
+  });
+});
+
+describe('the retired /paid route', () => {
+  test('the client posts quote and claim to their own routes', async () => {
+    const urls: string[] = [];
+    const api = new BsharesApi(
+      async (req) => {
+        urls.push(req.url);
+        return { status: 200, data: {} };
+      },
+      { token: 't' } as never,
+      undefined,
+      'https://x.test',
+    );
+    await api.quote('o 1', 'k');
+    await api.claim('o 1', { quote_id: 'q', txid: TX, excessChoice: 'refund' });
+    expect(urls).toEqual([
+      'https://x.test/api/bitsign/bshares/offers/o%201/quote',
+      'https://x.test/api/bitsign/bshares/offers/o%201/claim',
+    ]);
+    expect('paid' in api).toBe(false);
+  });
+
+  test('nothing in bShares source calls it', () => {
+    const root = join(import.meta.dir, '..', '..');
+    const hits = (readdirSync(root, { recursive: true }) as string[])
+      .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))
+      .filter((f) => /offers\/[^\n'"`]*\/paid\b|\bapi\.paid\(/.test(readFileSync(join(root, f), 'utf8')));
+    expect(hits).toEqual([]);
+  });
+});
+
+describe('bShares pay intent: a retry sends the SAME transaction, never a new one (CTO, 4 Dec 2026)', () => {
+  const intentOf = (r: ReturnType<typeof rig>) => r.store.map.get(`bshares-intent:${r.offer.id}`);
+
+  test('the payment is built noSend and the intent is saved before the broadcast', async () => {
+    const r = rig();
+    const order: string[] = [];
+    const set = r.store.setItem.bind(r.store);
+    r.store.setItem = (k, v) => {
+      if (k.startsWith('bshares-intent:')) order.push('intent');
+      set(k, v);
+    };
+    const send = (r.ctx.wallet as unknown as { createAction: (a: unknown) => Promise<unknown> }).createAction;
+    (
+      r.ctx.wallet as unknown as { createAction: (a: { options?: { sendWith?: string[] } }) => Promise<unknown> }
+    ).createAction = (a) => {
+      if (a.options?.sendWith) order.push('send');
+      return send(a);
+    };
+    await r.run();
+    expect(r.paid.length).toBe(1);
+    expect(r.paid[0].options?.noSend).toBe(true);
+    expect(order).toEqual(['intent', 'send']);
+  });
+
+  test('crash after broadcast, before the claim record: the retry claims with the same txid and pays nothing', async () => {
+    const r = rig();
+    // First run: built, intent saved, broadcast… then the app dies before the claim record (simulated below).
+    await r.run();
+    const intent = {
+      quote_id: 'q1',
+      txid: TX,
+      sats: 1000,
+      payee: T,
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    };
+    r.store.map.clear();
+    r.store.map.set(`bshares-intent:${r.offer.id}`, JSON.stringify(intent));
+    const builtBefore = r.paid.length;
+    const sendsBefore = r.sends.length;
+    await r.run(r.store, { actionStatus: async () => 'unproven', chain: async () => 'unclear' });
+    expect(r.paid.length).toBe(builtBefore);
+    expect(r.sends.length).toBe(sendsBefore);
+    expect(r.claims.at(-1)).toMatchObject({ quote_id: 'q1', txid: TX });
+    expect(intentOf(r)).toBeUndefined();
+  });
+
+  test('the wallet says nothing but the chain has it: claim, pay nothing', async () => {
+    const r = rig();
+    r.store.map.set(
+      `bshares-intent:${r.offer.id}`,
+      JSON.stringify({ quote_id: 'q1', txid: TX, sats: 1000, payee: T, expires_at: 'x' }),
+    );
+    await r.run(r.store, { actionStatus: async () => undefined, chain: async () => 'seen' });
+    expect(r.paid.length).toBe(0);
+    expect(r.sends.length).toBe(0);
+    expect(r.claims.length).toBe(1);
+  });
+
+  test('unknown (still held unsent): the SAME transaction is rebroadcast, nothing new is built', async () => {
+    const r = rig({ send: ['throw'] });
+    await expect(r.run()).rejects.toThrow(/network gone/);
+    expect(r.paid.length).toBe(1);
+    expect(intentOf(r)).toBeDefined();
+    await r.run(r.store, { actionStatus: async () => 'nosend', chain: async () => 'unclear' });
+    expect(r.paid.length).toBe(1);
+    expect(r.sends).toEqual([TX, TX]);
+    expect(r.claims.at(-1)).toMatchObject({ txid: TX });
+    expect(intentOf(r)).toBeUndefined();
+  });
+
+  test('dead (failed in the wallet, missing on chain): the user is told, then a new payment is allowed', async () => {
+    const r = rig({ send: ['failed'] });
+    await expect(r.run()).rejects.toThrow(/did not accept/);
+    const dead: PayDeps = { actionStatus: async () => 'failed', chain: async () => 'missing' };
+    await expect(r.run(r.store, dead)).rejects.toThrow(DEAD_PAYMENT);
+    expect(r.paid.length).toBe(1);
+    expect(intentOf(r)).toBeUndefined();
+    // Their next tap: a fresh quote and a new payment.
+    await r.run(r.store, dead);
+    expect(r.paid.length).toBe(2);
+    expect(r.claims.length).toBe(1);
+  });
+
+  test('unclear (wallet failed, chain unsure): stop, build nothing, keep the intent', async () => {
+    const r = rig();
+    r.store.map.set(
+      `bshares-intent:${r.offer.id}`,
+      JSON.stringify({ quote_id: 'q1', txid: TX, sats: 1000, payee: T, expires_at: 'x' }),
+    );
+    await expect(r.run(r.store, { actionStatus: async () => 'failed', chain: async () => 'unclear' })).rejects.toThrow(
+      UNCLEAR_PAYMENT,
+    );
+    expect(r.paid.length).toBe(0);
+    expect(r.sends.length).toBe(0);
+    expect(intentOf(r)).toBeDefined();
+  });
+
+  test('a successful claim clears the intent (and the claim record)', async () => {
+    const r = rig();
+    await r.run();
+    expect(intentOf(r)).toBeUndefined();
+    expect(r.store.map.get(`bshares-claim:${r.offer.id}`)).toBeUndefined();
+  });
+
+  test('if the intent cannot be saved, the build is released and nothing is sent', async () => {
+    const r = rig();
+    let writes = 0;
+    const s = memStore(() => ++writes > 1); // the probe write passes, the intent write fails
+    await expect(r.run(s)).rejects.toThrow(/can't save a payment record/);
+    expect(r.sends.length).toBe(0);
+    expect(r.aborted).toEqual([TX]);
+  });
+});

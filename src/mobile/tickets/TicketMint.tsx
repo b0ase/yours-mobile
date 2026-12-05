@@ -1,3 +1,4 @@
+import { BINDING_FEE_LABEL } from '../issuer/bindingFee';
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import { SendConfirmation } from '../../components/SendConfirmation';
@@ -388,7 +389,8 @@ export const TicketMint = ({
       <p className="text-xs" style={{ color: '#bbb' }}>
         Estimated network fee: {money(cost.networkSats, exchangeRate)}
         {cost.txCount > 1 ? ' (2 transactions: icon + ticket)' : ''}
-        {cost.feeSats > 0 && <> · bWallet mint fee (1%): {money(cost.feeSats, exchangeRate)}</>} · Total ≈{' '}
+        {cost.feeSats > 0 && <> · bWallet mint fee (1%): {money(cost.feeSats, exchangeRate)}</>}
+        {cost.bindingSats ? ` · ${BINDING_FEE_LABEL}: ${money(cost.bindingSats, exchangeRate)}` : ''} · Total ≈{' '}
         {moneyWithSats(cost.totalSats, exchangeRate)}. Its room and Market listing can be set up later (Settings › My
         tokens).
       </p>
@@ -425,6 +427,9 @@ export const TicketMint = ({
           { address: 'Network fee', amount: `${money(cost.networkSats, exchangeRate)}`, sats: cost.networkSats },
           ...(cost.feeSats > 0
             ? [{ address: 'Mint fee (1%)', amount: `${money(cost.feeSats, exchangeRate)}`, sats: cost.feeSats }]
+            : []),
+          ...(cost.bindingSats
+            ? [{ address: BINDING_FEE_LABEL, amount: money(cost.bindingSats, exchangeRate), sats: cost.bindingSats }]
             : []),
         ]}
         total={moneyWithSats(cost.totalSats, exchangeRate)}

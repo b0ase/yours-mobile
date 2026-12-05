@@ -13,13 +13,14 @@ import { getBappFrameState, openBapp } from '../bappFrame/bappFrame';
 import { usePendingIndexing } from '../tokens/pendingIndexing';
 import { TWETCH_POST_ENABLED, indexingEnabled } from '../storeBuild';
 import { TAB_TAP } from '../tabs/tabs';
+import { useMarketAllowed } from '../region/useRegion';
 import { onTabRetap } from '../tabs/tabRetap';
 import { badgeText, walletBadgeLabel } from '../tabs/tabBadges';
 import { useTabBadges } from '../tabs/useTabBadges';
 import { setWalletKind } from '../wallet/walletKind';
 import { AddToDockSheet } from './AddToDockSheet';
 import { Dock } from './Dock';
-import { addToDock, dockKey, type DockItem } from './dockModel';
+import { addToDock, dockKey, savedDockFrom, shownDockFor, type DockItem } from './dockModel';
 import { useDock } from './dockStore';
 import { APPS_PAGED, usePhoneLayout } from './flag';
 import { PHONE_ADD_TO_DOCK, PHONE_APPS_TOP, PHONE_GO, PHONE_TOAST } from './events';
@@ -114,6 +115,10 @@ const Shell = () => {
   const { apiContext, chromeStorageService } = useServiceContext();
   const { pairLink, clearPairLink } = useAppServices();
   const [dock, setDock] = useDock();
+  // UK gate (region/region.ts), fail closed while the lookup runs: a restricted visitor sees Apps in Exchange's slot.
+  // The gate swaps the slot, it never drops it: the dock is always four tiles around the b (dockModel.ts).
+  const marketOk = useMarketAllowed();
+  const shownDock = useMemo(() => shownDockFor(dock, marketOk), [dock, marketOk]);
   const [sendReceive, setSendReceive] = useState(false);
   const [adding, setAdding] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -177,7 +182,11 @@ const Shell = () => {
     }
     if (coldStartRedirect(current?.id ?? null) === 'home') goHome();
     // Prefetch Wallet, Feed and Chat once the start has settled (idle): mounted hidden, so they open with their data.
-    const warm = () => prewarmPages(['wallet', 'feed', 'chat']);
+    const warm = () => {
+      prewarmPages(['wallet', 'feed', 'chat']);
+      // Issuer bindings whose registration failed last time (issuer/issuerRegister.ts): retried once per app open.
+      void import('../issuer/issuerRegister').then((m) => m.flushIssuerRegistrations()).catch(() => undefined);
+    };
     const t = window.setTimeout(() => {
       const ric = (window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number })
         .requestIdleCallback;
@@ -543,7 +552,7 @@ const Shell = () => {
     <>
       {visible && (
         <Dock
-          items={dock}
+          items={shownDock}
           labels={LABELS}
           activeKey={current ? dockKey({ kind: 'screen', id: current.id }) : null}
           badges={badges}
@@ -565,7 +574,7 @@ const Shell = () => {
               if (i.kind === 'app' && !next.some((n) => n.kind === 'app' && n.url === i.url))
                 placed = placeFirstFree(placed, i.url);
             if (placed !== getAppScreens()) setAppScreens(placed);
-            setDock(next);
+            setDock(savedDockFrom(next, dock, marketOk));
           }}
           onAdd={() => setAdding(true)}
           pageKey={pathname}

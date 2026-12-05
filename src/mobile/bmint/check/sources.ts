@@ -1,4 +1,6 @@
-import { Beef, Utils } from '@bsv/sdk';
+import { Beef, Utils, type Script, type Transaction } from '@bsv/sdk';
+import { findBindings } from '../../issuer/bindingLookup';
+import { verifyBoundIssue } from '../../issuer/tokenBinding';
 import type { Fetch } from '../../names/names';
 import { checkBeef } from './guard';
 import {
@@ -16,6 +18,8 @@ import {
  *   BEEF (tx + BUMP)  WhatsOnChain  /tx/<txid>/beef
  *   headers by height WhatsOnChain  /block/height/<h>   (fields; we rebuild and re-hash the 80 bytes)
  *                     Bitails       /block/height/<h>   (raw 80-byte header)
+ *
+ *   issuer's binding  bit-sign's registry points at its tx; WhatsOnChain serves it (issuer/bindingLookup.ts)
  *
  * A source being down gives UNREACHABLE, never VERIFIED. A source lying gives REFUSED: the tx bytes
  * must hash to the txid, the path must reach the header's root, and the header's work is checked here.
@@ -84,6 +88,16 @@ function bumpHeight(beef: number[], txid: string): number | null {
   }
 }
 
+/** The mint tx in the BEEF, after the bounded walk; null if it cannot be read. */
+function beefTx(beef: number[], txid: string): Transaction | null {
+  try {
+    checkBeef(beef);
+    return Beef.fromBinaryStrict(beef).findTxid(txid)?.tx ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /** Fetch everything, then let verify.ts decide. File hashing happens before this, on the device. */
 export async function checkMint(
   input: string,
@@ -123,8 +137,15 @@ export async function checkMint(
     );
     for (const g of got) if (g.status === 'fulfilled') headers.push(g.value);
   }
+  const found = await findBindings(f, outpoint);
+  // A failed lookup only matters if what did arrive does not already bind this mint.
+  let bindings: Script[] | null = found.scripts;
+  if (!found.complete) {
+    const tx = beefTx(beef, txid);
+    if (!tx || !verifyBoundIssue(tx, outpoint, found.scripts).ok) bindings = null;
+  }
   return verifyMintEvidence(
-    { outpoint, beef, headers, fileSha256: opts.fileSha256 },
+    { outpoint, beef, headers, fileSha256: opts.fileSha256, bindings },
     { minHeaderSources: opts.minHeaderSources },
   );
 }

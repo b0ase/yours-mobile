@@ -6,7 +6,13 @@ import { prepareSweepInputs, sweepBsv, sweepBsv21, sweepOrdinals } from '@1sat/a
 import type { IndexedOutput } from '@1sat/types';
 import { useBackClose } from '../backStack';
 import { useServiceContext } from '../../hooks/useServiceContext';
-import { scanAddress, type ScannedAssets, type TokenBalance } from '../../sweep/scanner';
+import {
+  bsv21SweepInputs,
+  mergeTokenBalances,
+  scanAddress,
+  type ScannedAssets,
+  type TokenBalance,
+} from '../../sweep/scanner';
 import { moneyNow } from '../money/money';
 import { cachedExchangeRate } from '../../utils/wallet';
 import { latestUsdPerGbp } from '../../utils/displayCurrency';
@@ -39,6 +45,7 @@ import {
   defaultSelection,
   selectedWork,
   sweepButtonLabel,
+  tokenFeeNote,
   visibleResults,
   type OrdinalKind,
   type Plan,
@@ -147,21 +154,6 @@ const emptyAssets = (): ScannedAssets => ({
   runJigs: [],
   totalBsv: 0,
 });
-
-/** Join per-address token balances by token id. */
-const mergeTokens = (all: TokenBalance[]): TokenBalance[] => {
-  const by = new Map<string, TokenBalance>();
-  for (const t of all) {
-    const prev = by.get(t.tokenId);
-    by.set(
-      t.tokenId,
-      prev
-        ? { ...prev, totalAmount: prev.totalAmount + t.totalAmount, outputs: [...prev.outputs, ...t.outputs] }
-        : { ...t, outputs: [...t.outputs] },
-    );
-  }
-  return [...by.values()];
-};
 
 /**
  * Newer Yours (5.x, BRC-100) and bWalletX keep change and incoming payments (paymail, BRC-29) at keys
@@ -368,7 +360,7 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
       for (const { r, wif } of scanned) {
         const own = (o: IndexedOutput) => keyFor.set(o.outpoint, wif);
         [...r.funding, ...r.ordinals, ...r.opnsNames, ...r.bsv20Tokens, ...r.locked, ...r.runJigs].forEach(own);
-        r.bsv21Tokens.forEach((t) => t.outputs.forEach(own));
+        r.bsv21Tokens.forEach((t) => [...t.outputs, ...t.unknown].forEach(own));
         assets.funding.push(...r.funding);
         assets.ordinals.push(...r.ordinals);
         assets.opnsNames.push(...r.opnsNames);
@@ -378,7 +370,7 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
         assets.totalBsv += r.totalBsv;
         tokens.push(...r.bsv21Tokens);
       }
-      assets.bsv21Tokens = mergeTokens(tokens);
+      assets.bsv21Tokens = mergeTokenBalances(tokens);
 
       // 5. Every 1-sat "ordinal": look up its origin. Token-like or unknown origins are never swept as NFTs.
       const kinds = new Map<string, OrdinalKind>();
@@ -491,10 +483,10 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
       try {
         const inputs = await prepareSweepInputs(ctx, toInputs(t.outputs));
         setProgress(`Sending… ${label}`);
-        const r = await sweepBsv21.execute(ctx, {
-          inputs: inputs.map((i) => ({ ...i, tokenId: t.tokenId, amount: t.totalAmount.toString() })),
-          keys: keysFor(inputs),
-        });
+        // Each input carries its own amount: sweepBsv21 adds them up (passing the total on every input
+        // would claim N times the tokens and burn them).
+        const tokenInputs = bsv21SweepInputs(t, inputs);
+        const r = await sweepBsv21.execute(ctx, { inputs: tokenInputs, keys: keysFor(tokenInputs) });
         out.push({
           label: `${label} (${tokenAmount(t.totalAmount, t.decimals)})`,
           txid: r.txid,
@@ -718,6 +710,22 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
                 </p>
               </div>
             )}
+            {!!plan?.unknownAmountTokens.length && (
+              <div className="rounded-2xl p-4 flex flex-col gap-1" style={{ background: PANEL }}>
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <AlertTriangle size={14} color={GOLD} /> Token found, amount unknown — not swept
+                </p>
+                {plan.unknownAmountTokens.map((t) => (
+                  <p key={t.tokenId} className="text-[11px] break-all" style={{ color: MUTED }}>
+                    {t.symbol || t.tokenId.slice(0, 8)}: {t.outputs.length} output{t.outputs.length === 1 ? '' : 's'}
+                  </p>
+                ))}
+                <p className="text-[11px]" style={{ color: MUTED }}>
+                  The indexer didn’t tell us how many tokens these hold. Moving them with a wrong amount would destroy
+                  them, so they stay where they are. Scan again later.
+                </p>
+              </div>
+            )}
             {!!found.sfp.length && (
               <div className="rounded-2xl p-4 flex flex-col gap-1" style={{ background: PANEL }}>
                 <p className="text-xs font-semibold text-white">Money Button tokens (kept, not swept)</p>
@@ -739,6 +747,11 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
                 </p>
               ))}
             </div>
+            {!nothing && plan && tokenFeeNote(plan, selected) && (
+              <p className="text-[11px]" style={{ color: MUTED }}>
+                {tokenFeeNote(plan, selected)}
+              </p>
+            )}
             {nothing ? (
               <p className="text-sm text-white">This wallet was used, but there is nothing left in it to sweep.</p>
             ) : (

@@ -49,11 +49,15 @@ import { cleanNote, noteOutput, withExtraOutput } from '../mobile/airdrops/note'
 import { celebrateSend } from './sent/sent';
 import { P2PKH } from '@bsv/sdk';
 import { maxOverlayFee, withTokenSendGuard, type OverlayFee } from '../mobile/wallet/send/tokenFee';
-import { HOLDER_DROP_ENABLED, MARKET_ENABLED } from '../mobile/storeBuild';
+import { HOLDER_DROP_ENABLED, ISSUER_BINDING_ENABLED, MARKET_ENABLED } from '../mobile/storeBuild';
 import { tokenIconUrl } from '../mobile/tokens/officialTokens';
+import { useTokenIcon } from '../mobile/tokens/tokenIcon';
+import { useChartsAllowed, useMarketAllowed } from '../mobile/region/useRegion';
 
 // Issuer tools › Airdrop to holders: bWalletX only, a lazy chunk the store build drops (storeBuild.ts).
 const HolderDropSheet = HOLDER_DROP_ENABLED ? lazy(() => import('../mobile/holderDrop/HolderDropSheet')) : null;
+// "Verify your token" for a token this wallet minted earlier: off unless the build turns the issuer proof on.
+const VerifyTokenRow = ISSUER_BINDING_ENABLED ? lazy(() => import('../mobile/issuer/VerifyTokenRow')) : null;
 
 export interface Token {
   isConfirmed: boolean;
@@ -133,11 +137,18 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
   const sentAtomicRef = useRef<bigint>(0n);
   const [copied, setCopied] = useState(false);
   const [selling, setSelling] = useState(false);
+  // UK gate (mobile/region/region.ts): a restricted visitor sees the balance only, no price chart, Buy or Sell.
+  const marketOk = useMarketAllowed();
+  const chartsOk = useChartsAllowed();
   const [dropping, setDropping] = useState(false);
   // Recipient fields stay hidden until the owner taps Send (owner, 5 Oct 2026).
   const [composing, setComposing] = useState(!!prefill);
   // Airdrop note (src/mobile/airdrops/note.ts): optional, written on chain in the same tx.
   const [note, setNote] = useState('');
+
+  // The on-chain icon, then what this wallet shows (issuer-signed update, profile picture) instead.
+  const onchainIcon = tokenIconUrl(token.info.id, getTokenName(token.info), token.info.icon);
+  const shownIcon = useTokenIcon(token.info.id, getTokenName(token.info), onchainIcon, { lookup: true }).url;
 
   const maxAmount = token.isConfirmed ? token.info.all.confirmed : token.info.all.pending;
   const maxDisplay = showAmount(maxAmount, token.info.dec);
@@ -256,7 +267,6 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
 
     const tokenName = getTokenName(token.info);
 
-    const shownIcon = tokenIconUrl(token.info.id, tokenName, token.info.icon);
     // Consolidate duplicate addresses by summing amounts
     const tokenConsolidated = new Map<string, bigint>();
     const tokenOrder: string[] = [];
@@ -600,7 +610,6 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
   const row = theme.color.global.row;
   const accent = theme.color.component.primaryButtonLeftGradient;
   const tokenName = getTokenName(token.info);
-  const shownIcon = tokenIconUrl(token.info.id, tokenName, token.info.icon);
 
   const anyRecipientEmpty = recipients.some((r) => !r.address || !r.amountInput);
   // Group send: the running total across every recipient; Send stays off while it exceeds the balance.
@@ -679,7 +688,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
           <TokenIconHeader
             tokenId={token.info.id}
             ticker={tokenName}
-            onchain={shownIcon}
+            onchain={onchainIcon}
           />
           {/* Balance chip — matches the BSV / MNEE send views */}
           <div className="flex flex-col items-center w-full mb-5 gap-1.5">
@@ -754,7 +763,9 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
 
           {/* Market chart */}
           {/* bWalletX only; the comment above is vite.config.mobile.ts's anchor for TokenLinks, which both editions keep. */}
-          {MARKET_ENABLED && TokenPriceChart && (
+          {chartsOk && (
+            <>
+              {MARKET_ENABLED && TokenPriceChart && (
             <Show when={!!token.info.id}>
               <div className="mx-4 mb-5 rounded-2xl p-4" style={{ background: row }}>
                 <Suspense fallback={<div style={{ height: 140 }} />}>
@@ -763,11 +774,19 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
               </div>
             </Show>
           )}
+            </>
+          )}
 
           {/* Pay to index (any holder), only when the 1Sat overlay says it's needed */}
           <Show when={!!token.info.id}>
             <TokenIndexButton tokenId={token.info.id!} ticker={tokenName} />
           </Show>
+
+          {ISSUER_BINDING_ENABLED && VerifyTokenRow && !!token.info.id && (
+            <Suspense fallback={null}>
+              <VerifyTokenRow tokenId={token.info.id} />
+            </Suspense>
+          )}
 
           {HOLDER_DROP_ENABLED && HolderDropSheet && !!token.info.id && (
             <div className="mx-4 mb-4 flex items-center justify-between gap-2 rounded-2xl px-4 py-3" style={{ background: row }}>
@@ -970,7 +989,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
 
             {/* Action buttons */}
             <div className="flex gap-2 px-4 mt-3 mb-4">
-              {SELL_ENABLED && maxAmount > 0n && (
+              {SELL_ENABLED && marketOk && maxAmount > 0n && (
                 <motion.button
                   whileHover={{ scale: 1.02 }}
                   whileTap={{ scale: 0.98 }}
@@ -1038,7 +1057,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
           />
         </Suspense>
       )}
-      {SELL_ENABLED && selling && token && (
+      {SELL_ENABLED && marketOk && selling && token && (
         <SellSheet
           target={{ tokenId: token.info.id, symbol: getTokenName(token.info), dec: token.info.dec, heldRaw: maxAmount }}
           onClose={() => setSelling(false)}
