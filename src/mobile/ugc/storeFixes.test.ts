@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'fs';
 import { PrivateKey, ProtoWallet, Utils } from '@bsv/sdk';
 import {
   REPORT_URL,
@@ -6,6 +7,8 @@ import {
   acceptTerms,
   blockLocal,
   blockedHandles,
+  bmailReport,
+  callerReport,
   isBlocked,
   mergeBlocks,
   reportBody,
@@ -97,6 +100,68 @@ describe('reports reach the server', () => {
     const b = reportBody({ kind: 'user', target: 'x'.repeat(900), reason: 'spam', content: 'y'.repeat(9000) });
     expect(b.target.length).toBe(512);
     expect(b.content?.length).toBe(8000);
+  });
+});
+
+describe('Report in bMail and Calls (Apple 1.2)', () => {
+  const KEY = '02' + 'ab'.repeat(32);
+  const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
+  const posted = async (r: Parameters<typeof sendReport>[1]) => {
+    const seen: Parameters<Http>[0][] = [];
+    const http: Http = async (req) => (seen.push(req), { status: 200, data: { id: 'x' } });
+    await sendReport(http, r);
+    expect(seen.length).toBe(1);
+    expect(seen[0].url).toBe(REPORT_URL);
+    return seen[0].body as Record<string, unknown>;
+  };
+  test('bMail: the chosen letter, its text, and the sender’s paymail and identity key reach the server', async () => {
+    const body = await posted({
+      ...bmailReport({
+        id: 'm1',
+        from: KEY,
+        paymail: 'bob@bwalletx.com',
+        opened: { subject: 'Hello', body: 'Send me your seed words' },
+      }),
+      reason: 'scam',
+    });
+    expect(body).toMatchObject({
+      kind: 'dm_message',
+      target: 'bmail:m1',
+      reason: 'scam',
+      content: 'Hello\n\nSend me your seed words',
+      source: 'bwallet',
+    });
+    expect(body.details).toContain('bob@bwalletx.com');
+    expect(body.details).toContain(KEY);
+  });
+  test('bMail: an unopened letter still reports the sender; no paymail is said plainly', () => {
+    const r = bmailReport({ id: 'm2', from: KEY, paymail: null });
+    expect(r.content).toBeUndefined();
+    expect(r.details).toBe(`bMail from no paymail found; identity key ${KEY}; not opened`);
+  });
+  test('bMail: Report sits in a letter’s more menu beside Spam and Block, through ReportSheet', () => {
+    const s = src('../bmail/BMailScreen.tsx');
+    const more = s.slice(s.indexOf('const more: SwipeAction[] = ['), s.indexOf('return { left, right, more'));
+    for (const id of ["id: 'spam'", "id: 'block'", "id: 'report'"]) expect(more).toContain(id);
+    expect(more).toContain("label: 'Report'");
+    expect(s).toContain("id: 'quarantine'");
+    expect(s).toMatch(/bmailReport\(\{ id: r\.id, from: r\.from, paymail, opened: r\.opened \}\)/);
+    expect(s).toMatch(/<ReportSheet title=\{reportMail\.title\} report=\{reportMail\.report\}/);
+  });
+  test('Calls: Report caller sends the caller’s identity key', async () => {
+    const body = await posted({
+      ...callerReport({ id: 'c9', peer_key: KEY, peer_label: '$alice' }),
+      reason: 'harassment',
+    });
+    expect(body).toMatchObject({ kind: 'user', target: `key:${KEY}`, reason: 'harassment', source: 'bwallet' });
+    expect(body.details).toBe(`bPhone call c9; caller $alice; identity key ${KEY}`);
+  });
+  test('Calls: an incoming call row has Report caller beside Block caller, through ReportSheet', () => {
+    const s = src('../calls/CallsList.tsx');
+    expect(s).toContain('aria-label="Block caller"');
+    expect(s).toContain('aria-label="Report caller"');
+    expect(s).toContain("onReport={c.direction === 'incoming' ? () => setReporting({ c, name: nameOf(c) }) : null}");
+    expect(s).toContain('report={callerReport(reporting.c)}');
   });
 });
 

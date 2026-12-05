@@ -16,6 +16,7 @@ import {
   mintChoicesFor,
   ownerAppsFor,
   paidFeaturesEnabled,
+  storeBannedWord,
   tokenRoomsEnabled,
   walletKindsFor,
 } from './storeBuild';
@@ -273,7 +274,7 @@ describe('pots and subscriptions: pots + person standing orders everywhere, serv
 describe('store edition text', () => {
   const read = (env: Record<string, string>) => {
     const code =
-      "const m = await import('./src/mobile/storeBuild.ts'); console.log(JSON.stringify({ banner: m.handleCardText(false), named: m.handleCardText(true), tokens: m.MY_TOKENS_DESC, note: m.MY_TOKENS_NOTE, agent: m.B_AGENT_DESC, subs: m.SUBSCRIPTIONS_DESC, pots: m.POTS_INTRO, pot: m.POT_NAME_PLACEHOLDER, name: m.APP_NAME }));";
+      "const m = await import('./src/mobile/storeBuild.ts'); console.log(JSON.stringify({ banner: m.handleCardText(false), named: m.handleCardText(true), tokens: m.MY_TOKENS_DESC, note: m.MY_TOKENS_NOTE, agent: m.B_AGENT_DESC, subs: m.SUBSCRIPTIONS_DESC, pots: m.POTS_INTRO, pot: m.POT_NAME_PLACEHOLDER, name: m.APP_NAME, security: m.SECURITY_ISSUE_DESC }));";
     const r = Bun.spawnSync(['bun', '-e', code], {
       env: { ...process.env, VITE_STORE_BUILD: '', VITE_CHANNEL: '', ...env },
     });
@@ -290,6 +291,9 @@ describe('store edition text', () => {
     expect(t.subs).toBe('Regular payments to people, from pots you fill');
     expect(t.pots).not.toMatch(/subscri/i);
     expect(t.pot).not.toMatch(/bChat/);
+    // Settings › Help & safety: no "rewards" (STORE_BANNED_WORDS), still names b-Aware.
+    expect(t.security).toBe('b-Aware: responsible disclosure');
+    expect(storeBannedWord(t.security)).toBeNull();
     expect(Object.values(t).join(' ')).not.toMatch(/chat room|bWalletX|paid for|\$1|Buy BSV|trad/i);
   });
   test('ios-store channel gets the same text', () => {
@@ -301,6 +305,12 @@ describe('store edition text', () => {
     expect(t.banner).toBe('A free handle people can pay, plus your own chat room.');
     expect(t.agent).toBe('b, or use your own AI key');
     expect(t.tokens).toContain('their rooms');
+    expect(t.security).toBe('b-Aware: responsible disclosure, rewards paid in BSV');
+  });
+  test('Settings › Help & safety reads its b-Aware line from SECURITY_ISSUE_DESC', () => {
+    const s = readFileSync(new URL('./settings/FeedSettings.tsx', import.meta.url), 'utf8');
+    expect(s).toContain('description={SECURITY_ISSUE_DESC}');
+    expect(s).not.toContain('rewards paid in BSV');
   });
 });
 
