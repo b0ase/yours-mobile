@@ -212,7 +212,7 @@ export const runAgentAction = async (
   if (!MARKET_ENABLED && a.kind !== 'send') return { ok: false, text: 'This edition can only send BSV.' };
   // UK gate (region/region.ts): no buying for a restricted visitor (fail closed); sending works as usual.
   if (!marketAllowed() && a.kind !== 'send')
-    return { ok: false, text: 'Buying tokens: Not available in the UK. Sending BSV works as usual.' };
+    return { ok: false, text: 'Not available in the UK. Sending BSV works as usual.' };
   const io: AgentTradeIo = { ...realIo, ...hooks.io };
 
   /**
