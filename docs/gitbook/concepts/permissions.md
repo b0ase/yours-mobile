@@ -85,6 +85,67 @@ Older 1sat-actions helpers may still report `error: 'user-rejected'`.
 Always design your UI to recover gracefully. Users sometimes click reject by mistake, or want to inspect the prompt and try again.
 {% endhint %}
 
+## Read-only summaries: balance and collectibles
+
+Two calls let a site show what the person holds without listing coins or seeing an address. Both are opt-in per site:
+the first call opens one line on the wallet's connect sheet, the line starts **unticked**, and a site that never makes
+the call never gets the line. The person ticks it and presses Allow; leaving it unticked is a Not now. Each call has
+its own line and its own grant, so allowing one never allows the other.
+
+```ts
+const balance = await window.CWI.getBalanceSummary();
+// → { sats: number, tokens: [{ id: string, sym: string, dec: number, amountRaw: string }] }
+
+const collectibles = await window.CWI.getCollectiblesSummary();
+// → {
+//     items: [{
+//       origin: string,                       // '<txid>_<vout>', the inscription's first outpoint (its permanent id)
+//       name: string | null,                  // the name the wallet already knows, else null
+//       image: string,                        // 'https://ordfs.network/<origin>'
+//       collection: { origin: string, name: string | null } | null,
+//     }],
+//     more: boolean,                          // true when the person holds more than the items returned
+//   }
+```
+
+| Call                       | Sheet line                          | What it never returns                                               |
+| -------------------------- | ----------------------------------- | ------------------------------------------------------------------- |
+| `getBalanceSummary()`      | "See your balance (read-only)"      | outpoints, addresses, keys, scripts, labels, history                |
+| `getCollectiblesSummary()` | "See your collectibles (read-only)" | current outpoints, addresses, transfer txids, values, tags, history |
+
+- `sats` is the balance the wallet card shows; `amountRaw` is a base-10 string in the token's smallest unit (it can
+  exceed 2^53), `dec` the decimals to show.
+- `items` holds at most **200** collectibles, newest first (the wallet's NFT library order). `origin` is the only id:
+  it stays the same however often the NFT moves, so use it as your key. Load the picture from `image`.
+- Left out of both: anything that arrived unasked and was not kept (the wallet's Quarantine), so an airdrop can't be
+  used to recognise a person across sites. Collectibles also leave out NFTs locked in a sale listing, mints not yet on
+  chain, OpNS names, token inscriptions, and any NFT whose origin the wallet can't tell. Until the wallet's screen has
+  loaded once for the account, `tokens` and `items` come back empty rather than unfiltered.
+- A ticked Allow is remembered for that site and that account only, for the usual grant length (an hour if the sheet's
+  Remember is off). Disconnect or Forget site removes it; a site that has disconnected is asked again.
+- Calls that arrive while the sheet is open share its one answer. The answer is reused for a few seconds per site
+  (8 s for the balance, 30 s for collectibles), so polling is cheap.
+- Refusals reject with the wallet's own `code`: `ERR_PERMISSION_DENIED` (Not now, or a blocked site), `LOCKED` (the
+  wallet is locked: the call never opens the unlock window, so tell the person to unlock and call again),
+  `ACCOUNT_CHANGED` (the account switched while the sheet was open: ask again), `ORIGIN` (no site origin).
+
+The same calls work on every path a site reaches the wallet by:
+
+| Path                                    | How to call                                                                                                                                                                                                                                                        |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Chrome extension                        | `window.CWI.getBalanceSummary()` / `window.CWI.getCollectiblesSummary()`                                                                                                                                                                                           |
+| bWalletX app's in-app browser           | the same `window.CWI` methods (injected into every page)                                                                                                                                                                                                           |
+| bApp in the wallet's frame (XDM)        | post `{ type: 'CWI', isInvocation: true, id, call: 'bwxBalanceSummary' \| 'bwxCollectiblesSummary', args: {} }` to `window.parent`; the reply is `{ type: 'CWI', isInvocation: false, id, status: 'success', result }` or `{ status: 'error', code, description }` |
+| Phone pairing (QR, also the web wallet) | send `{ t: 'req', id, action: 'bwxBalanceSummary' \| 'bwxCollectiblesSummary', params: {} }`; the reply is `{ t: 'res', id, result }` or `{ t: 'res', id, error: { code, message } }`                                                                              |
+
+On the frame and pairing paths, `ERR_PERMISSION_DENIED` keeps its code; `LOCKED`, `ACCOUNT_CHANGED` and `ORIGIN` arrive
+as the generic code (`1` in a frame, `REJECTED` on a pairing) with the wallet's message as `description` / `message`.
+Treat any refusal there as "not now" and let the person try again.
+
+On a phone pairing the grant belongs to that pairing (it is never shared with the site's own grants on other paths).
+bWalletX Desktop has no bridge of its own: links open in the default browser, where the site uses the extension or
+pairing.
+
 ## Account switching
 
 If the user switches accounts in the wallet (multi-account is supported), a `switchAccount` event fires:

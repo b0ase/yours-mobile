@@ -18,6 +18,8 @@ const TRUST_SITE_BASKET = 'bwalletx.trust-site';
 export const BLOCK_SITE_BASKET = 'bwalletx.block-site';
 /** One site's "See your balance (read-only)" grant (services/balanceSummary.ts): a record, never a basket a site can read. */
 export const BALANCE_READ_BASKET = 'bwalletx.balance-read';
+/** One site's "See your collectibles (read-only)" grant (services/collectiblesSummary.ts): a record, never a basket. */
+export const COLLECTIBLES_READ_BASKET = 'bwalletx.collectibles-read';
 
 const RESERVED = new Set([
   'default',
@@ -136,6 +138,7 @@ export const revokeReservedBasketGrants = async (store: BasketGrantStore, adminO
       k.basket === TRUST_SITE_BASKET ||
       k.basket === BLOCK_SITE_BASKET ||
       k.basket === BALANCE_READ_BASKET ||
+      k.basket === COLLECTIBLES_READ_BASKET ||
       !isReservedBasket(k.basket)
     )
       continue;

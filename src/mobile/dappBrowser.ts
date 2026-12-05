@@ -3,6 +3,7 @@ import { IS_TAURI, openExternal } from './desktop/ipc';
 import { isCWIEventName } from '@1sat/wallet-browser';
 import { isMintPrivateAction } from '../services/mintPrivateAction';
 import { isBalanceSummaryAction } from '../services/balanceSummary';
+import { isCollectiblesSummaryAction } from '../services/collectiblesRead';
 import { YoursNative, isNative } from './native';
 import { MOBILE_EXTENSION_ID } from './protocol';
 import { isReservedHost } from '../services/adminOriginator';
@@ -148,8 +149,14 @@ export const handleSiteCall = async (origin: string, url: string, type: string, 
       const err = e as { message?: string; code?: string; status?: number };
       return { success: false, error: err.message || 'Not confirmed', code: err.code, status: err.status };
     }
-  // wallet.mintPrivate (services/mintPrivateSite.ts) is the one non-standard call sites may make here.
-  if (!isCWIEventName(type) && !isMintPrivateAction(type) && !isBalanceSummaryAction(type))
+  // wallet.mintPrivate (services/mintPrivateSite.ts) and the two read-only summaries (services/balanceSummary.ts,
+  // services/collectiblesSummary.ts) are the only non-standard calls sites may make here.
+  if (
+    !isCWIEventName(type) &&
+    !isMintPrivateAction(type) &&
+    !isBalanceSummaryAction(type) &&
+    !isCollectiblesSummaryAction(type)
+  )
     throw new Error(`Unsupported request: ${type}`);
   // Sign-in signatures are bound to this verified origin (services/signInBinding.ts): another site's challenge, or the
   // SSO hub's protocol from anywhere but the hub, is refused here, before the Face ID gate and any sheet. background.ts
