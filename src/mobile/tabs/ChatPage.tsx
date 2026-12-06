@@ -315,8 +315,8 @@ import { memberRooms } from '../chat/memberRooms';
 import { oneRowPerRoom } from '../chat/roomRows';
 import PendingDocBanner from '../chat/PendingDocBanner';
 import StoreSignNotice from '../chat/StoreSignNotice';
-import DocSignButton from '../chat/DocSignButton';
-import { cardFileNames, docForMessage, signableDocs } from '../chat/signableDocs';
+import RoomEventLine from '../chat/RoomEventLine';
+import { useRoomDocCards } from '../chat/useRoomDocCards';
 import { MessageMenu, NewRoomSheet, OpenRoomSheet } from '../chat/OpenRoomSheets';
 import type { SavedGate } from '../chat/RoomGatePicker';
 import { useRoomCard } from '../chat/roomCard';
@@ -826,10 +826,10 @@ const Conversation = ({
     () => assignShades(messages.map((m) => m.author_handle).filter((h): h is string => !!h && normHandle(h) !== 'b')),
     [messages],
   );
-  // Each signable document gets its own Review & sign button on its card (chat/signableDocs.ts). Document signing
-  // is Agreements (BUREAU_ENABLED): a store build renders neither the buttons nor the banner, so Rollup drops them.
-  const roomDocs = useMemo(() => signableDocs(messages, me), [messages, me]);
-  const roomCardFiles = useMemo(() => cardFileNames(messages), [messages]);
+  // Each signable document is one card, its state from the seal record (chat/useRoomDocCards.tsx). Document signing
+  // is Agreements (BUREAU_ENABLED): a store build renders neither the cards nor the banner.
+  const docCards = useRoomDocCards(client, room.ticker, messages, me, BUREAU_ENABLED);
+  const roomDocs = docCards.docs;
   // $b's own replies: an outlined dark card ringed in gold, never a second yellow bubble beside yours.
   const isB = (m: { author_handle?: string | null }) => normHandle(m.author_handle ?? '') === 'b';
   const shadeOf = (h: string | null | undefined): BubbleShade =>
@@ -1281,17 +1281,13 @@ const Conversation = ({
               onChanged={poll}
             />
           ) : it.message.kind === 'event' ? (
-            <div key={it.key} className="flex flex-col items-center my-2">
-              <span
-                className="bw-room-event text-[11px] px-3 py-1 rounded-xl text-center max-w-[85%]"
-                style={{ background: '#141414', color: MUTED }}
-              >
-                {it.message.body || 'Room update'}
-              </span>
-              {BUREAU_ENABLED && docForMessage(roomDocs, it.message, roomCardFiles) && (
-                <DocSignButton ticker={room.ticker} doc={docForMessage(roomDocs, it.message, roomCardFiles)!} />
-              )}
-            </div>
+            <RoomEventLine
+              key={it.key}
+              message={it.message}
+              card={docCards.cardFor(it.message)}
+              cardIds={docCards.cardIds}
+              hasCards={docCards.hasCards}
+            />
           ) : (
             <Fragment key={it.key}>
               <div
@@ -1443,9 +1439,8 @@ const Conversation = ({
                     </div>
                   ) : mediaPayload(it.message) ? (
                     <>
-                      <RoomMediaBubble client={client} ticker={room.ticker} message={it.message} />
-                      {BUREAU_ENABLED && docForMessage(roomDocs, it.message, roomCardFiles) && (
-                        <DocSignButton ticker={room.ticker} doc={docForMessage(roomDocs, it.message, roomCardFiles)!} />
+                      {docCards.cardFor(it.message) ?? (
+                        <RoomMediaBubble client={client} ticker={room.ticker} message={it.message} />
                       )}
                       {it.message.body && mediaPayload(it.message)?.filename !== it.message.body && (
                         <MessageText body={it.message.body} mine={it.mine} me={me} />

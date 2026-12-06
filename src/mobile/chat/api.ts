@@ -161,6 +161,9 @@ export class ChatApiError extends Error {
   }
 }
 
+/** BchatClient.documentText on an encrypted document: only the vault can open it. */
+export const ENCRYPTED_DOC_ERROR = 'This copy is encrypted to its signers. Open it in your vault to read it.';
+
 /** What signing needs from the wallet: its identity address and a BSM signer. */
 export type SpendPer = 'message' | 'minute' | 'hour' | 'day';
 export interface RoomSpendRule {
@@ -569,6 +572,14 @@ export class BchatClient {
   }
 
   /**
+   * The room GET's body (membership-gated), read for its `doc_seals`: each document card's state from its seal record
+   * (bit-sign #852; chat/roomDocState.parseRoomSeals). Throws on failure.
+   */
+  roomBody(ticker: string): Promise<unknown> {
+    return this.call('GET', BchatClient.path(ticker));
+  }
+
+  /**
    * Tell the room its seller withdrew an open private offer (bit-sign #846, prepare-doc `withdrawn`): the self-send's
    * txid and the seller wallet's signature (chat/offerWithdrawNotice.ts). Throws on any failure.
    */
@@ -674,6 +685,43 @@ export class BchatClient {
     if (!res.ok) throw new ChatApiError(`Could not load (${res.status})`, res.status);
     const blob = await res.blob();
     return mime && blob.type !== mime ? new Blob([blob], { type: mime }) : blob;
+  }
+
+  /**
+   * Has a room document been signed and sealed? bit-sign GET /api/bitsign/signatures/[id]/seal-status (the lookup
+   * bChatX's vault reads; room members may ask). The raw body; chat/roomDocState.parseSealStatus reads it.
+   */
+  sealStatus(documentId: string): Promise<unknown> {
+    return this.call('GET', `/api/bitsign/signatures/${encodeURIComponent(documentId)}/seal-status`);
+  }
+
+  /**
+   * A signable document's own text (bit-sign GET /api/bitsign/signatures/[id]/preview: its owner, a grant holder or a
+   * member of the room it belongs to). Plain documents only: an encrypted one (the server answers JSON) is refused
+   * with ENCRYPTED_DOC_ERROR, since only the vault holds its key.
+   */
+  async documentText(documentId: string): Promise<{ text: string; mime: string }> {
+    const url = `${this.origin}/api/bitsign/signatures/${encodeURIComponent(documentId)}/preview`;
+    const Authorization = this.bearer();
+    let status: number;
+    let mime: string;
+    let text: string;
+    if (Capacitor.isNativePlatform()) {
+      const res = await CapacitorHttp.request({ method: 'GET', url, headers: { Authorization }, responseType: 'text' });
+      status = res.status;
+      const h = (res.headers || {}) as Record<string, string>;
+      mime = h['Content-Type'] || h['content-type'] || '';
+      text = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
+      if (res.data && typeof res.data === 'object') mime = 'application/json';
+    } else {
+      const res = await fetch(url, { headers: { Authorization }, credentials: 'omit' });
+      status = res.status;
+      mime = res.headers.get('content-type') || '';
+      text = await res.text();
+    }
+    if (status < 200 || status >= 300) throw new ChatApiError(`Could not load the document (${status})`, status);
+    if (/json/i.test(mime)) throw new ChatApiError(ENCRYPTED_DOC_ERROR, 422);
+    return { text, mime };
   }
 
   /**

@@ -5,11 +5,14 @@
  * bit-sign posts a `contract_prepared` event for every signable document (room-actions.ts, room-signable.ts,
  * prepare-doc), carrying `documentId` and, for an uploaded file, `from_upload` (its file name). When a party signs,
  * prepare-doc "send" posts another `contract_prepared` for the same id with `sent_by` = the signer. `contract_sealed`
- * marks a document sealed only when it carries that document's id (today it carries none, so nothing shows Sealed).
+ * marks a document sealed only when it carries that document's id. The SEAL RECORD is the source of truth (owner,
+ * 6 Dec 2026): `seals`, the room GET's `doc_seals` (roomDocState.parseRoomSeals), marks every document whose seal is
+ * complete as sealed, by its id or the upload it was made from, whatever the events say.
  *
  * Nothing here signs or seals; the button only opens bChatX's page for that document (pendingDoc.signDocUrl).
  */
 import type { ChatMessage } from './messages';
+import { roomSealFor, type RoomSeal } from './roomDocState';
 
 const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const norm = (h: unknown) => (typeof h === 'string' ? h.trim().replace(/^[$@]/, '').toLowerCase() : '');
@@ -24,7 +27,11 @@ export type SignableDocs = {
   byFile: Map<string, SignableDoc>;
 };
 
-export const signableDocs = (messages: readonly ChatMessage[], me: string): SignableDocs => {
+export const signableDocs = (
+  messages: readonly ChatMessage[],
+  me: string,
+  seals?: ReadonlyMap<string, RoomSeal> | null,
+): SignableDocs => {
   const byId = new Map<string, SignableDoc>();
   const byFile = new Map<string, SignableDoc>();
   const mine = norm(me);
@@ -49,6 +56,17 @@ export const signableDocs = (messages: readonly ChatMessage[], me: string): Sign
       byFile.set(p.from_upload, doc);
     }
     if (doc.state === 'sign' && mine && norm(p.sent_by) === mine) doc.state = 'signed';
+  }
+  if (seals) {
+    const mediaOf = new Map<string, string>();
+    for (const m of messages) {
+      const p = (m.event_payload ?? {}) as { documentId?: unknown; media_id?: unknown };
+      if (m.event_type === 'contract_prepared' && typeof p.documentId === 'string' && typeof p.media_id === 'string')
+        mediaOf.set(p.documentId, p.media_id);
+    }
+    for (const doc of byId.values())
+      if (roomSealFor(seals, { documentId: doc.id, mediaId: mediaOf.get(doc.id) })?.status.complete)
+        doc.state = 'sealed';
   }
   return { byId, byFile };
 };

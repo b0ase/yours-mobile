@@ -11,9 +11,9 @@ import { useNavigate } from 'react-router-dom';
 /**
  * One document's own button under its card in the chat (chat/signableDocs.ts). Unsigned: the bChatX vault on THAT
  * document (its signature id, chat/vaultSign.ts), the same place the room's banner opens. Signed or sealed documents
- * open the room's page to read.
+ * open the room's page to read. `label` replaces the usual words (the document viewer's "Sign & seal").
  */
-const DocSignButton = ({ ticker, doc }: { ticker: string; doc: SignableDoc }) => {
+const DocSignButton = ({ ticker, doc, label: wording }: { ticker: string; doc: SignableDoc; label?: string }) => {
   const navigate = useNavigate();
   const openSign = useRoomSign();
   const href = signDocUrl(ticker, doc.id, docHashFor(ticker, doc.id));
@@ -25,7 +25,11 @@ const DocSignButton = ({ ticker, doc }: { ticker: string; doc: SignableDoc }) =>
   const finishing = held !== null;
   // Paid but refused by bit-sign (review of #560 N2): the card points to support, never "Finishing" forever.
   const label =
-    held === 'refused' ? PAID_REFUSED_CARD_LINE : finishing ? FINISHING_SEAL_LINE : docButtonLabel(doc.state);
+    held === 'refused'
+      ? PAID_REFUSED_CARD_LINE
+      : finishing
+        ? FINISHING_SEAL_LINE
+        : (wording ?? docButtonLabel(doc.state));
   return (
     <button
       type="button"
