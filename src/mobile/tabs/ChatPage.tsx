@@ -2982,8 +2982,8 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     [holdings, cachedHoldings, rooms],
   );
   const entries = useMemo(
-    () => (listHoldings && rooms ? buildTokenRoomList(listHoldings, rooms, lookups) : null),
-    [listHoldings, rooms, lookups],
+    () => (listHoldings && rooms ? buildTokenRoomList(listHoldings, rooms, lookups, handle) : null),
+    [listHoldings, rooms, lookups, handle],
   );
   const personalOf = useCallback(
     (e: TokenRoomEntry) => (e.room ? personalOfRoom(e.room) : null) ?? lookups[e.key]?.personal ?? null,
@@ -3087,12 +3087,19 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     );
   }, [myOpen, tokenMine, prefs, helpDeskPinned]);
   // bApp rooms show only under bApps. The store build has no chips, so nothing is filtered there.
-  const bappsView = BSPACES_ENABLED && roomFilter === 'bapps';
-  const keepTicker = (t: string | null | undefined) => !BSPACES_ENABLED || isBappRoom(t) === bappsView;
+  // A search looks in every list, whichever chip is on (owner, 6 Dec 2026: "it can't find the BWXTEST room").
+  const searching = !!q;
+  const bappsView = BSPACES_ENABLED && roomFilter === 'bapps' && !searching;
+  const keepTicker = (t: string | null | undefined) => !BSPACES_ENABLED || searching || isBappRoom(t) === bappsView;
   // All · Rooms · Holders · Companies (owner, 2 Dec 2026): public / private rooms apart from token-holder rooms.
   // Which room is which is decided in one place, chat/roomClass.ts. Null = no split (store build, Spaces, bApps).
-  const listFilter: ListFilter | null =
-    BSPACES_ENABLED && ROOMS && roomFilter !== 'spaces' && roomFilter !== 'bapps' ? roomFilter : null;
+  const listFilter: ListFilter | null = !(BSPACES_ENABLED && ROOMS)
+    ? null
+    : searching
+      ? 'all'
+      : roomFilter !== 'spaces' && roomFilter !== 'bapps'
+        ? roomFilter
+        : null;
   const showsList = (f: ListFilter) => !listFilter || listFilter === 'all' || listFilter === f;
   const classOfYour = (y: (typeof arranged.main)[number]) =>
     y.kind === 'open' ? classifyRoom(y.room) : tokenEntryClass(y.item.e);
@@ -3531,12 +3538,14 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
                 </span>
               </div>
               <div className="flex items-center gap-2 mt-[2px]">
-                <span
-                  className="shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[10px] font-bold"
-                  style={{ background: '#2a2208', color: GOLD, border: '1px solid #3a2f0c' }}
-                >
-                  <Coins size={10} /> {amountLabel(e.holding.amountRaw, e.gate)}
-                </span>
+                {e.holding.amountRaw !== '0' && (
+                  <span
+                    className="shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[10px] font-bold"
+                    style={{ background: '#2a2208', color: GOLD, border: '1px solid #3a2f0c' }}
+                  >
+                    <Coins size={10} /> {amountLabel(e.holding.amountRaw, e.gate)}
+                  </span>
+                )}
                 <span className={`flex-1 text-[13px] ${ELLIPSIS}`} style={{ color: MUTED }}>
                   {sub}
                 </span>
@@ -3715,7 +3724,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
         {BSPACES_ENABLED && ROOMS && handle && rooms && (
           <RoomFilterChips value={roomFilter} onChange={setRoomFilter} companies={hasCompanies} />
         )}
-        {BSPACES_ENABLED && ROOMS && handle && rooms && roomFilter === 'spaces' && (
+        {BSPACES_ENABLED && ROOMS && handle && rooms && roomFilter === 'spaces' && !searching && (
           <SpacesRoomList
             client={client}
             me={handle}
@@ -3731,7 +3740,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           />
         )}
 
-        {handle && rooms && (!BSPACES_ENABLED || roomFilter !== 'spaces') && (
+        {handle && rooms && (!BSPACES_ENABLED || roomFilter !== 'spaces' || searching) && (
           <>
             <ListLabel>
               {bappsView
