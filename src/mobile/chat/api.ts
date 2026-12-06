@@ -1373,6 +1373,24 @@ export class BchatClient {
     return { ...r.message, edited: true };
   }
 
+  /**
+   * Who can enter an open room the user owns (bit-sign `set_gate`, owner only): null = anyone with the link; a token
+   * key (bsv21:<id>, coll:<id>) = holders of at least `min` (a plain amount; default one whole token). bit-sign reads
+   * the token from the chain and refuses a token that already has a room. Returns the saved gate, or null.
+   */
+  async setRoomGate(
+    ticker: string,
+    tokenKey: string | null,
+    min?: string,
+  ): Promise<{ key: string; symbol: string; dec: number; minAmountRaw: string } | null> {
+    const r = await this.call<{ gate?: { key: string; symbol: string; dec: number; minAmountRaw: string } | null }>(
+      'POST',
+      `/api/bitsign/rooms/open/${encodeURIComponent(ticker.replace(/^\$/, ''))}`,
+      { action: 'set_gate', token_key: tokenKey, ...(tokenKey && min ? { min } : {}) },
+    );
+    return r.gate ?? null;
+  }
+
   async openRoomAction(
     ticker: string,
     action: 'leave' | 'remove' | 'add' | 'delete_message' | 'close' | 'mod' | 'unmod' | 'rotate_code',

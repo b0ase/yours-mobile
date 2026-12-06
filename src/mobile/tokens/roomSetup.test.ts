@@ -185,7 +185,7 @@ describe('first 1,000 rooms free (server decides)', () => {
   test('free while under 1,000: charges nothing and says so', async () => {
     const f = await fetchServerSetupFee(ok({ feeUsd: 0, freeRemaining: 995, reason: 'free-first-1000' }));
     expect(chargeUsd(f)).toBe(0);
-    expect(freeRoomNote(f)).toBe('Free: one of the first 1,000 rooms (995 left)');
+    expect(freeRoomNote(f)).toBe('No bCorp fee: one of the first 1,000 tokens listed (995 left)');
   });
 
   test('after 1,000: the server fee, capped at the build fee', async () => {

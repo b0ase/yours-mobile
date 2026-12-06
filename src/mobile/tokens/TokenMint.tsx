@@ -350,7 +350,7 @@ export const TokenMint = ({
         {cost.feeSats > 0 && <> · bWallet mint fee (1%): {money(cost.feeSats, exchangeRate)}</>}
         {cost.bindingSats ? ` · ${BINDING_FEE_LABEL}: ${money(cost.bindingSats, exchangeRate)}` : ''} · Total ≈{' '}
         {moneyWithSats(cost.totalSats, exchangeRate)}.
-        {STORE_BUILD ? '' : ' Its room and Market listing can be set up later (Settings › My tokens).'}
+        {STORE_BUILD ? '' : ' You can list it on 1Sat later (Settings › My tokens).'}
       </p>
       {error && (
         <div className="flex flex-col gap-1.5">

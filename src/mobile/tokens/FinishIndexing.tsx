@@ -76,12 +76,12 @@ const FinishIndexingInner = ({
       <div className="flex items-center gap-2">
         <Sparkles size={15} color="var(--bw-accent-hi)" />
         <span className="text-sm font-bold" style={{ color: 'var(--bw-accent-hi)' }}>
-          {TOKEN_ROOMS_ENABLED ? `Set up $${ticker}'s room` : `Index $${ticker}`}
+          {TOKEN_ROOMS_ENABLED ? `List $${ticker} on 1Sat` : `Index $${ticker}`}
         </span>
       </div>
       <p className="text-[11px] m-0" style={{ color: '#98A2B3' }}>
         {TOKEN_ROOMS_ENABLED
-          ? `Setting up lists $${ticker} in other wallets and the Market and opens its chat room.`
+          ? `Listing lets other wallets and the Market see $${ticker}.`
           : `Indexing lets other wallets see $${ticker}.`}{' '}
         One payment of about {money(s.total.totalSats, s.rate)}, most of which is a prepaid deposit with the 1Sat
         indexer, not a fee: it stays as ${ticker}'s balance there and pays for its transfers.

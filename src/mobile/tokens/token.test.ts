@@ -28,7 +28,7 @@ const form = (o: Partial<TokenForm> = {}): TokenForm => ({ ...emptyTokenForm(), 
 
 describe('token form', () => {
   test('copy and defaults', () => {
-    expect(TOKEN_COPY).toBe('Create a BSV-21 token. Every token has a room for its holders.');
+    expect(TOKEN_COPY).toBe('Create a BSV-21 token. Make a room for its holders whenever you like: free.');
     expect(emptyTokenForm().decimals).toBe('0');
     expect(validateToken(form(), ok)).toBeNull();
   });
@@ -74,7 +74,7 @@ describe('token cost', () => {
 
 test('founding message', () => {
   expect(tokenFoundingMessage({ name: 'Gold', ticker: 'GOLD', description: '' })).toBe(
-    'Welcome to Gold, the room for $GOLD holders.',
+    'Welcome to Gold. Holders of $GOLD can enter.',
   );
   expect(tokenFoundingMessage({ name: 'Gold', ticker: 'GOLD', description: 'hi' })).toContain('\n\nhi');
 });

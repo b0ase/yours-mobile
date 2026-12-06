@@ -82,6 +82,10 @@ export const BANNED = [
   'Set up its room (Settings',
   'Token room',
   'first 1,000 rooms',
+  // The same paid step, worded as what it is (RB, 6 Dec 2026), and the room owner's gate picker
+  'List your token on 1Sat',
+  'first 1,000 tokens listed',
+  'Holders of a token',
   // Games
   'Play games',
   'Midnight Pass',

@@ -102,7 +102,7 @@ import { roomEmoji, roomHeaderBackground, roomListBackdrop, roomOwnerOrigin, use
 import { roomBubbles } from '../chat/roomTheme';
 import { AGENT_ACCOUNT_SHADE, assignShades, shadeFor, shadeVars, type BubbleShade } from '../chat/bubbleShades';
 import { GameRoomPlayer } from '../chat/GameRoomPlayer';
-import { gateIconUrl, lockedForMe, lockedLine, roomTokenGate } from '../chat/roomGate';
+import { gateIconUrl, lockedForMe, lockedLine, roomBsv21Token, roomTokenGate, withSavedGate } from '../chat/roomGate';
 import { roomSetupState, shouldOfferRoomSetup } from '../chat/roomSetupPrompt';
 import type { ReplyRef } from '../chat/api';
 import {
@@ -177,8 +177,9 @@ import { LoungeCard } from '../chat/LoungeCard';
 import { HELP_DESK_NAME, isLounge, LOUNGE_TICKER } from '../chat/loungeInfo';
 import {
   classifyRoom,
+  gatedRoomTitle,
   holdersLabel,
-  holdersTitle,
+  titleNamesToken,
   inFilter,
   plainRoomName,
   type ListFilter,
@@ -205,6 +206,10 @@ const XInvitesSheet = XINVITES_ENABLED
 const XInviteClaim = XINVITES_ENABLED
   ? lazy(() => import('../chat/XInviteClaim').then((m) => ({ default: m.XInviteClaim })))
   : null;
+// Room settings › Who can enter (RB, 6 Dec 2026): token gates are bWalletX only, so a store bundle has no picker.
+const RoomGatePicker = TOKEN_ROOMS_ENABLED
+  ? lazy(() => import('../chat/RoomGatePicker').then((m) => ({ default: m.RoomGatePicker })))
+  : null;
 const NewSpaceSheet = BSPACES_ENABLED
   ? lazy(() => import('../spaces/NewSpaceSheet').then((m) => ({ default: m.NewSpaceSheet })))
   : null;
@@ -215,8 +220,10 @@ import {
   holdingFromLookup,
   holdingsFromRooms,
   holdLine,
+  whoCanEnterLine,
   parseGateRefusal,
   parseInvitee,
+  lookupForRoom,
   parseLookup,
   parseTokenKey,
   personalOfRoom,
@@ -245,9 +252,6 @@ import { knownPersonal, rememberPersonal, tickerLabel } from '../names/personalT
 import { retryPersonalRoom } from '../names/claimPersonal';
 import { indexingMessage, indexingRetryDelay, isNotYetIndexed, isOwnTokenKey } from '../chat/roomIndexing';
 import { listOwnTokens } from '../tokens/indexFund';
-import { ownTokens, recheckPendingIndexing } from '../tokens/pendingIndexing';
-import { setupLabel, useRoomSetup } from '../tokens/useRoomSetup';
-import type { OwnToken } from '../tokens/indexFund';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { getErrorMessage } from '../../utils/tools';
@@ -306,11 +310,13 @@ import {
   type PublicRoom,
 } from '../chat/openRooms';
 import { memberRooms } from '../chat/memberRooms';
+import { oneRowPerRoom } from '../chat/roomRows';
 import PendingDocBanner from '../chat/PendingDocBanner';
 import StoreSignNotice from '../chat/StoreSignNotice';
 import DocSignButton from '../chat/DocSignButton';
 import { cardFileNames, docForMessage, signableDocs } from '../chat/signableDocs';
 import { MessageMenu, NewRoomSheet, OpenRoomSheet } from '../chat/OpenRoomSheets';
+import type { SavedGate } from '../chat/RoomGatePicker';
 import { useRoomCard } from '../chat/roomCard';
 import { RoomSettingsSheet } from '../chat/RoomSettingsSheet';
 import { WelcomeCard } from '../chat/WelcomeCard';
@@ -457,6 +463,8 @@ const Conversation = ({
   );
   const [bizOpen, setBizOpen] = useState(false);
   const title = entryTitle(entry, room) ?? roomTitle(room, me);
+  // The token this room's "List on 1Sat" card is about: its token row's, or the gate its owner chose.
+  const indexToken = roomBsv21Token(entry?.holding, room.metadata);
   // Where LiveBanner's Go live goes (the header's button row).
   const [liveSlot, setLiveSlot] = useState<HTMLSpanElement | null>(null);
   useBackClose(true, onBack);
@@ -512,17 +520,20 @@ const Conversation = ({
   /** A payment already made for an optimistic message: a retry reuses it (bit-sign is idempotent per txid). */
   const paidFor = useRef(new Map<string, { beef: string; rule: string; txid: string }>());
   const entryKey = entry?.key ?? null;
+  const entryTicker = entry?.room?.ticker ?? null;
   const loadCharge = useCallback(() => {
     if (!ROOMS || !entryKey) return;
     void client
       .tokenRoom(entryKey)
       .then(parseLookup)
+      // Another room on the same token may be the one looked up: never pay its charge here.
+      .then((l) => lookupForRoom(l, entryTicker))
       .then((l) => {
         setCharge(l?.spendCharge ?? null);
         setIssuerAddress(l?.issuer?.address ?? null);
       })
       .catch(() => {});
-  }, [client, entryKey]);
+  }, [client, entryKey, entryTicker]);
   useEffect(loadCharge, [loadCharge]);
   const chargeDec = (c: SpendCharge) => (c.charges.every((x) => x.unit === 'sats') ? 0 : (entry?.gate.dec ?? 0));
 
@@ -1125,13 +1136,8 @@ const Conversation = ({
       {!BUREAU_ENABLED && !peer && <StoreSignNotice room={room} />}
       {/* Not listed by 1Sat yet: the indexing card, pinned above the messages until it is (chat/RoomIndexCard.tsx).
           INDEXING_ENABLED literal, so a store bundle drops it. */}
-      {INDEXING_ENABLED && ROOMS && !peer && entry?.holding.kind === 'bsv21' && (
-        <RoomIndexCard
-          client={client}
-          roomTicker={room.ticker}
-          tokenId={entry.holding.id}
-          symbol={entry.holding.symbol}
-        />
+      {INDEXING_ENABLED && ROOMS && !peer && indexToken && (
+        <RoomIndexCard client={client} roomTicker={room.ticker} tokenId={indexToken.id} symbol={indexToken.symbol} />
       )}
       <div
         ref={scroller}
@@ -2483,15 +2489,17 @@ const BountiesSheet = ({
 };
 
 /**
- * A token-holder room's title (owner, 2 Dec 2026): "$SYM holders", with "✓" for a verified personal token; a room
- * with a name of its own keeps it (chat/roomClass.ts holdersTitle). Never just "$SYM": the room is for the holders.
+ * A gated room's title (RB, 6 Dec 2026): the room's own name, "$SYM" when it is named after its token, with "✓" for
+ * a verified personal token (chat/roomClass.ts gatedRoomTitle). Never "$SYM holders": it is one room, and the row's
+ * gold coin mark says it is gated.
  */
 const entryTitle = (entry: TokenRoomEntry | null, room: ChatRoom | null): string | null => {
   if (room && isLounge(room.ticker)) return HELP_DESK_NAME;
   if (!entry) return room?.name || null;
-  if (entry.key.startsWith('coll:')) return holdersTitle(room?.name, entry.gate.symbol);
+  const title = gatedRoomTitle(room?.name, entry.gate.symbol);
+  if (entry.key.startsWith('coll:')) return title;
   const label = tickerLabel(entry.gate.symbol, entry.holding.id, knownPersonal());
-  return label.endsWith('✓') ? `${holdersLabel(entry.gate.symbol)} ✓` : holdersTitle(room?.name, entry.gate.symbol);
+  return label.endsWith('✓') && titleNamesToken(title, entry.gate.symbol) ? `${title} ✓` : title;
 };
 
 /** A listed room's class, as a token row (an entry from the wallet's holdings) or as a room row. */
@@ -2544,7 +2552,7 @@ const OpenRoomRow = ({
   const title = isLounge(room.ticker)
     ? HELP_DESK_NAME
     : holders
-      ? holdersTitle(room.name, cls.symbol ?? room.ticker)
+      ? gatedRoomTitle(room.name, cls.symbol ?? room.ticker)
       : plainRoomName(room.name, room.ticker);
   const key = roomKeyOf(room.ticker);
   const muted = isMuted(commands.prefs, key);
@@ -2568,7 +2576,7 @@ const OpenRoomRow = ({
               <span className={`flex-1 flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
                 <span className={ELLIPSIS}>{title}</span>
                 {info?.official && <ShieldCheck size={14} color={GOLD} className="shrink-0" />}
-                {holders && <Coins size={12} color={GOLD} className="shrink-0" aria-label="Holders room" />}
+                {holders && <Coins size={12} color={GOLD} className="shrink-0" aria-label="Token holders only" />}
                 {cls.kind === 'room' && cls.visibility === 'private' && (
                   <Lock size={12} color={MUTED} className="shrink-0" aria-label="Private" />
                 )}
@@ -2580,8 +2588,8 @@ const OpenRoomRow = ({
               </span>
             </div>
             <div className="flex items-center gap-2 mt-[2px] min-h-5">
-              {/* A holders room with a name of its own says whose room it is. */}
-              {holders && title !== holdersName && (
+              {/* A gated room with a name of its own says who it is for: "Holders of $X". */}
+              {holders && !titleNamesToken(title, cls.symbol ?? room.ticker) && (
                 <span
                   className="shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[10px] font-bold"
                   style={{ background: '#2a2208', color: GOLD, border: '1px solid #3a2f0c' }}
@@ -2602,50 +2610,6 @@ const OpenRoomRow = ({
           </div>
         </button>
       </ChatSwipeRow>
-    </li>
-  );
-};
-
-/**
- * One of the user's own tokens whose room isn't set up yet (incl. the personal $NAME token): shown in
- * "Your rooms" as not open, with the shared paid setup (tokens/useRoomSetup). Hidden once open or
- * paid, and while the indexer doesn't answer. Not rendered in a store build (ROOMS).
- */
-const SetupRoomRow = ({ token, onDone }: { token: OwnToken; onDone: () => void }) => {
-  const s = useRoomSetup(token.tokenId, token.ticker, { onDone });
-  if (!s.total || (!s.needs && !s.msg)) return null;
-  const title = `$${token.ticker}`;
-  return (
-    <li className="flex items-center gap-3 px-4 py-[10px]">
-      <Avatar title={title} roomKey={`bsv21:${token.tokenId}`} />
-      <div className="flex-1 min-w-0">
-        <div className={`flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
-          <span className={ELLIPSIS}>{title}</span>
-          <Lock size={12} color={MUTED} className="shrink-0" />
-        </div>
-        <div className="text-[13px] line-clamp-2" style={{ color: MUTED }}>
-          {s.msg ||
-            (TOKEN_ROOMS_ENABLED
-              ? 'Not open yet. Setting up lists it in other wallets and the Market and opens this room.'
-              : '')}
-        </div>
-        {s.needs && s.freeNote && (
-          <div className="text-[12px] font-semibold" style={{ color: GOLD }}>
-            {s.freeNote}
-          </div>
-        )}
-      </div>
-      {s.needs && (
-        <button
-          onClick={s.start}
-          disabled={s.busy}
-          className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold disabled:opacity-40"
-          style={{ background: GOLD, color: '#1a1300' }}
-        >
-          {setupLabel(s.total.totalSats, s.rate, TOKEN_ROOMS_ENABLED ? 'Set up your room' : undefined)}
-        </button>
-      )}
-      {s.sheet}
     </li>
   );
 };
@@ -2777,7 +2741,9 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       live = false;
     };
   }, [client, stubTicker, listedHasSite]);
-  const openRoomView: ChatRoom | null = !open
+  // Who can enter, just saved in Room settings (chat/RoomGatePicker.tsx): shown at once, before the list refetches.
+  const [savedGate, setSavedGate] = useState<{ ticker: string; gate: SavedGate } | null>(null);
+  const openRoomBase: ChatRoom | null = !open
     ? null
     : !stubTicker
       ? open.room
@@ -2786,6 +2752,10 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
         : fetchedMeta && fetchedMeta.ticker === stubTicker
           ? { ...open.room, metadata: { ...(open.room.metadata ?? {}), ...fetchedMeta.metadata } }
           : open.room;
+  const openRoomView: ChatRoom | null =
+    openRoomBase && savedGate && savedGate.ticker === openRoomBase.ticker
+      ? { ...openRoomBase, metadata: withSavedGate(openRoomBase.metadata, savedGate.gate) }
+      : openRoomBase;
   // Either segment's rooms() fetch updates this list too (chat/sharedRooms.ts).
   useEffect(() => onRooms(setRooms), []);
   // Chat tab badge: this list's unread counts (a room opened or marked read clears at once).
@@ -3036,14 +3006,14 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     [gateHeld, gateLook, handle],
   );
   // Open rooms, plus the private member rooms no other list shows (board / deal / group rooms; chat/memberRooms.ts).
-  const myOpen = useMemo(
+  const myOpenAll = useMemo(
     () =>
       [...(rooms ?? []).filter(isOpenRoom).filter((r) => !gateLacking(r)), ...memberRooms(rooms ?? [])].filter(
         (r) => !q || `${r.name ?? ''} ${r.ticker}`.toLowerCase().includes(q),
       ),
     [rooms, q, gateLacking],
   );
-  const lockedOpen = useMemo(
+  const lockedOpenAll = useMemo(
     () =>
       (rooms ?? [])
         .filter(isOpenRoom)
@@ -3051,12 +3021,32 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
         .filter((r) => !q || `${r.name ?? ''} ${r.ticker}`.toLowerCase().includes(q)),
     [rooms, q, gateLacking],
   );
-  const browse = useMemo(
+  const browseAll = useMemo(
     () => browseList(publicRooms, new Set((rooms ?? []).map((r) => r.ticker.toUpperCase())), query),
     [publicRooms, rooms, query],
   );
-  const tokenMine = shown.filter(({ e }) => e.status === 'member');
-  const tokenOther = shown.filter(({ e }) => e.status !== 'member');
+  // One row per room (RB, 6 Dec 2026): a gated open room is also found through its token, so each room shows once,
+  // in the first list that has it (chat/roomRows.ts).
+  const {
+    open: myOpen,
+    locked: lockedOpen,
+    mine: tokenMine,
+    other: tokenOther,
+    browse,
+  } = useMemo(
+    () =>
+      oneRowPerRoom(
+        {
+          open: myOpenAll,
+          locked: lockedOpenAll,
+          mine: shown.filter(({ e }) => e.status === 'member'),
+          other: shown.filter(({ e }) => e.status !== 'member'),
+          browse: browseAll,
+        },
+        { room: (r) => r.ticker, token: ({ e }) => e.room?.ticker, browse: (r) => r.ticker },
+      ),
+    [myOpenAll, lockedOpenAll, shown, browseAll],
+  );
   // Telegram-style list (chat/listPrefs.ts): pinned first, then newest activity; archived in one group.
   const [prefs, updatePrefs] = useListPrefs(handle);
   const helpDeskPinned = useHelpDeskPinned();
@@ -3280,7 +3270,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   const bappsWide = typeof window !== 'undefined' && window.matchMedia?.('(min-width: 900px)').matches;
   const blockUser = (target: string) => void setBlocked(client, target, true);
 
-  // "Set up your room": offered once when the issuer opens their own token room (chat/roomSetupPrompt.ts).
+  // Free "Room settings": offered once when the issuer opens their own room (chat/roomSetupPrompt.ts).
   const [roomSetupOffer, setRoomSetupOffer] = useState(false);
   const openRoomKey = open?.entry && !openTicker ? open.room.ticker : null;
   useEffect(() => {
@@ -3506,7 +3496,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     const sub = !ROOMS
       ? STORE_ROOM_NOTE
       : e.status === 'start'
-        ? "Tap to open the holders' room"
+        ? 'Tap to open the room'
         : e.status === 'join'
           ? `${e.members ?? 0} holder${e.members === 1 ? '' : 's'} · tap to join`
           : e.room
@@ -3527,6 +3517,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
               <div className="flex items-baseline gap-2">
                 <span className={`flex-1 flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
                   <span className={ELLIPSIS}>{title}</span>
+                  <Coins size={12} color={GOLD} className="shrink-0" aria-label="Token holders only" />
                   <MutedMark muted={muted} />
                 </span>
                 <span className="text-[11px] shrink-0" style={{ color: unread && !muted ? GOLD : MUTED }}>
@@ -3571,7 +3562,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     <ul className="w-full">
       {lockedOpen.map((r) => {
         const g = roomTokenGate(r.metadata);
-        const name = listFilter && g ? holdersTitle(r.name, g.symbol) : r.name || `$${r.ticker}`;
+        const name = listFilter && g ? gatedRoomTitle(r.name, g.symbol) : r.name || `$${r.ticker}`;
         return (
           <li key={`locked:${r.ticker}`}>
             <button
@@ -3746,7 +3737,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
               {bappsView
                 ? 'Your bApp rooms'
                 : listFilter === 'holders'
-                  ? 'Your holders rooms'
+                  ? 'Your rooms for token holders'
                   : listFilter === 'companies'
                     ? 'Your companies'
                     : 'Your rooms'}
@@ -3756,33 +3747,15 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
                 {bappsView
                   ? 'No bApp rooms yet. Every bApp’s room is below.'
                   : listFilter === 'holders'
-                    ? 'You’re not in a holders room yet. Hold a token to join its holders room.'
+                    ? 'You’re not in a room for token holders yet.'
                     : listFilter === 'companies'
                       ? 'You’re not in a company’s room yet.'
                       : 'You haven’t joined any rooms yet. Pick a public room below or start your own.'}
               </p>
             )}
             <ul className="w-full">
-              {/* Room set-up is paid indexing: bWalletX only (INDEXING_ENABLED literal, so a store bundle drops it). */}
-              {INDEXING_ENABLED &&
-                ROOMS &&
-                !bappsView &&
-                showsList('holders') &&
-                ownTokens(identityAddress).map((t) => (
-                  <SetupRoomRow
-                    key={t.tokenId}
-                    token={t}
-                    onDone={() => {
-                      void recheckPendingIndexing(apiContext, identityAddress);
-                      // The indexer lists it within about a second; then the room opens like any other.
-                      setTimeout(() => {
-                        if (identityAddress)
-                          void retryPersonalRoom(apiContext, identityAddress, client).then((r) => r && refresh());
-                        refresh();
-                      }, 5000);
-                    }}
-                  />
-                ))}
+              {/* No paid room rows (RB, 6 Dec 2026): rooms are free; listing a token on 1Sat is paid inside
+                  its room (RoomIndexCard) and on the token page, never as a row here. */}
               <ArchivedGroup
                 identity={handle}
                 count={archivedShown.length}
@@ -3849,7 +3822,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
             {/* Holders rooms: full build only. The store build hides the section entirely (storeBuild.ts). */}
             {showHolders && (
               <>
-                <ListLabel>Holders rooms to join</ListLabel>
+                <ListLabel>Rooms for token holders</ListLabel>
                 {listFilter && lockedOpenList}
                 <ul className="w-full">
                   {browseHolders.map((r) => (
@@ -3857,8 +3830,8 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
                       <Avatar title={r.name} />
                       <div className="flex-1 min-w-0">
                         <div className={`flex items-center gap-1 text-[15px] font-semibold text-white ${ELLIPSIS}`}>
-                          <span className={ELLIPSIS}>{holdersTitle(r.name, r.gateSymbol ?? r.ticker)}</span>
-                          <Coins size={12} color={GOLD} className="shrink-0" aria-label="Holders room" />
+                          <span className={ELLIPSIS}>{gatedRoomTitle(r.name, r.gateSymbol ?? r.ticker)}</span>
+                          <Coins size={12} color={GOLD} className="shrink-0" aria-label="Token holders only" />
                         </div>
                         <div className={`text-[12px] ${ELLIPSIS}`} style={{ color: MUTED }}>
                           {holdersLabel(r.gateSymbol ?? r.ticker)} · {r.memberCount} member
@@ -3876,17 +3849,15 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
                     </li>
                   ))}
                 </ul>
-                {entries === null && <SkeletonRows count={3} label="Loading holders rooms" />}
+                {entries === null && <SkeletonRows count={3} label="Loading rooms" />}
                 {entries &&
                   entries.length === 0 &&
                   browseHolders.length === 0 &&
                   (!listFilter || lockedOpen.length === 0) && (
                     <div className="px-8 pt-4 pb-6 text-center">
-                      <p className="text-sm text-white font-semibold">No holders rooms yet</p>
+                      <p className="text-sm text-white font-semibold">No rooms for token holders yet</p>
                       <p className="text-xs mt-1" style={{ color: MUTED }}>
-                        {market
-                          ? `Buy a token in ${marketLabel()} to join its holders room.`
-                          : 'Rooms you hold appear here.'}
+                        Rooms that let in holders of a token you have appear here.
                       </p>
                       <NotInRegion className="mt-3" />
                       {MARKET_ENABLED && market && (
@@ -4005,6 +3976,33 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           client={client}
           card={card}
           me={handle}
+          whoCanEnter={
+            !TOKEN_ROOMS_ENABLED || !RoomGatePicker || card.official ? null : card.role === 'owner' && !card.closed ? (
+              <Suspense fallback={null}>
+                <RoomGatePicker
+                  client={client}
+                  ticker={card.ticker}
+                  gate={roomTokenGate(openRoomView?.metadata)}
+                  holdings={listHoldings}
+                  ownTokens={listOwnTokens()}
+                  onSaved={(gate) => {
+                    setSavedGate({ ticker: card.ticker, gate });
+                    reloadCard();
+                    refresh();
+                  }}
+                />
+              </Suspense>
+            ) : (
+              (() => {
+                const g = roomTokenGate(openRoomView?.metadata);
+                return g ? (
+                  <p className="text-xs mb-3 inline-flex items-center gap-1.5" style={{ color: GOLD }}>
+                    <Coins size={12} /> {whoCanEnterLine(g)}
+                  </p>
+                ) : null;
+              })()
+            )
+          }
           onClose={() => setShowInfo(false)}
           onChanged={reloadCard}
           onLeft={() => {

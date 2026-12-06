@@ -154,9 +154,7 @@ export const PersonalTokenLauncher = ({ onClose }: { onClose: () => void }) => {
       // Signatures only; a fresh token may not be indexed yet. Chat retries until it is.
       openPersonalRoom(apiContext, identityAddress, l)
         .then(() => setTokenMsg(`$${l.ticker} minted and your room is open. Invite = send 1 $${l.ticker}.`))
-        .catch(() =>
-          setTokenMsg(`$${l.ticker} minted. Set up your room from Chat or Settings › My tokens when you're ready.`),
-        );
+        .catch(() => setTokenMsg(`$${l.ticker} minted. List it on 1Sat from Settings › My tokens when you're ready.`));
     } catch (e) {
       setTokenMsg(e instanceof Error ? e.message : 'Token mint failed');
     } finally {
@@ -207,8 +205,8 @@ export const PersonalTokenLauncher = ({ onClose }: { onClose: () => void }) => {
                 {link.roomTicker
                   ? 'room open'
                   : getFundRecord(link.tokenId)
-                    ? 'room paid for, waiting for confirmation (usually 10–20 min)'
-                    : 'room not set up yet'}
+                    ? 'listing paid for, waiting for confirmation (usually 10–20 min)'
+                    : 'not listed on 1Sat yet'}
                 .
               </p>
             ) : null}

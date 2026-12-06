@@ -240,6 +240,14 @@ export const holdLine = (gate: TokenGate): string =>
     ? `Hold ${amountLabel(gate.minRaw, gate)} from ${gate.symbol} to join`
     : `Hold ${amountLabel(gate.minRaw, gate)} to join`;
 
+/** Room settings' read-only line for members (RB, 6 Dec 2026): "Who can enter: holders of 1 $FILM". */
+export const whoCanEnterLine = (gate: TokenGate | null): string =>
+  !gate
+    ? 'Who can enter: anyone with the link'
+    : gate.key.startsWith('coll:')
+      ? `Who can enter: holders of ${amountLabel(gate.minRaw, gate)} from ${gate.symbol}`
+      : `Who can enter: holders of ${amountLabel(gate.minRaw, gate)}`;
+
 // ── reading server shapes ──
 type RawGate = { key?: unknown; symbol?: unknown; dec?: unknown; minAmountRaw?: unknown; min_raw?: unknown };
 
@@ -338,6 +346,46 @@ export const personalOfRoom = (room: ChatRoom): TokenRoomLookup['personal'] =>
   asPersonal((room.metadata as { personal?: unknown } | null | undefined)?.personal);
 
 /**
+ * The lookup (GET token-gated?key=) as it applies to one room. It describes the room bit-sign picks for the token, and
+ * several rooms may be gated on the same token: for any other room only the token facts hold (your balance); that
+ * room's rules, spend charge and issuer are not these, so they are dropped rather than borrowed.
+ */
+export function lookupForRoom(
+  look: TokenRoomLookup | null | undefined,
+  ticker: string | null | undefined,
+): TokenRoomLookup | null {
+  if (!look) return null;
+  const t = (x: string | null | undefined) => (x ?? '').trim().replace(/^\$/, '').toUpperCase();
+  if (!look.room || !t(ticker) || t(look.room.ticker) === t(ticker)) return look;
+  return { key: look.key, room: null, heldRaw: look.heldRaw ?? null };
+}
+
+type RoomMeta = { kind?: unknown; personal?: unknown; issuer?: { handle?: unknown } | null };
+const handleOf = (h: unknown) => (typeof h === 'string' ? h.trim().replace(/^[$@]/, '').toLowerCase() : '');
+
+/**
+ * Which of several rooms gated on one token stands for the token (bit-sign's token-room-pick.ts, same order).
+ * Any number of rooms may let in a token's holders (rooms are not tokens), so the pick must never crown a stranger's
+ * room: first the room bit-sign's lookup names, then a room the token's proven issuer owns, then the token's own room,
+ * then the oldest; ties by ticker.
+ */
+export function pickRoomForToken(rooms: ChatRoom[], preferTicker?: string | null): ChatRoom | null {
+  if (!rooms.length) return null;
+  const want = (preferTicker ?? '').toUpperCase();
+  const tier = (r: ChatRoom): number => {
+    if (want && r.ticker.toUpperCase() === want) return 0;
+    const m = (r.metadata ?? {}) as RoomMeta;
+    const own = m.kind !== 'open';
+    if (m.personal) return 1;
+    const issuer = handleOf(m.issuer?.handle);
+    if (m.issuer && (own || (issuer && issuer === handleOf(r.created_by_handle)))) return 1;
+    return own ? 2 : 3;
+  };
+  const at = (r: ChatRoom) => Date.parse(r.created_at ?? '') || Number.MAX_SAFE_INTEGER;
+  return [...rooms].sort((a, b) => tier(a) - tier(b) || at(a) - at(b) || a.ticker.localeCompare(b.ticker))[0];
+}
+
+/**
  * The Chat list: one entry per held token, joined with bit-sign's token rooms.
  *
  * - Only TOKEN rooms; DMs and other bChat rooms are not shown (owner decision).
@@ -353,10 +401,15 @@ export function buildTokenRoomList(
   lookups: Record<string, TokenRoomLookup | undefined> = {},
   me?: string | null,
 ): TokenRoomEntry[] {
-  const roomByKey = new Map<string, ChatRoom>();
+  const roomsByKey = new Map<string, ChatRoom[]>();
   for (const r of myRooms) {
     const g = gateOfRoom(r);
-    if (g) roomByKey.set(g.key, r);
+    if (g) roomsByKey.set(g.key, [...(roomsByKey.get(g.key) ?? []), r]);
+  }
+  const roomByKey = new Map<string, ChatRoom>();
+  for (const [k, rs] of roomsByKey) {
+    const r = pickRoomForToken(rs, lookups[k]?.room?.ticker);
+    if (r) roomByKey.set(k, r);
   }
   const out: TokenRoomEntry[] = [];
   const seen = new Set<string>();
@@ -390,10 +443,15 @@ export function buildTokenRoomList(
   }
   // The room's creator always sees their own room (roomGate.ts, owner 25 Oct 2026), even where this wallet
   // can't see the tokens yet: on another device, a token 1Sat doesn't index until its deposit is paid.
-  for (const r of myRooms) {
-    const g = gateOfRoom(r);
+  for (const [key, rs] of roomsByKey) {
+    if (seen.has(key)) continue;
+    const r = pickRoomForToken(
+      rs.filter((x) => ownsGatedRoom(x, me)),
+      lookups[key]?.room?.ticker,
+    );
+    const g = r ? gateOfRoom(r) : null;
     const k = g ? parseTokenKey(g.key) : null;
-    if (!g || !k || seen.has(g.key) || !ownsGatedRoom(r, me)) continue;
+    if (!r || !g || !k) continue;
     seen.add(g.key);
     const holding: Holding = { kind: k.kind, id: k.id, symbol: g.symbol, dec: g.dec, amountRaw: '0' };
     out.push({ key: g.key, holding, status: 'member', room: r, gate: g, members: r.party_count ?? null });

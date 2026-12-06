@@ -23,6 +23,7 @@ import { rememberRoomSetup } from './roomSetupPrompt';
 import {
   amountLabel,
   formatRaw,
+  lookupForRoom,
   parseLookup,
   spaceStartLine,
   spendLabel,
@@ -134,7 +135,7 @@ export const RoomSettingsSheet = ({
   entry: TokenRoomEntry;
   onBans: () => void;
   onClose: () => void;
-  /** First open of the issuer's own room: "Set up your room", with "Set up later" (chat/roomSetupPrompt.ts). */
+  /** First open of the issuer's own room: free "Room settings", with "Later" (chat/roomSetupPrompt.ts). No price. */
   setup?: boolean;
   /** Open this token's page to list tickets for sale (the market's own Sell flow and approval card). */
   onSell?: (() => void) | null;
@@ -158,7 +159,10 @@ export const RoomSettingsSheet = ({
     setError('');
     try {
       const [l, ch] = await Promise.all([
-        client.tokenRoom(entry.key).then(parseLookup),
+        client
+          .tokenRoom(entry.key)
+          .then(parseLookup)
+          .then((x) => lookupForRoom(x, ticker)),
         client.issuerChallenge(ticker),
       ]);
       setLook(l);
@@ -270,13 +274,10 @@ export const RoomSettingsSheet = ({
   if (setup && (!look || !challenge || !isIssuer) && !error) return null;
 
   return (
-    <SSheet
-      title={setup ? 'Set up your room' : isIssuer ? 'Room settings' : 'Room rules'}
-      onClose={setup ? later : onClose}
-    >
+    <SSheet title={isIssuer || setup ? 'Room settings' : 'Room rules'} onClose={setup ? later : onClose}>
       {setup && (
         <p className="text-sm mb-3" style={{ color: MUTED }}>
-          {`Your $${symbol} room is open. Choose who can come in, what chatting costs, and put tickets on sale. You can change all of this later from ⚙.`}
+          {`Room settings are free. Choose who can come in, what chatting costs, and put tickets on sale. You can change all of this later from ⚙.`}
         </p>
       )}
       {!look && !error && (
@@ -423,7 +424,7 @@ export const RoomSettingsSheet = ({
           className="w-full mt-3 rounded-2xl py-3 text-sm bg-transparent"
           style={{ color: MUTED, border: `1px solid ${LINE}` }}
         >
-          Set up later
+          Later
         </button>
       )}
       {saved && (

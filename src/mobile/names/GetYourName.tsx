@@ -195,9 +195,7 @@ export const GetYourName = ({
         .then((t) =>
           setMsg(`$${l.ticker} minted and your room ${t ? `$${t} ` : ''}is open. Invite = send 1 $${l.ticker}.`),
         )
-        .catch(() =>
-          setMsg(`$${l.ticker} minted. Set up your room from Chat or Settings › My tokens when you're ready.`),
-        );
+        .catch(() => setMsg(`$${l.ticker} minted. List it on 1Sat from Settings › My tokens when you're ready.`));
     } else setMsg(`$${l.ticker} minted — ${Number(l.supply).toLocaleString()} to your wallet.`);
   };
 
@@ -745,8 +743,8 @@ export const GetYourName = ({
           {link ? (
             <p className="text-xs" style={{ color: fg }}>
               <b style={{ color: gold }}>${link.ticker} ✓</b> · {Number(link.supply).toLocaleString()} minted ·{' '}
-              {link.roomTicker ? 'room open' : 'room not set up yet'}. Invite someone by sending them 1 ${link.ticker}{' '}
-              from the room.
+              {link.roomTicker ? 'room open' : 'no room yet'}. Invite someone by sending them 1 ${link.ticker} from the
+              room.
             </p>
           ) : (
             tokenOptions()

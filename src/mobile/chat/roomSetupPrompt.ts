@@ -1,6 +1,7 @@
 /**
- * "Set up your room" (owner, 11 Oct 2026): the first time an issuer opens their own token room, one sheet offers
- * the cover, who can enter, what chatting costs, and listing tickets for sale, with "Set up later". The choice is
+ * "Room settings" (owner, 11 Oct 2026; renamed 6 Dec 2026: rooms are free, so no "set up" and no price): the first
+ * time an issuer opens their own room, one sheet offers the cover, who can enter, what chatting costs, and listing
+ * tickets for sale, with "Later". The choice is
  * remembered per room on this device, so the sheet never nags; it stays reachable from the room's ⚙.
  */
 export type RoomSetupState = 'done' | 'later' | 'not-issuer';

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { classifyRoom, holdersLabel, holdersTitle, inFilter, plainRoomName } from './roomClass';
+import { classifyRoom, gatedRoomTitle, holdersLabel, inFilter, plainRoomName, titleNamesToken } from './roomClass';
 import type { ChatRoom } from './messages';
 
 const room = (over: Partial<ChatRoom>): ChatRoom => ({ id: 'x', ticker: 'X', name: null, ...over });
@@ -107,18 +107,29 @@ describe('names', () => {
     expect(plainRoomName('  ', '$FROGS')).toBe('FROGS');
   });
 
-  test('holders rooms read "$X holders"', () => {
-    expect(holdersLabel('BOASE')).toBe('$BOASE holders');
+  test('a gated room is titled by its own name, "$X" when named after its token (RB, 6 Dec 2026)', () => {
+    expect(gatedRoomTitle(null, 'BOASE')).toBe('$BOASE');
+    expect(gatedRoomTitle('$BOASE', 'BOASE')).toBe('$BOASE');
+    // The $BWXTEST room bit-sign stores as "BWXTEST": one row, "$BWXTEST", never "$BWXTEST holders".
+    expect(gatedRoomTitle('BWXTEST', 'BWXTEST')).toBe('$BWXTEST');
     // Case is kept: personal tokens are lower-case.
-    expect(holdersLabel('$boase')).toBe('$boase holders');
-    expect(holdersTitle(null, 'BOASE')).toBe('$BOASE holders');
-    expect(holdersTitle('$BOASE', 'BOASE')).toBe('$BOASE holders');
-    expect(holdersTitle('BOASE', '$boase')).toBe('$boase holders');
-    expect(holdersTitle('$BOASE holders', 'BOASE')).toBe('$BOASE holders');
+    expect(gatedRoomTitle('BOASE', '$boase')).toBe('$boase');
+    // The server's older default name.
+    expect(gatedRoomTitle('$BOASE holders', 'BOASE')).toBe('$BOASE');
   });
 
-  test('a holders room with a name of its own keeps it', () => {
-    expect(holdersTitle('ASSAULT', 'TERRORNODE')).toBe('ASSAULT');
+  test('a gated room with a name of its own keeps it; the chip says who it is for', () => {
+    expect(gatedRoomTitle('ASSAULT', 'TERRORNODE')).toBe('ASSAULT');
+    expect(holdersLabel('TERRORNODE')).toBe('Holders of $TERRORNODE');
+    expect(holdersLabel('$boase')).toBe('Holders of $boase');
+    expect(titleNamesToken('ASSAULT', 'TERRORNODE')).toBe(false);
+    expect(titleNamesToken('$BWXTEST', 'BWXTEST')).toBe(true);
+    expect(titleNamesToken('$boase ✓', 'boase')).toBe(true);
+  });
+
+  test('no title says "holders" or calls the room a token', () => {
+    for (const t of [gatedRoomTitle(null, 'X'), gatedRoomTitle('$X holders', 'X'), gatedRoomTitle('X', 'X')])
+      expect(t).not.toMatch(/holders|token/i);
   });
 });
 

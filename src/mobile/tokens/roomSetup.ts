@@ -6,8 +6,9 @@ import { BCHAT_ORIGIN } from '../chat/api';
 import { INDEX_FUND_NETWORK_SATS, fundAmount, fundIndexing, type OverlayStatus } from './indexFund';
 
 /**
- * "Set up $X's room": the one paid step that makes a user's own token visible (other wallets, the
- * Market) and opens its chat room. Minting no longer pays this (owner decision, 3 Oct 2026).
+ * "List $X on 1Sat": the one paid step that makes a user's own token visible (other wallets, the
+ * Market). Minting no longer pays this (owner decision, 3 Oct 2026). Rooms are free and separate: a room's
+ * owner picks its token inside the room (RB, 6 Dec 2026), so nothing here creates or prices a room.
  *
  * Price = the indexer shortfall (fundAmount: up to the 1Sat `min_funding`) + a bCorp setup fee
  * priced in US dollars (BWALLET_ROOM_SETUP_FEE_USD, default $1.00) and paid in sats at the live
@@ -105,7 +106,7 @@ export const freeRoomNote = (server: ServerSetupFee | undefined) =>
   server.reason === 'free-first-1000' &&
   server.freeRemaining > 0 &&
   server.feeUsd === 0
-    ? `Free: one of the first 1,000 rooms (${server.freeRemaining.toLocaleString('en-US')} left)`
+    ? `No bCorp fee: one of the first 1,000 tokens listed (${server.freeRemaining.toLocaleString('en-US')} left)`
     : '';
 
 export type SetupTotal = {

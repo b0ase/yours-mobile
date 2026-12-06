@@ -16,7 +16,9 @@ import {
   parseGateRefusal,
   parseInvitee,
   parseLookup,
+  lookupForRoom,
   parseTokenKey,
+  pickRoomForToken,
   tokenKey,
   uniqueDerivations,
   type Holding,
@@ -144,6 +146,66 @@ describe('gate decisions the list makes', () => {
       gate: { key: `bsv21:${FILM}`, symbol: 'FILM', dec: 2, min_raw: '1000' },
     })!;
     expect(buildTokenRoomList([film('500')], [], { [look.key]: look })).toEqual([]);
+  });
+});
+
+describe('several rooms on one token (rooms are not tokens)', () => {
+  const gate = { key: `bsv21:${FILM}`, symbol: 'FILM', dec: 2, minAmountRaw: '100' };
+  // An open room a stranger gated on FILM first, before the issuer made theirs.
+  const squat = filmRoom('100', {
+    id: 's',
+    ticker: 'FILMFANS',
+    created_by_handle: 'mallory',
+    created_at: '2026-01-01T00:00:00Z',
+    metadata: { kind: 'open', tokenGate: gate },
+  });
+  const issuers = filmRoom('100', {
+    id: 'i',
+    ticker: 'FILMCLUB',
+    created_by_handle: 'boase',
+    created_at: '2026-06-01T00:00:00Z',
+    metadata: { kind: 'open', tokenGate: gate, issuer: { address: '1x', kind: 'bsv21', handle: 'boase' } },
+  });
+  const tokens = filmRoom('100', { id: 't', created_at: '2026-03-01T00:00:00Z' });
+
+  test("the issuer's room wins over an older stranger's", () => {
+    expect(pickRoomForToken([squat, issuers])?.ticker).toBe('FILMCLUB');
+    expect(pickRoomForToken([issuers, squat])?.ticker).toBe('FILMCLUB');
+  });
+  test("then the token's own room, then the oldest", () => {
+    expect(pickRoomForToken([squat, tokens])?.ticker).toBe('FILM');
+    const later = { ...squat, ticker: 'FILMLATE', created_at: '2026-02-01T00:00:00Z' };
+    expect(pickRoomForToken([later, squat])?.ticker).toBe('FILMFANS');
+    expect(pickRoomForToken([])).toBeNull();
+  });
+  test('an issuer claim on a room its claimant does not own does not count', () => {
+    const fake = { ...squat, metadata: { ...(squat.metadata as object), issuer: { handle: 'boase' } } };
+    expect(pickRoomForToken([fake, tokens])?.ticker).toBe('FILM');
+  });
+  test("bit-sign's pick comes first, so the list matches the lookup", () => {
+    expect(pickRoomForToken([squat, issuers, tokens], 'filmfans')?.ticker).toBe('FILMFANS');
+  });
+  test("another room's lookup lends only the balance, never its charge or issuer", () => {
+    const look = parseLookup({
+      key: `bsv21:${FILM}`,
+      room: { ticker: 'FILMCLUB', name: null, members: 2 },
+      held_raw: '300',
+      spend: { amount_raw: '5', per: 'message', to: 'issuer' },
+      issuer: { address: '1x', handle: 'boase', claimed: true },
+      you_are_issuer: true,
+    })!;
+    expect(lookupForRoom(look, '$filmclub')).toBe(look);
+    expect(lookupForRoom(look, 'FILMFANS')).toEqual({ key: look.key, room: null, heldRaw: '300' });
+    expect(lookupForRoom(null, 'FILM')).toBeNull();
+  });
+  test('the Chat list shows one entry per token, picked the same way', () => {
+    const list = buildTokenRoomList([film('100')], [squat, issuers]);
+    expect(list).toHaveLength(1);
+    expect(list[0].room?.ticker).toBe('FILMCLUB');
+    // Owner of two rooms on the token, holding none: still one entry, the issuer-owned one.
+    const mine = { ...squat, created_by_handle: 'boase' };
+    const own = buildTokenRoomList([], [mine, issuers], {}, 'boase');
+    expect(own.map((e) => e.room?.ticker)).toEqual(['FILMCLUB']);
   });
 });
 

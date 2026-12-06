@@ -22,6 +22,35 @@ export function roomTokenGate(metadata: unknown): TokenGate | null {
 }
 
 /**
+ * The BSV-21 token a room is about, for its "List on 1Sat" card (chat/RoomIndexCard.tsx): the token row's holding
+ * when the room was opened from one, else the gate its owner chose in Room settings. Collections and ungated rooms
+ * have none. One room, one card (RB, 6 Dec 2026).
+ */
+export function roomBsv21Token(
+  holding: { kind: string; id: string; symbol: string } | null | undefined,
+  metadata: unknown,
+): { id: string; symbol: string } | null {
+  if (holding) return holding.kind === 'bsv21' ? { id: holding.id, symbol: holding.symbol } : null;
+  const g = roomTokenGate(metadata);
+  return g && g.key.startsWith('bsv21:') ? { id: g.key.slice('bsv21:'.length), symbol: g.symbol } : null;
+}
+
+/**
+ * A room's metadata with the gate its owner just saved (bit-sign `set_gate`'s answer), so the room shows it before
+ * the next fetch. Null takes the gate off. Same key: the stored gate's other fields (spend rule) stay.
+ */
+export function withSavedGate(
+  metadata: unknown,
+  gate: { key: string; symbol: string; dec: number; minAmountRaw: string } | null,
+): Record<string, unknown> {
+  const meta: Record<string, unknown> = { ...((metadata as Record<string, unknown> | null | undefined) ?? {}) };
+  const current = meta.tokenGate as { key?: unknown } | undefined;
+  if (!gate) delete meta.tokenGate;
+  else meta.tokenGate = current && current.key === gate.key ? { ...current, ...gate } : { ...gate };
+  return meta;
+}
+
+/**
  * True only when bit-sign's count is known and below the minimum. Unknown (no answer yet, outage) keeps the room,
  * so a slow indexer never hides a room the user holds.
  */
@@ -32,26 +61,38 @@ export function lacksGate(gate: TokenGate | null, heldRaw: string | null | undef
 
 const norm = (h: unknown) => (typeof h === 'string' ? h.trim().replace(/^[$@]/, '').toLowerCase() : '');
 
+const tick = (t: unknown) => (typeof t === 'string' ? t.trim().replace(/^\$/, '').toUpperCase() : '');
+/** The lookup is about this room (or names no room, the older shape). */
+const sameRoom = (room: { ticker?: unknown } | null | undefined, lookup: { room?: { ticker: string } | null }) =>
+  !lookup.room || !tick(room?.ticker) || tick(lookup.room.ticker) === tick(room?.ticker);
+
 /**
  * Owner, 25 Oct 2026 ("keep the exemption"): a room's creator, or its token's claimed issuer, always sees and enters
  * their own gated room even holding 0. Creator = the room row's created_by_handle; issuer = bit-sign's
  * `you_are_issuer`, or the claimed issuer handle, from GET /rooms/token-gated.
  */
 export function ownsGatedRoom(
-  room: { created_by_handle?: unknown } | null | undefined,
+  room: { created_by_handle?: unknown; ticker?: unknown } | null | undefined,
   me: string | null | undefined,
-  lookup?: { youAreIssuer?: boolean; issuer?: { handle: string | null; claimed: boolean } | null } | null,
+  lookup?: {
+    youAreIssuer?: boolean;
+    issuer?: { handle: string | null; claimed: boolean } | null;
+    room?: { ticker: string } | null;
+  } | null,
 ): boolean {
-  if (lookup?.youAreIssuer) return true;
+  // Any number of rooms may be gated on one token (rooms are not tokens), and the lookup describes the one bit-sign
+  // picks for the token. Its issuer facts only count for that room: in somebody else's room, its owner sets the rules.
+  const look = lookup && sameRoom(room, lookup) ? lookup : null;
+  if (look?.youAreIssuer) return true;
   const mine = norm(me);
   if (!mine) return false;
   if (norm(room?.created_by_handle) === mine) return true;
-  return !!lookup?.issuer?.claimed && norm(lookup.issuer.handle) === mine;
+  return !!look?.issuer?.claimed && norm(look.issuer.handle) === mine;
 }
 
 /** Locked for me: the gate is known unmet and I'm not the room's creator or issuer. */
 export function lockedForMe(
-  room: { metadata?: unknown; created_by_handle?: unknown },
+  room: { metadata?: unknown; created_by_handle?: unknown; ticker?: unknown },
   me: string | null | undefined,
   heldRaw: string | null | undefined,
   lookup?: Parameters<typeof ownsGatedRoom>[2],

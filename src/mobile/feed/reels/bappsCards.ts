@@ -127,7 +127,7 @@ export const BAPP_ABOUT: Readonly<Record<string, string>> = {
     import.meta.env.VITE_CHANNEL === 'ios-store' ||
     import.meta.env.VITE_CHANNEL === 'android-play'
       ? 'Group chats, open rooms and feeds.'
-      : 'Group chats, live audio Spaces and feeds, with a room for every token.',
+      : 'Group chats, live audio Spaces and feeds.',
   ...(!(
     import.meta.env.VITE_STORE_BUILD === '1' ||
     import.meta.env.VITE_CHANNEL === 'ios-store' ||

@@ -20,7 +20,7 @@ import { money, moneyWithSats, useBsvUsd } from '../money/money';
 import { TOKEN_ROOMS_ENABLED } from '../storeBuild';
 
 /**
- * The shared "Set up $X's room" flow (roomSetup.ts) for the Wallet card, Settings › My tokens and
+ * The shared "List $X on 1Sat" flow (roomSetup.ts; rooms themselves are free, RB 6 Dec 2026) for the Wallet card, Settings › My tokens and
  * Chat: reads the overlay status (read-only), prices indexer + bCorp fee, and pays only after a tap:
  * one tap under Settings → Payments → "Index own tokens" (indexAutoPay), else the confirm sheet.
  * `status` undefined = loading, null = the indexer didn't answer (offer nothing).
@@ -99,13 +99,13 @@ export const useRoomSetup = (
       setDone(true);
       setMsg(
         TOKEN_ROOMS_ENABLED
-          ? `Done. $${ticker} will show in wallets and its room within a minute (tx ${r.txid.slice(0, 8)}…).`
+          ? `Done. $${ticker} will show in other wallets and the Market within a minute (tx ${r.txid.slice(0, 8)}…).`
           : `Done. $${ticker} will show in other wallets within a minute (tx ${r.txid.slice(0, 8)}…).`,
       );
       if (oneTap)
         addSnackbar(
           TOKEN_ROOMS_ENABLED
-            ? `Paid ${moneyWithSats(t.totalSats, rate)} to set up $${ticker}'s room`
+            ? `Paid ${moneyWithSats(t.totalSats, rate)} to list $${ticker} on 1Sat`
             : `Paid ${moneyWithSats(t.totalSats, rate)} to index $${ticker}`,
           'success',
         );
@@ -116,7 +116,7 @@ export const useRoomSetup = (
         e instanceof Error
           ? e.message
           : TOKEN_ROOMS_ENABLED
-            ? 'Could not send the room setup payment'
+            ? 'Could not send the listing payment'
             : 'Could not send the indexing payment',
       );
     } finally {
@@ -143,7 +143,9 @@ export const useRoomSetup = (
               // Exact sats for every part, so what is shown is what is signed.
               { address: 'Deposit (1Sat)', amount: moneyWithSats(quote.indexSats, rate) },
               // SendConfirmation truncates labels over 16 characters: keep them short.
-              ...(quote.feeSats > 0 ? [{ address: 'Setup (bCorp)', amount: moneyWithSats(quote.feeSats, rate) }] : []),
+              ...(quote.feeSats > 0
+                ? [{ address: 'Listing (bCorp)', amount: moneyWithSats(quote.feeSats, rate) }]
+                : []),
               { address: 'Network fee', amount: moneyWithSats(quote.networkSats, rate) },
             ]
           : []
@@ -155,12 +157,12 @@ export const useRoomSetup = (
     />
   );
 
-  /** "Free: one of the first 1,000 rooms (N left)" for the issuer while the offer lasts, else ''. */
+  /** "No bCorp fee: one of the first 1,000 tokens listed (N left)" for the issuer while the offer lasts, else ''. */
   const freeNote = issuer ? freeRoomNote(serverFee) : '';
 
   return { status, needs, waiting, open, total, rate, busy, msg, start, sheet, freeNote, confirming };
 };
 
-/** "Set up · $1.93" */
-export const setupLabel = (totalSats: number, rate: number, prefix = TOKEN_ROOMS_ENABLED ? 'Set up' : 'Index') =>
+/** "List on 1Sat · $1.93" (rooms themselves are free: RB, 6 Dec 2026) */
+export const setupLabel = (totalSats: number, rate: number, prefix = TOKEN_ROOMS_ENABLED ? 'List on 1Sat' : 'Index') =>
   `${prefix} · ${money(totalSats, rate)}`;
