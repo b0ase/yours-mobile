@@ -200,12 +200,21 @@ async function submit(version, buildNumber, notes) {
 
   // After a rejection the version stays inside its review submission, which sits in UNRESOLVED_ISSUES. Apple
   // won't add the version to a new submission then; "Resubmit to App Review" is PATCH submitted:true on the
-  // same one (review-submissions docs).
+  // same one (review-submissions docs). The rejected item must first be marked resolved, or Apple answers 409
+  // "Version is not ready to be submitted yet" with no other hint (6 Dec 2026, 5.2.67).
   const unresolved = (await submissionsWithItems(app, 'UNRESOLVED_ISSUES')).find((s) =>
     s.items.some((i) => i.versionId === v.id),
   );
   if (unresolved) {
     console.log(`· version ${version} is in review submission ${unresolved.id} (UNRESOLVED_ISSUES): resubmitting it`);
+    for (const item of unresolved.items.filter((i) => i.state === 'REJECTED')) {
+      await api('PATCH', `/v1/reviewSubmissionItems/${item.id}`, {
+        type: 'reviewSubmissionItems',
+        id: item.id,
+        attributes: { resolved: true },
+      });
+      console.log(`✓ rejected item for ${item.version} marked resolved`);
+    }
     await api('PATCH', `/v1/reviewSubmissions/${unresolved.id}`, {
       type: 'reviewSubmissions',
       id: unresolved.id,
