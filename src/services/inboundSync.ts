@@ -58,6 +58,7 @@ import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import type { SpendState } from './unsentExpiry';
 import { readPushPage, type ParentStore, type PushArgs, type PushPage } from './pushParents';
 import { noteAwaiting } from './pullIntegrity';
+import { explainMergeError, fileMissingBaskets } from './basketParents';
 import { ancestorsOnly, txidOfRaw } from './beefAncestors';
 import {
   abandonTail,
@@ -2170,7 +2171,7 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
     const passKey = `${deviceSik}|${args?.fromStorageIdentityKey ?? ''}`;
     let row = await readerSyncState(this, args);
     /** This page's one reading of the sync map (it grows with the wallet): shared by the checks below. */
-    const once: PageSyncMap = {};
+    let once: PageSyncMap = {};
     const fromStart = args?.since == null;
     const more = () => {
       try {
@@ -2206,9 +2207,25 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
           endsHere = true;
         }
     }
+    // Coins under a basket an earlier pull never sent (6 Dec 2026, services/basketParents.ts): filed by name first, so
+    // the toolbox's merge doesn't refuse the page with "An integer is required.". Any still missing: pulled again below.
+    // The map as this page already parsed it (cost review, 14 Nov 2026: one parse a page in the guard).
+    const baskets = await fileMissingBaskets(this as never, args, chunk as never, row, v.log, () =>
+      syncMapOnce(once, row?.syncMap),
+    );
+    if (baskets.filed) {
+      row = await readerSyncState(this, args);
+      once = {};
+    }
     const unfiled = await unfiledTransactions(this, args, chunk, row, once);
-    if (unfiled.length) {
+    if (unfiled.length || baskets.missing.length) {
       const id = typeof row?.syncStateId === 'number' ? row : undefined;
+      const named = [
+        unfiled.length || !baskets.missing.length ? `${unfiled.length} payment(s)` : '',
+        baskets.missing.length ? `${baskets.missing.length} basket(s)` : '',
+      ]
+        .filter(Boolean)
+        .join(' and ');
       // Escalate, never loop: an incremental pass goes back DEEP_OVERLAP_MS; a deep pass goes back to the start when
       // the 24 h limit for error-driven full passes allows (re-check N1); a pass from the start, or one whose rewind
       // didn't land in the row the toolbox reads (L4), stops here.
@@ -2218,9 +2235,12 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
         const rows = (chunk.outputs ?? [])
           .filter((o) => typeof o?.transactionId === 'number' && unfiled.includes(o.transactionId))
           .map((o) => `${o.txid ?? '?'}.${o.vout} (backup transaction ${o.transactionId})`);
+        for (const o of chunk.outputs ?? [])
+          if (o?.basketId != null && baskets.missing.includes(o.basketId))
+            rows.push(`${o.txid ?? '?'}.${o.vout} (backup basket ${o.basketId})`);
         // L5: a backup holding such a row never sends its transaction; a retry can't take it. Named for support.
         v.log?.(
-          `[inbound-sync] backup page names ${unfiled.length} payment(s) this device has no record of and the backup doesn't send${fromStart && !tail ? ', even from the start' : ''}: ${rows.slice(0, 20).join(', ')}${rows.length > 20 ? ` and ${rows.length - 20} more` : ''}`,
+          `[inbound-sync] backup page names ${named} this device has no record of and the backup doesn't send${fromStart && !tail ? ', even from the start' : ''}: ${rows.slice(0, 20).join(', ')}${rows.length > 20 ? ` and ${rows.length - 20} more` : ''}`,
         );
         // The next full pass for it: not before 24 h from now (a pass from the start that met it counts as one). A tail
         // pass that met it (its transaction lies before the tail) asks for a full pass when the 24 h limit allows.
@@ -2233,7 +2253,7 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
       else await rewind(this, id!, Date.now(), { onDemandAt: Date.now() });
       rewound.add(passKey);
       v.log?.(
-        `[inbound-sync] backup page names ${unfiled.length} payment(s) an earlier pull skipped: pulling this backup again ${deep ? 'from 48 h back' : 'from the start'}`,
+        `[inbound-sync] backup page names ${named} an earlier pull skipped: pulling this backup again ${deep ? 'from 48 h back' : 'from the start'}`,
       );
       // Not merged, nothing queued. No checkpoint: the toolbox's sync loop reloads the rewound one and carries on, or
       // (a heal, the factory's merge) leaves it to the device-sync pulls.
@@ -2255,9 +2275,10 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
         throw new Error(UNCHECKED_PAGE);
       }
     }
-    const merged = (await original.call(this, args, chunk)) as
-      | { done?: boolean; nextCheckpoint?: { since?: Date } }
-      | undefined;
+    // A merge that fails names the row it couldn't file (6 Dec 2026: "An integer is required." said nothing more).
+    const merged = (await original.call(this, args, chunk).catch((e: unknown) => {
+      throw explainMergeError(e, chunk as never, row?.syncMap);
+    })) as { done?: boolean; nextCheckpoint?: { since?: Date } } | undefined;
     if (report.admissions.length)
       try {
         v.onQueued?.();

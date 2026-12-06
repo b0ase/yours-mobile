@@ -247,11 +247,14 @@ describe('review 4 Nov 2026', () => {
     expect(deviceDataState({ onDevice: true, ...b, paused: true })).toBe('backup-paused');
     expect(deviceDataState({ onDevice: false, ...b, paused: true })).toBe('remote');
     expect(DEVICE_DATA_COPY['device-only']).toBe(DEVICE_DATA_NOTE);
-    expect(DEVICE_DATA_COPY.remote).toMatch(/online backup/);
+    // Owner, 6 Dec 2026: the user never has to think about where records are kept.
+    expect(DEVICE_DATA_COPY.remote).toBe("Your wallet is still loading. Payments open when it's done.");
+    expect(DEVICE_DATA_COPY.remote).not.toMatch(/backup|this device|records/i);
   });
 
-  test('F4: never a silent permanent refusal: the message names the retry; failures back off; the retry is wired', () => {
-    expect(LOCAL_STORE_NEEDED_MESSAGE).toMatch(/Retry moving this account to this device/);
+  test('F4: never a silent permanent refusal: the message says what to do; failures back off; the retry is wired', () => {
+    expect(LOCAL_STORE_NEEDED_MESSAGE).toBe('Your wallet is still loading. Nothing was sent. Try again in a minute.');
+    expect(LOCAL_STORE_NEEDED_MESSAGE).not.toMatch(/backup|this device|records/i);
     expect(LOCAL_STORE_NEEDED_MESSAGE).toMatch(/Nothing was sent/);
     const bg = readFileSync('src/background.ts', 'utf8');
     expect(bg).toContain('const MOVE_BACKOFF_MS = [60_000, 120_000, 300_000, 600_000, 1_800_000];');
@@ -347,7 +350,7 @@ describe('a send during the copy (never a second copy, refuse within 2 s with pr
     expect(waits).toEqual([SEND_WAIT_MS]);
     expect(err).toBeInstanceOf(LocalStoreNeededError);
     expect(err.message).toBe(
-      'Moving your wallet to this device: 250 of 1000. You can send in about 14 minutes. Nothing was sent.',
+      'Your wallet is still loading (250 of 1000). Nothing was sent. Try again in about 14 minutes.',
     );
     expect(built).toBe(0);
     // Coins admitted: the same wrapped send now goes through.
@@ -443,7 +446,7 @@ describe("task 70 review: one switch for every caller (B1), the move's own count
     now += 60_000;
     t.admission({ admitted: 50, applied: 0, refused: 0, retired: 0, left: 100 });
     expect(t.message()).toBe(
-      'Moving your wallet to this device: 100 of 200. You can send in about 2 minutes. Nothing was sent.',
+      'Your wallet is still loading (100 of 200). Nothing was sent. Try again in about 2 minutes.',
     );
     finish();
     await move;
@@ -601,7 +604,7 @@ describe('Retry moving this account to this device answers in about 2 s (5.2.62)
       });
     const first = await timed(() => retryMoveAnswer({ moveNow, status }));
     expect(first.waits).toEqual([RETRY_ANSWER_MS]);
-    expect(first.value).toEqual({ success: false, data: status(), error: 'Still moving: 12 of 40' });
+    expect(first.value).toEqual({ success: false, data: status(), error: 'Loading: 12 of 40' });
     const again = await timed(() => retryMoveAnswer({ moveNow, status }));
     expect(again.waits).toEqual([RETRY_ANSWER_MS]);
     expect(starts).toBe(1);
@@ -620,10 +623,10 @@ describe('Retry moving this account to this device answers in about 2 s (5.2.62)
   });
 
   test('"Still moving: N of M" once there are counts', () => {
-    expect(stillMovingText(null)).toBe('Still moving');
-    expect(stillMovingText({ done: 0, total: 0 })).toBe('Still moving');
-    expect(stillMovingText({ done: 12, total: 40 })).toBe('Still moving: 12 of 40');
-    expect(stillMovingText({ done: 41, total: 40 })).toBe('Still moving: 40 of 40');
+    expect(stillMovingText(null)).toBe('Loading');
+    expect(stillMovingText({ done: 0, total: 0 })).toBe('Loading');
+    expect(stillMovingText({ done: 12, total: 40 })).toBe('Loading: 12 of 40');
+    expect(stillMovingText({ done: 41, total: 40 })).toBe('Loading: 40 of 40');
   });
 
   test('wired: Retry answers through retryMoveAnswer; Recover change keeps its long wait', () => {

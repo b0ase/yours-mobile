@@ -46,8 +46,7 @@ export const isOnDeviceStore = (c: StoreConfigLike): boolean => !c?.activeRemote
 export type DeviceDataState = 'remote' | 'device-only' | 'backup-paused' | 'up-to-date';
 
 export const DEVICE_DATA_COPY: Record<DeviceDataState, string> = {
-  remote:
-    "This account's records are still on the online backup. They move to this device when the wallet opens; payments wait until then.",
+  remote: "Your wallet is still loading. Payments open when it's done.",
   'device-only': "This account's change may need your device data. Keep this device until it shows Up to date.",
   'backup-paused':
     "Your online backup isn't answering, so it's paused and retrying by itself. This account's change may need your device data. Keep this device until it shows Up to date.",
@@ -73,8 +72,13 @@ export function deviceDataState(s: {
 }
 
 export const LOCAL_STORE_NEEDED_CODE = 'WERR_LOCAL_STORE_NEEDED';
-export const LOCAL_STORE_NEEDED_MESSAGE =
-  'This account is still moving to this device, so it can\'t make payments yet. Nothing was sent. Tap "Retry moving this account to this device" (on your wallet\'s home, or Settings › Remote backup) to try now; it also retries by itself.';
+/**
+ * The words every "payments wait" line starts with (owner, 6 Dec 2026: "this ridiculous 'move your wallet to this
+ * device' nonsense MAKES NO SENSE"). The user never has to think about where records are kept: the wallet is loading,
+ * nothing was sent, and they can try again. One phrase, so the pay sheets' checks (buySheetState) can't drift from it.
+ */
+export const STILL_LOADING = 'Your wallet is still loading';
+export const LOCAL_STORE_NEEDED_MESSAGE = `${STILL_LOADING}. Nothing was sent. Try again in a minute.`;
 
 export class LocalStoreNeededError extends Error {
   readonly code = LOCAL_STORE_NEEDED_CODE;
@@ -204,14 +208,13 @@ export const SEND_WAIT_MS = 2000;
 /** Progress of the copy and coin checks, as the background last heard it. */
 export type MoveProgress = { done: number; total: number; startedAt: number };
 
-/** "Moving your wallet to this device: N of M. You can send in about T." (no counts yet: a plain line). */
+/** "Your wallet is still loading (N of M). Nothing was sent. Try again in about T minutes." (no counts: a plain line). */
 export function movingMessage(p: MoveProgress | null | undefined, now = Date.now()): string {
-  if (!p || p.total <= 0 || p.done <= 0)
-    return 'Moving your wallet to this device. Nothing was sent. You can send when it finishes.';
+  if (!p || p.total <= 0 || p.done <= 0) return LOCAL_STORE_NEEDED_MESSAGE;
   const left = Math.max(0, p.total - p.done);
   const perItem = (now - p.startedAt) / p.done;
   const mins = Math.max(1, Math.ceil((left * perItem) / 60_000));
-  return `Moving your wallet to this device: ${p.done} of ${p.total}. You can send in about ${mins} minute${mins === 1 ? '' : 's'}. Nothing was sent.`;
+  return `${STILL_LOADING} (${p.done} of ${p.total}). Nothing was sent. Try again in about ${mins} minute${mins === 1 ? '' : 's'}.`;
 }
 
 /**
@@ -221,9 +224,9 @@ export function movingMessage(p: MoveProgress | null | undefined, now = Date.now
  */
 export const RETRY_ANSWER_MS = 2000;
 
-/** The notice's line while a move runs: "Still moving: N of M" once there are counts, else "Still moving". */
+/** The notice's line while a move runs: "Loading: N of M" once there are counts, else "Loading". */
 export function stillMovingText(p: Pick<MoveProgress, 'done' | 'total'> | null | undefined): string {
-  return p && p.total > 0 ? `Still moving: ${Math.min(p.done, p.total)} of ${p.total}` : 'Still moving';
+  return p && p.total > 0 ? `Loading: ${Math.min(p.done, p.total)} of ${p.total}` : 'Loading';
 }
 
 /** What "Retry moving this account to this device" answers (STORAGE_MOVE_TO_DEVICE). */

@@ -9,6 +9,7 @@ import {
   retryNote,
   shownRetryNote,
 } from './moveToDevice';
+import { DEVICE_DATA_COPY } from '../services/localFirst';
 
 /** What the background says about moving this account's records to this device (STORAGE_MOVE_STATUS). */
 export type MoveStatus = {
@@ -60,7 +61,7 @@ export const MoveToDeviceNotice = ({
 
   const retry = async () => {
     setBusy(true);
-    setNote('Moving this account to this device…');
+    setNote('Loading…');
     const r = await send({ action: 'STORAGE_MOVE_TO_DEVICE' }).catch(
       (e: unknown): Answer => ({ success: false, error: e instanceof Error ? e.message : String(e) }),
     );
@@ -81,13 +82,10 @@ export const MoveToDeviceNotice = ({
     >
       <div className="flex items-start gap-2">
         <Smartphone size={16} color="#F59E0B" aria-hidden="true" style={{ flexShrink: 0 }} />
+        {/* One plain line (owner, 6 Dec 2026): what is happening and what they can do; never where records are kept. */}
         <span>
-          This account is still kept on the online backup. Payments wait until its records move to this device, so the
-          change from each payment is made and kept here.
-          {status.moving ? ' Moving now…' : ''}
-          {!status.moving && status.failures > 0
-            ? ` The last try didn't finish${status.reason ? ` (${status.reason})` : ''}. ${nextTryText(status.nextRetryAt)}`
-            : ''}
+          {DEVICE_DATA_COPY.remote}
+          {!status.moving && status.failures > 0 ? ` ${nextTryText(status.nextRetryAt)}` : ''}
         </span>
       </div>
       <button
@@ -104,6 +102,13 @@ export const MoveToDeviceNotice = ({
           {shownRetryNote(note, status.moving)}
         </p>
       )}
+      {/* The technical reason, for support only: folded away (b gets it too, services/moveFailureReport.ts). */}
+      {!status.moving && status.failures > 0 && status.reason ? (
+        <details className="mt-1" style={{ color: 'var(--bw-muted, #98A2B3)' }}>
+          <summary className="cursor-pointer">Details</summary>
+          <p className="m-0 mt-1 break-words">{status.reason}</p>
+        </details>
+      ) : null}
     </div>
   );
 };

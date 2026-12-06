@@ -58,10 +58,8 @@ describe('restore: the backup total shows while the wallet copies itself', () =>
     expect(isCopied()).toBe(false);
     expect(Date.now() - t0).toBeLessThan(5_000);
     const lines = cardLines();
-    expect(lines.find((l) => l.kind === 'arriving')?.text).toBe(
-      'Arriving: $0.10 (moving your wallet to this device) '.trim(),
-    );
-    expect(lines.find((l) => l.kind === 'progress')?.text).toBe('Moving your wallet to this device: 0 of 10');
+    expect(lines.find((l) => l.kind === 'arriving')?.text).toBe('Arriving: $0.10');
+    expect(lines.find((l) => l.kind === 'progress')?.text).toBe('Loading your wallet: 0 of 10');
     const r = await done;
     expect(r.ok).toBe(true);
   });
@@ -132,8 +130,8 @@ describe('restore: the backup total shows while the wallet copies itself', () =>
   test('the checking phase says so', () => {
     setRestoreView({ phase: 'checking', arrivingSats: 100_000, done: 10, total: 10 });
     expect(restoreLines(getRestoreView(), usd).map((l) => l.text)).toEqual([
-      'Arriving: $0.05 (moving your wallet to this device)',
-      'Moving your wallet to this device: checking your coins',
+      'Arriving: $0.05',
+      'Loading your wallet: checking your coins',
     ]);
   });
 

@@ -43,7 +43,7 @@ describe('the balance card during an instant restore', () => {
     const texts = truthLines(truth({ snapshot: true }), usd, NOW).map((l) => l.text);
     expect(texts).toContain(SNAPSHOT_LOADING_LINE);
     expect(SNAPSHOT_LOADING_LINE).toBe('Loading older history…');
-    expect(texts.join('\n')).not.toMatch(/Arriving|Moving your wallet|Retry/);
+    expect(texts.join('\n')).not.toMatch(/Arriving|Moving your wallet|Loading your wallet|Retry|Try again/);
   });
 
   test('flag off (no snapshot field): exactly the lines as before', () => {

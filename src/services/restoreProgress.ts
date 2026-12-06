@@ -3,9 +3,9 @@
  * 19 Nov 2026: about 30 minutes of "$0.00 Couldn't refresh" before the $0.95 showed).
  *
  * Before the copy starts, the backup's own spendable total is read once (a few bounded requests) and shown as
- * "Arriving: $X (moving your wallet to this device)". DISPLAY ONLY: this module has no path to coin selection, the
+ * "Arriving: $X". DISPLAY ONLY: this module has no path to coin selection, the
  * headline balance or any spend; the number lives here and in the card's lines, nowhere else. While the copy runs the
- * card also shows "Moving your wallet to this device: N of M"; when the copy and the coin checks are done the view is
+ * card also shows "Loading your wallet: N of M"; when the copy and the coin checks are done the view is
  * cleared and the real balance is all that is left.
  */
 
@@ -56,14 +56,13 @@ export function restoreLines(
   if (!v) return [];
   const out: ({ kind: 'arriving'; text: string; sats: number } | { kind: 'progress'; text: string })[] = [];
   const sats = Math.max(0, Math.round(v.arrivingSats || 0));
-  if (!o.hideAmounts && sats > 0)
-    out.push({ kind: 'arriving', text: `Arriving: ${fmt(sats)} (moving your wallet to this device)`, sats });
+  if (!o.hideAmounts && sats > 0) out.push({ kind: 'arriving', text: `Arriving: ${fmt(sats)}`, sats });
   out.push({
     kind: 'progress',
     text:
       v.phase === 'checking' || v.total <= 0
-        ? 'Moving your wallet to this device: checking your coins'
-        : `Moving your wallet to this device: ${v.done} of ${v.total}`,
+        ? 'Loading your wallet: checking your coins'
+        : `Loading your wallet: ${v.done} of ${v.total}`,
   });
   return out;
 }

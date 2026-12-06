@@ -10,21 +10,20 @@ describe('MoveToDeviceNotice (review 4 Nov 2026, F4)', () => {
 
 describe('Retry answers in about 2 s, then "Still moving: N of M" (5.2.62)', () => {
   test('the note after Retry: done, still moving, or not moved with the reason', () => {
-    expect(retryNote({ success: true })).toBe('Done: this account is on this device now.');
-    expect(retryNote({ success: false, error: 'Still moving: 3 of 9', data: { moving: true } })).toBe(
-      RETRY_STILL_MOVING,
-    );
+    expect(retryNote({ success: true })).toBe('Done. You can pay now.');
+    expect(retryNote({ success: false, error: 'Loading: 3 of 9', data: { moving: true } })).toBe(RETRY_STILL_MOVING);
+    // The technical reason is folded under "Details" in the notice, never in the line (owner, 6 Dec 2026).
     expect(retryNote({ success: false, error: 'backup short', data: { moving: false } })).toBe(
-      'Not moved yet (backup short).',
+      'Not done yet. It tries again by itself.',
     );
-    expect(retryNote(undefined)).toBe('Not moved yet.');
+    expect(retryNote(undefined)).toBe('Not done yet. It tries again by itself.');
   });
 
   test('the button counts while the move runs; the "still moving" note goes when it ends', () => {
-    expect(retryButtonText(true, { moving: false })).toBe('Moving…');
-    expect(retryButtonText(false, { moving: true, progress: { done: 3, total: 9 } })).toBe('Still moving: 3 of 9…');
-    expect(retryButtonText(false, { moving: true, progress: null })).toBe('Still moving…');
-    expect(retryButtonText(false, { moving: false })).toBe('Retry moving this account to this device');
+    expect(retryButtonText(true, { moving: false })).toBe('Loading…');
+    expect(retryButtonText(false, { moving: true, progress: { done: 3, total: 9 } })).toBe('Loading: 3 of 9…');
+    expect(retryButtonText(false, { moving: true, progress: null })).toBe('Loading…');
+    expect(retryButtonText(false, { moving: false })).toBe('Try again');
     expect(shownRetryNote(RETRY_STILL_MOVING, true)).toBe(RETRY_STILL_MOVING);
     expect(shownRetryNote(RETRY_STILL_MOVING, false)).toBe('');
     expect(shownRetryNote('Not moved yet (x).', false)).toBe('Not moved yet (x).');

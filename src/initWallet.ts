@@ -108,6 +108,7 @@ import {
   pendingAdmissions,
 } from './services/inboundSync';
 import { syncErrorDetail, tagStorageClientErrors } from './services/syncErrorDetail';
+import { offerBasketParents } from './services/basketParents';
 import {
   backupFullNotice,
   refuseBackupStorageAutoPay,
@@ -588,6 +589,9 @@ export interface InitWalletOptions {
 
 // A backup call that fails names itself and its page in the sync log (services/syncErrorDetail.ts, 6 Nov 2026).
 tagStorageClientErrors(StorageClient);
+// Each page a backup sends can name the baskets its coins are filed under, read only when the merge lacks one
+// (services/basketParents.ts, 6 Dec 2026: "An integer is required." on every move to this device).
+offerBasketParents(StorageClient);
 // Each remote store's server key is saved when the wallet's own client connects to it (services/ownBackendKeys.ts).
 // The account the wallet is open on (set at the start of initWallet, before its stores connect).
 let ownStoresAccount: string | undefined;
