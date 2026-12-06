@@ -1338,7 +1338,9 @@ describe('store wording and data, second round', () => {
     );
   });
   test('the bApp room cards and menu are bWalletX only, so a store user never sees a room purpose', () => {
-    expect(srcOf('./tabs/ChatPage.tsx')).toContain("const bappsView = BSPACES_ENABLED && roomFilter === 'bapps';");
+    expect(srcOf('./tabs/ChatPage.tsx')).toContain(
+      "const bappsView = BSPACES_ENABLED && roomFilter === 'bapps' && !searching;",
+    );
     expect(srcOf('./wide/WideShell.tsx')).toMatch(
       /items: BAPP_ROOMS\.map\(\(b\) => \(\{.{0,400}?hidden: !BSPACES_ENABLED,/s,
     );
