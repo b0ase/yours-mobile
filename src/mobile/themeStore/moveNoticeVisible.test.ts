@@ -57,7 +57,16 @@ describe('the move notice shows on the phone and web home', () => {
 describe('the Store sheet: Retry on the first screen of a phone', () => {
   test('a payment waiting for the move: notice first, no price hero, one short line', () => {
     expect(isMovingError(LOCAL_STORE_NEEDED_MESSAGE)).toBe(true);
-    expect(errorLayout(LOCAL_STORE_NEEDED_MESSAGE)).toEqual({ hero: false, notice: true, error: MOVING_SHORT });
+    // Today's message is already one short line, shown as it is; an older background's long one is shortened.
+    expect(errorLayout(LOCAL_STORE_NEEDED_MESSAGE)).toEqual({
+      hero: false,
+      notice: true,
+      error: LOCAL_STORE_NEEDED_MESSAGE,
+    });
+    expect(LOCAL_STORE_NEEDED_MESSAGE.length).toBeLessThan(80);
+    const old =
+      'This account is still moving to this device, so it can\'t make payments yet. Nothing was sent. Tap "Retry moving this account to this device" (on your wallet\'s home, or Settings › Remote backup) to try now; it also retries by itself.';
+    expect(errorLayout(old)).toEqual({ hero: false, notice: true, error: MOVING_SHORT });
     expect(MOVING_SHORT.length).toBeLessThan(80);
   });
 

@@ -13,6 +13,17 @@
  */
 
 import { withTimeout } from './restoreProgress';
+import { storageCallOf } from './syncErrorDetail';
+
+/**
+ * A failed copy, and where it failed (6 Dec 2026: "copy to this device failed: WERR_INTERNAL: An integer is required."
+ * didn't say which side or which record). A backup call names itself: the backup refused this device's rows. Otherwise
+ * the merge into this device failed; the inbound guard has already put the row it couldn't file into the message.
+ */
+export const copyFailure = (e: unknown): string => {
+  const call = storageCallOf(e);
+  return `${String(e)}${call ? ` (the backup's ${call.method}${call.page ? `, page ${call.page}` : ''})` : ''}`;
+};
 
 export type StoreSummary = {
   outputs: number;
@@ -294,7 +305,7 @@ async function switchVerified(d: SwitchDeps): Promise<SwitchResult> {
   try {
     await d.setActiveStorage('local');
   } catch (e) {
-    return backToRemote(`copy to this device failed: ${String(e)}`, remote);
+    return backToRemote(`copy to this device failed: ${copyFailure(e)}`, remote);
   }
 
   // 3. Verify; one more pull if short.
@@ -308,7 +319,7 @@ async function switchVerified(d: SwitchDeps): Promise<SwitchResult> {
       await admit();
       local = await d.summarize();
     } catch (e) {
-      return backToRemote(`second pull failed: ${String(e)}`, remote, local);
+      return backToRemote(`second pull failed: ${copyFailure(e)}`, remote, local);
     }
   }
   if (!(await complete(local))) return backToRemote(short, remote, local);
