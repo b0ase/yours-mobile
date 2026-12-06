@@ -223,6 +223,7 @@ import {
   whoCanEnterLine,
   parseGateRefusal,
   parseInvitee,
+  lookupForRoom,
   parseLookup,
   parseTokenKey,
   personalOfRoom,
@@ -519,17 +520,20 @@ const Conversation = ({
   /** A payment already made for an optimistic message: a retry reuses it (bit-sign is idempotent per txid). */
   const paidFor = useRef(new Map<string, { beef: string; rule: string; txid: string }>());
   const entryKey = entry?.key ?? null;
+  const entryTicker = entry?.room?.ticker ?? null;
   const loadCharge = useCallback(() => {
     if (!ROOMS || !entryKey) return;
     void client
       .tokenRoom(entryKey)
       .then(parseLookup)
+      // Another room on the same token may be the one looked up: never pay its charge here.
+      .then((l) => lookupForRoom(l, entryTicker))
       .then((l) => {
         setCharge(l?.spendCharge ?? null);
         setIssuerAddress(l?.issuer?.address ?? null);
       })
       .catch(() => {});
-  }, [client, entryKey]);
+  }, [client, entryKey, entryTicker]);
   useEffect(loadCharge, [loadCharge]);
   const chargeDec = (c: SpendCharge) => (c.charges.every((x) => x.unit === 'sats') ? 0 : (entry?.gate.dec ?? 0));
 

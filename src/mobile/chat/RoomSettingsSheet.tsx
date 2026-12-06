@@ -23,6 +23,7 @@ import { rememberRoomSetup } from './roomSetupPrompt';
 import {
   amountLabel,
   formatRaw,
+  lookupForRoom,
   parseLookup,
   spaceStartLine,
   spendLabel,
@@ -158,7 +159,10 @@ export const RoomSettingsSheet = ({
     setError('');
     try {
       const [l, ch] = await Promise.all([
-        client.tokenRoom(entry.key).then(parseLookup),
+        client
+          .tokenRoom(entry.key)
+          .then(parseLookup)
+          .then((x) => lookupForRoom(x, ticker)),
         client.issuerChallenge(ticker),
       ]);
       setLook(l);

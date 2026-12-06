@@ -1077,7 +1077,7 @@ describe('gate (b): store catalogue wording names no trading, stakes, backing or
     expect(std.bCalX).toBe('Paid bookings and shared calendars [Work]');
     expect(std.bMoviesX).toBe('Watch and back tokenised films [Watch & make]');
     expect(std.bDojoX).toBe('Train, compete and earn your belts [Watch & make]');
-    expect(c.about.bChatX).toBe('Group chats, live audio Spaces and feeds, with a room for every token.');
+    expect(c.about.bChatX).toBe('Group chats, live audio Spaces and feeds.');
     expect(c.about.bMoviesX).toBe('A feed of films and trailers you can watch, and back by buying their tokens.');
     expect(c.about.bMintX).toBe('Design and mint your own tokens, notes and media on Bitcoin.');
     expect(c.about.bDNS).toBe('Register names on Bitcoin and trade them.');
@@ -1430,7 +1430,7 @@ describe('launch curves and example trading strategies are bWalletX only', () =>
       '1¢ to $19.99. $10B if all sell.',
     ]);
     expect(t.labels).toEqual(['Standard', 'Big', 'Huge']);
-    expect(t.copy).toBe('Create a BSV-21 token. Every token has a room for its holders.');
+    expect(t.copy).toBe('Create a BSV-21 token. Make a room for its holders whenever you like: free.');
   });
   test('Mint a token: a plain mint in every edition, with no curve picker, check or curve output (owner, 5 Dec 2026)', () => {
     const m = srcOf('./tokens/TokenMint.tsx');

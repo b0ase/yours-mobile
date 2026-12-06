@@ -61,26 +61,38 @@ export function lacksGate(gate: TokenGate | null, heldRaw: string | null | undef
 
 const norm = (h: unknown) => (typeof h === 'string' ? h.trim().replace(/^[$@]/, '').toLowerCase() : '');
 
+const tick = (t: unknown) => (typeof t === 'string' ? t.trim().replace(/^\$/, '').toUpperCase() : '');
+/** The lookup is about this room (or names no room, the older shape). */
+const sameRoom = (room: { ticker?: unknown } | null | undefined, lookup: { room?: { ticker: string } | null }) =>
+  !lookup.room || !tick(room?.ticker) || tick(lookup.room.ticker) === tick(room?.ticker);
+
 /**
  * Owner, 25 Oct 2026 ("keep the exemption"): a room's creator, or its token's claimed issuer, always sees and enters
  * their own gated room even holding 0. Creator = the room row's created_by_handle; issuer = bit-sign's
  * `you_are_issuer`, or the claimed issuer handle, from GET /rooms/token-gated.
  */
 export function ownsGatedRoom(
-  room: { created_by_handle?: unknown } | null | undefined,
+  room: { created_by_handle?: unknown; ticker?: unknown } | null | undefined,
   me: string | null | undefined,
-  lookup?: { youAreIssuer?: boolean; issuer?: { handle: string | null; claimed: boolean } | null } | null,
+  lookup?: {
+    youAreIssuer?: boolean;
+    issuer?: { handle: string | null; claimed: boolean } | null;
+    room?: { ticker: string } | null;
+  } | null,
 ): boolean {
-  if (lookup?.youAreIssuer) return true;
+  // Any number of rooms may be gated on one token (rooms are not tokens), and the lookup describes the one bit-sign
+  // picks for the token. Its issuer facts only count for that room: in somebody else's room, its owner sets the rules.
+  const look = lookup && sameRoom(room, lookup) ? lookup : null;
+  if (look?.youAreIssuer) return true;
   const mine = norm(me);
   if (!mine) return false;
   if (norm(room?.created_by_handle) === mine) return true;
-  return !!lookup?.issuer?.claimed && norm(lookup.issuer.handle) === mine;
+  return !!look?.issuer?.claimed && norm(look.issuer.handle) === mine;
 }
 
 /** Locked for me: the gate is known unmet and I'm not the room's creator or issuer. */
 export function lockedForMe(
-  room: { metadata?: unknown; created_by_handle?: unknown },
+  room: { metadata?: unknown; created_by_handle?: unknown; ticker?: unknown },
   me: string | null | undefined,
   heldRaw: string | null | undefined,
   lookup?: Parameters<typeof ownsGatedRoom>[2],

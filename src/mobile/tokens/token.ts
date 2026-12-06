@@ -17,7 +17,7 @@ export const TOKEN_COPY =
   import.meta.env.VITE_CHANNEL === 'ios-store' ||
   import.meta.env.VITE_CHANNEL === 'android-play'
     ? 'Create a BSV-21 token.'
-    : 'Create a BSV-21 token. Every token has a room for its holders.';
+    : 'Create a BSV-21 token. Make a room for its holders whenever you like: free.';
 export const DEFAULT_TOKEN_SUPPLY = '1000000';
 export const MAX_DECIMALS = 18;
 /** BSV-21 amounts are u64. */
@@ -80,8 +80,8 @@ export const cleanToken = (f: TokenForm) => {
 export const tokenCost = (iconBytes: number, satsPerKb: number, usdPerBsv = 0, feeAddress?: string): TicketCost =>
   ticketCost(iconBytes, satsPerKb, usdPerBsv, feeAddress, TOKEN_DEPLOY_BYTES);
 
-/** The room's first message. */
+/** The room's first message: the room's name and who can enter (a token never comes with a room: RB, 6 Dec 2026). */
 export const tokenFoundingMessage = (t: { name: string; ticker: string; description: string }) =>
-  [`Welcome to ${t.name}, the room for $${t.ticker} holders.`, ...(t.description ? ['', t.description] : [])].join(
+  [`Welcome to ${t.name}. Holders of $${t.ticker} can enter.`, ...(t.description ? ['', t.description] : [])].join(
     '\n',
   );

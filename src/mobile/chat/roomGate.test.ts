@@ -46,6 +46,22 @@ describe('roomGate', () => {
     expect(lockedForMe(room, null, '0', { youAreIssuer: true })).toBeNull();
     expect(ownsGatedRoom({ created_by_handle: '' }, '', null)).toBe(false);
   });
+  it("uses the lookup's issuer facts only for the room it describes", () => {
+    // Several rooms may be gated on one token; the lookup names the one bit-sign picked.
+    const theirs = { ticker: 'ALICECLUB', metadata: META, created_by_handle: 'alice' };
+    const issuerLook = { youAreIssuer: true, issuer: { handle: 'bob', claimed: true }, room: { ticker: 'TERRORNODE' } };
+    // In someone else's room the issuer is a guest like anyone: the room's owner sets who enters.
+    expect(lockedForMe(theirs, 'bob', '0', issuerLook)?.symbol).toBe('TERRORNODE');
+    expect(ownsGatedRoom(theirs, 'bob', issuerLook)).toBe(false);
+    // The owner of that room still gets in.
+    expect(lockedForMe(theirs, 'alice', '0', issuerLook)).toBeNull();
+    // In the room the lookup describes, the issuer gets in (ticker compared without $ and case).
+    const own = { ticker: 'TerrorNode', metadata: META, created_by_handle: 'bob' };
+    expect(lockedForMe({ ...own, created_by_handle: 'x' }, 'bob', '0', issuerLook)).toBeNull();
+    expect(ownsGatedRoom({ ticker: '$terrornode' }, 'carol', issuerLook)).toBe(true);
+    // A lookup that names no room keeps the older behaviour.
+    expect(ownsGatedRoom(theirs, 'bob', { issuer: { handle: 'bob', claimed: true } })).toBe(true);
+  });
   it('says what to hold', () => {
     const g = roomTokenGate(META)!;
     expect(lockedLine(g, true)).toBe('Hold 1 $TERRORNODE to join · Play to earn');
