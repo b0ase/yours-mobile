@@ -6,6 +6,7 @@
 import '../../utils/abortSignalPolyfill'; // AbortSignal.timeout / any on iOS 15 (utils/abortTimeout.ts): before anything else
 import '../../background';
 import { routeFromData, routeToQuery, webNotification } from './logic';
+import { collectPaymailInBackground, isPaymailPush } from '../names/paymailArrive';
 
 // The DOM lib has no ServiceWorkerGlobalScope types; just what is used here.
 type SwEvent = Event & { waitUntil(p: Promise<unknown>): void };
@@ -22,6 +23,9 @@ const sw = self as unknown as {
 sw.addEventListener('push', (event) => {
   const n = webNotification(event.data?.text());
   event.waitUntil(sw.registration.showNotification(n.title, { ...n.options, icon: 'icons/icon128.png' }));
+  // A paymail receipt: collect it here and now, so the balance is already right when the wallet opens
+  // (names/paymailLive.ts; background.ts holds the collector and its account-switch guards).
+  if (isPaymailPush(n.options.data)) event.waitUntil(collectPaymailInBackground());
 });
 
 sw.addEventListener('notificationclick', (event) => {

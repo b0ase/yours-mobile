@@ -9,6 +9,7 @@ import { isNative } from '../native';
 import { onSocialChange, socialReturnWaiting } from '../social/socialLogin';
 import { routeFromQuery, type PushRoute } from './logic';
 import { onPushRoute, syncPush, takeRouteFrom } from './register';
+import { announcePaymailArrived } from '../names/paymailArrive';
 import { offerAppLink } from '../spaces/inviteLinks';
 import { requestPartnerRequest } from '../placement/partnership/openRequest';
 import { openBMail, openBMailDraft, openBMailMeeting } from '../bmail/store';
@@ -109,6 +110,8 @@ const PushEngine = () => {
     const onSwMessage = (e: MessageEvent) => {
       const d = e.data as { type?: string; query?: string } | null;
       if (d?.type === 'bwallet-push-route' && typeof d.query === 'string') takeRouteFrom(routeFromQuery(d.query));
+      // A paymail receipt reached the service worker (Web Push): this open wallet collects now (names/paymailLive.ts).
+      if (d?.type === 'bwallet-paymail') announcePaymailArrived();
     };
     navigator.serviceWorker?.addEventListener('message', onSwMessage);
     return () => {

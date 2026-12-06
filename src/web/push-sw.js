@@ -22,6 +22,14 @@ self.addEventListener('push', (event) => {
       requireInteraction: p.urgent === true,
     }),
   );
+  // A paymail receipt (src/mobile/names/paymailLive.ts): open wallet tabs collect at once (PushEngine.tsx).
+  if (data.kind === 'paymail_received')
+    event.waitUntil(
+      self.clients
+        .matchAll({ type: 'window', includeUncontrolled: true })
+        .then((cs) => cs.forEach((c) => c.postMessage({ type: 'bwallet-paymail' })))
+        .catch(() => undefined),
+    );
 });
 
 const routeQuery = (d) => {

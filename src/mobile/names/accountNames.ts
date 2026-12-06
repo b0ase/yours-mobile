@@ -15,8 +15,13 @@ import {
   pickPrimary,
   syncAccountNames,
 } from './accountName';
+import { onPaymailArrived } from './paymailArrive';
+import { acquirePaymailLive } from './paymailLive';
 
-/** Paymail inbox check while the app is open and visible (one signed POST, ~0.2 s). */
+/**
+ * Paymail inbox check while the app is open and visible (one signed POST, ~0.2 s). The fallback only: a payment
+ * normally arrives within a second or two through the instant-receipt stream or its push (paymailLive.ts).
+ */
 export const PAYMAIL_INBOX_POLL_MS = 15_000;
 
 export type AccountNames = {
@@ -88,23 +93,34 @@ export const useAccountNames = (identityAddress?: string, accountName = '', prof
     const t = setInterval(run, 150_000);
     return () => clearInterval(t);
   }, [apiContext, chromeStorageService, identityAddress, sync]);
-  // Paymail payments arrive on our server, not on chain addresses: check that inbox every 15 s while
-  // visible and at once on return to the app, instead of only inside the 150 s name sync above.
+  // Paymail payments arrive on our server, not on chain addresses. Collect the inbox the moment the server says a
+  // payment arrived (instant-receipt stream, or its push: paymailLive.ts), at once when the wallet opens or comes
+  // back to the front, and every 15 s while visible as the fallback.
   useEffect(() => {
     if (!sync || !apiContext || !identityAddress) return;
-    const tick = async () => {
+    const tick = async (fresh: boolean) => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (!getPaymail(identityAddress)) return; // no paymail yet: the name sync finds it
       if ((await ctxIdentityAddress(apiContext)) !== identityAddress) return; // mid account switch
-      await collectPaymailNow(apiContext);
+      await collectPaymailNow(apiContext, { fresh });
     };
-    const run = () => void tick().catch(() => undefined);
+    const run = (fresh = false) => void tick(fresh).catch(() => undefined);
+    run();
     const t = setInterval(run, PAYMAIL_INBOX_POLL_MS);
     const onVisible = () => document.visibilityState === 'visible' && run();
     document.addEventListener('visibilitychange', onVisible);
+    const offArrived = onPaymailArrived(() => run(true));
+    // The stream is signed by this account's key; same guards as the tick (a paymail, and the wallet really is it).
+    const release = acquirePaymailLive(
+      identityAddress,
+      apiContext.wallet,
+      async () => !!getPaymail(identityAddress) && (await ctxIdentityAddress(apiContext)) === identityAddress,
+    );
     return () => {
       clearInterval(t);
       document.removeEventListener('visibilitychange', onVisible);
+      offArrived();
+      release();
     };
   }, [apiContext, identityAddress, sync]);
   return names;

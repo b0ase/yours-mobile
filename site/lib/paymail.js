@@ -91,6 +91,7 @@ const NAME_KEY_DAILY = 3;
 const nameFee = require('./nameFee');
 const xHolds = require('./xHolds');
 const offers = require('./offerReceipts');
+const paymailNotify = require('./paymailNotify');
 const crypto = require('crypto');
 const hashIp = (ip, env = process.env) =>
   ip
@@ -744,6 +745,11 @@ function makeHandlers({
   notifyOffer = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
     ? async () => false
     : (handle, receipt) => offers.notifyDirector(handle, receipt, env),
+  // Instant receipts (lib/paymailNotify.js): the recipient's open wallets and phones hear of a stored payment at once.
+  // Off under tests unless injected.
+  notifyPaid = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
+    ? async () => ({ live: false, push: false })
+    : (p) => paymailNotify.notifyPaymailReceived(p, { env, rate: () => offerRate(), handleOwner: _handleOwner }),
   // A GitHub gist proof check (lib/nameProof.js checkGist). Off under tests unless injected.
   gistCheck = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
     ? async () => ({ ok: false, error: 'gist checks are off in tests' })
@@ -1529,6 +1535,20 @@ function makeHandlers({
         note: String((body.metadata && body.metadata.note) || '').slice(0, 256) || null,
         received_at: new Date(now()).toISOString(),
       });
+      // Tell the recipient's open wallets (they collect at once) and phones. Only after the payment is stored, never
+      // for a repeat delivery (answered above), and it can't fail or hold up the receive (Vercel waitUntil, else ≤0.8 s).
+      const sender = String((body.metadata && body.metadata.sender) || '').slice(0, 128);
+      await paymailNotify.inBackground(
+        (async () => {
+          const main = store.getAliasByKey ? await store.getAliasByKey(row.identity_key).catch(() => null) : null;
+          return notifyPaid({
+            identityKey: row.identity_key,
+            aliases: [row.alias, main && main.alias].filter(Boolean),
+            satoshis: pay.satoshis,
+            sender,
+          });
+        })(),
+      );
       // A company offer payment: write the subscription receipt. Never fails the receive (the payment is in).
       const co = companyOf(row.alias);
       if (co)

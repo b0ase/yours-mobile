@@ -157,7 +157,8 @@ import { storeFingerprint } from './services/lockScanStore';
 import { seedChangeSummary } from './services/seedChange';
 import { recoverOnDevice } from './services/recoverOnDevice';
 import { foundHeadline, restoredLine, scanNote, type ScanReport } from './services/findMissingCoins';
-import { paymailRestoreSummary } from './mobile/names/paymail';
+import { collectPaymailInbox, paymailRestoreSummary } from './mobile/names/paymail';
+import { setBackgroundPaymailCollector } from './mobile/names/paymailArrive';
 import {
   actionsOnDevice,
   isEmpty,
@@ -1606,6 +1607,28 @@ const ensureWallet = async (suppressPopup = false, originator?: string): Promise
     }
   });
 };
+
+/**
+ * Instant paymail receipts (names/paymailLive.ts): a paymail push woke the extension's worker, so collect the inbox
+ * here, and the balance is right when the wallet opens. Opens an unlocked wallet like the send-retry alarm (never a
+ * popup); does nothing while locked, mid account switch or closing for a reload, and tells the pages only if the same
+ * account is still open when it finishes.
+ */
+setBackgroundPaymailCollector(async () => {
+  if (closedForReload || reinitPromise) return 0;
+  if (!accountContext) await ensureWallet(true).catch(() => null);
+  const ctx = accountContext;
+  if (!ctx || reinitPromise || closedForReload) return 0;
+  const gen = lockGeneration;
+  const services = ctx.syncContext.services;
+  const r = await collectPaymailInbox(
+    (u, i) => fetch(u, i),
+    ctx.baseWallet,
+    services ? async (txid) => (await services.getBeefForTxid(txid)).toBinary() : undefined,
+  );
+  if (r.collected > 0 && gen === lockGeneration && accountContext === ctx) notifyBalanceUpdate();
+  return r.collected;
+});
 
 console.log('Yours Wallet Background Script Running!');
 
