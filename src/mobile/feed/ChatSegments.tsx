@@ -1,8 +1,10 @@
-import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Phone } from 'lucide-react';
 import { TopNav } from '../../components/TopNav';
 import { onTokenNav } from '../chat/nav';
 import { onChatSegment, takeChatSegment } from '../chat/segmentNav';
+import { CHAT_ROUTE, roomRefFromPath } from '../chat/roomUrl';
 import { useCalls } from '../calls/useCalls';
 import { useChatSplitBadges } from '../tabs/useTabBadges';
 import {
@@ -164,6 +166,19 @@ export const ChatTabs = ({
       }),
     [],
   );
+  // A room's address (/m/chat/<room>, chat/roomUrl.ts) is a Chatrooms page: arriving on one shows Chatrooms, and
+  // switching to DMs or Calls from an open room puts the address back to the list.
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const urlRoom = roomRefFromPath(pathname);
+  const last = useRef<string | null>(null);
+  useEffect(() => {
+    const prevPath = last.current;
+    last.current = pathname;
+    if (!urlRoom || seg === 'rooms') return;
+    if (prevPath !== pathname) setSeg('rooms');
+    else navigate(CHAT_ROUTE, { replace: true });
+  }, [seg, pathname, urlRoom, navigate]);
   const badges = useSegmentBadges(seg);
   const header = <SegmentSwitch value={seg} onChange={change} badges={badges} />;
   if (seg === 'rooms') return <>{rooms(header)}</>;

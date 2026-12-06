@@ -2,7 +2,7 @@ import { toRouter } from './publicUrl';
 import { WIDE_ON } from '../wide/flag';
 
 /** How this page load began: a typed / pasted / clicked link is 'navigate'; a refresh or a restored tab is not. */
-const navType = (): string => {
+export const navType = (): string => {
   try {
     const e = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
     return e?.type ?? 'navigate';

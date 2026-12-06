@@ -4,6 +4,8 @@
  *   bwalletx://invite/<code> · https://<host>/i/<code>  → counts a use, then the Space or the room
  *   bwalletx://room/<ticker> · https://<host>/r/<ticker> → the room's chat (chat/roomLink.ts)
  *   https://<host>/room/<ref>[?invite=<token>]           → the room's chat; an invite link is claimed first
+ *   https://web.bwalletx.com/chat/<room>                 → the room's own address in the app, /m/chat/<room>
+ *                                                          (chat/roomUrl.ts; the same access rules as on the web)
  * The https forms need universal / app links (docs/BSPACES-PLAN.md, "To make it live").
  *
  * Gating: Space pages only with BSPACES_ENABLED (inlined, so a store build drops them). Room links and room
@@ -28,8 +30,11 @@ import { parseComposeLink } from '../bmail/meeting';
 import { openBMailDraft } from '../bmail/store';
 import { appLinkFor, parseSpaceInvite, type PendingLink } from './invite';
 import { isSignLink } from '../chat/signLink';
+import { roomRouteFromUrl } from '../chat/roomUrl';
 
 let pending: PendingLink | null = null;
+/** A room's own address (/m/chat/<room>), opened by its route. */
+let pendingRoute: string | null = null;
 let xPending = false;
 const listeners = new Set<() => void>();
 
@@ -53,6 +58,12 @@ export const offerAppLink = (url?: string | null) => {
   if (x) {
     offerXInvite(x);
     xPending = true;
+    listeners.forEach((l) => l());
+    return;
+  }
+  const route = roomRouteFromUrl(url);
+  if (route) {
+    pendingRoute = route;
     listeners.forEach((l) => l());
     return;
   }
@@ -102,6 +113,11 @@ export const useSpaceInviteLinks = (enabled = true) => {
         xPending = false;
         navigate('/m/chat');
         return;
+      }
+      if (pendingRoute) {
+        const to = pendingRoute;
+        pendingRoute = null;
+        return navigate(to);
       }
       const link = takeAppLink();
       if (!link) return;

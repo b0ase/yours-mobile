@@ -10,6 +10,10 @@
           {
             "/": "/bapp/*",
             "comment": "bApp deep links, incl. bChatX 'Sign on your phone' QR (src/mobile/chat/signLink.ts)"
+          },
+          {
+            "/": "/chat/*",
+            "comment": "A room's own address, /chat/<room>, opens that room in the app (src/mobile/chat/roomUrl.ts)"
           }
         ]
       }

@@ -48,6 +48,8 @@ import { PAY_STREAM_ENABLED } from './mobile/storeBuild';
 import { guestMusicRoute } from './mobile/media/artists/guestRoute';
 import { guestNamesRoute } from './mobile/names/store/guestRoute';
 import { guestCheckRoute } from './mobile/bmint/check/guestRoute';
+import { guestRoomRoute, roomRefFromPath } from './mobile/chat/roomUrl';
+import { navType } from './mobile/url/resume';
 import { ROOM_TAB_ACTION, ROOM_TAB_EVENT } from './mobile/chat/gameRoomLive';
 
 // bMusic artist/album pages are readable without a wallet on web/Desktop (bWalletX only: prices are not in a store
@@ -55,12 +57,17 @@ import { ROOM_TAB_ACTION, ROOM_TAB_EVENT } from './mobile/chat/gameRoomLive';
 const GUEST_START =
   (PAY_STREAM_ENABLED && typeof window !== 'undefined' && isWebApp() ? guestMusicRoute(window.location.pathname) : null) ??
   (typeof window !== 'undefined' && isWebApp() ? guestNamesRoute(window.location.pathname, window.location.search) : null) ??
-  (typeof window !== 'undefined' && isWebApp() ? guestCheckRoute(window.location.pathname, window.location.search) : null);
+  (typeof window !== 'undefined' && isWebApp() ? guestCheckRoute(window.location.pathname, window.location.search) : null) ??
+  (typeof window !== 'undefined' && isWebApp() ? guestRoomRoute(window.location.pathname) : null);
 const GuestMusic = PAY_STREAM_ENABLED ? lazy(() => import('./mobile/media/artists/GuestMusic')) : null;
 // The Name Store (/names) is guest-first too: search and browse signed out (names/store/GuestNames.tsx).
 const GuestNames = lazy(() => import('./mobile/names/store/GuestNames'));
 // Check this mint (/bmint/check?o=…) works signed out too: a shared check link must open for anyone.
 const GuestCheck = lazy(() => import('./mobile/bmint/check/GuestCheck'));
+// A room's address (/chat/<room>) shows the room's name and the way in, never its messages (chat/GuestRoom.tsx).
+const GuestRoom = lazy(() => import('./mobile/chat/GuestRoom'));
+// A reload in a room with a wallet here goes straight to unlock: the visitor was already in the room.
+const RELOADED = typeof window !== 'undefined' && navType() === 'reload';
 
 // Signs the native Chat in to bChatX in the background once the wallet is open (chat/ChatSessionWarmer.tsx).
 const ChatSessionWarmer = lazy(() => import('./mobile/chat/ChatSessionWarmer'));
@@ -86,7 +93,13 @@ export const App = () => {
   const hasWallet = !!chromeStorageService?.getCurrentAccountObject?.()?.account?.encryptedKeys;
   const guestNames = !!guest && guest.startsWith('/m/names');
   const guestCheck = !!guest && guest.startsWith('/m/bmint/check');
-  const showGuest = !!(guest && (guestNames || guestCheck || GuestMusic) && (isLocked || !hasWallet));
+  const guestRoomRef = guest ? roomRefFromPath(guest) : null;
+  const guestRoom = guestRoomRef !== null && !(hasWallet && RELOADED) ? guestRoomRef : null;
+  const showGuest = !!(
+    guest &&
+    (guestNames || guestCheck || guestRoom !== null || (guestRoomRef === null && GuestMusic)) &&
+    (isLocked || !hasWallet)
+  );
 
   useActivityDetector(isLocked, isReady, chromeStorageService);
   // Fetch the Wallet page's chunk as soon as a wallet exists (the lock screen is up meanwhile), so landing on
@@ -269,7 +282,12 @@ export const App = () => {
                     <GuestCheck route={guest} onWallet={() => setGuest(null)} />
                   </Suspense>
                 )}
-                {showGuest && !guestNames && !guestCheck && GuestMusic && guest && (
+                {showGuest && guestRoom !== null && (
+                  <Suspense fallback={<PageLoader message="Loading..." theme={theme} />}>
+                    <GuestRoom roomRef={guestRoom} hasWallet={hasWallet} onWallet={() => setGuest(null)} />
+                  </Suspense>
+                )}
+                {showGuest && !guestNames && !guestCheck && guestRoomRef === null && GuestMusic && guest && (
                   <Suspense fallback={<PageLoader message="Loading..." theme={theme} />}>
                     <GuestMusic route={guest} onWallet={() => setGuest(null)} />
                   </Suspense>
