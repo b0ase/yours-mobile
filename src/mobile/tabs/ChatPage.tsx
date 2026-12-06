@@ -250,7 +250,9 @@ import { formatRaw, toRawAmount } from '../chat/tokenRooms';
 import { addToInviteList, inviteLine, inviteState, loadInviteList } from '../chat/invites';
 import { knownPersonal, rememberPersonal, tickerLabel } from '../names/personalToken';
 import { retryPersonalRoom } from '../names/claimPersonal';
-import { indexingMessage, indexingRetryDelay, isNotYetIndexed, isOwnTokenKey } from '../chat/roomIndexing';
+import { indexingMessage, indexingRetryDelay, isOwnTokenKey } from '../chat/roomIndexing';
+import { openTokenRoom, PROVE_WAIT_MS } from '../chat/roomOpen';
+import { withTimeout } from '../withTimeout';
 import { listOwnTokens } from '../tokens/indexFund';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { useSnackbar } from '../../hooks/useSnackbar';
@@ -339,6 +341,8 @@ import { useMarketAllowed } from '../region/useRegion';
  * (4s in an open conversation, 30s on the list) until realtime lands in v2.
  */
 const GOLD = 'var(--bw-accent-hi)';
+/** How long a room's first paint waits on its local message cache before asking bChat. */
+const THREAD_CACHE_WAIT_MS = 2_000;
 const BG = '#010101';
 const PANEL = '#121316';
 const LINE = '#1f2127';
@@ -588,11 +592,14 @@ const Conversation = ({
     const peek = peekThread(me, room.ticker);
     if (peek) show(peek);
     else
-      void readThread(me, room.ticker).then((cached) => {
-        if (!live) return;
-        if (cached) show(cached);
-        else fetchLatest();
-      });
+      // The thread cache is IndexedDB: if it doesn't answer quickly, fetch from bChat rather than wait on it.
+      void withTimeout(readThread(me, room.ticker), THREAD_CACHE_WAIT_MS, 'Thread cache')
+        .catch(() => null)
+        .then((cached) => {
+          if (!live) return;
+          if (cached) show(cached);
+          else fetchLatest();
+        });
     return () => {
       live = false;
     };
@@ -3302,18 +3309,21 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       if (!ROOMS) return setListError(STORE_ROOM_NOTE);
       setOpening(entry.key);
       try {
-        await prove(entry.key);
-        let room = entry.room;
-        if (!room) {
-          const ticker = await client.startTokenRoom(entry.key);
-          room = { id: ticker, ticker, name: null, party_count: 1 };
+        // chat/roomOpen.ts: a room I'm in (or own) opens at once; proving never holds the row for long.
+        const res = await openTokenRoom(entry, {
+          prove,
+          startRoom: (key) => client.startTokenRoom(key),
+          me: handle,
+          ownToken: isOwnTokenKey(entry.key, listOwnTokens()),
+        });
+        if (res.kind === 'open') {
+          const room = res.room;
+          setRooms((cur) => cur?.map((r) => (r.ticker === room.ticker ? { ...r, unread: 0 } : r)) ?? cur);
+          setIndexing(null);
+          setOpen({ room, entry });
+          return;
         }
-        setRooms((cur) => cur?.map((r) => (r.ticker === room!.ticker ? { ...r, unread: 0 } : r)) ?? cur);
-        setIndexing(null);
-        setOpen({ room, entry });
-      } catch (e) {
-        if (e instanceof ChatApiError && e.status === 401) return authLost();
-        if (isNotYetIndexed(e, { ownToken: isOwnTokenKey(entry.key, listOwnTokens()) })) {
+        if (res.kind === 'indexing') {
           // Not an error: the indexer hasn't caught up with this token yet. Wait and retry.
           proved.current.delete(entry.key);
           setListError('');
@@ -3324,6 +3334,8 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           );
           return;
         }
+        const e = res.error;
+        if (e instanceof ChatApiError && e.status === 401) return authLost();
         setIndexing(null);
         const refusal = e instanceof ChatApiError ? parseGateRefusal(e.data) : null;
         if (refusal)
@@ -3333,7 +3345,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
         setOpening('');
       }
     },
-    [client, prove, authLost],
+    [client, prove, authLost, handle],
   );
 
   // Still indexing: retry every 5s for ~3 minutes, then every 30s while this screen is open.
@@ -3349,10 +3361,11 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     const take = async () => {
       const key = takeChatRoom();
       if (!key) return;
-      const held = (holdings ?? (await walletHoldings(apiContext).catch(() => []))).filter(
-        (h) => `${h.kind}:${h.id}` === key,
-      );
-      await prove(key);
+      // A stalled wallet read must not hold the open (chat/roomOpen.ts PROVE_WAIT_MS).
+      const held = (
+        holdings ?? (await withTimeout(walletHoldings(apiContext), PROVE_WAIT_MS, 'Holdings').catch(() => []))
+      ).filter((h) => `${h.kind}:${h.id}` === key);
+      await withTimeout(prove(key), PROVE_WAIT_MS, 'Proving holdings').catch(() => undefined);
       const look = parseLookup(await client.tokenRoom(key).catch(() => null));
       // MNEE isn't in the 1Sat index: when the wallet sees nothing, trust bit-sign's own check.
       const fromServer = held.length ? null : holdingFromLookup(look);
