@@ -253,9 +253,10 @@ const MobileRoutes = () => (
         {CalendarPage && <Route path="calendar" element={<CalendarPage />} />}
         {/* Shared spaces just open: the terms (zero tolerance, Apple 1.2) are agreed at setup / unlock (ugc/UgcSheets.tsx TermsOnceSheet). */}
         <Route path="feed" element={<FeedTab />} />
-        <Route path="chat" element={<ChatPage />} />
-        {/* Chat › bApps on its own URL (/chat/bapps on Desktop and web): every bApp room, entry by ticket. */}
-        <Route path="chat/bapps" element={<ChatPage />} />
+        {/* One route for all of Chat, so moving between these never remounts it: /m/chat (the list), /m/chat/bapps
+            (Chat › bApps, /chat/bapps on Desktop and web: every bApp room, entry by ticket) and /m/chat/<room> (a
+            room's own address, /chat/<room> on the web; chat/roomUrl.ts). */}
+        <Route path="chat/*" element={<ChatPage />} />
       </Routes>
     </Suspense>
   </SectionBoundary>

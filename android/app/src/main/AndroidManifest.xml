@@ -48,6 +48,14 @@
                 <!-- web.bwalletx.com/bapp/bchatx?to=/room/<T>?sign=&h= (bChatX PR #549) and other bApp links. -->
                 <data android:scheme="https" android:host="web.bwalletx.com" android:pathPrefix="/bapp/" />
             </intent-filter>
+            <!-- A room's own address, web.bwalletx.com/chat/<room>, opens that room in the app (src/mobile/chat/roomUrl.ts).
+                 Own filter, so only web.bwalletx.com matches /chat/. Verified by src/web/well-known/assetlinks.json. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="web.bwalletx.com" android:pathPrefix="/chat/" />
+            </intent-filter>
             <!-- bChatX room and invite links land in that room's chat, like Telegram (src/mobile/spaces/inviteLinks.ts,
                  src/mobile/chat/roomLink.ts): /room/<ref>[?invite=<token>] (the room itself; an invite link joins),
                  /i/<10-char code> (Space and room invites; never /i/x/, which only the direct flavour claims), /s/…

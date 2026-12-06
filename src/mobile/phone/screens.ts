@@ -73,10 +73,19 @@ export const STRIP: readonly Screen[] = stripFor();
 export const screenById = (id: string, strip: readonly Screen[] = STRIP): Screen | undefined =>
   strip.find((s) => s.id === id);
 
-/** The strip page a path shows, or null (settings, the agent, /social, onboarding… are not strip pages). */
+/**
+ * The strip page a path shows, or null (settings, the agent, /social, onboarding… are not strip pages).
+ * Chat's own sub-paths (/m/chat/bapps, a room's /m/chat/<room>; chat/roomUrl.ts) are the Chat page too, so the kept
+ * Chat page shows them rather than a second copy of it.
+ */
 export const screenForPath = (pathname: string, strip: readonly Screen[] = STRIP): Screen | null => {
   const path = pathname.replace(/\/+$/, '') || '/';
-  return strip.find((s) => s.route === path || (s.aliases ?? []).includes(path)) ?? null;
+  return (
+    strip.find(
+      (s) =>
+        s.route === path || (s.aliases ?? []).includes(path) || (s.id === 'chat' && path.startsWith(`${s.route}/`)),
+    ) ?? null
+  );
 };
 
 /** A legacy bottom-bar id (tabs.ts) → its screen. 'settings', 'tools' and 'media' are not strip pages. */

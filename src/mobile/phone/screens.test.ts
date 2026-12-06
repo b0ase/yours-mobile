@@ -4,6 +4,7 @@ import {
   coldStartRedirect,
   LANDING,
   neighbour,
+  pageForPath,
   SCREENS,
   screenById,
   screenForPath,
@@ -76,6 +77,11 @@ describe('phone layout screens', () => {
     expect(screenForPath('/browser', strip)?.id).toBe('apps');
     expect(screenForPath('/m/feed', strip)?.id).toBe('feed');
     expect(screenForPath('/m/chat/', strip)?.id).toBe('chat');
+    // Chat's sub-paths are the kept Chat page too: Chat › bApps and a room's own address (chat/roomUrl.ts).
+    expect(screenForPath('/m/chat/bapps', strip)?.id).toBe('chat');
+    expect(screenForPath('/m/chat/bwxtest', strip)?.id).toBe('chat');
+    expect(pageForPath('/m/chat/bwxtest', strip)?.id).toBe('chat');
+    expect(screenForPath('/m/chatter', strip)).toBeNull();
     expect(screenForPath('/m/home', strip)?.id).toBe('home');
   });
 

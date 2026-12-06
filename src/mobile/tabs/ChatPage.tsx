@@ -25,8 +25,10 @@ import { useBackClose } from '../backStack';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
+  Check,
   Coins,
   Info,
+  Link2,
   Lock,
   Plus,
   ShieldCheck,
@@ -155,6 +157,18 @@ import {
   takeRoomLink,
   type RoomLinkRequest,
 } from '../chat/roomLink';
+import {
+  CHAT_ROUTE,
+  isPrivateRef,
+  isValidRoomRef,
+  parseChatPath,
+  roomMatchesRef,
+  roomRefFromPath,
+  roomRoute,
+  roomShareUrl,
+  roomUrlAction,
+  shownRef,
+} from '../chat/roomUrl';
 import { openBchatxDoor } from '../spaces/inviteLinks';
 import { RoomBell } from '../push/RoomBell';
 import {
@@ -400,6 +414,34 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // ───────────────────────────── Conversation ─────────────────────────────
 
+/** Copy this room's link (https://web.bwalletx.com/chat/<room>); the share sheet only where copying isn't allowed. */
+const RoomLinkButton = ({ url, title }: { url: string; title: string }) => {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = window.setTimeout(() => setCopied(false), 2_000);
+    return () => window.clearTimeout(t);
+  }, [copied]);
+  const copy = async () => {
+    const r = await copyLink(url);
+    if (r === 'copied') {
+      haptic('light');
+      return setCopied(true);
+    }
+    await shareLink({ title, text: title, url });
+  };
+  return (
+    <button
+      onClick={() => void copy()}
+      className="p-2 rounded-full active:opacity-60"
+      aria-label={copied ? 'Room link copied' : 'Copy room link'}
+      title={copied ? 'Link copied' : 'Copy link'}
+    >
+      {copied ? <Check size={19} color={GOLD} /> : <Link2 size={19} color={GOLD} />}
+    </button>
+  );
+};
+
 const Conversation = ({
   client,
   room,
@@ -422,6 +464,7 @@ const Conversation = ({
   autoJoinSpace = false,
   initialDraft = '',
   onChannel = null,
+  shareUrl = null,
 }: {
   client: BchatClient;
   room: ChatRoom;
@@ -457,6 +500,8 @@ const Conversation = ({
   initialDraft?: string;
   /** A holders room: open its token's channel. The header's "Channel" chip shows only once bit-sign has one. */
   onChannel?: ((ticker: string) => void) | null;
+  /** The room's own address (chat/roomUrl.ts roomShareUrl): the header's Copy link. Null for private rooms and DMs. */
+  shareUrl?: string | null;
 }) => {
   const bountyBadge = useBountyBadge(client, room.ticker, me);
   // Business agent (bit-sign lib/business-agent.ts): the shop button for its customers and the host's setup.
@@ -995,6 +1040,7 @@ const Conversation = ({
           <span ref={setLiveSlot} className="bw-golive-slot mr-auto flex items-center" />
           {peer && <UserSafetyButton client={client} handle={peer} onBlocked={onBack} />}
           {bell && <RoomBell ticker={room.ticker} />}
+          {shareUrl && <RoomLinkButton url={shareUrl} title={title} />}
           {openRoom && (
             <button onClick={openRoom.onInfo} className="p-2 rounded-full active:opacity-60" aria-label="Room info">
               <Info size={20} color={GOLD} />
@@ -2650,6 +2696,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   };
   // /chat/bapps (Desktop, web, phone deep link) opens straight on the bApps filter.
   const chatLocation = useLocation();
+  const chatPath = parseChatPath(chatLocation.pathname);
   const bappsRoute = /\/chat\/bapps\/?$/.test(chatLocation.pathname);
   // /chat/bapps?room=BRADIO (the Desktop sidebar's bApp entries): open that bApp's room once it's known to be mine.
   const bappRoomParam = bappsRoute ? (new URLSearchParams(chatLocation.search).get('room') ?? '') : '';
@@ -3471,6 +3518,126 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     return onRoomLink(take);
   }, [handle]);
 
+  /*
+   * Every room has its own address (chat/roomUrl.ts; RB, 6 Dec 2026): /m/chat/<room> in the app, /chat/<room> in the
+   * address bar. Opening a room moves to it, closing goes back to /m/chat, and arriving on one (a pasted link, a
+   * reload, the browser's Back/Forward) opens or closes the room to match. This page stays mounted while other pages
+   * show (phone/pager.tsx), so it only acts while the path is one of Chat's.
+   */
+  const urlRoomRef = chatPath?.kind === 'room' ? chatPath.ref : null;
+  const onChat = !!chatPath;
+  /** /chat/<x> that names no room I can open: "No room called X". */
+  const [missingRoom, setMissingRoom] = useState<string | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const urlRoomNow = useRef(urlRoomRef);
+  urlRoomNow.current = urlRoomRef;
+  const leaveRoomPath = useCallback(() => {
+    if (roomRefFromPath(chatLocation.pathname)) navigate(CHAT_ROUTE, { replace: true });
+  }, [chatLocation.pathname, navigate]);
+  const routeRoomUrl = async (ref: string) => {
+    if (!isValidRoomRef(ref)) return setMissingRoom(ref);
+    // The cached list first (instant for my own rooms); a fresh one only when the room isn't in it.
+    const cached = findLinkedRoom(rooms ?? [], ref);
+    const mine =
+      cached ??
+      findLinkedRoom(
+        await withTimeout(fetchRooms(client, identityAddress, 0), PROVE_WAIT_MS, 'Rooms').catch(() => rooms ?? []),
+        ref,
+      );
+    // A private address is never looked up for someone outside the room.
+    const page =
+      mine || isPrivateRef(ref)
+        ? null
+        : parsePage(await withTimeout(client.roomPage(ref), PROVE_WAIT_MS, 'Room page').catch(() => null));
+    // Moved on while this was looked up (Back, another room): leave it.
+    if (urlRoomNow.current !== ref) return;
+    const act = roomUrlAction(ref, mine, page?.kind === 'room' ? page : null, ROOMS);
+    switch (act.kind) {
+      case 'dm':
+        // 1:1s have no address: the list's URL, and the DMs page opens it.
+        navigate(CHAT_ROUTE, { replace: true });
+        return requestRoomByTicker(act.ticker, true);
+      case 'open':
+        return openOpenRoom(mine!);
+      case 'plain':
+        return setOpen({ room: mine!, entry: null });
+      // chat/roomOpen.ts openTokenRoom via openEntry: opens at once when I'm in, never hangs on "opening".
+      case 'token':
+      case 'gated':
+        return requestChatRoom(act.key);
+      case 'note':
+      case 'gated-note':
+        leaveRoomPath();
+        return setListError(STORE_ROOM_NOTE);
+      case 'join':
+        try {
+          await client.joinOpenRoom({ ticker: act.ticker });
+        } catch (e) {
+          if (e instanceof ChatApiError && e.status === 401) return authLost();
+          const refusal = e instanceof ChatApiError ? parseGateRefusal(e.data) : null;
+          if (refusal)
+            return setLocked({ gate: refusal.gate, heldRaw: refusal.heldRaw, members: refusal.room?.members ?? null });
+          leaveRoomPath();
+          return setListError(errText(e));
+        }
+        openOpenRoom(
+          stubRoom(act.ticker, act.name, {
+            party_count: (act.members ?? 0) + 1,
+            metadata: { kind: 'open', open: { visibility: 'public' } },
+          }),
+        );
+        return refresh();
+      case 'door':
+        return openBchatxDoor(act.path, navigate);
+      default:
+        return setMissingRoom(ref);
+    }
+  };
+  const routeRoomUrlRef = useRef(routeRoomUrl);
+  routeRoomUrlRef.current = routeRoomUrl;
+  // The address → the room on show.
+  const lastUrlRoom = useRef<string | null>(null);
+  useEffect(() => {
+    if (!onChat) {
+      lastUrlRoom.current = null;
+      return;
+    }
+    const was = lastUrlRoom.current;
+    lastUrlRoom.current = urlRoomRef;
+    if (!urlRoomRef) {
+      setMissingRoom(null);
+      // Back to the list (the browser's Back, or anything else that moved the address): close the room it named.
+      const cur = openRef.current;
+      if (was && cur && roomMatchesRef(cur.room, was)) setOpen(null);
+      return;
+    }
+    // Not signed in to chat yet: tried again once the session is ready (ChatSessionViews shows that step).
+    if (!handle) {
+      lastUrlRoom.current = null;
+      return;
+    }
+    const cur = openRef.current;
+    if (cur && roomMatchesRef(cur.room, urlRoomRef)) return;
+    setMissingRoom(null);
+    void routeRoomUrlRef.current(urlRoomRef).catch((e) => setListError(errText(e)));
+  }, [onChat, urlRoomRef, handle]);
+  // The room on show → the address.
+  const openRoute = open ? roomRoute(open.room, !!open.entry) : null;
+  const shownRoute = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = shownRoute.current;
+    shownRoute.current = openRoute;
+    if (!onChat) return;
+    const cur = openRef.current;
+    if (openRoute && cur) {
+      if (!roomMatchesRef(cur.room, urlRoomRef)) navigate(openRoute, { replace: !!urlRoomRef });
+      return;
+    }
+    if (!cur && prev && urlRoomRef) navigate(CHAT_ROUTE);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the room on show (or Chat itself) changes
+  }, [openRoute, onChat]);
+
   /** One token room row (unchanged from the token-only list). */
   const renderTokenRow = ({ e, invite }: (typeof shown)[number]) => {
     const title = entryTitle(e, e.room) ?? `$${e.gate.symbol}`;
@@ -3902,12 +4069,42 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           heldRaw={locked.heldRaw}
           members={locked.members}
           onBuy={market ? () => buy(locked.gate.key) : null}
-          onClose={() => setLocked(null)}
+          onClose={() => {
+            setLocked(null);
+            leaveRoomPath();
+          }}
         />
+      )}
+      {missingRoom !== null && (
+        <Sheet
+          title="Room not found"
+          onClose={() => {
+            setMissingRoom(null);
+            leaveRoomPath();
+          }}
+        >
+          <div className="flex flex-col items-center text-center gap-2 pb-2">
+            <p className="text-base font-bold text-white break-all">No room called {shownRef(missingRoom) || 'that'}</p>
+            <p className="text-xs" style={{ color: MUTED }}>
+              Check the link with whoever sent it.
+            </p>
+            <button
+              onClick={() => {
+                setMissingRoom(null);
+                leaveRoomPath();
+              }}
+              className="mt-2 w-full rounded-2xl py-3 font-bold"
+              style={{ background: GOLD, color: '#1a1300' }}
+            >
+              Back to Chat
+            </button>
+          </div>
+        </Sheet>
       )}
       {open && handle && (
         <Conversation
           key={open.room.ticker}
+          shareUrl={roomShareUrl(openRoomView ?? open.room, !!open.entry)}
           client={client}
           room={openRoomView ?? open.room}
           entry={open.entry}
