@@ -131,15 +131,21 @@ export const payableLabel = (displayName: string, handle: string, paymail: strin
 const lastSync = new Map<string, number>();
 
 let inboxFlight: Promise<number> | null = null;
+let inboxAgain = false;
 /**
  * Collect the paymail inbox now (one run at a time) and refresh the balance when anything came in.
  * The paymail server records a p2p payment (with its BEEF) the moment the sender delivers it, so the
  * wallet can internalize it straight away as unconfirmed; this used to run only inside the 150 s
  * name sync, and the balance then waited for the next address resync (latency audit, 15 Oct 2026).
+ * `fresh`: the server just said a payment arrived (paymailLive.ts). If a run is already under way it may have read
+ * the inbox before that payment, so one more run follows it.
  */
-export const collectPaymailNow = (ctx: OneSatContext): Promise<number> => {
+export const collectPaymailNow = (ctx: OneSatContext, { fresh = false }: { fresh?: boolean } = {}): Promise<number> => {
   if (!paymailEnabled()) return Promise.resolve(0);
-  if (inboxFlight) return inboxFlight;
+  if (inboxFlight) {
+    if (fresh) inboxAgain = true;
+    return inboxFlight;
+  }
   const f = (u: string, i?: RequestInit) => fetch(u, i);
   inboxFlight = collectPaymailInbox(f, ctx.wallet, async (txid) =>
     ctx.services ? (await ctx.services.getBeefForTxid(txid)).toBinary() : undefined,
@@ -150,6 +156,10 @@ export const collectPaymailNow = (ctx: OneSatContext): Promise<number> => {
     })
     .finally(() => {
       inboxFlight = null;
+      if (inboxAgain) {
+        inboxAgain = false;
+        void collectPaymailNow(ctx).catch(() => undefined);
+      }
     });
   return inboxFlight;
 };

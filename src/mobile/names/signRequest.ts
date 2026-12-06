@@ -38,6 +38,8 @@ export const NONCE_ACTIONS: ReadonlySet<string> = new Set([
   'offer-receipts',
   'prove',
   'prove-gist',
+  // Not the paymail server: bwalletx-push's instant-receipt stream (paymailLive.ts), which keeps its own nonce list.
+  'paymail-live',
 ]);
 
 const newNonce = () => Utils.toHex([...crypto.getRandomValues(new Uint8Array(16))]);

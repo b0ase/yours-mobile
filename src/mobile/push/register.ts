@@ -17,6 +17,7 @@ import { STORE_BUILD } from '../storeBuild';
 import { IS_EXTENSION } from '../extension';
 import { defaultHttp, type ChatSession, type Http } from '../chat/api';
 import { isNative, YoursNative } from '../native';
+import { announcePaymailArrived, isPaymailPush } from '../names/paymailArrive';
 import {
   deviceBody,
   PUSH_ORIGIN,
@@ -164,9 +165,16 @@ export const initPushTaps = () => {
   if (!isNative || nativeListeners) return;
   nativeListeners = true;
   void PushNotifications.addListener('pushNotificationActionPerformed', (a) => {
-    const r = routeFromData(a.notification?.data as Record<string, unknown> | undefined);
+    const data = a.notification?.data as Record<string, unknown> | undefined;
+    // A paymail receipt ("$2.00 from …"): collect at once (names/paymailLive.ts). A cold start collects on mount anyway.
+    if (isPaymailPush(data)) announcePaymailArrived();
+    const r = routeFromData(data);
     if (r) deliverRoute(r);
   });
+  // A paymail receipt pushed while the app is open: collect now, without waiting for a tap or the next poll.
+  void PushNotifications.addListener('pushNotificationReceived', (n) => {
+    if (isPaymailPush(n?.data as Record<string, unknown> | undefined)) announcePaymailArrived();
+  }).catch(() => undefined);
   // Local notices (notify/engine.ts, shown while the app runs) go through the same queue: registered here, at startup,
   // so a tap that launches the app is held until PushEngine (after unlock) opens it. Capacitor keeps the tap event
   // for the first listener; notify/engine.ts no longer has its own (owner, 3 Nov 2026: a tapped "1 new message"
