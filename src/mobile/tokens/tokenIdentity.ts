@@ -27,14 +27,24 @@ export function shortTokenId(raw: string): string {
 /** "1LnhqcA…MnYgFG". */
 export const shortAddress = (a: string) => (a.length > 16 ? `${a.slice(0, 7)}…${a.slice(-6)}` : a);
 
-/** The token on 1sat.market and its deploy transaction on WhatsOnChain (https only). */
-export function tokenOutsideLinks(raw: string): { market: string; deployTx: string } | null {
+/** The token's deploy transaction on WhatsOnChain (https only). */
+export function tokenOutsideLinks(raw: string): { deployTx: string } | null {
   const p = parseTokenId(raw);
   if (!p) return null;
-  return {
-    market: `https://1sat.market/market/bsv21/${p.id}`,
-    deployTx: `https://whatsonchain.com/tx/${p.txid}`,
-  };
+  return { deployTx: `https://whatsonchain.com/tx/${p.txid}` };
+}
+
+/**
+ * The token's own page in bWalletX (Exchange › token), by id, never by ticker. We don't link to a per-token page on
+ * an outside market: 1sat.market's /market/bsv21/<id> showed "No data found" for every token (owner, 6 Dec 2026).
+ *  - route: the in-app router path (/m/exchange/<txid>_<vout>), for a tap inside the wallet;
+ *  - url: the same page on the web wallet (publicUrl.ts maps /exchange/… to /m/exchange/…), to share or copy.
+ */
+export const TOKEN_PAGE_ORIGIN = 'https://web.bwalletx.com';
+export function tokenPageLinks(raw: string | null | undefined): { route: string; url: string } | null {
+  const p = parseTokenId(raw);
+  if (!p) return null;
+  return { route: `/m/exchange/${p.id}`, url: `${TOKEN_PAGE_ORIGIN}/exchange/${p.id}` };
 }
 
 /** Only https links leave the app. */

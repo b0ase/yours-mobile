@@ -293,7 +293,7 @@ export const TradeView = ({
           <Star size={18} color={GOLD} fill={fav ? GOLD : 'none'} />
         </button>
       </div>
-      <TokenIdentity tokenId={id} ticker={meta?.sym ?? null} onPick={onPick} />
+      <TokenIdentity tokenId={id} ticker={meta?.sym ?? null} onPick={onPick} onTokenPage />
       {isNoCurve(id) && (
         <p className="text-sm m-0" style={{ color: GOLD }} data-testid="earned-by-playing">
           {NO_CURVE_LINE}. Buy from players below, or list yours for sale.
@@ -304,7 +304,15 @@ export const TradeView = ({
           Launched on the bWalletX Launchpad. {LAUNCH_DISCLAIMER}
         </p>
       )}
-      <TokenDetails tokenId={id} sym={sym} rate={rate} trades={trades} facts={{ dec, priceSats: price, held }} />
+      {/* Nothing for sale: open Details (supply, holders, deploy tx) so the page shows the token, not an empty book. */}
+      <TokenDetails
+        tokenId={id}
+        sym={sym}
+        rate={rate}
+        trades={trades}
+        facts={{ dec, priceSats: price, held }}
+        defaultOpen={market !== null && !asks.length}
+      />
       <IndexerFundPanel tokenId={id} ticker={sym} />
       {launched && <CreatorVesting tokenId={id} />}
 
@@ -351,7 +359,7 @@ export const TradeView = ({
               </p>
             ) : !asks.length ? (
               <p className="text-xs py-3" style={{ color: MUTED }}>
-                Nobody is selling ${sym} right now.
+                No 1Sat listings: nobody is selling ${sym} right now.
               </p>
             ) : (
               <table className="w-full text-xs">
