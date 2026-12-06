@@ -970,8 +970,10 @@ describe('gate (a): no market, exchange or token-sale target in a store build', 
       "MARKET_ENABLED ? 'Enter a web address, like 1sat.market' : 'Enter a web address, like whatsonchain.com'",
     );
     expect(p).toContain('.filter((a) => storeLinkShown(a.link))');
-    // The token panel's link to the token's market page too.
-    expect(srcOf('./tokens/TokenIdPanel.tsx')).toContain("...(MARKET_ENABLED ? [['1sat.market', links.market]] : []),");
+    // The token panel's "Token page" (the token in our Exchange) too; it links to no outside market at all.
+    const panel = srcOf('./tokens/TokenIdPanel.tsx');
+    expect(panel).toContain('const page = MARKET_ENABLED && market ? tokenPageLinks(tokenId) : null;');
+    expect(panel).not.toMatch(/https:\/\/1sat\.market|links\.market/);
   });
   test('inherited featured apps: the marketplace and the prize arcade are hidden by address in a store build only', async () => {
     const { storeLinkShown, STORE_HIDDEN_LINK_HOSTS } = await import('./storeBuild');

@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { RISK_LINE } from '../feed/reels/bexCards';
 import { TokenAudit } from './TokenAudit';
@@ -37,6 +37,11 @@ export const TokenDetails = ({
   defaultOpen?: boolean;
 }) => {
   const [open, setOpen] = useState(defaultOpen);
+  // defaultOpen can turn true after the first render (TradeView: once the order book loads empty). Open then, once;
+  // never close it on the reader.
+  useEffect(() => {
+    if (defaultOpen) setOpen(true);
+  }, [defaultOpen]);
   const panel = useId();
   return (
     <section className="flex flex-col gap-3" aria-label={`$${sym} details`}>

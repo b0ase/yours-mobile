@@ -123,8 +123,8 @@ const MOBILE_TEXT: Record<string, [string, string][]> = {
       '{/* Action buttons */}\n            <div className="flex gap-2 px-4 mt-3 mb-4">\n<BuyTokenButton id={token.info.id} />',
     ],
     [
-      'onClick={() => window.open(`${ONE_SAT_MARKET_URL}/bsv21/${token.info.id}`, \'_blank\')}\n                className="flex items-center justify-center gap-2 flex-1 h-11 rounded-xl text-sm font-bold outline-none border cursor-pointer"',
-      'onClick={() => window.open(`${ONE_SAT_MARKET_URL}/bsv21/${token.info.id}`, \'_blank\')}\n                className="hidden"',
+      'onClick={() => navigate(tokenPageLinks(token.info.id)?.route ?? \'/m/exchange\')}\n                className="flex items-center justify-center gap-2 flex-1 h-11 rounded-xl text-sm font-bold outline-none border cursor-pointer"',
+      'onClick={() => navigate(tokenPageLinks(token.info.id)?.route ?? \'/m/exchange\')}\n                className="hidden"',
     ],
     // Send is the big pinned button at the bottom now (29 Oct 2026). "Join the holders room" (2 Dec 2026) is too long
     // for a third of the action row, so it has its own full-width row under it.

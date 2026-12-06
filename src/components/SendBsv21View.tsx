@@ -1,9 +1,9 @@
 import validate from 'bitcoin-address-validation';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useServiceContext } from '../hooks/useServiceContext';
 import { useSnackbar } from '../hooks/useSnackbar';
 import { useTheme } from '../hooks/useTheme';
-import { ONE_SAT_MARKET_URL } from '../utils/constants';
 import { showAmount, normalize, truncate } from '../utils/format';
 import { sleep } from '../utils/sleep';
 import { getErrorMessage } from '../utils/tools';
@@ -51,6 +51,7 @@ import { P2PKH } from '@bsv/sdk';
 import { maxOverlayFee, withTokenSendGuard, type OverlayFee } from '../mobile/wallet/send/tokenFee';
 import { HOLDER_DROP_ENABLED, ISSUER_BINDING_ENABLED, MARKET_ENABLED } from '../mobile/storeBuild';
 import { tokenIconUrl } from '../mobile/tokens/officialTokens';
+import { tokenPageLinks } from '../mobile/tokens/tokenIdentity';
 import { useTokenIcon } from '../mobile/tokens/tokenIcon';
 import { useChartsAllowed, useMarketAllowed } from '../mobile/region/useRegion';
 
@@ -139,6 +140,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
   const [selling, setSelling] = useState(false);
   // UK gate (mobile/region/region.ts): a restricted visitor sees the balance only, no price chart, Buy or Sell.
   const marketOk = useMarketAllowed();
+  const navigate = useNavigate();
   const chartsOk = useChartsAllowed();
   const [dropping, setDropping] = useState(false);
   // Recipient fields stay hidden until the owner taps Send (owner, 5 Oct 2026).
@@ -1006,7 +1008,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 type="button"
-                onClick={() => window.open(`${ONE_SAT_MARKET_URL}/bsv21/${token.info.id}`, '_blank')}
+                onClick={() => navigate(tokenPageLinks(token.info.id)?.route ?? '/m/exchange')}
                 className="flex items-center justify-center gap-2 flex-1 h-11 rounded-xl text-sm font-bold outline-none border cursor-pointer"
                 style={{
                   backgroundColor: theme.color.global.walletBackground,
