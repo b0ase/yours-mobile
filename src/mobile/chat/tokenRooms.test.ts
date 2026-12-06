@@ -107,6 +107,17 @@ describe('gate decisions the list makes', () => {
   test('sold → room disappears even though bChat still lists it', () => {
     expect(buildTokenRoomList([], [filmRoom()])).toEqual([]);
   });
+  test("creator's own room shows even when this wallet can't see the tokens", () => {
+    const mine = filmRoom('100', { created_by_handle: 'boase' });
+    const [e] = buildTokenRoomList([], [mine], {}, '$Boase');
+    expect(e.status).toBe('member');
+    expect(e.room?.ticker).toBe('FILM');
+    expect(e.holding.amountRaw).toBe('0');
+    expect(roomHoldLine(4, '0', e.gate)).toBe('4 holders · your room');
+    expect(buildTokenRoomList([film('5')], [mine], {}, 'boase')).toHaveLength(1);
+    expect(buildTokenRoomList([], [mine], {}, 'someoneelse')).toEqual([]);
+    expect(buildTokenRoomList([], [mine])).toEqual([]);
+  });
   test('held, room exists, not a member → join', () => {
     const look = parseLookup({
       key: `bsv21:${FILM}`,

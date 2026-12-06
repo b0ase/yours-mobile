@@ -9,6 +9,7 @@
  * wallet's view here only decides what to SHOW. See docs/TOKEN-ROOMS.md.
  */
 import type { ChatRoom } from './messages';
+import { ownsGatedRoom } from './roomGate';
 import { parseSpendCharge, type SpendCharge } from './roomSpend';
 
 export type TokenKind = 'bsv21' | 'coll';
@@ -228,7 +229,9 @@ const grouped = (n: string): string => {
  */
 export const roomHoldLine = (members: number, raw: string, gate: Pick<TokenGate, 'key' | 'symbol' | 'dec'>): string => {
   const held = gate.key.startsWith('coll:') ? amountLabel(raw, gate) : grouped(formatRaw(raw, gate.dec));
-  return `${grouped(String(members))} holder${members === 1 ? '' : 's'} · you hold ${held}`;
+  const holders = `${grouped(String(members))} holder${members === 1 ? '' : 's'}`;
+  // '0' is the creator's row on a device that can't see the tokens yet (buildTokenRoomList).
+  return raw === '0' ? `${holders} · your room` : `${holders} · you hold ${held}`;
 };
 
 /** The locked-room line: "Hold 1 $FILM to join". */
@@ -348,6 +351,7 @@ export function buildTokenRoomList(
   holdings: Holding[],
   myRooms: ChatRoom[],
   lookups: Record<string, TokenRoomLookup | undefined> = {},
+  me?: string | null,
 ): TokenRoomEntry[] {
   const roomByKey = new Map<string, ChatRoom>();
   for (const r of myRooms) {
@@ -369,7 +373,7 @@ export function buildTokenRoomList(
         dec: h.kind === 'coll' ? 0 : h.dec,
         minRaw: h.kind === 'coll' ? '1' : defaultMinRaw(h.dec),
       };
-    if (!atLeast(h.amountRaw, gate.minRaw)) continue;
+    if (!atLeast(h.amountRaw, gate.minRaw) && !ownsGatedRoom(mine, me)) continue;
     if (mine) {
       out.push({ key, holding: h, status: 'member', room: mine, gate, members: mine.party_count ?? null });
     } else if (look?.room) {
@@ -383,6 +387,16 @@ export function buildTokenRoomList(
     } else {
       out.push({ key, holding: h, status: 'start', room: null, gate, members: null });
     }
+  }
+  // The room's creator always sees their own room (roomGate.ts, owner 25 Oct 2026), even where this wallet
+  // can't see the tokens yet: on another device, a token 1Sat doesn't index until its deposit is paid.
+  for (const r of myRooms) {
+    const g = gateOfRoom(r);
+    const k = g ? parseTokenKey(g.key) : null;
+    if (!g || !k || seen.has(g.key) || !ownsGatedRoom(r, me)) continue;
+    seen.add(g.key);
+    const holding: Holding = { kind: k.kind, id: k.id, symbol: g.symbol, dec: g.dec, amountRaw: '0' };
+    out.push({ key: g.key, holding, status: 'member', room: r, gate: g, members: r.party_count ?? null });
   }
   const t = (e: TokenRoomEntry) => Date.parse(e.room?.last_message?.created_at ?? e.room?.updated_at ?? '') || 0;
   return out.sort((a, b) => t(b) - t(a) || a.gate.symbol.localeCompare(b.gate.symbol));
