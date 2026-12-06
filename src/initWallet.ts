@@ -63,7 +63,7 @@ import { guardPostBeef, heldLocally, knownByServices, type HeldTxStore } from '.
 import { createReleaseMarks, markReleases, watchSigned, type ReleaseRecord } from './services/releaseMarks';
 import { guardReclaimActivation, reclaimLockFor, reclaimVerdict, type ReclaimStore } from './services/reclaimGuard';
 import { forceLegacyActionBatch, requireLegacyForNoSend } from './services/actionBatchMode';
-import { requireLocalStoreForChange } from './services/localFirst';
+import { requireLocalStoreForChange, waitForStorage } from './services/localFirst';
 import { ensureBackupConnected, keepDeviceStoreActive, switchActiveAs } from './services/deviceActive';
 import { loadMayBeOut, recheckRefusals } from './services/refusalRecheck';
 import { installCoinPreflightForWallet } from './services/coinPreflight';
@@ -126,6 +126,7 @@ import {
   restoreBacklog,
   restoreCaughtUp,
   restoreMarked,
+  restoreRunning,
   requestFullPass,
   requestTailPass,
   syncStateFor,
@@ -1364,10 +1365,14 @@ export const initWallet = async (
   trackSpendsInFlight(baseWallet);
   // HARD RULE (P0, 3 Nov 2026): no payment builds change on the remote store; this device's store first, else refused
   // (services/localFirst.ts: wallet.1sat.app builds its own random change; seed-derived change exists only here).
+  // …and no payment waits for ever (RB, 6 Dec 2026: an indexing payment sat on "sending" with nothing broadcast): one
+  // behind a move or restore copy, or a storage queue that stays taken, is refused in seconds, before anything is built.
   if (
     !requireLocalStoreForChange(baseWallet, {
       isLocal: () => storage.isActiveStorageProvider(),
       ensureLocal: options?.ensureLocalStore,
+      busy: restoreRunning,
+      storageFree: (ms) => waitForStorage(storage, ms),
       refusal: options?.refusal,
     })
   )

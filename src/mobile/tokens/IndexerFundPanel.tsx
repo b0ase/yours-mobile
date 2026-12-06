@@ -2,7 +2,15 @@ import { useEffect, useState } from 'react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { money, useBsvUsd } from '../money/money';
 import { ownTokens } from './pendingIndexing';
-import { depositValue, fundIndexing, outputsLeft, overlayStatus, topUpSats, type OverlayStatus } from './indexFund';
+import {
+  depositValue,
+  fundIndexing,
+  outputsLeft,
+  overlayStatus,
+  topUpSats,
+  txNote,
+  type OverlayStatus,
+} from './indexFund';
 
 const MUTED = '#98A2B3';
 
@@ -42,7 +50,7 @@ export const IndexerFundPanel = ({ tokenId, ticker }: { tokenId: string; ticker:
     setMsg('');
     try {
       const r = await fundIndexing(apiContext, tokenId, ticker, { sats, status, allowDerived: true });
-      setMsg(`Sent ${depositValue(r.sats, fmt)} to $${ticker}'s indexer fund (tx ${r.txid.slice(0, 8)}…).`);
+      setMsg(`Sent ${depositValue(r.sats, fmt)} to $${ticker}'s indexer fund${txNote(r.txid)}.`);
       setTimeout(() => setRev((n) => n + 1), 3000);
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Could not send the top-up');

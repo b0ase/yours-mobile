@@ -1,11 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SendConfirmation } from '../../components/SendConfirmation';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { indexAutoPay } from './indexAutoPay';
 import { markIndexingPaid } from './pendingIndexing';
-import { getFundRecord, needsIndexFunding, overlayStatus, type OverlayStatus } from './indexFund';
+import {
+  getFundRecord,
+  indexPayKey,
+  indexPayPending,
+  needsIndexFunding,
+  overlayStatus,
+  resolveIndexPay,
+  txNote,
+  type OverlayStatus,
+} from './indexFund';
+import { STILL_SENDING_TEXT, clearPending, getPending, isStillSending, onSettled } from '../payWait';
 import {
   chargeUsd,
   fetchServerSetupFee,
@@ -80,9 +90,70 @@ export const useRoomSetup = (
     return () => window.clearTimeout(t);
   }, [retryUnknown, status, tries]);
 
+  // A payment that didn't answer in time (mobile/payWait.ts): "Still sending" until the wallet or the chain settles it,
+  // and never a second payment meanwhile, across reloads too (RB, 6 Dec 2026).
+  const [sending, setSending] = useState(() => indexPayPending(tokenId));
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const settled = (outcome: 'sent' | 'none', txid?: string, error?: string) => {
+    if (!mounted.current) return;
+    setSending(false);
+    if (outcome === 'sent') {
+      setDone(true);
+      setMsg(`Sent. It landed${txNote(txid)}. $${ticker} will show within a minute.`);
+      addSnackbar(`Your payment for $${ticker} landed`, 'success');
+      markIndexingPaid(tokenId);
+      setTries((n) => n + 1);
+      onDone?.();
+    } else {
+      setMsg(error && /Nothing was (sent|paid)/i.test(error) ? error : `Nothing was sent. ${error ?? ''}`.trim());
+    }
+  };
+  // 1Sat lists the token now, and this payment was what lists it: it landed, whatever the wallet still says.
+  useEffect(() => {
+    if (!sending || !status || needsIndexFunding(status)) return;
+    const p = getPending(indexPayKey(tokenId));
+    if (p && !p.activates) return; // a top-up of a listed token: the chain or credits check settles it
+    clearPending(indexPayKey(tokenId));
+    settled('sent');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sending, status, tokenId]);
+  useEffect(() => {
+    let on = true;
+    const key = indexPayKey(tokenId);
+    const off = onSettled((s) => s.key === key && on && settled(s.outcome, s.txid, s.error));
+    // Opened (or reloaded) with one unresolved: ask the wallet and the chain now, then every 30 s while it stays so.
+    let t: number | undefined;
+    const check = async () => {
+      if (!indexPayPending(tokenId)) return;
+      setSending(true);
+      setMsg(STILL_SENDING_TEXT);
+      const r = await resolveIndexPay(apiContext, tokenId);
+      if (!on) return;
+      if (r.state === 'sent') settled('sent', r.txid);
+      else if (r.state === 'none') settled('none', undefined, 'Nothing was sent. You can pay again.');
+      else if (r.state === 'pending') {
+        setTries((n) => n + 1); // and look at 1Sat again (the effect above clears "Sending" once it lists the token)
+        t = window.setTimeout(() => void check(), 30_000);
+      } else if (on) setSending(false);
+    };
+    void check();
+    return () => {
+      on = false;
+      off();
+      if (t) window.clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiContext, tokenId]);
+
   // Already paid from this device and waiting for the indexer: never offer to pay twice.
   const paid = !!getFundRecord(tokenId);
-  const needs = !!status && needsIndexFunding(status) && !paid && !done;
+  const needs = !!status && needsIndexFunding(status) && !paid && !done && !sending;
   /** Paid (here or earlier on this device), the indexer not caught up yet. */
   const waiting = !!status && needsIndexFunding(status) && (paid || done);
   const open = !!status && !needsIndexFunding(status);
@@ -99,8 +170,8 @@ export const useRoomSetup = (
       setDone(true);
       setMsg(
         TOKEN_ROOMS_ENABLED
-          ? `Done. $${ticker} will show in other wallets and the Market within a minute (tx ${r.txid.slice(0, 8)}…).`
-          : `Done. $${ticker} will show in other wallets within a minute (tx ${r.txid.slice(0, 8)}…).`,
+          ? `Done. $${ticker} will show in other wallets and the Market within a minute${txNote(r.txid)}.`
+          : `Done. $${ticker} will show in other wallets within a minute${txNote(r.txid)}.`,
       );
       if (oneTap)
         addSnackbar(
@@ -112,6 +183,8 @@ export const useRoomSetup = (
       markIndexingPaid(tokenId);
       onDone?.();
     } catch (e) {
+      // No answer in time: it may still go out. Say so, and hold the button until it is settled (onSettled above).
+      if (isStillSending(e)) setSending(true);
       setMsg(
         e instanceof Error
           ? e.message
@@ -127,6 +200,11 @@ export const useRoomSetup = (
 
   const start = () => {
     if (!total || busy) return;
+    if (sending || indexPayPending(tokenId)) {
+      setSending(true);
+      setMsg(STILL_SENDING_TEXT);
+      return;
+    }
     setQuote(total);
     // One tap under the threshold (total incl. network fee); otherwise the confirm sheet.
     if (indexAutoPay.take(total.totalSats, rate).ok) void pay(total, true);
@@ -160,7 +238,7 @@ export const useRoomSetup = (
   /** "No bCorp fee: one of the first 1,000 tokens listed (N left)" for the issuer while the offer lasts, else ''. */
   const freeNote = issuer ? freeRoomNote(serverFee) : '';
 
-  return { status, needs, waiting, open, total, rate, busy, msg, start, sheet, freeNote, confirming };
+  return { status, needs, waiting, open, total, rate, busy, msg, start, sheet, freeNote, confirming, sending };
 };
 
 /** "List on 1Sat · $1.93" (rooms themselves are free: RB, 6 Dec 2026) */

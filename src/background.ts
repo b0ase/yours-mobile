@@ -167,11 +167,12 @@ import {
   switchToLocalVerified,
   type SwitchDeps,
 } from './services/restoreFromRemote';
-import { asRestore } from './services/fullPass';
+import { asRestore, restoreRunning } from './services/fullPass';
 import {
   PREVIEW_CALL_MS,
   PREVIEW_PAGE,
   boundCopyRequests,
+  boundRemoteCalls,
   clearRestoreView,
   getRestoreView,
   noteRestoreProgress,
@@ -181,8 +182,10 @@ import {
 import { isUncheckedPage } from './services/inboundSync';
 import {
   SEND_WAIT_MS,
+  buildsTransaction,
   ensureLocalStore,
   joinOrStartMove,
+  paymentHold,
   moveProgressTracker,
   retryMoveAnswer,
   type EnsureLocalResult,
@@ -1295,14 +1298,17 @@ const moveStatus = () => {
     onDevice: !!ctx?.storage.isActiveStorageProvider(),
     // An instant restore is loading: the notice stays hidden (no "Retry moving…" while it runs).
     snapshotLoading: !!ctx?.snapshotLoading(),
-    moving: !!storageSwitch,
+    moving: !!storageSwitch || restoreRunning(),
+    // A move or restore copy holds the storage right now, whichever store is active: payments wait, so the wallet home
+    // says so even with this device active (RB, 6 Dec 2026: "still sending" with nothing on screen to say why).
+    copying: restoreRunning(),
     failures: f?.failures ?? 0,
     nextRetryAt: f?.nextAt ?? 0,
     reason: f?.reason ?? null,
     // The move's own counts while it runs ("Still moving: N of M"), null when none are known yet.
     progress: moveProgress.current(),
     // A move to this device holds the storage too (the seal's coin wait skips itself then, chat/coinWait.ts).
-    backup: { ...backup, storageBusy: backup.storageBusy || !!storageSwitch },
+    backup: { ...backup, storageBusy: backup.storageBusy || !!storageSwitch || restoreRunning() },
   };
 };
 
@@ -1328,6 +1334,25 @@ const ensureLocalForPayment = async (waitMs = SEND_WAIT_MS): Promise<boolean> =>
     waitMs,
   });
 };
+
+/**
+ * The one payment hold (services/localFirst.ts paymentHold), as the background asks it before a payment's funding read:
+ * this device's store active (joining or starting the move, SEND_WAIT_MS at most), and no move or restore copy holding
+ * the storage. The storage-queue check runs inside createAction itself.
+ */
+const paymentHoldNow = (): Promise<void> => {
+  const ctx = accountContext;
+  if (!ctx) return Promise.resolve();
+  return paymentHold({
+    isLocal: () => ctx.storage.isActiveStorageProvider(),
+    ensureLocal: () => ensureLocalForPayment(),
+    busy: restoreRunning,
+    refusal: () => (ctx.snapshotLoading() ? SNAPSHOT_SEND_WAIT : moveProgress.message()),
+  });
+};
+
+/** The wallet's own funding read ran past its cap: the payment carries on without its snapshot. */
+class FundingPrepLate extends Error {}
 
 /**
  * How far the move and its coin checks have got, for the message a refused send shows. Counts come from the admission
@@ -1361,6 +1386,12 @@ const sendRestoreStatus = (message: string | undefined | null) => {
 };
 
 /** Production wiring of services/restoreFromRemote.ts. */
+/** The backup stores connected to this account's storage (each with an endpoint): what a move's calls go to. */
+const remoteStoresOf = (storage: unknown): object[] =>
+  ((storage as { _stores?: { storage?: { endpointUrl?: string } }[] })._stores ?? [])
+    .map((s) => s.storage)
+    .filter((st): st is { endpointUrl?: string } => !!st && typeof st.endpointUrl === 'string' && !!st.endpointUrl);
+
 const restoreDeps = (ctx: NonNullable<typeof accountContext>, remoteUrl: string): SwitchDeps => {
   const activeRemoteUrl = () => ctx.storage.getStores().find((s) => s.isActive && !s.isConflicting)?.endpointURL;
   return {
@@ -1379,10 +1410,15 @@ const restoreDeps = (ctx: NonNullable<typeof accountContext>, remoteUrl: string)
           target === 'local' && remote
             ? boundCopyRequests(remote as never, { onRows: (n) => noteRestoreProgress((getRestoreView()?.done ?? 0) + n) })
             : () => undefined;
+        // Every backup call the switch makes has a deadline too: making the backup active again pushes this device's
+        // records to it, and the switch tells each backup which store is active (RB, 6 Dec 2026: a payment waited
+        // behind a switch for ever).
+        const unboundAll = remoteStoresOf(ctx.storage).map((st) => boundRemoteCalls(st));
         try {
           // Never our server unless its whole fill ran here (review of a95a1ff0, 1): a failed restore would leave it active.
           await ourControls.guardSetActive((t) => ctx.setActiveStorage(t))(target);
         } finally {
+          for (const u of unboundAll.reverse()) u();
           unbound();
         }
       }),
@@ -1408,7 +1444,18 @@ const restoreDeps = (ctx: NonNullable<typeof accountContext>, remoteUrl: string)
       )._stores.find((s) => s.storage.endpointUrl === remoteUrl)?.storage;
       if (!store) throw new Error('backup store not connected');
       const { identityKey } = await ctx.storage.getAuth();
-      await asRestore(() => ctx.storage.syncFromReader(identityKey, store as never));
+      // Small pages, each with a deadline, like the switch's copy (RB, 6 Dec 2026: this pull had none, held every storage
+      // lock, and a stalled backup kept it, and every payment behind it, waiting for ever).
+      const unbound = boundCopyRequests(store as never, {
+        onRows: (n) => noteRestoreProgress((getRestoreView()?.done ?? 0) + n),
+      });
+      const unboundRest = boundRemoteCalls(store);
+      try {
+        await asRestore(() => ctx.storage.syncFromReader(identityKey, store as never));
+      } finally {
+        unboundRest();
+        unbound();
+      }
     },
     // Coins the inbound check held back are on the device, just not spendable: not "missing". Read from the device's
     // store, so an interrupted restore retried after a restart still completes (review 16 F5, 16b R1).
@@ -7708,6 +7755,11 @@ if (!(
       const w = message.originator === ADMIN_ORIGINATOR ? await ensureWallet() : await walletForSiteRequest();
       await ensureUsbSeen('build and sign a transaction', message.originator);
       timing?.mark('wallet+usb');
+      // The payment hold, first (RB, 6 Dec 2026: an indexing payment sat on "sending" for ever, nothing broadcast). The
+      // funding read below queues for the storage too, and with a move holding it that read waited for ever before the
+      // hold inside createAction was ever reached. The same check (localFirst.ts paymentHold) runs again in createAction
+      // for every other caller; here it refuses in seconds, before anything is read, built or signed.
+      if (buildsTransaction(message.params)) await paymentHoldNow();
       // A monthly allowance with a payee allowlist covers only payments to those payees; this call asks otherwise
       // (services/allowanceGuard.ts, payment-safety audit 24 Oct 2026 B2).
       if (
@@ -7841,7 +7893,15 @@ if (!(
           }),
         );
         const t0 = Date.now();
-        fundingSnap = isAdmin ? await prep : await withStepTimeout(prep, STEP_TIMEOUT_MS, fundingTimeoutError);
+        // The wallet's own payments never fail for it: past the cap they carry on without the snapshot (it only words an
+        // "Insufficient funds" answer), and the hold in createAction decides (RB, 6 Dec 2026: this waited for ever).
+        fundingSnap = isAdmin
+          ? await withStepTimeout(prep, STEP_TIMEOUT_MS, () => new FundingPrepLate()).catch((e: unknown) => {
+              if (!(e instanceof FundingPrepLate)) throw e;
+              console.warn('[createAction] funding preparation still running after the cap: carrying on without it');
+              return undefined;
+            })
+          : await withStepTimeout(prep, STEP_TIMEOUT_MS, fundingTimeoutError);
         console.log(`[createAction] funding preparation took ${Date.now() - t0} ms`);
         timing?.mark('funding');
       } else {

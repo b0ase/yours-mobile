@@ -27,16 +27,30 @@ export const NOTICE_FAST_POLL_MS = 5_000;
  * (the wallet is still opening) or the account isn't on this device, else the steady interval. A plain number, so the
  * polling effect depends on primitives only (no re-run per render).
  */
-export const noticePollMs = (status: { onDevice: boolean } | null, steadyMs: number): number =>
-  !status || !status.onDevice ? NOTICE_FAST_POLL_MS : steadyMs;
+export const noticePollMs = (status: { onDevice: boolean; copying?: boolean } | null, steadyMs: number): number =>
+  !status || !status.onDevice || status.copying ? NOTICE_FAST_POLL_MS : steadyMs;
 
 /**
- * Does the move notice show? Not once the account is on this device, and never while an instant restore runs
- * (services/spendableFirst.ts): "Retry moving this account to this device" would only confuse a wallet that is loading
- * its own snapshot (owner's restore, 20 Nov 2026).
+ * Does the move notice show? While the account is not on this device, or while a move or restore copy holds the
+ * storage even with this device active (`copying`: payments wait then, RB 6 Dec 2026: "still 'sending'" with nothing on
+ * the wallet home to say why). Never while an instant restore runs (services/spendableFirst.ts): "Retry moving this
+ * account to this device" would only confuse a wallet that is loading its own snapshot (owner's restore, 20 Nov 2026).
  */
-export const moveNoticeShows = (status: { onDevice: boolean; snapshotLoading?: boolean } | null): boolean =>
-  !!status && !status.onDevice && !status.snapshotLoading;
+export const moveNoticeShows = (
+  status: { onDevice: boolean; copying?: boolean; snapshotLoading?: boolean } | null,
+): boolean => !!status && (!status.onDevice || !!status.copying) && !status.snapshotLoading;
+
+/** After this many failed tries in a row the notice says so plainly, not only "it tries again". */
+export const MOVE_TROUBLE_AFTER = 3;
+
+/**
+ * The plain line under the notice once loading keeps failing (RB, 6 Dec 2026: a move that spins or loops must say so on
+ * the wallet home). Empty until MOVE_TROUBLE_AFTER failures; never while a try is running.
+ */
+export const moveTroubleText = (status: { moving: boolean; failures: number }): string =>
+  !status.moving && status.failures >= MOVE_TROUBLE_AFTER
+    ? `Loading has failed ${status.failures} times. Your money is safe in your backup, and payments wait until it loads. Tap Try again, or tap Details and send them to support.`
+    : '';
 
 export const RETRY_STILL_MOVING =
   'Still loading. Keep the wallet open; if it stops, it carries on the next time the wallet opens.';

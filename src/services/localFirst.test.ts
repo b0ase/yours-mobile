@@ -12,8 +12,10 @@ import {
   joinOrStartMove,
   movingMessage,
   moveProgressTracker,
+  paymentHold,
   requireLocalStoreForChange,
   RETRY_ANSWER_MS,
+  waitForStorage,
   retryMoveAnswer,
   stillMovingText,
   type EnsureLocalDeps,
@@ -639,5 +641,137 @@ describe('Retry moving this account to this device answers in about 2 s (5.2.62)
     expect(bg).toContain('return ensureLocalForPayment(waitMs);');
     expect(bg).toContain('moveNow: () => moveToDeviceNow(),');
     expect(bg).toContain('progress: moveProgress.current(),');
+  });
+});
+
+/**
+ * The toolbox's storage queue (WalletStorageManager getActiveLock / releaseActiveForReader, wallet-toolbox-client
+ * 2.14.5): first come, first served, no time limit. A copy holds it (with the writer and sync queues) for a whole merge.
+ */
+function toolboxQueue() {
+  const m = {
+    readerLocks: [] as (() => void)[],
+    async getActiveLock(queue: (() => void)[]) {
+      let go = () => undefined as void;
+      const p = new Promise<void>((r) => {
+        go = r;
+        queue.push(r);
+      });
+      if (queue.length === 1) go();
+      await p;
+    },
+    releaseActiveForReader() {
+      m.readerLocks.shift();
+      if (m.readerLocks.length > 0) m.readerLocks[0]();
+    },
+    /** A copy that takes the storage and keeps it until `release` is called. */
+    async hold() {
+      await m.getActiveLock(m.readerLocks);
+      return () => m.releaseActiveForReader();
+    },
+  };
+  return m;
+}
+
+describe('no payment waits for ever (RB, 6 Dec 2026, web 5.2.67: indexing payment "still sending", nothing broadcast)', () => {
+  const pay = { description: 'index', outputs: [{ lockingScript: '76a9', satoshis: 10_000_000 }] };
+  const wallet = () => {
+    const calls: unknown[] = [];
+    return {
+      calls,
+      createAction: async (args: unknown) => {
+        calls.push(args);
+        return { txid: 'ab'.repeat(32) };
+      },
+    };
+  };
+
+  test('a move or restore copy holds the storage with this device active: refused fast, nothing built', async () => {
+    const w = wallet();
+    requireLocalStoreForChange(w, {
+      isLocal: () => true,
+      busy: () => true,
+      busyWaitMs: 60,
+      pollMs: 5,
+      log: () => undefined,
+    });
+    const t0 = Date.now();
+    const e = await w.createAction(pay).then(
+      () => null,
+      (x: unknown) => x,
+    );
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(e).toBeInstanceOf(LocalStoreNeededError);
+    expect((e as Error).message).toBe(LOCAL_STORE_NEEDED_MESSAGE);
+    expect(w.calls).toEqual([]);
+  });
+
+  test('a copy that ends within the wait: the payment goes ahead', async () => {
+    const w = wallet();
+    let busy = true;
+    setTimeout(() => (busy = false), 20);
+    requireLocalStoreForChange(w, {
+      isLocal: () => true,
+      busy: () => busy,
+      busyWaitMs: 2_000,
+      pollMs: 5,
+      log: () => undefined,
+    });
+    await w.createAction(pay);
+    expect(w.calls.length).toBe(1);
+  });
+
+  test('the storage queue stays taken (a stalled copy): refused within the limit, and the queue is let go after', async () => {
+    const q = toolboxQueue();
+    const release = await q.hold();
+    const w = wallet();
+    requireLocalStoreForChange(w, {
+      isLocal: () => true,
+      storageFree: (ms) => waitForStorage(q, ms),
+      storageWaitMs: 40,
+      log: () => undefined,
+    });
+    const t0 = Date.now();
+    await expect(w.createAction(pay)).rejects.toBeInstanceOf(LocalStoreNeededError);
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect(w.calls).toEqual([]);
+    // The refused payment's place in the queue never holds the storage up: once the copy ends, the queue is empty.
+    release();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(q.readerLocks.length).toBe(0);
+  });
+
+  test('a free storage queue: the check takes it and lets go at once', async () => {
+    const q = toolboxQueue();
+    expect(await waitForStorage(q, 1_000)).toBe(true);
+    expect(q.readerLocks.length).toBe(0);
+    // A manager without the queue (another wallet): not checked.
+    expect(await waitForStorage({}, 10)).toBe(true);
+  });
+
+  test('the hold is one function: the remote store active and no move possible is still refused', async () => {
+    await expect(paymentHold({ isLocal: () => false, log: () => undefined })).rejects.toBeInstanceOf(
+      LocalStoreNeededError,
+    );
+    await expect(
+      paymentHold({ isLocal: () => true, busy: () => false, log: () => undefined }),
+    ).resolves.toBeUndefined();
+  });
+
+  test('wired: every payment path (the wallet wrapper, and the background before its funding read)', () => {
+    const init = readFileSync('src/initWallet.ts', 'utf8');
+    expect(init).toContain('busy: restoreRunning');
+    expect(init).toContain('storageFree: (ms) => waitForStorage(storage, ms)');
+    const bg = readFileSync('src/background.ts', 'utf8');
+    // Before the funding read (which queues for the storage too), and the wallet's own read is capped.
+    const hold = bg.indexOf('if (buildsTransaction(message.params)) await paymentHoldNow();');
+    const prep = bg.indexOf('const prep = fundingPrepFlight.run(');
+    expect(hold).toBeGreaterThan(0);
+    expect(prep).toBeGreaterThan(hold);
+    expect(bg).toContain('await withStepTimeout(prep, STEP_TIMEOUT_MS, () => new FundingPrepLate())');
+    expect(bg).not.toContain('fundingSnap = isAdmin ? await prep');
+    // The move's second pull and the switch's backup calls have deadlines.
+    expect(bg).toContain('const unboundRest = boundRemoteCalls(store);');
+    expect(bg).toContain('remoteStoresOf(ctx.storage).map((st) => boundRemoteCalls(st))');
   });
 });
