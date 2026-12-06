@@ -13,7 +13,6 @@ import { reportSealFailure, type SealSettled } from './sealReport';
 import { currentAccountId, sendOrQueueReport } from '../agent/reportSend';
 import { heldSealStateFor, localLedger, localStore } from './sealStore';
 import { NATIVE_SEAL_NEW_ENABLED } from '../storeBuild';
-import { sealScreenRedirect } from './vaultSign';
 import { createRetryHold } from './sealRetryHold';
 import { useSheetPrice } from '../../components/DollarAmount';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
@@ -82,7 +81,10 @@ import {
   type SealStep,
   type SigField,
 } from './nativeSeal';
-import { openPendingForLink, type RoomReq } from './nativeSealSource';
+import { openPendingForLink, type RoomReq, type SealedNote } from './nativeSealSource';
+import RoomDocViewer from './RoomDocViewer';
+import { VIEW_SIGNED_COPY_LABEL, notSignedLine, sealedLabel } from './roomDocState';
+import { sealScreenRedirect, vaultSignRoute } from './vaultSign';
 import { docHashFor } from './signLink';
 import { sealRef } from './sealCheck';
 import { SignaturePad } from '../signature/SignaturePad';
@@ -130,7 +132,8 @@ type Doc = {
 };
 type Phase =
   | { k: 'loading' }
-  | { k: 'error'; text: string }
+  /** The document could not be opened for signing; `sealed` when that is because it is already signed and sealed. */
+  | { k: 'error'; text: string; sealed?: SealedNote }
   | { k: 'ready'; note?: string }
   | { k: 'working'; step: SealStep; slow: boolean }
   /** Failed in a way that may have paid: no button (the saved seal is finished by recovery on reopen). */
@@ -178,6 +181,9 @@ const NativeSealScreen = () => {
   const [signedHtml, setSignedHtml] = useState<string | null>(null);
   /** Bumped by "Open the latest version": the document is read again from the room. */
   const [reload, setReload] = useState(0);
+  // The document itself when it can't be opened for signing (owner, 6 Dec 2026: never a blank page with an error).
+  const [reading, setReading] = useState(false);
+  const viewerClient = useRef<BchatClient | null>(null);
   /** This account's identity key: part of the seal's key, so another account on this phone signs on its own. */
   const myKey = chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey ?? '';
   /** Recovery of this document's saved payments, started on open (the opening notice waits for it). */
@@ -285,10 +291,11 @@ const NativeSealScreen = () => {
             throw e;
           }
         };
+        viewerClient.current = c;
         const out = await openPendingForLink(req, ticker, docId, docHashFor(ticker, docId));
         if (!live) return;
         if (!out.ok) {
-          setPhase({ k: 'error', text: out.text });
+          setPhase(out.sealed ? { k: 'error', text: out.text, sealed: out.sealed } : { k: 'error', text: out.text });
           return;
         }
         const p = out.pending;
@@ -933,10 +940,75 @@ const NativeSealScreen = () => {
             </button>
           </div>
         )}
-        {(phase.k === 'error' || phase.k === 'failed') && (
+        {phase.k === 'failed' && (
           <p role="alert" className="text-[14px]" style={{ color: '#fca5a5' }}>
-            {phase.text}
+            {notSignedLine(phase.text)}
           </p>
+        )}
+        {phase.k === 'error' && (
+          <div className="flex flex-col gap-2" data-testid="seal-open-error">
+            <p
+              role={phase.sealed ? 'status' : 'alert'}
+              className="text-[14px]"
+              style={{ color: phase.sealed ? '#F5B800' : '#fca5a5' }}
+            >
+              {phase.text}
+            </p>
+            {phase.sealed && vaultSignRoute(phase.sealed.sealedId) && phase.sealed.href !== '' && (
+              <button
+                type="button"
+                data-testid="seal-view-signed"
+                onClick={() => navigate(vaultSignRoute(phase.sealed!.sealedId)!)}
+                className="min-h-12 w-full rounded-lg text-[15px] font-semibold"
+                style={{ background: '#F5B800', color: '#0b0b0d' }}
+              >
+                {VIEW_SIGNED_COPY_LABEL}
+              </button>
+            )}
+            {viewerClient.current && (
+              <button
+                type="button"
+                data-testid="seal-open-document"
+                onClick={() => setReading(true)}
+                className="min-h-11 w-full rounded-lg text-[14px]"
+                style={{ border: '1px solid rgba(245,184,0,0.5)', color: '#F5B800' }}
+              >
+                Open the document
+              </button>
+            )}
+            {!phase.sealed && (
+              <button
+                type="button"
+                data-testid="seal-open-retry"
+                onClick={() => setReload((n) => n + 1)}
+                className="min-h-11 w-full rounded-lg text-[14px]"
+                style={{ border: '1px solid rgba(255,255,255,0.2)' }}
+              >
+                Try again
+              </button>
+            )}
+            {reading && viewerClient.current && (
+              <RoomDocViewer
+                client={viewerClient.current}
+                ticker={ticker}
+                doc={{ id: docId, fileName: phase.sealed?.title || null, mediaId: docId, mime: null }}
+                info={phase.sealed ? { title: phase.sealed.title, ref: phase.sealed.ref, fields: [] } : null}
+                state={
+                  phase.sealed
+                    ? {
+                        kind: 'sealed',
+                        label: sealedLabel(phase.sealed.at),
+                        at: phase.sealed.at,
+                        txid: phase.sealed.txid,
+                        sealedId: phase.sealed.sealedId,
+                        href: phase.sealed.href,
+                      }
+                    : null
+                }
+                onClose={() => setReading(false)}
+              />
+            )}
+          </div>
         )}
         {phase.k === 'notice' && (
           <p
