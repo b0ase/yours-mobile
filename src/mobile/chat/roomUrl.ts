@@ -21,6 +21,7 @@ import type { ChatRoom } from './messages';
 import { isOpenRoom, openInfo } from './openRooms';
 import { roomTokenGate } from './roomGate';
 import { findLinkedRoom, linkedRoomAction, refFromId, roomDoorPath, type LinkedRoomAction } from './roomLink';
+import type { TokenGate } from './tokenRooms';
 import { isRoomRef, type RoomPage } from '../spaces/invite';
 
 /** Where a copied room link points (the store edition shares the same web address). */
@@ -159,18 +160,37 @@ export const roomMatchesRef = (room: ChatRoom, ref: string | null | undefined): 
   !!ref && !!findLinkedRoom([room], ref);
 
 export type RoomUrlAction =
-  /** I'm in it: the same opening as a tapped room link (DMs, open/private rooms, token rooms…). */
-  | LinkedRoomAction
+  /** I'm in it: the same opening as a tapped room link (DMs, open/private rooms…). */
+  | Exclude<LinkedRoomAction, { kind: 'token' }>
+  /**
+   * A holders' room I'm in: THIS room, checked against its own gate (metadata.tokenGate). Never the token's other
+   * rooms: a project may have a public room and several holders' rooms, each with its own address.
+   */
+  | { kind: 'token-room'; room: ChatRoom; gate: TokenGate }
   /** An open public room I'm not in yet: join it, as its Join button does. */
   | { kind: 'join'; ticker: string; name: string; members: number | null }
-  /** A room for token holders I'm not in: the token-room flow (opens it if I hold enough, else its lock). */
-  | { kind: 'gated'; key: string }
+  /**
+   * A room for token holders I'm not in: THIS room, by its own name, against its own gate (its public page's key and
+   * entry amount); opens if I hold enough, else its lock. Never another room gated on the same token.
+   */
+  | GatedRoomAction
   /** A room for token holders, in a build without token rooms (store edition): its note. */
   | { kind: 'gated-note' }
   /** Listed but neither free nor gated (members only): bChatX's own page for it explains. */
   | { kind: 'door'; path: string }
   /** No such room, or a private one I'm not in: the two look the same. */
   | { kind: 'missing' };
+
+export type GatedRoomAction = {
+  kind: 'gated';
+  ticker: string;
+  name: string;
+  members: number | null;
+  key: string;
+  symbol: string;
+  /** Its entry amount in whole tokens ("1", "2.5"), from its own page; null when the page gives none. */
+  min: string | null;
+};
 
 /**
  * What /chat/<ref> does for a signed-in viewer. `mine`: the room among my rooms (findLinkedRoom), or null.
@@ -182,17 +202,68 @@ export const roomUrlAction = (
   page: Pick<RoomPage, 'ticker' | 'roomName' | 'gate' | 'entry' | 'members'> | null,
   tokenRooms: boolean,
 ): RoomUrlAction => {
-  if (mine) return linkedRoomAction(mine, tokenRooms);
+  if (mine) {
+    const act = linkedRoomAction(mine, tokenRooms);
+    if (act.kind !== 'token') return act;
+    const gate = roomTokenGate(mine.metadata);
+    return gate ? { kind: 'token-room', room: mine, gate } : { kind: 'plain' };
+  }
   // A private address never resolves for someone outside the room.
   if (!isValidRoomRef(ref) || isPrivateRef(ref) || !page) return { kind: 'missing' };
   const g = page.gate;
   if (g) {
     if (!tokenRooms) return { kind: 'gated-note' };
-    if (g.key && (g.kind === 'bsv21' || g.kind === 'coll')) return { kind: 'gated', key: g.key };
+    if (g.key && (g.kind === 'bsv21' || g.kind === 'coll'))
+      return {
+        kind: 'gated',
+        ticker: page.ticker,
+        name: page.roomName,
+        members: page.members,
+        key: g.key,
+        symbol: g.symbol,
+        min: page.entry.kind === 'token' ? page.entry.amount : null,
+      };
   }
   if (!g && page.entry.kind === 'free')
     return { kind: 'join', ticker: page.ticker, name: page.roomName, members: page.members };
   return { kind: 'door', path: roomDoorPath(page.ticker, null, true) };
+};
+
+/** Whole tokens ("2.5") at `dec` decimals as a raw amount ("2500"), or null when it can't be read exactly. */
+export const wholeToRaw = (amount: string, dec: number): string | null => {
+  const m = /^(\d{1,30})(?:\.(\d{1,18}))?$/.exec(amount.trim());
+  if (!m || !Number.isInteger(dec) || dec < 0 || dec > 18) return null;
+  const frac = m[2] ?? '';
+  if (/[1-9]/.test(frac.slice(dec))) return null;
+  const raw = BigInt(m[1] + frac.slice(0, dec).padEnd(dec, '0'));
+  return raw > 0n ? raw.toString() : null;
+};
+
+/**
+ * The exact room a holders'-room link names, as a room to open, with its OWN gate: its key and minimum from its own
+ * page. `token`: the token's facts (decimals, symbol) from GET token-gated. They belong to the token, so they hold for
+ * every room on it; that lookup's room, minimum and issuer belong to whichever room bit-sign picks, so they are never
+ * used here (chat/tokenRooms.ts lookupForRoom).
+ */
+export const gatedRoomTarget = (
+  act: GatedRoomAction,
+  token: Pick<TokenGate, 'dec' | 'symbol'> | null | undefined,
+): { room: ChatRoom; gate: TokenGate } => {
+  const dec = token?.dec ?? 0;
+  const gate: TokenGate = {
+    key: act.key,
+    symbol: act.symbol || token?.symbol || 'TOKEN',
+    dec,
+    minRaw: (act.min && wholeToRaw(act.min, dec)) || '1',
+  };
+  const room: ChatRoom = {
+    id: act.ticker,
+    ticker: act.ticker,
+    name: act.name,
+    party_count: act.members ?? undefined,
+    metadata: { tokenGate: { key: gate.key, symbol: gate.symbol, dec: gate.dec, minAmountRaw: gate.minRaw } },
+  };
+  return { room, gate };
 };
 
 /** How a ref someone typed is shown back to them ("No room called …"). */

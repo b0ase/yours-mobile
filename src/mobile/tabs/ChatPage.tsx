@@ -153,12 +153,14 @@ import {
   findLinkedRoom,
   linkedRoomAction,
   nonMemberAction,
+  roomDoorPath,
   onRoomLink,
   takeRoomLink,
   type RoomLinkRequest,
 } from '../chat/roomLink';
 import {
   CHAT_ROUTE,
+  gatedRoomTarget,
   isPrivateRef,
   isValidRoomRef,
   parseChatPath,
@@ -168,6 +170,7 @@ import {
   roomShareUrl,
   roomUrlAction,
   shownRef,
+  type GatedRoomAction,
 } from '../chat/roomUrl';
 import { openBchatxDoor } from '../spaces/inviteLinks';
 import { RoomBell } from '../push/RoomBell';
@@ -3473,6 +3476,60 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pushTicker, rooms, entries]);
 
+  /*
+   * A link (/chat/<room>, a tapped room link) opens exactly the room it names, never another room gated on the same
+   * token (RB, 6 Dec 2026: a project may have a public room AND a holders' room, each with its own address). The gate
+   * checked is the room's own (metadata.tokenGate, or its public page), and bit-sign's gate for that room has the last
+   * word (a refusal shows its lock). Unlike "Open room" from a token page, nothing here goes through pickRoomForToken.
+   */
+  /** A holders' room I'm in. */
+  const openTokenRoomHere = (room: ChatRoom, gate: TokenGate) => {
+    const t = room.ticker.toUpperCase();
+    const listed = entries?.find((x) => x.room?.ticker.toUpperCase() === t);
+    if (listed) return void openEntry(listed);
+    const held = gateHeld[gate.key];
+    const lock = lockedForMe(room, handle, held, gateLook[gate.key]);
+    if (lock) return setLocked({ gate: lock, heldRaw: held ?? null, members: room.party_count ?? null });
+    const k = parseTokenKey(gate.key);
+    if (!k) return setOpen({ room, entry: null });
+    const holding: Holding = { kind: k.kind, id: k.id, symbol: gate.symbol, dec: gate.dec, amountRaw: held ?? '0' };
+    void openEntry({ key: gate.key, holding, status: 'member', room, gate, members: room.party_count ?? null });
+  };
+  /** A holders' room I'm not in. `still`: false once the visitor has moved on. */
+  const openGatedRoom = async (act: GatedRoomAction, still: () => boolean = () => true) => {
+    await withTimeout(prove(act.key), PROVE_WAIT_MS, 'Proving holdings').catch(() => undefined);
+    const look = parseLookup(
+      await withTimeout(client.tokenRoom(act.key), PROVE_WAIT_MS, 'Token room').catch(() => null),
+    );
+    if (!still()) return;
+    const { room, gate } = gatedRoomTarget(act, look?.gate);
+    const heldRaw = look?.heldRaw ?? null;
+    // Its own minimum against bit-sign's count of what I hold; the issuer facts only if the lookup is about this room.
+    const lock = lockedForMe(room, handle, heldRaw, lookupForRoom(look, act.ticker));
+    if (lock) return setLocked({ gate: lock, heldRaw, members: act.members });
+    try {
+      // A gated open room: join it (bit-sign checks its gate when the room is read).
+      await client.joinOpenRoom({ ticker: act.ticker });
+      if (!still()) return;
+      openOpenRoom({ ...room, metadata: { ...room.metadata, kind: 'open', open: { visibility: 'public' } } });
+      return refresh();
+    } catch (e) {
+      if (e instanceof ChatApiError && e.status === 401) return authLost();
+      const refusal = e instanceof ChatApiError ? parseGateRefusal(e.data) : null;
+      if (refusal) return setLocked({ gate: refusal.gate, heldRaw: refusal.heldRaw, members: act.members });
+      // Not an open room (404): a token's own holders' room. Open it by its own ticker.
+      if (!(e instanceof ChatApiError && e.status === 404)) {
+        leaveRoomPath();
+        return setListError(errText(e));
+      }
+    }
+    if (!still()) return;
+    const k = parseTokenKey(act.key);
+    if (!k) return setLocked({ gate, heldRaw, members: act.members });
+    const holding: Holding = { kind: k.kind, id: k.id, symbol: gate.symbol, dec: gate.dec, amountRaw: heldRaw ?? '0' };
+    void openEntry({ key: act.key, holding, status: 'join', room, gate, members: act.members });
+  };
+
   // A tapped room or invite link (spaces/inviteLinks.ts → chat/roomLink.ts), like Telegram: an invite link is claimed
   // first (it is the key), then a room I'm in opens; otherwise the token room's lock, the store note, or bChatX's own
   // door in the bChatX frame. Never silently back to this list. Waits here until signed in (handle).
@@ -3494,14 +3551,22 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       const act = linkedRoomAction(room, ROOMS);
       if (act.kind === 'dm') return requestRoomByTicker(act.ticker, true);
       if (act.kind === 'open') return openOpenRoom(room);
-      if (act.kind === 'token') return requestChatRoom(act.key);
+      if (act.kind === 'token') {
+        const gate = roomTokenGate(room.metadata);
+        return gate ? openTokenRoomHere(room, gate) : setOpen({ room, entry: null });
+      }
       if (act.kind === 'note') return setListError(STORE_ROOM_NOTE);
       return setOpen({ room, entry: null });
     }
     // Not mine. A private room has no public page (404): that's bChatX's door too.
     const page = parsePage(await client.roomPage(req.ref).catch(() => null));
     const act = nonMemberAction(req, page?.kind === 'room' ? page : null, ROOMS);
-    if (act.kind === 'token') return requestChatRoom(act.key);
+    if (act.kind === 'token') {
+      // That room, by its own name and gate; never the token's other rooms.
+      const named = page?.kind === 'room' ? roomUrlAction(req.ref, null, page, ROOMS) : null;
+      if (named?.kind === 'gated') return openGatedRoom(named);
+      return openBchatxDoor(roomDoorPath(req.ref, null, !!page), navigate);
+    }
     if (act.kind === 'note') return setListError(STORE_ROOM_NOTE);
     if (claimError) setListError(claimError);
     openBchatxDoor(act.path, navigate);
@@ -3562,10 +3627,11 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
         return openOpenRoom(mine!);
       case 'plain':
         return setOpen({ room: mine!, entry: null });
-      // chat/roomOpen.ts openTokenRoom via openEntry: opens at once when I'm in, never hangs on "opening".
-      case 'token':
+      // This room and its own gate (chat/roomOpen.ts openTokenRoom via openEntry: never hangs on "opening").
+      case 'token-room':
+        return openTokenRoomHere(act.room, act.gate);
       case 'gated':
-        return requestChatRoom(act.key);
+        return openGatedRoom(act, () => urlRoomNow.current === ref);
       case 'note':
       case 'gated-note':
         leaveRoomPath();

@@ -2,9 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import type { ChatRoom } from './messages';
 import type { RoomPage } from '../spaces/invite';
 import { toPublic, toRouter } from '../url/publicUrl';
+import { findLinkedRoom } from './roomLink';
+import { lockedForMe, roomTokenGate } from './roomGate';
+import { lookupForRoom, pickRoomForToken, type TokenRoomLookup } from './tokenRooms';
 import {
   CHAT_ROUTE,
   RESERVED_CHAT_PAGES,
+  gatedRoomTarget,
   guestRoomRoute,
   guestRoomView,
   historyStep,
@@ -18,6 +22,7 @@ import {
   roomShareUrl,
   roomSlug,
   roomUrlAction,
+  wholeToRaw,
 } from './roomUrl';
 
 const ID = '7f3a9c01-e2aa-4bbb-8ccc-123456789abc'; // clean address r_6z16qk0y (roomLink.test.ts)
@@ -152,7 +157,11 @@ describe('roomUrlAction: what /chat/<room> does for a signed-in viewer', () => {
   test('a member goes straight in (open room, private room, holders room, 1:1 via DMs)', () => {
     expect(roomUrlAction('bwxtest', open('BWXTEST'), null, true)).toEqual({ kind: 'open' });
     expect(roomUrlAction('r_6z16qk0y', board, null, true)).toEqual({ kind: 'open' });
-    expect(roomUrlAction('bwxtest', gated('BWXTEST'), null, true)).toEqual({ kind: 'token', key: 'bsv21:abc_0' });
+    expect(roomUrlAction('bwxtest', gated('BWXTEST'), null, true)).toEqual({
+      kind: 'token-room',
+      room: gated('BWXTEST'),
+      gate: { key: 'bsv21:abc_0', symbol: 'ABC', dec: 0, minRaw: '1' },
+    });
     expect(roomUrlAction('dm123', dm, null, true)).toEqual({ kind: 'dm', ticker: 'DM123' });
   });
   test('a non-member of an open public room joins it', () => {
@@ -163,9 +172,17 @@ describe('roomUrlAction: what /chat/<room> does for a signed-in viewer', () => {
       members: 12,
     });
   });
-  test('a gated room without the token: the token-room flow (opens if held, else the lock)', () => {
+  test('a gated room I am not in: that room, against its own gate (opens if held, else its lock)', () => {
     const g = page({ gate: { key: 'bsv21:abc_0', kind: 'bsv21', id: 'abc_0', symbol: 'ABC' } });
-    expect(roomUrlAction('bwxtest', null, g, true)).toEqual({ kind: 'gated', key: 'bsv21:abc_0' });
+    expect(roomUrlAction('bwxtest', null, g, true)).toEqual({
+      kind: 'gated',
+      ticker: 'BWXTEST',
+      name: '$BWXTEST',
+      members: 12,
+      key: 'bsv21:abc_0',
+      symbol: 'ABC',
+      min: null,
+    });
     // Store edition: no token rooms, its note instead.
     expect(roomUrlAction('bwxtest', null, g, false)).toEqual({ kind: 'gated-note' });
   });
@@ -239,5 +256,101 @@ describe('roomRouteFromUrl: phone links and the scanner', () => {
   });
   test('the list route is what Back returns to', () => {
     expect(CHAT_ROUTE).toBe('/m/chat');
+  });
+});
+
+describe("a link opens exactly the room it names: one project, a public room and two holders' rooms", () => {
+  // $FROG: a public room, plus two holders' rooms gated on the same token under different names and minimums.
+  const KEY = 'bsv21:frog_0';
+  const gate = (minAmountRaw: string) => ({ tokenGate: { key: KEY, symbol: 'FROG', dec: 2, minAmountRaw } });
+  const publicRoom = room('FROG', {
+    id: '11111111-0000-4000-8000-000000000001',
+    metadata: { kind: 'open', open: { visibility: 'public' } },
+  });
+  const vip = room('FROGVIP', {
+    id: '11111111-0000-4000-8000-000000000002',
+    created_at: '2026-01-01T00:00:00Z',
+    metadata: gate('100'),
+  });
+  const whales = room('FROGWHALES', {
+    id: '11111111-0000-4000-8000-000000000003',
+    created_at: '2026-06-01T00:00:00Z',
+    metadata: gate('100000'),
+  });
+  const mine = [publicRoom, vip, whales];
+  const frogPage = (ticker: string, roomName: string, amount: string): Page =>
+    page({
+      ticker,
+      roomName,
+      gate: { key: KEY, kind: 'bsv21', id: 'frog_0', symbol: 'FROG' },
+      entry: { kind: 'token', symbol: 'FROG', amount, mode: 'hold', usd: null, line: `Hold ${amount} $FROG` },
+      members: 4,
+    });
+
+  test('each room has its own address', () => {
+    expect(roomShareUrl(publicRoom)).toBe('https://web.bwalletx.com/chat/frog');
+    expect(roomShareUrl(vip)).toBe('https://web.bwalletx.com/chat/frogvip');
+    expect(roomShareUrl(whales)).toBe('https://web.bwalletx.com/chat/frogwhales');
+  });
+
+  test('a member: the named room with its own gate, not the room the token picks', () => {
+    // The token's pick would be the older VIP room; the link names WHALES.
+    expect(pickRoomForToken([vip, whales])?.ticker).toBe('FROGVIP');
+    const act = roomUrlAction('frogwhales', findLinkedRoom(mine, 'frogwhales'), null, true);
+    expect(act).toEqual({
+      kind: 'token-room',
+      room: whales,
+      gate: { key: KEY, symbol: 'FROG', dec: 2, minRaw: '100000' },
+    });
+    const vipAct = roomUrlAction('FROGVIP', findLinkedRoom(mine, 'FROGVIP'), null, true);
+    expect(vipAct.kind === 'token-room' && vipAct.room.ticker).toBe('FROGVIP');
+    expect(roomUrlAction('frog', findLinkedRoom(mine, 'frog'), null, true)).toEqual({ kind: 'open' });
+  });
+
+  test('not a member: the named room, its own minimum, its own lock', () => {
+    const look: TokenRoomLookup = {
+      key: KEY,
+      room: { ticker: 'FROGVIP', name: 'Frog VIP', members: 9 },
+      gate: { key: KEY, symbol: 'FROG', dec: 2, minRaw: '100' },
+      heldRaw: '5000', // 50 FROG
+      youAreIssuer: true, // issuer of the VIP room (the lookup's room), not of WHALES
+    };
+    const whalesAct = roomUrlAction('frogwhales', null, frogPage('FROGWHALES', 'Frog Whales', '1000'), true);
+    expect(whalesAct).toMatchObject({
+      kind: 'gated',
+      ticker: 'FROGWHALES',
+      name: 'Frog Whales',
+      key: KEY,
+      min: '1000',
+    });
+    if (whalesAct.kind !== 'gated') throw new Error('gated');
+    const w = gatedRoomTarget(whalesAct, look.gate);
+    expect(w.room.ticker).toBe('FROGWHALES');
+    expect(w.gate).toEqual({ key: KEY, symbol: 'FROG', dec: 2, minRaw: '100000' });
+    expect(roomTokenGate(w.room.metadata)).toEqual(w.gate);
+    // 50 FROG is below WHALES' 1,000, and the VIP lookup's issuer facts don't carry over to WHALES.
+    expect(lockedForMe(w.room, 'alice', look.heldRaw, lookupForRoom(look, 'FROGWHALES'))).toEqual(w.gate);
+
+    const vipAct = roomUrlAction('frogvip', null, frogPage('FROGVIP', 'Frog VIP', '1'), true);
+    if (vipAct.kind !== 'gated') throw new Error('gated');
+    const v = gatedRoomTarget(vipAct, look.gate);
+    expect(v.room.ticker).toBe('FROGVIP');
+    expect(v.gate.minRaw).toBe('100');
+    expect(lockedForMe(v.room, 'alice', look.heldRaw, lookupForRoom(look, 'FROGVIP'))).toBeNull();
+
+    // The public room for the same project: just join it.
+    expect(roomUrlAction('frog', null, page({ ticker: 'FROG', roomName: 'Frog' }), true)).toMatchObject({
+      kind: 'join',
+      ticker: 'FROG',
+    });
+  });
+
+  test('whole-token minimums to raw', () => {
+    expect(wholeToRaw('1000', 2)).toBe('100000');
+    expect(wholeToRaw('2.5', 3)).toBe('2500');
+    expect(wholeToRaw('1', 0)).toBe('1');
+    expect(wholeToRaw('0.001', 2)).toBeNull();
+    expect(wholeToRaw('0', 2)).toBeNull();
+    expect(wholeToRaw('lots', 2)).toBeNull();
   });
 });
