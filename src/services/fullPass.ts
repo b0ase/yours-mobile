@@ -563,6 +563,12 @@ const sliceStart = new Map<string, number>();
 let restoring = 0;
 
 /**
+ * A restore's copy (asRestore: the move to this device's switches and pulls) is running. It holds every storage lock
+ * for a whole merge, whichever store is active, so a payment never queues behind it (localFirst.ts paymentHold).
+ */
+export const restoreRunning = (): boolean => restoring > 0;
+
+/**
  * Run a sync with this device store in a mode: 'slice' (a device-sync pull: it ends after FULL_PASS_SLICE_MS and the
  * next slice is asked for) or 'defer' (a heal: the same, and a deep or full pass is left to the pulls). A merge with no
  * mode (the factory's at open, an import) also leaves a deep or full pass we started to the pulls (re-check N2).

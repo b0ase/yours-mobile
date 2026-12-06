@@ -1,6 +1,15 @@
 import { HD, Hash, P2PKH, Utils } from '@bsv/sdk';
 import type { OneSatContext } from '@1sat/actions';
 import { withTimeout } from '../withTimeout';
+import {
+  getPending,
+  inFlightNow,
+  paidOnChain,
+  payWithin,
+  resolvePending,
+  type ChainCheck,
+  type Resolution,
+} from '../payWait';
 import { STORE_BUILD, STORE_NAME_NOTE } from '../storeBuild';
 import type { ChromeStorageService } from '../../services/ChromeStorage.service';
 import type { ChromeStorageObject } from '../../services/types/chromeStorage.types';
@@ -266,6 +275,10 @@ export async function fundIndexing(
     timeoutMs?: number;
     /** Extra outputs in the SAME tx (the bCorp room setup fee): all paid together or not at all. */
     extraOutputs?: { address: string; satoshis: number; outputDescription: string }[];
+    /** Test hooks: the sheet's wait (default PAY_WAIT_MS) and the chain checks. */
+    payWaitMs?: number;
+    onChain?: ChainCheck;
+    paidOnChain?: PaidOnChain;
   } = {},
   store: boolean = STORE_BUILD,
 ): Promise<{ txid: string; sats: number; feeAddress: string }> {
@@ -282,48 +295,123 @@ export async function fundIndexing(
     throw new Error(`The indexer gave $${ticker} a fee address that doesn't match its id. Nothing was sent.`);
   const sats = opts.sats && opts.sats > 0 ? Math.floor(opts.sats) : fundAmount(status, opts.fund);
   const description = indexFundDescription(ticker);
-  let res: { txid?: string };
-  try {
-    res = await ctx.wallet.createAction({
-      description,
-      outputs: [
-        {
-          lockingScript: new P2PKH().lock(status.feeAddress).toHex(),
-          satoshis: sats,
-          outputDescription: 'Token indexing fee (1sat overlay)',
-        },
-        ...(opts.extraOutputs ?? [])
-          .filter((o) => o.address && o.satoshis > 0)
-          .map((o) => ({
-            lockingScript: new P2PKH().lock(o.address).toHex(),
-            satoshis: o.satoshis,
-            outputDescription: o.outputDescription,
-          })),
-      ],
-      labels: [INDEX_FUND_LABEL],
-      options: { acceptDelayedBroadcast: false, randomizeOutputs: false },
-    });
-  } catch (e) {
-    // A broadcast without a final verdict comes back as an error (over the CWI bridge, just a
-    // message), yet the tx may be on the network. If the wallet holds it as sent, record it so
-    // the card never offers to pay twice; otherwise the toolbox already released its inputs.
-    const sent = await withTimeout(
-      ctx.wallet.listActions({ labels: [INDEX_FUND_LABEL], limit: 50 }),
-      STATUS_TIMEOUT_MS,
-      'listActions',
-    )
-      .then((r) => pickSentIndexFund(r.actions, description))
-      .catch(() => null);
-    if (sent) {
-      setFundRecord(tokenId, { txid: sent, sats, at: Date.now() });
-      return { txid: sent, sats, feeAddress: status.feeAddress };
-    }
-    throw e;
-  }
-  if (!res.txid) throw new Error('Indexing payment was not sent');
-  setFundRecord(tokenId, { txid: res.txid, sats, at: Date.now() });
-  return { txid: res.txid, sats, feeAddress: status.feeAddress };
+  const feeAddress = status.feeAddress;
+  // The sheet waits PAY_WAIT_MS at most (RB, 6 Dec 2026: "still 'sending'… certainly not 'forever'"); past that it
+  // says "Still sending", and no second payment for this token starts until this one is settled (mobile/payWait.ts).
+  const startedAt = Date.now();
+  const activates = needsIndexFunding(status) && !status.isActive;
+  const out = await payWithin({
+    key: indexPayKey(tokenId),
+    sats,
+    wallet: ctx.wallet,
+    waitMs: opts.payWaitMs,
+    onChain: opts.onChain,
+    to: feeAddress,
+    activates,
+    // Seen without the wallet (RB, 6 Dec 2026: dba9333f… went out and was mined while the sheet said "Sending"):
+    // a transaction paying exactly this to the fee address, or 1Sat listing the token now.
+    landed: () =>
+      indexLanded(
+        ctx,
+        tokenId,
+        { to: feeAddress, sats, since: startedAt, activates, before: status },
+        opts.paidOnChain,
+      ),
+    start: (label) =>
+      ctx.wallet.createAction({
+        description,
+        outputs: [
+          {
+            lockingScript: new P2PKH().lock(feeAddress).toHex(),
+            satoshis: sats,
+            outputDescription: 'Token indexing fee (1sat overlay)',
+          },
+          ...(opts.extraOutputs ?? [])
+            .filter((o) => o.address && o.satoshis > 0)
+            .map((o) => ({
+              lockingScript: new P2PKH().lock(o.address).toHex(),
+              satoshis: o.satoshis,
+              outputDescription: o.outputDescription,
+            })),
+        ],
+        // Our label (the start-up heal finds indexing payments by it) and this attempt's own (payWait finds exactly it).
+        labels: [INDEX_FUND_LABEL, label],
+        options: { acceptDelayedBroadcast: false, randomizeOutputs: false },
+      }),
+    // A broadcast without a final verdict comes back as an error (over the CWI bridge, just a message), yet the tx
+    // may be on the network. If the wallet holds it as sent, record it so the card never offers to pay twice;
+    // otherwise the toolbox already released its inputs. A refusal saying "Nothing was sent" built nothing: no look.
+    stillOut: async (e) => {
+      if (/Nothing was (sent|paid)/i.test(e instanceof Error ? e.message : String(e))) return null;
+      return withTimeout(
+        ctx.wallet.listActions({ labels: [INDEX_FUND_LABEL], limit: 50 }),
+        STATUS_TIMEOUT_MS,
+        'listActions',
+      )
+        .then((r) => pickSentIndexFund(r.actions, description))
+        .catch(() => null);
+    },
+    onSent: (txid) => setFundRecord(tokenId, { txid, sats, at: Date.now() }),
+  });
+  // Seen landed on the chain or by 1Sat without its txid ('' then: the payment is out, only its id is unknown here).
+  const txid = 'result' in out ? out.result.txid : out.txid;
+  if (!txid && 'result' in out) throw new Error('Indexing payment was not sent');
+  return { txid: txid ?? '', sats, feeAddress };
 }
+
+/** " (tx 1a2b3c4d…)" for a message, or nothing when the payment was seen landed without its txid. */
+export const txNote = (txid?: string | null): string => (txid ? ` (tx ${txid.slice(0, 8)}…)` : '');
+
+type PaidOnChain = (to: string, sats: number, since: number) => Promise<string | null>;
+
+/**
+ * Has this indexing payment landed, seen without the wallet? A transaction paying exactly `sats` to the fee address
+ * (its txid), else 1Sat's word: the token listed now when this payment is what activates it, or its credits up by at
+ * least `sats` since `before` (true: landed, txid not known). Null: not seen (yet).
+ */
+export async function indexLanded(
+  ctx: OneSatContext,
+  tokenId: string,
+  p: { to: string; sats: number; since: number; activates?: boolean; before?: OverlayStatus | null },
+  chain: PaidOnChain = paidOnChain(),
+): Promise<string | true | null> {
+  const [txid, now] = await Promise.all([
+    chain(p.to, p.sats, p.since).catch(() => null),
+    overlayStatus(ctx, tokenId).catch(() => null),
+  ]);
+  if (txid) return txid;
+  if (!now) return null;
+  if (p.activates && !needsIndexFunding(now)) return true;
+  if (p.before && (now.credits ?? 0) >= (p.before.credits ?? 0) + p.sats) return true;
+  return null;
+}
+
+/** The key an indexing payment for this token is held under while unresolved (mobile/payWait.ts). */
+export const indexPayKey = (tokenId: string) => `indexFund.${normId(tokenId)}`;
+
+/**
+ * Where an indexing payment that didn't answer in time stands (the card asks on open, so a reload keeps the block):
+ * 'sent' records it as paid; 'pending' keeps the card on "Still sending"; 'none' or 'free' lets it be paid.
+ */
+export async function resolveIndexPay(
+  ctx: OneSatContext,
+  tokenId: string,
+  o: { onChain?: ChainCheck; paidOnChain?: PaidOnChain; now?: number } = {},
+): Promise<Resolution> {
+  const p = getPending(indexPayKey(tokenId));
+  const to = p?.to ?? deriveFeeAddress(tokenId);
+  const landed =
+    p && to
+      ? () => indexLanded(ctx, tokenId, { to, sats: p.sats, since: p.at, activates: p.activates }, o.paidOnChain)
+      : undefined;
+  const r = await resolvePending(indexPayKey(tokenId), ctx.wallet, { ...o, landed });
+  if (r.state === 'sent') setFundRecord(tokenId, { txid: r.txid, sats: p?.sats ?? 0, at: Date.now() });
+  return r;
+}
+
+/** An indexing payment for this token is unresolved (sent with no answer yet): never offer to pay again. */
+export const indexPayPending = (tokenId: string): boolean =>
+  !!getPending(indexPayKey(tokenId)) || inFlightNow(indexPayKey(tokenId));
 
 export const indexFundDescription = (ticker: string) => `Index $${ticker} (1sat overlay)`.slice(0, 50);
 

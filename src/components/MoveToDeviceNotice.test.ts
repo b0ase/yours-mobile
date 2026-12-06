@@ -1,5 +1,15 @@
 import { describe, expect, test } from 'bun:test';
-import { nextTryText, RETRY_STILL_MOVING, retryButtonText, retryNote, shownRetryNote } from './moveToDevice';
+import {
+  moveNoticeShows,
+  moveTroubleText,
+  nextTryText,
+  noticePollMs,
+  NOTICE_FAST_POLL_MS,
+  RETRY_STILL_MOVING,
+  retryButtonText,
+  retryNote,
+  shownRetryNote,
+} from './moveToDevice';
 
 describe('MoveToDeviceNotice (review 4 Nov 2026, F4)', () => {
   test('says when the next automatic try is', () => {
@@ -35,4 +45,19 @@ test('the "still moving" note promises only what is true in the extension too (r
   expect(RETRY_STILL_MOVING).not.toMatch(/leave this screen/i);
   expect(RETRY_STILL_MOVING).toMatch(/Keep the wallet open/);
   expect(RETRY_STILL_MOVING).toMatch(/next time the wallet opens/);
+});
+
+describe('the wallet home says when loading holds payments up (RB, 6 Dec 2026)', () => {
+  test('shown while a copy holds the storage, even with this device active; polled fast then', () => {
+    expect(moveNoticeShows({ onDevice: true, copying: true })).toBe(true);
+    expect(moveNoticeShows({ onDevice: true, copying: false })).toBe(false);
+    expect(moveNoticeShows({ onDevice: true, copying: true, snapshotLoading: true })).toBe(false);
+    expect(noticePollMs({ onDevice: true, copying: true }, 60_000)).toBe(NOTICE_FAST_POLL_MS);
+    expect(noticePollMs({ onDevice: true }, 60_000)).toBe(60_000);
+  });
+  test('failing again and again says so in plain words (not while a try runs)', () => {
+    expect(moveTroubleText({ moving: false, failures: 2 })).toBe('');
+    expect(moveTroubleText({ moving: true, failures: 5 })).toBe('');
+    expect(moveTroubleText({ moving: false, failures: 3 })).toMatch(/^Loading has failed 3 times\. Your money is safe/);
+  });
 });

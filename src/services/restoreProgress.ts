@@ -104,3 +104,49 @@ export const rowsIn = (chunk: unknown): number => {
     (Array.isArray(c?.outputs) ? c.outputs.length : 0) + (Array.isArray(c?.transactions) ? c.transactions.length : 0)
   );
 };
+
+/** The backup calls a move's switch or pull makes: each gets a deadline while the move runs (boundRemoteCalls). */
+export const REMOTE_CALLS = [
+  'makeAvailable',
+  'setActive',
+  'findOrInsertUser',
+  'findOrInsertSyncStateAuth',
+  'processSyncChunk',
+  'getSyncChunk',
+] as const;
+/** Per backup call in a move: generous (a push page can be large), never for ever. */
+export const REMOTE_CALL_MS = 60_000;
+
+/**
+ * While a move's switch or pull runs (it holds every storage lock): every call it makes to a backup store gets a
+ * deadline (RB, 6 Dec 2026: a payment waited on "sending" for ever with nothing broadcast). Before, only the copy's
+ * page reads had one (boundCopyRequests); the second pull, the push of this device's records to the backup when the
+ * backup is made active again, and the switch's own setActive could wait on a stalled backup for as long as fetch
+ * did, holding the storage the whole time. A call that runs out fails the move with a plain reason (the move's backoff
+ * and the wallet home notice take it from there). Patches the store's own methods and puts them back (the returned
+ * function), whatever happens.
+ */
+export function boundRemoteCalls(store: object, o: { callMs?: number; methods?: readonly string[] } = {}): () => void {
+  const s = store as Record<string, unknown>;
+  const callMs = o.callMs ?? REMOTE_CALL_MS;
+  const undo: (() => void)[] = [];
+  for (const m of o.methods ?? REMOTE_CALLS) {
+    const orig = s[m];
+    if (typeof orig !== 'function') continue;
+    const own = Object.prototype.hasOwnProperty.call(s, m);
+    const fn = orig as (...a: unknown[]) => unknown;
+    s[m] = (...a: unknown[]) =>
+      withTimeout(
+        Promise.resolve().then(() => fn.apply(store, a)),
+        callMs,
+        `the backup (${m})`,
+      );
+    undo.push(() => {
+      if (own) s[m] = orig;
+      else delete s[m];
+    });
+  }
+  return () => {
+    for (const f of undo.reverse()) f();
+  };
+}

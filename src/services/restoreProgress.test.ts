@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { truthLines, type BalanceTruth } from './balanceTruth';
 import {
   boundCopyRequests,
+  boundRemoteCalls,
   clearRestoreView,
   getRestoreView,
   noteRestoreProgress,
@@ -195,5 +196,31 @@ describe('restore: the copy asks for short pieces', () => {
     expect(limits).toEqual([3, 3, 3]);
     const hung = { listOutputs: () => new Promise<never>(() => undefined), listActions: wallet.listActions };
     await expect(summarizeActive(hung, { callMs: 20 })).rejects.toThrow(/did not answer/);
+  });
+});
+
+describe('a move never waits on a stalled backup for ever (RB, 6 Dec 2026)', () => {
+  test('each backup call the switch or pull makes gets a deadline; the store is put back after', async () => {
+    class Client {
+      endpointUrl = 'https://wallet.1sat.app';
+      processSyncChunk() {
+        return new Promise(() => undefined); // a backup that never answers
+      }
+      async setActive() {
+        return 1;
+      }
+    }
+    const c = new Client();
+    const undo = boundRemoteCalls(c, { callMs: 20 });
+    const t0 = Date.now();
+    await expect((c as unknown as { processSyncChunk: () => Promise<unknown> }).processSyncChunk()).rejects.toThrow(
+      /the backup \(processSyncChunk\) did not answer/,
+    );
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    // A call that answers is passed through.
+    expect(await c.setActive()).toBe(1);
+    undo();
+    expect(Object.prototype.hasOwnProperty.call(c, 'processSyncChunk')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(c, 'setActive')).toBe(false);
   });
 });

@@ -313,34 +313,99 @@ export const buildsTransaction = (args: CreateArgs): boolean =>
   (args?.inputs?.length ?? 0) > 0 || (args?.outputs?.length ?? 0) > 0;
 
 /**
- * Wrap wallet.createAction: a call that builds a transaction runs only with this device's store active. If the remote
- * is active, `ensureLocal` is asked to make the device store active first (it joins a switch already running); if the
- * remote is still active after that, LocalStoreNeededError is thrown before anything is built or signed.
- * Returns false when there is no createAction to wrap.
+ * How long a payment waits for the storage queue before it is refused (RB, 6 Dec 2026, web 5.2.67: "I sent the money
+ * to index my token. It is still 'sending'"). The toolbox's storage locks are plain first-come-first-served queues with
+ * no time limit, and the move to this device holds all of them for whole copies; a payment queued behind one waited
+ * for ever. Well inside the pay sheet's own 20 s limit (mobile/payWait.ts PAY_WAIT_MS), counting the SEND_WAIT_MS hold
+ * and the 5 s funding read before it.
  */
-export function requireLocalStoreForChange(
-  wallet: unknown,
-  d: {
-    isLocal: () => boolean;
-    ensureLocal?: () => Promise<boolean>;
-    /** The progress message to refuse with (default: the general one). */
-    refusal?: () => string;
-    log?: (m: string) => void;
-  },
-): boolean {
+export const STORAGE_WAIT_MS = 10_000;
+
+/**
+ * Can this payment get the storage within `ms`? Looks at the storage manager's first queue (WalletStorageManager
+ * `readerLocks`, wallet-toolbox-client 2.14.5: every reader, writer, sync and copy queues there first, and the front
+ * entry is the one holding it) WITHOUT joining it: true once every entry queued now has left it (the payment would
+ * have been reached), false if one is still there at the limit (a stalled copy). Read only: it never adds, removes or
+ * wakes an entry, so it can never let go of a lock someone else holds. A manager without the queue: true.
+ */
+export async function waitForStorage(storage: unknown, ms: number, pollMs = 50): Promise<boolean> {
+  const queue = (storage as { readerLocks?: unknown } | null)?.readerLocks;
+  if (!Array.isArray(queue) || queue.length === 0) return true;
+  // The last one in line now: entries leave in order (shift from the front), so once it is gone, all ahead of us are.
+  const last: unknown = queue[queue.length - 1];
+  const until = Date.now() + ms;
+  for (;;) {
+    if (!queue.includes(last)) return true;
+    const left = until - Date.now();
+    if (left <= 0) return false;
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, left)));
+  }
+}
+
+/** What the one payment hold needs (requireLocalStoreForChange, and the background's check before funding reads). */
+export type PaymentHoldDeps = {
+  isLocal: () => boolean;
+  ensureLocal?: () => Promise<boolean>;
+  /**
+   * A move or restore copy is running and holds (or is about to hold) every storage lock for a whole copy, whichever
+   * store is active (fullPass.ts restoreRunning). A payment never queues behind one: it waits SEND_WAIT_MS at most.
+   */
+  busy?: () => boolean;
+  /** Can the payment get the storage queue in time (waitForStorage)? Absent: not checked. */
+  storageFree?: (ms: number) => Promise<boolean>;
+  /** The progress message to refuse with (default: the general one). */
+  refusal?: () => string;
+  log?: (m: string) => void;
+  /** Test hooks: the waits (default SEND_WAIT_MS, STORAGE_WAIT_MS) and the poll step while busy. */
+  busyWaitMs?: number;
+  storageWaitMs?: number;
+  pollMs?: number;
+};
+
+/**
+ * The one check before any payment builds a transaction (RB, 6 Dec 2026: "certainly not 'forever'"). Resolves when the
+ * wallet can pay now; otherwise throws LocalStoreNeededError ("Your wallet is still loading. Nothing was sent. Try
+ * again in a minute.") within a few seconds, before anything is built or signed:
+ *  1. the remote store is active: the device store is made active first (joining a move already running, at most
+ *     SEND_WAIT_MS), else refused;
+ *  2. a move or restore copy holds the storage (even with this device active: its second pull, or putting the backup
+ *     back after a short copy): waited for at most SEND_WAIT_MS, else refused;
+ *  3. the storage queue is still taken (by anything) after STORAGE_WAIT_MS: refused.
+ */
+export async function paymentHold(d: PaymentHoldDeps): Promise<void> {
+  const log = d.log ?? ((m: string) => console.warn(m));
+  const refuse = (why: string): never => {
+    log(`[localFirst] payment refused, nothing built: ${why}`);
+    throw new LocalStoreNeededError(d.refusal?.());
+  };
+  if (!d.isLocal()) {
+    log('[localFirst] a payment would build change on the remote store: making this device active first');
+    const ok = d.ensureLocal ? await d.ensureLocal().catch(() => false) : false;
+    if (!ok || !d.isLocal()) refuse('the device store is not active');
+  }
+  if (d.busy?.()) {
+    const until = Date.now() + (d.busyWaitMs ?? SEND_WAIT_MS);
+    const step = d.pollMs ?? 100;
+    while (d.busy() && Date.now() < until) await new Promise((r) => setTimeout(r, step));
+    if (d.busy()) refuse('a move or restore copy holds the storage');
+    if (!d.isLocal()) refuse('the copy ended with the remote store active');
+  }
+  if (d.storageFree && !(await d.storageFree(d.storageWaitMs ?? STORAGE_WAIT_MS).catch(() => true)))
+    refuse('the storage queue stayed taken');
+}
+
+/**
+ * Wrap wallet.createAction: a call that builds a transaction runs only once paymentHold says the wallet can pay now
+ * (this device's store active, no move or restore copy holding the storage, the storage queue free in time). Every
+ * payment goes through this one wrapper: the wallet's own pages, sites, tips, room and indexing payments, background
+ * jobs. Returns false when there is no createAction to wrap.
+ */
+export function requireLocalStoreForChange(wallet: unknown, d: PaymentHoldDeps): boolean {
   const w = wallet as { createAction?: (args: CreateArgs, originator?: string) => Promise<unknown> } | null;
   if (!w || typeof w.createAction !== 'function') return false;
   const original = w.createAction.bind(w);
-  const log = d.log ?? ((m: string) => console.warn(m));
   w.createAction = async (args: CreateArgs, originator?: string) => {
-    if (buildsTransaction(args) && !d.isLocal()) {
-      log('[localFirst] a payment would build change on the remote store: making this device active first');
-      const ok = d.ensureLocal ? await d.ensureLocal().catch(() => false) : false;
-      if (!ok || !d.isLocal()) {
-        log('[localFirst] the device store is not active: payment refused, nothing built');
-        throw new LocalStoreNeededError(d.refusal?.());
-      }
-    }
+    if (buildsTransaction(args)) await paymentHold(d);
     return original(args, originator);
   };
   return true;

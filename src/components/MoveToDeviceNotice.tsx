@@ -3,6 +3,7 @@ import { Smartphone } from 'lucide-react';
 import {
   moveNoticeShows,
   moveStatusSend,
+  moveTroubleText,
   nextTryText,
   noticePollMs,
   retryButtonText,
@@ -22,6 +23,8 @@ export type MoveStatus = {
   progress?: { done: number; total: number; startedAt?: number } | null;
   /** An instant restore is loading (services/spendableFirst.ts): the notice stays hidden. */
   snapshotLoading?: boolean;
+  /** A move or restore copy holds the storage right now (payments wait), whichever store is active. */
+  copying?: boolean;
 };
 
 type Answer = { success?: boolean; data?: MoveStatus; error?: string } | undefined;
@@ -88,6 +91,11 @@ export const MoveToDeviceNotice = ({
           {!status.moving && status.failures > 0 ? ` ${nextTryText(status.nextRetryAt)}` : ''}
         </span>
       </div>
+      {moveTroubleText(status) && (
+        <p className="m-0 mt-1 font-semibold" style={{ color: '#F59E0B' }}>
+          {moveTroubleText(status)}
+        </p>
+      )}
       <button
         type="button"
         onClick={() => void retry()}
