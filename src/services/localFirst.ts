@@ -321,46 +321,25 @@ export const buildsTransaction = (args: CreateArgs): boolean =>
  */
 export const STORAGE_WAIT_MS = 10_000;
 
-/** The storage manager's own queue (the toolbox WalletStorageManager): what waitForStorage needs of it. */
-type LockQueue = {
-  readerLocks?: unknown[];
-  getActiveLock?: (queue: unknown[]) => Promise<void>;
-  releaseActiveForReader?: () => void;
-};
-
 /**
- * Can this payment get the storage within `ms`? Queues for the storage manager's first lock (every reader, writer,
- * sync and copy takes it first, so holding it means nothing else holds any) and lets go of it the moment it is
- * reached: in time, the payment then queues for it itself; too late, the refusal never holds the storage up. A
- * manager without the queue (tests, another wallet): true.
+ * Can this payment get the storage within `ms`? Looks at the storage manager's first queue (WalletStorageManager
+ * `readerLocks`, wallet-toolbox-client 2.14.5: every reader, writer, sync and copy queues there first, and the front
+ * entry is the one holding it) WITHOUT joining it: true once every entry queued now has left it (the payment would
+ * have been reached), false if one is still there at the limit (a stalled copy). Read only: it never adds, removes or
+ * wakes an entry, so it can never let go of a lock someone else holds. A manager without the queue: true.
  */
-export async function waitForStorage(storage: unknown, ms: number): Promise<boolean> {
-  const s = storage as LockQueue | null;
-  const queue = s?.readerLocks;
-  if (
-    !s ||
-    !Array.isArray(queue) ||
-    typeof s.getActiveLock !== 'function' ||
-    typeof s.releaseActiveForReader !== 'function'
-  )
-    return true;
-  const release = s.releaseActiveForReader.bind(s);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  // getActiveLock rejects only before it queues (the store could not be made available): no lock is held then, and
-  // the payment fails there itself, in its own words. Not a wait.
-  const got = s.getActiveLock.call(s, queue).then(
-    () => {
-      release();
-      return true;
-    },
-    () => true,
-  );
-  const timedOut = new Promise<false>((r) => {
-    timer = setTimeout(() => r(false), ms);
-  });
-  const ok = await Promise.race([got, timedOut]);
-  clearTimeout(timer);
-  return ok;
+export async function waitForStorage(storage: unknown, ms: number, pollMs = 50): Promise<boolean> {
+  const queue = (storage as { readerLocks?: unknown } | null)?.readerLocks;
+  if (!Array.isArray(queue) || queue.length === 0) return true;
+  // The last one in line now: entries leave in order (shift from the front), so once it is gone, all ahead of us are.
+  const last: unknown = queue[queue.length - 1];
+  const until = Date.now() + ms;
+  for (;;) {
+    if (!queue.includes(last)) return true;
+    const left = until - Date.now();
+    if (left <= 0) return false;
+    await new Promise((r) => setTimeout(r, Math.min(pollMs, left)));
+  }
 }
 
 /** What the one payment hold needs (requireLocalStoreForChange, and the background's check before funding reads). */

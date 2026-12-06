@@ -644,30 +644,15 @@ describe('Retry moving this account to this device answers in about 2 s (5.2.62)
   });
 });
 
-/**
- * The toolbox's storage queue (WalletStorageManager getActiveLock / releaseActiveForReader, wallet-toolbox-client
- * 2.14.5): first come, first served, no time limit. A copy holds it (with the writer and sync queues) for a whole merge.
- */
+/** The toolbox's first storage queue (WalletStorageManager readerLocks): the front entry holds it. The real manager is
+ * tested in waitForStorage.test.ts. */
 function toolboxQueue() {
   const m = {
     readerLocks: [] as (() => void)[],
-    async getActiveLock(queue: (() => void)[]) {
-      let go = () => undefined as void;
-      const p = new Promise<void>((r) => {
-        go = r;
-        queue.push(r);
-      });
-      if (queue.length === 1) go();
-      await p;
-    },
-    releaseActiveForReader() {
-      m.readerLocks.shift();
-      if (m.readerLocks.length > 0) m.readerLocks[0]();
-    },
-    /** A copy that takes the storage and keeps it until `release` is called. */
-    async hold() {
-      await m.getActiveLock(m.readerLocks);
-      return () => m.releaseActiveForReader();
+    hold() {
+      const entry = () => undefined;
+      m.readerLocks.push(entry);
+      return () => void m.readerLocks.splice(m.readerLocks.indexOf(entry), 1);
     },
   };
   return m;
@@ -723,7 +708,7 @@ describe('no payment waits for ever (RB, 6 Dec 2026, web 5.2.67: indexing paymen
 
   test('the storage queue stays taken (a stalled copy): refused within the limit, and the queue is let go after', async () => {
     const q = toolboxQueue();
-    const release = await q.hold();
+    const release = q.hold();
     const w = wallet();
     requireLocalStoreForChange(w, {
       isLocal: () => true,
@@ -735,13 +720,13 @@ describe('no payment waits for ever (RB, 6 Dec 2026, web 5.2.67: indexing paymen
     await expect(w.createAction(pay)).rejects.toBeInstanceOf(LocalStoreNeededError);
     expect(Date.now() - t0).toBeLessThan(1_000);
     expect(w.calls).toEqual([]);
-    // The refused payment's place in the queue never holds the storage up: once the copy ends, the queue is empty.
+    // The check never joined the queue: only the copy's own entry is there, and once it ends the queue is empty.
+    expect(q.readerLocks.length).toBe(1);
     release();
-    await new Promise((r) => setTimeout(r, 5));
     expect(q.readerLocks.length).toBe(0);
   });
 
-  test('a free storage queue: the check takes it and lets go at once', async () => {
+  test('a free storage queue: free at once, nothing queued', async () => {
     const q = toolboxQueue();
     expect(await waitForStorage(q, 1_000)).toBe(true);
     expect(q.readerLocks.length).toBe(0);
