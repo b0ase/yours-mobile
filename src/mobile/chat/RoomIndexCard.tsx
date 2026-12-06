@@ -20,7 +20,7 @@ import {
  * An open BSV-21 room whose token 1Sat doesn't list yet (RB, 5 Dec 2026): pinned above the messages, so it is
  * the first thing shown, every time, until 1Sat says the token is active (chat/roomIndexing.ts RoomIndexState).
  *  - The issuer: the indexing card with the price and the pay button (tokens/useRoomSetup: confirm sheet, one tx).
- *    Not dismissible and not once-only, unlike the "Set up your room" sheet (roomSetupPrompt.ts).
+ *    Not dismissible and not once-only, unlike the first-open "Room settings" sheet (roomSetupPrompt.ts).
  *  - Anyone else: one line saying why, and the token page's TokenIndexButton, since any holder may pay.
  * Asks 1Sat again every 30 s while the room is open, so the card goes as soon as the token is listed.
  * Nothing while 1Sat doesn't answer, and nothing in a store build (no paid indexing or token rooms there).

@@ -240,6 +240,14 @@ export const holdLine = (gate: TokenGate): string =>
     ? `Hold ${amountLabel(gate.minRaw, gate)} from ${gate.symbol} to join`
     : `Hold ${amountLabel(gate.minRaw, gate)} to join`;
 
+/** Room settings' read-only line for members (RB, 6 Dec 2026): "Who can enter: holders of 1 $FILM". */
+export const whoCanEnterLine = (gate: TokenGate | null): string =>
+  !gate
+    ? 'Who can enter: anyone with the link'
+    : gate.key.startsWith('coll:')
+      ? `Who can enter: holders of ${amountLabel(gate.minRaw, gate)} from ${gate.symbol}`
+      : `Who can enter: holders of ${amountLabel(gate.minRaw, gate)}`;
+
 // ── reading server shapes ──
 type RawGate = { key?: unknown; symbol?: unknown; dec?: unknown; minAmountRaw?: unknown; min_raw?: unknown };
 

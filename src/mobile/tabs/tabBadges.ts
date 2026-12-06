@@ -186,7 +186,7 @@ export const badgeLabel = (label: string, n: number): string => (n > 0 ? `${labe
 
 /** Wallet's count is not unread: "Wallet, 2 rooms to set up". */
 export const walletBadgeLabel = (label: string, n: number): string =>
-  n > 0 ? `${label}, ${n} room${n === 1 ? '' : 's'} to set up` : label;
+  n > 0 ? `${label}, ${n} token${n === 1 ? '' : 's'} to list` : label;
 
 /** Tests only. */
 export const resetBadgesForTest = () => {

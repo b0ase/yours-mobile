@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'bun:test';
-import { gateIconUrl, lacksGate, lockedForMe, lockedLine, ownsGatedRoom, roomTokenGate } from './roomGate';
+import {
+  gateIconUrl,
+  lacksGate,
+  lockedForMe,
+  lockedLine,
+  ownsGatedRoom,
+  roomBsv21Token,
+  roomTokenGate,
+  withSavedGate,
+} from './roomGate';
+import { whoCanEnterLine } from './tokenRooms';
 
 const ID = 'd5ffbbfd8310dcb6763c7180b8dbc725b708d0ce990f93cd27d00ff24aa0de02_1';
 const META = {
@@ -44,5 +54,60 @@ describe('roomGate', () => {
   it('uses the on-chain icon', () => {
     expect(gateIconUrl(roomTokenGate(META))).toBe(`https://ordfs.network/content/${ID.slice(0, 64)}_0`);
     expect(gateIconUrl(null)).toBeNull();
+  });
+});
+
+// One room, free; its owner picks the token inside it (RB, 6 Dec 2026).
+describe('roomBsv21Token: the token a room\'s "List on 1Sat" card is about', () => {
+  it('a token row: its holding', () => {
+    expect(roomBsv21Token({ kind: 'bsv21', id: ID, symbol: 'TERRORNODE' }, null)).toEqual({
+      id: ID,
+      symbol: 'TERRORNODE',
+    });
+  });
+  it('a collection row: none', () => {
+    expect(roomBsv21Token({ kind: 'coll', id: ID, symbol: 'Foxes' }, META)).toBeNull();
+  });
+  it('an open room its owner gated: the gate', () => {
+    expect(roomBsv21Token(null, META)).toEqual({ id: ID, symbol: 'TERRORNODE' });
+  });
+  it('an open room without a gate, or gated on a collection: none', () => {
+    expect(roomBsv21Token(null, { kind: 'open' })).toBeNull();
+    expect(roomBsv21Token(undefined, { tokenGate: { ...META.tokenGate, key: `coll:${ID}` } })).toBeNull();
+  });
+});
+
+describe('withSavedGate: the gate just saved shows at once', () => {
+  it('sets a new gate without touching the rest', () => {
+    const m = withSavedGate(
+      { kind: 'open', site: 'x' },
+      { key: `bsv21:${ID}`, symbol: 'FILM', dec: 0, minAmountRaw: '2' },
+    );
+    expect(m.kind).toBe('open');
+    expect(m.site).toBe('x');
+    expect(roomTokenGate(m)).toEqual({ key: `bsv21:${ID}`, symbol: 'FILM', dec: 0, minRaw: '2' });
+  });
+  it('the same token keeps its other fields (spend rule)', () => {
+    const m = withSavedGate(
+      { tokenGate: { ...META.tokenGate, spend: { per: 'message' } } },
+      { key: `bsv21:${ID}`, symbol: 'TERRORNODE', dec: 0, minAmountRaw: '5' },
+    );
+    expect((m.tokenGate as { spend?: unknown; minAmountRaw: string }).spend).toEqual({ per: 'message' });
+    expect((m.tokenGate as { minAmountRaw: string }).minAmountRaw).toBe('5');
+  });
+  it('null takes the gate off and leaves the input alone', () => {
+    const m = withSavedGate(META, null);
+    expect(roomTokenGate(m)).toBeNull();
+    expect(roomTokenGate(META)).not.toBeNull();
+  });
+});
+
+describe('whoCanEnterLine', () => {
+  it('plain words, never a room "that is a token"', () => {
+    expect(whoCanEnterLine(null)).toBe('Who can enter: anyone with the link');
+    expect(whoCanEnterLine(roomTokenGate(META))).toBe('Who can enter: holders of 1 $TERRORNODE');
+    expect(whoCanEnterLine({ key: `coll:${ID}`, symbol: 'Foxes', dec: 0, minRaw: '2' })).toBe(
+      'Who can enter: holders of 2 items from Foxes',
+    );
   });
 });

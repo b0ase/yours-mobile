@@ -539,12 +539,10 @@ export const handleCardText = (hasName: boolean): string =>
       ? 'Your personal token and a chat room only holders can enter.'
       : 'A free handle people can pay, plus your own chat room.';
 // Settings › My tokens is not in a store build (INDEXING_ENABLED): no store wording.
-export const MY_TOKENS_DESC = STORE_BUILD
-  ? ''
-  : "This account's tokens and their rooms: set up the ones that aren't listed yet";
+export const MY_TOKENS_DESC = STORE_BUILD ? '' : "This account's tokens: list the ones 1Sat doesn't show yet";
 export const MY_TOKENS_NOTE = STORE_BUILD
   ? ''
-  : 'Setting up a token’s room lists it in other wallets and the Market and opens its chat room. You confirm the price before anything is sent.';
+  : 'Listing a token on 1Sat lets other wallets and the Market see it. Rooms are free and separate. You confirm the price before anything is sent.';
 export const B_AGENT_DESC = STORE_BUILD ? 'Use your own AI key' : 'b, or use your own AI key';
 export const SUBSCRIPTIONS_DESC = STORE_BUILD
   ? 'Regular payments to people, from pots you fill'

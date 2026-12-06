@@ -391,8 +391,7 @@ export const TicketMint = ({
         {cost.txCount > 1 ? ' (2 transactions: icon + ticket)' : ''}
         {cost.feeSats > 0 && <> · bWallet mint fee (1%): {money(cost.feeSats, exchangeRate)}</>}
         {cost.bindingSats ? ` · ${BINDING_FEE_LABEL}: ${money(cost.bindingSats, exchangeRate)}` : ''} · Total ≈{' '}
-        {moneyWithSats(cost.totalSats, exchangeRate)}. Its room and Market listing can be set up later (Settings › My
-        tokens).
+        {moneyWithSats(cost.totalSats, exchangeRate)}. You can list it on 1Sat later (Settings › My tokens).
       </p>
       {error && (
         <div className="flex flex-col gap-1.5">

@@ -6,8 +6,8 @@ import { FinishIndexing } from './FinishIndexing';
 import { notifyIfPermitted, recheckPendingIndexing, takeSessionReminder, usePendingIndexing } from './pendingIndexing';
 
 /**
- * Wallet screen, right under the card and the Send / Receive / Mint row (above the home modules): a "Set up $X's
- * room" card for each of the user's own tokens whose room isn't set up (and that didn't get "Not now"); one 1Sat
+ * Wallet screen, right under the card and the Send / Receive / Mint row (above the home modules): a "List $X on
+ * 1Sat" card for each of the user's own tokens that 1Sat doesn't list yet (and that didn't get "Not now"); one 1Sat
  * hasn't seen yet says "$X isn't indexed yet" until it can be priced, plus one reminder per app session (snackbar, and a local notification when permission
  * was already granted). The Wallet tab badge reads the same list (src/mobile/tabs/BottomMenu.tsx).
  */
@@ -30,10 +30,10 @@ const WalletIndexingInner = ({ exchangeRate = 0 }: { exchangeRate?: number }) =>
         ? `Index $${list[0].ticker} so other wallets can see it.`
         : `Index ${list.length} of your tokens so other wallets can see them.`
       : list.length === 1
-        ? `Set up $${list[0].ticker}'s room to list it in other wallets and the Market.`
-        : `Set up rooms for ${list.length} of your tokens to list them in other wallets and the Market.`;
+        ? `List $${list[0].ticker} on 1Sat so other wallets and the Market can see it.`
+        : `List ${list.length} of your tokens on 1Sat so other wallets and the Market can see them.`;
     addSnackbar(text, 'info');
-    void notifyIfPermitted(TOKEN_ROOMS_ENABLED ? 'Set up your token room' : 'Index your token', text);
+    void notifyIfPermitted(TOKEN_ROOMS_ENABLED ? 'List your token on 1Sat' : 'Index your token', text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list.length]);
 

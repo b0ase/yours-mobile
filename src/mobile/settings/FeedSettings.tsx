@@ -503,7 +503,7 @@ const HiddenScreen = ({ onBack }: { onBack: () => void }) => {
   );
 };
 
-/** One own token: "Room open" or "Not set up" + the shared setup flow (useRoomSetup). */
+/** One own token: "Listed" or "Not listed yet" + the shared 1Sat listing flow (useRoomSetup). */
 const MyTokenRow = ({ token, onDone }: { token: OwnToken; onDone: () => void }) => {
   const s = useRoomSetup(token.tokenId, token.ticker, { onDone });
   const state =
@@ -518,10 +518,10 @@ const MyTokenRow = ({ token, onDone }: { token: OwnToken; onDone: () => void }) 
               ? 'Indexing… (usually under a minute)'
               : 'Not indexed'
           : s.open
-            ? 'Room open'
+            ? 'Listed'
             : s.waiting
-              ? 'Setting up… (usually under a minute)'
-              : 'Not set up';
+              ? 'Listing… (usually under a minute)'
+              : 'Not listed yet';
   return (
     <div className="mb-2 rounded-xl px-3 py-3" style={{ background: PANEL, border: `1px solid ${LINE}` }}>
       <div className="flex items-center gap-3">

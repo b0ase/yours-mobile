@@ -304,7 +304,7 @@ describe('store edition text', () => {
     expect(t.name).toBe('bWalletX');
     expect(t.banner).toBe('A free handle people can pay, plus your own chat room.');
     expect(t.agent).toBe('b, or use your own AI key');
-    expect(t.tokens).toContain('their rooms');
+    expect(t.tokens).toContain('list the ones 1Sat');
     expect(t.security).toBe('b-Aware: responsible disclosure, rewards paid in BSV');
   });
   test('Settings › Help & safety reads its b-Aware line from SECURITY_ISSUE_DESC', () => {
@@ -1437,9 +1437,7 @@ describe('launch curves and example trading strategies are bWalletX only', () =>
     expect(m).not.toMatch(/<CurvePicker|curveProblem|curveForDeploy|Curve \(fixed\)/);
     expect(m).toContain('curve: null,');
     expect(m).not.toMatch(/curve=\{/);
-    expect(m).toContain(
-      "{STORE_BUILD ? '' : ' Its room and Market listing can be set up later (Settings › My tokens).'}",
-    );
+    expect(m).toContain("{STORE_BUILD ? '' : ' You can list it on 1Sat later (Settings › My tokens).'}");
   });
   test('the picker and the example strategies are swapped for empty stand-ins in store builds', async () => {
     const v = readFileSync(new URL('../../vite.config.mobile.ts', import.meta.url), 'utf8');
@@ -1599,20 +1597,25 @@ describe('F1: token indexing in a store build is worded as indexing only (no roo
       expect(t.note).toBe('');
     }
   });
-  test('bWalletX build: the room set-up wording is what it was', () => {
+  // Rooms are free (RB, 6 Dec 2026): what is paid is listing the token on 1Sat, so it is worded as that.
+  test('bWalletX build: the paid step is worded as listing on 1Sat, never as setting up a room', () => {
     const t = read({});
-    expect(String(t.label)).toMatch(/^Set up · /);
-    expect(t.free).toBe('Free: one of the first 1,000 rooms (900 left)');
-    expect(String(t.note)).toContain('lists it in other wallets and the Market and opens its chat room');
+    expect(String(t.label)).toMatch(/^List on 1Sat · /);
+    expect(t.free).toBe('No bCorp fee: one of the first 1,000 tokens listed (900 left)');
+    expect(String(t.note)).toContain('Listing a token on 1Sat lets other wallets and the Market see it');
+    expect(String(t.note)).toContain('Rooms are free');
+    expect(`${t.label} ${t.free} ${t.note} ${t.desc}`).not.toMatch(/set up|room for \$|chat room/i);
   });
   test('every set-up string on the Wallet card, snackbar, notification and Settings has a store wording', () => {
     const w = srcOf('./tokens/WalletIndexing.tsx');
     expect(w).toMatch(
       /const text = !TOKEN_ROOMS_ENABLED\s*\? list\.length === 1\s*\? `Index \$\$\{list\[0\]\.ticker\} so other wallets can see it\.`/,
     );
-    expect(w).toContain("notifyIfPermitted(TOKEN_ROOMS_ENABLED ? 'Set up your token room' : 'Index your token', text)");
+    expect(w).toContain(
+      "notifyIfPermitted(TOKEN_ROOMS_ENABLED ? 'List your token on 1Sat' : 'Index your token', text)",
+    );
     const f = srcOf('./tokens/FinishIndexing.tsx');
-    expect(f).toContain("{TOKEN_ROOMS_ENABLED ? `Set up $${ticker}'s room` : `Index $${ticker}`}");
+    expect(f).toContain('{TOKEN_ROOMS_ENABLED ? `List $${ticker} on 1Sat` : `Index $${ticker}`}');
     expect(f).toContain(': `Indexing lets other wallets see $${ticker}.`}');
     expect(srcOf('./settings/FeedSettings.tsx')).toMatch(/: !TOKEN_ROOMS_ENABLED\s*\? s\.open\s*\? 'Indexed'/);
   });
@@ -1793,7 +1796,8 @@ describe('A1: Settings › Identity mints no personal token and opens no room in
     expect(g).not.toMatch(/withToken && !link && !!personalTicker/);
     const c = srcOf('./tabs/ChatPage.tsx');
     expect(c).toMatch(/if \(TOKEN_ROOMS_ENABLED && identityAddress\)\s*void retryPersonalRoom\(/);
-    expect(c.match(/retryPersonalRoom\(/g)).toHaveLength(2); // the other one is inside {ROOMS && …}
+    // The other call was the paid set-up row's, gone with it (RB, 6 Dec 2026: rooms are free).
+    expect(c.match(/retryPersonalRoom\(/g)).toHaveLength(1);
     // The Wallet home "Launch your tokens" card (PersonalTokenLauncher) only opens behind PAID_FEATURES_ENABLED.
     expect(srcOf('./names/HandleOnboarding.tsx')).toMatch(/PAID_FEATURES_ENABLED && !hasRoom \? \(/);
   });
@@ -2058,11 +2062,11 @@ describe('A8 (owner, 16 Nov 2026): no paid indexing anywhere in a store build', 
       'export const RoomIndexCard = (props: Props) => (INDEXING_ENABLED && TOKEN_ROOMS_ENABLED ? <Inner {...props} /> : null);',
     );
     expect(srcOf('./tabs/ChatPage.tsx')).toMatch(
-      /\{INDEXING_ENABLED && ROOMS && !peer && entry\?\.holding\.kind === 'bsv21' && \(\s*<RoomIndexCard\s/,
+      /\{INDEXING_ENABLED && ROOMS && !peer && indexToken && \(\s*<RoomIndexCard\s/,
     );
-    expect(srcOf('./tabs/ChatPage.tsx')).toMatch(
-      /\{INDEXING_ENABLED &&\s*ROOMS &&\s*!bappsView &&\s*(showsList\('holders'\) &&\s*)?ownTokens\(identityAddress\)\.map/,
-    );
+    // Rooms are free (RB, 6 Dec 2026): no paid "Set up your room" rows in the chat list; listing lives in the room.
+    expect(srcOf('./tabs/ChatPage.tsx')).not.toContain('SetupRoomRow');
+    expect(srcOf('./tabs/ChatPage.tsx')).not.toContain('Set up your room');
     const f = srcOf('./settings/FeedSettings.tsx');
     expect(f).toContain('{INDEXING_ENABLED && acct && (');
     expect(f).toContain("{INDEXING_ENABLED && screen === 'indexing' && (");

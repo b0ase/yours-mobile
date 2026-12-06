@@ -22,6 +22,35 @@ export function roomTokenGate(metadata: unknown): TokenGate | null {
 }
 
 /**
+ * The BSV-21 token a room is about, for its "List on 1Sat" card (chat/RoomIndexCard.tsx): the token row's holding
+ * when the room was opened from one, else the gate its owner chose in Room settings. Collections and ungated rooms
+ * have none. One room, one card (RB, 6 Dec 2026).
+ */
+export function roomBsv21Token(
+  holding: { kind: string; id: string; symbol: string } | null | undefined,
+  metadata: unknown,
+): { id: string; symbol: string } | null {
+  if (holding) return holding.kind === 'bsv21' ? { id: holding.id, symbol: holding.symbol } : null;
+  const g = roomTokenGate(metadata);
+  return g && g.key.startsWith('bsv21:') ? { id: g.key.slice('bsv21:'.length), symbol: g.symbol } : null;
+}
+
+/**
+ * A room's metadata with the gate its owner just saved (bit-sign `set_gate`'s answer), so the room shows it before
+ * the next fetch. Null takes the gate off. Same key: the stored gate's other fields (spend rule) stay.
+ */
+export function withSavedGate(
+  metadata: unknown,
+  gate: { key: string; symbol: string; dec: number; minAmountRaw: string } | null,
+): Record<string, unknown> {
+  const meta: Record<string, unknown> = { ...((metadata as Record<string, unknown> | null | undefined) ?? {}) };
+  const current = meta.tokenGate as { key?: unknown } | undefined;
+  if (!gate) delete meta.tokenGate;
+  else meta.tokenGate = current && current.key === gate.key ? { ...current, ...gate } : { ...gate };
+  return meta;
+}
+
+/**
  * True only when bit-sign's count is known and below the minimum. Unknown (no answer yet, outage) keeps the room,
  * so a slow indexer never hides a room the user holds.
  */

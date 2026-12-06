@@ -12,8 +12,9 @@
  *             'direct'; on an older server with no list_kind, a "$a ↔ $b" name).
  * - room:     everything else (groups, boards, deal rooms): private, members only.
  *
- * Copy rules: a public room's name is plain, never "$NAME"; a holders room reads "$X holders". A room is never
- * described as being a token. PURE (tested in roomClass.test.ts).
+ * Copy rules: a public room's name is plain, never "$NAME"; a gated room reads by its own name ("$X" when it is named
+ * after its token), with a gold coin mark or a "Holders of $X" chip. A room is never described as being a token.
+ * PURE (tested in roomClass.test.ts).
  */
 import type { ChatRoom } from './messages';
 
@@ -88,22 +89,28 @@ export const plainRoomName = (name: string | null | undefined, ticker: string): 
 /** Every token card's and page's link to its room (owner, 2 Dec 2026): the room is for the token's holders. */
 export const HOLDERS_ROOM_LABEL = 'Join the holders room';
 
-/** "$BOASE holders". */
-export const holdersLabel = (symbol: string): string => `$${symbol.trim().replace(/^\$+/, '')} holders`;
+/** "Holders of $BOASE": the chip on a gated room whose name isn't the token's (RB, 6 Dec 2026). */
+export const holdersLabel = (symbol: string): string => `Holders of $${symbol.trim().replace(/^\$+/, '')}`;
 
 /**
- * A holders room's title. The server names new ones "$X holders" already; a room named only after its token
- * ("$X", "X") reads "$X holders" too. A room with a name of its own (a game's room) keeps it; the row's
- * "$X holders" mark says who it is for.
+ * A token-gated room's title (RB, 6 Dec 2026: "one room", titled by the room itself, not "$X holders"). A room named
+ * only after its token ("$X", "X", or the server's older "$X holders") reads "$X"; a room with a name of its own (a
+ * game's room) keeps it, and its row says who it is for with the "Holders of $X" chip. The gold coin mark on the row
+ * says it is gated. The room is never described as being the token.
  */
-export const holdersTitle = (name: string | null | undefined, symbol: string): string => {
+export const gatedRoomTitle = (name: string | null | undefined, symbol: string): string => {
   const n = (name ?? '').trim();
   const bare = n.replace(/^\$+/, '').trim().toUpperCase();
   const sym = symbol.trim().replace(/^\$+/, '');
   const up = sym.toUpperCase();
-  if (!bare || bare === up || bare === `${up} HOLDERS`) return holdersLabel(sym);
+  if (!bare || bare === up || bare === `${up} HOLDERS`) return `$${sym}`;
   return n;
 };
+
+/** Does a gated room's title already name its token (so the "Holders of $X" chip would only repeat it)? */
+export const titleNamesToken = (title: string, symbol: string): boolean =>
+  title.replace(/\s*✓$/, '').replace(/^\$+/, '').trim().toUpperCase() ===
+  symbol.trim().replace(/^\$+/, '').toUpperCase();
 
 /** The chat list's chips (bWalletX only; a store build shows no chips). */
 export type ListFilter = 'all' | 'rooms' | 'holders' | 'companies';

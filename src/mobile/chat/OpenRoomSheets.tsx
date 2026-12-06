@@ -232,10 +232,16 @@ export const OpenRoomSheet = ({
   onChanged,
   onLeft,
   onClose,
+  whoCanEnter = null,
 }: {
   client: BchatClient;
   card: OpenRoomCard;
   me: string;
+  /**
+   * "Who can enter" (RB, 6 Dec 2026): the owner's anyone / holders-of-a-token choice (chat/RoomGatePicker.tsx), or a
+   * read-only line for everyone else. Built by the caller behind TOKEN_ROOMS_ENABLED, so a store build passes null.
+   */
+  whoCanEnter?: React.ReactNode;
   onChanged: () => void;
   /** You left, or the room closed: back to the list. */
   onLeft: () => void;
@@ -303,6 +309,8 @@ export const OpenRoomSheet = ({
         {card.closed && <span style={{ color: RED }}>· Closed</span>}
       </div>
       {card.description && <p className="text-sm text-white mb-3 whitespace-pre-wrap">{card.description}</p>}
+
+      {whoCanEnter}
 
       {owner && !card.closed && (
         <div className="mb-3">
