@@ -392,6 +392,8 @@ import {
 import { healIndexFundActions } from './mobile/tokens/indexFundHeal';
 import { continuesChain, endChain, isAlreadyProcessedAbort, markChainStep, startsChain } from './services/dappChain';
 import { actionStatusByTxid, type TxidStatusStorage } from './services/actionStatusByTxid';
+import { sealTxSpends, type SealTxSpendsStorage } from './services/sealTxSpends';
+import { wocSpentWithin } from './services/coinPreflight';
 import { HOSTED_YOURS_IMAGE } from './utils/constants';
 import { WalletBackupService } from './backup/WalletBackupService';
 import { repairStaleAccounts, usbRekey, type UsbRekeyRequest } from './services/usbRekeyBackground';
@@ -3839,6 +3841,8 @@ if (!(
       'STORE_BACKUP_BEFORE_SEND',
       'STORE_MAY_BE_OUT',
       'STORE_ACTION_STATUS',
+      // A held seal's own transaction and its inputs' spenders (services/sealTxSpends.ts): read only.
+      'SEAL_TX_SPENDS',
       'STORAGE_MOVE_STATUS',
       'STORAGE_MOVE_TO_DEVICE',
       // The balance card's truth lines (services/balanceTruth.ts): read only.
@@ -4262,6 +4266,33 @@ if (!(
             } catch (error) {
               sendResponse({
                 type: 'STORE_ACTION_STATUS',
+                success: false,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          })();
+          return true;
+        case 'SEAL_TX_SPENDS':
+          // A seal refused as a double spend: its own signed transaction (any status) and who spent each input on chain
+          // (services/sealTxSpends.ts; chat/nativeSeal.ts sealTxsDead decides). Mainnet only; any failure answers
+          // "can't tell" (data null), so the seal stays held.
+          (async () => {
+            try {
+              await ensureWallet(true);
+              if (!accountContext) throw new Error('Wallet not initialized');
+              const ctx = accountContext;
+              const data =
+                ctxChain(ctx) === 'main'
+                  ? await sealTxSpends(
+                      ctx.storage as unknown as SealTxSpendsStorage,
+                      String((message as { txid?: unknown }).txid ?? ''),
+                      (op) => wocSpentWithin(op),
+                    )
+                  : null;
+              sendResponse({ type: 'SEAL_TX_SPENDS', success: true, data });
+            } catch (error) {
+              sendResponse({
+                type: 'SEAL_TX_SPENDS',
                 success: false,
                 error: error instanceof Error ? error.message : String(error),
               });

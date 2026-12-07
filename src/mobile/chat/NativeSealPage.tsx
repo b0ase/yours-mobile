@@ -39,6 +39,7 @@ import {
 import {
   CHECKING_PAYMENT_LINE,
   CHECKING_PAYMENT_NOTE,
+  CONTESTED_PAYMENT_NOTE,
   HELD_FOR_REOPEN_MESSAGE,
   NOT_SENT_AFTER_CHECK_MESSAGE,
   NativeSealError,
@@ -147,8 +148,11 @@ type Phase =
    * tap ("Try again", or "Seal again" on reopen). With the kept seal (drawing.resume) only approval and payment run.
    */
   | { k: 'retry'; text: string; drawing: SealDrawing; label: string }
-  /** An unclear payment: the wallet's own storage is being checked on this screen (nativeSeal.settleUnsureSeal). */
-  | { k: 'checking' }
+  /**
+   * An unclear payment: the wallet's own storage is being checked on this screen (nativeSeal.settleUnsureSeal).
+   * `contested`: refused as a double spend, and the other payment isn't mined yet (the note says so).
+   */
+  | { k: 'checking'; contested?: boolean }
   /** Still unknown after the check: held on this phone, finished on the next open. No Sign button. */
   | { k: 'held'; text: string }
   /**
@@ -247,6 +251,23 @@ const NativeSealScreen = () => {
           getBeefForTxid?: (t: string) => Promise<{ toBinaryAtomic(t: string): number[] }>;
         };
         return services?.getBeefForTxid ? (await services.getBeefForTxid(txid)).toBinaryAtomic(txid) : null;
+      } catch {
+        return null;
+      }
+    },
+    // A seal refused as a double spend: its own transaction from the wallet's store and each input's spender on chain
+    // (background SEAL_TX_SPENDS, services/sealTxSpends.ts). nativeSeal.sealTxsDead decides; any failure → null (held).
+    chainSpends: async (txid) => {
+      try {
+        const r = await sendMessageAsync<
+          { success?: boolean; data?: { rawTx?: unknown; spenders?: unknown } | null } | undefined
+        >({ action: 'SEAL_TX_SPENDS', txid });
+        const d = r?.success ? r.data : null;
+        if (!d || typeof d.rawTx !== 'string' || !d.rawTx || !d.spenders || typeof d.spenders !== 'object') return null;
+        return {
+          rawTx: Utils.toArray(d.rawTx, 'hex'),
+          spenders: d.spenders as Record<string, { txid: string; mined: boolean } | null>,
+        };
       } catch {
         return null;
       }
@@ -669,6 +690,9 @@ const NativeSealScreen = () => {
           ledger: localLedger(),
           // Left: the check stops; the record stays and recovery on the next open applies the same rule.
           stopped: () => !mounted.current,
+          onContested: () => {
+            if (mounted.current) setPhase((p) => (p.k === 'checking' ? { k: 'checking', contested: true } : p));
+          },
         });
         if (!mounted.current) return;
         if (failure) reportFailure(failure, settled.k);
@@ -858,7 +882,7 @@ const NativeSealScreen = () => {
           <p role="status" aria-live="polite" className="text-[14px]" data-testid="seal-checking">
             {CHECKING_PAYMENT_LINE}
             <span className="mt-1 block text-[12px]" style={{ color: '#a1a1aa' }}>
-              {CHECKING_PAYMENT_NOTE}
+              {phase.contested ? CONTESTED_PAYMENT_NOTE : CHECKING_PAYMENT_NOTE}
             </span>
           </p>
         )}

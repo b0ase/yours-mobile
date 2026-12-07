@@ -147,6 +147,19 @@ export interface SealTxLookup {
     opts?: { failedSeenAt?: number; failedSet?: string },
   ): Promise<SealLookupAnswer>;
   beef(txid: string): Promise<number[] | null>;
+  /**
+   * The double-spend release's evidence (7 Dec 2026, sealTxsDead): this wallet's own signed transaction for a txid,
+   * read from its store whatever its status, and for each of its inputs ("txid_vout") the chain's spender: { txid,
+   * mined } or null while unspent. An input with no answer is "can't tell". Null when it can't be had (not held, a
+   * remote store, an error). Optional: without it, a seal refused as a double spend waits as before.
+   */
+  chainSpends?(txid: string): Promise<SealChainSpends | null>;
+}
+
+/** What SealTxLookup.chainSpends answers for one transaction of this wallet. */
+export interface SealChainSpends {
+  rawTx: number[];
+  spenders: Record<string, { txid: string; mined: boolean } | null>;
 }
 
 /**
@@ -160,7 +173,12 @@ export interface SealTxLookup {
 export type SealLookupAnswer =
   /** `skippedFailed`: a failed, txid-less candidate was ignored (seen failed long enough, round 5). */
   | { found: false; skippedFailed?: true }
-  | { found: true; txid: string }
+  /**
+   * `txid`: the first action with this seal's script. `all`: every candidate with a txid (each action with the script,
+   * and each blind seal row), and `clean`: the scan read both lists to the end and saw no candidate without a txid. The
+   * double-spend release (sealTxsDead) needs both: it must prove EVERY candidate can't confirm.
+   */
+  | { found: true; txid: string; all?: string[]; clean?: boolean }
   | { found: 'maybe'; txids: string[]; skippedFailed?: true }
   /**
    * Unsure ONLY because of failed, txid-less candidates not yet seen failed (as this same set, `failedSet`) for
@@ -235,6 +253,14 @@ export async function findSealAction(
   const from = `action time from ${Math.max(0, Math.floor(sinceMs - 60_000))}`;
   let unsure = false;
   const maybe = new Set<string>();
+  /** Actions with this seal's exact script and a txid, in the order found (the first is the answer, as before). */
+  const hits: string[] = [];
+  const foundAnswer = (clean: boolean): SealLookupAnswer => ({
+    found: true,
+    txid: hits[0],
+    all: [...new Set([...hits, ...maybe])],
+    clean,
+  });
   try {
     for (const labels of [[from], [from, failedLabel]]) {
       for (let offset = 0; offset < 1_000_000; offset += SEAL_LOOKUP_PAGE) {
@@ -257,7 +283,11 @@ export async function findSealAction(
           // all kept and none is ours is another document's seal: never a candidate, never a clock.
           if (!scriptHit && !(descHit && blind)) continue;
           const txid = typeof a.txid === 'string' && /^[0-9a-f]{64}$/i.test(a.txid) ? a.txid.toLowerCase() : '';
-          if (scriptHit && txid) return { found: true, txid };
+          // Found. The scan still reads to the end, so the double-spend release sees every candidate (sealTxsDead).
+          if (scriptHit && txid) {
+            if (!hits.includes(txid)) hits.push(txid);
+            continue;
+          }
           if (!txid) {
             // Abandoned before it was ever processed (review of #560 round 4, M1): the toolbox's TaskFailAbandoned
             // moves a stale 'unsigned' row to 'failed' with no txid. processAction writes the txid and the signed
@@ -280,6 +310,7 @@ export async function findSealAction(
         if (r.actions.length < SEAL_LOOKUP_PAGE || offset + r.actions.length >= r.totalActions) break;
       }
     }
+    if (hits.length) return foundAnswer(!unsure && !failedScripts.length);
     if (unsure) return { found: 'building' };
     let skippedFailed = false;
     if (failedScripts.length) {
@@ -292,7 +323,8 @@ export async function findSealAction(
     if (maybe.size) return { found: 'maybe', txids: [...maybe], ...skipped };
     return { found: false, ...skipped };
   } catch {
-    return null;
+    // A page that failed after the seal's action was found: still found (as before), never clean.
+    return hits.length ? foundAnswer(false) : null;
   }
 }
 export interface PendingSealStore {
@@ -1771,21 +1803,130 @@ export const txCarriesScript = (tx: number[], lockingScriptHex: string): boolean
   scriptInTx(tx, lockingScriptHex) === true;
 
 /**
+ * What the chain says about a held seal's own transactions, for the double-spend release (owner, 7 Dec 2026: a seal
+ * refused as a double spend of an unconfirmed coin, the other device's payment mined 8 minutes later, and the phone
+ * still said "may have been paid" for up to a day).
+ *  - 'dead': EVERY candidate transaction carrying this seal's script spends a coin that a DIFFERENT, mined transaction
+ *    spent. A transaction whose input is spent in a block can never be mined: nothing was paid.
+ *  - 'contested': no proof yet, but a coin of one is spent by a different transaction that is not mined yet. Either may
+ *    still go through (ARC keeps a refused double spend and mines it if the other drops). Held.
+ *  - 'no': anything else, held: a lookup failed or didn't answer for an input, a coin is unspent, a seal transaction is
+ *    itself the spender (it went out), a transaction couldn't be read or isn't the one asked for.
+ */
+export type SealChainVerdict = 'dead' | 'contested' | 'no';
+
+/**
+ * Pure apart from the lookup: the verdict for these candidate txids (findSealAction `all`). Every input of every
+ * candidate must be answered; one unanswered input is "can't tell". A candidate whose transaction carries no output with
+ * this seal's script (a blind seal row of another document) is not this seal's and is passed over, but at least one
+ * must be this seal's. Never throws.
+ */
+export async function sealTxsDead(
+  chainSpends: NonNullable<SealTxLookup['chainSpends']>,
+  txids: readonly string[],
+  lockingScriptHex: string,
+): Promise<SealChainVerdict> {
+  const want = lockingScriptHex.toLowerCase();
+  const TXID_RE = /^[0-9a-f]{64}$/;
+  let ours = 0;
+  let contested = false;
+  for (const t0 of txids) {
+    const t = String(t0).toLowerCase();
+    if (!TXID_RE.test(t)) return 'no';
+    const s = await chainSpends(t).catch(() => null);
+    if (!s || !Array.isArray(s.rawTx) || !s.rawTx.length || !s.spenders || typeof s.spenders !== 'object') return 'no';
+    let tx: Transaction;
+    try {
+      tx = Transaction.fromBinary(s.rawTx);
+    } catch {
+      return 'no';
+    }
+    // The bytes must be the transaction asked about (its own hash), never another one's.
+    if (tx.id('hex') !== t) return 'no';
+    if (!tx.outputs.some((o) => o.lockingScript.toHex().toLowerCase() === want)) continue;
+    ours++;
+    if (!tx.inputs.length) return 'no';
+    let mined = false;
+    let live = false;
+    for (const i of tx.inputs) {
+      const src = (i.sourceTXID ?? '').toLowerCase();
+      if (!TXID_RE.test(src)) return 'no';
+      const op = `${src}_${i.sourceOutputIndex}`;
+      if (!Object.prototype.hasOwnProperty.call(s.spenders, op)) return 'no'; // no answer: can't tell
+      const by = s.spenders[op];
+      if (by === null) continue; // unspent: proves nothing either way
+      const byTxid = typeof by?.txid === 'string' ? by.txid.toLowerCase() : '';
+      if (!TXID_RE.test(byTxid) || typeof by.mined !== 'boolean') return 'no';
+      if (byTxid === t) return 'no'; // the seal's own transaction spent it: it went out
+      if (by.mined) mined = true;
+      else live = true;
+    }
+    if (mined) continue;
+    if (!live) return 'no';
+    contested = true;
+  }
+  if (!ours) return 'no';
+  return contested ? 'contested' : 'dead';
+}
+
+/**
+ * Pure: may a record the chain proved 'dead' be released now? The same age floor as the ONE rule (RELEASE_MIN_AGE_MS),
+ * and never a record holding its transaction (a BEEF means it was found and is being recorded).
+ */
+export const deadReleasable = (p: PendingSeal, now: number): boolean =>
+  !p.beefHex && now - p.savedAt >= RELEASE_MIN_AGE_MS;
+
+/** lookUpUnsure's answers from the chain (sealTxsDead): 'dead' is released by deadReleasable; 'contested' is held. */
+export type SealLookupChain = 'dead' | 'contested';
+
+/**
+ * The double-spend check for a held record whose transaction is named but whose BEEF can't be had. Needs a complete,
+ * clean scan of the wallet's own storage (findSealAction `all` + `clean`, made fresh when the txid was already known)
+ * that still names this txid, so a second seal transaction can never be missed. Anything else → 'unknown'.
+ */
+async function chainVerdict(
+  p: PendingSeal,
+  txid: string,
+  lookup: SealTxLookup,
+  scan: SealLookupAnswer,
+): Promise<'unknown' | SealLookupChain> {
+  const script = p.lockingScriptHex;
+  if (!lookup.chainSpends || !script) return 'unknown';
+  const f =
+    scan ??
+    (await lookup
+      .find(
+        script,
+        p.savedAt,
+        p.failedSeenAt !== undefined ? { failedSeenAt: p.failedSeenAt, failedSet: p.failedSetKey } : undefined,
+      )
+      .catch(() => null));
+  if (!f || f.found !== true || f.clean !== true || !Array.isArray(f.all) || !f.all.includes(txid)) return 'unknown';
+  const v = await sealTxsDead(lookup.chainSpends.bind(lookup), f.all, script);
+  return v === 'no' ? 'unknown' : v;
+}
+
+/**
  * An unsure record (no BEEF): look its transaction up in this wallet's own storage. 'found': saved with its BEEF as an
  * ordinary paid record, which /recover then records (bit-sign records a paid seal even on a cancelled session).
  * 'not_found': the wallet answered "no such action"; the answer is counted ON the record (withNotFound), and the record
  * is released only when unpaidProven says so. 'unknown': no lookup, no script, the lookup failed, or the BEEF is not to
  * be had yet, or a seal action that could be this one but can't be confirmed; held (a txid learnt is kept). Every
  * record is searched from a minute before it was saved (findSealAction), a pay-only retry's too (review of #560 N1).
+ * With the BEEF not to be had, the chain is asked too (chainVerdict, 7 Dec 2026): 'dead' (every seal transaction spends
+ * a coin a different, MINED transaction spent: released by deadReleasable), or 'contested' (one spent by a different
+ * transaction not yet mined: held, and the on-screen check keeps looking).
  */
 async function lookUpUnsure(
   store: PendingSealStore,
   p: PendingSeal,
   lookup: SealTxLookup | undefined,
   now: () => number,
-): Promise<'found' | 'not_found' | 'unknown'> {
+): Promise<'found' | 'not_found' | 'unknown' | SealLookupChain> {
   if (!lookup) return 'unknown';
   let txid = p.txid;
+  /** The scan that named the txid, when this call made one (the double-spend check reuses it). */
+  let scan: SealLookupAnswer = null;
   if (!txid) {
     const script = p.lockingScriptHex;
     if (!script) return 'unknown';
@@ -1867,11 +2008,14 @@ async function lookUpUnsure(
       return 'not_found';
     }
     txid = f.txid.toLowerCase();
+    scan = f;
   }
   const tx = await lookup.beef(txid).catch(() => null);
   if (!tx?.length) {
     if (txid !== p.txid) store.save({ ...p, txid }); // keep what was learnt
-    return 'unknown';
+    // Its BEEF isn't to be had (a payment refused as a double spend never reaches the chain's services): the chain is
+    // asked whether it ever can be mined (sealTxsDead). Anything short of proof stays 'unknown'.
+    return chainVerdict(p, txid, lookup, scan);
   }
   store.save({ ...p, txid, beefHex: toHex(tx) });
   return 'found';
@@ -1881,7 +2025,7 @@ async function lookUpUnsure(
 export type RecoverOutcome =
   /** bit-sign recorded it (orphaned: another party sealed first; the payment is recorded against the session). */
   | 'recorded'
-  /** Proven never built (unpaidProven): released, nonce cancelled, drawing kept. */
+  /** Proven never built (unpaidProven), or proven never to confirm (sealTxsDead): released, nonce cancelled, drawing kept. */
   | 'released'
   /** Still held: unknown, in flight, being settled, a fault, or an answer that can change (401 / 403 / 404). */
   | 'kept'
@@ -1944,7 +2088,7 @@ export async function recoverNativeSeals(
       if (!p.beefHex) {
         const r = await lookUpUnsure(store, p, lookup, now);
         p = store.list().find((x) => x.nonce === s0.nonce) ?? p;
-        if (r === 'not_found' && unpaidProven(p, now())) {
+        if ((r === 'not_found' && unpaidProven(p, now())) || (r === 'dead' && deadReleasable(p, now()))) {
           await releaseUnpaid(api, store, p, now);
           result('released');
           continue;
@@ -2001,6 +2145,17 @@ export const CHECKING_PAYMENT_LINE = 'Checking whether the payment went out…';
 export const CHECKING_PAYMENT_NOTE =
   "This can take up to 3 minutes. You can leave this screen: it's finished when you open it again.";
 
+/**
+ * A seal refused as a double spend whose other payment isn't mined yet ('contested'): the on-screen check keeps looking,
+ * every SETTLE_CONTESTED_LOOK_MS, until SETTLE_CONTESTED_MAX_MS from its start (blocks come about every 10 minutes; a
+ * mined other payment releases it as "Nothing was paid", ours mined records it). Leaving stops it, as ever.
+ */
+export const SETTLE_CONTESTED_LOOK_MS = 30_000;
+export const SETTLE_CONTESTED_MAX_MS = 30 * 60_000;
+/** The note under CHECKING_PAYMENT_LINE while a double spend is contested. Never says which way it will go. */
+export const CONTESTED_PAYMENT_NOTE =
+  "A coin in this payment was also used by another payment from your wallet. We're waiting for the network to settle which one goes through, usually within 10 minutes. You can leave this screen: it's finished when you open it again.";
+
 /** The schedule of waits: SETTLE_DELAYS_MS, then SETTLE_LATER_MS until about SETTLE_MAX_MS. */
 export const settleSchedule = (): number[] => {
   const out: number[] = [...SETTLE_DELAYS_MS];
@@ -2015,7 +2170,10 @@ export const settleSchedule = (): number[] => {
 export type SettleResult =
   /** Found in the wallet and recorded by /recover: one payment, signature recorded. */
   | { k: 'recorded'; out: NativeSealOutcome }
-  /** Proven never built (unpaidProven): the nonce is cancelled and the drawing kept (Try again, no redraw). */
+  /**
+   * Proven never built (unpaidProven), or proven never to confirm (sealTxsDead + deadReleasable): the nonce is cancelled
+   * and the drawing kept (Try again, no redraw).
+   */
   | { k: 'not_paid'; drawing: SealDrawing | null }
   /** Still unknown (or the screen was left): held on this phone, finished by recovery on the next open. */
   | { k: 'unknown' }
@@ -2027,8 +2185,10 @@ export type SettleResult =
  * Looks for its transaction in this wallet's own storage on settleSchedule() (bounded, with backoff), marking the
  * record as being settled so recovery in another page or window leaves it alone. Found → /recover with its BEEF (no
  * second payment). Released only by the ONE rule (unpaidProven: ≥2 "no such action" answers ≥5 s apart, and the record
- * ≥3 minutes old); until then the record is kept, so a late find still goes to /recover. `stopped()` (the page left)
- * ends it at the next step, keeping the record. Never pays, never throws.
+ * ≥3 minutes old), or by the chain (7 Dec 2026: sealTxsDead 'dead', the record ≥3 minutes old); until then the record
+ * is kept, so a late find still goes to /recover. While a double spend is 'contested' the check runs on past
+ * settleSchedule() (SETTLE_CONTESTED_LOOK_MS, up to SETTLE_CONTESTED_MAX_MS) and says so (`onContested`). `stopped()`
+ * (the page left) ends it at the next step, keeping the record. Never pays, never throws.
  */
 export async function settleUnsureSeal(o: {
   api: SealApi;
@@ -2040,6 +2200,8 @@ export async function settleUnsureSeal(o: {
   delaysMs?: readonly number[];
   now?: () => number;
   stopped?: () => boolean;
+  /** A look found the payment contested by another one not yet mined (the page changes its note). */
+  onContested?: () => void;
 }): Promise<SettleResult> {
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = o.now ?? Date.now;
@@ -2065,11 +2227,21 @@ export async function settleUnsureSeal(o: {
       /* storage blocked: recovery may run alongside; both only ever keep or record */
     }
   };
+  const delays = [...(o.delaysMs ?? settleSchedule())];
+  const started = now();
+  /** The last look's answer was 'contested': the schedule is extended while it lasts (bounded). */
+  let contested = false;
   try {
-    for (const wait of o.delaysMs ?? settleSchedule()) {
+    for (let i = 0; ; i++) {
+      if (i >= delays.length) {
+        if (!contested || now() - started + SETTLE_CONTESTED_LOOK_MS > SETTLE_CONTESTED_MAX_MS) break;
+        delays.push(SETTLE_CONTESTED_LOOK_MS);
+      }
+      const wait = delays[i];
       mark(now() + wait + SETTLE_MARK_MS);
       await sleep(wait);
       if (o.stopped?.()) return { k: 'unknown' };
+      contested = false;
       try {
         let p = find();
         // Gone: another page's recovery took it. What it did is not known here; the card shows the real state on open.
@@ -2086,6 +2258,20 @@ export async function settleUnsureSeal(o: {
           if (r === 'not_found') {
             if (!unpaidProven(p, now())) continue;
             return { k: 'not_paid', drawing: await releaseUnpaid(o.api, o.store, p, o.now) };
+          }
+          // The chain proved it can never be mined: released by the same path, once the record is old enough.
+          if (r === 'dead') {
+            if (!deadReleasable(p, now())) continue;
+            return { k: 'not_paid', drawing: await releaseUnpaid(o.api, o.store, p, o.now) };
+          }
+          if (r === 'contested') {
+            contested = true;
+            try {
+              o.onContested?.();
+            } catch {
+              /* the page's note only */
+            }
+            continue;
           }
           if (r !== 'found' || !p.beefHex) continue;
         }

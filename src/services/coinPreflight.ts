@@ -191,6 +191,13 @@ export async function wocSpentStatus(
   return { txid: j.txid, confirmed: j.status === 'confirmed' };
 }
 
+/** wocSpentStatus within a deadline: null when unspent (404); throws when it can't tell (a fault or the deadline). */
+export const wocSpentWithin = (
+  outpoint: string,
+  f?: typeof fetch,
+  timeoutMs = PREFLIGHT_TIMEOUT_MS,
+): Promise<WocAnswer> => withDeadline((signal) => wocSpentStatus(outpoint, signal, f), timeoutMs);
+
 /** Is this outpoint's spend by `spender` mined (WhatsOnChain "confirmed")? null when it can't tell. Never throws. */
 export async function wocSpendMined(
   outpoint: string,

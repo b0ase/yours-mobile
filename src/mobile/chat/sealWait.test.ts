@@ -925,7 +925,12 @@ describe("findSealAction: the unsure seal in the wallet's own storage, failed on
 
   test('a seal the toolbox marked failed is found (so it is NOT released): ARC can still mine it', async () => {
     const w = wallet([...others(5, 10_000), { txid: T(1), status: 'failed', at: 10_500, script: SEAL }]);
-    expect(await findSealAction(w.list, SEAL, 10_400, FAILED)).toEqual({ found: true, txid: T(1) });
+    expect(await findSealAction(w.list, SEAL, 10_400, FAILED)).toEqual({
+      found: true,
+      txid: T(1),
+      all: [T(1)],
+      clean: true,
+    });
     expect(w.calls.some((l) => l.includes(FAILED))).toBe(true);
     expect(w.calls.flat()).not.toContain('unfail'); // read only: never rewrites a status
 
@@ -959,7 +964,12 @@ describe("findSealAction: the unsure seal in the wallet's own storage, failed on
       ...others(300, 110_000), // 300 newer actions on top
     ];
     const w = wallet(rows);
-    expect(await findSealAction(w.list, SEAL, 100_100, FAILED)).toEqual({ found: true, txid: T(2) });
+    expect(await findSealAction(w.list, SEAL, 100_100, FAILED)).toEqual({
+      found: true,
+      txid: T(2),
+      all: [T(2)],
+      clean: true,
+    });
     expect(w.calls.every((l) => l[0] === 'action time from 40100')).toBe(true); // savedAt − 60 s
     expect(w.calls.length).toBeGreaterThan(2); // more than one page
   });
