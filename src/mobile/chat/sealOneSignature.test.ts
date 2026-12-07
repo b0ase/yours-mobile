@@ -32,7 +32,14 @@ import {
 import { SEAL_HTML, SEAL_KEY, composedFor, preparedFor } from './nativeSeal.fixtures';
 import { FINISHING_SEAL_LINE, openingNotice, retryAllowed } from './sealScreen';
 import { heldSealFor, localLedger, localStore } from './sealStore';
-import { SEAL_FAILURE_PREFIX, reportSealFailure, scrubSealText, sealFailureReportText } from './sealReport';
+import {
+  SEAL_FAILURE_PREFIX,
+  reportSealFailure,
+  resetSealReports,
+  scrubSealText,
+  sealErrorBody,
+  sealFailureReportText,
+} from './sealReport';
 import { consoleGate } from '../../testing/captureConsole';
 
 /**
@@ -576,6 +583,86 @@ describe('the createAction error is reported to b, with no secrets', () => {
         },
       ),
     ).not.toThrow();
+  });
+
+  // 7 Dec 2026: the phone's seal failures never reached bit_sign_seal_sessions.client_errors (only the web client
+  // posted /seal/error), so the raw error of a held seal could not be read next to its session.
+  test("each failure also goes to bit-sign's seal-error log against its nonce, scrubbed; a failing log never throws", async () => {
+    resetSealReports();
+    const NONCE = 'n0nce-abcdefghijklmnop';
+    const err = Object.assign(
+      new Error(`Your wallet is still loading. Nothing was sent. tx ${'cd'.repeat(32)} key ${WIF}`),
+      {
+        name: 'WERR_LOCAL_STORE_NEEDED',
+        code: 'WERR_LOCAL_STORE_NEEDED',
+      },
+    );
+    const sent: string[] = [];
+    const logged: Record<string, unknown>[] = [];
+    const deps = {
+      send: (t: string) => void sent.push(t),
+      log: (b: Record<string, unknown>) => void logged.push(b),
+      ctx,
+      warn: () => undefined,
+    };
+    reportSealFailure({ outcome: 'not_paid', step: 'paying', error: err, nonce: NONCE }, deps);
+    reportSealFailure({ outcome: 'not_paid', step: 'paying', error: err, nonce: NONCE }, deps); // once per nonce + kind
+    reportSealFailure(
+      { outcome: 'pending_recovery', step: 'paying', error: new Error('Failed to fetch'), nonce: NONCE },
+      { ...deps, settled: 'not_paid' },
+    );
+    reportSealFailure({ outcome: 'pending_recovery', step: 'paying', error: new Error('x') }, deps); // no nonce: no log
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sent).toHaveLength(3);
+    expect(logged).toHaveLength(2);
+    expect(logged[0]).toEqual({
+      nonce: NONCE,
+      step: 'paying',
+      message: logged[0].message,
+      name: 'WERR_LOCAL_STORE_NEEDED',
+      code: 'WERR_LOCAL_STORE_NEEDED',
+      kind: 'wallet-loading',
+      moneyMoved: false,
+      outcome: 'not_paid',
+      client: { platform: 'ios', version: '5.2.63', edition: 'bWalletX' },
+    });
+    expect(String(logged[0].message)).toMatch(/^Your wallet is still loading\. Nothing was sent\./);
+    for (const secret of ['cd'.repeat(32), WIF]) expect(JSON.stringify(logged)).not.toContain(secret);
+    expect(logged[1]).toMatchObject({ kind: 'network', outcome: 'pending_recovery/not_paid', moneyMoved: false });
+    // bit-sign's limits: a nonce it accepts, a body under 4 KB.
+    expect(
+      JSON.stringify(
+        sealErrorBody({ outcome: 'pending_recovery', step: 'paying', error: 'x'.repeat(9000), nonce: NONCE }, ctx),
+      ).length,
+    ).toBeLessThan(4096);
+    expect(sealErrorBody({ outcome: 'pending_recovery', step: 'paying', error: 'x' }, ctx)).toBeNull();
+    expect(
+      sealErrorBody(
+        { outcome: 'pending_recovery', step: 'paying', error: new Error('something odd'), nonce: NONCE },
+        ctx,
+      )?.moneyMoved,
+    ).toBeNull(); // "may have" is unknown, never false
+    resetSealReports();
+    expect(() =>
+      reportSealFailure(
+        { outcome: 'not_paid', step: 'paying', error: 'x', nonce: NONCE },
+        {
+          ...deps,
+          log: () => {
+            throw new Error('offline');
+          },
+        },
+      ),
+    ).not.toThrow();
+    reportSealFailure(
+      { outcome: 'not_paid', step: 'paying', error: 'y', nonce: `${NONCE}2` },
+      { ...deps, log: () => Promise.reject(new Error('503')) },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    const page = readFileSync(new URL('./NativeSealPage.tsx', import.meta.url), 'utf8');
+    expect(page).toContain("log: (body) => api('error', body)");
   });
 
   test('the seal tells its failures (pending_recovery and not_paid at the payment) and the page reports them', async () => {

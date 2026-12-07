@@ -35,6 +35,8 @@ import {
   sealProgress,
 } from './sealScreen';
 import { consoleGate } from '../../testing/captureConsole';
+import { LocalStoreNeededError, LOCAL_STORE_NEEDED_MESSAGE } from '../../services/localFirst';
+import { SNAPSHOT_SEND_WAIT } from '../../services/spendableFirst';
 
 // nativeSeal logs every refusal and failure it handles (console.warn / console.info). Each test declares exactly the
 // lines its scenario causes; any other line, or a missing one, fails that test.
@@ -646,6 +648,43 @@ describe('bit-sign seal cancel: only when createAction proves nothing went out',
     expect(log.filter((l) => l === 'pay')).toHaveLength(2);
     expect(log.filter((l) => l === 'cancel')).toHaveLength(0);
   });
+
+  // Owner's iPhone, 7 Dec 2026: the wallet refused the seal's payment because it was still loading (its own words:
+  // "Nothing was sent"), before anything was built. The seal said "This seal may have been paid", held the document
+  // and offered no retry. It must say nothing was paid, at once, and Try again must only pay (same nonce).
+  for (const [name, err] of [
+    ['still loading', new LocalStoreNeededError(LOCAL_STORE_NEEDED_MESSAGE)],
+    ['still loading, as plain text over the hub', new Error(LOCAL_STORE_NEEDED_MESSAGE)],
+    ['loading the coin snapshot', new LocalStoreNeededError(SNAPSHOT_SEND_WAIT)],
+    [
+      "5.2.61's wording",
+      new Error(
+        "This account is still moving to this device, so it can't make payments yet. Keep the app open until it shows Up to date, then try again. Nothing was sent.",
+      ),
+    ],
+  ] as const)
+    test(`refused while the wallet is ${name}: "Nothing was paid" at once, no hold, Try again pays on the same nonce`, async () => {
+      gate.expectLines(`warn [nativeSeal] pay failed ${err.message}`);
+      const log: string[] = [];
+      const store = memStore();
+      const ledger = memLedger();
+      const keys = failingPay(log, [err]);
+      const docId = `L-${name}`;
+      const e = await seal({ log, documentId: docId, store, ledger, keys }).catch((x) => x);
+      expect(e.code).toBe('not_paid');
+      expect(e.message).not.toBe(MAY_HAVE_PAID_MESSAGE);
+      expect(e.message).toMatch(/Nothing was paid\./);
+      expect(e.message).not.toMatch(/Nothing was sent/);
+      expect(retryAllowed(e, true)).toBe(true);
+      expect(log).not.toContain('cancel');
+      expect(store.m.size).toBe(0); // no unsure record: nothing to settle, nothing held
+      expect(sealStateHere(SEAL_KEY, docId, ['f1'], store, ledger)).toBe('none');
+      expect(e.drawing?.resume).toBeDefined();
+      const before = log.length;
+      const out = await seal({ log, documentId: docId, store, ledger, keys, resume: e.drawing.resume });
+      expect(out.txid).toBe(TX);
+      expect(log.slice(before)).toEqual(['pay', 'receipt', 'commit']);
+    });
 
   test('a user decline and a pre-payment failure cancel too (nothing was ever paid)', async () => {
     const log: string[] = [];

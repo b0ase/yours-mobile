@@ -51,7 +51,8 @@ export interface SealApiReply {
   body: Record<string, unknown>;
 }
 export type SealApi = (
-  path: 'prepare' | 'compose' | 'receipt' | 'commit' | 'recover' | 'cancel',
+  /** 'error': the raw seal-error log (sealReport.sealErrorBody); never part of the seal itself. */
+  path: 'prepare' | 'compose' | 'receipt' | 'commit' | 'recover' | 'cancel' | 'error',
   body: Record<string, unknown>,
 ) => Promise<SealApiReply>;
 
@@ -877,6 +878,8 @@ const PRE_BUILD_KINDS = new Set<SendErrorKind>([
   'worker-restarted',
   'device-not-active',
   'insufficient-funds',
+  // The wallet still loading (localFirst.ts paymentHold, spendableFirstWiring.ts): refused before funding (7 Dec 2026).
+  'wallet-loading',
 ]);
 const isUsbRefusal = (e: unknown) =>
   e instanceof Error && (e.name === 'UsbKeyAbsentError' || /^Insert your USB key to continue$/.test(e.message));
@@ -896,6 +899,7 @@ const NOTHING_SENT_KINDS = new Set<SendErrorKind>([
   'spent-elsewhere',
   'payment-refused',
   'device-not-active',
+  'wallet-loading',
   'other-extension',
   'worker-restarted',
   'broadcast-failed',
