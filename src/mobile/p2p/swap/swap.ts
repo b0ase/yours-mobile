@@ -33,8 +33,8 @@ import {
   type WalletProtocol,
 } from '@bsv/sdk';
 
-/** Hard caps for the first version (owner, 27 Oct 2026). Raise here; tests read the same object. */
-export const SWAP_CAPS = Object.freeze({ maxUsd: 10 });
+// No value cap (owner, 7 Dec 2026: "It's nothing to do with bwallet how much people swap. It's up to them."). The
+// $10 first-version cap of 27 Oct is gone; the price checks below only make sure there is a real, positive price.
 
 export const SWAP_PROTOCOL = 'bwx-swap';
 export const SWAP_SIGHASH =
@@ -121,12 +121,9 @@ export const validTerms = (t: unknown): t is SwapTerms => {
 /** The price in sats these terms fix, or (USD terms) what the seller's rate makes it. */
 export const termsPriceSats = (t: SwapTerms, rate: number) => t.priceSats ?? usdToSats(t.priceUsd ?? 0, rate);
 
-/** Refuses a sats price over the $ cap at the given rate. */
-export const assertSatsWithinCap = (priceSats: number, rate: number) => {
+/** Refuses a missing or non-positive sats price. */
+export const assertSatsPrice = (priceSats: number) => {
   if (!Number.isSafeInteger(priceSats) || priceSats <= 0) fail('no price in sats');
-  if (!(rate > 0)) fail('no BSV/USD rate');
-  const usd = (priceSats * rate) / 1e8;
-  if (usd > SWAP_CAPS.maxUsd) fail(`price ${priceSats} sats ($${usd.toFixed(2)}) is over the $${SWAP_CAPS.maxUsd} cap`);
 };
 
 export const assertNotExpired = (t: SwapTerms, now: number) => {
@@ -160,13 +157,11 @@ export async function verifyPayee(offer: SwapOffer, expected: SwapTerms, payScri
   if (!valid) fail('the price does not go to the seller wallet the contract names');
 }
 
-/** Refuses prices over the cap, by the contract and by the sats at the given rate. */
-export const assertWithinCaps = (priceUsd: number, priceSats: number, rate: number) => {
-  if (!(priceUsd > 0) || priceUsd > SWAP_CAPS.maxUsd) fail(`price $${priceUsd} is over the $${SWAP_CAPS.maxUsd} cap`);
+/** Refuses a missing USD price, a missing sats price or a missing rate for USD terms. */
+export const assertUsdPrice = (priceUsd: number, priceSats: number, rate: number) => {
+  if (!(priceUsd > 0) || !Number.isFinite(priceUsd)) fail('no price in dollars');
   if (!Number.isSafeInteger(priceSats) || priceSats <= 0) fail('no price in sats');
   if (!(rate > 0)) fail('no BSV/USD rate');
-  const usd = (priceSats * rate) / 1e8;
-  if (usd > SWAP_CAPS.maxUsd) fail(`price ${priceSats} sats ($${usd.toFixed(2)}) is over the $${SWAP_CAPS.maxUsd} cap`);
 };
 
 export const usdToSats = (usd: number, rate: number) => Math.ceil((usd / rate) * 1e8);
@@ -288,12 +283,12 @@ export function verifyOffer(
   if (t.expiresAt !== expected.expiresAt) fail('the offer expiry differs from the contract');
   assertNotExpired(expected, now);
   if (expected.priceSats !== undefined) {
-    // Sats terms: the price is exactly the contract's, no rate involved (the rate only enforces the $ cap).
+    // Sats terms: the price is exactly the contract's, no rate involved.
     if (offer.priceSats !== expected.priceSats) fail('the seller output is not the agreed price');
-    assertSatsWithinCap(expected.priceSats, buyerRate);
+    assertSatsPrice(expected.priceSats);
   } else {
     const usd = expected.priceUsd!;
-    assertWithinCaps(usd, offer.priceSats, buyerRate);
+    assertUsdPrice(usd, offer.priceSats, buyerRate);
     // The seller's sats must be about the contract's dollars at the buyer's rate too (10% slack for price moves).
     const buyerUsd = (offer.priceSats * buyerRate) / 1e8;
     if (buyerUsd > usd * 1.1) fail(`the price is $${buyerUsd.toFixed(2)} at today's rate, not $${usd}`);

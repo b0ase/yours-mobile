@@ -45,7 +45,7 @@ describe('swap site calls', () => {
     const r = await runSiteSwap(SWAP_ACCEPT_ACTION, 'https://www.bchatx.com', { terms }, never);
     expect(r).toMatchObject({ success: false, code: 'BAD_REQUEST' });
   });
-  test('a price over the cap is refused before any sheet', async () => {
+  test('no value cap: a $50 offer passes the price checks', async () => {
     let asked = false;
     const r = await runSiteSwap(
       SWAP_OFFER_ACTION,
@@ -60,9 +60,11 @@ describe('swap site calls', () => {
     );
     expect(r.success).toBe(false);
     expect(asked).toBe(false);
-    expect((r as { error: string }).error).toMatch(/over the \$10 cap/);
+    // Past every price check: the next step (the token indexer, absent in this stub) is what stops it.
+    expect((r as { error: string }).error).toMatch(/token indexer/);
+    expect((r as { error: string }).error).not.toMatch(/cap/);
   });
-  test('priceSats terms still apply the USD cap with an on-demand rate', async () => {
+  test('no value cap on sats terms: 1 BSV passes the price checks', async () => {
     let asked = false;
     const r = await runSiteSwap(
       SWAP_OFFER_ACTION,
@@ -85,7 +87,9 @@ describe('swap site calls', () => {
     );
     expect(r.success).toBe(false);
     expect(asked).toBe(false);
-    expect((r as { error: string }).error).toMatch(/cap/);
+    // Past every price check: the next step (the token indexer, absent in this stub) is what stops it.
+    expect((r as { error: string }).error).toMatch(/token indexer/);
+    expect((r as { error: string }).error).not.toMatch(/cap/);
   });
   test('no rate from any source: clear NO_RATE error, no sheet', async () => {
     let asked = false;
