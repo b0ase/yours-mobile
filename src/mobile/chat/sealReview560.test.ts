@@ -1062,7 +1062,8 @@ describe('Round 3 M1 / L1: a seal action that could be this one is never "none b
       1e12,
       'F',
     );
-    expect(r).toEqual({ found: true, txid: 'cd'.repeat(32) });
+    // Still found (the signed one); the unsigned one makes the scan unclean, so no double-spend release from it.
+    expect(r).toEqual({ found: true, txid: 'cd'.repeat(32), all: ['cd'.repeat(32)], clean: false });
   });
   test('PROBE A3: recovery never releases (or cancels) a record whose action exists unsigned', async () => {
     const store = localStore(fakeStorage());
