@@ -3494,7 +3494,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   const openGatedRoom = async (act: GatedRoomAction, still: () => boolean = () => true) => {
     await withTimeout(prove(act.key), PROVE_WAIT_MS, 'Proving holdings').catch(() => undefined);
     const look = parseLookup(
-      await withTimeout(client.tokenRoom(act.key), PROVE_WAIT_MS, 'Token room').catch(() => null),
+      await withTimeout(client.tokenRoom(act.key), PROVE_WAIT_MS, 'Room lookup').catch(() => null),
     );
     if (!still()) return;
     const { room, gate } = gatedRoomTarget(act, look?.gate);
