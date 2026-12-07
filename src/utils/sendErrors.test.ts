@@ -14,6 +14,8 @@ import {
   SPENT_ELSEWHERE_SHORT_MESSAGE,
   SPENT_ELSEWHERE_STUCK_MESSAGE,
 } from './sendErrors';
+import { LocalStoreNeededError, LOCAL_STORE_NEEDED_MESSAGE, movingMessage } from '../services/localFirst';
+import { SNAPSHOT_SEND_WAIT } from '../services/spendableFirst';
 
 const TXID = 'a'.repeat(64);
 
@@ -34,6 +36,29 @@ describe('classifySendError', () => {
     }
     // As a site or the Store sheet carries it (plain text).
     expect(classifySendError(DEVICE_NOT_ACTIVE_MESSAGE).moneyMoved).toBe('no');
+  });
+  test("7 Dec 2026: the wallet's own 'still loading' refusal (before anything is built) is 'nothing was sent'", () => {
+    const now = 10 * 60_000;
+    const texts = [
+      LOCAL_STORE_NEEDED_MESSAGE,
+      movingMessage({ done: 3, total: 10, startedAt: 0 }, now),
+      SNAPSHOT_SEND_WAIT,
+      // Older backgrounds' wordings (5.2.61 on the owner's iPhone; 20 Nov), still on phones that haven't updated.
+      "This account is still moving to this device, so it can't make payments yet. Keep the app open until it shows Up to date, then try again. Nothing was sent.",
+      'Moving your wallet to this device: 3 of 10. You can send in about 2 minutes. Nothing was sent.',
+    ];
+    for (const t of texts)
+      for (const e of [new Error(t), new LocalStoreNeededError(t), t]) {
+        const r = classifySendError(e, 'send');
+        expect([t, r.kind, r.moneyMoved]).toEqual([t, 'wallet-loading', 'no']);
+        expect(r.message).toBe(t); // the wallet's own words: they say how long to wait
+      }
+    // The code alone (the admin transport puts it in `detail`), with a message that lost its words.
+    const coded = Object.assign(new Error('Refused.'), { detail: 'WERR_LOCAL_STORE_NEEDED\n    at paymentHold' });
+    expect(classifySendError(coded, 'send')).toMatchObject({ kind: 'wallet-loading', moneyMoved: 'no' });
+    expect(classifySendError(coded, 'send').message).toMatch(/still loading\. Nothing was sent/);
+    // "still loading" with no "Nothing was sent" (some other text) is not enough on its own.
+    expect(classifySendError('Your wallet is still loading the history', 'send').kind).toBe('unknown');
   });
   test('the toolbox\'s bare WERR_NOT_ACTIVE (its step unknown here) stays honest: "can\'t confirm" while sending', () => {
     const raw =

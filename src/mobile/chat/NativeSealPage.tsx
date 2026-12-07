@@ -542,11 +542,15 @@ const NativeSealScreen = () => {
     }
   };
 
-  /** "Report to b" (b_feedback, or the outbox when it can't go now): why a seal's payment failed, scrubbed. */
+  /**
+   * "Report to b" (b_feedback, or the outbox when it can't go now): why a seal's payment failed, scrubbed. And the same
+   * facts to bit-sign's seal-error log against the seal's nonce (bit_sign_seal_sessions.client_errors), best effort.
+   */
   const reportFailure = (f: SealFailure, settled?: SealSettled) =>
     reportSealFailure(f, {
       settled,
       send: (text) => sendOrQueueReport(apiContext, currentAccountId(chromeStorageService), text),
+      log: (body) => api('error', body),
     });
 
   /** The pad's Sign & seal: its path → the same strict 1000 × 250 SVG the bitsign bridge sends (pair/bitsign.ts). */

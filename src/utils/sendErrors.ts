@@ -84,6 +84,18 @@ export const DEVICE_NOT_ACTIVE_MESSAGE =
   "This device's wallet was catching up with your other devices, so this payment didn't start. Nothing was sent. Try again in a moment.";
 /** DEVICE_NOT_ACTIVE_MESSAGE, however it is carried (a site's text, a retry's notice). */
 export const DEVICE_NOT_ACTIVE_PATTERN = /wallet was catching up with your other devices/i;
+/**
+ * The background's own refusal while this device's wallet is still loading (services/localFirst.ts paymentHold /
+ * LocalStoreNeededError, code WERR_LOCAL_STORE_NEEDED; spendableFirstWiring.ts holdSendsForSnapshot): thrown before
+ * anything is built, so nothing was sent. Every wording it has had since 4 Nov 2026 ("Your wallet is still loading…",
+ * "Loading your wallet…", "Moving your wallet to this device…", "This account is still moving to this device…"), each
+ * with its "Nothing was sent", so an older background's text is still read right (owner's iPhone, 7 Dec 2026: a seal
+ * refused this way showed "This seal may have been paid").
+ */
+export const WALLET_LOADING_PATTERN =
+  /Your wallet is still loading|Loading your wallet\b|Moving your wallet to this device|still moving to this device/i;
+/** LocalStoreNeededError's code (and name), however the transport carries it: on the error, or in its detail. */
+export const WALLET_LOADING_CODE_PATTERN = /\bWERR_LOCAL_STORE_NEEDED\b/;
 /** For a site's answer: the txid of another payment of this wallet is never shared (17b L1, privacy). */
 export const withoutOwnTxids = (text: string): string => text.replace(/ \(tx [0-9a-f]{8,64}…?\)/gi, '');
 
@@ -104,6 +116,7 @@ export type SendErrorKind =
   | 'storage-remote-failing'
   | 'payment-refused'
   | 'device-not-active'
+  | 'wallet-loading'
   | 'unknown';
 
 export interface SendErrorInfo {
@@ -204,6 +217,17 @@ export function classifySendError(e: unknown, phase: 'before-sign' | 'send' = 's
 
   // The background refused it before the toolbox built anything (services/deviceActive.ts): provably not sent.
   if (DEVICE_NOT_ACTIVE_PATTERN.test(raw)) return make('device-not-active', DEVICE_NOT_ACTIVE_MESSAGE, 'no');
+  // Refused while this device's wallet was still loading (WALLET_LOADING_PATTERN): before anything was built. The
+  // wallet's own sentence when it carries one (it says how long to wait), else the plain one.
+  if (
+    (WALLET_LOADING_PATTERN.test(raw) && /nothing was sent/i.test(raw)) ||
+    WALLET_LOADING_CODE_PATTERN.test(`${raw}\n${more}`)
+  )
+    return make(
+      'wallet-loading',
+      /nothing was sent/i.test(raw) ? raw : 'Your wallet is still loading. Nothing was sent. Try again in a minute.',
+      'no',
+    );
 
   // The background's own sentences after a refusal or the coin check (services/spentRetry.ts, coinPreflight.ts).
   // Before the insufficient-funds and broadcast rules: they are specific.

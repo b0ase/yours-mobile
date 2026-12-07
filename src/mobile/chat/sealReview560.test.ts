@@ -50,6 +50,7 @@ import { createRetryHold, RETRY_HOLD_MS } from './sealRetryHold';
 import { openingNotice, retryAllowed, retryDrawingFits } from './sealScreen';
 import { reportSealFailure, resetSealReports, scrubSealText } from './sealReport';
 import { DEVICE_NOT_ACTIVE_MESSAGE } from '../../utils/sendErrors';
+import { LOCAL_STORE_NEEDED_MESSAGE } from '../../services/localFirst';
 import { consoleGate } from '../../testing/captureConsole';
 
 /**
@@ -359,11 +360,12 @@ describe('M2 / P6: a pay-only retry only after a refusal before anything was bui
     expect(store.list()[0].notFound).toBeUndefined(); // a young record: not evidence yet (N4)
   });
 
-  test('which refusals keep the session: locked, not delivered, device not active, USB key, not enough funds', async () => {
+  test('which refusals keep the session: locked, not delivered, device not active, still loading, USB key, not enough funds', async () => {
     const keep = [
       new Error('wallet is locked'),
       new Error('Could not establish connection. Receiving end does not exist.'),
       new Error(DEVICE_NOT_ACTIVE_MESSAGE),
+      new Error(LOCAL_STORE_NEEDED_MESSAGE),
       Object.assign(new Error('Insert your USB key to continue'), { name: 'UsbKeyAbsentError' }),
       new Error(POOR),
     ];
@@ -760,6 +762,7 @@ describe('L5: "Nothing was paid" said once, and only when proven', () => {
       DEVICE_NOT_ACTIVE_MESSAGE,
       'Insufficient funds: need 75, have 3. Nothing was sent.',
       POOR,
+      LOCAL_STORE_NEEDED_MESSAGE,
     ]) {
       const t = notPaidText(new Error(raw));
       expect([raw, (t.match(/nothing was (paid|sent)/gi) ?? []).length]).toEqual([raw, 1]);

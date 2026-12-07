@@ -6,7 +6,10 @@
  * the createAction error's class (utils/sendErrors classifySendError: kind and moneyMoved), its name and message, cut
  * and scrubbed, the seal step, the app version and platform (errors/errorReport errorContext). It goes through the
  * existing "Report to b" path (agent/reportSend sendOrQueueReport: bit-sign's b_feedback, or the outbox when it can't
- * go now) and is logged with a stable prefix, SEAL_FAILURE_PREFIX, so it can be found in device logs.
+ * go now) and is logged with a stable prefix, SEAL_FAILURE_PREFIX, so it can be found in device logs. The same facts
+ * also go to bit-sign's raw seal-error log against the seal's nonce (POST /api/bitsign/nds/seal/error →
+ * bit_sign_seal_sessions.client_errors; sealErrorBody), so a held seal's error can be read next to its session
+ * (7 Dec 2026: only the web client posted there, and the phone's failures never reached it).
  *
  * ⚠ NEVER IN A REPORT: keys, seeds, the BEEF, the attestation, txids or any long hex / base64 run. The text is scrubbed
  * here (hex runs of 16+ and base64-ish runs of 40+ removed, then redactSecrets) before it is cut, so a cut never leaves
@@ -79,6 +82,49 @@ export const sealFailureFacts = (f: SealFailure) => {
   };
 };
 
+/** bit-sign POST /api/bitsign/nds/seal/error's body (its lib/seal-error-log-rules.ts parseSealErrorBody). */
+export type SealErrorBody = {
+  nonce: string;
+  step: string;
+  message: string;
+  name?: string;
+  code?: string;
+  kind: string;
+  /** Did money leave the wallet? false only when the wallet proved it didn't; null when not known. */
+  moneyMoved: boolean | null;
+  outcome: string;
+  client: { platform?: string; version?: string; edition?: string };
+};
+
+/**
+ * One failure as bit-sign's seal-error log takes it, all scrubbed; null without a nonce (the log is kept per session).
+ * `settled` (the on-screen check's result) is added to the outcome: "pending_recovery/not_paid".
+ */
+export const sealErrorBody = (
+  f: SealFailure,
+  ctx: ErrorContext = errorContext(),
+  settled?: SealSettled,
+): SealErrorBody | null => {
+  if (!f.nonce) return null;
+  const x = sealFailureFacts(f);
+  const short = (v: string | undefined) => (v ? redactSecrets(String(v)).slice(0, 40) : undefined);
+  const client: SealErrorBody['client'] = {};
+  if (short(ctx.channel)) client.platform = short(ctx.channel);
+  if (short(ctx.version)) client.version = short(ctx.version);
+  if (short(ctx.edition)) client.edition = short(ctx.edition);
+  return {
+    nonce: f.nonce,
+    step: x.step,
+    message: x.message,
+    ...(x.name ? { name: x.name } : {}),
+    ...(x.code ? { code: x.code } : {}),
+    kind: x.kind,
+    moneyMoved: x.moneyMoved === 'no' ? false : x.moneyMoved === 'yes' ? true : null,
+    outcome: settled ? `${x.outcome}/${settled}` : x.outcome,
+    client,
+  };
+};
+
 /** The report text (one line per fact; b's feedback log keeps it whole). */
 export const sealFailureReportText = (
   f: SealFailure,
@@ -107,12 +153,15 @@ export const sealFailureReportText = (
 
 /**
  * Log and report one seal failure. Never throws and never waits: the seal's screen goes on whatever the report does.
- * `send` is the existing report path (the page passes sendOrQueueReport); `warn` is console.warn.
+ * `send` is the existing report path (the page passes sendOrQueueReport); `log` posts sealErrorBody to bit-sign's
+ * seal-error log (the page passes its /seal/ api), best effort, only when the failure has a nonce; `warn` is
+ * console.warn.
  */
 export function reportSealFailure(
   f: SealFailure,
   deps: {
     send: (text: string) => unknown;
+    log?: (body: SealErrorBody) => unknown;
     ctx?: ErrorContext;
     warn?: (...a: unknown[]) => void;
     settled?: SealSettled;
@@ -130,9 +179,16 @@ export function reportSealFailure(
       SEAL_FAILURE_PREFIX,
       `${x.outcome}${deps.settled ? `/${deps.settled}` : ''} step=${x.step} kind=${x.kind} moneyMoved=${x.moneyMoved}: ${x.message}`,
     );
+    const ctx = deps.ctx ?? errorContext();
     void Promise.resolve()
-      .then(() => deps.send(sealFailureReportText(f, deps.ctx ?? errorContext(), deps.settled)))
+      .then(() => deps.send(sealFailureReportText(f, ctx, deps.settled)))
       .catch(() => undefined);
+    const log = deps.log;
+    const body = log ? sealErrorBody(f, ctx, deps.settled) : null;
+    if (log && body)
+      void Promise.resolve()
+        .then(() => log(body))
+        .catch(() => undefined);
   } catch {
     /* a report never changes the seal */
   }
