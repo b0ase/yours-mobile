@@ -3,7 +3,8 @@ import { APP_NAME } from '../storeBuild';
 
 /**
  * The Ask b conversation shared by the floating bar (AskBar on every Desktop page) and the full /m/ask-b page,
- * so "Open full chat" carries it over (owner, 12 Oct 2026). Memory only, per account; never stored.
+ * so "Open full chat" carries it over (owner, 12 Oct 2026). Memory only, per account; the device copy that the
+ * Chats menu lists is chatHistory.ts.
  */
 let thread: { account: string; messages: AgentMessage[]; id: string } | null = null;
 
@@ -21,6 +22,11 @@ export const saveThread = (account: string | null | undefined, messages: AgentMe
   const same = thread?.account === account;
   const cleared = same && !!thread?.messages.length && messages.length === 0;
   thread = { account, messages, id: same && !cleared && thread ? thread.id : newId() };
+};
+
+/** Reopens a saved chat (chatHistory.ts) as the conversation: same id, so new turns continue it. */
+export const openThread = (account: string | null | undefined, id: string, messages: AgentMessage[]) => {
+  if (account) thread = { account, messages, id };
 };
 
 /** This conversation's id (memory only, like the thread); names it via chatName.ts. */
