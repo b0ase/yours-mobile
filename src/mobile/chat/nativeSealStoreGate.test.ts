@@ -29,6 +29,15 @@ describe('native seal: not in a store build', () => {
     expect(src('mobile/chat/nativeSeal.ts')).toMatch(/if \(!NATIVE_SEAL_ENABLED\) return null;/);
   });
 
+  test('"Seal it now" loads lazily, only behind NATIVE_SEAL_ENABLED; nothing else imports it or its flow', () => {
+    const card = src('mobile/chat/RoomDocCard.tsx');
+    expect(card).not.toMatch(/^import .*['"]\.\/(SealItNow|sealNowFlow)['"]/m);
+    expect(card).toMatch(/const SealItNow = NATIVE_SEAL_ENABLED \? lazy\(\(\) => import\('\.\/SealItNow'\)\) : null;/);
+    expect(card).toMatch(/\{SealItNow && sealNowShown && \(/);
+    for (const p of ['mobile/chat/useRoomDoc.ts', 'mobile/chat/useRoomDocCards.tsx', 'mobile/chat/roomDocState.ts'])
+      expect(src(p)).not.toMatch(/from '\.\/(SealItNow|sealNowFlow)'/);
+  });
+
   test('the background seal pass and the oneApprovalSeal capability are off in a store build', () => {
     const bg = src('background.ts');
     const at = (needle: string) => {

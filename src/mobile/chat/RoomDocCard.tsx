@@ -1,14 +1,30 @@
-import { useState } from 'react';
+import { Suspense, lazy, useCallback, useState } from 'react';
 import { ExternalLink, FileSignature, FileText, RotateCw } from 'lucide-react';
 import type { BchatClient } from './api';
 import DocSignButton from './DocSignButton';
 import { nativeSealRoute } from './nativeSeal';
 import RoomDocViewer from './RoomDocViewer';
-import { cardAction, docCardState, docParties, docTitle, sealTxUrl, shortTxid, type RoomSeal } from './roomDocState';
+import {
+  cardAction,
+  docCardState,
+  docParties,
+  docTitle,
+  sealTxUrl,
+  shortTxid,
+  type CardState,
+  type RoomSeal,
+} from './roomDocState';
 import { heldSealStateFor } from './sealStore';
 import { useRoomDoc, type RoomDocRef } from './useRoomDoc';
+import { NATIVE_SEAL_ENABLED } from '../storeBuild';
 
 const GOLD = 'var(--bw-accent-hi)';
+
+/**
+ * "Seal it now" (SealItNow.tsx): sealing from this wallet, so bWalletX only, exactly as native sealing is gated
+ * (storeBuild.ts NATIVE_SEAL_ENABLED): a lazy chunk behind the literal store check, absent from a store bundle.
+ */
+const SealItNow = NATIVE_SEAL_ENABLED ? lazy(() => import('./SealItNow')) : null;
 
 /**
  * A signable document in a room, as one card that fits a phone (owner, 6 Dec 2026, BCORPBOARD): the document's own
@@ -19,6 +35,10 @@ const GOLD = 'var(--bw-accent-hi)';
  *
  * Tapping the card or its button opens the document in the wallet (RoomDocViewer.tsx), which always shows it; signing
  * starts from there. A seal of it held on this phone shows "Finishing your seal…" (DocSignButton) instead.
+ *
+ * "Not sealed yet: seal it now" (owner, 7 Dec 2026) looks the document up by hash (SealItNow.tsx): a seal already on
+ * chain shows as Sealed with its tx; the viewer's own record gets a gold "Seal it now" (Open stays on the card itself);
+ * someone else's says "Only $x can seal it.".
  */
 const RoomDocCard = ({
   client,
@@ -38,7 +58,13 @@ const RoomDocCard = ({
 }) => {
   const { info, status, statusError, retry } = useRoomDoc(client, ticker, doc, seal);
   const [open, setOpen] = useState(false);
-  const state = docCardState({ status, statusError, info, me: [me], signedNoTx });
+  const base = docCardState({ status, statusError, info, me: [me], signedNoTx });
+  // "Seal it now": a seal on chain found by the lookup, or just made from this wallet.
+  const [sealedNow, setSealedNow] = useState<{ state: CardState; warning: string | null } | null>(null);
+  const [offering, setOffering] = useState(false);
+  const onSealed = useCallback((s: CardState, warning: string | null) => setSealedNow({ state: s, warning }), []);
+  const state = base.kind === 'unsealed' && sealedNow ? sealedNow.state : base;
+  const sealNowShown = !!SealItNow && base.kind === 'unsealed' && !sealedNow;
   const title = docTitle(info, doc.fileName);
   const parties = docParties(info);
   const txUrl = state.kind === 'sealed' ? sealTxUrl(state.txid) : null;
@@ -102,7 +128,7 @@ const RoomDocCard = ({
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {held ? (
           <DocSignButton ticker={ticker} doc={{ id: doc.id, fileName: doc.fileName, state: 'sign' }} />
-        ) : (
+        ) : sealNowShown && offering ? null : (
           <button
             type="button"
             onClick={() => setOpen(true)}
@@ -132,7 +158,25 @@ const RoomDocCard = ({
             <RotateCw size={14} /> Retry
           </button>
         )}
+        {SealItNow && sealNowShown && (
+          <Suspense fallback={null}>
+            <SealItNow
+              client={client}
+              ticker={ticker}
+              doc={doc}
+              info={info}
+              title={title}
+              onSealed={onSealed}
+              onOffer={setOffering}
+            />
+          </Suspense>
+        )}
       </div>
+      {sealedNow?.warning && state.kind === 'sealed' && (
+        <p role="alert" className="mt-1 break-words text-[11px]" style={{ color: '#fcd34d' }}>
+          {sealedNow.warning}
+        </p>
+      )}
 
       {open && (
         <RoomDocViewer

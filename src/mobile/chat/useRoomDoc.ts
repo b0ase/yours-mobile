@@ -72,11 +72,37 @@ export const loadDocStatus = async (client: BchatClient, id: string): Promise<Se
   return view;
 };
 
+/** The uploads' bytes, by media id: read once for both the card's manifest and "Seal it now" (the few newest kept). */
+const MAX_BYTES_KEPT = 8;
+const bytesCache = new Map<string, Promise<Uint8Array>>();
+
+/** An upload's raw bytes, read at most once while kept (a failed read is forgotten, so Retry reads again). */
+export const loadDocBytes = (client: BchatClient, ticker: string, doc: RoomDocRef): Promise<Uint8Array> | null => {
+  const id = doc.mediaId;
+  if (!id) return null;
+  const hit = bytesCache.get(id);
+  if (hit) {
+    bytesCache.delete(id);
+    bytesCache.set(id, hit);
+    return hit;
+  }
+  const p = limited(() => client.mediaBlob(ticker, id, doc.mime || 'text/html'))
+    .then(async (b) => new Uint8Array(await b.arrayBuffer()))
+    .catch((e: unknown) => {
+      bytesCache.delete(id);
+      throw e;
+    });
+  bytesCache.set(id, p);
+  while (bytesCache.size > MAX_BYTES_KEPT) bytesCache.delete(bytesCache.keys().next().value as string);
+  return p;
+};
+
 export const loadDocInfo = async (client: BchatClient, ticker: string, doc: RoomDocRef): Promise<DocInfo | null> => {
   if (!doc.mediaId) return null;
   if (infos.has(doc.mediaId)) return infos.get(doc.mediaId) ?? null;
-  const blob = await limited(() => client.mediaBlob(ticker, doc.mediaId!, doc.mime || 'text/html'));
-  const info = docInfoFromHtml(await blob.text());
+  const bytes = await loadDocBytes(client, ticker, doc)!;
+  // Blob.text()'s reading: UTF-8, a BOM dropped, bad bytes replaced.
+  const info = docInfoFromHtml(new TextDecoder().decode(bytes));
   infos.set(doc.mediaId, info);
   return info;
 };

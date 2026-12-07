@@ -9,8 +9,8 @@
  *   - Waiting for others "1 of 2 sealed"
  *   - Sealed:            "Sealed · 1 Dec 2026", the tx and "View signed copy"
  *   - Error:             the document is still shown, with a retry
- * and, for a legacy "signed, no tx" document, "Not sealed yet: seal it now". There is no "signed but not sealed" end
- * state.
+ * and, for a legacy "signed, no tx" document, "Not sealed yet: seal it now" (with a "Seal it now" button when the
+ * viewer's own record can be sealed: sealNow.ts). There is no "signed but not sealed" end state.
  *
  * WHERE "SEALED" COMES FROM. Sealing a room document writes a NEW row (the sealed copy) and leaves the room's row
  * untouched; the seal session links the two (bit-sign lib/doc-seal-status.ts). Share Certificate 012 (1ca36fba) and
@@ -345,8 +345,10 @@ export const docCardState = (o: {
 };
 
 /**
- * The card's main button for a state. A legacy unsealed document has no seal button yet (bit-sign has no re-seal for
- * it): its state says "Not sealed yet: seal it now" and the button only opens it.
+ * The card's main button for a state. An unsealed document's stays 'Open': its seal button is a separate one, "Seal it
+ * now" (SealItNow.tsx), shown only after the hash lookup (bit-sign POST /api/bitsign/seal-now, #855) finds the
+ * viewer's own record to seal through bit-sign's re-seal route (signatures/[id]/reinscribe). While it shows, the card
+ * drops this button and tapping the card itself opens the document.
  */
 export const cardAction = (s: CardState): string =>
   s.kind === 'sealed'
