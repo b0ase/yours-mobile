@@ -18,6 +18,11 @@ export const SealPaySheet = (p: {
   busy: boolean;
   onApprove: () => void;
   onCancel: () => void;
+  /**
+   * "Seal it now" (SealItNow.tsx): the document is already signed and only its hash goes on chain, so the sheet
+   * doesn't say it signs blocks.
+   */
+  resealOnly?: boolean;
 }) => {
   const [details, setDetails] = useState(false);
   const { info } = p;
@@ -35,7 +40,7 @@ export const SealPaySheet = (p: {
       <ApprovalCard
         ours
         site="bWalletX"
-        siteSub={`$${info.ticker} room · sign and seal`}
+        siteSub={`$${info.ticker} room · ${p.resealOnly ? 'seal' : 'sign and seal'}`}
         onClose={p.onCancel}
         closeLabel="Cancel"
         closeDisabled={p.busy}
@@ -59,11 +64,18 @@ export const SealPaySheet = (p: {
         }}
         secondary={{ label: 'Cancel', onClick: p.onCancel, disabled: p.busy }}
         details={
-          <span>
-            Signs {info.blocks === 1 ? 'your signature block' : `${info.blocks} signature blocks`} with your wallet key
-            and puts the document&apos;s hashes on chain in one transaction (the document itself stays private). You pay
-            only the network fee, from ${info.handle}&apos;s wallet. Every seal asks here first.
-          </span>
+          p.resealOnly ? (
+            <span>
+              Puts this signed document&apos;s hash on chain in one transaction (the document itself stays private). The
+              network fee comes from ${info.handle}&apos;s wallet. Every seal asks here first.
+            </span>
+          ) : (
+            <span>
+              Signs {info.blocks === 1 ? 'your signature block' : `${info.blocks} signature blocks`} with your wallet
+              key and puts the document&apos;s hashes on chain in one transaction (the document itself stays private).
+              You pay only the network fee, from ${info.handle}&apos;s wallet. Every seal asks here first.
+            </span>
+          )
         }
         detailsOpen={details}
         onToggleDetails={() => setDetails(!details)}

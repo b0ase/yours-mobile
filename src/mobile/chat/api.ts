@@ -696,6 +696,30 @@ export class BchatClient {
   }
 
   /**
+   * "Seal it now" lookup (bit-sign POST /api/bitsign/seal-now, #855): is this document already sealed on chain, can
+   * this viewer seal their own record now, or who can. Read only. The raw body; chat/sealNow.parseSealNowPlan reads it.
+   */
+  sealNowLookup(q: { hashes: string[]; declared: string[]; sha: string | null; signers: string[] }): Promise<unknown> {
+    return this.call('POST', '/api/bitsign/seal-now', q);
+  }
+
+  /** bit-sign GET /api/bitsign/signatures/[id]/reinscribe: may this record be sealed, and the payload to seal. */
+  reinscribePlan(sigId: string): Promise<unknown> {
+    return this.call('GET', `/api/bitsign/signatures/${encodeURIComponent(sigId)}/reinscribe`);
+  }
+
+  /**
+   * bit-sign POST /api/bitsign/signatures/[id]/reinscribe {txid, beefHex}: record a seal this wallet already sent (the
+   * server checks the transaction carries the document's hash). ⚠ Always with a txid: without one that route pays
+   * through HandCash, which this wallet never uses.
+   */
+  reinscribeRecord(sigId: string, body: { txid: string; beefHex?: string }): Promise<unknown> {
+    if (!/^[0-9a-f]{64}$/i.test(body.txid || ''))
+      return Promise.reject(new ChatApiError('No transaction to record', 0));
+    return this.call('POST', `/api/bitsign/signatures/${encodeURIComponent(sigId)}/reinscribe`, body);
+  }
+
+  /**
    * A signable document's own text (bit-sign GET /api/bitsign/signatures/[id]/preview: its owner, a grant holder or a
    * member of the room it belongs to). Plain documents only: an encrypted one (the server answers JSON) is refused
    * with ENCRYPTED_DOC_ERROR, since only the vault holds its key.

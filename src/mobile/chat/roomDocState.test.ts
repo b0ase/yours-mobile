@@ -127,9 +127,10 @@ describe('docCardState: one state per card', () => {
     expect(docCardState({ status: null, info: null, me: [] }).kind).toBe('loading');
   });
 
-  test('legacy signed, no tx → "Not sealed yet: seal it now", and no seal button', () => {
+  test('legacy signed, no tx → "Not sealed yet: seal it now"; the main button opens it (Seal it now is its own)', () => {
     const fromEvent = docCardState({ status: status(), info: certInfo, me: ['boase'], signedNoTx: true });
     expect(fromEvent).toEqual({ kind: 'unsealed', label: NOT_SEALED_YET_LABEL });
+    // "Seal it now" comes from the hash lookup (sealNow.ts sealNowView), never from the card state alone.
     expect(cardAction(fromEvent)).toBe('Open');
     const fromRecord = docCardState({ status: status({ unsealed: true }), info: certInfo, me: ['boase'] });
     expect(fromRecord.kind).toBe('unsealed');
