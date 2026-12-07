@@ -1,14 +1,9 @@
 import { useEffect, type RefObject } from 'react';
-import { LayoutGrid } from 'lucide-react';
 
-/** Owner, 9 Nov 2026: the Apps button is a full-width gold bar at the top of the b screen, under its header. */
-export const AppsBar = ({ onGo }: { onGo: () => void }) => (
-  <button type="button" className="bw-apps-bar" onClick={onGo}>
-    <LayoutGrid size={15} aria-hidden />
-    Apps
-  </button>
-);
-
+/**
+ * Owner, 9 Nov 2026: the Apps button was a full-width gold bar at the top of the b screen; since 7 Dec 2026 that bar
+ * is Chats (agent/ChatsSheet.tsx) and the apps are one swipe up.
+ */
 const SWIPE_PX = 72;
 
 /**
@@ -16,7 +11,6 @@ const SWIPE_PX = 72;
  * message box, so reading older replies and typing are untouched: the same rule as pull-down-to-b, which only starts
  * from the top of the apps page. PhoneShell's own gesture doesn't run here (this isn't an app screen).
  */
-// eslint-disable-next-line react-refresh/only-export-components -- the hook lives beside the bar it opens
 export const useSwipeUpToApps = (on: boolean, go: () => void, root: RefObject<HTMLElement>) => {
   useEffect(() => {
     const el = root.current;

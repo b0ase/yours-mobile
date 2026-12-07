@@ -52,7 +52,9 @@ import { consentTarget, grantConsent, hasConsent } from './consent';
 import { ConsentSheet } from './ConsentSheet';
 import { ObsidianHero } from './ObsidianHero';
 import { AskBar } from './AskBar';
-import { loadThread, saveThread, screenContext, threadId } from './thread';
+import { loadThread, openThread, saveThread, screenContext, threadId } from './thread';
+import { deleteChat, listChats, saveChat, type SavedChat } from './chatHistory';
+import { ChatsBar, ChatsSheet } from './ChatsSheet';
 import { chatName } from './chatName';
 import { INLINE_ACTIONS_PROMPT, parseInlineActions, regionActions, type InlineAction } from './inlineActions';
 import { useBWeb } from '../bweb/useBWeb';
@@ -207,7 +209,10 @@ export const AgentConversation = ({
   variant = 'page',
   screen,
   starters,
+  chatsBar = false,
 }: {
+  /** Page only: the gold Chats bar at the top, opening Previous chats (owner, 7 Dec 2026; it was the Apps bar). */
+  chatsBar?: boolean;
   /** Context greeting + starters for the hero; default: Ask b's own lines. */
   starters?: { label: string; prompt: string }[];
   compact?: boolean;
@@ -233,7 +238,11 @@ export const AgentConversation = ({
   const [keyScreen, setKeyScreen] = useState(false);
   // Shared with the floating bar / full page (thread.ts), so "Open full chat" carries the conversation over.
   const [messages, setMessages] = useState<AgentMessage[]>(() => loadThread(accountId));
-  useEffect(() => saveThread(accountId, messages), [accountId, messages]);
+  // …and kept on this device as a previous chat (chatHistory.ts), listed by the Chats bar.
+  useEffect(() => {
+    saveThread(accountId, messages);
+    if (messages.length) saveChat(accountId, threadId(accountId), messages);
+  }, [accountId, messages]);
   // A memorable name for this chat (chatName.ts, as on bchatx.com), shown in the page and told to b.
   const chatId = messages.length ? threadId(accountId) : null;
   const name = chatId ? chatName(chatId, null) : null;
@@ -669,6 +678,24 @@ export const AgentConversation = ({
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, busy]);
 
+  // Previous chats (ChatsSheet.tsx): null = closed, else the list read when it opened.
+  const [chatList, setChatList] = useState<SavedChat[] | null>(null);
+  const pickChat = (c: SavedChat) => {
+    setChatList(null);
+    if (c.id === chatId) return;
+    // Same id as before, so the next message continues that chat (b gets its last turns, agent.ts transcript).
+    openThread(accountId, c.id, c.messages);
+    setMessages(c.messages);
+    setError(null);
+    setNotice(null);
+  };
+  const removeChat = (id: string) => {
+    deleteChat(accountId, id);
+    // Deleting the open chat starts a new one, so it isn't saved straight back.
+    if (id === chatId) setMessages([]);
+    setChatList(listChats(accountId));
+  };
+
   const sheets = (
     <>
       {consentAsk && (
@@ -767,7 +794,7 @@ export const AgentConversation = ({
   }
 
   const empty = messages.length === 0 && !busy;
-  return (
+  const page = (
     <div className="bw-askchat relative w-full flex-1 min-h-0 flex flex-col">
       {/* Empty chat: the pool fills the whole section, edge to edge, and the composer floats over it (owner, 12 Oct 2026). */}
       {empty && (
@@ -972,5 +999,26 @@ export const AgentConversation = ({
       )}
       {sheets}
     </div>
+  );
+  if (!chatsBar) return page;
+  return (
+    <>
+      {/* In the page's column, where the Apps bar was: the hero below starts under it, as before. */}
+      <ChatsBar onOpen={() => setChatList(listChats(accountId))} disabled={busy || !!unanswered} />
+      {chatList && (
+        <ChatsSheet
+          chats={chatList}
+          currentId={chatId}
+          onPick={pickChat}
+          onNew={() => {
+            setChatList(null);
+            if (messages.length) setMessages([]);
+          }}
+          onDelete={removeChat}
+          onClose={() => setChatList(null)}
+        />
+      )}
+      {page}
+    </>
   );
 };

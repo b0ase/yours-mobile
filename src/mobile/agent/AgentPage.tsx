@@ -6,7 +6,7 @@ import bGlyph from '../brand/bwallet-glyph.svg';
 import { TopNav } from '../../components/TopNav';
 import { AgentConversation } from './AgentConversation';
 import { useKeyboardInset } from '../ui/keyboardInset';
-import { AppsBar, useSwipeUpToApps } from '../look/AppsButton';
+import { useSwipeUpToApps } from '../look/AppsButton';
 import { usePhoneLayout } from '../phone/flag';
 import { appScreenRoute } from '../phone/screens';
 
@@ -25,7 +25,8 @@ const AgentPage = () => {
   useBackClose(!opening, close);
   // iOS doesn't resize the page for the keyboard: lift the composer above it (ui/keyboardInset.ts).
   const keyboard = useKeyboardInset();
-  // Phone layout: the b opens this page; the apps are the gold bar under the header, or one swipe up.
+  // Phone layout: the b opens this page; the apps are one swipe up. The gold bar under the header was Apps; it is
+  // Chats now, the previous chats with b (owner, 7 Dec 2026).
   const phone = usePhoneLayout();
   const appsReach = phone && !keyboard;
   const toApps = useCallback(() => navigate(appScreenRoute(0)), [navigate]);
@@ -58,8 +59,7 @@ const AgentPage = () => {
           <h1 className="text-lg font-bold text-white shrink-0">Ask b</h1>
         </div>
       )}
-      {appsReach && <AppsBar onGo={toApps} />}
-      <AgentConversation />
+      <AgentConversation chatsBar={appsReach} />
     </div>
   );
 };
