@@ -6,11 +6,14 @@ import { openDappBrowser } from '../dappBrowser';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { reportVaultSign } from '../chat/useRoomSign';
 import { isVaultSignUrl } from '../chat/vaultSign';
+import { TopNav } from '../../components/TopNav';
 
 /**
  * /bapp/<slug>?to=<path> (public, publicUrl.ts): opens our bApp at that path inside the wallet frame. Reached
  * after unlock or onboarding too (UrlSync keeps the start URL). A real page: if the frame can't open, it offers
  * the site in a tab instead.
+ * It draws the wallet's TopNav like every tab page: the frame (BappFrameHost) starts below it, so without one a
+ * link from the Camera opened under an empty black band (owner, 7 Dec 2026).
  */
 const BappLinkPage = () => {
   const { slug } = useParams();
@@ -33,28 +36,31 @@ const BappLinkPage = () => {
   }, [link?.url]);
 
   return (
-    <div className="flex flex-col items-center justify-center gap-4 px-6 py-16 text-center text-[#F2F2F0]">
-      {link ? (
-        <>
-          <p className="text-lg font-bold">Opening {link.name}…</p>
-          {error && <p className="text-sm text-[#98A2B3]">{error}</p>}
-          <button
-            type="button"
-            onClick={() => void openDappBrowser(link.url)}
-            className="rounded-xl px-5 py-3 text-sm font-bold"
-            style={{ background: '#F5B800', color: '#000' }}
-          >
-            Open {link.name} in a new tab
-          </button>
-        </>
-      ) : (
-        <>
-          <p className="text-lg font-bold">App not found</p>
-          <Link to="/m/apps" className="text-sm underline text-[#98A2B3]">
-            See all apps
-          </Link>
-        </>
-      )}
+    <div className="relative w-full h-full" style={{ paddingTop: '3.5rem' }}>
+      <TopNav />
+      <div className="flex flex-col items-center justify-center gap-4 px-6 py-16 text-center text-[#F2F2F0]">
+        {link ? (
+          <>
+            <p className="text-lg font-bold">Opening {link.name}…</p>
+            {error && <p className="text-sm text-[#98A2B3]">{error}</p>}
+            <button
+              type="button"
+              onClick={() => void openDappBrowser(link.url)}
+              className="rounded-xl px-5 py-3 text-sm font-bold"
+              style={{ background: '#F5B800', color: '#000' }}
+            >
+              Open {link.name} in a new tab
+            </button>
+          </>
+        ) : (
+          <>
+            <p className="text-lg font-bold">App not found</p>
+            <Link to="/m/apps" className="text-sm underline text-[#98A2B3]">
+              See all apps
+            </Link>
+          </>
+        )}
+      </div>
     </div>
   );
 };
