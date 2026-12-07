@@ -8,6 +8,7 @@
  */
 import { containsPhrase } from '../errors/phraseGuard';
 import { APP_NAME } from '../storeBuild';
+import type { AskCard } from './askCards';
 
 /**
  * Owner, 25 Oct 2026: "For now, it shouldn't cost users anything to talk to b. If they want to send bug reports
@@ -25,7 +26,8 @@ export const ASK_B_MORE_URL = 'https://bwalletx.com/talk-to-b';
 export const ASK_B_DISCLOSURE = `I'm b, the ${APP_NAME} team. We read these chats to fix bugs and improve b. Don't share your recovery phrase or passwords.`;
 
 export type AgentRole = 'user' | 'assistant';
-export type AgentMessage = { role: AgentRole; text: string };
+/** `cards`: b's action cards under a reply (askCards.ts). Shown and kept with the chat, never sent back to b. */
+export type AgentMessage = { role: AgentRole; text: string; cards?: AskCard[] };
 
 /** Most recent turns sent each time (stateless backends; keeps requests and prices bounded). */
 export const MAX_TURNS = 8;

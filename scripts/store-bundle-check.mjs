@@ -195,6 +195,11 @@ export const BANNED = [
   'Pay pickups from',
   'bwx.drops.',
   'bwx-drops-check',
+  // Ask b action cards (7 Dec 2026, FUNGIBLE_MINT_ENABLED / PRIVATE_OFFERS_ENABLED): agent/ActionCards.tsx is a lazy
+  // chunk behind the literal flag; no token mint or private offer card ever ships in a store edition.
+  'Mint on auto',
+  'Make the offer to',
+  'Unlocks after the mint',
 ];
 
 const TEXT = /\.(js|mjs|css|html|json|webmanifest|txt|svg)$/;

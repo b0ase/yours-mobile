@@ -12,6 +12,7 @@
  * never paid twice. Pure helpers here (tested in paid.test.ts) plus the PaidBackend interface.
  */
 import type { AgentMessage } from './agent';
+import { parseCards, type AskCard } from './askCards';
 import { fmtUsd, money } from '../money/money';
 import { enabledAddOns, loadBWeb } from '../bweb/bweb';
 
@@ -29,13 +30,16 @@ export type PriceInfo = {
 
 export type Quote = { quoteId: string; sats: number; payTo: string; expiresAt: number };
 
+/** One answer from bit-sign: the text, and any action cards beside it (askCards.ts; none from an older server). */
+export type TurnReply = { text: string; cards: AskCard[] };
+
 export interface PaidBackend {
   price(): Promise<PriceInfo>;
   quote(messages: AgentMessage[]): Promise<Quote>;
   /** `beef` = the signed payment (hex BEEF / raw tx) so the server can verify + broadcast it without waiting on indexers. */
-  turn(quote: Quote, txid: string, messages: AgentMessage[], system: string, beef?: string): Promise<string>;
+  turn(quote: Quote, txid: string, messages: AgentMessage[], system: string, beef?: string): Promise<TurnReply>;
   /** Free Ask b (agent.ts ASK_B_FREE): answered with no quote and no payment, under bit-sign's daily cap. */
-  free(messages: AgentMessage[], system: string): Promise<string>;
+  free(messages: AgentMessage[], system: string): Promise<TurnReply>;
 }
 
 const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
@@ -79,6 +83,9 @@ export const parseTurn = (data: unknown): string => {
   const t = obj(data).text;
   return typeof t === 'string' && t.trim() ? t.trim() : 'No reply.';
 };
+
+/** The text and the action cards of a turn (bit-sign PR #870 `cards`); unknown or malformed cards are dropped. */
+export const parseTurnReply = (data: unknown): TurnReply => ({ text: parseTurn(data), cards: parseCards(data) });
 
 /** USD first: the server's `usd` when given, else sats at the rate ("$0.0005"); "1,234 sats" when neither is known. */
 export const formatPrice = (sats: number, bsvUsd: number, usd: number | null = null): string =>
@@ -260,7 +267,7 @@ export const bitsignPaidBackend = (
       }),
     ),
   turn: async (quote, txid, messages, system, beef) =>
-    parseTurn(await call('POST', '/api/bitsign/agent/turn', turnBody(quote, txid, messages, system, beef))),
+    parseTurnReply(await call('POST', '/api/bitsign/agent/turn', turnBody(quote, txid, messages, system, beef))),
   free: async (messages, system) =>
-    parseTurn(await call('POST', '/api/bitsign/agent/free', freeBody(messages, system))),
+    parseTurnReply(await call('POST', '/api/bitsign/agent/free', freeBody(messages, system))),
 });
