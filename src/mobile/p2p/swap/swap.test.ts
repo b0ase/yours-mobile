@@ -13,7 +13,6 @@ import {
 } from '@bsv/sdk';
 import {
   PAYEE_PROTOCOL,
-  SWAP_CAPS,
   SWAP_SIGHASH,
   SwapError,
   buildSellerPartial,
@@ -188,12 +187,16 @@ describe('buyer refuses forged offers', () => {
     refused(() => verifyOffer({ ...offer, terms }, terms, RATE), /contract reference on chain/);
   });
 
-  test('over the cap, by the contract or by the sats', async () => {
-    const big = { ...terms, priceUsd: SWAP_CAPS.maxUsd + 1 };
-    const offer = await makeOffer({ t: big });
-    refused(() => verifyOffer(offer, big, RATE), /over the \$10 cap/);
+  test('no value cap (owner, 7 Dec 2026): a $50,000 swap verifies', async () => {
+    const big = { ...terms, priceUsd: 50_000 };
+    const price = 200_000_000_000; // 2,000 BSV = $50,000 at $25
+    const v = verifyOffer(await makeOffer({ t: big, price }), big, RATE);
+    expect(v.partial.outputs[0].satoshis).toBe(price);
+  });
+
+  test('a seller asking far more sats than the contract dollars is still refused', async () => {
     const pricey = await makeOffer({ price: 100_000_000 });
-    refused(() => verifyOffer(pricey, terms, RATE), /over the \$10 cap/);
+    refused(() => verifyOffer(pricey, terms, RATE), /at today's rate, not \$1/);
   });
 
   test('a signature with the wrong sighash flags', async () => {
@@ -336,10 +339,10 @@ describe('sats-priced contract terms (offer-first room contracts)', () => {
     refused(() => verifyOffer(offer, satsTerms, RATE, satsTerms.expiresAt!), /expired/);
   });
 
-  test('sats price over the $ cap is refused', async () => {
-    const big = { ...satsTerms, priceSats: 100_000_000 };
-    const offer = await satsOffer({ t: big, price: 100_000_000 });
-    refused(() => verifyOffer(offer, big, RATE, NOW), /over the \$10 cap/);
+  test('no value cap on sats terms: 1,000 BSV verifies, at any rate', async () => {
+    const big = { ...satsTerms, priceSats: 100_000_000_000 };
+    const offer = await satsOffer({ t: big, price: 100_000_000_000 });
+    expect(verifyOffer(offer, big, RATE, NOW).priceSats).toBe(100_000_000_000);
   });
 
   test('terms must carry exactly one price', () => {

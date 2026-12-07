@@ -32,8 +32,8 @@ import {
   PAYEE_PROTOCOL,
   SwapError,
   assertNotExpired,
-  assertSatsWithinCap,
-  assertWithinCaps,
+  assertSatsPrice,
+  assertUsdPrice,
   buildSellerPartial,
   payeeMessage,
   swapOpReturn,
@@ -361,8 +361,8 @@ export async function offerSwap(
   const terms = { ...a.terms, tokenId: normId(a.terms.tokenId) };
   assertNotExpired(terms, now);
   const priceSats = termsPriceSats(terms, a.quote.rate);
-  if (terms.priceSats !== undefined) assertSatsWithinCap(priceSats, a.quote.rate);
-  else assertWithinCaps(terms.priceUsd!, priceSats, a.quote.rate);
+  if (terms.priceSats !== undefined) assertSatsPrice(priceSats);
+  else assertUsdPrice(terms.priceUsd!, priceSats, a.quote.rate);
   if (terms.sellerKey) {
     const { publicKey } = await ctx.wallet.getPublicKey({ identityKey: true });
     if (publicKey.toLowerCase() !== terms.sellerKey.toLowerCase())
