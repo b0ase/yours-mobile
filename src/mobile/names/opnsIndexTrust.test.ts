@@ -55,8 +55,19 @@ const boundLock = async (signer: PrivateKey, identity: string) => {
 
 type Route = unknown | number | { text: string };
 
+/**
+ * Our paymail host (bwalletx.com in tests) is up and doesn't know the name: its pki answers 404 (unlisted). Only that
+ * definite answer lets a bare name go on to OpNS (b-Aware, 8 Dec 2026).
+ */
+const OUR_HOST_UP: Record<string, Route> = {
+  'https://bwalletx.com/.well-known/bsvalias': {
+    capabilities: { pki: 'https://pay.test/api/paymail/id/{alias}@{domain.tld}' },
+  },
+};
+
 /** Route table: exact url → JSON body, a status number, or { text }. Unknown urls answer 404. */
-const mock = (routes: Record<string, Route>): Fetch => {
+const mock = (testRoutes: Record<string, Route>): Fetch => {
+  const routes = { ...OUR_HOST_UP, ...testRoutes };
   return async (url) => {
     const body = url in routes ? routes[url] : 404;
     if (body === 'down') throw new Error('offline');

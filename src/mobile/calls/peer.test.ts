@@ -8,6 +8,7 @@ const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
 /**
  * OpNS "alice": the index says ALICE's identity key, but the OpNS check sources can't be reached (503, not "no such
  * coin"), so the key is the index's word only. The chain-verified case is in names/opnsIndexTrust.test.ts.
+ * Our paymail host (bwalletx.com in tests) is up and has no "alice" (pki 404), so the bare name goes on to OpNS.
  */
 const f: Fetch = async (url) =>
   url === `${SERVICES.opnsApi}/alice`
@@ -16,9 +17,11 @@ const f: Fetch = async (url) =>
         owner: '1AliceOwnerAddressxxxxxxxxxxxxxxx',
         map: { 'opns.idKey': ALICE },
       })
-    : new Response('', {
-        status: /^https:\/\/api\.(whatsonchain\.com|1sat\.app\/1sat\/ordfs)\//.test(url) ? 503 : 404,
-      });
+    : url === 'https://bwalletx.com/.well-known/bsvalias'
+      ? json({ capabilities: { pki: 'https://pay.test/api/paymail/id/{alias}@{domain.tld}' } })
+      : new Response('', {
+          status: /^https:\/\/api\.(whatsonchain\.com|1sat\.app\/1sat\/ordfs)\//.test(url) ? 503 : 404,
+        });
 
 describe('call a name', () => {
   test('⚠ an OpNS key only the index vouches for (no signed binding checked on chain) cannot be called', async () => {

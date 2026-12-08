@@ -30,7 +30,17 @@ const AT = `${'f'.repeat(64)}_0`;
  * sources (opnsChain.ts), which answer 503: these tests are about resolution, and a 404 there means "no such coin".
  */
 const CHECK_SOURCES = ['https://api.whatsonchain.com/', 'https://api.1sat.app/1sat/ordfs/'];
-const mock = (routes: Record<string, unknown>): { f: Fetch; calls: string[] } => {
+/**
+ * Our paymail host (bwalletx.com in tests) is up and doesn't know the name: its pki answers 404 (unlisted). Only that
+ * definite answer lets a bare name go on to OpNS (b-Aware, 8 Dec 2026). A test's own route for it wins.
+ */
+const OUR_HOST_UP = {
+  'https://bwalletx.com/.well-known/bsvalias': {
+    capabilities: { pki: 'https://pay.test/api/paymail/id/{alias}@{domain.tld}' },
+  },
+};
+const mock = (testRoutes: Record<string, unknown>): { f: Fetch; calls: string[] } => {
+  const routes: Record<string, unknown> = { ...OUR_HOST_UP, ...testRoutes };
   const calls: string[] = [];
   const f: Fetch = async (url) => {
     calls.push(url);
@@ -39,6 +49,7 @@ const mock = (routes: Record<string, unknown>): { f: Fetch; calls: string[] } =>
       .find((k) => url.startsWith(k));
     const unlisted = CHECK_SOURCES.some((s) => url.startsWith(s)) ? 503 : 404;
     const body = hit === undefined ? unlisted : routes[hit];
+    if (body === 'down') throw new TypeError('Failed to fetch');
     if (typeof body === 'number') return new Response('{}', { status: body });
     return new Response(JSON.stringify(body), { status: 200 });
   };
@@ -281,13 +292,51 @@ describe('bare names inside bWallet (our paymail first, then OpNS)', () => {
     expect(calls.some((u) => u.includes('opns'))).toBe(false);
   });
 
-  test('falls back to OpNS when bwallet.space has no such paymail', async () => {
-    const { f } = mock({
-      'https://dns.google.com/': {},
+  test('falls back to OpNS when bwallet.space has no such paymail (its pki answers 404)', async () => {
+    const { f, calls } = mock({
+      ...OURS,
+      'https://pay.bwallet.space/api/paymail/id/satchmo@bwallet.space': 404,
       'https://ordinals.gorillapool.io/api/opns/satchmo': { outpoint: AT, owner: ADDR },
     });
     const r = await resolveRecipient(f, parseRecipient('satchmo'), 'bwallet.space');
     expect(r).toMatchObject({ target: ADDR, via: 'opns-owner' });
+    expect(calls).toContain('https://pay.bwallet.space/api/paymail/id/satchmo@bwallet.space');
+  });
+
+  // b-Aware, 8 Dec 2026: any paymail failure used to fall through to OpNS, so an unreachable paymail host sent the
+  // money to whoever held the OpNS name. Now only the host's 404 does; anything else refuses and OpNS is never asked.
+  test.each([
+    ['our pki answers 500', { 'https://pay.bwallet.space/api/paymail/id/satchmo@bwallet.space': 500 }],
+    ['our pki answers 503', { 'https://pay.bwallet.space/api/paymail/id/satchmo@bwallet.space': 503 }],
+    ['our pki is unreachable', { 'https://pay.bwallet.space/api/paymail/id/satchmo@bwallet.space': 'down' }],
+    ['our paymail document answers 500', { 'https://pay.bwallet.space/.well-known/bsvalias': 500 }],
+    ['our paymail document answers 404', { 'https://pay.bwallet.space/.well-known/bsvalias': 404 }],
+    ['our paymail document is unreachable', { 'https://pay.bwallet.space/.well-known/bsvalias': 'down' }],
+  ])('refuses, never OpNS, when %s', async (_why, broken) => {
+    const { f, calls } = mock({
+      ...OURS,
+      ...broken,
+      'https://ordinals.gorillapool.io/api/opns/satchmo': { outpoint: AT, owner: ADDR },
+    });
+    await expect(resolveRecipient(f, parseRecipient('satchmo'), 'bwallet.space')).rejects.toThrow(
+      "Couldn't reach the paymail server for satchmo@bwallet.space. Try again in a moment.",
+    );
+    expect(calls.some((u) => u.includes('opns'))).toBe(false);
+  });
+
+  test('a known paymail that fails for another reason is refused with that reason, never sent to OpNS', async () => {
+    const { f, calls } = mock({
+      ...OURS,
+      'https://pay.bwallet.space/.well-known/bsvalias': {
+        capabilities: { pki: 'https://pay.bwallet.space/api/paymail/id/{alias}@{domain.tld}' },
+      },
+      'https://pay.bwallet.space/api/paymail/id/satchmo@bwallet.space': { pubkey: '02aa' },
+      'https://ordinals.gorillapool.io/api/opns/satchmo': { outpoint: AT, owner: ADDR },
+    });
+    await expect(resolveRecipient(f, parseRecipient('satchmo'), 'bwallet.space')).rejects.toThrow(
+      "satchmo@bwallet.space can't receive payments",
+    );
+    expect(calls.some((u) => u.includes('opns'))).toBe(false);
   });
 
   test('$handles, full paymails and addresses are not rewritten', () => {
