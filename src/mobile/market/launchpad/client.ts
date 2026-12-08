@@ -54,6 +54,10 @@ export type PreparedTrade = {
   walletBeef?: number[];
 };
 
+/** BlastPad's firewall rate-limits quotes by this query (it can't read the body), so the server refuses a prepare
+ *  without it (tokenblaster #156, 28 Oct 2026). */
+export const PREPARE_URL = '/api/launch/trade?step=prepare';
+
 const cancel = (lease: string) => post('/api/launch/trade', { step: 'cancel', lease }).catch(() => undefined);
 
 /**
@@ -108,7 +112,7 @@ export async function prepareTrade(
   let plan: TradePlan | null = null;
   for (let tries = 0; !plan; tries++) {
     try {
-      ({ plan } = await post<{ plan: TradePlan }>('/api/launch/trade', {
+      ({ plan } = await post<{ plan: TradePlan }>(PREPARE_URL, {
         step: 'prepare',
         token: coin.id,
         side,
