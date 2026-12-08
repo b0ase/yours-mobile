@@ -15,7 +15,6 @@ import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { asMenuItem } from '../tabs/tabs';
 import { assertOrdLockV2 } from '../market/ordlockVersion';
 import { clearMarketCache, roomMarket, type Listing } from '../market/indexer';
-import { marketFeeOptions, marketFeeSats } from '../market/fee';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../market/walletOutpoint';
 import { checkedPurchaseContext } from '../p2p/checkedPurchase';
 import { showOnWallet } from '../tokens/indexFund';
@@ -135,7 +134,6 @@ export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }
         tokenId: token.tokenId,
         outpoint,
         amount: l.amount ?? '0',
-        ...marketFeeOptions(),
         ...MODULE_FINISHES,
       });
       if (!res.txid || res.error) {
@@ -149,7 +147,7 @@ export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }
         tokenId: token.tokenId,
         symbol: `$${token.ticker}`,
         amountLabel: l.label,
-        totalSats: l.priceSats + marketFeeSats(l.priceSats),
+        totalSats: l.priceSats,
         at: Date.now(),
       });
       clearMarketCache();
@@ -164,7 +162,6 @@ export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }
     }
   };
 
-  const fee = best ? marketFeeSats(best.priceSats) : 0;
   return (
     <>
       {state === 'none' ? (
@@ -224,8 +221,8 @@ export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }
               <div className="flex justify-between border-t border-[#2b2f36] pt-1.5 font-semibold">
                 <span className="text-white">Total</span>
                 <span style={{ color: GREEN }}>
-                  {bsvLabel(best.priceSats + fee)}
-                  {fiatLabel(best.priceSats + fee, rate) && ` · ${fiatLabel(best.priceSats + fee, rate)}`} + network fee
+                  {bsvLabel(best.priceSats)}
+                  {fiatLabel(best.priceSats, rate) && ` · ${fiatLabel(best.priceSats, rate)}`} + network fee
                 </span>
               </div>
             </div>
@@ -236,7 +233,7 @@ export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }
               className="rounded-xl py-3 text-sm font-extrabold border-0 cursor-pointer disabled:opacity-50"
               style={{ background: GREEN, color: '#010101' }}
             >
-              {state === 'buying' ? 'Joining…' : `Buy & chat · ${bsvLabel(best.priceSats + fee)}`}
+              {state === 'buying' ? 'Joining…' : `Buy & chat · ${bsvLabel(best.priceSats)}`}
             </button>
             <button
               type="button"

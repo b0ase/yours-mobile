@@ -42,7 +42,6 @@ import {
 } from '../exchange/curveSales';
 import { fetchExchangeRate } from '../../utils/exchangeRate';
 import { roomMarket, clearMarketCache, type Listing } from '../market/indexer';
-import { marketFeeOptions, marketFeeSats } from '../market/fee';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../market/walletOutpoint';
 import { checkedPurchaseContext } from '../p2p/checkedPurchase';
 import { assertOrdLockV2 } from '../market/ordlockVersion';
@@ -193,7 +192,6 @@ export const BappTicketButton = ({
         tokenId: bapp.tokenId,
         outpoint,
         amount: l.amount ?? '0',
-        ...marketFeeOptions(),
         ...MODULE_FINISHES,
       });
       if (!res.txid || res.error) throw new Error(purchaseError(res.error));
@@ -279,11 +277,7 @@ export const BappTicketButton = ({
                       One ${bapp.ticker} from {bapp.name}’s own supply ({sheet.listing.label})
                     </div>
                     {/* The listing's own price: exactly what the wallet will sign (checkedPurchaseContext). */}
-                    <div>
-                      Price: {sheet.listing.priceSats.toLocaleString('en-US')} sats
-                      {marketFeeSats(sheet.listing.priceSats) > 0 &&
-                        ` + ${marketFeeSats(sheet.listing.priceSats).toLocaleString('en-US')} sats marketplace fee`}
-                    </div>
+                    <div>Price: {sheet.listing.priceSats.toLocaleString('en-US')} sats</div>
                     <div>Holding it is your membership</div>
                   </>
                 )}

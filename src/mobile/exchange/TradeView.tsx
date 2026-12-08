@@ -13,7 +13,6 @@ import {
   type RoomMarket,
   type RoomMeta,
 } from '../market/indexer';
-import { marketFeeOptions, marketFeeSats, MARKET_FEE_RATE } from '../market/fee';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../market/walletOutpoint';
 import { showOnWallet } from '../tokens/indexFund';
 import { IndexerFundPanel } from '../tokens/IndexerFundPanel';
@@ -236,7 +235,7 @@ const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProp
         tokenId: id,
         outpoint,
         amount: listing.amount ?? '0',
-        ...(fundFee && fund ? fundFeeOptions(fund) : marketFeeOptions()),
+        ...(fundFee && fund ? fundFeeOptions(fund) : {}),
         ...MODULE_FINISHES,
       });
       if (!res.txid || res.error) {
@@ -249,7 +248,7 @@ const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProp
         tokenId: id,
         symbol: sym,
         amountLabel: listing.label,
-        totalSats: listing.priceSats + (fundFee ? fundFeeSats(listing.priceSats) : marketFeeSats(listing.priceSats)),
+        totalSats: listing.priceSats + (fundFee ? fundFeeSats(listing.priceSats) : 0),
         at: Date.now(),
       });
       setHistRev((n) => n + 1);
@@ -265,11 +264,8 @@ const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProp
   };
 
   const changeColor = stats.change === null ? MUTED : stats.change >= 0 ? GREEN : RED;
-  const fee = pending
-    ? fundFee
-      ? fundFeeSats(pending.listing.priceSats)
-      : marketFeeSats(pending.listing.priceSats)
-    : 0;
+  // The only extra on a buy is a reward token's index-fund fee (to GorillaPool, not us); bCorp takes no cut.
+  const fee = pending && fundFee ? fundFeeSats(pending.listing.priceSats) : 0;
 
   return (
     <div className="flex flex-col gap-4 w-full">
@@ -549,14 +545,12 @@ const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProp
                   <Money sats={pending.listing.priceSats} rate={rate} />
                 </span>
               </div>
-              <div className="flex justify-between" style={{ color: MUTED }}>
-                <span>
-                  {fundFee
-                    ? `Indexing fee (${FUND_FEE_RATE * 100}%, to the $${sym} index fund)`
-                    : `Marketplace fee (${MARKET_FEE_RATE * 100}%)`}
-                </span>
-                <span className="text-white">{fee ? <Money sats={fee} rate={rate} /> : 'None'}</span>
-              </div>
+              {fundFee && (
+                <div className="flex justify-between" style={{ color: MUTED }}>
+                  <span>{`Indexing fee (${FUND_FEE_RATE * 100}%, to the $${sym} index fund)`}</span>
+                  <span className="text-white">{fee ? <Money sats={fee} rate={rate} /> : 'None'}</span>
+                </div>
+              )}
               {fundFee && (
                 <p className="m-0 text-[11px]" style={{ color: MUTED }}>
                   This is what keeps the token tradeable. The seller gets their full price.

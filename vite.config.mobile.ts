@@ -792,11 +792,11 @@ export const MOBILE_DEFINES = {
   ...brandDefines(),
   __BWALLET_EXTENSION__: 'false',
   __MOBILE_VERSION__: JSON.stringify(version),
-  // Market tab fee address (src/mobile/market/fee.ts). Empty = no fee.
+  // bCorp's own address for its own services (pots subscriptions, src/mobile/pots/pots.ts). Empty = none.
+  // Never a cut of trades: bCorp takes no fee on Market / Exchange buys (8 Dec 2026). Name kept for old builds.
   __MARKET_FEE_ADDRESS__: JSON.stringify(process.env.BWALLET_MARKET_FEE_ADDRESS ?? ''),
-  // bWallet re-enables BSV-21 OrdLock listings (Sell tickets); resale fee on tickets defaults to 0.
+  // bWallet re-enables BSV-21 OrdLock listings (Sell tickets). No resale fee.
   __BWALLET_SELL__: 'true',
-  __TICKET_RESALE_FEE_RATE__: JSON.stringify(process.env.BWALLET_TICKET_RESALE_FEE_RATE ?? '0'),
   // Wallet tab Mint creation fee (src/mobile/mint/mint.ts). Empty = no fee.
   __MINT_FEE_ADDRESS__: JSON.stringify(process.env.BWALLET_MINT_FEE_ADDRESS ?? ''),
   // "Set up $X's room" bCorp fee (src/mobile/tokens/roomSetup.ts): USD price, paid in sats to this address.

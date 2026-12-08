@@ -15,9 +15,7 @@ import {
 import { safety, refreshSafety } from '../market/safety';
 import { requestMarketToken, takeMarketToken } from '../chat/nav';
 import { MyTokenListings } from '../sell/MyTokenListings';
-import { loadSwaps } from '../swap/swapApi';
 import { PLACEMENT_ENABLED, SWAP_ENABLED } from '../storeBuild';
-import { prefillFromQuery } from '../swap/swapLink';
 /** Exchange › Shares: restricted, no trading (bShares). bWalletX only; dropped from the store bundle. */
 const SharesMarket = PLACEMENT_ENABLED ? lazy(() => import('../placement/SharesMarket')) : null;
 import { useTabHome } from '../tabs/useTabHome';
@@ -63,8 +61,8 @@ import {
   type Trade,
 } from './exchangeData';
 
-// Swap into BSV: its chunk is dropped from a store build (SWAP_ENABLED), like the wallet's Swap card.
-const SwapFlow = SWAP_ENABLED ? lazy(() => import('../swap/SwapFlow')) : null;
+// Swap: only a link to ChangeNOW's own site; its chunk is dropped from a store build (SWAP_ENABLED).
+const SwapLinkCard = SWAP_ENABLED ? lazy(() => import('../swap/SwapLinkCard')) : null;
 // NFTs, collections, tickets, strategies and contracts keep their screens (the old Market page).
 const MarketPage = lazy(() => import('../market/MarketPage'));
 
@@ -104,7 +102,7 @@ const useRate = () => {
   return rate;
 };
 
-/** The wallet's own BSV receive address, for swap payouts ('' → SwapFlow offers "Try again"). */
+/** The wallet's own BSV receive address, for the Swap card's "Copy my BSV address" ('' → it says so). */
 const swapAddress = async (): Promise<string> => {
   try {
     const r = await Promise.race([
@@ -544,12 +542,11 @@ const Markets = ({
   );
 };
 
-/** My orders: your token listings, your buys made here, and your swaps (this device). */
+/** My orders: your token listings and your buys made here (this device). */
 const Orders = () => {
   const navigate = useNavigate();
   const buys = loadHistory();
   const rowActions = useTokenRowActions();
-  const swaps = SWAP_ENABLED ? loadSwaps() : [];
   return (
     <div className="flex flex-col gap-4 w-full max-w-[720px]">
       <section className="flex flex-col gap-2">
@@ -588,30 +585,6 @@ const Orders = () => {
         )}
         {rowActions.sheet}
       </section>
-      {SWAP_ENABLED && (
-        <section className="flex flex-col gap-2">
-          <h2 className="text-sm font-bold text-white m-0">Swaps</h2>
-          {!swaps.length ? (
-            <p className="text-xs" style={{ color: MUTED }}>
-              Swaps into BSV show here.
-            </p>
-          ) : (
-            swaps.slice(0, 30).map((s) => (
-              <div
-                key={s.id}
-                className="flex justify-between items-center rounded-xl bg-[var(--bw-surface)] border border-[#2b2f36] px-3 py-2.5"
-              >
-                <span className="text-sm text-white">
-                  {s.amount} {s.label} → BSV
-                </span>
-                <span className="text-xs" style={{ color: MUTED }}>
-                  {s.stage} · {new Date(s.createdAt).toLocaleDateString()}
-                </span>
-              </div>
-            ))
-          )}
-        </section>
-      )}
     </div>
   );
 };
@@ -622,10 +595,8 @@ const Orders = () => {
  * them to /exchange…).
  */
 const ExchangePage = () => {
-  const { pathname, search } = useLocation();
+  const { pathname } = useLocation();
   const navigate = useNavigate();
-  // A swap link (swap/swapLink.ts): /m/exchange/swap?from=…&network=…&amount=…&then=bsvex:… fills in, never starts.
-  const swapPrefill = useMemo(() => (SWAP_ENABLED ? prefillFromQuery(search) : null), [search]);
   const rest = pathname.startsWith(EXCHANGE_ROUTE) ? pathname.slice(EXCHANGE_ROUTE.length) : '';
   const view = exchangeView(rest);
   const rate = useRate();
@@ -651,7 +622,7 @@ const ExchangePage = () => {
 
   const tabs: { id: string; label: string; to: string }[] = [
     { id: 'markets', label: 'Markets', to: EXCHANGE_ROUTE },
-    ...(SwapFlow ? [{ id: 'swap', label: 'Swap', to: `${EXCHANGE_ROUTE}/swap` }] : []),
+    ...(SwapLinkCard ? [{ id: 'swap', label: 'Swap', to: `${EXCHANGE_ROUTE}/swap` }] : []),
     { id: 'platforms', label: 'Platforms', to: platformRoute() },
     { id: 'names', label: 'Names', to: `${EXCHANGE_ROUTE}/names` },
     { id: 'movies', label: 'Movies', to: `${EXCHANGE_ROUTE}/movies` },
@@ -721,17 +692,12 @@ const ExchangePage = () => {
             onPick={(id) => navigate(tradeRoute(id))}
           />
         )}
+        {/* Old swap links (/exchange/swap?…) land here too; nothing in the link is read. */}
         {view.tab === 'swap' && (
-          <Suspense fallback={<Loading text="Loading swap…" />}>
-            {SwapFlow ? (
-              <div className="rounded-2xl border border-[#2b2f36] overflow-hidden min-h-[560px]">
-                <SwapFlow
-                  inline
-                  getAddress={swapAddress}
-                  key={search}
-                  prefill={swapPrefill}
-                  onClose={() => navigate(EXCHANGE_ROUTE)}
-                />
+          <Suspense fallback={<Loading text="Loading…" />}>
+            {SwapLinkCard ? (
+              <div className="w-full max-w-[560px]">
+                <SwapLinkCard inline getAddress={swapAddress} />
               </div>
             ) : (
               <p className="text-sm" style={{ color: MUTED }}>

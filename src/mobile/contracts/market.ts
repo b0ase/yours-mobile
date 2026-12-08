@@ -1,12 +1,11 @@
 /**
  * Exchange › Contracts, the wallet side: list (site/api/contracts.js), publish (mint the original + register),
- * buy (one transaction pays the author + the 1% market fee and mints your copy, then the catalogue counts it).
+ * buy (one transaction pays the author and mints your copy, bCorp takes no fee; then the catalogue counts it).
  */
 import type { OneSatContext } from '@1sat/actions';
 import { Hash, Utils } from '@bsv/sdk';
 import { ONESAT_BASKET } from '@1sat/types';
 import { withFeeOutput } from '../mint/mint';
-import { marketFeeAddress, marketFeeSats } from '../market/fee';
 import { mintJson, prove } from '../strategies/market';
 import type { Fetch } from '../names/names';
 import { isOurDomain, resolvePaymail } from '../names/names';
@@ -241,7 +240,7 @@ export const copiedFrom = async (
 };
 
 /**
- * Buy a copy: mint the exact published text, paying the author (and the 1% fee) in the same transaction.
+ * Buy a copy: mint the exact published text, paying the author in the same transaction.
  * `approved` is the listing the buyer saw and pressed Buy on (the sheet shows the author's address, which is the
  * payee, in full). The catalogue is asked again (sold out?), and the buy is refused if its price, payee, copies or
  * text differ from what was approved (b-Aware 25 Oct 2026): the catalogue must never change what is paid or minted
@@ -276,8 +275,7 @@ export const buyContract = async (ctx: OneSatContext, approved: ContractListing,
       );
   }
   const sats = contractPriceSats(env, bsvUsd);
-  const paying =
-    sats > 0 ? withFeeOutput(withFeeOutput(ctx, marketFeeSats(sats), marketFeeAddress()), sats, env.sale.payTo) : ctx;
+  const paying = sats > 0 ? withFeeOutput(ctx, sats, env.sale.payTo) : ctx;
   const outpoint = await mintJson(paying, approved.body, CONTRACT_CONTENT_TYPE, MAP(env));
   await claimContract(ctx, outpoint);
   return outpoint;

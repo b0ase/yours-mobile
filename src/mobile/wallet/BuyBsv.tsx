@@ -3,21 +3,13 @@ import { BetaLine } from '../sweep/BetaLine';
 import { APP_NAME, BUY_CRYPTO_ENABLED, SWAP_ENABLED } from '../storeBuild';
 import { swapRowButtons } from './allCardsOpen';
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { useSnackbar } from '../../hooks/useSnackbar';
-import { useSwapWatcher as useSwapWatcherImpl } from '../swap/useSwapWatcher';
-import type { SwapRecord } from '../swap/swapApi';
 import { useBuyCryptoAllowed, useChartsAllowed, useSwapAllowed } from '../region/useRegion';
 import { NotInRegion } from '../region/RegionGate';
 
 // Portfolio vs market (owner, 10 Oct 2026): the price tile opens it; its own chunk.
 const PortfolioScreen = lazy(() => import('../portfolio/PortfolioScreen'));
-// Swap into BSV (bWalletX only): the chunk is dropped from a store build (SWAP_ENABLED).
-const SwapFlow = SWAP_ENABLED ? lazy(() => import('../swap/SwapFlow')) : null;
-const SwapPromo = SWAP_ENABLED ? lazy(() => import('../swap/SwapPromo')) : null;
-// The ChangeNOW swap watcher (finishes swaps, writes history) is bWalletX only: a no-op in a store build so the
-// swap API and its provider are not in the store bundle (App Review 3.1.5(iii)).
-const noSwaps: ReturnType<typeof useSwapWatcherImpl> = { swaps: [], active: [] };
-const useSwapWatcher: typeof useSwapWatcherImpl = SWAP_ENABLED ? useSwapWatcherImpl : () => noSwaps;
+// Swap (bWalletX only): a link card to ChangeNOW's own site; the chunk is dropped from a store build (SWAP_ENABLED).
+const SwapLinkCard = SWAP_ENABLED ? lazy(() => import('../swap/SwapLinkCard')) : null;
 import { createPortal } from 'react-dom';
 import { ArrowDownToLine, CreditCard, ExternalLink, Users, X } from 'lucide-react';
 import { useBackClose } from '../backStack';
@@ -150,14 +142,14 @@ export const PriceCell = ({ rate, onOpen, change }: { rate: number; onOpen: () =
   </button>
 );
 
-/** Same box and margins as the promo card, so nothing jumps when the chunk loads. */
-const SwapPromoSkeleton = () => <div className="flex-1 min-w-0 min-h-[52px]" aria-hidden="true" />;
+/** Same box as the swap card's button, so nothing jumps when the chunk loads. */
+const SwapCardSkeleton = () => <div className="flex-1 min-w-0 min-h-[52px]" aria-hidden="true" />;
 
 /**
  * Wallet top row (owner, rounds 6–7; price restored 10 Oct 2026): price · Buy BSV · History, three equal columns.
  * The store edition has the same row with Receive in place of Buy BSV and no Swap card (store parity, 10 Oct 2026).
- * The price opens the BSV view (`onPrice`, the BSV card's own handler). The "Swap into BSV" promo card below the row
- * is the only swap entry; `getAddress` gives Swap the wallet's own BSV receive address.
+ * The price opens the BSV view (`onPrice`, the BSV card's own handler). The swap card below the row is a link to
+ * ChangeNOW's own site (swap/SwapLinkCard.tsx); `getAddress` backs its "Copy my BSV address".
  */
 export const BsvPriceBar = ({
   onReceive,
@@ -179,27 +171,15 @@ export const BsvPriceBar = ({
   const rate = useLivePrice();
   const change = useDayChange(rate);
   const [open, setOpen] = useState(false);
-  const [swapOpen, setSwapOpen] = useState(false);
   const [portfolioOpen, setPortfolioOpenRaw] = useState(false);
-  const [resume, setResume] = useState<SwapRecord | null>(null);
-  const { addSnackbar } = useSnackbar();
-  const { swaps, active } = useSwapWatcher((s) => {
-    if (s.stage === 'done') addSnackbar(`Swap finished: ${s.toAmount ?? ''} BSV is in your wallet`, 'success');
-    else if (s.stage === 'refunded') addSnackbar('Your swap was refunded', 'info');
-    else if (s.stage === 'failed') addSnackbar('A swap needs attention. Open Swap to see it.', 'error');
-  });
   // UK gate (region/region.ts): Buy BSV becomes Receive and the Swap card goes for a restricted visitor.
   const buyOk = useBuyCryptoAllowed();
   const swapOk = useSwapAllowed();
   // Portfolio vs market is a chart screen: a restricted visitor's price tile opens the plain BSV view instead.
   const chartsOk = useChartsAllowed();
   const setPortfolioOpen = (v: boolean) => (v && !chartsOk ? onPrice() : setPortfolioOpenRaw(v));
-  const swapOn = SWAP_ENABLED && swapOk && !!SwapFlow && !!getAddress;
-  const row = swapRowButtons(swapOn && !!SwapPromo, false);
-  const openSwap = () => {
-    setResume(active[0] ?? (swaps[0] && !swaps[0].notified ? swaps[0] : null));
-    setSwapOpen(true);
-  };
+  const swapOn = SWAP_ENABLED && swapOk && !!SwapLinkCard;
+  const row = swapRowButtons(swapOn, false);
   return (
     <>
       {/* Wallet top row restored (owner, 19 Oct 2026, as in 5.2.33): price · Buy BSV · History, three equal tiles.
@@ -227,9 +207,9 @@ export const BsvPriceBar = ({
           {row.map((b) =>
             b === 'allCards'
               ? null
-              : SwapPromo && (
-                  <Suspense key={b} fallback={<SwapPromoSkeleton />}>
-                    <SwapPromo active={active[0] ?? null} onOpen={openSwap} />
+              : SwapLinkCard && (
+                  <Suspense key={b} fallback={<SwapCardSkeleton />}>
+                    <SwapLinkCard getAddress={getAddress} />
                   </Suspense>
                 ),
           )}
@@ -262,11 +242,6 @@ export const BsvPriceBar = ({
             price={rate}
             dayChange={change}
           />
-        </Suspense>
-      )}
-      {swapOn && swapOpen && SwapFlow && getAddress && (
-        <Suspense fallback={null}>
-          <SwapFlow getAddress={getAddress} resume={resume} onClose={() => setSwapOpen(false)} />
         </Suspense>
       )}
     </>

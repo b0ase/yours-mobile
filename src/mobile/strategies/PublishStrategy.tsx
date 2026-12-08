@@ -170,8 +170,8 @@ export const PublishStrategy = ({ strategy, onClose }: { strategy: Strategy; onC
         </label>
       </div>
       <div className="text-[11px]" style={{ color: MUTED }}>
-        {STRATEGY_DISCLAIMER} Minting your copy costs a small network fee. Buyers pay a 1% market fee on top of your
-        price.
+        {STRATEGY_DISCLAIMER} Minting your copy costs a small network fee. Buyers pay your price plus the network fee;
+        bWalletX takes no cut.
       </div>
       {problems.length > 0 && (
         <ul className="m-0 pl-4 text-xs" style={{ color: '#FDA29B' }}>

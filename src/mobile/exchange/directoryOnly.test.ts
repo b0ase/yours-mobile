@@ -20,7 +20,6 @@ import { tokenPageLinks } from '../tokens/tokenIdentity';
 import { SCAMMERS_TOKEN_ID } from '../deals/royaltyGrant';
 import { buildListingScript, sellTargetFor } from '../sell/sell';
 import { checkedPurchaseContext } from '../p2p/checkedPurchase';
-import { parseThen, bsvexUrl } from '../swap/swapLink';
 import { mergeTokens } from '../feed/reels/bexCards';
 import { prepareTrade, type Wallet } from '../market/launchpad/client';
 import { storeBannedWord } from '../storeBuild';
@@ -150,14 +149,6 @@ describe('every other buy, sell, list and swap path refuses it', () => {
   test('a checked purchase is refused before the wallet is read', async () => {
     const shown = { tokenId: SCAMMERS_ID, outpoint: `${'cd'.repeat(32)}.0`, amount: 1n, priceSats: 100 };
     await expect(checkedPurchaseContext(untouchable, shown)).rejects.toThrow(DIRECTORY_ONLY_REFUSAL);
-  });
-
-  test('Swap: never a hand-off hop, by id or ticker', () => {
-    expect(parseThen(`bsvex:${SCAMMERS_ID}`)).toBeNull();
-    expect(parseThen('bsvex:$SCAMMERS')).toBeNull();
-    expect(bsvexUrl(`bsvex:${SCAMMERS_ID}`, 0.01, 'x')).toBeNull();
-    expect(parseThen(`bsvex:${OTHER}`)).toBe(`bsvex:${OTHER}`);
-    expect(parseThen('bsvex:scam')).toBe('bsvex:SCAM');
   });
 
   test('Feed › bExchange reel: no card', () => {

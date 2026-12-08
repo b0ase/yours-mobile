@@ -17,7 +17,6 @@ export const GRAD_SOLD = BigInt(793_100_000);
 /** Fees, in basis points of the BSV side of a trade. */
 export const HOUSE_BPS = BigInt(70); // 0.70% to TokenBlaster
 export const ROUTE_BPS = BigInt(30); // 0.30% to the coin's route (creator, split, holders, buyback)
-export const LAUNCH_FEE = 25_000; // sats, once, in the launch transaction
 export const INDEX_FEE = 1_000; // sats per token output, to the token's GorillaPool fund address
 /**
  * Paid in the launch transaction and forwarded to the token's GorillaPool fund once the indexer has

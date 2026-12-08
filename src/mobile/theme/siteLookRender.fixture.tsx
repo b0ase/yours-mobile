@@ -12,7 +12,7 @@ import { ServiceContext, type ServiceContextProps } from '../../contexts/Service
 import { SnackbarContext } from '../../contexts/SnackbarContext';
 import { PriceCell } from '../wallet/BuyBsv';
 import { HistoryButton } from '../wallet/HistoryButton';
-import { SwapPromo } from '../swap/SwapPromo';
+import { SwapLinkCardView } from '../swap/SwapLinkCard';
 import { WalletCard } from '../wallet/WalletCard';
 import { Dock } from '../phone/Dock';
 import { DEFAULT_DOCK } from '../phone/dockModel';
@@ -108,7 +108,7 @@ const View = () => (
       </span>
     </div>
     <div className="bw-swaprow w-[92%] -mb-1 flex items-stretch gap-2">
-      <SwapPromo active={null} onOpen={() => undefined} />
+      <SwapLinkCardView getAddress={async () => ''} />
     </div>
     <div style={{ width: '100%', marginTop: 12 }}>
       <WalletCard

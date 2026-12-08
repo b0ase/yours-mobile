@@ -96,7 +96,7 @@ export const LaunchCoin = () => {
 
   useEffect(() => () => void (icon && URL.revokeObjectURL(icon.url)), [icon]);
 
-  const cost = launchCost(icon?.file.size ?? 0, chromeStorageService.getCustomFeeRate(), undefined, {
+  const cost = launchCost(icon?.file.size ?? 0, chromeStorageService.getCustomFeeRate(), {
     mapBytes: mapBytes(form, opts) + curveMapBytes(curve),
     vest,
   });
@@ -147,10 +147,9 @@ export const LaunchCoin = () => {
     setBusy('Launching…');
     try {
       const iconOutpoint = icon ? await inscribeIcon(apiContext, icon.file, form.ticker.trim(), 'coin') : null;
-      // The flat launch fee rides on the deploy tx as its own labelled output (no fee address = none).
+      // No launch fee: the deploy pays only the network; the indexing deposit follows under the same Allow.
       const res = await deployLaunch(apiContext, form, opts, {
         icon: iconOutpoint,
-        launchFeeSats: cost.launchFeeSats,
         depositSats: cost.depositSats,
         vest,
         curve,

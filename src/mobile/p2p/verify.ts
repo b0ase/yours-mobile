@@ -10,7 +10,8 @@
  *   Every input is one of our own token outputs.
  * - Purchase: one input, the listing the buyer picked; its script (in inputBEEF) is an OrdLock v2 of that token,
  *   amount and price; one output pays the seller exactly that price; one output gives the tokens to our key; the
- *   only extras are the marketplace fee and overlay fee, each at most what the sheet showed.
+ *   only extras are the fee output the sheet showed (today only a reward token's index-fund fee, to GorillaPool;
+ *   bCorp takes no trade fee) and the overlay fee, each at most what the sheet showed.
  * - Cancel: one input, our listing; the tokens go back to our key; the only extra is the overlay fee.
  * - Ordinal purchase: like Purchase, for an NFT listing (no token amount, no overlay fee).
  *
@@ -218,14 +219,14 @@ export type OrdinalPurchaseExpect = {
   receiveScript: string;
   /** Wallet baskets the bought ordinal may land in (buyOrdinal picks by content type). */
   baskets: readonly string[];
-  /** Fee output shown on the sheet (the marketplace / ticket resale fee), at most `sats`. */
+  /** Fee output shown on the sheet, at most `sats`. The app passes null: bCorp takes no fee on a trade. */
   marketFee: { address: string; sats: number } | null;
 };
 
 /**
  * Buying a listed ordinal: one input, the listing the buyer picked; its script (in inputBEEF) is an OrdLock v2 that
  * is not a token listing and asks exactly the price shown; one output pays the seller that price; one output gives
- * the ordinal to our key; the only extra is the marketplace fee, at most what the sheet showed.
+ * the ordinal to our key; the only extra is a fee output the sheet showed (none in the app today), at most that.
  */
 export function verifyOrdinalPurchaseArgs(args: CheckArgs, e: OrdinalPurchaseExpect): void {
   const op = dotted(e.outpoint);

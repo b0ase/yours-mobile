@@ -6,8 +6,7 @@ import { useSnackbar } from '../../hooks/useSnackbar';
 import { fetchExchangeRate } from '../../utils/wallet';
 import { listAgentsOnly } from '../agents/agentAccounts';
 import { loadStrategy, type Strategy } from '../agents/strategy';
-import { marketFeeSats } from '../market/fee';
-import { buyStrategy, listStrategies, ownedStrategyOutpoints, priceSats, unlockStrategy, type Listing } from './market';
+import { buyStrategy, listStrategies, ownedStrategyOutpoints, unlockStrategy, type Listing } from './market';
 import { EXAMPLE_STRATEGIES } from './examples';
 import { PublishStrategy } from './PublishStrategy';
 import { SPEC_LABELS, STRATEGY_DISCLAIMER } from './strategyNft';
@@ -304,8 +303,6 @@ export const StrategiesMarket = () => {
                       {STRATEGY_DISCLAIMER} You own your copy: you can load it, send it, or resell it.
                     </p>
                     {(() => {
-                      const sats = rate > 0 ? priceSats(open.envelope, rate) : 0;
-                      const fee = marketFeeSats(sats);
                       const soldOut = open.sold >= open.envelope.sale.copies;
                       return (
                         <button
@@ -316,10 +313,7 @@ export const StrategiesMarket = () => {
                           style={{ background: GOLD, color: '#000', opacity: busy || soldOut ? 0.6 : 1 }}
                         >
                           {busy && <Loader2 size={15} className="animate-spin" />}
-                          {busy ||
-                            (soldOut
-                              ? 'Sold out'
-                              : `Buy for ${usd(open.envelope.sale.priceUsd)}${fee && rate ? ` + ${usd((fee / 1e8) * rate)} fee` : ''}`)}
+                          {busy || (soldOut ? 'Sold out' : `Buy for ${usd(open.envelope.sale.priceUsd)}`)}
                         </button>
                       );
                     })()}

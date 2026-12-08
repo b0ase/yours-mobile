@@ -20,7 +20,6 @@ import {
   addRecord,
   buildListingScript,
   cancelKeyID,
-  clampRate,
   decodeListing,
   fromRaw,
   indexingFeeSats,
@@ -28,8 +27,6 @@ import {
   loadRecords,
   networkFeeSats,
   removeRecord,
-  ticketResaleFeeOptions,
-  ticketResaleFeeSats,
   toRaw,
   tokenOutputCount,
   totalPriceSats,
@@ -148,17 +145,6 @@ describe('fees', () => {
     expect(listingTxBytes(2, 1000, true)).toBeGreaterThan(a);
     expect(networkFeeSats(a, 100)).toBe(Math.ceil((a * 100) / 1000));
     expect(networkFeeSats(1, 1)).toBe(1);
-  });
-  test('ticket resale fee is 0 by default and configurable', () => {
-    expect(ticketResaleFeeOptions('', 0)).toEqual({});
-    expect(ticketResaleFeeOptions(pay, 0)).toEqual({});
-    expect(ticketResaleFeeOptions('not-an-address', 0.02)).toEqual({});
-    expect(ticketResaleFeeOptions(pay, 0.02)).toEqual({ marketplaceAddress: pay, marketplaceRate: 0.02 });
-    expect(ticketResaleFeeSats(1000, pay, 0.02)).toBe(20);
-    expect(ticketResaleFeeSats(1000)).toBe(0); // build default
-    expect(clampRate(NaN)).toBe(0);
-    expect(clampRate(-1)).toBe(0);
-    expect(clampRate(0.9)).toBe(0.5);
   });
 });
 

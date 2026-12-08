@@ -17,7 +17,7 @@
           },
           {
             "/": "/swap",
-            "comment": "Prefilled swap (src/mobile/swap/swapLink.ts)"
+            "comment": "Old swap links open the ChangeNOW link card (src/mobile/swap/changeNow.ts)"
           },
           {
             "/": "/social",

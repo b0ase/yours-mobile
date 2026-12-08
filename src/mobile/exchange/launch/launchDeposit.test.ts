@@ -138,7 +138,6 @@ describe('launch flow (one Allow)', () => {
       defaultLaunchOptions(),
       {
         icon: null,
-        launchFeeSats: 0,
         depositSats: 10_010_000,
       },
       tickets,
@@ -155,7 +154,6 @@ describe('launch flow (one Allow)', () => {
       defaultLaunchOptions(),
       {
         icon: null,
-        launchFeeSats: 0,
         depositSats: 10_010_000,
       },
       tickets,

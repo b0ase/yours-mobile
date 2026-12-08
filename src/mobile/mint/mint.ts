@@ -11,7 +11,7 @@ import { safety, type SafetyFilter } from '../market/safety';
  * ONLY when the app is built with
  *   BWALLET_MINT_FEE_ADDRESS=1YourFeeAddress... pnpm cap:sync
  * (read in vite.config.mobile.ts). The default is EMPTY = no fee. Address only,
- * never a key. Mirrors src/mobile/market/fee.ts.
+ * never a key. A fee for our own minting service, never a cut of a trade.
  */
 declare const __MINT_FEE_ADDRESS__: string;
 

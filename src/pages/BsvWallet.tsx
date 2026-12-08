@@ -1716,14 +1716,14 @@ export const BsvWallet = () => {
 
   /** The BSV view (price chart, send): the BSV card's tap, and the top row's price (owner round 7). */
   /**
-   * Swap into BSV pays a fresh deposit address of this wallet (tracked by the address manager, so the BSV shows in
-   * the balance); falls back to the current receive address.
+   * The Swap card's "Copy my BSV address" copies a fresh deposit address of this wallet (tracked by the address
+   * manager, so BSV sent there shows in the balance); falls back to the current receive address.
    */
   const getSwapAddress = async (): Promise<string> => {
     // Android report (10 Oct): "Get deposit address" stayed grey. GENERATE_NEW_ADDRESS can wait on the background's
     // startup or the in-progress lock and never answer, and the fallback read a stale `receiveAddress` from the
     // render that created this function (often still ''). Now: time-boxed, then the latest receive address (ref),
-    // then ask the background for it. Empty → SwapFlow shows "Couldn't get your BSV address — try again".
+    // then ask the background for it. Empty → the Swap card says it couldn't read the address.
     const withTimeout = <T,>(p: Promise<T>, ms: number) =>
       Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
     try {
@@ -1747,7 +1747,7 @@ export const BsvWallet = () => {
       );
       if (r?.success && r.data) return r.data;
     } catch {
-      /* reported by SwapFlow */
+      /* reported by the Swap card */
     }
     return '';
   };

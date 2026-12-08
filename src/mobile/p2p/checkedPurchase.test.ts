@@ -4,7 +4,7 @@
  * listing whose script asks a different price than the one shown and check createAction is never reached.
  */
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ORDINALS_BASKET, type OneSatContext } from '@1sat/actions';
 // The real actions as their own module instance (`?unmocked`): other test files patch '@1sat/actions' with
@@ -15,7 +15,7 @@ import { BSV21, OrdLockV2 } from '@1sat/templates';
 import { Beef, LockingScript, P2PKH, PrivateKey, Transaction } from '@bsv/sdk';
 import { getPaused } from '../config/killSwitch';
 import { MODULE_FINISHES, purchaseContext } from '../market/walletOutpoint';
-import { checkedOrdinalPurchaseContext, checkedPurchaseContext, feeFromOptions } from './checkedPurchase';
+import { checkedOrdinalPurchaseContext, checkedPurchaseContext } from './checkedPurchase';
 import { TradeCheckError, verifyOrdinalPurchaseArgs, type ArgOutput } from './verify';
 import { captureConsole, type Captured } from '../../testing/captureConsole';
 import { deriveFeeAddress } from '../tokens/indexFund';
@@ -112,6 +112,39 @@ describe('token listing buy (buyBsv21)', () => {
     expect(signed).toHaveLength(1);
     expectNoLogs(logs);
   });
+  // No bCorp fee on trades (8 Dec 2026): the signed tx pays the seller the price shown, our tokens, the token's own
+  // overlay fee to its indexer address, and nothing else.
+  test('the signed transaction carries no bCorp fee output: seller price + overlay fee only', async () => {
+    const { signed } = await run(10_000, 10_000);
+    const outs = (signed[0] as { outputs: ArgOutput[] }).outputs;
+    const seller = pay(SELLER, 10_000).lockingScript;
+    const overlay = new P2PKH().lock(FEE).toHex();
+    const receive = outs.filter((o) => o.lockingScript !== seller && o.lockingScript !== overlay);
+    expect(outs.filter((o) => o.lockingScript === seller).map((o) => o.satoshis)).toEqual([10_000]);
+    expect(receive).toHaveLength(1);
+    expect(receive[0].satoshis).toBe(1);
+    expect(outs.filter((o) => o.lockingScript === overlay).every((o) => o.satoshis <= 1_000)).toBe(true);
+    const paidOut = outs.filter((o) => o !== receive[0]).reduce((n, o) => n + o.satoshis, 0);
+    expect(paidOut).toBeLessThanOrEqual(10_000 + 1_000);
+  });
+  test('a fee output the sheet never showed is refused (no default marketplace fee)', async () => {
+    const { beef, outpoint } = tokenListing(10_000);
+    const { ctx, signed } = fakeCtx(beef);
+    const checked = await checkedPurchaseContext(ctx, { tokenId: ID, outpoint, amount: 100n, priceSats: 10_000 });
+    const { result: res, logs } = await quiet(() =>
+      buyBsv21.execute(purchaseContext(checked, outpoint), {
+        tokenId: ID,
+        outpoint,
+        amount: '100',
+        marketplaceAddress: MARKET,
+        marketplaceRate: 0.01,
+        ...MODULE_FINISHES,
+      }),
+    );
+    expect(String(res.error)).toContain('an output pays someone unexpected');
+    expect(signed).toHaveLength(0);
+    expectRefusalLog(logs, '[buyBsv21]', 'an output pays someone unexpected');
+  });
   // Review of b-Aware row 123: the indexer serves fee_address; any address but the token's own is refused.
   test("refuses, before anything is built, an indexer fee address that isn't the token's own", async () => {
     const { beef, outpoint } = tokenListing(10_000);
@@ -133,7 +166,7 @@ describe('token listing buy (buyBsv21)', () => {
     expect(signed).toHaveLength(0);
     expectRefusalLog(logs, '[buyBsv21]', 'the listing asks 5000 sats, not the 10000 shown');
   });
-  test('a marketplace fee above the one shown is refused', async () => {
+  test('a fee output above the one shown (e.g. the index-fund fee) is refused', async () => {
     const { beef, outpoint } = tokenListing(10_000);
     const { ctx, signed } = fakeCtx(beef);
     const checked = await checkedPurchaseContext(ctx, {
@@ -166,19 +199,16 @@ describe('token listing buy (buyBsv21)', () => {
 });
 
 describe('NFT listing buy (buyOrdinal)', () => {
-  const run = async (
-    listingPrice: number,
-    shownPrice: number,
-    fee: { address: string; sats: number } | null = null,
-  ) => {
+  /** `extraFeeTo`: make buyOrdinal add a 1% marketplace output there (the sheet never shows one). */
+  const run = async (listingPrice: number, shownPrice: number, extraFeeTo?: string) => {
     const { beef, outpoint } = nftListing(listingPrice);
     const { ctx, signed } = fakeCtx(beef);
-    const checked = await checkedOrdinalPurchaseContext(ctx, { outpoint, priceSats: shownPrice, fee });
+    const checked = await checkedOrdinalPurchaseContext(ctx, { outpoint, priceSats: shownPrice });
     const { result: res, logs } = await quiet(() =>
       buyOrdinal.execute(purchaseContext(checked, outpoint), {
         outpoint,
         contentType: 'video/mp4',
-        ...(fee ? { marketplaceAddress: fee.address, marketplaceRate: 0.01 } : {}),
+        ...(extraFeeTo ? { marketplaceAddress: extraFeeTo, marketplaceRate: 0.01 } : {}),
         ...MODULE_FINISHES,
       }),
     );
@@ -190,15 +220,18 @@ describe('NFT listing buy (buyOrdinal)', () => {
     expect(signed).toHaveLength(1);
     expectNoLogs(logs);
   });
-  test('signs with the marketplace fee the sheet showed', async () => {
-    const { res, signed, logs } = await run(
-      10_000,
-      10_000,
-      feeFromOptions({ marketplaceAddress: MARKET, marketplaceRate: 0.01 }, 10_000),
-    );
-    expect(res.error).toBeUndefined();
-    expect(signed).toHaveLength(1);
-    expectNoLogs(logs);
+  test('the signed transaction pays exactly the seller price and our ordinal: no fee output', async () => {
+    const { signed } = await run(10_000, 10_000);
+    const outs = (signed[0] as { outputs: ArgOutput[] }).outputs;
+    expect(outs).toHaveLength(2);
+    expect(outs.find((o) => o.lockingScript === pay(SELLER, 10_000).lockingScript)?.satoshis).toBe(10_000);
+    expect(outs.find((o) => o.lockingScript === new P2PKH().lock(BUYER.toAddress()).toHex())?.satoshis).toBe(1);
+  });
+  test('refuses any marketplace fee output: bCorp takes no cut and the sheet shows none', async () => {
+    const { res, signed, logs } = await run(10_000, 10_000, MARKET);
+    expect(String(res.error)).toContain('an output pays someone unexpected');
+    expect(signed).toHaveLength(0);
+    expectRefusalLog(logs, '[buyOrdinal]', 'an output pays someone unexpected');
   });
   test('refuses, before signing, a listing that asks more than shown', async () => {
     const { res, signed, logs } = await run(25_000, 10_000);
@@ -259,6 +292,34 @@ describe('verifyOrdinalPurchaseArgs', () => {
       ),
     );
   });
+});
+
+describe('no bCorp fee on trades (8 Dec 2026)', () => {
+  const read = (f: string) => readFileSync(join('src/mobile', f), 'utf8');
+  // Every buy sheet and buy path: no marketplace / resale fee line, option or module left.
+  const SHEETS = [
+    'market/MarketPage.tsx',
+    'exchange/TradeView.tsx',
+    'exchange/PeopleMarket.tsx',
+    'exchange/MoviesMarket.tsx',
+    'exchange/PodcastMarket.tsx',
+    'chat/BappTicketButton.tsx',
+    'feed/reels/FundLike.tsx',
+    'agents/agentTrade.ts',
+    'strategies/StrategiesMarket.tsx',
+    'strategies/market.ts',
+    'contracts/ContractsMarket.tsx',
+    'contracts/market.ts',
+    'p2p/checkedPurchase.ts',
+    'sell/sell.ts',
+  ];
+  test('the Market fee module is gone', () => expect(existsSync('src/mobile/market/fee.ts')).toBe(false));
+  for (const f of SHEETS)
+    test(f, () => {
+      const src = read(f);
+      expect(src).not.toMatch(/market\/fee'|marketFee(Options|Sats|Address)|MARKET_FEE_RATE|ticketResaleFee/);
+      expect(src).not.toMatch(/Marketplace fee|Resale fee|market fee/i);
+    });
 });
 
 describe('every in-app listing buy is checked against the sheet', () => {

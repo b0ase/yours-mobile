@@ -30,28 +30,26 @@ const TOKEN_ID = /^[0-9a-f]{64}_\d{1,6}$/i;
 export const isTokenId = (id: unknown): id is string => typeof id === 'string' && TOKEN_ID.test(id);
 
 export type LikePlan =
-  | { kind: 'buy'; listing: Listing; priceSats: number; feeSats: number; totalSats: number }
+  | { kind: 'buy'; listing: Listing; priceSats: number; totalSats: number }
   | { kind: 'no-listing' }
   | { kind: 'no-rate' }
   | { kind: 'no-token' };
 
 /**
- * What one Like does for `tokenId`, given its listings, the BSV/USD rate and the marketplace fee function
- * (market/fee.ts marketFeeSats, which is 0 in a store build or when no fee address is set).
+ * What one Like does for `tokenId`, given its listings and the BSV/USD rate. The total is the listing's own price:
+ * bCorp takes no fee on a Like (8 Dec 2026).
  */
 export const planLike = (
   tokenId: string,
   listings: readonly Listing[],
   bsvUsd: number,
-  feeSats: (priceSats: number) => number = () => 0,
   maxUsd = LIKE_USD,
 ): LikePlan => {
   if (!isTokenId(tokenId)) return { kind: 'no-token' };
   if (!(bsvUsd > 0)) return { kind: 'no-rate' };
   const pick = pickListing([...listings], maxUsd, bsvUsd);
   if (!pick) return { kind: 'no-listing' };
-  const fee = feeSats(pick.priceSats);
-  return { kind: 'buy', listing: pick, priceSats: pick.priceSats, feeSats: fee, totalSats: pick.priceSats + fee };
+  return { kind: 'buy', listing: pick, priceSats: pick.priceSats, totalSats: pick.priceSats };
 };
 
 // ── liked tokens (per device; a convenience, the token in the wallet is the real entry) ──

@@ -182,7 +182,7 @@ describe('publishing with the mint', () => {
   });
 
   test('the launch approval sheet shows the proof as its own line, inside the total', () => {
-    const cost = { networkSats: 100, launchFeeSats: 0, depositSats: 0, bindingSats: 52, totalSats: 152, txCount: 3 };
+    const cost = { networkSats: 100, depositSats: 0, bindingSats: 52, totalSats: 152, txCount: 3 };
     const lines = approvalLines({ ...emptyTokenForm(), ticker: 'T', supply: '1' }, cost, String, false);
     expect(lines).toContainEqual({ label: BINDING_FEE_LABEL, value: '52' });
     expect(costSummary(cost, String)).toContain(`${BINDING_FEE_LABEL} 52`);

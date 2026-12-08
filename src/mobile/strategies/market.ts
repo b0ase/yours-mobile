@@ -1,6 +1,6 @@
 /**
  * Exchange › Strategies, the wallet side: publish (mint the author's copy + register its key), buy (one
- * transaction pays the author + the 1% market fee and mints the buyer's copy), unlock (prove ownership
+ * transaction pays the author and mints the buyer's copy; bCorp takes no fee), unlock (prove ownership
  * of a copy with the key that holds it, get the content key, decrypt). Key service: site/api/strategies.js.
  */
 import { inscribe, type OneSatContext } from '@1sat/actions';
@@ -8,7 +8,6 @@ import { ONESAT_BASKET } from '@1sat/types';
 import { Utils } from '@bsv/sdk';
 import { derivationOf } from '../chat/tokenRooms';
 import { withFeeOutput } from '../mint/mint';
-import { marketFeeAddress, marketFeeSats } from '../market/fee';
 import type { Strategy } from '../agents/strategy';
 import { openStrategy, parseEnvelope, proofMessage, STRATEGY_CONTENT_TYPE, type Envelope } from './strategyNft';
 
@@ -101,7 +100,7 @@ export const publishStrategy = async (ctx: OneSatContext, env: Envelope, key: st
 /** Sats the author is paid for one copy at today's price. */
 export const priceSats = (env: Pick<Envelope, 'sale'>, bsvUsd: number) => Math.ceil((env.sale.priceUsd / bsvUsd) * 1e8);
 
-/** Buy a copy: pay the author + the market fee and mint the buyer's copy in one transaction, then unlock it. */
+/** Buy a copy: pay the author and mint the buyer's copy in one transaction, then unlock it. */
 export const buyStrategy = async (
   ctx: OneSatContext,
   origin: string,
@@ -111,7 +110,7 @@ export const buyStrategy = async (
   const { envelope, sold } = await getStrategy(origin);
   if (sold >= envelope.sale.copies) throw new Error('Sold out');
   const sats = priceSats(envelope, bsvUsd);
-  const paying = withFeeOutput(withFeeOutput(ctx, marketFeeSats(sats), marketFeeAddress()), sats, envelope.sale.payTo);
+  const paying = withFeeOutput(ctx, sats, envelope.sale.payTo);
   const outpoint = await mintEnvelope(paying, envelope);
   return { outpoint, strategy: await unlockStrategy(ctx, outpoint) };
 };
