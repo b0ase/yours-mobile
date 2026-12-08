@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { WebSocket } from 'ws';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -775,6 +776,37 @@ test('an oversize or malformed frame drops only that socket; the relay keeps ser
     const phone = await open(`${base}/v1/c/CCCCCCCCCCCCCCCCCCCCCC?role=wallet`);
     await until(() => phone.inbox.length);
     assert.equal(phone.inbox[0].verifiedOrigin, 'https://c.lol');
+    site.ws.close();
+    phone.ws.close();
+  } finally {
+    await done();
+  }
+});
+
+// b-Aware 8 Dec 2026: an upgrade whose request target isn't a URL (`//`) threw in admit() and exited the relay.
+test('an upgrade with a malformed target is answered 400; the relay keeps serving', async () => {
+  const { base, done } = await boot();
+  const port = Number(new URL(base).port);
+  /** The raw reply to an upgrade request for `target`, read until the relay closes the socket. */
+  const raw = (target) =>
+    new Promise((resolve, reject) => {
+      const s = net.connect(port, '127.0.0.1');
+      let got = '';
+      s.on('data', (d) => (got += d.toString()));
+      s.on('close', () => resolve(got));
+      s.on('error', reject);
+      s.write(
+        `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n',
+      );
+    });
+  try {
+    for (const target of ['//', `//?role=wallet`, 'http://[']) assert.match(await raw(target), /^HTTP\/1\.1 400 /);
+    // Still up: a fresh pair works.
+    const site = await open(`${base}/v1/c/${C}?role=site&e=${exp()}`, 'https://a.lol');
+    const phone = await open(`${base}/v1/c/${C}?role=wallet`);
+    await until(() => phone.inbox.length);
+    assert.equal(phone.inbox[0].verifiedOrigin, 'https://a.lol');
     site.ws.close();
     phone.ws.close();
   } finally {

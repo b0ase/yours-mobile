@@ -125,6 +125,8 @@ async function unlock(b, res) {
   const own = await K.owns(outpoint, proof.address);
   if (!own.ok) return send(res, 403, { error: own.error });
   const origin = (await K.chain.origin(outpoint)) || outpoint;
+  if (!K.OUTPOINT.test(origin))
+    return send(res, 503, { error: 'Couldn’t check the chain just now; try again shortly' });
   const at = await K.envelopeAt(origin);
   if (!at) return send(res, 400, { error: 'That isn’t a strategy NFT' });
   const { env, tx } = at;
@@ -137,7 +139,7 @@ async function unlock(b, res) {
       // A new copy: its mint must have paid the author, and the edition must not be sold out. The terms
       // come from the PUBLISHED envelope: a re-inscription with the same keyHash can't lower the price.
       const sale = s.envelope.sale;
-      const paid = K.paidTo(tx, sale.payTo);
+      const paid = K.paidFor(tx, origin, sale.payTo);
       const rate = await K.chain.bsvUsd();
       if (!(rate > 0)) return send(res, 503, { error: 'No BSV price right now; try again shortly' });
       const need = Math.floor((sale.priceUsd / rate) * 1e8 * K.PRICE_TOLERANCE);

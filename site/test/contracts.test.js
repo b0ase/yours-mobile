@@ -64,6 +64,8 @@ const txs = new Map();
 /** txid → { height, index } once "mined"; anything else is unconfirmed. */
 const positions = new Map();
 let table = [];
+/** bwallet_contract_copies rows (claim). */
+let copies = [];
 /** The catalogue saw older rows an hour ago, a millisecond apart (the route stamps a new listing with now). */
 const BASE = Date.now() - 3_600_000;
 let clock = 0;
@@ -76,8 +78,16 @@ const inList = (v) => [...v.slice(4, -1).matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((
 const fakeDb = async (url, init = {}) => {
   const u = new URL(url);
   const q = u.searchParams;
-  if (u.pathname === '/rest/v1/bwallet_contract_copies')
-    return init.method === 'POST' ? new Response('', { status: 201 }) : new Response('[]', { status: 200 });
+  if (u.pathname === '/rest/v1/bwallet_contract_copies') {
+    if (init.method === 'POST') {
+      copies.push(JSON.parse(init.body));
+      return new Response('', { status: 201 });
+    }
+    const out = copies.filter((c) =>
+      ['origin', 'contract_origin'].every((f) => !q.get(f) || q.get(f) === `eq.${c[f]}`),
+    );
+    return new Response(JSON.stringify(out), { status: 200 });
+  }
   if (u.pathname !== '/rest/v1/bwallet_contracts') throw new Error(`unexpected fetch ${u.pathname}`);
   if (init.method === 'POST') {
     const row = JSON.parse(init.body);
@@ -122,6 +132,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   table = [];
+  copies = [];
   queries.length = 0;
   urls.length = 0;
   down.clear();
@@ -790,5 +801,110 @@ describe('round 4 of the row 352 review, F3: lookalike characters are refused, n
     );
     expect([status, out.error]).toEqual([400, C.CODE_HASH_RULE]);
     expect(out.error).toContain('no blank lines or newline at the end');
+  });
+});
+
+describe('b-Aware 8 Dec 2026: a copy counts as paid only for a standard payment, one copy per payment', () => {
+  const buyer = PrivateKey.fromRandom();
+  /** A buyer's mint of the listed contract: `copiesIn` copies, then `payment` (a locking script) paying `sats`. */
+  const buy = (env, payment, { copiesIn = 1, sats = 20_000_000 } = {}) => {
+    const tx = new Transaction();
+    for (let i = 0; i < copiesIn; i++)
+      tx.addOutput({ lockingScript: inscribed(JSON.stringify(env), buyer.toAddress()), satoshis: 1 });
+    tx.addOutput({ lockingScript: payment, satoshis: sats });
+    const txid = tx.id('hex');
+    txs.set(txid, tx);
+    return txid;
+  };
+  const claim = (outpoint) => call({ method: 'POST', body: { action: 'claim', ...proof('unlock', outpoint, buyer) } });
+  let rate;
+  beforeAll(() => {
+    rate = K.chain.bsvUsd;
+    K.chain.bsvUsd = async () => 50; // $5 → 10,000,000 sats; 85% of that is enough
+  });
+  afterAll(() => {
+    K.chain.bsvUsd = rate;
+  });
+  const listed = async () => {
+    const env = await signAs(ann, listing(ann));
+    expect((await publish(env))[0]).toBe(200);
+    return env;
+  };
+
+  test("a P2PKH to the author inside a branch that never runs doesn't pay for a copy", async () => {
+    const env = await listed();
+    const hidden = new LockingScript([
+      { op: OP.OP_FALSE },
+      { op: OP.OP_IF },
+      ...new P2PKH().lock(ann.address).chunks,
+      { op: OP.OP_ENDIF },
+      { op: OP.OP_TRUE },
+    ]);
+    const txid = buy(env, hidden);
+    expect(K.paidTo(txs.get(txid), ann.address)).toBe(0);
+    expect(await claim(`${txid}_0`)).toEqual([402, { error: 'This copy wasn’t paid for' }]);
+    // A P2PKH with anything after it isn't the author's payment either.
+    const tail = new LockingScript([...new P2PKH().lock(ann.address).chunks, { op: OP.OP_TRUE }, { op: OP.OP_DROP }]);
+    expect((await claim(`${buy(env, tail)}_0`))[0]).toBe(402);
+    expect(copies).toHaveLength(0);
+  });
+
+  test('a standard P2PKH to the author pays for the copy', async () => {
+    const env = await listed();
+    const txid = buy(env, new P2PKH().lock(ann.address));
+    expect(await claim(`${txid}_0`)).toEqual([200, { ok: true, contract: table[0].origin, original: false }]);
+    expect(copies).toEqual([
+      {
+        origin: `${txid}_0`,
+        contract_origin: table[0].origin,
+        owner_address: buyer.toAddress(),
+        paid_sats: 20_000_000,
+      },
+    ]);
+    // The same copy asked again is already known.
+    expect((await claim(`${txid}_0`))[0]).toBe(200);
+    expect(copies).toHaveLength(1);
+  });
+
+  test("one payment can't register two copies minted in the same transaction", async () => {
+    const env = await listed();
+    const txid = buy(env, new P2PKH().lock(ann.address), { copiesIn: 2 });
+    expect((await claim(`${txid}_0`))[0]).toBe(200);
+    expect(await claim(`${txid}_1`)).toEqual([402, { error: 'This copy wasn’t paid for' }]);
+    expect(copies.map((c) => c.origin)).toEqual([`${txid}_0`]);
+  });
+});
+
+describe('b-Aware 8 Dec 2026: the origin asked for is an outpoint or nothing', () => {
+  test('an origin carrying extra query terms is refused before any query is made', async () => {
+    const [, , m] = await publish(await signAs(ann, listing(ann)));
+    urls.length = 0;
+    let asked = 0;
+    const before = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      asked++;
+      return fakeDb(url, init);
+    };
+    try {
+      for (const bad of [`${m.outpoint}&origin=neq.x`, `${m.outpoint},x`, `${m.outpoint}&limit=1`, 'not-an-outpoint'])
+        expect(await getOneFull(encodeURIComponent(bad))).toEqual([400, { error: 'Bad origin' }]);
+      expect(asked).toBe(0);
+    } finally {
+      globalThis.fetch = before;
+    }
+    // A real origin (either separator, any case) is still served.
+    expect(await getOne(m.outpoint)).toBe(200);
+    expect(await getOne(m.outpoint.replace('_', '.').toUpperCase())).toBe(200);
+  });
+
+  test("a claim whose origin from the indexer isn't an outpoint stops before the copies queries", async () => {
+    const [, , m] = await publish(await signAs(ann, listing(ann)));
+    const origin = K.chain.origin;
+    K.chain.origin = async () => `${m.outpoint}&or=(x)`;
+    try {
+      expect((await claimOriginal(m))[0]).toBe(503);
+    } finally {
+      K.chain.origin = origin;
+    }
   });
 });

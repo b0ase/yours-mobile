@@ -319,7 +319,12 @@ export function createRelay({
 
   /** Decide whether an upgrade is allowed. Returns { ok, code, reason, ... }. */
   function admit(req) {
-    const url = new URL(req.url, 'http://relay');
+    let url;
+    try {
+      url = new URL(req.url, 'http://relay');
+    } catch {
+      return { ok: false, code: 400, reason: 'bad request' }; // a target such as `//` isn't a URL
+    }
     const m = url.pathname.match(/^\/v1\/c\/([^/]+)$/);
     const role = url.searchParams.get('role');
     if (!m || !CHANNEL.test(m[1]) || !ROLES.has(role)) return { ok: false, code: 400, reason: 'bad request' };
@@ -457,7 +462,13 @@ export function createRelay({
       socket.destroy();
       return;
     }
-    const a = admit(req);
+    let a;
+    try {
+      a = admit(req);
+    } catch {
+      // Nothing one request sends may stop the process (and drop every pairing).
+      a = { ok: false, code: 400, reason: 'bad request' };
+    }
     if (!a.ok) {
       socket.write(`HTTP/1.1 ${a.code} ${a.reason}\r\nConnection: close\r\n\r\n`);
       socket.destroy();

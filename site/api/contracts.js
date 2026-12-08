@@ -140,9 +140,11 @@ const served = async (origin, env) => (await judgeOne(origin, env)).is;
 
 async function list(req, res) {
   const origin = K.normOutpoint(new URL(req.url, 'http://x').searchParams.get('origin'));
+  // An outpoint or nothing: anything else would add its own terms to the catalogue query.
+  if (origin && !K.OUTPOINT.test(origin)) return send(res, 400, { error: 'Bad origin' });
   const [all, copies] = await Promise.all([
     rows(
-      `bwallet_contracts?select=origin,envelope,body,created_at${origin ? `&origin=eq.${origin}` : ''}&order=created_at.desc&limit=200`,
+      `bwallet_contracts?select=origin,envelope,body,created_at${origin ? `&origin=eq.${enc(origin)}` : ''}&order=created_at.desc&limit=200`,
     ),
     rows('bwallet_contract_copies?select=contract_origin'),
   ]);
@@ -234,6 +236,7 @@ async function claim(b, res) {
   const p = await proven(b, 'unlock');
   if (p.error) return send(res, p.error[0], { error: p.error[1] });
   const origin = (await K.chain.origin(p.outpoint)) || p.outpoint;
+  if (!K.OUTPOINT.test(origin)) return send(res, 503, { error: NO_CHAIN }); // goes into the copies queries below
   const a = await at(origin);
   if (!a) return send(res, 400, { error: 'That isn’t a contract NFT' });
   const [c] = await rows(`bwallet_contracts?select=origin,envelope&body_hash=eq.${a.bodyHash}`);
@@ -245,7 +248,7 @@ async function claim(b, res) {
   const [known] = await rows(`bwallet_contract_copies?select=origin&origin=eq.${origin}`);
   if (!known) {
     const sale = c.envelope.sale;
-    const paid = K.paidTo(a.tx, sale.payTo);
+    const paid = K.paidFor(a.tx, origin, sale.payTo);
     if (sale.priceUsd > 0) {
       const rate = await K.chain.bsvUsd();
       if (!(rate > 0)) return send(res, 503, { error: 'No BSV price right now; try again shortly' });
