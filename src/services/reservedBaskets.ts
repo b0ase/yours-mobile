@@ -14,6 +14,11 @@ import { APP_NAME } from '../mobile/storeBuild';
 
 /** Same value as permissionBundle.TRUST_SITE_BASKET (not imported: permissionBundle imports this file). */
 const TRUST_SITE_BASKET = 'bwalletx.trust-site';
+/**
+ * Same value as privateMint.PRIVATE_BASKET: the user's private media (not imported: privateMint reaches this file
+ * through feedApi → … → balanceSummary, a cycle; reservedBaskets.test.ts pins the two equal).
+ */
+export const PRIVATE_MEDIA_BASKET = 'bmintx private';
 /** The "Block this site" record: kept in the same store so "Forget site" in Settings removes it (unblocks). */
 export const BLOCK_SITE_BASKET = 'bwalletx.block-site';
 /** One site's "See your balance (read-only)" grant (services/balanceSummary.ts): a record, never a basket a site can read. */
@@ -35,6 +40,10 @@ const RESERVED = new Set([
   // Deposit coins ('1sat-deposit'): the wallet's own BSV, held for deposits (b-Aware 28 Oct 2026, fdbayu5). Without
   // it a site could name a deposit coin as an input and, under a fee-covering envelope, take it with no sheet.
   DEPOSIT_BASKET,
+  // Private media ('bmintx private'): the encrypted 1-sat records of the user's private mints (b-Aware 8 Dec 2026).
+  // Only the wallet's own vault and mint flows (admin originator) list or fill it; a site's wallet.mintPrivate
+  // runs as the wallet itself (background handleMintPrivateSite).
+  PRIVATE_MEDIA_BASKET,
   TRUST_SITE_BASKET,
 ]);
 

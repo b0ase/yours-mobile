@@ -16,10 +16,12 @@ import {
   isReservedBasket,
   isSpecOpBasket,
   OWN_COIN_REFUSAL,
+  PRIVATE_MEDIA_BASKET,
   revokeBasketGrantsForOriginator,
   revokeReservedBasketGrants,
   withoutReservedBaskets,
 } from './reservedBaskets';
+import { PRIVATE_BASKET } from '../mobile/private/privateMint';
 
 const ADMIN = 'admin.bwalletx';
 const base = { requestID: 'r1', originator: 'site.example' } as BundleRequest;
@@ -127,6 +129,39 @@ describe('reserved baskets', () => {
         m.ensureBasketAccess({ originator: 'site.example', basket, usageType: 'insertion' }),
       ).rejects.toThrow(/reserved/);
     expect(calls).toEqual([]);
+  });
+
+  // b-Aware 8 Dec 2026: the private-media basket held the user's encrypted private mints and wasn't reserved.
+  test("the private-media basket is the wallet's own: no site may list, fill, relinquish or be granted it", async () => {
+    // The copy here is privateMint's basket (not imported there: an import cycle).
+    expect(PRIVATE_MEDIA_BASKET).toBe(PRIVATE_BASKET);
+    expect(isReservedBasket(PRIVATE_BASKET)).toBe(true);
+    expect(isReservedBasket(' BMINTX Private ')).toBe(true);
+    expect(isAutoGrantable(basket(PRIVATE_BASKET))).toBe(false);
+    const calls: string[] = [];
+    const m = guardReservedBaskets(
+      {
+        ensureBasketAccess: async () => (calls.push('ensure'), true),
+        listOutputs: async () => (calls.push('list'), { outputs: [] }),
+        relinquishOutput: async () => (calls.push('relinquish'), { relinquished: true }),
+      },
+      ADMIN,
+    );
+    for (const usageType of ['listing', 'insertion', 'removal', undefined])
+      await expect(
+        m.ensureBasketAccess({ originator: 'site.example', basket: PRIVATE_BASKET, usageType }),
+      ).rejects.toThrow(/reserved/);
+    await expect(m.listOutputs({ basket: PRIVATE_BASKET }, 'site.example')).rejects.toThrow(/reserved/);
+    await expect(m.relinquishOutput({ basket: PRIVATE_BASKET }, 'site.example')).rejects.toThrow(/reserved/);
+    expect(calls).toEqual([]);
+    // The wallet's own vault and mint flows (admin originator) still reach it.
+    expect(await m.ensureBasketAccess({ originator: ADMIN, basket: PRIVATE_BASKET, usageType: 'insertion' })).toBe(
+      true,
+    );
+    expect(await m.listOutputs({ basket: PRIVATE_BASKET }, ADMIN)).toEqual({ outputs: [] });
+    expect(withoutReservedBaskets([{ basket: PRIVATE_BASKET }, { basket: 'posts' }])).toEqual([{ basket: 'posts' }]);
+    const s = memStore([{ type: 'basket', originator: 'site.example', basket: PRIVATE_BASKET }]);
+    expect(await revokeReservedBasketGrants(s, ADMIN)).toBe(1);
   });
 
   test('withoutReservedBaskets drops wallet baskets', () => {
