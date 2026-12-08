@@ -24,7 +24,8 @@
  *  - level 0, any counterparty: ALWAYS one approval per signature (LOW, bsvarcade.com, 30 Nov 2026: BRC-100 apps
  *    sign in with [0, '<app> signin'] as 'anyone'). The manager never asks for level 0 and stores no level-0 grant,
  *    so without this a site's level-0 signature would need no sheet at all. A raw hash at level 0 stays refused
- *    (reservedProtocols.ts), and so do the wallet's own level-0 protocols.
+ *    (reservedProtocols.ts), and so do the wallet's own level-0 protocols. A site's level-0 createHmac asks the same
+ *    way, every time (isOneUseHmac, b-Aware 8 Dec 2026).
  *
  * How: the request goes straight to the manager's prompt queue (enqueueAndFireEvent) under a key of its own
  * ("once:..."), so no stored or grouped (manifest) grant can answer it and two signatures never share one answer.
@@ -186,16 +187,24 @@ export const isBearerSignature = (args: unknown, host?: string): boolean => {
 };
 
 /**
- * A site's level-1 createHmac for anyone other than 'self' (review of fc614295): the named service can recompute that
- * HMAC from its own key and the user's identity key, so it works as a token there, and a level-1 grant can't be
- * limited to one counterparty. It asks every time, like a level-1 signature not made as 'self'. A missing
- * counterparty is 'self' for an HMAC (the SDK default), so it is not one of these.
+ * A site's createHmac that asks every time:
+ *  - level 1 for anyone other than 'self' (review of fc614295): the named service can recompute that HMAC from its
+ *    own key and the user's identity key, so it works as a token there, and a level-1 grant can't be limited to one
+ *    counterparty. Like a level-1 signature not made as 'self'. A missing counterparty is 'self' for an HMAC (the SDK
+ *    default), so it is not one of these.
+ *  - level 0, any counterparty, 'self' and a missing one included (b-Aware, 8 Dec 2026): the manager never asks for
+ *    level 0 and stores no level-0 grant, so without this a site got an HMAC under the user's key with no sheet. The
+ *    same rule as a level-0 signature (isBearerSignature, 30 Nov 2026). Module names ("p …") stay refused
+ *    (reservedProtocols.ts), never asked about.
  */
 export const isOneUseHmac = (args: unknown): boolean => {
   if (!args || typeof args !== 'object') return false;
   const a = args as SignArgs;
   const p = asProtocol(a.protocolID);
-  if (!p || p[0] !== 1 || p[1].trim().toLowerCase().startsWith('p ')) return false;
+  if (!p || p[1].trim().toLowerCase().startsWith('p ')) return false;
+  // Level 0: every HMAC (the manager would ask for none).
+  if (p[0] === 0) return true;
+  if (p[0] !== 1) return false;
   const cp = canonicalCounterparty('createHmac', a.counterparty);
   return cp !== undefined && cp !== null && cp !== 'self';
 };
@@ -279,7 +288,8 @@ export function guardSharedKeySigning<T extends object>(manager: T, deps: { admi
     return grant.call(manager, { requestID: params.requestID, ephemeral: true, expiry: 1 });
   };
 
-  // 3. Tokens: their own request, every time (signatures, and level-1 HMACs for someone other than 'self').
+  // 3. Tokens: their own request, every time (signatures, level-0 HMACs, and level-1 HMACs for someone other than
+  //    'self').
   let seq = 0;
   const askOnce = (
     method: 'createSignature' | 'createHmac',
@@ -314,12 +324,13 @@ export function guardSharedKeySigning<T extends object>(manager: T, deps: { admi
           displayOriginator: originator,
           privileged: a.privileged === true,
           protocolID,
-          // Level 1 has no counterparty in a request (the manager's own convention); level 0 says the one it signs for.
+          // Level 1 has no counterparty in a request (the manager's own convention); level 0 says the one it signs for
+          // (a missing HMAC counterparty is the SDK's 'self').
           counterparty:
             protocolID[0] === 1
               ? ''
               : protocolID[0] === 0
-                ? String(canonicalCounterparty(method, a.counterparty))
+                ? String(canonicalCounterparty(method, a.counterparty) ?? 'self')
                 : 'anyone',
           usageType,
           ...(typeof a.privilegedReason === 'string' ? { reason: a.privilegedReason } : {}),

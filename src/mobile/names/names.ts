@@ -145,6 +145,13 @@ export type Resolved = {
 };
 
 export class ResolveError extends Error {}
+/** Our paymail host answered that it has no such name (pki: 404). The only paymail failure a bare name may pass over. */
+export class NoSuchPaymailError extends ResolveError {}
+/** The paymail host gave no usable answer (network error, an error status, no paymail document): nothing about the name. */
+export class PaymailUnreachableError extends ResolveError {}
+/** A bare name refused because our paymail host couldn't be asked: it is never sent to OpNS instead. */
+export const PAYMAIL_UNREACHABLE = (paymail: string) =>
+  `Couldn't reach the paymail server for ${paymail}. Try again in a moment.`;
 
 /**
  * The confirm-card line for an explicitly typed paymail outside bWalletX: the full paymail and its
@@ -192,6 +199,16 @@ const tryJson = async <T>(f: Fetch, url: string, init?: RequestInit): Promise<T 
     return await getJson<T>(f, url, init);
   } catch {
     return undefined;
+  }
+};
+
+/** Like tryJson, and says how the server answered: its HTTP status, or 0 for no usable answer (network, bad JSON). */
+const statusJson = async <T>(f: Fetch, url: string, init?: RequestInit): Promise<{ status: number; body?: T }> => {
+  try {
+    const res = await f(url, init);
+    return res.ok ? { status: res.status, body: (await res.json()) as T } : { status: res.status };
+  } catch {
+    return { status: 0 };
   }
 };
 
@@ -271,7 +288,7 @@ export const getCapabilities = async (f: Fetch, domain: string): Promise<Capabil
   let doc = await tryJson<BsvaliasDoc>(f, `https://${host}/.well-known/bsvalias`);
   if (!doc?.capabilities && host !== domain)
     doc = await tryJson<BsvaliasDoc>(f, `https://${domain}/.well-known/bsvalias`);
-  if (!doc?.capabilities) throw new ResolveError(`${domain} doesn't host paymail`);
+  if (!doc?.capabilities) throw new PaymailUnreachableError(`${domain} doesn't host paymail`);
   return doc.capabilities as Capabilities;
 };
 
@@ -393,14 +410,16 @@ export const resolvePaymail = async (f: Fetch, paymail: string, input = paymail)
   const caps = await getCapabilities(f, domain);
   const r: Partial<Resolved> = { input };
   // An optional capability with an unsafe URL is skipped, like one that doesn't answer.
-  const capJson = <T>(tpl: string, init?: RequestInit): Promise<T | undefined> => {
+  const capJson = <T>(tpl: string, init?: RequestInit): Promise<T | undefined> =>
+    capAnswer<T>(tpl, init).then((a) => a.body);
+  const capAnswer = <T>(tpl: string, init?: RequestInit): Promise<{ status: number; body?: T }> => {
     let url: string;
     try {
       url = fill(tpl, alias, domain);
     } catch {
-      return Promise.resolve(undefined);
+      return Promise.resolve({ status: 0 });
     }
-    return tryJson<T>(f, url, init);
+    return statusJson<T>(f, url, init);
   };
   if (!isOurDomain(domain)) r.external = domain.toLowerCase();
 
@@ -413,7 +432,9 @@ export const resolvePaymail = async (f: Fetch, paymail: string, input = paymail)
   }
   const pki = str(caps[CAP.pki]);
   if (pki) {
-    const id = await capJson<Fields & { binding?: unknown; forward?: unknown; proof?: unknown }>(pki);
+    const { status: pkiStatus, body: id } = await capAnswer<
+      Fields & { binding?: unknown; forward?: unknown; proof?: unknown }
+    >(pki);
     r.pubkey = str(id?.pubkey);
     // Our names carry the owner's signed binding: check it here rather than trust our server.
     if (!r.external && r.pubkey) {
@@ -447,7 +468,12 @@ export const resolvePaymail = async (f: Fetch, paymail: string, input = paymail)
     }
     // Our host only pays names it knows (pki answers with a key). Without this an unknown alias resolved as payable
     // and failed later at send time as "the paymail host answered 404" (owner, 25 Oct 2026: bwalletx@bwalletx.com).
-    if (!r.external && !r.pubkey) throw new ResolveError(noSuchUser(paymail.toLowerCase()));
+    // Only our host's 404 says the name isn't ours (b-Aware, 8 Dec 2026); a network error, an error status or an
+    // answer with no key is our host not answering, never "no such user".
+    if (!r.external && !r.pubkey)
+      throw pkiStatus === 404
+        ? new NoSuchPaymailError(noSuchUser(paymail.toLowerCase()))
+        : new PaymailUnreachableError(PAYMAIL_UNREACHABLE(paymail.toLowerCase()));
   }
 
   const ord = ordCapability(caps);
@@ -543,6 +569,9 @@ export const opnsTrustLabel = (
 /**
  * A bare name: our own paymail (name@<domain>) first, then OpNS. Inside bWallet people see each
  * other's paymail without the domain, so typing what you see must reach the same person.
+ * Only our host's definite "no such name" (NoSuchPaymailError) moves on to OpNS (b-Aware, 8 Dec 2026): when the host
+ * can't be reached or answers with an error, the payment is refused, never sent to whoever holds the OpNS name. Any
+ * other failure about the paymail (a changed key, no way to receive) is refused with its own reason.
  */
 export const resolveBareName = async (
   f: Fetch,
@@ -550,9 +579,14 @@ export const resolveBareName = async (
   domain: string = BWALLET_PAYMAIL_DOMAIN,
 ): Promise<Resolved> => {
   if (domain && PAYMAIL_RE.test(`${name}@${domain}`)) {
+    const paymail = `${name}@${domain}`;
     try {
-      return await resolvePaymail(f, `${name}@${domain}`, name);
-    } catch {
+      return await resolvePaymail(f, paymail, name);
+    } catch (e) {
+      if (!(e instanceof NoSuchPaymailError)) {
+        if (e instanceof ResolveError && !(e instanceof PaymailUnreachableError)) throw e;
+        throw new PaymailUnreachableError(PAYMAIL_UNREACHABLE(paymail.toLowerCase()));
+      }
       /* not one of ours → OpNS */
     }
   }

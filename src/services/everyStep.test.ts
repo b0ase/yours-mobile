@@ -103,6 +103,14 @@ describe('background wiring', () => {
     expect(s).toContain('Everything else was revoked, but these steps failed');
   });
 
+  // b-Aware, 8 Dec 2026: approved (frame, parent) pairs outlived Revoke All / Forget site (forgetFrame had no caller).
+  test("Revoke all / Forget site forgets the site's frame pairs, as one of the steps", () => {
+    const s = section('const processPermissionsRevokeAll', '// PERMISSION RESPONSE HANDLER');
+    expect(s).toContain("['frame pairs', () => framePairs.forgetFrame(site)],");
+    expect(s.indexOf("'frame pairs'")).toBeGreaterThan(s.indexOf('const failed = await runEveryStep(['));
+    expect(s.indexOf('const site = normalizeOriginator(message.originator);')).toBeGreaterThan(-1);
+  });
+
   test('F3: a failed envelope fill leaves the approved payment on its normal path; unsettled requests are refused', () => {
     const s = section('// The envelope: only on a sheet carrying a payment the user approved.', 'return true;');
     expect(s).toContain('.fill(site, sats)\n            .catch(');

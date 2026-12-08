@@ -115,6 +115,22 @@ describe('pairs and family', () => {
     expect(await again.has('game.example', 'room.example')).toBe(false);
   });
 
+  it("forgetFrame (Revoke All / Forget site) drops only that frame site's pairs, and saves", async () => {
+    let saved: string[] = [
+      pairKey('game.example', 'room.example'),
+      pairKey('game.example', 'other.example'),
+      pairKey('game.example.evil', 'room.example'),
+      pairKey('other.game', 'game.example'),
+    ];
+    const pairs = new FramePairs({ load: async () => saved, save: async (k) => void (saved = k) });
+    await pairs.forgetFrame('GAME.example');
+    expect(await pairs.has('game.example', 'room.example')).toBe(false);
+    expect(await pairs.has('game.example', 'other.example')).toBe(false);
+    expect(await pairs.has('game.example.evil', 'room.example')).toBe(true);
+    expect(await pairs.has('other.game', 'game.example')).toBe(true);
+    expect(saved).toEqual([pairKey('game.example.evil', 'room.example'), pairKey('other.game', 'game.example')]);
+  });
+
   it('notes recent parents per originator and expires them', () => {
     const c = new FramedContext();
     c.note('www.tokenblaster.lol', 'www.bchatx.com', 1000);

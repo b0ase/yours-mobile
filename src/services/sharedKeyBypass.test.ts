@@ -239,7 +239,7 @@ describe('item 2: every level-1 anyone signature asks, whatever the name or keyI
 });
 
 describe('review of fc614295: level-1 HMACs for a named service ask every time', () => {
-  const hmacSetup = () => {
+  const hmacSetup = (answer: (r: Req, n: number) => boolean = () => true) => {
     const store = new InMemoryPermissionStore();
     const keys = new ProtoWallet(PrivateKey.fromRandom());
     const underlying = {
@@ -252,6 +252,7 @@ describe('review of fc614295: level-1 HMACs for a named service ask every time',
     const sheets: Req[] = [];
     mgr.bindCallback('onProtocolPermissionRequested', (async (r: Req) => {
       sheets.push(r);
+      if (!answer(r, sheets.length)) return void (await mgr.denyPermission(r.requestID));
       await mgr.grantPermission(
         isOneUseRequestID(r.requestID) ? oneUseGrant(r.requestID) : { requestID: r.requestID, expiry: 0 },
       );
@@ -260,7 +261,7 @@ describe('review of fc614295: level-1 HMACs for a named service ask every time',
       guardCrossSiteSigning(guardSharedKeySigning(mgr, { adminOriginator: ADMIN }), ADMIN),
       ADMIN,
     ) as unknown as { createHmac: (a: unknown, o?: string) => Promise<{ hmac: number[] }> };
-    return { wallet, sheets, keys };
+    return { wallet, sheets, keys, store };
   };
   test('3 HMACs to a service key = 3 approvals, and the service can check each one', async () => {
     const { wallet, sheets, keys } = hmacSetup();
@@ -290,6 +291,52 @@ describe('review of fc614295: level-1 HMACs for a named service ask every time',
     expect(sheets.length).toBe(1);
     expect(isOneUseHmac({ protocolID: [1, 'acme api'], keyID: 'b', counterparty: 'anyone' })).toBe(true);
     expect(isOneUseHmac({ protocolID: [2, 'acme api'], keyID: 'b', counterparty: '02'.padEnd(66, 'a') })).toBe(false);
+  });
+
+  // b-Aware, 8 Dec 2026: the manager never asks for level 0, so a site's level-0 HMAC needed no sheet at all. Same
+  // rule as a level-0 signature (30 Nov 2026): every one asks, whatever the counterparty, and stores nothing.
+  test('level 0: every HMAC asks, whatever the counterparty, and is the HMAC the key really makes', async () => {
+    const { wallet, sheets, keys } = hmacSetup();
+    const svc = PrivateKey.fromRandom().toPublicKey().toString();
+    const args = (keyID: string, counterparty?: string) => ({
+      protocolID: [0, 'acme api'],
+      keyID,
+      data: [1, 2, 3],
+      ...(counterparty === undefined ? {} : { counterparty }),
+    });
+    const calls = [args('a', 'self'), args('b'), args('c', 'anyone'), args('d', svc), args('a', 'self')];
+    const macs: number[][] = [];
+    for (const c of calls) macs.push((await wallet.createHmac(c, SITE)).hmac);
+    expect(sheets.length).toBe(calls.length); // was 0: no sheet at level 0
+    expect(sheets.every((x) => isOneUseRequestID(x.requestID))).toBe(true);
+    expect(sheets.map((x) => x.protocolID)).toEqual(calls.map(() => [0, 'acme api']));
+    // The sheet names the counterparty used: a missing one is the SDK's 'self'.
+    expect(sheets.map((x) => x.counterparty)).toEqual(['self', 'self', 'anyone', svc, 'self']);
+    const own = await keys.createHmac({ protocolID: [0, 'acme api'], keyID: 'b', data: [1, 2, 3] });
+    expect(macs[1]).toEqual(own.hmac);
+  });
+
+  test('level 0: a No refuses it, and a Yes stores no grant', async () => {
+    const { wallet, sheets, store } = hmacSetup((_r, n) => n === 1);
+    const args = { protocolID: [0, 'acme api'], keyID: 'a', counterparty: 'self', data: [1] };
+    await wallet.createHmac(args, SITE);
+    await expect(wallet.createHmac(args, SITE)).rejects.toThrow('Permission denied');
+    expect(sheets.length).toBe(2);
+    expect((await store.listGrants({ type: 'protocol' } as never)).length).toBe(0);
+  });
+
+  test("level 0: module names stay refused with no sheet; the wallet's own HMACs are not touched", async () => {
+    const { wallet, sheets } = hmacSetup();
+    for (const name of ['p 1sat', 'P 1sat', ' p lock'])
+      await expect(
+        wallet.createHmac({ protocolID: [0, name], keyID: 'k', counterparty: 'self', data: [1] }, SITE),
+      ).rejects.toThrow(/asset-module keys/);
+    expect(sheets.length).toBe(0);
+    await wallet.createHmac({ protocolID: [0, 'acme api'], keyID: 'k', data: [1] }, ADMIN);
+    expect(sheets.length).toBe(0);
+    for (const counterparty of ['self', undefined, 'anyone', G])
+      expect(isOneUseHmac({ protocolID: [0, 'acme api'], keyID: 'k', counterparty })).toBe(true);
+    expect(isOneUseHmac({ protocolID: [0, 'p 1sat'], keyID: 'k', counterparty: 'self' })).toBe(false);
   });
 });
 
