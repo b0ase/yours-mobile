@@ -55,6 +55,7 @@ import { DEFAULT_EXPIRY, parsePage, parseSpaceInvite } from '../spaces/invite';
 import { hasInvitePrefill, onXInvite, takeXInvite, type XInviteLink } from '../chat/xInvites';
 import { InvitesApi } from '../chat/invitesApi';
 import { BuyTokenButton } from '../chat/OpenTokenRoomButton';
+import { isDirectoryOnly } from '../exchange/directoryOnly';
 import { LinkedTokenChip } from '../chat/LinkedTokenChip';
 import { ChannelScreen } from '../chat/ChannelScreen';
 import { ChannelChip, FollowedChannels } from '../chat/ChannelLinks';
@@ -4129,7 +4130,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           gate={locked.gate}
           heldRaw={locked.heldRaw}
           members={locked.members}
-          onBuy={market ? () => buy(locked.gate.key) : null}
+          onBuy={market && !isDirectoryOnly(locked.gate.key) ? () => buy(locked.gate.key) : null}
           onClose={() => {
             setLocked(null);
             leaveRoomPath();

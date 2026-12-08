@@ -8,8 +8,11 @@
  * Only from / network / amount / then are read; anything else is ignored. `then` is an optional next hop after the
  * swap lands: only `bsvex:<ticker or BSV-21 outpoint>`, shown as a button when BSVEX_HANDOFF_ON (storeBuild.ts).
  *
+ * A directory-only token (exchange/directoryOnly.ts, $SCAMMERS) is never a `then` hop, by id or by ticker.
+ *
  * Pure (no Capacitor), unit-tested in swapLink.test.ts.
  */
+import { isDirectoryOnly, isDirectoryOnlyTicker } from '../exchange/directoryOnly';
 
 export type SwapPrefill = { from: string; network: string; amount: number | null; then: string | null };
 
@@ -25,8 +28,8 @@ export const parseThen = (raw: string | null | undefined): string | null => {
   const m = /^bsvex:(.+)$/.exec(raw.trim());
   if (!m) return null;
   const v = m[1];
-  if (OUTPOINT.test(v)) return `bsvex:${v}`;
-  if (TICKER.test(v)) return `bsvex:${v.replace(/^\$/, '').toUpperCase()}`;
+  if (OUTPOINT.test(v)) return isDirectoryOnly(v) ? null : `bsvex:${v}`;
+  if (TICKER.test(v)) return isDirectoryOnlyTicker(v) ? null : `bsvex:${v.replace(/^\$/, '').toUpperCase()}`;
   return null;
 };
 

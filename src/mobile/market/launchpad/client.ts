@@ -13,6 +13,7 @@ import { matchesPlan, type TradePlan } from './shape';
 import { BLASTPAD } from './api';
 import { logInWalletApp } from '../../wallet/connectionLog';
 import { PlanError, checkSellPayout, minimums, payoutOutput, validatePlan, type CheckedPlan } from './validate';
+import { assertNotDirectoryOnly } from '../../exchange/directoryOnly';
 
 /** The trader: the active account's in-app BRC-100 wallet, its BSV address and identity key. */
 export type Wallet = { client: WalletInterface; address: string; publicKey: string };
@@ -69,6 +70,8 @@ export async function prepareTrade(
   slippageBps: number,
   onStatus?: (s: string) => void,
 ): Promise<PreparedTrade> {
+  // A directory-only token (exchange/directoryOnly.ts) is never traded on a curve, whatever the server offers.
+  assertNotDirectoryOnly(coin.id);
   const { minTokens, minSats } = minimums(side, sold, amount, slippageBps);
 
   let buyKey: { keyID: string; address: string } | null = null;

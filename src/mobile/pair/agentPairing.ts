@@ -36,6 +36,7 @@ import { runAgentAction, type AgentActionHooks } from '../agents/agentTrade';
 import { serialSpend } from '../agents/spendQueue';
 import { getLoadedStrategy, getPaperBook, parseStrategy } from '../agents/strategy';
 import { proposeStrategy } from '../agents/strategyProposal';
+import { DIRECTORY_ONLY_REFUSAL, isDirectoryOnly } from '../exchange/directoryOnly';
 
 export const CLI_ORIGIN = 'https://cli.bwalletx.com';
 /** `strategy` lets a computer PROPOSE a strategy (the owner approves it in the app); it is not part of `trade`. */
@@ -252,6 +253,9 @@ export async function handleAgentCall(
     case 'send': {
       const usd = num(p.usd ?? p.maxUsd);
       if (!(usd > 0)) throw new AgentCallError('INVALID', 'usd must be a positive number');
+      // A directory-only token (exchange/directoryOnly.ts): refused before any gate, market read or spend.
+      if (action === 'buy' && isDirectoryOnly(p.tokenId))
+        throw new AgentCallError('NOT_OFFERED', DIRECTORY_ONLY_REFUSAL);
       const block =
         action === 'buy'
           ? { kind: 'buy' as const, token: String(p.tokenId ?? ''), usd }

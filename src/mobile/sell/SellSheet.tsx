@@ -31,6 +31,7 @@ import { usd as usdLabel } from '../../lib/curves';
 import { roomMeta } from '../market/indexer';
 import { FUND_FEE_RATE, fetchFund, fundFeeSats, hasFundFee, type Fund } from '../p2p/fundFee';
 import { LISTING_VENUES } from '../storeBuild';
+import { isDirectoryOnly } from '../exchange/directoryOnly';
 
 const GOLD = 'var(--bw-accent-hi)';
 const BG = '#17191E';
@@ -351,6 +352,11 @@ const SellSheetImpl = ({
   );
 };
 
-/** UK gate (region/region.ts): nobody restricted can list for sale, whichever screen asked for the sheet. */
-export const SellSheet = (p: Parameters<typeof SellSheetImpl>[0]) =>
-  useMarketAllowed() ? <SellSheetImpl {...p} /> : null;
+/**
+ * UK gate (region/region.ts): nobody restricted can list for sale, whichever screen asked for the sheet. A
+ * directory-only token (exchange/directoryOnly.ts, $SCAMMERS) never gets the sheet either.
+ */
+export const SellSheet = (p: Parameters<typeof SellSheetImpl>[0]) => {
+  const allowed = useMarketAllowed();
+  return allowed && !isDirectoryOnly(p.target.tokenId) ? <SellSheetImpl {...p} /> : null;
+};

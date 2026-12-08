@@ -74,6 +74,8 @@ import {
 import { MyTokenListings } from '../sell/MyTokenListings';
 import { TokenDetails } from '../exchange/TokenDetails';
 import { TokenBoard } from '../exchange/TokenBoard';
+import { DirectoryCard } from '../exchange/DirectoryCard';
+import { directoryEntry, isDirectoryOnly } from '../exchange/directoryOnly';
 import { STALE_LISTING_MESSAGE, listingSpendState } from './tokenPage';
 import { useSellSheet } from '../sell/useSellSheet';
 import { MessageSellerButton } from '../sell/MessageSeller';
@@ -341,6 +343,8 @@ const MarketPage = () => {
     roomRef.current = r;
     setRoom(r);
     if (!same) setMarket(null);
+    // A directory-only token (exchange/directoryOnly.ts): its page is the directory card; its market is never read.
+    if (r.ref.kind === 'bsv21' && isDirectoryOnly(r.ref.id)) return;
     const m = await roomMarket(r.ref);
     if (roomRef.current?.ref.key === r.ref.key) setMarket(m);
   };
@@ -738,10 +742,30 @@ const MarketPage = () => {
       </span>
     </button>
   );
+  // A directory-only token (exchange/directoryOnly.ts, $SCAMMERS): name and issuer only. No floor, no sales, no price.
+  const directoryRow = (r: Pick<HotRoom, 'ref' | 'title' | 'icon'>, i: number) => (
+    <button
+      key={r.ref.key}
+      onClick={() => void openRoom(r as HotRoom)}
+      className="flex items-center gap-3 rounded-xl bg-[var(--bw-surface)] px-3 py-3 text-left"
+    >
+      <span className="w-6 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
+      <Art outpoint={r.icon} kind="bsv21" collectionId={r.ref.id} />
+      <div className="min-w-0 flex-1">
+        <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>{r.title}</div>
+        <div className={`text-[11px] text-[#98A2B3] ${ELLIPSIS}`}>
+          Issued by {directoryEntry(r.ref.id)?.issuer ?? 'its issuer'}
+        </div>
+      </div>
+      <span className="shrink-0 text-[10px] font-semibold text-[#98A2B3]">Not for sale</span>
+    </button>
+  );
   const floorsAsked = useRef(new Set<string>());
   useEffect(() => {
     if (kind !== 'tokens') return;
-    const todo = visibleTokens.filter((r) => r.heat === 0 && !floorsAsked.current.has(r.ref.key));
+    const todo = visibleTokens.filter(
+      (r) => r.heat === 0 && !floorsAsked.current.has(r.ref.key) && !isDirectoryOnly(r.ref.id),
+    );
     todo.forEach((r) => floorsAsked.current.add(r.ref.key));
     let i = 0;
     const next = async (): Promise<void> => {
@@ -819,6 +843,7 @@ const MarketPage = () => {
       {visibleTokens.map((r, i) => {
         // Personal tokens ($BOASE): social / access only. Badge, no floor, no price talk.
         if (isPersonalTokenId(r.ref.id, personalLinks)) return personalRow(r, i);
+        if (isDirectoryOnly(r.ref.id)) return directoryRow(r, i);
         const f = floors[r.ref.key];
         const listings = r.heat > 0 ? r.newListings : f?.listings;
         const floor = r.floorLabel ?? f?.floor ?? null;
@@ -900,6 +925,8 @@ const MarketPage = () => {
         .map((r, i) =>
           r.ref.kind === 'bsv21' && isPersonalTokenId(r.ref.id, personalLinks) ? (
             personalRow(r, i)
+          ) : r.ref.kind === 'bsv21' && isDirectoryOnly(r.ref.id) ? (
+            directoryRow(r, i)
           ) : (
             <button
               key={r.ref.key}
@@ -926,7 +953,19 @@ const MarketPage = () => {
     </section>
   );
 
-  const roomView = room && (
+  const roomDirectory = room?.ref.kind === 'bsv21' ? directoryEntry(room.ref.id) : null;
+  const roomView = room && roomDirectory && (
+    <section className="flex flex-col gap-2">
+      <DirectoryCard
+        entry={roomDirectory}
+        onBack={() => {
+          setRoom(null);
+          setTicketPage(null);
+        }}
+      />
+    </section>
+  );
+  const marketRoomView = room && !roomDirectory && (
     <section className="flex flex-col gap-2">
       <button
         onClick={() => {
@@ -1182,7 +1221,7 @@ const MarketPage = () => {
             onTab={(t) => setPanel(t === 'all' ? 'contracts' : t)}
           />
         ) : room ? (
-          roomView
+          (roomView ?? marketRoomView)
         ) : kind === 'tokens' ? (
           tokenFilter === CURVE_FILTER && CurvePanel ? (
             <Suspense fallback={null}>

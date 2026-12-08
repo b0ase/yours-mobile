@@ -19,6 +19,7 @@ import {
 } from './buyPrice';
 import { SCORE_RULES, type FairScore } from './boardFacts';
 import { marketTradingEnabled } from '../storeBuild';
+import { isDirectoryOnly } from './directoryOnly';
 
 /**
  * Exchange › Tokens as cards (owner, 13 Nov 2026: "so TMI... Users just want to see what they can buy, and a
@@ -132,6 +133,10 @@ const knownListings = new Map<string, Listing[]>();
 
 /** How long the board waits for the ranking to finish before placing cards anyway (it never reshuffles after). */
 const SETTLE_MS = 5000;
+/** A directory-only token's card (directoryOnly.ts): its market is never read, so it never shows a price or Buy. */
+const NO_LISTINGS: Listing[] = [];
+const cardListings = (id: string, markets: Record<string, Listing[]>): Listing[] | undefined =>
+  isDirectoryOnly(id) ? NO_LISTINGS : markets[id];
 
 /** Every card is this tall in every state, so nothing below moves as prices load. */
 const CARD_H = 'h-[72px]';
@@ -276,7 +281,7 @@ export const TokenBoard = ({
   if (ready && list.length) {
     const reset = placed.current.seen === null || placed.current.key !== orderKey;
     const known = (id: string): SaleState => {
-      const l = markets[id];
+      const l = cardListings(id, markets);
       if (l) return saleState(l);
       return (byId.get(id)?.newListings ?? 0) > 0 ? 'for-sale' : 'checking';
     };
@@ -292,7 +297,7 @@ export const TokenBoard = ({
   useEffect(() => {
     let live = true;
     const done = fetched.current;
-    const queue = page.filter((r) => !done.has(r.ref.id));
+    const queue = page.filter((r) => !done.has(r.ref.id) && !isDirectoryOnly(r.ref.id));
     queue.forEach((r) => done.add(r.ref.id));
     const worker = async () => {
       for (let r = queue.shift(); r && live; r = queue.shift()) {
@@ -329,7 +334,14 @@ export const TokenBoard = ({
         {!ready || !page.length
           ? Array.from({ length: 6 }, (_, i) => <SkeletonCard key={i} />)
           : page.map((r) => (
-              <TokenCard key={r.ref.id} r={r} listings={markets[r.ref.id]} rate={rate} onOpen={onOpen} onBuy={onBuy} />
+              <TokenCard
+                key={r.ref.id}
+                r={r}
+                listings={cardListings(r.ref.id, markets)}
+                rate={rate}
+                onOpen={onOpen}
+                onBuy={onBuy}
+              />
             ))}
       </div>
       {ready && order.length > shown && (

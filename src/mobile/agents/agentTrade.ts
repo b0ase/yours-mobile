@@ -38,6 +38,7 @@ import { marketFeeOptions } from '../market/fee';
 import { checkedPurchaseContext as realCheckedPurchaseContext } from '../p2p/checkedPurchase';
 import { isPaused } from '../config/killSwitch';
 import { marketAllowed } from '../region/region';
+import { DIRECTORY_ONLY_REFUSAL, isDirectoryOnly } from '../exchange/directoryOnly';
 
 export type AgentActionBlock = { kind: StrategyAction; token: string; usd: number; to?: string; amount?: number };
 
@@ -215,6 +216,8 @@ export const runAgentAction = async (
   if (!getAgentAccount(id)) return { ok: false, text: 'This isn’t an agent account, so b can’t act on it.' };
   if (!(bsvUsd > 0)) return { ok: false, text: 'No BSV price right now; try again shortly.' };
   if (a.kind === 'sell' || a.kind === 'list') return { ok: false, text: 'Selling from chat isn’t available yet.' };
+  // A directory-only token (exchange/directoryOnly.ts, $SCAMMERS: Holder Terms 8.3): no agent buys it, live or paper.
+  if (a.kind === 'buy' && isDirectoryOnly(a.token)) return { ok: false, text: DIRECTORY_ONLY_REFUSAL };
   // Buying tokens is exchange functionality: bWalletX only (MARKET_ENABLED, App Review 3.1.5(iii)).
   if (!MARKET_ENABLED && a.kind !== 'send') return { ok: false, text: 'This edition can only send BSV.' };
   // UK gate (region/region.ts): no buying for a restricted visitor (fail closed); sending works as usual.

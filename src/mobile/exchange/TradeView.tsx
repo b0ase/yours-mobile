@@ -42,6 +42,8 @@ import { TokenLabelsRow } from './Categories';
 import { LAUNCH_DISCLAIMER, localLaunches } from './launch/launch';
 import { registryLaunches } from './launch/launchNet';
 import { CreatorVesting } from './launch/VestingSection';
+import { DirectoryCard } from './DirectoryCard';
+import { directoryEntry } from './directoryOnly';
 import {
   addHistory,
   bsvLabel,
@@ -90,14 +92,7 @@ const useLaunched = (id: string): boolean => {
   return launched;
 };
 
-export const TradeView = ({
-  id,
-  rate,
-  fav,
-  onFav,
-  onBack,
-  onPick,
-}: {
+type TradeViewProps = {
   id: string;
   rate: number;
   fav: boolean;
@@ -105,7 +100,18 @@ export const TradeView = ({
   onBack: () => void;
   /** Open another token by id (ticker-collision picker). */
   onPick: (id: string) => void;
-}) => {
+};
+
+/**
+ * /exchange/<token>. A directory-only token (directoryOnly.ts, $SCAMMERS: Holder Terms 8.3) gets its directory card
+ * and nothing else: no market is read, no chart, price, order book, Buy, Sell or listing. Every other token: the market.
+ */
+export const TradeView = (p: TradeViewProps) => {
+  const entry = directoryEntry(p.id);
+  return entry ? <DirectoryCard entry={entry} onBack={p.onBack} /> : <MarketTradeView {...p} />;
+};
+
+const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProps) => {
   const { apiContext, chromeStorageService } = useServiceContext();
   const { addSnackbar } = useSnackbar();
   const ref = useMemo(() => ({ kind: 'bsv21' as const, id, key: `bsv21:${id}` }), [id]);

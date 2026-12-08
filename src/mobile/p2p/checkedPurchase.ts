@@ -14,6 +14,7 @@ import { marketFeeOptions, marketFeeSats } from '../market/fee';
 import { checkedServedFeeAddress } from '../wallet/send/tokenFee';
 import { checkedContext } from './checkedWallet';
 import { verifyOrdinalPurchaseArgs, verifyPurchaseArgs } from './verify';
+import { assertNotDirectoryOnly } from '../exchange/directoryOnly';
 
 export type PurchaseShown = {
   tokenId: string;
@@ -38,6 +39,8 @@ export const feeFromOptions = (
     : null;
 
 export async function checkedPurchaseContext<C extends OneSatContext>(ctx: C, shown: PurchaseShown): Promise<C> {
+  // Every in-app token buy comes through here: a directory-only token (exchange/directoryOnly.ts) is refused.
+  assertNotDirectoryOnly(shown.tokenId);
   const { publicKey } = await ctx.wallet.getPublicKey({
     protocolID: P1SAT_PROTOCOL,
     keyID: `${shown.tokenId}-${shown.outpoint}`,

@@ -4,6 +4,7 @@ import { openDappBrowser } from '../dappBrowser';
 import { useRegistry } from '../exchange/registry/useRegistry';
 import type { HotRoom } from '../market/indexer';
 import { OUR_GAMES } from './games';
+import { isDirectoryOnly } from '../exchange/directoryOnly';
 
 const ELLIPSIS = 'overflow-hidden text-ellipsis whitespace-nowrap';
 const ticker = (t: string) => t.replace(/^\$/, '').toLowerCase();
@@ -84,12 +85,17 @@ export const GamesMarket = ({ tokens, onOpenToken }: { tokens: HotRoom[]; onOpen
               <div className={`text-sm font-semibold text-[var(--bw-text)] ${ELLIPSIS}`}>{r.title}</div>
               <div className={`text-[11px] text-[var(--bw-muted)] ${ELLIPSIS}`}>{r.subtitle || 'Game token'}</div>
             </div>
-            <div className="shrink-0 text-right">
-              <div className="text-[10px] text-[var(--bw-muted)]">Floor</div>
-              <div className="text-xs font-semibold" style={{ color: 'var(--bw-accent)' }}>
-                {r.floorLabel ?? '—'}
+            {isDirectoryOnly(r.ref.id) ? (
+              // A directory-only token (exchange/directoryOnly.ts): no floor, no price.
+              <span className="shrink-0 text-[10px] font-semibold text-[var(--bw-muted)]">Not for sale</span>
+            ) : (
+              <div className="shrink-0 text-right">
+                <div className="text-[10px] text-[var(--bw-muted)]">Floor</div>
+                <div className="text-xs font-semibold" style={{ color: 'var(--bw-accent)' }}>
+                  {r.floorLabel ?? '—'}
+                </div>
               </div>
-            </div>
+            )}
           </button>
         ))
       )}

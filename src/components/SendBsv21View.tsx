@@ -52,6 +52,7 @@ import { maxOverlayFee, withTokenSendGuard, type OverlayFee } from '../mobile/wa
 import { HOLDER_DROP_ENABLED, ISSUER_BINDING_ENABLED, MARKET_ENABLED } from '../mobile/storeBuild';
 import { tokenIconUrl } from '../mobile/tokens/officialTokens';
 import { tokenPageLinks } from '../mobile/tokens/tokenIdentity';
+import { isDirectoryOnly } from '../mobile/exchange/directoryOnly';
 import { useTokenIcon } from '../mobile/tokens/tokenIcon';
 import { useChartsAllowed, useMarketAllowed } from '../mobile/region/useRegion';
 
@@ -768,7 +769,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
           {chartsOk && (
             <>
               {MARKET_ENABLED && TokenPriceChart && (
-            <Show when={!!token.info.id}>
+            <Show when={!!token.info.id && !isDirectoryOnly(token.info.id)}>
               <div className="mx-4 mb-5 rounded-2xl p-4" style={{ background: row }}>
                 <Suspense fallback={<div style={{ height: 140 }} />}>
                   <TokenPriceChart tokenId={token.info.id} />
@@ -991,7 +992,7 @@ export const SendBsv21View = ({ token, onBack, prefill }: SendBsv21ViewProps) =>
 
             {/* Action buttons */}
             <div className="flex gap-2 px-4 mt-3 mb-4">
-              {SELL_ENABLED && marketOk && maxAmount > 0n && (
+              {SELL_ENABLED && marketOk && maxAmount > 0n && !isDirectoryOnly(token.info.id) && (
                 <motion.button
                   whileHover={{ scale: 1.02 }}
                   whileTap={{ scale: 0.98 }}
