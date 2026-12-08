@@ -21,6 +21,7 @@ import {
   sheetHash,
   sheetView,
   shownItems,
+  UP_TO_WHOLE_BALANCE,
   type SheetChoice,
   type BundleRequest,
 } from '../../services/permissionBundle';
@@ -158,7 +159,12 @@ export const BundleSheet = (props: {
   const showEnvelope = !!envelope?.offer;
   // Dollars first (owner, 24 Oct 2026): the site's allowance rate when the background sent one, else the live price.
   const price = useSheetPrice(allowance?.usdPerBsv);
-  const payAmount = model.payment ? dollarsFirst(model.payment.satoshis, price) : undefined;
+  // A BRC-177 prefunding for a send-all action: its number leaves that output out (permissionBundle.ts prefundsSendAll).
+  const payAmount = model.payment?.everythingLeft
+    ? { main: 'Everything left', sub: UP_TO_WHOLE_BALANCE }
+    : model.payment
+      ? dollarsFirst(model.payment.satoshis, price)
+      : undefined;
 
   const send = async (choice: SheetChoice) => {
     const approve = choice === 'allow';
@@ -210,7 +216,11 @@ export const BundleSheet = (props: {
   const held = hold || (appearing && holdsOnAppear(kind));
   const name = siteName(request.originator);
   const many = model.lines.length + (model.payment ? 1 : 0) > 1;
-  const payLabel = model.payment ? dollarsInline(model.payment.satoshis, price) : '';
+  const payLabel = model.payment?.everythingLeft
+    ? UP_TO_WHOLE_BALANCE
+    : model.payment
+      ? dollarsInline(model.payment.satoshis, price)
+      : '';
   const allowanceSetsUsd = showAllowance && allowanceOn && allowanceUsd > 0 ? allowanceUsd : 0;
   const reconnect = request.items.some((r) => r.reconnect);
   // A site framed by another asking for the first time inside it (services/frameAccess.ts).
