@@ -198,6 +198,7 @@ export const BANNED = [
   // Ask b action cards (7 Dec 2026, FUNGIBLE_MINT_ENABLED / PRIVATE_OFFERS_ENABLED): agent/ActionCards.tsx is a lazy
   // chunk behind the literal flag; no token mint or private offer card ever ships in a store edition.
   'Mint on auto',
+  'Make one for me',
   'Make the offer to',
   'Unlocks after the mint',
 ];
