@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
 import type { BchatClient } from '../chat/api';
 import { mayRedactLine, parseTranscript, type TranscriptLine } from './transcription';
+import { BPulse } from '../../components/BPulse';
 
 const MUTED = '#8a8f98';
 
@@ -69,9 +70,9 @@ export const TranscriptSheet = ({
         </p>
         {err && <p className="mt-3 text-sm text-red-300">{err}</p>}
         {lines === null && !err && (
-          <p className="mt-3 text-sm" style={{ color: MUTED }}>
-            Loading…
-          </p>
+          <div className="mt-3">
+            <BPulse size={20} />
+          </div>
         )}
         {lines?.length === 0 && (
           <p className="mt-3 text-sm" style={{ color: MUTED }}>

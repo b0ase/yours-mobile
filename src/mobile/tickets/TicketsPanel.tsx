@@ -11,6 +11,7 @@ import { formatSats, parseRoom, roomMarket } from '../market/indexer';
 import { onSafetyChange } from '../market/safety';
 import { finishTicketRooms, registryTickets } from './mintTicket';
 import { TICKET_COPY, eventLabel, localTickets, mergeTickets, onTicketsChanged, type Ticket } from './tickets';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * Market → Tokens → Tickets: rooms you can buy into. Each row is a ticket (BSV-21) with its
@@ -102,7 +103,11 @@ export const TicketsPanel = ({
         <TicketIcon size={11} className="inline mr-1" />
         {TICKET_COPY} Start your own from Wallet → Mint → Mint a chatroom.
       </p>
-      {tickets === null && <p className="text-xs text-[#98A2B3] text-center py-8">Loading tickets…</p>}
+      {tickets === null && (
+        <div className="flex justify-center py-8">
+          <BPulse size={20} label="Loading tickets" />
+        </div>
+      )}
       {tickets?.length === 0 && <p className="text-xs text-[#98A2B3] text-center py-8">No tickets yet.</p>}
       {tickets?.map((t) => {
         const s = stats[t.tokenId];

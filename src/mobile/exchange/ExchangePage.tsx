@@ -60,6 +60,7 @@ import {
   type DayStats,
   type Trade,
 } from './exchangeData';
+import { BPulse } from '../../components/BPulse';
 
 // Swap: only a link to ChangeNOW's own site; its chunk is dropped from a store build (SWAP_ENABLED).
 const SwapLinkCard = SWAP_ENABLED ? lazy(() => import('../swap/SwapLinkCard')) : null;
@@ -67,11 +68,18 @@ const SwapLinkCard = SWAP_ENABLED ? lazy(() => import('../swap/SwapLinkCard')) :
 const MarketPage = lazy(() => import('../market/MarketPage'));
 
 const GOLD = 'var(--bw-accent)';
-const Loading = ({ text }: { text: string }) => (
-  <p className="text-sm text-center py-8" style={{ color: '#98A2B3' }}>
-    {text}
-  </p>
-);
+/** The pulsing b; "Loading X…" becomes its screen-reader label, any other text (e.g. "Looking for…") shows under it. */
+const Loading = ({ text }: { text: string }) =>
+  /^Loading\b/.test(text) ? (
+    <div className="flex justify-center py-8">
+      <BPulse size={20} label={text.replace(/…$/, '')} />
+    </div>
+  ) : (
+    <div className="flex flex-col items-center gap-2 py-8 text-sm text-center" style={{ color: '#98A2B3' }}>
+      <BPulse size={20} label={text.replace(/…$/, '')} />
+      <span aria-hidden>{text}</span>
+    </div>
+  );
 const GREEN = '#A1FF8B';
 const RED = '#FF6B6B';
 const MUTED = '#98A2B3';

@@ -37,6 +37,7 @@ import {
   type SignedBody,
 } from './protocol';
 import './bpositive.css';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * bPositive (/m/bpositive, site /bpositive; bWalletX only, BPOSITIVE_ENABLED). Start a journey with three
@@ -451,7 +452,12 @@ const JourneyScreen = ({
       </div>
     );
   }
-  if (!v) return <div className="bp-page bp-muted">Loading…</div>;
+  if (!v)
+    return (
+      <div className="bp-page bp-muted">
+        <BPulse size={24} />
+      </div>
+    );
 
   const j = v.journey;
   const self = normHandle(me);

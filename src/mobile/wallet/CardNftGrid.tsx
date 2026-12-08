@@ -5,6 +5,7 @@ import { useWalletMedia, type MediaItem } from '../media/useWalletMedia';
 import { thumbUrl } from '../market/thumbs';
 import { cachedPoster, loadVideoPoster } from '../media/videoCover';
 import { cardNftChoices } from './cardVideoFrame';
+import { BPulse } from '../../components/BPulse';
 
 /** Video tile: the clip's embedded cover when it has one, else gold art (never a grey box). */
 function VideoThumb({ m }: { m: MediaItem }) {
@@ -92,7 +93,11 @@ export function CardNftGrid({
       {!loading && !error && !pics.length && !hasMore && (
         <p className="bw-cdes-empty">No picture or video NFTs in this wallet yet.</p>
       )}
-      {loading && <p className="bw-cdes-empty">Loading your NFTs…</p>}
+      {loading && (
+        <p className="bw-cdes-empty">
+          <BPulse size={20} label="Loading your NFTs" />
+        </p>
+      )}
       {hasMore && !loading && (
         <button type="button" className="bw-cdes-artback" onClick={() => void loadMore()}>
           Load more

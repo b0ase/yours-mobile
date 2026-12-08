@@ -1,13 +1,14 @@
 import { keyFingerprint } from '../wallet/identityLine';
 import { loadAccountOrigin, ORIGIN_NAMES, originTint } from '../origins/origins';
 import { accountTag } from './accountSwitch';
-import { Check, Loader2 } from 'lucide-react';
+import { Check } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { allAgentsStopped, getAgentAccount, isAgentAccount, isPotAccount } from '../agents/agentAccounts';
 import { AgentBadge } from '../agents/AgentsScreen';
 import { accountNamesFor } from '../names/accountNames';
 import { AccountAvatar } from '../names/AccountAvatar';
 import { getLocalAvatar, isDefaultAvatar, pickAvatar, resolveAvatarUrl } from '../names/avatar';
+import { BPulse } from '../../components/BPulse';
 
 const ELLIPSIS = 'overflow-hidden text-ellipsis whitespace-nowrap';
 
@@ -61,7 +62,7 @@ export const AccountRow = ({
         }}
       >
         {isSwitching ? (
-          <Loader2 size={20} className="animate-spin p-1.5" style={{ width: size, height: size }} color="#A1FF8B" />
+          <BPulse size={size} label="Switching account" style={{ padding: 6 }} />
         ) : (
           <AccountAvatar
             size={size}

@@ -1,7 +1,7 @@
 import { formatPairCode } from '../../pair/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Check, Link2, Loader2, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Check, Link2, ShieldCheck } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { beginPairing, type PendingPair } from './sessions';
 import { CliPairConfirm } from './CliPairConfirm';
@@ -13,6 +13,7 @@ import { Scanner } from '../scan/Scanner';
 import type { ReturnExtra, ReturnPlan } from '../../pair/returnTo';
 import { openReturn, returnPlatform } from './openReturn';
 import { APP_NAME } from '../storeBuild';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
@@ -140,7 +141,7 @@ export default function PairSheet({
 
         {stage.k === 'joining' && (
           <div className="mt-24 flex flex-col items-center gap-3" style={{ color: MUTED }}>
-            <Loader2 className="animate-spin" size={28} color={GOLD} />
+            <BPulse size={28} />
             Checking the website…
           </div>
         )}

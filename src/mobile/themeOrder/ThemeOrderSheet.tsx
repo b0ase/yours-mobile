@@ -30,6 +30,7 @@ import {
   type MyOrder,
   type OrderForm,
 } from './form';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * Get your own theme (tier 1, $99 a year; owner 16 Oct 2026; matches bwalletx.com/themes/custom). Settings ›
@@ -510,7 +511,7 @@ export default function ThemeOrderSheet({ onClose, initialTab = 'order' }: { onC
           </>
         ) : (
           <>
-            {orders === null && <p className="text-gray-400 text-[14px]">Loading…</p>}
+            {orders === null && <BPulse size={20} />}
             {loadErr && <p className="text-red-300 text-[14px]">{loadErr}</p>}
             {orders !== null && !editions.length && !loadErr && (
               <p className="text-gray-400 text-[14px]">No editions yet. Order one on the Order tab.</p>

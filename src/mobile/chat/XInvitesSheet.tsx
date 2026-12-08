@@ -29,6 +29,7 @@ import {
 import { copyLink, shareText } from './shareLink';
 import { formatRaw, type TokenGate } from './tokenRooms';
 import { useBackClose } from '../backStack';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent-hi)';
 const MUTED = '#8a8f98';
@@ -283,9 +284,7 @@ export const XInvitesSheet = ({ client, ctx, ticker, roomName, gate, onClose }: 
           </div>
         ))}
         {server === null ? (
-          <p className="text-xs" style={{ color: MUTED }}>
-            Loading…
-          </p>
+          <BPulse size={16} />
         ) : !server.length && !pendingLocal.length ? (
           <p className="text-xs" style={{ color: MUTED }}>
             No invites yet.

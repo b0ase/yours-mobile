@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { deriveDepositAddresses } from '@1sat/actions';
-import { CalendarClock, Loader2, Phone } from 'lucide-react';
+import { CalendarClock, Phone } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { walletHoldings } from '../chat/holdings';
 import type { Holding } from '../chat/tokenRooms';
@@ -37,6 +37,7 @@ import {
 } from './rateCard';
 import { dial } from './store';
 import { useCalls } from './useCalls';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent)';
 const f = (u: string, i?: RequestInit) => fetch(u, i);
@@ -323,7 +324,7 @@ export const BPhoneSettings = ({ onLeave }: { onLeave?: () => void }) => {
   if (!loaded)
     return (
       <div className="flex justify-center py-8">
-        <Loader2 size={20} className="animate-spin" color="#98A2B3" />
+        <BPulse size={20} />
       </div>
     );
 
@@ -543,7 +544,7 @@ export const BPhoneSettings = ({ onLeave }: { onLeave?: () => void }) => {
             Refresh
           </button>
         </div>
-        {bookings === null && <Loader2 size={16} className="animate-spin" color="#98A2B3" />}
+        {bookings === null && <BPulse size={16} label="Loading bookings" />}
         {bookings !== null && upcoming.length === 0 && <p className="text-xs text-[#98A2B3]">No upcoming bookings.</p>}
         {upcoming.map((b) => {
           const iAmCallee = b.calleeKey === me;

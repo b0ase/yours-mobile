@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTheme } from '../hooks/useTheme';
 import { satsToUsdText, usdToSats } from '../services/streamGrants';
 import { sendMessageAsync } from '../utils/chromeHelpers';
+import { BPulse } from '../components/BPulse';
 
 type Row = {
   grantId: string;
@@ -51,7 +52,7 @@ export const StreamingPermissions = () => {
 
   const contrast = theme.color.global.contrast;
   const gray = theme.color.global.gray;
-  if (!data) return <p style={{ color: gray }}>Loading…</p>;
+  if (!data) return <BPulse size={20} />;
   const rate = data.usdPerBsv;
 
   const settings = async (patch: { paused?: boolean; ceilingSatsPerHour?: number }) => {

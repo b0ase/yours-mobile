@@ -3,6 +3,7 @@ import { useTheme } from '../hooks/useTheme';
 import type { Envelope } from '../services/envelopes';
 import { dollarsFirst, priceFrom } from '../utils/dollarsFirst';
 import { sendMessageAsync } from '../utils/chromeHelpers';
+import { BPulse } from '../components/BPulse';
 
 type ListData = { envelopes: Envelope[]; usdPerBsv?: number };
 
@@ -37,7 +38,7 @@ export const EnvelopesSettings = () => {
 
   const contrast = theme.color.global.contrast;
   const gray = theme.color.global.gray;
-  if (!data) return <p style={{ color: gray }}>Loading…</p>;
+  if (!data) return <BPulse size={20} />;
   const price = priceFrom(data.usdPerBsv, true);
   const money = (sats: number) => dollarsFirst(sats, price);
 

@@ -9,6 +9,7 @@ import { offerAuthLink, onAuthLink, takeAuthLink, type AuthLink } from './authLi
 import { SiteThemeOffer } from '../theme/SiteThemeOffer';
 import { familySite } from '../theme/themeSites';
 import { answerAuthRequest, cleanMatchCode, fetchAuthRequest, scopeLabel, type AuthRequest } from './authApi';
+import { BPulse } from '../../components/BPulse';
 
 type State =
   | { k: 'loading' }
@@ -122,11 +123,7 @@ export function AuthSheet({ link, onClose }: { link: AuthLink; onClose: () => vo
         onToggleDetails={() => setDetails(!details)}
         error={state.k === 'error' ? state.msg : undefined}
       >
-        {state.k === 'loading' && (
-          <p className="m-0" style={{ color: CARD.muted }}>
-            Loading…
-          </p>
-        )}
+        {state.k === 'loading' && <BPulse size={20} />}
         {state.k === 'done' && (
           <>
             <p className="m-0" style={{ color: CARD.muted }}>

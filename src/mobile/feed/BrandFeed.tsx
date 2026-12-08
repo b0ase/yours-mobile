@@ -13,6 +13,7 @@ import { IconTile } from './FeedPicker';
 import { fetchBrandPage, profileUrl, type BrandPost } from './bchatxFeed';
 import { feedIcon } from './feedIcons';
 import { feedColor, feedDef, type FeedId } from './feeds';
+import { BPulse } from '../../components/BPulse';
 
 const MUTED = '#8a8f98';
 const LINE = '#1f2127';
@@ -116,9 +117,9 @@ export const BrandFeed = ({ slug }: { slug: FeedId }) => {
     <div className="flex flex-col pb-24">
       {slug === 'bmusic' && <Albums color={color} />}
       {posts === null ? (
-        <p className="pt-10 text-center text-xs" style={{ color: MUTED }}>
-          Loading…
-        </p>
+        <div className="flex justify-center pt-10">
+          <BPulse size={20} />
+        </div>
       ) : posts.length === 0 ? (
         <div className="flex flex-col items-center px-8 pt-12 text-center">
           <IconTile icon={feedIcon(slug)} color={color} on size={64} />

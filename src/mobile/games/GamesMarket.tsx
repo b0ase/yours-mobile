@@ -5,6 +5,7 @@ import { useRegistry } from '../exchange/registry/useRegistry';
 import type { HotRoom } from '../market/indexer';
 import { OUR_GAMES } from './games';
 import { isDirectoryOnly } from '../exchange/directoryOnly';
+import { BPulse } from '../../components/BPulse';
 
 const ELLIPSIS = 'overflow-hidden text-ellipsis whitespace-nowrap';
 const ticker = (t: string) => t.replace(/^\$/, '').toLowerCase();
@@ -70,7 +71,9 @@ export const GamesMarket = ({ tokens, onOpenToken }: { tokens: HotRoom[]; onOpen
       )}
       <h2 className="m-0 text-xs font-semibold uppercase tracking-wide text-[var(--bw-muted)]">Game tokens</h2>
       {!registry ? (
-        <p className="py-6 text-center text-xs text-[var(--bw-muted)]">Loading game tokens…</p>
+        <div className="flex justify-center py-6">
+          <BPulse size={20} label="Loading game tokens" />
+        </div>
       ) : gameTokens.length === 0 ? (
         <p className="py-6 text-center text-xs text-[var(--bw-muted)]">No game tokens on the board yet.</p>
       ) : (

@@ -1,6 +1,7 @@
+import { BPulse } from './BPulse';
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Server, ChevronDown, ChevronUp, Loader2, WifiOff } from 'lucide-react';
+import { X, Server, ChevronDown, ChevronUp, WifiOff } from 'lucide-react';
 import { Button } from './Button';
 import { Input } from './Input';
 import { Theme } from '../theme.types';
@@ -227,7 +228,7 @@ export const ProviderPicker = ({
                     </div>
                     <div className="flex items-center gap-2 shrink-0 ml-2">
                       {isLoading ? (
-                        <Loader2 size={12} className="animate-spin" style={{ color: '#667085' }} />
+                        <BPulse size={12} />
                       ) : isOffline ? (
                         <WifiOff size={12} style={{ color: '#F97066' }} />
                       ) : serverData ? (
@@ -256,7 +257,7 @@ export const ProviderPicker = ({
                         <div className="px-4 pb-3 space-y-3" style={{ borderTop: '1px solid rgba(255,255,255,0.04)' }}>
                           {isLoading && (
                             <div className="flex items-center justify-center py-4">
-                              <Loader2 size={16} className="animate-spin" style={{ color: '#667085' }} />
+                              <BPulse size={16} />
                             </div>
                           )}
 

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Upload, Loader2, X, ImageIcon } from 'lucide-react';
+import { Upload, X, ImageIcon } from 'lucide-react';
 import { listOrdinals } from '@1sat/actions';
 import type { OneSatContext } from '@1sat/actions';
 import type { WalletOutput } from '@bsv/sdk';
 import { getTagValue, resolveOriginOutpoint, getOutputName } from '../utils/format';
 import { Theme } from '../theme.types';
+import { BPulse } from './BPulse';
 
 const PAGE_SIZE = 50;
 
@@ -185,7 +186,7 @@ export const AvatarPicker = ({ theme, apiContext, onSelectExisting, onUploadNew,
           <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 pb-16" onScroll={handleScroll}>
             {loading ? (
               <div className="flex items-center justify-center py-8">
-                <Loader2 size={20} className="animate-spin" style={{ color: '#98A2B3' }} />
+                <BPulse size={20} />
               </div>
             ) : filtered.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-8 gap-2">
@@ -220,7 +221,7 @@ export const AvatarPicker = ({ theme, apiContext, onSelectExisting, onUploadNew,
                 </div>
                 {loadingMore && (
                   <div className="flex items-center justify-center py-4">
-                    <Loader2 size={16} className="animate-spin" style={{ color: '#98A2B3' }} />
+                    <BPulse size={16} label="Loading more" />
                   </div>
                 )}
               </>

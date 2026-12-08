@@ -5,7 +5,7 @@
  */
 import { FormEvent, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Check, CheckCircle2, Copy, HardDrive, Loader2 } from 'lucide-react';
+import { Check, CheckCircle2, Copy, HardDrive } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { Input } from '../../components/Input';
 import { useTheme } from '../../hooks/useTheme';
@@ -13,6 +13,7 @@ import { pickDrive } from '../../services/UsbKey.service';
 import { decodeRecoveryCode, encodeRecoveryCode } from '../../utils/usbCrypto';
 import { ErrorText, Heading, Note, StepBody, TextLink } from './UsbLayout';
 import { errorText, INTER, isAbort, MONO, MUTED, WARN } from './usbHelpers';
+import { BPulse } from '../../components/BPulse';
 
 // --- Choose drive ---
 
@@ -367,7 +368,7 @@ export const PasswordStep = ({
           style={{ color: MUTED }}
           role="status"
         >
-          <Loader2 size={13} className="animate-spin" />
+          <BPulse size={13} decorative />
           {busyLabel}
         </motion.p>
       )}

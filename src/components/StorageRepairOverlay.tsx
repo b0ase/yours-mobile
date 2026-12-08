@@ -6,6 +6,7 @@ import { useTheme } from '../hooks/useTheme';
 import { useStorageRepair } from '../hooks/useStorageRepair';
 import type { ReconcileOutcome, ReconcilePhase, ReconcileRecord } from '../services/storageReconcile';
 import { Button } from './Button';
+import { BPulse } from './BPulse';
 
 const ACCENT = '#A1FF8B';
 const FAIL = '#F97066';
@@ -35,17 +36,8 @@ const stepStates = (record: ReconcileRecord, outcome: ReconcileOutcome): StepSta
   return STEPS.map((_, i) => (i < at ? 'done' : i === at ? atState : 'pending'));
 };
 
-const Spinner = () => (
-  <motion.div
-    className="w-3.5 h-3.5 rounded-full"
-    style={{ border: `2px solid color-mix(in srgb, ${ACCENT} 20%, transparent)`, borderTopColor: ACCENT }}
-    animate={{ rotate: 360 }}
-    transition={{ repeat: Infinity, duration: 0.9, ease: 'linear' }}
-  />
-);
-
 const StepIcon = ({ state }: { state: StepState }) => {
-  if (state === 'active') return <Spinner />;
+  if (state === 'active') return <BPulse size={14} />;
   if (state === 'pending') return <div className="w-1.5 h-1.5 rounded-full" style={{ background: DIM }} />;
   const color = state === 'done' ? ACCENT : FAIL;
   return (

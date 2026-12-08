@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, Fingerprint, Loader2 } from 'lucide-react';
+import { CheckCircle2, Fingerprint } from 'lucide-react';
 import { useTheme } from '../../hooks/useTheme';
 import { createPasskeyWithPrf, getPrf } from './prf';
 import { currentRpId, offerSavePassword } from './passkeyUi';
@@ -12,6 +12,7 @@ import {
 } from './seedBackup';
 import { setPasskeySession } from './session';
 import { assertNotPaused } from '../config/killSwitch';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * Create Account with ?via=passkey: make the passkey, derive the wallet password from it, and hand that to the
@@ -130,7 +131,7 @@ export const PasskeySavedBanner = ({
         style={{ background: 'rgba(46,204,113,0.12)' }}
       >
         {state === 'saving' ? (
-          <Loader2 size={40} className="animate-spin" color="#2ecc71" />
+          <BPulse size={40} label="Saving" />
         ) : (
           <CheckCircle2 size={44} color="#2ecc71" strokeWidth={2} />
         )}

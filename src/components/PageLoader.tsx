@@ -1,6 +1,6 @@
 import { motion } from 'framer-motion';
 import ProgressBar from '@ramonak/react-progress-bar';
-import { YoursIcon } from './YoursIcon';
+import { BPulse } from './BPulse';
 import { Show } from './Show';
 import { Theme } from '../theme.types';
 
@@ -11,8 +11,13 @@ export type PageLoaderProps = {
   barProgress?: number;
 };
 
+/** "Loading", "Loading..." or "Loading…" on its own: the pulse already says it. */
+const GENERIC_LOADING = /^loading(\.\.\.|…)?$/i;
+
 export const PageLoader = (props: PageLoaderProps) => {
   const { message, theme, showProgressBar = false, barProgress = 0 } = props;
+  // A bare "Loading..." adds nothing to the pulsing b (screen readers still hear it); real messages stay.
+  const shown = message && !GENERIC_LOADING.test(message.trim()) ? message : undefined;
 
   return (
     <motion.div
@@ -22,9 +27,10 @@ export const PageLoader = (props: PageLoaderProps) => {
       animate={{ opacity: 1 }}
       transition={{ duration: 0.25 }}
     >
-      <YoursIcon width="3.5rem" />
+      {/* One pulsing gold b is the loading sign (owner, 8 Dec 2026); the progress bar still shows real progress. */}
+      <BPulse size="3.5rem" label={message || 'Loading'} />
 
-      {message && (
+      {shown && (
         <motion.p
           className="text-sm text-center mt-3 mb-2 px-6"
           style={{
@@ -35,28 +41,11 @@ export const PageLoader = (props: PageLoaderProps) => {
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.1, duration: 0.25 }}
         >
-          {message}
+          {shown}
         </motion.p>
       )}
 
-      <Show
-        when={showProgressBar && barProgress > 0}
-        whenFalseContent={
-          <motion.div
-            className="mt-4"
-            animate={{ rotate: 360 }}
-            transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
-          >
-            <div
-              className="w-8 h-8 rounded-full border-[3px]"
-              style={{
-                borderColor: theme.color.global.contrast + '30',
-                borderTopColor: theme.color.component.pageLoaderSpinner,
-              }}
-            />
-          </motion.div>
-        }
-      >
+      <Show when={showProgressBar && barProgress > 0}>
         <div className="w-4/5 rounded-full my-1">
           <ProgressBar
             completed={barProgress}
@@ -77,6 +66,7 @@ export const LoaderContainer = ({ children, style }: { children?: React.ReactNod
   </div>
 );
 
-export const Loader = ({ style }: { style?: React.CSSProperties }) => (
-  <div className="w-8 h-8 rounded-full border-[3px] border-t-transparent animate-spin" style={style} />
+/** The small loading sign: the pulsing gold b (was a spinning ring). */
+export const Loader = ({ style, size = 32 }: { style?: React.CSSProperties; size?: number | string }) => (
+  <BPulse size={size} style={style} />
 );

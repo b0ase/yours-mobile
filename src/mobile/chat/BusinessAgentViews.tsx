@@ -50,6 +50,7 @@ import {
   type OrderStatus,
   type PaySpec,
 } from './businessAgent';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = '#d4af37';
 const MUTED = '#8a8576';
@@ -692,8 +693,8 @@ export const BusinessSheet = ({
         </div>
 
         {!state && !error && (
-          <div className="text-xs py-6 text-center" style={{ color: MUTED }}>
-            Loading…
+          <div className="flex justify-center py-6">
+            <BPulse size={16} />
           </div>
         )}
 

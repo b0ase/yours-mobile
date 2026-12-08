@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { BadgeCheck, CalendarClock, Loader2, Phone, Video } from 'lucide-react';
+import { BadgeCheck, CalendarClock, Phone, Video } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { Avatar } from '../chat/ContactViews';
 import { useAccountNames } from '../names/accountNames';
@@ -12,6 +12,7 @@ import { BOOKING_MINUTES, bookingSlots, categoryLabel, DAYS, isOpenAt, nextOpeni
 import { dial } from './store';
 import { useCalls } from './useCalls';
 import { ErrorActions } from '../errors/ErrorActions';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent)';
 const GREEN = '#2ecc71';
@@ -180,7 +181,7 @@ export const Directory = ({
       </div>
       {shown === null && !error && (
         <div className="flex justify-center py-8">
-          <Loader2 size={20} className="animate-spin" color="#98A2B3" />
+          <BPulse size={20} />
         </div>
       )}
       {error && (

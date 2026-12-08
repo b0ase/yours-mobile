@@ -39,6 +39,7 @@ import type { Derivation } from './tokenRooms';
 import { ErrorActions } from '../errors/ErrorActions';
 import { keepAnimated } from '../names/animatedAvatar';
 import { MARKET_ENABLED } from '../storeBuild';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent-hi)';
 const PANEL = '#121316';
@@ -280,11 +281,7 @@ export const RoomSettingsSheet = ({
           {`Room settings are free. Choose who can come in, what chatting costs, and put tickets on sale. You can change all of this later from ⚙.`}
         </p>
       )}
-      {!look && !error && (
-        <p className="text-xs" style={{ color: MUTED }}>
-          Loading…
-        </p>
-      )}
+      {!look && !error && <BPulse size={16} />}
 
       {look && !isIssuer && (
         <>

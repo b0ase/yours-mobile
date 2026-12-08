@@ -125,6 +125,7 @@ import {
   takeSettingsScreen,
   type SettingsEntry,
 } from '../../utils/settingsSearch';
+import { BPulse } from '../../components/BPulse';
 
 const FEED_SETTINGS_SEARCH: SettingsEntry[] = [
   {
@@ -452,7 +453,11 @@ const SignInsScreen = ({ onBack }: { onBack: () => void }) => {
         <>
           <Heading>${session.handle}</Heading>
           {error && <Note>{error}</Note>}
-          {!error && items === null && <Note>Loading…</Note>}
+          {!error && items === null && (
+            <Note>
+              <BPulse size={16} />
+            </Note>
+          )}
           {items?.length === 0 && <Note>No sign-ins recorded yet.</Note>}
           {items?.map((s, i) => {
             const r = signInRow(s);

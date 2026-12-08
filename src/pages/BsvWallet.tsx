@@ -1,3 +1,4 @@
+import { BPulse } from '../components/BPulse';
 import { heldBsv21Balances } from '../mobile/airdrops/heldBalances';
 import { MoveToDeviceNotice } from '../components/MoveToDeviceNotice';
 import { migrationRowText } from '../utils/migrationRow';
@@ -1810,7 +1811,7 @@ export const BsvWallet = () => {
         >
           <div className="flex items-center gap-2">
             {balanceView({ loading: balanceLoading, failed: balanceFailed, known: balanceKnown }) === 'spinner' ? (
-              <Loader2 size={28} className="animate-spin" style={{ color: theme.color.global.gray }} />
+              <BPulse size={28} label="Loading balance" />
             ) : balanceView({ loading: balanceLoading, failed: balanceFailed, known: balanceKnown }) === 'unknown' ? (
               <h1
                 title="Balance unavailable"
@@ -1839,7 +1840,7 @@ export const BsvWallet = () => {
                   title="Syncing wallet…"
                   className="flex items-center justify-center"
                 >
-                  <Loader2 size={18} className="animate-spin" style={{ color: theme.color.global.gray }} />
+                  <BPulse size={18} label="Syncing wallet" />
                 </motion.div>
               )}
             </AnimatePresence>

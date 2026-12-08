@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import {
   FileText,
   Image as ImageIcon,
-  Loader2,
   Mic,
   Paperclip,
   PenLine,
@@ -29,6 +28,7 @@ import {
 } from './composerOptions';
 import { formatSize } from './roomMediaInfo';
 import { APP_NAME } from '../storeBuild';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * The chat composer's panels (chat/ComposerBar.tsx owns which one is open):
@@ -283,7 +283,7 @@ export const GifSheet = ({
       <div className="grid grid-cols-3 gap-1" style={{ minHeight: 160 }}>
         {gifs === null && (
           <div className="col-span-3 flex items-center justify-center py-10" style={{ color: MUTED }}>
-            <Loader2 size={20} className="animate-spin" />
+            <BPulse size={20} />
           </div>
         )}
         {gifs?.map((g) => (

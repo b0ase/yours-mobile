@@ -57,6 +57,7 @@ import { useExchangeAllowed } from '../../region/useRegion';
 import { LAUNCH_ROUTE, tradeRoute } from '../../exchange/exchangeData';
 import { localLaunches, mergeLaunches, type Launch } from '../../exchange/launch/launch';
 import { registryLaunches } from '../../exchange/launch/launchNet';
+import { BPulse } from '../../../components/BPulse';
 
 const ELLIPSIS = 'overflow-hidden text-ellipsis whitespace-nowrap';
 const GOLD = 'var(--bw-accent-hi)';
@@ -160,7 +161,11 @@ export const LaunchpadPanel = () => {
           </button>
         ))}
       </div>
-      {coins === null && !error && <p className="text-xs text-[#98A2B3] text-center py-8">Loading launched coins…</p>}
+      {coins === null && !error && (
+        <div className="flex justify-center py-8">
+          <BPulse size={20} label="Loading launched coins" />
+        </div>
+      )}
       {error && (
         <div className="flex flex-col items-center gap-3 py-8">
           <p className="text-xs text-[#F97066] text-center m-0">{error}</p>

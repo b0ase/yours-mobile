@@ -223,6 +223,7 @@ import {
 import { BEX_REEL_ENABLED, BMOVIES_FEED_ENABLED, MARKET_ENABLED, TOKENBLASTER_ENABLED } from '../storeBuild';
 import { RegionGate } from '../region/RegionGate';
 import { useMarketAllowed } from '../region/useRegion';
+import { BPulse } from '../../components/BPulse';
 
 // bWalletX only: the store build has no bMovies reel, not even as code (storeBuild.ts).
 const BmoviesReel = BMOVIES_FEED_ENABLED ? lazy(() => import('./bmovies/BmoviesReel')) : null;
@@ -785,8 +786,8 @@ const PostCardBody = ({
 const PostList = ({ posts, a, empty }: { posts: FeedPost[] | null; a: PostActions; empty: ReactNode }) => {
   if (posts === null)
     return (
-      <div className="text-center text-xs pt-10" style={{ color: MUTED }}>
-        Loading…
+      <div className="flex justify-center pt-10">
+        <BPulse size={20} />
       </div>
     );
   if (!posts.length) return <>{empty}</>;

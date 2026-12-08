@@ -41,7 +41,6 @@ import {
   Share2,
   WifiOff,
   X,
-  Loader2,
   Store,
 } from 'lucide-react';
 import { type Bsv21Balance } from '@1sat/actions';
@@ -347,6 +346,7 @@ import { ErrorActions } from '../errors/ErrorActions';
 import { LIST_TYPES, THREAD_TYPES, useLive, useLiveHealth, useLiveTyping } from '../chat/live';
 import { useRoomFeed } from '../chat/roomFeed';
 import { useMarketAllowed } from '../region/useRegion';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * Chat › Chatrooms: open rooms (no token, every build) + token rooms (docs/TOKEN-ROOMS.md); 1:1 DMs + contacts live in the DMs
@@ -1238,8 +1238,8 @@ const Conversation = ({
           </div>
         )}
         {loading && (
-          <div className="text-center text-xs pt-10" style={{ color: MUTED }}>
-            Loading…
+          <div className="flex justify-center pt-10">
+            <BPulse size={20} />
           </div>
         )}
         {!loading && error && (
@@ -2475,11 +2475,7 @@ const BountiesSheet = ({
   return (
     <Sheet title="Bounties" onClose={onClose}>
       <div className="max-h-[60vh] overflow-y-auto flex flex-col gap-2">
-        {bounties === null && (
-          <p className="text-xs" style={{ color: MUTED }}>
-            Loading…
-          </p>
-        )}
+        {bounties === null && <BPulse size={16} label="Loading bounties" />}
         {bounties?.length === 0 && !error && (
           <p className="text-xs" style={{ color: MUTED }}>
             No bounties in this room yet.
@@ -3917,7 +3913,7 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
             className="mx-4 mt-3 mb-1 flex items-center gap-3 rounded-xl px-3 py-3 text-xs"
             style={{ background: PANEL, border: `1px solid ${LINE}`, color: MUTED }}
           >
-            <Loader2 size={16} className="animate-spin shrink-0" color={GOLD} />
+            <BPulse size={16} />
             <span className="flex-1">{indexingMessage(Date.now() - indexing.since)}</span>
             <button onClick={() => setIndexing(null)} aria-label="Stop waiting">
               <X size={14} color={MUTED} />

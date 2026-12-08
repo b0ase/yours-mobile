@@ -20,6 +20,7 @@ import {
   type Rendered,
   type UserNote,
 } from './userNotes';
+import { BPulse } from '../../../components/BPulse';
 
 const faceLabel = (f: number) => f.toLocaleString('en-GB');
 
@@ -213,7 +214,7 @@ export const MakeNotePage = () => {
         {notesError ? (
           <p className="bm-msg">{notesError}</p>
         ) : notes === null ? (
-          <p className="bm-msg">Loading…</p>
+          <BPulse size={20} />
         ) : notes.length === 0 ? (
           <p className="bm-msg">No notes yet.</p>
         ) : (

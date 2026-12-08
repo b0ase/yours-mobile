@@ -19,6 +19,7 @@ import {
 } from '../spaces/invite';
 import { copyLink, shareText } from './shareLink';
 import { ErrorActions } from '../errors/ErrorActions';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent-hi)';
 const MUTED = '#8a8f98';
@@ -146,9 +147,7 @@ export const InviteLinksPanel = ({ create, list, revoke, title, onNote }: Invite
         Invites
       </div>
       {invites === null ? (
-        <p className="text-xs" style={{ color: MUTED }}>
-          Loading…
-        </p>
+        <BPulse size={16} />
       ) : invites.length === 0 ? (
         <p className="text-xs" style={{ color: MUTED }}>
           No invite links yet.

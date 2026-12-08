@@ -1,3 +1,4 @@
+import { BPulse } from './BPulse';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { Loader2 } from 'lucide-react';
@@ -265,7 +266,7 @@ export const UnlockWallet = (props: UnlockWalletProps) => {
         </>
       ) : probe === undefined ? (
         <span className="inline-flex items-center gap-1.5">
-          <Loader2 size={11} className="animate-spin" />
+          <BPulse size={11} />
           Checking for USB key...
         </span>
       ) : probe.status === 'ok' ? (

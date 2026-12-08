@@ -12,6 +12,7 @@ import { loadCardArt, type CardArtModule } from './cardArtLoader';
 import { ownsPack } from './cardPacks';
 import { heldTokenSymbols } from '../wide/walletFeed';
 import { useWalletMedia } from '../media/useWalletMedia';
+import { BPulse } from '../../components/BPulse';
 
 /** Design your card › Patterns: drawn in code, following the theme colour by default. */
 export function PatternsPanel({
@@ -95,7 +96,12 @@ const useArt = () => {
 /** Design your card › Art: public-domain works (The Met, CC0), credited. Never recoloured by the theme. */
 export function ArtPanel({ design, onDesign }: { design: CardDesign | null; onDesign: (d: CardDesign) => void }) {
   const mod = useArt();
-  if (!mod) return <p className="bw-cdes-empty">Loading art…</p>;
+  if (!mod)
+    return (
+      <p className="bw-cdes-empty">
+        <BPulse size={20} label="Loading art" />
+      </p>
+    );
   const sel = design?.kind === 'art' ? design.id : null;
   const cur = mod.PD_ART.find((a) => a.id === sel);
   return (
@@ -140,7 +146,12 @@ export function CollectionsPanel({
   const market = useMarketAllowed();
   const open = (to: string) => market || !to.startsWith('/m/exchange');
   const holdings = useMemo(() => ({ tokens: heldTokenSymbols(), nftNames: nfts.map((n) => n.name) }), [nfts]);
-  if (!mod) return <p className="bw-cdes-empty">Loading collections…</p>;
+  if (!mod)
+    return (
+      <p className="bw-cdes-empty">
+        <BPulse size={20} label="Loading collections" />
+      </p>
+    );
   return (
     <div className="bw-cdes-panel">
       {mod.PACKS.map((p) => {
@@ -188,7 +199,12 @@ export function CollectionsPanel({
 export function SubscribePanel({ design, onDesign }: { design: CardDesign | null; onDesign: (d: CardDesign) => void }) {
   const mod = useArt();
   const [confirm, setConfirm] = useState<SubFeed | null>(null);
-  if (!mod) return <p className="bw-cdes-empty">Loading…</p>;
+  if (!mod)
+    return (
+      <p className="bw-cdes-empty">
+        <BPulse size={20} />
+      </p>
+    );
   const sub = design?.kind === 'sub' ? design : null;
   return (
     <div className="bw-cdes-panel">

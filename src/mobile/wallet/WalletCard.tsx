@@ -18,7 +18,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
-import { Check, Copy, Loader2, PenLine, RefreshCw, RotateCcw, ScanLine, SlidersHorizontal } from 'lucide-react';
+import { Check, Copy, PenLine, RefreshCw, RotateCcw, ScanLine, SlidersHorizontal } from 'lucide-react';
 import { myPayUri } from '../scan/payUri';
 import { isBWalletX } from '../storeBuild';
 import {
@@ -98,6 +98,7 @@ import { AddressBookPull } from './AddressBook';
 import { cardSats, memberSince, cardBsv, MAIN_CARD_UNIT } from './walletCardText';
 import { useCardUnit } from './cardValue';
 import { CardUnitSwitch } from './CardUnitSwitch';
+import { BPulse } from '../../components/BPulse';
 /** Balance cards: a lazy chunk, absent from store builds (storeBuild.ts). */
 const BalanceCarousel = BALANCE_CARDS_ENABLED
   ? lazy(() => import('./BalanceCarousel').then((m) => ({ default: m.BalanceCarousel })))
@@ -622,7 +623,7 @@ const WalletCardInner = ({
           </div>
           <div className="bw-wcard-centre">
             {view === 'spinner' ? (
-              <Loader2 size={28} className="animate-spin" color="var(--bw-wcard-muted, #8e8e89)" />
+              <BPulse size={28} label="Loading balance" />
             ) : view === 'unknown' ? (
               <span
                 className="bw-wcard-usd"
@@ -646,9 +647,7 @@ const WalletCardInner = ({
                   })()}
                 >
                   {unit === 'usd' ? formatUSD(animUsd) : cardBsv(animSats, MAIN_CARD_UNIT)}
-                  {syncing && (
-                    <Loader2 size={16} className="animate-spin bw-wcard-sync" color="var(--bw-wcard-muted, #8e8e89)" />
-                  )}
+                  {syncing && <BPulse size={16} label="Syncing" />}
                   {onRefresh && !syncing && (
                     <button
                       type="button"

@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion';
-import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, ExternalLink, Loader2 } from 'lucide-react';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, ExternalLink } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useServiceContext } from '../hooks/useServiceContext';
 import { useIntersectionObserver } from '../hooks/useIntersectObserver';
@@ -8,6 +8,7 @@ import { URL_WHATSONCHAIN } from '../utils/constants';
 import { fetchBsv21History, fetchBsvHistory, fetchMneeHistory, type CoinTxSummary } from '../utils/coinHistory';
 import { truncate } from '../utils/format';
 import { Show } from './Show';
+import { BPulse } from './BPulse';
 
 export type CoinHistoryFilter =
   | { type: 'bsv' }
@@ -156,7 +157,7 @@ export const CoinHistory = ({ filter, pageSize = 25, refreshKey }: CoinHistoryPr
       {/* Loading state */}
       <Show when={loading}>
         <div className="flex items-center justify-center py-6">
-          <Loader2 size={16} className="animate-spin" style={{ color: gray }} />
+          <BPulse size={16} />
         </div>
       </Show>
 
@@ -223,7 +224,7 @@ export const CoinHistory = ({ filter, pageSize = 25, refreshKey }: CoinHistoryPr
         <Show when={hasMore}>
           <div ref={sentinelRef} className="flex items-center justify-center py-4">
             <Show when={loadingMore}>
-              <Loader2 size={14} className="animate-spin" style={{ color: gray }} />
+              <BPulse size={14} label="Loading more" />
             </Show>
           </div>
         </Show>

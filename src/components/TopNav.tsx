@@ -1,6 +1,7 @@
+import { BPulse } from './BPulse';
 import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronDown, Copy, Github, Check, Loader2 } from 'lucide-react';
+import { ChevronDown, Copy, Github, Check } from 'lucide-react';
 import logo from '../assets/logos/horizontal-logo.png';
 import { ThemeBadge } from './ThemeBadge';
 import { useTheme } from '../hooks/useTheme';
@@ -144,11 +145,7 @@ export const TopNav = () => {
                   >
                     <div className="flex items-center gap-2.5">
                       {isSwitching ? (
-                        <Loader2
-                          size={16}
-                          className="animate-spin w-6 h-6"
-                          style={{ color: theme.color.component.primaryButtonLeftGradient }}
-                        />
+                        <BPulse size={24} label="Switching account" />
                       ) : (
                         <img src={account.icon} className="w-6 h-6 rounded-full object-cover" alt={account.name} />
                       )}

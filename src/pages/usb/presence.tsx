@@ -5,7 +5,7 @@
  * to re-find a drive whose saved handle no longer works.
  */
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Usb } from 'lucide-react';
+import { Usb } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { useTheme } from '../../hooks/useTheme';
 import {
@@ -19,6 +19,7 @@ import type { UsbSecurity } from '../../services/types/chromeStorage.types';
 import { decodeRecoveryCode, verifyMasterCheck } from '../../utils/usbCrypto';
 import { ErrorText, Heading, Note, StepBody, TextLink } from './UsbLayout';
 import { errorText, isAbort, MONO, MUTED } from './usbHelpers';
+import { BPulse } from '../../components/BPulse';
 
 export type PresentStick = Extract<StickProbe, { status: 'ok' }>;
 
@@ -123,7 +124,7 @@ const PresenceBody = ({ probe, busy, error, allowAccess, findKey }: ReturnType<t
           <Usb size={28} style={{ color: theme.color.component.primaryButtonLeftGradient }} />
         ) : (
           <>
-            <Loader2 size={18} className="animate-spin" style={{ color: MUTED }} />
+            <BPulse size={18} />
             <span className="text-sm" style={{ color: MUTED }}>
               {probe === null
                 ? 'Checking for your USB key…'

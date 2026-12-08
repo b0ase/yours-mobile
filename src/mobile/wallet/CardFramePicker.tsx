@@ -6,6 +6,7 @@ import { contentUrls } from '../market/indexer';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { captureVideoFrame } from './cardVideoFrame';
 import type { CardPictureSource } from './cardLibrary';
+import { BPulse } from '../../components/BPulse';
 
 /** The clip's bytes as a blob: URL (see cardVideoFrame.ts for why we never stream it). Null when unavailable. */
 async function clipBlob(m: MediaItem, wallet: Parameters<typeof localInscription>[0]): Promise<Blob | null> {
@@ -107,7 +108,7 @@ export function CardFramePicker({
           />
         ) : (
           <div className="bw-cdes-framegold">
-            <Sparkles size={36} color="#F5B800" className={src === undefined ? 'animate-pulse' : ''} />
+            {src === undefined ? <BPulse size={36} decorative /> : <Sparkles size={36} color="#F5B800" />}
             <span>{src === undefined ? 'Opening your clip…' : 'This clip can’t be opened yet'}</span>
           </div>
         )}

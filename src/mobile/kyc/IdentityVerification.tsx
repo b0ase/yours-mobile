@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BadgeCheck, ExternalLink, Loader2 } from 'lucide-react';
+import { BadgeCheck, ExternalLink } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { useBottomMenu } from '../../hooks/useBottomMenu';
@@ -9,6 +9,7 @@ import { investorValid, kycValid, PLACEHOLDER_STATEMENTS, statementsFromServer, 
 import { importKycCertificate, signedInClient, signInvestorStatement } from './kycWallet';
 import { useKyc } from './useKyc';
 import { PayoutProofButton } from './PayoutProofButton';
+import { BPulse } from '../../components/BPulse';
 
 const day = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
@@ -97,7 +98,7 @@ export const IdentityVerification = () => {
           Verified identity
         </span>
         {loading ? (
-          <Loader2 size={14} className="animate-spin" color={gray} />
+          <BPulse size={14} />
         ) : verified ? (
           <span className="flex items-center gap-1 text-xs font-semibold" style={{ color: '#2ecc71' }}>
             <BadgeCheck size={14} /> Verified
@@ -173,7 +174,7 @@ export const IdentityVerification = () => {
                 Choose the category that applies to you. You sign the statement with your identity key; it is valid for
                 12 months. bChatX records what you signed but does not verify it.
               </p>
-              {statements === null && <Loader2 size={14} className="animate-spin" color={gray} />}
+              {statements === null && <BPulse size={14} />}
               {statements?.map((s) => (
                 <button
                   key={s.category}

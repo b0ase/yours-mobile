@@ -5,6 +5,7 @@ import type { BchatClient } from './api';
 import type { ChatMessage } from './messages';
 import RoomDocViewer from './RoomDocViewer';
 import { formatSize, mediaPayload } from './roomMediaInfo';
+import { BPulse } from '../../components/BPulse';
 
 /** Files the wallet opens itself (RoomDocViewer): documents and text. */
 const READABLE_RE = /^(text\/|application\/(xhtml\+xml|xml|json)$)/;
@@ -140,13 +141,15 @@ export const RoomMediaBubble = ({
         <span className="min-w-0">
           <span className="block truncate text-[13px] font-semibold">{name}</span>
           <span className="block text-[11px] opacity-70">
-            {state === 'loading'
-              ? 'Loading…'
-              : state === 'error'
-                ? 'Could not load. Tap to retry.'
-                : kind === 'file'
-                  ? `${size}${size ? ' · ' : ''}${readable ? 'tap to open' : savable ? 'tap to save' : 'file'}`
-                  : `${kind === 'video' ? 'Video' : 'Audio'}${size ? ` · ${size}` : ''} · tap to play`}
+            {state === 'loading' ? (
+              <BPulse size={11} />
+            ) : state === 'error' ? (
+              'Could not load. Tap to retry.'
+            ) : kind === 'file' ? (
+              `${size}${size ? ' · ' : ''}${readable ? 'tap to open' : savable ? 'tap to save' : 'file'}`
+            ) : (
+              `${kind === 'video' ? 'Video' : 'Audio'}${size ? ` · ${size}` : ''} · tap to play`
+            )}
           </span>
         </span>
       </button>

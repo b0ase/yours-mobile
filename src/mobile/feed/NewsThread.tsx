@@ -21,6 +21,7 @@ import {
   visibleNews,
   type NewsItem,
 } from './bnews';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent-hi)';
 const PANEL = '#121316';
@@ -136,8 +137,8 @@ export const NewsList = ({ posts, onOpen }: { posts: FeedPost[]; onOpen: (s: New
     <div>
       <PullToRefresh onRefresh={load} />
       {shown === null && (
-        <div className="text-center text-xs pt-10" style={{ color: MUTED }}>
-          Loading…
+        <div className="flex justify-center pt-10">
+          <BPulse size={20} />
         </div>
       )}
       {shown && !shown.length && (
