@@ -244,7 +244,12 @@ export const MAIN_VIEW_TARGETS: Target[] = [
   { name: 'top row: % today', kind: 'text', select: '.bw-daychange' },
   { name: 'top row: Buy BSV', kind: 'text', select: '.bw-toprow button', text: 'Buy BSV' },
   { name: 'top row: History', kind: 'text', select: '.bw-toprow button', text: 'History' },
-  { name: 'Swap into BSV: title', kind: 'text', select: '.bw-swaprow span', text: 'Swap into BSV' },
+  {
+    name: 'Swap into BSV: title',
+    kind: 'text',
+    select: '.bw-swaprow span',
+    text: 'Swap other coins into BSV on ChangeNOW',
+  },
   { name: 'Swap into BSV: subtitle', kind: 'text', select: '.bw-swaprow span.text-\\[11px\\]' },
   { name: 'card: balance', kind: 'text', select: '.bw-wcard-front .bw-wcard-usd' },
   { name: 'card: sats', kind: 'text', select: '.bw-wcard-front .bw-wcard-sats' },
