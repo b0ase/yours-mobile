@@ -21,6 +21,7 @@ import {
   pctOf,
   releaseCard,
   restoreCards,
+  reviewAnswers,
   saveCardState,
   type KV,
   type MintTokenCard,
@@ -28,7 +29,10 @@ import {
 } from './askCards';
 import { bitsignPaidBackend, parseTurnReply } from './paid';
 import { transcript, type AgentMessage } from './agent';
-import { validateToken } from '../tokens/token';
+import { tokenCost, validateToken } from '../tokens/token';
+import { MAX_ICON_BYTES } from '../tickets/tickets';
+import { tokenIconSvg } from '../tokens/tokenIconArt';
+import { cardIcon } from './cardIcon';
 
 /** bit-sign PR #870's answer to RB's "minty fresh" request, as /agent/turn sends it. */
 const MINTY = {
@@ -149,6 +153,41 @@ describe('mint card', () => {
     const c = { ...card, ask: ['supply' as const] };
     expect(mintValues(c, { supply: '21,000,000' }).supply).toBe('21000000');
     expect(mintValues(c, { supply: null }).supply).toBe('1000000000');
+  });
+});
+
+describe('mint card icon: Make one for me (8 Dec 2026)', () => {
+  const card = parseCards(MINTY, ids)[0] as MintTokenCard;
+  test('a made icon is the gold icon for the ticker it mints with, and reaches the mint', async () => {
+    const ans = reviewAnswers(card, { icon: 'made', iconDesign: 2 }, { ticker: 'MF' }, false);
+    expect(ans).toEqual({ icon: 'made', iconDesign: 2, ticker: 'MF' });
+    const file = cardIcon(card, ans, null)!;
+    expect(file.type).toBe('image/svg+xml');
+    expect(await file.text()).toBe(tokenIconSvg('MF', 2));
+    expect(file.size).toBeLessThanOrEqual(MAX_ICON_BYTES);
+    // The price counts it like an upload: one more inscription on the network fee.
+    expect(tokenCost(file.size, 100).networkSats).toBeGreaterThan(tokenCost(0, 100).networkSats);
+    expect(tokenCost(file.size, 100).txCount).toBe(2);
+  });
+  test('an uploaded icon is used as picked; a skipped one is none', () => {
+    const picked = new File([new Uint8Array([1, 2, 3])], 'icon.png', { type: 'image/png' });
+    expect(cardIcon(card, { icon: 'picked' }, picked)).toBe(picked);
+    expect(cardIcon(card, { icon: 'picked' }, null)).toBeNull();
+    expect(cardIcon(card, { icon: null }, picked)).toBeNull();
+    expect(cardIcon(card, {}, picked)).toBeNull();
+  });
+  test('Mint on auto has no icon, even one made or picked, and ignores what was typed', () => {
+    for (const icon of ['made', 'picked'] as const) {
+      const ans = reviewAnswers(card, { icon, iconDesign: 1 }, { ticker: 'TYPED' }, true);
+      expect(ans.icon).toBeNull();
+      expect(ans.ticker).toBeNull();
+      expect(cardIcon(card, ans, new File(['x'], 'a.png', { type: 'image/png' }))).toBeNull();
+    }
+    expect(reviewAnswers(card, {}, {}, true)).toEqual({ ticker: null, icon: null });
+  });
+  test('a saved design that is not a small whole number draws design 0', async () => {
+    const odd = cardIcon(card, { icon: 'made', iconDesign: -3 as number }, null)!;
+    expect(await odd.text()).toBe(tokenIconSvg('MINTY', 0));
   });
 });
 
@@ -299,5 +338,6 @@ describe('store edition', () => {
     expect(src('./ActionCards.tsx')).toMatch(/\) : PRIVATE_OFFERS_ENABLED \? \(\s*<OfferCard/);
     // The store bundle check knows the card wording.
     expect(src('../../../scripts/store-bundle-check.mjs')).toContain("'Mint on auto',");
+    expect(src('../../../scripts/store-bundle-check.mjs')).toContain("'Make one for me',");
   });
 });

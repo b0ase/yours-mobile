@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ExternalLink, Loader2, Lock } from 'lucide-react';
 import { SendConfirmation } from '../../components/SendConfirmation';
@@ -18,9 +18,9 @@ import { deployToken, openRoomAfterMint } from '../tokens/mintToken';
 import { ownTokens } from '../tokens/pendingIndexing';
 import { RETURNS_BLOCK, hasReturnsWording } from '../tokens/returnsWording';
 import { tokenCost, validateToken } from '../tokens/token';
+import { cleanDesign, tokenIconDataUrl } from '../tokens/tokenIconArt';
 import { PRIVATE_OFFERS_ENABLED, TOKEN_ROOMS_ENABLED } from '../storeBuild';
 import {
-  autoAnswers,
   claimCard,
   isStale,
   loadCardStates,
@@ -33,6 +33,7 @@ import {
   openAsks,
   parseOfferReply,
   releaseCard,
+  reviewAnswers,
   saveCardState,
   type AskCard,
   type CardState,
@@ -40,6 +41,7 @@ import {
   type MintTokenCard,
   type PrivateOfferCard,
 } from './askCards';
+import { cardIcon } from './cardIcon';
 
 /**
  * b's action cards under a reply (askCards.ts; owner, 7 Dec 2026). A lazy chunk behind FUNGIBLE_MINT_ENABLED in
@@ -143,9 +145,31 @@ const MintCard = ({
   const answer = (a: Partial<MintAnswers>) =>
     update(card.id, { phase: 'asking', at: Date.now(), answers: { ...effective, ...a } });
 
-  const iconBytes = (ans: MintAnswers) => (ans.icon === 'picked' && icon ? icon.size : 0);
+  // The icon these answers mint with: an upload, a gold one made from the ticker, or none. Price and mint use the same.
+  const iconFor = (ans: MintAnswers) => cardIcon(card, ans, icon);
+  const iconBytes = (ans: MintAnswers) => iconFor(ans)?.size ?? 0;
   const costFor = (ans: MintAnswers) => tokenCost(iconBytes(ans), chromeStorageService.getCustomFeeRate(), rate);
   const shownCost = costFor(effective);
+
+  // "Make one for me" (owner, 8 Dec 2026): a gold icon drawn here from the ticker it will mint with (what's typed in
+  // the ticker ask counts), so the preview is the picture that gets inscribed. "Another" pages through the designs.
+  const typedTicker = asks.includes('ticker') && ticker.trim() ? { ticker: ticker.trim() } : {};
+  const previewTicker = mintValues(card, { ...effective, ...typedTicker }).ticker;
+  const made = effective.icon === 'made';
+  const design = cleanDesign(effective.iconDesign);
+  const madeUrl = useMemo(() => (made ? tokenIconDataUrl(previewTicker, design) : ''), [made, previewTicker, design]);
+  const [pickedUrl, setPickedUrl] = useState('');
+  useEffect(() => {
+    if (!icon) return setPickedUrl('');
+    const url = URL.createObjectURL(icon);
+    setPickedUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [icon]);
+  const previewUrl = made ? madeUrl : effective.icon === 'picked' ? pickedUrl : '';
+  const make = (n: number) => {
+    setError('');
+    answer({ icon: 'made', iconDesign: n });
+  };
 
   const pickIcon = async (file: File | undefined) => {
     setError('');
@@ -165,13 +189,11 @@ const MintCard = ({
   /** Review: what's typed in an open ask counts, anything still open takes its default. */
   const review = (auto: boolean) => {
     setError('');
-    const typed: MintAnswers = auto
-      ? {}
-      : {
-          ...(asks.includes('ticker') && ticker.trim() ? { ticker: ticker.trim() } : {}),
-          ...(asks.includes('supply') && supply.trim() ? { supply: supply.trim() } : {}),
-        };
-    const ans = autoAnswers(card, { ...(auto ? { ...effective, icon: null } : effective), ...typed });
+    const typed = {
+      ...(asks.includes('ticker') && ticker.trim() ? { ticker: ticker.trim() } : {}),
+      ...(asks.includes('supply') && supply.trim() ? { supply: supply.trim() } : {}),
+    };
+    const ans = reviewAnswers(card, effective, typed, auto);
     const form = mintForm(card, ans);
     const err = validateToken(form) ?? (hasReturnsWording(form.name) ? RETURNS_BLOCK : null);
     if (err) return setError(err);
@@ -191,8 +213,8 @@ const MintCard = ({
     update(card.id, { phase: 'minting', at: Date.now(), answers: ans });
     setBusy('Minting…');
     try {
-      const iconOutpoint =
-        ans.icon === 'picked' && icon ? await inscribeIcon(apiContext, icon, form.ticker, 'token') : null;
+      const file = iconFor(ans);
+      const iconOutpoint = file ? await inscribeIcon(apiContext, file, form.ticker, 'token') : null;
       const token = await deployToken(apiContext, form, { icon: iconOutpoint, feeSats: cost.feeSats, curve: null });
       void showOnWallet(chromeStorageService, token.tokenId);
       notifyMinted();
@@ -225,7 +247,7 @@ const MintCard = ({
       <p className="m-0 mt-0.5 text-[15px] font-bold text-white break-words">{card.name}</p>
       <p className="m-0 text-[12px]" style={{ color: MUTED }}>
         ${v.ticker} · {group(v.supply)} supply · {card.decimals} decimals
-        {effective.icon === 'picked' && icon ? ' · icon' : ''}
+        {effective.icon ? ' · icon' : ''}
       </p>
     </>
   );
@@ -275,19 +297,27 @@ const MintCard = ({
           {s.error}
         </p>
       )}
+      {!minting && (
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            void pickIcon(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
+      )}
       {!minting &&
         asks.map((a) =>
           a === 'icon' ? (
-            <div key={a} className="flex items-center gap-2">
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => void pickIcon(e.target.files?.[0])}
-              />
-              <button type="button" onClick={() => fileRef.current?.click()} className={`${btn} flex-1`} style={ghost}>
-                Add an icon
+            <div key={a} className="flex flex-wrap items-center gap-2">
+              <button type="button" onClick={() => make(0)} className={`${btn} flex-1`} style={ghost}>
+                Make one for me
+              </button>
+              <button type="button" onClick={() => fileRef.current?.click()} className={btn} style={ghost}>
+                Upload
               </button>
               <button type="button" onClick={() => answer({ icon: null })} className={btn} style={ghost}>
                 Skip
@@ -319,6 +349,34 @@ const MintCard = ({
             </div>
           ),
         )}
+      {!minting && previewUrl && (
+        <div className="flex items-center gap-2">
+          <img
+            src={previewUrl}
+            alt={`$${previewTicker} icon`}
+            width={48}
+            height={48}
+            className="h-12 w-12 shrink-0 rounded-xl object-cover"
+          />
+          <div className="flex flex-1 flex-wrap gap-2">
+            {made ? (
+              <button type="button" onClick={() => make(design + 1)} className={btn} style={ghost}>
+                Another
+              </button>
+            ) : (
+              <button type="button" onClick={() => make(0)} className={btn} style={ghost}>
+                Make one for me
+              </button>
+            )}
+            <button type="button" onClick={() => fileRef.current?.click()} className={btn} style={ghost}>
+              Upload
+            </button>
+            <button type="button" onClick={() => answer({ icon: null })} className={btn} style={ghost}>
+              No icon
+            </button>
+          </div>
+        </div>
+      )}
       {!minting && (
         <p className="m-0 text-[11px]" style={{ color: MUTED }}>
           Network fee {money(shownCost.networkSats, rate)}

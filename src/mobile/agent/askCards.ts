@@ -182,8 +182,17 @@ export const restoreCards = (v: unknown): AskCard[] => {
 
 // ── Mint ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** What the person said on the card. A skipped ask is `null` (= the default); an unanswered one is absent. */
-export type MintAnswers = { ticker?: string | null; supply?: string | null; icon?: 'picked' | null };
+/**
+ * What the person said on the card. A skipped ask is `null` (= the default); an unanswered one is absent. The icon is
+ * 'picked' (their own picture, kept only while the app is open) or 'made' (a gold icon drawn from the ticker,
+ * tokens/tokenIconArt.ts, design `iconDesign`; it can always be drawn again, so it survives a restart).
+ */
+export type MintAnswers = {
+  ticker?: string | null;
+  supply?: string | null;
+  icon?: 'picked' | 'made' | null;
+  iconDesign?: number;
+};
 
 /** The asks still open: asked once, so an answered or skipped one never comes back. */
 export const openAsks = (card: MintTokenCard, answers: MintAnswers): MintAsk[] =>
@@ -195,6 +204,17 @@ export const autoAnswers = (card: MintTokenCard, answers: MintAnswers): MintAnsw
   for (const a of openAsks(card, answers)) next[a] = null;
   return next;
 };
+
+/**
+ * The answers a review mints with: what's typed in an open ask counts, anything still open takes its default.
+ * "Mint on auto" (owner, 8 Dec 2026: "mint on auto, with no icon") ignores what's typed and never has an icon.
+ */
+export const reviewAnswers = (
+  card: MintTokenCard,
+  answers: MintAnswers,
+  typed: Pick<MintAnswers, 'ticker' | 'supply'>,
+  auto: boolean,
+): MintAnswers => autoAnswers(card, auto ? { ...answers, icon: null } : { ...answers, ...typed });
 
 /** The ticker and supply to mint with: an answer when given, else the card's (the defaults). */
 export const mintValues = (card: MintTokenCard, answers: MintAnswers): { ticker: string; supply: string } => ({
