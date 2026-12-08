@@ -1,4 +1,7 @@
-/** Ported verbatim from tokenblaster.lol src/lib/launch/curve.ts (BlastPad bonding curve). Keep in sync. */
+/**
+ * Ported from tokenblaster.lol src/lib/launch/curve.ts (BlastPad bonding curve). Keep in sync. Differences: the
+ * client-side constants below, and the transition-only `houseBps` argument of quoteBuy / quoteSell.
+ */
 /**
  * The bonding curve, shared by the browser (quotes, the "how it works" slider) and the server
  * (which builds and checks every trade). Integer maths only: sats and whole tokens are bigints.
@@ -14,8 +17,17 @@ export const T0 = BigInt(1_073_000_000); // virtual token reserve
 export const K = V0 * T0;
 export const GRAD_SOLD = BigInt(793_100_000);
 
-/** Fees, in basis points of the BSV side of a trade. */
-export const HOUSE_BPS = BigInt(70); // 0.70% to TokenBlaster
+/**
+ * Fees, in basis points of the BSV side of a trade. HOUSE_BPS is 0 (owner, 8 Dec 2026): bCorp/TokenBlaster takes
+ * no cut of curve trades between users, so a plan has no house output.
+ */
+export const HOUSE_BPS = BigInt(0);
+/**
+ * TRANSITION ONLY: the 0.70% house fee tokenblaster.lol charged before 8 Dec 2026. Wallets and the server deploy
+ * at different times, so validate.ts still accepts a plan quoted at exactly this rate, with exactly that house
+ * output to HOUSE_ADDRESS, shown as its own row on the confirm sheet. Remove once tokenblaster runs HOUSE_BPS 0.
+ */
+export const LEGACY_HOUSE_BPS = BigInt(70);
 export const ROUTE_BPS = BigInt(30); // 0.30% to the coin's route (creator, split, holders, buyback)
 export const INDEX_FEE = 1_000; // sats per token output, to the token's GorillaPool fund address
 /**
@@ -29,7 +41,9 @@ export const INDEX_LAUNCH = INDEX_THRESHOLD + 1_000; // plus the network fee of 
  * Client-side money-safety constants (validate.ts), not in tokenblaster's curve.ts but agreed with it:
  * these, HOUSE_BPS / ROUTE_BPS / INDEX_FEE above and the /api/launch/trade output order must stay in
  * step with tokenblaster.lol src/lib/launch/curve.ts and route.ts. Change only together.
- * HOUSE_ADDRESS is tokenblaster's public NEXT_PUBLIC_TB_HOUSE_ADDRESS (where the 0.70% goes).
+ * HOUSE_ADDRESS is bCorp's public receive address (tokenblaster's NEXT_PUBLIC_TB_HOUSE_ADDRESS, also the pinned
+ * store address in services/guardedPay.ts). validate.ts refuses any trade output to it that the sheet does not
+ * name: the transition-only legacy house row, or a coin's own signed creator route.
  */
 export const HOUSE_ADDRESS = '192nuX6cz81MH3T2gwsam3FxYoDrvzDYpU';
 /** Index-fund output per trade: at most 5 token outputs' worth (route.ts: min(owed, 5 × INDEX_FEE)). */
@@ -62,9 +76,9 @@ export type Quote = {
   soldAfter: bigint;
 };
 
-/** Spend `spend` sats (fees included) on tokens at `sold`. */
-export function quoteBuy(sold: bigint, spend: bigint): Quote {
-  const house = fee(spend, HOUSE_BPS);
+/** Spend `spend` sats (fees included) on tokens at `sold`. `houseBps` is only for the transition check. */
+export function quoteBuy(sold: bigint, spend: bigint, houseBps: bigint = HOUSE_BPS): Quote {
+  const house = fee(spend, houseBps);
   const route = fee(spend, ROUTE_BPS);
   const net = spend - house - route;
   const vNow = V0 + poolSats(sold);
@@ -86,11 +100,11 @@ export function quoteBuy(sold: bigint, spend: bigint): Quote {
   };
 }
 
-/** Sell `tokens` back into the pool at `sold`. */
-export function quoteSell(sold: bigint, tokens: bigint): Quote {
+/** Sell `tokens` back into the pool at `sold`. `houseBps` is only for the transition check. */
+export function quoteSell(sold: bigint, tokens: bigint, houseBps: bigint = HOUSE_BPS): Quote {
   if (tokens > sold) tokens = sold;
   const curveSats = poolSats(sold) - poolSats(sold - tokens);
-  const house = fee(curveSats, HOUSE_BPS);
+  const house = fee(curveSats, houseBps);
   const route = fee(curveSats, ROUTE_BPS);
   return {
     side: 'sell',

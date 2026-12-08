@@ -23,11 +23,13 @@ describe('BlastPad curve (ported)', () => {
     expect(progress(GRAD_SOLD)).toBe(1);
   });
 
-  test('buy takes 1.0% in fees and the pool gets the rest', () => {
+  test('buy takes the 0.30% route fee, no house fee, and the pool gets the rest', () => {
+    expect(HOUSE_BPS).toBe(0n);
+    expect(ROUTE_BPS).toBe(30n);
     const q = quoteBuy(0n, 1_000_000n);
-    expect(q.houseFee).toBe((1_000_000n * HOUSE_BPS) / 10_000n);
+    expect(q.houseFee).toBe(0n);
     expect(q.routeFee).toBe((1_000_000n * ROUTE_BPS) / 10_000n);
-    expect(q.curveSats).toBeLessThanOrEqual(990_000n);
+    expect(q.curveSats).toBeLessThanOrEqual(997_000n);
     expect(q.curveSats).toBe(poolSats(q.tokens));
     expect(q.userSats).toBe(q.curveSats + q.houseFee + q.routeFee);
     expect(q.tokens).toBeGreaterThan(0n);

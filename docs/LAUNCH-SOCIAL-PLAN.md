@@ -214,7 +214,7 @@ Today the curve is fixed:
 - Graduation at 793.1M sold.
 - Minimum buy 10k sats, maximum buy 20 BSV.
 
-Fees are 0.70% house plus a 0.30% route. The route is chosen once at launch and can't be changed afterwards. It is one of:
+The trading fee is a 0.30% route; there is no house fee (it was 0.70% until 8 Dec 2026). The route is chosen once at launch and can't be changed afterwards. It is one of:
 
 - creator;
 - split across 2–10 wallets;
