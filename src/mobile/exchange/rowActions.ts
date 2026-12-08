@@ -11,6 +11,7 @@
  */
 import { normOutpoint, tokenKey } from '../chat/tokenRooms';
 import { tradeRoute } from './exchangeData';
+import { isDirectoryOnly } from './directoryOnly';
 
 export type HeldBalance = { id: string; all: { confirmed: bigint; pending: bigint } };
 
@@ -43,8 +44,12 @@ export const SELL_ANCHOR = 'sell';
 export const sellRoute = (tokenId: string) => `${tradeRoute(tokenId)}#${SELL_ANCHOR}`;
 export const infoRoute = (tokenId: string) => tradeRoute(tokenId);
 
-/** Left-swipe tray (outermost last): Buy, Sell (only when held), Chat. `held` null = still loading: no Sell yet. */
+/**
+ * Left-swipe tray (outermost last): Buy, Sell (only when held), Chat. `held` null = still loading: no Sell yet.
+ * A directory-only token (directoryOnly.ts) gets Chat only: no Buy, no Sell.
+ */
 export const tokenActionIds = (tokenId: string, held: ReadonlySet<string> | null): ('buy' | 'sell' | 'chat')[] => {
+  if (isDirectoryOnly(tokenId)) return ['chat'];
   const id = normOutpoint(tokenId);
   return ['buy', ...(id && held?.has(id) ? (['sell'] as const) : []), 'chat'];
 };

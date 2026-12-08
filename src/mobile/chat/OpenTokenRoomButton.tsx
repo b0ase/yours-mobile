@@ -8,6 +8,7 @@ import { tokenKey } from './tokenRooms';
 import { HOLDERS_ROOM_LABEL } from './roomClass';
 import { useMarketAllowed } from '../region/useRegion';
 import { TokenChannelButton } from './ChannelLinks';
+import { isDirectoryOnly } from '../exchange/directoryOnly';
 
 /**
  * "Join the holders room" — opens (or starts) this token's holders room in the Chat tab. Mounted on the Wallet's
@@ -69,6 +70,8 @@ export const BuyTokenButton = ({ kind = 'bsv21', id }: { kind?: 'bsv21' | 'coll'
   const market = useMarketAllowed();
   if (!id || !MARKET_ENABLED) return null;
   if (!market) return null;
+  // A directory-only token (exchange/directoryOnly.ts, $SCAMMERS): no Buy anywhere.
+  if (kind === 'bsv21' && isDirectoryOnly(id)) return null;
   return (
     <button
       type="button"

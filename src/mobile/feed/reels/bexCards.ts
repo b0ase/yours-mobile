@@ -7,6 +7,7 @@
  * featured coins or paid placement, no price push notifications, and the risk line on every card.
  */
 import type { DayStats, Trade } from '../../exchange/exchangeData';
+import { isDirectoryOnly } from '../../exchange/directoryOnly';
 
 export const RISK_LINE = 'Tokens can lose all their value. No returns are promised.';
 
@@ -62,7 +63,8 @@ type PersonIn = {
 
 /**
  * One card per token id: Launchpad coins and people's tokens (they carry dates) override the board's row for
- * the same id, keeping the board's holder count. Bad ids are dropped.
+ * the same id, keeping the board's holder count. Bad ids are dropped, and so are directory-only tokens
+ * (exchange/directoryOnly.ts): this feed shows prices and Like to fund, which they never get.
  */
 export const mergeTokens = (
   board: readonly BoardIn[],
@@ -116,7 +118,7 @@ export const mergeTokens = (
       source: 'launch',
     });
   }
-  return [...by.values()];
+  return [...by.values()].filter((c) => !isDirectoryOnly(c.id));
 };
 
 /**

@@ -1,5 +1,6 @@
 /** BlastPad (tokenblaster.lol's BSV-21 bonding-curve launchpad) public API. CORS is open on /api/launch/*. */
 import { price } from './curve';
+import { isDirectoryOnly } from '../../exchange/directoryOnly';
 
 export const BLASTPAD = 'https://www.tokenblaster.lol';
 
@@ -99,7 +100,11 @@ const getJson = async <T>(path: string): Promise<T> => {
   return j as T;
 };
 
-export const fetchCoins = () => getJson<{ coins: BoardCoin[] }>('/api/launch/coins').then((j) => j.coins ?? []);
+/** The launched coins; a directory-only token (exchange/directoryOnly.ts) is never on the Launchpad board. */
+export const fetchCoins = () =>
+  getJson<{ coins: BoardCoin[] }>('/api/launch/coins').then((j) =>
+    (j.coins ?? []).filter((c) => !isDirectoryOnly(c.token_id)),
+  );
 export const fetchCoin = (id: string) =>
   getJson<{ coin: BoardCoin; indexed: boolean | null; reserves: unknown }>(
     `/api/launch/coin?token=${encodeURIComponent(id)}`,

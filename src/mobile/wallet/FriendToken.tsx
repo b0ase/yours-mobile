@@ -12,6 +12,7 @@ import { normId, personalKey, personalTicker } from '../names/personalToken';
 import type { Contact } from '../chat/contacts';
 import { verifyIssuer } from '../issuer/issuerVerify';
 import { useMarketAllowed } from '../region/useRegion';
+import { isDirectoryOnly } from '../exchange/directoryOnly';
 
 /** name → their personal token id (bit-sign's link: the one real $NAME, not a copycat ticker). */
 const lookups = new Map<string, Promise<string | null>>();
@@ -92,7 +93,7 @@ export const FriendToken = ({ c, held }: { c: Contact; held: Bsv21Balance[] }) =
         >
           {HOLDERS_ROOM_LABEL}
         </button>
-      ) : !MARKET_ENABLED ? null : !market ? null : (
+      ) : !MARKET_ENABLED ? null : !market || isDirectoryOnly(tokenId) ? null : (
         <button
           type="button"
           className={btn}

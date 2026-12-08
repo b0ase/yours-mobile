@@ -68,7 +68,8 @@ export const HoldHint = ({
 }: {
   title: string;
   checking: boolean;
-  onBuy: () => void;
+  /** Absent for a directory-only token (directoryOnly.ts): no Buy button. */
+  onBuy?: () => void;
   onClose: () => void;
 }) => (
   <div className="fixed inset-0 z-[280] flex items-end justify-center" role="presentation" onClick={onClose}>
@@ -85,14 +86,16 @@ export const HoldHint = ({
         The {title} room is open to holders of this token.
       </p>
       <div className="flex gap-2">
-        <button
-          type="button"
-          onClick={onBuy}
-          className="flex-1 py-2.5 rounded-xl border-0 font-bold cursor-pointer"
-          style={{ background: 'var(--bw-accent)', color: 'var(--bw-on-accent)' }}
-        >
-          Buy {title}
-        </button>
+        {onBuy && (
+          <button
+            type="button"
+            onClick={onBuy}
+            className="flex-1 py-2.5 rounded-xl border-0 font-bold cursor-pointer"
+            style={{ background: 'var(--bw-accent)', color: 'var(--bw-on-accent)' }}
+          >
+            Buy {title}
+          </button>
+        )}
         <button
           type="button"
           onClick={onClose}

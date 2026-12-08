@@ -12,6 +12,7 @@
 import { BSV21, OrdLock, OrdLockV2 } from '@1sat/templates';
 import { MARKET_ENABLED, bcorpFeeAddress } from '../storeBuild';
 import { LockingScript, Script } from '@bsv/sdk';
+import { assertNotDirectoryOnly, isDirectoryOnly } from '../exchange/directoryOnly';
 
 declare const __BWALLET_SELL__: boolean | undefined;
 declare const __MARKET_FEE_ADDRESS__: string | undefined;
@@ -185,6 +186,8 @@ export function buildListingScript(
   payAddress: string,
   priceSats: number,
 ): LockingScript {
+  // Every token listing (createListing, createTranche) is built here: a directory-only token is never listed.
+  assertNotDirectoryOnly(tokenId);
   if (!(priceSats >= 1) || !Number.isInteger(priceSats)) throw new Error('Price must be a whole number of sats');
   const ordLock = OrdLockV2.lock(cancelAddress, payAddress, priceSats);
   return BSV21.transfer(tokenId, amount).lock(new LockingScript(ordLock.chunks));
@@ -271,12 +274,13 @@ export const onListingsChanged = (fn: () => void) => {
 const normTokenId = (id: string) => id.toLowerCase().replace('.', '_');
 
 /** What SellSheet needs to sell `tokenId`, from this wallet's balances (matched on the token ID, never the
- *  ticker); null when the wallet holds none. */
+ *  ticker); null when the wallet holds none, or the token is directory-only (exchange/directoryOnly.ts). */
 export const sellTargetFor = (
   balances: readonly { id: string; sym?: string; dec?: number; all: { confirmed: bigint } }[],
   tokenId: string,
   fallbackSymbol = '',
 ): { tokenId: string; symbol: string; dec: number; heldRaw: bigint } | null => {
+  if (isDirectoryOnly(tokenId)) return null;
   const b = balances.find((x) => normTokenId(x.id || '') === normTokenId(tokenId));
   if (!b || b.all.confirmed <= 0n) return null;
   return {

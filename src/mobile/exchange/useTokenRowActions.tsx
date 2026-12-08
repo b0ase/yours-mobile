@@ -10,6 +10,7 @@ import { requestChatRoom } from '../chat/nav';
 import { heldBsv21Balances } from '../airdrops/heldBalances';
 import { useBackClose } from '../backStack';
 import { buyRoute, chatDecision, heldTokenIds, infoRoute, tokenActionIds } from './rowActions';
+import { isDirectoryOnly } from './directoryOnly';
 import { useSellSheet } from '../sell/useSellSheet';
 import { loadRowPrefs, onRowPrefs, saveRowPrefs, toggleHidden, togglePinned, type RowPrefs } from './rowPrefs';
 import { HoldHint } from './TokenRowActions';
@@ -209,11 +210,15 @@ export const useTokenRowActions = () => {
     <HoldHint
       title={hint.title}
       checking={held === null}
-      onBuy={() => {
-        const id = hint.id;
-        setHint(null);
-        navigate(buyRoute(id));
-      }}
+      onBuy={
+        isDirectoryOnly(hint.id)
+          ? undefined
+          : () => {
+              const id = hint.id;
+              setHint(null);
+              navigate(buyRoute(id));
+            }
+      }
       onClose={() => setHint(null)}
     />
   ) : null;

@@ -13,6 +13,7 @@ import { useSnackbar } from '../../hooks/useSnackbar';
 import { heldBsv21Balances } from '../airdrops/heldBalances';
 import { SellSheet, type SellTarget } from './SellSheet';
 import { SELL_ENABLED, sellTargetFor } from './sell';
+import { DIRECTORY_ONLY_REFUSAL, isDirectoryOnly } from '../exchange/directoryOnly';
 
 export const useSellSheet = () => {
   const { apiContext } = useServiceContext();
@@ -23,6 +24,10 @@ export const useSellSheet = () => {
   const openSell = useCallback(
     async (tokenId: string, symbol = '', known?: SellTarget) => {
       if (!SELL_ENABLED) return;
+      if (isDirectoryOnly(tokenId) || (known && isDirectoryOnly(known.tokenId))) {
+        addSnackbar(DIRECTORY_ONLY_REFUSAL, 'info');
+        return;
+      }
       if (known) return setTarget(known);
       const t = sellTargetFor(await heldBsv21Balances(apiContext).catch(() => []), tokenId, symbol);
       if (t) setTarget(t);

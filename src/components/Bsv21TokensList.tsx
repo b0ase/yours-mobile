@@ -23,6 +23,7 @@ import { useNavigate } from 'react-router-dom';
 import { SELL_ENABLED } from '../mobile/sell/sell';
 import { marketTradingEnabled } from '../mobile/storeBuild';
 import { buyRoute } from '../mobile/exchange/rowActions';
+import { isDirectoryOnly } from '../mobile/exchange/directoryOnly';
 import { useSellSheet } from '../mobile/sell/useSellSheet';
 import { TokenRowPanel, rowPanelActions } from '../mobile/wallet/TokenRowPanel';
 import { UndoToastHost } from '../mobile/swipe/undo';
@@ -132,7 +133,8 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
       const all = [...orderedTokens, ...rest];
       const mine = all.filter((t) => ownId && normId(t.id) === ownId);
       setTokens([...mine, ...all.filter((t) => !mine.includes(t))]);
-      setPriceData(data);
+      // A directory-only token (exchange/directoryOnly.ts) never gets a price or a fiat value: balance only.
+      setPriceData(data.filter((p) => !isDirectoryOnly(p.id)));
     };
 
     // Re-run when the parent's list changes (e.g. favorites edited in Manage Tokens).
@@ -226,8 +228,10 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
     const groups = arrange(inFolder, (t) => t.id, rowsState.pinned, rowsState.archived);
     const trading = market && marketTradingEnabled();
     const row = (t: Bsv21Balance) => {
+      // A directory-only token (exchange/directoryOnly.ts): no Buy, no Sell; Send, Receive, Chat and Lock stay.
+      const dir = isDirectoryOnly(t.id);
       const onSell =
-        SELL_ENABLED && trading
+        SELL_ENABLED && trading && !dir
           ? () =>
               void openSell(t.id, getTokenName(t), {
                 tokenId: t.id,
@@ -275,7 +279,7 @@ export const Bsv21TokensList = (props: Bsv21TokensListProps) => {
               tokenId={t.id}
               balance={`${showAmount(t.all.confirmed, t.dec)} ${t.sym || getTokenName(t)}`}
               actions={rowPanelActions({
-                onBuy: trading ? () => navigate(buyRoute(t.id)) : undefined,
+                onBuy: trading && !dir ? () => navigate(buyRoute(t.id)) : undefined,
                 onSell,
                 onSend: () => onTokenClick(t),
                 onReceive: props.onReceive,

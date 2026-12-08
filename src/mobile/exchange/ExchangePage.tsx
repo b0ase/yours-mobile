@@ -22,6 +22,7 @@ import { prefillFromQuery } from '../swap/swapLink';
 const SharesMarket = PLACEMENT_ENABLED ? lazy(() => import('../placement/SharesMarket')) : null;
 import { useTabHome } from '../tabs/useTabHome';
 import { TradeView } from './TradeView';
+import { isDirectoryOnly } from './directoryOnly';
 import { groupByTicker, normTicker, shortTokenId } from '../tokens/tokenIdentity';
 import { TokenIcon } from './TokenIcon';
 import { HiddenChip, TokenSwipeRow } from './TokenRowActions';
@@ -278,7 +279,8 @@ const Markets = ({
   const visibleKey = visible.map((r) => r.ref.id).join(',');
   useEffect(() => {
     let live = true;
-    const todo = visible.filter((r) => !extra[r.ref.id]);
+    // Directory-only tokens (directoryOnly.ts): their market is never read, so their row shows no price.
+    const todo = visible.filter((r) => !extra[r.ref.id] && !isDirectoryOnly(r.ref.id));
     void (async () => {
       const tip = await chainTip();
       const queue = [...todo];
@@ -438,7 +440,8 @@ const Markets = ({
                   <span className="text-right hidden md:block pr-3">For sale</span>
                 </div>
                 {visible.map((r) => {
-                  const x = extra[r.ref.id];
+                  const dir = isDirectoryOnly(r.ref.id);
+                  const x = dir ? undefined : extra[r.ref.id];
                   const price = x?.stats?.last ?? x?.floor ?? null;
                   const ch = x?.stats?.change ?? null;
                   const fav = favs.includes(r.ref.id);
@@ -492,7 +495,7 @@ const Markets = ({
                             </span>
                           </span>
                           <span className="text-right text-white whitespace-nowrap">
-                            {x ? (price === null ? '—' : unitPriceLabel(price)) : '…'}
+                            {dir ? 'Not priced' : x ? (price === null ? '—' : unitPriceLabel(price)) : '…'}
                             {price !== null && fiatLabel(price, rate) && (
                               <span className="block text-[11px]" style={{ color: MUTED }}>
                                 {fiatLabel(price, rate)}
@@ -503,13 +506,13 @@ const Markets = ({
                             className="text-right font-semibold whitespace-nowrap"
                             style={{ color: ch === null ? MUTED : ch >= 0 ? GREEN : RED }}
                           >
-                            {x ? changeLabel(ch) : '…'}
+                            {dir ? '—' : x ? changeLabel(ch) : '…'}
                           </span>
                           <span className="text-right text-white whitespace-nowrap hidden md:block">
-                            {x?.stats ? (x.stats.volume ? bsvLabel(x.stats.volume) : '—') : '…'}
+                            {dir ? '—' : x?.stats ? (x.stats.volume ? bsvLabel(x.stats.volume) : '—') : '…'}
                           </span>
                           <span className="text-right whitespace-nowrap hidden md:block pr-3" style={{ color: MUTED }}>
-                            {x ? x.live : '…'}
+                            {dir ? '—' : x ? x.live : '…'}
                           </span>
                         </div>
                       </TokenSwipeRow>
