@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
 import { Beef, P2PKH, PrivateKey, Script, Transaction, type WalletInterface } from '@bsv/sdk';
 import { LEGACY_HOUSE_BPS, SUPPLY, poolSats, quoteBuy, quoteSell } from './curve';
@@ -6,6 +6,7 @@ import { bsv21 } from './tokens';
 import type { TradePlan } from './shape';
 import { HOUSE_ADDRESS, checkSellPayout, minimums, payoutOutput, validatePlan, type PlanContext } from './validate';
 import { trade } from './client';
+import { __setRegionStatusForTests } from '../../region/region';
 import { CURVE_COINS_ENABLED, STORE_BUILD } from '../../storeBuild';
 
 const COIN = `${'ab'.repeat(32)}_1`;
@@ -284,6 +285,9 @@ describe('sell payout', () => {
 
 describe('trade() refuses a malicious server plan before the wallet signs anything', () => {
   const realFetch = globalThis.fetch;
+  // A visitor the region check let through (region/region.ts; the UK / unknown case is regionGate.test.ts).
+  beforeAll(() => __setRegionStatusForTests('allowed'));
+  afterAll(() => __setRegionStatusForTests('checking'));
   afterEach(() => {
     globalThis.fetch = realFetch;
   });

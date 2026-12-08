@@ -14,6 +14,7 @@ import { BLASTPAD } from './api';
 import { logInWalletApp } from '../../wallet/connectionLog';
 import { PlanError, checkSellPayout, minimums, payoutOutput, validatePlan, type CheckedPlan } from './validate';
 import { assertNotDirectoryOnly } from '../../exchange/directoryOnly';
+import { assertExchangeAllowed } from '../../region/region';
 
 /** The trader: the active account's in-app BRC-100 wallet, its BSV address and identity key. */
 export type Wallet = { client: WalletInterface; address: string; publicKey: string };
@@ -53,6 +54,10 @@ export type PreparedTrade = {
   walletBeef?: number[];
 };
 
+/** BlastPad's firewall rate-limits quotes by this query (it can't read the body), so the server refuses a prepare
+ *  without it (tokenblaster #156, 28 Oct 2026). */
+export const PREPARE_URL = '/api/launch/trade?step=prepare';
+
 const cancel = (lease: string) => post('/api/launch/trade', { step: 'cancel', lease }).catch(() => undefined);
 
 /**
@@ -72,6 +77,8 @@ export async function prepareTrade(
 ): Promise<PreparedTrade> {
   // A directory-only token (exchange/directoryOnly.ts) is never traded on a curve, whatever the server offers.
   assertNotDirectoryOnly(coin.id);
+  // UK / unknown region (region/region.ts): no new curve trade. Before any wallet call or server lease.
+  assertExchangeAllowed();
   // The floors sent to the server only let it fail fast. During the house-fee transition they are the looser legacy
   // ones (0.70% house fee), so a server not yet on HOUSE_BPS 0 still quotes; validatePlan enforces the exact floor
   // for whichever fee rate the plan uses.
@@ -105,7 +112,7 @@ export async function prepareTrade(
   let plan: TradePlan | null = null;
   for (let tries = 0; !plan; tries++) {
     try {
-      ({ plan } = await post<{ plan: TradePlan }>('/api/launch/trade', {
+      ({ plan } = await post<{ plan: TradePlan }>(PREPARE_URL, {
         step: 'prepare',
         token: coin.id,
         side,

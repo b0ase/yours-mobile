@@ -52,6 +52,8 @@ import { marketTradingEnabled } from '../../storeBuild';
 /** Player-to-player listings (1Sat OrdLock) for no-curve tokens; off in a store build. */
 const TRADING_P2P = marketTradingEnabled();
 import { ErrorActions } from '../../errors/ErrorActions';
+import { NotInRegion } from '../../region/RegionGate';
+import { useExchangeAllowed } from '../../region/useRegion';
 import { LAUNCH_ROUTE, tradeRoute } from '../../exchange/exchangeData';
 import { localLaunches, mergeLaunches, type Launch } from '../../exchange/launch/launch';
 import { registryLaunches } from '../../exchange/launch/launchNet';
@@ -97,6 +99,8 @@ const GradBadge = () => (
 export const LaunchpadPanel = () => {
   const navigate = useNavigate();
   const rate = useBsvUsd();
+  // UK / unknown region (region/region.ts): no launching or curve trading; the board stays readable.
+  const allowed = useExchangeAllowed();
   const [coins, setCoins] = useState<BoardCoin[] | null>(null);
   const [error, setError] = useState('');
   const [open, setOpen] = useState<BoardCoin | null>(null);
@@ -118,13 +122,17 @@ export const LaunchpadPanel = () => {
     <section className="flex flex-col gap-2">
       {/* "Launch your own coin is the point" (owner, 8 Oct 2026): our own in-app launch flow (exchange/launch/),
           never a redirect to tokenblaster.lol (owner, 14 Oct 2026). */}
-      <button
-        type="button"
-        onClick={() => navigate(LAUNCH_ROUTE)}
-        className="bw-pill bw-pill-gold flex min-h-[44px] w-full items-center justify-center gap-2 py-2.5 text-sm font-bold"
-      >
-        <Rocket size={16} /> Launch your own coin
-      </button>
+      {allowed ? (
+        <button
+          type="button"
+          onClick={() => navigate(LAUNCH_ROUTE)}
+          className="bw-pill bw-pill-gold flex min-h-[44px] w-full items-center justify-center gap-2 py-2.5 text-sm font-bold"
+        >
+          <Rocket size={16} /> Launch your own coin
+        </button>
+      ) : (
+        <NotInRegion className="min-h-[44px]" />
+      )}
       <OurLaunches onOpen={(id) => navigate(tradeRoute(id))} />
       <h3 className="text-xs font-bold uppercase tracking-wide text-[#98A2B3] m-0 mt-2">
         {order === 'new' ? 'New on TokenBlaster' : 'TokenBlaster by 24h volume'}
@@ -278,6 +286,7 @@ const CoinSheet = ({
   onTraded: () => void;
 }) => {
   const { apiContext, chromeStorageService } = useServiceContext();
+  const allowed = useExchangeAllowed();
   const [coin, setCoin] = useState(initial);
   const [indexed, setIndexed] = useState<boolean | null>(null);
   const [held, setHeld] = useState<bigint | null>(null);
@@ -330,7 +339,7 @@ const CoinSheet = ({
   const tooBig = side === 'buy' && amt > BigInt(MAX_BUY);
   const overHeld = side === 'sell' && (held === null || amt > held);
   const sellBlocked = side === 'sell' && indexed === false;
-  const ready = !!q && q.tokens > 0n && !tooSmall && !tooBig && !overHeld && !sellBlocked && !busy;
+  const ready = allowed && !!q && q.tokens > 0n && !tooSmall && !tooBig && !overHeld && !sellBlocked && !busy;
 
   const routeAddress = (() => {
     const r = coin.route as { kind?: string; address?: string } | null;
@@ -630,6 +639,7 @@ const CoinSheet = ({
                 {busy ? status || 'Working…' : side === 'buy' ? 'BUY' : 'SELL'}
               </button>
             )}
+            <NotInRegion />
           </>
         )}
         <button

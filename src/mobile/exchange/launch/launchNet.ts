@@ -19,6 +19,7 @@ import {
 } from './launch';
 import type { VerifiedVesting, VestPlan } from './vesting';
 import { lockVesting, saveVestPlan } from './vestingNet';
+import { assertExchangeAllowed } from '../../region/region';
 
 /**
  * Launch network steps, run only after Allow on the one approval sheet. The icon is inscribed by the
@@ -51,6 +52,9 @@ export async function deployLaunch(
   vesting: VerifiedVesting | null;
   vestError: string | null;
 }> {
+  // A launch opens a market in the coin: not from the UK or an unknown region (region/region.ts), checked before the
+  // deploy. The deposit and vesting retries after a deploy stay open.
+  assertExchangeAllowed();
   const f = withOptions(form, opts);
   const c = cleanToken(f);
   const o = cleanOptions(opts);

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { OneSatContext } from '@1sat/actions';
 import type { LaunchTickets } from './launchNet';
 import { P2PKH } from '@bsv/sdk';
@@ -43,6 +43,7 @@ const {
 } = await import('../../tokens/indexFund');
 const { deployLaunch, payLaunchDeposit } = await import('./launchNet');
 const { emptyLaunchForm, defaultLaunchOptions } = await import('./launch');
+const { __setRegionStatusForTests } = await import('../../region/region');
 
 type Out = { lockingScript: string; satoshis: number };
 const fakeCtx = (details: unknown, fail = false) => {
@@ -130,6 +131,9 @@ describe('fundIndexing for a launch', () => {
 
 describe('launch flow (one Allow)', () => {
   const form = { ...emptyLaunchForm(), name: 'Vest Test', ticker: 'VESTTEST', supply: '1000000' };
+  // A visitor the region check let through (region/region.ts; the UK / unknown case is launchpad/regionGate.test.ts).
+  beforeAll(() => __setRegionStatusForTests('allowed'));
+  afterAll(() => __setRegionStatusForTests('checking'));
   test('deploy, then the deposit, then the room', async () => {
     const { ctx, paid } = fakeCtx(status({ fee_address: VESTTEST_FUND, fee_per_output: 1000 }));
     const r = await deployLaunch(
