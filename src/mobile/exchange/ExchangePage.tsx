@@ -495,7 +495,7 @@ const Markets = ({
                             </span>
                           </span>
                           <span className="text-right text-white whitespace-nowrap">
-                            {dir ? 'Not for sale' : x ? (price === null ? '—' : unitPriceLabel(price)) : '…'}
+                            {dir ? 'Not priced' : x ? (price === null ? '—' : unitPriceLabel(price)) : '…'}
                             {price !== null && fiatLabel(price, rate) && (
                               <span className="block text-[11px]" style={{ color: MUTED }}>
                                 {fiatLabel(price, rate)}

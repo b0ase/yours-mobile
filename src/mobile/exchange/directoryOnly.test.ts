@@ -42,7 +42,7 @@ const mem = new Map<string, string>();
 const OTHER = '8353949b27e8e16025702ce2b5d9b1ac2dad56d725eb2a38761974a857d98804_0';
 const ADDR = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
 
-// Anything that would put a price, a market or a payout on screen. The card says "Not for sale" and nothing else.
+// Anything that would put a price, a market or a payout on screen. The card says "Not sold or priced by the issuer" and nothing else.
 const MARKET_WORDS =
   /\bbuy\b|\bsell\b|\blist\b|listing|swap|price|order book|chart|\bsats?\b|\bBSV\b|\$\d|usd|contact|message|my listings|profit|holder|royalt|\block|payout|dividend|return/i;
 
@@ -109,12 +109,14 @@ describe('TradeView: a directory card, no market', () => {
     expect(html).toContain('data-testid="directory-card"');
     expect(html).toContain('$SCAMMERS');
     expect(html).toContain('Issued by The Bitcoin Corporation Ltd');
-    expect(html).toContain('Not for sale. Not offered to the public.');
+    expect(html).toContain('Not sold or priced by the issuer.');
+    expect(html).not.toContain('Not for sale');
     expect(html).toContain('href="https://scammerscartel.com"');
   });
   test('the card has no price, chart, order book, Buy, Sell, List, Swap, sellers or contact', () => {
     const t = text(render(SCAMMERS_ID.replace('_', '.').toUpperCase()));
-    expect(t).not.toMatch(MARKET_WORDS);
+    // the one fixed line names pricing only to say the issuer doesn't do it
+    expect(t.replace('Not sold or priced by the issuer.', '')).not.toMatch(MARKET_WORDS);
     // No fiat or BSV amounts at all.
     expect(t).not.toMatch(/\$\s?\d|\d\s?BSV/);
   });

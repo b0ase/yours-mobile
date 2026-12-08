@@ -4,11 +4,12 @@ import type { DirectoryEntry } from './directoryOnly';
 
 const MUTED = '#98A2B3';
 /** Exchange and Market only (bWalletX); never in a store edition, so the plain words stay. */
-const NOT_FOR_SALE_LINE = 'Not for sale. Not offered to the public.';
+// Holders may sell to each other in the rooms (Holder Terms 8.3, 8 Dec 2026), so the line is about the issuer only.
+const NOT_PRICED_LINE = 'Not sold or priced by the issuer.';
 const CARD = 'rounded-2xl bg-[var(--bw-surface)] border border-[#2b2f36]';
 
 /**
- * A directory-only token's page (directoryOnly.ts): its name, its issuer, its public room and "Not for sale". No
+ * A directory-only token's page (directoryOnly.ts): its name, its issuer, its public room and "Not sold or priced by the issuer". No
  * chart, price, order book, listings, Buy, Sell, List or Swap, and nothing that reads a market. No hooks, so the
  * Exchange's /exchange/<id> and the phone Market's token page render it the same way.
  */
@@ -34,7 +35,7 @@ export const DirectoryCard = ({ entry, onBack }: { entry: DirectoryEntry; onBack
           </div>
         </div>
       </div>
-      <p className="text-sm m-0 text-white">{NOT_FOR_SALE_LINE}</p>
+      <p className="text-sm m-0 text-white">{NOT_PRICED_LINE}</p>
       <a
         href={entry.roomUrl}
         target="_blank"

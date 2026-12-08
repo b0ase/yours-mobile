@@ -87,7 +87,7 @@ export const GamesMarket = ({ tokens, onOpenToken }: { tokens: HotRoom[]; onOpen
             </div>
             {isDirectoryOnly(r.ref.id) ? (
               // A directory-only token (exchange/directoryOnly.ts): no floor, no price.
-              <span className="shrink-0 text-[10px] font-semibold text-[var(--bw-muted)]">Not for sale</span>
+              <span className="shrink-0 text-[10px] font-semibold text-[var(--bw-muted)]">Not priced</span>
             ) : (
               <div className="shrink-0 text-right">
                 <div className="text-[10px] text-[var(--bw-muted)]">Floor</div>

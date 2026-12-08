@@ -757,7 +757,7 @@ const MarketPage = () => {
           Issued by {directoryEntry(r.ref.id)?.issuer ?? 'its issuer'}
         </div>
       </div>
-      <span className="shrink-0 text-[10px] font-semibold text-[#98A2B3]">Not for sale</span>
+      <span className="shrink-0 text-[10px] font-semibold text-[#98A2B3]">Not priced</span>
     </button>
   );
   const floorsAsked = useRef(new Set<string>());
