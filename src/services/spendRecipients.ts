@@ -30,7 +30,20 @@ import { APP_NAME } from '../mobile/storeBuild';
 export type Recipient = { to: string; satoshis: number };
 
 /** The toolbox's "as much as is left" output amount (resolved from the transaction, so it matches any amount). */
-const MAX_POSSIBLE_SATOSHIS = 0x775f05a073fff;
+export const MAX_POSSIBLE_SATOSHIS = 0x775f05a073fff;
+/** Is this a send-all output's amount? It is a marker, not a number of sats: never shown or added up as one. */
+export const isSendAll = (satoshis: unknown): boolean => satoshis === MAX_POSSIBLE_SATOSHIS;
+/** A payee's amount as its sheet shows it: "1,000 sats", or "everything left" for a send-all output. */
+export const recipientAmountText = (
+  satoshis: number,
+  fmt: (n: number) => string = (n) => n.toLocaleString(),
+): string => (isSendAll(satoshis) ? 'everything left' : `${fmt(satoshis)} sats`);
+/** What a list of payees adds up to: "1,000 sats", "1,000 sats plus everything left" or "everything left". */
+export const recipientsTotalText = (list: { satoshis: number }[]): string => {
+  const fixed = list.reduce((s, x) => s + (isSendAll(x.satoshis) ? 0 : x.satoshis), 0);
+  if (!list.some((x) => isSendAll(x.satoshis))) return `${fixed.toLocaleString()} sats`;
+  return fixed > 0 ? `${fixed.toLocaleString()} sats plus everything left` : 'everything left';
+};
 /** The line the toolbox appends after the site's outputs when storage charges for the action. */
 const SERVICE_CHARGE = 'Storage service charge';
 /** A run older than this no longer holds its site: sheets expire after 60 s (promptWatchdog.ts PROMPT_EXPIRY_MS). */
@@ -149,6 +162,7 @@ export const outputsHash = (outputs: Output[]): string =>
     ),
   );
 
+/** A send-all output keeps its marker amount here (the hash and the Allow check compare it); sheets show it as words. */
 const recipientsOf = (outputs: Output[]): Recipient[] =>
   outputs.map((o) => ({
     to: describeLockingScript(o?.lockingScript),

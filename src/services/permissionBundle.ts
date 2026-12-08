@@ -28,6 +28,7 @@ import { APP_NAME } from '../mobile/storeBuild';
 import { BALANCE_READ_DETAIL, BALANCE_READ_LINE } from './balanceSummary';
 import { COLLECTIBLES_READ_DETAIL, COLLECTIBLES_READ_LINE } from './collectiblesRead';
 import { approvalKindForSheet } from './approvalKind';
+import { isSendAll, recipientAmountText } from './spendRecipients';
 
 export { BLOCK_SITE_BASKET };
 
@@ -493,6 +494,8 @@ export interface SheetPayment {
   labels?: string[];
   /** Where the outputs go: an address, "data (OP_RETURN)" or "a custom script", with sats (N3-3). */
   recipients?: { to: string; satoshis: number }[];
+  /** Its amount leaves out a send-all output (prefundsSendAll): the sheet says "up to your whole balance" instead. */
+  everythingLeft?: boolean;
 }
 
 export interface SheetModel {
@@ -816,6 +819,17 @@ export const sortedRecipients = <T extends { satoshis: number }>(list: T[] | und
     .sort((a, b) => b.x.satoshis - a.x.satoshis || a.i - b.i)
     .map(({ x }) => x);
 
+/**
+ * A BRC-177 prefunding (a spend with no line items) for an action with a send-all output. The toolbox leaves that
+ * output out of its amount (index.client.mjs brc177PreflightSatoshis), so the number alone understates the spend. A
+ * spend with line items is the toolbox's netSpent, which already includes it.
+ */
+export const prefundsSendAll = (r: Pick<BundleRequest, 'spending' | 'recipients'>): boolean =>
+  !Array.isArray(r.spending?.lineItems) && (r.recipients ?? []).some((x) => isSendAll(x.satoshis));
+
+/** The sheet's words for a send-all prefunding's amount. */
+export const UP_TO_WHOLE_BALANCE = 'up to your whole balance';
+
 const lineDetail = (r: BundleRequest): string => {
   const parts: string[] = [];
   switch (r.type) {
@@ -832,7 +846,7 @@ const lineDetail = (r: BundleRequest): string => {
       parts.push(`certificate ${r.certificate?.certType ?? ''}`, `verifier ${r.certificate?.verifier ?? ''}`);
       break;
     case 'spending':
-      parts.push(`${r.spending?.satoshis ?? 0} sats`);
+      parts.push(`${r.spending?.satoshis ?? 0} sats${prefundsSendAll(r) ? ' plus everything left' : ''}`);
       if (r.labels?.length) parts.push(`labels: ${r.labels.join(', ')}`);
       break;
   }
@@ -881,16 +895,18 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
           ...(r.recipients?.length || r.recipientsHash !== undefined
             ? { recipients: (r.recipients ?? []).map((x) => ({ ...x })) }
             : {}),
+          ...(prefundsSendAll(r) ? { everythingLeft: true } : {}),
         };
       } else {
         // A second (or live-added) spend: shown as its own line, never pre-ticked.
         lines.push({
           requestID: r.requestID,
-          text: `${r.addedLive ? 'New: pay' : 'Also pay'} ${sats.toLocaleString()} sats`,
+          text: `${r.addedLive ? 'New: pay' : 'Also pay'} ${prefundsSendAll(r) ? UP_TO_WHOLE_BALANCE : `${sats.toLocaleString()} sats`}`,
           // Its payees too, every one, largest first (0xrard: never hide where money goes).
-          detail: [lineDetail(r), ...sortedRecipients(r.recipients).map((x) => `to ${x.to}: ${x.satoshis} sats`)].join(
-            ' · ',
-          ),
+          detail: [
+            lineDetail(r),
+            ...sortedRecipients(r.recipients).map((x) => `to ${x.to}: ${recipientAmountText(x.satoshis, String)}`),
+          ].join(' · '),
           risky: true,
           checked: false,
           ...(r.addedLive ? { isNew: true } : {}),
