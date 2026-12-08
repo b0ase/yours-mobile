@@ -5632,6 +5632,9 @@ if (!(
         ['basket answers', () => basketDenials.forget(site)],
         ['one-signature answers', () => onceDenials.forget(site)],
         ['manifest sheet', () => manifestOnce.forget(site)],
+        // Its "allow inside <parent>" answers (services/frameAccess.ts): framed again, it asks the pair question afresh
+        // (b-Aware, 8 Dec 2026: they outlived Revoke All and Forget site). Device-wide, like the pairs themselves.
+        ['frame pairs', () => framePairs.forgetFrame(site)],
         // "Let this site see my $SYM balance" answers (services/siteTokens.ts) go too: it must ask again.
         ['token consent', () => chromeConsentStore().forget(site)],
         [
