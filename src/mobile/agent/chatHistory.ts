@@ -1,4 +1,5 @@
 import type { AgentMessage } from './agent';
+import { restoreCards } from './askCards';
 
 /**
  * Previous chats with b (owner, 7 Dec 2026: "change [Apps] for 'chats' to bring up a 'previous chats' menu showing
@@ -38,8 +39,11 @@ const cleanMsgs = (v: unknown): AgentMessage[] => {
   const out: AgentMessage[] = [];
   for (const m of v) {
     const r = m && typeof m === 'object' ? (m as Record<string, unknown>) : {};
-    if ((r.role === 'user' || r.role === 'assistant') && typeof r.text === 'string')
-      out.push({ role: r.role, text: r.text });
+    if (r.role !== 'user' && r.role !== 'assistant') continue;
+    if (typeof r.text !== 'string') continue;
+    // b's action cards (askCards.ts) come back with the chat, re-checked; their state lives in askCards' own store.
+    const cards = r.role === 'assistant' ? restoreCards(r.cards) : [];
+    out.push(cards.length ? { role: r.role, text: r.text, cards } : { role: r.role, text: r.text });
   }
   return out;
 };
@@ -96,8 +100,10 @@ export const chatTitle = (messages: AgentMessage[]): string => {
   return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1).trimEnd()}…` : line;
 };
 
+const cardIds = (m: AgentMessage) => (m.cards ?? []).map((c) => c.id).join(',');
 const same = (a: AgentMessage[], b: AgentMessage[]) =>
-  a.length === b.length && a.every((m, i) => m.role === b[i]!.role && m.text === b[i]!.text);
+  a.length === b.length &&
+  a.every((m, i) => m.role === b[i]!.role && m.text === b[i]!.text && cardIds(m) === cardIds(b[i]!));
 
 /** This account's chats on this device, newest (most recently used) first. */
 export const listChats = (account: string | null | undefined): SavedChat[] => (account ? read(account) : []);
@@ -119,7 +125,11 @@ export const saveChat = (
   const kept = messages
     .filter((m) => m.text.trim())
     .slice(-MAX_MESSAGES)
-    .map((m) => ({ role: m.role, text: m.text.slice(0, MAX_TEXT) }));
+    .map((m): AgentMessage => {
+      const text = m.text.slice(0, MAX_TEXT);
+      const cards = m.role === 'assistant' ? restoreCards(m.cards) : [];
+      return cards.length ? { role: m.role, text, cards } : { role: m.role, text };
+    });
   if (!kept.length) return;
   const chats = read(account);
   const old = chats.find((c) => c.id === id);

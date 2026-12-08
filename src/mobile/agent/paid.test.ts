@@ -84,7 +84,7 @@ describe('paid backend', () => {
       return { enabled: true, sats: 1000 };
     });
     const q = await be.quote([{ role: 'user', text: 'hey' }]);
-    expect(await be.turn(q, 'tx', [{ role: 'user', text: 'hey' }], 'GUIDE')).toBe('hi');
+    expect(await be.turn(q, 'tx', [{ role: 'user', text: 'hey' }], 'GUIDE')).toEqual({ text: 'hi', cards: [] });
     expect(calls.map((c) => c.path)).toEqual(['/api/bitsign/agent/quote', '/api/bitsign/agent/turn']);
     expect(Object.keys(turnBody(q, 'tx', [], 'g')).sort()).toEqual(['client', 'messages', 'quoteId', 'system', 'txid']);
     expect(turnBody(q, 'tx', [], 'g').client).toEqual({ platform: 'web' });
@@ -113,7 +113,7 @@ describe('free Ask b', () => {
       calls.push({ path, body });
       return { text: ' sure ', free: true, remaining: 49 };
     });
-    expect(await be.free([{ role: 'user', text: 'hey' }], 'GUIDE')).toBe('sure');
+    expect(await be.free([{ role: 'user', text: 'hey' }], 'GUIDE')).toEqual({ text: 'sure', cards: [] });
     expect(calls.map((c) => c.path)).toEqual(['/api/bitsign/agent/free']);
     expect(Object.keys(freeBody([], 'g')).sort()).toEqual(['client', 'messages', 'system']);
     expect(JSON.stringify(calls)).not.toMatch(/quoteId|txid|beef|sk-|api[_-]?key/i);

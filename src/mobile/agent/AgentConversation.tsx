@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AGENT_HANDOFF_EVENT, takeAgentDraft, takeAgentNote, takeAgentSend } from './handoff';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
@@ -40,13 +40,15 @@ import {
   refuseText,
   type PaidBackend,
   type PriceInfo,
+  type TurnReply,
   noKeyReply,
   paymentFailedText,
   reportToB,
   type ReportResult,
 } from './paid';
 import { enqueueReport, failureReason, logQueued, newReportId, outboxText, reportMessageId } from './reportOutbox';
-import { MARKET_ENABLED, STORE_BUILD } from '../storeBuild';
+import { FUNGIBLE_MINT_ENABLED, MARKET_ENABLED, STORE_BUILD } from '../storeBuild';
+import type { AskCard } from './askCards';
 import { agentAccountPrompt, parseActions, runAgentActionSerial } from '../agents/agentTrade';
 import { consentTarget, grantConsent, hasConsent } from './consent';
 import { ConsentSheet } from './ConsentSheet';
@@ -70,6 +72,13 @@ const storeNoPaid: PaidBackend = {
   free: () => Promise.reject(new Error('Use your own AI provider key')),
 };
 import { money } from '../money/money';
+
+/**
+ * b's action cards (askCards.ts, owner 7 Dec 2026): a lazy chunk behind the literal FUNGIBLE_MINT_ENABLED, so a store
+ * build (no fungible minting, no private offers) carries none of it. A store build never gets cards anyway: its b is
+ * own-key only and never reaches bit-sign's turn.
+ */
+const AskCardsView = FUNGIBLE_MINT_ENABLED ? lazy(() => import('./ActionCards')) : null;
 
 /**
  * The b agent conversation (status, messages, composer). Shown on the full page (/m/ask-b, AgentPage.tsx).
@@ -372,6 +381,19 @@ export const AgentConversation = ({
   }, [prefs.mode, prefs.provider, backend, freeNow]);
 
   const bsvUsd = price?.bsvUsd || rate;
+  // b's action cards under its reply (askCards.ts): mint a token, make a private offer. The private-offers call goes
+  // through the same signed-in bit-sign client as b.
+  const bitsignCall = useCallback(
+    (method: 'GET' | 'POST', path: string, body?: Record<string, unknown>) =>
+      withClient((c) => c.request(method, path, body)),
+    [withClient],
+  );
+  const cardRow = (cards: AskCard[] | undefined) =>
+    AskCardsView && cards?.length ? (
+      <Suspense fallback={null}>
+        <AskCardsView cards={cards} account={accountId} rate={bsvUsd} call={bitsignCall} />
+      </Suspense>
+    ) : null;
   const askConfirm = (sats: number) => new Promise<boolean>((resolve) => setConfirm({ sats, resolve }));
 
   /** Ask for the answer with the quote + txid already paid. A failure that can never succeed clears the slot. */
@@ -381,10 +403,10 @@ export const AgentConversation = ({
     savePending(persisted);
     try {
       // A fresh payment can race the network: re-ask (same quote + txid, never a new payment) a couple of times first.
-      let text = '';
+      let reply: TurnReply = { text: '', cards: [] };
       for (let i = 0; ; i++) {
         try {
-          text = await backend.turn(u.quote, u.txid, u.messages, system, u.beef);
+          reply = await backend.turn(u.quote, u.txid, u.messages, system, u.beef);
           break;
         } catch (e) {
           if (errorCode(e) !== 'tx_not_found' || i >= NOT_YET_RETRY_MS.length) throw e;
@@ -393,7 +415,7 @@ export const AgentConversation = ({
       }
       clearPending();
       setUnanswered(null);
-      return text;
+      return reply;
     } catch (e) {
       const code = errorCode(e);
       if (code && FINAL_CODES.has(code)) {
@@ -405,7 +427,7 @@ export const AgentConversation = ({
     }
   };
 
-  const runPaid = async (sent: AgentMessage[], shown: AgentMessage[]): Promise<string | null> => {
+  const runPaid = async (sent: AgentMessage[], shown: AgentMessage[]): Promise<TurnReply | null> => {
     if (!apiContext) throw new Error('Wallet is locked.');
     const quote = await backend.quote(sent);
     const decision = payDecision(
@@ -459,7 +481,7 @@ export const AgentConversation = ({
     setNotice('Getting your paid answer…');
     answerPaid(u)
       .then(async (reply) => {
-        await answer(p.shown, reply);
+        await answer(p.shown, reply.text, reply.cards);
         setNotice('Your paid answer is ready.');
       })
       .catch((e) => {
@@ -492,7 +514,7 @@ export const AgentConversation = ({
    * Free answer. When b's free allowance is used up (429 free_cap), or the server has no free path yet (404) or has
    * it switched off (503), the message still reaches the team as a report: never a payment prompt.
    */
-  const runFree = async (sent: AgentMessage[], text: string): Promise<string> => {
+  const runFree = async (sent: AgentMessage[], text: string): Promise<TurnReply> => {
     try {
       return await backend.free(sent, system);
     } catch (e) {
@@ -500,10 +522,13 @@ export const AgentConversation = ({
       const capped = errorCode(e) === FREE_CAP_CODE;
       if (!capped && status !== 404 && status !== 503) throw e;
       const r = await tellTeam(text);
-      return freeFallbackReply(
-        capped ? (e instanceof Error && e.message) || FREE_REST_TEXT : null,
-        'ack' in r ? r.ack : r.queued,
-      );
+      return {
+        text: freeFallbackReply(
+          capped ? (e instanceof Error && e.message) || FREE_REST_TEXT : null,
+          'ack' in r ? r.ack : r.queued,
+        ),
+        cards: [],
+      };
     }
   };
 
@@ -513,11 +538,14 @@ export const AgentConversation = ({
     return callProvider(prefs.provider, key, prefs.models[prefs.provider], system, sent);
   };
 
-  /** Show a reply; in an agent account, run any actions it asked for and show each result. */
-  const answer = async (before: AgentMessage[], reply: string) => {
+  /** Show a reply (and its action cards); in an agent account, run any actions it asked for and show each result. */
+  const answer = async (before: AgentMessage[], reply: string, cards: AskCard[] = []) => {
     const { text, actions, bad } =
       !MARKET_ENABLED || baseSystem === BWALLET_GUIDE ? { text: reply, actions: [], bad: 0 } : parseActions(reply);
-    let shown: AgentMessage[] = [...before, { role: 'assistant', text: text || 'Working on it.' }];
+    let shown: AgentMessage[] = [
+      ...before,
+      { role: 'assistant', text: text || 'Working on it.', ...(cards.length ? { cards } : {}) },
+    ];
     setMessages(shown);
     if (bad)
       shown = [
@@ -576,15 +604,17 @@ export const AgentConversation = ({
       }
       const sent = transcript(next);
       if (freeNow) {
-        await answer(next, await runFree(sent, text));
+        const r = await runFree(sent, text);
+        await answer(next, r.text, r.cards);
         return;
       }
-      const reply = prefs.mode === 'own' ? await runOwn(sent) : await runPaid(sent, next);
+      const reply: TurnReply | null =
+        prefs.mode === 'own' ? { text: await runOwn(sent), cards: [] } : await runPaid(sent, next);
       if (reply === null) {
         // Cancelled at the confirm step: nothing paid, put the text back.
         setMessages(messages);
         setInput(text);
-      } else await answer(next, reply);
+      } else await answer(next, reply.text, reply.cards);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -598,7 +628,7 @@ export const AgentConversation = ({
     setError(null);
     try {
       const reply = await answerPaid(unanswered);
-      await answer(unanswered.shown, reply);
+      await answer(unanswered.shown, reply.text, reply.cards);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -752,6 +782,7 @@ export const AgentConversation = ({
                     <>
                       {parseInlineActions(m.text).text}
                       {actionRow(parseInlineActions(m.text).actions)}
+                      {cardRow(m.cards)}
                     </>
                   ) : (
                     m.text
@@ -912,6 +943,7 @@ export const AgentConversation = ({
               >
                 {m.role === 'assistant' ? parseInlineActions(m.text).text : m.text}
                 {m.role === 'assistant' && actionRow(parseInlineActions(m.text).actions)}
+                {m.role === 'assistant' && cardRow(m.cards)}
                 {m.role === 'assistant' && (
                   <button
                     onClick={() => setReportingReply({ text: m.text, index: i })}
