@@ -220,6 +220,22 @@ export const isUkRestricted = (): boolean => isRestrictedStatus(status);
  */
 export const exchangeAllowed = (s: RegionStatus = status): boolean => !isRestrictedStatus(s);
 
+/**
+ * BlastPad curve buy / sell and coin launches (owner, 8 Dec 2026): the action itself refuses unless exchangeAllowed(),
+ * so the UK and an unknown region are blocked even if a screen forgets to hide the button. tokenblaster.lol refuses the
+ * same requests on its server (451). Finishing a trade or launch already signed is never blocked.
+ */
+export class RegionBlockedError extends Error {
+  constructor() {
+    super(NOT_IN_UK_LABEL);
+    this.name = 'RegionBlockedError';
+  }
+}
+
+export const assertExchangeAllowed = (s: RegionStatus = status): void => {
+  if (!exchangeAllowed(s)) throw new RegionBlockedError();
+};
+
 /** Effective gates for code outside React: the build flag AND exchangeAllowed(). */
 export const marketAllowed = (): boolean => MARKET_ENABLED && exchangeAllowed();
 export const swapAllowed = (): boolean => SWAP_ENABLED && exchangeAllowed();

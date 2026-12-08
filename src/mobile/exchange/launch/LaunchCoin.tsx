@@ -12,6 +12,8 @@ import { showOnWallet } from '../../tokens/indexFund';
 import { RETURNS_WARNING, hasReturnsWording } from '../../tokens/returnsWording';
 import type { TokenForm } from '../../tokens/token';
 import { ErrorActions } from '../../errors/ErrorActions';
+import { NotInRegion } from '../../region/RegionGate';
+import { useExchangeAllowed } from '../../region/useRegion';
 import { tradeRoute } from '../exchangeData';
 import { requestChatRoom } from '../../chat/nav';
 import { useBottomMenu } from '../../../hooks/useBottomMenu';
@@ -71,6 +73,8 @@ export const LaunchCoin = () => {
   const navigate = useNavigate();
   const { search } = useLocation();
   const rate = useBsvUsd();
+  // A launch opens a market in the coin: not from the UK or an unknown region (region/region.ts).
+  const allowed = useExchangeAllowed();
   // A bApp's Tokenise (Feed › bApps) opens this screen prefilled (?name=&description=&website=&category=).
   const [prefill] = useState(() => launchPrefill(search));
   const [form, setForm] = useState<TokenForm>(() => {
@@ -132,6 +136,7 @@ export const LaunchCoin = () => {
   };
 
   const review = () => {
+    if (!allowed) return;
     const err = check();
     setError(err ?? '');
     if (err && validateOptions(opts, CATEGORY_SLUGS)) setAdvanced(true);
@@ -139,6 +144,8 @@ export const LaunchCoin = () => {
   };
 
   const launch = async () => {
+    // Checked before the icon is inscribed, so a blocked launch spends nothing (deployLaunch checks again).
+    if (!allowed) return setSheet(false);
     const err = check();
     if (err) {
       setSheet(false);
@@ -505,9 +512,15 @@ export const LaunchCoin = () => {
           <ErrorActions message={error} />
         </div>
       )}
-      <button type="button" onClick={review} className="bw-pill bw-pill-gold min-h-[44px] w-full text-sm font-bold">
+      <button
+        type="button"
+        onClick={review}
+        disabled={!allowed}
+        className="bw-pill bw-pill-gold min-h-[44px] w-full text-sm font-bold disabled:opacity-40"
+      >
         Review launch
       </button>
+      <NotInRegion />
       {sheet && (
         <ApproveSheet
           lines={approvalLines(withOptions(form, opts), cost, fmt, !!icon, opts, vest, curve)}
