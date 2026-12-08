@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
 import { Beef, P2PKH, PrivateKey, Script, Transaction, type WalletInterface } from '@bsv/sdk';
-import { SUPPLY, poolSats, quoteBuy, quoteSell } from './curve';
+import { LEGACY_HOUSE_BPS, SUPPLY, poolSats, quoteBuy, quoteSell } from './curve';
 import { bsv21 } from './tokens';
 import type { TradePlan } from './shape';
 import { HOUSE_ADDRESS, checkSellPayout, minimums, payoutOutput, validatePlan, type PlanContext } from './validate';
@@ -21,9 +21,13 @@ const p2pkh = (a: string) => new P2PKH().lock(a).toHex();
 const SOLD = BigInt(96_657_870);
 const RESERVE = poolSats(SOLD);
 
-/** A pool with SOLD tokens out, and a plan built the way the honest server builds it. */
-function honest(side: 'buy' | 'sell', amount: bigint, opts: { reserve?: boolean } = {}) {
+/**
+ * A pool with SOLD tokens out, and a plan built the way the honest server builds it: no house fee (HOUSE_BPS 0,
+ * 8 Dec 2026), or `legacy` for a server still on the old 0.70% house fee (the transition).
+ */
+function honest(side: 'buy' | 'sell', amount: bigint, opts: { reserve?: boolean; legacy?: boolean } = {}) {
   const withReserve = opts.reserve ?? true;
+  const houseBps = opts.legacy ? LEGACY_HOUSE_BPS : 0n;
   const src = new Transaction();
   src.addOutput({ lockingScript: bsv21(COIN, SUPPLY - SOLD, TOKEN_ADDR), satoshis: 1 });
   if (withReserve) src.addOutput({ lockingScript: Script.fromHex(p2pkh(RESERVE_ADDR)), satoshis: Number(RESERVE) });
@@ -31,7 +35,7 @@ function honest(side: 'buy' | 'sell', amount: bigint, opts: { reserve?: boolean 
   beef.mergeTransaction(src);
   const txid = src.id('hex');
   const reserve = withReserve ? RESERVE : BigInt(0);
-  const q = side === 'buy' ? quoteBuy(SOLD, amount) : quoteSell(SOLD, amount);
+  const q = side === 'buy' ? quoteBuy(SOLD, amount, houseBps) : quoteSell(SOLD, amount, houseBps);
   const inputs: TradePlan['inputs'] = [{ outpoint: `${txid}_0`, sats: 1, what: 'pool tokens' }];
   if (withReserve) inputs.push({ outpoint: `${txid}_1`, sats: Number(RESERVE), what: 'pool BSV' });
   const outputs: TradePlan['outputs'] = [];
@@ -44,7 +48,7 @@ function honest(side: 'buy' | 'sell', amount: bigint, opts: { reserve?: boolean 
     outputs.push({ script: bsv21(COIN, tokenAmt + q.tokens, TOKEN_ADDR).toHex(), sats: 1, what: 'into pool' });
     outputs.push({ script: p2pkh(RESERVE_ADDR), sats: Number(reserve - q.curveSats), what: 'pool after' });
   }
-  outputs.push({ script: p2pkh(HOUSE_ADDRESS), sats: Number(q.houseFee), what: 'house' });
+  if (q.houseFee > 0n) outputs.push({ script: p2pkh(HOUSE_ADDRESS), sats: Number(q.houseFee), what: 'house' });
   outputs.push({ script: p2pkh(ROUTE_ADDR), sats: Number(q.routeFee), what: 'route' });
   outputs.push({ script: p2pkh(FUND_ADDR), sats: 2000, what: 'index' });
   const plan: TradePlan = {
@@ -105,8 +109,13 @@ describe('validatePlan: accepts the honest plan', () => {
 });
 
 describe('validatePlan: refuses malicious plans', () => {
-  const bad = (side: 'buy' | 'sell', mutate: (p: TradePlan, c: PlanContext) => void, msg: RegExp) => {
-    const { plan, ctx } = honest(side, side === 'buy' ? BUY : SELL);
+  const bad = (
+    side: 'buy' | 'sell',
+    mutate: (p: TradePlan, c: PlanContext) => void,
+    msg: RegExp,
+    opts: { legacy?: boolean } = {},
+  ) => {
+    const { plan, ctx } = honest(side, side === 'buy' ? BUY : SELL, opts);
     const p = clone(plan);
     const c = { ...ctx };
     mutate(p, c);
@@ -116,21 +125,22 @@ describe('validatePlan: refuses malicious plans', () => {
     bad('buy', (p) => p.outputs.push({ script: p2pkh(addr()), sats: 50_000, what: 'tip' }), /unexpected output/));
   test('extra output on a sell', () =>
     bad('sell', (p) => p.outputs.push({ script: p2pkh(addr()), sats: 1, what: 'x' }), /unexpected output/));
-  test('inflated house fee', () => bad('buy', (p) => (p.outputs[3].sats += 10_000), /output 3/));
-  test('house fee to another address', () =>
-    bad('buy', (p) => (p.outputs[3].script = p2pkh(addr())), /wrong script or recipient/));
+  test('inflated legacy house fee', () =>
+    bad('buy', (p) => (p.outputs[3].sats += 10_000), /output 3/, { legacy: true }));
+  test('legacy house fee to another address', () =>
+    bad('buy', (p) => (p.outputs[3].script = p2pkh(addr())), /wrong script or recipient/, { legacy: true }));
   test('route fee to another address', () =>
-    bad('sell', (p) => (p.outputs[3].script = p2pkh(addr())), /wrong script or recipient/));
+    bad('sell', (p) => (p.outputs[2].script = p2pkh(addr())), /wrong script or recipient/));
   test('inflated index fee (over the cap)', () =>
     bad(
       'buy',
       (p) => {
-        p.outputs[5].sats = 50_000;
+        p.outputs[4].sats = 50_000;
         p.quote.indexFee = 50_000;
       },
       /index fee is too high/,
     ));
-  test('index fee not as quoted', () => bad('buy', (p) => (p.outputs[5].sats = 4000), /index fee output/));
+  test('index fee not as quoted', () => bad('buy', (p) => (p.outputs[4].sats = 4000), /index fee output/));
   test('inflated BSV into the pool', () => bad('buy', (p) => (p.outputs[2].sats += 100_000), /output 2/));
   test('wrong token amount to the buyer', () =>
     bad(
@@ -179,6 +189,82 @@ describe('validatePlan: refuses malicious plans', () => {
   test('missing output', () => bad('sell', (p) => p.outputs.splice(2, 1), /output 2|output 3/));
 });
 
+describe('house fee: none since 8 Dec 2026, legacy 0.70% accepted only while servers move over', () => {
+  const tbRows = (rows: { to: string }[]) => rows.filter((r) => r.to === HOUSE_ADDRESS);
+  test('a no-house plan passes and pays bCorp nothing', () => {
+    for (const side of ['buy', 'sell'] as const) {
+      const { plan, ctx } = honest(side, side === 'buy' ? BUY : SELL);
+      expect(plan.quote.houseFee).toBe('0');
+      const c = validatePlan(plan, ctx);
+      expect(c.legacyHouseFee).toBe(false);
+      expect(c.quote.houseFee).toBe(0n);
+      expect(tbRows(c.rows)).toEqual([]);
+    }
+  });
+  test('a legacy plan passes only with the exact 0.70% house output, shown as its own row', () => {
+    const { plan, ctx } = honest('buy', BUY, { legacy: true });
+    const c = validatePlan(plan, ctx);
+    expect(c.legacyHouseFee).toBe(true);
+    expect(tbRows(c.rows)).toEqual([{ what: 'TokenBlaster fee (0.70%)', to: HOUSE_ADDRESS, sats: 7_000 }]);
+    const s = honest('sell', SELL, { legacy: true });
+    expect(validatePlan(s.plan, s.ctx).legacyHouseFee).toBe(true);
+  });
+  test('legacy quote with the house output dropped: refused', () => {
+    const { plan, ctx } = honest('buy', BUY, { legacy: true });
+    plan.outputs.splice(3, 1);
+    expect(() => validatePlan(plan, ctx)).toThrow(/Refusing to sign/);
+  });
+  test('no-house quote but a house output slipped in (where the old server put it, or at the end): refused', () => {
+    const fee = { script: p2pkh(HOUSE_ADDRESS), sats: 7_000, what: 'house' };
+    const a = honest('buy', BUY);
+    a.plan.outputs.splice(3, 0, fee);
+    expect(() => validatePlan(a.plan, a.ctx)).toThrow(/Refusing to sign/);
+    const b = honest('buy', BUY);
+    b.plan.outputs.push(fee);
+    expect(() => validatePlan(b.plan, b.ctx)).toThrow(/unexpected output/);
+  });
+  test('any other house rate: refused', () => {
+    const { plan, ctx } = honest('buy', BUY, { legacy: true });
+    const q = quoteBuy(SOLD, BUY, 50n);
+    plan.quote = { ...plan.quote, tokens: `${q.tokens}`, curveSats: `${q.curveSats}`, houseFee: `${q.houseFee}` };
+    plan.quote.userSats = `${q.userSats}`;
+    plan.quote.soldAfter = `${q.soldAfter}`;
+    expect(() => validatePlan(plan, ctx)).toThrow(/quote/);
+  });
+  test('index fund paid to bCorp: refused', () => {
+    const { plan, ctx } = honest('buy', BUY);
+    plan.outputs[4].script = p2pkh(HOUSE_ADDRESS);
+    expect(() => validatePlan(plan, ctx)).toThrow(/pays TokenBlaster/);
+  });
+  test('vault route (address not known in advance) paid to bCorp: refused', () => {
+    const { plan, ctx } = honest('buy', BUY);
+    plan.outputs[3].script = p2pkh(HOUSE_ADDRESS);
+    expect(() => validatePlan(plan, { ...ctx, routeAddress: null })).toThrow(/pays TokenBlaster/);
+  });
+  test('first buy whose pool BSV goes to bCorp: refused', () => {
+    const { plan, ctx } = honest('buy', BUY, { reserve: false });
+    plan.outputs[2].script = p2pkh(HOUSE_ADDRESS);
+    expect(() => validatePlan(plan, { ...ctx, routeAddress: null })).toThrow(/pays TokenBlaster/);
+  });
+  test('a coin bCorp launched with its signed creator route to bCorp: allowed, and the row says so', () => {
+    const { plan, ctx } = honest('buy', BUY);
+    plan.outputs[3].script = p2pkh(HOUSE_ADDRESS);
+    const c = validatePlan(plan, { ...ctx, routeAddress: HOUSE_ADDRESS });
+    expect(tbRows(c.rows).map((r) => (r as { what: string }).what)).toEqual([
+      'Coin route fee (0.30%), to TokenBlaster as this coin’s creator',
+    ]);
+  });
+  test('slippage floors follow the plan’s fee rate', () => {
+    const now = minimums('buy', SOLD, BUY, 300);
+    const old = minimums('buy', SOLD, BUY, 300, LEGACY_HOUSE_BPS);
+    expect(old.minTokens < now.minTokens).toBe(true);
+    const s = honest('sell', SELL);
+    expect(validatePlan(s.plan, s.ctx).minSats).toBe(minimums('sell', SOLD, SELL, 300).minSats);
+    const l = honest('sell', SELL, { legacy: true });
+    expect(validatePlan(l.plan, l.ctx).minSats).toBe(minimums('sell', SOLD, SELL, 300, LEGACY_HOUSE_BPS).minSats);
+  });
+});
+
 describe('sell payout', () => {
   test('needs a P2PKH to the user with at least minSats', () => {
     const fixed = 5;
@@ -201,14 +287,16 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
   afterEach(() => {
     globalThis.fetch = realFetch;
   });
-  const run = async (mutate: (p: TradePlan) => void) => {
-    const { plan } = honest('buy', BUY);
+  const run = async (mutate: (p: TradePlan) => void, opts: { legacy?: boolean } = {}) => {
+    const { plan } = honest('buy', BUY, opts);
     const steps: string[] = [];
+    let prepared: { minTokens?: string } = {};
     let created = 0;
     globalThis.fetch = (async (_url: string, init: { body: string }) => {
       const b = JSON.parse(init.body);
       steps.push(b.step);
       if (b.step !== 'prepare') return new Response('{}');
+      prepared = b;
       const p = clone(plan);
       // The plan's buyer output must be to the fresh key the client asked for.
       p.outputs[0].script = bsv21(COIN, BigInt(p.quote.tokens), b.to).toHex();
@@ -234,7 +322,7 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
       () => null,
       (e: Error) => e,
     );
-    return { err, created, steps };
+    return { err, created, steps, prepared };
   };
   test('extra output: refused, pool released, wallet never asked', async () => {
     const r = await run((p) => p.outputs.push({ script: p2pkh(addr()), sats: 99_999, what: 'x' }));
@@ -251,6 +339,12 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
     const r = await run(() => undefined);
     expect(r.created).toBe(1);
     expect(r.err?.message).toBe('should not be reached');
+  });
+  test('a server still on the legacy 0.70% fee: the plan reaches the wallet too (transition)', async () => {
+    const r = await run(() => undefined, { legacy: true });
+    expect(r.created).toBe(1);
+    // The fail-fast floor sent to the server is the looser legacy one, so an old server still quotes.
+    expect(r.prepared.minTokens).toBe(minimums('buy', SOLD, BUY, 300, LEGACY_HOUSE_BPS).minTokens.toString());
   });
 });
 

@@ -84,7 +84,7 @@ screen), **Pool held by** Memepool (custodial, proof of reserves link). Allow / 
 
 Already built in the wallet: `src/mobile/market/launchpad/client.ts` calls `/api/launch/trade` (prepare), wraps the
 plan in the wallet's `createAction`, the server signs the pool inputs, then commit. `validate.ts` checks every row
-(house fee 0.70% to the pinned `HOUSE_ADDRESS`, route 0.30%, index fee caps, min buy/max buy, slippage). Pools are
+(route 0.30%, no house fee since 8 Dec 2026 and nothing else to the pinned `HOUSE_ADDRESS`, index fee caps, min buy/max buy, slippage). Pools are
 custodial (server keys), same risk as Memepool. TokenBlaster is adding `price_sats`, `theme`, `room`, `merch_url`
 to `/api/launch/coins`; the Exchange already reads them when present (this PR). No change to trading proposed.
 

@@ -8,7 +8,7 @@
 import { Beef, PublicKey, Transaction, UnlockingScript, Utils, type WalletInterface } from '@bsv/sdk';
 import { keyCheckFor } from '../../../services/tokenSpendGuard';
 import { ONESAT, bsv21, noteFor, tokenCoins, tokenOutputTags, tokenSpends } from './tokens';
-import { exactBsv, exactTokens } from './curve';
+import { LEGACY_HOUSE_BPS, exactBsv, exactTokens } from './curve';
 import { matchesPlan, type TradePlan } from './shape';
 import { BLASTPAD } from './api';
 import { logInWalletApp } from '../../wallet/connectionLog';
@@ -72,7 +72,10 @@ export async function prepareTrade(
 ): Promise<PreparedTrade> {
   // A directory-only token (exchange/directoryOnly.ts) is never traded on a curve, whatever the server offers.
   assertNotDirectoryOnly(coin.id);
-  const { minTokens, minSats } = minimums(side, sold, amount, slippageBps);
+  // The floors sent to the server only let it fail fast. During the house-fee transition they are the looser legacy
+  // ones (0.70% house fee), so a server not yet on HOUSE_BPS 0 still quotes; validatePlan enforces the exact floor
+  // for whichever fee rate the plan uses.
+  const { minTokens, minSats } = minimums(side, sold, amount, slippageBps, LEGACY_HOUSE_BPS);
 
   let buyKey: { keyID: string; address: string } | null = null;
   const sellCoins: PreparedTrade['sellCoins'] = [];
@@ -133,7 +136,7 @@ export async function prepareTrade(
       routeAddress: coin.routeAddress ?? null,
       mine: [w.address],
     });
-    return { w, coin, side, amount, plan, checked, minSats, buyKey, sellCoins, walletBeef };
+    return { w, coin, side, amount, plan, checked, minSats: checked.minSats, buyKey, sellCoins, walletBeef };
   } catch (e) {
     await cancel(plan.lease);
     throw e;
