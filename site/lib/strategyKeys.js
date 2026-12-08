@@ -4,7 +4,7 @@
 // trusted from the client: ownership comes from the chain (the outpoint's script + spend status), the
 // envelope from the origin inscription, and the key is checked against the envelope's keyHash.
 const crypto = require('node:crypto');
-const { PublicKey, Signature, Transaction, Utils } = require('@bsv/sdk');
+const { P2PKH, PublicKey, Signature, Transaction, Utils } = require('@bsv/sdk');
 
 const ONESAT = 'https://api.1sat.app/1sat';
 const CONTENT_TYPE = 'application/vnd.bwalletx.strategy+json';
@@ -148,7 +148,11 @@ const chain = {
     });
     if (!r.ok) return null;
     const m = await r.json().catch(() => null);
-    return m?.origin ? normOutpoint(m.origin) : null;
+    if (!m?.origin) return null;
+    // The indexer's answer goes into catalogue queries (api/strategies.js, api/contracts.js): an outpoint or nothing.
+    const origin = normOutpoint(m.origin);
+    if (!OUTPOINT.test(origin)) throw new Error('Bad origin from the indexer');
+    return origin;
   },
   /**
    * Where a transaction sits on chain: { height, index } once mined (index = its position in the block, when known),
@@ -225,9 +229,31 @@ async function envelopeAt(origin, c = chain, type = CONTENT_TYPE, parse = parseE
     : null;
 }
 
-/** Sats the origin transaction paid to `address`. */
-const paidTo = (tx, address) =>
-  tx.outputs.reduce((s, o) => s + (p2pkhAddress(o.lockingScript) === address && o.satoshis > 1 ? o.satoshis : 0), 0);
+/**
+ * Sats `tx` pays to `address`: outputs whose whole locking script is standard P2PKH to it, matched byte for byte as
+ * themeOrders.js and nameFee.js match payments. A P2PKH pattern anywhere else in a script (inside an OP_FALSE OP_IF …
+ * OP_ENDIF that never runs, say) pays nobody.
+ */
+const paidTo = (tx, address) => {
+  let script;
+  try {
+    script = new P2PKH().lock(address).toHex();
+  } catch {
+    return 0;
+  }
+  return tx.outputs.reduce((s, o) => s + (o.satoshis > 1 && o.lockingScript.toHex() === script ? o.satoshis : 0), 0);
+};
+
+/**
+ * Sats the copy at `origin` was paid with: `paidTo` its transaction, but only when that copy is the transaction's first
+ * inscribed output. A buy pays the author and mints ONE copy in one transaction (src/mobile/strategies/market.ts,
+ * src/mobile/contracts/market.ts; the payment output goes after the inscription), so one payment pays for one copy:
+ * any other copy inscribed in the same transaction (of this or any strategy or contract) counts as unpaid.
+ */
+const paidFor = (tx, origin, address) =>
+  tx.outputs.findIndex((o) => inscriptionOf(o.lockingScript)) === Number(String(origin).split('_')[1])
+    ? paidTo(tx, address)
+    : 0;
 
 module.exports = {
   CONTENT_TYPE,
@@ -239,6 +265,7 @@ module.exports = {
   normOutpoint,
   openKey,
   owns,
+  paidFor,
   paidTo,
   parseEnvelope,
   proofMessage,

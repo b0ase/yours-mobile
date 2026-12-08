@@ -60,6 +60,57 @@ describe('strategy key service', () => {
     expect(K.paidTo(tx, addr)).toBe(10_000); // the 1-sat ordinal output doesn't count as payment
   });
 
+  test('only a whole standard P2PKH script pays the author (b-Aware 8 Dec 2026)', () => {
+    const p2pkh = new P2PKH().lock(addr);
+    const tx = new Transaction();
+    // The same five opcodes inside OP_FALSE OP_IF … OP_ENDIF never run: the output is anyone's.
+    tx.addOutput({
+      lockingScript: new LockingScript([
+        { op: OP.OP_FALSE },
+        { op: OP.OP_IF },
+        ...p2pkh.chunks,
+        { op: OP.OP_ENDIF },
+        { op: OP.OP_TRUE },
+      ]),
+      satoshis: 50_000,
+    });
+    tx.addOutput({ lockingScript: new LockingScript([...p2pkh.chunks, { op: OP.OP_TRUE }]), satoshis: 40_000 });
+    expect(K.paidTo(tx, addr)).toBe(0);
+    tx.addOutput({ lockingScript: p2pkh, satoshis: 30_000 });
+    expect(K.paidTo(tx, addr)).toBe(30_000);
+    expect(K.paidTo(tx, 'not an address')).toBe(0);
+  });
+
+  test('one payment pays for one copy: the first inscribed output of its transaction', () => {
+    const env = JSON.stringify({ format: 'bwalletx.strategy-nft/1' });
+    const tx = new Transaction();
+    tx.addOutput({ lockingScript: inscribed(K.CONTENT_TYPE, env, addr), satoshis: 1 });
+    tx.addOutput({ lockingScript: inscribed(K.CONTENT_TYPE, env, addr), satoshis: 1 });
+    tx.addOutput({ lockingScript: new P2PKH().lock(addr), satoshis: 10_000 });
+    const txid = tx.id('hex');
+    expect(K.paidFor(tx, `${txid}_0`, addr)).toBe(10_000);
+    expect(K.paidFor(tx, `${txid}_1`, addr)).toBe(0);
+    expect(K.paidFor(tx, `${txid}_2`, addr)).toBe(0);
+  });
+
+  test("the indexer's origin is an outpoint or the lookup fails", async () => {
+    const before = globalThis.fetch;
+    const answer = (origin) => {
+      globalThis.fetch = async () => new Response(JSON.stringify({ origin }), { status: 200 });
+    };
+    try {
+      const op = `${'a'.repeat(64)}_0`;
+      answer(`${'A'.repeat(64)}.0`);
+      expect(await K.chain.origin(op)).toBe(op);
+      answer(`${op}&or=(x)`);
+      await expect(K.chain.origin(op)).rejects.toThrow('Bad origin from the indexer');
+      answer('');
+      expect(await K.chain.origin(op)).toBeNull();
+    } finally {
+      globalThis.fetch = before;
+    }
+  });
+
   test('content keys are sealed at rest', () => {
     const k = Buffer.from('k'.repeat(32)).toString('base64');
     const sealed = K.sealKey(k);

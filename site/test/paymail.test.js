@@ -52,6 +52,7 @@ const memStore = () => {
     getPayment: async (ref) => pays.get(ref) ?? null,
     updatePayment: async (ref, patch) => void Object.assign(pays.get(ref), patch),
     listInbox: async (k) => [...pays.values()].filter((p) => p.identity_key === k && p.status === 'received'),
+    listUnseen: async (k) => [...pays.values()].filter((p) => p.identity_key === k && p.status === 'pending' && p.txid),
     listHistory: async (k) => [...pays.values()].filter((p) => p.identity_key === k),
     countRecentPayments: async () => 0,
     deleteByKey: async (k) => {
@@ -256,6 +257,86 @@ describe('register', () => {
     await h.register({}, await u.sign('register', { alias: 'two' }));
     expect(store.aliases.has('one')).toBe(false);
     expect(store.aliases.get('two').identity_key).toBe(u.identityKey);
+  });
+});
+
+describe('receive when our broadcast fails: received only once the network has it (b-Aware 8 Dec 2026)', () => {
+  /** A registered carol, a destination, a tx paying it, and handlers whose broadcast always fails. */
+  const setup = async (seen) => {
+    const store = memStore();
+    const told = [];
+    const asked = [];
+    const h = pm.makeHandlers({
+      store,
+      env: ENV,
+      broadcast: async () => {
+        throw new Error('arc 460');
+      },
+      network: async (txid) => (asked.push(txid), seen === 'all' || seen.has(txid) ? 'seen' : 'missing'),
+      notifyPaid: async (p) => (told.push(p), { live: true, push: true }),
+    });
+    const u = user();
+    await h.register({}, await u.sign('register', { alias: 'carol' }));
+    const [, dest] = await h.p2pDestination({ handle: 'carol@pay.test' }, { satoshis: 1234 });
+    const tx = new Transaction();
+    tx.addOutput({ lockingScript: Script.fromHex(dest.outputs[0].script), satoshis: 1234 });
+    const body = { hex: tx.toHex(), reference: dest.reference, metadata: { sender: 'bank@pay.test', note: 'hi' } };
+    const inbox = async () => (await h.inbox({}, await u.sign('inbox', {})))[1].payments;
+    return { store, h, told, asked, u, dest, tx, txid: tx.id('hex'), body, inbox };
+  };
+  const receive = (h, body) => h.receive({ handle: 'carol@pay.test' }, body);
+
+  test('a transaction the network never got is not received, shown or pushed', async () => {
+    const seen = new Set();
+    const t = await setup(seen);
+    const [s, out] = await receive(t.h, t.body);
+    expect(s).toBe(202);
+    expect(out.txid).toBe(t.txid);
+    expect(t.asked).toEqual([t.txid]);
+    const row = t.store.pays.get(t.dest.reference);
+    expect(row.status).toBe('pending');
+    expect(row.txid).toBe(t.txid);
+    expect(row.received_at).toBeUndefined();
+    expect(t.told).toEqual([]);
+    expect(await t.inbox()).toEqual([]);
+    // Another transaction can't take the reference while the first is held.
+    const other = new Transaction();
+    other.addOutput({ lockingScript: Script.fromHex(t.dest.outputs[0].script), satoshis: 2000 });
+    expect((await receive(t.h, { hex: other.toHex(), reference: t.dest.reference }))[0]).toBe(409);
+  });
+
+  test('a failed broadcast of a transaction the network already has is received and pushed', async () => {
+    const t2 = await setup('all');
+    const [s] = await receive(t2.h, t2.body);
+    expect(s).toBe(200);
+    expect(t2.store.pays.get(t2.dest.reference).status).toBe('received');
+    expect(t2.told).toHaveLength(1);
+    expect(t2.told[0].satoshis).toBe(1234);
+    expect(await t2.inbox()).toHaveLength(1);
+  });
+
+  test('held, then the network gets it: a repeat delivery receives and pushes it once', async () => {
+    const seen = new Set();
+    const t = await setup(seen);
+    expect((await receive(t.h, t.body))[0]).toBe(202);
+    seen.add(t.txid);
+    expect((await receive(t.h, t.body))[0]).toBe(200);
+    expect(t.store.pays.get(t.dest.reference).status).toBe('received');
+    expect((await receive(t.h, t.body))[1].note).toBe('already received');
+    expect(t.told).toHaveLength(1);
+  });
+
+  test('held, then the network gets it: the inbox picks it up (no push)', async () => {
+    const seen = new Set();
+    const t = await setup(seen);
+    expect((await receive(t.h, t.body))[0]).toBe(202);
+    expect(await t.inbox()).toEqual([]);
+    seen.add(t.txid);
+    const payments = await t.inbox();
+    expect(payments.map((p) => [p.txid, p.status, p.sender, p.note])).toEqual([
+      [t.txid, 'received', 'bank@pay.test', 'hi'],
+    ]);
+    expect(t.told).toEqual([]);
   });
 });
 

@@ -149,7 +149,11 @@ describe('notifyPaymailReceived', () => {
     expect(sent[0].body).toEqual({ identityKey: KEY });
     expect(sent[1].body).toEqual({
       handles: ['carol'],
-      payload: { title: 'Payment received', body: '$0.10 from boase@handcash.io', data: { kind: 'paymail_received' } },
+      payload: {
+        title: 'Payment received',
+        body: '$0.10, sender says boase@handcash.io',
+        data: { kind: 'paymail_received' },
+      },
     });
     for (const s of sent) {
       const [, t, v1] = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(s.sig);
@@ -188,6 +192,22 @@ describe('notifyPaymailReceived', () => {
         { env: ENVP, f: boom, handleOwner: boom, rate: boom },
       ),
     ).toEqual({ live: false, push: false });
+  });
+
+  test("text: the sender's name is their claim, and only a paymail or $handle is shown (b-Aware 8 Dec 2026)", () => {
+    const text = (sender) => pn.notificationText(200_000, 1000, sender).body;
+    expect(text('boase@handcash.io')).toBe('$2.00, sender says boase@handcash.io');
+    expect(text('$boase')).toBe('$2.00, sender says $boase');
+    expect(text('')).toBe('$2.00');
+    for (const free of [
+      'Your bank: call 0800 000 000',
+      'HMRC refund',
+      'a@b',
+      'x@y.com click here',
+      '$',
+      '@handcash.io',
+    ])
+      expect(text(free)).toBe('$2.00');
   });
 
   test('text: amounts and a sender that tries to hide things', () => {

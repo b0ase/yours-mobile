@@ -6,7 +6,7 @@
  *
  *   1. POST /v1/paymail/events {identityKey}: every open wallet of that key holds a stream there
  *      (bwalletx-push src/paymail/live.ts) and collects its inbox at once. Sent first, nothing to wait for.
- *   2. POST /v1/push/events {handles, payload}: a phone notification, "$2.00 from boase@handcash.io", to the
+ *   2. POST /v1/push/events {handles, payload}: a phone notification, "$2.00, sender says boase@handcash.io", to the
  *      bChat handles this key owns (devices register under the bChat handle). A handle goes in only when bit-sign
  *      says this key owns it, so a payment to alice@ never rings a stranger's bChat account called "alice".
  *
@@ -91,9 +91,17 @@ function cleanSender(s) {
     .slice(0, 64);
 }
 
+/**
+ * Nobody checks the sender name (the payer types it into the paymail metadata), so the text never presents it as who
+ * paid: it is shown only when it is shaped like a paymail or a $handle, and only as the sender's own claim. Free text
+ * ("Your bank: call …") is left out. The amount is real: the payment is on the network before anyone is told.
+ */
+const CLAIMED_SENDER = /^(?:\$[a-z0-9][a-z0-9._-]{0,62}|[a-z0-9][a-z0-9._+-]{0,62}@[a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i;
+
 const notificationText = (satoshis, rate, sender) => {
   const who = cleanSender(sender);
-  return { title: 'Payment received', body: `${amountText(satoshis, rate)}${who ? ` from ${who}` : ''}` };
+  const claim = CLAIMED_SENDER.test(who) ? `, sender says ${who}` : '';
+  return { title: 'Payment received', body: `${amountText(satoshis, rate)}${claim}` };
 };
 
 /**

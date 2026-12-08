@@ -509,6 +509,12 @@ function supabaseStore(env = process.env, f = fetch) {
       (await req(
         `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=eq.received&order=received_at.asc&limit=50`,
       )) ?? [],
+    // Deliveries kept 'pending' with a txid until the network has them (paymail.js receive, promoteSeen): the newest
+    // few from the last two days.
+    listUnseen: async (k) =>
+      (await req(
+        `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=eq.pending&txid=not.is.null&created_at=gte.${q(new Date(Date.now() - 2 * 86_400_000).toISOString())}&order=created_at.desc&limit=5`,
+      )) ?? [],
     // Restore from seed: received and collected payments (newest 500), for re-internalizing on a new device.
     listHistory: async (k) =>
       (await req(

@@ -36,6 +36,8 @@ const paymentOut = (r) => ({
 });
 const SIG_WINDOW_MS = 5 * 60 * 1000;
 const MAX_SATS = 21e14;
+/** The most an inbox read waits on the network for deliveries it wasn't sure of (promoteSeen). */
+const PROMOTE_BUDGET_MS = 3000;
 const ALIAS_RE = /^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$/;
 /**
  * Verified social names (bWalletX "Continue with X / Google", owner 4 Oct 2026): `b0asex.x`,
@@ -661,6 +663,7 @@ function matchOutputs(tx, expected) {
  *   (never an upsert on names: b-Aware #F-237)
  *   insertPayment(row)                    getPayment(reference) → row|null
  *   updatePayment(reference, patch)       listInbox(identityKey) → rows (status 'received')
+ *   listUnseen(identityKey) → rows (optional: 'pending' with a txid the network didn't have yet; receive)
  *   countRecentPayments(alias, sinceIso) → number
  *   deleteByKey(identityKey) → { aliases, payments } (counts)
  *   deleteAlias(alias, key) → 'ok'|'gone'|'blocked'
@@ -758,6 +761,11 @@ function makeHandlers({
   providerJwks = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
     ? async () => []
     : (provider) => nameProof.fetchJwks(provider),
+  // Does the network have a txid? 'seen' | 'out' | 'missing' | 'unclear' (lib/paymailStore.js networkStatus: ARC, then
+  // WhatsOnChain), asked when our broadcast of a received payment fails. Off under tests unless injected.
+  network = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
+    ? async () => 'unclear'
+    : require('./paymailStore').networkStatus(env),
 }) {
   const verifySignedOnce = makeReplayGuard();
   // Company paymails (PAYMAIL_COMPANIES): the alias row (identity key) is provisioned in the DB by the owner;
@@ -915,6 +923,26 @@ function makeHandlers({
     await store.insertReceipt({ txid, ref: op.ref, alias: row.alias, status: receipt.status, record: receipt });
     await notifyOffer(offer.director_handle, receipt).catch(() => false);
     return receipt;
+  };
+
+  /**
+   * Deliveries `receive` kept 'pending' with a txid because the network didn't have them yet: each one the network has
+   * now becomes 'received' and is collected like any other. A few at most, checked together within a short budget, so a
+   * delivery that never lands (or a forged one) can't hold the inbox up. No push: the wallet asking is collecting.
+   */
+  const promoteSeen = async (identityKey) => {
+    if (!store.listUnseen) return;
+    const rows = (await store.listUnseen(identityKey).catch(() => [])).slice(0, 5);
+    if (!rows.length) return;
+    const work = Promise.all(
+      rows.map(async (p) => {
+        if (!p.txid || (await Promise.resolve(network(p.txid)).catch(() => 'unclear')) !== 'seen') return;
+        await store.updatePayment(p.reference, { status: 'received', received_at: new Date(now()).toISOString() });
+      }),
+    ).catch(() => undefined);
+    let timer;
+    await Promise.race([work, new Promise((r) => (timer = setTimeout(r, PROMOTE_BUDGET_MS)))]);
+    clearTimeout(timer);
   };
 
   /**
@@ -1514,25 +1542,41 @@ function makeHandlers({
         if (pay.txid === txid) return [200, { txid, note: 'already received' }];
         return [409, { error: 'reference-already-used' }];
       }
+      // A delivery the network didn't have yet keeps its txid (below): only that same transaction may come again.
+      if (pay.txid && pay.txid !== txid) return [409, { error: 'reference-already-used' }];
       const vouts = matchOutputs(parsed.tx, pay.outputs);
       if (!vouts) return [400, { error: 'outputs-do-not-match-reference' }];
+      // 'received' (the inbox, the push, an offer receipt) only once the network has the transaction: our broadcast
+      // took it, or, when that failed, ARC or WhatsOnChain already have it (networkStatus 'seen', as Store claims check:
+      // lib/storeClaim.js). A transaction that never reaches the network must not show as a payment (b-Aware 8 Dec 2026).
+      let onNetwork = true; // no broadcaster (tests that don't inject one): nothing to check against
       if (broadcast) {
         try {
           await broadcast(parsed.tx, parsed.beefHex);
         } catch (e) {
-          // The sender normally broadcasts first (1Sat sendBsv does); log and keep going.
+          // The sender normally broadcasts first (1Sat sendBsv does): then the network already has it.
           console.error('paymail broadcast failed', String(e && e.message ? e.message : e).slice(0, 200));
+          onNetwork = (await Promise.resolve(network(txid)).catch(() => 'unclear')) === 'seen';
         }
       }
       const outputs = pay.outputs.map((o, i) => ({ ...o, vout: vouts[i] }));
-      await store.updatePayment(reference, {
-        status: 'received',
+      const delivered = {
         txid,
         beef: parsed.beefHex,
         raw_tx: parsed.beefHex ? null : parsed.tx.toHex(),
         outputs,
         sender_handle: String((body.metadata && body.metadata.sender) || '').slice(0, 128) || null,
         note: String((body.metadata && body.metadata.note) || '').slice(0, 256) || null,
+      };
+      if (!onNetwork) {
+        // Kept 'pending' with its txid (the table has no other state for it; no migration) and nobody is told. The
+        // inbox moves it to 'received' once the network has it (promoteSeen), and so does a repeat delivery.
+        await store.updatePayment(reference, delivered);
+        return [202, { txid, note: 'Not seen on the network yet: it will be received once the network has it' }];
+      }
+      await store.updatePayment(reference, {
+        ...delivered,
+        status: 'received',
         received_at: new Date(now()).toISOString(),
       });
       // Tell the recipient's open wallets (they collect at once) and phones. Only after the payment is stored, never
@@ -1961,6 +2005,7 @@ function makeHandlers({
     inbox: async (_q, body) => {
       const sigErr = await verifySignedOnce(body || {}, 'inbox', now());
       if (sigErr) return [401, { error: sigErr }];
+      await promoteSeen(String(body.identityKey).toLowerCase());
       const rows = await store.listInbox(String(body.identityKey).toLowerCase());
       return [200, { senderIdentityKey: ANYONE_PUB, payments: rows.map(paymentOut) }];
     },
