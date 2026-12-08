@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AGENT_HANDOFF_EVENT, takeAgentDraft, takeAgentNote, takeAgentSend } from './handoff';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { Flag, Loader2, X } from 'lucide-react';
+import { Flag, X } from 'lucide-react';
 import { sendBsv } from '../../utils/guardedSendBsv';
 import { useBackClose } from '../backStack';
 import { useFloatingBarReserve } from '../ui/floatingBars';
@@ -72,6 +72,7 @@ const storeNoPaid: PaidBackend = {
   free: () => Promise.reject(new Error('Use your own AI provider key')),
 };
 import { money } from '../money/money';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * b's action cards (askCards.ts, owner 7 Dec 2026): a lazy chunk behind the literal FUNGIBLE_MINT_ENABLED, so a store
@@ -799,7 +800,7 @@ export const AgentConversation = ({
               ))}
               {busy && (
                 <div className="askb-bubble note">
-                  <Loader2 size={12} className="animate-spin inline mr-1" /> {notice ?? 'b is thinking…'}
+                  <BPulse size={12} className="mr-1 align-middle" /> {notice ?? 'b is thinking…'}
                 </div>
               )}
               {notes && (
@@ -959,7 +960,7 @@ export const AgentConversation = ({
           ))}
           {busy && (
             <div className="flex items-center gap-2 text-xs" style={{ color: MUTED }}>
-              <Loader2 size={14} className="animate-spin" /> {notice ?? 'b is thinking…'}
+              <BPulse size={14} /> {notice ?? 'b is thinking…'}
             </div>
           )}
           {notice && !busy && (

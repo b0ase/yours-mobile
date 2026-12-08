@@ -19,6 +19,7 @@ import { OpnsNameSection } from '../names/OpnsNameActions';
 import type { AirdropItem } from './inbox';
 import { clipText, contentOutpoint, kindLabel, nftUrls, viewKind, type ViewKind } from './nftView';
 import { deviceSender, senderLabel, type DeviceAccount } from './sender';
+import { BPulse } from '../../components/BPulse';
 
 const MUTED = '#98A2B3';
 
@@ -198,7 +199,7 @@ const TextBody = ({ url }: { url: string }) => {
   if (failed) return <p className="text-sm text-[#F97066] m-0">Couldn&apos;t load the text. Check your connection.</p>;
   return (
     <pre className="w-full max-h-full overflow-auto whitespace-pre-wrap break-words text-[13px] text-white bg-[var(--bw-surface)] rounded-xl p-3 m-0">
-      {text ?? 'Loading…'}
+      {text ?? <BPulse size={20} />}
     </pre>
   );
 };
@@ -233,11 +234,7 @@ export const NftViewer = ({ item, onClose }: { item: AirdropItem; onClose: () =>
         </button>
       </div>
       <div className="flex-1 min-h-0 flex items-center justify-center px-3">
-        {!v && (
-          <p className="text-sm m-0" style={{ color: MUTED }}>
-            Loading…
-          </p>
-        )}
+        {!v && <BPulse size={24} />}
         {isName && (
           <div className="flex h-full w-full flex-col gap-4 overflow-y-auto py-2">
             <div className="w-full shrink-0 overflow-hidden rounded-2xl" style={{ height: '34vh' }}>

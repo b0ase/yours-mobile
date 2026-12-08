@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Loader2, MessageCircle, Megaphone, Trash2 } from 'lucide-react';
+import { ArrowLeft, MessageCircle, Megaphone, Trash2 } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { useInPeek } from '../phone/pageEl';
 import { ChatAvatar as Avatar } from './ChatAvatar';
@@ -20,6 +20,7 @@ import {
   type ChannelPostKind,
   type ChannelsApi,
 } from './channelsApi';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * A token's channel in the Chat tab (chat/channelsApi.ts): header with Follow, the posts newest first with "Load more",
@@ -406,7 +407,7 @@ export const ChannelScreen = ({
           </div>
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
             {state === 'loading' ? (
-              <Loader2 size={20} className="animate-spin" color={GOLD} />
+              <BPulse size={20} />
             ) : (
               <>
                 <p className="text-sm" style={{ color: MUTED }}>

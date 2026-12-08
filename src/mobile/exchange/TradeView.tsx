@@ -55,6 +55,7 @@ import {
   unitPriceLabel,
   type Trade,
 } from './exchangeData';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent)';
 const GREEN = '#A1FF8B';
@@ -459,7 +460,7 @@ const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProp
               </>
             ) : (
               <p className="text-xs" style={{ color: MUTED }}>
-                {market === null ? 'Loading…' : 'No listing can be bought in-app right now.'}
+                {market === null ? <BPulse size={16} /> : 'No listing can be bought in-app right now.'}
               </p>
             )}
           </div>

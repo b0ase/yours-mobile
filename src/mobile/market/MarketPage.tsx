@@ -91,6 +91,7 @@ import { checkedOrdinalPurchaseContext, checkedPurchaseContext } from '../p2p/ch
 import { ContractsMarket } from '../contracts/ContractsMarket';
 import { GamesMarket } from '../games/GamesMarket';
 import { ErrorActions } from '../errors/ErrorActions';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * Market tab: trending BSV-21 tokens and collections on the 1Sat order book
@@ -591,7 +592,11 @@ const MarketPage = () => {
       : shownNfts.map((n) => ({ item: n, key: null as string | null, count: 1, label: n.name }));
   const nftGrid = (
     <section className="flex flex-col gap-2">
-      {feed === null && <p className="text-xs text-[#98A2B3] text-center py-8">Loading NFT listings…</p>}
+      {feed === null && (
+        <div className="flex justify-center py-8">
+          <BPulse size={20} label="Loading NFT listings" />
+        </div>
+      )}
       {feedError && <p className="text-xs text-[#F97066]">{feedError}</p>}
       {feed && shownNfts.length === 0 && (
         <p className="text-xs text-[#98A2B3] text-center py-8">Nothing listed here right now.</p>
@@ -786,7 +791,9 @@ const MarketPage = () => {
   const tokenList = (
     <section className="flex flex-col gap-2">
       {tokenRows.length === 0 && (rooms === null || directory === null) && (
-        <p className="text-xs text-[#98A2B3] text-center py-8">Loading tokens…</p>
+        <div className="flex justify-center py-8">
+          <BPulse size={20} label="Loading tokens" />
+        </div>
       )}
       {loadingBoard && tokenRows.length > 0 && !boardMode && (
         <p className="text-[10px] text-[#667085] text-center">Still ranking…</p>
@@ -902,7 +909,11 @@ const MarketPage = () => {
 
   const trending = (
     <section className="flex flex-col gap-2">
-      {rooms === null && <p className="text-xs text-[#98A2B3] text-center py-8">Loading the order book…</p>}
+      {rooms === null && (
+        <div className="flex justify-center py-8">
+          <BPulse size={20} label="Loading the order book" />
+        </div>
+      )}
       {loadingBoard && rooms !== null && <p className="text-[10px] text-[#667085] text-center">Still ranking…</p>}
       {error && (
         <div className="flex flex-col gap-1.5">
@@ -1039,7 +1050,11 @@ const MarketPage = () => {
           ? "Personal token · holding one opens its holders' room. Not an investment; issuers may reward holders with airdrops."
           : `Floor ${market?.floorLabel ?? '—'} · ${market?.live ?? 0} live · ${market?.buyableCount ?? 0} buyable in-app`}
       </div>
-      {market === null && <p className="text-xs text-[#98A2B3] text-center py-6 min-h-[120px]">Loading listings…</p>}
+      {market === null && (
+        <div className="flex justify-center py-6 min-h-[120px]">
+          <BPulse size={20} label="Loading listings" />
+        </div>
+      )}
       {market?.listings.length === 0 && (
         <p className="text-xs text-[#98A2B3] text-center py-6">
           {ticketPage ? 'No tickets listed for sale right now. Ask a holder to send you one.' : 'No live listings.'}
@@ -1107,7 +1122,11 @@ const MarketPage = () => {
           {ORDLOCK_LISTING_DISABLED_MESSAGE}
         </p>
       )}
-      {mine === null && <p className="text-xs text-[#98A2B3] text-center py-6">Loading…</p>}
+      {mine === null && (
+        <div className="flex justify-center py-6">
+          <BPulse size={20} />
+        </div>
+      )}
       {!(SELL_ENABLED && kind === 'tokens') &&
         mine?.filter((o) => isTokenOutput(o) === (kind === 'tokens')).length === 0 && (
           <p className="text-xs text-[#98A2B3] text-center py-6">
@@ -1316,7 +1335,7 @@ const MarketPage = () => {
             )}
             {preview.category === '3d' &&
               (ModelPreview ? (
-                <Suspense fallback={<p className="text-xs text-[#98A2B3]">Loading 3D viewer…</p>}>
+                <Suspense fallback={<BPulse size={20} label="Loading 3D viewer" />}>
                   <ModelPreview url={contentUrls(preview.origin)[0]} />
                 </Suspense>
               ) : null)}

@@ -3,6 +3,7 @@ import { Box } from 'lucide-react';
 import { cachedExchangeRate } from '../../utils/wallet';
 import ModelThumb from './ModelThumb';
 import { loadWeapons, RARITY_COLOR, type Weapon } from './ordnance';
+import { BPulse } from '../../components/BPulse';
 
 // three.js only loads when someone opens a cabinet.
 export const LazyCabinet = lazy(() => import('./Cabinet'));
@@ -70,7 +71,12 @@ export const OrdnanceGrid = () => {
     return (
       <p className="text-xs text-center py-8 text-[#98A2B3]">Couldn&apos;t load the 3D catalogue. Try again later.</p>
     );
-  if (!weapons) return <p className="text-xs text-center py-8 text-[#98A2B3]">Loading 3D NFTs…</p>;
+  if (!weapons)
+    return (
+      <div className="flex justify-center py-8">
+        <BPulse size={20} label="Loading 3D NFTs" />
+      </div>
+    );
 
   return (
     <div className="flex flex-col gap-2">

@@ -11,6 +11,7 @@ import { asMenuItem } from '../tabs/tabs';
 import ModelThumb from '../three3d/ModelThumb';
 import { feedColor } from './feeds';
 import { useMarketAllowed } from '../region/useRegion';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * Feed › b3D (owner, 15 Oct 2026): the 3D NFTs that Exchange › 3D shows, from the same 1Sat order book
@@ -175,7 +176,11 @@ export const B3dFeed = () => {
       ))}
       <div className="text-xs font-semibold text-[#98A2B3] pt-2">On the Exchange</div>
       {error && !items?.length && <p className="text-xs text-[#F97066] text-center py-8">{error}</p>}
-      {items === null && !error && <p className="text-xs text-[#98A2B3] text-center py-8">Loading 3D NFTs…</p>}
+      {items === null && !error && (
+        <div className="flex justify-center py-8">
+          <BPulse size={20} label="Loading 3D NFTs" />
+        </div>
+      )}
       {items?.length === 0 && <p className="text-xs text-[#98A2B3] text-center py-8">No 3D NFTs listed right now.</p>}
       {cards(items ?? [], 'market')}
     </div>

@@ -30,6 +30,7 @@ import { useChatHandle } from '../tabs/useTabBadges';
 import { DropHero, Vault } from './Studio';
 import './bmint.css';
 import { RegionGate } from '../region/RegionGate';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * bMint (/m/bmint, Desktop and web): the hub for every mint type the wallet has (useHub below), plus the
@@ -372,7 +373,13 @@ export const BmintPage = () => {
             <Tab to={`${BASE}/check`}>Check</Tab>
           </nav>
         </header>
-        <Suspense fallback={<div className="bm-body bm-msg">Loading…</div>}>
+        <Suspense
+          fallback={
+            <div className="bm-body bm-msg">
+              <BPulse size={20} />
+            </div>
+          }
+        >
           <Routes>
             {Notes && <Route path="notes" element={<Notes />} />}
             {MakeNotePage && <Route path="make" element={<MakeNotePage />} />}

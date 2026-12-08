@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Check, Loader2, SearchCheck } from 'lucide-react';
+import { Check, SearchCheck } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { recoverPurchases } from './recoverPurchases';
 import { UpToDateAnnouncer, useUpToDate } from '../../components/RefreshGlyph';
+import { BPulse } from '../../components/BPulse';
 
 /** Wallet › Tokens: look on chain for market buys this wallet's storage has lost (see recoverPurchases). */
 export const FindTokensButton = ({ style, onFound }: { style?: React.CSSProperties; onFound?: () => void }) => {
@@ -47,7 +48,7 @@ export const FindTokensButton = ({ style, onFound }: { style?: React.CSSProperti
       style={style}
     >
       {busy ? (
-        <Loader2 size={16} className="animate-spin" color="#98A2B3" />
+        <BPulse size={16} />
       ) : upToDate ? (
         <Check size={16} strokeWidth={2.75} className="bw-uptodate" aria-hidden="true" />
       ) : (

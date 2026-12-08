@@ -5,6 +5,7 @@ import bsvCoin from '../../assets/bsv-coin.svg';
 import { useWalletFeed } from '../wide/walletFeed';
 import { PNEE_TOKEN_ID } from '../notes/pnee';
 import { getDisplayCurrency, onDisplayCurrencyChange, formatFiat, currentFx } from '../../utils/displayCurrency';
+import { BPulse } from '../../components/BPulse';
 
 const useCurrency = () => useSyncExternalStore(onDisplayCurrencyChange, getDisplayCurrency, getDisplayCurrency);
 
@@ -83,9 +84,11 @@ const Holdings = () => {
       <div className="ww-panel-head">
         <span>Holdings</span>
         <span className="ww-muted ww-small">
-          {feed
-            ? `${formatFiat(total, currentFx())} priced · ${rows.length} assets · click a column to sort`
-            : 'Loading…'}
+          {feed ? (
+            `${formatFiat(total, currentFx())} priced · ${rows.length} assets · click a column to sort`
+          ) : (
+            <BPulse size={12} />
+          )}
         </span>
       </div>
       <table className="ww-table">

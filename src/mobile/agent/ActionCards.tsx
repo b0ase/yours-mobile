@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ExternalLink, Loader2, Lock } from 'lucide-react';
+import { ExternalLink, Lock } from 'lucide-react';
 import { SendConfirmation } from '../../components/SendConfirmation';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
@@ -42,6 +42,7 @@ import {
   type PrivateOfferCard,
 } from './askCards';
 import { cardIcon } from './cardIcon';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * b's action cards under a reply (askCards.ts; owner, 7 Dec 2026). A lazy chunk behind FUNGIBLE_MINT_ENABLED in
@@ -392,7 +393,7 @@ const MintCard = ({
       )}
       {minting ? (
         <p className="m-0 flex items-center gap-1.5 text-[12px]" style={{ color: GOLD }}>
-          <Loader2 size={13} className="animate-spin" /> {busy || 'Minting…'}
+          <BPulse size={13} /> {busy || 'Minting…'}
         </p>
       ) : (
         <div className="flex flex-wrap gap-2">
@@ -544,7 +545,7 @@ const OfferCard = ({
         </>
       ) : busy || (s?.phase === 'sending' && !stale) ? (
         <p className="m-0 flex items-center gap-1.5 text-[12px]" style={{ color: GOLD }}>
-          <Loader2 size={13} className="animate-spin" /> Making the offer…
+          <BPulse size={13} /> Making the offer…
         </p>
       ) : gate.kind === 'locked' ? (
         <p className="m-0 flex items-center gap-1.5 text-[12px]" style={{ color: MUTED }}>

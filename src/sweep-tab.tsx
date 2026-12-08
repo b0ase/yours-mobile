@@ -11,6 +11,7 @@ import { decrypt } from './utils/crypto';
 import { cancelOwnedOrdLockListings } from './utils/cancelOrdLockListings';
 import { BetaGate } from './mobile/sweep/BetaGate';
 import './sweep-tab.css';
+import { BPulse } from './components/BPulse';
 
 // WhatsOnChain requests share the app's one ~3/s budget (services/wocLimiter.ts).
 installWocLimiter();
@@ -117,7 +118,7 @@ function SweepTab() {
       <div
         style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', color: '#a1a1aa' }}
       >
-        Loading...
+        <BPulse size={40} />
       </div>
     );
   }

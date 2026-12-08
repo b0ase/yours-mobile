@@ -5,6 +5,7 @@ import { cancelListing, myListings, overlayFeePerOutput, type MyListing } from '
 import { CANCEL_TX_BYTES, fromRaw, networkFeeSats, onListingsChanged, removeRecord } from './sell';
 import { moneyNow } from '../money/money';
 import { ConfirmSheet } from '../p2p/ConfirmSheet';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent-hi)';
 const STATUS: Record<MyListing['status'], { label: string; color: string }> = {
@@ -51,7 +52,12 @@ export const MyTokenListings = ({ emptyText, tokenId }: { emptyText?: string; to
     }
   };
 
-  if (rows === null) return <p className="text-xs text-[#98A2B3] text-center py-4">Loading your listings…</p>;
+  if (rows === null)
+    return (
+      <div className="flex justify-center py-4">
+        <BPulse size={16} label="Loading your listings" />
+      </div>
+    );
   if (!rows.length) return emptyText ? <p className="text-xs text-[#98A2B3] text-center py-4">{emptyText}</p> : null;
 
   return (

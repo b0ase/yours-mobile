@@ -11,6 +11,7 @@ import {
   startSocial,
   type SocialProvider,
 } from './socialLogin';
+import { BPulse } from '../../components/BPulse';
 
 const ORDER: SocialProvider[] = ['x', 'google', 'github', 'linkedin', 'ebay'];
 const Mark = ({ p }: { p: SocialProvider }) =>
@@ -76,11 +77,7 @@ export const SignupLinkPanel = ({ color, gray }: { color: string; gray: string }
         style={{ background: 'rgba(255,255,255,0.05)' }}
         data-testid="signup-link-pending"
       >
-        {pending.back ? (
-          <Check size={14} color="#2ecc71" strokeWidth={3} />
-        ) : (
-          <Loader2 size={14} className="animate-spin" />
-        )}
+        {pending.back ? <Check size={14} color="#2ecc71" strokeWidth={3} /> : <BPulse size={14} />}
         <span className="flex-1 min-w-0 text-[12px]" style={{ color }}>
           {pending.back
             ? `${PROVIDER_LABEL[pending.provider]} ready. It links once your wallet is set up.`

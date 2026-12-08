@@ -18,6 +18,7 @@ import type { Envelope } from '../../services/envelopes';
 import { ENVELOPES_ENABLED } from '../storeBuild';
 import { BALANCE_READ_LABEL } from '../../services/balanceSummary';
 import { COLLECTIBLES_READ_LABEL } from '../../services/collectiblesRead';
+import { BPulse } from '../../components/BPulse';
 
 const CARD = '#17191E';
 const LINE = '#2b2f36';
@@ -145,8 +146,8 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
         </div>
       )}
       {loading && (
-        <div className="text-sm mt-6 text-center" style={{ color: MUTED }}>
-          Loading…
+        <div className="flex justify-center mt-6">
+          <BPulse size={20} />
         </div>
       )}
       {!loading && list.length === 0 && (

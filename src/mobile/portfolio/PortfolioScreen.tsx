@@ -22,6 +22,7 @@ import {
   type PricePoint,
   type RangeId,
 } from './portfolioMath';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * Portfolio vs market (owner, 10 Oct 2026): the price tile top-left opens this. How the account did over 1D–All
@@ -430,8 +431,10 @@ export const PortfolioScreen = ({
           {loadingHistory && !rows ? (
             <div className="h-48 grid place-items-center text-center text-xs" style={{ color: MUTED }}>
               <div>
-                <RefreshCw size={18} className="animate-spin mx-auto mb-2" />
-                {progress?.phase ?? 'Loading'}
+                <div className="flex justify-center mb-2">
+                  <BPulse size={18} />
+                </div>
+                {progress?.phase}
                 {progress && progress.total > 1 ? ` · ${Math.round((progress.done / progress.total) * 100)}%` : ''}
               </div>
             </div>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertCircle, CheckCircle2, Circle, Loader2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Circle } from 'lucide-react';
 import { Button } from './Button';
 import { Input } from './Input';
 import { FindMissingCoins, type ScanAnswer } from './FindMissingCoins';
@@ -8,6 +8,7 @@ import { useRecoveryTools } from '../hooks/useRecoveryTools';
 import { sendMessageAsync } from '../utils/chromeHelpers';
 import { VersionLabel } from './VersionLabel';
 import { needsLookSummary, syncFailureText, type RefreshStepKey } from './refreshWalletText';
+import { BPulse } from './BPulse';
 
 type SyncAnswer = { success?: boolean; error?: string };
 type StepState = 'waiting' | 'running' | 'ok' | 'failed';
@@ -117,7 +118,7 @@ export const HomeShortcuts = () => {
                   ) : s.state === 'failed' ? (
                     <AlertCircle size={16} style={{ color: '#FDB022' }} />
                   ) : s.state === 'running' ? (
-                    <Loader2 size={16} className="animate-spin" style={{ color: '#FDB022' }} />
+                    <BPulse size={16} />
                   ) : (
                     <Circle size={16} style={{ color: '#667085' }} />
                   )}

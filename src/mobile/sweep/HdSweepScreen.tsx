@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, ArrowLeft, Check, ChevronDown, ChevronRight, Loader2, X } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, ChevronDown, ChevronRight, X } from 'lucide-react';
 import { HD, Mnemonic, PrivateKey } from '@bsv/sdk';
 import { prepareSweepInputs, sweepBsv, sweepBsv21, sweepOrdinals } from '@1sat/actions';
 import type { IndexedOutput } from '@1sat/types';
@@ -55,6 +55,7 @@ import { mapLimit, rateLimiter, withBeefCache } from './speed';
 import { RelayxJigs } from './RelayxJigs';
 import { requestWalletRefresh, useGoToWallet } from '../wallet/walletRefresh';
 import { APP_NAME } from '../storeBuild';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent-hi)';
 const PANEL = '#17191E';
@@ -644,7 +645,7 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
 
         {busy && (
           <div className="flex flex-col items-center gap-3 pt-16 text-center">
-            <Loader2 size={28} color={GOLD} className="animate-spin" />
+            <BPulse size={28} />
             <p className="text-sm text-white">{step === 'scanning' ? 'Scanning the old wallet' : 'Sweeping'}</p>
             <p className="text-xs" style={{ color: MUTED }}>
               {progress}

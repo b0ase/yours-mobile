@@ -20,6 +20,7 @@ import { TopNav } from '../../components/TopNav';
 import { PullToRefresh } from '../ui/PullToRefresh';
 import { ErrorActions } from '../errors/ErrorActions';
 import { useLibraryOwner } from './library/useLibraryOwner';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * /m/media — a music store front in bWalletX black and gold: a banner of featured square covers,
@@ -651,7 +652,7 @@ const MediaPage = () => {
       <div className="w-full max-w-[1100px] mx-auto px-4 pt-5 flex flex-col gap-8">
         {albumId && !release ? (
           <p className="text-sm py-6 text-center" style={{ color: MUTED }}>
-            {loading ? 'Loading…' : 'This album is not in the store.'}
+            {loading ? <BPulse size={20} /> : 'This album is not in the store.'}
           </p>
         ) : release ? (
           releasePage

@@ -7,6 +7,7 @@ import { ServiceContext } from '../../contexts/ServiceContext';
 import { onOutboxChange, outboxText, queuedFor, type QueuedReport } from './reportOutbox';
 import { agentCaller, currentAccountId, retryOutbox } from './reportSend';
 import { fetchMyReports, releaseUrl, stageText, type MyReport } from './myReports';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * /m/reports — "Your reports" (owner, 18 Oct 2026). Everything you told b and where it stands, so a report
@@ -124,9 +125,9 @@ const MyReportsPage = () => {
         </div>
       )}
       {!error && reports === null && (
-        <p className="px-4 py-3 text-sm" style={{ color: '#9aa3ad' }}>
-          Loading…
-        </p>
+        <div className="px-4 py-3">
+          <BPulse size={20} />
+        </div>
       )}
       {!error && reports?.length === 0 && waiting.length === 0 && (
         <p className="px-4 py-3 text-sm" style={{ color: '#9aa3ad' }}>

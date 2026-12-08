@@ -1,3 +1,4 @@
+import { BPulse } from '../components/BPulse';
 import { manifestVersion, settingsBuildInfo } from '../utils/versionLabel';
 import { requestThemeSheet } from '../mobile/theme/themeNav';
 import { APP_NAME, ENVELOPES_ENABLED, THEME_ORDERS_ENABLED } from '../mobile/storeBuild';
@@ -1732,7 +1733,7 @@ export const Settings = () => {
 
       {identity.loading && !identity.bapId ? (
         <div className="flex items-center justify-center py-8">
-          <Loader2 size={24} className="animate-spin" style={{ color: 'var(--bw-muted, #98A2B3)' }} />
+          <BPulse size={24} />
         </div>
       ) : (
         <motion.div variants={stagger} initial="initial" animate="animate" className="w-full space-y-3">
@@ -1769,7 +1770,7 @@ export const Settings = () => {
                 )}
                 {avatarUploading && (
                   <div className="absolute inset-0 rounded-full flex items-center justify-center bg-black/60">
-                    <Loader2 size={20} className="animate-spin" style={{ color: 'var(--bw-text, #fff)' }} />
+                    <BPulse size={20} label="Uploading" />
                   </div>
                 )}
               </div>

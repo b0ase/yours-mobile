@@ -1,6 +1,6 @@
 import { provenByLabel } from './proof';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Check, Loader2, X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import { Input } from '../../components/Input';
 import type { Theme } from '../../theme.types';
 import { loadPoisonData, poisonWarning } from '../airdrops/poison';
@@ -29,6 +29,7 @@ import { PLAIN_KEY_WARNING } from './pubkeyRecipient';
 import { isPeerPayUri, parsePeerPay } from '../scan/peerpay';
 import { requestPay } from '../wallet/payNav';
 import { APP_NAME } from '../storeBuild';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * Recipient box for the Send screens (build-time swap for upstream's address <Input>, see
@@ -214,7 +215,7 @@ export const NameInput = ({ theme, value, onChange, asset, placeholder, style, a
       </div>
       {state.s === 'loading' && (
         <div className="flex items-center gap-2 text-xs" style={{ color: gray }}>
-          <Loader2 size={12} className="animate-spin" /> Looking up {text.trim()}…
+          <BPulse size={12} /> Looking up {text.trim()}…
         </div>
       )}
       {state.s === 'error' && (

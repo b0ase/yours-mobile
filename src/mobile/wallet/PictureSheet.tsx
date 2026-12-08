@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { MyFlipBavatar } from '../bavatar/FlipBavatar';
-import { Check, ChevronRight, Image as ImageIcon, Loader2, X } from 'lucide-react';
+import { Check, ChevronRight, Image as ImageIcon, X } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useBackClose } from '../backStack';
 import { socialLoginEnabled } from '../storeBuild';
@@ -12,6 +12,7 @@ import { onSocialChange, socialError, startSocial, type SocialProvider } from '.
 import type { MediaItem } from '../media/useWalletMedia';
 import { CardNftGrid } from './CardNftGrid';
 import { publishPaymailAvatar } from './pictureReturn';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent)';
 
@@ -75,7 +76,7 @@ const Option = ({
       <span className="block truncate text-[12px] text-[#98A2B3]">{note}</span>
     </span>
     {busy ? (
-      <Loader2 size={16} className="animate-spin text-[#98A2B3]" />
+      <BPulse size={16} />
     ) : on ? (
       <Check size={16} color={GOLD} />
     ) : (

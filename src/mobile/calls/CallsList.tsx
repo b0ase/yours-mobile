@@ -71,6 +71,7 @@ import {
   type PhoneTab,
   type RecentsFilter,
 } from './phone';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent)';
 const GREEN = '#22c55e';
@@ -213,7 +214,13 @@ const BPhoneCard = ({ profile, onOpen }: { profile: BPhoneProfile | null; onOpen
       <span className="flex-1 min-w-0">
         <span className="block text-[11px] font-bold uppercase tracking-[0.08em] text-[#98A2B3]">bPhone</span>
         <span className={`block text-[17px] font-bold ${CLIP}`} style={{ color: GOLD }}>
-          {profile === null ? 'Loading…' : rate ? `Your rate: ${rateShort(rate)}` : 'Free calls · set a price'}
+          {profile === null ? (
+            <BPulse size={17} />
+          ) : rate ? (
+            `Your rate: ${rateShort(rate)}`
+          ) : (
+            'Free calls · set a price'
+          )}
         </span>
       </span>
       {rate && (
@@ -473,7 +480,7 @@ export const CallsList = ({
     [query, contacts, recent, hidden, services],
   );
   const favIds = new Set(favs.map((f) => f.id));
-  const spinner = <Loader2 size={20} className="animate-spin self-center" color="#98A2B3" />;
+  const spinner = <BPulse size={20} className="self-center" />;
 
   const recentRow = (c: ServerCall) => (
     <RecentRow

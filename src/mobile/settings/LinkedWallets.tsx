@@ -25,6 +25,7 @@ import {
   type LinkedWallet,
   type Requester,
 } from './linkedWalletsApi';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
@@ -123,11 +124,7 @@ export const LinkedWallets = ({ onClose }: { onClose: () => void }) => {
             Connect this account to bChatX (Settings › Chat) to see and link wallets.
           </p>
         )}
-        {session && links === null && (
-          <p className="text-sm" style={{ color: MUTED }}>
-            Loading…
-          </p>
-        )}
+        {session && links === null && <BPulse size={18} />}
         {links?.length === 0 && (
           <p className="text-sm" style={{ color: MUTED }}>
             No linked wallets yet.

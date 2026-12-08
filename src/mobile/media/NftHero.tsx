@@ -26,6 +26,7 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import type { MediaItem } from './useWalletMedia';
 import { cachedPoster, loadVideoPoster } from './videoCover';
 import { isShortClip, localInscription, typeChip, viewerFor } from './nftViewer';
+import { BPulse } from '../../components/BPulse';
 
 // three.js only loads when a 3D NFT opens (keeps it out of the popup's first bundle).
 const ModelViewer = lazy(() => import('../three3d/ModelViewer'));
@@ -305,8 +306,7 @@ export const NftHero = ({ m, pending, poster }: { m: MediaItem; pending: boolean
   const src = useSource(m, pending);
   const kind = viewerFor(m.type);
   const autoPoster = usePoster(m, kind === 'video' && !pending && !poster);
-  if (src === undefined)
-    return <GoldArt icon={<Sparkles size={40} color={GOLD} className="animate-pulse" />} label="Opening your copy…" />;
+  if (src === undefined) return <GoldArt icon={<BPulse size={40} decorative />} label="Opening your copy…" />;
   if (src === null)
     return (
       <GoldArt icon={<Sparkles size={40} color={GOLD} />} label="Preview appears once it’s on chain" sub={m.name} />
@@ -322,7 +322,7 @@ export const NftHero = ({ m, pending, poster }: { m: MediaItem; pending: boolean
   if (kind === 'image') return <ImageView src={src} name={m.name} />;
   if (kind === 'model')
     return (
-      <Suspense fallback={<GoldArt icon={<Sparkles size={40} color={GOLD} className="animate-pulse" />} label="3D" />}>
+      <Suspense fallback={<GoldArt icon={<BPulse size={40} label="Loading 3D" />} label="3D" />}>
         <ModelViewer src={src} contentType={m.type ?? ''} poster={poster} />
       </Suspense>
     );

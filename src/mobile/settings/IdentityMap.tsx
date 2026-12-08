@@ -13,6 +13,7 @@ import { useAccountNames } from '../names/accountNames';
 import { loadSession, SESSION_EVENT } from '../chat/api';
 import { useKyc } from '../kyc/useKyc';
 import { PayoutProofButton } from '../kyc/PayoutProofButton';
+import { BPulse } from '../../components/BPulse';
 
 /**
  * Settings › Identity › Identity map (owner, 8 Oct 2026): one picture of the current account.
@@ -41,7 +42,7 @@ type NodeProps = {
   title: string;
   what: string;
   value?: string;
-  shown?: string;
+  shown?: ReactNode;
   depth?: 0 | 1 | 2;
   badge?: ReactNode;
   children?: ReactNode;
@@ -181,7 +182,7 @@ export const IdentityMap = ({ onClose }: { onClose: () => void }) => {
           depth={2}
           title="Receive (deposit) address"
           value={receive}
-          shown={receive ? shortKey(receive, 8, 6) : 'Loading…'}
+          shown={receive ? shortKey(receive, 8, 6) : <BPulse size={12} />}
           what={`Payments land here. A fresh one per payment (BRC-42, purpose "payment"); this account has ${depositCount} so far.`}
         />
         <Node
@@ -197,7 +198,7 @@ export const IdentityMap = ({ onClose }: { onClose: () => void }) => {
           depth={2}
           title="Chat sign-in key"
           value={chatKeyAddress}
-          shown={chatKeyAddress ? shortKey(chatKeyAddress, 8, 6) : 'Loading…'}
+          shown={chatKeyAddress ? shortKey(chatKeyAddress, 8, 6) : <BPulse size={12} />}
           what="The message-signing key (keyID 'identity'). bChat and bit-sign know you by this one."
         />
         <Node
@@ -222,7 +223,7 @@ export const IdentityMap = ({ onClose }: { onClose: () => void }) => {
         <Node
           {...p}
           title="Paymail names"
-          shown={paymails === null ? 'Loading…' : paymails.length ? undefined : 'None yet'}
+          shown={paymails === null ? <BPulse size={12} /> : paymails.length ? undefined : 'None yet'}
           what="name@bwalletx.com. Each one points at your identity key."
         >
           {paymails?.map((n) => (

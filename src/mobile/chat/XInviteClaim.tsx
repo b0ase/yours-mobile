@@ -14,6 +14,7 @@ import { sweepInvite, type XInviteLink } from './xInvites';
 import { useBackClose } from '../backStack';
 import { SocialSignIn } from '../social/SocialSignIn';
 import { socialProof } from '../social/socialLogin';
+import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent-hi)';
 const MUTED = '#8a8f98';
@@ -104,9 +105,9 @@ export const XInviteClaim = ({
           </button>
         </div>
         {inv === undefined ? (
-          <p className="text-sm py-6 text-center" style={{ color: MUTED }}>
-            Loading…
-          </p>
+          <div className="flex justify-center py-6">
+            <BPulse size={20} />
+          </div>
         ) : inv === null ? (
           <p className="text-sm py-6 text-center" style={{ color: MUTED }}>
             This invite wasn&apos;t found.
