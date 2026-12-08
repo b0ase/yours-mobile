@@ -1,5 +1,5 @@
 import { BINDING_FEE_LABEL, bindingFeeSats } from '../../issuer/bindingFee';
-import { mintFeeAddress, txFeeSats } from '../../mint/mint';
+import { txFeeSats } from '../../mint/mint';
 import { DEFAULT_PRESET, PRESETS, maxPrice, usd, type Curve, type PresetId } from '../../../lib/curves';
 import { LockingScript, OP, Utils } from '@bsv/sdk';
 import { MAP_PREFIX } from '../../names/personalToken';
@@ -13,9 +13,8 @@ import { scheduleSummary, trancheCount, validateVestPlan, vestSchedule, type Ves
  * Exchange › Launchpad › Launch your own coin (phase 1 of the launchpad of launchpads): a BSV-21 token
  * deployed from this wallet on our own flow, no tokenblaster.lol. Pure helpers; nothing here signs.
  *
- * Fee (owner, 11 Oct 2026: "small flat BSV fee, never a share of the token"): one flat output of
- * LAUNCH_FEE_SATS to the build's bCorp fee address (BWALLET_MINT_FEE_ADDRESS, address only). A build
- * without that address, and every store build (bcorpFeeAddress), charges no launch fee.
+ * No launch fee (owner, 8 Dec 2026): bCorp takes nothing for a launch. The creator pays only the network
+ * fees and the indexing deposit below, and never a share of the token.
  *
  * Indexing deposit (owner, 18 Oct 2026: "launching a coin can't be presented as free"): a BSV-21 coin is
  * not validated by the 1Sat/GorillaPool indexer until its fee address holds min_funding (0.1 BSV), and
@@ -23,8 +22,6 @@ import { scheduleSummary, trancheCount, validateVestPlan, vestSchedule, type Ves
  * deploy, under the same Allow (launchDepositSats, tokens/indexFund.ts). It goes to the indexer, not us.
  */
 
-/** Flat launch fee: 0.001 BSV. Owner decision pending on the exact figure. */
-export const LAUNCH_FEE_SATS = 100_000;
 /** Launchpad default: 1 billion whole tokens (house convention, CLAUDE.md). */
 export const LAUNCH_DEFAULT_SUPPLY = '1000000000';
 
@@ -36,42 +33,34 @@ export const emptyLaunchForm = (): TokenForm => ({
   description: '',
 });
 
-/** The flat fee, or 0 when the build carries no fee address. */
-export const launchFeeFor = (feeAddress?: string): number => (mintFeeAddress(feeAddress) ? LAUNCH_FEE_SATS : 0);
-
 export interface LaunchCost {
   /** Miner fees: icon inscription, deploy and the deposit payment. */
   networkSats: number;
-  /** Our own flat launch fee (0 = none). */
   /** The issuer proof's own small tx (issuer/bindingFee.ts); absent while it is off. Part of totalSats. */
   bindingSats?: number;
-  launchFeeSats: number;
   /** Indexing deposit paid to the token's indexer fee address (GorillaPool / 1Sat), not to us. */
   depositSats: number;
   totalSats: number;
   txCount: number;
 }
 
-/** Everything a launch costs: network fees (icon, deploy, deposit tx), the indexing deposit and our launch fee. */
+/** Everything a launch costs: network fees (icon, deploy, deposit tx) and the indexing deposit. No fee to us. */
 export function launchCost(
   iconBytes: number,
   satsPerKb: number,
-  feeAddress?: string,
   opts: { mapBytes?: number; depositSats?: number; vest?: VestPlan } = {},
 ): LaunchCost {
   const icon = iconBytes > 0 ? txFeeSats(iconBytes, satsPerKb) : 0;
   const vesting = opts.vest && opts.vest.keepBps > 0 ? txFeeSats(vestBytes(opts.vest), satsPerKb) : 0;
   const networkSats =
     icon + txFeeSats(TOKEN_DEPLOY_BYTES + (opts.mapBytes ?? 0), satsPerKb) + INDEX_FUND_NETWORK_SATS + vesting;
-  const launchFeeSats = launchFeeFor(feeAddress);
   const depositSats = opts.depositSats ?? launchDepositSats();
   const bindingSats = bindingFeeSats(satsPerKb);
   return {
     networkSats,
-    launchFeeSats,
     depositSats,
     ...(bindingSats > 0 ? { bindingSats } : {}),
-    totalSats: networkSats + launchFeeSats + depositSats + bindingSats,
+    totalSats: networkSats + depositSats + bindingSats,
     txCount: (iconBytes > 0 ? 2 : 1) + 1 + (vesting > 0 ? 1 : 0) + (bindingSats > 0 ? 1 : 0),
   };
 }
@@ -92,7 +81,6 @@ export const costSummary = (cost: LaunchCost, fmt: (sats: number) => string): st
   [
     `Indexing deposit ${fmt(cost.depositSats)} (to GorillaPool)`,
     `network ≈ ${fmt(cost.networkSats)}`,
-    cost.launchFeeSats > 0 ? `our launch fee ${fmt(cost.launchFeeSats)}` : 'our launch fee: none',
     ...(cost.bindingSats ? [`${BINDING_FEE_LABEL} ${fmt(cost.bindingSats)}`] : []),
   ].join(' · ');
 
@@ -183,7 +171,6 @@ export function approvalLines(
     { label: DEPOSIT_LABEL, value: depositValue(cost.depositSats, fmt) },
     { label: 'Network fee', value: fmt(cost.networkSats) },
     ...(cost.bindingSats ? [{ label: BINDING_FEE_LABEL, value: fmt(cost.bindingSats) }] : []),
-    { label: 'Our launch fee', value: cost.launchFeeSats > 0 ? fmt(cost.launchFeeSats) : 'None' },
   ];
 }
 

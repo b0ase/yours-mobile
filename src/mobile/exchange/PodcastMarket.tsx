@@ -136,11 +136,10 @@ export const PodcastMarket = ({ rate }: { rate: number }) => {
     try {
       const outpoint = walletOutpoint(p.nft.outpoint);
       await assertOrdLockV2(outpoint);
-      // Checked before signing: the wallet pays exactly the price on the sheet (no marketplace fee here), or nothing.
+      // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
       const checked = await checkedOrdinalPurchaseContext(apiContext, {
         outpoint,
         priceSats: p.nft.price ?? 0,
-        fee: null,
       });
       const res = await buyOrdinal.execute(purchaseContext(checked, outpoint), {
         outpoint,

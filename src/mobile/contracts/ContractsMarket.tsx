@@ -6,12 +6,10 @@ import { FileCode2, Loader2, Plus, X } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { fetchExchangeRate } from '../../utils/wallet';
-import { marketFeeSats } from '../market/fee';
 import {
   buyContract,
   contractAuthorLabel,
   claimContract,
-  contractPriceSats,
   listContracts,
   ownedContractOutpoints,
   publishContract,
@@ -343,8 +341,6 @@ export const ContractsMarket = ({ tab = 'all', onTab }: { tab?: ContractsTab; on
                       </div>
                     ) : (
                       (() => {
-                        const sats = rate > 0 ? contractPriceSats(open.envelope, rate) : 0;
-                        const fee = marketFeeSats(sats);
                         const soldOut = open.sold >= open.envelope.sale.copies;
                         const paid = open.envelope.sale.priceUsd > 0;
                         return (
@@ -360,7 +356,7 @@ export const ContractsMarket = ({ tab = 'all', onTab }: { tab?: ContractsTab; on
                               (soldOut
                                 ? 'Sold out'
                                 : paid
-                                  ? `Buy for ${usd(open.envelope.sale.priceUsd)}${fee && rate ? ` + ${usd((fee / 1e8) * rate)} fee` : ''}`
+                                  ? `Buy for ${usd(open.envelope.sale.priceUsd)}`
                                   : 'Get it (free, small network fee)')}
                           </button>
                         );

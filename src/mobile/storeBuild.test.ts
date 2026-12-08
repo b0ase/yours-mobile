@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import {
   BUY_CRYPTO_ENABLED,
   ENVELOPES_ENABLED,
@@ -340,7 +340,7 @@ describe('store build has no Market', () => {
     const s = src('./storeBuild.ts');
     expect(cond(s, 'MARKET_ENABLED')).toBe(cond(s, 'STORE_BUILD'));
   });
-  test('Swap: SWAP_ENABLED mirrors MARKET_ENABLED; the balance header always has the price line; Swap is only the promo card (dropped in the store edition)', async () => {
+  test('Swap: SWAP_ENABLED mirrors MARKET_ENABLED; the balance header always has the price line; Swap is only the ChangeNOW link card (dropped in the store edition)', async () => {
     const { SWAP_ENABLED } = await import('./storeBuild');
     expect(SWAP_ENABLED).toBe(!STORE_BUILD);
     const s = src('./storeBuild.ts');
@@ -349,7 +349,8 @@ describe('store build has no Market', () => {
     expect(storeEval('s.SWAP_ENABLED', { VITE_CHANNEL: 'android-play' })).toBe(false);
     expect(storeEval('s.SWAP_ENABLED', {})).toBe(true);
     const bar = src('./wallet/BuyBsv.tsx');
-    expect(bar).toMatch(/const SwapFlow = SWAP_ENABLED \? lazy\(/);
+    expect(bar).toMatch(/const SwapLinkCard = SWAP_ENABLED \? lazy\(/);
+    expect(bar).not.toMatch(/SwapFlow|SwapPromo|useSwapWatcher/);
     expect(bar).not.toMatch(/SwapCell/);
     // Top row restored (19 Oct 2026): price tile (opens Portfolio) · Buy BSV · History.
     expect(bar).toMatch(
@@ -358,10 +359,11 @@ describe('store build has no Market', () => {
     expect(bar).toMatch(/<HistoryButton className=\{CELL\} \/>/);
     expect(bar).toMatch(/import\('..\/portfolio\/PortfolioScreen'\)/);
     // All cards | Swap row (15 Oct 2026): Swap only when swapOn; All cards only with the balance cards (bWalletX).
-    expect(bar).toMatch(/swapRowButtons\(swapOn && !!SwapPromo, false\)/);
+    expect(bar).toMatch(/const swapOn = SWAP_ENABLED && swapOk && !!SwapLinkCard;/);
+    expect(bar).toMatch(/swapRowButtons\(swapOn, false\)/);
     // Permanent card (owner, 10 Oct 2026): no × and no dismissed flag, so nobody is left without a swap entry.
-    const promo = src('./swap/SwapPromo.tsx');
-    expect(promo).not.toMatch(/Hide the swap card|setDismissed|localStorage/);
+    const card = src('./swap/SwapLinkCard.tsx');
+    expect(card).not.toMatch(/Hide the swap card|setDismissed|localStorage/);
     expect(bar).not.toMatch(/swapPromoDismissed/);
     const w = readFileSync(new URL('../pages/BsvWallet.tsx', import.meta.url), 'utf8');
     expect(w).not.toMatch(/BsvHistoryBar/);
@@ -839,10 +841,28 @@ describe('THEME_STORE_PAID_ENABLED: store builds show Free themes only', () => {
 
 describe('App Review 3.1.5(iii): no exchange surfaces in a store build', () => {
   const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
-  test('the ChangeNOW swap watcher is a no-op unless SWAP_ENABLED, and its module has no side effects', () => {
-    expect(src('./wallet/BuyBsv.tsx')).toContain('SWAP_ENABLED ? useSwapWatcherImpl : () => noSwaps');
-    expect(src('./swap/useSwapWatcher.ts')).toContain('/* @__PURE__ */ new SwapApi()');
-    expect(src('./swap/swapApi.ts')).toContain('/* @__PURE__ */ new Set(');
+  test('Swap is only a link card, loaded lazily behind SWAP_ENABLED everywhere it shows', () => {
+    // No in-app swap (8 Dec 2026): no flow, no swap API, no watcher, no prefilled links.
+    for (const gone of [
+      'SwapFlow.tsx',
+      'SwapPromo.tsx',
+      'SwapLinkHost.tsx',
+      'swapApi.ts',
+      'swapLink.ts',
+      'useSwapWatcher.ts',
+    ])
+      expect(existsSync(new URL(`./swap/${gone}`, import.meta.url))).toBe(false);
+    for (const f of ['./wallet/BuyBsv.tsx', './exchange/ExchangePage.tsx'])
+      expect(src(f)).toMatch(
+        /const SwapLinkCard = SWAP_ENABLED \? lazy\(\(\) => import\('\.\.\/swap\/SwapLinkCard'\)\) : null;/,
+      );
+    expect(src('./onboarding/funnel/FunnelSheets.tsx')).toMatch(
+      /const SwapLinkCard = SWAP_ENABLED \? lazy\(\(\) => import\('\.\.\/\.\.\/swap\/SwapLinkCard'\)\) : null;/,
+    );
+    // The old-link host is in every bundle: it reads nothing and does nothing unless SWAP_ENABLED.
+    const host = src('./swap/OldSwapLinkHost.tsx');
+    expect(host).toContain('if (!SWAP_ENABLED || !isOldSwapLink(link)) return;');
+    expect(host).toContain('if (SWAP_ENABLED && Capacitor.isNativePlatform())');
   });
   test('the bApps reel has no "Trade tokens" text outside MARKET_ENABLED', () => {
     expect(src('./feed/reels/bappsCards.ts')).toMatch(/MARKET_ENABLED \? \{ bExchange: 'Trade tokens/);
@@ -1382,17 +1402,18 @@ describe('every fee to bCorp goes through bcorpFeeAddress, so a store build char
       "export const OPNS_FEE_ADDRESS: string = opnsFeeAddress(import.meta.env?.VITE_OPNS_FEE_ADDRESS ?? '');",
     );
   });
-  test('the build-time fee addresses (mint, market, sell, room setup) are all read through bcorpFeeAddress', () => {
+  test('the build-time fee addresses (mint, room setup) are all read through bcorpFeeAddress', () => {
     expect(srcOf('./mint/mint.ts')).toMatch(/const configured = bcorpFeeAddress\(typeof __MINT_FEE_ADDRESS__/);
-    expect(srcOf('./market/fee.ts')).toMatch(/const configured = bcorpFeeAddress\(typeof __MARKET_FEE_ADDRESS__/);
-    expect(srcOf('./sell/sell.ts')).toMatch(/const feeAddress = bcorpFeeAddress\(typeof __MARKET_FEE_ADDRESS__/);
+    // No bCorp cut of trades (8 Dec 2026): the Market fee module is gone and selling reads no fee define.
+    expect(existsSync(new URL('./market/fee.ts', import.meta.url))).toBe(false);
+    expect(srcOf('./sell/sell.ts')).not.toMatch(/__[A-Z_]+_FEE_(ADDRESS|RATE)__/);
     expect(srcOf('./tokens/roomSetup.ts')).toContain('const a = bcorpFeeAddress(address, store);');
     // The only other reader of a fee define: our own service payees, data only behind SUBSCRIPTIONS_ENABLED.
     expect(srcOf('./pots/pots.ts')).toMatch(
       /ownServicePayees = \(\): readonly ServicePayee\[\] =>\s*SUBSCRIPTIONS_ENABLED\s*\?/,
     );
     // No other file reads a *_FEE_ADDRESS define.
-    const readers = ['./mint/mint.ts', './market/fee.ts', './sell/sell.ts', './tokens/roomSetup.ts', './pots/pots.ts'];
+    const readers = ['./mint/mint.ts', './tokens/roomSetup.ts', './pots/pots.ts'];
     for (const f of readers) expect(srcOf(f)).toMatch(/__[A-Z_]+_FEE_ADDRESS__/);
   });
   test('a room charges per message only where token rooms are (not in a store build)', () => {

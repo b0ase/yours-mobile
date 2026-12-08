@@ -10,13 +10,11 @@
  * BSV-21 only, behind `SELL_ENABLED` (true in the mobile build, see vite.config.mobile.ts).
  */
 import { BSV21, OrdLock, OrdLockV2 } from '@1sat/templates';
-import { MARKET_ENABLED, bcorpFeeAddress } from '../storeBuild';
+import { MARKET_ENABLED } from '../storeBuild';
 import { LockingScript, Script } from '@bsv/sdk';
 import { assertNotDirectoryOnly, isDirectoryOnly } from '../exchange/directoryOnly';
 
 declare const __BWALLET_SELL__: boolean | undefined;
-declare const __MARKET_FEE_ADDRESS__: string | undefined;
-declare const __TICKET_RESALE_FEE_RATE__: string | undefined;
 
 /** bWallet-only switch: listing creation is on in the mobile build, off elsewhere (extension). */
 /** Off in a store build: the Market is view-only there (storeBuild.ts). */
@@ -27,30 +25,7 @@ const SELL_PAUSED = false;
 export const SELL_ENABLED =
   !SELL_PAUSED && MARKET_ENABLED && typeof __BWALLET_SELL__ !== 'undefined' && __BWALLET_SELL__ === true;
 
-// ── ticket resale fee (owner: 0 by default; NOT the general 1% Market fee) ──
-
-const ADDRESS_RE = /^1[1-9A-HJ-NP-Za-km-z]{24,34}$/;
-const feeAddress = bcorpFeeAddress(typeof __MARKET_FEE_ADDRESS__ === 'string' ? __MARKET_FEE_ADDRESS__.trim() : '');
-const feeRate = typeof __TICKET_RESALE_FEE_RATE__ === 'string' ? Number(__TICKET_RESALE_FEE_RATE__) : 0;
-
-/** Rate in [0, 0.5]; anything else (unset, NaN, negative) = 0. */
-export const clampRate = (r: number) => (Number.isFinite(r) && r > 0 ? Math.min(r, 0.5) : 0);
-
-/**
- * Options for buyBsv21 when the token is a ticket. Build with
- * BWALLET_TICKET_RESALE_FEE_RATE=0.02 (and BWALLET_MARKET_FEE_ADDRESS) to charge one; default none.
- */
-export const ticketResaleFeeOptions = (
-  address = feeAddress,
-  rate = feeRate,
-): { marketplaceAddress?: string; marketplaceRate?: number } => {
-  const r = clampRate(rate);
-  return r > 0 && ADDRESS_RE.test(address) ? { marketplaceAddress: address, marketplaceRate: r } : {};
-};
-export const ticketResaleFeeSats = (priceSats: number, address = feeAddress, rate = feeRate) => {
-  const o = ticketResaleFeeOptions(address, rate);
-  return o.marketplaceRate ? Math.ceil(priceSats * o.marketplaceRate) : 0;
-};
+// Ticket resales carry no bCorp fee (8 Dec 2026): the buyer pays the seller's price and the network fee.
 
 // ── amounts and price ──
 

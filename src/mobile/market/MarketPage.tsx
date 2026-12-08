@@ -32,7 +32,6 @@ import { useTheme } from '../../hooks/useTheme';
 import { getErrorMessage } from '../../utils/tools';
 import { getOutputName } from '../../utils/format';
 import { ORDLOCK_LISTING_DISABLED_MESSAGE } from '../../utils/cancelOrdLockListings';
-import { marketFeeOptions, marketFeeSats, MARKET_FEE_RATE } from './fee';
 import {
   clearMarketCache,
   contentUrls,
@@ -80,7 +79,7 @@ import { STALE_LISTING_MESSAGE, listingSpendState } from './tokenPage';
 import { useSellSheet } from '../sell/useSellSheet';
 import { MessageSellerButton } from '../sell/MessageSeller';
 import { useListingSellers } from '../sell/useListingSellers';
-import { SELL_ENABLED, ticketResaleFeeOptions, ticketResaleFeeSats } from '../sell/sell';
+import { SELL_ENABLED } from '../sell/sell';
 import { TicketsPanel } from '../tickets/TicketsPanel';
 import { openTicketRoomInChat } from '../tickets/ticketRoom';
 import { TICKET_COPY, eventLabel, type Ticket } from '../tickets/tickets';
@@ -88,7 +87,7 @@ import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { PullToRefresh } from '../ui/PullToRefresh';
 import { openDappBrowser } from '../dappBrowser';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from './walletOutpoint';
-import { checkedOrdinalPurchaseContext, checkedPurchaseContext, feeFromOptions } from '../p2p/checkedPurchase';
+import { checkedOrdinalPurchaseContext, checkedPurchaseContext } from '../p2p/checkedPurchase';
 import { ContractsMarket } from '../contracts/ContractsMarket';
 import { GamesMarket } from '../games/GamesMarket';
 import { ErrorActions } from '../errors/ErrorActions';
@@ -96,8 +95,8 @@ import { ErrorActions } from '../errors/ErrorActions';
 /**
  * Market tab: trending BSV-21 tokens and collections on the 1Sat order book
  * (ranking ported from 1satsocial), their cheapest listings, and in-app
- * purchase via upstream's @1sat/actions buyBsv21 / buyOrdinal with an optional
- * marketplace fee (./fee.ts). "My listings" shows your OrdLock listings with cancel.
+ * purchase via upstream's @1sat/actions buyBsv21 / buyOrdinal. bCorp takes no fee on a
+ * trade: the buyer pays the seller's price plus the network fee. "My listings" shows your OrdLock listings with cancel.
  * New listings are not offered: upstream disabled OrdLock listing creation.
  */
 const ELLIPSIS = 'overflow-hidden text-ellipsis whitespace-nowrap';
@@ -387,8 +386,6 @@ const MarketPage = () => {
     if (!TRADING) return;
     setBusy('Buying…');
     try {
-      // Ticket resales use the ticket resale fee (default 0), not the general Market fee.
-      const fee = ticketPage ? ticketResaleFeeOptions() : marketFeeOptions();
       const outpoint = walletOutpoint(listing.outpoint);
       // Pre-buy: drop a listing someone already bought (1Sat's search can lag a sale).
       if ((await listingSpendState(listing.outpoint)) === 'spent') {
@@ -399,8 +396,7 @@ const MarketPage = () => {
         return;
       }
       await assertOrdLockV2(outpoint);
-      // Checked before signing: the wallet pays exactly the price on the sheet (and the fee it showed), or nothing.
-      const shownFee = feeFromOptions(fee, listing.priceSats);
+      // Checked before signing: the wallet pays exactly the price on the sheet, or nothing.
       const checked =
         r.ref.kind === 'bsv21'
           ? await checkedPurchaseContext(apiContext, {
@@ -408,9 +404,8 @@ const MarketPage = () => {
               outpoint,
               amount: BigInt(listing.amount ?? '0'),
               priceSats: listing.priceSats,
-              fee: shownFee,
             })
-          : await checkedOrdinalPurchaseContext(apiContext, { outpoint, priceSats: listing.priceSats, fee: shownFee });
+          : await checkedOrdinalPurchaseContext(apiContext, { outpoint, priceSats: listing.priceSats });
       const ctx = purchaseContext(checked, outpoint);
       const res =
         r.ref.kind === 'bsv21'
@@ -418,10 +413,9 @@ const MarketPage = () => {
               tokenId: r.ref.id,
               outpoint,
               amount: listing.amount ?? '0',
-              ...fee,
               ...MODULE_FINISHES,
             })
-          : await buyOrdinal.execute(ctx, { outpoint, ...fee, ...MODULE_FINISHES });
+          : await buyOrdinal.execute(ctx, { outpoint, ...MODULE_FINISHES });
       if (!res.txid || res.error) {
         addSnackbar(purchaseError(res.error), 'error');
         return;
@@ -1136,11 +1130,6 @@ const MarketPage = () => {
     </section>
   );
 
-  const fee = pending
-    ? ticketPage
-      ? ticketResaleFeeSats(pending.listing.priceSats)
-      : marketFeeSats(pending.listing.priceSats)
-    : 0;
   const confirm = pending && (
     <div className="fixed inset-0 z-[200] flex items-end bg-black/60" onClick={() => !busy && setPending(null)}>
       <div
@@ -1159,16 +1148,12 @@ const MarketPage = () => {
             <span className="text-white">{formatSats(pending.listing.priceSats)}</span>
           </div>
           <div className="flex justify-between text-[#98A2B3]">
-            <span>{ticketPage ? 'Resale fee' : `Marketplace fee (${MARKET_FEE_RATE * 100}%)`}</span>
-            <span className="text-white">{fee ? formatSats(fee) : ticketPage ? 'None' : 'None (not configured)'}</span>
-          </div>
-          <div className="flex justify-between text-[#98A2B3]">
             <span>Network fee</span>
             <span className="text-white">a few sats, from your balance</span>
           </div>
           <div className="flex justify-between border-t border-[#2b2f36] pt-1.5 font-semibold">
             <span className="text-white">Total</span>
-            <span style={{ color: '#A1FF8B' }}>{formatSats(pending.listing.priceSats + fee)} + network fee</span>
+            <span style={{ color: '#A1FF8B' }}>{formatSats(pending.listing.priceSats)} + network fee</span>
           </div>
         </div>
         <button
@@ -1177,7 +1162,7 @@ const MarketPage = () => {
           className="rounded-xl py-3 text-sm font-bold"
           style={{ background: '#A1FF8B', color: '#010101' }}
         >
-          Buy for {formatSats(pending.listing.priceSats + fee)}
+          Buy for {formatSats(pending.listing.priceSats)}
         </button>
         <button disabled={!!busy} onClick={() => setPending(null)} className="py-2 text-xs text-[#98A2B3]">
           Cancel

@@ -39,11 +39,12 @@ const RATE = 50;
 describe('planLike', () => {
   it('buys the cheapest buyable listing within 1¢', () => {
     const p = planLike(ID, [L(15_000), L(5_000), L(1_000, false), L(30_000)], RATE);
-    expect(p).toMatchObject({ kind: 'buy', priceSats: 5_000, feeSats: 0, totalSats: 5_000 });
+    expect(p).toMatchObject({ kind: 'buy', priceSats: 5_000, totalSats: 5_000 });
   });
-  it('adds the marketplace fee to the total', () => {
-    const p = planLike(ID, [L(10_000)], RATE, (s) => Math.ceil(s * 0.01));
-    expect(p).toMatchObject({ kind: 'buy', feeSats: 100, totalSats: 10_100 });
+  it('the total is exactly the listing price: no bCorp fee on a Like', () => {
+    const p = planLike(ID, [L(10_000)], RATE);
+    expect(p).toMatchObject({ kind: 'buy', priceSats: 10_000, totalSats: 10_000 });
+    expect(p).not.toHaveProperty('feeSats');
   });
   it('pays nothing when no listing fits 1¢', () => {
     expect(planLike(ID, [L(25_000)], RATE).kind).toBe('no-listing');

@@ -3,7 +3,6 @@ import type { OneSatContext } from '@1sat/actions';
 import { isNative } from '../../native';
 import { BchatClient, defaultHttp, loadSession } from '../../chat/api';
 import { chatClient, deployBsv21, openRoom } from '../../tickets/mintTicket';
-import { mintFeeAddress, withFeeOutput } from '../../mint/mint';
 import { fundIndexing, getFundRecord } from '../../tokens/indexFund';
 import { cleanToken, tokenFoundingMessage, type TokenForm } from '../../tokens/token';
 import {
@@ -23,7 +22,7 @@ import { lockVesting, saveVestPlan } from './vestingNet';
 
 /**
  * Launch network steps, run only after Allow on the one approval sheet. The icon is inscribed by the
- * caller. Deploy (fixed supply to self, flat launch fee output, MAP coin card) → indexing deposit to
+ * caller. Deploy (fixed supply to self, MAP coin card; no launch fee) → indexing deposit to
  * the token's fee address (its own tx: the address is derived from the deploy txid, so it can't ride in
  * the deploy) → holders' room (same as Wallet › Mint a token) → registry. Only the deploy must succeed;
  * a failed deposit is reported back with a retry ("Pay indexing deposit"), the rest is best effort.
@@ -38,7 +37,6 @@ export async function deployLaunch(
   opts: LaunchOptions,
   extra: {
     icon: string | null;
-    launchFeeSats: number;
     depositSats: number;
     vest?: VestPlan;
     /** Committed on the deploy tx; fixed from then on. */
@@ -56,7 +54,7 @@ export async function deployLaunch(
   const f = withOptions(form, opts);
   const c = cleanToken(f);
   const o = cleanOptions(opts);
-  const tokenId = await tickets.deployBsv21(withFeeOutput(ctx, extra.launchFeeSats, mintFeeAddress()), {
+  const tokenId = await tickets.deployBsv21(ctx, {
     symbol: c.ticker,
     amount: c.amount,
     decimals: c.decimals,

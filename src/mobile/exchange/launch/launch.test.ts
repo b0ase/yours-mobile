@@ -1,18 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import {
-  LAUNCH_DEFAULT_SUPPLY,
-  LAUNCH_FEE_SATS,
-  approvalLines,
-  emptyLaunchForm,
-  launchCost,
-  launchFeeFor,
-  validateLaunch,
-} from './launch';
+import { LAUNCH_DEFAULT_SUPPLY, approvalLines, emptyLaunchForm, launchCost, validateLaunch } from './launch';
 import { exchangeView, LAUNCH_ROUTE } from '../exchangeData';
 import { defaultVestPlan } from './vesting';
 import { BINDING_FEE_LABEL } from '../../issuer/bindingFee';
 
-const ADDR = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
 const ok = { check: () => ({ blocked: false }) } as never;
 
 describe('launch', () => {
@@ -22,32 +13,31 @@ describe('launch', () => {
     expect(emptyLaunchForm().decimals).toBe('0');
   });
 
-  it('charges the flat fee only when a fee address is built in', () => {
-    expect(launchFeeFor(ADDR)).toBe(LAUNCH_FEE_SATS);
-    expect(launchFeeFor('')).toBe(0);
-    expect(launchFeeFor('not-an-address')).toBe(0);
+  it('charges no launch fee: the cost has no fee to us, only network and the indexing deposit', () => {
+    const c = launchCost(0, 100);
+    expect(c).not.toHaveProperty('launchFeeSats');
+    expect(c.totalSats).toBe(c.networkSats + c.depositSats + (c.bindingSats ?? 0));
   });
 
-  it('flat fee does not scale with icon size', () => {
-    const a = launchCost(0, 100, ADDR);
-    const b = launchCost(400_000, 100, ADDR);
-    expect(a.launchFeeSats).toBe(b.launchFeeSats);
+  it('a bigger icon only costs more network fee', () => {
+    const a = launchCost(0, 100);
+    const b = launchCost(400_000, 100);
     expect(b.networkSats).toBeGreaterThan(a.networkSats);
     // The issuer proof (ON by default) is one more small tx and fee.
     const proofTx = (x: { bindingSats?: number }) => (x.bindingSats ? 1 : 0);
     expect(a.txCount).toBe(2 + proofTx(a));
     expect(b.txCount).toBe(3 + proofTx(b));
-    expect(b.totalSats).toBe(b.networkSats + b.launchFeeSats + b.depositSats + (b.bindingSats ?? 0));
+    expect(b.totalSats).toBe(b.networkSats + b.depositSats + (b.bindingSats ?? 0));
   });
 
   it('counts vesting and the deposit together: one sheet, a true total', () => {
     const vest = { ...defaultVestPlan(), keepBps: 1_000 };
-    const plain = launchCost(0, 100, ADDR);
-    const both = launchCost(0, 100, ADDR, { vest });
+    const plain = launchCost(0, 100);
+    const both = launchCost(0, 100, { vest });
     expect(both.txCount).toBe(plain.txCount + 1);
     expect(both.depositSats).toBe(plain.depositSats);
     expect(both.networkSats).toBeGreaterThan(plain.networkSats);
-    expect(both.totalSats).toBe(both.networkSats + both.launchFeeSats + both.depositSats + (both.bindingSats ?? 0));
+    expect(both.totalSats).toBe(both.networkSats + both.depositSats + (both.bindingSats ?? 0));
     const f = { ...emptyLaunchForm(), name: 'Frog', ticker: 'FROG' };
     const labels = approvalLines(f, both, (n) => `${n}`, false, undefined, vest).map((l) => l.label);
     expect(labels).toContain('Keep for yourself, locked');
@@ -62,7 +52,7 @@ describe('launch', () => {
 
   it('lists every step on one sheet', () => {
     const f = { ...emptyLaunchForm(), name: 'Frog', ticker: '$FROG' };
-    const cost = launchCost(10, 100, ADDR);
+    const cost = launchCost(10, 100);
     const all = approvalLines(f, cost, (n) => `${n} sats`, true);
     // The issuer proof line (ON by default) is there exactly when its fee is.
     expect(all.some((l) => l.label === BINDING_FEE_LABEL)).toBe(!!cost.bindingSats);
@@ -76,12 +66,11 @@ describe('launch', () => {
       'List on the Launchpad',
       'Indexing deposit (paid to the token indexer, GorillaPool)',
       'Network fee',
-      'Our launch fee',
     ]);
     expect(lines[6].value).toBe('10010000 sats');
     expect(lines[0].value).toBe('$FROG');
     expect(lines[1].value).toBe('1,000,000,000');
-    expect(approvalLines(f, launchCost(0, 100, ''), String, false).at(-1)?.value).toBe('None');
+    expect(all.some((l) => /launch fee/i.test(l.label))).toBe(false);
   });
 
   it('routes /launchpad/new to the launch screen', () => {
@@ -170,25 +159,23 @@ describe('advanced options', () => {
   });
 
   it('every launch pays the indexing deposit (never "free")', () => {
-    const c = launchCost(0, 100, '');
-    expect(c.launchFeeSats).toBe(0);
+    const c = launchCost(0, 100);
     expect(c.depositSats).toBe(10_010_000);
     expect(c.totalSats).toBe(c.networkSats + c.depositSats + (c.bindingSats ?? 0));
     expect(c.totalSats).toBeGreaterThan(10_000_000);
-    expect(launchCost(0, 100, '', { depositSats: 250_000 }).depositSats).toBe(250_000);
+    expect(launchCost(0, 100, { depositSats: 250_000 }).depositSats).toBe(250_000);
   });
 
   it('cost copy names the deposit and the total, no "free" / "Launch fee: none"', () => {
     const fmt = (n: number) => `$${((n / 1e8) * 18).toFixed(2)}`;
-    const c = launchCost(0, 100, '');
+    const c = launchCost(0, 100);
     const s = costSummary(c, fmt);
     expect(s).toContain('Indexing deposit $1.80 (to GorillaPool)');
-    expect(s).toContain('our launch fee: none');
+    expect(s).not.toMatch(/launch fee/i);
     expect(`${s} ${DEPOSIT_NOTE}`).not.toMatch(/\bfree\b|no fee/i);
     expect(s).not.toContain('Launch fee: none');
     expect(depositValue(10_010_000, fmt)).toBe('$1.80 · 10,010,000 sats');
     expect(depositValue(10_010_000, (n) => `${n.toLocaleString('en-US')} sats`)).toBe('10,010,000 sats');
-    expect(costSummary(launchCost(0, 100, ADDR), fmt)).toContain('our launch fee $0.02');
   });
 });
 

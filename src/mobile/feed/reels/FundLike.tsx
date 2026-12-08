@@ -19,7 +19,6 @@ import { PayHero } from '../../../components/approval/ApprovalHeroes';
 import { asMenuItem } from '../../tabs/tabs';
 import { assertOrdLockV2 } from '../../market/ordlockVersion';
 import { clearMarketCache, roomMarket } from '../../market/indexer';
-import { marketFeeOptions, marketFeeSats } from '../../market/fee';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../../market/walletOutpoint';
 import { checkedPurchaseContext } from '../../p2p/checkedPurchase';
 import { showOnWallet } from '../../tokens/indexFund';
@@ -99,7 +98,6 @@ export const FundLike = ({ tokenId, ticker, rate }: { tokenId: string; ticker: s
         tokenId,
         outpoint,
         amount: p.listing.amount ?? '0',
-        ...marketFeeOptions(),
         ...MODULE_FINISHES,
       });
       if (!res.txid || res.error) return addSnackbar(purchaseError(res.error), 'error');
@@ -131,7 +129,7 @@ export const FundLike = ({ tokenId, ticker, rate }: { tokenId: string; ticker: s
     let plan: LikePlan;
     try {
       const m = await roomMarket({ kind: 'bsv21', id: tokenId, key: `bsv21:${tokenId}` }, 40);
-      plan = planLike(tokenId, m.listings, rate, (s) => marketFeeSats(s));
+      plan = planLike(tokenId, m.listings, rate);
     } catch {
       setBusy(false);
       return addSnackbar('Could not reach the market. Try again.', 'error');

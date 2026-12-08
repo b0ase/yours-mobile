@@ -34,7 +34,6 @@ import {
   type Listing,
 } from '../market/indexer';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../market/walletOutpoint';
-import { marketFeeOptions } from '../market/fee';
 import { checkedPurchaseContext as realCheckedPurchaseContext } from '../p2p/checkedPurchase';
 import { isPaused } from '../config/killSwitch';
 import { marketAllowed } from '../region/region';
@@ -346,7 +345,6 @@ export const runAgentAction = async (
         tokenId: a.token,
         outpoint,
         amount: pick.amount ?? '0',
-        ...marketFeeOptions(),
         ...MODULE_FINISHES,
       },
     ),

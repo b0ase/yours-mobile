@@ -327,7 +327,7 @@ describe('UK region gate: wiring', () => {
     expect(src('../feed/FeedPage.tsx')).toMatch(/<RegionGate kind="market">\s*<Suspense fallback=\{null\}>\s*<BexReel/);
   });
   test('Swap, Buy BSV and price charts gate themselves, whoever mounts them', () => {
-    expect(src('../swap/SwapFlow.tsx')).toMatch(/const view = gateView\('swap', useRegionStatus\(\)\)/);
+    expect(src('../swap/SwapLinkCard.tsx')).toMatch(/const view = gateView\('swap', useRegionStatus\(\)\)/);
     const buy = src('../wallet/BuyBsv.tsx');
     // The Get BSV sheet (?get=bsv): on-ramps only when allowed, otherwise the not-available line.
     expect(buy).toMatch(/const BuyBsvSheetImpl[\s\S]*?<NotInRegion[\s\S]*?\(buyOk \? PROVIDERS : \[\]\)\.map/);

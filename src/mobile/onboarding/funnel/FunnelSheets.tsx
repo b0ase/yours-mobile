@@ -2,7 +2,7 @@ import { useSwapAllowed } from '../../region/useRegion';
 import { NotInRegion } from '../../region/RegionGate';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDownToLine, Copy, Repeat, X } from 'lucide-react';
+import { ArrowDownToLine, Copy, X } from 'lucide-react';
 import { QrCode } from '../../../components/QrCode';
 import { cachedExchangeRate, fetchExchangeRate, getWalletBalance } from '../../../utils/wallet';
 import { sendMessageAsync } from '../../../utils/chromeHelpers';
@@ -12,14 +12,15 @@ import { logStep, satsToUsd, usdLabel, type FunnelProduct } from './funnel';
 
 /**
  * The funnel's two sheets (funnel.ts): "Get bWalletX" after the free taste, and "Add a little BSV" before the first
- * paid thing. Gold on black. Only what works today: swap other crypto into BSV, or receive to the wallet's address.
+ * paid thing. Gold on black. Only what works today: a link to swap other coins into BSV on ChangeNOW's own site
+ * (swap/SwapLinkCard.tsx; bWalletX doesn't run or earn from it), or receive to the wallet's address.
  * No card on-ramp until one is live (Ramp is pending), so no card row and no "coming soon".
  */
 const GOLD = 'var(--bw-accent-hi)';
 const PANEL = '#0b0b0d';
 const LINE = '#3a2f12';
 const MUTED = '#c9b98a';
-const SwapFlow = SWAP_ENABLED ? lazy(() => import('../../swap/SwapFlow')) : null;
+const SwapLinkCard = SWAP_ENABLED ? lazy(() => import('../../swap/SwapLinkCard')) : null;
 
 const Sheet = ({ onClose, children }: { onClose: () => void; children: React.ReactNode }) =>
   createPortal(
@@ -133,7 +134,7 @@ export const AddFundsSheet = ({
   const funded = useRef(onFunded);
   funded.current = onFunded;
   const [rate, setRate] = useState(cachedExchangeRate);
-  const [mode, setMode] = useState<'pick' | 'receive' | 'swap'>('pick');
+  const [mode, setMode] = useState<'pick' | 'receive'>('pick');
   const [address, setAddress] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   useEffect(() => logStep(product.id, 'funds'), [product.id]);
@@ -161,12 +162,6 @@ export const AddFundsSheet = ({
   }, [mode, address]);
 
   const cost = usdLabel(satsToUsd(neededSats, rate)) || `${neededSats.toLocaleString()} sats`;
-  if (mode === 'swap' && SwapFlow && swapOk)
-    return (
-      <Suspense fallback={null}>
-        <SwapFlow getAddress={receiveAddress} onClose={() => setMode('pick')} />
-      </Suspense>
-    );
   return (
     <Sheet onClose={onClose}>
       <div className="text-[11px] font-bold uppercase tracking-[.18em]" style={{ color: GOLD }}>
@@ -179,13 +174,10 @@ export const AddFundsSheet = ({
       {mode === 'pick' ? (
         <div className="flex flex-col gap-2">
           <NotInRegion />
-          {SwapFlow && swapOk && (
-            <Row
-              icon={<Repeat size={18} />}
-              title="Swap other crypto into BSV"
-              sub="BTC, ETH, USDT and more, inside the wallet"
-              onClick={() => setMode('swap')}
-            />
+          {SwapLinkCard && swapOk && (
+            <Suspense fallback={null}>
+              <SwapLinkCard getAddress={receiveAddress} />
+            </Suspense>
           )}
           <Row
             icon={<ArrowDownToLine size={18} />}
