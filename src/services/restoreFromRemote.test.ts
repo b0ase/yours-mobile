@@ -7,7 +7,13 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { actionsOnDevice, shortfall, switchToLocalVerified, type StoreSummary } from './restoreFromRemote';
+import {
+  actionsOnDevice,
+  activateFailure,
+  shortfall,
+  switchToLocalVerified,
+  type StoreSummary,
+} from './restoreFromRemote';
 
 /** The backup as the owner's phone saw it, in shape: more listed payments than the device lists. */
 const remote: StoreSummary = { outputs: 3, spendableSats: 300, actions: 10, coins: ['a.0', 'b.0', 'c.0'] };
@@ -114,5 +120,39 @@ describe('2 Dec 2026: the move to this device counts what the device holds, and 
   test('wired: the background passes the device count to the move', () => {
     const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
     expect(bg).toMatch(/deviceActions: actionsOnDevice\(ctx\.storage as never\)/);
+  });
+});
+
+describe('F-502: a backup that answers but refuses is not "unreachable"', () => {
+  const refuse = (e: unknown) =>
+    switchToLocalVerified({
+      remoteUrl: 'r',
+      activeRemoteUrl: () => undefined,
+      setActiveStorage: async () => {
+        throw e;
+      },
+      summarize: async () => remote,
+      pullRemote: async () => undefined,
+      deviceHolds: async () => new Set(),
+      admit: async () => ({ pendingActions: 0 }),
+    });
+
+  test('duplicate rows on the backup: the reason says it refused, and nothing on the device changed', async () => {
+    const r = await refuse(new Error('WERR_BAD_REQUEST: Result must be unique.'));
+    expect(r.ok).toBe(false);
+    expect(r.ok ? '' : r.reason).toBe(
+      "the backup refused this device's records (it holds duplicate records for this account): Error: WERR_BAD_REQUEST: Result must be unique.",
+    );
+    expect(r.ok ? true : r.activeIsRemote).toBe(false);
+  });
+
+  test('a network failure still reads unreachable', async () => {
+    const r = await refuse(new TypeError('Failed to fetch'));
+    expect(r.ok ? '' : r.reason).toBe('backup unreachable: TypeError: Failed to fetch');
+  });
+
+  test('both toolbox wordings count as a duplicate', () => {
+    expect(activateFailure('WERR_BAD_REQUEST: Result must exist and be unique.')).toStartWith('the backup refused');
+    expect(activateFailure('WERR_BAD_REQUEST: Result must be unique.')).toStartWith('the backup refused');
   });
 });
