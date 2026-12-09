@@ -238,7 +238,7 @@ export const BundleSheet = (props: {
               ? `Allow & pay ${payLabel}`
               : 'Allow posting'
             : kind === 'signonce'
-              ? request.items[0]?.usageType === 'hmac'
+              ? request.items[0]?.usageType === 'hmac' || request.items[0]?.oneUseCall === 'decrypt'
                 ? 'Allow once'
                 : 'Sign once'
               : kind === 'private'
@@ -682,10 +682,22 @@ export const BundleSheet = (props: {
     const onceProto = String(request.items[0]?.protocolID?.[1] ?? '');
     // A level-1 HMAC for a named service (services/sharedKeySigning.ts isOneUseHmac): a code, not a signature.
     const onceCode = request.items[0]?.usageType === 'hmac';
+    // A level-0 decrypt or code check (sharedKeySigning.ts isLevel0KeyUse, b-Aware 870): it reveals, it isn't a token.
+    const onceCall = request.items[0]?.oneUseCall;
+    const onceReveal = onceCall === 'decrypt' || onceCall === 'verifyHmac';
     const soft = (t: string) => <span style={{ color: CARD.redSoft }}>{t}</span>;
     hero = null;
-    siteSub = 'One signature, check it';
-    title = onceCode ? <>One code as you for {soft(name)}</> : <>Sign once as you for {soft(name)}</>;
+    siteSub = onceReveal ? 'Your private data, check it' : 'One signature, check it';
+    title =
+      onceCall === 'decrypt' ? (
+        <>Decrypt once for {soft(name)}</>
+      ) : onceCall === 'verifyHmac' ? (
+        <>Check one code for {soft(name)}</>
+      ) : onceCode ? (
+        <>One code as you for {soft(name)}</>
+      ) : (
+        <>Sign once as you for {soft(name)}</>
+      );
     body = (
       <div className="flex flex-col" style={{ gap: 8, marginTop: 4 }} data-testid="sign-once">
         {signingAs && <span style={{ fontSize: 15 }}>as {signingAs}</span>}
@@ -705,7 +717,15 @@ export const BundleSheet = (props: {
           style={{ padding: '12px 14px', borderRadius: 14, background: CARD.redChip, fontSize: 14 }}
         >
           <Cross />
-          Other sites could accept it as you. Only sign if you trust {name}.
+          {onceCall === 'decrypt' ? (
+            <>It can read private data saved with these keys. Only allow if you trust {name}.</>
+          ) : onceCall === 'verifyHmac' ? (
+            <>
+              It tells {name} whether a code was made with your keys. Only allow if you trust {name}.
+            </>
+          ) : (
+            <>Other sites could accept it as you. Only sign if you trust {name}.</>
+          )}
         </div>
       </div>
     );

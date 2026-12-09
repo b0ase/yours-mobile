@@ -27,6 +27,11 @@
  *    (reservedProtocols.ts), and so do the wallet's own level-0 protocols. A site's level-0 createHmac asks the same
  *    way, every time (isOneUseHmac, b-Aware 8 Dec 2026).
  *
+ * A site's level-0 decrypt and verifyHmac ask the same way, every time (isLevel0KeyUse, b-Aware 870, bayusetiono27,
+ * 9 Dec 2026): the manager passed them with no sheet, so any site could read what a level-0 app had encrypted for the
+ * user (a decrypt), or test guesses against a level-0 code (a verifyHmac). Level 1 and 2 keep the manager's own
+ * grants. A level-0 encrypt, verifySignature and getPublicKey stay as they were: none of them reveals a secret.
+ *
  * How: the request goes straight to the manager's prompt queue (enqueueAndFireEvent) under a key of its own
  * ("once:..."), so no stored or grouped (manifest) grant can answer it and two signatures never share one answer.
  * Answering a "once:" request never stores anything (guarded grantPermission below, whatever expiry a caller passes):
@@ -209,6 +214,17 @@ export const isOneUseHmac = (args: unknown): boolean => {
   return cp !== undefined && cp !== null && cp !== 'self';
 };
 
+/**
+ * A site's decrypt or verifyHmac at level 0 (b-Aware 870, 9 Dec 2026): asks every time, whatever the counterparty. The
+ * manager never asks for level 0, so without this a site decrypted data a level-0 app had saved for the user, or
+ * checked codes against the user's key, with no sheet. Module names ("p …") stay refused (reservedProtocols.ts).
+ */
+export const isLevel0KeyUse = (args: unknown): boolean => {
+  if (!args || typeof args !== 'object') return false;
+  const p = asProtocol((args as SignArgs).protocolID);
+  return !!p && p[0] === 0 && !p[1].trim().toLowerCase().startsWith('p ');
+};
+
 export const BEARER_SIGN_DENIED = 'Permission denied.';
 
 /** Wallet methods whose args carry a counterparty that selects a derived key. */
@@ -232,7 +248,7 @@ type Manager = Partial<Record<(typeof COUNTERPARTY_METHODS)[number], Fn>> & {
     oneUse?: boolean;
   }) => Promise<void>;
   enqueueAndFireEvent?: (request: Record<string, unknown>, key: string) => Promise<boolean>;
-  underlying?: { createSignature?: Fn; createHmac?: Fn };
+  underlying?: { createSignature?: Fn; createHmac?: Fn; decrypt?: Fn; verifyHmac?: Fn };
   isAdminProtocol?: (p: [number, string]) => boolean;
   prepareOriginator?: (originator: string) => { normalized: string };
   pendingSingle?: Map<string, unknown>;
@@ -289,12 +305,12 @@ export function guardSharedKeySigning<T extends object>(manager: T, deps: { admi
   };
 
   // 3. Tokens: their own request, every time (signatures, level-0 HMACs, and level-1 HMACs for someone other than
-  //    'self').
+  //    'self'). And level-0 decrypts and HMAC checks, which reveal what the key protects.
   let seq = 0;
   const askOnce = (
-    method: 'createSignature' | 'createHmac',
+    method: 'createSignature' | 'createHmac' | 'decrypt' | 'verifyHmac',
     needsOne: (args: unknown, site: string) => boolean,
-    usageType: 'signing' | 'hmac',
+    usageType: 'signing' | 'hmac' | 'encrypting',
   ) => {
     const original = m[method] as Fn;
     m[method] = async (args: unknown, originator?: string) => {
@@ -336,6 +352,9 @@ export function guardSharedKeySigning<T extends object>(manager: T, deps: { admi
           ...(typeof a.privilegedReason === 'string' ? { reason: a.privilegedReason } : {}),
           renewal: false,
           oneUse: true,
+          // Which call this one approval is for, so the sheet names it (a decrypt shares 'encrypting' with an encrypt,
+          // a verifyHmac shares 'hmac' with a createHmac). Display only.
+          oneUseCall: method,
         },
         key,
       );
@@ -346,6 +365,8 @@ export function guardSharedKeySigning<T extends object>(manager: T, deps: { admi
   };
   askOnce('createSignature', (args, site) => isBearerSignature(args, site), 'signing');
   askOnce('createHmac', (args) => isOneUseHmac(args), 'hmac');
+  askOnce('decrypt', (args) => isLevel0KeyUse(args), 'encrypting');
+  askOnce('verifyHmac', (args) => isLevel0KeyUse(args), 'hmac');
   return manager;
 }
 

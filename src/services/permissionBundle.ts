@@ -53,6 +53,8 @@ export interface BundleRequest {
   calls?: string[];
   /** Set by services/sharedKeySigning.ts on a one-signature request. Informational: its "once:" requestID decides. */
   oneUse?: boolean;
+  /** The wallet call a one-use request is for ('createSignature', 'createHmac', 'decrypt', 'verifyHmac'). Display only. */
+  oneUseCall?: string;
   basket?: string;
   certificate?: { verifier: string; certType: string; fields: string[] };
   spending?: { satoshis: number; lineItems?: { type: string; description: string; satoshis: number }[] };
@@ -752,10 +754,15 @@ const hostOf = (r: BundleRequest) => r.originator;
 const sharedLineText = (r: BundleRequest): string => {
   const name = protoName(r);
   const site = hostOf(r);
-  if (isOneUseRequest(r))
+  if (isOneUseRequest(r)) {
+    // A level-0 decrypt or code check (sharedKeySigning.ts isLevel0KeyUse, b-Aware 870): what it reveals, not a token.
+    if (r.oneUseCall === 'decrypt')
+      return `Decrypt once with your "${name}" keys for ${site}. It can read private data saved with these keys`;
+    if (r.oneUseCall === 'verifyHmac') return `Check one code against your "${name}" keys for ${site}`;
     return keyOperation(r) === 'hmac'
       ? `Make one code as you for ${site} ("${name}"). The service it is for could accept it as you`
       : `Sign once as you for ${site} ("${name}"). Other sites could accept this too`;
+  }
   const op = keyOperation(r);
   if (op === 'sign' || op === 'other')
     return forAnyone(r)

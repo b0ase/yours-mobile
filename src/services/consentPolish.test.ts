@@ -34,7 +34,7 @@ describe('the SIGN ONCE card', () => {
     // The main button is still allow ("Sign once"), not the careful card's Not now.
     expect(sheet).toContain('primary={careful ? deny : allow}');
     expect(sheet).toMatch(
-      /kind === 'signonce'\s*\?\s*request\.items\[0\]\?\.usageType === 'hmac'\s*\?\s*'Allow once'\s*:\s*'Sign once'/,
+      /kind === 'signonce'\s*\?\s*request\.items\[0\]\?\.usageType === 'hmac' \|\| request\.items\[0\]\?\.oneUseCall === 'decrypt'\s*\?\s*'Allow once'\s*:\s*'Sign once'/,
     );
   });
 });
