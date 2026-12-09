@@ -92,7 +92,9 @@ describe('store build gate', () => {
     expect(users.map((u) => u.split('/').pop())).toEqual(['BexReel.tsx']);
     const fl = readFileSync(join(import.meta.dir, 'FundLike.tsx'), 'utf8');
     expect(fl).toMatch(/if \(!marketTradingEnabled\(\)\) return null;/);
-    expect(fl).toMatch(/oneClick\.take\(plan\.totalSats\)/);
+    // The one-click limit is checked against the total including the token's overlay fee (b-Aware 878).
+    expect(fl).toMatch(/totalSats: plan\.totalSats \+ overlayFee/);
+    expect(fl).toMatch(/oneClick\.take\(withFee\.totalSats\)/);
     // Reads every source file in src: over bun's 5 s default on a slow or busy disk.
   }, 60_000);
 });

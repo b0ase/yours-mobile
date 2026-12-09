@@ -91,6 +91,7 @@ import { PullToRefresh } from '../ui/PullToRefresh';
 import { openDappBrowser } from '../dappBrowser';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from './walletOutpoint';
 import { checkedOrdinalPurchaseContext, checkedPurchaseContext } from '../p2p/checkedPurchase';
+import { useOverlayFee } from '../p2p/useOverlayFee';
 import { ContractsMarket } from '../contracts/ContractsMarket';
 import { GamesMarket } from '../games/GamesMarket';
 import { ErrorActions } from '../errors/ErrorActions';
@@ -227,6 +228,8 @@ const MarketPage = () => {
   // Strategies / Contracts / Bonds: panels that replace the token list (bWalletX only).
   const [panel, setPanel] = useState<'contracts' | 'bonds' | 'strategies' | 'shares' | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  // A token buy pays the token's indexing fee on top of the price: shown on the sheet, and never more (b-Aware 878).
+  const overlayFee = useOverlayFee(apiContext, pending?.room.ref.kind === 'bsv21' ? pending.room.ref.id : null);
   const [busy, setBusy] = useState('');
   const [mine, setMine] = useState<WalletOutput[] | null>(null);
   const [kind, setKindState] = useState<Kind>(readKind);
@@ -425,6 +428,7 @@ const MarketPage = () => {
               outpoint,
               amount: BigInt(listing.amount ?? '0'),
               priceSats: listing.priceSats,
+              maxOverlayFee: overlayFee ?? 0,
             })
           : await checkedOrdinalPurchaseContext(apiContext, { outpoint, priceSats: listing.priceSats });
       const ctx = purchaseContext(checked, outpoint);
@@ -1211,22 +1215,32 @@ const MarketPage = () => {
             <span>Price (to seller)</span>
             <span className="text-white">{formatSats(pending.listing.priceSats)}</span>
           </div>
+          {pending.room.ref.kind === 'bsv21' && (
+            <div className="flex justify-between text-[#98A2B3]">
+              <span>Overlay fee</span>
+              <span className="text-white">
+                {overlayFee === undefined ? '…' : overlayFee ? formatSats(overlayFee) : 'None'}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between text-[#98A2B3]">
             <span>Network fee</span>
             <span className="text-white">a few sats, from your balance</span>
           </div>
           <div className="flex justify-between border-t border-[#2b2f36] pt-1.5 font-semibold">
             <span className="text-white">Total</span>
-            <span style={{ color: '#A1FF8B' }}>{formatSats(pending.listing.priceSats)} + network fee</span>
+            <span style={{ color: '#A1FF8B' }}>
+              {formatSats(pending.listing.priceSats + (overlayFee ?? 0))} + network fee
+            </span>
           </div>
         </div>
         <button
-          disabled={!!busy}
+          disabled={!!busy || overlayFee === undefined}
           onClick={() => void buy(pending)}
           className="rounded-xl py-3 text-sm font-bold"
           style={{ background: '#A1FF8B', color: '#010101' }}
         >
-          Buy for {formatSats(pending.listing.priceSats)}
+          Buy for {formatSats(pending.listing.priceSats + (overlayFee ?? 0))}
         </button>
         <button disabled={!!busy} onClick={() => setPending(null)} className="py-2 text-xs text-[#98A2B3]">
           Cancel
