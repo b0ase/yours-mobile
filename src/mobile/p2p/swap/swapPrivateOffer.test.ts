@@ -39,8 +39,19 @@ beforeEach(() => {
   resetKillSwitchCache();
 });
 
-const { offerSwap, acceptSwap, withdrawSwap, withdrawProof, _resetSetAsides, setAsideTiming, WITHDRAW_OFFER_LABEL } =
-  await import('./swapActions');
+const {
+  offerSwap,
+  acceptSwap,
+  withdrawSwap,
+  withdrawFee,
+  withdrawProof,
+  _resetSetAsides,
+  setAsideTiming,
+  WITHDRAW_OFFER_LABEL,
+  WITHDRAW_FEE_ROSE,
+} = await import('./swapActions');
+const { deriveFeeAddress } = await import('../../tokens/indexFund');
+const { MAX_OVERLAY_FEE_PER_OUTPUT, OVERLAY_FEE_REFUSAL } = await import('../../wallet/send/tokenFee');
 const { WITHDRAW_SIGN_PROTOCOL, WITHDRAW_SIGN_KEY_ID, withdrawProofMessage } =
   await import('../../../services/swapAction');
 const { runSiteSwap } = await import('../../../services/swapSite');
@@ -426,6 +437,8 @@ type CreateArgs = {
 const withdrawCtx = (o: {
   state?: string;
   log: string[];
+  /** The indexer's fee fields for the token (none by default). */
+  fee?: { fee_address?: string; fee_per_output?: number };
   signAction?: (a: { reference: string; spends: Record<number, { unlockingScript: string }> }) => Promise<unknown>;
 }) => {
   const seen: { create?: CreateArgs; spends?: Record<number, { unlockingScript: string }>; submitted: number } = {
@@ -476,7 +489,7 @@ const withdrawCtx = (o: {
     },
     services: {
       bsv21: {
-        getTokenDetails: async () => ({ status: { is_active: true }, token: { sym: 'T', dec: 0 } }),
+        getTokenDetails: async () => ({ status: { is_active: true, ...o.fee }, token: { sym: 'T', dec: 0 } }),
         getOutputStatus: async (_id: string, ops: string[]) =>
           ops.map((outpoint) => ({ outpoint, state: o.state ?? 'valid' })),
       },
@@ -545,6 +558,51 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
     // Done: the reservation is gone and the tokens are told to the indexer.
     expect(res.m.size).toBe(0);
     expect(w.seen.submitted).toBe(1);
+  });
+
+  test('b-Aware 881: the indexer fee is shown before, paid at most as shown, and refused above the cap', async () => {
+    const fee = { fee_address: deriveFeeAddress(TOKEN)!, fee_per_output: 1000 };
+    // Control: the fee the confirm step reads is the one paid, to the token's own fee address.
+    {
+      const { r } = await heldReservation('deal-fee-ok');
+      const res = memReservations();
+      await res.store.put(r);
+      const w = withdrawCtx({ log: [], fee });
+      expect(await withdrawFee(w.ctx, res.store, r.ref)).toBe(1000);
+      expect(await withdrawFee(w.ctx, res.store, 'not-held')).toBeNull();
+      await withdrawSwap(w.ctx, res.store, r.ref, 1000);
+      const paid = w.seen.create!.outputs.filter((o) => o.outputDescription === 'Overlay processing fee');
+      expect(paid).toEqual([
+        expect.objectContaining({ satoshis: 1000, lockingScript: new P2PKH().lock(fee.fee_address).toHex() }),
+      ]);
+    }
+    // The fee went up after the person confirmed 500: refused before anything is built.
+    {
+      const { r } = await heldReservation('deal-fee-rose');
+      const res = memReservations();
+      await res.store.put(r);
+      const log: string[] = [];
+      await expect(withdrawSwap(withdrawCtx({ log, fee }).ctx, res.store, r.ref, 500)).rejects.toThrow(
+        WITHDRAW_FEE_ROSE,
+      );
+      expect(log).toEqual([]);
+      expect(res.m.size).toBe(1);
+    }
+    // Above the cap: refused whatever was confirmed (before, it was paid uncapped).
+    {
+      const { r } = await heldReservation('deal-fee-cap');
+      const res = memReservations();
+      await res.store.put(r);
+      const log: string[] = [];
+      const big = { ...fee, fee_per_output: MAX_OVERLAY_FEE_PER_OUTPUT + 1 };
+      await expect(withdrawSwap(withdrawCtx({ log, fee: big }).ctx, res.store, r.ref)).rejects.toThrow(
+        OVERLAY_FEE_REFUSAL,
+      );
+      await expect(withdrawFee(withdrawCtx({ log, fee: big }).ctx, res.store, r.ref)).rejects.toThrow(
+        OVERLAY_FEE_REFUSAL,
+      );
+      expect(log).toEqual([]);
+    }
   });
 
   test('the old seller half can no longer complete: its input is the outpoint the withdraw spent', async () => {

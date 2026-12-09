@@ -44,6 +44,7 @@ import { fetchExchangeRate } from '../../utils/exchangeRate';
 import { roomMarket, clearMarketCache, type Listing } from '../market/indexer';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../market/walletOutpoint';
 import { checkedPurchaseContext } from '../p2p/checkedPurchase';
+import { useOverlayFee } from '../p2p/useOverlayFee';
 import { assertOrdLockV2 } from '../market/ordlockVersion';
 import { purchaseError } from '../exchange/purchase';
 import { FullSheet } from './FullSheet';
@@ -78,6 +79,8 @@ export const BappTicketButton = ({
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  // A curve ticket is a token buy: the token's indexing fee is shown on the sheet, and never more is paid (b-Aware 878).
+  const overlayFee = useOverlayFee(apiContext, sheet?.kind === 'curve' ? bapp.tokenId : null);
   useBackClose(!!sheet, () => !busy && setSheet(null));
 
   useEffect(() => {
@@ -187,6 +190,7 @@ export const BappTicketButton = ({
         outpoint,
         amount: BigInt(l.amount ?? '0'),
         priceSats: l.priceSats,
+        maxOverlayFee: overlayFee ?? 0,
       });
       const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
         tokenId: bapp.tokenId,
@@ -260,7 +264,7 @@ export const BappTicketButton = ({
               label: busy || 'Allow',
               onClick: () => void (sheet.kind === 'door' ? payDoor(sheet) : buyCurve(sheet.listing)),
               busy: !!busy,
-              disabled: !!busy,
+              disabled: !!busy || (sheet.kind === 'curve' && overlayFee === undefined),
             }}
             secondary={{ label: 'Not now', onClick: () => setSheet(null), disabled: !!busy }}
             error={error || undefined}
@@ -278,6 +282,14 @@ export const BappTicketButton = ({
                     </div>
                     {/* The listing's own price: exactly what the wallet will sign (checkedPurchaseContext). */}
                     <div>Price: {sheet.listing.priceSats.toLocaleString('en-US')} sats</div>
+                    <div>
+                      Overlay fee:{' '}
+                      {overlayFee === undefined
+                        ? '…'
+                        : overlayFee
+                          ? `${overlayFee.toLocaleString('en-US')} sats`
+                          : 'none'}
+                    </div>
                     <div>Holding it is your membership</div>
                   </>
                 )}

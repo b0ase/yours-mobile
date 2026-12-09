@@ -15,12 +15,23 @@ import { APP_NAME, MARKET_ENABLED } from '../storeBuild';
 import { buyBsv21, type OneSatContext } from '@1sat/actions';
 import { sendBsv } from '../../utils/guardedSendBsv';
 import { assertOrdLockV2 } from '../market/ordlockVersion';
-import { appendAgentLog, checkAgentSpend, getAgentAccount } from './agentAccounts';
+import {
+  appendAgentLog,
+  bookAgentSpend,
+  checkAgentSpend,
+  getAgentAccount,
+  releaseAgentSpend,
+  settleAgentSpend,
+} from './agentAccounts';
 import { serialSpend } from './spendQueue';
 import {
   checkAgentAction,
   getLoadedStrategy,
   getPaperBook,
+  pinSendTo,
+  SEND_TO_KEY_CHANGED,
+  SEND_TO_NO_KEY,
+  sendToPin,
   tokenIdOf,
   type ActionRequest,
   type StrategyAction,
@@ -34,7 +45,11 @@ import {
   type Listing,
 } from '../market/indexer';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../market/walletOutpoint';
-import { checkedPurchaseContext as realCheckedPurchaseContext } from '../p2p/checkedPurchase';
+import {
+  checkedPurchaseContext as realCheckedPurchaseContext,
+  purchaseOverlayFee as realPurchaseOverlayFee,
+} from '../p2p/checkedPurchase';
+import { destinationFor, resolvePaymail, trustedKey } from '../names/names';
 import { isPaused } from '../config/killSwitch';
 import { marketAllowed } from '../region/region';
 import { DIRECTORY_ONLY_REFUSAL, isDirectoryOnly } from '../exchange/directoryOnly';
@@ -148,6 +163,10 @@ export type AgentTradeIo = {
   roomMeta: typeof indexerRoomMeta;
   assertOrdLockV2: typeof assertOrdLockV2;
   checkedPurchaseContext: typeof realCheckedPurchaseContext;
+  /** The indexer fee (sats) a buy of the token pays on top of the price; refused above the cap (b-Aware 878). */
+  purchaseOverlayFee: typeof realPurchaseOverlayFee;
+  /** The wallet key a paymail serves now, after the pay sheet's checks; undefined when it serves none (b-Aware 880). */
+  payeeKey: (paymail: string) => Promise<string | undefined>;
   buy: typeof buyBsv21.execute;
   send: typeof sendBsv.execute;
   /** The `spending` kill switch (config/killSwitch.ts). */
@@ -158,6 +177,13 @@ const realIo: AgentTradeIo = {
   roomMeta: indexerRoomMeta,
   assertOrdLockV2,
   checkedPurchaseContext: realCheckedPurchaseContext,
+  purchaseOverlayFee: realPurchaseOverlayFee,
+  payeeKey: async (paymail) => {
+    const r = await resolvePaymail((u, i) => fetch(u, i), paymail);
+    const d = destinationFor(r, 'bsv');
+    if (!d.ok) throw new Error(d.error);
+    return trustedKey(r);
+  },
   buy: (ctx, input) => buyBsv21.execute(ctx, input),
   send: (ctx, input) => sendBsv.execute(ctx, input),
   spendingPaused: () => isPaused('spending'),
@@ -195,6 +221,22 @@ export const gatedContext = <C extends { wallet: W }, W extends WalletLike>(
         return async (args: never, originator?: string) => {
           const why = await look();
           if (why) throw new SpendRefused(why);
+          return target.createAction(args, originator);
+        };
+      const v = Reflect.get(target, prop, receiver);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+  return Object.assign(Object.create(Object.getPrototypeOf(ctx)), ctx, { wallet });
+};
+
+/** A context whose wallet calls `entered` as its createAction starts: every check wrapped around it has passed. */
+const signMarked = <C extends { wallet: W }, W extends WalletLike>(ctx: C, entered: () => void): C => {
+  const wallet = new Proxy(ctx.wallet, {
+    get(target, prop, receiver) {
+      if (prop === 'createAction')
+        return (args: never, originator?: string) => {
+          entered();
           return target.createAction(args, originator);
         };
       const v = Reflect.get(target, prop, receiver);
@@ -253,18 +295,51 @@ export const runAgentAction = async (
     return why;
   };
   const refused = () => ({ ok: false, text: `Refused: ${refusal}` });
-  /** Run the signing call; a refusal from the gated createAction comes back as a refused result. */
-  const signing = async <R extends { txid?: string; error?: unknown }>(run: () => Promise<R>): Promise<R | null> => {
+  const rule = getLoadedStrategy(id)?.strategy.name;
+  // Set while a booked spend runs: the account's own wallet was asked to create (and sign) the transaction.
+  let reached = false;
+  const walletCtx = signMarked(ctx, () => {
+    reached = true;
+  });
+  /**
+   * b-Aware 876: the spend is booked against the caps BEFORE anything is signed, then settled. A txid settles it. A
+   * failure before the account's own wallet was asked to createAction (a refusal, or any check around it), or for want
+   * of funds, releases it: nothing can have gone out. Anything else (a throw, or an error once signing began) keeps it,
+   * marked unknown, so a crash or a throw after broadcast still counts against the caps. The looks after booking check
+   * with $0: the booking already counts. Returns the result, or null when refused.
+   */
+  const bookedSpend = async <R extends { txid?: string; error?: unknown }>(
+    kind: 'send' | 'buy',
+    usd: number,
+    pendingDetail: string,
+    /** The log line once it went out (a txid came back). */
+    doneDetail: (res: R) => string,
+    run: (gate: <C extends { wallet: WalletLike }>(c: C) => C) => Promise<R>,
+  ): Promise<R | null> => {
+    const booking = bookAgentSpend(id, { at: Date.now(), detail: pendingDetail, usd, rule });
+    reached = false;
+    const gate = <C extends { wallet: WalletLike }>(c: C): C => gatedContext(c, () => lastLook(kind, 0));
+    const unknown = (why: string) =>
+      settleAgentSpend(id, booking, {
+        action: kind,
+        detail: `${pendingDetail}: outcome unknown (${why}). Check History before trying again`,
+      });
+    let res: R;
     try {
-      const res = await run();
-      // A txid means the payment went out (a paymail send can come back { txid, error: 'delivery-failed…' }): it is
-      // always reported and logged so the caps count it, even if a look refused afterwards. No txid: nothing went out.
-      if (refusal && !res.txid) return null;
-      return res;
+      res = await run(gate);
     } catch (e) {
+      if (!reached) releaseAgentSpend(id, booking);
+      else unknown(e instanceof Error ? e.message : String(e));
       if (e instanceof SpendRefused || refusal) return null;
       throw e;
     }
+    if (res.txid) {
+      settleAgentSpend(id, booking, { action: kind, detail: doneDetail(res), txid: res.txid });
+      return res;
+    }
+    if (!reached || /insufficient/i.test(String(res.error ?? ''))) releaseAgentSpend(id, booking);
+    else unknown(String(res.error ?? 'no transaction id came back'));
+    return refusal ? null : res;
   };
 
   // stop.holdTokens in live mode: how many of the strategy's tokens this account holds now.
@@ -277,31 +352,48 @@ export const runAgentAction = async (
     if (!g.ok) return { ok: false, text: `Refused: ${g.reason}` };
     if (g.paper) return { ok: true, text: `Paper send of $${a.usd.toFixed(2)} to ${a.to}` };
     const sats = Math.round((a.usd / bsvUsd) * 1e8);
-    const to = a.to.includes('@') ? { paymail: a.to } : { address: a.to };
+    const paymail = a.to.includes('@') ? a.to : undefined;
+    // b-Aware 880: a paymail on the send list is paid at the wallet key it was first paid at. A host that now serves a
+    // different key is refused until the owner loads the strategy again; guardedSendBsv checks the address against it.
+    let identityKey: string | undefined;
+    if (paymail) {
+      let served: string | undefined;
+      try {
+        served = await io.payeeKey(paymail);
+      } catch (e) {
+        return { ok: false, text: `Refused: ${e instanceof Error ? e.message : String(e)}` };
+      }
+      const pinned = sendToPin(id, paymail);
+      const why = !served ? SEND_TO_NO_KEY(paymail) : pinned && served !== pinned ? SEND_TO_KEY_CHANGED(paymail) : null;
+      if (why) {
+        appendAgentLog(id, { at: Date.now(), action: 'refused', detail: `Refused send to ${paymail}: ${why}`, usd: 0 });
+        return { ok: false, text: `Refused: ${why}` };
+      }
+      identityKey = pinned ?? served;
+    }
+    const to = paymail ? { paymail, ...(identityKey ? { identityKey } : {}) } : { address: a.to };
     if (await lastLook('send', a.usd)) return refused();
     // A paymail's destination is fetched and checked inside send; the gated createAction looks again after that.
-    const res = await signing(() =>
-      io.send(
-        gatedContext(ctx, () => lastLook('send', a.usd)),
-        {
+    // Review 13 Nov 2026: a txid with an error (paymail delivery failed after broadcast) is still money sent. It stays
+    // booked so the caps see it, and answers ok so the caller doesn't retry and pay twice.
+    const noteOf = (r: { error?: unknown }) =>
+      r.error ? ` (broadcast, but ${String(r.error)}; the payment was sent, don't send it again)` : '';
+    const res = await bookedSpend(
+      'send',
+      a.usd,
+      `Sending $${a.usd.toFixed(2)} to ${a.to}`,
+      (r) => `Sent $${a.usd.toFixed(2)} to ${a.to}${noteOf(r)}`,
+      (gate) =>
+        io.send(gate(walletCtx), {
           requests: [{ ...to, satoshis: sats }],
           requireVerified: true,
-        } as Parameters<typeof sendBsv.execute>[1],
-      ),
+        } as Parameters<typeof sendBsv.execute>[1]),
     );
     if (!res) return refused();
     if (!res.txid) return { ok: false, text: `Send failed: ${String(res.error ?? 'unknown error')}` };
-    // Review 13 Nov 2026: a txid with an error (paymail delivery failed after broadcast) is still money sent. Log it
-    // so the caps see it, and answer ok so the caller doesn't retry and pay twice.
-    const note = res.error ? ` (broadcast, but ${String(res.error)}; the payment was sent, don't send it again)` : '';
-    appendAgentLog(id, {
-      at: Date.now(),
-      action: 'send',
-      detail: `Sent $${a.usd.toFixed(2)} to ${a.to}${note}`,
-      usd: a.usd,
-      txid: res.txid,
-      rule: getLoadedStrategy(id)?.strategy.name,
-    });
+    // First live payment to this paymail: its key is pinned for every later send (b-Aware 880).
+    if (paymail && identityKey && !sendToPin(id, paymail)) pinSendTo(id, paymail, identityKey);
+    const note = noteOf(res);
     return { ok: true, text: `Sent $${a.usd.toFixed(2)} to ${a.to}${note}`, txid: res.txid };
   }
 
@@ -310,12 +402,21 @@ export const runAgentAction = async (
   if (!ref) return { ok: false, text: `${a.token} isn’t a BSV-21 token id.` };
   const [market, meta] = await Promise.all([io.roomMarket(ref, 40), io.roomMeta('bsv21', a.token).catch(() => null)]);
   const ticker = meta?.title?.replace(/^\$/, '');
-  const pick = pickListing(market.listings, a.usd, bsvUsd);
+  // b-Aware 878: the indexer's fee leaves the wallet too, so it counts in the budget and the caps (refused above the cap).
+  let feeSats: number;
+  try {
+    feeSats = await io.purchaseOverlayFee(ctx, a.token);
+  } catch (e) {
+    return { ok: false, text: `Refused: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  const feeUsd = (feeSats / 1e8) * bsvUsd;
+  const pick = pickListing(market.listings, a.usd - feeUsd, bsvUsd);
   if (!pick) return { ok: false, text: `No listing of that token fits $${a.usd.toFixed(2)}.` };
-  const usd = (pick.priceSats / 1e8) * bsvUsd;
+  const priceTotalUsd = (pick.priceSats / 1e8) * bsvUsd;
+  const usd = priceTotalUsd + feeUsd;
   // The picked listing's own per-token price, never the market floor (b-Aware report, 24 Oct 2026).
   const priceUsd = listingPriceUsd(pick, bsvUsd);
-  const amount = priceUsd ? usd / priceUsd : undefined;
+  const amount = priceUsd ? priceTotalUsd / priceUsd : undefined;
   const g = checkAgentAction(id, { kind: 'buy', token: a.token, ticker, usd, priceUsd, amount }, { holding });
   if (!g.ok) return { ok: false, text: `Refused: ${g.reason}` };
   if (g.paper) return { ok: true, text: `Paper buy: ${pick.label} for $${usd.toFixed(2)}` };
@@ -325,43 +426,38 @@ export const runAgentAction = async (
   } catch (e) {
     return { ok: false, text: e instanceof Error ? e.message : 'Listing check failed' };
   }
-  // The cap above was checked against pick.priceSats, so that is the only price the wallet may sign.
+  // The caps above were checked against pick.priceSats plus feeSats, so those are the most the wallet may sign.
   let checked: OneSatContext;
   try {
-    checked = await io.checkedPurchaseContext(ctx, {
+    checked = await io.checkedPurchaseContext(walletCtx, {
       tokenId: a.token,
       outpoint,
       amount: BigInt(pick.amount ?? '0'),
       priceSats: pick.priceSats,
+      maxOverlayFee: feeSats,
     });
   } catch (e) {
     return { ok: false, text: e instanceof Error ? e.message : 'Listing check failed' };
   }
   if (await lastLook('buy', usd)) return refused();
-  const res = await signing(() =>
-    io.buy(
-      gatedContext(purchaseContext(checked, outpoint), () => lastLook('buy', usd)),
-      {
+  // As for send: a txid means it went out, so it stays booked against the caps even if an error came with it.
+  const noteOf = (r: { error?: unknown }) => (r.error ? ` (broadcast, but ${String(r.error)})` : '');
+  const res = await bookedSpend(
+    'buy',
+    usd,
+    `Buying ${pick.label}`,
+    (r) => `Bought ${pick.label}${noteOf(r)}`,
+    (gate) =>
+      io.buy(gate(purchaseContext(checked, outpoint)), {
         tokenId: a.token,
         outpoint,
         amount: pick.amount ?? '0',
         ...MODULE_FINISHES,
-      },
-    ),
+      }),
   );
   if (!res) return refused();
   if (!res.txid) return { ok: false, text: `Buy failed: ${String(res.error ?? 'unknown error')}` };
-  // As for send: a txid means it went out, so it is logged against the caps even if an error came with it.
-  const note = res.error ? ` (broadcast, but ${String(res.error)})` : '';
-  appendAgentLog(id, {
-    at: Date.now(),
-    action: 'buy',
-    detail: `Bought ${pick.label}${note}`,
-    usd,
-    txid: res.txid,
-    rule: getLoadedStrategy(id)?.strategy.name,
-  });
-  return { ok: true, text: `Bought ${pick.label} for $${usd.toFixed(2)}${note}`, txid: res.txid };
+  return { ok: true, text: `Bought ${pick.label} for $${usd.toFixed(2)}${noteOf(res)}`, txid: res.txid };
 };
 
 /**

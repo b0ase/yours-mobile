@@ -17,6 +17,7 @@ import { assertOrdLockV2 } from '../market/ordlockVersion';
 import { clearMarketCache, roomMarket, type Listing } from '../market/indexer';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../market/walletOutpoint';
 import { checkedPurchaseContext } from '../p2p/checkedPurchase';
+import { useOverlayFee } from '../p2p/useOverlayFee';
 import { showOnWallet } from '../tokens/indexFund';
 import { marketTradingEnabled, tokenRoomsEnabled } from '../storeBuild';
 import { useBackClose } from '../backStack';
@@ -74,6 +75,8 @@ export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }
   const { addSnackbar } = useSnackbar();
   const openRoom = useOpenRoom();
   const [state, setState] = useState<'idle' | 'loading' | 'none' | 'sheet' | 'buying'>('idle');
+  // The token's indexing fee: shown on the sheet, and the buy may not pay more (b-Aware 878).
+  const overlayFee = useOverlayFee(apiContext, state === 'sheet' || state === 'buying' ? token.tokenId : null);
   const [best, setBest] = useState<Listing | null>(null);
   /** cents: the headline price (null = no BSV rate: the sheet shows the listing's sats only). */
   const [curve, setCurve] = useState<{ cents: number | null; supporter: number | null } | null>(null);
@@ -129,6 +132,7 @@ export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }
         outpoint,
         amount: BigInt(l.amount ?? '0'),
         priceSats: l.priceSats,
+        maxOverlayFee: overlayFee ?? 0,
       });
       const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
         tokenId: token.tokenId,
@@ -218,22 +222,30 @@ export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }
                 <span>Price per token</span>
                 <span className="text-white">{unitPriceLabel(perToken(best))}</span>
               </div>
+              <div className="flex justify-between" style={{ color: MUTED }}>
+                <span>Overlay fee</span>
+                <span className="text-white">
+                  {overlayFee === undefined ? '…' : overlayFee ? bsvLabel(overlayFee) : 'None'}
+                </span>
+              </div>
               <div className="flex justify-between border-t border-[#2b2f36] pt-1.5 font-semibold">
                 <span className="text-white">Total</span>
                 <span style={{ color: GREEN }}>
-                  {bsvLabel(best.priceSats)}
-                  {fiatLabel(best.priceSats, rate) && ` · ${fiatLabel(best.priceSats, rate)}`} + network fee
+                  {bsvLabel(best.priceSats + (overlayFee ?? 0))}
+                  {fiatLabel(best.priceSats + (overlayFee ?? 0), rate) &&
+                    ` · ${fiatLabel(best.priceSats + (overlayFee ?? 0), rate)}`}{' '}
+                  + network fee
                 </span>
               </div>
             </div>
             <button
               type="button"
-              disabled={state === 'buying'}
+              disabled={state === 'buying' || overlayFee === undefined}
               onClick={() => void buy(best)}
               className="rounded-xl py-3 text-sm font-extrabold border-0 cursor-pointer disabled:opacity-50"
               style={{ background: GREEN, color: '#010101' }}
             >
-              {state === 'buying' ? 'Joining…' : `Buy & chat · ${bsvLabel(best.priceSats)}`}
+              {state === 'buying' ? 'Joining…' : `Buy & chat · ${bsvLabel(best.priceSats + (overlayFee ?? 0))}`}
             </button>
             <button
               type="button"

@@ -52,6 +52,8 @@ export type AgentLogEntry = {
    * Zero-dollar entries only; a spend never merges.
    */
   merge?: string;
+  /** A spend booked before signing (bookAgentSpend): settled with its txid, or released when nothing was signed. */
+  booking?: string;
 };
 
 const KEY = 'bwallet.agentAccounts';
@@ -271,6 +273,58 @@ export const appendAgentLog = (id: string, entry: AgentLogEntry) => {
     return;
   }
   write(LOG(id), trimLog([e, ...log]));
+};
+
+/**
+ * Book a spend BEFORE it is signed (b-Aware 876): logged as 'pending' with its dollars, so the day ledger, the strategy
+ * ledger and the hourly count see it at once. A crash or a throw after broadcast then still counts against the caps.
+ * Settle it with settleAgentSpend (it went out) or releaseAgentSpend (nothing was signed). Returns the booking key.
+ */
+export const bookAgentSpend = (id: string, entry: Omit<AgentLogEntry, 'action' | 'booking' | 'merge'>): string => {
+  const booking = `${entry.at}-${Math.random().toString(36).slice(2, 10)}`;
+  appendAgentLog(id, { ...entry, action: 'pending', booking });
+  return booking;
+};
+
+/** Turn a booked spend into its final line (action, detail, txid). Its dollars were booked already and don't change. */
+export const settleAgentSpend = (
+  id: string,
+  booking: string,
+  patch: Pick<AgentLogEntry, 'action' | 'detail' | 'txid'>,
+) => {
+  const log = getAgentLog(id);
+  const i = log.findIndex((e) => e.booking === booking);
+  if (i < 0) return;
+  write(
+    LOG(id),
+    log.map((e, n) => (n === i ? { ...e, ...patch } : e)),
+  );
+};
+
+/** Undo a booked spend that never reached signing: its line goes and its dollars come off both ledgers. */
+export const releaseAgentSpend = (id: string, booking: string) => {
+  const log = getAgentLog(id);
+  const e = log.find((x) => x.booking === booking);
+  if (!e) return;
+  write(
+    LOG(id),
+    log.filter((x) => x !== e),
+  );
+  if (!(e.usd > 0)) return;
+  const day = dayStart(e.at);
+  const l = read<SpendDay | null>(SPEND(id), null);
+  if (l && l.day === day) write(SPEND(id), { day, usd: Math.max(0, l.usd - e.usd) });
+  const sl = getStrategyLedger(id);
+  if (sl && e.at >= sl.since) {
+    const k = String(day);
+    const days = { ...sl.days };
+    if (k in days) days[k] = Math.max(0, days[k] - e.usd);
+    write(STRAT_SPEND(id), {
+      since: sl.since,
+      totalUsd: Math.max(0, sl.totalUsd - e.usd),
+      days,
+    } satisfies StrategySpendLedger);
+  }
 };
 
 /** Dollars agents have spent from this account today (UTC). */

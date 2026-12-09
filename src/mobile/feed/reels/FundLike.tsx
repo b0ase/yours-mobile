@@ -21,6 +21,7 @@ import { assertOrdLockV2 } from '../../market/ordlockVersion';
 import { clearMarketCache, roomMarket } from '../../market/indexer';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../../market/walletOutpoint';
 import { checkedPurchaseContext } from '../../p2p/checkedPurchase';
+import { overlayFeePerOutput } from '../../sell/sellActions';
 import { showOnWallet } from '../../tokens/indexFund';
 import { marketTradingEnabled, tokenRoomsEnabled } from '../../storeBuild';
 import { useBackClose } from '../../backStack';
@@ -59,7 +60,8 @@ const Sheet = (p: { children: ReactNode }) =>
     document.body,
   );
 
-type Buy = Extract<LikePlan, { kind: 'buy' }>;
+/** totalSats includes the token's indexing fee, which the wallet may pay and no more (b-Aware 878). */
+type Buy = Extract<LikePlan, { kind: 'buy' }> & { overlayFee: number };
 
 export const FundLike = ({ tokenId, ticker, rate }: { tokenId: string; ticker: string; rate: number }) => {
   const { apiContext, chromeStorageService } = useServiceContext();
@@ -93,6 +95,7 @@ export const FundLike = ({ tokenId, ticker, rate }: { tokenId: string; ticker: s
         outpoint,
         amount: BigInt(p.listing.amount ?? '0'),
         priceSats: p.priceSats,
+        maxOverlayFee: p.overlayFee,
       });
       const res = await buyBsv21.execute(purchaseContext(checked, outpoint), {
         tokenId,
@@ -127,9 +130,14 @@ export const FundLike = ({ tokenId, ticker, rate }: { tokenId: string; ticker: s
     if (liked) return setJoined(true);
     setBusy(true);
     let plan: LikePlan;
+    let overlayFee = 0;
     try {
-      const m = await roomMarket({ kind: 'bsv21', id: tokenId, key: `bsv21:${tokenId}` }, 40);
+      const [m, fee] = await Promise.all([
+        roomMarket({ kind: 'bsv21', id: tokenId, key: `bsv21:${tokenId}` }, 40),
+        overlayFeePerOutput(apiContext, tokenId),
+      ]);
       plan = planLike(tokenId, m.listings, rate);
+      overlayFee = fee ?? 0;
     } catch {
       setBusy(false);
       return addSnackbar('Could not reach the market. Try again.', 'error');
@@ -137,9 +145,10 @@ export const FundLike = ({ tokenId, ticker, rate }: { tokenId: string; ticker: s
     setBusy(false);
     if (plan.kind === 'no-rate') return addSnackbar('No BSV price right now; try again shortly.', 'info');
     if (plan.kind !== 'buy') return addSnackbar(LIKE_NO_LISTING, 'info');
+    const withFee: Buy = { ...plan, totalSats: plan.totalSats + overlayFee, overlayFee };
     // The wallet's own limits: one-click (per-action limit + per-minute guard) or the approval sheet.
-    if (oneClick.take(plan.totalSats).ok) return void buy(plan);
-    setPending(plan);
+    if (oneClick.take(withFee.totalSats).ok) return void buy(withFee);
+    setPending(withFee);
   };
 
   return (
@@ -174,6 +183,7 @@ export const FundLike = ({ tokenId, ticker, rate }: { tokenId: string; ticker: s
             <p className="mt-0 mb-3 text-sm opacity-90">{LIKE_COPY}</p>
             <div className="flex flex-wrap gap-2">
               <Chip>{pending.listing.label}</Chip>
+              {pending.overlayFee > 0 && <Chip>Includes a {fmtSats(pending.overlayFee)} overlay fee</Chip>}
               <Chip>Plus a small network fee</Chip>
             </div>
           </ApprovalCard>

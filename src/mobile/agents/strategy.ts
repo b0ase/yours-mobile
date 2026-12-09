@@ -301,6 +301,7 @@ export type PaperBook = { cashUsd: number; tokens: Record<string, number>; spent
 
 const KEY = (id: string) => `bwallet.strategy.${id}`;
 const PAPER = (id: string) => `bwallet.paper.${id}`;
+const SEND_PINS = (id: string) => `bwallet.strategySendPins.${id}`;
 export const PAPER_START_USD = 100;
 
 const read = <T>(k: string): T | null => {
@@ -360,6 +361,8 @@ export const loadStrategy = (
   // `since` doesn't match (strategyLedgerSpent → 0) and fall back to the truncatable log.
   const since = prev?.loadedAt ?? getStrategyLedger(id)?.since ?? now;
   write(KEY(id), { strategy: cleanDeep(strategy), mode, loadedAt: since, startValueUsd, source } satisfies Loaded);
+  // Loading a strategy is the owner's approval of its send list as it resolves now: earlier pins go (b-Aware 880).
+  write(SEND_PINS(id), null);
   if (!getStrategyLedger(id)) resetStrategyLedger(id, since);
   if (mode === 'paper') write(PAPER(id), null);
   appendAgentLog(id, {
@@ -390,9 +393,25 @@ export const unloadStrategy = (id: string, now = Date.now()) => {
   const l = getLoadedStrategy(id);
   if (!l) return;
   write(KEY(id), null);
+  write(SEND_PINS(id), null);
   clearStrategyLedger(id);
   appendAgentLog(id, { at: now, action: 'strategy', detail: `Unloaded ${l.strategy.name}`, usd: 0 });
 };
+
+/**
+ * The wallet key each `sendTo` paymail of the loaded strategy was first paid at (b-Aware 880). A paymail host can
+ * change the key its name serves; without a pin, later agent sends would follow it to the new wallet. Pinned on the
+ * first live send, cleared when a strategy is loaded or unloaded (loading again is how the owner approves a new key).
+ */
+const sendPins = (id: string) => read<Record<string, string>>(SEND_PINS(id)) ?? {};
+export const sendToPin = (id: string, paymail: string): string | undefined =>
+  sendPins(id)[paymail.trim().toLowerCase()];
+export const pinSendTo = (id: string, paymail: string, key: string) =>
+  write(SEND_PINS(id), { ...sendPins(id), [paymail.trim().toLowerCase()]: key });
+export const SEND_TO_KEY_CHANGED = (paymail: string) =>
+  `${paymail} now points to a different wallet than when this strategy first paid it. Not sending: load the strategy again to approve the new wallet`;
+export const SEND_TO_NO_KEY = (paymail: string) =>
+  `${paymail} doesn't show a wallet key the agent can pin, so it can't send there. Use a Bitcoin address instead`;
 
 /** Live dollars spent since the strategy was loaded (paper entries carry usd 0, so they never count). */
 export const spentSince = (log: AgentLogEntry[], since: number) =>

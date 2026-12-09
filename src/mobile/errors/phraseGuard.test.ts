@@ -321,10 +321,16 @@ describe('the guard is fast on long word-heavy text (review of b-Aware row 353)'
   const en = bip39.wordlists.english;
   // Fixed, not random, so a run is repeatable: every 7th list word.
   const listWords = (n: number) => Array.from({ length: n }, (_, i) => en[(i * 7) % 2048]);
+  // The fastest of three runs: a busy machine slows one run (2.1s once, in a parallel full-suite run at load 10,
+  // 9 Dec 2026), while the quadratic bug this guards is slow on every run.
   const timed = (f: () => unknown) => {
-    const a = performance.now();
-    f();
-    return performance.now() - a;
+    let best = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const a = performance.now();
+      f();
+      best = Math.min(best, performance.now() - a);
+    }
+    return best;
   };
   // Before this fix: 18s on 20,000 list words in a row, about 20s on 5,000 with a filler after each (quadratic). Now
   // under 100ms and about 200ms. The bounds leave room for a loaded machine.
