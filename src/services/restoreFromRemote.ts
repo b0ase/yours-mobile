@@ -25,6 +25,16 @@ export const copyFailure = (e: unknown): string => {
   return `${String(e)}${call ? ` (the backup's ${call.method}${call.page ? `, page ${call.page}` : ''})` : ''}`;
 };
 
+/**
+ * Why the backup couldn't be made active (F-502, 29 Nov 2026: "backup unreachable: WERR_BAD_REQUEST: Result must be
+ * unique." The backup answered: making it active first merges this device's records into it, and its lookup found two
+ * rows where it expects one). A duplicate is the backup refusing, not the backup being away; anything else is unreachable.
+ */
+export const activateFailure = (e: unknown): string =>
+  /must (exist and )?be unique/i.test(String(e))
+    ? `the backup refused this device's records (it holds duplicate records for this account): ${String(e)}`
+    : `backup unreachable: ${String(e)}`;
+
 export type StoreSummary = {
   outputs: number;
   spendableSats: number;
@@ -256,7 +266,7 @@ async function switchVerified(d: SwitchDeps): Promise<SwitchResult> {
     log('[restore] backup store unreachable:', e);
     return {
       ok: false,
-      reason: `backup unreachable: ${String(e)}`,
+      reason: activateFailure(e),
       activeIsRemote: d.activeRemoteUrl() === d.remoteUrl,
     };
   }
