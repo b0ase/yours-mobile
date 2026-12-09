@@ -125,11 +125,18 @@ export const ownerAppsFor = <T extends { name: string }>(apps: readonly T[], sto
   store ? apps.filter((a) => !STORE_HIDDEN_OWNER_APPS.includes(a.name)) : [...apps];
 
 /**
- * The Market / Exchange tab and everything that leads to it (Buy / Get PNEEs / Back PNEEs buttons, token pages'
- * Buy, the Apps tiles for exchanges, swaps, marketplaces and BSV on-ramps): bWalletX only. App Review rejected
- * the iOS store build under 3.1.5(iii) (exchange functionality without licences, plus EEA / MiCA), so the store
- * edition has no Market at all, not even view-only. Literal env check so Vite inlines it and Rollup drops the
- * MarketPage chunk and the gated buttons and data. Same env as STORE_BUILD (storeBuild.test.ts).
+ * The Market (Exchange) tab and page: in every build. RB, 9 Dec 2026: "there's one app from now on"; the App Store and
+ * Play builds get the Market too, with the same region shape as bWalletX (region/region.ts exchangeShape: UK and
+ * unknown regions get the UK shape, fungible tokens as a directory only). In a store build the page is browse-only
+ * (marketTradingEnabled), and the rest stays behind MARKET_ENABLED below until "one app" is planned in full.
+ */
+export const MARKET_PAGE_ENABLED: boolean = true;
+/**
+ * Everything around the Market that buys, sells or links to trading outside the Market page: Buy / Get PNEEs / Back
+ * PNEEs buttons, token pages' Buy, name selling, strategies, the Apps tiles for exchanges, swaps, marketplaces and BSV
+ * on-ramps. Still bWalletX only (App Review 3.1.5(iii) rejected the iOS store build for exchange functionality without
+ * licences, plus EEA / MiCA). Literal env check so Vite inlines it and Rollup drops the gated buttons and data. Same
+ * env as STORE_BUILD (storeBuild.test.ts). The Market tab and page themselves: MARKET_PAGE_ENABLED above.
  */
 export const MARKET_ENABLED: boolean = !(
   import.meta.env.VITE_STORE_BUILD === '1' ||
@@ -389,8 +396,8 @@ export const paidFeaturesEnabled = (store = STORE_BUILD) => !store;
 /** bWalletX = every non-store build (private channels, web, dev); the store app is plain bWallet. */
 export const isBWalletX = (store = STORE_BUILD) => !store;
 
-/** The trading tab: "Exchange" in bWalletX (it trades, hence the X), "Market" in the store app (browse only). */
-export const marketLabel = (store = STORE_BUILD) => (store ? 'Market' : 'Exchange');
+/** The trading tab's name: "Market" in every build (RB, 9 Dec 2026). Routes and code ids still say exchange. */
+export const marketLabel = () => 'Market';
 
 /**
  * "Continue with X / Google" on Create Account: bWalletX only for now. App Review guideline 4.8
@@ -549,9 +556,9 @@ export const POT_NAME_PLACEHOLDER = STORE_BUILD ? 'Name (e.g. Rent, Savings)' : 
 
 /**
  * Phone layout (src/mobile/phone, docs/PHONE-LAYOUT-PLAN.md §8): swipe screens and dock items left out of a store
- * build. Exchange is the Market, which a store build does not have at all (MARKET_ENABLED above); Games: GAMES_ENABLED.
+ * build. The Market (Exchange) screen is in every build since 9 Dec 2026 (MARKET_PAGE_ENABLED above); Games: GAMES_ENABLED.
  */
-export const STORE_HIDDEN_SCREENS: readonly string[] = ['exchange', 'games'];
+export const STORE_HIDDEN_SCREENS: readonly string[] = ['games'];
 export const screenShown = (id: string, store = STORE_BUILD) => !store || !STORE_HIDDEN_SCREENS.includes(id);
 export const screensFor = <T extends { id: string }>(screens: readonly T[], store = STORE_BUILD): T[] =>
   screens.filter((s) => screenShown(s.id, store));

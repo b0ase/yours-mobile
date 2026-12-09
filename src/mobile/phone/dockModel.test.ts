@@ -38,15 +38,15 @@ describe('phone dock model', () => {
     ]);
   });
 
-  test('store default: Wallet · Apps · (b) · Feed · Chat, no Exchange', () => {
+  test('store default (one app, 9 Dec 2026): Wallet · Exchange · (b) · Feed · Chat, the same as bWalletX', () => {
     const d = normaliseDock(null, true);
     expect(d).toEqual([
       { kind: 'screen', id: 'wallet' },
-      { kind: 'screen', id: 'apps' },
+      { kind: 'screen', id: 'exchange' },
       { kind: 'screen', id: 'feed' },
       { kind: 'screen', id: 'chat' },
     ]);
-    expect(d).not.toContainEqual({ kind: 'screen', id: 'exchange' });
+    expect(d).toEqual(normaliseDock(null, false));
   });
 
   test('migration: a saved dock equal to the old default becomes the new default', () => {
@@ -124,17 +124,23 @@ describe('phone dock model', () => {
     if (!r.ok) expect(r.reason).toBe('full');
   });
 
-  test('store build: Exchange in a saved dock is swapped for Apps (never dropped) and cannot be added', () => {
+  test('store build: Exchange stays in a saved dock and can be added (one app); Games is swapped and blocked', () => {
     const saved = serialiseDock([
       { kind: 'screen', id: 'exchange' },
       { kind: 'screen', id: 'wallet' },
     ]);
     expect(normaliseDock(saved, true)).toEqual([
-      { kind: 'screen', id: 'apps' },
+      { kind: 'screen', id: 'exchange' },
       { kind: 'screen', id: 'wallet' },
     ]);
-    expect(normaliseDock(saved, false)).toHaveLength(2);
-    const r = addToDock([], { kind: 'screen', id: 'exchange' }, true);
+    expect(addToDock([], { kind: 'screen', id: 'exchange' }, true).ok).toBe(true);
+    const games = serialiseDock([
+      { kind: 'screen', id: 'games' },
+      { kind: 'screen', id: 'wallet' },
+    ]);
+    expect(normaliseDock(games, true)).not.toContainEqual({ kind: 'screen', id: 'games' });
+    expect(normaliseDock(games, true)).toHaveLength(2);
+    const r = addToDock([], { kind: 'screen', id: 'games' }, true);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toBe('blocked');
   });
@@ -175,8 +181,15 @@ describe('phone dock model', () => {
       expect(shownDockFor(defaultDock(true), false, true)).toHaveLength(DOCK_MAX);
     });
 
-    test('UK: Apps takes the Exchange slot, in place, exactly like the store default', () => {
-      expect(shownDockFor(defaultDock(false), false, false)).toEqual(defaultDock(true));
+    // The UK has the Exchange tab again (UK shape inside; PhoneShell passes useExchangeTab), so marketOk is false only
+    // for a build without the Market page. The model still swaps, never drops.
+    test('no Exchange tab: Apps takes the Exchange slot, in place', () => {
+      expect(shownDockFor(defaultDock(false), false, false)).toEqual([
+        { kind: 'screen', id: 'wallet' },
+        apps,
+        { kind: 'screen', id: 'feed' },
+        { kind: 'screen', id: 'chat' },
+      ]);
       expect(splitDock(shownDockFor(defaultDock(false), false, false)).left).toEqual([
         { kind: 'screen', id: 'wallet' },
         apps,

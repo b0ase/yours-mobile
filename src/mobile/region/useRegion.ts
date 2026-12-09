@@ -4,9 +4,12 @@ import {
   REGION_GATE_ON,
   getRegionStatus,
   exchangeAllowed,
+  exchangeShape,
+  exchangeTabShown,
   isRestrictedStatus,
   startRegionCheck,
   subscribeRegion,
+  type ExchangeShape,
   type RegionStatus,
 } from './region';
 
@@ -22,8 +25,17 @@ export const useRegionStatus = (): RegionStatus => {
 /** The one gate, as a hook: re-renders when the region answer arrives. */
 export const useExchangeAllowed = (): boolean => exchangeAllowed(useRegionStatus());
 
-/** Exchange / Market (and everything that leads to it). */
+/**
+ * Full Exchange / Market trading (and everything else that leads to buying): only after a "not UK" answer. The tab
+ * and page themselves use useExchangeTab; inside, useExchangeShape picks the full or the UK shape.
+ */
 export const useMarketAllowed = (): boolean => useExchangeAllowed() && MARKET_ENABLED;
+
+/** The Exchange's shape for this visitor: 'off' (store builds), 'full', or 'uk' (UK or unknown, fail closed). */
+export const useExchangeShape = (): ExchangeShape => exchangeShape(useRegionStatus());
+
+/** The Exchange tab, dock slot and page: shown in every region of a build that has the Exchange. */
+export const useExchangeTab = (): boolean => exchangeTabShown(useExchangeShape());
 
 /** Swap into BSV. */
 export const useSwapAllowed = (): boolean => useExchangeAllowed() && SWAP_ENABLED;

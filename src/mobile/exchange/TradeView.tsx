@@ -22,7 +22,7 @@ import { MessageSellerButton } from '../sell/MessageSeller';
 import { useListingSellers } from '../sell/useListingSellers';
 import { SellSheet, type SellTarget } from '../sell/SellSheet';
 import { SELL_ENABLED, fromRaw } from '../sell/sell';
-import { marketTradingEnabled } from '../storeBuild';
+import { INDEXING_ENABLED, marketTradingEnabled } from '../storeBuild';
 import { useBackClose } from '../backStack';
 import { purchaseError } from './purchase';
 import { checkedPurchaseContext } from '../p2p/checkedPurchase';
@@ -316,7 +316,8 @@ const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProp
         facts={{ dec, priceSats: price, held }}
         defaultOpen={market !== null && !asks.length}
       />
-      <IndexerFundPanel tokenId={id} ticker={sym} />
+      {/* Paid token indexing: not in a store build (INDEXING_ENABLED), now that the Market is (one app). */}
+      {INDEXING_ENABLED && <IndexerFundPanel tokenId={id} ticker={sym} />}
       {launched && <CreatorVesting tokenId={id} />}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2">

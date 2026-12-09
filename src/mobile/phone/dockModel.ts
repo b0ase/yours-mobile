@@ -27,11 +27,12 @@ export const DOCK_KEY = 'bwallet:dock:v1';
 
 /**
  * Default dock (owner, 7 Oct 2026 feedback): Wallet · Exchange · ( b ) · Feed · Chat. Send/Receive lives on the
- * Wallet page, so Exchange takes its slot. A store build has no Exchange: Apps takes the slot instead.
+ * Wallet page, so Exchange (the Market) takes its slot, in every build since 9 Dec 2026 (one app). `store` is kept so
+ * callers and the cleaning below read the same.
  */
-export const defaultDock = (store = STORE_BUILD): DockItem[] => [
+export const defaultDock = (_store = STORE_BUILD): DockItem[] => [
   { kind: 'screen', id: 'wallet' },
-  { kind: 'screen', id: store ? 'apps' : 'exchange' },
+  { kind: 'screen', id: 'exchange' },
   { kind: 'screen', id: 'feed' },
   { kind: 'screen', id: 'chat' },
 ];

@@ -13,7 +13,7 @@ import { getBappFrameState, openBapp } from '../bappFrame/bappFrame';
 import { usePendingIndexing } from '../tokens/pendingIndexing';
 import { TWETCH_POST_ENABLED, indexingEnabled } from '../storeBuild';
 import { TAB_TAP } from '../tabs/tabs';
-import { useMarketAllowed } from '../region/useRegion';
+import { useExchangeTab } from '../region/useRegion';
 import { onTabRetap } from '../tabs/tabRetap';
 import { badgeText, walletBadgeLabel } from '../tabs/tabBadges';
 import { useTabBadges } from '../tabs/useTabBadges';
@@ -115,9 +115,9 @@ const Shell = () => {
   const { apiContext, chromeStorageService } = useServiceContext();
   const { pairLink, clearPairLink } = useAppServices();
   const [dock, setDock] = useDock();
-  // UK gate (region/region.ts), fail closed while the lookup runs: a restricted visitor sees Apps in Exchange's slot.
-  // The gate swaps the slot, it never drops it: the dock is always four tiles around the b (dockModel.ts).
-  const marketOk = useMarketAllowed();
+  // The Exchange slot shows in every region (UK shape inside: region.ts exchangeShape, 4 Dec 2026 ruling). A build
+  // without the Exchange swaps the slot, it never drops it: the dock is always four tiles around the b (dockModel.ts).
+  const marketOk = useExchangeTab();
   const shownDock = useMemo(() => shownDockFor(dock, marketOk), [dock, marketOk]);
   const [sendReceive, setSendReceive] = useState(false);
   const [adding, setAdding] = useState(false);

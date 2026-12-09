@@ -57,10 +57,11 @@ describe('phone layout screens', () => {
     ]);
   });
 
-  test('store build: no Exchange and no Games, everything else in the same order', () => {
+  test('store build (one app, 9 Dec 2026): Exchange like bWalletX, no Games, everything else in the same order', () => {
+    expect(ids(stripFor(true, true))).toEqual(['wallet', 'exchange', 'home', 'apps', 'people', 'feed', 'chat']);
+    expect(ids(stripFor(true))).toContain('exchange');
+    // A store build without the Market page would hide it.
     expect(ids(stripFor(true, false))).toEqual(['wallet', 'home', 'apps', 'people', 'feed', 'chat']);
-    // Even if the market flag were on, a store build hides Exchange.
-    expect(ids(stripFor(true, true))).not.toContain('exchange');
     // And a build without the Market never shows it.
     expect(ids(stripFor(false, false))).not.toContain('exchange');
   });

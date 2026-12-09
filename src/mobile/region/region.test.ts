@@ -9,6 +9,8 @@ import {
   __setRegionStatusForTests,
   buyCryptoAllowed,
   exchangeAllowed,
+  exchangeShape,
+  exchangeTabShown,
   isExchangeSite,
   gateView,
   getRegionStatus,
@@ -32,6 +34,7 @@ import { parseInlineActions, regionActions } from '../agent/inlineActions';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NotInRegion, RegionGate } from './RegionGate';
+import { defaultDock, shownDockFor } from '../phone/dockModel';
 
 /** In-memory Storage stand-in; `broken` throws on every call (private mode, blocked site data). */
 const memStore = (broken = false) => {
@@ -194,7 +197,35 @@ describe('UK region gate: effective gates and routes', () => {
       expect(gateView(kind, 'checking')).toBe('checking');
     }
   });
-  test('tabs: Media in the Exchange slot (still five tabs) and market ids land on Wallet when restricted', () => {
+  test('Exchange shape: off in a build without it, full after a "not UK" answer, uk otherwise (fail closed)', () => {
+    expect(exchangeShape('allowed')).toBe('full');
+    for (const st of ['uk', 'unknown', 'checking'] as const) expect(exchangeShape(st)).toBe('uk');
+    for (const st of ['allowed', 'uk', 'unknown', 'checking'] as const) {
+      expect(exchangeShape(st, false)).toBe('off');
+      expect(exchangeTabShown(exchangeShape(st))).toBe(true);
+      expect(exchangeTabShown(exchangeShape(st, false))).toBe(false);
+    }
+    // Full trading still needs the "not UK" answer: the UK shape does not open marketAllowed / swap / buy.
+    __setRegionStatusForTests('uk');
+    expect([exchangeShape(), exchangeTabShown(), marketAllowed(), swapAllowed(), buyCryptoAllowed()]).toEqual([
+      'uk',
+      true,
+      false,
+      false,
+      false,
+    ]);
+    __setRegionStatusForTests('checking');
+  });
+  test('a restricted visitor gets the Exchange tab and dock slot again (the UK shape is inside the page)', () => {
+    const tab = exchangeTabShown(exchangeShape('uk'));
+    expect(visibleTabs(tab)).toEqual(TAB_ORDER);
+    expect(visibleTabs(tab)).toContain('market');
+    expect(routeFor('market', tab)).toBe('/m/exchange');
+    expect(shownDockFor(defaultDock(false), tab, false).some((i) => i.kind === 'screen' && i.id === 'exchange')).toBe(
+      true,
+    );
+  });
+  test('tabs: with no Exchange tab, Media in its slot (still five tabs) and market ids land on Wallet', () => {
     expect(visibleTabs(true)).toEqual(TAB_ORDER);
     expect(visibleTabs(false)).toEqual(TAB_ORDER.map((t) => (t === 'market' ? 'media' : t)));
     expect(visibleTabs(false)).toHaveLength(5);
@@ -210,12 +241,15 @@ describe('UK region gate: effective gates and routes', () => {
     expect(feedsFor(true).some((f) => f.id === 'bexchange')).toBe(true);
     expect(feedsFor(false).some((f) => f.id === 'bexchange')).toBe(false);
   });
-  test('Ask b: the restricted guide has no way to the Exchange, Swap, Buy BSV or Launchpad', () => {
+  test('Ask b: the restricted guide keeps the Market (UK shape) but has no way to Swap, Buy BSV or the Launchpad', () => {
     const uk = ukRestrictedGuide(BWALLET_GUIDE);
     expect(uk).toContain(UK_GUIDE_LINE);
     const rest = uk.replace(UK_GUIDE_LINE, '');
-    for (const banned of [/Exchange \u203a/, /Launchpad/i, /Buy BSV/i, /Market: buy/, /\u00b7 Market/])
+    for (const banned of [/Exchange \u203a/, /Launchpad/i, /Buy BSV/i, /Market: buy and sell/, /\btrade tokens\b/i])
       expect(rest).not.toMatch(banned);
+    // The Market tab is back in every region (one bar: Wallet · Market · b · Feed · Chat); tokens are a directory.
+    expect(rest).toContain('\u00b7 Market');
+    expect(rest).toContain('Tokens are listed in a directory only.');
     // The rest of the guide is still there, and a non-UK visitor's guide is untouched.
     expect(rest).toContain('MAKING THINGS');
     expect(rest).toContain('- Contracts: Wallet › Mint › Contracts');
@@ -316,13 +350,15 @@ describe('UK region gate: app-wide lookup', () => {
 
 describe('UK region gate: wiring', () => {
   const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
-  test('deep links to the Exchange, Name stock, OpNS store and phone Exchange go through RegionGate', () => {
+  test('the Exchange and phone Exchange open in every region and pick their shape inside; Name stock, OpNS store go through RegionGate', () => {
     const routes = src('../tabs/MobileRoutes.tsx');
-    expect(routes).toMatch(/const ExchangeRoute = \(\) =>\s*ExchangePage \? \(\s*<RegionGate kind="market">/);
+    expect(routes).toContain('const ExchangeRoute = () => (ExchangePage ? <ExchangePage /> : null);');
     expect(routes).toMatch(/\{ExchangePage && <Route path="exchange\/\*" element=\{<ExchangeRoute \/>\} \/>\}/);
+    expect(src('../phone/pager.tsx')).toContain('return MarketPage ? <MarketPage /> : null;');
+    expect(src('../exchange/ExchangePage.tsx')).toContain("const uk = useExchangeShape() === 'uk';");
+    expect(src('../market/MarketPage.tsx')).toContain('const shape = useExchangeShape();');
     expect(routes).toMatch(/path="names\/store"\s*element=\{\s*<RegionGate kind="market">/);
     expect(src('../bmint/BmintPage.tsx')).toMatch(/path="store"\s*element=\{\s*<RegionGate kind="market">/);
-    expect(src('../phone/pager.tsx')).toMatch(/<RegionGate kind="market">\s*<MarketPage \/>/);
     expect(src('../names/store/GuestNames.tsx')).toMatch(/<RegionGate kind="market">/);
     expect(src('../feed/FeedPage.tsx')).toMatch(/<RegionGate kind="market">\s*<Suspense fallback=\{null\}>\s*<BexReel/);
   });
@@ -342,9 +378,15 @@ describe('UK region gate: wiring', () => {
     expect(banner).toContain("if (a === 'swap' && SWAP_ENABLED && swapAllowed())");
     expect(banner).toContain("if (a === 'buy' && BUY_CRYPTO_ENABLED && buyCryptoAllowed())");
   });
-  test('the bottom bar swaps and the Desktop sidebar drops the Exchange for a restricted visitor', () => {
-    expect(src('../tabs/BottomMenu.tsx')).toMatch(/const shown = visibleTabs\(market\);/);
-    expect(src('../wide/WideShell.tsx')).toContain('hidden: !MARKET_ENABLED || !market }');
+  test('the bottom bar, phone dock, Desktop sidebar and tab routing use the Exchange tab gate (every region)', () => {
+    const bar = src('../tabs/BottomMenu.tsx');
+    expect(bar).toContain('const market = useExchangeTab();');
+    expect(bar).toMatch(/const shown = visibleTabs\(market\);/);
+    expect(src('../phone/PhoneShell.tsx')).toContain('const marketOk = useExchangeTab();');
+    const wide = src('../wide/WideShell.tsx');
+    expect(wide).toContain('const market = useExchangeTab();');
+    expect(wide).toContain('hidden: !MARKET_PAGE_ENABLED || !market');
+    expect(src('../tabs/useBottomMenu.tsx')).toContain('routeFor(context.selected, exchangeTabShown())');
   });
 });
 
@@ -356,13 +398,23 @@ describe('UK region gate: store builds', () => {
     );
     return JSON.parse(r.stdout.toString());
   };
-  test('store builds never ask (no URL) and every gate stays shut, as before', () => {
+  test('store builds ask too (one app): the Market shows with the UK shape; Market trading, Swap and Buy BSV stay shut', () => {
     for (const env of [{ VITE_STORE_BUILD: '1' }, { VITE_CHANNEL: 'ios-store' }, { VITE_CHANNEL: 'android-play' }]) {
       const r = storeEval(
-        '{ on: g.REGION_GATE_ON, url: g.GEO_URL, m: g.marketAllowed(), s: g.swapAllowed(), b: g.buyCryptoAllowed() }',
+        '{ on: g.REGION_GATE_ON, url: g.GEO_URL, m: g.marketAllowed(), s: g.swapAllowed(), b: g.buyCryptoAllowed(), shape: [g.exchangeShape("allowed"), g.exchangeShape("uk")], tab: g.exchangeTabShown() }',
         env,
       );
-      expect(r).toEqual({ on: false, url: '', m: false, s: false, b: false });
+      // The Market page is in every build (MARKET_PAGE_ENABLED), so the region shape applies in store builds too.
+      // marketAllowed / swap / buy keep their store-literal flags (still off in store builds).
+      expect(r).toEqual({
+        on: true,
+        url: 'https://web.bwalletx.com/api/geo',
+        m: false,
+        s: false,
+        b: false,
+        shape: ['full', 'uk'],
+        tab: true,
+      });
     }
   });
 });

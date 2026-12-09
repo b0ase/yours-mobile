@@ -1,11 +1,10 @@
 import { lazy, Suspense, useSyncExternalStore, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
 import { hasLanded, keptPages, keptSnapshot, keptSubscribe, PeekContext, setPageEl } from './pageEl';
-import { MARKET_ENABLED } from '../storeBuild';
+import { MARKET_PAGE_ENABLED } from '../storeBuild';
 import { APPS_PAGED, usePhoneLayout } from './flag';
 import { useAppScreens } from './appScreensStore';
 import { appIndexForPath, coldStartRedirect, pageForPath, type ScreenId } from './screens';
-import { RegionGate } from '../region/RegionGate';
 
 /**
  * Keep-alive and iOS-style paging (docs/PHONE-LAYOUT-PLAN.md §14.3, §14.4). <PhonePage> is patched round
@@ -28,8 +27,8 @@ const BrowserPage = lazy(() => import('../BrowserPage'));
 const Wallpaper = lazy(() => import('../BrowserPage').then((m) => ({ default: m.AppsWallpaper })));
 // The same components the routes use (App.tsx, tabs/MobileRoutes.tsx). Lazy, so the chunks are shared.
 const BsvWallet = lazy(() => import('../../pages/BsvWallet').then((m) => ({ default: m.BsvWallet })));
-// No Market in a store build: written inline so Rollup leaves the chunk out (same rule as MobileRoutes).
-const MarketPage = MARKET_ENABLED ? lazy(() => import('../market/MarketPage')) : null;
+// The Market page, in every build (storeBuild.ts MARKET_PAGE_ENABLED; same rule as MobileRoutes).
+const MarketPage = MARKET_PAGE_ENABLED ? lazy(() => import('../market/MarketPage')) : null;
 const PeopleScreen = lazy(() => import('./PeopleScreen'));
 const FeedTab = lazy(() => import('../feed/FeedTab'));
 const ChatPage = lazy(() => import('../tabs/ChatPage'));
@@ -39,12 +38,8 @@ const pageElement = (id: ScreenId): ReactNode => {
     case 'wallet':
       return <BsvWallet />;
     case 'exchange':
-      // UK gate (region/RegionGate.tsx): a restricted visitor gets "Not available in the UK", never the page.
-      return MarketPage ? (
-        <RegionGate kind="market">
-          <MarketPage />
-        </RegionGate>
-      ) : null;
+      // In every region: a UK (or unknown-region) visitor gets the UK shape inside (region.ts exchangeShape).
+      return MarketPage ? <MarketPage /> : null;
     case 'people':
       return <PeopleScreen />;
     case 'feed':

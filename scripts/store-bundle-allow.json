@@ -285,6 +285,16 @@
       "chunk": "LockScreen",
       "match": "Backing ${",
       "reason": "Not shown in a store build: the artist-lock label is set only when backArtist is set, and backArtist needs ARTIST_PROGRAMME_ENABLED, which is false in a store build (LockScreen.tsx). The pot name says 'Locked for' in a store build (pots.ts)."
+    },
+    {
+      "chunk": "index",
+      "pattern": "^Market$",
+      "reason": "Reviewed and allowed (one app, RB 9 Dec 2026): the Market tab's label (storeBuild.ts marketLabel), in every build since the store edition got the Market page. The store Market is browse-only: marketTradingEnabled is false in a store build, so it shows no Buy or Sell."
+    },
+    {
+      "chunk": "sessions",
+      "match": "listing payout unreadable",
+      "reason": "Not shown in a store build: p2p/verify.ts checks a listing only inside a Market purchase, and a store build cannot buy (marketTradingEnabled false: MarketPage buy() returns at once, TradeView and TokenBoard show no Buy). Pulled into this chunk by the Market page (one app, 9 Dec 2026)."
     }
   ],
   "productName": [
@@ -317,6 +327,21 @@
       "chunk": "index",
       "pattern": "^bWalletX$",
       "reason": "Protocol id: airdrops/note.ts NOTE_APP, the MAP 'app' field written on and matched in airdrop notes on chain (note.ts parse: d.MAP.app !== NOTE_APP). Not shown to the user."
+    },
+    {
+      "chunk": "ExchangePage",
+      "match": "Launched on the bWalletX Launchpad.",
+      "reason": "A fact about the token, not the app's name: TradeView.tsx says a curve coin was launched on bWalletX's Launchpad (a place, which a store build does not have; CURVE_COINS_ENABLED). Shown on that coin's token page in the store Market, which is browse-only (one app, 9 Dec 2026)."
+    },
+    {
+      "chunk": "platforms",
+      "pattern": "^(bWalletX|bWalletX people|Tokens made in bWalletX: PNEE notes and personal tokens\\.)$",
+      "reason": "Not shown as written: exchange/registry/platforms.json names the bwalletx.com token platform, and registry.ts loadRegistry passes every built-in platform's name and blurb through shownPlatformText, which writes APP_NAME ('bWallet') in a store build. The raw JSON is in the Market page's chunk since one app (9 Dec 2026)."
+    },
+    {
+      "chunk": "people",
+      "match": "bWalletX people",
+      "reason": "Not shown: exchange/people.ts PEOPLE_PLATFORM (the platform name of personal tokens made on bwalletx.com) is read by no screen; only PEOPLE_LABELS uses it, and nothing imports PEOPLE_LABELS. The module is in the store bundle because the Market page's people-token code imports it (one app, 9 Dec 2026)."
     }
   ]
 }

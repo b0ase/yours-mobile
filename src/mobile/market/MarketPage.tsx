@@ -75,6 +75,9 @@ import { TokenDetails } from '../exchange/TokenDetails';
 import { TokenBoard } from '../exchange/TokenBoard';
 import { DirectoryCard } from '../exchange/DirectoryCard';
 import { directoryEntry, isDirectoryOnly } from '../exchange/directoryOnly';
+import { UkDirectory, UkTokenCard } from '../exchange/UkTokenCard';
+import { UK_MARKET_CATEGORIES, UK_TRADE_REFUSAL, directoryOrder, itemView, tradeAllowed } from '../exchange/ukShape';
+import { useExchangeShape } from '../region/useRegion';
 import { STALE_LISTING_MESSAGE, listingSpendState } from './tokenPage';
 import { useSellSheet } from '../sell/useSellSheet';
 import { MessageSellerButton } from '../sell/MessageSeller';
@@ -99,6 +102,11 @@ import { BPulse } from '../../components/BPulse';
  * purchase via upstream's @1sat/actions buyBsv21 / buyOrdinal. bCorp takes no fee on a
  * trade: the buyer pays the seller's price plus the network fee. "My listings" shows your OrdLock listings with cancel.
  * New listings are not offered: upstream disabled OrdLock listing creation.
+ *
+ * UK shape (region.ts exchangeShape 'uk', exchange/ukShape.ts): Tokens is a directory (names only, alphabetical) and a
+ * token opens its UkTokenCard (no price, no Buy / Sell, "Contact the issuer" for verified over-18s). Names and the NFT
+ * views trade normally; collections drop floor, sales counts and trending order. bApps, Tickets, Contracts, Games and
+ * the Launchpad bar are left out.
  */
 const ELLIPSIS = 'overflow-hidden text-ellipsis whitespace-nowrap';
 
@@ -194,6 +202,10 @@ const MarketPage = () => {
   const { theme } = useTheme();
   const { apiContext, chromeStorageService } = useServiceContext();
   const { addSnackbar } = useSnackbar();
+  const shape = useExchangeShape();
+  const uk = shape === 'uk';
+  // Collections in the UK: asks and Buy stay, floor / sales counts / trending order go (ukShape.ts itemView).
+  const collStats = itemView(shape, { kind: 'collection' }).marketStats;
   const [section, setSection] = useState<'trending' | 'mine'>('trending');
   const [tokenFilter, setTokenFilter] = useState<TokenFilter>('all');
   const [rooms, setRooms] = useState<HotRoom[] | null>(null);
@@ -345,6 +357,8 @@ const MarketPage = () => {
     if (!same) setMarket(null);
     // A directory-only token (exchange/directoryOnly.ts): its page is the directory card; its market is never read.
     if (r.ref.kind === 'bsv21' && isDirectoryOnly(r.ref.id)) return;
+    // UK: a token is a directory entry (UkTokenCard); its listings are never read.
+    if (r.ref.kind === 'bsv21' && !tradeAllowed(shape, { kind: 'token' })) return;
     const m = await roomMarket(r.ref);
     if (roomRef.current?.ref.key === r.ref.key) setMarket(m);
   };
@@ -385,6 +399,12 @@ const MarketPage = () => {
 
   const buy = async ({ room: r, listing }: Pending) => {
     if (!TRADING) return;
+    // UK: a fungible token is a directory entry only; its buy never runs, whichever screen asked.
+    if (!tradeAllowed(shape, { kind: r.ref.kind === 'bsv21' ? 'token' : 'nft' })) {
+      addSnackbar(UK_TRADE_REFUSAL, 'info');
+      setPending(null);
+      return;
+    }
     setBusy('Buying…');
     try {
       const outpoint = walletOutpoint(listing.outpoint);
@@ -456,7 +476,7 @@ const MarketPage = () => {
   // Big category tiles (owner, 4 Oct 2026): everything that's for sale, visible at a glance instead of
   // hidden in a Tokens/NFTs switch and small chips. Tokens stays the default view.
   type Cat = { id: string; label: string; kind: Kind; token?: TokenFilter; view?: View; soon?: boolean };
-  const CATS: Cat[] = [
+  const ALL_CATS: Cat[] = [
     { id: 'tokens', label: 'Tokens', kind: 'tokens', token: 'all' },
     { id: 'names', label: 'Names', kind: 'tokens', token: 'names' },
     { id: 'music', label: 'Music', kind: 'nfts', view: 'music' },
@@ -480,6 +500,9 @@ const MarketPage = () => {
       : []),
     ...(TRADING && TOKENBLASTER_ENABLED ? [{ id: '3d', label: '3D', kind: 'nfts' as Kind, view: '3d' as View }] : []),
   ];
+  const CATS = uk ? ALL_CATS.filter((c) => UK_MARKET_CATEGORIES.has(c.id)) : ALL_CATS;
+  // UK: a category the UK shape leaves out (picked before the region answer came in) falls back to the directory.
+  const ukOff = uk && (gamesOpen || !!panel || (kind === 'tokens' && tokenFilter !== 'all' && tokenFilter !== 'names'));
   // Bonds and Strategies are tabs inside Contracts (owner, 7 / 17 Oct 2026): panel 'bonds' means Contracts › Bonds.
   const activeCat =
     (panel ? 'contracts' : null) ??
@@ -497,12 +520,12 @@ const MarketPage = () => {
   };
   // Launchpad: a full-width gold bar above the grid (owner, 7 Oct 2026), like the Send / Receive / Mint pills.
   // Never in a store build (CURVE_COINS_ENABLED).
-  const launchOn = CURVE_COINS_ENABLED && activeCat === CURVE_FILTER;
+  const launchOn = CURVE_COINS_ENABLED && !uk && activeCat === CURVE_FILTER;
   const categoryTiles = (
     <div className="flex flex-col gap-1.5">
       {/* Launchpad (left half, never in a store build) + bStore (right half, or the full width alone). */}
       <div className="flex gap-1.5">
-        {CURVE_COINS_ENABLED && (
+        {CURVE_COINS_ENABLED && !uk && (
           <button
             type="button"
             aria-pressed={launchOn}
@@ -524,7 +547,7 @@ const MarketPage = () => {
       </div>
       <div className="grid grid-cols-4 gap-1.5" role="tablist" aria-label="What's for sale">
         {CATS.map((c) => {
-          const on = !c.soon && activeCat === c.id;
+          const on = !c.soon && (ukOff ? c.id === 'tokens' : activeCat === c.id);
           return (
             <button
               key={c.id}
@@ -761,7 +784,8 @@ const MarketPage = () => {
   );
   const floorsAsked = useRef(new Set<string>());
   useEffect(() => {
-    if (kind !== 'tokens') return;
+    // UK: tokens are directory entries; their markets are never read.
+    if (kind !== 'tokens' || uk) return;
     const todo = visibleTokens.filter(
       (r) => r.heat === 0 && !floorsAsked.current.has(r.ref.key) && !isDirectoryOnly(r.ref.id),
     );
@@ -776,7 +800,7 @@ const MarketPage = () => {
     };
     void Promise.all([next(), next(), next(), next()]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, visibleTokens.length, tokenRows]);
+  }, [kind, uk, visibleTokens.length, tokenRows]);
   const sentinel = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const el = sentinel.current;
@@ -922,10 +946,12 @@ const MarketPage = () => {
         </div>
       )}
       {rooms?.length === 0 && !error && (
-        <p className="text-xs text-[#98A2B3] text-center py-8">No recent sales or listings.</p>
+        <p className="text-xs text-[#98A2B3] text-center py-8">
+          {collStats ? 'No recent sales or listings.' : 'No collections listed right now.'}
+        </p>
       )}
-      {rooms
-        ?.filter(roomSafe)
+      {(collStats ? (rooms ?? []) : directoryOrder(rooms ?? []))
+        .filter(roomSafe)
         .filter((r) => (kind === 'tokens' ? r.ref.kind === 'bsv21' : r.ref.kind === 'coll'))
         .map((r, i) =>
           r.ref.kind === 'bsv21' && isPersonalTokenId(r.ref.id, personalLinks) ? (
@@ -938,20 +964,23 @@ const MarketPage = () => {
               onClick={() => void openRoom(r)}
               className="flex items-center gap-3 rounded-xl bg-[var(--bw-surface)] px-3 py-3 text-left"
             >
-              <span className="w-4 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
+              {collStats && <span className="w-4 text-[11px] font-semibold text-[#667085]">{i + 1}</span>}
               <Art outpoint={r.icon} kind={r.ref.kind} collectionId={r.ref.id} />
               <div className="min-w-0 flex-1">
                 <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>{r.title}</div>
                 <div className="text-[11px] text-[#98A2B3]">
-                  {r.ref.kind === 'bsv21' ? 'Token' : 'Collection'} · {r.trades} sales · {r.newListings} new listings
+                  {r.ref.kind === 'bsv21' ? 'Token' : 'Collection'}
+                  {collStats && ` · ${r.trades} sales · ${r.newListings} new listings`}
                 </div>
               </div>
-              <div className="text-right shrink-0">
-                <div className="text-[10px] text-[#667085]">Floor</div>
-                <div className="text-xs font-semibold" style={{ color: '#A1FF8B' }}>
-                  {r.floorLabel ?? '—'}
+              {collStats && (
+                <div className="text-right shrink-0">
+                  <div className="text-[10px] text-[#667085]">Floor</div>
+                  <div className="text-xs font-semibold" style={{ color: '#A1FF8B' }}>
+                    {r.floorLabel ?? '—'}
+                  </div>
                 </div>
-              </div>
+              )}
             </button>
           ),
         )}
@@ -963,6 +992,20 @@ const MarketPage = () => {
     <section className="flex flex-col gap-2">
       <DirectoryCard
         entry={roomDirectory}
+        onBack={() => {
+          setRoom(null);
+          setTicketPage(null);
+        }}
+      />
+    </section>
+  );
+  // UK: a token's page is its directory card; its market is never read (openRoom) and nothing on it trades.
+  const ukRoomView = uk && room && !roomDirectory && room.ref.kind === 'bsv21' && (
+    <section className="flex flex-col gap-2">
+      <UkTokenCard
+        tokenId={room.ref.id}
+        title={room.title}
+        icon={room.icon}
         onBack={() => {
           setRoom(null);
           setTicketPage(null);
@@ -1048,7 +1091,7 @@ const MarketPage = () => {
       <div className="text-[11px] text-[#98A2B3]">
         {room.ref.kind === 'bsv21' && isPersonalTokenId(room.ref.id, personalLinks)
           ? "Personal token · holding one opens its holders' room. Not an investment; issuers may reward holders with airdrops."
-          : `Floor ${market?.floorLabel ?? '—'} · ${market?.live ?? 0} live · ${market?.buyableCount ?? 0} buyable in-app`}
+          : `${collStats ? `Floor ${market?.floorLabel ?? '—'} · ` : ''}${market?.live ?? 0} live · ${market?.buyableCount ?? 0} buyable in-app`}
       </div>
       {market === null && (
         <div className="flex justify-center py-6 min-h-[120px]">
@@ -1112,9 +1155,11 @@ const MarketPage = () => {
     </section>
   );
 
+  // UK: My listings shows NFT listings only (token listings are not part of the UK shape).
+  const mineKind: Kind = uk ? 'nfts' : kind;
   const mineView = (
     <section className="flex flex-col gap-2">
-      {SELL_ENABLED && kind === 'tokens' ? (
+      {SELL_ENABLED && mineKind === 'tokens' ? (
         <MyTokenListings emptyText="No token listings. Sell from a token's page or Wallet › Tickets." />
       ) : (
         <p className="text-[11px] leading-relaxed text-[#98A2B3] rounded-xl bg-[var(--bw-surface)] px-3 py-2.5">
@@ -1127,14 +1172,14 @@ const MarketPage = () => {
           <BPulse size={20} />
         </div>
       )}
-      {!(SELL_ENABLED && kind === 'tokens') &&
-        mine?.filter((o) => isTokenOutput(o) === (kind === 'tokens')).length === 0 && (
+      {!(SELL_ENABLED && mineKind === 'tokens') &&
+        mine?.filter((o) => isTokenOutput(o) === (mineKind === 'tokens')).length === 0 && (
           <p className="text-xs text-[#98A2B3] text-center py-6">
-            You have no open {kind === 'tokens' ? 'token' : 'NFT'} listings.
+            You have no open {mineKind === 'tokens' ? 'token' : 'NFT'} listings.
           </p>
         )}
       {mine
-        ?.filter((o) => isTokenOutput(o) === (kind === 'tokens'))
+        ?.filter((o) => isTokenOutput(o) === (mineKind === 'tokens'))
         .map((o) => (
           <div key={o.outpoint} className="flex items-center gap-3 rounded-xl bg-[var(--bw-surface)] px-3 py-2.5">
             <div className={`min-w-0 flex-1 text-sm text-white ${ELLIPSIS}`}>{getOutputName(o, 'Listing')}</div>
@@ -1217,6 +1262,14 @@ const MarketPage = () => {
         {segment}
         {section === 'mine' ? (
           mineView
+        ) : uk && !room && (ukOff || (kind === 'tokens' && tokenFilter === 'all')) ? (
+          <UkDirectory
+            rows={tokenRows.map((r) => ({ id: r.ref.id, title: r.title, icon: r.icon }))}
+            onOpen={(id) => {
+              const r = tokenRows.find((x) => x.ref.id === id);
+              if (r) void openRoom(r);
+            }}
+          />
         ) : gamesOpen && !room ? (
           <GamesMarket tokens={tokenRows} onOpenToken={(r) => void openRoom(r)} />
         ) : panel && !room ? (
@@ -1225,7 +1278,7 @@ const MarketPage = () => {
             onTab={(t) => setPanel(t === 'all' ? 'contracts' : t)}
           />
         ) : room ? (
-          (roomView ?? marketRoomView)
+          roomView || ukRoomView || marketRoomView
         ) : kind === 'tokens' ? (
           tokenFilter === CURVE_FILTER && CurvePanel ? (
             <Suspense fallback={null}>

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { MARKET_ENABLED } from '../storeBuild';
+import { MARKET_PAGE_ENABLED } from '../storeBuild';
 import {
   APP_SCREENS_KEY,
   defaultScreens,
@@ -21,7 +21,7 @@ export const dockKeyOf = (i: DockItem) => (i.kind === 'app' ? i.url : i.kind ===
 /** Page tiles every layout must keep reachable, Wallet first. */
 export const REQUIRED_TILES = [
   'screen:wallet',
-  ...(MARKET_ENABLED ? ['screen:exchange'] : []),
+  ...(MARKET_PAGE_ENABLED ? ['screen:exchange'] : []),
   'screen:feed',
   'screen:chat',
 ];
