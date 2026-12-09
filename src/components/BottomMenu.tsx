@@ -16,6 +16,8 @@ export type MenuProps = {
   /** Accessible name, e.g. "Chat, 3 unread" (defaults to the label). */
   ariaLabel?: string;
   icon: LucideIcon;
+  /** Drawn instead of `icon` when set (the mobile bar's gold b). */
+  glyph?: React.ReactNode;
   label: string;
   onClick: (e: React.MouseEvent<HTMLDivElement>) => void;
   isSelected: boolean;
@@ -23,7 +25,7 @@ export type MenuProps = {
 };
 
 const Menu = (props: MenuProps) => {
-  const { theme, label, onClick, isSelected, icon: IconComponent, badge, ariaLabel } = props;
+  const { theme, label, onClick, isSelected, icon: IconComponent, glyph, badge, ariaLabel } = props;
 
   const activeColor = theme.color.component.primaryButtonLeftGradient || '#A1FF8B';
   const inactiveColor = theme.color.component.bottomMenuText + '80';
@@ -56,7 +58,13 @@ const Menu = (props: MenuProps) => {
         transition={{ duration: 0.18, ease: 'easeOut' }}
         className="flex flex-col items-center gap-1"
       >
-        <IconComponent size={20} color={isSelected ? activeColor : inactiveColor} strokeWidth={isSelected ? 2 : 1.5} />
+        {glyph ?? (
+          <IconComponent
+            size={20}
+            color={isSelected ? activeColor : inactiveColor}
+            strokeWidth={isSelected ? 2 : 1.5}
+          />
+        )}
         <span
           className="text-[10px] font-medium tracking-wide"
           style={{ color: isSelected ? activeColor : inactiveColor }}

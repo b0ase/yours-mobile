@@ -48,7 +48,7 @@ describe('looksLikeSecret', () => {
 describe('guide', () => {
   test('covers the tabs and the safety rules', () => {
     for (const w of [
-      'Apps · Market · Wallet · Feed · Chat',
+      'Wallet · Market · b · Feed · Chat',
       'Tickets',
       'Sweep from another wallet',
       'bwalletx.com',

@@ -85,9 +85,8 @@ describe('storeBuild', () => {
     // The name itself is a literal build constant now (storeGatesA9.test.ts checks it in every env).
     expect(APP_NAME).toBe('bWalletX');
   });
-  test('marketLabel: Exchange in bWalletX, Market in the store app', () => {
-    expect(marketLabel(false)).toBe('Exchange');
-    expect(marketLabel(true)).toBe('Market');
+  test('marketLabel: Market in every build (RB, 9 Dec 2026)', () => {
+    expect(marketLabel()).toBe('Market');
   });
 });
 
@@ -314,8 +313,8 @@ describe('store edition text', () => {
   });
 });
 
-/** No Market / Exchange in a store build (App Review 3.1.5(iii), 7 Oct 2026). */
-describe('store build has no Market', () => {
+/** The Market in a store build: the page since one app (RB, 9 Dec 2026); trading around it still off (App Review 3.1.5(iii), 7 Oct 2026). */
+describe('store build: the Market page, browse-only (one app, 9 Dec 2026); trading around it stays off', () => {
   const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
   const cond = (text: string, name: string) =>
     (new RegExp(`export const ${name}: boolean =\\s*!?\\(?([^;]*?)\\)?;`, 's').exec(text)?.[1] ?? '')
@@ -370,24 +369,27 @@ describe('store build has no Market', () => {
     expect(bar).toMatch(/BUY_CRYPTO_ENABLED \? 'Buy BSV' : 'Receive'/);
     expect(bar).toMatch(/BUY_CRYPTO_ENABLED && open && \(/);
   });
-  test('store tabs: no Market tab (Media takes its slot, still five tabs), and market ids land on Wallet', () => {
+  test('store tabs (one app, RB 9 Dec 2026): the same Market tab as bWalletX; trading around it stays off', () => {
     const t = storeEval(
-      '{ order: t.TAB_ORDER, tab: t.tabFor("market"), route: t.routeFor("market"), m: s.MARKET_ENABLED }',
+      '{ order: t.TAB_ORDER, tab: t.tabFor("market"), route: t.routeFor("market"), m: s.MARKET_ENABLED, page: s.MARKET_PAGE_ENABLED, trade: s.marketTradingEnabled() }',
     );
+    expect(t.page).toBe(true);
     expect(t.m).toBe(false);
-    expect(t.order).toEqual(['bsv', 'media', 'browser', 'feed', 'chat']);
-    expect(t.tab).toBe('bsv');
-    expect(t.route).toBe('/bsv-wallet');
-    expect(storeEval('t.TAB_ORDER', { VITE_CHANNEL: 'ios-store' })).not.toContain('market');
+    expect(t.trade).toBe(false);
+    expect(t.order).toEqual(['bsv', 'market', 'askb', 'feed', 'chat']);
+    expect(t.tab).toBe('market');
+    expect(t.route).toBe('/m/exchange');
+    expect(storeEval('t.TAB_ORDER', { VITE_CHANNEL: 'ios-store' })).toContain('market');
+    expect(storeEval('t.TAB_ORDER', { VITE_CHANNEL: 'android-play' })).toContain('market');
   });
   test('bWalletX keeps the Exchange tab', () => {
     const t = storeEval('{ order: t.TAB_ORDER, route: t.routeFor("market") }', {});
     expect(t.order).toContain('market');
     expect(t.route).toBe('/m/exchange');
   });
-  test('the Market route and its chunk are behind MARKET_ENABLED', () => {
+  test('the Market route and its chunk are behind MARKET_PAGE_ENABLED (on in every build)', () => {
     const r = src('./tabs/MobileRoutes.tsx');
-    expect(r).toMatch(/const ExchangePage = MARKET_ENABLED \? lazy\(/);
+    expect(r).toMatch(/const ExchangePage = MARKET_PAGE_ENABLED \? lazy\(/);
     expect(r).toMatch(/\{ExchangePage && <Route path="exchange\/\*"/);
     expect(r).toMatch(/\{ExchangePage && <Route path="market\/\*"/);
   });
@@ -467,24 +469,27 @@ describe('store build has no Market', () => {
 });
 
 describe('phone layout store gates', () => {
-  test('Exchange screen: shown in a direct build, hidden in a store build', async () => {
+  test('Exchange (Market) screen: in every build since one app (9 Dec 2026); Games still hidden in a store build', async () => {
     const { screenShown, screensFor, dockItemsFor, peopleSellingEnabled } = await import('./storeBuild');
     expect(screenShown('exchange', false)).toBe(true);
-    expect(screenShown('exchange', true)).toBe(false);
+    expect(screenShown('exchange', true)).toBe(true);
+    expect(screenShown('games', true)).toBe(false);
     expect(screenShown('wallet', true)).toBe(true);
-    const s = [{ id: 'wallet' }, { id: 'exchange' }, { id: 'feed' }];
-    expect(screensFor(s, true).map((x) => x.id)).toEqual(['wallet', 'feed']);
-    expect(screensFor(s, false)).toHaveLength(3);
+    const s = [{ id: 'wallet' }, { id: 'exchange' }, { id: 'games' }, { id: 'feed' }];
+    expect(screensFor(s, true).map((x) => x.id)).toEqual(['wallet', 'exchange', 'feed']);
+    expect(screensFor(s, false)).toHaveLength(4);
     const items = [
+      { kind: 'screen', id: 'games' },
       { kind: 'screen', id: 'exchange' },
       { kind: 'action', id: 'sendReceive' },
       { kind: 'screen', id: 'chat' },
     ];
     expect(dockItemsFor(items, true)).toEqual([
+      { kind: 'screen', id: 'exchange' },
       { kind: 'action', id: 'sendReceive' },
       { kind: 'screen', id: 'chat' },
     ]);
-    expect(dockItemsFor(items, false)).toHaveLength(3);
+    expect(dockItemsFor(items, false)).toHaveLength(4);
     expect(peopleSellingEnabled(true)).toBe(false);
     expect(peopleSellingEnabled(false)).toBe(true);
   });
@@ -872,7 +877,7 @@ describe('App Review 3.1.5(iii): no exchange surfaces in a store build', () => {
     expect(src('./agents/agentTrade.ts')).toContain("if (!MARKET_ENABLED && a.kind !== 'send')");
     expect(src('./agents/AgentsScreen.tsx')).toContain('{MARKET_ENABLED && <StrategySection id={id} />}');
     expect(src('./agent/AgentConversation.tsx')).toContain('!MARKET_ENABLED || baseSystem === BWALLET_GUIDE');
-    expect(src('./agent/guide.ts')).toContain('MARKET_ENABLED ? MARKET_LINE : STORE_MARKET_LINE');
+    expect(src('./agent/guide.ts')).toContain('STORE_BUILD ? STORE_MARKET_LINE : MARKET_LINE');
   });
 });
 
@@ -1833,7 +1838,7 @@ describe('A2: Ask b describes the store edition as it is', () => {
       const d = await import('./src/mobile/phone/dockModel.ts'); const sc = await import('./src/mobile/phone/screens.ts');
       const label = (id) => sc.SCREENS.find((s) => s.id === id).label;
       const dock = d.DEFAULT_DOCK.map((i) => label(i.id)); dock.splice(d.DOCK_LEFT, 0, 'b');
-      const classic = { bsv: 'Wallet', market: 'Market', media: 'Media', browser: 'Apps', feed: 'Feed', chat: 'Chat' };
+      const classic = { bsv: 'Wallet', market: 'Market', media: 'Media', askb: 'b', browser: 'Apps', feed: 'Feed', chat: 'Chat' };
       console.log(JSON.stringify({ guide: g.BWALLET_GUIDE, dock: dock.join(' · '), strip: sc.STRIP.map((s) => s.label).join(' · '),
         classic: t.TAB_ORDER.map((id) => classic[id]).join(' · ') }));`;
     const r = Bun.spawnSync(['bun', '-e', code], {
@@ -1844,19 +1849,20 @@ describe('A2: Ask b describes the store edition as it is', () => {
   test('store build: the bar, pages and classic bar b names are the ones the build shows', () => {
     for (const env of STORE_ENVS) {
       const t = read(env);
-      expect(t.dock).toBe('Wallet · bApps · b · Feed · Chat');
-      expect(t.strip).toBe('Wallet · Home · bApps · People · Feed · Chat');
-      expect(t.classic).toBe('Wallet · Media · Apps · Feed · Chat');
+      // One app (RB, 9 Dec 2026): the same Market tab as bWalletX.
+      expect(t.dock).toBe('Wallet · Market · b · Feed · Chat');
+      expect(t.strip).toBe('Wallet · Market · Home · bApps · People · Feed · Chat');
+      expect(t.classic).toBe('Wallet · Market · b · Feed · Chat');
       expect(t.guide).toContain(`Bottom bar, left to right: ${t.dock}.`);
       expect(t.guide).toContain(`Swipe sideways between the pages ${t.strip}.`);
       expect(t.guide).toContain(`the bottom bar is ${t.classic} and`);
     }
   }, 60_000);
-  test('store build: no Market tab, tickets, token or personal rooms, or "send the room’s token"', () => {
+  test('store build: a browse-only Market; no tickets, token or personal rooms, or "send the room’s token"', () => {
     for (const env of STORE_ENVS) {
       const g = read(env).guide;
       for (const bad of [
-        /Market ·|· Market/,
+        /\bbuy NFTs\b|A purchase shows/,
         /ticket/i,
         /token rooms?/i,
         /personal (?:token|room)/i,
@@ -1867,9 +1873,7 @@ describe('A2: Ask b describes the store edition as it is', () => {
         /Launch your own coin|Exchange ›/,
       ])
         expect(g).not.toMatch(bad);
-      expect(g).toContain(
-        'This edition is a wallet: it does not buy, sell or trade, and it has no Market or Exchange.',
-      );
+      expect(g).toContain('This edition shows the listings only: it does not buy, sell or trade.');
       expect(g).toContain('Chat: Chatrooms, DMs and Calls.');
       // S8: NFTs only in a store build.
       expect(g).toContain(
@@ -1883,7 +1887,7 @@ describe('A2: Ask b describes the store edition as it is', () => {
   test('bWalletX build: every line the store edition swaps is word for word what it was', () => {
     const g = read({}).guide;
     for (const line of [
-      "Bottom bar, left to right: Apps · Market · Wallet · Feed · Chat. Wallet (centre) is the home tab. The top bar's account picture opens the account drawer (switch or add accounts, Settings). The centre b in the top bar opens this assistant.\n",
+      "Bottom bar, left to right: Wallet · Market · b · Feed · Chat. Wallet is the home tab; the gold b in the middle opens this assistant. Apps is the button at the top right. The top bar's account picture opens the account drawer (switch or add accounts, Settings).\n",
       '- NFTs: your 1Sat ordinals shown as a media library (music, video, images).\n- Tickets: tokens that get you into a room. Send one ticket to invite someone. Sell tickets you hold',
       '- Mint: the Mint button creates an NFT from a photo, video, song or document, or "Start a room" mints a ticket token (name, supply, optional event date and price). The cost (network fee, plus any clearly labelled mint fee) is shown before confirming.\n\nNames and handles:',
       'and a personal token $NAME that opens your personal room in Chat. Hold the $NAME token to enter that room; send someone one $NAME token to invite them.',

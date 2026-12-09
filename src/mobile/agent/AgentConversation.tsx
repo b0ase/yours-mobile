@@ -23,7 +23,7 @@ import {
   type AgentMessage,
 } from './agent';
 import { BWALLET_GUIDE, ukRestrictedGuide } from './guide';
-import { useMarketAllowed } from '../region/useRegion';
+import { useExchangeShape, useMarketAllowed } from '../region/useRegion';
 import { NotInRegion } from '../region/RegionGate';
 import { PROVIDERS, callProvider } from './providers';
 import { loadKey } from './keyStore';
@@ -257,9 +257,12 @@ export const AgentConversation = ({
   const chatId = messages.length ? threadId(accountId) : null;
   const name = chatId ? chatName(chatId, null) : null;
   // Inline buttons (inlineActions.ts): b may add [[Label|/m/screen]]; a tap only opens that screen, never acts.
-  // UK gate (region/region.ts): a restricted visitor's b gets the guide without Exchange, buying or coin launches.
+  // UK gate (region/region.ts exchangeShape): a restricted visitor's b gets the UK guide (tokens as a directory, no
+  // Swap, Buy BSV or coin launches). By the region shape, not useMarketAllowed, so a store build outside the UK keeps
+  // its own guide.
+  const ukGuide = useExchangeShape() === 'uk';
   const system =
-    (market ? baseSystem : ukRestrictedGuide(baseSystem)) +
+    (ukGuide ? ukRestrictedGuide(baseSystem) : baseSystem) +
     (bweb.privacy.shareScreen ? screenContext(screen) : '') +
     bwebContext(market ? bweb : { ...bweb, addOns: { ...bweb.addOns, exchange: false } }) +
     INLINE_ACTIONS_PROMPT +

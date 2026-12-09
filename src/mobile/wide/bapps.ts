@@ -1,5 +1,4 @@
 import { useSyncExternalStore } from 'react';
-import { MARKET_ENABLED } from '../storeBuild';
 
 /**
  * PROTOTYPE (demo/desktop-shell): the pinned bApps registry, the manifest reader and the sidebar badge
@@ -60,10 +59,10 @@ export const isPath = (p: unknown): p is string => {
   }
 };
 const SECTION_ID = /^[a-z0-9][a-z0-9-]{0,23}$/;
-// A store build has no Exchange (MARKET_ENABLED): the label is not in its bundle.
+// The Market slot: named Market in every build (RB, 9 Dec 2026).
 const SLOT_LABELS: Record<string, string> = {
   wallet: 'Wallet',
-  exchange: MARKET_ENABLED ? 'Exchange' : '',
+  exchange: 'Market',
   feed: 'Feed',
   chat: 'Chat',
 };

@@ -20,6 +20,7 @@ import {
   SIGNED_ENABLED,
   DIRECT_UPDATE_ENABLED,
   MARKET_ENABLED,
+  MARKET_PAGE_ENABLED,
   PAY_STREAM_ENABLED,
   PLACEMENT_ENABLED,
   BTRUST_ENABLED,
@@ -47,15 +48,10 @@ const CalendarPage = BSPACES_ENABLED ? lazy(() => import('../spaces/CalendarPage
 // bPositive (bpositive/): bWalletX only, not even built into a store edition.
 const BPositivePage = BPOSITIVE_ENABLED ? lazy(() => import('../bpositive/BPositivePage')) : null;
 const RoyaltyGrantsPage = ROYALTY_GRANTS_ENABLED ? lazy(() => import('../deals/RoyaltyGrantsPage')) : null;
-// No Market in a store build (storeBuild.ts MARKET_ENABLED): the chunk is not even built.
-const ExchangePage = MARKET_ENABLED ? lazy(() => import('../exchange/ExchangePage')) : null;
-// UK gate (region/RegionGate.tsx): a restricted visitor's deep link to /m/exchange/* gets "Not available in the UK".
-const ExchangeRoute = () =>
-  ExchangePage ? (
-    <RegionGate kind="market">
-      <ExchangePage />
-    </RegionGate>
-  ) : null;
+// The Market page, in every build (storeBuild.ts MARKET_PAGE_ENABLED; one app, 9 Dec 2026).
+const ExchangePage = MARKET_PAGE_ENABLED ? lazy(() => import('../exchange/ExchangePage')) : null;
+// In every region: a UK (or unknown-region) visitor gets the UK shape inside (region.ts exchangeShape, ExchangePage).
+const ExchangeRoute = () => (ExchangePage ? <ExchangePage /> : null);
 // bPics (Apps › bPics): picture ordinals; mint, shared library, mine.
 const BPicsPage = lazy(() => import('../bpics/BPicsPage'));
 const FeedTab = lazy(() => import('../feed/FeedTab'));

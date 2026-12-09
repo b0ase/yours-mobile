@@ -6,7 +6,9 @@ import { STORE_BANNED_WORDS } from './storeBuild';
 // @ts-expect-error plain .mjs script, no type declarations
 import {
   BANNED,
+  MARKET_PAGE_CHUNKS,
   chunkName,
+  isMarketPageChunk,
   loadAllow,
   scan,
   scanWords,
@@ -50,6 +52,20 @@ describe('store bundle check', () => {
     expect(scan(d)).toEqual([]);
     expect(BANNED).not.toContain('PNEEs');
   });
+  test('one app (RB, 9 Dec 2026): the Market page chunks skip passes 1 and 2; every other chunk is still read', () => {
+    const d = dir();
+    writeFileSync(join(d, 'assets/ExchangePage-Ab12Cd34.js'), 'x={children:"Buy or sell this token"};y="For sale:"');
+    writeFileSync(join(d, 'assets/MarketPage-Zz99Yy88.js'), 'x={label:"Buy"}');
+    writeFileSync(join(d, 'assets/BsvWallet-Qq11Ww22.js'), 'x={children:"Buy or sell this token"}');
+    expect((scan(d) as { file: string }[]).map((h) => h.file)).toEqual(['assets/BsvWallet-Qq11Ww22.js']);
+    const words = scanWords(d, STORE_BANNED_WORDS, []) as { hits: { file: string }[] };
+    expect([...new Set(words.hits.map((h) => h.file))]).toEqual(['assets/BsvWallet-Qq11Ww22.js']);
+    expect(isMarketPageChunk('assets/ExchangePage-Ab12Cd34.js')).toBe(true);
+    expect(isMarketPageChunk('assets/ExchangePage-Ab12Cd34.js.map')).toBe(false);
+    expect([...MARKET_PAGE_CHUNKS]).not.toContain('index');
+    // The guide describes the store's browse-only Market now, so its old ban is gone.
+    expect(BANNED).not.toContain('Market: browse NFTs');
+  });
   test('the list covers every finding of the 16 Nov review', () => {
     for (const s of [
       'Set up your token room',
@@ -63,7 +79,6 @@ describe('store bundle check', () => {
       'Buy or sell this token',
       'Launch your tokens',
       'arcade/terrornode',
-      'Market: browse NFTs',
       'to back PNEEs',
       'launch curve (MAP)',
       'Token room',

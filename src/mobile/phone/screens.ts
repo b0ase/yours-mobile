@@ -1,4 +1,4 @@
-import { MARKET_ENABLED, PEOPLE_LABEL, STORE_BUILD, screensFor } from '../storeBuild';
+import { MARKET_PAGE_ENABLED, PEOPLE_LABEL, STORE_BUILD, screensFor } from '../storeBuild';
 import { AGENT_ROUTE } from '../tabs/agentEntry';
 
 /**
@@ -20,18 +20,8 @@ export type Screen = {
 
 export const SCREENS: readonly Screen[] = [
   { id: 'wallet', label: 'Wallet', route: '/bsv-wallet', aliases: ['/ord-wallet'], legacyIds: ['bsv', 'ords'] },
-  // Store builds have no Market at all: written inline so Rollup drops it from the store bundle.
-  ...(MARKET_ENABLED
-    ? [
-        {
-          id: 'exchange',
-          label: 'Exchange',
-          route: '/m/exchange',
-          aliases: ['/m/market'],
-          legacyIds: ['market'],
-        } satisfies Screen,
-      ]
-    : []),
+  // The Market, in every build since 9 Dec 2026 (one app); its label is marketLabel() (phone/icons.tsx screenLabel).
+  { id: 'exchange', label: 'Market', route: '/m/exchange', aliases: ['/m/market'], legacyIds: ['market'] },
   { id: 'home', label: 'Home', route: '/m/home', legacyIds: [] },
   { id: 'apps', label: 'bApps', route: '/browser', aliases: ['/m/apps'], legacyIds: ['browser'] },
   { id: 'games', label: 'Games', route: '/m/games', legacyIds: [] },
@@ -64,8 +54,8 @@ export const LANDING: ScreenId = 'wallet';
 export const coldStartRedirect = (openedOn: ScreenId | null, landing: ScreenId = LANDING): ScreenId | null =>
   openedOn === 'wallet' && landing !== 'wallet' ? landing : null;
 
-/** The strip for a build: a store build has no Exchange (and no build without the Market shows it). */
-export const stripFor = (store = STORE_BUILD, market = MARKET_ENABLED): Screen[] =>
+/** The strip for a build: store builds drop Games (screensFor); a build without the Market would drop it. */
+export const stripFor = (store = STORE_BUILD, market = MARKET_PAGE_ENABLED): Screen[] =>
   screensFor(SCREENS, store).filter((s) => market || s.id !== 'exchange');
 
 export const STRIP: readonly Screen[] = stripFor();

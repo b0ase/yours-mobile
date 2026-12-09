@@ -324,7 +324,8 @@ describe('S5: pass 2 reads error messages, setter arguments, reason fields and t
 
 describe('S6: allowlist reasons for the agent trading text name the real gate', () => {
   test('the sessions entries cite CLI pairing, CliPairConfirm and the agentPairing refusal', () => {
-    const s = allowEntries().filter((a) => a.chunk === 'sessions');
+    // The agent trading text only: 'listing payout unreadable' (p2p/verify.ts) is a Market purchase check (one app).
+    const s = allowEntries().filter((a) => a.chunk === 'sessions' && a.match !== 'listing payout unreadable');
     expect(s.length).toBeGreaterThanOrEqual(4);
     for (const a of s) {
       expect(a.reason).not.toContain('AgentConversation runs actions only when MARKET_ENABLED');

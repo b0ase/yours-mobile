@@ -1,4 +1,4 @@
-import { BUY_CRYPTO_ENABLED, MARKET_ENABLED, SWAP_ENABLED } from '../storeBuild';
+import { BUY_CRYPTO_ENABLED, MARKET_ENABLED, MARKET_PAGE_ENABLED, SWAP_ENABLED } from '../storeBuild';
 
 /**
  * UK financial-promotion gate (CEO ruling, bitcoin-corp/legal/ROOM-TOKENS-UK-FINPROM-2026-11-02.md). The Exchange /
@@ -26,8 +26,8 @@ export const UK_COUNTRIES: readonly string[] = ['GB', 'GG', 'JE', 'IM'];
 /** checking: no answer yet. allowed: lookup said not UK. uk: lookup said UK. unknown: lookup failed (fail closed). */
 export type RegionStatus = 'checking' | 'allowed' | 'uk' | 'unknown';
 
-/** Store builds have none of the gated features, so they never ask (literal flags, folded at build time). */
-export const REGION_GATE_ON: boolean = MARKET_ENABLED || SWAP_ENABLED || BUY_CRYPTO_ENABLED;
+/** On in every build since the Market is (one app, 9 Dec 2026): store builds ask too, so the UK shape applies there. */
+export const REGION_GATE_ON: boolean = MARKET_PAGE_ENABLED || MARKET_ENABLED || SWAP_ENABLED || BUY_CRYPTO_ENABLED;
 
 export const GEO_URL: string = REGION_GATE_ON ? 'https://web.bwalletx.com/api/geo' : '';
 export const REGION_CACHE_KEY = 'bwx.region.v1';
@@ -235,6 +235,23 @@ export class RegionBlockedError extends Error {
 export const assertExchangeAllowed = (s: RegionStatus = status): void => {
   if (!exchangeAllowed(s)) throw new RegionBlockedError();
 };
+
+/**
+ * The Exchange's shape for this visitor (RB, 4 Dec 2026; bitcoin-corp/legal/RULING-2026-12-04-BWALLETX-UK-EXCHANGE-
+ * FINAL-SHAPE.md). One answer for every Exchange screen:
+ *  - 'off': a build with no Market page (MARKET_PAGE_ENABLED false; none today since one app, 9 Dec 2026).
+ *  - 'full': a lookup said "not UK". Everything, as before.
+ *  - 'uk': the UK, and while or whenever the region is unknown (fail closed). The tab and page show; non-fungible
+ *    items trade normally; fungible tokens are directory entries only. exchange/ukShape.ts decides which is which.
+ * Launchpad curve trades and coin launches (assertExchangeAllowed), Swap and Buy BSV keep their own gates: still off.
+ */
+export type ExchangeShape = 'off' | 'full' | 'uk';
+
+export const exchangeShape = (s: RegionStatus = status, market: boolean = MARKET_PAGE_ENABLED): ExchangeShape =>
+  !market ? 'off' : exchangeAllowed(s) ? 'full' : 'uk';
+
+/** The Exchange tab, dock slot and page: in every region, in a build that has the Exchange. */
+export const exchangeTabShown = (shape: ExchangeShape = exchangeShape()): boolean => shape !== 'off';
 
 /** Effective gates for code outside React: the build flag AND exchangeAllowed(). */
 export const marketAllowed = (): boolean => MARKET_ENABLED && exchangeAllowed();

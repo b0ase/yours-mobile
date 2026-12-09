@@ -17,6 +17,10 @@
  *     A hit that has to stay goes in scripts/store-bundle-allow.json with its reason; an entry without a reason
  *     fails the check.
  * Add to BANNED when a gate is added.
+ *  The Market page (one app, RB 9 Dec 2026): a store build has the Market tab and page (browse-only; storeBuild.ts
+ *     MARKET_PAGE_ENABLED, marketTradingEnabled). Its own chunks (MARKET_PAGE_CHUNKS) are left out of passes 1 and 2,
+ *     because a market page names markets, prices, listings and sales. Every other chunk is checked as before, and
+ *     pass 3 still reads the Market's chunks too.
  *  3. Product name (A9, CEO): the store app is "bWallet". Any string in a store bundle that names the app "bWalletX"
  *     fails: every string, template part and JSX text of every JS chunk (read with TypeScript's parser) and the text
  *     of every HTML / JSON / SVG / manifest file. Domains and paymails (bwalletx.com, web.bwalletx.com, @bwalletx.com)
@@ -95,8 +99,6 @@ export const BANNED = [
   'to back PNEEs',
   'paid in PNEE',
   'PNEE payments can',
-  // The b agent must not describe a Market in this edition
-  'Market: browse NFTs',
   // Text of buttons and sheets a store build never shows
   'from players',
   'load strategies',
@@ -277,6 +279,22 @@ export const uiStrings = (js) => {
 export const chunkName = (file) => basename(file).replace(/-[\w-]{8}\.[a-z]+$/, '');
 
 /**
+ * The Market page's own chunks (exchange/ExchangePage.tsx, market/MarketPage.tsx, the token registry and boards
+ * (exchange/registry, useRegistry, platforms.json, people.ts) and the names market (OpnsMarket.tsx), which MarketPage
+ * loads. In a store build since one app (RB, 9 Dec 2026): passes 1 and 2 skip them (see the header). Shared code
+ * Rollup hoists into index or another chunk is still checked there.
+ */
+export const MARKET_PAGE_CHUNKS = new Set([
+  'ExchangePage',
+  'MarketPage',
+  'useRegistry',
+  'platforms',
+  'people',
+  'OpnsMarket',
+]);
+export const isMarketPageChunk = (file) => /\.m?js$/.test(file) && MARKET_PAGE_CHUNKS.has(chunkName(file));
+
+/**
  * scripts/store-bundle-allow.json: [{ chunk, match | pattern, reason }]. `match` is a case-sensitive substring of the
  * UI string, `pattern` a regex for it (for a short word whose minified variable names change). Throws if an entry
  * has no chunk, neither match nor pattern, or no reason.
@@ -391,7 +409,7 @@ export const scanWords = (dir, words = storeBannedWords(), allow = loadAllow()) 
     for (const name of readdirSync(d)) {
       const p = join(d, name);
       if (statSync(p).isDirectory()) walk(p);
-      else if (/\.m?js$/.test(name)) {
+      else if (/\.m?js$/.test(name) && !isMarketPageChunk(name)) {
         const chunk = chunkName(name);
         for (const s of uiStrings(readFileSync(p, 'utf8'))) {
           const w = re.exec(s);
@@ -416,7 +434,7 @@ export const scan = (dir, banned = BANNED) => {
     for (const name of readdirSync(d)) {
       const p = join(d, name);
       if (statSync(p).isDirectory()) walk(p);
-      else if (TEXT.test(name)) {
+      else if (TEXT.test(name) && !isMarketPageChunk(name)) {
         const text = readFileSync(p, 'utf8');
         for (const b of banned) {
           const i = text.indexOf(b);

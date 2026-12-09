@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AtSign, LayoutGrid, List, MessageCircle, Search, Star } from 'lucide-react';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
@@ -15,12 +15,17 @@ import {
 import { safety, refreshSafety } from '../market/safety';
 import { requestMarketToken, takeMarketToken } from '../chat/nav';
 import { MyTokenListings } from '../sell/MyTokenListings';
-import { PLACEMENT_ENABLED, SWAP_ENABLED } from '../storeBuild';
+import { MARKET_ENABLED, PLACEMENT_ENABLED, SWAP_ENABLED } from '../storeBuild';
 /** Exchange › Shares: restricted, no trading (bShares). bWalletX only; dropped from the store bundle. */
 const SharesMarket = PLACEMENT_ENABLED ? lazy(() => import('../placement/SharesMarket')) : null;
 import { useTabHome } from '../tabs/useTabHome';
 import { TradeView } from './TradeView';
-import { isDirectoryOnly } from './directoryOnly';
+import { directoryEntry, isDirectoryOnly } from './directoryOnly';
+import { DirectoryCard } from './DirectoryCard';
+import { UkDirectory, UkTokenCard } from './UkTokenCard';
+import { STORE_EXCHANGE_TABS, UK_EXCHANGE_TABS } from './ukShape';
+import { useExchangeShape, useRegionStatus } from '../region/useRegion';
+import { RegionBlocked } from '../region/RegionGate';
 import { groupByTicker, normTicker, shortTokenId } from '../tokens/tokenIdentity';
 import { TokenIcon } from './TokenIcon';
 import { HiddenChip, TokenSwipeRow } from './TokenRowActions';
@@ -565,7 +570,7 @@ const Orders = () => {
         <h2 className="text-sm font-bold text-white m-0">Buys</h2>
         {!buys.length ? (
           <p className="text-xs" style={{ color: MUTED }}>
-            Tokens you buy in the Exchange show here.
+            Tokens you buy in the Market show here.
           </p>
         ) : (
           buys.slice(0, 30).map((b) => (
@@ -598,9 +603,15 @@ const Orders = () => {
 };
 
 /**
- * The Exchange (bWalletX only; the route and chunk are behind MARKET_ENABLED): Markets · Swap · OpNS names ·
+ * The Market page (every build since 9 Dec 2026, storeBuild.ts MARKET_PAGE_ENABLED; a store build gets the browse-only
+ * tabs, STORE_EXCHANGE_TABS): Markets · Swap · OpNS names ·
  * My orders · Collectibles, and /exchange/<token> to trade one token. Router paths live under /m/exchange (publicUrl.ts maps
  * them to /exchange…).
+ *
+ * UK shape (region.ts exchangeShape 'uk': the UK or an unknown region; ruling of 4 Dec 2026, ukShape.ts): the page
+ * shows with Markets as a token directory (names only, alphabetical), a token opening its UkTokenCard (no price, no
+ * Buy / Sell, "Contact the issuer" for verified over-18s), and Names, Podcasts and Collectibles trading normally. The
+ * other tabs are left out; a deep link to one gets the plain not-available screen.
  */
 const ExchangePage = () => {
   const { pathname } = useLocation();
@@ -608,13 +619,15 @@ const ExchangePage = () => {
   const rest = pathname.startsWith(EXCHANGE_ROUTE) ? pathname.slice(EXCHANGE_ROUTE.length) : '';
   const view = exchangeView(rest);
   const rate = useRate();
+  const uk = useExchangeShape() === 'uk';
+  const region = useRegionStatus();
   const [favs, setFavs] = useState<string[]>(loadFavs);
   const onFav = useCallback((id: string) => setFavs((f) => toggleFav(f, id)), []);
   useTabHome('market', () => navigate(EXCHANGE_ROUTE));
   const registry = useRegistry();
   const { board, settled: boardSettled } = useBoard(
     registry,
-    view.tab === 'markets' || view.tab === 'platforms' || view.tab === 'platform',
+    view.tab === 'markets' || view.tab === 'platforms' || view.tab === 'platform' || (uk && view.tab === 'trade'),
   );
 
   // "Buy in Market" from a token room in Chat: tokens open their trade screen, collections the Collectibles tab.
@@ -628,7 +641,7 @@ const ExchangePage = () => {
     }
   }, [navigate]);
 
-  const tabs: { id: string; label: string; to: string }[] = [
+  const allTabs: { id: string; label: string; to: string }[] = [
     { id: 'markets', label: 'Markets', to: EXCHANGE_ROUTE },
     ...(SwapLinkCard ? [{ id: 'swap', label: 'Swap', to: `${EXCHANGE_ROUTE}/swap` }] : []),
     { id: 'platforms', label: 'Platforms', to: platformRoute() },
@@ -640,6 +653,16 @@ const ExchangePage = () => {
     { id: 'orders', label: 'My orders', to: `${EXCHANGE_ROUTE}/orders` },
     { id: 'more', label: 'Collectibles', to: `${EXCHANGE_ROUTE}/collectibles` },
   ];
+  // A store build (one app, 9 Dec 2026) browses only: Markets and Collectibles, with no Buy (marketTradingEnabled).
+  // MARKET_ENABLED is the literal store flag, so the trading tabs' code is not in a store bundle at all.
+  const storeOk = (tab: string) => MARKET_ENABLED || STORE_EXCHANGE_TABS.has(tab);
+  const tabs = allTabs.filter((t) => storeOk(t.id) && (!uk || UK_EXCHANGE_TABS.has(t.id)));
+  const storeBlocked = view.tab !== 'trade' && !storeOk(view.tab);
+  // UK: a deep link to a tab the UK shape leaves out (Swap, Launchpad, My orders…) gets the not-available screen.
+  const ukBlocked = uk && view.tab !== 'trade' && !UK_EXCHANGE_TABS.has(view.tab);
+  const ukTrade = uk && view.tab === 'trade' ? view.id : null;
+  const ukRoom = ukTrade ? (board?.find((r) => r.ref.id === ukTrade) ?? null) : null;
+  const ukDirectoryEntry = ukTrade ? directoryEntry(ukTrade) : null;
   const active =
     view.tab === 'trade'
       ? 'markets'
@@ -649,6 +672,9 @@ const ExchangePage = () => {
           ? 'launchpad'
           : view.tab;
 
+  // A store build's deep link to a trading tab (Swap, Memepool, Launchpad…) lands on Markets instead.
+  if (storeBlocked) return <Navigate to={EXCHANGE_ROUTE} replace />;
+
   return (
     <div
       className="bw-exchange flex w-full flex-col items-center overflow-y-auto pb-36"
@@ -656,12 +682,15 @@ const ExchangePage = () => {
     >
       <div className="w-full max-w-[1100px] px-4 pt-4 flex flex-col gap-4">
         <div className="flex items-end justify-between gap-3 flex-wrap">
-          <h1 className="text-2xl font-extrabold text-white m-0">Exchange</h1>
-          <span className="text-xs" style={{ color: MUTED }}>
-            BSV {rate > 0 ? fiatLabel(1e8, rate) : '…'}
-          </span>
+          <h1 className="text-2xl font-extrabold text-white m-0">Market</h1>
+          {/* No BSV price for a restricted visitor (same rule as the wallet's price charts, useChartsAllowed). */}
+          {!uk && (
+            <span className="text-xs" style={{ color: MUTED }}>
+              BSV {rate > 0 ? fiatLabel(1e8, rate) : '…'}
+            </span>
+          )}
         </div>
-        <nav className="flex flex-wrap gap-1 border-b border-[#2b2f36]" aria-label="Exchange">
+        <nav className="flex flex-wrap gap-1 border-b border-[#2b2f36]" aria-label="Market">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -679,10 +708,34 @@ const ExchangePage = () => {
           ))}
         </nav>
 
-        {view.tab === 'markets' && (
+        {ukBlocked && <RegionBlocked view={region === 'allowed' ? 'uk' : region} />}
+        {uk &&
+          view.tab === 'markets' &&
+          (board === null ? (
+            <Loading text="Loading the token directory…" />
+          ) : (
+            <UkDirectory
+              rows={board.map((r) => ({ id: r.ref.id, title: r.title, icon: r.icon }))}
+              onOpen={(id) => navigate(tradeRoute(id))}
+            />
+          ))}
+        {ukTrade &&
+          (ukDirectoryEntry ? (
+            <DirectoryCard entry={ukDirectoryEntry} onBack={() => navigate(EXCHANGE_ROUTE)} />
+          ) : (
+            <UkTokenCard
+              tokenId={ukTrade}
+              title={ukRoom?.title}
+              icon={ukRoom?.icon}
+              onBack={() => navigate(EXCHANGE_ROUTE)}
+            />
+          ))}
+        {!uk && view.tab === 'markets' && (
           <Markets rate={rate} favs={favs} onFav={onFav} board={board} settled={boardSettled} registry={registry} />
         )}
-        {(view.tab === 'platforms' || view.tab === 'platform') &&
+        {MARKET_ENABLED &&
+          !uk &&
+          (view.tab === 'platforms' || view.tab === 'platform') &&
           (!registry || !board ? (
             <Loading text="Loading platforms…" />
           ) : view.tab === 'platform' ? (
@@ -690,7 +743,7 @@ const ExchangePage = () => {
           ) : (
             <PlatformsView registry={registry} board={board} />
           ))}
-        {view.tab === 'trade' && (
+        {!uk && view.tab === 'trade' && (
           <TradeView
             id={view.id}
             rate={rate}
@@ -701,7 +754,7 @@ const ExchangePage = () => {
           />
         )}
         {/* Old swap links (/exchange/swap?…) land here too; nothing in the link is read. */}
-        {view.tab === 'swap' && (
+        {MARKET_ENABLED && !uk && view.tab === 'swap' && (
           <Suspense fallback={<Loading text="Loading…" />}>
             {SwapLinkCard ? (
               <div className="w-full max-w-[560px]">
@@ -714,14 +767,14 @@ const ExchangePage = () => {
             )}
           </Suspense>
         )}
-        {view.tab === 'orders' && <Orders />}
-        {view.tab === 'names' && <OpnsMarket rate={rate} />}
-        {view.tab === 'movies' && <MoviesMarket rate={rate} />}
-        {view.tab === 'podcasts' && <PodcastMarket rate={rate} />}
-        {view.tab === 'memepool' && <MemepoolMarket rate={rate} />}
+        {MARKET_ENABLED && !uk && view.tab === 'orders' && <Orders />}
+        {MARKET_ENABLED && view.tab === 'names' && <OpnsMarket rate={rate} />}
+        {MARKET_ENABLED && !uk && view.tab === 'movies' && <MoviesMarket rate={rate} />}
+        {MARKET_ENABLED && view.tab === 'podcasts' && <PodcastMarket rate={rate} />}
+        {MARKET_ENABLED && !uk && view.tab === 'memepool' && <MemepoolMarket rate={rate} />}
         {/* In-app launchpad (owner, 14 Oct 2026: the Exchange must not send people to tokenblaster.lol). */}
-        {view.tab === 'launchpad' && <LaunchpadPanel />}
-        {view.tab === 'launch' && <LaunchCoin />}
+        {MARKET_ENABLED && !uk && view.tab === 'launchpad' && <LaunchpadPanel />}
+        {MARKET_ENABLED && !uk && view.tab === 'launch' && <LaunchCoin />}
       </div>
       {view.tab === 'more' && (
         <div className="w-full flex-1 min-h-[70vh]">

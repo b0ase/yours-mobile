@@ -548,6 +548,10 @@ describe('A9.2 the store bundle check fails a store bundle that still names the 
       ['bwalletx-glyph', "aria-label='bWalletX'"],
       ['index', 'bWalletX: link token '],
       ['index', '^bWalletX$'],
+      // One app (9 Dec 2026): the Market page's registry data and a launched coin's provenance line.
+      ['ExchangePage', 'Launched on the bWalletX Launchpad.'],
+      ['platforms', '^(bWalletX|bWalletX people|Tokens made in bWalletX: PNEE notes and personal tokens\\.)$'],
+      ['people', 'bWalletX people'],
     ]);
     for (const a of list) expect(a.reason.length).toBeGreaterThan(60);
   });

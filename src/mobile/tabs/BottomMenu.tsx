@@ -1,10 +1,11 @@
 import { Wallet, Store, LayoutGrid, Music, Newspaper, MessageCircle } from 'lucide-react';
+import { BTabGlyph } from './BTabGlyph';
 import Menu, { type BottomMenuProps } from '../../components/BottomMenu';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { usePendingIndexing } from '../tokens/pendingIndexing';
 import { indexingEnabled, marketLabel } from '../storeBuild';
 import { asMenuItem, TAB_TAP, tabFor, visibleTabs } from './tabs';
-import { useMarketAllowed } from '../region/useRegion';
+import { useExchangeTab } from '../region/useRegion';
 import { usePhoneLayout } from '../phone/flag';
 import { WIDE_ON } from '../wide/flag';
 import { onTabRetap } from './tabRetap';
@@ -13,13 +14,16 @@ import { useTabBadges } from './useTabBadges';
 
 /**
  * Mobile swap for BottomMenu's export (vite.config.mobile.ts). Always five tabs:
- * Wallet · Market · Apps · Feed · Chat, with Media in Market's slot where Market is gated (store build, UK).
+ * Wallet · Exchange · b · Feed · Chat, with Media in the Exchange's slot in a build without it (store editions).
+ * The centre b opens Ask b; Apps is the top-right button now (TopNav bw-topnav-apps).
  * Settings lives in the account drawer. Reuses upstream's Menu item.
  */
-const TAB_INFO: Record<string, { label: string; icon: typeof Wallet }> = {
+const TAB_INFO: Record<string, { label: string; icon: typeof Wallet; glyph?: boolean }> = {
   bsv: { label: 'Wallet', icon: Wallet },
   market: { label: marketLabel(), icon: Store },
   media: { label: 'Media', icon: Music },
+  askb: { label: 'Ask b', icon: LayoutGrid, glyph: true },
+  // Not on the bar any more ('browser' ids still open the Apps page); kept so an old order still renders.
   browser: { label: 'Apps', icon: LayoutGrid },
   feed: { label: 'Feed', icon: Newspaper },
   chat: { label: 'Chat', icon: MessageCircle },
@@ -30,9 +34,9 @@ export default Menu;
 
 export const BottomMenu = ({ selected, handleSelect, theme }: BottomMenuProps) => {
   const phone = usePhoneLayout();
-  // UK gate (region/region.ts), fail closed while the lookup runs: Media takes the Exchange tab's slot for a
-  // restricted visitor. Always five tabs (tabs.ts TAB_COUNT): a gate swaps a tab, it never drops one.
-  const market = useMarketAllowed();
+  // The Exchange tab shows in every region (UK shape inside: region.ts exchangeShape, 4 Dec 2026 ruling); only a build
+  // without the Exchange (store editions) puts Media in its slot. Always five tabs (tabs.ts TAB_COUNT).
+  const market = useExchangeTab();
   const active = tabFor(selected, market);
   const shown = visibleTabs(market);
   const tabs = shown.map((id) => ({ id, ...TAB_INFO[id] }));
@@ -66,6 +70,7 @@ export const BottomMenu = ({ selected, handleSelect, theme }: BottomMenuProps) =
             label={t.label}
             theme={theme}
             icon={t.icon}
+            glyph={t.glyph ? <BTabGlyph selected={active === t.id} /> : undefined}
             onClick={() => {
               const again = active === t.id;
               handleSelect(asMenuItem(t.id));

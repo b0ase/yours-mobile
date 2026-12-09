@@ -13,6 +13,14 @@ import {
   normalizeTags,
 } from './catalog';
 import { loadManifest } from './manifest';
+import { APP_NAME, STORE_BUILD } from '../../storeBuild';
+
+/**
+ * A built-in platform's name and blurb as shown: the store app is "bWallet" (A9), so in a store build the bwalletx.com
+ * platform reads with APP_NAME (one app, 9 Dec 2026: the Market is in store builds too). bWalletX unchanged.
+ */
+export const shownPlatformText = (text: string, store: boolean = STORE_BUILD): string =>
+  store ? text.replace(/bWalletX/g, APP_NAME) : text;
 
 type BuiltIn = {
   platforms: Platform[];
@@ -99,7 +107,11 @@ export const loadRegistry = (): Promise<Registry> =>
       import('./overrides.json'),
     ]);
     const b: BuiltIn = {
-      platforms: p.default.platforms,
+      platforms: p.default.platforms.map((x) => ({
+        ...x,
+        name: shownPlatformText(x.name),
+        about: shownPlatformText(x.about),
+      })),
       tokens: t.default.tokens,
       overrides: o.default as BuiltIn['overrides'],
     };
