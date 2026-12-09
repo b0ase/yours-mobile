@@ -8,7 +8,7 @@
 //      BWALLET_NAME_FEE_ADDRESS (extra-name $1 fee; unset = off), PAYMAIL_ADMIN_SECRET (CSV export; unset = off).
 'use strict';
 const { makeHandlers } = require('../lib/paymail');
-const { supabaseStore, arcBroadcast } = require('../lib/paymailStore');
+const { supabaseStore, arcSubmit } = require('../lib/paymailStore');
 
 const ROUTES = {
   caps: ['GET', 'caps'],
@@ -128,7 +128,7 @@ module.exports = async function handler(req, res) {
   if (!handlers) {
     const store = supabaseStore();
     if (!store && route[1] !== 'caps') return send(res, 503, { error: 'paymail-not-configured' });
-    handlers = store ? makeHandlers({ store, broadcast: arcBroadcast() }) : null;
+    handlers = store ? makeHandlers({ store, broadcast: arcSubmit() }) : null;
   }
   if (!handlers) return send(res, 200, require('../lib/paymail').capabilities());
 

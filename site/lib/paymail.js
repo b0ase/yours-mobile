@@ -38,6 +38,8 @@ const SIG_WINDOW_MS = 5 * 60 * 1000;
 const MAX_SATS = 21e14;
 /** The most an inbox read waits on the network for deliveries it wasn't sure of (promoteSeen). */
 const PROMOTE_BUDGET_MS = 3000;
+/** ARC answers that refuse a received payment outright (as paymailStore.js ARC_REFUSED). Anything else unclear is held. */
+const PAYMENT_REFUSED = /REJECTED|DOUBLE_SPEND/i;
 const ALIAS_RE = /^[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?$/;
 /**
  * Verified social names (bWalletX "Continue with X / Google", owner 4 Oct 2026): `b0asex.x`,
@@ -668,7 +670,8 @@ function matchOutputs(tx, expected) {
  *   deleteByKey(identityKey) → { aliases, payments } (counts)
  *   deleteAlias(alias, key) → 'ok'|'gone'|'blocked'
  *   deleteBinding(alias, key), deleteBindingsByKey(identityKey) (signed name bindings of released names)
- * `broadcast(tx, beefHex)` is optional (best-effort).
+ * `broadcast(tx, beefHex)` is optional: lib/paymailStore.js arcSubmit, resolving { txStatus, accepted, refused, … }.
+ * Only `accepted: true` (or networkStatus 'seen') counts a payment or a name fee as on the network.
  */
 /**
  * A renamed handle (bit-sign self-serve rename, PR #102): bit-sign's public profile API answers an old
@@ -762,7 +765,7 @@ function makeHandlers({
     ? async () => []
     : (provider) => nameProof.fetchJwks(provider),
   // Does the network have a txid? 'seen' | 'out' | 'missing' | 'unclear' (lib/paymailStore.js networkStatus: ARC, then
-  // WhatsOnChain), asked when our broadcast of a received payment fails. Off under tests unless injected.
+  // WhatsOnChain), asked when ARC's answer to a received payment wasn't a clear accept. Off under tests unless injected.
   network = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
     ? async () => 'unclear'
     : require('./paymailStore').networkStatus(env),
@@ -1546,17 +1549,31 @@ function makeHandlers({
       if (pay.txid && pay.txid !== txid) return [409, { error: 'reference-already-used' }];
       const vouts = matchOutputs(parsed.tx, pay.outputs);
       if (!vouts) return [400, { error: 'outputs-do-not-match-reference' }];
-      // 'received' (the inbox, the push, an offer receipt) only once the network has the transaction: our broadcast
-      // took it, or, when that failed, ARC or WhatsOnChain already have it (networkStatus 'seen', as Store claims check:
-      // lib/storeClaim.js). A transaction that never reaches the network must not show as a payment (b-Aware 8 Dec 2026).
+      // 'received' (the inbox, the push, an offer receipt) only once the network has the transaction, as Store claims
+      // check (lib/storeClaim.js): ARC answered our post with a status that means the network has it (arcSubmit's
+      // `accepted`: SEEN_ON_NETWORK, MINED…), or else ARC or WhatsOnChain already have it (networkStatus 'seen'). The
+      // sender normally broadcasts first (1Sat sendBsv does). ANNOUNCED_TO_NETWORK, a timeout or an unclear answer is
+      // held below, never received; REJECTED / DOUBLE_SPEND is refused. A transaction that never reaches the network
+      // must not show as a payment (b-Aware 8 Dec 2026).
       let onNetwork = true; // no broadcaster (tests that don't inject one): nothing to check against
       if (broadcast) {
-        try {
-          await broadcast(parsed.tx, parsed.beefHex);
-        } catch (e) {
-          // The sender normally broadcasts first (1Sat sendBsv does): then the network already has it.
-          console.error('paymail broadcast failed', String(e && e.message ? e.message : e).slice(0, 200));
-          onNetwork = (await Promise.resolve(network(txid)).catch(() => 'unclear')) === 'seen';
+        // arcSubmit never throws; a broadcaster that does counts as no answer.
+        const sent = await Promise.resolve(broadcast(parsed.tx, parsed.beefHex)).catch((e) => ({
+          accepted: false,
+          error: String(e && e.message ? e.message : e).slice(0, 200),
+        }));
+        const st =
+          sent && sent.accepted === true ? 'seen' : await Promise.resolve(network(txid)).catch(() => 'unclear');
+        onNetwork = st === 'seen';
+        if (!onNetwork) {
+          const status = String((sent && sent.txStatus) || '');
+          console.error('paymail delivery not on the network', txid, status || (sent && sent.error) || '', st);
+          if (sent && sent.refused === true && PAYMENT_REFUSED.test(status)) {
+            // ARC refused this transaction and nobody has it: no payment. A txid held from an earlier delivery is
+            // let go, so the payer can send a good transaction for the same reference.
+            if (pay.txid) await store.updatePayment(reference, { txid: null, beef: null, raw_tx: null });
+            return [400, { error: 'transaction-refused', status }];
+          }
         }
       }
       const outputs = pay.outputs.map((o, i) => ({ ...o, vout: vouts[i] }));

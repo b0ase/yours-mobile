@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { KeyDeriver, P2PKH, PrivateKey, ProtoWallet, Script, Transaction, Utils } from '@bsv/sdk';
 import pm from '../lib/paymail.js';
 import nameFee from '../lib/nameFee.js';
+import ps from '../lib/paymailStore.js';
 import { aliasWrites } from './fixtures/aliasWrites.js';
 
 const ENV = { PAYMAIL_DOMAIN: 'pay.test' };
@@ -340,11 +341,135 @@ describe('receive when our broadcast fails: received only once the network has i
   });
 });
 
+// 8 Dec 2026 (RB): the paymail route posts with arcSubmit, as Store claims do. A receive counts only when ARC's answer
+// means the network has it, or networkStatus says 'seen'; ANNOUNCED_TO_NETWORK, a timeout or 'unclear' is held pending
+// (promoteSeen picks it up later); REJECTED / DOUBLE_SPEND is refused. Fetch and network are injected: nothing leaves.
+describe('receive through arcSubmit: a payment counts only once the network has it', () => {
+  /** arcSubmit over a fake ARC: `arc` is the txStatus it answers, or 'timeout' to throw a TimeoutError. */
+  const fakeArc = (arc) => {
+    const posts = [];
+    const f = async (url) => {
+      posts.push(url);
+      if (arc === 'timeout') throw new DOMException('The operation timed out.', 'TimeoutError');
+      return new Response(JSON.stringify({ txStatus: arc }), { status: 200 });
+    };
+    return { posts, broadcast: ps.arcSubmit({}, f, { waitSeconds: 0, log: () => undefined }) };
+  };
+  const setup = async (arc, net) => {
+    const store = memStore();
+    const told = [];
+    const asked = [];
+    const { posts, broadcast } = fakeArc(arc);
+    const h = pm.makeHandlers({
+      store,
+      env: ENV,
+      broadcast,
+      network: async (txid) => (asked.push(txid), typeof net === 'function' ? net(txid) : net),
+      notifyPaid: async (p) => (told.push(p), { live: true, push: true }),
+    });
+    const u = user();
+    await h.register({}, await u.sign('register', { alias: 'dave' }));
+    const [, dest] = await h.p2pDestination({ handle: 'dave@pay.test' }, { satoshis: 4321 });
+    const tx = new Transaction();
+    tx.addOutput({ lockingScript: Script.fromHex(dest.outputs[0].script), satoshis: 4321 });
+    const body = { hex: tx.toHex(), reference: dest.reference };
+    const receive = (b = body) => h.receive({ handle: 'dave@pay.test' }, b);
+    const inbox = async () => (await h.inbox({}, await u.sign('inbox', {})))[1].payments;
+    const row = () => store.pays.get(dest.reference);
+    return { h, store, told, asked, posts, dest, tx, txid: tx.id('hex'), receive, inbox, row };
+  };
+
+  test('ANNOUNCED_TO_NETWORK with the network "missing" is held pending, not received', async () => {
+    const t = await setup('ANNOUNCED_TO_NETWORK', 'missing');
+    const [s, out] = await t.receive();
+    expect(s).toBe(202);
+    expect(out.txid).toBe(t.txid);
+    expect(t.posts).toHaveLength(1);
+    expect(t.asked).toEqual([t.txid]);
+    expect(t.row().status).toBe('pending');
+    expect(t.row().txid).toBe(t.txid);
+    expect(t.row().received_at).toBeUndefined();
+    expect(t.told).toEqual([]);
+    expect(await t.inbox()).toEqual([]);
+  });
+
+  test('SEEN_ON_NETWORK is received at once, without asking the network', async () => {
+    const t = await setup('SEEN_ON_NETWORK', 'missing');
+    const [s] = await t.receive();
+    expect(s).toBe(200);
+    expect(t.asked).toEqual([]);
+    expect(t.row().status).toBe('received');
+    expect(t.told).toHaveLength(1);
+    expect(await t.inbox()).toHaveLength(1);
+  });
+
+  test('REJECTED is refused: no payment, no txid kept, the reference stays open', async () => {
+    const t = await setup('REJECTED', 'missing');
+    const [s, out] = await t.receive();
+    expect(s).toBe(400);
+    expect(out).toMatchObject({ error: 'transaction-refused', status: 'REJECTED' });
+    expect(t.row().status).toBe('pending');
+    expect(t.row().txid).toBeFalsy();
+    expect(t.told).toEqual([]);
+    expect(await t.inbox()).toEqual([]);
+  });
+
+  test('DOUBLE_SPEND_ATTEMPTED is refused, and a held txid is let go', async () => {
+    const t = await setup('DOUBLE_SPEND_ATTEMPTED', 'missing');
+    // Held from an earlier delivery the network didn't have yet.
+    await t.store.updatePayment(t.dest.reference, { txid: t.txid });
+    const [s, out] = await t.receive();
+    expect(s).toBe(400);
+    expect(out.error).toBe('transaction-refused');
+    expect(t.row().txid).toBeNull();
+    expect(t.told).toEqual([]);
+  });
+
+  test('REJECTED by ARC but the network already has it: received', async () => {
+    const t = await setup('REJECTED', 'seen');
+    expect((await t.receive())[0]).toBe(200);
+    expect(t.row().status).toBe('received');
+  });
+
+  test('a timeout with the network "seen" is received', async () => {
+    const t = await setup('timeout', 'seen');
+    const [s] = await t.receive();
+    expect(s).toBe(200);
+    expect(t.asked).toEqual([t.txid]);
+    expect(t.row().status).toBe('received');
+    expect(t.told).toHaveLength(1);
+  });
+
+  test('a timeout with the network "unclear" is held pending, then promoted once the network has it', async () => {
+    let net = 'unclear';
+    const t = await setup('timeout', () => net);
+    const [s] = await t.receive();
+    expect(s).toBe(202);
+    expect(t.row().status).toBe('pending');
+    expect(t.row().txid).toBe(t.txid);
+    expect(t.told).toEqual([]);
+    expect(await t.inbox()).toEqual([]);
+    net = 'seen';
+    expect((await t.inbox()).map((p) => [p.txid, p.status])).toEqual([[t.txid, 'received']]);
+  });
+
+  test('"out" (ARC holds it, the network has not shown it) is held, never received', async () => {
+    const t = await setup('QUEUED', 'out');
+    expect((await t.receive())[0]).toBe(202);
+    expect(t.row().status).toBe('pending');
+    expect(t.told).toEqual([]);
+  });
+});
+
 describe('P2P receive → inbox → wallet can spend', () => {
   test('end to end with BRC-29 derivation against the anyone key', async () => {
     const store = memStore();
     const broadcasts = [];
-    const h = pm.makeHandlers({ store, env: ENV, broadcast: async (tx) => void broadcasts.push(tx.id('hex')) });
+    const h = pm.makeHandlers({
+      store,
+      env: ENV,
+      broadcast: async (tx) => (broadcasts.push(tx.id('hex')), { txStatus: 'SEEN_ON_NETWORK', accepted: true }),
+    });
     const u = user();
     await h.register({}, await u.sign('register', { alias: 'carol' }));
 
@@ -987,11 +1112,31 @@ describe('name pricing (owner, 27 Oct 2026): by length, 5+ free, 4 $10, 3 $100, 
       store: priceStore(),
       env: FENV,
       feeChain: mockChain([]),
-      broadcast: async (t) => void sent.push(t.id('hex')),
+      broadcast: async (t) => (sent.push(t.id('hex')), { txStatus: 'SEEN_ON_NETWORK', accepted: true }),
     });
     const body = { ...(await u.sign('register', { alias: 'frsh', feeTxid: tx.id('hex') })), feeTx: tx.toHex() };
     expect((await h.register({}, body))[0]).toBe(200);
     expect(sent).toEqual([tx.id('hex')]);
+  });
+
+  test('a name fee ARC only announced (or timed out on) is not taken as paid (8 Dec 2026)', async () => {
+    const u = user();
+    const tx = payTx(20_000_000, FEE_ADDR, [u.identityKey, 'anno']);
+    for (const answer of [
+      { txStatus: 'ANNOUNCED_TO_NETWORK', accepted: false, refused: false },
+      { txStatus: '', accepted: false, refused: false, error: 'The operation timed out.' },
+      { txStatus: 'REJECTED', accepted: false, refused: true },
+      undefined,
+    ]) {
+      const h = pm.makeHandlers({
+        store: priceStore(),
+        env: FENV,
+        feeChain: mockChain([]),
+        broadcast: async () => answer,
+      });
+      const body = { ...(await u.sign('register', { alias: 'anno', feeTxid: tx.id('hex') })), feeTx: tx.toHex() };
+      expect((await h.register({}, body))[0]).toBe(402);
+    }
   });
 
   // b-Aware 27 Oct 2026 (hilmiadi677, F-165): the fee txid was a bearer receipt.

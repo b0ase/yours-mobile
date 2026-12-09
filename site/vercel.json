@@ -346,6 +346,7 @@
   ],
   "functions": {
     "api/theme-orders.js": { "maxDuration": 30 },
-    "api/agent-buy.js": { "maxDuration": 30 }
+    "api/agent-buy.js": { "maxDuration": 30 },
+    "api/paymail.js": { "maxDuration": 30 }
   }
 }

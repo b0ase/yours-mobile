@@ -81,7 +81,8 @@ const chain = {
 
 /**
  * Did `txid` pay the name fee to `address`? The app may also send the raw tx (`txHex`): used only when
- * the indexers haven't seen it yet, and then only after our own broadcast of it is accepted.
+ * the indexers haven't seen it yet, and then only once ARC says the network has our broadcast of it
+ * (`broadcast` = paymailStore.js arcSubmit, resolving { accepted, … }).
  * `usd` is the price (default 1 cent). Returns { ok: true, satoshis, rate, usd } or { ok: false, error }.
  */
 async function checkFeeTx({
@@ -104,9 +105,11 @@ async function checkFeeTx({
   if (!tx && txHex) {
     try {
       const { tx: t, beefHex } = parse(String(txHex));
+      // Only an ARC answer that means the network has it (paymailStore.js arcSubmit `accepted`: SEEN_ON_NETWORK,
+      // MINED…). ANNOUNCED_TO_NETWORK, a timeout or a refusal is "not seen yet": the app tries again.
       if (t.id('hex') === txid && broadcast) {
-        await broadcast(t, beefHex);
-        tx = t;
+        const sent = await broadcast(t, beefHex);
+        if (sent && sent.accepted === true) tx = t;
       }
     } catch {
       tx = null;
