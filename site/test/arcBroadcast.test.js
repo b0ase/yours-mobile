@@ -23,24 +23,33 @@ const parentAndChild = async () => {
   return beef.toBinaryAtomic(child.id('hex'));
 };
 
-describe('arcBroadcast', () => {
+describe('arcSubmit is the only ARC post (the lenient arcBroadcast is gone, 8 Dec 2026)', () => {
+  test('arcBroadcast is no longer exported', () => {
+    expect(ps.arcBroadcast).toBeUndefined();
+  });
+
   test('a BEEF from the wallet goes to ARC as EF (inputs carry their source outputs)', async () => {
     const atomic = await parentAndChild();
     const { tx, beefHex } = pm.parseIncoming(Buffer.from(atomic).toString('hex'));
-    let sent = '';
+    const sent = [];
     const fakeFetch = async (_u, init) => {
-      sent = Buffer.from(init.body).toString('hex');
+      sent.push(Buffer.from(init.body).toString('hex'));
       return new Response(JSON.stringify({ txStatus: 'SEEN_ON_NETWORK' }), { status: 200 });
     };
-    await ps.arcBroadcast({}, fakeFetch)(tx, beefHex);
-    expect(sent.slice(8, 20)).toBe('0000000000ef');
+    const r = await ps.arcSubmit({}, fakeFetch, { log: () => undefined })(tx, beefHex);
+    expect(sent.at(-1).slice(8, 20)).toBe('0000000000ef');
+    expect(r.accepted).toBe(true);
   });
 
-  test('a REJECTED status in a 200 reply still fails, with the reason logged', async () => {
+  test('a REJECTED status in a 200 reply is refused, never accepted', async () => {
     const atomic = await parentAndChild();
     const { tx, beefHex } = pm.parseIncoming(Buffer.from(atomic).toString('hex'));
     const fakeFetch = async () => new Response(JSON.stringify({ txStatus: 'REJECTED' }), { status: 200 });
-    await expect(ps.arcBroadcast({}, fakeFetch)(tx, beefHex)).rejects.toThrow();
+    expect(await ps.arcSubmit({}, fakeFetch, { log: () => undefined })(tx, beefHex)).toMatchObject({
+      accepted: false,
+      refused: true,
+      txStatus: 'REJECTED',
+    });
   });
 });
 

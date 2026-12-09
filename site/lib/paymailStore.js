@@ -637,40 +637,6 @@ const timed =
   (url, init = {}) =>
     f(url, { ...init, signal: AbortSignal.timeout(ms) });
 
-/** Best-effort ARC broadcast (the sender normally broadcasts already). Env: ARC_URL, ARC_API_KEY. */
-function arcBroadcast(env = process.env, f = fetch) {
-  const arc = String(env.ARC_URL || 'https://arc.gorillapool.io').replace(/\/$/, '');
-  const tf = timed(f, 10_000);
-  return async (tx, beefHex) => {
-    const headers = { 'Content-Type': 'application/octet-stream' };
-    if (env.ARC_API_KEY) headers.Authorization = `Bearer ${env.ARC_API_KEY}`;
-    // ARC's own extended format (EF: each input carries its source output) when the wallet sent BEEF; a wallet's
-    // AtomicBEEF bytes were refused as-is (owner's $1 theme buy, 17 Oct 2026). EF does NOT carry the parent
-    // transactions, only their outputs: an unmined parent the network lacks leaves this tx an orphan, and any
-    // non-REJECTED answer (ANNOUNCED_TO_NETWORK included) passes here. Store claims use arcSubmit below instead.
-    let hex = tx.toHex();
-    if (beefHex) {
-      try {
-        hex = tx.toHexEF();
-      } catch {
-        hex = beefHex;
-      }
-    }
-    const r = await tf(`${arc}/v1/tx`, { method: 'POST', headers, body: Buffer.from(hex, 'hex') });
-    const text = await r.text().catch(() => '');
-    let status = '';
-    try {
-      status = String(JSON.parse(text).txStatus || '');
-    } catch {
-      /* not JSON */
-    }
-    if ((!r.ok && r.status !== 409) || /REJECTED|DOUBLE_SPEND/i.test(status)) {
-      console.error('arc broadcast refused', r.status, text.slice(0, 400));
-      throw new Error(`arc ${r.status}`);
-    }
-  };
-}
-
 /**
  * ARC answers that mean the network itself has the transaction (P0, 3 Nov 2026). ANNOUNCED_TO_NETWORK, SENT_TO_NETWORK,
  * STORED, QUEUED and the like only say ARC has it: tx 5916dd14… (owner's $1 theme buy) sat at ANNOUNCED_TO_NETWORK for
@@ -722,7 +688,12 @@ function unminedAncestors(tx) {
  *  2. the payment itself as EF, asking ARC to wait (X-WaitFor) until the network has seen it.
  * Never throws. Resolves { txid, txStatus, accepted, refused, orphan, ancestors, error? }: `accepted` only for an answer
  * that means the network has it, `refused` for REJECTED / DOUBLE_SPEND or an HTTP error other than 409 "already known".
- * Every request has a deadline. ARC_URL / ARC_API_KEY as arcBroadcast.
+ * Every request has a deadline. Env: ARC_URL (default GorillaPool), ARC_API_KEY.
+ *
+ * The only way the site posts a payment to ARC: Store claims and paymail receives / name fees (api/paymail.js) alike.
+ * The old lenient arcBroadcast (any non-REJECTED answer, ANNOUNCED_TO_NETWORK included, counted as success) is gone.
+ * ARC's extended format (EF) is used for a wallet's BEEF: its AtomicBEEF bytes were refused as-is (owner's $1 theme
+ * buy, 17 Oct 2026).
  */
 function arcSubmit(env = process.env, f = fetch, opts = {}) {
   const arc = String(env.ARC_URL || 'https://arc.gorillapool.io').replace(/\/$/, '');
@@ -855,7 +826,6 @@ const networkSeen =
 
 module.exports = {
   supabaseStore,
-  arcBroadcast,
   arcSubmit,
   networkStatus,
   networkSeen,
