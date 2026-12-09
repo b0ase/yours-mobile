@@ -96,8 +96,18 @@ export type EnsureLocalDeps = {
   failedThisSession: (id: string) => boolean;
   /** A master backup is exporting accounts: never switch under it. */
   backupInFlight: () => boolean;
-  /** This device's store is the active one right now. */
+  /**
+   * This device's store is the active one right now. The toolbox THROWS here while its storage manager is closed ("An
+   * active WalletStorageProvider must be added ... makeAvailable must be called"): a switch whose reopen failed leaves
+   * it so (setActive drops availability, then makeAvailable throws on a slow backup). See `ready`.
+   */
   isLocalActive: () => boolean;
+  /**
+   * Reopen the storage manager if a failed switch left it closed (the toolbox's makeAvailable; a no-op when open).
+   * F-533 / F-522 (3 and 9 Dec 2026): without it the next move threw at its first isLocalActive and reported the
+   * toolbox's sentence, not the backup that failed.
+   */
+  ready?: () => Promise<void>;
   switchVerified: (remoteUrl: string) => Promise<SwitchResult>;
   /** The remote to read from (the background's: flag and hold-out known). Default: remoteUrlOf. */
   pickRemote?: (c: StoreConfigLike) => Promise<string | undefined>;
@@ -131,16 +141,36 @@ export type EnsureLocalResult =
 /** Make this device's store the active one for the open account (see the header). Never throws. */
 export async function ensureLocalStore(d: EnsureLocalDeps): Promise<EnsureLocalResult> {
   const log = d.log ?? (() => undefined);
+  /** For the early answers only: a closed storage manager reads as "not local" (they then change nothing). */
+  const localActive = () => {
+    try {
+      return d.isLocalActive();
+    } catch {
+      return false;
+    }
+  };
   try {
     const a = d.account();
-    if (!a) return d.isLocalActive() ? { ok: true, how: 'already-local' } : { ok: false, how: 'no-account' };
+    if (!a) return localActive() ? { ok: true, how: 'already-local' } : { ok: false, how: 'no-account' };
     const config = a.config;
     const remoteUrl = d.pickRemote ? await d.pickRemote(config) : remoteUrlOf(config);
-    if (!config || !remoteUrl)
-      return d.isLocalActive() ? { ok: true, how: 'no-remote' } : { ok: false, how: 'no-account' };
+    if (!config || !remoteUrl) return localActive() ? { ok: true, how: 'no-remote' } : { ok: false, how: 'no-account' };
     if (d.failedThisSession(a.id))
-      return d.isLocalActive() ? { ok: true, how: 'already-local' } : { ok: false, how: 'failed-this-session' };
-    if (d.backupInFlight()) return d.isLocalActive() ? { ok: true, how: 'already-local' } : { ok: false, how: 'busy' };
+      return localActive() ? { ok: true, how: 'already-local' } : { ok: false, how: 'failed-this-session' };
+    if (d.backupInFlight()) return localActive() ? { ok: true, how: 'already-local' } : { ok: false, how: 'busy' };
+    // A storage manager a failed switch left closed opens again first (F-533); if it can't, that is the failure, with
+    // its real reason, and the usual backoff and recovery (onFailed).
+    if (d.ready) {
+      try {
+        await d.ready();
+      } catch (e) {
+        const reason = `this device's wallet storage did not open: ${e instanceof Error ? e.message : String(e)}`;
+        log('[localFirst]', reason);
+        d.status?.(null);
+        await d.onFailed(a.id);
+        return { ok: false, how: 'failed', reason };
+      }
+    }
     const remotes = config.remotes?.includes(remoteUrl) ? config.remotes : [...(config.remotes ?? []), remoteUrl];
 
     /** The instant restore, when offered: its outcome, or undefined to carry on as before. */

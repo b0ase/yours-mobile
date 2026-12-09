@@ -1144,6 +1144,8 @@ const settleLocalStore = async (ctx: NonNullable<typeof accountContext>): Promis
     failedThisSession: (id) => moveInBackoff(id),
     backupInFlight: () => masterBackupInFlight,
     isLocalActive: () => ctx.storage.isActiveStorageProvider(),
+    // A failed switch can leave the manager closed; reopen it before reading which store is active (F-533).
+    ready: async () => void (await ctx.storage.makeAvailable()),
     // Never our server unless the flag, the hold-out and the active store allow it (review of a95a1ff0, 1).
     pickRemote: (c) => ourControls.pickRemote(c as StorageConfig | undefined),
     switchVerified: (remoteUrl) => {

@@ -760,3 +760,73 @@ describe('no payment waits for ever (RB, 6 Dec 2026, web 5.2.67: indexing paymen
     expect(bg).toContain('remoteStoresOf(ctx.storage).map((st) => boundRemoteCalls(st))');
   });
 });
+
+describe('F-533: a storage manager a failed switch left closed (3 and 9 Dec 2026)', () => {
+  const CLOSED =
+    'An active WalletStorageProvider must be added to this WalletStorageManager and makeAvailable must be called.';
+  /** The toolbox after setActive's reopen threw: isActiveStorageProvider throws until makeAvailable succeeds. */
+  const closedManager = (reopen: () => Promise<void>) => {
+    const m = { open: false };
+    return {
+      m,
+      isLocalActive: () => {
+        if (!m.open) throw new Error(CLOSED);
+        return false;
+      },
+      ready: async () => {
+        await reopen();
+        m.open = true;
+      },
+    };
+  };
+
+  test('it is reopened first, then the move runs as usual', async () => {
+    const c = closedManager(async () => undefined);
+    const { state, deps } = harness(
+      { activeRemote: REMOTE, remotes: [REMOTE] },
+      { isLocalActive: c.isLocalActive, ready: c.ready },
+    );
+    expect(await ensureLocalStore(deps)).toEqual({ ok: true, how: 'switched' });
+    expect(state.switches).toBe(1);
+  });
+
+  test("it won't reopen (slow backup): the failure names that, with backoff and recovery, never the toolbox sentence", async () => {
+    const c = closedManager(async () => {
+      throw new Error('network: the backup (makeAvailable) did not answer in 20 s');
+    });
+    const { state, deps } = harness(
+      { activeRemote: REMOTE, remotes: [REMOTE] },
+      { isLocalActive: c.isLocalActive, ready: c.ready },
+    );
+    const r = await ensureLocalStore(deps);
+    expect(r).toEqual({
+      ok: false,
+      how: 'failed',
+      reason: "this device's wallet storage did not open: network: the backup (makeAvailable) did not answer in 20 s",
+    });
+    expect(r.ok === false && r.reason?.includes('makeAvailable must be called')).toBe(false);
+    expect(state.failed).toEqual(['acct']);
+    expect(state.switches).toBe(0);
+  });
+
+  test('in backoff or during a master backup it is not touched, and the early answers do not throw', async () => {
+    let reopened = 0;
+    const c = closedManager(async () => void reopened++);
+    const a = harness(
+      { activeRemote: REMOTE },
+      { isLocalActive: c.isLocalActive, ready: c.ready, failedThisSession: () => true },
+    );
+    expect(await ensureLocalStore(a.deps)).toEqual({ ok: false, how: 'failed-this-session' });
+    const b = harness(
+      { activeRemote: REMOTE },
+      { isLocalActive: c.isLocalActive, ready: c.ready, backupInFlight: () => true },
+    );
+    expect(await ensureLocalStore(b.deps)).toEqual({ ok: false, how: 'busy' });
+    expect(reopened).toBe(0);
+  });
+
+  test('the background passes ready (the manager reopened before the move reads it)', () => {
+    const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    expect(bg).toContain('ready: async () => void (await ctx.storage.makeAvailable()),');
+  });
+});
