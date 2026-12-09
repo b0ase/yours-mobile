@@ -91,6 +91,30 @@ describe('keys every app shares are never pre-ticked', () => {
     );
   });
 
+  test('a level-0 decrypt or code check alone on its sheet says what it reveals (b-Aware 870)', () => {
+    const dec = req('once:evil.example:0,todo list:x.1', {
+      protocolID: [0, 'todo list'],
+      counterparty: 'self',
+      usageType: 'encrypting',
+      oneUse: true,
+      oneUseCall: 'decrypt',
+      calls: ['decrypt', 'encrypt'], // other calls in flight never turn it into an encrypt
+    });
+    const d = sheet(dec);
+    expect(d.kind).toBe('signonce');
+    expect(d.line.checked).toBe(true);
+    expect(d.line.text).toBe(
+      `Decrypt once with your "todo list" keys for ${SITE}. It can read private data saved with these keys`,
+    );
+    const check = req('once:evil.example:0,todo list:x.2', {
+      protocolID: [0, 'todo list'],
+      usageType: 'hmac',
+      oneUse: true,
+      oneUseCall: 'verifyHmac',
+    });
+    expect(sheet(check).line.text).toBe(`Check one code against your "todo list" keys for ${SITE}`);
+  });
+
   test("level-2 'anyone' outside our sign-ins: unticked, in any spelling of 'anyone'", () => {
     for (const counterparty of ['anyone', G, G.toUpperCase()]) {
       const r = req('a', { protocolID: [2, 'acme feed'], counterparty, usageType: 'signing' });

@@ -24,6 +24,7 @@ import {
   canonicalCounterparty,
   guardSharedKeySigning,
   isAnyoneCounterparty,
+  isLevel0KeyUse,
   isOneUseHmac,
   isOneUseRequestID,
   isSharedKeyGrant,
@@ -337,6 +338,135 @@ describe('review of fc614295: level-1 HMACs for a named service ask every time',
     for (const counterparty of ['self', undefined, 'anyone', G])
       expect(isOneUseHmac({ protocolID: [0, 'acme api'], keyID: 'k', counterparty })).toBe(true);
     expect(isOneUseHmac({ protocolID: [0, 'p 1sat'], keyID: 'k', counterparty: 'self' })).toBe(false);
+  });
+});
+
+// b-Aware 870 (bayusetiono27, 9 Dec 2026; 879 a duplicate): the manager passes level 0 with no sheet, so any site
+// decrypted what a level-0 app (BRC-100's [0, 'todo list'] example) had saved for the user, or checked codes against
+// the user's key. Same rule as a level-0 signature or HMAC: every one asks, whatever the counterparty, and stores nothing.
+describe('b-Aware 870: level-0 decrypts and code checks ask every time', () => {
+  type Ops = {
+    decrypt: (a: unknown, o?: string) => Promise<{ plaintext: number[] }>;
+    verifyHmac: (a: unknown, o?: string) => Promise<{ valid: boolean }>;
+    encrypt: (a: unknown, o?: string) => Promise<{ ciphertext: number[] }>;
+  };
+  const revealSetup = (answer: (r: Req, n: number) => boolean = () => true) => {
+    const store = new InMemoryPermissionStore();
+    const keys = new ProtoWallet(PrivateKey.fromRandom());
+    const underlying = {
+      encrypt: (a: never, o?: string) => keys.encrypt(a, o),
+      decrypt: (a: never, o?: string) => keys.decrypt(a, o),
+      createHmac: (a: never, o?: string) => keys.createHmac(a, o),
+      verifyHmac: (a: never, o?: string) => keys.verifyHmac(a, o),
+      createSignature: (a: never, o?: string) => keys.createSignature(a, o),
+      getPublicKey: (a: never, o?: string) => keys.getPublicKey(a, o),
+      listOutputs: async () => ({ outputs: [], totalOutputs: 0 }),
+    };
+    const mgr = new LocalWalletPermissionsManager(underlying as never, ADMIN, {}, { store });
+    const sheets: (Req & { usageType?: string; oneUseCall?: string })[] = [];
+    mgr.bindCallback('onProtocolPermissionRequested', (async (r: Req) => {
+      sheets.push(r);
+      if (!answer(r, sheets.length)) return void (await mgr.denyPermission(r.requestID));
+      await mgr.grantPermission(
+        isOneUseRequestID(r.requestID) ? oneUseGrant(r.requestID) : { requestID: r.requestID, expiry: 0 },
+      );
+    }) as never);
+    const wallet = guardReservedProtocols(
+      guardCrossSiteSigning(guardSharedKeySigning(mgr, { adminOriginator: ADMIN }), ADMIN),
+      ADMIN,
+    ) as unknown as Ops;
+    return { wallet, sheets, keys, store };
+  };
+  const TODO = [0, 'todo list'];
+  const secret = enc('pick up the kids at 3');
+
+  test('control, without the guard: the manager decrypts level 0 for a site with no sheet', async () => {
+    const keys = new ProtoWallet(PrivateKey.fromRandom());
+    const mgr = new LocalWalletPermissionsManager(
+      { decrypt: (a: never, o?: string) => keys.decrypt(a, o) } as never,
+      ADMIN,
+      {},
+      { store: new InMemoryPermissionStore() },
+    );
+    let asked = 0;
+    mgr.bindCallback('onProtocolPermissionRequested', (async () => void asked++) as never);
+    const { ciphertext } = await keys.encrypt({ protocolID: TODO as never, keyID: '1', plaintext: secret });
+    const { plaintext } = await mgr.decrypt({ protocolID: TODO as never, keyID: '1', ciphertext }, SITE);
+    expect(plaintext).toEqual(secret); // the leak 870 reports
+    expect(asked).toBe(0);
+  });
+
+  test("every site decrypt asks, names the call, and returns the user's plaintext only after Allow", async () => {
+    const { wallet, sheets, keys } = revealSetup();
+    const svc = PrivateKey.fromRandom().toPublicKey().toString();
+    const items: { keyID: string; counterparty?: string }[] = [
+      { keyID: '1' },
+      { keyID: '2', counterparty: 'self' },
+      { keyID: '3', counterparty: 'anyone' },
+      { keyID: '4', counterparty: svc },
+      { keyID: '1' },
+    ];
+    for (const it of items) {
+      const { ciphertext } = await keys.encrypt({ protocolID: TODO as never, plaintext: secret, ...it });
+      const { plaintext } = await wallet.decrypt({ protocolID: TODO, ciphertext, ...it }, SITE);
+      expect(plaintext).toEqual(secret);
+    }
+    expect(sheets.length).toBe(items.length); // was 0
+    expect(sheets.every((x) => isOneUseRequestID(x.requestID))).toBe(true);
+    expect(sheets.every((x) => x.usageType === 'encrypting' && x.oneUseCall === 'decrypt')).toBe(true);
+    expect(sheets.map((x) => x.counterparty)).toEqual(['self', 'self', 'anyone', svc, 'self']);
+  });
+
+  test('a No refuses the decrypt with ERR_PERMISSION_DENIED, and a Yes stores no grant', async () => {
+    const { wallet, sheets, keys, store } = revealSetup((_r, n) => n === 1);
+    const { ciphertext } = await keys.encrypt({ protocolID: TODO as never, keyID: '1', plaintext: secret });
+    await wallet.decrypt({ protocolID: TODO, keyID: '1', ciphertext }, SITE);
+    const refused = await wallet.decrypt({ protocolID: TODO, keyID: '1', ciphertext }, SITE).catch((e) => e);
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as { code?: string }).code).toBe('ERR_PERMISSION_DENIED');
+    expect(sheets.length).toBe(2);
+    expect((await store.listGrants({ type: 'protocol' } as never)).length).toBe(0);
+  });
+
+  test('level-0 code checks ask every time too, and a No refuses', async () => {
+    const { wallet, sheets, keys } = revealSetup((_r, n) => n !== 2);
+    const { hmac } = await keys.createHmac({ protocolID: TODO as never, keyID: '1', data: secret });
+    const args = { protocolID: TODO, keyID: '1', data: secret, hmac };
+    expect((await wallet.verifyHmac(args, SITE)).valid).toBe(true);
+    await expect(wallet.verifyHmac(args, SITE)).rejects.toThrow('Permission denied');
+    expect((await wallet.verifyHmac(args, SITE)).valid).toBe(true);
+    expect(sheets.length).toBe(3);
+    expect(sheets.every((x) => isOneUseRequestID(x.requestID) && x.oneUseCall === 'verifyHmac')).toBe(true);
+  });
+
+  test("the wallet's own calls, module names, levels 1-2 and level-0 encrypt keep their old path", async () => {
+    const { wallet, sheets, keys } = revealSetup();
+    const { ciphertext } = await keys.encrypt({ protocolID: TODO as never, keyID: '1', plaintext: secret });
+    // The wallet itself (admin originator): no sheet.
+    expect((await wallet.decrypt({ protocolID: TODO, keyID: '1', ciphertext }, ADMIN)).plaintext).toEqual(secret);
+    const { hmac } = await keys.createHmac({ protocolID: TODO as never, keyID: '1', data: secret });
+    expect((await wallet.verifyHmac({ protocolID: TODO, keyID: '1', data: secret, hmac }, ADMIN)).valid).toBe(true);
+    // Encrypting reveals nothing: still no sheet at level 0.
+    await wallet.encrypt({ protocolID: TODO, keyID: '1', plaintext: secret }, SITE);
+    expect(sheets.length).toBe(0);
+    // Module names stay refused with no sheet.
+    for (const name of ['p 1sat', ' P lock'])
+      await expect(
+        wallet.decrypt({ protocolID: [0, name], keyID: 'k', counterparty: 'self', ciphertext }, SITE),
+      ).rejects.toThrow(/asset-module keys/);
+    expect(sheets.length).toBe(0);
+    // Level 2: the manager's standing grant, one sheet then remembered.
+    const L2 = [2, 'acme notes'];
+    const { ciphertext: c2 } = await keys.encrypt({ protocolID: L2 as never, keyID: '1', plaintext: secret });
+    await wallet.decrypt({ protocolID: L2, keyID: '1', ciphertext: c2 }, SITE);
+    await wallet.decrypt({ protocolID: L2, keyID: '1', ciphertext: c2 }, SITE);
+    expect(sheets.length).toBe(1);
+    expect(isOneUseRequestID(sheets[0].requestID)).toBe(false);
+    for (const counterparty of ['self', undefined, 'anyone', G])
+      expect(isLevel0KeyUse({ protocolID: [0, 'todo list'], keyID: 'k', counterparty })).toBe(true);
+    expect(isLevel0KeyUse({ protocolID: [0, 'p 1sat'], keyID: 'k' })).toBe(false);
+    expect(isLevel0KeyUse({ protocolID: [1, 'todo list'], keyID: 'k' })).toBe(false);
+    expect(isLevel0KeyUse({ protocolID: [2, 'todo list'], keyID: 'k' })).toBe(false);
   });
 });
 
