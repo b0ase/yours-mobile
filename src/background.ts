@@ -170,6 +170,7 @@ import {
 import { asRestore, restoreRunning } from './services/fullPass';
 import {
   PREVIEW_CALL_MS,
+  BACKUP_READ_TRIES,
   PREVIEW_PAGE,
   boundCopyRequests,
   boundRemoteCalls,
@@ -1427,7 +1428,11 @@ const restoreDeps = (ctx: NonNullable<typeof accountContext>, remoteUrl: string)
     summarize: () => summarizeActive(ctx.baseWallet as never),
     // The backup's first read: small pages, a deadline on each request (shown on the card before the copy starts).
     summarizeBackup: () =>
-      summarizeActive(ctx.baseWallet as never, { callMs: PREVIEW_CALL_MS, pageSize: PREVIEW_PAGE }),
+      summarizeActive(ctx.baseWallet as never, {
+        callMs: PREVIEW_CALL_MS,
+        pageSize: PREVIEW_PAGE,
+        tries: BACKUP_READ_TRIES,
+      }),
     onPreview: (r) =>
       setRestoreView({
         phase: 'copying',

@@ -12,7 +12,7 @@
  * every step is a toolbox merge. The same routine repairs a device already stuck local-active and empty.
  */
 
-import { withTimeout } from './restoreProgress';
+import { retryRead, withTimeout } from './restoreProgress';
 import { storageCallOf } from './syncErrorDetail';
 
 /**
@@ -45,16 +45,26 @@ export async function summarizeActive(
     listOutputs: ListOutputs;
     listActions: ListActions;
   },
-  /** `callMs`: a deadline on each request (the backup's first read); `pageSize`: outputs per page. */
-  o: { callMs?: number; pageSize?: number } = {},
+  /**
+   * `callMs`: a deadline on each request (the backup's first read), each tried `tries` times (retryRead; default 1);
+   * `pageSize`: outputs per page.
+   */
+  o: { callMs?: number; pageSize?: number; tries?: number; waitsMs?: readonly number[] } = {},
 ): Promise<StoreSummary> {
   const page_ = o.pageSize ?? 1000;
-  const bound = <T>(p: Promise<T>, what: string) => (o.callMs ? withTimeout(p, o.callMs, what) : p);
+  const bound = <T>(call: () => Promise<T>, what: string) =>
+    retryRead(() => (o.callMs ? withTimeout(call(), o.callMs, what) : call()), {
+      tries: o.tries ?? 1,
+      waitsMs: o.waitsMs,
+    });
   let outputs = 0;
   let spendableSats = 0;
   const coins: string[] = [];
   for (let offset = 0; ; offset += page_) {
-    const page = await bound(wallet.listOutputs({ basket: 'default', limit: page_, offset }), 'the wallet listing');
+    const page = await bound(
+      () => wallet.listOutputs({ basket: 'default', limit: page_, offset }),
+      'the wallet listing',
+    );
     outputs = page.totalOutputs;
     for (const o of page.outputs)
       if (o.spendable !== false) {
@@ -63,7 +73,7 @@ export async function summarizeActive(
       }
     if (page.outputs.length < page_ || offset + page_ >= page.totalOutputs) break;
   }
-  const { totalActions } = await bound(wallet.listActions({ labels: [], limit: 1 }), 'the wallet listing');
+  const { totalActions } = await bound(() => wallet.listActions({ labels: [], limit: 1 }), 'the wallet listing');
   return { outputs, spendableSats, actions: totalActions, coins };
 }
 
