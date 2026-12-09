@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { truthLines, type BalanceTruth } from './balanceTruth';
 import {
   boundCopyRequests,
+  BACKUP_READ_TRIES,
+  PREVIEW_CALL_MS,
+  retryRead,
   boundRemoteCalls,
   clearRestoreView,
   getRestoreView,
@@ -167,7 +171,7 @@ describe('restore: the copy asks for short pieces', () => {
     };
     const orig = store.getSyncChunk;
     let rows = 0;
-    const undo = boundCopyRequests(store, { maxItems: 100, callMs: 30, onRows: (n) => (rows += n) });
+    const undo = boundCopyRequests(store, { maxItems: 100, callMs: 30, onRows: (n) => (rows += n), tries: 1 });
     await store.getSyncChunk({ maxItems: 1000 });
     expect(seen).toEqual([100]);
     expect(rows).toBe(3);
@@ -222,5 +226,90 @@ describe('a move never waits on a stalled backup for ever (RB, 6 Dec 2026)', () 
     undo();
     expect(Object.prototype.hasOwnProperty.call(c, 'processSyncChunk')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(c, 'setActive')).toBe(false);
+  });
+});
+
+describe("one slow answer from 1Sat's backup no longer fails the move (F-485 to F-536)", () => {
+  test('a read is tried again after a failure, up to its tries; the last failure is thrown as it came', async () => {
+    let n = 0;
+    expect(
+      await retryRead(
+        async () => {
+          if (++n < 2) throw new Error('network: slow');
+          return 'ok';
+        },
+        { waitsMs: [0] },
+      ),
+    ).toBe('ok');
+    expect(n).toBe(2);
+    let m = 0;
+    await expect(
+      retryRead(
+        async () => {
+          m++;
+          throw new Error(`network: try ${m}`);
+        },
+        { tries: 3, waitsMs: [0] },
+      ),
+    ).rejects.toThrow('network: try 3');
+    expect(m).toBe(3);
+    expect(BACKUP_READ_TRIES).toBe(3);
+    expect(PREVIEW_CALL_MS).toBeGreaterThanOrEqual(15_000);
+  });
+
+  test('a copy page that misses its deadline once is asked for again, and counted once', async () => {
+    let calls = 0;
+    const store = {
+      getSyncChunk: async () => {
+        if (++calls === 1) await new Promise(() => undefined);
+        return { outputs: [1, 2], transactions: [] };
+      },
+    };
+    let rows = 0;
+    const undo = boundCopyRequests(store, { callMs: 30, tries: 2, waitsMs: [0], onRows: (r) => (rows += r) });
+    expect(await store.getSyncChunk()).toEqual({ outputs: [1, 2], transactions: [] });
+    expect(calls).toBe(2);
+    expect(rows).toBe(2);
+    undo();
+  });
+
+  test("the move's outer deadline leaves a copy page's own retries alone; other calls still get it", async () => {
+    let calls = 0;
+    const store = {
+      getSyncChunk: async () => {
+        if (++calls === 1) await new Promise(() => undefined);
+        return { outputs: [1], transactions: [] };
+      },
+      processSyncChunk: () => new Promise<never>(() => undefined),
+    };
+    const undoCopy = boundCopyRequests(store, { callMs: 40, tries: 2, waitsMs: [0] });
+    const undoAll = boundRemoteCalls(store, { callMs: 25 });
+    // 40 ms for the missed try, then the answer: past the outer 25 ms, so only passes if the outer one stays off.
+    expect(await store.getSyncChunk()).toEqual({ outputs: [1], transactions: [] });
+    await expect(store.processSyncChunk()).rejects.toThrow(/the backup \(processSyncChunk\) did not answer/);
+    undoAll();
+    undoCopy();
+  });
+
+  test("the backup's first read retries a slow page instead of failing the move", async () => {
+    let n = 0;
+    const wallet = {
+      listOutputs: async () => {
+        if (++n === 1) throw new Error('network: the wallet listing did not answer in 15 s');
+        return { totalOutputs: 1, outputs: [{ satoshis: 5, spendable: true }] };
+      },
+      listActions: async () => ({ totalActions: 1 }),
+    };
+    expect(await summarizeActive(wallet, { callMs: 50, tries: 3, waitsMs: [0] })).toMatchObject({
+      outputs: 1,
+      spendableSats: 5,
+      actions: 1,
+    });
+    expect(n).toBe(2);
+  });
+
+  test('the background asks for the retries on the first read', () => {
+    const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    expect(bg).toMatch(/callMs: PREVIEW_CALL_MS,\s*pageSize: PREVIEW_PAGE,\s*tries: BACKUP_READ_TRIES,/);
   });
 });

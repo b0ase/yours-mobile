@@ -33,7 +33,36 @@ export const noteRestoreProgress = (done: number, total?: number) => {
 
 /** Bounded reads of the backup's listing: the page size and a deadline on each request. */
 export const PREVIEW_PAGE = 500;
-export const PREVIEW_CALL_MS = 8_000;
+/** 8 s was too tight for 1Sat's backup at busy times (F-485 to F-536: "the wallet listing did not answer in 8 s"). */
+export const PREVIEW_CALL_MS = 15_000;
+
+/**
+ * Reads of the backup (the listing, a page of the copy) are tried this many times in all, with these waits between:
+ * one slow answer from 1Sat no longer fails the whole move and sends it into backoff. Reads only, so a retry is safe.
+ */
+export const BACKUP_READ_TRIES = 3;
+export const BACKUP_READ_WAITS_MS: readonly number[] = [1_000, 3_000];
+
+/** `call` again after a failure, up to `tries` in all; the last failure is thrown as it came. */
+export async function retryRead<T>(
+  call: () => Promise<T>,
+  o: { tries?: number; waitsMs?: readonly number[] } = {},
+): Promise<T> {
+  const tries = Math.max(1, o.tries ?? BACKUP_READ_TRIES);
+  const waits = o.waitsMs ?? BACKUP_READ_WAITS_MS;
+  for (let i = 1; ; i++) {
+    try {
+      return await call();
+    } catch (e) {
+      if (i >= tries) throw e;
+      const ms = waits[Math.min(i - 1, waits.length - 1)] ?? 0;
+      if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+    }
+  }
+}
+
+/** Methods boundCopyRequests has given their own deadline and retries: boundRemoteCalls leaves them alone. */
+const selfBounded = new WeakSet<object>();
 
 /** Reject if `p` has not settled in `ms` (the late answer is ignored). */
 export const withTimeout = <T>(p: Promise<T>, ms: number, what: string): Promise<T> => {
@@ -77,21 +106,36 @@ type ChunkStore = { getSyncChunk?: (args: Record<string, unknown>) => Promise<un
  */
 export function boundCopyRequests(
   store: ChunkStore,
-  o: { maxItems?: number; callMs?: number; onRows?: (rows: number) => void },
+  o: {
+    maxItems?: number;
+    callMs?: number;
+    onRows?: (rows: number) => void;
+    /** Each page is tried this many times (retryRead); default BACKUP_READ_TRIES. */
+    tries?: number;
+    waitsMs?: readonly number[];
+  },
 ): () => void {
   const orig = store.getSyncChunk;
   if (typeof orig !== 'function') return () => undefined;
   const maxItems = o.maxItems ?? 100;
   const callMs = o.callMs ?? 20_000;
-  store.getSyncChunk = (args) =>
-    withTimeout(
-      Promise.resolve(orig.call(store, { ...args, maxItems: Math.min(Number(args?.maxItems) || maxItems, maxItems) })),
-      callMs,
-      'the backup (getSyncChunk)',
+  const bounded = (args: Record<string, unknown>) =>
+    retryRead(
+      () =>
+        withTimeout(
+          Promise.resolve().then(() =>
+            orig.call(store, { ...args, maxItems: Math.min(Number(args?.maxItems) || maxItems, maxItems) }),
+          ),
+          callMs,
+          'the backup (getSyncChunk)',
+        ),
+      { tries: o.tries, waitsMs: o.waitsMs },
     ).then((chunk) => {
       o.onRows?.(rowsIn(chunk));
       return chunk;
     });
+  selfBounded.add(bounded);
+  store.getSyncChunk = bounded;
   return () => {
     store.getSyncChunk = orig;
   };
@@ -132,7 +176,8 @@ export function boundRemoteCalls(store: object, o: { callMs?: number; methods?: 
   const undo: (() => void)[] = [];
   for (const m of o.methods ?? REMOTE_CALLS) {
     const orig = s[m];
-    if (typeof orig !== 'function') continue;
+    // (a copy page already has its deadline per try and its retries: an outer one would cut the retries short)
+    if (typeof orig !== 'function' || selfBounded.has(orig)) continue;
     const own = Object.prototype.hasOwnProperty.call(s, m);
     const fn = orig as (...a: unknown[]) => unknown;
     s[m] = (...a: unknown[]) =>
