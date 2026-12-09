@@ -151,13 +151,19 @@ export type IssuerContact =
 const NONE: IssuerContact = { kind: 'none' };
 const HANDLE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
+/** The company's own $name: the DM a first-party token's "Contact the issuer" opens. */
+export const FIRST_PARTY_HANDLE = 'bcorp';
+
 /**
  * The issuer's $name, only when the issuer is verified for this exact token id (issuerVerify.ts: the mint's signature
- * and a signed binding) and has a name Chat can open a DM with. First-party tokens (tokens/officialTokens.ts, issued
- * by the wallet's own company) get none: bCorp buying or selling its own fungible tokens stays off.
+ * and a signed binding) and has a name Chat can open a DM with. First-party tokens (tokens/officialTokens.ts) open a
+ * chat with $bcorp, the same neutral button as any issuer (CEO, legal/RULING-2026-12-09-CONTACT-ISSUER-OWN-TOKENS.md):
+ * support and information only. bCorp still doesn't sell or buy back its utility tokens, and equity goes only through
+ * the placement route behind the investor statement.
  */
 export const issuerHandle = (issuer: IssuerInfo | null | undefined): string | null => {
-  if (!issuer || issuer.status !== 'verified' || issuer.official) return null;
+  if (!issuer || issuer.status !== 'verified') return null;
+  if (issuer.official) return FIRST_PARTY_HANDLE;
   const h = (issuer.handle ?? '').trim().replace(/^\$/, '').toLowerCase();
   return HANDLE.test(h) ? h : null;
 };

@@ -126,15 +126,24 @@ describe('Contact the issuer', () => {
     expect(issuerContact(issuer(), kyc(), NOW)).toEqual({ kind: 'contact', handle: 'vexvoid' });
     expect(issuerContact(issuer({ handle: '$VexVoid' }), kyc(), NOW)).toEqual({ kind: 'contact', handle: 'vexvoid' });
   });
-  test('no issuer, an unverified issuer, no handle or a first-party token: no action at all', () => {
+  test('no issuer, an unverified issuer or no handle: no action at all', () => {
     expect(issuerContact(null, kyc(), NOW)).toEqual({ kind: 'none' });
     expect(issuerContact(issuer({ status: 'unverified' }), kyc(), NOW)).toEqual({ kind: 'none' });
     expect(issuerContact(issuer({ status: 'unknown' }), kyc(), NOW)).toEqual({ kind: 'none' });
     expect(issuerContact(issuer({ handle: null }), kyc(), NOW)).toEqual({ kind: 'none' });
     expect(issuerContact(issuer({ handle: 'not a handle!' }), kyc(), NOW)).toEqual({ kind: 'none' });
-    expect(issuerContact(issuer({ official: 'bCorp' }), kyc(), NOW)).toEqual({ kind: 'none' });
-    expect(issuerHandle(issuer({ official: 'bCorp' }))).toBeNull();
   });
+  test('a first-party token opens a chat with $bcorp (CEO, 9 Dec 2026), on the same KYC and over-18 rule', () => {
+    expect(issuerContact(issuer({ official: 'bCorp', handle: null }), kyc(), NOW)).toEqual({
+      kind: 'contact',
+      handle: 'bcorp',
+    });
+    expect(issuerContact(issuer({ official: 'bCorp' }), null, NOW)).toEqual({ kind: 'verify' });
+    expect(issuerContact(issuer({ official: 'bCorp' }), kyc({ over18: 'false' }), NOW)).toEqual({ kind: 'none' });
+    expect(issuerContact(issuer({ official: 'bCorp', status: 'unverified' }), kyc(), NOW)).toEqual({ kind: 'none' });
+    expect(issuerHandle(issuer({ official: 'bCorp' }))).toBe('bcorp');
+  });
+
   test('not verified, expired or age unknown: the neutral way to ID verification', () => {
     expect(issuerContact(issuer(), null, NOW)).toEqual({ kind: 'verify' });
     expect(issuerContact(issuer(), kyc({ expiresAt: '2026-01-01T00:00:00Z' }), NOW)).toEqual({ kind: 'verify' });

@@ -22,7 +22,7 @@ import {
   transcript,
   type AgentMessage,
 } from './agent';
-import { BWALLET_GUIDE, ukRestrictedGuide } from './guide';
+import { BWALLET_GUIDE, FIRST_PARTY_LINE, ukRestrictedGuide } from './guide';
 import { useExchangeShape, useMarketAllowed } from '../region/useRegion';
 import { NotInRegion } from '../region/RegionGate';
 import { PROVIDERS, callProvider } from './providers';
@@ -263,6 +263,7 @@ export const AgentConversation = ({
   const ukGuide = useExchangeShape() === 'uk';
   const system =
     (ukGuide ? ukRestrictedGuide(baseSystem) : baseSystem) +
+    `\n\n${FIRST_PARTY_LINE}` +
     (bweb.privacy.shareScreen ? screenContext(screen) : '') +
     bwebContext(market ? bweb : { ...bweb, addOns: { ...bweb.addOns, exchange: false } }) +
     INLINE_ACTIONS_PROMPT +
