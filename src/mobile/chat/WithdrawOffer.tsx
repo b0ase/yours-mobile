@@ -11,7 +11,7 @@ import {
 import { getChatAccount } from './chatAccount';
 import { flushWithdrawNotices, notifyOfferWithdrawn, type SendNotice } from './offerWithdrawNotice';
 
-type Held = { success?: boolean; data?: { held?: { ref: string }[] } };
+type Held = { success?: boolean; data?: { held?: { ref: string }[]; feeSats?: number | null } };
 
 /**
  * The seller's Withdraw on an open private offer (owner, 5 Dec 2026), under the room's offer banner. Shown only when
@@ -27,6 +27,8 @@ const WithdrawOffer = ({ offerRef, ticker, send }: { offerRef: string; ticker: s
   const [held, setHeld] = useState(false);
   const [step, setStep] = useState<'idle' | 'confirm' | 'busy' | 'done'>('idle');
   const [line, setLine] = useState('');
+  // The token indexer's fee for the withdraw (b-Aware 881): shown on the confirm step, and the most the wallet pays.
+  const [feeSats, setFeeSats] = useState<number | null>(null);
   // Notices an earlier withdraw couldn't deliver go again whenever a room with an offer opens.
   const sendRef = useRef(send);
   sendRef.current = send;
@@ -36,8 +38,12 @@ const WithdrawOffer = ({ offerRef, ticker, send }: { offerRef: string; ticker: s
   }, []);
   useEffect(() => {
     let live = true;
-    sendMessageAsync<Held>({ action: PRIVATE_OFFER_HELD })
-      .then((r) => live && setHeld(!!r?.success && !!r.data?.held?.some((h) => h.ref === offerRef)))
+    sendMessageAsync<Held>({ action: PRIVATE_OFFER_HELD, ref: offerRef })
+      .then((r) => {
+        if (!live) return;
+        setHeld(!!r?.success && !!r.data?.held?.some((h) => h.ref === offerRef));
+        setFeeSats(typeof r?.data?.feeSats === 'number' ? r.data.feeSats : null);
+      })
       .catch(() => undefined);
     return () => {
       live = false;
@@ -47,7 +53,11 @@ const WithdrawOffer = ({ offerRef, ticker, send }: { offerRef: string; ticker: s
 
   const withdraw = async () => {
     setStep('busy');
-    const r = await sendMessageAsync({ action: PRIVATE_OFFER_WITHDRAW, ref: offerRef }).catch((e: unknown) => ({
+    const r = await sendMessageAsync({
+      action: PRIVATE_OFFER_WITHDRAW,
+      ref: offerRef,
+      ...(feeSats !== null ? { maxFeeSats: feeSats } : {}),
+    }).catch((e: unknown) => ({
       success: false,
       error: e instanceof Error ? e.message : String(e),
     }));
@@ -76,7 +86,8 @@ const WithdrawOffer = ({ offerRef, ticker, send }: { offerRef: string; ticker: s
       {step === 'confirm' || step === 'busy' ? (
         <>
           <div className="text-[11px]" style={{ color: '#8a8f98' }}>
-            The tokens move back to you in one small transaction (the wallet pays the network fee). The other party
+            The tokens move back to you in one small transaction (the wallet pays the network fee
+            {feeSats ? `, plus the token indexer's fee of ${feeSats.toLocaleString()} sats` : ''}). The other party
             can't complete this offer after that.
           </div>
           <div className="flex gap-1.5">

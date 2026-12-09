@@ -104,6 +104,8 @@ const io = (over: Partial<AgentTradeIo> = {}): Partial<AgentTradeIo> => ({
   roomMeta: (async () => ({ title: '$TEST' })) as never,
   assertOrdLockV2: async () => undefined,
   checkedPurchaseContext: (async (c: OneSatContext) => c) as never,
+  purchaseOverlayFee: async () => 0,
+  payeeKey: async () => PUBKEY,
   buy: viaWallet() as never,
   send: viaWallet() as never,
   spendingPaused: async () => paused,

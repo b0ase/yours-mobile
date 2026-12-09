@@ -26,7 +26,7 @@ import { Beef, P2PKH, PublicKey, Transaction, Utils, type WalletProtocol } from 
 import { FeaturePausedError, assertNotPaused } from '../../config/killSwitch';
 import { withBroadcastNow } from '../../../services/bigDelayed';
 import { guardedSendBsv21 } from '../../../services/tokenSpendGuard';
-import { checkedServedFeeAddress } from '../../wallet/send/tokenFee';
+import { cappedOverlayFee, checkedServedFeeAddress, withOverlayFeeAddressCheck } from '../../wallet/send/tokenFee';
 import { checkedContext } from '../checkedWallet';
 import {
   PAYEE_PROTOCOL,
@@ -58,6 +58,21 @@ import {
 export { WITHDRAW_OFFER_LABEL } from '../../../services/swapAction';
 
 const normId = (id: string) => id.trim().toLowerCase().replace('.', '_');
+
+/**
+ * The indexer's fee for `outputs` token outputs of a swap: its served address only if it is the token's own (review of
+ * b-Aware row 123), and its per-output fee refused above MAX_OVERLAY_FEE_PER_OUTPUT (b-Aware 878/881). Throws before
+ * any sheet shows.
+ */
+export const swapOverlayFee = (
+  tokenId: string,
+  info: { status?: Status },
+  outputs: number,
+): { address: string | null; sats: number } => {
+  const address = checkedServedFeeAddress(tokenId, info.status?.fee_address);
+  const fee = cappedOverlayFee(tokenId, address, info.status?.fee_per_output, outputs);
+  return fee ? { address: fee.address, sats: fee.sats } : { address, sats: 0 };
+};
 const dotted = (op: string) => normId(op).replace('_', '.');
 
 type Status = { is_active?: boolean; fee_address?: string; fee_per_output?: number };
@@ -386,7 +401,8 @@ export async function offerSwap(
     usdAtRate: (priceSats * a.quote.rate) / 1e8,
     rate: a.quote.rate,
     rateSource: a.quote.source,
-    overlayFeeSats: found ? 0 : (info.status?.fee_per_output ?? 0) * 2,
+    // Setting the tokens aside pays the indexer for 2 outputs (offer + change); capped like every fee (b-Aware 881).
+    overlayFeeSats: found ? 0 : swapOverlayFee(terms.tokenId, info, 2).sats,
     split: !found,
     ...(a.counterparty ? { counterparty: a.counterparty } : {}),
   });
@@ -581,8 +597,7 @@ export async function acceptSwap(
   const amount = BigInt(a.terms.amount);
   const receiveScript = tokenReceiveScript(tokenId, amount, PublicKey.fromString(publicKey).toAddress()).toHex();
   // The indexer's fee address only if it is the token's own (review of b-Aware row 123): refused before the sheet.
-  const feeAddress = checkedServedFeeAddress(tokenId, info.status?.fee_address);
-  const feeSats = feeAddress && (info.status?.fee_per_output ?? 0) > 0 ? info.status!.fee_per_output! : 0;
+  const { address: feeAddress, sats: feeSats } = swapOverlayFee(tokenId, info, 1);
 
   const ok = await a.ask({
     side: 'accept',
@@ -678,7 +693,26 @@ const P2PKH_UNLOCK_LEN = 108;
  * output's own key and broadcast now. The reservation is dropped only once the spend is in (or the indexer says the
  * buyer already took it); any failure keeps it, so the person can try again.
  */
-export async function withdrawSwap(ctx: OneSatContext, store: ReservationStore, ref: string): Promise<WithdrawResult> {
+/**
+ * The indexer fee (sats) withdrawing `ref` pays, for the confirm step to show (b-Aware 881); null when this device
+ * doesn't hold that offer. Throws when the indexer's fee is refused (swapOverlayFee), so the step can say so.
+ */
+export async function withdrawFee(ctx: OneSatContext, store: ReservationStore, ref: string): Promise<number | null> {
+  const r = (await store.list()).find((x) => x.ref === ref);
+  if (!r) return null;
+  const tokenId = normId(r.tokenId);
+  return swapOverlayFee(tokenId, await indexedToken(ctx, tokenId), 1).sats;
+}
+
+export const WITHDRAW_FEE_ROSE = "the token indexer's fee went up since you confirmed, so nothing was sent";
+
+/** `maxFeeSats`: the indexer fee the confirm step showed (withdrawFee); a higher fee now is refused, nothing signed. */
+export async function withdrawSwap(
+  ctx: OneSatContext,
+  store: ReservationStore,
+  ref: string,
+  maxFeeSats?: number,
+): Promise<WithdrawResult> {
   const r = (await store.list()).find((x) => x.ref === ref);
   if (!r) return { withdrawn: false, alreadyCompleted: false };
   const tokenId = normId(r.tokenId);
@@ -706,8 +740,8 @@ export async function withdrawSwap(ctx: OneSatContext, store: ReservationStore, 
   if (!ci) throw new SwapError('the held tokens have no spend key on this device');
 
   const info = await indexedToken(ctx, tokenId);
-  const feeAddress = checkedServedFeeAddress(tokenId, info.status?.fee_address);
-  const feeSats = feeAddress && (info.status?.fee_per_output ?? 0) > 0 ? info.status!.fee_per_output! : 0;
+  const { address: feeAddress, sats: feeSats } = swapOverlayFee(tokenId, info, 1);
+  if (maxFeeSats !== undefined && feeSats > maxFeeSats) throw new SwapError(WITHDRAW_FEE_ROSE);
   const keyID = `${tokenId}-withdraw-${ref}`.slice(0, 800);
   const { publicKey } = await ctx.wallet.getPublicKey({
     protocolID: P1SAT_PROTOCOL,
@@ -718,7 +752,8 @@ export async function withdrawSwap(ctx: OneSatContext, store: ReservationStore, 
   const backScript = tokenReceiveScript(tokenId, tok.amount, PublicKey.fromString(publicKey).toAddress()).toHex();
   await assertNotPaused('spending');
 
-  const created = await ctx.wallet.createAction({
+  // The fee output above is capped already; the wallet checks it once more as every token spend does (tokenSpendGuard).
+  const created = await withOverlayFeeAddressCheck(ctx.wallet, tokenId).createAction({
     description: 'Withdraw offer: tokens back',
     inputBEEF: beef,
     inputs: [

@@ -11,7 +11,7 @@
 import { BSV21_BASKET, OPNS_BASKET, ORDINALS_BASKET, P1SAT_PROTOCOL, type OneSatContext } from '@1sat/actions';
 import { BSV21 } from '@1sat/templates';
 import { P2PKH, PublicKey } from '@bsv/sdk';
-import { checkedServedFeeAddress } from '../wallet/send/tokenFee';
+import { checkedServedFeeAddress, MAX_OVERLAY_FEE_PER_OUTPUT, OVERLAY_FEE_REFUSAL } from '../wallet/send/tokenFee';
 import { checkedContext } from './checkedWallet';
 import { verifyOrdinalPurchaseArgs, verifyPurchaseArgs } from './verify';
 import { assertNotDirectoryOnly } from '../exchange/directoryOnly';
@@ -41,9 +41,7 @@ export async function checkedPurchaseContext<C extends OneSatContext>(ctx: C, sh
   const receiveScript = BSV21.transfer(shown.tokenId, shown.amount)
     .lock(new P2PKH().lock(PublicKey.fromString(publicKey).toAddress()))
     .toHex();
-  const bsv21 = (ctx.services as unknown as { bsv21?: { getTokenDetails(id: string): Promise<unknown> } } | undefined)
-    ?.bsv21;
-  const details = bsv21 ? ((await bsv21.getTokenDetails(shown.tokenId).catch(() => null)) as Details | null) : null;
+  const details = await tokenDetails(ctx, shown.tokenId);
   // The indexer's fee address only if it is the token's own (review of b-Aware row 123); otherwise refused here.
   const feeAddress = checkedServedFeeAddress(shown.tokenId, details?.status?.fee_address);
   return checkedContext(ctx, (args) =>
@@ -56,15 +54,34 @@ export async function checkedPurchaseContext<C extends OneSatContext>(ctx: C, sh
       basket: BSV21_BASKET,
       marketFee: shown.fee ?? null,
       feeAddress,
-      maxOverlayFee: shown.maxOverlayFee ?? overlayFeeOf(details),
+      // A sheet's shown fee is held to the same cap: it was read from the same indexer (b-Aware 878).
+      maxOverlayFee: overlayFeeOf(
+        shown.maxOverlayFee === undefined ? details : { status: { fee_per_output: shown.maxOverlayFee } },
+      ),
     }),
   );
 }
 
-const overlayFeeOf = (d: Details | null): number => {
-  const f = d?.status?.fee_per_output;
-  return typeof f === 'number' && Number.isSafeInteger(f) && f > 0 ? f : 0;
+const tokenDetails = async (ctx: OneSatContext, tokenId: string): Promise<Details | null> => {
+  const bsv21 = (ctx.services as unknown as { bsv21?: { getTokenDetails(id: string): Promise<unknown> } } | undefined)
+    ?.bsv21;
+  return bsv21 ? ((await bsv21.getTokenDetails(tokenId).catch(() => null)) as Details | null) : null;
 };
+
+/**
+ * The indexer's fee for one token output, which a buy pays on top of the price. The indexer serves it at buy time, so
+ * above MAX_OVERLAY_FEE_PER_OUTPUT it is refused, not paid (b-Aware 878): clamping would only fail at the indexer.
+ */
+export const overlayFeeOf = (d: Details | null): number => {
+  const f = d?.status?.fee_per_output;
+  if (typeof f !== 'number' || !(f > 0)) return 0;
+  if (!Number.isSafeInteger(f) || f > MAX_OVERLAY_FEE_PER_OUTPUT) throw new Error(OVERLAY_FEE_REFUSAL);
+  return f;
+};
+
+/** The overlay fee (sats) a buy of `tokenId` pays, capped as overlayFeeOf; 0 when the indexer can't be read. */
+export const purchaseOverlayFee = async (ctx: OneSatContext, tokenId: string): Promise<number> =>
+  overlayFeeOf(await tokenDetails(ctx, tokenId));
 
 export type OrdinalPurchaseShown = {
   outpoint: string;

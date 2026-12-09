@@ -126,7 +126,7 @@ import {
   type OpenWalletChrome,
 } from './services/openWalletSite';
 import { EMPTY_MEMORY, type OfferMemory, type ThemeOfferResult } from './mobile/theme/themeOffer';
-import { withdrawSwap, type SwapRecord, type SwapReservation } from './mobile/p2p/swap/swapActions';
+import { withdrawFee, withdrawSwap, type SwapRecord, type SwapReservation } from './mobile/p2p/swap/swapActions';
 import { PRIVATE_OFFER_HELD, PRIVATE_OFFER_WITHDRAW } from './services/swapAction';
 import { isTwetchAction, routeTwetchMessage } from './services/twetchSite';
 import { twetchStoreFor } from './mobile/twetch/twetchLink';
@@ -3708,10 +3708,17 @@ if (!(
         const d = await swapDeps();
         if (message.action === PRIVATE_OFFER_HELD) {
           const held = (await d.reservations.list()).map((r) => ({ ref: r.ref, tokenId: r.tokenId, expiresAt: r.expiresAt }));
-          return { success: true, data: { held } };
+          // With a ref: the indexer fee withdrawing it pays, for the confirm step (b-Aware 881). null = can't be read.
+          const feeSats =
+            ref && held.some((h) => h.ref === ref)
+              ? await withdrawFee(d.ctx, d.reservations, ref).catch(() => null)
+              : undefined;
+          return { success: true, data: { held, ...(feeSats !== undefined ? { feeSats } : {}) } };
         }
         if (!/^[\w.:-]{1,100}$/.test(ref)) return { success: false, error: 'ref missing' };
-        return { success: true, data: await withdrawSwap(d.ctx, d.reservations, ref) };
+        const maxFee = (message as { maxFeeSats?: unknown }).maxFeeSats;
+        const maxFeeSats = typeof maxFee === 'number' && Number.isSafeInteger(maxFee) && maxFee >= 0 ? maxFee : undefined;
+        return { success: true, data: await withdrawSwap(d.ctx, d.reservations, ref, maxFeeSats) };
       })()
         .catch((e: unknown) => ({ success: false, error: e instanceof Error ? e.message : String(e) }))
         .then((r) => sendResponse({ type: message.action, ...r }));
