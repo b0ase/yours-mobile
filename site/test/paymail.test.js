@@ -698,6 +698,16 @@ describe('reserved names (owner, 9 Oct 2026)', () => {
   });
 });
 
+describe('example names shown in our ads (owner, 10 Dec 2026)', () => {
+  test('sam, you and yourname are refused plain and as a .x / .gmail social base', () => {
+    for (const n of ['sam', 'you', 'yourname'])
+      for (const a of [n, `${n}.x`, `${n}.gmail`]) expect([a, pm.validAlias(a)]).toEqual([a, 'That alias is reserved']);
+  });
+  test('longer names that contain them still pass', () => {
+    for (const a of ['samantha', 'youngsam', 'yournames']) expect([a, pm.validAlias(a)]).toEqual([a, null]);
+  });
+});
+
 describe('identity providers and big platforms (owner, 28 Oct 2026)', () => {
   const PROVIDERS =
     'gmail google x twitter github gitlab bitbucket linkedin reddit facebook meta instagram threads tiktok youtube discord telegram whatsapp signal bluesky nostr apple icloud microsoft outlook hotmail live yahoo proton protonmail ebay paypal amazon stripe coinbase binance metamask phantom handcash twetch treechat relayx yours centbee simply-cash'.split(
