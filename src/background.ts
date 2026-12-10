@@ -1573,6 +1573,7 @@ const walletForSiteRequest = (originator?: string): Promise<WalletInterface> =>
     open: () => ensureWallet(false, originator),
     awaitingUnlock: () => pendingWalletWaiters.length > 0,
     awaitingSetup: () => walletSetupActive && pendingWalletWaiters.length > 0,
+    initializing: () => Boolean(reinitPromise ?? initInFlight),
     // A cold-woken worker is not charged for its wake: the settle clock starts after its startup read answers.
     warmUp: () => startupInitPromise,
   });
