@@ -25,6 +25,7 @@ import {
   SITE_CALL_TIMEOUT_CODE,
   VERIFICATION_TIMEOUT_CODE,
 } from '../siteGate';
+import { PRE_APPROVAL_CODED } from '../../services/preApprovalTimeout';
 
 /** Exact origins (scheme://host[:port]) of the given URLs; invalid or non-https URLs are skipped. */
 export const frameAllowlist = (urls: readonly string[]): Set<string> => {
@@ -136,6 +137,11 @@ export const toXdmResponse = (id: string, reply: unknown) => {
       code: USER_DENIED_CODE,
     } as const;
   const description = typeof r.error === 'string' && r.error ? r.error : 'Request failed';
+  // Still starting up, unlock timed out, funding too slow: keep the code so the site can wait and retry. Matched by the
+  // sentence too, since an internal reply may carry only the message (10 Dec 2026: bit-sign saw code 1 and gave up).
+  const preApproval = PRE_APPROVAL_CODED.find(([message, code]) => r.code === code || description === message);
+  if (preApproval)
+    return { type: 'CWI', isInvocation: false, id, status: 'error', description, code: preApproval[1] } as const;
   // wallet.mintPrivate refusals keep their code so the site can read it (services/mintPrivateAction.ts).
   // Timeouts keep their code so the site can offer Retry (mobile/siteGate.ts, docs/BIOMETRIC-GATE.md).
   // The wallet's own refusals (stale sheet, blocked site, payees unreadable…) keep theirs: never read as "you cancelled".

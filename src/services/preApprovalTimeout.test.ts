@@ -118,6 +118,74 @@ describe('walletWithDeadline', () => {
     expect((s.e as { code: string }).code).toBe(WALLET_NOT_READY_CODE);
   });
 
+  test('an open still running at 8 s is progress: no error, resolves when it finishes (seal failure 10 Dec 2026)', async () => {
+    const c = clock();
+    const w = deferred<string>();
+    let running = true;
+    const s = settle(
+      walletWithDeadline({
+        ...c,
+        ready: () => undefined,
+        open: () => w.p,
+        awaitingUnlock: () => false,
+        initializing: () => running,
+      }),
+    );
+    c.advance(20_000);
+    await flush();
+    expect(s.e).toBeUndefined();
+    running = false;
+    w.resolve('w');
+    await flush();
+    expect(s.v).toBe('w');
+  });
+
+  test('an open that keeps running is still capped: ERR_WALLET_NOT_READY at 30 s, not before', async () => {
+    const c = clock();
+    const s = settle(
+      walletWithDeadline({
+        ...c,
+        ready: () => undefined,
+        open: () => deferred<string>().p,
+        awaitingUnlock: () => false,
+        initializing: () => true,
+      }),
+    );
+    c.advance(29_999);
+    await flush();
+    expect(s.e).toBeUndefined();
+    c.advance(1);
+    await flush();
+    expect((s.e as { code: string }).code).toBe(WALLET_NOT_READY_CODE);
+  });
+
+  test('an open that fails into the unlock UI gets the rest of the unlock window', async () => {
+    const c = clock();
+    let running = true;
+    let unlockUp = false;
+    const s = settle(
+      walletWithDeadline({
+        ...c,
+        ready: () => undefined,
+        open: () => deferred<string>().p,
+        awaitingUnlock: () => unlockUp,
+        initializing: () => running,
+      }),
+    );
+    c.advance(12_000);
+    running = false;
+    unlockUp = true;
+    c.advance(1000); // next check sees the unlock UI
+    await flush();
+    expect(s.e).toBeUndefined();
+    c.advance(60_000 - 13_000 - 1);
+    await flush();
+    expect(s.e).toBeUndefined();
+    c.advance(1);
+    await flush();
+    expect((s.e as { code: string }).code).toBe(WALLET_LOCKED_TIMEOUT_CODE);
+  });
+
   test('a cold-waking worker is not charged for its wake: the 8 s starts after the warm-up answers', async () => {
     const c = clock();
     const warm = deferred<void>();

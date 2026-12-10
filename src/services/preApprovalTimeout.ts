@@ -6,7 +6,8 @@
  * limit, so a stuck step left the site's promise hanging with nothing on screen (follow-up to PR #355).
  *
  * Now:
- * - Waiting for the wallet to settle is capped at WALLET_SETTLE_MS (8 s) -> ERR_WALLET_NOT_READY (503). The clock starts
+ * - Waiting for the wallet to settle is capped at WALLET_SETTLE_MS (8 s) -> ERR_WALLET_NOT_READY (503), or at
+ *   WALLET_INIT_CAP_MS (30 s) while a wallet open is actually running (an unlock just typed, an account switch). The clock starts
  *   only once the background is warm: it is handling the request, and its startup read (the warm-up) has answered.
  *   A cold-waking MV3 service worker is not charged for its own wake; the warm-up itself is capped at WARM_UP_CAP_MS.
  * - A locked wallet shows the unlock UI at once (ensureWallet does that); the person then has PROMPT_EXPIRY_MS-like
@@ -25,6 +26,13 @@ export const WALLET_SETTLE_MS = 8000;
 /** Upper bound on the warm-up itself, so a worker that never finishes starting still answers. */
 export const WARM_UP_CAP_MS = 30_000;
 export const UNLOCK_WAIT_MS = 60_000;
+/**
+ * A wallet open that is RUNNING (the person just unlocked, an account switch, a cold web wallet) is progress, not a
+ * stall: it may take up to this long, counted from the settle clock, before ERR_WALLET_NOT_READY. Before 10 Dec 2026
+ * it was held to the 8 s settle limit, and a slow open right after an unlock failed bit-sign seals with "still starting up".
+ */
+export const WALLET_INIT_CAP_MS = 30_000;
+const INIT_POLL_MS = 1000;
 
 export type CodedError = Error & { code: string; status: number };
 
@@ -103,6 +111,9 @@ export interface WalletWaitDeps<W> extends Timers {
    * than typing a password, so the unlock deadline does not apply: the setup wait has its own (services/walletSetupWait.ts).
    */
   awaitingSetup?: () => boolean;
+  /** True while a wallet open is running (initializeWallet or an account switch): waited on up to initCapMs. */
+  initializing?: () => boolean;
+  initCapMs?: number;
   /** Cheap warm-up (the background's startup read). The settle clock starts once it settles. */
   warmUp?: () => Promise<unknown>;
   warmUpCapMs?: number;
@@ -119,6 +130,7 @@ export function walletWithDeadline<W>(deps: WalletWaitDeps<W>): Promise<W> {
   if (now) return Promise.resolve(now);
   const stepMs = deps.stepMs ?? WALLET_SETTLE_MS;
   const unlockMs = deps.unlockMs ?? UNLOCK_WAIT_MS;
+  const initCapMs = deps.initCapMs ?? WALLET_INIT_CAP_MS;
   const opening = deps.open();
   return new Promise<W>((resolve, reject) => {
     let done = false;
@@ -133,20 +145,25 @@ export function walletWithDeadline<W>(deps: WalletWaitDeps<W>): Promise<W> {
       (w) => finish(() => resolve(w)),
       (e) => finish(() => reject(e)),
     );
+    const onSettleTimeout = (waited: number) => {
+      if (done) return;
+      if (deps.awaitingSetup?.()) return; // the setup wait rejects on its own deadline, close or timeout
+      if (deps.awaitingUnlock()) {
+        // The unlock UI is up: give the person the rest of the unlock window.
+        h = setT(deps, () => finish(() => reject(walletLockedTimeoutError())), Math.max(0, unlockMs - waited));
+        return;
+      }
+      // An open still running is progress: keep waiting (checking each second) up to initCapMs.
+      if (deps.initializing?.() && waited < initCapMs) {
+        h = setT(deps, () => onSettleTimeout(waited + INIT_POLL_MS), INIT_POLL_MS);
+        return;
+      }
+      finish(() => reject(walletNotReadyError()));
+    };
     const startSettleClock = () => {
       if (done) return;
       clearT(deps, h);
-      h = setT(
-        deps,
-        () => {
-          if (done) return;
-          if (deps.awaitingSetup?.()) return; // the setup wait rejects on its own deadline, close or timeout
-          if (!deps.awaitingUnlock()) return finish(() => reject(walletNotReadyError()));
-          // The unlock UI is up: give the person the rest of the unlock window.
-          h = setT(deps, () => finish(() => reject(walletLockedTimeoutError())), Math.max(0, unlockMs - stepMs));
-        },
-        stepMs,
-      );
+      h = setT(deps, () => onSettleTimeout(stepMs), stepMs);
     };
     if (!deps.warmUp) return startSettleClock();
     // Warming up: only the cap runs; the settle clock starts when the warm-up answers (either way).
