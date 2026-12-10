@@ -139,6 +139,22 @@ describe('biometric gate additions (docs/BIOMETRIC-GATE.md)', () => {
       code: 'ERR_USER_VERIFICATION_TIMEOUT',
     });
   });
+  test('pre-approval errors keep their code, by code or by sentence (not the generic 1)', async () => {
+    const { WALLET_NOT_READY_MESSAGE, WALLET_LOCKED_TIMEOUT_MESSAGE } =
+      await import('../../services/preApprovalTimeout');
+    expect(toXdmResponse('10', { success: false, error: WALLET_NOT_READY_MESSAGE })).toMatchObject({
+      status: 'error',
+      description: WALLET_NOT_READY_MESSAGE,
+      code: 'ERR_WALLET_NOT_READY',
+    });
+    expect(toXdmResponse('11', { success: false, error: 'x', code: 'ERR_WALLET_LOCKED_TIMEOUT' })).toMatchObject({
+      code: 'ERR_WALLET_LOCKED_TIMEOUT',
+    });
+    expect(toXdmResponse('12', { success: false, error: WALLET_LOCKED_TIMEOUT_MESSAGE })).toMatchObject({
+      code: 'ERR_WALLET_LOCKED_TIMEOUT',
+    });
+    expect(toXdmResponse('13', { success: false, error: 'something else' })).toMatchObject({ code: 1 });
+  });
   test('in-frame discovery messages', async () => {
     const { isWalletRequestMessage, walletAnnounceMessage } = await import('./frameBridge');
     expect(isWalletRequestMessage({ type: 'brc100:requestWallet' })).toBe(true);
