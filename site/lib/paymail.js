@@ -345,6 +345,10 @@ const RESERVED = new Set([
   'treechat',
   'yours',
   'simply-cash',
+  // Example names shown in our ads (owner, 10 Dec 2026), so a viewer copying one never pays a stranger.
+  'sam',
+  'you',
+  'yourname',
 ]);
 /**
  * ⚠ A SOCIAL ALIAS IS RESERVED BY ITS BASE NAME. `bcorp.x` is proven by whoever holds X @bcorp,
