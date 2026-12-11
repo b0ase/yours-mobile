@@ -824,6 +824,27 @@ function makeHandlers({
       : body && body.xAttestation
         ? xHolds.X_OWNER_ONLY
         : xHolds.holdMessage(gate.hold);
+  // The same refusal, but when the requester's key is proven linked (a stored X link: lib/xHolds.js linkedHolds) to an
+  // X account that holds a DIFFERENT live name, say so (owner, 11 Dec 2026: @bethebroadcast held casey@, tried another
+  // name and read "reserved" as a failed X link). Only the requester's own hold is named, never another account's;
+  // anything unreadable falls back to the plain refusal. Signed requests only (register, names-add): `available` is an
+  // unsigned GET whose ?key= anyone can type, so it keeps the plain refusal and never names a key's hold.
+  const holdRefusalFor = async (gate, body, key) => {
+    const plain = holdRefusal(gate, body);
+    const k = String(key || '').toLowerCase();
+    if (!PUBKEY_RE.test(k) || !store.listXHolds) return plain;
+    try {
+      const other = String(gate.hold.x_user_id || '');
+      const candidates = (await store.listXHolds()).filter(
+        (h) => h && !h.released_at && h.alias !== gate.hold.alias && String(h.x_user_id || '') !== other,
+      );
+      const own = [];
+      for (const h of await xHolds.linkedHolds(candidates, k, store)) if (await holdLive(h)) own.push(h);
+      return xHolds.ownHoldMessage(own, gate) || plain;
+    } catch {
+      return plain;
+    }
+  };
   // Record the first claim under a hold. A failure is logged and retried; holdLive also keeps the hold alive while the
   // name has a row and re-marks it from there, so a lost mark can never let the hold lapse under its holder.
   const markHeldClaimed = async (hold, alias, key) => {
@@ -1709,7 +1730,7 @@ function makeHandlers({
           env,
           now: now(),
         });
-        if (!proved.ok) return [403, { error: holdRefusal(gate, body), reason: 'x-hold' }];
+        if (!proved.ok) return [403, { error: await holdRefusalFor(gate, body, identityKey), reason: 'x-hold' }];
       }
       const xHold = gate && !gate.near ? gate.hold : null;
       // Verified social names sit beside the plain name (one of each kind per wallet): b0asex.x is
@@ -1971,13 +1992,15 @@ function makeHandlers({
       return [200, out];
     },
     // Admin only (x-admin-secret = PAYMAIL_ADMIN_SECRET): hold a FREE plain name for an X account by its numeric id.
-    // Body { alias, x_user_id, x_handle?, days? (default 90, 0 = no end), note?, near? (default true: near variants such
-    // as kurtt / kurtjr are held too; false for a common word), reserved_by? (operator label, e.g. 'rb') }. Never
-    // overwrites a hold or a name. scripts/reserve-x-name.mjs prints this call (and the SQL) for an X @name.
+    // Body { alias? (default: the x_handle, lower case), x_user_id, x_handle?, days? (default 90, 0 = no end), note?,
+    // near? (default true: near variants such as kurtt / kurtjr are held too; false for a common word), reserved_by?
+    // (operator label, e.g. 'rb') }. An alias that differs from the x_handle is saved (nickname holds are deliberate)
+    // with a `warning` in the 200 answer. Never overwrites a hold or a name. scripts/reserve-x-name.mjs prints this
+    // call (and the SQL) for an X @name.
     'x-hold-put': async (_q, body, ctx = {}) => {
       if (!adminOk(ctx.adminSecret, env)) return [401, { error: 'unauthorized' }];
       if (!store.insertXHold || !store.getXHold) return [501, { error: 'holds not available' }];
-      const { row, error } = xHolds.holdRow(body, { validAlias, now: now() });
+      const { row, error, warning } = xHolds.holdRow(body, { validAlias, now: now() });
       if (error) return [400, { error }];
       if (await store.getAlias(row.alias)) return [409, { error: 'That name is already registered' }];
       if (await liveForward(row.alias)) return [409, { error: 'That name is still forwarding for its old owner' }];
@@ -1992,7 +2015,14 @@ function makeHandlers({
         throw e;
       }
       if (!saved) return [500, { error: 'server-error' }];
-      return [200, { ok: true, hold: { ...xHolds.publicHold(row.alias, saved, now()), xUserId: saved.x_user_id } }];
+      return [
+        200,
+        {
+          ok: true,
+          hold: { ...xHolds.publicHold(row.alias, saved, now()), xUserId: saved.x_user_id },
+          ...(warning ? { warning } : {}),
+        },
+      ];
     },
     // Admin only: let an unclaimed hold go early. A claimed hold stays (the name is registered).
     'x-hold-release': async (_q, body, ctx = {}) => {
@@ -2175,7 +2205,7 @@ function makeHandlers({
           env,
           now: now(),
         });
-        if (!proved.ok) return [403, { error: holdRefusal(gate, body), reason: 'x-hold' }];
+        if (!proved.ok) return [403, { error: await holdRefusalFor(gate, body, key), reason: 'x-hold' }];
       }
       const xHold = gate && !gate.near ? gate.hold : null;
       const ipHash = hashIp(ctx.ip, env);

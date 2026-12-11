@@ -84,7 +84,7 @@ export async function lookupX(handle, bearer, f = fetch) {
  * { error }. Pure: no network, no database.
  */
 export function reservation(o, { now = Date.now() } = {}) {
-  const { row, error } = xHolds.holdRow(
+  const { row, error, warning } = xHolds.holdRow(
     {
       alias: o.alias,
       x_user_id: o.id,
@@ -149,7 +149,7 @@ export function reservation(o, { now = Date.now() } = {}) {
     `  -H 'Content-Type: application/json' -H "x-admin-secret: $PAYMAIL_ADMIN_SECRET" \\`,
     `  -d '${body.replace(/'/g, "'\\''")}'`,
   ].join('\n');
-  return { row, sql, curl };
+  return { row, sql, curl, ...(warning ? { warning } : {}) };
 }
 
 async function main() {
@@ -183,6 +183,7 @@ async function main() {
     console.error(`Refused: ${r.error}`);
     process.exit(1);
   }
+  if (r.warning) console.log(`# Warning: ${r.warning} (saved anyway: check it is a deliberate nickname hold)`);
   console.log('\n# Either run this SQL on the Hetzner Supabase:\n');
   console.log(r.sql);
   console.log('\n# Or make it through the admin op (same rules, server side):\n');

@@ -113,6 +113,25 @@ const nearMessage = (hold) =>
 const X_OWNER_ONLY = 'This name is reserved for its X owner.';
 /** What the holder sees before claiming. */
 const holderMessage = (hold) => `Held for you (${at(hold && hold.x_handle)} on X). Free to claim.`;
+/**
+ * The refusal for a wallet whose OWN linked X account holds a different name (owner, 11 Dec 2026: @bethebroadcast
+ * held casey@, tried another name, and a bare "reserved" read as a failed X link). `own` = that account's live holds
+ * (linkedHolds below: only ever the requester's own), `gate` = { hold, near } of the name refused. The other X
+ * account is never named here: the requester is told about their own hold and nothing else.
+ */
+function ownHoldMessage(own, gate) {
+  const mine = (own || []).filter((h) => h && h.alias);
+  if (!mine.length) return null;
+  const handle = mine.map((h) => h.x_handle).find((h) => X_HANDLE_RE.test(String(h || '')));
+  const names = [...new Set(mine.map((h) => `${h.alias}@`))].sort().slice(0, 3);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+  const who = handle ? `Your X account @${handle}` : 'Your X account';
+  const why =
+    gate && gate.near
+      ? 'This name is too close to a name held for another X account.'
+      : 'This name is held for another X account.';
+  return `${who} holds ${list}. ${why}`;
+}
 
 /** The attestation public keys this server accepts: its own (AUTH_ATTEST_PRIVATE_KEY_WIF), or none. */
 let attestCache = { wif: null, keys: [] };
@@ -210,30 +229,67 @@ async function proveHold({
   return no;
 }
 
+/**
+ * Of these holds, the ones whose X account is linked to this key, by the same stored evidence proveHold accepts
+ * without a ticket: the current Continue with X link row (getXLink) or a verified "Link your accounts" X link
+ * (listSocialLinks). Never a ticket, an attestation or an @name. Any read error counts as "not linked".
+ */
+async function linkedHolds(holds, identityKey, store) {
+  const key = String(identityKey || '').toLowerCase();
+  if (!store || !PUBKEY_RE.test(key)) return [];
+  const ids = [...new Set((holds || []).map((h) => String((h && h.x_user_id) || '')).filter((id) => X_ID_RE.test(id)))];
+  if (!ids.length) return [];
+  const linked = new Set();
+  if (store.listSocialLinks) {
+    const links = (await store.listSocialLinks(key).catch(() => [])) || [];
+    for (const id of ids) {
+      const account = xAccountHash(id);
+      if (
+        links.some(
+          (l) => l.provider === 'x' && l.account === account && String(l.identity_key || '').toLowerCase() === key,
+        )
+      )
+        linked.add(id);
+    }
+  }
+  for (const id of ids) {
+    if (linked.has(id)) continue;
+    const link = await currentXLink(store, id);
+    if (link && String(link.identity_key || '').toLowerCase() === key && String(link.x_id ?? id) === id) linked.add(id);
+  }
+  return holds.filter((h) => h && linked.has(String(h.x_user_id || '')));
+}
+
 /** Is the hold's X account linked to this key? (the claim screen's GET check: no ticket there). */
 async function keyHoldsIt(hold, identityKey, store) {
   return (await proveHold({ hold, identityKey, store })).ok;
 }
 
 /**
- * The admin's new hold, checked. Returns { row } or { error }. `validAlias` is paymail.js's (format + reserved +
- * look-alike rules): a hold is for an ordinary name, never a reserved one.
+ * The admin's new hold, checked. Returns { row, warning? } or { error }. `validAlias` is paymail.js's (format +
+ * reserved + look-alike rules): a hold is for an ordinary name, never a reserved one.
+ * No alias: the hold is for the X @name itself (lower case). An alias that differs from the @name is still saved
+ * (deliberate nickname holds exist) but comes back with a `warning`, so a typo'd or mixed-up hold is seen at once
+ * (owner, 11 Dec 2026: @bethebroadcast's hold was casey@).
  */
 function holdRow(body, { validAlias, now = Date.now() }) {
   const b = body || {};
-  const alias = String(b.alias || '')
-    .trim()
-    .toLowerCase();
-  if (alias.includes('.')) return { error: 'A held name is a plain name (no dot)' };
-  const bad = validAlias(alias);
-  if (bad) return { error: bad };
-  const xUserId = String(b.x_user_id ?? b.xUserId ?? '').trim();
-  if (!X_ID_RE.test(xUserId)) return { error: 'x_user_id must be the numeric X user id' };
   const xHandle = String(b.x_handle ?? b.xHandle ?? '')
     .trim()
     .replace(/^@/, '')
     .toLowerCase();
   if (xHandle && !X_HANDLE_RE.test(xHandle)) return { error: 'x_handle must be an X @name' };
+  const alias =
+    String(b.alias || '')
+      .trim()
+      .toLowerCase() || xHandle;
+  if (!alias) return { error: 'alias (or x_handle) is required' };
+  if (alias.includes('.')) return { error: 'A held name is a plain name (no dot)' };
+  const bad = validAlias(alias);
+  if (bad) return { error: bad };
+  const xUserId = String(b.x_user_id ?? b.xUserId ?? '').trim();
+  if (!X_ID_RE.test(xUserId)) return { error: 'x_user_id must be the numeric X user id' };
+  const warning = xHandle && alias !== xHandle ? `alias differs from the X handle @${xHandle}` : null;
   const days = b.days === undefined || b.days === null ? DEFAULT_HOLD_DAYS : Number(b.days);
   // 0 = no end.
   if (!Number.isInteger(days) || days < 0 || days > MAX_HOLD_DAYS)
@@ -256,6 +312,7 @@ function holdRow(body, { validAlias, now = Date.now() }) {
       expires_at: days ? new Date(now + days * 86_400_000).toISOString() : null,
       ...(reservedBy ? { reserved_by: reservedBy } : {}),
     },
+    ...(warning ? { warning } : {}),
   };
 }
 
@@ -282,6 +339,8 @@ module.exports = {
   holdActive,
   holdMessage,
   holderMessage,
+  ownHoldMessage,
+  linkedHolds,
   nearMessage,
   nearHold,
   holdFold,

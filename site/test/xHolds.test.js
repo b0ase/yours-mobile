@@ -27,11 +27,15 @@ const store = () => {
   const forwards = new Map();
   const holds = new Map();
   const links = [];
+  const xLinks = new Map();
   const s = {
     aliases,
     forwards,
     holds,
     links,
+    xLinks,
+    // Continue with X (lib/xFront.js): the current link row for an X id.
+    getXLink: async (id) => xLinks.get(id) ?? null,
     getAlias: async (a) => aliases.get(a) ?? null,
     getAliasByKey: async (k) => [...aliases.values()].find((r) => r.identity_key === k) ?? null,
     getAliasByKeyKind: async (k, kind) =>
@@ -547,6 +551,179 @@ describe('store: only "no such table" means no holds (security review, 11 Nov 20
       supabaseStore(sEnv, answer(404, JSON.stringify({ code: 'PGRST116' }))).getXHold('kurt'),
     ).rejects.toThrow();
     await expect(supabaseStore(sEnv, answer(500, missing.replace('PGRST205', 'XX000'))).listXHolds()).rejects.toThrow();
+  });
+});
+
+// Owner, 11 Dec 2026: @bethebroadcast's X account held casey@; she tried another name and the bare refusal read as
+// if her X link had failed. A wallet proven linked to an X account that holds a DIFFERENT name is told which one.
+describe("refusal names the requester's own hold (never another account's)", () => {
+  const CASEY_ID = '1700000000000000001';
+  const holdCasey = (h) =>
+    h['x-hold-put']({}, { alias: 'casey', x_user_id: CASEY_ID, x_handle: 'bethebroadcast' }, { adminSecret: ADMIN });
+  const OWN_NEAR =
+    'Your X account @bethebroadcast holds casey@. This name is too close to a name held for another X account.';
+  const OWN_EXACT = 'Your X account @bethebroadcast holds casey@. This name is held for another X account.';
+
+  test('linked by "Link your accounts": register says which name her X account holds (exact and near)', async () => {
+    const s = store();
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    await holdKurt(h);
+    expect((await holdCasey(h))[0]).toBe(200);
+    const her = user();
+    linkX(s, her, CASEY_ID, 'bethebroadcast');
+    const near = await h.register({}, await her.sign('register', { alias: 'kurtjr' }));
+    expect(near[0]).toBe(403);
+    expect(near[1]).toEqual({ error: OWN_NEAR, reason: 'x-hold' });
+    const exact = await h.register({}, await her.sign('register', { alias: 'kurt' }, Date.now() + 1));
+    expect(exact[1].error).toBe(OWN_EXACT);
+    // Even with an X attestation offered (the bare X_OWNER_ONLY "reserved" case she saw).
+    const withAtt = await h.register(
+      {},
+      {
+        ...(await her.sign('register', { alias: 'kurt' }, Date.now() + 2)),
+        xAttestation: 'not-a-real-attestation',
+      },
+    );
+    expect(withAtt[1].error).toBe(OWN_EXACT);
+    // Never the other account's @name or id.
+    for (const o of [near[1], exact[1], withAtt[1]]) {
+      expect(JSON.stringify(o)).not.toContain('kurtwuckertjr');
+      expect(JSON.stringify(o)).not.toContain(KURT_ID);
+    }
+    // Her own name is still hers, free.
+    expect((await h.register({}, await her.sign('register', { alias: 'casey' }, Date.now() + 3)))[0]).toBe(200);
+  });
+
+  test('linked by Continue with X (current link row): names-add says it too', async () => {
+    const s = store();
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    await holdKurt(h);
+    await holdCasey(h);
+    const her = user();
+    expect((await h.register({}, await her.sign('register', { alias: 'hermain' })))[0]).toBe(200);
+    s.xLinks.set(CASEY_ID, { x_id: CASEY_ID, identity_key: her.identityKey });
+    const [st, out] = await h['names-add']({}, await her.sign('names-add', { alias: 'kurtw' }));
+    expect(st).toBe(403);
+    expect(out.error).toBe(OWN_NEAR);
+  });
+
+  test('everyone else keeps the existing messages', async () => {
+    const s = store();
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    await holdKurt(h);
+    await holdCasey(h);
+    const her = user();
+    // Not linked at all.
+    const a = await h.register({}, await user().sign('register', { alias: 'kurtjr' }));
+    expect(a[1].error).toBe(xHolds.nearMessage(s.holds.get('kurt')));
+    // Linked to an X account with no hold.
+    const plain = user();
+    linkX(s, plain, '555');
+    const b = await h.register({}, await plain.sign('register', { alias: 'kurt' }));
+    expect(b[1].error).toBe(xHolds.holdMessage(s.holds.get('kurt')));
+    // Someone else's link to her X account, or a link row now on another key, names nothing.
+    const other = user();
+    linkX(s, her, CASEY_ID, 'bethebroadcast');
+    s.xLinks.set(CASEY_ID, { x_id: CASEY_ID, identity_key: her.identityKey });
+    const c = await h.register({}, await other.sign('register', { alias: 'kurt' }));
+    expect(c[1].error).toBe(xHolds.holdMessage(s.holds.get('kurt')));
+    expect(c[1].error).not.toContain('casey');
+    // A link row naming another key does not count for her: only her stored link would.
+    s.links.length = 0;
+    s.xLinks.set(CASEY_ID, { x_id: CASEY_ID, identity_key: other.identityKey });
+    const d = await h.register({}, await her.sign('register', { alias: 'kurt' }));
+    expect(d[1].error).toBe(xHolds.holdMessage(s.holds.get('kurt')));
+    // The unsigned GET never names a key's hold, whatever ?key= says.
+    const e = (await h.available({ alias: 'kurt', key: other.identityKey }))[1];
+    expect(e.status).toBe('held-x');
+    expect(JSON.stringify(e)).not.toContain('casey');
+  });
+
+  test('a released or expired own hold is not mentioned; a read error falls back to the plain message', async () => {
+    const s = store();
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    await holdKurt(h);
+    await holdCasey(h);
+    const her = user();
+    linkX(s, her, CASEY_ID, 'bethebroadcast');
+    s.holds.get('casey').expires_at = new Date(Date.now() - 1).toISOString();
+    const a = await h.register({}, await her.sign('register', { alias: 'kurt' }));
+    expect(a[1].error).toBe(xHolds.holdMessage(s.holds.get('kurt')));
+    s.holds.get('casey').expires_at = null;
+    s.listSocialLinks = async () => {
+      throw new Error('db down');
+    };
+    const b = await h.register({}, await her.sign('register', { alias: 'kurt' }, Date.now() + 1));
+    expect(b[0]).toBe(403);
+    expect(b[1].error).toBe(xHolds.holdMessage(s.holds.get('kurt')));
+  });
+
+  test('ownHoldMessage / linkedHolds (pure)', async () => {
+    const own = [{ alias: 'casey', x_user_id: CASEY_ID, x_handle: 'bethebroadcast' }];
+    expect(xHolds.ownHoldMessage(own, { near: true })).toBe(OWN_NEAR);
+    expect(xHolds.ownHoldMessage(own, { near: false })).toBe(OWN_EXACT);
+    expect(xHolds.ownHoldMessage([], { near: true })).toBeNull();
+    expect(xHolds.ownHoldMessage([...own, { alias: 'cas', x_user_id: CASEY_ID, x_handle: 'bethebroadcast' }], {})).toBe(
+      'Your X account @bethebroadcast holds cas@ and casey@. This name is held for another X account.',
+    );
+    const s = store();
+    const her = user();
+    linkX(s, her, CASEY_ID);
+    const holds = [own[0], { alias: 'kurt', x_user_id: KURT_ID }];
+    expect(await xHolds.linkedHolds(holds, her.identityKey, s)).toEqual([own[0]]);
+    expect(await xHolds.linkedHolds(holds, user().identityKey, s)).toEqual([]);
+    expect(await xHolds.linkedHolds(holds, 'not-a-key', s)).toEqual([]);
+  });
+});
+
+describe('x-hold-put: alias defaults to the X handle; a different alias saves with a warning', () => {
+  test('no alias: the hold is for lower(x_handle), no warning', async () => {
+    const s = store();
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    const [st, out] = await h['x-hold-put'](
+      {},
+      { x_user_id: '1700000000000000001', x_handle: '@BeTheBroadcast' },
+      { adminSecret: ADMIN },
+    );
+    expect(st).toBe(200);
+    expect(out.hold).toMatchObject({ alias: 'bethebroadcast', xHandle: 'bethebroadcast' });
+    expect(out).not.toHaveProperty('warning');
+    expect(s.holds.get('bethebroadcast').x_user_id).toBe('1700000000000000001');
+  });
+
+  test('an alias that differs is still saved, with a warning; a matching one has none', async () => {
+    const s = store();
+    const h = pm.makeHandlers({ store: s, env: ENV });
+    const [st, out] = await h['x-hold-put'](
+      {},
+      { alias: 'casey', x_user_id: '1700000000000000001', x_handle: 'bethebroadcast' },
+      { adminSecret: ADMIN },
+    );
+    expect(st).toBe(200);
+    expect(out.warning).toBe('alias differs from the X handle @bethebroadcast');
+    expect(s.holds.get('casey').x_handle).toBe('bethebroadcast');
+    const same = await h['x-hold-put'](
+      {},
+      { alias: 'Fthooligan', x_user_id: '42', x_handle: 'fthooligan' },
+      {
+        adminSecret: ADMIN,
+      },
+    );
+    expect(same[0]).toBe(200);
+    expect(same[1]).not.toHaveProperty('warning');
+    // No x_handle at all: nothing to compare, no warning (as before).
+    const bare = await h['x-hold-put']({}, { alias: 'someone', x_user_id: '43' }, { adminSecret: ADMIN });
+    expect(bare[0]).toBe(200);
+    expect(bare[1]).not.toHaveProperty('warning');
+  });
+
+  test('holdRow: neither alias nor x_handle is refused; a handle that is not a valid name is refused', () => {
+    const v = { validAlias: pm.validAlias };
+    expect(xHolds.holdRow({ x_user_id: '1' }, v).error).toContain('alias');
+    expect(xHolds.holdRow({ x_user_id: '1', x_handle: 'bcorp' }, v).error).toBeTruthy();
+    expect(xHolds.holdRow({ x_user_id: '1', x_handle: 'kurtwuckertjr' }, v)).toEqual({
+      row: expect.objectContaining({ alias: 'kurtwuckertjr', x_handle: 'kurtwuckertjr' }),
+    });
   });
 });
 
