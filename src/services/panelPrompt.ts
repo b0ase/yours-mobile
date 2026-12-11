@@ -77,3 +77,16 @@ export const keepPanelPort = (
 
 /** A browser window in fullscreen (a game) hides the wallet's prompt surfaces until the user interacts. */
 export const isFullscreenWindow = (w: { state?: string } | undefined): boolean => w?.state === 'fullscreen';
+
+type WindowLike = { id?: number; type?: string; tabs?: { url?: string }[] };
+
+/**
+ * The wallet's own approval window (prompt.html in a popup window), if one is open. When the wallet is locked, a
+ * site's request first opens this window to unlock (a password is never typed into a sheet over a site). The approval
+ * that follows must load into that same window: putting it in an in-page sheet left the window on "Waiting for
+ * request…" while the real "Connect" sat in the site's tab behind it (owner, brecordx.com, 11 Dec 2026: over 5
+ * minutes to connect).
+ */
+export const openPromptWindowId = (windows: readonly WindowLike[], promptUrl: string): number | undefined =>
+  windows.find((w) => w.type === 'popup' && w.id !== undefined && w.tabs?.some((t) => t.url?.startsWith(promptUrl)))
+    ?.id;

@@ -119,3 +119,39 @@ describe('fullscreen sites', () => {
     expect(cs).toMatch(/BWX_EXIT_FULLSCREEN[\s\S]*?document\.exitFullscreen\(\)/);
   });
 });
+
+import { openPromptWindowId } from './panelPrompt';
+
+describe('openPromptWindowId (unlock window, then the approval)', () => {
+  const P = 'chrome-extension://abc/prompt.html';
+  it('finds the wallet approval window', () => {
+    expect(
+      openPromptWindowId(
+        [
+          { id: 1, type: 'normal', tabs: [{ url: 'https://brecordx.com/' }] },
+          { id: 7, type: 'popup', tabs: [{ url: P + '?kind=unlock' }] },
+        ],
+        P,
+      ),
+    ).toBe(7);
+  });
+  it('no prompt window: undefined (a site tab or another popup does not count)', () => {
+    expect(
+      openPromptWindowId(
+        [
+          { id: 1, type: 'normal', tabs: [{ url: P }] },
+          { id: 2, type: 'popup', tabs: [{ url: 'https://x.com/' }] },
+        ],
+        P,
+      ),
+    ).toBeUndefined();
+    expect(openPromptWindowId([], P)).toBeUndefined();
+  });
+  it('background carries on in the open window before trying the in-page sheet', () => {
+    const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    const at = bg.indexOf('void promptWindowOpen().then((open) =>');
+    expect(at).toBeGreaterThan(-1);
+    const block = bg.slice(at, at + 400);
+    expect(block.indexOf('showPromptWindow(kind, requestID)')).toBeLessThan(block.indexOf('openInsideWallet('));
+  });
+});
