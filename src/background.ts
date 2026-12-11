@@ -40,7 +40,7 @@ import type { AccentId } from './mobile/theme/accents';
 import { revokeOriginatorInAccounts } from './services/accountPermissionStore';
 import { routeBchatUrl } from './services/bchatOrigin';
 import { createMasterBackupGate } from './services/masterBackupGate';
-import { isFullscreenWindow, promptForNewPanel, promptsShowInPanel } from './services/panelPrompt';
+import { isFullscreenWindow, openPromptWindowId, promptForNewPanel, promptsShowInPanel } from './services/panelPrompt';
 import { isSessionExpired } from './utils/lockTimeout';
 import { originatorForOrigin } from './services/originKey';
 import {
@@ -3076,12 +3076,28 @@ if (isInServiceWorker) {
     // Desktop extension only (the phone build has no side panel and shows its own overlay).
     const tab = kind === 'usbCheck' ? undefined : tabForPrompt(kind, requestID);
     if (tab && (chrome as unknown as { sidePanel?: unknown }).sidePanel) {
-      void openInsideWallet(kind, requestID, tab).then((shown) => {
-        if (!shown) showPromptWindow(kind, requestID);
-      });
+      // The unlock window is still open (a locked wallet asked for the password first): carry on in it, so the
+      // approval never opens as a sheet in the site's tab behind that window (services/panelPrompt.ts).
+      void promptWindowOpen().then((open) =>
+        open
+          ? showPromptWindow(kind, requestID)
+          : openInsideWallet(kind, requestID, tab).then((shown) => {
+              if (!shown) showPromptWindow(kind, requestID);
+            }),
+      );
       return;
     }
     showPromptWindow(kind, requestID);
+  };
+
+  /** True when the wallet's own approval window is open (openPromptWindowId). */
+  const promptWindowOpen = async (): Promise<boolean> => {
+    try {
+      const windows = await chrome.windows.getAll({ populate: true });
+      return openPromptWindowId(windows, chrome.runtime.getURL('prompt.html')) !== undefined;
+    } catch {
+      return false;
+    }
   };
 
   /**
