@@ -172,6 +172,13 @@ type SettingRowProps = {
   danger?: boolean;
 };
 
+/**
+ * Text on the Troubleshooting tools (Find a missing token, Resync coins, Recover a payment, Recover change): full
+ * text colour on the settings card, never inherited or dimmed (owner, 12 Dec 2026: "white text on black background
+ * else we can't read it"). In the white theme --bw-text is dark on a light card, as the white-theme rules require.
+ */
+const TOOL_TEXT = { color: 'var(--bw-text, #FFFFFF)' } as const;
+
 const SettingRow = ({ icon, label, description, right, onClick, isFirst, isLast, danger }: SettingRowProps) => {
   return (
     <motion.div
@@ -1386,9 +1393,9 @@ export const Settings = () => {
             isLast={false}
           />
           <Divider />
-          <div className="flex flex-col gap-2 px-4 py-3">
+          <div className="flex flex-col gap-2 px-4 py-3 bg-[var(--bw-surface)]" style={TOOL_TEXT}>
             <span className="text-sm font-semibold">Find a missing token</span>
-            <span className="text-xs opacity-70">
+            <span className="text-xs leading-relaxed" style={TOOL_TEXT}>
               A token you hold doesn&apos;t show? Paste its token ID (txid_0). The wallet follows that token from its
               start and adds any outputs that belong to you.
             </span>
@@ -1411,9 +1418,9 @@ export const Settings = () => {
             </div>
           </div>
           <Divider />
-          <div className="flex flex-col gap-2 px-4 py-3">
+          <div className="flex flex-col gap-2 px-4 py-3 bg-[var(--bw-surface)]" style={TOOL_TEXT}>
             <span className="text-sm font-semibold">Resync coins</span>
-            <span className="text-xs opacity-70">
+            <span className="text-xs leading-relaxed" style={TOOL_TEXT}>
               {resyncing
                 ? recoverStep.txid ?? 'Checking…'
                 : resyncResult ||
@@ -1428,18 +1435,18 @@ export const Settings = () => {
             />
           </div>
           <Divider />
-          <div className="flex flex-col gap-2 px-4 py-3">
+          <div className="flex flex-col gap-2 px-4 py-3 bg-[var(--bw-surface)]" style={TOOL_TEXT}>
             <span className="text-sm font-semibold">Recover a payment by transaction ID</span>
             <span
               className={
                 !recoveringTxid && /^(Checked|Restored|Found)/.test(recoverTxidResult ?? '')
                   ? 'text-xs font-semibold'
-                  : 'text-xs opacity-70'
+                  : 'text-xs leading-relaxed'
               }
               style={
                 !recoveringTxid && /^(Checked|Restored|Found)/.test(recoverTxidResult ?? '')
                   ? { color: '#22c55e' }
-                  : undefined
+                  : TOOL_TEXT
               }
             >
               {recoveringTxid
@@ -1466,9 +1473,9 @@ export const Settings = () => {
             </div>
           </div>
           <Divider />
-          <div className="flex flex-col gap-2 px-4 py-3">
+          <div className="flex flex-col gap-2 px-4 py-3 bg-[var(--bw-surface)]" style={TOOL_TEXT}>
             <span className="text-sm font-semibold">Recover change from my 12 words</span>
-            <span className="text-xs opacity-70">
+            <span className="text-xs leading-relaxed" style={TOOL_TEXT}>
               {recoveringSeed
                 ? `${recoverStep.seed ?? 'Checking…'}${elapsed('seed')}`
                 : seedResult ||
