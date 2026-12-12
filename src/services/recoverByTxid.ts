@@ -191,6 +191,9 @@ const SETTLED_FOR_INTERNALIZE = ['completed', 'unproven', 'sending', 'nosend'];
 /** A step that didn't answer in time; the message names it for the user. */
 export class StepTimeout extends Error {}
 
+/** How long one read of the remote (1Sat) backup may take: it is paged over the network, often on a phone. */
+export const REMOTE_READ_MS = 120_000;
+
 /** Run fn with a timeout, logging start/end with elapsed ms (owner, 15 Oct 2026: "Checking…" forever). */
 export async function timedStep<T>(
   name: string,

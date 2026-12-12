@@ -3,7 +3,7 @@
  * findOutputsAuth (works for the device's StorageProvider and the remote StorageClient alike; read only).
  */
 import { Transaction } from '@bsv/sdk';
-import { timedStep } from './recoverByTxid';
+import { REMOTE_READ_MS, timedStep } from './recoverByTxid';
 import { managedStores, withRepairStore, type TxidWiring } from './recoverByTxidWiring';
 import type {
   ChainState,
@@ -155,8 +155,10 @@ export function makeMissingCoinsDeps(w: MissingCoinsWiring): { scan: ScanDeps; r
         .map(({ name, m }): ScanStore => {
           const api = m.storage as unknown as ScanStoreApi;
           const auth = () => ({ userId: m.user!.userId, identityKey: w.identityKey });
-          const ms = w.stepTimeoutMs ?? 30_000;
           const remote = !(m as { isStorageProvider?: boolean }).isStorageProvider;
+          // The 1Sat backup is read over the network, a page at a time (all transactions for the failed/unsent read):
+          // 30 s was too short on a phone (Jon S., 12 Dec 2026: "Couldn't finish reading the 1Sat backup").
+          const ms = w.stepTimeoutMs ?? (remote ? REMOTE_READ_MS : 30_000);
           const url = (m.storage as unknown as { endpointUrl?: string }).endpointUrl;
           const host = url ? url.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : '';
           const label = remote ? `the 1Sat backup${host ? ` (${host})` : ''}` : name;

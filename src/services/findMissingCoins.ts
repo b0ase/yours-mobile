@@ -89,6 +89,8 @@ export type ScanReport = {
   unreachable: string[];
   /** Stores that answered only in part (timeout, page cap, a query refused): "nothing found" is not proven. */
   incomplete: string[];
+  /** Why each unreachable / incomplete store wasn't read in full, shown with the headline so a user can report it. */
+  why?: Record<string, string>;
   checked: number;
 };
 
@@ -103,6 +105,7 @@ export async function scanMissingCoins(deps: ScanDeps): Promise<ScanReport> {
     unclear: [],
     unreachable: [],
     incomplete: [],
+    why: {},
     checked: 0,
   };
   const stores = await deps.stores();
@@ -111,6 +114,7 @@ export async function scanMissingCoins(deps: ScanDeps): Promise<ScanReport> {
   const asRead = (r: StoreOutput[] | StoreRead): StoreRead => (Array.isArray(r) ? { outputs: r } : r);
   const partly = (store: ScanStore, why: string) => {
     if (!report.incomplete.includes(store.name)) report.incomplete.push(store.name);
+    report.why![store.name] ??= why;
     log(`[bwx-recover] ${store.name} read only in part: ${why}`);
   };
   for (const store of stores) {
@@ -121,6 +125,7 @@ export async function scanMissingCoins(deps: ScanDeps): Promise<ScanReport> {
       main = { outputs: [] };
       if (!store.unsettledOutputs) {
         report.unreachable.push(store.name);
+        report.why![store.name] ??= errText(e);
         log(`[bwx-recover] couldn't read ${store.name}: ${errText(e)}`);
         continue;
       }
@@ -273,13 +278,21 @@ export async function restoreMissingCoins(coins: MissingCoin[], deps: RestoreDep
 const bsv = (sats: number) => (sats / 1e8).toFixed(3).replace(/\.?0+$/, '') || '0';
 const bsvExact = (sats: number) => (sats / 1e8).toFixed(8).replace(/\.?0+$/, '');
 
+/** One short reason for the headline: first line, no stack, at most 120 characters. */
+const shortWhy = (w: string) => {
+  const line = w.split('\n')[0].trim();
+  return line.length > 120 ? `${line.slice(0, 117)}…` : line;
+};
+
 /** The confirm sheet's headline. */
 export const foundHeadline = (r: ScanReport): string => {
   const sats = r.found.reduce((n, c) => n + c.sats, 0);
   if (!sats) {
     // Never "nothing found" when a store wasn't read in full: that is not an answer.
-    const notRead = [...(r.unreachable ?? []), ...(r.incomplete ?? [])];
-    if (notRead.length) return `Couldn’t finish reading ${notRead.join(', ')}; nothing changed.`;
+    // Say which: a store that never answered is not the same as one read only in part (Jon S., 12 Dec 2026).
+    const withWhy = (names: string[]) => names.map((n) => (r.why?.[n] ? `${n} (${shortWhy(r.why[n])})` : n)).join(', ');
+    if (r.unreachable?.length) return `Couldn’t reach ${withWhy(r.unreachable)}; nothing changed. Try again.`;
+    if (r.incomplete?.length) return `Couldn’t finish reading ${withWhy(r.incomplete)}; nothing changed. Try again.`;
     return 'Your balance is up to date.';
   }
   return `We found ${bsv(sats) === '0' ? bsvExact(sats) : bsv(sats)} BSV to add to your balance. Add it now?`;

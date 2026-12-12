@@ -7,7 +7,7 @@ import { CONTESTED } from './recoverFailed';
 import { Beef, Hash, MerklePath, Transaction, Utils } from '@bsv/sdk';
 import type { KeyDeriver } from '@bsv/sdk';
 import type { StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-toolbox-client';
-import { timedStep, type Derivation, type TxidRecoverDeps } from './recoverByTxid';
+import { REMOTE_READ_MS, timedStep, type Derivation, type TxidRecoverDeps } from './recoverByTxid';
 import { IN_FLIGHT } from './inboundSync';
 
 type Row = {
@@ -137,7 +137,8 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
         try {
           await timedStep(
             `search ${name}`,
-            w.stepTimeoutMs ?? 20_000,
+            // The 1Sat backup is paged over the network: give it the same time as Find missing coins does.
+            w.stepTimeoutMs ?? (remote ? REMOTE_READ_MS : 20_000),
             `Couldn’t reach ${label}`,
             async () => {
               for (let offset = 0; offset < 200_000; offset += PAGE) {

@@ -89,3 +89,10 @@ describe('recover by txid: fast path and timeouts (owner, 15 Oct 2026: "Checking
     expect(txidRecoverySummary(r)).toMatch(/Couldn’t reach the 1Sat backup \(wallet\.1sat\.app\); nothing was changed/);
   });
 });
+
+describe('REMOTE_READ_MS', () => {
+  test('gives the 1Sat backup two minutes, not 30 s (Jon S., 12 Dec 2026)', async () => {
+    const { REMOTE_READ_MS } = await import('./recoverByTxid');
+    expect(REMOTE_READ_MS).toBe(120_000);
+  });
+});
