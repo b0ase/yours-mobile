@@ -101,7 +101,9 @@ describe('getCollectiblesSummary: the action and the line', () => {
   test('the words', () => {
     expect(COLLECTIBLES_READ_LINE).toBe('See your collectibles (read-only)');
     expect(COLLECTIBLES_READ_LABEL).toBe('collectibles (read-only)');
-    expect(COLLECTIBLES_READ_DETAIL).toContain('Never your addresses');
+    // Both reads behind this grant (ordinalsBasketRead.ts gives current outpoints): the line says so, and what is never shared.
+    expect(COLLECTIBLES_READ_DETAIL).toContain('where each one is on chain');
+    expect(COLLECTIBLES_READ_DETAIL).toContain('Never your money, your other coins or your keys');
   });
 });
 
@@ -499,9 +501,10 @@ describe('getCollectiblesSummary: the sheet line', () => {
 describe('getCollectiblesSummary: the background', () => {
   const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
   const count = (re: RegExp) => bg.match(re)?.length ?? 0;
-  test('the line is made in one place, reached only from the getCollectiblesSummary call', () => {
+  test('the line is made in one place, reached only from the two collectibles reads', () => {
     expect(count(/collectiblesRead: true/g)).toBe(1);
-    expect(count(/askCollectiblesRead\(/g)).toBe(1);
+    // getCollectiblesSummary and a site's BRC-147 listOutputs of the ordinals basket (ordinalsBasketRead.ts).
+    expect(count(/askCollectiblesRead\(/g)).toBe(2);
     expect(count(/collectiblesSummaryDeps\(\)/g)).toBe(1);
     expect(bg).toContain('runCollectiblesSummary(origin, collectiblesSummaryDeps()');
   });
@@ -515,7 +518,7 @@ describe('getCollectiblesSummary: the background', () => {
     expect(bg).toContain('if (isBalanceReadRequestId(r.requestID) || isCollectiblesReadRequestId(r.requestID))');
   });
   test('the reader lists the ordinals basket only, as the wallet itself, and reads the mirrored Quarantine', () => {
-    const start = bg.indexOf('const collectiblesSummaryDeps = () => ({');
+    const start = bg.indexOf('const collectiblesSources = async () => {');
     const deps = bg.slice(start, bg.indexOf('const revokeBalanceGrant', start));
     expect(deps).toContain('listOrdinals.execute(oneSat, { limit, offset })');
     expect(deps).toContain('readNftHoldMirror(balanceAccountId())');
