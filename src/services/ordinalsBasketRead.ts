@@ -158,10 +158,13 @@ export const publicOrdinals = (s: OrdinalsBasket): OrdinalsBasket => {
   return { items, more: s?.more === true };
 };
 
-/** BRC-147 tags for one NFT (outpoint values in underscore form). */
+/**
+ * BRC-147 tags for one NFT (outpoint values in underscore form). An NFT that has never moved IS its origin: BRC-147
+ * writes the bare tag `origin` for it, and `origin:<outpoint>` only on a later tip.
+ */
 export const ordinalTags = (p: PublicOrdinal): string[] => [
   'ordinal',
-  `origin:${p.origin}`,
+  p.outpoint === p.origin ? 'origin' : `origin:${p.origin}`,
   ...(p.type ? [`type:${p.type}`] : []),
   ...(p.collection ? [`collection:${p.collection}`] : []),
   ...(p.content ? [`content:${p.content}`] : []),

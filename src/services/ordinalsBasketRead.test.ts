@@ -19,6 +19,7 @@ import {
   OrdinalsBasketMemory,
   asMediaType,
   isOrdinalsBasketRead,
+  ordinalTags,
   publicOrdinals,
   readOrdinalsBasket,
   runOrdinalsBasketRead,
@@ -447,5 +448,18 @@ describe("listOutputs('1sat') from a site: the background", () => {
     expect(bg).toContain('new OrdinalsBasketMemory(collectiblesMemory)');
     const start = bg.indexOf('const revokeBalanceGrant = async');
     expect(bg.slice(start, bg.indexOf('};', start))).toContain('ordinalsBasketMemory.forget(');
+  });
+});
+
+describe('BRC-147 origin tag', () => {
+  const base = { name: null, type: null, collection: null, content: null };
+  test('an NFT that never moved is its own origin: bare `origin`', () => {
+    expect(ordinalTags({ ...base, outpoint: `${tx(1)}_0`, origin: `${tx(1)}_0` })).toEqual(['ordinal', 'origin']);
+  });
+  test('a later tip names its origin: `origin:<outpoint>`', () => {
+    expect(ordinalTags({ ...base, outpoint: `${tx(2)}_0`, origin: `${tx(1)}_0` })).toEqual([
+      'ordinal',
+      `origin:${tx(1)}_0`,
+    ]);
   });
 });
