@@ -8,8 +8,12 @@ export const isCollectiblesSummaryAction = (type: unknown): boolean => type === 
 
 /** The sheet line, in the words the person reads. */
 export const COLLECTIBLES_READ_LINE = 'See your collectibles (read-only)';
+/**
+ * True for both calls behind this grant: getCollectiblesSummary (origins only) and a site's BRC-147 listOutputs of the
+ * ordinals basket (services/ordinalsBasketRead.ts), which also gives each NFT's current place on chain (12 Dec 2026).
+ */
 export const COLLECTIBLES_READ_DETAIL =
-  'The pictures, names and collections of the NFTs you hold. Never your addresses, individual coins or history.';
+  'The NFTs you hold: their pictures, names, collections and where each one is on chain. Never your money, your other coins or your keys.';
 /** What Connections and Settings call the grant (never the record name it is stored under). */
 export const COLLECTIBLES_READ_LABEL = 'collectibles (read-only)';
 /** Prefix of the synthetic sheet line's request id (it rides the reconnect plumbing: RECONNECT_ID_PREFIX). */

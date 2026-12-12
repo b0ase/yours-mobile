@@ -106,6 +106,12 @@ import {
   readCollectiblesSummary,
   runCollectiblesSummary,
 } from './services/collectiblesSummary';
+import {
+  OrdinalsBasketMemory,
+  isOrdinalsBasketRead,
+  readOrdinalsBasket,
+  runOrdinalsBasketRead,
+} from './services/ordinalsBasketRead';
 import { heldBsv21BalancesWithout } from './mobile/airdrops/heldBalances';
 import { readNftHoldMirror, readQuarantineMirror } from './mobile/airdrops/inbox';
 import { walletTxStates } from './mobile/media/unbroadcast';
@@ -5899,6 +5905,8 @@ if (!(
    */
   const balanceMemory = new BalanceSummaryMemory();
   const collectiblesMemory = new CollectiblesSummaryMemory();
+  // A site's listOutputs({ basket: '1sat' }) (services/ordinalsBasketRead.ts): the same grant and sheet as the summary.
+  const ordinalsBasketMemory = new OrdinalsBasketMemory(collectiblesMemory);
   const balanceAccountId = () =>
     chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
   const siteReadGrantDeps = (basket: string, reason: string, ask: (o: string) => Promise<BalanceAnswer>) => ({
@@ -5969,11 +5977,10 @@ if (!(
       });
     },
   });
-  const collectiblesSummaryDeps = () => ({
-    ...siteReadGrantDeps(COLLECTIBLES_READ_BASKET, 'See your collectibles (read-only)', (o) => askCollectiblesRead(o)),
-    read: async () => {
-      const { admin, oneSat } = await adminReadContext();
-      return readCollectiblesSummary({
+  /** The sources behind both collectibles reads: the summary and a site's listOutputs of the ordinals basket. */
+  const collectiblesSources = async () => {
+    const { admin, oneSat } = await adminReadContext();
+    return {
         // The phone background has no localStorage: the UI mirrors what is still in Quarantine into storage.
         hold: () => readNftHoldMirror(balanceAccountId()),
         // Mints that never reached the chain, or are still going out, are not the person's yet (media/unbroadcast.ts).
@@ -5990,13 +5997,21 @@ if (!(
           }
           return out;
         },
-      });
-    },
+    } satisfies Parameters<typeof readCollectiblesSummary>[0];
+  };
+  const collectiblesSummaryDeps = () => ({
+    ...siteReadGrantDeps(COLLECTIBLES_READ_BASKET, 'See your collectibles (read-only)', (o) => askCollectiblesRead(o)),
+    read: async () => readCollectiblesSummary(await collectiblesSources()),
+  });
+  const ordinalsBasketDeps = () => ({
+    ...siteReadGrantDeps(COLLECTIBLES_READ_BASKET, 'See your collectibles (read-only)', (o) => askCollectiblesRead(o)),
+    read: async () => readOrdinalsBasket(await collectiblesSources()),
   });
   /** Disconnect: the site's read-only grants are deleted (when the account is open) and their cached answers dropped. */
   const revokeBalanceGrant = async (originator: string): Promise<void> => {
     balanceMemory.forget(normalizeOriginator(originator));
     collectiblesMemory.forget(normalizeOriginator(originator));
+    ordinalsBasketMemory.forget(normalizeOriginator(originator));
     const store = accountContext?.permissionStore;
     if (!store) return;
     for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET])
@@ -7371,6 +7386,19 @@ if (!(
     sendResponse: CallbackResponse,
   ) => {
     try {
+      // BRC-147: a site reading the ordinals basket gets its NFTs behind the collectibles grant
+      // (services/ordinalsBasketRead.ts). The basket stays reserved in the permissions manager (reservedBaskets.ts).
+      const origin = message.originator;
+      if (origin && origin !== ADMIN_ORIGINATOR && isOrdinalsBasketRead(message.params?.basket)) {
+        const r = await runOrdinalsBasketRead(origin, message.params, ordinalsBasketDeps(), APP_NAME, ordinalsBasketMemory);
+        sendResponse(
+          r.success
+            ? { type: CWIEventName.LIST_OUTPUTS, success: true, data: r.data }
+            : { type: CWIEventName.LIST_OUTPUTS, success: false, error: r.error, code: r.code },
+        );
+        reconnectSeen(origin);
+        return;
+      }
       const w = await ensureWallet();
 
       const result = await w.listOutputs(message.params, message.originator);

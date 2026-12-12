@@ -40,9 +40,19 @@ export type SiteReadDeps<T> = {
 
 /** The state that outlives one call: the shared sheet per site and the short cache. One per call kind per background. */
 export class SiteReadMemory<T> {
-  private asks = new Map<string, Promise<SiteReadAnswer>>();
+  private readonly asks: Map<string, Promise<SiteReadAnswer>>;
   private cache = new Map<string, { at: number; value: T }>();
-  constructor(private readonly cacheMs: number) {}
+  /** `sheets`: another memory's open sheets, for two calls behind one grant (one sheet answers both). */
+  constructor(
+    private readonly cacheMs: number,
+    sheets?: Map<string, Promise<SiteReadAnswer>>,
+  ) {
+    this.asks = sheets ?? new Map();
+  }
+  /** The open sheets, to share with a call behind the same grant. */
+  get sheets(): Map<string, Promise<SiteReadAnswer>> {
+    return this.asks;
+  }
   /** One sheet per account+site: calls that arrive while it is open share its answer. */
   ask(key: string, open: () => Promise<SiteReadAnswer>): Promise<SiteReadAnswer> {
     let p = this.asks.get(key);

@@ -143,8 +143,39 @@ as the generic code (`1` in a frame, `REJECTED` on a pairing) with the wallet's 
 Treat any refusal there as "not now" and let the person try again.
 
 On a phone pairing the grant belongs to that pairing (it is never shared with the site's own grants on other paths).
-bWalletX Desktop has no bridge of its own: links open in the default browser, where the site uses the extension or
-pairing.
+
+### Reading the ordinals basket (BRC-147)
+
+Games and apps built to [BRC-147](https://github.com/bsv-blockchain/BRCs/blob/master/tokens/0147.md) list the NFTs a
+person holds with the standard call, and it works in bWalletX on every path above:
+
+```ts
+const { totalOutputs, outputs } = await wallet.listOutputs({
+  basket: '1sat',
+  includeTags: true,
+  includeCustomInstructions: true,
+  // optional: tags: ['collection:<txid_vout>'], tagQueryMode: 'any' | 'all', limit (default 10), offset
+});
+// outputs: [{
+//   outpoint: '<txid>.<vout>',                // where the NFT is now
+//   satoshis: 1,
+//   spendable: true,
+//   tags: ['ordinal', 'origin:<txid_vout>', 'type:image/png', 'collection:<txid_vout>', 'content:<txid_vout>'],
+//   customInstructions: '{"origin":"<txid_vout>","name":"…","content":"<txid_vout>"}',
+// }]
+```
+
+- It sits behind the same line as `getCollectiblesSummary()`: "See your collectibles (read-only)". One Allow covers
+  both calls; Not now, Disconnect and Forget site cover both too, and the refusal codes are the same.
+- The outputs are the same NFTs `getCollectiblesSummary()` returns (Quarantine, sale listings, mints not yet on chain,
+  OpNS names and token inscriptions left out), in the NFT library's order. `totalOutputs` counts those only.
+- Tags and custom instructions are rebuilt in BRC-147's vocabulary: never the wallet's own tags, labels, scripts,
+  BEEF or stored custom instructions. `tags` filters match these public tags only.
+- Unlike `getCollectiblesSummary()`, each output carries its current outpoint, so a site can look it up on chain.
+- Reading is all: the basket's NFTs can't be spent, relinquished or used as inputs by a site, and no other wallet
+  basket can be listed.
+  bWalletX Desktop has no bridge of its own: links open in the default browser, where the site uses the extension or
+  pairing.
 
 ## Account switching
 

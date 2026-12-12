@@ -334,6 +334,18 @@ describe('getBalanceSummary: quarantined tokens never reach a site (the backgrou
     expect((await backgroundRead(null)).tokens).toEqual([]);
   });
   test('the UI side writes the set the background reads, with no localStorage in the background', async () => {
+    // The background has no localStorage. Take away any global one another test file in this process installed,
+    // so the read below can't reach it, and put it back afterwards.
+    const g = globalThis as { localStorage?: unknown };
+    const had = Object.getOwnPropertyDescriptor(g, 'localStorage');
+    if (had) delete g.localStorage;
+    try {
+      await uiWritesBackgroundReads();
+    } finally {
+      if (had) Object.defineProperty(g, 'localStorage', had);
+    }
+  });
+  const uiWritesBackgroundReads = async () => {
     expect((globalThis as { localStorage?: unknown }).localStorage).toBeUndefined();
     // The UI's own storage (what localStorage is on the page) holds an unsolicited airdrop of Quarantined.0.
     const ui: Record<string, string> = {};
@@ -354,7 +366,7 @@ describe('getBalanceSummary: quarantined tokens never reach a site (the backgrou
     stubTokenList();
     const r = await backgroundRead(area);
     expect(r.tokens.map((t) => t.id)).toEqual(['tokA_0', 'tokB_0']);
-  });
+  };
 });
 
 describe('getBalanceSummary: nothing else rides out', () => {

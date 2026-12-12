@@ -5,6 +5,12 @@
  * refused before any permission prompt, and no grant for them is ever stored or honoured.
  *
  * The permissions manager upstream reserves only 'default' and names starting 'admin'.
+ *
+ * BRC-147 read via the collectibles grant (12 Dec 2026, Pixel Reef): a site's listOutputs({ basket: '1sat' }) is answered
+ * by the background before it reaches the permissions manager (services/ordinalsBasketRead.ts), behind the same
+ * read-only "See your collectibles (read-only)" grant as getCollectiblesSummary, with rows rebuilt to BRC-147's public
+ * fields (current outpoint, origin, type, collection, name, content). The basket stays reserved here: a direct
+ * listOutputs, relinquishOutput or grant for it is still refused, and its coins still can't be named as inputs.
  */
 import { DEPOSIT_BASKET } from '@1sat/types';
 import { canonicalInputs, canonicalOutpoint, hasNoTxid } from './canonicalOutpoint';
@@ -52,7 +58,8 @@ const RESERVED = new Set([
  * basket ('1sat': a site's mint delivers the new inscription there, tokenblaster /1satordnance) and the deposit
  * basket. Receiving only adds an output to the person's wallet; what the site pays for is still the spend sheet.
  * Listing, relinquishing and naming these coins as inputs stay refused (fdbayu5 stays fixed). TERRORNODE audit,
- * 29 Oct 2026.
+ * 29 Oct 2026. (A site's BRC-147 read of '1sat' is served by the background behind the collectibles grant, not here:
+ * see the header.)
  */
 const SITE_INSERTABLE = new Set(['1sat', DEPOSIT_BASKET]);
 
