@@ -117,6 +117,7 @@ import {
   storagePaymentHook,
 } from './services/storagePaymentGuard';
 import { KNOWN_PROVIDERS } from './components/storageProviders';
+import { verifiedSwitchRunning } from './services/restoreFromRemote';
 import {
   clearRestoreMark,
   FULL_PASS_NEXT_SLICE_MS,
@@ -1371,7 +1372,9 @@ export const initWallet = async (
     !requireLocalStoreForChange(baseWallet, {
       isLocal: () => storage.isActiveStorageProvider(),
       ensureLocal: options?.ensureLocalStore,
-      busy: restoreRunning,
+      // A verified switch to this device still running counts too: the device store is active during its check, and a
+      // short copy puts the backup back at the end (RB, 12 Dec 2026). A payment waits SEND_WAIT_MS for it at most.
+      busy: () => restoreRunning() || verifiedSwitchRunning(),
       storageFree: (ms) => waitForStorage(storage, ms),
       refusal: options?.refusal,
     })

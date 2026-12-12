@@ -272,7 +272,10 @@ export async function retryMoveAnswer<
 >(d: { moveNow: (waitMs: number) => Promise<boolean>; status: () => S }): Promise<RetryMoveAnswer<S>> {
   const ok = await d.moveNow(RETRY_ANSWER_MS);
   const status = d.status();
-  if (ok) return { success: true, data: status };
+  // "Done" only once the move has ENDED with this device active. Mid-move the device store is active while the copy is
+  // checked, and a short copy puts the backup back at the end (RB, 12 Dec 2026: "Done. You can pay now." then every
+  // payment refused with "still loading"). Still running: "Still loading" (retryNote reads data.moving).
+  if (ok && !status.moving) return { success: true, data: status };
   return {
     success: false,
     data: status,

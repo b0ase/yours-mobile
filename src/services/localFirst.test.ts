@@ -22,7 +22,8 @@ import {
   type StoreConfigLike,
 } from './localFirst';
 import { errorLayout, isMovingError } from '../mobile/themeStore/buySheetState';
-import { switchToLocalVerified, type SwitchDeps, type SwitchResult } from './restoreFromRemote';
+import { RETRY_STILL_MOVING, retryNote } from '../components/moveToDevice';
+import { switchToLocalVerified, verifiedSwitchRunning, type SwitchDeps, type SwitchResult } from './restoreFromRemote';
 
 const REMOTE = 'https://wallet.1sat.app';
 const S = { outputs: 1, spendableSats: 10, actions: 1 };
@@ -415,6 +416,26 @@ describe("task 70 review: one switch for every caller (B1), the move's own count
     expect(c.copies.started).toBe(1);
   });
 
+  test('RB 12 Dec 2026: verifiedSwitchRunning covers the copy AND the check after it, until the backup is back', async () => {
+    const a = fakeSwitch({});
+    // The check finds the copy short: the device was active, then the backup is made active again.
+    let checks = 0;
+    a.deps.summarize = async () => {
+      checks++;
+      return { outputs: 0, spendableSats: 0, actions: 0 };
+    };
+    a.deps.summarizeBackup = async () => ({ outputs: 1, spendableSats: 100, actions: 1 });
+    expect(verifiedSwitchRunning()).toBe(false);
+    const run = switchToLocalVerified(a.deps);
+    expect(verifiedSwitchRunning()).toBe(true);
+    a.release();
+    const r = await run;
+    expect(checks).toBeGreaterThan(0);
+    expect(r.ok).toBe(false);
+    expect(a.deps.activeRemoteUrl()).toBe('https://backup.example');
+    expect(verifiedSwitchRunning()).toBe(false);
+  });
+
   test("B1: a switch to a different backup waits for the running one; another account's store is not held up", async () => {
     const store = {};
     const a = fakeSwitch(store, 'https://one.example');
@@ -624,6 +645,45 @@ describe('Retry moving this account to this device answers in about 2 s (5.2.62)
     expect((await retryMoveAnswer({ moveNow: async () => false, status: () => st(null) })).error).toBe('not moved yet');
   });
 
+  test('RB 12 Dec 2026: the device store active mid-move is not "Done" (its check can still put the backup back)', async () => {
+    const st = (moving: boolean): S => ({ moving, reason: null, progress: null });
+    // isLocal() is true at the 2 s answer, but the switch is still checking the copy.
+    const r = await retryMoveAnswer({ moveNow: async () => true, status: () => st(true) });
+    expect(r.success).toBe(false);
+    expect(retryNote(r)).toBe(RETRY_STILL_MOVING);
+    // Once the move has ended with the device active: Done.
+    expect(retryNote(await retryMoveAnswer({ moveNow: async () => true, status: () => st(false) }))).toBe(
+      'Done. You can pay now.',
+    );
+  });
+
+  test('RB 12 Dec 2026: a payment waits for a running verified switch, and is refused if it ends on the backup', async () => {
+    let local = true;
+    let switching = true;
+    const hold = paymentHold({
+      isLocal: () => local,
+      busy: () => switching,
+      busyWaitMs: 200,
+      pollMs: 5,
+      log: () => undefined,
+    });
+    // The check finds the copy short: the backup is made active again, then the switch ends.
+    setTimeout(() => {
+      local = false;
+      switching = false;
+    }, 20);
+    await expect(hold).rejects.toBeInstanceOf(LocalStoreNeededError);
+  });
+
+  test('wired: a running verified switch holds payments and keeps the notice up', () => {
+    const bg = readFileSync('src/background.ts', 'utf8');
+    const iw = readFileSync('src/initWallet.ts', 'utf8');
+    expect(bg).toContain('busy: () => restoreRunning() || verifiedSwitchRunning(),');
+    expect(iw).toContain('busy: () => restoreRunning() || verifiedSwitchRunning(),');
+    expect(bg).toContain('onDevice: !!ctx?.storage.isActiveStorageProvider() && !verifiedSwitchRunning(),');
+    expect(bg).toContain('moving: !!storageSwitch || restoreRunning() || verifiedSwitchRunning(),');
+  });
+
   test('"Still moving: N of M" once there are counts', () => {
     expect(stillMovingText(null)).toBe('Loading');
     expect(stillMovingText({ done: 0, total: 0 })).toBe('Loading');
@@ -745,7 +805,7 @@ describe('no payment waits for ever (RB, 6 Dec 2026, web 5.2.67: indexing paymen
 
   test('wired: every payment path (the wallet wrapper, and the background before its funding read)', () => {
     const init = readFileSync('src/initWallet.ts', 'utf8');
-    expect(init).toContain('busy: restoreRunning');
+    expect(init).toContain('busy: () => restoreRunning() || verifiedSwitchRunning(),');
     expect(init).toContain('storageFree: (ms) => waitForStorage(storage, ms)');
     const bg = readFileSync('src/background.ts', 'utf8');
     // Before the funding read (which queues for the storage too), and the wallet's own read is capped.

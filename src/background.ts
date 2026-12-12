@@ -172,6 +172,7 @@ import {
   summarizeActive,
   switchToLocalVerified,
   type SwitchDeps,
+  verifiedSwitchRunning,
 } from './services/restoreFromRemote';
 import { asRestore, restoreRunning } from './services/fullPass';
 import {
@@ -1306,10 +1307,12 @@ const moveStatus = () => {
     storageBusy: false,
   };
   return {
-    onDevice: !!ctx?.storage.isActiveStorageProvider(),
+    // Not "on this device" while a verified switch still runs: the device store is active during its check, and a short
+    // copy puts the backup back at the end (the notice hid, then came back: RB, 12 Dec 2026).
+    onDevice: !!ctx?.storage.isActiveStorageProvider() && !verifiedSwitchRunning(),
     // An instant restore is loading: the notice stays hidden (no "Retry moving…" while it runs).
     snapshotLoading: !!ctx?.snapshotLoading(),
-    moving: !!storageSwitch || restoreRunning(),
+    moving: !!storageSwitch || restoreRunning() || verifiedSwitchRunning(),
     // A move or restore copy holds the storage right now, whichever store is active: payments wait, so the wallet home
     // says so even with this device active (RB, 6 Dec 2026: "still sending" with nothing on screen to say why).
     copying: restoreRunning(),
@@ -1357,7 +1360,7 @@ const paymentHoldNow = (): Promise<void> => {
   return paymentHold({
     isLocal: () => ctx.storage.isActiveStorageProvider(),
     ensureLocal: () => ensureLocalForPayment(),
-    busy: restoreRunning,
+    busy: () => restoreRunning() || verifiedSwitchRunning(),
     refusal: () => (ctx.snapshotLoading() ? SNAPSHOT_SEND_WAIT : moveProgress.message()),
   });
 };

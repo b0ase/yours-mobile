@@ -206,6 +206,13 @@ export type SwitchResult =
 const runningSwitches = new Map<unknown, { remoteUrl: string; run: Promise<SwitchResult> }>();
 
 /**
+ * A verified switch to this device is running (any store): its copy, its check, or putting the backup back. The device
+ * store can be active in the middle of one and the backup made active again at its end, so a payment waits for it to
+ * end and Retry never answers "Done" during one (RB, 12 Dec 2026: "Done. You can pay now.", then "still loading").
+ */
+export const verifiedSwitchRunning = (): boolean => runningSwitches.size > 0;
+
+/**
  * Make the device's store active only once it holds everything the remote holds. On any failure the remote is
  * (made) active again, so the wallet keeps showing the remote's records.
  *
