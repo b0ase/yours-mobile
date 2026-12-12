@@ -55,7 +55,9 @@ describe('scan: failed/unsent transactions are read explicitly', () => {
     };
     const r = await scanMissingCoins({ ...base, stores: async () => [store] });
     expect(r.found).toEqual([]);
-    expect(foundHeadline(r)).toBe('Couldn’t finish reading wallet.1sat.app; nothing changed.');
+    expect(foundHeadline(r)).toBe(
+      'Couldn’t finish reading wallet.1sat.app (stopped at 200000 outputs); nothing changed. Try again.',
+    );
     expect(scanNote(r)).toContain('couldn’t finish reading wallet.1sat.app');
   });
 
@@ -72,7 +74,7 @@ describe('scan: failed/unsent transactions are read explicitly', () => {
         },
       ],
     });
-    expect(foundHeadline(r)).toBe('Couldn’t finish reading wallet.1sat.app; nothing changed.');
+    expect(foundHeadline(r)).toBe('Couldn’t reach wallet.1sat.app (down); nothing changed. Try again.');
   });
 
   test('every store read in full and nothing there: "Your balance is up to date."', async () => {
