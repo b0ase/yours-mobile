@@ -11,6 +11,7 @@ import {
   actionsOnDevice,
   activateFailure,
   shortfall,
+  summarizeActive,
   switchToLocalVerified,
   type StoreSummary,
 } from './restoreFromRemote';
@@ -154,5 +155,51 @@ describe('F-502: a backup that answers but refuses is not "unreachable"', () => 
   test('both toolbox wordings count as a duplicate', () => {
     expect(activateFailure('WERR_BAD_REQUEST: Result must exist and be unique.')).toStartWith('the backup refused');
     expect(activateFailure('WERR_BAD_REQUEST: Result must be unique.')).toStartWith('the backup refused');
+  });
+});
+
+/**
+ * INCIDENT (owner's iPhone, 13 Dec 2026): "1 of 162 coins not on this device" on every try for days. The backup listed
+ * a spendable coin as "null.2" (its row had lost its txid); the device held it under its real txid (bac9324d…:2),
+ * filled in by nullTxidRepair. A coin with no txid can never be matched, so it must not be in the list checked.
+ */
+describe('summarizeActive: only coins with a txid are checked on the device', () => {
+  const T = 'b'.repeat(64);
+  const wallet = {
+    listOutputs: async () => ({
+      totalOutputs: 3,
+      outputs: [
+        { satoshis: 100, spendable: true, outpoint: `${T}.0` },
+        { satoshis: 104_358, spendable: true, outpoint: 'null.2' },
+        { satoshis: 5, spendable: true, outpoint: `${T}_1` },
+      ],
+    }),
+    listActions: async () => ({ totalActions: 4 }),
+  };
+
+  test('the txid-less coin is left out; the counts are unchanged', async () => {
+    const s = await summarizeActive(wallet as never);
+    expect(s.coins).toEqual([`${T}.0`, `${T}.1`]);
+    expect(s.outputs).toBe(3);
+    expect(s.spendableSats).toBe(104_463);
+    expect(s.actions).toBe(4);
+  });
+
+  test('the move then completes when the device holds every coin that has a txid', async () => {
+    const remoteS = await summarizeActive(wallet as never);
+    const localS: StoreSummary = { outputs: 3, spendableSats: 105, actions: 4, coins: [] };
+    let active: string | undefined = 'n';
+    const r = await switchToLocalVerified({
+      remoteUrl: 'n',
+      activeRemoteUrl: () => active,
+      setActiveStorage: async (t) => {
+        active = t === 'local' ? undefined : t;
+      },
+      summarize: async () => (active ? remoteS : localS),
+      pullRemote: async () => undefined,
+      // The device holds both txid coins (and the third under its real txid, which the backup cannot name).
+      deviceHolds: async (ops) => new Set(ops),
+    });
+    expect(r.ok).toBe(true);
   });
 });
