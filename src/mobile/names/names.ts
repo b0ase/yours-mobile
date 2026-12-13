@@ -18,6 +18,7 @@ import { isPlaceholderName } from './handlePrompt';
 import { compressedKey, keyAddress, knownKeyLabel, parsePubKey, shortKey } from './pubkeyRecipient';
 import { APP_NAME, STORE_BUILD } from '../storeBuild';
 import { checkOpnsOnChain } from './opnsChain';
+import { findRegisteredListing } from './opnsListing';
 
 /**
  * "Send to a name": classify what the user typed in a recipient box and resolve it to
@@ -185,7 +186,7 @@ type Inscription = {
   owner?: unknown;
   outpoint?: unknown;
   spend?: unknown;
-  data?: { map?: Fields; list?: { price?: unknown } };
+  data?: { map?: Fields };
 };
 
 const getJson = async <T>(f: Fetch, url: string, init?: RequestInit): Promise<T> => {
@@ -828,11 +829,23 @@ export const destinationFor = (
 };
 
 export type Availability =
-  | { status: 'taken'; name: string; owner?: string; origin: string; listing?: { outpoint: string; price: number } }
+  | {
+      status: 'taken';
+      name: string;
+      owner?: string;
+      origin: string;
+      listing?: { outpoint: string; price: number; seller?: string };
+    }
   | { status: 'available'; name: string; mineFrom?: string }
   | { status: 'invalid'; name: string; reason: string };
 
-/** Read-only OpNS availability: origin exists → taken; else the mine tree's nearest parent. */
+/**
+ * Read-only OpNS availability: origin exists → taken; else the mine tree's nearest parent.
+ * For sale? (queue item 31) The 1Sat order book, searched for this exact name, keeping only a listing whose coin is
+ * the registered name (opnsListing.ts isRegisteredListing, the rule the buy itself checks). GorillaPool's latest
+ * inscription carried no listing price for names listed there (haven, 0.6 BSV, read as just "taken"). An order book
+ * that can't be read leaves the name taken without a Buy.
+ */
 export const checkOpnsAvailability = async (
   f: Fetch,
   raw: string,
@@ -843,19 +856,14 @@ export const checkOpnsAvailability = async (
   const o = await tryJson<Outpoint>(f, `${SERVICES.opnsOrigin}/${encodeURIComponent(name)}`);
   const originOutpoint = str(o?.outpoint);
   if (originOutpoint) {
-    const rec = await tryJson<OpnsRecord>(f, `${SERVICES.opnsApi}/${encodeURIComponent(name)}`);
-    // For sale? The latest location carries an OrdLock listing (price in sats) while unspent.
-    const latest = await tryJson<Inscription>(
-      f,
-      `${SERVICES.inscriptionLatest}/${originOutpoint.replace('.', '_')}/latest?script=false`,
-    );
-    const price = Number(latest?.data?.list?.price);
-    const latestOutpoint = str(latest?.outpoint);
-    // A store build never learns of a listing: a taken name is just taken there (no price, no Buy).
-    const listing =
-      !store && price > 0 && !latest?.spend && latestOutpoint
-        ? { outpoint: latestOutpoint.replace('_', '.'), price }
-        : undefined;
+    // A store build never learns of a listing: a taken name is just taken there (no price, no Buy, no market call).
+    const [rec, latest, listed] = await Promise.all([
+      tryJson<OpnsRecord>(f, `${SERVICES.opnsApi}/${encodeURIComponent(name)}`),
+      // Who holds it (the latest location), when the OpNS record doesn't say.
+      tryJson<Inscription>(f, `${SERVICES.inscriptionLatest}/${originOutpoint.replace('.', '_')}/latest?script=false`),
+      store ? undefined : findRegisteredListing(f, name, originOutpoint).catch(() => undefined),
+    ]);
+    const listing = listed && { outpoint: listed.outpoint, price: listed.priceSats, seller: listed.seller };
     return {
       status: 'taken',
       name,

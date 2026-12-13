@@ -1,6 +1,6 @@
 import categories from './nameCategories.json';
 import type { Availability } from '../names';
-import type { OpnsListing } from '../opnsSell';
+import { isRegisteredListing, OPNS_CONTENT_TYPE, type OpnsListing } from '../opnsListing';
 import { isPremiumName, nameTierUsd } from './tiers';
 
 /**
@@ -90,12 +90,25 @@ export const resultFor = (
   if (a.status === 'invalid') return { kind: 'invalid', name, reason: a.reason };
   if (mine.has(name)) return { kind: 'mine', name };
   if (isPremiumName(name)) return { kind: 'premium', name };
-  const book = listings.find((l) => l.name === name);
-  const listing =
-    book ??
-    (a.status === 'taken' && a.listing
-      ? { name, outpoint: a.listing.outpoint, origin: a.origin, priceSats: a.listing.price, seller: '' }
-      : undefined);
+  // The lookup's own listing (searched for this exact name) first; else the order book's row, only when its coin is
+  // the registered name (opnsListing.ts isRegisteredListing). Never a row the book has for an unregistered name.
+  const looked =
+    a.status === 'taken' && a.listing
+      ? {
+          name,
+          outpoint: a.listing.outpoint,
+          origin: a.origin,
+          priceSats: a.listing.price,
+          seller: a.listing.seller ?? '',
+        }
+      : undefined;
+  const book =
+    a.status === 'taken'
+      ? listings.find(
+          (l) => l.name === name && isRegisteredListing({ origin: l.origin, contentType: OPNS_CONTENT_TYPE }, a.origin),
+        )
+      : undefined;
+  const listing = looked ?? book;
   if (a.status === 'taken' && listing)
     return isHouseListing(listing) ? { kind: 'house', name, listing } : { kind: 'listed', name, listing };
   if (a.status === 'available') return { kind: 'free', name };

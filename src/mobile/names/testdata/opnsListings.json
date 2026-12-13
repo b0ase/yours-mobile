@@ -1,0 +1,189 @@
+{
+  "_note": "Captured 13 Dec 2026 from api.1sat.app (market/listings?status=active&type=application/op-ns&q=<name>, opns/origin/<name>, opns/mine/<name>, POST opns/origins). Unedited response bodies.",
+  "haven": {
+    "listings": [
+      {
+        "outpoint": "684ef6d239f9aa6a31f3f2653916eeafa55a29fb62875695c4c9acfcee944570.0",
+        "score": 1797016808.4096007,
+        "data": {
+          "ordlock": {
+            "content_type": "application/op-ns",
+            "name": "haven",
+            "origin": "6b0584605c15e00bf08f073aebfa6f7618575b48370fa6086c84e56d1310939d.2",
+            "price": 60000000,
+            "seller": "1F8nK9tAD4Tck5py9rhnZL1pMk94A3Z4SG"
+          }
+        }
+      }
+    ],
+    "origin": {
+      "name": "haven",
+      "outpoint": "6b0584605c15e00bf08f073aebfa6f7618575b48370fa6086c84e56d1310939d.2"
+    }
+  },
+  "atlante": {
+    "listings": [
+      {
+        "outpoint": "c32639bedeb66064444b289c29b5130b76b9787704911095d5bed39a12f8a965.0",
+        "score": 972565.000000298,
+        "data": {
+          "ordlock": {
+            "content_type": "application/op-ns",
+            "name": "atlante",
+            "origin": "0f3be638d18e93d613a08daa13bc9815fb0c9a6908d56e2869c35299f695b215.2",
+            "price": 56793980,
+            "seller": "19Nhobhhz1eFBwbakBFrmj3Wo9YNb866KH"
+          }
+        }
+      }
+    ],
+    "origin": {
+      "error": "Name not registered"
+    },
+    "originStatus": 404,
+    "mine": {
+      "outpoint": "917ffe3748e3e9fddd58bbc37ce7309a38cd59f6a11abe2cdc410c2b0ed39afc.0",
+      "domain": "atlant"
+    }
+  },
+  "cont": {
+    "listings": [
+      {
+        "outpoint": "29f49c612c61dc008449fd6b231c60fad03c068b1a78dcd1d87a7db48eb9c3d8.0",
+        "score": 972627.000000221,
+        "data": {
+          "ordlock": {
+            "content_type": "application/op-ns",
+            "name": "contains",
+            "origin": "0a30a5fdc0a155e3910ef237898e9d0ab13d67adf5ad467f2d388928262ffefe.2",
+            "price": 57748391,
+            "seller": "1Ly6nWfvVpEzEMRk8nnJqrPYsLfM6FQ7wL"
+          }
+        }
+      },
+      {
+        "outpoint": "c86c74d4f0f22d5bfd056c0594227e2ef9cfd520aaaa18b3c9bb5db084e6ab67.0",
+        "score": 972627.000000193,
+        "data": {
+          "ordlock": {
+            "content_type": "application/op-ns",
+            "name": "containing",
+            "origin": "579dd83f94fc0c6cde78b2f163d251aa9731887cb77a7d40bd5bad411af118c7.2",
+            "price": 57858652,
+            "seller": "15n2Aw2Q4o87Tf8tRSNRTtHs94RaocJTcw"
+          }
+        }
+      },
+      {
+        "outpoint": "461374e8776b38bc9f50eeae9469ae17d22546f11ba643bcae95b212eca3d0bd.0",
+        "score": 972627.000000179,
+        "data": {
+          "ordlock": {
+            "content_type": "application/op-ns",
+            "name": "containers",
+            "origin": "eb3072fbe7863f07f63ec67016a5a233f06e480dee8267ce6b87e83a4dfa9bf6.2",
+            "price": 57858652,
+            "seller": "1BCyBY5NP8jAfurQNnx8RgFqpab4UqpNdC"
+          }
+        }
+      },
+      {
+        "outpoint": "de5fcca89d97007f123d8f396d54c760a55bcc37f8bcf901bda1d8085ee3990f.0",
+        "score": 972627.000000168,
+        "data": {
+          "ordlock": {
+            "content_type": "application/op-ns",
+            "name": "container",
+            "origin": "4655b233e25c03357068a87a13915d4cec26e0113b0120aef6e1df3721d6295e.2",
+            "price": 57858652,
+            "seller": "1FQAgE9CT4YSK5iwzyWyoSUXgd3oHA6CVj"
+          }
+        }
+      },
+      {
+        "outpoint": "8a720c2af6e17b98ed7e61d41680ae35114ba0b772cee5054e103c4c6df34150.0",
+        "score": 972627.000000159,
+        "data": {
+          "ordlock": {
+            "content_type": "application/op-ns",
+            "name": "contained",
+            "origin": "63030f02e32650d527ed183a015272cf0717e40d0c8823db81962c458e5f4ccd.2",
+            "price": 57858652,
+            "seller": "18Fh3fK2MRn7XmvdGjUkuRP46z2kzMh81c"
+          }
+        }
+      },
+      {
+        "outpoint": "23606058f02391aceb043ab4d356c95a59bc77efe85daa39dfc48edf4e69803b.0",
+        "score": 972627.000000154,
+        "data": {
+          "ordlock": {
+            "content_type": "application/op-ns",
+            "name": "contain",
+            "origin": "793ea05300983532df0214534e8aad45dcda2d74b8f63d3f59f31f7567e6bb28.2",
+            "price": 57858652,
+            "seller": "1fLVSPRfjkvfy9zUVQ1EeorWJhbm2F2Gt"
+          }
+        }
+      },
+      {
+        "outpoint": "fd949734f84c556ab2d736173b0678d81b36bc207dccae1f6d1dfccf97a82637.0",
+        "score": 972627.000000147,
+        "data": {
+          "ordlock": {
+            "content_type": "application/op-ns",
+            "name": "contacts",
+            "origin": "0f7dc210e9e5b030fb8ab1175fcafd05bd623b23be2574960eab19330854ccc3.2",
+            "price": 57858652,
+            "seller": "1GfJHe1yAgfgU7kEB5rohfjdTUBnR3NPtg"
+          }
+        }
+      },
+      {
+        "outpoint": "7ce9dcbeae6b0f7fb25ea7cf9ed5f0e5d1292b8d0114bbdb7befc361b88bd017.0",
+        "score": 972627.000000144,
+        "data": {
+          "ordlock": {
+            "content_type": "application/op-ns",
+            "name": "contact",
+            "origin": "8003a3823b8ac6f3b7c8e45969944a0909c57b20af591cf7dd4c953e36d5a8e9.2",
+            "price": 57858652,
+            "seller": "152BR6xgTBSb4g4LfvxEio3HFtqBrneRx2"
+          }
+        }
+      }
+    ],
+    "origin": {
+      "name": "cont",
+      "outpoint": "7a54fbf968a930dcb44124181e6d77bbb4ef35e041a53774db6f99c7b05b3345.2"
+    }
+  },
+  "zqxvbwtest": {
+    "listings": [],
+    "origin": {
+      "error": "Name not registered"
+    },
+    "originStatus": 404,
+    "mine": {
+      "outpoint": "397ccdfdf46d36489c57e8b0b27a015e129d24348009199ebe721ec1555e5382.1",
+      "domain": "zq"
+    }
+  },
+  "bulkOrigins": {
+    "request": [
+      "6b0584605c15e00bf08f073aebfa6f7618575b48370fa6086c84e56d1310939d.2",
+      "0f3be638d18e93d613a08daa13bc9815fb0c9a6908d56e2869c35299f695b215.2",
+      "0a30a5fdc0a155e3910ef237898e9d0ab13d67adf5ad467f2d388928262ffefe.2",
+      "579dd83f94fc0c6cde78b2f163d251aa9731887cb77a7d40bd5bad411af118c7.2",
+      "eb3072fbe7863f07f63ec67016a5a233f06e480dee8267ce6b87e83a4dfa9bf6.2",
+      "4655b233e25c03357068a87a13915d4cec26e0113b0120aef6e1df3721d6295e.2",
+      "63030f02e32650d527ed183a015272cf0717e40d0c8823db81962c458e5f4ccd.2",
+      "793ea05300983532df0214534e8aad45dcda2d74b8f63d3f59f31f7567e6bb28.2",
+      "0f7dc210e9e5b030fb8ab1175fcafd05bd623b23be2574960eab19330854ccc3.2",
+      "8003a3823b8ac6f3b7c8e45969944a0909c57b20af591cf7dd4c953e36d5a8e9.2"
+    ],
+    "response": {
+      "6b0584605c15e00bf08f073aebfa6f7618575b48370fa6086c84e56d1310939d.2": true
+    }
+  }
+}

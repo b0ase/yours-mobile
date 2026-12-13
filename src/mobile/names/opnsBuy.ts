@@ -4,18 +4,18 @@ import { assertOrdLockV2 } from '../market/ordlockVersion';
 import { assertOpnsPayout } from './opnsBuyPrice';
 import { MODULE_FINISHES, purchaseContext, walletOutpoint } from '../market/walletOutpoint';
 import { STORE_BUILD, STORE_NAME_NOTE } from '../storeBuild';
+import { isRegisteredListing } from './opnsListing';
 
 export const listingNotTheName = (name: string) =>
   `This listing isn't the name "${name}" you approved: the coin for sale is a different inscription. Not buying it.`;
 const CANT_CHECK_NAME = "Couldn't check which name this listing is. Try again in a moment.";
 
-const sameOutpoint = (a: string, b: string) => a.replace('_', '.').toLowerCase() === b.replace('_', '.').toLowerCase();
-
 /**
  * b-Aware row 349: the sheet's name comes from the listing's own metadata, and buyOrdinal trusted it as given. Before
  * paying, read which inscription the listed coin carries (ORDFS) and check it is THE OpNS name approved: an
  * application/op-ns inscription whose origin is the name's registered origin (1sat name index) and whose content is
- * that name. A counterfeit op-ns blob reading the same text has a different origin. Anything unreadable refuses.
+ * that name (opnsListing.ts isRegisteredListing, plus the content). A counterfeit op-ns blob reading the same text
+ * has a different origin. Anything unreadable refuses.
  * Returns the checked origin.
  */
 export const assertListedName = async (ctx: OneSatContext, outpoint: string, name: string): Promise<string> => {
@@ -33,7 +33,8 @@ export const assertListedName = async (ctx: OneSatContext, outpoint: string, nam
   }
   const origin = held?.origin;
   if (!origin || !registered) throw new Error(CANT_CHECK_NAME);
-  if ((held.contentType ?? '').split(';')[0].trim() !== 'application/op-ns' || !sameOutpoint(origin, registered))
+  // The same rule the name lookup and the listing feeds apply (opnsListing.ts).
+  if (!isRegisteredListing({ origin, contentType: held.contentType }, registered))
     throw new Error(listingNotTheName(name));
   let text: string;
   try {
