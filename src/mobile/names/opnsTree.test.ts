@@ -131,11 +131,14 @@ describe('OpNS local mine-tree (13 Oct double-spend bug)', () => {
     expect(calls).toBe(1);
   });
 
-  test('a name we already minted (unconfirmed) is not mined again', async () => {
+  test('a name we already minted (unconfirmed, and on the network) is not mined again', async () => {
     const { t } = mintedB0ase();
     let minted = 0;
+    // WhatsOnChain has our mint in the mempool; the OpNS indexer doesn't know it yet.
+    const inMempool: Fetch = async (url) =>
+      url.includes('whatsonchain.com') ? new Response('{"confirmations":0}', { status: 200 }) : staleIndexer()(url);
     const steps = await mineName(
-      { ctx: {} as never, fetch: staleIndexer(), tree: t, mint: async () => (minted++, {} as never) },
+      { ctx: {} as never, fetch: inMempool, tree: t, mint: async () => (minted++, {} as never) },
       'b0ase',
       new AbortController().signal,
       () => undefined,
