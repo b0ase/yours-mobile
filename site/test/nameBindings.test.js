@@ -239,6 +239,79 @@ describe('two-party handover (no operator recovery)', () => {
   });
 });
 
+// Owner, 13 Dec 2026: send b0asex.x between his own wallets. A social name moves only to a wallet that has just
+// signed in as that exact account; a refusal must not spend the offer.
+describe('handing over a social name', () => {
+  // Stands in for ticketSocialCheck: a ticket proves exactly the alias it was issued for.
+  const socialCheck = async (alias, social) => (social?.ticket === `ticket:${alias}` ? null : 'no');
+  const proven = (alias) => ({ ticket: `ticket:${alias}`, secret: 's' });
+  const setup = async (alias) => {
+    const a = user();
+    const b = user();
+    const s = handoverStore([{ alias, identity_key: a.identityKey, kind: alias.split('.').pop() }]);
+    const h = pm.makeHandlers({ store: s, env: ENV, socialCheck });
+    expect((await h['handover-release']({}, await a.sign('release', { alias, to: b.identityKey, seq: '1' })))[0]).toBe(
+      200,
+    );
+    let t = Date.now();
+    // Distinct timestamps: each accept is a new signature (the replay guard refuses a repeated one).
+    const accept = async (social) =>
+      h['handover-accept']({}, { ...(await b.sign('bind', { alias, seq: '1' }, ++t)), ...(social ? { social } : {}) });
+    const waiting = async () => (await h['handovers-for']({ key: b.identityKey }))[1].handovers.length;
+    return { a, b, s, h, accept, waiting };
+  };
+
+  test('with no sign-in, the accept is refused and the offer still waits', async () => {
+    const { a, s, accept, waiting } = await setup('b0asex.x');
+    const [st, out] = await accept();
+    expect(st).toBe(403);
+    expect(out.error).toBe('Sign in with X as @b0asex to accept this name');
+    expect(await waiting()).toBe(1);
+    expect((await s.getAlias('b0asex.x')).identity_key).toBe(a.identityKey);
+  });
+
+  test('a sign-in as a different account is refused and the offer still waits', async () => {
+    const { a, s, accept, waiting } = await setup('b0asex.x');
+    expect((await accept(proven('someoneelse.x')))[0]).toBe(403);
+    expect(await waiting()).toBe(1);
+    expect((await s.getAlias('b0asex.x')).identity_key).toBe(a.identityKey);
+  });
+
+  test('a sign-in as that account moves the name, even after a refused try', async () => {
+    const { b, s, h, accept, waiting } = await setup('b0asex.x');
+    expect((await accept())[0]).toBe(403);
+    expect((await accept(proven('b0asex.x')))[0]).toBe(200);
+    expect(await waiting()).toBe(0);
+    expect((await s.getAlias('b0asex.x')).identity_key).toBe(b.identityKey);
+    expect(await verify((await h.pki({ handle: 'b0asex.x@pay.test' }))[1])).toBe('signed');
+  });
+
+  test('the old owner’s name proof is kept on file but no longer served for the new owner', async () => {
+    const { a, s, h, accept } = await setup('rb.gmail');
+    const row = { alias: 'rb.gmail', provider: 'google', sub: 'g-1', identity_key: a.identityKey, id_token: 'x.y.z' };
+    s.getProof = async (x) => (x === 'rb.gmail' ? row : null);
+    expect((await accept(proven('rb.gmail')))[0]).toBe(200);
+    const [, out] = await h.pki({ handle: 'rb.gmail@pay.test' });
+    expect(out.proof).toBeUndefined();
+    // Still on file: it keeps that Google account (sub) locked to this name, so the new owner re-proves with it.
+    expect((await s.getProof('rb.gmail')).sub).toBe('g-1');
+  });
+
+  test('LinkedIn names can’t be sent yet, and the offer is not spent', async () => {
+    const { accept, waiting } = await setup('rb.linkedin');
+    const [st, out] = await accept(proven('rb.linkedin'));
+    expect(st).toBe(403);
+    expect(out.error).toBe("LinkedIn names can't be sent yet");
+    expect(await waiting()).toBe(1);
+  });
+
+  test('plain names need no sign-in (unchanged)', async () => {
+    const { b, s, accept } = await setup('npg');
+    expect((await accept())[0]).toBe(200);
+    expect((await s.getAlias('npg')).identity_key).toBe(b.identityKey);
+  });
+});
+
 // b-Aware 25 Oct 2026 (darkasep112): a released name kept its signed binding, so its next owner's bind got 409 forever.
 describe('a released name can be bound again by its next owner', () => {
   const setup = async () => {

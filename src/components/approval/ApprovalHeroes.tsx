@@ -243,6 +243,34 @@ export const MintHero = ({
   </Panel>
 );
 
+/** A name being sent or received (names/NameSendSheet, NameOfferSheet): the name itself, as big as it fits. */
+export const NameHero = ({ name, domain, badge = 'NAME' }: { name: string; domain?: string; badge?: string }) => (
+  <Panel glow={0.3} column>
+    <Contours lines="two" />
+    <div
+      className="relative text-center"
+      style={{
+        padding: '0 18px',
+        fontSize: name.length <= 8 ? 'min(76px, 10vh)' : name.length <= 14 ? 'min(54px, 7.5vh)' : 'min(36px, 5vh)',
+        letterSpacing: name.length <= 8 ? -3 : -1,
+        lineHeight: 1.05,
+        fontWeight: 800,
+        color: CARD.gold,
+        textShadow: '0 0 40px rgba(245,197,66,0.45)',
+        wordBreak: 'break-all',
+      }}
+    >
+      {name}
+    </div>
+    {domain && (
+      <div className="relative" style={{ marginTop: 8, fontSize: 20, fontWeight: 700, color: CARD.soft }}>
+        @{domain}
+      </div>
+    )}
+    <Badge label={badge} />
+  </Panel>
+);
+
 export const CarefulHero = () => (
   <Panel glow={0} red>
     <div

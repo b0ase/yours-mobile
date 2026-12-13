@@ -12,6 +12,8 @@ import { linkAuthorAtUnlock } from '../feed/authorBinding';
 
 /** Scam City drops checker (drops/DropsHost.tsx): not even in the bundle unless the flag is on. */
 const DropsHost = SCAMCITY_DROPS_ENABLED ? lazy(() => import('../drops/DropsHost')) : null;
+/** Names sent to this wallet: one Accept / Deny sheet per offer (names/NameOffersHost.tsx). */
+const NameOffersHost = lazy(() => import('../names/NameOffersHost'));
 
 /**
  * App-wide, renders nothing: keeps the notification poller (engine.ts) running for the unlocked
@@ -66,13 +68,13 @@ const NotifyEngine = () => {
       .then((s) => (s.listSessions().length ? s.recoverSessions(wallet) : null))
       .catch((e) => console.warn('[bmusic] session recovery failed', e));
   }, [apiContext, isLocked]);
-  if (DropsHost && !isLocked)
-    return (
-      <Suspense fallback={null}>
-        <DropsHost />
-      </Suspense>
-    );
-  return null;
+  if (isLocked) return null;
+  return (
+    <Suspense fallback={null}>
+      {apiContext?.wallet && <NameOffersHost />}
+      {DropsHost && <DropsHost />}
+    </Suspense>
+  );
 };
 
 export default NotifyEngine;

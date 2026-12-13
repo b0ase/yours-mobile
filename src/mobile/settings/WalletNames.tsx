@@ -2,14 +2,20 @@ import { useEffect, useState } from 'react';
 import { AtSign, BadgeCheck, Copy, Check, MoreHorizontal, Plus } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { NameHandover } from './NameHandover';
+import { NameSendSheet } from '../names/NameSendSheet';
+import { forgetSent, loadSent, NAMES_CHANGED, stillWaiting, waitingLine, type SentName } from '../names/nameOffers';
+import { cancelSend, otherAccounts } from '../names/nameSend';
+import { canSendName } from '../names/nameSocial';
 import {
   bindMyNames,
+  handoversFor,
   listPaymails,
   paymailAvailability,
   paymailEnabled,
   PAYMAIL_ALIAS_RE,
   toAlias,
   unlinkPaymail,
+  type Handover,
   type WalletName,
 } from '../names/paymail';
 import { setPaymail } from '../names/accountName';
@@ -51,6 +57,11 @@ export const WalletNames = () => {
   const [copied, setCopied] = useState('');
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState('');
+  // Send name (RB, 13 Dec 2026): this wallet's key, names it sent that wait for the other wallet to accept, and the
+  // name whose send sheet is open.
+  const [me, setMe] = useState('');
+  const [waiting, setWaiting] = useState<Record<string, SentName>>({});
+  const [sending, setSending] = useState('');
   // Extra names are paid once, on bit-sign (1p each; owner, 15 Oct 2026). Its list gives the max and the fee.
   const { theme } = useTheme();
   const [handles, setHandles] = useState<HandlesInfo | null>(null);
@@ -138,18 +149,50 @@ export const WalletNames = () => {
     let live = true;
     apiContext.wallet
       .getPublicKey({ identityKey: true })
-      .then(({ publicKey }) => listPaymails(f, publicKey))
-      .then((n) => live && setNames(n))
+      .then(async ({ publicKey }) => {
+        const key = publicKey.toLowerCase();
+        const n = await listPaymails(f, publicKey);
+        if (!live) return;
+        setMe(key);
+        setNames(n);
+        // Names sent and not yet accepted. An empty list may be a failed read: keep the memory, show nothing.
+        if (!n.length) return setWaiting({});
+        const mine = n.map((x) => x.paymail.split('@')[0].toLowerCase());
+        const theirs = new Map<string, Promise<Handover[] | null>>();
+        const keep: Record<string, SentName> = {};
+        for (const s of Object.values(loadSent(key))) {
+          if (!theirs.has(s.to)) theirs.set(s.to, handoversFor(f, s.to));
+          if (stillWaiting(s, mine, await theirs.get(s.to)!, key)) keep[s.alias] = s;
+          else forgetSent(key, s.alias);
+        }
+        if (live) setWaiting(keep);
+      })
       .catch(() => live && setNames([]));
     return () => {
       live = false;
     };
   }, [apiContext.wallet, tick]);
+  // A send, cancel or accept anywhere in the app (the accept sheet, Pending names): re-read.
+  useEffect(() => {
+    const again = () => setTick((t) => t + 1);
+    window.addEventListener(NAMES_CHANGED, again);
+    return () => window.removeEventListener(NAMES_CHANGED, again);
+  }, []);
+  const accounts = otherAccounts(chromeStorageService.getAllAccounts(), identityAddress);
   if (names === null) return null;
-  if (!names.length) return <NameHandover names={[]} onChanged={() => setTick((t) => t + 1)} />;
+  if (!names.length) return <NameHandover onChanged={() => setTick((t) => t + 1)} />;
   return (
     <>
-      <NameHandover names={names} onChanged={() => setTick((t) => t + 1)} />
+      <NameHandover onChanged={() => setTick((t) => t + 1)} />
+      {sending && me && (
+        <NameSendSheet
+          alias={sending}
+          me={me}
+          accounts={accounts}
+          onClose={() => setSending('')}
+          onSent={() => setSending('')}
+        />
+      )}
       <div className="px-4 py-3" style={{ borderBottom: '1px solid #ffffff10' }}>
         <p className="text-sm font-semibold m-0 mb-0.5" style={{ color: 'var(--bw-text)' }}>
           Names
@@ -160,13 +203,15 @@ export const WalletNames = () => {
         <div role="list" className="flex flex-col">
           {names.map((n) => {
             const actions = nameActions(n);
+            const alias = n.paymail.split('@')[0].toLowerCase();
+            const sent = waiting[alias];
             return (
               <div
                 key={n.paymail}
                 role="listitem"
                 data-testid="wallet-name-row"
                 className="grid items-center gap-x-2 py-1.5 text-sm"
-                style={{ gridTemplateColumns: '14px minmax(0,1fr) 40px 24px 28px', color: 'var(--bw-text)' }}
+                style={{ gridTemplateColumns: '14px minmax(0,1fr) 40px 36px 24px 28px', color: 'var(--bw-text)' }}
               >
                 {n.kind === 'plain' ? (
                   <AtSign size={14} color="#98A2B3" />
@@ -191,6 +236,21 @@ export const WalletNames = () => {
                     </span>
                   )}
                 </span>
+                {canSendName(alias) && !sent && me ? (
+                  <button
+                    type="button"
+                    data-testid="send-name"
+                    aria-label={`Send ${n.paymail}`}
+                    disabled={!!busy}
+                    onClick={() => setSending(alias)}
+                    className="bg-transparent border-0 p-0 h-6 text-xs font-bold"
+                    style={{ color: 'var(--bw-accent)' }}
+                  >
+                    Send
+                  </button>
+                ) : (
+                  <span />
+                )}
                 <button
                   type="button"
                   aria-label={`Copy ${n.paymail}`}
@@ -261,6 +321,28 @@ export const WalletNames = () => {
                     </>
                   )}
                 </span>
+                {sent && (
+                  <span
+                    data-testid="name-waiting"
+                    className="flex items-center gap-2 text-[11px] pb-0.5"
+                    style={{ gridColumn: '2 / -1', color: 'var(--bw-muted)' }}
+                  >
+                    <span className="min-w-0 truncate" title={sent.label}>
+                      {waitingLine(sent.label)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!!busy}
+                      onClick={() =>
+                        void run(n.paymail, () => cancelSend(f, apiContext.wallet, me, alias), 'Could not cancel')
+                      }
+                      className="ml-auto shrink-0 bg-transparent border-0 p-0 text-[11px] font-bold underline"
+                      style={{ color: 'var(--bw-text)' }}
+                    >
+                      Cancel
+                    </button>
+                  </span>
+                )}
               </div>
             );
           })}
