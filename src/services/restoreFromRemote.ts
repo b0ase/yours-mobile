@@ -79,7 +79,12 @@ export async function summarizeActive(
     for (const o of page.outputs)
       if (o.spendable !== false) {
         spendableSats += o.satoshis;
-        if (typeof o.outpoint === 'string') coins.push(normOutpoint(o.outpoint));
+        // Only a coin with a real txid can be looked for on the device. The backup can list one whose row lost its
+        // txid ("null.2"): the device's own repair (nullTxidRepair) filled it in or set it aside, so it is on the
+        // device under its real txid and can never match. Owner's iPhone, 13 Dec 2026: "1 of 162 coins not on this
+        // device" on every try, for days, and every payment waited. Such a coin cannot be spent from the backup
+        // either (createAction needs its txid), so leaving it out of the check holds back nothing spendable.
+        if (typeof o.outpoint === 'string' && HAS_TXID.test(o.outpoint)) coins.push(normOutpoint(o.outpoint));
       }
     if (page.outputs.length < page_ || offset + page_ >= page.totalOutputs) break;
   }
@@ -92,6 +97,9 @@ export const isEmpty = (s: StoreSummary) => s.outputs === 0 && s.actions === 0;
 /** The device holds at least what the remote holds (it may hold more: its own unsynced work). */
 export const covers = (local: StoreSummary, remote: StoreSummary) =>
   local.outputs >= remote.outputs && local.spendableSats >= remote.spendableSats && local.actions >= remote.actions;
+
+/** "txid.vout" or "txid_vout" with a 64-hex txid. */
+const HAS_TXID = /^[0-9a-f]{64}[._]\d+$/i;
 
 const normOutpoint = (o: string) => (o.length > 64 && o[64] === '_' ? `${o.slice(0, 64)}.${o.slice(65)}` : o);
 
