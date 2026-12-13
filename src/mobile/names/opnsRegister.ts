@@ -16,7 +16,7 @@ import {
   type MintStepResult,
 } from './opnsMint';
 import type { OpnsTree } from './opnsTree';
-import { confirmingNote } from './opnsTxStatus';
+import { confirmingNote, DEAD_GRACE_MS, txNetStatus } from './opnsTxStatus';
 
 /**
  * Register a brand-new OpNS name: mine it character by character on-device, one mint
@@ -182,6 +182,41 @@ const childOf = (node: LoadedNode, domain: string): string | null => {
 const hold = (tree: OpnsTree | undefined, name: string, outpoint?: string) =>
   new TreeHoldError(name, (outpoint && tree?.spenderOf(outpoint)?.txid) || tree?.mintFor(name)?.txid);
 
+/** Our last mint of a name hasn't reached the network yet and is too young to call dead. Nothing was charged. */
+export class MintSettlingError extends Error {
+  constructor(
+    public readonly domain: string,
+    public readonly txid?: string,
+  ) {
+    super(`Your last try at ${domain} hasn't reached the network yet. Nothing was charged. Try again in a minute.`);
+    this.name = 'MintSettlingError';
+  }
+}
+
+/**
+ * Is the mint the cache holds for `name` on the network? Seen (mempool or mined) → yes. Not there and older than
+ * DEAD_GRACE_MS → it never went out: forgotten here, so the caller mines the name afresh. Not there but younger,
+ * or the lookup failed → MintSettlingError. A name with no mint record behind it is dropped and mined afresh.
+ */
+export const ourMintIsLive = async (tree: OpnsTree, f: Fetch, name: string, now = Date.now): Promise<boolean> => {
+  const m = tree.mintFor(name);
+  if (!m) {
+    tree.dropName(name);
+    return false;
+  }
+  if (m.seen) return true;
+  const st = await txNetStatus(f, m.txid);
+  if (st === 'mined' || st === 'mempool') {
+    tree.markSeen(m.txid);
+    return true;
+  }
+  if (st === 'missing' && now() - m.at >= DEAD_GRACE_MS) {
+    tree.forget(m.txid);
+    return false;
+  }
+  throw new MintSettlingError(name, m.txid);
+};
+
 export const mineName = async (
   deps: RegisterDeps,
   rawName: string,
@@ -195,8 +230,9 @@ export const mineName = async (
   const load = deps.load ?? loadNode;
   const tree = deps.tree;
 
-  // Already minted by us (maybe unconfirmed, so the indexer doesn't know yet): nothing to do.
-  if (tree?.isOurs(name)) return [];
+  // Minted by us before (maybe unconfirmed, so the indexer doesn't know yet). Only the network says whether that
+  // mint is real: the cache alone once let a claim pay for a name that was never made (mebaby, 13 Dec 2026).
+  if (tree?.isOurs(name) && (await ourMintIsLive(tree, deps.fetch, name))) return [];
   if (await isTaken(deps.fetch, name)) throw new NameTakenError(name);
   const indexed = await liveMineNode(deps.fetch, name);
   const first = pickNode(tree, name, indexed);

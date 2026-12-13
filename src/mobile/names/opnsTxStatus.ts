@@ -36,6 +36,29 @@ export const txNetStatus = async (f: Fetch, txid: string): Promise<TxNetStatus> 
   return (j.blockheight ?? 0) > 0 || (j.confirmations ?? 0) > 0 ? 'mined' : 'mempool';
 };
 
+const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Ask WhatsOnChain about `txid` until it says mempool or mined, up to `tries` times. A transaction broadcast a few
+ * seconds ago can still be 404 there; anything other than mempool / mined at the end means "not seen yet".
+ */
+export const waitOnNetwork = async (
+  f: Fetch,
+  txid: string,
+  opts: { tries?: number; everyMs?: number; sleep?: (ms: number) => Promise<void>; signal?: AbortSignal } = {},
+): Promise<TxNetStatus> => {
+  const tries = opts.tries ?? 10;
+  const sleep = opts.sleep ?? pause;
+  let st: TxNetStatus = 'unknown';
+  for (let i = 0; i < tries; i++) {
+    if (opts.signal?.aborted) return st;
+    st = await txNetStatus(f, txid);
+    if (st === 'mined' || st === 'mempool') return st;
+    if (i < tries - 1) await sleep(opts.everyMs ?? 3000);
+  }
+  return st;
+};
+
 export type DeadMint = { txid: string; names: string[] };
 export type SweepResult = {
   /** Mints evicted this sweep, with every name released (the dead mint's own name first, then mints chained from it). */

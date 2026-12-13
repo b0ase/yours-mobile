@@ -11,7 +11,7 @@ import { PayHero } from '../../../components/approval/ApprovalHeroes';
 import { bavatarSvg } from '../../bavatar/bavatar';
 import { ObsidianBackdrop } from '../../ui/ObsidianBackdrop';
 import { fmtSats, fmtUsd, usdToSats, useBsvUsd } from '../../money/money';
-import { fetchExchangeRate } from '../../../utils/wallet';
+import { fetchExchangeRate, getWalletBalance } from '../../../utils/wallet';
 import { AccountList, AccountRow } from '../../account/AccountSwitcher';
 import { useAccountSwitch } from '../../account/accountSwitch';
 import { APP_NAME, MARKET_ENABLED } from '../../storeBuild';
@@ -21,9 +21,16 @@ import { checkOpnsAvailability, parseRecipient, resolveRecipient } from '../name
 import { OPNS_PROFILE_DOMAIN } from '../config';
 import { NamesServerError } from '../opnsMint';
 import { EXPECTED_HASHES } from '../opnsPow';
-import { formatEta, mineName, MiningCancelled, NameTakenError, type Progress } from '../opnsRegister';
+import {
+  formatEta,
+  mineName,
+  MintSettlingError,
+  MiningCancelled,
+  NameTakenError,
+  type Progress,
+} from '../opnsRegister';
 import { opnsTreeFor } from '../opnsTree';
-import { sweepDeadMints } from '../opnsTxStatus';
+import { sweepDeadMints, waitOnNetwork } from '../opnsTxStatus';
 import { buyOpnsListing, giftOpnsName, listOpnsName, opnsIdFor, unlistOpnsName } from '../opnsBuy';
 import { giftDestination, giftRecipientLabel } from '../opnsGift';
 import { fetchOpnsListings, ownedForSale, type OpnsListing } from '../opnsSell';
@@ -61,6 +68,27 @@ const HAIR = 'rgba(244,241,232,0.14)';
 const SURFACE = 'rgba(7,8,10,0.72)';
 const LISTINGS_URL = 'https://api.1sat.app/1sat/market/listings?status=active&type=application/op-ns&limit=1000';
 const f = (u: string, i?: RequestInit) => fetch(u, i);
+const WOC_TX_PAGE = 'https://whatsonchain.com/tx';
+/** Room for the mint transactions' own fees on top of the tier price (a few hundred sats a character). */
+const MINT_FEE_ROOM_SATS = 5000;
+type Got = { name: string; txid: string };
+
+/** The wallet's balance in sats, or null when it doesn't answer within `ms` (then the claim isn't blocked). */
+const balanceWithin = async (ms: number): Promise<number | null> => {
+  let t: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      getWalletBalance(),
+      new Promise<null>((r) => {
+        t = setTimeout(() => r(null), ms);
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(t);
+  }
+};
 
 const usdLabel = (l: OpnsListing, rate: number) => {
   const u = displayUsd(l, rate);
@@ -83,7 +111,7 @@ const ghostBtn = { background: 'transparent', color: TEXT, boxShadow: `inset 0 0
 type GiftTo = { label: string; address: string };
 type Pending = { listing: OpnsListing; giftTo?: GiftTo };
 type PendingGet = { name: string; sats: number; giftTo?: GiftTo };
-type Getting = { name: string; progress: Progress | null; stage: 'mining' | 'paying' | 'sending' };
+type Getting = { name: string; progress: Progress | null; stage: 'mining' | 'checking' | 'paying' | 'sending' };
 /** A name this wallet holds: its ordinal id and, when on sale, the asking price. */
 type Owned = { id: string; listedSats: number | null };
 type PendingSell = { name: string; id: string; usd: number; sats: number };
@@ -110,6 +138,8 @@ export const NameStorePage = () => {
   const [pending, setPending] = useState<Pending | null>(null);
   const [pendingGet, setPendingGet] = useState<PendingGet | null>(null);
   const [getting, setGetting] = useState<Getting | null>(null);
+  /** The name just got here and the transaction that made it, for the "is yours" card. */
+  const [got, setGot] = useState<Got | null>(null);
   const [switcher, setSwitcher] = useState(false);
   const { switchingTo, switchAccount } = useAccountSwitch(() => setSwitcher(false));
   const [busy, setBusy] = useState('');
@@ -212,8 +242,16 @@ export const NameStorePage = () => {
       const to = await giftRecipient();
       let sats = 0;
       if (MARKET_ENABLED) {
-        sats = usdToSats(nameTierUsd(n) ?? 0, rate || (await fetchExchangeRate('main'))) ?? 0;
+        const usdRate = rate || (await fetchExchangeRate('main'));
+        sats = usdToSats(nameTierUsd(n) ?? 0, usdRate) ?? 0;
         if (!sats) throw new Error("Couldn't get the BSV price. Try again in a minute.");
+        // Never start a claim the wallet can't pay for (RB, 13 Dec 2026: a claim started with no funds and failed late).
+        const have = await balanceWithin(8000);
+        if (have !== null && have < sats + MINT_FEE_ROOM_SATS)
+          throw new Error(
+            `${n} costs ${fmtUsd(((sats + MINT_FEE_ROOM_SATS) / 1e8) * usdRate)} with fees and your wallet has ` +
+              `${fmtUsd((have / 1e8) * usdRate)}. Add BSV, then try again. Nothing was charged.`,
+          );
       }
       setPendingGet({ name: n, sats, giftTo: to });
     } catch (e) {
@@ -229,27 +267,39 @@ export const NameStorePage = () => {
     setGetting({ name: n, progress: null, stage: 'mining' });
     const ctl = new AbortController();
     const tree = opnsTreeFor(identityAddress);
-    // Mine it (one transaction per new character), then pay the tier price to the storefront. Returns a txid
-    // for buyThenGive, which treats it like a purchase and sends the name on when it is a gift.
+    let mintTxid = '';
+    // Mine it (one transaction per new character), make sure the network has it, and only then pay the tier price
+    // to the storefront (RB, 13 Dec 2026: mebaby was charged when the mint never reached the network). Returns a
+    // txid for buyThenGive, which treats it like a purchase and sends the name on when it is a gift.
     const get = async (): Promise<string> => {
       await sweepDeadMints(tree, f).catch(() => undefined);
       const steps = await mineName({ ctx: apiContext, fetch: f, tree }, n, ctl.signal, (progress) =>
         setGetting((g) => (g ? { ...g, progress } : g)),
       );
-      let txid = steps[steps.length - 1]?.txid ?? '';
-      if (sats > 0) {
+      mintTxid = steps[steps.length - 1]?.txid ?? tree.mintFor(n)?.txid ?? '';
+      if (!mintTxid) throw new Error(`Couldn't make ${n}. Nothing was charged. Try again in a minute.`);
+      setGetting((g) => (g ? { ...g, stage: 'checking' } : g));
+      const st = await waitOnNetwork(f, mintTxid, { signal: ctl.signal });
+      if (st !== 'mined' && st !== 'mempool')
+        throw new Error(
+          `${n} hasn't shown up on the network yet, so nothing was charged. Try Get again in a few minutes.`,
+        );
+      tree.markSeen(mintTxid);
+      const paid = tree.mintFor(n)?.paid;
+      if (sats > 0 && !paid) {
         setGetting((g) => (g ? { ...g, stage: 'paying' } : g));
         const r = await sendBsv.execute(apiContext, { requests: [{ address: STORE_PAY_ADDRESS, satoshis: sats }] });
         if (r.error || !r.txid)
           throw new Error(`${n} is yours, but the payment didn't go through (${String(r.error ?? 'payment failed')}).`);
-        txid = r.txid;
+        tree.markPaid(n, r.txid);
+        return r.txid;
       }
-      return txid;
+      return paid ?? mintTxid;
     };
     try {
       if (!to) {
         await get();
-        setMsg(`${n} is yours. It shows in your names within a minute.`);
+        setGot({ name: n, txid: mintTxid });
       } else {
         const r = await buyThenGive(
           {
@@ -268,7 +318,8 @@ export const NameStorePage = () => {
       setMine((m) => new Set(m).add(n));
       setResult(null);
     } catch (e) {
-      if (e instanceof MiningCancelled) setMsg('Cancelled.');
+      if (e instanceof MiningCancelled) setMsg('Cancelled. Nothing was charged.');
+      else if (e instanceof MintSettlingError) setMsg(e.message);
       else if (e instanceof NameTakenError) {
         setMsg(`Someone got ${n} a moment ago. Try another name.`);
         setResult(null);
@@ -495,6 +546,7 @@ export const NameStorePage = () => {
             onBuy={(l) => void startBuy(l)}
             onGet={(n) => void startGet(n)}
             getting={getting}
+            got={got}
             owned={owned}
             sellUsd={sellUsd}
             setSellUsd={setSellUsd}
@@ -644,6 +696,7 @@ const ResultCard = (p: {
   onBuy: (l: OpnsListing) => void;
   onGet: (n: string) => void;
   getting: Getting | null;
+  got: Got | null;
   owned: Map<string, Owned>;
   sellUsd: string;
   setSellUsd: (v: string) => void;
@@ -720,9 +773,23 @@ const ResultCard = (p: {
       return shell(
         <>
           {title}
-          <p className="m-0 text-base inline-flex items-center gap-2" style={{ color: GOLD }}>
-            <Check size={18} aria-hidden="true" /> Already yours.
-          </p>
+          {p.got?.name === r.name ? (
+            <>
+              <p className="m-0 text-base inline-flex items-center gap-2" style={{ color: GOLD }}>
+                <Check size={18} aria-hidden="true" /> {r.name} is yours.
+              </p>
+              <p className="m-0 text-sm" style={{ color: MUTED }}>
+                It's on the network now and in your wallet. It appears in Your names below.{' '}
+                <a href={`${WOC_TX_PAGE}/${p.got.txid}`} target="_blank" rel="noreferrer" style={{ color: GOLD }}>
+                  See the transaction
+                </a>
+              </p>
+            </>
+          ) : (
+            <p className="m-0 text-base inline-flex items-center gap-2" style={{ color: GOLD }}>
+              <Check size={18} aria-hidden="true" /> Already yours.
+            </p>
+          )}
           {!o ? (
             <Link to="/m/settings" className={btn} style={{ ...ghostBtn, alignSelf: 'flex-start' }}>
               Your names are in Settings
@@ -867,15 +934,17 @@ const ResultCard = (p: {
             ? 1
             : 0;
       const words =
-        g?.stage === 'paying'
-          ? 'Paying…'
-          : g?.stage === 'sending'
-            ? 'Sending it on…'
-            : pr?.phase === 'broadcasting'
-              ? 'Nearly there…'
-              : pr && pr.rate > 0 && Number.isFinite(pr.etaSeconds)
-                ? `Making ${r.name} yours · about ${formatEta(pr.etaSeconds)} left`
-                : `Making ${r.name} yours…`;
+        g?.stage === 'checking'
+          ? 'Checking it reached the network…'
+          : g?.stage === 'paying'
+            ? 'Paying…'
+            : g?.stage === 'sending'
+              ? 'Sending it on…'
+              : pr?.phase === 'broadcasting'
+                ? 'Nearly there…'
+                : pr && pr.rate > 0 && Number.isFinite(pr.etaSeconds)
+                  ? `Making ${r.name} yours · about ${formatEta(pr.etaSeconds)} left`
+                  : `Making ${r.name} yours…`;
       const price = MARKET_ENABLED ? fmtUsd(nameTierUsd(r.name) ?? 0) : '';
       return shell(
         <>

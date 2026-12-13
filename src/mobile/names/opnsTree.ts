@@ -16,7 +16,15 @@ export type CachedNode = { domain: string; outpoint: string; txid: string; beef?
  * One mint transaction we broadcast: the name it created, the node it spent and whether the network has since
  * been seen to hold it (`seen`). Needed to evict a mint the network never received (opnsTxStatus.ts).
  */
-export type MintRecord = { name: string; parent: string; parentDomain: string; at: number; seen?: number };
+export type MintRecord = {
+  name: string;
+  parent: string;
+  parentDomain: string;
+  at: number;
+  seen?: number;
+  /** The storefront payment for this name (NameStorePage), so a retry never charges twice. */
+  paid?: string;
+};
 export type TreeState = {
   v: 1;
   nodes: Record<string, CachedNode>;
@@ -113,6 +121,24 @@ export class OpnsTree {
     const m = this.mints[txid];
     if (!m || m.seen) return;
     m.seen = this.now();
+    this.save();
+  }
+
+  /** Record the storefront payment for `name`'s mint: a later retry finds it and doesn't pay again. */
+  markPaid(name: string, payTxid: string) {
+    const m = this.mintFor(name);
+    if (!m) return;
+    this.mints[m.txid].paid = payTxid;
+    this.save();
+  }
+
+  /**
+   * Drop `name` as ours when no mint record backs it (a cache written before mint records existed, or one whose
+   * record was lost): the name is only a claim the chain can't confirm, so it must never stop a fresh mint.
+   */
+  dropName(name: string) {
+    if (!(name in this.s.names) || this.mintFor(name)) return;
+    delete this.s.names[name];
     this.save();
   }
 
