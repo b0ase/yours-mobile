@@ -9,7 +9,7 @@ const HOUSE = '1A3SPh9TwVAwmBv9d8VTczwKq761s1byt7';
 const L = (name: string, seller = HOUSE, priceSats = 5_000_000): OpnsListing => ({
   name,
   outpoint: `${name.padEnd(64, '0').slice(0, 64)}.0`,
-  origin: '',
+  origin: `${name.padEnd(64, 'f').slice(0, 64)}.2`,
   priceSats,
   seller,
 });
@@ -52,9 +52,25 @@ describe('result states', () => {
   test('free → claim', () => {
     expect(resultFor({ status: 'available', name: 'zzqqfree' }, book).kind).toBe('free');
   });
+  const origin = (n: string) => `${n.padEnd(64, 'f').slice(0, 64)}.2`;
   test('listed by us → house; by someone else → listed', () => {
-    expect(resultFor({ status: 'taken', name: 'coffee', origin: 'o' }, book).kind).toBe('house');
-    expect(resultFor({ status: 'taken', name: 'teapot', origin: 'o' }, book).kind).toBe('listed');
+    expect(resultFor({ status: 'taken', name: 'coffee', origin: origin('coffee') }, book).kind).toBe('house');
+    expect(resultFor({ status: 'taken', name: 'teapot', origin: origin('teapot') }, book).kind).toBe('listed');
+  });
+  test("a book row whose coin isn't the registered name never makes a taken name buyable (queue item 31)", () => {
+    // Same name text, different origin: a look-alike coin, not the name.
+    expect(resultFor({ status: 'taken', name: 'coffee', origin: `${'a'.repeat(64)}.2` }, book).kind).toBe('taken');
+  });
+  test("the lookup's own (exact, registered) listing wins and keeps its seller", () => {
+    const a = {
+      status: 'taken' as const,
+      name: 'coffee',
+      origin: origin('coffee'),
+      listing: { outpoint: `${'b'.repeat(64)}.0`, price: 7, seller: '1Someone' },
+    };
+    const r = resultFor(a, book);
+    expect(r.kind).toBe('listed');
+    if (r.kind === 'listed') expect([r.listing.outpoint, r.listing.priceSats]).toEqual([`${'b'.repeat(64)}.0`, 7]);
   });
   test('taken and not listed → taken with suggestions', () => {
     const r = resultFor({ status: 'taken', name: 'coffeeshop', origin: 'o' }, book);

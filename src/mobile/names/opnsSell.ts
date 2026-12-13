@@ -4,6 +4,13 @@ import type { Fetch } from './names';
 import type { KV } from './opnsBatch';
 import { opnsNameOf } from './opnsName';
 import { nameTierUsd } from './store/tiers';
+import {
+  keepRegisteredListings,
+  OPNS_MARKET_URL,
+  rowsToListings,
+  type ListingRow,
+  type OpnsListing,
+} from './opnsListing';
 
 /**
  * Sell OpNS names (owner, 13 Oct 2026): list names from the wallet for $1 each, find listed names, buy them.
@@ -240,52 +247,46 @@ export const runSellBatch = async (deps: SellDeps, start: SellState, signal: Abo
 
 // ---- the order book ------------------------------------------------------------------------------------
 
-export const OPNS_LISTINGS_URL =
-  'https://api.1sat.app/1sat/market/listings?status=active&type=application/op-ns&limit=200';
+export const OPNS_LISTINGS_URL = `${OPNS_MARKET_URL}&limit=200`;
 
-export type OpnsListing = { name: string; outpoint: string; origin: string; priceSats: number; seller: string };
+export type { OpnsListing };
 
-type Row = {
-  outpoint?: string;
-  score?: number;
-  data?: { ordlock?: { name?: string; origin?: string; price?: number; seller?: string; content_type?: string } };
-};
-
-/** Live OpNS listings (anyone's), cheapest first. Rows the indexer gives no name for are left out. */
+/**
+ * Live OpNS listings (anyone's), cheapest first, registered names only (opnsListing.ts keepRegisteredListings):
+ * a look-alike coin listed under a name's text is left out. Rows the indexer gives no name for are left out too.
+ */
 export const fetchOpnsListings = async (f: Fetch, url = OPNS_LISTINGS_URL): Promise<OpnsListing[]> => {
   const res = await f(url);
   if (!res.ok) throw new Error(`Listings unavailable (${res.status})`);
-  const rows = ((await res.json().catch(() => null)) ?? []) as Row[];
-  return parseListingRows(Array.isArray(rows) ? rows : []);
+  const rows = ((await res.json().catch(() => null)) ?? []) as ListingRow[];
+  return registeredListings(f, Array.isArray(rows) ? rows : []);
 };
 
-const parseListingRows = (rows: Row[]): OpnsListing[] => {
-  const out: OpnsListing[] = [];
-  const seen = new Set<string>();
-  for (const r of rows) {
-    const l = r.data?.ordlock;
-    const name = (l?.name ?? '').trim().toLowerCase();
-    const price = Number(l?.price);
-    if (!r.outpoint || !name || !(price > 0) || seen.has(name)) continue;
-    if (l?.content_type && l.content_type !== 'application/op-ns') continue;
-    seen.add(name);
-    out.push({
-      name,
-      outpoint: r.outpoint.replace('_', '.'),
-      origin: (l?.origin ?? '').replace('_', '.'),
-      priceSats: price,
-      seller: l?.seller ?? '',
-    });
+/** Registered names only, then one row per name (the cheapest), cheapest first. */
+const registeredListings = async (f: Fetch, rows: ListingRow[]): Promise<OpnsListing[]> => {
+  // Filter BEFORE keeping one row per name: a look-alike seen first must never hide the real listing.
+  const real = await keepRegisteredListings(f, rowsToListings(rows));
+  const byName = new Map<string, OpnsListing>();
+  for (const l of real) {
+    const prev = byName.get(l.name);
+    if (!prev || l.priceSats < prev.priceSats)
+      byName.set(l.name, {
+        name: l.name,
+        outpoint: l.outpoint,
+        origin: l.origin,
+        priceSats: l.priceSats,
+        seller: l.seller,
+      });
   }
-  return out.sort((a, b) => a.priceSats - b.priceSats || a.name.localeCompare(b.name));
+  return [...byName.values()].sort((a, b) => a.priceSats - b.priceSats || a.name.localeCompare(b.name));
 };
 
 /**
- * Every live OpNS listing: the indexer pages by descending score, `from=<last score>` gives the next page.
- * Stops on an empty or non-advancing page, or after maxPages.
+ * Every live OpNS listing: the indexer pages by descending score, `from=<last score>` gives the next page (it
+ * ignores `offset`). Stops on an empty or non-advancing page, or after maxPages. Registered names only.
  */
 export const fetchAllOpnsListings = async (f: Fetch, maxPages = 40): Promise<OpnsListing[]> => {
-  const rows: Row[] = [];
+  const rows: ListingRow[] = [];
   let from: number | null = null;
   for (let i = 0; i < maxPages; i++) {
     const res = await f(from === null ? OPNS_LISTINGS_URL : `${OPNS_LISTINGS_URL}&from=${from}`);
@@ -293,7 +294,7 @@ export const fetchAllOpnsListings = async (f: Fetch, maxPages = 40): Promise<Opn
       if (rows.length) break;
       throw new Error(`Listings unavailable (${res.status})`);
     }
-    const page = ((await res.json().catch(() => null)) ?? []) as Row[];
+    const page = ((await res.json().catch(() => null)) ?? []) as ListingRow[];
     const fresh = (Array.isArray(page) ? page : []).filter(
       (r) => typeof r.score === 'number' && (from === null || r.score < from),
     );
@@ -301,7 +302,7 @@ export const fetchAllOpnsListings = async (f: Fetch, maxPages = 40): Promise<Opn
     rows.push(...fresh);
     from = fresh[fresh.length - 1].score as number;
   }
-  return parseListingRows(rows);
+  return registeredListings(f, rows);
 };
 
 /** Search box: case-insensitive substring; a leading @ or $ is ignored. Exact match first. */

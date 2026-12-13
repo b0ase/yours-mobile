@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { WalletOutput } from '@bsv/sdk';
 import type { Fetch } from './names';
 import { checkNames, newBatch, runBatch, type KV } from './opnsBatch';
+import { OPNS_ORIGINS_URL } from './opnsListing';
 import {
   fetchAllOpnsListings,
   fetchOpnsListings,
@@ -270,6 +271,17 @@ describe('search states', () => {
   });
 });
 
+/** POST opns/origins as the 1Sat index answers it: true for each asked origin that is a registered name's. */
+const registeredOnly = (registered: string[], init?: RequestInit) =>
+  new Response(
+    JSON.stringify(
+      Object.fromEntries(
+        (JSON.parse(String(init?.body)) as string[]).filter((o) => registered.includes(o)).map((o) => [o, true]),
+      ),
+    ),
+    { status: 200 },
+  );
+
 describe('order book', () => {
   test('maps 1Sat rows, drops nameless/other types/dupes, cheapest first; search filters', async () => {
     const rows = [
@@ -287,14 +299,16 @@ describe('order book', () => {
       },
       {
         outpoint: `${TX}_2`,
-        data: { ordlock: { name: 'alpha', price: 2_000_000, content_type: 'application/op-ns' } },
+        data: { ordlock: { name: 'alpha', origin: `${TX}_8`, price: 2_000_000, content_type: 'application/op-ns' } },
       },
       { outpoint: `${TX}_3`, data: { ordlock: { name: '', price: 1 } } },
       { outpoint: `${TX}_4`, data: { ordlock: { name: 'pic', price: 5, content_type: 'image/png' } } },
-      { outpoint: `${TX}_5`, data: { ordlock: { name: 'alpha', price: 9 } } },
+      // A look-alike "alpha" coin: its origin isn't a registered name's origin.
+      { outpoint: `${TX}_5`, data: { ordlock: { name: 'alpha', origin: `${TX}_7`, price: 9 } } },
     ];
     let url = '';
-    const f = (async (u: string) => {
+    const f = (async (u: string, init?: RequestInit) => {
+      if (u === OPNS_ORIGINS_URL) return registeredOnly([`${TX}.9`, `${TX}.8`], init);
       url = u;
       return new Response(JSON.stringify(rows), { status: 200 });
     }) as Fetch;
@@ -315,7 +329,7 @@ describe('order book', () => {
     const row = (name: string, score: number) => ({
       outpoint: `${TX}_${score}`,
       score,
-      data: { ordlock: { name, price: 10 } },
+      data: { ordlock: { name, origin: `${TX}_${score + 1}`, price: 10 } },
     });
     const pages: Record<string, unknown[]> = {
       '': [row('a', 30), row('b', 20)],
@@ -323,7 +337,8 @@ describe('order book', () => {
       '10': [row('c', 10)],
     };
     const urls: string[] = [];
-    const f = (async (u: string) => {
+    const f = (async (u: string, init?: RequestInit) => {
+      if (u === OPNS_ORIGINS_URL) return registeredOnly([`${TX}.31`, `${TX}.21`, `${TX}.11`], init);
       urls.push(u);
       const from = /from=(\d+)/.exec(u)?.[1] ?? '';
       return new Response(JSON.stringify(pages[from] ?? []), { status: 200 });

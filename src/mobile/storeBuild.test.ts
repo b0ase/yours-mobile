@@ -1652,11 +1652,21 @@ describe('F1: token indexing in a store build is worded as indexing only (no roo
 describe('F2: a store build never shows or buys a listed name', () => {
   const taken = (listed: boolean) =>
     (async (url: string) => {
-      const body =
-        /opns\/origin|origin/i.test(url) && !/latest/.test(url)
+      // A listing is read from the 1Sat order book, searched by name (queue item 31): the registered name's coin.
+      const row = {
+        outpoint: 'cd'.repeat(32) + '_0',
+        data: {
+          ordlock: { name: 'alice', origin: 'ab'.repeat(32) + '_0', price: 5000, content_type: 'application/op-ns' },
+        },
+      };
+      const body = /market\/listings/.test(url)
+        ? listed
+          ? [row]
+          : []
+        : /opns\/origin|origin/i.test(url) && !/latest/.test(url)
           ? { outpoint: 'ab'.repeat(32) + '_0' }
           : /latest/.test(url)
-            ? { outpoint: 'cd'.repeat(32) + '_0', owner: '1Owner', data: listed ? { list: { price: 5000 } } : {} }
+            ? { outpoint: 'cd'.repeat(32) + '_0', owner: '1Owner' }
             : { owner: '1Owner' };
       return { ok: true, status: 200, json: async () => body } as never;
     }) as never;
