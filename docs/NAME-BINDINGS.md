@@ -85,6 +85,39 @@ releaseTimestamp }`), so any wallet checks both signatures.
 Once a key has signed a name, the server refuses a plain `bind` by any other key: a name moved any other way stays
 unsigned for its new key.
 
+**In the wallet: "Send name" (RB, 13 Dec 2026, "send a paymail like sending a coin").**
+
+- _Sending._ Each name in the names list has **Send** (LinkedIn names excepted, below). The sheet takes a `$name`, `name@domain`, an identity key or
+  one of this device's other accounts, then one confirm card shows the name and who it goes to (their paymail when it
+  can be found, not a bare key). **Send** signs the release (`names/nameSend.ts` `sendName`). The row then reads
+  "Sent to … · waiting for them to accept" with **Cancel** (`handover-cancel`) until they accept. The wallet remembers
+  the send locally and drops it once the name has left the wallet or the recipient's `handovers-for` list no longer
+  holds it (`names/nameOffers.ts` `stillWaiting`). Only bWalletX wallets can receive: an outside paymail is refused,
+  since its owner can't sign the accept.
+- _Receiving._ While the wallet is unlocked it checks `handovers-for` on open, every 5 minutes and on resume
+  (`names/NameOffersHost.tsx`, mounted by NotifyEngine). Each new offer opens one approval card: the name large, "from
+  …", **Accept** and **Deny**. Accept signs the `bind` (that signature is the receipt). Deny closes the card and the
+  wallet remembers that offer (alias + version) so it never opens again by itself; the name waits under **Pending
+  names** in Settings › Identity, where it can still be accepted, and the sender can still cancel. A new offer also
+  adds a notice to the in-app list (and an OS notice if allowed), filed with incoming payments.
+- People never see "release", "binding", "seq" or "handover": the copy is Send, Accept, Deny, waiting, cancel.
+- _Social names_ (`b0asex.x`, `rb.gmail`, `b0ase.github`; owner, 13 Dec 2026: move `b0asex.x` between his own wallets).
+  They send like any name, but `handover-accept` refuses unless the body carries a Continue with X / Google / GitHub
+  sign-in (`social: { ticket, secret }`) for exactly that account, the same `socialCheck` register uses. The check runs
+  **before** the offer is claimed, so a refused accept (no sign-in, or another account) leaves it waiting and can be
+  tried again: "Sign in with X as @b0asex to accept this name". The accept card says "You'll sign in with X as @b0asex
+  to accept" and its button runs that sign-in first (`names/useNameSignIn.ts`, `names/nameSocial.ts`). The release
+  side is unchanged: any name the wallet holds can be offered. `.linkedin` names are refused on accept ("LinkedIn names
+  can't be sent yet"): LinkedIn has no public @name to match, only an ID token bound to a key, so the client hides Send
+  for them. A name proof (`bwallet_name_proofs`) stays on file after the move, keeping that Google / GitHub account locked to
+  the name, but `pki` serves it only while its key is the name's key, so the new owner shows unproven until they prove
+  it again with the same account.
+
+**1Sat ordinal names (future, no code yet).** When names are 1Sat ordinals, sending the ordinal is the transfer: the
+sender's wallet sends the inscription instead of signing a release. The recipient sees the same Accept / Deny card;
+Accept signs the binding "this name → my key" at the next version, so payers can check the new owner exactly as today.
+Deny leaves the ordinal where it landed and the binding unsigned, under Pending names.
+
 **No operator recovery.** If an owner loses their key, the name stays bound to it. There is no host-side or
 time-delayed recovery path: any such path is a back door that makes every binding negotiable. Recovery is the user's,
 set up in advance (bTrust recovery slices), so it recovers the key and the name with it. Payments to a lost-key name

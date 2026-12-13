@@ -83,6 +83,20 @@ async function ticketSocialCheck(alias, proof, env = process.env, identityKey = 
   }
   return socialAliasFor(p.provider, p.name) === alias ? null : 'That name does not match your sign-in';
 }
+/** What a handed-over social name asks of its recipient: "Sign in with X as @b0asex to accept this name". */
+function socialAcceptHint(alias) {
+  const suffix = suffixOf(alias);
+  const base = String(alias).slice(0, -(suffix.length + 1));
+  const who =
+    suffix === 'x'
+      ? `X as @${base.replace(/-/g, '_')}`
+      : suffix === 'gmail'
+        ? `Google as ${base}@gmail.com`
+        : suffix === 'github'
+          ? `GitHub as ${base}`
+          : 'the account this name comes from';
+  return `Sign in with ${who} to accept this name`;
+}
 /** A renamed name keeps forwarding to the new one this long, then is released (owner, 9 Oct 2026). */
 const FORWARD_MS = 90 * 24 * 60 * 60 * 1000;
 const PUBKEY_RE = /^0[23][0-9a-f]{64}$/;
@@ -1309,6 +1323,13 @@ function makeHandlers({
       const alias = String(body.fields?.alias || '').toLowerCase();
       const seq = Number(body.fields?.seq);
       if (!Number.isInteger(seq) || seq < 1) return [404, { error: 'No handover of that name to you' }];
+      // A social name (b0asex.x) moves only to a wallet that has just signed in as that exact account (owner,
+      // 13 Dec 2026), the same check register makes. Checked BEFORE the claim, so a refusal leaves the offer
+      // waiting. LinkedIn names have no public @name to match (only a key-bound ID token), so they can't move yet.
+      if (SOCIAL_RE.test(alias)) {
+        if (suffixOf(alias) === 'linkedin') return [403, { error: "LinkedIn names can't be sent yet" }];
+        if (await socialCheck(alias, body.social, env, to)) return [403, { error: socialAcceptHint(alias) }];
+      }
       // Claimed (deleted) first, atomically: a cancel or a second accept racing this one finds nothing. Once claimed
       // it is spent, even if the move below is refused (the release no longer matches the name).
       const h = await store.claimHandover(alias, to, seq);

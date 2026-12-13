@@ -8,7 +8,7 @@
  * (replies + likes on your Twetch posts when your Twetch user id is known, @mentions in the
  * latest feed), bChat (room unread counts, @handle mentions, missed calls via the calls store),
  * 1Sat indexer (new outputs at your addresses = payments / tokens; your listings spent by
- * someone else = sales).
+ * someone else = sales), names sent to this wallet (the Accept / Deny sheet is names/NameOffersHost.tsx).
  *
  * iOS / Android suspend the WebView in the background, so this cannot fire while the app is
  * closed: that needs server push (see docs/NOTIFICATIONS.md).
@@ -65,6 +65,8 @@ import { clearChatBadges, setChatRooms, setFeedLatest } from '../tabs/tabBadges'
 import { loadPollState, pushItems, savePollState, setAsked, wasAsked, type PollState } from './store';
 import { IS_TAURI } from '../desktop/ipc';
 import { localPreviews } from '../push/logic';
+import { handoversFor, paymailEnabled } from '../names/paymail';
+import { nameOfferNotice, offerId } from '../names/nameOffers';
 
 export type Me = MeKeys & {
   /** Names to match mentions on (paymail, $handle, OpNS name, profile name). */
@@ -438,6 +440,20 @@ async function incoming(m: Me, st: PollState, out: NotifyItem[]) {
   st.seeded['utxo.sales'] = true;
 }
 
+/** A name sent to this wallet (names/nameOffers.ts): one notice per offer, filed with incoming payments. */
+async function nameOffers(m: Me, st: PollState, out: NotifyItem[]) {
+  const wallet = m.ctx?.wallet as unknown as WalletInterface | undefined;
+  if (!wallet || !paymailEnabled()) return;
+  const offers = await handoversFor((u, i) => fetch(u, i), await myKey(wallet));
+  if (!offers) return;
+  await source(st, 'names.offers', async (seen) => {
+    const fresh = new Set(seen(offers.map(offerId)));
+    for (const h of offers)
+      if (fresh.has(offerId(h)))
+        out.push(item({ id: `name:${offerId(h)}`, ...nameOfferNotice(h), target: { type: 'wallet' } }));
+  });
+}
+
 /** Txids this wallet created recently (its own change / listings / cancels are not news). */
 async function myTxids(m: Me): Promise<Set<string>> {
   const out = new Set<string>();
@@ -640,6 +656,7 @@ export async function pollNow(): Promise<void> {
       bchat(m, st, out),
       incoming(m, st, out),
       bmail(m, st, out),
+      nameOffers(m, st, out),
       feedBadge(),
     ]);
     savePollState(st);

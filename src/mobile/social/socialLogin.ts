@@ -39,8 +39,11 @@ type Pending = {
   owner?: string;
   /** Just came back from the provider and not yet reopened in Connect (takeSocialReturn). */
   returned?: boolean;
-  /** Started from the card's "Your picture" sheet: the card takes it (takePictureReturn), not Settings › Connect. */
-  purpose?: 'picture';
+  /**
+   * Started from the card's "Your picture" sheet: the card takes it (takePictureReturn), not Settings › Connect.
+   * 'name': started from a sent name's Accept sheet (names/useNameSignIn.ts), which takes it; not Settings › Connect.
+   */
+  purpose?: 'picture' | 'name';
   /**
    * Started on the first onboarding screen (pendingLink.ts): held for SIGNUP_TTL_MS until the wallet and its seed
    * step exist, then signed by FinishPendingLink. Cleared once that link is signed.
@@ -100,7 +103,7 @@ export const clearSocial = () => write(null);
  */
 export const socialReturnWaiting = (owner: string): boolean => {
   const p = read(owner);
-  return !!(p && owner !== NEW_ACCOUNT && p.purpose !== 'picture' && p.returned && p.ticket && p.profile);
+  return !!(p && owner !== NEW_ACCOUNT && !p.purpose && p.returned && p.ticket && p.profile);
 };
 export const takeSocialReturn = (owner: string): boolean => {
   if (!socialReturnWaiting(owner)) return false;
@@ -175,7 +178,7 @@ const hex = (b: ArrayBuffer | Uint8Array) =>
 export async function startSocial(
   provider: SocialProvider,
   owner: string = NEW_ACCOUNT,
-  purpose?: 'picture',
+  purpose?: 'picture' | 'name',
   /** Provable names: the wallet's identity key, which Google / LinkedIn sign into the ID token's nonce. */
   proofKey?: string,
 ): Promise<void> {
@@ -286,7 +289,7 @@ export async function receiveSocialUrl(url: string): Promise<void> {
  */
 export function socialProof(
   owner: string = NEW_ACCOUNT,
-): { profile: SocialProfile; ticket: string; secret: string; purpose?: 'picture' } | null {
+): { profile: SocialProfile; ticket: string; secret: string; purpose?: 'picture' | 'name' } | null {
   const p = read(owner);
   return p?.ticket && p.profile ? { profile: p.profile, ticket: p.ticket, secret: p.secret, purpose: p.purpose } : null;
 }

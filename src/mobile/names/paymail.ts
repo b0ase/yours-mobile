@@ -701,11 +701,29 @@ export const releaseName = async (f: Fetch, wallet: NameSigner, alias: string, t
 export const cancelRelease = async (f: Fetch, wallet: NameSigner, alias: string) =>
   postJson(f, api('handover-cancel'), await signRequest(wallet, 'release-cancel', { alias }));
 
-export const incomingHandovers = async (f: Fetch, key: string): Promise<Handover[]> => {
+/** Names offered to `key` and not yet accepted; null when the server couldn't be asked (not the same as "none"). */
+export const handoversFor = async (f: Fetch, key: string): Promise<Handover[] | null> => {
   const r = await f(`${api('handovers-for')}?key=${key}`).catch(() => null);
   const j = r?.ok ? ((await r.json().catch(() => null)) as { handovers?: Handover[] } | null) : null;
-  return j?.handovers ?? [];
+  return Array.isArray(j?.handovers) ? j.handovers : null;
 };
 
-export const acceptHandover = async (f: Fetch, wallet: NameSigner, h: Handover) =>
-  postJson(f, api('handover-accept'), await signRequest(wallet, 'bind', { alias: h.alias, seq: String(h.seq) }));
+export const incomingHandovers = async (f: Fetch, key: string): Promise<Handover[]> =>
+  (await handoversFor(f, key)) ?? [];
+
+/**
+ * The recipient's accept: its wallet signs the binding "this name → my key" at the release's seq. That signature is
+ * the receipt. When names become 1Sat ordinals, sending the ordinal is the transfer and this same signature (asked
+ * for on the same accept sheet, names/NameOfferSheet.tsx) is the recipient's binding (docs/NAME-BINDINGS.md).
+ */
+export const acceptHandover = async (
+  f: Fetch,
+  wallet: NameSigner,
+  h: Handover,
+  /** A social name (b0asex.x): the Continue with X / Google / GitHub sign-in as that exact account (server checks). */
+  social?: { ticket: string; secret: string },
+) =>
+  postJson(f, api('handover-accept'), {
+    ...(await signRequest(wallet, 'bind', { alias: h.alias, seq: String(h.seq) })),
+    ...(social ? { social } : {}),
+  });
