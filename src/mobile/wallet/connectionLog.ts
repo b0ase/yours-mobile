@@ -1,6 +1,7 @@
 import type { HistoryRow } from './txHistory';
 import { BALANCE_READ_BASKET } from '../../services/balanceSummary';
 import { COLLECTIBLES_READ_BASKET } from '../../services/reservedBaskets';
+import type { KeyLinkDisclosure } from '../../services/keyLinkage';
 
 /** The key a balance-read grant counts under in ConnectionRow.grants (named for people in ConnectionsView). */
 export const BALANCE_GRANT_KEY = 'balance-read';
@@ -19,6 +20,8 @@ export const COLLECTIBLES_GRANT_KEY = 'collectibles-read';
 export const CONNECTION_LOG_KEY = 'bwxConnectionLog';
 const MAX_APPS = 300;
 const MAX_PAYMENTS = 200;
+/** Most key link reveals kept per site (newest first). */
+export const MAX_DISCLOSURES = 100;
 
 export type AppPayment = { at: number; txid: string; sats: number; description?: string };
 
@@ -32,6 +35,11 @@ export type ConnectionEntry = {
   payments: AppPayment[];
   /** Sum of payments' output sats to others, as asked for by the app. */
   spentSats: number;
+  /**
+   * Key link reveals the user approved for this site (services/keyLinkage.ts), newest first: when, to whom, and what
+   * scope. Public data only, never the linkage itself. Kept because a reveal can't be taken back.
+   */
+  disclosures?: KeyLinkDisclosure[];
 };
 
 export type ConnectionLog = Record<string, ConnectionEntry>;
@@ -69,6 +77,31 @@ export const recordPayment = (log: ConnectionLog, originator: string, p: AppPaym
       spentSats: e.spentSats + Math.max(0, p.sats),
     },
   };
+};
+
+/** Record one approved key link reveal (sharedKeySigning.ts onKeyLinkRevealed). Returns a new log (pure). */
+export const recordDisclosure = (log: ConnectionLog, originator: string, d: KeyLinkDisclosure): ConnectionLog => {
+  const host = clean(originator);
+  if (!host) return log;
+  const e = log[host] ?? { originator: host, firstSeen: d.at, lastSeen: d.at, calls: {}, payments: [], spentSats: 0 };
+  // Public fields only, whatever else the caller's object carries.
+  const kept: KeyLinkDisclosure = {
+    at: d.at,
+    scope: d.scope,
+    verifier: d.verifier,
+    counterparty: d.counterparty,
+    ...(d.scope === 'specific' && d.protocolID ? { protocolID: [d.protocolID[0], d.protocolID[1]] } : {}),
+    ...(d.scope === 'specific' && typeof d.keyID === 'string' ? { keyID: d.keyID } : {}),
+    ...(d.privileged ? { privileged: true } : {}),
+  };
+  return prune({
+    ...log,
+    [host]: {
+      ...e,
+      lastSeen: Math.max(e.lastSeen, d.at),
+      disclosures: [kept, ...(e.disclosures ?? [])].slice(0, MAX_DISCLOSURES),
+    },
+  });
 };
 
 const prune = (log: ConnectionLog): ConnectionLog => {
@@ -119,6 +152,8 @@ export type ConnectionRow = {
   grants: Record<string, number>;
   spendLimitSats?: number;
   game: boolean;
+  /** Key link reveals approved for this site, newest first (ConnectionEntry.disclosures). */
+  disclosures?: KeyLinkDisclosure[];
 };
 
 const hostOf = (o: string) => {
@@ -151,6 +186,7 @@ export const mergeConnections = (
     r.lastSeen = e.lastSeen;
     r.calls = Object.values(e.calls).reduce((a, b) => a + b, 0);
     r.payments = e.payments.length;
+    if (Array.isArray(e.disclosures) && e.disclosures.length > 0) r.disclosures = e.disclosures;
   }
   for (const g of groups) {
     const r = get(hostOf(g.originator));

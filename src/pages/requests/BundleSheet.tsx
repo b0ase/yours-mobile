@@ -15,6 +15,7 @@ import {
   buildSheetModel,
   DEFAULT_ALLOWANCE_USD,
   originHost,
+  isKeyLinkRequest,
   isOneUseRequest,
   sheetCanTrust,
   sheetAnswer,
@@ -513,11 +514,15 @@ export const BundleSheet = (props: {
     );
     const red = (t: string) => <span style={{ color: '#FF6B6B' }}>{t}</span>;
     // One-signature requests sharing a sheet (b-Aware, Limenelo, 13 Nov 2026): signatures other sites may take as you.
-    const shared = request.items.some((r) => isOneUseRequest(r));
+    // Key linkage reveals (services/keyLinkage.ts): they show how keys link to you, and can't be taken back.
+    const linkage = request.items.some((r) => isKeyLinkRequest(r));
+    const shared = request.items.some((r) => isOneUseRequest(r) && !isKeyLinkRequest(r));
     title = privileged ? (
       <>Wants {red('full control')} of your keys</>
     ) : privateCert ? (
       <>Wants your {red('private details')}</>
+    ) : linkage ? (
+      <>Wants to {red('show how your keys link')}</>
     ) : shared ? (
       <>Wants a signature {red('other sites accept')}</>
     ) : (
@@ -532,6 +537,21 @@ export const BundleSheet = (props: {
           >
             <Cross />
             Could move your money
+          </div>
+        )}
+        {linkage && (
+          <div className="flex flex-col" style={{ gap: 8 }} data-testid="key-link-warning">
+            <div
+              className="flex items-center gap-2.5"
+              style={{ padding: '12px 14px', borderRadius: 14, background: CARD.redChip, fontSize: 14 }}
+            >
+              <Cross />
+              Once shown, it can&apos;t be taken back
+            </div>
+            <div className="flex items-center gap-2" style={{ fontSize: 14, color: CARD.soft }}>
+              <Check size={18} />
+              Asks every time
+            </div>
           </div>
         )}
         {shared && (
