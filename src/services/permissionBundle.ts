@@ -29,6 +29,7 @@ import { BALANCE_READ_DETAIL, BALANCE_READ_LINE } from './balanceSummary';
 import { COLLECTIBLES_READ_DETAIL, COLLECTIBLES_READ_LINE } from './collectiblesRead';
 import { approvalKindForSheet } from './approvalKind';
 import { isSendAll, recipientAmountText } from './spendRecipients';
+import { keyLinkDetail, keyLinkInfoFromProtocol, keyLinkLineText, type KeyLinkInfo } from './keyLinkage';
 
 export { BLOCK_SITE_BASKET };
 
@@ -55,6 +56,11 @@ export interface BundleRequest {
   oneUse?: boolean;
   /** The wallet call a one-use request is for ('createSignature', 'createHmac', 'decrypt', 'verifyHmac'). Display only. */
   oneUseCall?: string;
+  /**
+   * A key linkage reveal (services/keyLinkage.ts), read from the call itself by sharedKeySigning.ts: the scope (one key
+   * or everything with a counterparty), who receives it and whose keys. Display only: its "once:" requestID decides.
+   */
+  linkage?: KeyLinkInfo;
   basket?: string;
   certificate?: { verifier: string; certType: string; fields: string[] };
   spending?: { satoshis: number; lineItems?: { type: string; description: string; satoshis: number }[] };
@@ -527,8 +533,18 @@ export const isRiskyRequest = (r: BundleRequest): boolean => {
   // A one-signature request sharing a sheet with other lines: never pre-ticked, on the careful card. Alone on its
   // sheet it gets the calm SIGN ONCE card instead (buildSheetModel).
   if (isOneUseRequest(r)) return true;
+  // A key linkage reveal (keyLinkage.ts): what it shows can't be taken back, so it is never pre-ticked, even alone.
+  if (isKeyLinkRequest(r)) return true;
   return false;
 };
+
+/** A request to reveal key linkage (BRC-69), from the guard (keyLinkage.ts) or the manager itself. */
+export const isKeyLinkRequest = (r: Pick<BundleRequest, 'type' | 'usageType' | 'linkage'>): boolean =>
+  r.type === 'protocol' && (!!r.linkage || r.usageType === 'linkageRevelation');
+
+/** What a key linkage request reveals, from the guard's own reading or else the manager's protocol name. */
+const keyLinkInfo = (r: BundleRequest): KeyLinkInfo | null =>
+  r.linkage ?? keyLinkInfoFromProtocol(r.protocolID, r.counterparty);
 
 /**
  * The wallet's request for the public identity key (BRC-100 getPublicKey with identityKey:true) arrives as the
@@ -777,6 +793,11 @@ const lineText = (r: BundleRequest): string => {
     case 'protocol': {
       if (r.balanceRead) return BALANCE_READ_LINE;
       if (r.collectiblesRead) return COLLECTIBLES_READ_LINE;
+      // A key linkage reveal says its scope, who gets it and that it can't be taken back (keyLinkage.ts).
+      if (isKeyLinkRequest(r)) {
+        const info = keyLinkInfo(r);
+        if (info) return keyLinkLineText(info, hostOf(r));
+      }
       if (isIdentityKeyRequest(r)) return 'See your public identity (the key that names you)';
       const label = actionLabelOf(r);
       if (label) return labelLineText(label);
@@ -843,6 +864,10 @@ const lineDetail = (r: BundleRequest): string => {
     case 'protocol':
       if (r.balanceRead) return BALANCE_READ_DETAIL;
       if (r.collectiblesRead) return COLLECTIBLES_READ_DETAIL;
+      if (r.linkage) {
+        parts.push(keyLinkDetail(r.linkage));
+        break;
+      }
       parts.push(`protocol "${protoName(r)}" level ${protoLevel(r)}`);
       if (r.counterparty) parts.push(`counterparty ${r.counterparty}`);
       break;
@@ -924,7 +949,8 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // A one-signature request alone on its sheet: the SIGN ONCE card. Its main button ("Sign once") answers that one
     // signature and stores nothing, so it is the line's tick (one tap, owner rule; review of ae664e79). With other
     // lines it is risky: unticked, on the careful card.
-    const once = isOneUseRequest(r) && !r.addedLive && bundle.items.length === 1;
+    // Not a key linkage reveal: it gets the careful card, unticked (isRiskyRequest), never the one-tap card.
+    const once = isOneUseRequest(r) && !isKeyLinkRequest(r) && !r.addedLive && bundle.items.length === 1;
     const risky = once ? false : isRiskyRequest(r);
     // Protocol (key use) lines are not pre-ticked: the user ticks them knowingly (audit C1). The one exception is
     // "Prove it's you" (counterparty 'anyone'), which Sign in with bWalletX needs; reserved wallet protocols never

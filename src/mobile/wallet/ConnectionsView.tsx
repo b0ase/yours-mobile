@@ -19,6 +19,7 @@ import { ENVELOPES_ENABLED } from '../storeBuild';
 import { BALANCE_READ_LABEL } from '../../services/balanceSummary';
 import { COLLECTIBLES_READ_LABEL } from '../../services/collectiblesRead';
 import { BPulse } from '../../components/BPulse';
+import { disclosureText } from '../../services/keyLinkage';
 
 const CARD = '#17191E';
 const LINE = '#2b2f36';
@@ -188,6 +189,17 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
                 {Object.entries(r.grants)
                   .map(([t, n]) => `${GRANT_NAMES[t] ?? t}${n > 1 ? ` ×${n}` : ''}`)
                   .join(', ')}
+              </div>
+            )}
+            {!!r.disclosures?.length && (
+              // Key links this site was shown (services/keyLinkage.ts): they can't be taken back, so they stay listed.
+              <div className="text-xs mt-1" style={{ color: '#fff' }} data-testid="connection-key-links">
+                Key links shown: {r.disclosures.length}
+                {r.disclosures.slice(0, 3).map((d, i) => (
+                  <div key={`${d.at}:${i}`} style={{ color: MUTED }}>
+                    {when(d.at)}: {disclosureText(d)}
+                  </div>
+                ))}
               </div>
             )}
             <label className="flex items-center gap-2 text-xs mt-2" style={{ color: MUTED }}>

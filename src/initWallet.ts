@@ -86,6 +86,7 @@ import { guardLabelsOnSpend } from './services/labelsOnSpend';
 import { chromeConsentStore, guardSiteTokens } from './services/siteTokens';
 import { guardReservedProtocols, revokeReservedProtocolGrants } from './services/reservedProtocols';
 import { guardSharedKeySigning, revokeSharedKeyGrantsOnce } from './services/sharedKeySigning';
+import { recordDisclosure, updateConnectionLog } from './mobile/wallet/connectionLog';
 import { revokeLegacyPinnedMintGrantsOnce } from './services/pinnedMint';
 import { guardAllowance } from './services/allowanceGuard';
 import { ALLOWANCES_ENABLED } from './services/allowanceFlag';
@@ -1546,7 +1547,13 @@ export const initWallet = async (
                         spendLedger,
                       ),
                     ),
-                    { adminOriginator: ADMIN_ORIGINATOR },
+                    {
+                      adminOriginator: ADMIN_ORIGINATOR,
+                      // Each key link reveal a site was given goes in that site's activity (History › Connections):
+                      // it can't be taken back, so the user can see who was shown what (services/keyLinkage.ts).
+                      onKeyLinkRevealed: (site, disclosure) =>
+                        void updateConnectionLog((l) => recordDisclosure(l, site, disclosure)),
+                    },
                   ),
                   ADMIN_ORIGINATOR,
                 ),

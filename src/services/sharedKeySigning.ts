@@ -42,6 +42,7 @@
  */
 import { PublicKey } from '@bsv/sdk';
 import { isOneUseAnswer } from './oneShotGrant';
+import { keyLinkInfoOf, linkageProtocolID, type KeyLinkDisclosure, type LinkageMethod } from './keyLinkage';
 
 /** Request IDs of one-signature requests start with this (the manager's own keys start "proto:"). */
 export const ONE_USE_REQUEST_PREFIX = 'once:';
@@ -226,6 +227,8 @@ export const isLevel0KeyUse = (args: unknown): boolean => {
 };
 
 export const BEARER_SIGN_DENIED = 'Permission denied.';
+export const LINKAGE_INVALID =
+  'This key link request is not complete: it needs a verifier, a counterparty and the key.';
 
 /** Wallet methods whose args carry a counterparty that selects a derived key. */
 const COUNTERPARTY_METHODS = [
@@ -248,7 +251,15 @@ type Manager = Partial<Record<(typeof COUNTERPARTY_METHODS)[number], Fn>> & {
     oneUse?: boolean;
   }) => Promise<void>;
   enqueueAndFireEvent?: (request: Record<string, unknown>, key: string) => Promise<boolean>;
-  underlying?: { createSignature?: Fn; createHmac?: Fn; decrypt?: Fn; verifyHmac?: Fn };
+  underlying?: {
+    createSignature?: Fn;
+    createHmac?: Fn;
+    decrypt?: Fn;
+    verifyHmac?: Fn;
+    revealCounterpartyKeyLinkage?: Fn;
+    revealSpecificKeyLinkage?: Fn;
+  };
+  revealCounterpartyKeyLinkage?: Fn;
   isAdminProtocol?: (p: [number, string]) => boolean;
   prepareOriginator?: (originator: string) => { normalized: string };
   pendingSingle?: Map<string, unknown>;
@@ -259,9 +270,18 @@ type Manager = Partial<Record<(typeof COUNTERPARTY_METHODS)[number], Fn>> & {
  * never raises a sheet:
  *  - every protocol call from a site has its counterparty rewritten to the one spelling it really uses;
  *  - a site's createSignature that isBearerSignature asks every time, under a "once:" request;
- *  - answering a "once:" request never stores a grant.
+ *  - answering a "once:" request never stores a grant;
+ *  - a site's key linkage reveal (keyLinkage.ts) asks every time, under a "once:" request, and each one made is
+ *    reported to `onKeyLinkRevealed` (the site's activity log).
  */
-export function guardSharedKeySigning<T extends object>(manager: T, deps: { adminOriginator: string }): T {
+export function guardSharedKeySigning<T extends object>(
+  manager: T,
+  deps: {
+    adminOriginator: string;
+    /** Called after a site's key linkage reveal was approved and made. Public data only. Must not throw. */
+    onKeyLinkRevealed?: (site: string, disclosure: KeyLinkDisclosure) => void;
+  },
+): T {
   const m = manager as T & Manager;
   // Same loud-fail rule as LocalWalletPermissionsManager's reach-ins: a renamed upstream member must never turn this
   // into a silent pass-through.
@@ -304,9 +324,30 @@ export function guardSharedKeySigning<T extends object>(manager: T, deps: { admi
     return grant.call(manager, { requestID: params.requestID, ephemeral: true, expiry: 1 });
   };
 
+  // One request of its own for one call, under a "once:" key: no stored or grouped (manifest) grant can answer it, and
+  // two calls never share one answer. True when the user allowed it.
+  let seq = 0;
+  const askOneUse = (site: string, protocolID: [number, string], request: Record<string, unknown>) => {
+    seq = (seq + 1) % Number.MAX_SAFE_INTEGER;
+    const key = `${ONE_USE_REQUEST_PREFIX}${site}:${protocolID[0]},${protocolID[1]}:${Date.now().toString(36)}.${seq}`;
+    return m.enqueueAndFireEvent!.call(
+      manager,
+      { type: 'protocol', originator: site, protocolID, renewal: false, oneUse: true, ...request },
+      key,
+    );
+  };
+  // The manager's own originator rules (no scheme, no IP, a DNS name) and its site key (hostname only), as every other
+  // request from this site is keyed. '' for an originator it refuses (the caller then leaves it to the manager).
+  const siteOf = (originator: string): string => {
+    try {
+      return m.prepareOriginator!.call(manager, originator).normalized;
+    } catch {
+      return '';
+    }
+  };
+
   // 3. Tokens: their own request, every time (signatures, level-0 HMACs, and level-1 HMACs for someone other than
   //    'self'). And level-0 decrypts and HMAC checks, which reveal what the key protects.
-  let seq = 0;
   const askOnce = (
     method: 'createSignature' | 'createHmac' | 'decrypt' | 'verifyHmac',
     needsOne: (args: unknown, site: string) => boolean,
@@ -315,14 +356,8 @@ export function guardSharedKeySigning<T extends object>(manager: T, deps: { admi
     const original = m[method] as Fn;
     m[method] = async (args: unknown, originator?: string) => {
       if (!outside(originator)) return original.call(manager, args, originator);
-      // The manager's own originator rules (no scheme, no IP, a DNS name) and its site key (hostname only), as every
-      // other request from this site is keyed. An originator it refuses goes on to the manager, which refuses it.
-      let site = '';
-      try {
-        site = m.prepareOriginator!.call(manager, originator as string).normalized;
-      } catch {
-        return original.call(manager, args, originator);
-      }
+      // An originator the manager refuses goes on to the manager, which refuses it.
+      const site = siteOf(originator as string);
       if (!site || !needsOne(args, site)) return original.call(manager, args, originator);
       const a = args as SignArgs;
       const protocolID = asProtocol(a.protocolID) as [number, string];
@@ -330,34 +365,23 @@ export function guardSharedKeySigning<T extends object>(manager: T, deps: { admi
       if (m.isAdminProtocol!.call(manager, protocolID)) return original.call(manager, args, originator);
       const base = m.underlying?.[method];
       if (typeof base !== 'function') throw new Error(`guardSharedKeySigning: the underlying wallet has no ${method}`);
-      seq = (seq + 1) % Number.MAX_SAFE_INTEGER;
-      const key = `${ONE_USE_REQUEST_PREFIX}${site}:${protocolID[0]},${protocolID[1]}:${Date.now().toString(36)}.${seq}`;
-      const granted = await m.enqueueAndFireEvent!.call(
-        manager,
-        {
-          type: 'protocol',
-          originator: site,
-          displayOriginator: originator,
-          privileged: a.privileged === true,
-          protocolID,
-          // Level 1 has no counterparty in a request (the manager's own convention); level 0 says the one it signs for
-          // (a missing HMAC counterparty is the SDK's 'self').
-          counterparty:
-            protocolID[0] === 1
-              ? ''
-              : protocolID[0] === 0
-                ? String(canonicalCounterparty(method, a.counterparty) ?? 'self')
-                : 'anyone',
-          usageType,
-          ...(typeof a.privilegedReason === 'string' ? { reason: a.privilegedReason } : {}),
-          renewal: false,
-          oneUse: true,
-          // Which call this one approval is for, so the sheet names it (a decrypt shares 'encrypting' with an encrypt,
-          // a verifyHmac shares 'hmac' with a createHmac). Display only.
-          oneUseCall: method,
-        },
-        key,
-      );
+      const granted = await askOneUse(site, protocolID, {
+        displayOriginator: originator,
+        privileged: a.privileged === true,
+        // Level 1 has no counterparty in a request (the manager's own convention); level 0 says the one it signs for
+        // (a missing HMAC counterparty is the SDK's 'self').
+        counterparty:
+          protocolID[0] === 1
+            ? ''
+            : protocolID[0] === 0
+              ? String(canonicalCounterparty(method, a.counterparty) ?? 'self')
+              : 'anyone',
+        usageType,
+        ...(typeof a.privilegedReason === 'string' ? { reason: a.privilegedReason } : {}),
+        // Which call this one approval is for, so the sheet names it (a decrypt shares 'encrypting' with an encrypt,
+        // a verifyHmac shares 'hmac' with a createHmac). Display only.
+        oneUseCall: method,
+      });
       if (granted !== true) throw Object.assign(new Error(BEARER_SIGN_DENIED), { code: 'ERR_PERMISSION_DENIED' });
       // Made exactly as asked, in the one spelling of its counterparty (a missing signature one is 'anyone').
       return base.call(m.underlying, { ...a, counterparty: canonicalCounterparty(method, a.counterparty) }, originator);
@@ -367,6 +391,57 @@ export function guardSharedKeySigning<T extends object>(manager: T, deps: { admi
   askOnce('createHmac', (args) => isOneUseHmac(args), 'hmac');
   askOnce('decrypt', (args) => isLevel0KeyUse(args), 'encrypting');
   askOnce('verifyHmac', (args) => isLevel0KeyUse(args), 'hmac');
+
+  // 4. Key linkage reveals (keyLinkage.ts, BRC-69): a site's reveal asks every time, whatever is stored, because what
+  //    it shows can't be taken back. The toolbox would ask once and store a grant covering every later reveal for that
+  //    verifier. The sheet is told the scope, the verifier and the counterparty from the call itself; the reveal is
+  //    then made on the base wallet and recorded. The wallet's own calls (admin) are unchanged.
+  const askLinkage = (method: LinkageMethod) => {
+    const original = m[method];
+    if (typeof original !== 'function') return;
+    m[method] = async (args: unknown, originator?: string) => {
+      if (!outside(originator)) return original.call(manager, args, originator);
+      // An originator the manager refuses goes on to the manager, which refuses it.
+      const site = siteOf(originator as string);
+      if (!site) return original.call(manager, args, originator);
+      // Not a reveal the wallet can make: refused here, never left to the manager, where a stored grant could answer it.
+      const info = keyLinkInfoOf(method, args, (cp) => (isAnyoneCounterparty(cp) ? 'anyone' : cp));
+      if (!info) throw Object.assign(new Error(LINKAGE_INVALID), { code: 'ERR_INVALID_PARAMETER' });
+      const base = m.underlying?.[method];
+      if (typeof base !== 'function') throw new Error(`guardSharedKeySigning: the underlying wallet has no ${method}`);
+      const a = args as SignArgs;
+      const protocolID = linkageProtocolID(info);
+      const granted = await askOneUse(site, protocolID, {
+        displayOriginator: originator,
+        privileged: a.privileged === true,
+        // The toolbox's own shape: the verifier is the request's counterparty.
+        counterparty: info.verifier,
+        usageType: 'linkageRevelation',
+        ...(typeof a.privilegedReason === 'string' ? { reason: a.privilegedReason } : {}),
+        oneUseCall: method,
+        // What the sheet says: the scope, who receives it, and whose keys. Display only.
+        linkage: info,
+      });
+      if (granted !== true) throw Object.assign(new Error(BEARER_SIGN_DENIED), { code: 'ERR_PERMISSION_DENIED' });
+      const call =
+        method === 'revealSpecificKeyLinkage'
+          ? { ...(args as object), counterparty: canonicalCounterparty(method, a.counterparty) }
+          : args;
+      const result = await base.call(m.underlying, call, originator);
+      try {
+        deps.onKeyLinkRevealed?.(site, {
+          ...info,
+          at: Date.now(),
+          ...(a.privileged === true ? { privileged: true } : {}),
+        });
+      } catch {
+        /* the record must never break the call */
+      }
+      return result;
+    };
+  };
+  askLinkage('revealCounterpartyKeyLinkage');
+  askLinkage('revealSpecificKeyLinkage');
   return manager;
 }
 
