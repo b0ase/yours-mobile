@@ -88,6 +88,14 @@ export const sheetTitleText = (
  * The main button says when a line the request asked for is left unticked ("Connect without bchat documents"),
  * so pressing it can never silently grant less than the sheet seems to say. Pure.
  */
+/**
+ * True when Allow would grant nothing: every line can be unticked and none is ticked. A careful sheet then says so
+ * instead of offering "I trust it, allow without one permission", which read like an approval but allowed nothing
+ * (key-link sheets are never pre-ticked; 5.2.73 check, 14 Dec 2026).
+ */
+export const nothingTicked = (lines: readonly { isNew?: boolean }[], ticked: (i: number) => boolean): boolean =>
+  lines.length > 0 && lines.every((l, i) => !l.isNew && !ticked(i));
+
 export const withoutSuffix = (lines: readonly { text: string; isNew?: boolean }[], ticked: (i: number) => boolean) => {
   const off = lines.filter((l, i) => !l.isNew && !ticked(i));
   if (!off.length) return '';

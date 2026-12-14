@@ -1,5 +1,5 @@
-import { describe, expect, test } from 'bun:test';
-import { approvalKindForSheet, privateTitleLabel, siteName } from './approvalKind';
+import { describe, expect, it, test } from 'bun:test';
+import { approvalKindForSheet, nothingTicked, privateTitleLabel, siteName } from './approvalKind';
 import { buildSheetModel, type BundleRequest } from './permissionBundle';
 
 const o = 'bchatx.com';
@@ -123,5 +123,21 @@ describe('siteName', () => {
   test('never shortens a lookalike host to another site', () => {
     expect(siteName('tokenblaster.com.ab1.io')).toBe('tokenblaster.com.ab1.io');
     expect(siteName('bchatx.com.co.uk')).toBe('bchatx.com.co.uk');
+  });
+});
+
+describe('nothingTicked', () => {
+  const lines = [{ text: 'a' }, { text: 'b' }];
+  it('is true when every untickable line is unticked', () => {
+    expect(nothingTicked(lines, () => false)).toBe(true);
+  });
+  it('is false once any line is ticked', () => {
+    expect(nothingTicked(lines, (i) => i === 1)).toBe(false);
+  });
+  it('is false when a line cannot be unticked (new lines are always part of Allow)', () => {
+    expect(nothingTicked([{ text: 'a', isNew: true }, { text: 'b' }], () => false)).toBe(false);
+  });
+  it('is false for a sheet with no lines', () => {
+    expect(nothingTicked([], () => false)).toBe(false);
   });
 });

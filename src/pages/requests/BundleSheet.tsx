@@ -27,7 +27,13 @@ import {
   type BundleRequest,
 } from '../../services/permissionBundle';
 import type { MintSheet } from '../../services/pinnedMint';
-import { approvalKindForSheet, sheetTitleText, siteName, withoutSuffix } from '../../services/approvalKind';
+import {
+  approvalKindForSheet,
+  nothingTicked,
+  sheetTitleText,
+  siteName,
+  withoutSuffix,
+} from '../../services/approvalKind';
 import { ApprovalCard, Check, Chip, Cross, SiteTile } from '../../components/approval/ApprovalCard';
 import { CARD } from '../../components/approval/cardTheme';
 import { CarefulHero, ConnectHero, PayHero, SignInHero } from '../../components/approval/ApprovalHeroes';
@@ -257,7 +263,8 @@ export const BundleSheet = (props: {
                       : 'Connect';
   // A requested line left unticked is named on the button (owner, 26 Oct 2026: Connect silently left "bchat
   // documents" ungranted). Display only: the decisions are the ticks as drawn.
-  const leftOut = withoutSuffix(model.lines, (i) => isChecked(model.lines[i].requestID, model.lines[i].checked));
+  const lineTicked = (i: number) => isChecked(model.lines[i].requestID, model.lines[i].checked);
+  const leftOut = withoutSuffix(model.lines, lineTicked);
   const nextAllowance = () => {
     const i = ALLOWANCE_CHOICES_USD.indexOf(allowanceUsd as (typeof ALLOWANCE_CHOICES_USD)[number]);
     const next = ALLOWANCE_CHOICES_USD[(i + 1) % ALLOWANCE_CHOICES_USD.length];
@@ -458,12 +465,16 @@ export const BundleSheet = (props: {
   // Block this site really blocks (background stores a block record and revokes its grants).
   // Refusing never waits for the arm delay or a hold, only for an answer already being sent (N3-4).
   const { allowDisabled, denyDisabled } = sheetControls({ busy, armed, hold: held, mustRead });
+  // Careful card with nothing ticked: Allow would grant nothing, so it says what to do and stays off.
+  const noneTicked = careful && nothingTicked(model.lines, lineTicked);
   const deny = { label: 'Not now', onClick: () => void send('notNow'), disabled: denyDisabled };
   const block = { label: 'Block this site', onClick: () => void send('block'), disabled: denyDisabled };
   const allow = {
-    label: (careful ? 'I trust it, allow' : primary) + (reconnect || mint || seal ? '' : leftOut),
+    label: noneTicked
+      ? 'Tick a line to allow'
+      : (careful ? 'I trust it, allow' : primary) + (reconnect || mint || seal ? '' : leftOut),
     onClick: () => void send('allow'),
-    disabled: allowDisabled,
+    disabled: allowDisabled || noneTicked,
     busy,
   };
 
