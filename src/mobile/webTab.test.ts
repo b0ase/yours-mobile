@@ -160,7 +160,9 @@ const fakeBrowser = (
       now: () => Date.now(),
       claimRetryMs: [],
       takeoverWaitMs: 60,
-      busyWaitMs: 1000,
+      // As in production (PAYMENT_HANDOVER_WAIT_MS + QUIET_CAP_MS + 5000): the new tab waits LONGER than the old tab's
+      // payment wait + quiet cap (paymentWaitMs 1000, quietCapMs 300 in bootTab). Equal waits raced under load.
+      busyWaitMs: 1000 + 300 + 500,
       flushWaitMs: 200,
       releaseWaitMs: 1500,
       stealWaitMs: 300,
@@ -581,7 +583,7 @@ describe('web wallet: one active tab', () => {
       await a.claim();
       a.out.spends.set(1);
       const b = bootTab(browser.makeTab());
-      expect(await b.takeOver()).toBe(true); // A's gauge waits 1000 ms in this test, B's busy wait 1000 ms
+      expect(await b.takeOver()).toBe(true); // A's gauge gives up after 1000 ms; B's busy wait (1800 ms) outlasts it
       expect(a.out.worker).toBe('stopped');
     });
 

@@ -4,6 +4,7 @@ import { acceptHandover, cancelRelease, listPaymails, releaseName, type Handover
 import { handoverKey } from '../settings/handoverKey';
 import { shortKey } from './pubkeyRecipient';
 import { announceNamesChanged, forgetSent, keyLabel, rememberSent, type KV } from './nameOffers';
+import { APP_NAME } from '../storeBuild';
 
 /**
  * Send, cancel and accept a name (docs/NAME-BINDINGS.md "Handovers"): the one place the names list, Settings ›
@@ -34,7 +35,8 @@ export const otherAccounts = (all: readonly AccountLike[], currentIdentityAddres
 
 const KEY_RE = /^0[23][0-9a-f]{64}$/i;
 
-export const NOT_BWALLETX = 'Names can only be sent to a bWalletX wallet. Enter their $name or identity key.';
+// The store edition is called bWallet: name the app from APP_NAME (store-bundle-check refuses a literal bWalletX).
+export const NOT_BWALLETX = `Names can only be sent to a ${APP_NAME} wallet. Enter their $name or identity key.`;
 export const NOT_TO_SELF = 'That is this wallet. Choose another wallet.';
 
 /**
