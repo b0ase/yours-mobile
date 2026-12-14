@@ -382,7 +382,7 @@ describe('failures on the vault path are reported with the raw message', () => {
       { version: '5.2.60', channel: 'ios' },
     );
     expect(t).toContain('failed at step qr from qr');
-    expect(t).toContain(`$${T} ${CERT}`);
+    expect(t).toContain(`room ${T} ${CERT}`);
     expect(t).toContain('Message: TypeError: Load failed');
     expect(t).toContain('Version: 5.2.60 · Platform: ios');
     // Store bundle: no blocklisted words in what useSignLinks pulls in (docs/STORE-AUDIT.md).

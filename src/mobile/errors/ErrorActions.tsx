@@ -5,7 +5,7 @@ import bGlyph from '../brand/bwallet-glyph.svg';
 import { ServiceContext } from '../../contexts/ServiceContext';
 import { onOutboxChange, outboxText, queuedFor, type QueuedReport } from '../agent/reportOutbox';
 import { currentAccountId, retryOutbox, sendOrQueueReport } from '../agent/reportSend';
-import { REPORT_NOTE_MAX, copyError, errorReportText, redactSecrets, reportWithNote } from './errorReport';
+import { REPORT_NOTE_MAX, copyError, errorReportForB } from './errorReport';
 
 /**
  * "Copy" and "Ask b" for any error (owner, 10 Oct 2026). Use this (or ErrorNotice) wherever an error is
@@ -53,8 +53,8 @@ export const ErrorActions = ({
     if (sent) return;
     setSent('sending');
     setNoting(false);
-    const text = redactSecrets(reportWithNote(errorReportText(message), note));
-    const r = await sendOrQueueReport(apiContext, account, text);
+    // The error is scrubbed of money and identity details; the note is the person's own words (reportSend reportBody).
+    const r = await sendOrQueueReport(apiContext, account, errorReportForB(message), note);
     if ('queued' in r) return setSent({ queued: r.queued });
     // Owner 17 Oct: never just vanish. Confirm in its own full-width row, then close.
     setSent({ ref: (r.sent.ref ?? '').replace(/^#/, '') });

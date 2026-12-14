@@ -4,9 +4,12 @@
  * when the network comes back, after sign-in, and on a backoff timer. "Your reports" lists it as Waiting to send.
  *
  * Per-device UI state in localStorage, one list per wallet account, small cap. Holds no keys: every report is
- * run through redactSecrets (errorReport.ts) here, so typed Ask b messages are covered too.
+ * run through redactSecrets (errorReport.ts) here, so typed Ask b messages are covered too. Wallet-made text is
+ * scrubbed of money and identity details (utils/reportScrub.ts) before it gets here (reportSend reportBody, reportSink)
+ * and when wallet-core reports are taken in; what the person typed is kept as they wrote it.
  */
 import { redactSecrets } from '../errors/errorReport';
+import { scrubReportText } from '../../utils/reportScrub';
 import { reportToB, type ReportResult } from './paid';
 import { isNetworkError, OFFLINE_TEXT } from '../../utils/offline';
 import { newReportId, setReportSink, takeWalletReports } from '../../services/reportSink';
@@ -25,6 +28,11 @@ export type QueuedReport = {
   /** Not retried automatically before this time (backoff). */
   nextAt: number;
   reason: OutboxReason;
+  /**
+   * 2: queued by a build that scrubs a report's machine text before queueing it (owner, 14 Dec 2026). Older items
+   * are scrubbed whole on read (utils/reportScrub.ts), their notes included: nothing tells their parts apart.
+   */
+  v?: 2;
 };
 
 type Call = (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<unknown>;
@@ -63,12 +71,13 @@ const parseItem = (v: unknown, now: number): QueuedReport | null => {
     id: r.id,
     account: r.account,
     // Scrubbed again on read: items queued by older builds (weaker redaction) are cleaned before display or send.
-    text: redactSecrets(r.text).slice(0, MAX_TEXT),
+    text: (r.v === 2 ? redactSecrets(r.text) : scrubReportText(r.text)).slice(0, MAX_TEXT),
     at: r.at,
     tries: typeof r.tries === 'number' ? r.tries : 0,
     errors: typeof r.errors === 'number' ? r.errors : 0,
     nextAt: typeof r.nextAt === 'number' ? r.nextAt : 0,
     reason,
+    v: 2,
   };
 };
 
@@ -130,6 +139,7 @@ export const enqueueReport = (
     errors: 0,
     nextAt: now + backoffMs(1),
     reason,
+    v: 2,
   };
   const all = [...readOutbox(store, now), item];
   // Cap per account: drop that account's oldest.
@@ -275,8 +285,9 @@ export const flushOutbox = (
 
 // Wallet-core reports (services/reportSink.ts, e.g. our server's backup failing again and again) join this outbox:
 // sent with its retries and listed in "Your reports"; in the extension, also those its background kept.
+// Their text is machine text only: scrubbed here too, so reports an older build kept in chrome.storage are cleaned.
 const takeReport = (account: string | null | undefined, text: string, reportId?: string) =>
-  void enqueueReport(account, text, 'error', undefined, undefined, reportId || undefined);
+  void enqueueReport(account, scrubReportText(text), 'error', undefined, undefined, reportId || undefined);
 /** Join wallet-core reports to this outbox, with those the extension's background kept (run once at load). */
 export const joinWalletReports = () => {
   setReportSink(takeReport);

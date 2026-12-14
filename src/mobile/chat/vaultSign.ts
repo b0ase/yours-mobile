@@ -23,7 +23,8 @@
  * handler in every build: no store-blocklisted words in its strings (docs/STORE-AUDIT.md), no nativeSeal.ts import.
  */
 import { Hash, Utils } from '@bsv/sdk';
-import { redactSecrets, type ErrorContext } from '../errors/errorReport';
+import { type ErrorContext } from '../errors/errorReport';
+import { scrubReportText } from '../../utils/reportScrub';
 import { MISMATCH, openPendingForLink, type RoomReq } from './nativeSealSource';
 import { signDocUrl } from './pendingDoc';
 import { bchatxFrameRoute, type SignLink } from './signLink';
@@ -219,15 +220,19 @@ const rawText = (e: unknown): string => {
 };
 
 /**
- * The report text. The raw message is kept (owner, 1 Dec 2026: "every failure logged with its raw message"); only the
- * wallet's own secret redaction runs over it (recovery words, WIF, labelled secrets). Ticker and document id are
- * references, never keys, and are what support needs to find the document.
+ * The report text. The raw message is kept (owner, 1 Dec 2026: "every failure logged with its raw message"), scrubbed
+ * of money and identity details (owner, 14 Dec 2026: utils/reportScrub.ts takes out txids, addresses, keys, paymails,
+ * handles, derivation details and amounts; recovery words and keys as before). The room's ticker and the document id
+ * are references to the room's own document, never the person's keys, and are what support needs to find it; the
+ * ticker is written without its "$" so the scrubber doesn't read it as a handle.
  */
 export const vaultSignFailureText = (f: VaultSignFailure, ctx: ErrorContext = {}): string =>
   [
     `Room signing (vault path) failed at step ${f.step}${f.from ? ` from ${f.from}` : ''}.`,
-    f.ticker || f.docId ? `Document: ${f.ticker ? `$${f.ticker} ` : ''}${f.docId ?? ''}`.trim() : '',
-    `Message: ${redactSecrets(rawText(f.error)).slice(0, VAULT_SIGN_MESSAGE_MAX) || '(no message)'}`,
+    f.ticker || f.docId
+      ? `Document: ${f.ticker ? `room ${f.ticker.replace(/^\$/, '')} ` : ''}${f.docId ?? ''}`.trim()
+      : '',
+    `Message: ${scrubReportText(rawText(f.error)).slice(0, VAULT_SIGN_MESSAGE_MAX) || '(no message)'}`,
     [
       ctx.version && `Version: ${ctx.version}`,
       ctx.channel && `Platform: ${ctx.channel}`,
