@@ -12,11 +12,12 @@
  * (7 Dec 2026: only the web client posted there, and the phone's failures never reached it).
  *
  * ⚠ NEVER IN A REPORT: keys, seeds, the BEEF, the attestation, txids or any long hex / base64 run. The text is scrubbed
- * here (hex runs of 16+ and base64-ish runs of 40+ removed, then redactSecrets) before it is cut, so a cut never leaves
- * half an id behind. Pure apart from the injected send / warn.
+ * here (utils/reportScrub.ts scrubReportText: hex runs of 16+, addresses, paymails, handles, derivation details,
+ * base64-ish runs of 40+, then redactSecrets) before it is cut, so a cut never leaves half an id behind. Pure apart from the injected send / warn.
  */
 import { classifySendError } from '../../utils/sendErrors';
 import { errorContext, redactSecrets, type ErrorContext } from '../errors/errorReport';
+import { scrubReportText } from '../../utils/reportScrub';
 import type { SealFailure } from './nativeSeal';
 
 export const SEAL_FAILURE_PREFIX = '[seal-failure]';
@@ -26,32 +27,12 @@ export const SEAL_REPORT_MESSAGE_MAX = 300;
 /** What the on-screen check found after an unclear payment (nativeSeal.settleUnsureSeal). */
 export type SealSettled = 'recorded' | 'not_paid' | 'unknown' | 'failed';
 
-const B58 = '1-9A-HJ-NP-Za-km-z';
-/** A BSV / Bitcoin address (Base58, 25-35 characters, starting 1 or 3). */
-const ADDRESS = new RegExp(`(?<![${B58}])[13][${B58}]{24,34}(?![${B58}])`, 'g');
-/** Hex split by spaces or colons ("ab12cd34 ef56ab78 90cd12ef"): three or more groups. */
-const SPLIT_HEX = /(?<![0-9a-f])[0-9a-f]{4,}(?:[\s:]+[0-9a-f]{4,}){2,}(?![0-9a-f])/gi;
-
 /**
- * Scrub, then cut (review of #560 L4): JWTs (any eyJ… segment), credentials after token/bearer/auth/session/key
- * labels, paymails, $handles, hex (txids, keys, BEEF, attestations, also split by spaces), BSV addresses and long
- * base64-ish runs out, then the wallet's own redaction (recovery words, WIF, labelled secrets, amounts).
+ * Scrub, then cut (review of #560 L4): the shared report scrubber (utils/reportScrub.ts, owner 14 Dec 2026) takes out
+ * JWTs and credentials, paymails, $handles, hex (txids, keys, BEEF, attestations, also split by spaces), BSV addresses,
+ * derivation details, long base64-ish runs and amounts, then the wallet's own redaction (recovery words, WIF).
  */
-export const scrubSealText = (raw: string): string =>
-  redactSecrets(
-    raw
-      .replace(/eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)*/g, '[token]')
-      .replace(/\b(bearer)\s+\S+/gi, '$1 [hidden]')
-      .replace(/\b(token|auth(?:orization)?|session|api[_-]?key|jwt|cookie)\s*[=:]\s*\S+/gi, '$1: [hidden]')
-      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, '[paymail]')
-      .replace(/\$[A-Za-z0-9][A-Za-z0-9_.-]*/g, '[handle]')
-      .replace(SPLIT_HEX, (m) => (/\d/.test(m) ? '…' : m))
-      .replace(/(?:0x)?[0-9a-f]{16,}/gi, '…')
-      .replace(ADDRESS, '[address]')
-      .replace(/[A-Za-z0-9+/_=-]{40,}/g, '…')
-      .replace(/\s+/g, ' ')
-      .trim(),
-  ).slice(0, SEAL_REPORT_MESSAGE_MAX);
+export const scrubSealText = (raw: string): string => scrubReportText(raw).slice(0, SEAL_REPORT_MESSAGE_MAX);
 
 /** Reports already sent from this context, by nonce + kind (+ the check's result): one each (review of #560 L4). */
 const reported = new Set<string>();

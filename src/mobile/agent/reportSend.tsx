@@ -5,6 +5,8 @@ import { ChatApiError, saveSession, SESSION_EVENT } from '../chat/api';
 import { getChatAccount } from '../chat/chatAccount';
 import { kycClient, signedInClient } from '../kyc/kycWallet';
 import { reportToB, type ReportResult } from './paid';
+import { redactSecrets, reportWithNote } from '../errors/errorReport';
+import { scrubReportText } from '../../utils/reportScrub';
 import {
   enqueueReport,
   failureReason,
@@ -43,15 +45,27 @@ export const currentAccountId = (s: ServiceContextProps['chromeStorageService'] 
 };
 
 /**
+ * What a report sends (owner, 14 Dec 2026): the wallet's own text (`machine`: the error, the step, the version)
+ * scrubbed of money and identity details (utils/reportScrub.ts), then the person's own words (`note`) as they typed
+ * them, with only recovery words and keys hidden (redactSecrets). Exported for tests.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export const reportBody = (machine: string, note = ''): string =>
+  redactSecrets(reportWithNote(scrubReportText(machine), note));
+
+/**
  * Report to b, or keep it in the outbox when it can't go now. Never throws and never drops the report:
- * { sent } when bit-sign has it, { queued } when it's waiting on this device.
+ * { sent } when bit-sign has it, { queued } when it's waiting on this device. `machine` is wallet-made text and is
+ * scrubbed here; `note` is what the person typed and is kept (reportBody).
  */
 // eslint-disable-next-line react-refresh/only-export-components
 export const sendOrQueueReport = async (
   apiContext: ApiContext | null | undefined,
   account: string | null,
-  text: string,
+  machine: string,
+  note = '',
 ): Promise<{ sent: ReportResult } | { queued: QueuedReport }> => {
+  const text = reportBody(machine, note);
   const id = newReportId();
   if (!apiContext) return { queued: enqueueReport(account, text, 'signin', undefined, undefined, id) };
   try {

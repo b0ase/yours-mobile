@@ -15,6 +15,7 @@
 import { Hash, Utils } from '@bsv/sdk';
 import type { EnsureLocalResult } from './localFirst';
 import { newReportId } from './reportSink';
+import { scrubReportText } from '../utils/reportScrub';
 
 export const MOVE_REPORT_TTL_MS = 24 * 60 * 60_000;
 export const MOVE_REPORTS_PER_DAY = 3;
@@ -30,16 +31,12 @@ export type MoveReportStore = {
 type Entry = { k: string; at: number; id: string };
 
 /**
- * A move failure's reason as b gets it: URL query strings and fragments, and hex runs of 16 or more (txids, keys,
- * hashes) taken out first, then cut to length (redact before slicing, so a cut never leaves half an id behind).
+ * A move failure's reason as b gets it: scrubbed first (utils/reportScrub.ts: URL query strings and fragments, hex
+ * runs of 16 or more, addresses, keys, paymails, handles, derivation details, amounts), then cut to length (redact
+ * before slicing, so a cut never leaves half an id behind).
  */
 export const redactMoveReason = (reason: string): string =>
-  reason
-    .replace(/([a-z][a-z0-9+.-]*:\/\/[^\s?#]*)[?#]\S*/gi, '$1')
-    .replace(/[0-9a-f]{16,}/gi, '…')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_REASON);
+  scrubReportText(reason).replace(/\s+/g, ' ').trim().slice(0, MAX_REASON);
 
 const hex16 = (s: string) => Utils.toHex(Hash.sha256(Utils.toArray(s, 'utf8'))).slice(0, 16);
 

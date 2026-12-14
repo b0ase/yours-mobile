@@ -3,12 +3,15 @@
  * (mobile/agent/reportOutbox.ts) registers itself here when it loads, and sends it with the outbox's own retries,
  * redaction (redactSecrets) and "Your reports" listing. Where no outbox is loaded (the extension's background, review
  * of f42df01f, 6), the report waits in chrome.storage.local, one key per report, and the outbox takes it in when a
- * wallet page loads it (or at once, when one is open). Callers pass text without keys or secrets; the outbox scrubs it.
+ * wallet page loads it (or at once, when one is open). Callers pass text without keys or secrets; it is scrubbed of
+ * money and identity details here (utils/reportScrub.ts) and again when the outbox takes it in.
  *
  * Claim-safe (review of 6888544a, 6): each report is its own key (a background write never rewrites a list, so none is
  * lost), and pages take them in one at a time under a Web Lock shared by every extension page, removing each by its
  * key only after the outbox has it: two open pages never both take the same report.
  */
+import { scrubReportText } from '../utils/reportScrub';
+
 /** `reportId`: the report's own id when the caller has one (the outbox sends it as message_id, so a resend dedupes). */
 type Sink = (account: string | null | undefined, text: string, reportId?: string) => void;
 
@@ -107,6 +110,8 @@ export async function reportFromWallet(
   reportId?: string,
 ): Promise<boolean> {
   try {
+    // Wallet-core reports are all machine text: scrubbed of money and identity details before they are kept or sent.
+    text = scrubReportText(text);
     if (sink) {
       sink(account, text, reportId);
       return true;
