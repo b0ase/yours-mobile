@@ -239,7 +239,13 @@ import {
   type WatchedPrompt,
 } from './services/promptWatchdog';
 import { RequestParams, ResponseEventDetail, YoursEventName } from './inject';
-import { recordCall, recordPayment, requestedSats, updateConnectionLog } from './mobile/wallet/connectionLog';
+import {
+  CONNECTION_LOG_KEY,
+  recordCall,
+  recordPayment,
+  requestedSats,
+  updateConnectionLog,
+} from './mobile/wallet/connectionLog';
 import { CWIEventName } from './cwi';
 import { describeWalletError } from './brand/walletError';
 import { userDeniedError, withDenialCode } from './services/userDenied';
@@ -368,8 +374,25 @@ import {
   POST_BASKET,
   POST_PROTOCOL,
   postPackCompanions,
+  isIdentityKeyRequest,
   type BundleRequest,
 } from './services/permissionBundle';
+import {
+  buildSeed,
+  choiceFor,
+  forgetChoice,
+  grantedBefore,
+  identitySite,
+  identityStatus,
+  parseSeed,
+  SITE_IDENTITY_CHOICES_KEY,
+  SITE_IDENTITY_SEED_KEY,
+  withChoice,
+  type IdentityChoice,
+  type IdentityStatus,
+  type SiteIdentitySeed,
+} from './services/siteIdentity';
+import { siteKeyRefusal } from './services/siteKeys';
 import { normalizeOriginator } from '@1sat/wallet';
 import { withDefaultExpiry } from './services/grantExpiry';
 import { markPayeeMismatch, parsePayees, payeesAllowed } from './services/allowanceGuard';
@@ -1981,6 +2004,82 @@ const framePairs = new FramePairs({
   },
 });
 const framedContext = new FramedContext();
+
+// Ask before sharing your identity with a new site (services/siteIdentity.ts, docs/SITE-IDENTITY.md; RB, 14 Dec 2026).
+// The seed of sites already used on this device is taken once, the first time this code runs: only what happened
+// before this worker started counts (a call logged meanwhile is newer than SITE_IDENTITY_BOOT and stays out).
+const SITE_IDENTITY_BOOT = Date.now();
+let identitySeedRun: Promise<SiteIdentitySeed | null> | null = null;
+const identitySeed = (): Promise<SiteIdentitySeed | null> => {
+  identitySeedRun ??= (async () => {
+    const got = (await chrome.storage.local.get([
+      SITE_IDENTITY_SEED_KEY,
+      CONNECTION_LOG_KEY,
+      RECONNECT_STATE_KEY,
+      FRAME_PAIRS_KEY,
+    ])) as Record<string, unknown>;
+    const stored = parseSeed(got[SITE_IDENTITY_SEED_KEY]);
+    if (stored) return stored;
+    const seed = buildSeed(SITE_IDENTITY_BOOT, {
+      connectionLog: got[CONNECTION_LOG_KEY],
+      reconnect: got[RECONNECT_STATE_KEY],
+      framePairs: got[FRAME_PAIRS_KEY],
+    });
+    await chrome.storage.local.set({ [SITE_IDENTITY_SEED_KEY]: seed });
+    console.log(`[bwx-req] site identity seed taken: ${seed.hosts.length} sites already used`);
+    return seed;
+  })().catch((error: unknown) => {
+    console.warn('[background] site identity seed failed:', error);
+    identitySeedRun = null;
+    return null;
+  });
+  return identitySeedRun;
+};
+void identitySeed();
+/** Serialised read-modify-write of the per-account choices record. */
+let identityChoiceWrites: Promise<unknown> = Promise.resolve();
+const updateIdentityChoices = (fn: (all: unknown) => unknown): Promise<void> => {
+  const run = identityChoiceWrites.then(async () => {
+    const got = (await chrome.storage.local.get(SITE_IDENTITY_CHOICES_KEY)) as Record<string, unknown>;
+    await chrome.storage.local.set({ [SITE_IDENTITY_CHOICES_KEY]: fn(got[SITE_IDENTITY_CHOICES_KEY]) });
+  });
+  identityChoiceWrites = run.catch(() => undefined);
+  return run;
+};
+const noteIdentityChoice = (originator: string, choice: IdentityChoice) => {
+  const account = unlockedIdentityKey();
+  if (!account || !originator) return;
+  console.log(`[bwx-req] identity ${choice} host=${identitySite(originator)}`);
+  void updateIdentityChoices((all) => withChoice(all, account, originator, choice)).catch((error: unknown) =>
+    console.warn('[background] identity choice not saved:', error),
+  );
+};
+/**
+ * What an identity-key request from a site gets (services/siteIdentity.ts identityStatus). Anything but an
+ * identity-key request from an outside site is 'known' (no change). A failure to read is 'new': the person is asked.
+ */
+const identityStatusFor = async (request: PermissionRequest): Promise<IdentityStatus> => {
+  const originator = request.originator;
+  if (!originator || originator === ADMIN_ORIGINATOR || !isIdentityKeyRequest(request as BundleRequest)) return 'known';
+  try {
+    const [seed, got] = await Promise.all([
+      identitySeed(),
+      chrome.storage.local.get(SITE_IDENTITY_CHOICES_KEY) as Promise<Record<string, unknown>>,
+    ]);
+    const choice = choiceFor(got[SITE_IDENTITY_CHOICES_KEY], unlockedIdentityKey(), originator);
+    let hadOldGrant = false;
+    const store = accountContext?.permissionStore;
+    if (seed && store && !choice) {
+      const forms = [...new Set([identitySite(originator), normalizeOriginator(originator)])].filter(Boolean);
+      const lists = await Promise.all(forms.map((o) => store.listGrants({ originator: o }).catch(() => [])));
+      hadOldGrant = grantedBefore(lists.flat(), seed.since);
+    }
+    return identityStatus({ originator, choice, seed, hadOldGrant });
+  } catch (error) {
+    console.warn('[background] identity status unreadable; asking:', error);
+    return 'new';
+  }
+};
 /** One pair sheet at a time per pair: calls that arrive while it is open share its answer. */
 const framePairAsks = new Map<string, Promise<void>>();
 /** Messages already let through the pair gate (by object identity, never by anything a page can set). */
@@ -2825,11 +2924,23 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
         request.originator && request.originator !== ADMIN_ORIGINATOR && isOneUseRequestID(request.requestID)
         ? onceDenials.active(normalizeOriginator(request.originator))
         : Promise.resolve(false);
-  return Promise.all([siteBlocked(request.originator), siteTrustedFor(request), deniedThisSession]).then(
-    ([blocked, trusted, denied]) =>
+  return Promise.all([
+    siteBlocked(request.originator),
+    siteTrustedFor(request),
+    deniedThisSession,
+    identityStatusFor(request),
+  ]).then(
+    ([blocked, trusted, deniedBefore, identity]) =>
       new Promise<void>((resolve, reject) => {
+        // The person's own earlier No, answered without another sheet:
+        // - refused earlier this browser session (deniedBefore);
+        // - or they unticked "Share your identity" for this site: the normal BRC-100 denial, never another key, until
+        //   Revoke all for the site clears it (services/siteIdentity.ts). A blocked site keeps the block's own code.
+        const identityDeclined = identity === 'declined' && !blocked;
+        const denied = deniedBefore || identityDeclined;
+        if (identityDeclined) console.log(`[bwx-req] identity declined before host=${siteHost(request.originator)}`);
         if (denied) {
-          // Refused earlier this browser session: the No stands, without another sheet. Never becomes a Yes.
+          // Refused earlier: the No stands, without another sheet. Never becomes a Yes.
           accountContext?.wallet.denyPermission(request.requestID).catch(() => undefined);
           reject(userDeniedError());
           return;
@@ -2882,6 +2993,9 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
             ]);
           // A request arriving while this site's sheet is open joins it live as a "New" line, unticked (a payment never
           // does: it waits for its own PAY sheet), or after the user touched it waits for its own sheet (permissionBundle.ts).
+          // A third-party site new on this device asks for the identity key: its line says what sharing means
+          // (services/siteIdentity.ts newSiteIdentityLine). Display only; the answer is the usual grant or denial.
+          if (identity === 'new') (request as BundleRequest).newSiteIdentity = true;
           bundle = permissionBundler.add(request as BundledRequest & BundleRequest);
         } catch (error) {
           // The wallet could not put this sheet together (payees unreadable, queue full…): its own code, never "denied".
@@ -3691,6 +3805,13 @@ if (!(
           String(message?.action ?? ''),
           message?.params,
           sender.origin ? normalizeOriginator(sender.origin) : undefined,
+        ) ??
+        // The site-only key (services/siteKeys.ts): keyID must be this site's own host, counterparty self, and no
+        // linkage reveal. Also enforced on the wallet itself (initWallet.ts guardSiteKeys); refused here before a sheet.
+        siteKeyRefusal(
+          String(message?.action ?? ''),
+          message?.params,
+          typeof message?.originator === 'string' ? message.originator : '',
         );
       if (refusal) {
         sendResponse({ type: message.action, success: false, error: refusal, code: refusalCode(refusal) });
@@ -5797,6 +5918,18 @@ if (!(
         ['frame pairs', () => framePairs.forgetFrame(site)],
         // "Let this site see my $SYM balance" answers (services/siteTokens.ts) go too: it must ask again.
         ['token consent', () => chromeConsentStore().forget(site)],
+        // Its "Share your identity" choice (services/siteIdentity.ts): this account's, or every account's when the
+        // pairing is withdrawn device-wide. Asked afresh next time.
+        [
+          'identity choice',
+          () => {
+            const account = unlockedIdentityKey();
+            if (!message.allAccounts && !account) return Promise.resolve();
+            return updateIdentityChoices((all) =>
+              forgetChoice(all, message.originator, message.allAccounts ? undefined : [account]),
+            );
+          },
+        ],
         [
           'streaming grants',
           () => updateStreamState((st) => ({ state: revokeGrantsForOriginator(st, site, Date.now()), result: undefined })),
@@ -6602,6 +6735,8 @@ if (!(
       seenHash?: string;
       /** The requestIDs on screen when the user tapped: lines that joined after them get their own sheet. */
       seenIDs?: string[];
+      /** The person tapped Allow (not "Not now"): an unticked line on it is a choice, kept for the identity line. */
+      approved?: boolean;
     },
     sendResponse: CallbackResponse,
   ) => {
@@ -6792,6 +6927,9 @@ if (!(
             await wallet.grantPermission(
               isOneUseRequestID(r.requestID) ? oneUseGrant(r.requestID) : { requestID: r.requestID, expiry },
             );
+            // Shared with a new site and remembered: its later identity requests ask as before (siteIdentity.ts).
+            if ((r as BundleRequest).newSiteIdentity && remember)
+              noteIdentityChoice(r.originator ?? bundle.originator, 'shared');
             pending.resolve();
           } catch (error) {
             pending.reject(error instanceof Error ? error : new Error(String(error)));
@@ -6814,6 +6952,10 @@ if (!(
           if (!response.block) {
             noteBasketDenial(r as BundleRequest);
             noteOnceDenial(r as BundleRequest);
+            // The identity line unticked on an Allow: kept, so the site's later identity requests get the same
+            // denial without a sheet until Revoke all clears it. "Not now" keeps nothing (services/siteIdentity.ts).
+            if ((r as BundleRequest).newSiteIdentity && response.approved === true && remember)
+              noteIdentityChoice(r.originator ?? bundle.originator, 'declined');
           }
           try {
             await wallet?.denyPermission(r.requestID);

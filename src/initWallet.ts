@@ -165,6 +165,7 @@ import { normalizeOriginator, parsePrivateKey, type StoragePaymentHook } from '@
 import { assertNotPaused, guardSpending } from './mobile/config/killSwitch';
 import { trackSpendsInFlight } from './services/spendsInFlight';
 import { guardSignInProtocols, revokeSignInGrants } from './services/signInBinding';
+import { guardSiteKeys } from './services/siteKeys';
 import {
   syncMessages,
   sweepDeposit,
@@ -1576,6 +1577,9 @@ export const initWallet = async (
       listConsent: chromeConsentStore(undefined, accountId || 'no-account'),
     },
   );
+  // A site's own key (services/siteKeys.ts, docs/SITE-IDENTITY.md): keyID must be the caller's own host, counterparty
+  // 'self', no linkage reveal. Refused before any sheet. Never a substitute for the identity key.
+  guardSiteKeys(siteWallet, ADMIN_ORIGINATOR);
   // Store edition, outermost of all: a site's purchase, listing or cancelled listing (as @1sat/permission-module
   // classifies it), any OrdLock action, and any 1Sat-asset action the module can't classify are refused with "Not
   // available in this edition" before any sheet or signature (services/storeMarketGate.ts, CTO + CEO A9), and so are a

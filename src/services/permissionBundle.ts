@@ -30,6 +30,7 @@ import { COLLECTIBLES_READ_DETAIL, COLLECTIBLES_READ_LINE } from './collectibles
 import { approvalKindForSheet } from './approvalKind';
 import { isSendAll, recipientAmountText } from './spendRecipients';
 import { keyLinkDetail, keyLinkInfoFromProtocol, keyLinkLineText, type KeyLinkInfo } from './keyLinkage';
+import { isSiteKeyProtocol, newSiteIdentityLine, siteKeyLine } from './siteIdentity';
 
 export { BLOCK_SITE_BASKET };
 
@@ -98,6 +99,12 @@ export interface BundleRequest {
    * line, never sent to the permissions manager; nothing is stored when it is allowed.
    */
   seal?: SealSheet;
+  /**
+   * The identity-key request of a third-party site that is new on this device (services/siteIdentity.ts): its line
+   * says what sharing means in plain words, pre-ticked, on a line of its own. Unticked, the request is refused with the
+   * normal denial; nothing else is ever returned in its place.
+   */
+  newSiteIdentity?: boolean;
 }
 
 /** Most lines that may join one open sheet. More queue for their own sheet. */
@@ -490,6 +497,8 @@ export interface SheetLine {
   boundSignIn?: boolean;
   /** An action label (actionLabelOf): the site sees or labels payments in your history; no key is used. */
   historyLabel?: string;
+  /** "Share your identity with <site>…" for a site new on this device (BundleRequest.newSiteIdentity). */
+  identityShare?: boolean;
 }
 
 export interface SheetPayment {
@@ -557,6 +566,14 @@ export const isIdentityKeyRequest = (r: BundleRequest): boolean =>
   !r.privileged &&
   r.protocolID?.[1] === 'identity key retrieval' &&
   (r.counterparty === undefined || r.counterparty === 'self');
+
+/** A request for the site-only key (services/siteKeys.ts enforces its keyID): a sign-in to this site alone. */
+const isSiteKeySignIn = (r: BundleRequest): boolean =>
+  r.type === 'protocol' &&
+  !r.privileged &&
+  protoLevel(r) === 2 &&
+  r.counterparty === 'self' &&
+  isSiteKeyProtocol(r.protocolID);
 
 /** Protocol names that are a sign-in (the site checks who you are), not general key use. */
 const SIGN_IN_PROTOCOL = SIGN_IN_NAME;
@@ -798,7 +815,13 @@ const lineText = (r: BundleRequest): string => {
         const info = keyLinkInfo(r);
         if (info) return keyLinkLineText(info, hostOf(r));
       }
-      if (isIdentityKeyRequest(r)) return 'See your public identity (the key that names you)';
+      if (isIdentityKeyRequest(r))
+        return r.newSiteIdentity
+          ? newSiteIdentityLine(originHost(r.originator))
+          : 'See your public identity (the key that names you)';
+      // A key for this site only (services/siteIdentity.ts SITE_KEY_PROTOCOL): it names the site it is for.
+      if (isSiteKeyProtocol(r.protocolID) && !r.privileged && r.counterparty === 'self')
+        return siteKeyLine(originHost(r.originator));
       const label = actionLabelOf(r);
       if (label) return labelLineText(label);
       if (isSharedKeyRequest(r)) return sharedLineText(r);
@@ -990,8 +1013,10 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       detail: lineDetail(r),
       risky,
       checked,
-      signIn: isSignInRequest(r),
+      // A site-only key is a sign-in to that site alone (its SIGN IN card).
+      signIn: isSignInRequest(r) || isSiteKeySignIn(r),
       privateLabel: privateLabelFor(r),
+      ...(r.newSiteIdentity && isIdentityKeyRequest(r) ? { identityShare: true } : {}),
       ...(isPostSignature(r) || isPostBasket(r) ? { post: true } : {}),
       ...(actionLabelOf(r) ? { historyLabel: shownLabel(actionLabelOf(r)!) } : {}),
     });
