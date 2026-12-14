@@ -8,9 +8,15 @@ import { join } from 'path';
 const src = readFileSync(join(import.meta.dir, 'HomeShortcuts.tsx'), 'utf8');
 
 describe('HomeShortcuts DON’T PANIC run', () => {
+  test('Check my wallet is the one button; the other tools sit behind More repair tools', () => {
+    expect(src).toContain("'Check my wallet'");
+    expect(src).toContain("handleSelect('settings', 'troubleshooting')");
+  });
+
   test('sends only the allowed background actions', () => {
     const actions = [...src.matchAll(/action:\s*'([A-Z_]+)'/g)].map((m) => m[1]).sort();
-    expect(actions).toEqual(['STORAGE_FIND_MISSING_COINS', 'STORAGE_SYNC_BACKUPS']);
+    // WALLET_HEAL_NOW (14 Dec 2026): the background heal, read only on chain (services/walletHeal.ts).
+    expect(actions).toEqual(['STORAGE_FIND_MISSING_COINS', 'STORAGE_SYNC_BACKUPS', 'WALLET_HEAL_NOW']);
   });
 
   test('calls only the safe shared handlers in the run', () => {

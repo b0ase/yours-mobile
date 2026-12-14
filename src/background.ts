@@ -285,7 +285,24 @@ import {
   type AutoResyncReader,
   type WocAnswer,
 } from './services/autoCoinResync';
-import { SELF_CHECK_EVENT, createSelfCheckRunner, type SelfCheckRead } from './services/selfCheck';
+import {
+  SELF_CHECK_EVENT,
+  createSelfCheckRunner,
+  readSelfCheck,
+  type SelfCheckRead,
+  type SelfCheckResult,
+} from './services/selfCheck';
+import {
+  HEAL_EVENT,
+  healChanged,
+  healKey,
+  runWalletHeal,
+  type HealAmount,
+  type HealRunOptions,
+  type HealState,
+  type WalletHealResult,
+} from './services/walletHeal';
+import { recoveryChangedCoins } from './services/recoveryChanged';
 import { cleanCommit, manifestVersion } from './utils/versionLabel';
 import { withCoinResyncLock } from './services/coinResyncLock';
 import { payTimer } from './services/payTiming';
@@ -1043,7 +1060,7 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
         .then(() => new Promise((r) => setTimeout(r, AUTO_RESYNC_DELAY_MS)))
         // Locked or switched account since: skip (the timer and the next foreground try again).
         .then(() =>
-          lockGeneration !== gen || accountContext !== ctx ? undefined : maybeAutoCoinResync(false, true),
+          lockGeneration !== gen || accountContext !== ctx ? undefined : maybeHeal({ unlock: true }),
         );
     }
     void (async () => {
@@ -2492,7 +2509,8 @@ const runSelfCheck = createSelfCheckRunner<AccountContext>({
 const maybeAutoCoinResync = (foreground = false, unlock = false): Promise<void> => runSelfCheck({ foreground, unlock });
 chrome.alarms.create(AUTO_COIN_RESYNC_ALARM, { periodInMinutes: AUTO_RESYNC_LIGHT_GAP_MS / 60_000 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === AUTO_COIN_RESYNC_ALARM && pageHidden() !== true) void maybeAutoCoinResync();
+  // The wallet heal (coin check included) while the wallet is open and in front; paused when locked or hidden.
+  if (alarm.name === AUTO_COIN_RESYNC_ALARM && pageHidden() !== true) void maybeHeal();
   // Coins from the backup waiting on the chain: their next try, even if the worker slept through its timer (16d D2).
   if (alarm.name === AUTO_COIN_RESYNC_ALARM) void accountContext?.admitBackupRows().catch(() => undefined);
   // Unsent payments (services/unsentExpiry.ts) are looked at again while the wallet stays open, not only at unlock: a
@@ -2513,8 +2531,84 @@ const maybeExpireUnsent = async (): Promise<void> => {
     console.warn('[background] nosend expiry failed:', err);
   }
 };
+/*
+ * The wallet heals itself (services/walletHeal.ts, owner 14 Dec 2026): on unlock, on the 5-minute alarm and when the
+ * app comes to the front, in every edition. Rules 3 and 4 (never-signed payments, broken records), the coin check
+ * (rule 2) and, at most every 30 minutes, the missing-coins and broken-record lookups (rules 1 and 4b). Read only on
+ * chain; never broadcasts. Paused while locked (no account), hidden (callers) or while storage is switching. Not due:
+ * the plain coin check still runs with its own pacing, as before.
+ */
+let healRun: Promise<WalletHealResult | null> | null = null;
+const readHealResult = async (): Promise<WalletHealResult | null> => {
+  const key = unlockedIdentityKey();
+  if (!key) return null;
+  const k = healKey(key);
+  return ((await chrome.storage.local.get(k))[k] as HealState | undefined)?.result ?? null;
+};
+const healAmount = (r: SelfCheckResult, kind: string): HealAmount => {
+  const m = r.mismatches.filter((x) => x.kind === kind);
+  return { count: m.length, sats: m.reduce((n, x) => n + x.sats, 0) };
+};
+const maybeHeal = (o: HealRunOptions = {}): Promise<WalletHealResult | null> => {
+  if (healRun) return o.force ? healRun.then(() => maybeHeal(o)) : healRun;
+  const ctx = accountContext;
+  const key = unlockedIdentityKey();
+  if (!ctx || !key) return Promise.resolve(null);
+  if (storageSwitching()) return maybeAutoCoinResync(!!o.foreground, !!o.unlock).then(() => null);
+  const run = (async () => {
+    const hd = ctx.healDeps();
+    const k = healKey(key);
+    const r = await runWalletHeal(
+      {
+        now: Date.now,
+        load: async () => ((await chrome.storage.local.get(k))[k] as HealState | undefined) ?? null,
+        save: (st) => chrome.storage.local.set({ [k]: st }),
+        isLocal: hd.isLocal,
+        // "Wallet still loading": start the existing move to this device (its own backoff), never wait on it.
+        moveToDevice: () => {
+          const id = chromeStorageService.getCurrentAccountObject().account?.addresses.identityAddress;
+          if (id && moveInBackoff(id)) return 'moving your wallet to this device (retrying shortly)';
+          void ensureLocalForPayment(0).catch(() => false);
+          return 'moving your wallet to this device';
+        },
+        records: () => ctx.repairNullTxids(),
+        coins: async (ro) => {
+          const before = await readSelfCheck(selfCheckKv, key);
+          await maybeAutoCoinResync(!!ro.foreground || !!ro.force, !!ro.unlock);
+          const after = await readSelfCheck(selfCheckKv, key);
+          if (!after || after.checkedAt === before?.checkedAt) return null;
+          return { markedSpent: healAmount(after, 'marked-spent'), restored: healAmount(after, 'restored') };
+        },
+        scan: hd.scan,
+        restore: hd.restore,
+        brokenRows: hd.brokenRows,
+        scriptUtxos: hd.scriptUtxos,
+        log: (m, d) => console.log(m, d ?? ''),
+      },
+      o,
+    );
+    if (!r) {
+      await maybeAutoCoinResync(!!o.foreground, !!o.unlock);
+      return null;
+    }
+    if (accountContext === ctx && unlockedIdentityKey() === key) {
+      chrome.runtime.sendMessage({ action: HEAL_EVENT, data: r }).catch(() => undefined);
+      if (healChanged(r)) notifyBalanceUpdate();
+    }
+    return r;
+  })()
+    .catch((err: unknown) => {
+      console.error('[background] wallet heal failed:', err);
+      return null;
+    })
+    .finally(() => {
+      healRun = null;
+    });
+  healRun = run;
+  return run;
+};
 (globalThis as { document?: Document }).document?.addEventListener('visibilitychange', () => {
-  if (pageHidden() === false) void maybeAutoCoinResync(true);
+  if (pageHidden() === false) void maybeHeal({ foreground: true });
   if (pageHidden() === false) void accountContext?.admitBackupRows().catch(() => undefined);
 });
 
@@ -3898,6 +3992,9 @@ if (!(
       'STORAGE_RECONCILE_POSTAGE',
       'STORAGE_RESYNC_COINS',
       'COIN_CHECK_DUE',
+      // The wallet heal (services/walletHeal.ts): Check my wallet now, and the stored result for the quiet line.
+      'WALLET_HEAL_NOW',
+      'WALLET_HEAL_GET',
       // The wallet's own pages in front / not (services/receiveWatch.ts). Extension pages only.
       'APP_FOREGROUND',
       'APP_BACKGROUND',
@@ -4413,7 +4510,7 @@ if (!(
               await ensureWallet(true);
               if (!accountContext) throw new Error('Wallet not initialized');
               const data = await accountContext.repairNullTxids();
-              notifyBalanceUpdate();
+              if (recoveryChangedCoins('repair', data)) notifyBalanceUpdate();
               sendResponse({ type: 'STORAGE_REPAIR_WALLET', success: true, data });
             } catch (error) {
               sendResponse({
@@ -4466,10 +4563,26 @@ if (!(
           processResyncCoins(sendResponse);
           return true;
         case 'COIN_CHECK_DUE':
-          // The app/popup came to the front: a throttled check; with none due, its biggest coins on both sources
-          // (at most once a minute; services/autoCoinResync.ts foreground mode).
-          void maybeAutoCoinResync(true);
+          // The app/popup came to the front: the heal when due, else a throttled coin check; with none due, its
+          // biggest coins on both sources (at most once a minute; services/autoCoinResync.ts foreground mode).
+          void maybeHeal({ foreground: true });
           sendResponse({ type: 'COIN_CHECK_DUE', success: true });
+          return true;
+        case 'WALLET_HEAL_NOW':
+          void (async () => {
+            try {
+              await ensureWallet(true);
+              const data = await maybeHeal({ force: true });
+              sendResponse({ type: 'WALLET_HEAL_NOW', success: !!data, data, ...(data ? {} : { error: 'Not now' }) });
+            } catch (err) {
+              sendResponse({ type: 'WALLET_HEAL_NOW', success: false, error: err instanceof Error ? err.message : String(err) });
+            }
+          })();
+          return true;
+        case 'WALLET_HEAL_GET':
+          void readHealResult()
+            .then((data) => sendResponse({ type: 'WALLET_HEAL_GET', success: true, data }))
+            .catch(() => sendResponse({ type: 'WALLET_HEAL_GET', success: true, data: null }));
           return true;
         case 'APP_FOREGROUND':
         case 'APP_BACKGROUND':
@@ -5026,6 +5139,7 @@ if (!(
       );
       if (!report) throw new Error('Wallet services are not ready yet. Try again in a moment.');
       console.log('[STORAGE_RESYNC_COINS]', report);
+      if (recoveryChangedCoins('resync', report)) notifyBalanceUpdate();
       sendResponse({ type: 'STORAGE_RESYNC_COINS', success: true, data: { report, summary: resyncMessage(report) } });
     } catch (err) {
       sendResponse({ type: 'STORAGE_RESYNC_COINS', success: false, error: err instanceof Error ? err.message : String(err) });
@@ -5039,6 +5153,7 @@ if (!(
       if (!accountContext) throw new Error('Wallet not initialized');
       const report = await accountContext.recoverTxid(txid, (step) => sendRecoverProgress('txid', step));
       console.log('[STORAGE_RECOVER_TXID]', report);
+      if (recoveryChangedCoins('txid', report)) notifyBalanceUpdate();
       sendResponse({
         type: 'STORAGE_RECOVER_TXID',
         success: report.result === 'restored' || report.result === 'already',
@@ -5088,6 +5203,7 @@ if (!(
         return;
       }
       const report = gate.report;
+      if (recoveryChangedCoins('seed', report)) notifyBalanceUpdate();
       sendResponse({
         type: 'STORAGE_RECOVER_SEED_CHANGE',
         success: !report.error,
@@ -5133,6 +5249,7 @@ if (!(
       const report = await accountContext.restoreMissingCoins(coins);
       lastMissingScan = null;
       console.log('[bwx-recover] restore', report);
+      if (recoveryChangedCoins('restore-missing', report)) notifyBalanceUpdate();
       sendResponse({
         type: 'STORAGE_RESTORE_MISSING_COINS',
         success: report.restored.length > 0 && !report.notRestored.length,
@@ -5190,6 +5307,7 @@ if (!(
       // Sweeps in this wallet's own records whose output storage never recorded as ours (dkg 9f66943b): try each by
       // txid; recoverByTxid only adds an output a stored derivation proves is ours.
       const extra: string[] = [];
+      let extraRestored = false;
       const done = new Set([...report.restored, ...(report.notRestored ?? []).map((n) => n.txid)]);
       say('Looking for sweeps in your history…');
       const cands = await timedStep('sweep candidates', 20_000, 'Reading your sweeps took too long', () =>
@@ -5199,11 +5317,13 @@ if (!(
         if (done.has(txid)) continue;
         const t = await ctx.recoverTxid(txid, (step) => say(`Sweep ${i + 1} of ${cands.length}: ${step}`));
         if (t.result === 'restored' || t.result === 'error') extra.push(txidRecoverySummary(t));
+        if (recoveryChangedCoins('txid', t)) extraRestored = true;
       }
       const base = switchNote && report.skipped ? '' : recoverySummary(report);
       const parts = [switchNote, base === 'Nothing to restore' && (extra.length || switchNote) ? '' : base, ...extra];
       const summary = parts.filter(Boolean).join(' ') || 'Nothing to restore';
       console.log('[STORAGE_RECOVER_MINED]', report, extra);
+      if (extraRestored || recoveryChangedCoins('mined', report)) notifyBalanceUpdate();
       sendResponse({ type: 'STORAGE_RECOVER_MINED', success: !report.error, data: { report, summary } });
     } catch (err) {
       sendResponse({

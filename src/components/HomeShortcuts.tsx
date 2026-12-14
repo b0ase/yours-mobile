@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
 import { AlertCircle, CheckCircle2, Circle } from 'lucide-react';
 import { Button } from './Button';
 import { Input } from './Input';
@@ -9,14 +9,18 @@ import { sendMessageAsync } from '../utils/chromeHelpers';
 import { VersionLabel } from './VersionLabel';
 import { needsLookSummary, syncFailureText, type RefreshStepKey } from './refreshWalletText';
 import { BPulse } from './BPulse';
+import { BottomMenuContext } from '../contexts/BottomMenuContext';
+import { healSummary, type WalletHealResult } from '../services/walletHeal';
 
 type SyncAnswer = { success?: boolean; error?: string };
+type HealAnswer = { success?: boolean; error?: string; data?: WalletHealResult | null };
 type StepState = 'waiting' | 'running' | 'ok' | 'failed';
 /** raw: the technical error behind a failed row (shown under Details); found: the rescan found coins to add back. */
 type Step = { key: RefreshStepKey; title: string; state: StepState; text: string; raw?: string; found?: boolean };
 type StepResult = { ok: boolean; text: string; raw?: string; found?: boolean };
 
 const STEPS: { key: RefreshStepKey; title: string }[] = [
+  { key: 'heal', title: 'Wallet check' },
   { key: 'sync', title: 'Sync with my other devices' },
   { key: 'resync', title: 'Resync coins' },
   { key: 'missing', title: 'Rescan the chain' },
@@ -26,7 +30,10 @@ const STEPS: { key: RefreshStepKey; title: string }[] = [
 const GREEN = '#15803D';
 
 /**
- * Wallet home, at the very bottom (owner, 25 Oct 2026): one green REFRESH WALLET button. It runs the safe recovery
+ * Wallet home, at the very bottom (owner, 25 Oct 2026): one green REFRESH WALLET button. Since 14 Dec 2026 the wallet
+ * heals itself in the background (services/walletHeal.ts) and this is the manual fallback, "Check my wallet": it runs
+ * the same heal now (read only on chain, nothing is sent), then the routines below. The other tools (Repair Sync,
+ * Rescan, Resync, Recover by txid, Recover change, Find mined payments) sit behind "More repair tools". It runs the safe recovery
  * routines in order (Sync with my other devices → Resync coins → Find missing coins, scan only)
  * with a checklist, carrying on past a failed step. It never sends or moves money, never changes which store is active (so no Find mined payments, which can, and no Repair Sync, which can resend or drop token outputs), and
  * never runs Restore from backup and never skips a confirm:
@@ -41,6 +48,7 @@ export const HomeShortcuts = () => {
   const [steps, setSteps] = useState<Step[] | null>(null);
   const [scan, setScan] = useState<ScanAnswer['data'] | null>(null);
   const [details, setDetails] = useState<RefreshStepKey | null>(null);
+  const menu = useContext(BottomMenuContext);
 
   const set = (key: RefreshStepKey, state: StepState, r: Omit<StepResult, 'ok'> = { text: '' }) =>
     setSteps((p) => (p ?? []).map((s) => (s.key === key ? { ...s, state, ...r } : s)));
@@ -61,6 +69,13 @@ export const HomeShortcuts = () => {
         set(key, 'failed', { text: key === 'sync' ? syncFailureText(raw) : raw, raw });
       }
     };
+    // The wallet heal, now (services/walletHeal.ts): the four rules, read only on chain.
+    await attempt('heal', async () => {
+      const r = await sendMessageAsync<HealAnswer>({ action: 'WALLET_HEAL_NOW' });
+      if (!r?.success || !r.data) return { ok: false, text: r?.error ?? 'No answer from the wallet. Try again.' };
+      const h = healSummary(r.data);
+      return { ok: h.ok, text: h.text, found: !h.ok };
+    });
     // Same message as the Remote backup screen's "Sync with my other devices": pull, then push (services/deviceSync.ts).
     await attempt('sync', async () => {
       const r = await sendMessageAsync<SyncAnswer>({ action: 'STORAGE_SYNC_BACKUPS' });
@@ -97,11 +112,21 @@ export const HomeShortcuts = () => {
         className="w-full rounded-xl py-4 text-xl font-bold tracking-wide"
         style={{ background: GREEN, color: '#FFFFFF', opacity: running ? 0.8 : 1 }}
       >
-        {running ? 'Refreshing…' : 'REFRESH WALLET'}
+        {running ? 'Checking…' : 'Check my wallet'}
+      </button>
+      <button
+        type="button"
+        data-testid="more-repair-tools"
+        onClick={() => menu?.handleSelect('settings', 'troubleshooting')}
+        className="w-full text-[11px] underline"
+        style={{ color: '#D0D5DD' }}
+      >
+        More repair tools
       </button>
       {!steps && (
         <p className="text-[11px] text-center" style={{ color: '#D0D5DD' }}>
-          Coins or tokens look wrong? One tap checks everything safely. Nothing is sent.
+          Your wallet checks itself every few minutes. Something still looks wrong? One tap checks everything now.
+          Nothing is sent.
         </p>
       )}
       {steps && (
@@ -211,7 +236,7 @@ export const HomeShortcuts = () => {
           </div>
         </div>
       )}
-      {/* The last thing on the home (owner, 25 Oct 2026): nothing scrolls past REFRESH WALLET but the version. */}
+      {/* The last thing on the home (owner, 25 Oct 2026): nothing scrolls past Check my wallet but the version. */}
       <VersionLabel className="pt-2 text-center" />
     </div>
   );

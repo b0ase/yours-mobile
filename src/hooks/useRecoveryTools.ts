@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { RECONCILE_RECORD_KEY, type ReconcileRecord } from '../services/storageReconcile';
 import { sendMessageAsync } from '../utils/chromeHelpers';
+import { invalidateWalletLists } from '../utils/walletReadCache';
+import { requestBalanceRefresh } from './balanceRefresh';
 import { seedChangeToast } from './seedChangeToast';
 import { useSnackbar } from './useSnackbar';
 import { useStorageRepair } from './useStorageRepair';
@@ -10,6 +12,15 @@ import { useStorageRepair } from './useStorageRepair';
  * Resync coins, Recover a payment by transaction ID), shared with the wallet home shortcuts (owner, 25 Oct 2026)
  * so both places behave identically. Moved unchanged from Settings.tsx. Restore from backup stays in Settings only.
  */
+/**
+ * Item 26 (owner, 14 Dec 2026): a recovery that answered "Restored" shows the new balance at once, without tapping
+ * refresh. The background also announces it (notifyBalanceUpdate); this re-reads on the page straight away.
+ */
+export const refreshBalanceNow = () => {
+  invalidateWalletLists();
+  requestBalanceRefresh();
+};
+
 export const useRecoveryTools = () => {
   const { addSnackbar } = useSnackbar();
   const { record: repairRecord, outcome: repairOutcome, runRepair } = useStorageRepair();
@@ -87,6 +98,7 @@ export const useRecoveryTools = () => {
       const text = r?.data?.summary ?? r?.error ?? 'No answer from the wallet. Try again.';
       setRecoverResult(text);
       setRecoverFailedMined(!r?.success);
+      if (r?.success) refreshBalanceNow();
       addSnackbar(text, r?.success ? 'success' : 'error');
     } catch (error) {
       const text = error instanceof Error ? error.message : 'Check failed';
@@ -117,6 +129,7 @@ export const useRecoveryTools = () => {
       const text = r?.data?.summary ?? r?.error ?? 'No answer from the wallet. Try again.';
       setRecoverTxidResult(text);
       setRecoverFailedTxid(!r?.success && !/not mined|isn’t|belongs|already/i.test(text));
+      if (r?.success) refreshBalanceNow();
       addSnackbar(text, r?.success ? 'success' : 'error');
     } catch (error) {
       const text = error instanceof Error ? error.message : 'Check failed';
@@ -148,6 +161,7 @@ export const useRecoveryTools = () => {
       const text = r?.data?.summary ?? r?.error ?? 'No answer from the wallet. Try again.';
       setSeedResult(text);
       setSeedPaused(!!r?.data?.paused || !r?.success);
+      if (r?.success) refreshBalanceNow();
       // One short line: the full result is shown under the button (seedChangeToast.ts).
       const toast = seedChangeToast(r);
       addSnackbar(toast.text, toast.type);
@@ -177,6 +191,7 @@ export const useRecoveryTools = () => {
       });
       const text = r?.data?.summary ?? r?.error ?? 'No answer from the wallet. Try again.';
       setResyncResult(text);
+      if (r?.success) refreshBalanceNow();
       addSnackbar(text, r?.success ? 'success' : 'error');
       return { ok: !!r?.success, text };
     } catch (error) {

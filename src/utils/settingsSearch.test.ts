@@ -23,6 +23,10 @@ describe('searchSettings', () => {
     expect(top('usb')).toBe('usb');
     expect(top('fee')).toBe('fee');
   });
+  test.each(['missing coins', 'missing coin', 'coins', 'lost coins', 'wrong balance', 'check my wallet'])(
+    '%s finds the coin repair tools (14 Dec 2026)',
+    (q) => expect(top(q)).toBe('missing-coins'),
+  );
   test('every word must match', () => {
     expect(searchSettings('seed zebra')).toEqual([]);
     expect(searchSettings('   ')).toEqual([]);

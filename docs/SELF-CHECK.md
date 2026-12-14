@@ -74,3 +74,29 @@ Options, in order of preference:
 Comparison rules once transport exists: compare only fingerprints written within 10 min of each other, after both
 devices' last full run, and skip while either side has unsent holds or a send in flight (a payment between the two
 runs would read as a difference). Show the line only when it persists across two comparisons.
+
+## The wallet heals itself (14 Dec 2026, queue item 24)
+
+The coin check above is now one step of a wider heal (`src/services/walletHeal.ts`, wired in `background.ts`
+`maybeHeal`). It runs in every edition (extension, web, phones all run `background.ts`): after unlock (with the coin
+check's delay), on the 5-minute alarm and when the app comes to the front, but never while the wallet is locked, the
+page is hidden or storage is switching. It is read only on chain and never builds, signs or broadcasts.
+
+| Rule          | What it does                                                                                                                                                                                               | Proof                                                                                                                                                                                                                           |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. Add back   | A coin the records set aside or lost, mined and unspent on chain, is added back                                                                                                                            | `recoverPaymentByTxid`: the BRC-29 script derived from a derivation pair this wallet's own records hold must equal the output's locking script, plus a conclusive "unspent" answer and a merkle proof. UnFail is not used here. |
+| 2. Mark spent | A coin the chain proves spent comes off the balance                                                                                                                                                        | The coin check above (`autoCoinResync.ts`): both indexes name the same spender, or a confirmed WhatsOnChain spend                                                                                                               |
+| 3. Release    | A payment never signed (`unsigned`, no txid), untouched for 10 minutes, is aborted so its coins come back                                                                                                  | Every coin it holds must be unspent on chain (1Sat txo by outpoint). BRC-177 protected and nosend payments keep their own deadlines (`unsentExpiry.ts`); a signed one still needs 3 "not found" answers over 30 minutes         |
+| 4. Rebuild    | A coin record with no txid takes its transaction's txid; with none anywhere, its script is looked up on WhatsOnChain and, on exactly one unspent match of the same vout and amount, recovered by that txid | Same proof as rule 1                                                                                                                                                                                                            |
+
+Rules 3 and 4a run every pass (they touch only this device's store). Rules 1 and 4b look things up on chain, so they
+run on unlock, on Check my wallet and at most every 30 minutes, with at most 8 lookups a pass; a txid that led nowhere
+is not asked about again for 6 hours (7 days for one the chain has never seen). Not on this device yet ("wallet still
+loading"): the heal starts the existing move to this device and does the record steps next time.
+
+The wallet shows one quiet line under the balance, "Wallet checked · just now", and says more only when a coin on
+chain couldn't be proven ours (it is never added). The home button is now **Check my wallet**: it runs the heal now,
+then the sync, resync and rescan steps; the other tools sit behind **More repair tools** (Settings › Troubleshooting).
+
+Every repair or recovery that changed coins now tells open pages to re-read the balance (item 26), and a rescan whose
+1Sat backup can't be read still answers for this device (item 25).

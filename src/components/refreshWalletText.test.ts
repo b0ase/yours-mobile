@@ -46,7 +46,7 @@ describe('REFRESH WALLET plain words', () => {
     expect(one.heading).toBe('1 thing needs a look');
     expect(one.lines).toHaveLength(1);
     expect(one.lines[0]).toStartWith('Sync with my other devices: ');
-    expect(one.lines[0]).toContain('REFRESH WALLET again later');
+    expect(one.lines[0]).toContain('Check my wallet again later');
 
     const two = needsLookSummary([
       { key: 'resync', title: 'Resync coins', text: 'Wallet services are not ready yet.' },
@@ -54,6 +54,9 @@ describe('REFRESH WALLET plain words', () => {
     ]);
     expect(two.heading).toBe('2 things need a look');
     expect(two.lines[1]).toBe('Rescan the chain: Check the coins below and tap Add it back.');
+
+    const heal = needsLookSummary([{ key: 'heal', title: 'Wallet check', text: 'x', found: true }]);
+    expect(heal.lines[0]).toStartWith('Wallet check: Those coins were left as they are.');
 
     expect(needsLookSummary([])).toEqual({ heading: 'All checked. Your coins are safe.', lines: [] });
   });
