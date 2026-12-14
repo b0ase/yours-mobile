@@ -143,7 +143,8 @@ describe('chunked media (§9.4)', () => {
     });
     expect(ok.valid).toBe(true);
     expect(plan.outputs[3].satoshis).toBe(0);
-  });
+    // Encrypts and decrypts over 1 MB as plain number arrays: past bun's 5 s default when the full suite runs in parallel.
+  }, 60_000);
   test('a single record has no seal', async () => {
     const plan = await pm.planPrivateMedia(wallet as never, {
       file: [1, 2, 3],

@@ -188,6 +188,8 @@ export const BundleSheet = (props: {
         seenIDs: seenItems(choice).map((r) => r.requestID),
         bundleID: request.bundleID,
         decisions: answer.decisions,
+        // Allow was tapped: an unticked new-site identity line is the person's choice (services/siteIdentity.ts).
+        approved: choice === 'allow',
         allowanceUsd: answer.mayStore && showAllowance && allowanceOn ? allowanceUsd : 0,
         envelopeUsd: answer.mayStore && showEnvelope ? envelopeUsd : 0,
         remember: answer.mayStore && remember,
@@ -370,12 +372,14 @@ export const BundleSheet = (props: {
           Signing in as {signingAs}
         </p>
       )}
-      {!careful && model.lines.some((l) => !l.isNew) && (
+      {/* A new site's identity line stands on its own, first: what sharing means, in plain words (siteIdentity.ts). */}
+      {!careful && model.lines.filter((l) => l.identityShare && !l.isNew).map((l) => lineRow(l))}
+      {!careful && model.lines.some((l) => !l.isNew && !l.identityShare) && (
         <p className="m-0" style={{ fontSize: 13, fontWeight: 700, color: CARD.muted }}>
           This lets {name}:
         </p>
       )}
-      {!careful && model.lines.filter((l) => !l.isNew).map((l) => lineRow(l))}
+      {!careful && model.lines.filter((l) => !l.isNew && !l.identityShare).map((l) => lineRow(l))}
       {model.payment && (
         <p className="m-0" style={{ padding: '6px 0' }}>
           Pay <span style={{ color: CARD.gold, fontWeight: 600 }}>{payLabel}</span> now to {request.originator}

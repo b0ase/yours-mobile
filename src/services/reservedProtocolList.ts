@@ -135,4 +135,7 @@ export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
   // BRC-103 mutual auth: every @bsv/sdk Peer / AuthFetch signature. The cross-site guard reads AuthFetch frames under
   // it as naming no site (crossSiteSignGuard.ts, signDataScan.ts).
   [2, 'auth message signature', 'BRC-103 Peer / AuthFetch message signatures (any BRC-103 app)'],
+  // A key for one site only, asked for openly (docs/SITE-IDENTITY.md): keyID must be the caller's own host and the
+  // counterparty 'self'; linkage reveals refused (siteKeys.ts). Still asks on the normal sheet.
+  [2, 'site identity key', "A site's own key: keyID = the caller's host, counterparty self (siteKeys.ts)"],
 ];
