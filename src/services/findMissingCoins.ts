@@ -61,6 +61,10 @@ export type ScanDeps = {
   isUnspent: (outpoint: string) => Promise<boolean | undefined>;
   /** Stop after this many candidate txids (newest first). */
   maxTxids?: number;
+  /** Read only the active store (the wallet heal's background step: no network read of the backup). */
+  onlyActive?: boolean;
+  /** Leave these txids out (the wallet heal's recently-looked cache, so the chain isn't asked again and again). */
+  skipTxid?: (txid: string) => boolean;
   log?: (m: string) => void;
 };
 
@@ -92,6 +96,10 @@ export type ScanReport = {
   /** Why each unreachable / incomplete store wasn't read in full, shown with the headline so a user can report it. */
   why?: Record<string, string>;
   checked: number;
+  /** The active store's name: when it was read in full, a backup that wasn't is only a missing extra check (item 25). */
+  activeStore?: string;
+  /** Candidate txids the chain doesn't have (never broadcast): left as they are. */
+  missing?: string[];
 };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -107,8 +115,10 @@ export async function scanMissingCoins(deps: ScanDeps): Promise<ScanReport> {
     incomplete: [],
     why: {},
     checked: 0,
+    missing: [],
   };
-  const stores = await deps.stores();
+  const stores = (await deps.stores()).filter((st) => !deps.onlyActive || st.active);
+  report.activeStore = stores.find((st) => st.active)?.name;
   const rows: { store: ScanStore; outs: StoreOutput[] }[] = [];
   const key = (o: { txid: string; vout: number }) => `${o.txid.toLowerCase()}.${o.vout}`;
   const asRead = (r: StoreOutput[] | StoreRead): StoreRead => (Array.isArray(r) ? { outputs: r } : r);
@@ -164,6 +174,7 @@ export async function scanMissingCoins(deps: ScanDeps): Promise<ScanReport> {
       const a = active.get(k);
       if (a && a.spendable) continue;
       const txid = o.txid.toLowerCase();
+      if (deps.skipTxid?.(txid)) continue;
       const c = byTx.get(txid) ?? { outs: new Map(), stores: new Set(), inActive: false };
       if (!c.outs.has(o.vout) || r.store.active) c.outs.set(o.vout, o);
       c.stores.add(r.store.name);
@@ -184,6 +195,7 @@ export async function scanMissingCoins(deps: ScanDeps): Promise<ScanReport> {
     const state = await deps.chain(txid).catch((): ChainState => 'unclear');
     if (state === 'missing') {
       log(`[bwx-recover] ${txid}: not on chain; left as it is`);
+      report.missing!.push(txid);
       continue;
     }
     if (state === 'unclear') {
@@ -284,15 +296,30 @@ const shortWhy = (w: string) => {
   return line.length > 120 ? `${line.slice(0, 117)}…` : line;
 };
 
+const withWhy = (r: ScanReport, names: string[]) =>
+  names.map((n) => (r.why?.[n] ? `${n} (${shortWhy(r.why[n])})` : n)).join(', ');
+
+/**
+ * Item 25 (owner, 14 Dec 2026): this device's own records were read in full and only a backup wasn't. The backup is
+ * an extra source, not a requirement: the scan still answers for this device and says the backup couldn't be read.
+ */
+export const deviceReadInFull = (r: ScanReport): boolean => {
+  const a = r.activeStore;
+  return !!a && !r.unreachable.includes(a) && !(r.incomplete ?? []).includes(a);
+};
+const backupsNotRead = (r: ScanReport) => [...r.unreachable, ...(r.incomplete ?? [])];
+
 /** The confirm sheet's headline. */
 export const foundHeadline = (r: ScanReport): string => {
   const sats = r.found.reduce((n, c) => n + c.sats, 0);
   if (!sats) {
+    const notRead = backupsNotRead(r);
+    if (notRead.length && deviceReadInFull(r))
+      return `Checked ${r.activeStore}: nothing missing. Couldn’t read ${withWhy(r, notRead)} in full; that backup is only an extra check.`;
     // Never "nothing found" when a store wasn't read in full: that is not an answer.
     // Say which: a store that never answered is not the same as one read only in part (Jon S., 12 Dec 2026).
-    const withWhy = (names: string[]) => names.map((n) => (r.why?.[n] ? `${n} (${shortWhy(r.why[n])})` : n)).join(', ');
-    if (r.unreachable?.length) return `Couldn’t reach ${withWhy(r.unreachable)}; nothing changed. Try again.`;
-    if (r.incomplete?.length) return `Couldn’t finish reading ${withWhy(r.incomplete)}; nothing changed. Try again.`;
+    if (r.unreachable?.length) return `Couldn’t reach ${withWhy(r, r.unreachable)}; nothing changed. Try again.`;
+    if (r.incomplete?.length) return `Couldn’t finish reading ${withWhy(r, r.incomplete)}; nothing changed. Try again.`;
     return 'Your balance is up to date.';
   }
   return `We found ${bsv(sats) === '0' ? bsvExact(sats) : bsv(sats)} BSV to add to your balance. Add it now?`;
@@ -303,6 +330,8 @@ export const scanNote = (r: ScanReport): string => {
   const parts: string[] = [];
   if (r.unconfirmed.length) parts.push(`${r.unconfirmed.length} not confirmed yet; try again later`);
   if (r.unclear.length) parts.push(`${r.unclear.length} couldn’t be checked`);
+  // The headline already says which backup wasn't read when this device was (item 25).
+  if (!r.found.length && backupsNotRead(r).length && deviceReadInFull(r)) return parts.join('. ');
   if (r.unreachable.length) parts.push(`couldn’t reach ${r.unreachable.join(', ')}`);
   if (r.incomplete?.length) parts.push(`couldn’t finish reading ${r.incomplete.join(', ')}; try again`);
   return parts.join('. ');

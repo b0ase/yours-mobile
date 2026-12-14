@@ -88,6 +88,72 @@ describe('scan: failed/unsent transactions are read explicitly', () => {
   });
 });
 
+describe('item 25 (14 Dec 2026): the backup is an extra source, not a requirement', () => {
+  const failingBackup: ScanStore = {
+    name: 'the 1Sat backup (wallet.1sat.app)',
+    active: false,
+    outputs: async () => {
+      throw new Error('Couldn’t reach the 1Sat backup after 120 s');
+    },
+  };
+  test('this device read in full, backup unreadable: answers for this device and names the backup', async () => {
+    const r = await scanMissingCoins({
+      ...base,
+      stores: async () => [
+        { name: 'this device', active: true, outputs: async () => [], unsettledOutputs: async () => [] },
+        failingBackup,
+      ],
+    });
+    expect(r.activeStore).toBe('this device');
+    expect(foundHeadline(r)).toBe(
+      'Checked this device: nothing missing. Couldn’t read the 1Sat backup (wallet.1sat.app) (Couldn’t reach the 1Sat backup after 120 s) in full; that backup is only an extra check.',
+    );
+    expect(scanNote(r)).toBe('');
+  });
+
+  test('a coin this device holds is still found while the backup is down', async () => {
+    const r = await scanMissingCoins({
+      ...base,
+      stores: async () => [{ name: 'this device', active: true, outputs: async () => [lostOut()] }, failingBackup],
+    });
+    expect(r.found.map((c) => c.txid)).toEqual([LOST]);
+    expect(r.unreachable).toEqual(['the 1Sat backup (wallet.1sat.app)']);
+  });
+
+  test('when this device itself was not read in full, it still says so (no false "nothing missing")', async () => {
+    const r = await scanMissingCoins({
+      ...base,
+      stores: async () => [
+        { name: 'this device', active: true, outputs: async () => ({ outputs: [], incomplete: 'page cap' }) },
+        failingBackup,
+      ],
+    });
+    expect(foundHeadline(r)).toMatch(/^Couldn’t reach /);
+  });
+
+  test('onlyActive reads just the active store; skipTxid leaves a txid out', async () => {
+    let backupRead = false;
+    const r = await scanMissingCoins({
+      ...base,
+      onlyActive: true,
+      skipTxid: (t) => t === LOST,
+      stores: async () => [
+        { name: 'this device', active: true, outputs: async () => [lostOut()] },
+        {
+          name: 'backup',
+          active: false,
+          outputs: async () => {
+            backupRead = true;
+            return [];
+          },
+        },
+      ],
+    });
+    expect(backupRead).toBe(false);
+    expect(r.checked).toBe(0);
+  });
+});
+
 describe('findUnsettledTxs', () => {
   test('local store: asks findTransactions by each unsettled status', async () => {
     const asked: string[] = [];

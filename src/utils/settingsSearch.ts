@@ -142,6 +142,27 @@ export const BASE_SETTINGS: SettingsEntry[] = [
     ],
     target: page('troubleshooting'),
   },
+  {
+    // Owner, 14 Dec 2026: searching "missing coins" found nothing. The repair tools live on Troubleshooting.
+    id: 'missing-coins',
+    label: 'Missing coins',
+    description: 'Check my wallet, rescan the chain, recover a payment',
+    keywords: [
+      'missing coins',
+      'coins',
+      'coin',
+      'balance',
+      'wrong balance',
+      'lost',
+      'stuck',
+      'rescan',
+      'recover',
+      'restore',
+      'check my wallet',
+      'refresh',
+    ],
+    target: page('troubleshooting'),
+  },
 ];
 
 /** Settings rows that exist only in some builds (the phone / web settings) add themselves here when loaded. */

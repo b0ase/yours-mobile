@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState } from 'react';
 import { askDue, TRUTH_MIN_GAP_MS, truthLines, type BalanceTruth, type TruthLine } from '../services/balanceTruth';
 import { sendMessageAsync } from '../utils/chromeHelpers';
 import { TruthLinesOn } from './truthLinesContext';
+import { WalletCheckedLine } from './WalletCheckedLine';
 
 const MUTED = 'var(--bw-muted, #98A2B3)';
 const GOLD = 'var(--bw-accent, #D4AF37)';
@@ -183,11 +184,15 @@ export const BalanceTruthLines = ({
 
   if (!on) return null;
   return (
-    <BalanceTruthView
-      lines={truthLines(truth, fmt, now, { hideAmounts: hidden })}
-      align={align}
-      fmt={fmt}
-      announce={truth !== null}
-    />
+    <>
+      <BalanceTruthView
+        lines={truthLines(truth, fmt, now, { hideAmounts: hidden })}
+        align={align}
+        fmt={fmt}
+        announce={truth !== null}
+      />
+      {/* The wallet heal's one quiet line (services/walletHeal.ts): every edition shows these truth lines. */}
+      <WalletCheckedLine align={align} />
+    </>
   );
 };

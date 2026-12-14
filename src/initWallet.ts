@@ -175,7 +175,7 @@ import {
 } from '@1sat/actions';
 import { BSV21_BASKET, DEPOSIT_BASKET, FUNDING_BASKET, ONESAT_BASKET, ONESAT_PROTOCOL } from '@1sat/types';
 import { createAssetPermissionModules } from '@1sat/permission-module';
-import { Beef, Transaction, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
+import { Beef, Hash, Transaction, Utils, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
 import { rescueStuckOutputs, type DepositDerivation } from './services/receiveRescue';
 import { ChromeStorageService } from './services/ChromeStorage.service';
 import { MESSAGEBOX_URL } from './utils/constants';
@@ -225,6 +225,7 @@ import { fixUtxoStatus, utxoStatusFromTxo } from './services/utxoStatus';
 import { restorePaymailHistory, type PaymailRestoreReport } from './mobile/names/paymail';
 import { makeRecoverDeps, runRecoverOnce } from './services/recoverFailedWiring';
 import { makeMissingCoinsDeps } from './services/findMissingCoinsWiring';
+import { parseWocScriptUnspent, type BrokenRow, type WalletHealDeps } from './services/walletHeal';
 import {
   restoreMissingCoins,
   scanMissingCoins,
@@ -484,6 +485,11 @@ export interface AccountContext {
   knownOnChain: (txid: string) => Promise<boolean>;
   /** Fix spendable outputs with no txid and abort stale unsigned actions on the local store (nullTxidRepair.ts). */
   repairNullTxids: () => Promise<NullTxidRepairReport>;
+  /**
+   * The wallet heal's store-side steps (services/walletHeal.ts, 14 Dec 2026): the missing-coins scan of the active
+   * store only, the derivation-proof restore (no UnFail), records with no txid, and a script's unspent outputs.
+   */
+  healDeps: () => Pick<WalletHealDeps, 'isLocal' | 'scan' | 'restore' | 'brokenRows' | 'scriptUtxos'>;
   /** Call to stop sync and destroy wallet */
   close: () => Promise<void>;
 }
@@ -2608,6 +2614,16 @@ export const initWallet = async (
       return r;
     });
 
+  /** One outpoint's chain state from the 1Sat txo index: true unspent, false spent, undefined no clear answer. */
+  const outpointUnspent = async (outpoint: string): Promise<boolean | undefined> => {
+    const svc = toolboxServices as unknown as {
+      getUtxoStatus?: (h: string, f: undefined, op: string) => Promise<{ status?: string; isUtxo?: boolean }>;
+    };
+    if (!svc.getUtxoStatus) return undefined;
+    const r = await svc.getUtxoStatus('', undefined, outpoint);
+    return r?.status === 'success' && typeof r.isUtxo === 'boolean' ? r.isUtxo : undefined;
+  };
+
   // Settings › Storage › Find missing coins (services/findMissingCoins.ts).
   const missingCoins = () =>
     makeMissingCoinsDeps({
@@ -2886,8 +2902,21 @@ export const initWallet = async (
               status: t.status,
               reference: t.reference,
               updated_at: t.updated_at,
+              noSendExpiryState: (t as { noSendExpiryState?: string | null }).noSendExpiryState,
             })),
           ),
+        // Wallet heal rule 3 (14 Dec 2026): a never-signed action is released only when every coin it holds is
+        // conclusively unspent on chain (1Sat txo by outpoint). A coin with no txid, or no clear answer: not yet.
+        inputsUnspent: (transactionId) =>
+          storage.runAsStorageProvider(async (sp) => {
+            const held = await sp.findOutputs({ partial: { userId, spentBy: transactionId }, noScript: true });
+            for (const o of held) {
+              if (!o.txid) return undefined;
+              const u = await outpointUnspent(`${o.txid}.${o.vout}`).catch(() => undefined);
+              if (u !== true) return u;
+            }
+            return true;
+          }),
         updateOutput: async (id, patch) => {
           await storage.runAsStorageProvider((sp) => sp.updateOutput(id, patch));
         },
@@ -2913,6 +2942,65 @@ export const initWallet = async (
         missingLog: missingLogKV(baseWallet.keyDeriver.identityKey),
         log: (m, d) => console.warn(m, d ?? ''),
       });
+    },
+    healDeps: () => {
+      const mc = missingCoins();
+      return {
+        isLocal: () => storage.isActiveStorageProvider(),
+        scan: (o) => scanMissingCoins({ ...mc.scan, onlyActive: true, skipTxid: o.skipTxid, maxTxids: o.maxTxids }),
+        restore: {
+          recoverTxid: async (txid) => {
+            const r = await recoverTxidImpl(txid);
+            if (r.result === 'restored') internalizeBackoff.clear(txid);
+            return r;
+          },
+          markInputsSpent: mc.restore.markInputsSpent,
+          spendableSats: mc.restore.spendableSats,
+          log: mc.restore.log,
+        },
+        // Change records with no txid on this device's store (set aside or not): rule 4b looks their script up.
+        brokenRows: async () => {
+          if (!storage.isActiveStorageProvider()) return [];
+          const { userId } = await storage.getAuth();
+          return storage.runAsStorageProvider(async (sp) => {
+            const ids: number[] = [];
+            for (let offset = 0; offset < 200_000; offset += 1000) {
+              const page = await sp.findOutputs({
+                partial: { userId, change: true },
+                noScript: true,
+                paged: { limit: 1000, offset },
+              });
+              for (const o of page) if (!o.txid && o.satoshis > 0 && o.spentBy == null) ids.push(o.outputId);
+              if (page.length < 1000) break;
+            }
+            const rows: BrokenRow[] = [];
+            for (const outputId of ids.slice(0, 50)) {
+              const [o] = await sp.findOutputs({ partial: { userId, outputId } });
+              // The change of a payment that was never signed (failed or unsigned, no txid) never existed on chain:
+              // nothing to look up. Only records whose transaction says it went out (or is gone) are.
+              const [t] = o
+                ? await sp.findTransactions({ partial: { transactionId: o.transactionId }, noRawTx: true })
+                : [];
+              if (t && !t.txid && ['failed', 'unsigned', 'unprocessed', 'nosend'].includes(t.status)) continue;
+              if (o?.lockingScript?.length)
+                rows.push({
+                  outputId,
+                  vout: o.vout,
+                  satoshis: o.satoshis,
+                  lockingScript: Utils.toHex(o.lockingScript),
+                });
+            }
+            return rows;
+          });
+        },
+        // WhatsOnChain's unspent outputs of one script (goes through the shared WoC rate limiter).
+        scriptUtxos: async (hex) => {
+          const hash = Utils.toHex(Hash.sha256(Utils.toArray(hex, 'hex')).reverse());
+          const res = await fetch(`https://api.whatsonchain.com/v1/bsv/${chain}/script/${hash}/unspent/all`);
+          if (!res.ok) return undefined;
+          return parseWocScriptUnspent(await res.json());
+        },
+      };
     },
     sendWaitingNow: async () => (walletMonitor ? await walletMonitor.runTask('SendWaiting') : ''),
     referenceBytes: (reference) =>

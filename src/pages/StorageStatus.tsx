@@ -27,6 +27,7 @@ import { useSnackbar } from '../hooks/useSnackbar';
 import { useServiceContext } from '../hooks/useServiceContext';
 import { useRemoteStatus, type RemoteStatus } from '../hooks/useRemoteStatus';
 import { fetchExchangeRate } from '../utils/wallet';
+import { activeStoreNote, formatBytes, remoteUsageText, sizeReported } from '../utils/storageStatusText';
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -69,14 +70,6 @@ function hostFromUrl(url: string): string {
   } catch {
     return url;
   }
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(1024));
-  const value = bytes / Math.pow(1024, i);
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[i]}`;
 }
 
 function usagePercent(used: number, total: number): number {
@@ -482,10 +475,10 @@ export const StorageStatus = ({ onBack }: StorageStatusProps) => {
               <div>
                 <div className="flex items-baseline justify-between mb-1">
                   <span className="text-xs font-semibold" style={{ color: contrast }}>
-                    {formatBytes(usage.usedBytes)}
+                    {sizeReported(usage.usedBytes) ? formatBytes(usage.usedBytes) : 'Size not reported'}
                   </span>
                   <span className="text-[10px]" style={{ color: gray }}>
-                    of {formatBytes(usage.capacityBytes)}
+                    {sizeReported(usage.usedBytes) ? `of ${formatBytes(usage.capacityBytes)}` : ''}
                   </span>
                 </div>
                 <div
@@ -759,9 +752,7 @@ export const StorageStatus = ({ onBack }: StorageStatusProps) => {
               {localIsActive ? 'This Browser' : hostFromUrl(activeRemote!)}
             </p>
             <p className="text-[9px]" style={{ color: gray }}>
-              {localIsActive
-                ? 'Data lives only in this browser. Add a remote to protect it.'
-                : 'All devices with your keys connect here'}
+              {activeStoreNote(localIsActive, remotes.map(hostFromUrl))}
             </p>
           </div>
         </div>
@@ -804,10 +795,10 @@ export const StorageStatus = ({ onBack }: StorageStatusProps) => {
                 <div className="mt-3">
                   <div className="flex items-baseline justify-between mb-1">
                     <span className="text-[10px] font-semibold" style={{ color: contrast }}>
-                      {formatBytes(usage.usedBytes)}
+                      {sizeReported(usage.usedBytes) ? formatBytes(usage.usedBytes) : 'Size not reported'}
                     </span>
                     <span className="text-[9px]" style={{ color: gray }}>
-                      of {formatBytes(usage.capacityBytes)}
+                      {sizeReported(usage.usedBytes) ? `of ${formatBytes(usage.capacityBytes)}` : ''}
                     </span>
                   </div>
                   <div
@@ -1018,7 +1009,7 @@ export const StorageStatus = ({ onBack }: StorageStatusProps) => {
                   label={hostFromUrl(url)}
                   isActive={false}
                   role="backup"
-                  usageText={`${formatBytes(usage.usedBytes)} / ${formatBytes(usage.capacityBytes)}`}
+                  usageText={remoteUsageText(usage.usedBytes, usage.capacityBytes)}
                   usagePercent={pct}
                   usageBarColor={barColor}
                   syncStatus={sync}

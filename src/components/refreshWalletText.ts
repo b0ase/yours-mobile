@@ -1,5 +1,5 @@
 /**
- * Plain words for the home REFRESH WALLET checklist (HomeShortcuts.tsx).
+ * Plain words for the home Check my wallet checklist (HomeShortcuts.tsx; was REFRESH WALLET until 14 Dec 2026).
  *
  * Owner, 11 Nov 2026: after the Store incident the run ended "1 thing needs a look" with nothing saying what, and the
  * sync row said only "An internal error has occurred." That sentence is what 1Sat's backup server (wallet.1sat.app)
@@ -8,7 +8,7 @@
  * needs a look with its next step. The raw error stays available behind Details and in the background console.
  */
 
-export type RefreshStepKey = 'sync' | 'resync' | 'missing';
+export type RefreshStepKey = 'heal' | 'sync' | 'resync' | 'missing';
 
 /** What the sync row says when "Sync with my other devices" failed (raw: the background's error text). */
 export function syncFailureText(raw: string | undefined): string {
@@ -38,12 +38,16 @@ export function nextStep(key: RefreshStepKey, raw: string | undefined, found = f
       if (/network error 507|storage-payment-failed|StoragePaymentError|Insufficient Storage/i.test(r))
         return 'Your other devices won’t see this device’s latest changes until the backup is paid. Tap Details and send them to support.';
       if (/site action is in progress|push waits for|still opening|not (initialized|available)/i.test(r))
-        return 'Tap REFRESH WALLET again in a minute.';
-      return 'Nothing to do now. The wallet keeps retrying by itself; tap REFRESH WALLET again later. Until it works, your other devices won’t show this device’s latest changes. If it keeps failing, tap Details and send them to support.';
+        return 'Tap Check my wallet again in a minute.';
+      return 'Nothing to do now. The wallet keeps retrying by itself; tap Check my wallet again later. Until it works, your other devices won’t show this device’s latest changes. If it keeps failing, tap Details and send them to support.';
+    case 'heal':
+      return found
+        ? 'Those coins were left as they are. Tap More repair tools, or send the Details to support.'
+        : 'Tap Check my wallet again in a minute.';
     case 'resync':
-      return 'Tap REFRESH WALLET again in a minute.';
+      return 'Tap Check my wallet again in a minute.';
     case 'missing':
-      return found ? 'Check the coins below and tap Add it back.' : 'Tap REFRESH WALLET again later.';
+      return found ? 'Check the coins below and tap Add it back.' : 'Tap Check my wallet again later.';
   }
 }
 

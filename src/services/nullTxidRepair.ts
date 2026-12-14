@@ -47,6 +47,8 @@ export interface RepairTx {
   status: string;
   reference: string;
   updated_at?: Date | string;
+  /** BRC-177 protected action (toolbox expiry owns it: its own deadline, its own release). Never aborted here. */
+  noSendExpiryState?: string | null;
 }
 
 export interface NullTxidRepairDeps {
@@ -60,6 +62,12 @@ export interface NullTxidRepairDeps {
   /** Drop an action-batch reservation (action_batch_outputs) held on this output, if any. */
   releaseReservation?: (outputId: number) => Promise<boolean>;
   knownOnChain: (txid: string) => Promise<boolean>;
+  /**
+   * Wallet heal, rule 3 (owner, 14 Dec 2026): before a never-signed action (no txid) is aborted, every coin it holds
+   * must be unspent on chain. true = all inputs conclusively unspent (or it holds none); false or undefined (spent,
+   * or a lookup that didn't answer) = leave it for the next run. Without this dep the old behaviour stays.
+   */
+  inputsUnspent?: (transactionId: number) => Promise<boolean | undefined>;
   /** Where "not found" answers are kept between runs. Without it a signed action is never aborted (fail closed). */
   missingLog?: MissingLog;
   now?: () => number;
@@ -90,6 +98,11 @@ export async function repairNullTxids(d: NullTxidRepairDeps): Promise<NullTxidRe
     if (tx?.txid && TXID.test(tx.txid) && ['completed', 'unproven', 'sending'].includes(tx.status)) {
       await d.updateOutput(o.outputId, { txid: tx.txid });
       r.txidFilled++;
+    } else if (tx?.txid && TXID.test(tx.txid)) {
+      // Wallet heal, rule 4 (14 Dec 2026): the record is made whole (its txid copied) but stays aside while its
+      // transaction is unsettled; the coin check and the missing-coins step settle it against the chain.
+      await d.updateOutput(o.outputId, { txid: tx.txid, spendable: false });
+      r.setAside++;
     } else {
       await d.updateOutput(o.outputId, { spendable: false });
       r.setAside++;
@@ -100,6 +113,10 @@ export async function repairNullTxids(d: NullTxidRepairDeps): Promise<NullTxidRe
   let logChanged = false;
   for (const a of await d.pendingActions()) {
     if (a.status !== 'unsigned' && a.status !== 'unprocessed') continue;
+    if (a.noSendExpiryState) {
+      r.skipped++;
+      continue;
+    }
     const at = a.updated_at ? new Date(a.updated_at).getTime() : 0;
     if (at && now - at < STALE_MS) {
       r.skipped++;
@@ -128,6 +145,14 @@ export async function repairNullTxids(d: NullTxidRepairDeps): Promise<NullTxidRe
         continue;
       }
       delete seenMissing[a.txid];
+    } else if (d.inputsUnspent) {
+      // Never signed. Still, only when the chain says every coin it holds is unspent (fail closed).
+      const ok = await d.inputsUnspent(a.transactionId).catch(() => undefined);
+      if (ok !== true) {
+        log('[nullTxidRepair] unsigned action left: its coins are not all proven unspent yet', { ref: a.reference });
+        r.skipped++;
+        continue;
+      }
     }
     try {
       await d.abortAction(a.reference);
