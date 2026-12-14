@@ -299,7 +299,8 @@ describe('before Connect', () => {
     p.onGone((m) => said.push(m));
     const site = await siteSealer(S, hello.k, c);
     ws.deliver(await site.seal({ t: 'close', reason: 'codes did not match' }));
-    await settle();
+    // Poll, not a fixed 25 ms: on a loaded CI runner the close was still being opened when the test looked (PR #675).
+    await until(() => said.length > 0 && ws.readyState === 3);
     expect(said).toEqual([sessions.SITE_SAID_NO_MESSAGE]);
     expect(said[0]).toContain("codes didn't match");
     expect(ws.readyState).toBe(3);
