@@ -96,7 +96,7 @@ const looksLikeData = (m: string) => /[A-Z+=]/.test(m);
 
 /**
  * Fields that name money or identity. Their value goes, whatever it looks like: `txid: …`, `"identityKey":"…"`,
- * `keyID=…`, `protocolID: [2, "x"]`. Matched case-insensitively, with or without quotes, `_` or spaces.
+ * `keyID=…`, `protocolID: [level, "name"]`. Matched case-insensitively, with or without quotes, `_` or spaces.
  */
 const FIELD =
   'txid|tx[_ ]?id|outpoints?|address(?:es)?|addr|identity[_ ]?key|pub(?:lic)?[_ ]?key|sender[_ ]?identity[_ ]?key|' +
