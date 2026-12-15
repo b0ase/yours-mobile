@@ -22,6 +22,9 @@ export const LIMITS = {
   framesPerMinute: 60,
   channelsPerIp: 1000,
   queueFrames: 20,
+  // Bytes held for an away side (b-Aware 238/913): 20 frames of maxFrame each was 80 MB a side, with no total.
+  queueBytes: 8 * 1024 * 1024, // one queue (a side of a channel): the oldest frames go first
+  queueBytesTotal: 256 * 1024 * 1024, // every queue on the relay: past it, new frames are refused, not queued
   queueMs: 60_000,
   maxQrLifetimeS: 300,
   unpairedIdleMs: 2 * 60_000,
@@ -103,6 +106,16 @@ export function createRelay({
   const sessionClaimsRequired = () => now() >= sessionClaimsFrom;
   const channels = new Map();
   const perIp = new Map();
+  // Bytes in every queue. Each entry carries its size (n); queues are only changed through these helpers.
+  let queuedBytes = 0;
+  /** Keep the entries `keep` accepts; the rest leave the byte count. */
+  const trimQueue = (ch, role, keep = () => false) => {
+    const kept = [];
+    for (const q of ch.queue[role])
+      if (keep(q)) kept.push(q);
+      else queuedBytes -= q.n;
+    ch.queue[role] = kept;
+  };
   const wss = new WebSocketServer({ noServer: true, maxPayload: LIMITS.maxFrame });
   wss.on('error', () => {});
   let closed = false;
@@ -260,6 +273,7 @@ export function createRelay({
     const ch = channels.get(id);
     if (!ch) return;
     for (const role of ROLES) ch[role]?.close(4000, 'channel closed');
+    for (const role of ROLES) trimQueue(ch, role);
     channels.delete(id);
     if (ch.ip !== null) perIp.set(ch.ip, Math.max(0, (perIp.get(ch.ip) ?? 1) - 1));
     if (kept(ch)) save();
@@ -275,7 +289,7 @@ export function createRelay({
       // A wallet that got its role first-come (window only) counts as unpaired once the window has closed.
       const unpaired = !ch.paired || (ch.legacyWallet && !legacy());
       if (idle > LIMITS.pairedIdleMs || (unpaired && bothGone && idle > LIMITS.unpairedIdleMs)) drop(id);
-      for (const role of ROLES) ch.queue[role] = ch.queue[role].filter((q) => t - q.at < LIMITS.queueMs);
+      for (const role of ROLES) trimQueue(ch, role, (q) => t - q.at < LIMITS.queueMs);
       if (kept(ch) && ch.lastActive - ch.savedAt > STATE_ACTIVITY_MS) save();
     }
   };
@@ -415,7 +429,7 @@ export function createRelay({
     }
     // The wallet role is now bound to a digest the site chose (only the paired ends can compute it), not first-come.
     if (siteProven && wc) ch.legacyWallet = false;
-    if (role === 'wallet' && ch.claims.wallet !== heldBefore) ch.queue.site = [];
+    if (role === 'wallet' && ch.claims.wallet !== heldBefore) trimQueue(ch, 'site');
     ch[role]?.close(4001, 'replaced');
     ch[role] = ws;
     ch.lastActive = now();
@@ -429,7 +443,9 @@ export function createRelay({
     send(ch[other(role)], { t: 'relay', peer: 'joined', role });
     // Deliver what arrived while this side was away.
     const t = now();
-    for (const q of ch.queue[role].splice(0)) if (t - q.at < LIMITS.queueMs) ws.send(q.data);
+    const waiting = ch.queue[role];
+    trimQueue(ch, role);
+    for (const q of waiting) if (t - q.at < LIMITS.queueMs) ws.send(q.data);
     if (kept(ch)) save();
 
     ws.on('message', (data, isBinary) => {
@@ -442,9 +458,19 @@ export function createRelay({
       const peer = ch[other(role)];
       if (peer && peer.readyState === 1) peer.send(text);
       else {
-        const q = ch.queue[other(role)];
-        q.push({ at: t2, data: text });
-        if (q.length > LIMITS.queueFrames) q.shift();
+        const away = other(role);
+        const n = Buffer.byteLength(text);
+        // Room in this queue: drop its oldest frames first.
+        let held = ch.queue[away].reduce((s, q) => s + q.n, 0);
+        while (ch.queue[away].length && (ch.queue[away].length >= LIMITS.queueFrames || held + n > LIMITS.queueBytes)) {
+          const old = ch.queue[away].shift();
+          held -= old.n;
+          queuedBytes -= old.n;
+        }
+        if (n > LIMITS.queueBytes || queuedBytes + n > LIMITS.queueBytesTotal)
+          return send(ws, { t: 'relay', error: 'queue full' });
+        ch.queue[away].push({ at: t2, data: text, n });
+        queuedBytes += n;
       }
     });
     ws.on('close', () => {
@@ -478,7 +504,7 @@ export function createRelay({
   });
 
   return {
-    stats: () => ({ channels: channels.size, sockets: wss.clients.size }),
+    stats: () => ({ channels: channels.size, sockets: wss.clients.size, queuedBytes }),
     /** Write the state file now, synchronously (shutdown). */
     flush: () => {
       if (stateFile && !closed) writeNow(snapshot());

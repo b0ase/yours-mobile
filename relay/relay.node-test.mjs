@@ -813,3 +813,41 @@ test('an upgrade with a malformed target is answered 400; the relay keeps servin
     await done();
   }
 });
+
+test('queued bytes are capped per side and across the relay (b-Aware 913)', async () => {
+  const saved = { queueBytes: LIMITS.queueBytes, queueBytesTotal: LIMITS.queueBytesTotal };
+  LIMITS.queueBytes = 1000;
+  LIMITS.queueBytesTotal = 1500;
+  const { base, relay, done } = await boot();
+  try {
+    const away = async (ch) => {
+      const site = await open(`${base}/v1/c/${ch}?role=site&e=${exp()}`, 'https://a.lol');
+      const p = await open(`${base}/v1/c/${ch}?role=wallet`);
+      await until(() => p.inbox.length);
+      p.ws.close();
+      await until(() => site.inbox.some((m) => m.peer === 'left'));
+      return site;
+    };
+    const frame = (i) => JSON.stringify({ s: 2, n: String(i), d: 'x'.repeat(360) });
+    const size = Buffer.byteLength(frame(0));
+    const a = await away(C);
+    for (let i = 0; i < 3; i++) a.ws.send(frame(i));
+    await until(() => relay.stats().queuedBytes === 2 * size); // the oldest of three went to make room
+    const b = await away('BBBBBBBBBBBBBBBBBBBBBB');
+    b.ws.send(frame(9));
+    b.ws.send(frame(10));
+    await until(() => b.inbox.some((m) => m.error === 'queue full')); // 2 + 2 frames would pass the relay total
+    assert.equal(relay.stats().queuedBytes, 3 * size);
+    const p2 = await open(`${base}/v1/c/${C}?role=wallet`);
+    await until(() => p2.inbox.length === 3);
+    assert.deepEqual(
+      p2.inbox.slice(1).map((m) => m.n),
+      ['1', '2'],
+    );
+    await until(() => relay.stats().queuedBytes === size);
+    for (const x of [a, b, p2]) x.ws.close();
+  } finally {
+    Object.assign(LIMITS, saved);
+    await done();
+  }
+});
