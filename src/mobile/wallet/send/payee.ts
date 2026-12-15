@@ -1,4 +1,4 @@
-import { isOurDomain, trustedKey, type Resolved } from '../../names/names';
+import { isOurDomain, parseRecipient, trustedKey, type Resolved } from '../../names/names';
 import { keyFingerprint } from '../identityLine';
 
 /**
@@ -22,6 +22,17 @@ export const canonPaymail = (target: string): string => {
   return `${m[1]}@${isOurDomain(m[2]) || m[2] === OUR_DOMAIN ? OUR_DOMAIN : m[2]}`;
 };
 
+/**
+ * The key a payee is remembered and compared under: its canonical paymail, or `opns:<name>` for an OpNS name. OpNS names
+ * used to get no first-payment or look-alike warning at all (b-Aware 899, 15 Dec 2026).
+ */
+export const canonPayee = (target: string): string => {
+  const pm = canonPaymail(target);
+  if (pm) return pm;
+  const r = parseRecipient((target || '').trim().replace(/^opns:/i, ''));
+  return r.kind === 'opns' ? `opns:${r.name}` : '';
+};
+
 const CHAR: Record<string, string> = { '0': 'o', '1': 'l', i: 'l', '5': 's', '2': 'z', '8': 'b', '9': 'g', q: 'g' };
 
 /**
@@ -29,7 +40,12 @@ const CHAR: Record<string, string> = { '0': 'o', '1': 'l', i: 'l', '5': 's', '2'
  * 0/o, 1/l/i, 5/s, 2/z, 8/b, 9/g/q. "b0ase", "boase" and "B0-ASE" all give "boase".
  */
 export const shape = (name: string): string => {
-  const local = (name || '').trim().toLowerCase().replace(/^\$/, '').split('@')[0];
+  const local = (name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\$/, '')
+    .replace(/^opns:/, '')
+    .split('@')[0];
   return local
     .replace(/[-_.]/g, '')
     .replace(/rn/g, 'm')
@@ -42,12 +58,12 @@ export const shape = (name: string): string => {
  * known payee is trusted (null), and so is a target that isn't a paymail.
  */
 export const lookalikeOf = (target: string, known: KnownPayee[]): KnownPayee | null => {
-  const t = canonPaymail(target);
+  const t = canonPayee(target);
   if (!t) return null;
-  if (known.some((k) => canonPaymail(k.paymail) === t)) return null;
+  if (known.some((k) => canonPayee(k.paymail) === t)) return null;
   const s = shape(t);
   if (!s) return null;
-  return known.find((k) => canonPaymail(k.paymail) && shape(k.paymail) === s) ?? null;
+  return known.find((k) => canonPayee(k.paymail) && shape(k.paymail) === s) ?? null;
 };
 
 /* ── Paid-before store (per account, updated only after a successful send) ─────────────── */
@@ -79,12 +95,12 @@ export const loadPaid = (acct: string, s: Store | null = storage()): PaidPayee[]
 /** Remember paid paymails (addresses are ignored), newest first, one row per paymail. */
 export const recordPaid = (acct: string, add: KnownPayee[], now = Date.now(), s: Store | null = storage()) => {
   if (!acct || !s) return;
-  const rows = add.filter((a) => canonPaymail(a.paymail)).map((a) => ({ ...a, at: now }));
+  const rows = add.filter((a) => canonPayee(a.paymail)).map((a) => ({ ...a, at: now }));
   if (!rows.length) return;
   const seen = new Set<string>();
   const out: PaidPayee[] = [];
   for (const r of [...rows, ...loadPaid(acct, s)]) {
-    const k = canonPaymail(r.paymail);
+    const k = canonPayee(r.paymail);
     if (seen.has(k)) continue;
     seen.add(k);
     out.push(r);
@@ -97,8 +113,8 @@ export const recordPaid = (acct: string, add: KnownPayee[], now = Date.now(), s:
 };
 
 export const hasPaid = (acct: string, target: string, s: Store | null = storage()): boolean => {
-  const t = canonPaymail(target);
-  return !!t && loadPaid(acct, s).some((p) => canonPaymail(p.paymail) === t);
+  const t = canonPayee(target);
+  return !!t && loadPaid(acct, s).some((p) => canonPayee(p.paymail) === t);
 };
 
 // Contacts the Send card already loaded (useContacts), so the confirm sheet can compare against them.
@@ -153,7 +169,9 @@ export const payeeNote = (
   /** This wallet's identity key (getPublicKey({ identityKey: true })), to say when the payee is the wallet itself. */
   ownKey?: string,
 ): PayeeNote | undefined => {
-  const isPaymail = !!canonPaymail(target);
+  // A paymail or an OpNS name: both get the first-payment and look-alike checks.
+  const named = canonPayee(target);
+  const isPaymail = !!named;
   const fingerprint = keyFingerprint(meta?.pubkey) || undefined;
   if (!isPaymail && !meta) return undefined;
   if (sameKey(meta?.pubkey, ownKey)) return { name: meta?.label, avatar: meta?.avatar, fingerprint, self: true };
@@ -163,7 +181,7 @@ export const payeeNote = (
     name: meta?.label,
     avatar: meta?.avatar,
     fingerprint,
-    firstTime: isPaymail && !paid.some((p) => canonPaymail(p.paymail) === canonPaymail(target)),
+    firstTime: isPaymail && !paid.some((p) => canonPayee(p.paymail) === named),
     lookalike: look ? { name: look.label || look.paymail, avatar: look.avatar } : undefined,
   };
 };

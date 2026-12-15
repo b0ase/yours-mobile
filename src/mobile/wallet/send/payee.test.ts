@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   canonPaymail,
+  canonPayee,
   hasPaid,
   loadPaid,
   lookalikeOf,
@@ -180,5 +181,29 @@ describe('payment to self (P0, 11 Nov 2026: 1¢ to own boase@bwalletx.com)', () 
     expect(mine).not.toContain('First payment to');
     expect(mine).toMatch(/>Send</); // the Send button is there as always
     expect(theirs).not.toContain(SELF_PAY_NOTE);
+  });
+});
+
+describe('OpNS names get the same warnings (b-Aware 899)', () => {
+  test('canonPayee: paymail, OpNS name, nothing for addresses and keys', () => {
+    expect(canonPayee('Boase@BWalletX.com')).toBe('boase@bwalletx.com');
+    expect(canonPayee('Frog')).toBe('opns:frog');
+    expect(canonPayee('1BoatSLRHtKNngkdXEeobR76b53LETtpyT')).toBe('');
+    expect(canonPayee(KEY)).toBe('');
+  });
+
+  test('first payment to an OpNS name is flagged, then remembered', () => {
+    const s = mem();
+    expect(payeeNote('acct', 'frog', { label: 'frog' }, s, [])?.firstTime).toBe(true);
+    recordPaid('acct', [{ paymail: 'frog', label: 'frog' }], 1, s);
+    expect(hasPaid('acct', 'frog', s)).toBe(true);
+    expect(payeeNote('acct', 'frog', { label: 'frog' }, s, [])?.firstTime).toBe(false);
+  });
+
+  test('an OpNS name shaped like someone already paid is a look-alike', () => {
+    const s = mem();
+    recordPaid('acct', [{ paymail: 'boase@bwalletx.com', label: '$boase' }], 1, s);
+    expect(payeeNote('acct', 'b0ase', { label: 'b0ase' }, s, [])?.lookalike?.name).toBe('$boase');
+    expect(lookalikeOf('b0ase', [{ paymail: 'b0ase', label: 'b0ase' }])).toBeNull();
   });
 });
