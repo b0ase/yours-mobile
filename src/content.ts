@@ -12,6 +12,7 @@ import { isThemeOfferAction } from './services/themeOfferAction';
 import { isOpenWalletAction } from './services/openWalletAction';
 import { CustomListenerName, RequestEventDetail, RequestParams } from './inject';
 import { originatorForOrigin } from './services/originKey';
+import { TAMPER_POLL_MS, sheetTamper } from './services/inPageTamper';
 import { forwardCwiCall } from './services/cwiForward';
 import { chromeLocalStore, markAndDetect } from './services/duplicateExtension';
 import { APP_NAME, SUBSCRIPTIONS_ENABLED } from './mobile/storeBuild';
@@ -281,9 +282,43 @@ if (HANDOFF_ENABLED) {
 // one-time token); the page inside checks that token with the background and only arms its buttons once it is
 // fully visible. Answers go from that page straight to the background, never through the site.
 let sheetHost: HTMLElement | undefined;
+let stopTamperWatch: (() => void) | undefined;
 const hideSheet = () => {
+  stopTamperWatch?.();
+  stopTamperWatch = undefined;
   sheetHost?.remove();
   sheetHost = undefined;
+};
+/**
+ * While the sheet shows, the page must not hide it in a way the visibility check can't see (services/inPageTamper.ts):
+ * a mask, clip-path, filter, blend mode, opacity or transform on the host or any ancestor takes the sheet down at once
+ * and the background moves the request to the wallet's own window. Checked on every DOM change and every 50 ms (a
+ * stylesheet rule changes no attribute).
+ */
+const watchSheet = (host: HTMLElement) => {
+  let done = false;
+  const check = () => {
+    if (done || sheetHost !== host) return;
+    const chain: CSSStyleDeclaration[] = [];
+    for (let el: Element | null = host; el; el = el.parentElement) chain.push(getComputedStyle(el));
+    const reason = host.isConnected ? sheetTamper(chain) : 'sheet removed';
+    if (!reason) return;
+    hideSheet();
+    try {
+      chrome.runtime.sendMessage({ action: 'BWX_INPAGE_SHEET_TAMPERED', reason }).catch(() => undefined);
+    } catch {
+      /* extension reloaded */
+    }
+  };
+  const mo = new MutationObserver(check);
+  mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  const timer = window.setInterval(check, TAMPER_POLL_MS);
+  check();
+  return () => {
+    done = true;
+    mo.disconnect();
+    window.clearInterval(timer);
+  };
 };
 const showSheet = (src: string) => {
   hideSheet();
@@ -309,6 +344,7 @@ const showSheet = (src: string) => {
   root.append(style, scrim, sheet);
   (document.body ?? document.documentElement).appendChild(host);
   sheetHost = host;
+  stopTamperWatch = watchSheet(host);
 };
 try {
   chrome.runtime.onMessage.addListener((msg: { action?: string; query?: string }, sender, sendResponse) => {

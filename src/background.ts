@@ -2248,6 +2248,8 @@ const dappTabs = new Map<string, { tabId: number; windowId: number }>();
 /** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
 const openWalletLimiter = new OpenWalletLimiter();
 let inPageSheet: { tabId: number; token: string } | undefined;
+/** Tabs whose page hid an in-page sheet (services/inPageTamper.ts): their prompts use the wallet's window from now on. */
+const inPageTamperedTabs = new Set<number>();
 const hideInPageSheet = () => {
   if (!inPageSheet) return;
   const { tabId } = inPageSheet;
@@ -2286,6 +2288,7 @@ const pushSiteTheme = async (force = false) => {
 chrome.tabs?.onActivated?.addListener(() => void pushSiteTheme());
 chrome.windows?.onFocusChanged?.addListener(() => void pushSiteTheme());
 chrome.tabs?.onRemoved?.addListener((tabId) => {
+  inPageTamperedTabs.delete(tabId);
   if (roomTabs.delete(tabId)) postToPanels({ action: ROOM_TAB_ACTION, closed: true, tabId });
   const a = siteThemeTabs.delete(tabId);
   if (siteOriginTabs.delete(tabId) || a) void pushSiteTheme();
@@ -3376,6 +3379,8 @@ if (isInServiceWorker) {
       ? (getPendingPromptPayloadRaw(kind, requestID) as { originator?: string } | undefined)?.originator
       : undefined;
     if (framedContext.framedByStranger(promptOrigin, Date.now())) return false;
+    // This tab's page already hid a sheet once: no second chance in its page.
+    if (inPageTamperedTabs.has(tab.tabId)) return false;
     const token = crypto.randomUUID();
     const params = new URLSearchParams({ kind, inpage: token });
     if (requestID) params.set('requestID', requestID);
@@ -4071,6 +4076,8 @@ if (!(
       // opened and the caller got "message channel closed" (bChatX /welcome fresh-install test, 30 Oct 2026).
       'MOVE_PROMPT_TO_WINDOW',
       'DISMISS_PROMPT_PANEL',
+      // content.ts: the page hid the in-page sheet (services/inPageTamper.ts).
+      'BWX_INPAGE_SHEET_TAMPERED',
       // Internal UI requests (no external domain)
       YoursEventName.GET_BALANCE,
       YoursEventName.GET_PUB_KEYS,
@@ -4305,6 +4312,21 @@ if (!(
                 error: err instanceof Error ? err.message : String(err),
               }),
             );
+          return true;
+        }
+        case 'BWX_INPAGE_SHEET_TAMPERED': {
+          // Only our content script, in the top frame of the tab the sheet is in. The page masked, clipped, faded or
+          // removed the sheet (services/inPageTamper.ts): the pending request moves to the wallet's own window, nothing
+          // is denied, and this tab gets no in-page sheet again.
+          const tabId = sender.tab?.id;
+          const fromSheetTab =
+            sender.id === chrome.runtime.id && tabId !== undefined && sender.frameId === 0 && inPageSheet?.tabId === tabId;
+          if (fromSheetTab) {
+            inPageTamperedTabs.add(tabId);
+            hideInPageSheet();
+            createNewPopup();
+          }
+          sendResponse({ type: 'BWX_INPAGE_SHEET_TAMPERED', success: fromSheetTab });
           return true;
         }
         case 'MOVE_PROMPT_TO_WINDOW': {
