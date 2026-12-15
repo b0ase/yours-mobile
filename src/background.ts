@@ -135,9 +135,14 @@ import { EMPTY_MEMORY, type OfferMemory, type ThemeOfferResult } from './mobile/
 import { withdrawFee, withdrawSwap, type SwapRecord, type SwapReservation } from './mobile/p2p/swap/swapActions';
 import { PRIVATE_OFFER_HELD, PRIVATE_OFFER_WITHDRAW } from './services/swapAction';
 import { isTwetchAction, routeTwetchMessage } from './services/twetchSite';
-import { twetchStoreFor } from './mobile/twetch/twetchLink';
+import { loginSitesPatch, twetchStoreFor } from './mobile/twetch/twetchLink';
 import type { TwetchAsk, TwetchWallet } from './mobile/twetch/twetchCalls';
-import { isMintPrivateAction, runSiteMintPrivate, type Kv as MintKv } from './services/mintPrivateSite';
+import {
+  forgetSiteSequences,
+  isMintPrivateAction,
+  runSiteMintPrivate,
+  type Kv as MintKv,
+} from './services/mintPrivateSite';
 import { createContext, listOrdinals, type OneSatContext } from '@1sat/actions';
 import { ALLOWANCES_ENABLED } from './services/allowanceFlag';
 import { APP_NAME, ENVELOPES_ENABLED, PRIVATE_OFFERS_ENABLED } from './mobile/storeBuild';
@@ -226,7 +231,14 @@ import {
 import { setupHost, waitForWalletSetup, walletSetupClosedError } from './services/walletSetupWait';
 import { insufficientFundsMessage, isInsufficientFunds, prepareFunding, type FundingSnapshot } from './services/fundingPrep';
 import { mirrorToMiner } from './mobile/minerMirror';
-import { panelUnlockMessages, shouldPushPrompt, type ShownPrompt } from './services/promptQueue';
+import {
+  panelUnlockMessages,
+  pendingSheetsFor,
+  sheetQueueFullReason,
+  shouldPushPrompt,
+  type ShownPrompt,
+} from './services/promptQueue';
+import { blockGateOriginator, proveGrantKey as proveGrantKeyFor, sameSite, siteKey, withoutSite } from './services/siteBlockGate';
 import { CreateActionDedupe, createActionKey } from './services/createActionDedupe';
 import {
   PROMPT_EXPIRY_MS,
@@ -255,6 +267,7 @@ import {
   promptStaleError,
   sealNotCoveredError,
   sheetBuildRefusal,
+  SITE_BLOCKED_CODE,
   siteBlockedError,
   withRefusalCode,
 } from './services/refusalCodes';
@@ -2084,6 +2097,8 @@ const identityStatusFor = async (request: PermissionRequest): Promise<IdentitySt
 const framePairAsks = new Map<string, Promise<void>>();
 /** Messages already let through the pair gate (by object identity, never by anything a page can set). */
 const framePairPassed = new WeakSet<object>();
+/** Messages already let through the Block-this-site gate in onRuntimeMessage (same pattern as framePairPassed). */
+const siteBlockPassed = new WeakSet<object>();
 let framePairCounter = 0;
 /**
  * "Let <frame> use your wallet inside <top>?" The first spend/sign from a new (frame, top) pair. Rides the reconnect
@@ -2227,6 +2242,32 @@ const pendingCounterpartyPermissionRequests = new Map<
     reject: (error: Error) => void;
   }
 >();
+
+/**
+ * The site already has MAX_PENDING_SHEETS_PER_SITE sheets waiting (services/promptQueue.ts): the refusal for one more,
+ * else null. Every sheet map counts. Call it right before the sheet's map entry is added, with no await in between,
+ * so a burst of calls cannot all pass the count before any of them is added.
+ */
+const sheetRoomError = (originator: string | undefined): Error | null => {
+  if (!originator || originator === ADMIN_ORIGINATOR) return null;
+  const count = pendingSheetsFor(
+    [
+      pendingPermissionRequests,
+      pendingGroupedPermissionRequests,
+      pendingCounterpartyPermissionRequests,
+      pendingStreamGrantRequests,
+      pendingMintPrivateRequests,
+      pendingTwetchRequests,
+      pendingProveHoldings,
+      pendingSwapRequests,
+      pendingThemeOffers,
+    ] as Iterable<Map<string, { request: { originator?: string } }>>,
+    originator,
+    sameSite,
+  );
+  const reason = sheetQueueFullReason(count, siteKey(originator), APP_NAME);
+  return reason ? internalRefusal(reason) : null;
+};
 
 let popupWindowId: number | undefined;
 let denyAllPendingPrompts: () => void = () => undefined;
@@ -2996,6 +3037,9 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
           // A third-party site new on this device asks for the identity key: its line says what sharing means
           // (services/siteIdentity.ts newSiteIdentityLine). Display only; the answer is the usual grant or denial.
           if (identity === 'new') (request as BundleRequest).newSiteIdentity = true;
+          // Too many sheets already waiting for this site (services/promptQueue.ts): refused, no sheet.
+          const full = sheetRoomError(request.originator);
+          if (full) throw full;
           bundle = permissionBundler.add(request as BundledRequest & BundleRequest);
         } catch (error) {
           // The wallet could not put this sheet together (payees unreadable, queue full…): its own code, never "denied".
@@ -3115,6 +3159,20 @@ const siteBlocked = async (originator: string | undefined): Promise<boolean> => 
   }
 };
 
+/**
+ * Every wallet-owned site sheet outside the permission manager (mintPrivate, Twetch, proveHoldings, swaps, theme
+ * offers) opens through here: refused for a blocked site (a second line behind the gate in onRuntimeMessage, which
+ * cannot read the block while the wallet is locked) and for a site that already has too many sheets waiting.
+ * `open` must add its sheet to its pending map synchronously (a Promise executor does), so the count and the add
+ * happen with no await between them.
+ */
+const openSiteSheet = async <T,>(originator: string, open: () => Promise<T>): Promise<T> => {
+  if (await siteBlocked(originator)) throw siteBlockedError();
+  const full = sheetRoomError(originator);
+  if (full) throw full;
+  return open();
+};
+
 const siteTrustedFor = async (request: PermissionRequest & { requestID: string }): Promise<boolean> => {
   const store = accountContext?.permissionStore;
   if (!store || !request.originator) return false;
@@ -3143,6 +3201,8 @@ const showGroupedPermissionPrompt = async (request: GroupedPermissionRequest): P
   if (await siteBlocked(request.originator)) {
     return refuseRequest({ ...request, type: 'grouped' }, siteBlockedError());
   }
+  const full = sheetRoomError(request.originator);
+  if (full) return refuseRequest({ ...request, type: 'grouped' }, full);
   return new Promise((resolve, reject) => {
     pendingGroupedPermissionRequests.set(request.requestID, { request, resolve, reject });
     // The manifest sheet expires like every other sheet (29 Oct 2026).
@@ -3158,6 +3218,8 @@ const showCounterpartyPermissionPrompt = async (request: CounterpartyPermissionR
   if (await siteBlocked(request.originator)) {
     return refuseRequest({ ...request, type: 'counterparty' }, siteBlockedError());
   }
+  const full = sheetRoomError(request.originator);
+  if (full) return refuseRequest({ ...request, type: 'counterparty' }, full);
   return new Promise((resolve, reject) => {
     pendingCounterpartyPermissionRequests.set(request.requestID, { request, resolve, reject });
     setTimeout(() => {
@@ -3772,6 +3834,8 @@ if (!(
             .has(frameHost, topHost)
             .then(async (approved) => {
               if (approved) return;
+              // A blocked site gets no pair sheet either (the Block gate further down runs after this one).
+              if (await siteBlocked(originator)) throw siteBlockedError();
               let ask = framePairAsks.get(key);
               if (!ask) {
                 ask = askFramePair(originator, topHost)
@@ -3786,7 +3850,12 @@ if (!(
                 framePairPassed.add(message);
                 onRuntimeMessage(message, sender, answer);
               },
-              () => sendResponse({ type: message.action, success: false, error: 'Permission denied by user' }),
+              (e: unknown) =>
+                sendResponse(
+                  (e as { code?: unknown } | null)?.code === SITE_BLOCKED_CODE
+                    ? { type: message.action, success: false, error: (e as Error).message, code: SITE_BLOCKED_CODE }
+                    : { type: message.action, success: false, error: 'Permission denied by user' },
+                ),
             );
           return true;
         }
@@ -3817,6 +3886,25 @@ if (!(
         sendResponse({ type: message.action, success: false, error: refusal, code: refusalCode(refusal) });
         return true;
       }
+    }
+
+    // Block this site (BundleSheet): ONE gate for every site call (b-Aware, 15 Dec 2026). A blocked site's message is
+    // refused here, before any per-action handler, sheet, unlock window or standing grant: envelopes and streaming,
+    // mintPrivate, twetch.*, proveHoldings, swaps, theme offers and every CWI call alike. The listener is synchronous,
+    // so the store is read first and the message then re-enters this listener (the framePairPassed pattern above).
+    // The handlers' own siteBlocked checks stay as a second line.
+    const blockSite = blockGateOriginator(isFromExtension, message?.originator, ADMIN_ORIGINATOR);
+    if (blockSite && message && typeof message === 'object' && !siteBlockPassed.has(message)) {
+      const pass = () => {
+        siteBlockPassed.add(message);
+        onRuntimeMessage(message, sender, answer);
+      };
+      void siteBlocked(blockSite).then((blocked) => {
+        if (!blocked) return pass();
+        const err = siteBlockedError();
+        sendResponse({ type: message.action, success: false, error: err.message, code: SITE_BLOCKED_CODE });
+      }, pass);
+      return true;
     }
 
     // Remember which tab each site talks from, so its sheet can open over that tab (in-page sheet).
@@ -3916,8 +4004,11 @@ if (!(
         sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
         return true;
       }
-      void runThemeOffer(sender.origin, sender.frameId === 0, message.params, themeOfferDeps).then((r) =>
-        sendResponse({ type: message.action, ...r }),
+      void runThemeOffer(sender.origin, sender.frameId === 0, message.params, themeOfferDeps).then(
+        (r) => sendResponse({ type: message.action, ...r }),
+        // A refused sheet (blocked site, too many waiting) throws from its ask: the site still gets an answer.
+        (e: unknown) =>
+          sendResponse({ type: message.action, success: false, error: e instanceof Error ? e.message : String(e) }),
       );
       return true;
     }
@@ -5884,6 +5975,41 @@ if (!(
     }
   };
 
+  /** Revoke All: the site leaves the proveHoldings allow-list of this account, or of every account (allAccounts). */
+  const forgetProveGrantsFor = async (originator: string, allAccounts: boolean): Promise<void> => {
+    const keys = allAccounts
+      ? [
+          ...new Set([
+            proveGrantKeyFor(undefined),
+            ...chromeStorageService.getAllAccounts().map((a) => proveGrantKeyFor(a.pubKeys?.identityPubKey)),
+          ]),
+        ]
+      : [proveGrantKey()];
+    const stored = (await chrome.storage.local.get(keys)) as Record<string, unknown>;
+    const patch: Record<string, string[]> = {};
+    for (const k of keys) {
+      const list = stored[k];
+      if (!Array.isArray(list)) continue;
+      const strings = list.filter((x): x is string => typeof x === 'string');
+      const next = withoutSite(strings, originator);
+      if (next.length !== list.length) patch[k] = next;
+    }
+    if (Object.keys(patch).length) await chrome.storage.local.set(patch);
+  };
+  /** Revoke All: the site leaves the Twetch sign-in approvals of this account, or of every account (allAccounts). */
+  const forgetTwetchLoginSites = async (originator: string, allAccounts: boolean): Promise<void> => {
+    const current = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress;
+    const accounts = chromeStorageService
+      .getAllAccounts()
+      .map((a) => ({
+        id: a.addresses?.identityAddress,
+        settings: a.settings as { twetch?: { loginSites?: string[] } } | undefined,
+      }))
+      .filter((a) => allAccounts || (!!current && a.id === current));
+    const patch = loginSitesPatch(accounts, (o) => sameSite(o, originator));
+    if (Object.keys(patch).length) await chromeStorageService.updateNested('accounts', patch as never);
+  };
+
   const processPermissionsRevokeAll = async (
     message: { originator: string; allAccounts?: boolean },
     sendResponse: CallbackResponse,
@@ -5933,6 +6059,33 @@ if (!(
         [
           'streaming grants',
           () => updateStreamState((st) => ({ state: revokeGrantsForOriginator(st, site, Date.now()), result: undefined })),
+        ],
+        // Per-site records kept outside the permission store (b-Aware, 15 Dec 2026): each asks afresh after Revoke All.
+        // This account's, or every account's for the device-wide unpair (allAccounts).
+        // window.CWI.proveHoldings allow-list (chrome.storage.local bwxProveGrant.<identity>).
+        ['address-proof sites', () => forgetProveGrantsFor(message.originator, !!message.allAccounts)],
+        // wallet.mintPrivate sequence approvals (services/mintPrivateSite.ts MINT_SEQUENCES_KEY): a later chunk shows
+        // its sheet again instead of running on the old approval.
+        [
+          'private-mint runs',
+          () =>
+            forgetSiteSequences(
+              mintKv,
+              (o) => sameSite(o, message.originator),
+              message.allAccounts ? undefined : [unlockedIdentityKey()],
+            ),
+        ],
+        // twetch.loginSign: the sites that may sign in to Twetch without a sheet (settings.twetch.loginSites).
+        ['Twetch sign-ins', () => forgetTwetchLoginSites(message.originator, !!message.allAccounts)],
+        // An approved Seal sheet's pass (services/sealPass.ts) and the read-only answers cached for the site.
+        ['seal pass', () => sealPasses?.drop(permissionSite(message.originator))],
+        [
+          'read-only answers',
+          () => {
+            balanceMemory.forget(site);
+            collectiblesMemory.forget(site);
+            ordinalsBasketMemory.forget(site);
+          },
         ],
         // Grants are per account; a device-wide pairing is withdrawn from the other accounts' stores too.
         ...(message.allAccounts ? ([['other accounts', () => revokeOriginatorInAccounts(ids, site)]] as const) : []),
@@ -6073,7 +6226,7 @@ if (!(
         params,
         kv: mintKv,
         ask: (sheet) =>
-          new Promise<boolean>((resolve) => {
+          openSiteSheet(sheet.originator, () => new Promise<boolean>((resolve) => {
             const requestID = `mintpriv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
             const timer = setTimeout(() => {
               if (pendingMintPrivateRequests.delete(requestID)) resolve(false);
@@ -6086,7 +6239,7 @@ if (!(
               },
             });
             showPromptUi('mintPrivate', requestID);
-          }),
+          })),
       });
     } catch (e) {
       return { success: false as const, error: e instanceof Error ? e.message : String(e), code: 'ERROR' };
@@ -6123,7 +6276,7 @@ if (!(
       await chrome.storage.local.set({ [THEME_OFFER_LOCAL_KEY]: { never: m.never, used: m.used } }).catch(() => undefined);
     },
     ask: ({ host, pack }: { host: string; pack: ThemeOfferPrompt['pack'] }) =>
-      new Promise<ThemeOfferResult>((resolve) => {
+      openSiteSheet(host, () => new Promise<ThemeOfferResult>((resolve) => {
         const requestID = `theme-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const timer = setTimeout(() => {
           if (pendingThemeOffers.delete(requestID)) resolve('declined');
@@ -6136,7 +6289,7 @@ if (!(
           },
         });
         showPromptUi('themeOffer', requestID);
-      }),
+      })),
   };
 
   /**
@@ -6145,7 +6298,7 @@ if (!(
    * in to bit-sign with the wallet's identity and posts address proofs (mobile/chat/holdings.ts). Signatures only.
    */
   const proveGrantKey = () =>
-    `bwxProveGrant.${chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey || 'default'}`;
+    proveGrantKeyFor(chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey);
   const proveGrants = async (): Promise<string[]> => {
     const k = proveGrantKey();
     const v = await chrome.storage.local.get(k).catch(() => ({}) as Record<string, unknown>);
@@ -6284,7 +6437,7 @@ if (!(
       if (!list.includes(origin)) await chrome.storage.local.set({ [proveGrantKey()]: [...list, origin] });
     },
     ask: (host: string) =>
-      new Promise<boolean>((resolve) => {
+      openSiteSheet(host, () => new Promise<boolean>((resolve) => {
         const requestID = `prove-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const timer = setTimeout(() => {
           if (pendingProveHoldings.delete(requestID)) resolve(false);
@@ -6297,7 +6450,7 @@ if (!(
           },
         });
         showPromptUi('proveHoldings', requestID);
-      }),
+      })),
     prove: async () => {
       const wpm = (await ensureWallet()) as unknown as Record<string, (args: unknown, o?: string) => unknown>;
       const admin = new Proxy(
@@ -6370,7 +6523,7 @@ if (!(
         };
       })(),
       ask: (sheet: Omit<SwapPrompt, 'requestID' | 'originator'>) =>
-        new Promise<boolean | 'expired'>((resolve) => {
+        openSiteSheet('www.bchatx.com', () => new Promise<boolean | 'expired'>((resolve) => {
           const requestID = `swap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           // Unanswered: "Timed out: nothing was signed", never "you declined".
           const timer = setTimeout(() => {
@@ -6384,7 +6537,7 @@ if (!(
             },
           });
           showPromptUi('swap', requestID);
-        }),
+        })),
     };
   };
 
@@ -6406,7 +6559,7 @@ if (!(
       wallet,
       bsvUsd: async () => (await cachedUsdPerBsv().catch(() => undefined)) ?? 0,
       ask: (ask: TwetchAsk) =>
-        new Promise<boolean>((resolve) => {
+        openSiteSheet(ask.host, () => new Promise<boolean>((resolve) => {
           const requestID = `twetch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           const timer = setTimeout(() => {
             if (pendingTwetchRequests.delete(requestID)) resolve(false);
@@ -6419,7 +6572,7 @@ if (!(
             },
           });
           showPromptUi('twetch', requestID);
-        }),
+        })),
     };
   };
 
@@ -6479,6 +6632,12 @@ if (!(
         description: req.description,
         usdPerBsv: await cachedUsdPerBsv().catch(() => undefined),
       };
+      // A blocked site gets no sheet (second line behind the gate in onRuntimeMessage).
+      if (await siteBlocked(key)) return reply({ success: false, error: siteBlockedError().message });
+      // Too many sheets already waiting for this site (services/promptQueue.ts): refused, no sheet. No await between
+      // this count and the sheet's add just below.
+      const full = sheetRoomError(key);
+      if (full) return reply({ success: false, error: full.message });
       const answer = await new Promise<number | null>((resolve) => {
         const timer = setTimeout(() => {
           if (pendingStreamGrantRequests.delete(requestID)) resolve(null);
@@ -6573,6 +6732,12 @@ if (!(
         usdPerBsv,
         envelope: { balanceSats: env?.balanceSats ?? 0 },
       };
+      // A blocked site gets no sheet (second line behind the gate in onRuntimeMessage).
+      if (await siteBlocked(site)) return reply({ success: false, error: siteBlockedError().message });
+      // Too many sheets already waiting for this site (services/promptQueue.ts): refused, no sheet. No await between
+      // this count and the sheet's add just below.
+      const full = sheetRoomError(site);
+      if (full) return reply({ success: false, error: full.message });
       const answer = await new Promise<number | null>((resolve) => {
         const timer = setTimeout(() => {
           if (pendingStreamGrantRequests.delete(requestID)) resolve(null);
@@ -8905,6 +9070,9 @@ if (!(
     for (const [, pending] of takePendingFor(pendingMintPrivateRequests, originator)) pending.resolve(false);
     for (const [, pending] of takePendingFor(pendingTwetchRequests, originator)) pending.resolve(false);
     for (const [, pending] of takePendingFor(pendingProveHoldings, originator)) pending.resolve(false);
+    // Swap and theme-offer sheets too (b-Aware, 15 Dec 2026): Allow after Revoke All must do nothing.
+    for (const [, pending] of takePendingFor(pendingSwapRequests, originator)) pending.resolve(false);
+    for (const [, pending] of takePendingFor(pendingThemeOffers, originator)) pending.resolve('declined');
     // 1Sat permission-module sheets too (H-6, b-Aware 28 Oct 2026): Approve after Forget site must write nothing.
     denyOneSatPromptsFor(originator);
     closeDappPopupIfNoUi();

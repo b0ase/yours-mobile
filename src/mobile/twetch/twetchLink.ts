@@ -109,6 +109,26 @@ export const matchingKey = (wif: string | undefined, link: TwetchLink | undefine
 export const twetchHandle = (link: Pick<TwetchLink, 'name' | 'userId'>) =>
   link.name ? `@${link.name}` : `Twetch user ${link.userId}`;
 
+/**
+ * Revoke All / Forget site (b-Aware, 15 Dec 2026): the accounts patch that takes the site out of each account's
+ * Twetch sign-in approvals, so its next sign-in shows the sheet again. `accounts` are the ones to clear (the open one,
+ * or every account for the device-wide unpair), each with its storage id (identity address) in `id`. Only accounts that change are
+ * in the patch; the patch touches settings.twetch.loginSites alone (an array, so a deep merge replaces it).
+ */
+export const loginSitesPatch = (
+  accounts: readonly { id?: string; settings?: { twetch?: Pick<TwetchLink, 'loginSites'> } }[],
+  isSite: (origin: string) => boolean,
+): Record<string, { settings: { twetch: { loginSites: string[] } } }> => {
+  const patch: Record<string, { settings: { twetch: { loginSites: string[] } } }> = {};
+  for (const a of accounts) {
+    const sites = a.settings?.twetch?.loginSites;
+    if (!a.id || !Array.isArray(sites)) continue;
+    const next = sites.filter((o) => !isSite(o));
+    if (next.length !== sites.length) patch[a.id] = { settings: { twetch: { loginSites: next } } };
+  }
+  return patch;
+};
+
 /* ---------- storage (account record) ---------- */
 
 /** What the store needs from ChromeStorageService (narrow, so tests pass a fake). */
