@@ -7028,9 +7028,11 @@ if (!(
     const blockSite = async () => {
       const store = accountContext?.permissionStore;
       if (!response.block || !store) return;
-      const wpm = (await ensureWallet(true)) as LocalWalletPermissionsManager;
-      await wpm.revokeAllForOriginator(bundle.originator);
-      await revokeBasketGrantsFor(bundle.originator);
+      // Block ends everything Revoke All ends, the open envelope and streaming grants included (b-Aware 961),
+      // then adds the block itself. A step that fails is logged; the block is written either way.
+      await processPermissionsRevokeAll({ originator: bundle.originator }, (r) => {
+        if (!r.success) console.error('[background] block site: revoke all incomplete:', r.error);
+      });
       await store.putGrant({
         key: { type: 'basket', originator: normalizeOriginator(bundle.originator), basket: BLOCK_SITE_BASKET },
         expiry: 0,
