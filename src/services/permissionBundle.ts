@@ -14,7 +14,7 @@
  * Pure (no chrome APIs, timers injected) so it can be unit tested.
  */
 
-import { BLOCK_SITE_BASKET, basketDisplayName, isReservedBasket } from './reservedBaskets';
+import { BLOCK_SITE_BASKET, basketDisplayName, isIdentityBasket, isReservedBasket } from './reservedBaskets';
 import { isSealRequestId, type SealSheet } from './sealPass';
 import {
   isAnyoneCounterparty,
@@ -1200,7 +1200,9 @@ export const isAutoGrantable = (r: BundleRequest): boolean => {
   if (r.type === 'protocol' && r.counterparty === 'anyone') return false;
   // The wallet's own baskets (coins, ordinals, tokens, locks, names) are never granted without a sheet, and
   // never to an outside site at all (services/reservedBaskets.ts).
-  if (r.type === 'basket') return !!r.basket && !isReservedBasket(r.basket);
+  // The person's ID record, posts and signatures ('bap', 'bsocial', 'sigma') are shared by every site: each site asks
+  // for them on its own sheet (reservedBaskets.ts isIdentityBasket, b-Aware 909).
+  if (r.type === 'basket') return !!r.basket && !isReservedBasket(r.basket) && !isIdentityBasket(r.basket);
   // Protocol permissions are never auto-granted (audit C1): "Don't ask again" must not silently hand a site
   // signing keys, at any level. Key derivation ignores the app, so a new protocol may be one the wallet uses.
   return false;
