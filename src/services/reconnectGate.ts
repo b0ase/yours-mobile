@@ -9,7 +9,8 @@
  *     theme meta going away is not a signal (25 Oct 2026), since a React re-render or a route to a page without the
  *     meta removes it in the middle of a session.
  *  2. A gap: nothing at all from that site for RECONNECT_GAP_MS. Every call of any kind (isAuthenticated,
- *     getVersion, getNetwork, waitForAuthentication included) refreshes it, so a site in use never hits it.
+ *     getVersion, getNetwork, waitForAuthentication included) refreshes it, so a site in use never hits it. The first
+ *     call after a gap, of any kind, records the lapse, so it holds until the user reconnects (noteCall).
  *
  * Only a real connect asks (getPublicKey with identityKey: true, see gatesConnect). Liveness checks never open the
  * sheet. Approving the reconnect sheet clears the flag.
@@ -74,11 +75,18 @@ export const needsReconnect = (s: ReconnectState, originator: string, now: numbe
   return last !== undefined && now - last > RECONNECT_GAP_MS;
 };
 
-/** Any call from the site (checked after needsReconnect, so the gap is measured to the previous call). */
+/**
+ * Any call from the site (checked after needsReconnect, so the gap is measured to the previous call). A call that ends
+ * a gap of more than RECONNECT_GAP_MS also records the lapse in `off`, so the gap still asks when the first call back is
+ * a liveness check (sites call isAuthenticated on load, before getPublicKey): refreshing `seen` alone would hide it
+ * (b-Aware 934). Only the reconnect sheet (noteReconnected) clears it.
+ */
 export const noteCall = (s: ReconnectState, originator: string, now: number): ReconnectState => {
   const h = reconnectHost(originator);
   if (!h) return s;
-  return { ...s, seen: trim({ ...s.seen, [h]: now }) };
+  const last = s.seen[h];
+  const lapsed = last !== undefined && now - last > RECONNECT_GAP_MS && s.off[h] === undefined;
+  return { off: lapsed ? trim({ ...s.off, [h]: now }) : s.off, seen: trim({ ...s.seen, [h]: now }) };
 };
 
 /** The user approved the reconnect sheet: connected again. */

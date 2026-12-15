@@ -60,6 +60,34 @@ describe('reconnectGate', () => {
       s = noteCall(s, site, now);
     }
   });
+  test('b-Aware 934: a liveness call after a day away does not hide the gap from the connect that follows', () => {
+    let s = noteCall(emptyReconnectState(), site, 0);
+    const back = RECONNECT_GAP_MS + 5000;
+    // The page loads and checks isAuthenticated first: it never asks, but it must not refresh the gap away.
+    expect(gatesConnect('isAuthenticated', {}) && needsReconnect(s, site, back)).toBe(false);
+    s = noteCall(s, site, back);
+    s = noteCall(s, site, back + 10); // more liveness pings
+    // Then the real connect, milliseconds later: it asks.
+    expect(needsReconnect(s, site, back + 20)).toBe(true);
+    s = noteCall(s, site, back + 20);
+    expect(needsReconnect(s, site, back + 30)).toBe(true);
+    // Approving the reconnect sheet clears it, and the site is silent again while in use.
+    s = noteReconnected(s, site, back + 40);
+    expect(needsReconnect(s, site, back + 50)).toBe(false);
+    s = noteCall(s, site, back + 60);
+    expect(needsReconnect(s, site, back + 70)).toBe(false);
+  });
+  test('b-Aware 934: a call exactly at the gap is still in use; the lapse keeps its first time', () => {
+    let s = noteCall(emptyReconnectState(), site, 0);
+    s = noteCall(s, site, RECONNECT_GAP_MS);
+    expect(s.off[site]).toBeUndefined();
+    s = noteCall(s, site, 3 * RECONNECT_GAP_MS);
+    expect(s.off[site]).toBe(3 * RECONNECT_GAP_MS);
+    s = noteCall(s, site, 5 * RECONNECT_GAP_MS);
+    expect(s.off[site]).toBe(3 * RECONNECT_GAP_MS);
+    const d = noteDisconnect(noteCall(emptyReconnectState(), site, 0), site, 10);
+    expect(noteCall(d, site, 2 * RECONNECT_GAP_MS).off[site]).toBe(10);
+  });
   test('an explicit disconnect asks exactly once on the next real connect', () => {
     let s = noteCall(emptyReconnectState(), site, 1000);
     s = noteDisconnect(s, site, 2000);
