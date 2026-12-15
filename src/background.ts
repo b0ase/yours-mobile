@@ -6363,9 +6363,12 @@ if (!(
       });
       return blockActive(grant as { expiry: number } | null);
     },
-    grant: async (o: string, expiry?: number) => {
+    grant: async (o: string, expiry: number | undefined, account: string) => {
       const store = accountContext?.permissionStore;
       if (!store) throw new Error('Wallet is locked');
+      // The sheet was about `account`: never store its Allow in another account's store (b-Aware 922). switchAccount
+      // swaps the storage service before the new accountContext exists, so a mismatch here means the store is stale.
+      if (balanceAccountId() !== account) throw new Error('The account changed. Ask again.');
       await store.putGrant({
         key: { type: 'basket', originator: normalizeOriginator(o), basket },
         // The sheet's Remember choice: an hour when off, the usual grant length when on.

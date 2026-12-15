@@ -219,6 +219,43 @@ describe('getBalanceSummary: the grant is per origin and per account', () => {
     expect(m.grants.size).toBe(0);
     expect(m.calls.read).toBe(0);
   });
+  test('an account switched during the unlock check after the sheet: nothing is granted (b-Aware 922)', async () => {
+    const m = makeDeps({});
+    const o = 'https://a.example';
+    const base = m.depsFor(o);
+    let lockChecks = 0;
+    const granted: string[] = [];
+    const r = await runBalanceSummary(o, {
+      ...base,
+      // The second unlock check is the one after the sheet: the account changes while it is awaited.
+      locked: async () => {
+        if (++lockChecks === 2) m.switchAccount('1OtherAccount');
+        return false;
+      },
+      grant: async (origin, expiry, account) => {
+        granted.push(account);
+        await base.grant(origin, expiry, account);
+      },
+    });
+    expect(lockChecks).toBe(2);
+    expect(r.success).toBe(false);
+    if (!r.success) expect(r.code).toBe('ACCOUNT_CHANGED');
+    expect(granted).toEqual([]);
+    expect(m.grants.size).toBe(0);
+  });
+  test('the grant is written for the account the sheet was about', async () => {
+    const m = makeDeps({});
+    const o = 'https://a.example';
+    const base = m.depsFor(o);
+    const granted: string[] = [];
+    await runBalanceSummary(o, { ...base, grant: async (_o, _e, account) => void granted.push(account) });
+    expect(granted).toEqual([ACCOUNT]);
+  });
+  test('background: the basket grant refuses when the open account is not the sheet account', () => {
+    const src = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    expect(src).toContain('grant: async (o: string, expiry: number | undefined, account: string) => {');
+    expect(src).toContain("if (balanceAccountId() !== account) throw new Error('The account changed. Ask again.');");
+  });
   test('Disconnect removes the grant: revoked for the site, kept for others; unlock cleanup keeps it; a site cannot list that basket', async () => {
     const key = (originator: string) => ({ type: 'basket', originator, basket: BALANCE_READ_BASKET });
     const rows = [key('a.example'), key('b.example')];
