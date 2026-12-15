@@ -49,6 +49,10 @@ const BINDING_SET = new Set([
   'return_to',
   'return_url',
   'return_uri',
+  // b-Aware 215 / 896 (and 282, 306, 375, 442): a JWT-style or token-style challenge names its site as the issuer.
+  // A value that isn't a host (a DID, a public key) binds nothing, so only a different site's name refuses.
+  'iss',
+  'issuer',
 ]);
 // b-Aware 29 Oct 2026 (squ11z1): camelCase and kebab-case keys (redirectUrl, callbackUrl, returnTo, rpId,
 // relyingParty, redirect-uri) were never seen. Every key is normalised to snake_case first; a key in the list, or
