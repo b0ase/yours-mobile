@@ -42,6 +42,12 @@
  */
 import { PublicKey } from '@bsv/sdk';
 import { isOneUseAnswer } from './oneShotGrant';
+import {
+  CERTIFICATE_CALL_INVALID,
+  certificateCallInfoOf,
+  certificateProtocolID,
+  type CertificateMethod,
+} from './certificateCalls';
 import { keyLinkInfoOf, linkageProtocolID, type KeyLinkDisclosure, type LinkageMethod } from './keyLinkage';
 
 /** Request IDs of one-signature requests start with this (the manager's own keys start "proto:"). */
@@ -258,8 +264,12 @@ type Manager = Partial<Record<(typeof COUNTERPARTY_METHODS)[number], Fn>> & {
     verifyHmac?: Fn;
     revealCounterpartyKeyLinkage?: Fn;
     revealSpecificKeyLinkage?: Fn;
+    acquireCertificate?: Fn;
+    relinquishCertificate?: Fn;
   };
   revealCounterpartyKeyLinkage?: Fn;
+  acquireCertificate?: Fn;
+  relinquishCertificate?: Fn;
   isAdminProtocol?: (p: [number, string]) => boolean;
   prepareOriginator?: (originator: string) => { normalized: string };
   pendingSingle?: Map<string, unknown>;
@@ -272,7 +282,9 @@ type Manager = Partial<Record<(typeof COUNTERPARTY_METHODS)[number], Fn>> & {
  *  - a site's createSignature that isBearerSignature asks every time, under a "once:" request;
  *  - answering a "once:" request never stores a grant;
  *  - a site's key linkage reveal (keyLinkage.ts) asks every time, under a "once:" request, and each one made is
- *    reported to `onKeyLinkRevealed` (the site's activity log).
+ *    reported to `onKeyLinkRevealed` (the site's activity log);
+ *  - a site's acquireCertificate and relinquishCertificate (certificateCalls.ts) ask every time, under a "once:"
+ *    request naming the certificate.
  */
 export function guardSharedKeySigning<T extends object>(
   manager: T,
@@ -442,6 +454,42 @@ export function guardSharedKeySigning<T extends object>(
   };
   askLinkage('revealCounterpartyKeyLinkage');
   askLinkage('revealSpecificKeyLinkage');
+
+  // 5. Certificates (certificateCalls.ts, b-Aware 908): a site's add or delete asks every time, whatever is stored.
+  //    The toolbox would ask once per certificate TYPE and store a grant covering every later certificate of that type,
+  //    from any certifier, with any serial number. The sheet is told the type, certifier and serial from the call
+  //    itself; the call is then made on the base wallet. The wallet's own calls (admin) are unchanged.
+  const askCertificate = (method: CertificateMethod) => {
+    const original = m[method];
+    if (typeof original !== 'function') return;
+    m[method] = async (args: unknown, originator?: string) => {
+      if (!outside(originator)) return original.call(manager, args, originator);
+      // An originator the manager refuses goes on to the manager, which refuses it.
+      const site = siteOf(originator as string);
+      if (!site) return original.call(manager, args, originator);
+      // Not a call the sheet can name: refused here, never left to the manager, where a stored grant could answer it.
+      const info = certificateCallInfoOf(method, args);
+      if (!info) throw Object.assign(new Error(CERTIFICATE_CALL_INVALID), { code: 'ERR_INVALID_PARAMETER' });
+      const base = m.underlying?.[method];
+      if (typeof base !== 'function') throw new Error(`guardSharedKeySigning: the underlying wallet has no ${method}`);
+      const a = args as SignArgs;
+      const granted = await askOneUse(site, certificateProtocolID(info), {
+        displayOriginator: originator,
+        privileged: a.privileged === true,
+        // The toolbox's own shape for these: level 1, no counterparty in a request.
+        counterparty: '',
+        usageType: 'generic',
+        ...(typeof a.privilegedReason === 'string' ? { reason: a.privilegedReason } : {}),
+        oneUseCall: method,
+        // What the sheet says: the type, the certifier and the serial number. Display only.
+        certificateCall: info,
+      });
+      if (granted !== true) throw Object.assign(new Error(BEARER_SIGN_DENIED), { code: 'ERR_PERMISSION_DENIED' });
+      return base.call(m.underlying, args, originator);
+    };
+  };
+  askCertificate('acquireCertificate');
+  askCertificate('relinquishCertificate');
   return manager;
 }
 

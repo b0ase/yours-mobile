@@ -16,6 +16,8 @@ import {
   DEFAULT_ALLOWANCE_USD,
   originHost,
   isKeyLinkRequest,
+  isCertificateCallRequest,
+  isCertificateDelete,
   isOneUseRequest,
   sheetCanTrust,
   sheetAnswer,
@@ -531,13 +533,22 @@ export const BundleSheet = (props: {
     // One-signature requests sharing a sheet (b-Aware, Limenelo, 13 Nov 2026): signatures other sites may take as you.
     // Key linkage reveals (services/keyLinkage.ts): they show how keys link to you, and can't be taken back.
     const linkage = request.items.some((r) => isKeyLinkRequest(r));
-    const shared = request.items.some((r) => isOneUseRequest(r) && !isKeyLinkRequest(r));
+    // A site adding or deleting a certificate (services/certificateCalls.ts, b-Aware 908): asks every time.
+    const certDelete = request.items.some((r) => isCertificateDelete(r));
+    const certAdd = !certDelete && request.items.some((r) => isCertificateCallRequest(r));
+    const shared = request.items.some(
+      (r) => isOneUseRequest(r) && !isKeyLinkRequest(r) && !isCertificateCallRequest(r),
+    );
     title = privileged ? (
       <>Wants {red('full control')} of your keys</>
     ) : privateCert ? (
       <>Wants your {red('private details')}</>
     ) : linkage ? (
       <>Wants to {red('show how your keys link')}</>
+    ) : certDelete ? (
+      <>Wants to {red('delete a certificate')}</>
+    ) : certAdd ? (
+      <>Wants to {red('add a certificate')}</>
     ) : shared ? (
       <>Wants a signature {red('other sites accept')}</>
     ) : (
@@ -563,6 +574,23 @@ export const BundleSheet = (props: {
               <Cross />
               Once shown, it can&apos;t be taken back
             </div>
+            <div className="flex items-center gap-2" style={{ fontSize: 14, color: CARD.soft }}>
+              <Check size={18} />
+              Asks every time
+            </div>
+          </div>
+        )}
+        {(certDelete || certAdd) && (
+          <div className="flex flex-col" style={{ gap: 8 }} data-testid="certificate-warning">
+            {certDelete && (
+              <div
+                className="flex items-center gap-2.5"
+                style={{ padding: '12px 14px', borderRadius: 14, background: CARD.redChip, fontSize: 14 }}
+              >
+                <Cross />
+                Once deleted, your wallet can&apos;t bring it back
+              </div>
+            )}
             <div className="flex items-center gap-2" style={{ fontSize: 14, color: CARD.soft }}>
               <Check size={18} />
               Asks every time
