@@ -39,6 +39,14 @@ export const replyCreditOk = (
 
 export type Box = 'inbox' | 'requests';
 
+/**
+ * My price to reach me in sats, for routing. A free price is 0. A price set in USD while the BSV rate is unknown has
+ * no sats value yet: it routes as unreachable (Infinity), so strangers' letters wait in Requests until the rate is
+ * back. Before this, an unknown rate made the price 0 and a 1-sat stamp reached the Inbox (b-Aware 928, 15 Dec 2026).
+ */
+export const reachPriceSats = (priceUsd: number, sats: number | null): number =>
+  Number.isFinite(priceUsd) && priceUsd > 0 ? (sats ?? Number.POSITIVE_INFINITY) : 0;
+
 export const route = (m: MailMeta, o: { isFriend: (key: string) => boolean; priceSats: number }): Box => {
   if (o.isFriend(m.from) || m.replyCredit) return 'inbox';
   if (m.verifiedSats > 0 && m.verifiedSats >= o.priceSats) return 'inbox';
