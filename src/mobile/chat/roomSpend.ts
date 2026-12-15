@@ -252,6 +252,21 @@ export function recordSpent(roomKey: string, c: SpendCharge): void {
 }
 export const resetSessionSpend = () => sessionSpent.clear();
 
+/** A signed payment for one message, kept until it is sent so a retry reuses it (and its charge) instead of paying again. */
+export type MessageSpend = { beef: string; rule: string; txid: string; charge: SpendCharge; counted?: boolean };
+
+/**
+ * Counts a message's payment toward the session cap once, however many sends it takes (b-Aware 927). The charge is
+ * kept with the payment, so a retry that reuses it (and passes no new charge) still counts it. Called when the send
+ * succeeds, and when it fails in a way that may have broadcast it (anything but a refusal before broadcast): the cap
+ * may over-count a payment that never went out, never under-count one that did.
+ */
+export function countSpendOnce(roomKey: string, spend: MessageSpend): void {
+  if (spend.counted) return;
+  recordSpent(roomKey, spend.charge);
+  spend.counted = true;
+}
+
 /** Total raw amount across the charges. Only meaningful when chargeUnit(c) is not null. */
 export const totalRaw = (c: SpendCharge): bigint => c.charges.reduce((n, x) => n + BigInt(x.amount), BigInt(0));
 
