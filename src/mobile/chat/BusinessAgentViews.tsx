@@ -12,6 +12,7 @@ import type { RoomLook } from './roomLook';
 import { APP_NAME, BIZ_AGENT_ACCOUNT_ENABLED, MARKET_ENABLED } from '../storeBuild';
 import { createPortal } from 'react-dom';
 import { sendBsv } from '../../utils/guardedSendBsv';
+import { heldMessage, sentKey, sentLedger } from './sentOnce';
 import { Bot, Plus, Trash2, X } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
@@ -121,12 +122,22 @@ export const OrderCard = ({
   const [approve, setApprove] = useState<{ spec: PaySpec; paymail: string | null } | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [unrecorded, setUnrecorded] = useState<string | null>(null);
+  // A payment that went out but whose record failed: kept on this device (b-Aware 963), so it is retried, never resent.
+  const payKey = sentKey('pay', ticker, info.orderId);
+  const [unrecorded, setUnrecorded] = useState<string | null>(() => {
+    const h = sentLedger.held(payKey);
+    return h && 'txid' in h ? h.txid : null;
+  });
   const mine = info.customer === me;
   const expired = status === 'proposed' && isExpired(info.expiresAt);
   const shown = expired ? { word: 'Expired', color: MUTED } : STATUS[status];
 
   const start = async () => {
+    const held = sentLedger.held(payKey);
+    if (held) {
+      if ('txid' in held) setUnrecorded(held.txid);
+      return setError(heldMessage(payKey, held));
+    }
     setBusy('Checking…');
     setError('');
     try {
@@ -144,7 +155,11 @@ export const OrderCard = ({
   const record = async (txid: string) => {
     const ok = await recordWithRetry(() => recordOrderPayment(client, ticker, info.orderId, txid));
     setUnrecorded(ok ? null : txid);
-    if (ok) onChanged();
+    if (ok) {
+      sentLedger.clear(payKey);
+      setError('');
+      onChanged();
+    }
     return ok;
   };
 
@@ -153,8 +168,14 @@ export const OrderCard = ({
     setBusy('Sending…');
     setError('');
     try {
+      sentLedger.begin(payKey);
       const res = await sendBsv.execute(apiContext, { requests: payRequests(approve.spec) });
-      if (!res.txid || res.error) throw new Error(getErrorMessage(res.error) || 'Payment failed');
+      if (!res.txid) {
+        sentLedger.clear(payKey); // nothing went out
+        throw new Error(getErrorMessage(res.error) || 'Payment failed');
+      }
+      // Out on chain: kept until the record lands, so a second Pay never sends it again.
+      sentLedger.sent(payKey, res.txid);
       setApprove(null);
       setBusy('Recording…');
       const ok = await record(res.txid);
@@ -463,8 +484,33 @@ const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: strin
     void load();
   }, [load]);
 
+  /** Records a refund that went out; the device's note is dropped once it lands (b-Aware 963). */
+  const recordRefundOnce = async (o: OrderRow, txid: string) => {
+    const ok = await recordWithRetry(() => recordRefund(client, ticker, o.id, txid));
+    if (ok) sentLedger.clear(sentKey('refund', ticker, o.id));
+    addSnackbar(
+      ok ? `Refunded $${o.customer_handle}` : 'Refund sent; saving it failed. Tap Retry saving on the order.',
+      ok ? 'success' : 'error',
+    );
+    await load();
+  };
+
   /** A refund is an ordinary send from the business's own wallet, then the txid is recorded. */
   const refund = async (o: OrderRow) => {
+    const key = sentKey('refund', ticker, o.id);
+    const held = sentLedger.held(key);
+    // Sent before but not saved: save that one. A second refund is never sent.
+    if (held && 'txid' in held) {
+      setBusy(o.id);
+      setError('');
+      try {
+        await recordRefundOnce(o, held.txid);
+      } finally {
+        setBusy('');
+      }
+      return;
+    }
+    if (held) return setError(heldMessage(key, held));
     setBusy(o.id);
     setError('');
     try {
@@ -476,19 +522,19 @@ const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: strin
         )
       )
         return;
+      sentLedger.begin(key);
       const res = await sendBsv.execute(apiContext, {
         requests: [
           { address: c.address, satoshis: Number(o.sats) },
           { satoshis: 0, data: c.data },
         ],
       });
-      if (!res.txid || res.error) throw new Error(getErrorMessage(res.error) || 'Refund failed');
-      const ok = await recordWithRetry(() => recordRefund(client, ticker, o.id, res.txid!));
-      addSnackbar(
-        ok ? `Refunded $${o.customer_handle}` : 'Refund sent; recording it failed. Try again from Orders.',
-        ok ? 'success' : 'error',
-      );
-      await load();
+      if (!res.txid) {
+        sentLedger.clear(key); // nothing went out
+        throw new Error(getErrorMessage(res.error) || 'Refund failed');
+      }
+      sentLedger.sent(key, res.txid);
+      await recordRefundOnce(o, res.txid);
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -554,7 +600,12 @@ const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: strin
                 className="mt-2 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
                 style={{ border: `1px solid ${GOLD}`, color: GOLD }}
               >
-                {busy === o.id ? 'Refunding…' : 'Refund from my wallet'}
+                {busy === o.id
+                  ? 'Refunding…'
+                  : (() => {
+                      const h = sentLedger.held(sentKey('refund', ticker, o.id));
+                      return h && 'txid' in h ? 'Refund sent: retry saving it' : 'Refund from my wallet';
+                    })()}
               </button>
             )}
             {AgentRefundButton && isOwner && o.status === 'paid' && o.refund_to && (
@@ -564,20 +615,16 @@ const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: strin
                   resolve={async () => {
                     const c = refundCheck(await getOrder(client, ticker, o.id), me);
                     if (!c.ok) throw new Error(c.why);
+                    sentLedger.begin(sentKey('refund', ticker, o.id)); // refuses while a refund is held
                     return { address: c.address, data: c.data };
                   }}
+                  onNotSent={() => sentLedger.clear(sentKey('refund', ticker, o.id))}
                   sats={Number(o.sats)}
                   label={`Refund $${o.customer_handle}`}
                   disabled={!!busy}
                   onPaid={async (txid) => {
-                    const ok = await recordWithRetry(() => recordRefund(client, ticker, o.id, txid));
-                    addSnackbar(
-                      ok
-                        ? `Refunded $${o.customer_handle}`
-                        : 'Refund sent; recording it failed. Try again from Orders.',
-                      ok ? 'success' : 'error',
-                    );
-                    await load();
+                    sentLedger.sent(sentKey('refund', ticker, o.id), txid);
+                    await recordRefundOnce(o, txid);
                   }}
                 />
               </Suspense>
