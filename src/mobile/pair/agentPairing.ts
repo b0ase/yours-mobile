@@ -399,12 +399,17 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
   const watch = watchSends(deps.ctx);
   let r: Awaited<ReturnType<typeof mintMedia>>;
   try {
-    r = await (deps.mintMedia ?? mintMedia)(watch.ctx, {
-      base64Content,
-      contentType,
-      ...form,
-      feeSats: cost.feeSats,
-    });
+    // A new collection is two transactions (the collection, then the item): the last look runs again before each one
+    // is built and signed, so an unpair or Stop between them stops the second (b-Aware 921).
+    r = await (deps.mintMedia ?? mintMedia)(
+      gateSigns(watch.ctx, () => assertSpendJob(grant, 'mint', deps)),
+      {
+        base64Content,
+        contentType,
+        ...form,
+        feeSats: cost.feeSats,
+      },
+    );
   } catch (e) {
     // A tx that may be out (a new collection minted before the item failed) keeps its hold on the budget.
     if (!watch.sent()) {
@@ -484,6 +489,36 @@ const watchSends = (ctx: OneSatContext) => {
     },
   });
   return { ctx: { ...ctx, wallet } as OneSatContext, sent: () => sent };
+};
+
+/**
+ * The context with `look` run (and awaited) before every createAction and signAction its wallet is asked for. A
+ * refused signAction aborts the action it would have signed, so its coins are not left held. A context with no wallet
+ * is passed as it is.
+ */
+const gateSigns = (ctx: OneSatContext, look: () => Promise<void>): OneSatContext => {
+  const w = (ctx as { wallet?: object }).wallet;
+  if (!w) return ctx;
+  const wallet = new Proxy(w, {
+    get(target, prop, recv) {
+      const v = Reflect.get(target, prop, recv) as unknown;
+      if ((prop !== 'createAction' && prop !== 'signAction') || typeof v !== 'function')
+        return typeof v === 'function' ? v.bind(target) : v;
+      return async (...args: unknown[]) => {
+        try {
+          await look();
+        } catch (e) {
+          const reference = (args[0] as { reference?: string } | undefined)?.reference;
+          const abort = (target as { abortAction?: (a: { reference: string }) => Promise<unknown> }).abortAction;
+          if (prop === 'signAction' && reference && abort)
+            await abort.call(target, { reference }).catch(() => undefined);
+          throw e;
+        }
+        return (v as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+      };
+    },
+  });
+  return { ...ctx, wallet } as OneSatContext;
 };
 
 const wrapLimitAsync = async <T>(fn: () => Promise<T>): Promise<T> => {
