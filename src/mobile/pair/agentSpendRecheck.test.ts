@@ -288,6 +288,30 @@ describe('unpair while a spend waits in the queue (report a)', () => {
     expect(minted).toBe(0);
   });
 
+  test('a new-collection mint: unpair between the collection and the item stops the item (b-Aware 921)', async () => {
+    const g = makeGrant(ID, 'minter', ['mint'], 7, Date.now(), makeMintLimits(5, 5));
+    const c = 'TWOTXTWOTXTWOTXTWOTXTW';
+    const isLive = pairChannel(c, g);
+    const before = signed;
+    const code = await callCode(
+      g,
+      'mint',
+      { contentType: 'text/plain', name: 'Note', base64Content: btoa('hi'), collection: { kind: 'new', name: 'Set' } },
+      deps(g, {
+        isLive,
+        feeRate: () => 100,
+        mintMedia: async (c2) => {
+          await c2.wallet.createAction({ description: 'collection', outputs: [] } as never); // the collection
+          sessions.forget(c, false); // unpaired while the item is prepared
+          await c2.wallet.createAction({ description: 'item', outputs: [] } as never); // the item
+          return { txid: TXID, outpoint: `${TXID}_0`, origin: `${TXID}_0`, networkSats: null };
+        },
+      }),
+    );
+    expect(code).toBe('UNPAIRED');
+    expect(signed - before).toBe(1); // only the collection
+  });
+
   test('the spending pause turned on while queued refuses the spend', async () => {
     const g = grantFor();
     const isLive = pairChannel('PAUSEPAUSEPAUSEPAUSEPA', g);
