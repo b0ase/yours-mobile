@@ -67,6 +67,25 @@ const SITE_INSERTABLE = new Set(['1sat', DEPOSIT_BASKET]);
 export const siteMayInsertInto = (basket: unknown, usageType: unknown): boolean =>
   usageType === 'insertion' && typeof basket === 'string' && SITE_INSERTABLE.has(basket.trim().toLowerCase());
 
+/**
+ * The wallet library's own identity, post and signature records (@1sat/actions BAP_BASKET 'bap' holds the user's BAP
+ * ID record, BSOCIAL_BASKET and SIGMA_BASKET their posts and signed inscriptions; b-Aware 909, BW-10). Sites share
+ * these by design: a site's first post lists and fills 'bap' (permissionBundle.ts POST_BASKET), so they are not
+ * reserved. But they are the person's, not one site's, so:
+ *  - every site asks on a sheet for them: "Don't ask again" on a site never covers them (permissionBundle.ts
+ *    isAutoGrantable);
+ *  - no site may relinquish an output from them (that drops the ID record or a post from the wallet);
+ *  - no site may name a coin in 'bap' (the ID record) as an input of its createAction.
+ */
+const IDENTITY_BASKETS = new Set(['bap', 'bsocial', 'sigma']);
+/** The ID basket, whose coins a site can never spend (they carry the person's BAP identity chain). */
+const ID_RECORD_BASKETS = ['bap'];
+
+export const isIdentityBasket = (basket: unknown): boolean =>
+  typeof basket === 'string' && IDENTITY_BASKETS.has(basket.trim().toLowerCase());
+
+export const IDENTITY_RELINQUISH_REFUSAL = `A site can't remove your identity, posts or signatures from ${APP_NAME}`;
+
 export const RESERVED_BASKET_REFUSAL = `This basket is reserved for ${APP_NAME} itself`;
 
 export const OWN_COIN_REFUSAL = "A site can't spend your wallet's own coins, ordinals or names as its inputs";
@@ -80,7 +99,7 @@ type ListFn = (a: unknown, o?: string) => Promise<{ outputs?: { outpoint?: strin
 /** Canonical outpoints of the wallet's own coins in reserved baskets. null when a listing failed or holds a row it can't read (refuse: can't tell). */
 const walletOutpoints = async (list: ListFn, self: unknown, admin: string): Promise<Set<string> | null> => {
   const out = new Set<string>();
-  for (const basket of [...RESERVED, ...LEGACY_COIN_BASKETS]) {
+  for (const basket of [...RESERVED, ...LEGACY_COIN_BASKETS, ...ID_RECORD_BASKETS]) {
     if (SITE_SELLABLE.has(basket) || basket.startsWith('bwalletx.')) continue;
     try {
       const rows = await everyOutput<{ outpoint?: string }>(
@@ -217,6 +236,8 @@ export function guardReservedBaskets<T extends object>(manager: T, adminOriginat
     m[method] = async (args: { basket?: unknown }, originator?: string) => {
       if (originator !== adminOriginator && isReservedBasket(args?.basket))
         throw new Error(`${RESERVED_BASKET_REFUSAL}: "${String(args.basket)}"`);
+      if (method === 'relinquishOutput' && originator !== adminOriginator && isIdentityBasket(args?.basket))
+        throw new Error(IDENTITY_RELINQUISH_REFUSAL);
       return (fn as (a: unknown, o?: string) => Promise<unknown>).call(manager, args, originator);
     };
   }
