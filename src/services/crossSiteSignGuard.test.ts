@@ -70,6 +70,19 @@ describe('crossSiteSignRefusal (audit 24 Oct B1)', () => {
     setProvenPairingCheck(() => false);
   });
 
+  test('b-Aware 215/896: an iss / issuer field naming another site is a binding; a DID or key is not', () => {
+    for (const field of ['iss', 'issuer', 'Issuer', 'ISS']) {
+      const msg = JSON.stringify({ [field]: 'https://good.com', nonce: 'abc' });
+      expect(crossSiteSignRefusal('evil.com', sig(msg))).not.toBeNull();
+      expect(crossSiteSignRefusal('good.com', sig(msg))).toBeNull();
+    }
+    expect(crossSiteSignRefusal('evil.com', sig('iss=good.com&nonce=1'))).not.toBeNull();
+    expect(
+      crossSiteSignRefusal('evil.com', sig(JSON.stringify({ iss: 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2Qtkh' }))),
+    ).toBeNull();
+    expect(crossSiteSignRefusal('evil.com', sig(JSON.stringify({ issuer: '02' + 'ab'.repeat(32) })))).toBeNull();
+  });
+
   test('one matching field cannot launder a second, foreign one', () => {
     const msg = JSON.stringify({ origin: 'evil.com', domain: 'good.com' });
     expect(crossSiteSignRefusal('evil.com', sig(msg))).not.toBeNull();
