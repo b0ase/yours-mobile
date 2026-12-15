@@ -366,6 +366,7 @@ import type {
   CounterpartyPermissions,
 } from '@bsv/wallet-toolbox-client';
 import type { LocalWalletPermissionsManager } from '@1sat/wallet-browser';
+import { revokeOnChainGrantsFor } from './services/onChainGrants';
 import { deriveDepositAddresses } from '@1sat/actions';
 import { removeWindow } from './utils/chromeHelpers';
 import { promptCloseTarget } from './utils/promptCloseTarget';
@@ -6061,6 +6062,9 @@ if (!(
       // one step that throws (an envelope close on a web wallet without Web Locks) never leaves grants in place.
       const failed = await runEveryStep([
         ['site grants', async () => void (revokedCount = (await wpm.revokeAllForOriginator(message.originator)).length)],
+        // Pact grants are minted on chain and the checks fall back to the chain, which the line above never touches
+        // (b-Aware 898): the site's on-chain permission tokens are spent too.
+        ['on-chain grants', () => revokeOnChainGrantsFor(wpm, message.originator)],
         // Forget site removes its basket grants and site-trust record too, whatever form the originator was
         // stored under, and drops the manager's short-lived memory of recent grants.
         ['basket grants', () => revokeBasketGrantsFor(message.originator)],
