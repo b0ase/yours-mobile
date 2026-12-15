@@ -12,6 +12,7 @@ import {
   parseSpendCharge,
   paymentOutputs,
   payForMessage,
+  countSpendOnce,
   recordSpent,
   releasePayment,
   resetSessionSpend,
@@ -188,6 +189,22 @@ describe('room spend: confirm and caps', () => {
     expect(spentThisSession('r2', inToken)).toBe(BigInt(0));
     expect(spentThisSession('r1', null)).toBe(BigInt(0));
     // Sats spent never count against (or towards) the token cap, and the token cap still stops auto-pay.
+    expect(needsConfirm(charge([burn]), prefs('5', '12'), spentThisSession('r1', inToken))).toBe(true);
+    resetSessionSpend();
+  });
+  test('b-Aware 927: a payment counts once toward the cap, however many sends it takes', () => {
+    resetSessionSpend();
+    const spend = { beef: 'beef', rule: 'r', txid: 'a'.repeat(64), charge: charge([burn]) };
+    // The first send fails after it may have broadcast: counted then.
+    countSpendOnce('r1', spend);
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(5));
+    // The retry reuses the payment (no new charge passed) and succeeds: not counted twice.
+    countSpendOnce('r1', spend);
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(5));
+    // A retry that only succeeds (no earlier failure) still counts, from the charge kept with the payment.
+    countSpendOnce('r1', { beef: 'beef2', rule: 'r', txid: 'b'.repeat(64), charge: charge([burn]) });
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(10));
+    // So the cap stops auto-pay after the retried messages.
     expect(needsConfirm(charge([burn]), prefs('5', '12'), spentThisSession('r1', inToken))).toBe(true);
     resetSessionSpend();
   });
