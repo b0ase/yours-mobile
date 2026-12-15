@@ -52,6 +52,26 @@ export type WithdrawResult =
   | { withdrawn: true; txid: string; signature?: string }
   | { withdrawn: false; alreadyCompleted: boolean };
 
+/** The fee a withdraw message carries (what the confirm step showed); null when missing or not whole sats ≥ 0. */
+export const confirmedWithdrawFee = (v: unknown): number | null =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
+
+/**
+ * The Withdraw message, carrying the indexer fee the confirm step showed as the most the wallet pays. null while that
+ * fee couldn't be read: the person hasn't seen a fee, so Withdraw stays blocked (b-Aware 15 Dec 2026). Pure.
+ */
+export const withdrawRequest = (
+  ref: string,
+  feeSats: number | null,
+): { action: typeof PRIVATE_OFFER_WITHDRAW; ref: string; maxFeeSats: number } | null => {
+  const maxFeeSats = confirmedWithdrawFee(feeSats);
+  return maxFeeSats === null ? null : { action: PRIVATE_OFFER_WITHDRAW, ref, maxFeeSats };
+};
+
+/** The confirm step when the indexer fee couldn't be read: no Withdraw, only Try again. */
+export const WITHDRAW_FEE_UNKNOWN_LINE =
+  "Couldn't read the token indexer's fee for this withdraw, so it can't go yet. Nothing was sent.";
+
 /** The tokens are back, but the room hasn't heard yet (it is retried the next time the room opens). */
 export const WITHDRAWN_ROOM_PENDING_LINE = 'Withdrawn. The room will update shortly.';
 

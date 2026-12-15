@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
 import {
   PRIVATE_OFFER_HELD,
-  PRIVATE_OFFER_WITHDRAW,
   WITHDRAWN_ROOM_PENDING_LINE,
+  WITHDRAW_FEE_UNKNOWN_LINE,
   WITHDRAW_OFFER_LABEL,
+  withdrawRequest,
   withdrawResultLine,
   type WithdrawResult,
 } from '../../services/swapAction';
@@ -20,6 +21,9 @@ type Held = { success?: boolean; data?: { held?: { ref: string }[]; feeSats?: nu
  * Un-reserving alone would leave that half valid. bWalletX only (PendingDocBanner renders it behind
  * PRIVATE_OFFERS_ENABLED).
  *
+ * The indexer fee is read first and shown on the confirm step; it is the most the wallet pays. If it can't be read,
+ * Withdraw stays blocked with Try again (b-Aware 15 Dec 2026): nothing is paid that the person wasn't shown.
+ *
  * Then the room is told (bit-sign #846, chat/offerWithdrawNotice.ts) so it shows "Offer withdrawn". When that can't
  * reach bChatX the withdraw still stands; the notice is sent again the next time a room opens.
  */
@@ -28,7 +32,10 @@ const WithdrawOffer = ({ offerRef, ticker, send }: { offerRef: string; ticker: s
   const [step, setStep] = useState<'idle' | 'confirm' | 'busy' | 'done'>('idle');
   const [line, setLine] = useState('');
   // The token indexer's fee for the withdraw (b-Aware 881): shown on the confirm step, and the most the wallet pays.
+  // null = not read (yet, or the read failed): Withdraw is blocked until it is.
   const [feeSats, setFeeSats] = useState<number | null>(null);
+  const [feeTry, setFeeTry] = useState(0);
+  const [checking, setChecking] = useState(false);
   // Notices an earlier withdraw couldn't deliver go again whenever a room with an offer opens.
   const sendRef = useRef(send);
   sendRef.current = send;
@@ -44,20 +51,24 @@ const WithdrawOffer = ({ offerRef, ticker, send }: { offerRef: string; ticker: s
         setHeld(!!r?.success && !!r.data?.held?.some((h) => h.ref === offerRef));
         setFeeSats(typeof r?.data?.feeSats === 'number' ? r.data.feeSats : null);
       })
-      .catch(() => undefined);
+      .catch(() => live && setFeeSats(null))
+      .finally(() => live && setChecking(false));
     return () => {
       live = false;
     };
-  }, [offerRef]);
+  }, [offerRef, feeTry]);
   if (!held && step !== 'done') return null;
 
+  const retryFee = () => {
+    setChecking(true);
+    setFeeTry((n) => n + 1);
+  };
+
   const withdraw = async () => {
+    const req = withdrawRequest(offerRef, feeSats);
+    if (!req) return; // no fee shown, nothing sent
     setStep('busy');
-    const r = await sendMessageAsync({
-      action: PRIVATE_OFFER_WITHDRAW,
-      ref: offerRef,
-      ...(feeSats !== null ? { maxFeeSats: feeSats } : {}),
-    }).catch((e: unknown) => ({
+    const r = await sendMessageAsync(req).catch((e: unknown) => ({
       success: false,
       error: e instanceof Error ? e.message : String(e),
     }));
@@ -83,7 +94,32 @@ const WithdrawOffer = ({ offerRef, ticker, send }: { offerRef: string; ticker: s
   const quiet = { background: 'rgba(0,0,0,0.3)', color: 'var(--bw-accent-hi)' };
   return (
     <div className="mx-3 mt-1.5 flex flex-col gap-1.5" data-testid="withdraw-offer">
-      {step === 'confirm' || step === 'busy' ? (
+      {step === 'confirm' && feeSats === null ? (
+        <>
+          <div className="text-[11px]" style={{ color: '#8a8f98' }} role="status">
+            {checking ? "Checking the token indexer's fee…" : WITHDRAW_FEE_UNKNOWN_LINE}
+          </div>
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              disabled={checking}
+              onClick={retryFee}
+              className="flex-1 rounded-xl px-3 py-2 text-[13px] font-bold border-0"
+              style={{ background: 'var(--bw-accent-hi)', color: '#1a1300' }}
+            >
+              {checking ? 'Checking…' : 'Try again'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setStep('idle')}
+              className="flex-1 rounded-xl px-3 py-2 text-[13px] font-bold border-0"
+              style={quiet}
+            >
+              Keep the offer
+            </button>
+          </div>
+        </>
+      ) : step === 'confirm' || step === 'busy' ? (
         <>
           <div className="text-[11px]" style={{ color: '#8a8f98' }}>
             The tokens move back to you in one small transaction (the wallet pays the network fee

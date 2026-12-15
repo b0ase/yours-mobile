@@ -49,11 +49,18 @@ const {
   setAsideTiming,
   WITHDRAW_OFFER_LABEL,
   WITHDRAW_FEE_ROSE,
+  WITHDRAW_FEE_UNCONFIRMED,
 } = await import('./swapActions');
 const { deriveFeeAddress } = await import('../../tokens/indexFund');
 const { MAX_OVERLAY_FEE_PER_OUTPUT, OVERLAY_FEE_REFUSAL } = await import('../../wallet/send/tokenFee');
-const { WITHDRAW_SIGN_PROTOCOL, WITHDRAW_SIGN_KEY_ID, withdrawProofMessage } =
-  await import('../../../services/swapAction');
+const {
+  WITHDRAW_SIGN_PROTOCOL,
+  WITHDRAW_SIGN_KEY_ID,
+  PRIVATE_OFFER_WITHDRAW,
+  confirmedWithdrawFee,
+  withdrawProofMessage,
+  withdrawRequest,
+} = await import('../../../services/swapAction');
 const { runSiteSwap } = await import('../../../services/swapSite');
 
 const TOKEN = `${'cd'.repeat(32)}_0`;
@@ -510,7 +517,7 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
     const res = memReservations();
     await res.store.put(r);
     const w = withdrawCtx({ log });
-    const out = await withdrawSwap(w.ctx, res.store, r.ref);
+    const out = await withdrawSwap(w.ctx, res.store, r.ref, 0);
     expect(out).toMatchObject({ withdrawn: true, txid: 'aa'.repeat(32) });
     expect(log).toEqual(['createAction', 'signAction']);
     // The room notice is signed by this wallet's identity key (the contract's sellerKey), the way bit-sign checks it.
@@ -595,12 +602,49 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
       await res.store.put(r);
       const log: string[] = [];
       const big = { ...fee, fee_per_output: MAX_OVERLAY_FEE_PER_OUTPUT + 1 };
-      await expect(withdrawSwap(withdrawCtx({ log, fee: big }).ctx, res.store, r.ref)).rejects.toThrow(
-        OVERLAY_FEE_REFUSAL,
-      );
+      await expect(
+        withdrawSwap(withdrawCtx({ log, fee: big }).ctx, res.store, r.ref, big.fee_per_output),
+      ).rejects.toThrow(OVERLAY_FEE_REFUSAL);
       await expect(withdrawFee(withdrawCtx({ log, fee: big }).ctx, res.store, r.ref)).rejects.toThrow(
         OVERLAY_FEE_REFUSAL,
       );
+      expect(log).toEqual([]);
+    }
+  });
+
+  // b-Aware 15 Dec 2026: a fee the person was never shown is never paid.
+  test('fee unknown: the banner sends no Withdraw, and the wallet refuses one without a confirmed fee', async () => {
+    // The confirm step could not read the fee: no message at all (Withdraw is blocked behind Try again).
+    expect(withdrawRequest('deal-x', null)).toBeNull();
+    expect(withdrawRequest('deal-x', 0)).toEqual({ action: PRIVATE_OFFER_WITHDRAW, ref: 'deal-x', maxFeeSats: 0 });
+    expect(withdrawRequest('deal-x', 1000)).toEqual({
+      action: PRIVATE_OFFER_WITHDRAW,
+      ref: 'deal-x',
+      maxFeeSats: 1000,
+    });
+    // What the background accepts as the confirmed fee: whole sats ≥ 0 only; anything else is no fee confirmed.
+    for (const v of [undefined, null, NaN, -1, 1.5, '1000', Infinity]) expect(confirmedWithdrawFee(v)).toBeNull();
+    expect(confirmedWithdrawFee(0)).toBe(0);
+    // The action itself: no usable cap is refused before anything is read or built.
+    const fee = { fee_address: deriveFeeAddress(TOKEN)!, fee_per_output: 1000 };
+    for (const bad of [NaN, -1, 0.5, undefined as unknown as number]) {
+      const { r } = await heldReservation('deal-fee-unknown');
+      const res = memReservations();
+      await res.store.put(r);
+      const log: string[] = [];
+      await expect(withdrawSwap(withdrawCtx({ log, fee }).ctx, res.store, r.ref, bad)).rejects.toThrow(
+        WITHDRAW_FEE_UNCONFIRMED,
+      );
+      expect(log).toEqual([]);
+      expect(res.m.size).toBe(1);
+    }
+    // A cap of 0 pays no indexer fee: a token that charges one is refused, nothing built.
+    {
+      const { r } = await heldReservation('deal-fee-zero');
+      const res = memReservations();
+      await res.store.put(r);
+      const log: string[] = [];
+      await expect(withdrawSwap(withdrawCtx({ log, fee }).ctx, res.store, r.ref, 0)).rejects.toThrow(WITHDRAW_FEE_ROSE);
       expect(log).toEqual([]);
     }
   });
@@ -610,7 +654,7 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
     const res = memReservations();
     await res.store.put(r);
     const w = withdrawCtx({ log: [] });
-    await withdrawSwap(w.ctx, res.store, r.ref);
+    await withdrawSwap(w.ctx, res.store, r.ref, 0);
     const [txid, vout] = r.outpoint.split('.');
     const spent = w.built().inputs[0];
     expect(spent.sourceTransaction!.id('hex')).toBe(txid);
@@ -622,7 +666,7 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
     const { r } = await heldReservation();
     const res = memReservations();
     await res.store.put(r);
-    expect(await withdrawSwap(withdrawCtx({ log, state: 'spent' }).ctx, res.store, r.ref)).toEqual({
+    expect(await withdrawSwap(withdrawCtx({ log, state: 'spent' }).ctx, res.store, r.ref, 0)).toEqual({
       withdrawn: false,
       alreadyCompleted: true,
     });
@@ -636,7 +680,7 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
       const { r } = await heldReservation();
       const res = memReservations();
       await res.store.put(r);
-      await expect(withdrawSwap(withdrawCtx({ log, state }).ctx, res.store, r.ref)).rejects.toThrow();
+      await expect(withdrawSwap(withdrawCtx({ log, state }).ctx, res.store, r.ref, 0)).rejects.toThrow();
       expect(log).toEqual([]);
       expect(res.m.size).toBe(1);
     }
@@ -654,7 +698,7 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
         throw Object.assign(new Error('invalid'), { code: 'WERR_INVALID_PARAMETER' });
       },
     });
-    await expect(withdrawSwap(w.ctx, res.store, r.ref)).rejects.toThrow('invalid');
+    await expect(withdrawSwap(w.ctx, res.store, r.ref, 0)).rejects.toThrow('invalid');
     expect(log).toEqual(['createAction', 'signAction', 'abortAction']);
     expect(res.m.size).toBe(1);
   });
@@ -671,7 +715,7 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
         throw new Error('network timeout while broadcasting');
       },
     });
-    await expect(withdrawSwap(w.ctx, res.store, r.ref)).rejects.toThrow('broadcasting');
+    await expect(withdrawSwap(w.ctx, res.store, r.ref, 0)).rejects.toThrow('broadcasting');
     expect(log).toEqual(['createAction', 'signAction']);
     expect(res.m.size).toBe(1);
   });
@@ -681,7 +725,7 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
     const { r } = await heldReservation();
     const res = memReservations();
     await res.store.put({ ...r, tokenId: `${'ef'.repeat(32)}_0` });
-    await expect(withdrawSwap(withdrawCtx({ log }).ctx, res.store, r.ref)).rejects.toThrow(/does not match/);
+    await expect(withdrawSwap(withdrawCtx({ log }).ctx, res.store, r.ref, 0)).rejects.toThrow(/does not match/);
     expect(log).toEqual([]);
   });
 
@@ -696,14 +740,14 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
       if (a.protocolID[1] === WITHDRAW_SIGN_PROTOCOL[1]) throw new Error('locked');
       return real(a);
     };
-    expect(await withdrawSwap(w.ctx, res.store, r.ref)).toEqual({ withdrawn: true, txid: 'aa'.repeat(32) });
+    expect(await withdrawSwap(w.ctx, res.store, r.ref, 0)).toEqual({ withdrawn: true, txid: 'aa'.repeat(32) });
     expect(res.m.size).toBe(0);
   });
 
   test('an unknown ref withdraws nothing', async () => {
     const log: string[] = [];
     const res = memReservations();
-    expect(await withdrawSwap(withdrawCtx({ log }).ctx, res.store, 'nope')).toEqual({
+    expect(await withdrawSwap(withdrawCtx({ log }).ctx, res.store, 'nope', 0)).toEqual({
       withdrawn: false,
       alreadyCompleted: false,
     });

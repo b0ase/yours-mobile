@@ -1,19 +1,28 @@
 import { describe, expect, test } from 'bun:test';
 import { P2PKH, PrivateKey, Script, Transaction, Utils } from '@bsv/sdk';
 import {
+  NO_AUTO_PAY,
+  chargeUnit,
   commitmentFor,
   commitmentScript,
   costLine,
+  loadPrefs,
   mustPay,
   needsConfirm,
   parseSpendCharge,
   paymentOutputs,
   payForMessage,
+  recordSpent,
   releasePayment,
+  resetSessionSpend,
+  savePrefs,
   sha256Hex,
   spendFloorError,
+  spentThisSession,
   type MessageCharge,
   type SpendCharge,
+  type SpendPrefs,
+  type SpendUnit,
 } from './roomSpend';
 import { parseLookup, parseSpend, spendEnforced, spendLabel } from './tokenRooms';
 
@@ -99,16 +108,89 @@ describe('room spend: the tx builder includes the payment', () => {
 });
 
 describe('room spend: confirm and caps', () => {
-  test('always asks by default', () =>
-    expect(needsConfirm(charge([burn]), { autoUnderRaw: '', sessionCapRaw: '' }, BigInt(0))).toBe(true));
-  test("don't ask under N", () =>
-    expect(needsConfirm(charge([burn]), { autoUnderRaw: '5', sessionCapRaw: '' }, BigInt(0))).toBe(false));
-  test('above N asks', () =>
-    expect(needsConfirm(charge([burn]), { autoUnderRaw: '4', sessionCapRaw: '' }, BigInt(0))).toBe(true));
-  test('session cap reached asks', () =>
-    expect(needsConfirm(charge([burn]), { autoUnderRaw: '5', sessionCapRaw: '12' }, BigInt(10))).toBe(true));
-  test('mixed units always ask', () =>
-    expect(needsConfirm(charge([burn, sats]), { autoUnderRaw: '1000', sessionCapRaw: '' }, BigInt(0))).toBe(true));
+  const inToken: SpendUnit = { unit: 'token', tokenId: TOKEN };
+  const prefs = (autoUnderRaw: string, sessionCapRaw = '', unit: SpendUnit | null = inToken): SpendPrefs => ({
+    autoUnderRaw,
+    sessionCapRaw,
+    unit,
+  });
+  test('always asks by default', () => expect(needsConfirm(charge([burn]), NO_AUTO_PAY, BigInt(0))).toBe(true));
+  test("don't ask under N, in the coin it was set in", () =>
+    expect(needsConfirm(charge([burn]), prefs('5'), BigInt(0))).toBe(false));
+  test('same token in the other outpoint form still matches', () =>
+    expect(
+      needsConfirm(
+        charge([burn]),
+        prefs('5', '', { unit: 'token', tokenId: TOKEN.replace('_', '.').toUpperCase() }),
+        BigInt(0),
+      ),
+    ).toBe(false));
+  test('above N asks', () => expect(needsConfirm(charge([burn]), prefs('4'), BigInt(0))).toBe(true));
+  test('session cap reached asks', () => expect(needsConfirm(charge([burn]), prefs('5', '12'), BigInt(10))).toBe(true));
+  test('mixed units always ask', () => expect(needsConfirm(charge([burn, sats]), prefs('1000'), BigInt(0))).toBe(true));
+
+  // b-Aware 15 Dec 2026: a limit set in one coin never covers a charge of the same raw size in another.
+  test('a token limit does not cover a sats charge of the same raw size', () => {
+    const satsCharge: MessageCharge = { unit: 'sats', amount: '5', to: ISSUER };
+    expect(needsConfirm(charge([satsCharge]), prefs('5'), BigInt(0))).toBe(true);
+    expect(needsConfirm(charge([satsCharge]), prefs('1000000'), BigInt(0))).toBe(true);
+  });
+  test('a sats limit does not cover a token charge', () =>
+    expect(needsConfirm(charge([burn]), prefs('100', '', { unit: 'sats' }), BigInt(0))).toBe(true));
+  test('a sats limit covers sats under it', () =>
+    expect(needsConfirm(charge([sats]), prefs('100', '', { unit: 'sats' }), BigInt(0))).toBe(false));
+  test('a limit in one token does not cover another token', () => {
+    const other: MessageCharge = { unit: 'token', tokenId: `${'cd'.repeat(32)}_0`, amount: '5', to: 'burn' };
+    expect(needsConfirm(charge([other]), prefs('5'), BigInt(0))).toBe(true);
+  });
+  test('two different tokens in one charge always ask', () => {
+    const other: MessageCharge = { unit: 'token', tokenId: `${'cd'.repeat(32)}_0`, amount: '1', to: 'burn' };
+    expect(chargeUnit(charge([burn, other]))).toBeNull();
+    expect(needsConfirm(charge([burn, other]), prefs('1000'), BigInt(0))).toBe(true);
+  });
+  test('a limit with no coin recorded asks', () =>
+    expect(needsConfirm(charge([burn]), prefs('5', '', null), BigInt(0))).toBe(true));
+
+  const memStore = () => {
+    const m = new Map<string, string>();
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), m };
+  };
+  test('prefs saved before coins were recorded load as "always ask"', () => {
+    const st = memStore();
+    st.m.set('bwx.roomSpend.r1', JSON.stringify({ autoUnderRaw: '5', sessionCapRaw: '20' }));
+    const p = loadPrefs('r1', st);
+    expect(p).toEqual(NO_AUTO_PAY);
+    expect(needsConfirm(charge([burn]), p, BigInt(0))).toBe(true);
+  });
+  test('a malformed coin loads as "always ask"', () => {
+    const st = memStore();
+    st.m.set('bwx.roomSpend.r1', JSON.stringify({ autoUnderRaw: '5', sessionCapRaw: '', unit: { unit: 'token' } }));
+    expect(loadPrefs('r1', st)).toEqual(NO_AUTO_PAY);
+    st.m.set('bwx.roomSpend.r1', JSON.stringify({ autoUnderRaw: '5', sessionCapRaw: '', unit: 'sats' }));
+    expect(loadPrefs('r1', st)).toEqual(NO_AUTO_PAY);
+  });
+  test('saved prefs round-trip with their coin and still auto-pay in it', () => {
+    const st = memStore();
+    savePrefs('r1', prefs('5', '20'), st);
+    const p = loadPrefs('r1', st);
+    expect(p).toEqual(prefs('5', '20'));
+    expect(needsConfirm(charge([burn]), p, BigInt(0))).toBe(false);
+    expect(needsConfirm(charge([{ unit: 'sats', amount: '5', to: ISSUER }]), p, BigInt(0))).toBe(true);
+  });
+  test('the session total is kept per coin', () => {
+    resetSessionSpend();
+    recordSpent('r1', charge([burn]));
+    recordSpent('r1', charge([burn]));
+    recordSpent('r1', charge([sats]));
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(10));
+    expect(spentThisSession('r1', { unit: 'token', tokenId: TOKEN.replace('_', '.') })).toBe(BigInt(10));
+    expect(spentThisSession('r1', { unit: 'sats' })).toBe(BigInt(100));
+    expect(spentThisSession('r2', inToken)).toBe(BigInt(0));
+    expect(spentThisSession('r1', null)).toBe(BigInt(0));
+    // Sats spent never count against (or towards) the token cap, and the token cap still stops auto-pay.
+    expect(needsConfirm(charge([burn]), prefs('5', '12'), spentThisSession('r1', inToken))).toBe(true);
+    resetSessionSpend();
+  });
   test('issuer is exempt', () => expect(mustPay(charge([burn], true))).toBe(false));
   test('cost line', () => expect(costLine(charge([burn]), 'X', 0)).toBe('This message costs 5 $X, burned'));
 });

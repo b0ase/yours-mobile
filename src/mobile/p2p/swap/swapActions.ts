@@ -705,14 +705,20 @@ export async function withdrawFee(ctx: OneSatContext, store: ReservationStore, r
 }
 
 export const WITHDRAW_FEE_ROSE = "the token indexer's fee went up since you confirmed, so nothing was sent";
+/** The withdraw asked without the fee the person confirmed (b-Aware 15 Dec 2026): refused, nothing signed. */
+export const WITHDRAW_FEE_UNCONFIRMED = "the token indexer's fee wasn't confirmed, so nothing was sent";
 
-/** `maxFeeSats`: the indexer fee the confirm step showed (withdrawFee); a higher fee now is refused, nothing signed. */
+/**
+ * `maxFeeSats`: the indexer fee the confirm step showed (withdrawFee); a higher fee now is refused, nothing signed.
+ * Required: a withdraw whose fee the person never saw pays no fee at all (0 refuses any fee).
+ */
 export async function withdrawSwap(
   ctx: OneSatContext,
   store: ReservationStore,
   ref: string,
-  maxFeeSats?: number,
+  maxFeeSats: number,
 ): Promise<WithdrawResult> {
+  if (!Number.isSafeInteger(maxFeeSats) || maxFeeSats < 0) throw new SwapError(WITHDRAW_FEE_UNCONFIRMED);
   const r = (await store.list()).find((x) => x.ref === ref);
   if (!r) return { withdrawn: false, alreadyCompleted: false };
   const tokenId = normId(r.tokenId);
@@ -741,7 +747,7 @@ export async function withdrawSwap(
 
   const info = await indexedToken(ctx, tokenId);
   const { address: feeAddress, sats: feeSats } = swapOverlayFee(tokenId, info, 1);
-  if (maxFeeSats !== undefined && feeSats > maxFeeSats) throw new SwapError(WITHDRAW_FEE_ROSE);
+  if (feeSats > maxFeeSats) throw new SwapError(WITHDRAW_FEE_ROSE);
   const keyID = `${tokenId}-withdraw-${ref}`.slice(0, 800);
   const { publicKey } = await ctx.wallet.getPublicKey({
     protocolID: P1SAT_PROTOCOL,

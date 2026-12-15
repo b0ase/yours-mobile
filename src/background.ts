@@ -132,8 +132,14 @@ import {
   type OpenWalletChrome,
 } from './services/openWalletSite';
 import { EMPTY_MEMORY, type OfferMemory, type ThemeOfferResult } from './mobile/theme/themeOffer';
-import { withdrawFee, withdrawSwap, type SwapRecord, type SwapReservation } from './mobile/p2p/swap/swapActions';
-import { PRIVATE_OFFER_HELD, PRIVATE_OFFER_WITHDRAW } from './services/swapAction';
+import {
+  WITHDRAW_FEE_UNCONFIRMED,
+  withdrawFee,
+  withdrawSwap,
+  type SwapRecord,
+  type SwapReservation,
+} from './mobile/p2p/swap/swapActions';
+import { PRIVATE_OFFER_HELD, PRIVATE_OFFER_WITHDRAW, confirmedWithdrawFee } from './services/swapAction';
 import { isTwetchAction, routeTwetchMessage } from './services/twetchSite';
 import { twetchStoreFor } from './mobile/twetch/twetchLink';
 import type { TwetchAsk, TwetchWallet } from './mobile/twetch/twetchCalls';
@@ -3957,9 +3963,10 @@ if (!(
           return { success: true, data: { held, ...(feeSats !== undefined ? { feeSats } : {}) } };
         }
         if (!/^[\w.:-]{1,100}$/.test(ref)) return { success: false, error: 'ref missing' };
-        const maxFee = (message as { maxFeeSats?: unknown }).maxFeeSats;
-        const maxFeeSats = typeof maxFee === 'number' && Number.isSafeInteger(maxFee) && maxFee >= 0 ? maxFee : undefined;
-        return { success: true, data: await withdrawSwap(d.ctx, d.reservations, ref, maxFeeSats) };
+        // The fee the confirm step showed. Without one the person never saw a fee, so nothing goes (b-Aware 15 Dec 2026).
+        const maxFee = confirmedWithdrawFee((message as { maxFeeSats?: unknown }).maxFeeSats);
+        if (maxFee === null) return { success: false, error: WITHDRAW_FEE_UNCONFIRMED };
+        return { success: true, data: await withdrawSwap(d.ctx, d.reservations, ref, maxFee) };
       })()
         .catch((e: unknown) => ({ success: false, error: e instanceof Error ? e.message : String(e) }))
         .then((r) => sendResponse({ type: message.action, ...r }));
