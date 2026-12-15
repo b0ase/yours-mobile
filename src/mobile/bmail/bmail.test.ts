@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { bytesToSealed, decodeEnvelope, encodeEnvelope, newMessageId, sealedToBytes, type Envelope } from './envelope';
-import { quote, rank, route, split, type MailMeta } from './route';
+import { quote, rank, reachPriceSats, route, split, type MailMeta } from './route';
 import { parseProfile } from '../calls/rateCard';
 import { EXAMPLE_SWIPE } from './examples';
 
@@ -216,5 +217,32 @@ describe('reply-paid credit is single use (b-Aware, 24 Oct 2026)', () => {
     expect(replyCreditOk({ ...env, from: 'eve' }, sent, new Set())).toBe(false);
     expect(replyCreditOk({ ...env, usesReplyCredit: false }, sent, new Set())).toBe(false);
     expect(replyCreditOk(env, [{ ...sent[0], replyPaidSats: 0 }], new Set())).toBe(false);
+  });
+});
+
+describe('price to reach me while the BSV rate is unknown (b-Aware 928)', () => {
+  test('a USD price with no sats value routes strangers to Requests, whatever the stamp', () => {
+    const price = reachPriceSats(0.01, null);
+    expect(price).toBe(Number.POSITIVE_INFINITY);
+    expect(
+      route({ id: 'a', from: 'stranger', at: 1, verifiedSats: 1 }, { isFriend: () => false, priceSats: price }),
+    ).toBe('requests');
+  });
+  test('friends still reach the Inbox', () => {
+    expect(
+      route(
+        { id: 'a', from: 'f', at: 1, verifiedSats: 0 },
+        { isFriend: () => true, priceSats: reachPriceSats(0.01, null) },
+      ),
+    ).toBe('inbox');
+  });
+  test('a free price is 0, a known price is its sats', () => {
+    expect(reachPriceSats(0, null)).toBe(0);
+    expect(reachPriceSats(0.01, 20_000)).toBe(20_000);
+  });
+  test('useBMail never falls back to 0 for an unknown rate', () => {
+    const src = readFileSync(new URL('./useBMail.ts', import.meta.url), 'utf8');
+    expect(src).not.toMatch(/usdToSats\([^)]*\)\s*\?\?\s*0/);
+    expect(src.match(/reachPriceSats\(/g)?.length).toBe(2);
   });
 });

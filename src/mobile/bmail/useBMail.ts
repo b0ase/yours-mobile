@@ -6,7 +6,7 @@ import { isFriend as isCallFriend } from '../calls/friends';
 import { loadMyProfile, saveMyProfile } from '../calls/bphone';
 import { usdToSats, useBsvUsd } from '../money/money';
 import { myKey, openMail, recheckLetter, sendMail, syncMail, type SendArgs } from './client';
-import { split } from './route';
+import { reachPriceSats, split } from './route';
 import { cachedExchangeRate } from '../../utils/wallet';
 import {
   isArchived,
@@ -56,7 +56,7 @@ export const useBMail = () => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const state = useMemo<MailState>(() => loadMail(me), [me, v]);
   const rate = useBsvUsd();
-  const priceSats = usdToSats(state.priceUsd, rate) ?? 0;
+  const priceSats = reachPriceSats(state.priceUsd, usdToSats(state.priceUsd, rate));
   const [newest, setNewest] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -236,7 +236,7 @@ export const useBMailUnread = (): number => {
   return useMemo(() => {
     if (!me) return 0;
     const s = loadMail(me);
-    const priceSats = usdToSats(s.priceUsd, cachedExchangeRate()) ?? 0;
+    const priceSats = reachPriceSats(s.priceUsd, usdToSats(s.priceUsd, cachedExchangeRate()));
     const isFriend = (k: string) => isCallFriend(k);
     const have = new Set(s.received.map((r) => r.id));
     const unread = split(
