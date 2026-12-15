@@ -39,19 +39,40 @@ function verifyProof(action, outpoint, p, now = Date.now()) {
   }
 }
 
+// A data push or OP_1..OP_16 / OP_1NEGATE: nothing that runs.
+const isPush = (x) => x.op <= 0x4e || x.op === 0x4f || (x.op >= 0x51 && x.op <= 0x60);
+/** Length of an OP_0 OP_IF <pushes> OP_ENDIF envelope at chunk i, or 0. */
+const envelopeLen = (c, i) => {
+  if (c[i]?.op !== 0 || c[i]?.data?.length || c[i + 1]?.op !== 0x63) return 0;
+  let j = i + 2;
+  while (j < c.length && isPush(c[j])) j++;
+  return c[j]?.op === 0x68 ? j - i + 1 : 0;
+};
+const p2pkhHashAt = (c, i) =>
+  c[i]?.op === 0x76 &&
+  c[i + 1]?.op === 0xa9 &&
+  c[i + 2]?.data?.length === 20 &&
+  c[i + 3]?.op === 0x88 &&
+  c[i + 4]?.op === 0xac
+    ? c[i + 2].data
+    : null;
+
+/**
+ * The address that can spend this output: a P2PKH as opcodes, with at most one inscription envelope before or after
+ * it and an OP_RETURN tail (the 1Sat ordinal and MAP layouts). Anything else (a P2PKH pattern inside a push, after
+ * other code, or in a branch that never runs) is no one's (b-Aware 912). Null when it isn't that shape.
+ */
 function p2pkhAddress(script) {
-  const c = script.chunks;
-  for (let i = 0; i + 4 < c.length; i++) {
-    if (
-      c[i].op === 0x76 &&
-      c[i + 1].op === 0xa9 &&
-      c[i + 2].data?.length === 20 &&
-      c[i + 3].op === 0x88 &&
-      c[i + 4].op === 0xac
-    )
-      return Utils.toBase58Check(c[i + 2].data);
-  }
-  return null;
+  const all = script.chunks;
+  let end = all.findIndex((x) => x.op === 0x6a);
+  if (end < 0) end = all.length;
+  const c = all.slice(0, end);
+  const pre = envelopeLen(c, 0);
+  const h = p2pkhHashAt(c, pre);
+  if (!h) return null;
+  const rest = pre + 5;
+  if (rest !== c.length && !(pre === 0 && envelopeLen(c, rest) === c.length - rest)) return null;
+  return Utils.toBase58Check(h);
 }
 
 /** 1Sat inscription in a locking script: OP_FALSE OP_IF "ord" OP_1 <type> OP_0 <data…> OP_ENDIF. */

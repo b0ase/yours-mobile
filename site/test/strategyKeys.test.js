@@ -134,3 +134,32 @@ describe('contract envelopes', () => {
     expect(parseContractEnvelope('nope')).toBeNull();
   });
 });
+
+describe('owns: only a real P2PKH lock counts (b-Aware 912)', () => {
+  const op = `${'c'.repeat(64)}_0`;
+  const chainWith = (lockingScript) => ({
+    tx: async () => ({ outputs: [{ satoshis: 1, lockingScript }] }),
+    spent: async () => false,
+  });
+  const p2pkh = new P2PKH().lock(addr).chunks;
+  const other = new P2PKH().lock(PrivateKey.fromRandom().toAddress()).chunks;
+  const dead = [{ op: OP.OP_FALSE }, { op: OP.OP_IF }, ...p2pkh, { op: OP.OP_ENDIF }];
+
+  test('accepts a plain lock, an inscription before it, and a MAP / OP_RETURN tail', async () => {
+    expect((await K.owns(op, addr, chainWith(new LockingScript(p2pkh)))).ok).toBe(true);
+    expect((await K.owns(op, addr, chainWith(inscribed(K.CONTENT_TYPE, '{}', addr)))).ok).toBe(true);
+    const tail = new LockingScript([...p2pkh, { op: OP.OP_RETURN }, { op: 3, data: [1, 2, 3] }]);
+    expect((await K.owns(op, addr, chainWith(tail))).ok).toBe(true);
+  });
+
+  test('refuses the pattern in a dead branch, inside a push, or behind other code', async () => {
+    const bad = [
+      new LockingScript([...dead, ...other]), // our P2PKH never runs; someone else's does
+      new LockingScript([...other, ...dead]),
+      new LockingScript([{ op: 25, data: new P2PKH().lock(addr).toBinary() }, { op: OP.OP_DROP }, ...other]),
+      new LockingScript([{ op: OP.OP_TRUE }, { op: OP.OP_DROP }, ...p2pkh]),
+      new LockingScript([...p2pkh, { op: OP.OP_DROP }, { op: OP.OP_TRUE }]),
+    ];
+    for (const s of bad) expect((await K.owns(op, addr, chainWith(s))).ok).toBe(false);
+  });
+});
