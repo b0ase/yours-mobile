@@ -45,14 +45,34 @@ export type CheckedPlan = {
   legacyHouseFee: boolean;
 };
 
-/** The `{"p":"bsv-20",…}` JSON of an inscription script (hex), if any. */
+const OP_IF = 0x63;
+const OP_ENDIF = 0x68;
+const OP_1 = 0x51;
+const P2PKH_OPS = [0x76, 0xa9, 20, 0x88, 0xac]; // OP_DUP OP_HASH160 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG
+
+/**
+ * The BSV-20 JSON of a token coin's script (hex), read the way the indexer reads it, or null. The script must be
+ * exactly one 1Sat envelope (OP_0 OP_IF "ord" OP_1 "application/bsv-20" OP_0 <json> OP_ENDIF) followed by a bare
+ * P2PKH, the shape every BSV-21 deploy and transfer here has; the whole body must be the JSON. Text found anywhere
+ * else in a script (a second envelope, a push in a dead branch, an OP_RETURN) is never read.
+ */
 export function bsv20Json(hex: string): { op?: string; id?: string; amt?: string } | null {
-  if (!hex || !hex.includes(Utils.toHex(Utils.toArray('bsv-20', 'utf8')))) return null;
-  const text = Utils.toUTF8(Utils.toArray(hex, 'hex').map((b) => (b < 32 || b > 126 ? 32 : b)));
-  const m = text.match(/\{"p":"bsv-20"[^}]*\}/);
-  if (!m) return null;
+  let ch: { op: number; data?: number[] }[];
   try {
-    return JSON.parse(m[0]);
+    ch = Script.fromHex(hex).chunks;
+  } catch {
+    return null;
+  }
+  const text = (c?: { data?: number[] }) => (c?.data ? Utils.toUTF8(c.data) : null);
+  if (ch.length !== 13) return null;
+  if (ch[0].op !== 0 || ch[0].data?.length || ch[1].op !== OP_IF || text(ch[2]) !== 'ord') return null;
+  if (ch[3].op !== OP_1 || text(ch[4]) !== 'application/bsv-20') return null;
+  if (ch[5].op !== 0 || ch[5].data?.length || !ch[6].data?.length || ch[7].op !== OP_ENDIF) return null;
+  if (!P2PKH_OPS.every((op, i) => (i === 2 ? ch[8 + i].data?.length === 20 : ch[8 + i].op === op))) return null;
+  try {
+    const j: unknown = JSON.parse(text(ch[6])!);
+    if (!j || typeof j !== 'object' || Array.isArray(j) || (j as { p?: unknown }).p !== 'bsv-20') return null;
+    return j as { op?: string; id?: string; amt?: string };
   } catch {
     return null;
   }
