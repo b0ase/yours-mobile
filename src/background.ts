@@ -366,6 +366,7 @@ import type {
   CounterpartyPermissions,
 } from '@bsv/wallet-toolbox-client';
 import type { LocalWalletPermissionsManager } from '@1sat/wallet-browser';
+import { revokeOnChainGrantsFor } from './services/onChainGrants';
 import { deriveDepositAddresses } from '@1sat/actions';
 import { removeWindow } from './utils/chromeHelpers';
 import { promptCloseTarget } from './utils/promptCloseTarget';
@@ -6061,6 +6062,9 @@ if (!(
       // one step that throws (an envelope close on a web wallet without Web Locks) never leaves grants in place.
       const failed = await runEveryStep([
         ['site grants', async () => void (revokedCount = (await wpm.revokeAllForOriginator(message.originator)).length)],
+        // Pact grants are minted on chain and the checks fall back to the chain, which the line above never touches
+        // (b-Aware 898): the site's on-chain permission tokens are spent too.
+        ['on-chain grants', () => revokeOnChainGrantsFor(wpm, message.originator)],
         // Forget site removes its basket grants and site-trust record too, whatever form the originator was
         // stored under, and drops the manager's short-lived memory of recent grants.
         ['basket grants', () => revokeBasketGrantsFor(message.originator)],
@@ -7028,9 +7032,11 @@ if (!(
     const blockSite = async () => {
       const store = accountContext?.permissionStore;
       if (!response.block || !store) return;
-      const wpm = (await ensureWallet(true)) as LocalWalletPermissionsManager;
-      await wpm.revokeAllForOriginator(bundle.originator);
-      await revokeBasketGrantsFor(bundle.originator);
+      // Block ends everything Revoke All ends, the open envelope and streaming grants included (b-Aware 961),
+      // then adds the block itself. A step that fails is logged; the block is written either way.
+      await processPermissionsRevokeAll({ originator: bundle.originator }, (r) => {
+        if (!r.success) console.error('[background] block site: revoke all incomplete:', r.error);
+      });
       await store.putGrant({
         key: { type: 'basket', originator: normalizeOriginator(bundle.originator), basket: BLOCK_SITE_BASKET },
         expiry: 0,
