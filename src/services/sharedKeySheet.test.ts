@@ -19,6 +19,7 @@ import {
   buildSheetModel,
   isSharedKeyRequest,
   isSignInRequest,
+  grantOperation,
   keyOperation,
   sheetAnswer,
   sheetView,
@@ -128,7 +129,8 @@ describe('keys every app shares are never pre-ticked', () => {
   test('a level-1 decrypt names its operation and the site, pre-ticked', () => {
     const r = req('d', { protocolID: [1, 'docs vault'], usageType: 'encrypting', calls: ['decrypt'] });
     const s = sheet(r);
-    expect(s.line.text).toBe(`Decrypt with your "docs vault" keys for ${SITE}`);
+    // The grant covers encrypt too (b-Aware 904): a standing line says both.
+    expect(s.line.text).toBe(`Encrypt and decrypt with your "docs vault" keys for ${SITE}`);
     expect(s.line.checked).toBe(true);
   });
 
@@ -176,9 +178,12 @@ describe('each line names its operation', () => {
     ).line.text;
   test("our sign-in protocol with 'anyone': only a real signature is \"Prove it's you\"", () => {
     expect(ours('signing', ['createSignature'])).toBe("Prove it's you (a signature anyone can check)");
-    expect(ours('signing', ['verifySignature'])).toBe('Check signatures with your "bwallet sign in" keys');
-    expect(ours('encrypting', ['encrypt'])).toBe('Encrypt with your "bwallet sign in" keys, readable by anyone');
-    expect(ours('encrypting', ['decrypt'])).toBe('Decrypt with your "bwallet sign in" keys');
+    // A standing grant covers every use of its protocol (b-Aware 904): the line says so.
+    expect(ours('signing', ['verifySignature'])).toBe('Make and check signatures with your "bwallet sign in" keys');
+    expect(ours('encrypting', ['encrypt'])).toBe(
+      'Encrypt and decrypt with your "bwallet sign in" keys, readable by anyone',
+    );
+    expect(ours('encrypting', ['decrypt'])).toBe('Encrypt and decrypt with your "bwallet sign in" keys');
     expect(ours('encrypting')).toBe('Encrypt and decrypt with your "bwallet sign in" keys');
     expect(ours('hmac', ['createHmac'])).toBe('Make and check HMAC codes with your "bwallet sign in" keys');
     expect(ours('linkageRevelation')).toBe('Reveal how others can link your "bwallet sign in" keys');
@@ -187,20 +192,45 @@ describe('each line names its operation', () => {
     const t = (usageType: string, calls?: string[]) =>
       sheet(req('a', { protocolID: [2, 'docs vault'], counterparty: 'anyone', usageType, ...(calls ? { calls } : {}) }))
         .line.text;
-    expect(t('encrypting', ['decrypt'])).toBe(`Decrypt with your "docs vault" keys for ${SITE}`);
+    expect(t('encrypting', ['decrypt'])).toBe(`Encrypt and decrypt with your "docs vault" keys for ${SITE}`);
     expect(t('hmac')).toBe(`Make and check HMAC codes with your "docs vault" keys for ${SITE}`);
   });
   test('your own keys (self) and keys shared with one named service', () => {
     const self = sheet(
       req('s', { protocolID: [2, 'acme files'], counterparty: 'self', usageType: 'encrypting', calls: ['decrypt'] }),
     );
-    expect(self.line.text).toBe('Decrypt with your "acme files" keys');
+    expect(self.line.text).toBe('Encrypt and decrypt with your "acme files" keys');
     const peer = sheet(
       req('p', { protocolID: [2, 'acme files'], counterparty: '02'.padEnd(66, 'b'), usageType: 'hmac' }),
     );
     expect(peer.line.text).toBe(
       'Make and check HMAC codes with your "acme files" keys, shared with one named person or service',
     );
+  });
+  test('b-Aware 904: a standing line names everything its grant allows; a one-use line keeps its one call', () => {
+    for (const calls of [['encrypt'], ['decrypt'], ['encrypt', 'decrypt'], undefined])
+      expect(grantOperation({ usageType: 'encrypting', ...(calls ? { calls } : {}) })).toBe('encryptDecrypt');
+    expect(grantOperation({ usageType: 'signing', calls: ['verifySignature'] })).toBe('verify');
+    for (const level of [1, 2]) {
+      const enc = sheet(
+        req('e', {
+          protocolID: [level, 'acme widget'],
+          counterparty: 'self',
+          usageType: 'encrypting',
+          calls: ['encrypt'],
+        }),
+      );
+      expect(enc.line.text).toContain('Encrypt and decrypt with your "acme widget" keys');
+      const ver = sheet(
+        req('v', {
+          protocolID: [level, 'acme widget'],
+          counterparty: 'self',
+          usageType: 'signing',
+          calls: ['verifySignature'],
+        }),
+      );
+      expect(ver.line.text).toContain('Make and check signatures with your "acme widget" keys');
+    }
   });
   test('keyOperation: unknown calls count as the stronger operation', () => {
     expect(keyOperation({ usageType: 'signing' })).toBe('sign');
