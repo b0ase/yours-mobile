@@ -19,7 +19,7 @@ import { SiteThemeOffer } from '../../mobile/theme/SiteThemeOffer';
 import { familySite } from '../../mobile/theme/themeSites';
 import { accountNamesFor } from '../../mobile/names/accountNames';
 import { basketDisplayName } from '../../services/reservedBaskets';
-import { APP_NAME } from '../../mobile/storeBuild';
+import { basketGrantLine, grantEndDate, grantSummary, protocolGrantLine } from './groupedSheetText';
 
 export type GroupedPermissionRequestProps = {
   request: GroupedPermissionRequestType;
@@ -43,7 +43,8 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
   const account = chromeStorageService.getCurrentAccountObject().account;
   const rawHandle = accountNamesFor(account?.addresses?.identityAddress, account?.name ?? '').payable?.trim() ?? '';
   const handle = rawHandle ? (rawHandle.startsWith('$') ? rawHandle : `$${rawHandle}`) : '';
-  const [showDetails, setShowDetails] = useState(false);
+  // Shown open: what a site may do without asking again is never behind a tap (b-Aware 944/945).
+  const [showDetails, setShowDetails] = useState(true);
 
   useEffect(() => {
     handleSelect('bsv');
@@ -95,8 +96,8 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
   const host = request.originator.replace(/^[a-z]+:\/\//i, '').split(/[/?#]/)[0];
   const title = `${host} wants to sign you in${handle ? ` as ${handle}` : ''}`;
   const included = [
-    ...protos.map((p) => `Use your keys for “${protocolLabel(p.protocolID)}”`),
-    ...(permissions.basketAccess ?? []).map((b) => `See its own items in “${basketDisplayName(b.basket)}”`),
+    ...protos.map((p) => protocolGrantLine(protocolLabel(p.protocolID) ?? 'unnamed', p.counterparty)),
+    ...(permissions.basketAccess ?? []).map((b) => basketGrantLine(basketDisplayName(b.basket))),
   ];
 
   return (
@@ -127,7 +128,7 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
         </span>
       </p>
       <p className="text-sm mt-4 text-center leading-relaxed" style={{ color: theme.color.global.gray }}>
-        Nothing is spent. If {host} later wants anything more, {APP_NAME} will ask you then.
+        {grantSummary(host, included.length > 0, grantEndDate())}
       </p>
 
       {/* A family site may offer its colours (mobile/theme/siteTheme.ts): a separate tap, never part of the grant. */}
@@ -140,7 +141,7 @@ export const GroupedPermissionRequestPage = (props: GroupedPermissionRequestProp
           style={{ color: theme.color.global.gray, background: 'transparent' }}
           onClick={() => setShowDetails((v) => !v)}
         >
-          {showDetails ? 'Hide details' : 'What does signing in allow?'}
+          {showDetails ? 'Hide this list' : `Show what signing in allows (${included.length})`}
         </button>
         <Show when={showDetails}>
           <ul className="text-xs mt-2 leading-relaxed list-disc pl-5" style={{ color: theme.color.global.gray }}>
