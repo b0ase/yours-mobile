@@ -1,4 +1,4 @@
-import { PushDrop, ProtoWallet, Transaction, Utils, type LockingScript } from '@bsv/sdk';
+import { OP, PushDrop, ProtoWallet, Transaction, Utils, type LockingScript } from '@bsv/sdk';
 import { IDENTITY_FIELD, P1SAT_PROTOCOL, opnsRegisterKeyId } from '@1sat/types';
 import { fieldPairs, isIdentityKey } from '@1sat/utils';
 
@@ -97,11 +97,46 @@ const pushDropOf = (script: LockingScript) => {
   }
 };
 
-/** Does this output pay `owner`: a P2PKH to it (alone or inside an inscription), or a PushDrop locked to its key. */
+type Chunk = { op: number; data?: number[] };
+/** Push opcodes only (data, OP_0, OP_1NEGATE, OP_1..OP_16): nothing that changes the flow. */
+const isPush = (c: Chunk) => c.op <= OP.OP_16 && c.op !== OP.OP_RESERVED;
+const p2pkhAt = (c: Chunk[], i: number, h: string) =>
+  c[i]?.op === OP.OP_DUP &&
+  c[i + 1]?.op === OP.OP_HASH160 &&
+  c[i + 2]?.data?.length === 20 &&
+  Utils.toHex(c[i + 2].data as number[]) === h &&
+  c[i + 3]?.op === OP.OP_EQUALVERIFY &&
+  c[i + 4]?.op === OP.OP_CHECKSIG;
+/** Length of an inscription envelope (OP_0 OP_IF <pushes> OP_ENDIF) starting at i, or 0. */
+const envelopeAt = (c: Chunk[], i: number): number => {
+  if (c[i]?.op !== OP.OP_0 || c[i + 1]?.op !== OP.OP_IF) return 0;
+  let j = i + 2;
+  while (j < c.length && isPush(c[j])) j++;
+  return c[j]?.op === OP.OP_ENDIF ? j - i + 1 : 0;
+};
+/**
+ * Is this script a P2PKH to hash `h`, as opcodes, with at most an inscription envelope before or after it and an
+ * OP_RETURN tail (1Sat ordinal and MAP layouts)? A substring match passed when the 25 bytes sat inside a data push or
+ * behind other code (b-Aware 900, 15 Dec 2026).
+ */
+export const locksToHash = (script: LockingScript, h: string): boolean => {
+  const c = script.chunks as Chunk[];
+  let end = c.findIndex((x) => x.op === OP.OP_RETURN);
+  if (end < 0) end = c.length;
+  const body = c.slice(0, end);
+  const want = h.toLowerCase();
+  const pre = envelopeAt(body, 0);
+  if (!p2pkhAt(body, pre, want)) return false;
+  const rest = pre + 5;
+  if (rest === body.length) return true;
+  return pre === 0 && envelopeAt(body, rest) === body.length - rest;
+};
+
+/** Does this output pay `owner`: a P2PKH to it (alone or with an inscription), or a PushDrop locked to its key. */
 const paysOwner = (script: LockingScript, owner: string): boolean => {
   const h = addressHash(owner);
   if (!h) return false;
-  if (script.toHex().toLowerCase().includes(`76a914${h.toLowerCase()}88ac`)) return true;
+  if (locksToHash(script, h)) return true;
   const pd = pushDropOf(script);
   return !!pd && pd.lockingPublicKey.toAddress() === owner;
 };
