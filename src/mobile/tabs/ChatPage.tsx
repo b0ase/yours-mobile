@@ -258,12 +258,13 @@ import {
   mustPay,
   needsConfirm,
   payForMessage,
-  recordSpent,
+  countSpendOnce,
   releasePayment,
   sameUnit,
   savePrefs,
   spentThisSession,
   totalRaw,
+  type MessageSpend,
   type SpendCharge,
 } from '../chat/roomSpend';
 import { formatRaw, toRawAmount } from '../chat/tokenRooms';
@@ -574,7 +575,7 @@ const Conversation = ({
     null,
   );
   /** A payment already made for an optimistic message: a retry reuses it (bit-sign is idempotent per txid). */
-  const paidFor = useRef(new Map<string, { beef: string; rule: string; txid: string }>());
+  const paidFor = useRef(new Map<string, MessageSpend>());
   const entryKey = entry?.key ?? null;
   const entryTicker = entry?.room?.ticker ?? null;
   const loadCharge = useCallback(() => {
@@ -828,12 +829,13 @@ const Conversation = ({
           charge: pay,
           issuerAddress,
         });
-        spend = { beef: p.beef, rule: pay.rule, txid: p.txid };
+        spend = { beef: p.beef, rule: pay.rule, txid: p.txid, charge: pay };
         paidFor.current.set(localId, spend);
       }
       const saved = await client.send(room.ticker, body, spend && { beef: spend.beef, rule: spend.rule }, quoting);
-      // Spent only now: bit-sign broadcast it and stored the message.
-      if (spend && pay && entryKey) recordSpent(entryKey, pay);
+      // Spent now: bit-sign broadcast it and stored the message. A retry reuses the payment (pay is null then), so the
+      // count goes by the payment, once (b-Aware 927).
+      if (spend && entryKey) countSpendOnce(entryKey, spend);
       return saved;
     };
     go()
@@ -861,7 +863,13 @@ const Conversation = ({
           if (signed) void releasePayment(apiContext, signed.txid, e);
           setError(e.message);
           loadCharge();
-        } else if (!(e instanceof ChatApiError) && pay) setError(errText(e));
+        } else {
+          // Any other failure may come after bit-sign broadcast it: count it now (once), so the cap holds even if the
+          // message is never retried.
+          const signed = paidFor.current.get(localId);
+          if (signed && entryKey) countSpendOnce(entryKey, signed);
+          if (!(e instanceof ChatApiError) && pay) setError(errText(e));
+        }
         if (e instanceof ChatApiError && e.status === 401) onAuthLost();
         const refusal = e instanceof ChatApiError && e.status === 403 ? parseGateRefusal(e.data) : null;
         if (refusal) onLocked(refusal);
