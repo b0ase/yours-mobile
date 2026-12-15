@@ -77,6 +77,11 @@ sessions.setSiteCaller(async () => ({ success: true, data: {} }));
 afterAll(() => sessions.__resetPairingForTests());
 const { returnHref } = await import('./openReturn');
 const settle = () => new Promise<void>((r) => setTimeout(r, 25));
+/** Waits until `ok` holds, up to `ms`: a fixed settle is too short on a busy CI runner (sealing is async crypto). */
+const until = async (ok: () => boolean | Promise<boolean>, ms = 3000) => {
+  const end = Date.now() + ms;
+  while (!(await ok()) && Date.now() < end) await new Promise<void>((r) => setTimeout(r, 10));
+};
 const HOST = 'https://pairtest.example';
 const root = PrivateKey.fromRandom();
 const ROOT_ACCOUNT = root.toPublicKey().toAddress();
@@ -114,7 +119,7 @@ const card = async (extra: Partial<PairLink> = {}, same = true, proven = false) 
   const hello = JSON.parse(ws.sent.find((s) => s.includes('"hello"'))!) as { k: string };
   const { key } = await deriveSession(site, hello.k, link.c);
   const siteSealer = new Sealer(key, 'site');
-  return { p, ws, link, site, hello, siteSealer, gone: () => gone };
+  return { p, ws, link, site, hello, key, siteSealer, gone: () => gone };
 };
 const sealedFrom = async (ws: FakeWS, sealer: Sealer, from = 0) => {
   const out = [];
@@ -152,14 +157,16 @@ describe('same phone: the site tab sleeps', () => {
   test('after Connect, a rejoining site tab gets hello and ready again', async () => {
     const c = await card();
     await c.p.confirm();
-    await settle();
+    // A fresh opener each time: a Sealer refuses a frame it has opened before, and this reads the same frames again.
+    const readies = async () =>
+      (await sealedFrom(c.ws, new Sealer(c.key, 'site'))).filter((m) => m?.t === 'ready').length;
+    await until(async () => (await readies()) >= 1);
     const from = c.ws.sent.length;
     c.ws.deliver({ t: 'relay', peer: 'joined', role: 'site' });
-    await settle();
+    await until(async () => c.ws.sent.slice(from).some((s) => s.includes('"hello"')) && (await readies()) >= 2);
     const later = c.ws.sent.slice(from);
     expect(later.some((s) => s.includes('"hello"'))).toBe(true);
-    const msgs = await sealedFrom(c.ws, c.siteSealer);
-    expect(msgs.filter((m) => m?.t === 'ready').length).toBeGreaterThanOrEqual(2);
+    expect(await readies()).toBeGreaterThanOrEqual(2);
   });
 });
 
