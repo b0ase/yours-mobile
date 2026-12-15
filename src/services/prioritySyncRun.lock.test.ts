@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import { Beef, LockingScript, P2PKH, PrivateKey, ProtoWallet, Transaction } from '@bsv/sdk';
 import { DEPOSIT_BASKET } from '@1sat/types';
 import { createInternalizeLock } from './internalizeLock';
-import { deriveSyncKeys, runPrioritySync } from './prioritySyncRun';
+import { coalesce, deriveSyncKeys, runPrioritySync } from './prioritySyncRun';
 import { DEFAULT_CONCURRENCY } from './prioritySync';
 import { makeSpendCheck } from './spendCheck';
 
@@ -141,8 +141,22 @@ describe('N3 (review 20 re-check): a restore asks the spend index in batches, no
     const r = await runPrioritySync({ wallet, services, chain: 'main' } as never, { count: 1, spends });
     expect(r.coins.found).toBe(10);
     expect(internalized.length).toBe(10);
-    // Was 10 (one per coin): the coins part checks DEFAULT_CONCURRENCY at once, and those share one request.
-    expect(indexCalls).toBeLessThanOrEqual(Math.ceil(10 / DEFAULT_CONCURRENCY));
+    // Was 10 (one per coin): the coins part checks DEFAULT_CONCURRENCY at once, and those share one request. How many
+    // land in one 25 ms window depends on the machine (a busy CI runner gave 3), so this only checks they are shared;
+    // the window itself is pinned below with calls that leave no timing to chance.
+    expect(DEFAULT_CONCURRENCY).toBeGreaterThan(1);
+    expect(indexCalls).toBeLessThan(10);
+  });
+  test('coalesce: checks asked together share one request; a full batch goes at once; a later one gets its own', async () => {
+    const calls: string[][] = [];
+    const check = coalesce(async (ops) => void calls.push(ops), 25, 4);
+    await Promise.all([check(['a']), check(['b', 'c'])]);
+    expect(calls).toEqual([['a', 'b', 'c']]);
+    await Promise.all([check(['d', 'e']), check(['f', 'g']), check(['h'])]);
+    expect(calls.slice(1)).toEqual([['d', 'e', 'f', 'g'], ['h']]);
+    await check(['i']);
+    expect(calls.at(-1)).toEqual(['i']);
+    expect(calls.length).toBe(4);
   });
 });
 
