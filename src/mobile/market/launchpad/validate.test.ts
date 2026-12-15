@@ -4,7 +4,15 @@ import { Beef, P2PKH, PrivateKey, Script, Transaction, type WalletInterface } fr
 import { LEGACY_HOUSE_BPS, SUPPLY, poolSats, quoteBuy, quoteSell } from './curve';
 import { bsv21 } from './tokens';
 import type { TradePlan } from './shape';
-import { HOUSE_ADDRESS, checkSellPayout, minimums, payoutOutput, validatePlan, type PlanContext } from './validate';
+import {
+  HOUSE_ADDRESS,
+  bsv20Json,
+  checkSellPayout,
+  minimums,
+  payoutOutput,
+  validatePlan,
+  type PlanContext,
+} from './validate';
 import { trade } from './client';
 import { __setRegionStatusForTests } from '../../region/region';
 import { CURVE_COINS_ENABLED, STORE_BUILD } from '../../storeBuild';
@@ -368,5 +376,40 @@ describe('CURVE_COINS_ENABLED gating', () => {
   test('the market only loads the panel behind the flag', () => {
     const src = readFileSync(new URL('../MarketPage.tsx', import.meta.url), 'utf8');
     expect(src).toContain('const CurvePanel = CURVE_COINS_ENABLED ? lazy(loadCurvePanel) : null;');
+  });
+});
+
+describe('bsv20Json reads only the one real envelope', () => {
+  const h = (t: string) => Buffer.from(t, 'utf8').toString('hex');
+  const addr = PrivateKey.fromRandom().toAddress();
+  const lock = new P2PKH().lock(addr).toASM();
+  const env = (json: string, ct = 'application/bsv-20') =>
+    `OP_0 OP_IF ${h('ord')} OP_1 ${h(ct)} OP_0 ${h(json)} OP_ENDIF`;
+  const deploy = JSON.stringify({ p: 'bsv-20', op: 'deploy+mint', sym: 'TEST', amt: '1000000000', dec: '0' });
+  const fake = JSON.stringify({ p: 'bsv-20', op: 'deploy+mint', amt: '1' });
+
+  test('a transfer and a deploy+mint in the standard shape parse', () => {
+    const id = `${'ab'.repeat(32)}_1`;
+    expect(bsv20Json(bsv21(id, 5n, addr).toHex())).toEqual({ p: 'bsv-20', op: 'transfer', id, amt: '5' });
+    expect(bsv20Json(Script.fromASM(`${env(deploy)} ${lock}`).toHex())).toMatchObject({
+      op: 'deploy+mint',
+      amt: '1000000000',
+    });
+  });
+
+  test('JSON anywhere else is never read', () => {
+    const cases = [
+      `${env(fake)} ${env(deploy)} ${lock}`, // a second envelope
+      `${lock} OP_RETURN ${h(fake)}`, // OP_RETURN text
+      `OP_0 OP_IF ${h(fake)} OP_ENDIF ${env(deploy)} ${lock}`, // dead branch before the envelope
+      `${env(deploy)} ${lock} OP_RETURN ${h(fake)}`, // a tail after the lock
+      `${env(deploy, 'text/plain')} ${lock}`, // wrong content type
+      `${env(`${fake} trailing`)} ${lock}`, // body is not only JSON
+      `${env(JSON.stringify({ p: 'bsv-21', amt: '1' }))} ${lock}`, // not bsv-20
+      `${env(deploy)} OP_DROP ${lock}`, // not a bare P2PKH after the envelope
+    ];
+    for (const asm of cases) expect(bsv20Json(Script.fromASM(asm).toHex())).toBeNull();
+    expect(bsv20Json('zz')).toBeNull();
+    expect(bsv20Json('')).toBeNull();
   });
 });
