@@ -165,23 +165,59 @@ export function paymentOutputs(charges: MessageCharge[], commitment: Commitment)
 
 // ── confirm / auto-pay settings ──
 
-export interface SpendPrefs {
-  /** Per room: pay without asking when the token amount is ≤ this (raw). '' = always ask. */
-  autoUnderRaw: string;
-  /** Per room, per app session: stop auto-paying past this total (raw). '' = no auto-pay cap. */
-  sessionCapRaw: string;
+/**
+ * The coin a charge is paid in: sats, or one BSV-21 token. A "don't ask" limit only ever covers the coin it was set
+ * in, so a room that changes its price to sats or to another token asks again (b-Aware 15 Dec 2026).
+ */
+export type SpendUnit = { unit: 'sats' } | { unit: 'token'; tokenId: string };
+
+const unitKey = (u: SpendUnit) => (u.unit === 'sats' ? 'sats' : `token:${normalizeBsv21TokenId(u.tokenId)}`);
+
+/** Same coin? Token ids compare in either outpoint form ('.' or '_'), case-insensitive. */
+export const sameUnit = (a: SpendUnit | null, b: SpendUnit | null): boolean => !!a && !!b && unitKey(a) === unitKey(b);
+
+/** The one coin every charge is paid in, or null when there are none or they mix coins (sats + token, two tokens). */
+export function chargeUnit(c: SpendCharge): SpendUnit | null {
+  let u: SpendUnit | null = null;
+  for (const x of c.charges) {
+    const v: SpendUnit = x.unit === 'sats' ? { unit: 'sats' } : { unit: 'token', tokenId: x.tokenId };
+    if (u && !sameUnit(u, v)) return null;
+    u = v;
+  }
+  return u;
 }
+
+export interface SpendPrefs {
+  /** Per room: pay without asking when the cost is ≤ this (raw, in `unit`). '' = always ask. */
+  autoUnderRaw: string;
+  /** Per room, per app session: stop auto-paying past this total (raw, in `unit`). '' = no auto-pay cap. */
+  sessionCapRaw: string;
+  /** The coin both amounts were set in. null (also every pref saved before 15 Dec 2026) = always ask. */
+  unit: SpendUnit | null;
+}
+export const NO_AUTO_PAY: SpendPrefs = { autoUnderRaw: '', sessionCapRaw: '', unit: null };
 const PREF_KEY = (roomKey: string) => `bwx.roomSpend.${roomKey}`;
+
+function parseUnit(v: unknown): SpendUnit | null {
+  if (!v || typeof v !== 'object') return null;
+  const o = v as { unit?: unknown; tokenId?: unknown };
+  if (o.unit === 'sats') return { unit: 'sats' };
+  if (o.unit === 'token' && typeof o.tokenId === 'string' && o.tokenId.trim())
+    return { unit: 'token', tokenId: o.tokenId };
+  return null;
+}
 
 export function loadPrefs(roomKey: string, store: Pick<Storage, 'getItem'> | null = safeStorage()): SpendPrefs {
   try {
-    const v = JSON.parse(store?.getItem(PREF_KEY(roomKey)) || 'null') as Partial<SpendPrefs> | null;
-    return {
-      autoUnderRaw: isAmt(v?.autoUnderRaw) ? v!.autoUnderRaw! : '',
-      sessionCapRaw: isAmt(v?.sessionCapRaw) ? v!.sessionCapRaw! : '',
-    };
+    const v = JSON.parse(store?.getItem(PREF_KEY(roomKey)) || 'null') as Record<string, unknown> | null;
+    const unit = parseUnit(v?.unit);
+    // No coin recorded: the amounts mean nothing, so nothing is paid without asking.
+    if (!unit) return { ...NO_AUTO_PAY };
+    const under = v?.autoUnderRaw;
+    const cap = v?.sessionCapRaw;
+    return { autoUnderRaw: isAmt(under) ? under : '', sessionCapRaw: isAmt(cap) ? cap : '', unit };
   } catch {
-    return { autoUnderRaw: '', sessionCapRaw: '' };
+    return { ...NO_AUTO_PAY };
   }
 }
 
@@ -201,20 +237,33 @@ function safeStorage(): Storage | null {
   }
 }
 
-/** Spent this app session, per room key (memory only: a restart is a new session). */
+/** Spent this app session, per room key and coin (memory only: a restart is a new session). */
 const sessionSpent = new Map<string, bigint>();
-export const spentThisSession = (roomKey: string) => sessionSpent.get(roomKey) ?? BigInt(0);
-export const recordSpent = (roomKey: string, raw: bigint) => sessionSpent.set(roomKey, spentThisSession(roomKey) + raw);
+const spentKey = (roomKey: string, u: SpendUnit) => `${roomKey}\n${unitKey(u)}`;
+/** Spent in this room in one coin. A null coin (mixed or no charges) has no total: 0, and needsConfirm asks anyway. */
+export const spentThisSession = (roomKey: string, unit: SpendUnit | null): bigint =>
+  (unit && sessionSpent.get(spentKey(roomKey, unit))) || BigInt(0);
+/** Adds each charge to its own coin's total. */
+export function recordSpent(roomKey: string, c: SpendCharge): void {
+  for (const x of c.charges) {
+    const u: SpendUnit = x.unit === 'sats' ? { unit: 'sats' } : { unit: 'token', tokenId: x.tokenId };
+    sessionSpent.set(spentKey(roomKey, u), spentThisSession(roomKey, u) + BigInt(x.amount));
+  }
+}
 export const resetSessionSpend = () => sessionSpent.clear();
 
-/** Total cost in one unit, for the auto-pay comparison (sats and token never mixed). */
+/** Total raw amount across the charges. Only meaningful when chargeUnit(c) is not null. */
 export const totalRaw = (c: SpendCharge): bigint => c.charges.reduce((n, x) => n + BigInt(x.amount), BigInt(0));
 
-/** Ask before paying? Yes unless under the room's "don't ask" amount and within the session cap. */
+/**
+ * Ask before paying? Yes unless the charge is in exactly the coin the limit was set in, is under the room's
+ * "don't ask" amount, and stays within the session cap. `spent` is this session's total in that coin
+ * (spentThisSession(roomKey, chargeUnit(c))).
+ */
 export function needsConfirm(c: SpendCharge, prefs: SpendPrefs, spent: bigint): boolean {
   if (!prefs.autoUnderRaw) return true;
-  const units = new Set(c.charges.map((x) => x.unit));
-  if (units.size !== 1) return true;
+  const unit = chargeUnit(c);
+  if (!unit || !sameUnit(unit, prefs.unit)) return true;
   const cost = totalRaw(c);
   if (cost > BigInt(prefs.autoUnderRaw)) return true;
   if (prefs.sessionCapRaw && spent + cost > BigInt(prefs.sessionCapRaw)) return true;

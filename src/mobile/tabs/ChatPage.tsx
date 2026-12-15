@@ -251,6 +251,8 @@ import {
   type TokenRoomLookup,
 } from '../chat/tokenRooms';
 import {
+  NO_AUTO_PAY,
+  chargeUnit,
   costLine,
   loadPrefs,
   mustPay,
@@ -258,6 +260,7 @@ import {
   payForMessage,
   recordSpent,
   releasePayment,
+  sameUnit,
   savePrefs,
   spentThisSession,
   totalRaw,
@@ -788,7 +791,7 @@ const Conversation = ({
       !prior &&
       mustPay(charge) &&
       entryKey &&
-      needsConfirm(charge, loadPrefs(entryKey), spentThisSession(entryKey))
+      needsConfirm(charge, loadPrefs(entryKey), spentThisSession(entryKey, chargeUnit(charge)))
     ) {
       setConfirmSend({ text: body, existing, keepDraft });
       return;
@@ -830,7 +833,7 @@ const Conversation = ({
       }
       const saved = await client.send(room.ticker, body, spend && { beef: spend.beef, rule: spend.rule }, quoting);
       // Spent only now: bit-sign broadcast it and stored the message.
-      if (spend && pay && entryKey) recordSpent(entryKey, totalRaw(pay));
+      if (spend && pay && entryKey) recordSpent(entryKey, pay);
       return saved;
     };
     go()
@@ -1744,6 +1747,8 @@ const Conversation = ({
       )}
       {confirmSend && mustPay(charge) && entryKey && (
         <PayToPostSheet
+          // A price change to another coin while the sheet is open starts it over (no limit typed for the old coin).
+          key={JSON.stringify(chargeUnit(charge))}
           roomKey={entryKey}
           charge={charge}
           symbol={entry?.gate.symbol ?? ''}
@@ -1781,20 +1786,26 @@ const PayToPostSheet = ({
 }) => {
   const prefs = loadPrefs(roomKey);
   const unit = dec === 0 && charge.charges.every((x) => x.unit === 'sats') ? 'sats' : `$${symbol}`;
-  const [auto, setAuto] = useState(!!prefs.autoUnderRaw);
-  const [under, setUnder] = useState(formatRaw(prefs.autoUnderRaw || totalRaw(charge).toString(), dec));
-  const [cap, setCap] = useState(prefs.sessionCapRaw ? formatRaw(prefs.sessionCapRaw, dec) : '');
+  // The coin this message is paid in. A limit saved in another coin (or before coins were saved) is not shown or
+  // reused: the box starts unticked at this message's cost. Mixed coins can't have a limit at all.
+  const coin = chargeUnit(charge);
+  const kept = sameUnit(coin, prefs.unit);
+  const [auto, setAuto] = useState(kept && !!prefs.autoUnderRaw);
+  const [under, setUnder] = useState(
+    formatRaw(kept && prefs.autoUnderRaw ? prefs.autoUnderRaw : totalRaw(charge).toString(), dec),
+  );
+  const [cap, setCap] = useState(kept && prefs.sessionCapRaw ? formatRaw(prefs.sessionCapRaw, dec) : '');
   const [err, setErr] = useState('');
   const pay = () => {
-    if (auto) {
+    if (auto && coin) {
       const u = toRawAmount(under, dec);
       const c = cap.trim() ? toRawAmount(cap, dec) : '';
       if (!u || c === null) return setErr('Enter positive amounts');
-      savePrefs(roomKey, { autoUnderRaw: u, sessionCapRaw: c });
-    } else savePrefs(roomKey, { autoUnderRaw: '', sessionCapRaw: '' });
+      savePrefs(roomKey, { autoUnderRaw: u, sessionCapRaw: c, unit: coin });
+    } else savePrefs(roomKey, NO_AUTO_PAY);
     onPay();
   };
-  const spent = spentThisSession(roomKey);
+  const spent = spentThisSession(roomKey, coin);
   return (
     <Sheet title="Pay to post" onClose={onCancel}>
       <p className="text-sm text-white mb-2">{costLine(charge, symbol, dec)}.</p>
@@ -1802,11 +1813,13 @@ const PayToPostSheet = ({
         The payment and your message go in one transaction. Spent here this session: {formatRaw(spent.toString(), dec)}{' '}
         {unit}.
       </p>
-      <label className="flex items-center gap-2 text-xs mb-2" style={{ color: MUTED }}>
-        <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-        Don't ask again in this room for messages up to
-      </label>
-      {auto && (
+      {coin && (
+        <label className="flex items-center gap-2 text-xs mb-2" style={{ color: MUTED }}>
+          <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+          Don't ask again in this room for messages up to
+        </label>
+      )}
+      {auto && coin && (
         <div className="flex flex-col gap-2 mb-3">
           <input
             value={under}
