@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { PrivateKey } from '@bsv/sdk';
 import { WalletBackupService } from './WalletBackupService';
 import type { ChromeStorageService } from '../services/ChromeStorage.service';
 import type { Account } from '../services/types/chromeStorage.types';
@@ -66,12 +67,26 @@ describe('master restore over a live wallet', () => {
   });
 
   test('a passing restore runs the pre-write step before writing', async () => {
-    const archive = { other: await account('Other', NEW_KEY) };
+    // A real account (b-Aware 897: every restored account must open and match the identity it is filed under).
+    const id = PrivateKey.fromRandom();
+    const identityAddress = id.toPublicKey().toAddress();
+    const keys = {
+      walletWif: PrivateKey.fromRandom().toWif(),
+      ordWif: PrivateKey.fromRandom().toWif(),
+      identityWif: id.toWif(),
+    };
+    const archive = {
+      [identityAddress]: {
+        name: 'Other',
+        addresses: { identityAddress },
+        encryptedKeys: await encrypt(JSON.stringify(keys), NEW_KEY),
+      } as unknown as Account,
+    };
     const { service, writes } = fakeStorage({});
     const order: string[] = [];
     await WalletBackupService.restoreFromExtractedData(
       service,
-      { chromeStorage: legacyArchive(archive, 'other'), isLegacy: true },
+      { chromeStorage: legacyArchive(archive, identityAddress), isLegacy: true },
       NEW_KEY,
       () => {},
       async () => {
