@@ -13,6 +13,8 @@ import { lineDetailForTest } from './permissionBundle';
 import {
   basketDisplayName,
   guardReservedBaskets,
+  IDENTITY_RELINQUISH_REFUSAL,
+  isIdentityBasket,
   isReservedBasket,
   isSpecOpBasket,
   OWN_COIN_REFUSAL,
@@ -251,6 +253,57 @@ describe("b-Aware 25 Oct: a site can't name the wallet's own coins as inputs", (
     await expect(m.createAction({ inputs: [{ outpoint: `${T}.9` }] }, 'site.example')).rejects.toThrow(
       OWN_COIN_REFUSAL,
     );
+  });
+});
+
+describe('b-Aware 909: the ID record, posts and signatures (bap, bsocial, sigma)', () => {
+  const T = 'ef'.repeat(32);
+  const make = () => {
+    const done: string[] = [];
+    const m = {
+      listOutputs: async (a: { basket: string }) => (
+        done.push(`list:${a.basket}`),
+        { outputs: a.basket === 'bap' ? [{ outpoint: `${T}.0` }] : [] }
+      ),
+      relinquishOutput: async (a: { basket: string }) => (done.push(`relinquish:${a.basket}`), { relinquished: true }),
+      createAction: async () => (done.push('create'), { txid: 'x' }),
+    };
+    return { m: guardReservedBaskets(m, ADMIN), done };
+  };
+  test('"Don\'t ask again" never covers them: every site asks on a sheet', () => {
+    for (const name of ['bap', 'bsocial', 'sigma', ' BAP ']) {
+      expect(isIdentityBasket(name)).toBe(true);
+      expect(isAutoGrantable(basket(name))).toBe(false);
+      expect(trustCovers({ expiry: 0, baskets: [name] }, basket(name))).toBe(false);
+      expect(trustedBasketsFrom([basket(name)])).toEqual([]);
+    }
+    // Shared by design, so not reserved: a site's first post still lists and fills 'bap' after its sheet.
+    expect(isReservedBasket('bap')).toBe(false);
+    expect(isAutoGrantable(basket('tickets'))).toBe(true);
+  });
+  test('a site may not relinquish from them; the wallet itself may', async () => {
+    const { m, done } = make();
+    for (const name of ['bap', 'bsocial', 'sigma', 'Bap'])
+      await expect(m.relinquishOutput({ basket: name, output: `${T}.0` }, 'site.example')).rejects.toThrow(
+        IDENTITY_RELINQUISH_REFUSAL,
+      );
+    await m.relinquishOutput({ basket: 'bap', output: `${T}.0` }, ADMIN);
+    await m.relinquishOutput({ basket: 'tickets', output: `${T}.1` }, 'site.example');
+    // Listing is left to the sheet (a site's post reads its profile).
+    await m.listOutputs({ basket: 'bap' }, 'site.example');
+    expect(done.filter((d) => !d.startsWith('list:') || d === 'list:bap')).toEqual([
+      'relinquish:bap',
+      'relinquish:tickets',
+      'list:bap',
+    ]);
+  });
+  test('a site naming the ID record as an input is refused before createAction', async () => {
+    const { m, done } = make();
+    for (const op of [`${T}.0`, `${T}_0`])
+      await expect(m.createAction({ inputs: [{ outpoint: op }] }, 'site.example')).rejects.toThrow(OWN_COIN_REFUSAL);
+    expect(done).not.toContain('create');
+    await m.createAction({ inputs: [{ outpoint: `${T}.0` }] }, ADMIN);
+    expect(done).toContain('create');
   });
 });
 
