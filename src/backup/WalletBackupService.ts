@@ -6,6 +6,7 @@ import {
   type BackupProgressCallback,
 } from '@1sat/wallet-browser';
 import { encode } from '@msgpack/msgpack';
+import { PrivateKey } from '@bsv/sdk';
 import { sdk, type WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import { isRealAccount, type ChromeStorageService } from '../services/ChromeStorage.service';
 import type { Account } from '../services/types/chromeStorage.types';
@@ -399,6 +400,9 @@ export class WalletBackupService {
       const legacyStorage = this.stripUsbState(JSON.parse(chromeStorageJson) as LegacyChromeStorage);
       const passKey = await this.verifyPasswordKey(legacyStorage, passwordKey);
       await this.assertResidentAccountsSurvive(chromeStorageService.storage?.accounts, legacyStorage.accounts, passKey);
+      legacyStorage.accounts = await this.authenticateAccounts(legacyStorage.accounts, passKey);
+      if (!legacyStorage.accounts[legacyStorage.selectedAccount])
+        throw new Error('Invalid backup file: missing encrypted keys');
       await beforeWrite?.();
 
       onProgress({ stage: 'importing', message: 'Restoring account settings...' });
@@ -437,6 +441,9 @@ export class WalletBackupService {
       backupChromeStorage.accounts,
       passKey,
     );
+    backupChromeStorage.accounts = await this.authenticateAccounts(backupChromeStorage.accounts, passKey);
+    if (!backupChromeStorage.accounts[backupChromeStorage.selectedAccount])
+      throw new Error('Invalid backup file: missing encrypted keys');
     await beforeWrite?.();
 
     onProgress({ stage: 'importing', message: 'Restoring account settings...' });
@@ -588,6 +595,60 @@ export class WalletBackupService {
   /**
    * Verify the password against the backup's encrypted keys and return the derived passKey.
    */
+  /**
+   * Every account in the archive, opened with the password and rebuilt from its own keys (b-Aware 897). The password
+   * check opens only the selected account, and the rest of an account record (its addresses and public keys) is plain
+   * text anyone holding the file can edit. So an account whose keys don't open with this password, or that is filed
+   * under an identity its keys don't have, is refused before anything is written; the addresses and public keys come
+   * from the keys, never from the file. Keyless ghost entries are dropped (export skips them too).
+   */
+  static async authenticateAccounts(
+    accounts: Record<string, Account> | undefined,
+    passKey: string,
+  ): Promise<Record<string, Account>> {
+    const out: Record<string, Account> = {};
+    for (const [id, account] of Object.entries(accounts || {})) {
+      if (!isRealAccount(account)) continue;
+      const refused = new Error(
+        `This backup's account "${account.name || id}" doesn't open with this password or doesn't match its keys, ` +
+          'so nothing was restored. Use the original, unedited backup file.',
+      );
+      let keys: Record<string, unknown>;
+      try {
+        keys = JSON.parse(await decrypt(account.encryptedKeys, passKey)) as Record<string, unknown>;
+      } catch {
+        throw refused;
+      }
+      const pub = (field: string, wif: string): string | null => {
+        const v = keys[wif];
+        if (typeof v !== 'string' || !v) return null;
+        try {
+          const k = PrivateKey.fromWif(v).toPublicKey();
+          return field === 'address' ? k.toAddress() : k.toString();
+        } catch {
+          return null;
+        }
+      };
+      // From the WIFs where the keys hold them (the strongest source), else the keys' own recorded values.
+      const own = (field: 'address' | 'pubkey', wif: string, stored: string): string | null =>
+        pub(field, wif) ?? (typeof keys[stored] === 'string' && keys[stored] ? (keys[stored] as string) : null);
+      const identityAddress = own('address', 'identityWif', 'identityAddress');
+      const bsvAddress = own('address', 'walletWif', 'walletAddress');
+      const ordAddress = own('address', 'ordWif', 'ordAddress');
+      const identityPubKey = own('pubkey', 'identityWif', 'identityPubKey');
+      const bsvPubKey = own('pubkey', 'walletWif', 'walletPubKey');
+      const ordPubKey = own('pubkey', 'ordWif', 'ordPubKey');
+      if (!identityAddress || identityAddress !== id || !bsvAddress || !ordAddress) throw refused;
+      if (!identityPubKey || !bsvPubKey || !ordPubKey) throw refused;
+      out[id] = {
+        ...account,
+        addresses: { bsvAddress, ordAddress, identityAddress },
+        pubKeys: { bsvPubKey, ordPubKey, identityPubKey },
+      };
+    }
+    return out;
+  }
+
   /**
    * The page derives PBKDF2(password, backup salt) itself and sends only that,
    * so the password never crosses the runtime message fan-out. Verified by
