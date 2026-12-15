@@ -24,8 +24,13 @@ export type SiteReadDeps<T> = {
   blocked: (origin: string) => Promise<boolean>;
   /** Has this origin's grant (unexpired, not disconnected, stored under its own originator)? */
   granted: (origin: string) => Promise<boolean>;
-  /** Stores this origin's grant, expiring at `expiry` (unix seconds; absent: the usual grant length). */
-  grant: (origin: string, expiry?: number) => Promise<void>;
+  /**
+   * Stores this origin's grant, expiring at `expiry` (unix seconds; absent: the usual grant length), for `account`
+   * only: it must refuse (throw) when `account` is no longer the open one at the moment it writes, checked with no
+   * await between the check and the store it writes to (b-Aware 922: an account switch during the last await
+   * stored account A's Allow in account B).
+   */
+  grant: (origin: string, expiry: number | undefined, account: string) => Promise<void>;
   /** This origin said Not now earlier in the browser session. */
   denied: (origin: string) => Promise<boolean>;
   /** Remembers Not now for the session. */
@@ -103,7 +108,10 @@ export async function runSiteRead<T>(
       if (deps.account() !== account)
         return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
       if (await deps.locked()) return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
-      await deps.grant(origin, answer.expiry);
+      // ...and again after that await: the grant is written for the account the sheet was about, or not at all.
+      if (deps.account() !== account)
+        return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
+      await deps.grant(origin, answer.expiry, account);
     }
     const now = (deps.now ?? Date.now)();
     const cached = memory.fresh(key, now);
