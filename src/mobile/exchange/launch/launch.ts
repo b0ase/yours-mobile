@@ -148,8 +148,15 @@ export function approvalLines(
   const c = cleanOptions(o);
   const ticker = f.ticker.trim().replace(/^\$/, '');
   const supply = BigInt((f.supply || '0').replace(/[,_\s]/g, '') || '0').toLocaleString('en-US');
+  // The words written on chain for good, shown whatever filled them in: a link's ?name=&description=&website= prefill
+  // (launchPrefill) reaches the form unseen if the user scrolls past it (b-Aware 906).
+  const name = f.name.trim();
+  const description = f.description.trim();
   return [
     { label: 'Create token', value: `$${ticker}` },
+    ...(name ? [{ label: 'Name (on-chain, permanent)', value: name }] : []),
+    ...(description ? [{ label: 'Description (on-chain, permanent)', value: description }] : []),
+    ...(c.website ? [{ label: 'Website (on-chain, permanent)', value: c.website }] : []),
     { label: 'Supply to your wallet', value: supply },
     ...(vest && vest.keepBps > 0
       ? [{ label: 'Keep for yourself, locked', value: `${vest.keepBps / 100}% · ${scheduleSummary(vest)}` }]
