@@ -187,6 +187,7 @@ export function AgentRefundButton({
   label,
   disabled,
   onPaid,
+  onNotSent,
 }: {
   ticker: string;
   /** Re-checks the order with the server (refundCheck) and returns where the refund goes. */
@@ -195,6 +196,8 @@ export function AgentRefundButton({
   label: string;
   disabled?: boolean;
   onPaid: (txid: string) => Promise<void>;
+  /** The agent refused or failed before broadcasting: nothing went out. */
+  onNotSent?: () => void;
 }) {
   const { apiContext } = useServiceContext();
   const { addSnackbar } = useSnackbar();
@@ -205,15 +208,22 @@ export function AgentRefundButton({
     const wallet = apiContext?.wallet;
     if (!wallet) return addSnackbar('Unlock the wallet first', 'error');
     setBusy(true);
+    // resolved: resolve() passed (the caller's note is set). mayHaveGone: signed and handed to the network.
+    let resolved = false;
+    let mayHaveGone = false;
     try {
       const { address, data } = await resolve();
+      resolved = true;
       const r = await bizAgentPay(
         { ticker, address, sats, data, detail: label },
         { wallet, findCoins: defaultFindBizCoins, broadcast: broadcastRaw, usdPerBsv: await rate() },
       );
+      mayHaveGone = r.ok || !!r.maybeSent;
       if (!r.ok) throw new Error(r.reason);
       await onPaid(r.txid);
     } catch (e) {
+      // Nothing went out: drop the note. A broadcast error may still have reached the network, so then it stays.
+      if (resolved && !mayHaveGone) onNotSent?.();
       addSnackbar(e instanceof Error ? e.message : String(e), 'error');
     } finally {
       setBusy(false);

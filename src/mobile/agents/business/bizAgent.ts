@@ -269,7 +269,10 @@ export type BizPayDeps = {
 };
 
 export type BizPayment = { ticker: string; address: string; sats: number; data?: string[]; detail: string };
-export type BizPayResult = { ok: true; txid: string; usd: number } | { ok: false; reason: string };
+export type BizPayResult =
+  | { ok: true; txid: string; usd: number }
+  /** `maybeSent`: signed and handed to the broadcaster, which failed; it may still have reached the network. */
+  | { ok: false; reason: string; maybeSent?: string };
 
 const P2PKH_ADDR = /^1[1-9A-HJ-NP-Za-km-z]{25,34}$/;
 const inFlight = new Set<string>();
@@ -354,7 +357,7 @@ export async function bizAgentPay(p: BizPayment, d: BizPayDeps): Promise<BizPayR
       const why = e instanceof Error ? e.message : String(e);
       // Kept on the cap: a broadcast error can still mean the tx reached the network.
       replaceLog(t, id, { at: now(), action: 'failed', detail: `${p.detail}: ${why}`, usd, txid, id }, s);
-      return { ok: false, reason: why };
+      return { ok: false, reason: why, maybeSent: txid };
     }
     replaceLog(t, id, { at: now(), action: 'paid', detail: p.detail, usd, txid, id }, s);
     return { ok: true, txid, usd };

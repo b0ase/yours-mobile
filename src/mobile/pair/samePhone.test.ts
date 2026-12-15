@@ -129,6 +129,15 @@ const sealedFrom = async (ws: FakeWS, sealer: Sealer, from = 0) => {
   }
   return out;
 };
+/**
+ * What the site has received once a `t` frame is there, polled instead of a fixed settle (sealing is async crypto and
+ * a busy CI runner is slower than 25 ms). A fresh opener per read: a Sealer refuses a frame it has opened before.
+ */
+const sealedOnce = async (c: { ws: FakeWS; key: ConstructorParameters<typeof Sealer>[0] }, t: string) => {
+  const read = () => sealedFrom(c.ws, new Sealer(c.key, 'site'));
+  await until(async () => (await read()).some((m) => m?.t === t));
+  return read();
+};
 
 describe('same phone: the site tab sleeps', () => {
   test('the Connect card stays when the sleeping site tab drops off the channel', async () => {
@@ -142,7 +151,7 @@ describe('same phone: the site tab sleeps', () => {
   test('a desktop QR (no ret) still closes when the site leaves', async () => {
     const c = await card({}, false);
     c.ws.deliver({ t: 'relay', peer: 'left', role: 'site' });
-    await settle();
+    await until(() => c.gone() === 1);
     expect(c.gone()).toBe(1);
   });
 
@@ -150,7 +159,7 @@ describe('same phone: the site tab sleeps', () => {
     const c = await card();
     const before = c.ws.sent.filter((s) => s.includes('"hello"')).length;
     c.ws.deliver({ t: 'relay', peer: 'joined', role: 'site' });
-    await settle();
+    await until(() => c.ws.sent.filter((s) => s.includes('"hello"')).length > before);
     expect(c.ws.sent.filter((s) => s.includes('"hello"')).length).toBe(before + 1);
   });
 
@@ -196,9 +205,8 @@ describe('same phone: sign in with Connect, and go back', () => {
     expect(c.p.signIn).toBe(true);
     const back = c.p.takeReturn();
     const r = await c.p.confirm();
-    await settle();
     // Over the relay: "signed in, see the return", no signature anywhere.
-    const msgs = await sealedFrom(c.ws, c.siteSealer);
+    const msgs = await sealedOnce(c, 'ready');
     const ready = msgs.find((m) => m?.t === 'ready') as { login?: unknown; ls?: number };
     expect(ready?.ls).toBe(1);
     expect(ready?.login).toBeUndefined();
@@ -251,16 +259,14 @@ describe('same phone: sign in with Connect, and go back', () => {
     const c = await card(loginFields(-1000), true, true);
     expect(c.p.signIn).toBe(false);
     await c.p.confirm();
-    await settle();
-    const msgs = await sealedFrom(c.ws, c.siteSealer);
+    const msgs = await sealedOnce(c, 'ready');
     expect((msgs.find((m) => m?.t === 'ready') as { login?: unknown })?.login).toBeUndefined();
   });
 
   test('No tells the site (it stops waiting) instead of leaving it on the code', async () => {
     const c = await card();
     c.p.cancel();
-    await settle();
-    const msgs = await sealedFrom(c.ws, c.siteSealer);
+    const msgs = await sealedOnce(c, 'close');
     expect(msgs.some((m) => m?.t === 'close')).toBe(true);
   });
 
@@ -276,8 +282,7 @@ describe('same phone: sign in with Connect, and go back', () => {
     expect(c.p.signIn).toBe(true);
     await new Promise((r) => setTimeout(r, 400));
     await c.p.confirm();
-    await settle();
-    const msgs = await sealedFrom(c.ws, c.siteSealer);
+    const msgs = await sealedOnce(c, 'ready');
     expect((msgs.find((m) => m?.t === 'ready') as { login?: unknown })?.login).toBeUndefined();
   });
 
@@ -300,8 +305,7 @@ describe('same phone: sign in with Connect, and go back', () => {
     expect(c.p.proven).toBe(false);
     expect(c.p.signIn).toBe(true);
     const r = await c.p.confirm();
-    await settle();
-    const msgs = await sealedFrom(c.ws, c.siteSealer);
+    const msgs = await sealedOnce(c, 'ready');
     expect(msgs.some((m) => JSON.stringify(m).includes('"sig"'))).toBe(false);
     expect(r?.frame).toBeTruthy();
   });
@@ -310,7 +314,7 @@ describe('same phone: sign in with Connect, and go back', () => {
     const lf = loginFields();
     const c = await card(lf);
     await c.p.confirm();
-    await settle();
+    await sealedOnce(c, 'ready');
     const { loginMessage, takeBsmFollowUp } = await import('./pairLogin');
     const { MESSAGE_SIGNING_PROTOCOL } = await import('@1sat/types');
     const hash = BSM.magicHash(Utils.toArray(loginMessage(HOST, lf.ln, lf.lx), 'utf8'));

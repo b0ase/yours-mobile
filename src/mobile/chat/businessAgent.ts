@@ -179,6 +179,7 @@ export const refundCheck = (
   if (!d?.order || !d.refund) return { ok: false, why: 'This order cannot be refunded here' };
   if (norm(d.order.business_handle) !== norm(me)) return { ok: false, why: 'Only the business refunds' };
   if (d.order.status !== 'paid') return { ok: false, why: `This order is ${d.order.status}` };
+  if (d.order.refund_txid) return { ok: false, why: 'This order was already refunded' };
   if (!P2PKH.test(d.refund.address) || d.refund.address !== d.order.refund_to)
     return { ok: false, why: 'Unknown refund address' };
   if (d.refund.data[0] !== hexOf(refundReference(d.order.id))) return { ok: false, why: 'Refund reference is wrong' };
