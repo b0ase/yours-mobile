@@ -14,7 +14,7 @@
  * Pure (no chrome APIs, timers injected) so it can be unit tested.
  */
 
-import { BLOCK_SITE_BASKET, basketDisplayName, isReservedBasket } from './reservedBaskets';
+import { BLOCK_SITE_BASKET, basketDisplayName, isIdentityBasket, isReservedBasket } from './reservedBaskets';
 import { isSealRequestId, type SealSheet } from './sealPass';
 import {
   isAnyoneCounterparty,
@@ -638,6 +638,17 @@ export const keyOperation = (r: Pick<BundleRequest, 'usageType' | 'calls'>): Key
   }
 };
 
+/**
+ * What a STANDING grant from this line lets the site do (b-Aware 904). The store keeps no usageType: a grant answers
+ * every use of its protocol. So a line raised by an encrypt also lets the site decrypt (the toolbox even merges a
+ * waiting decrypt into the encrypt's sheet), and one raised by a verifySignature also lets it sign. Standing lines
+ * say the whole of it; a one-use line answers its one call and keeps keyOperation's exact words.
+ */
+export const grantOperation = (r: Pick<BundleRequest, 'usageType' | 'calls'>): KeyOperation => {
+  const op = keyOperation(r);
+  return op === 'encrypt' || op === 'decrypt' ? 'encryptDecrypt' : op;
+};
+
 /** The request's counterparty is 'anyone', in any spelling (the word or the written-out 'anyone' key). */
 const forAnyone = (r: BundleRequest) => isAnyoneCounterparty(r.counterparty);
 
@@ -787,7 +798,8 @@ export const postPackCompanions = (
 
 /** "Decrypt with your "docs" keys": the operation in plain words, for lines that name it. */
 const OPERATION_WORDS: Record<Exclude<KeyOperation, 'sign' | 'generic' | 'other'>, string> = {
-  verify: 'Check signatures with',
+  // Only standing lines use it, and their grant signs too (grantOperation, b-Aware 904).
+  verify: 'Make and check signatures with',
   encrypt: 'Encrypt with',
   decrypt: 'Decrypt with',
   encryptDecrypt: 'Encrypt and decrypt with',
@@ -817,7 +829,7 @@ const sharedLineText = (r: BundleRequest): string => {
       ? `Make one code as you for ${site} ("${name}"). The service it is for could accept it as you`
       : `Sign once as you for ${site} ("${name}"). Other sites could accept this too`;
   }
-  const op = keyOperation(r);
+  const op = grantOperation(r);
   if (op === 'sign' || op === 'other')
     return forAnyone(r)
       ? `Sign as you for ${site} ("${name}"), a signature anyone can check`
@@ -851,7 +863,7 @@ const lineText = (r: BundleRequest): string => {
       const label = actionLabelOf(r);
       if (label) return labelLineText(label);
       if (isSharedKeyRequest(r)) return sharedLineText(r);
-      const op = keyOperation(r);
+      const op = grantOperation(r);
       const name = protoName(r);
       const named = op !== 'sign' && op !== 'generic' && op !== 'other' ? OPERATION_WORDS[op] : '';
       // A level-1 key (keys every app shares): plain words, the site named. Its signatures to anyone but 'self' ask
@@ -863,7 +875,7 @@ const lineText = (r: BundleRequest): string => {
       if (forAnyone(r)) {
         // "Prove it's you" is only for a real signature (Juann E-2: a decrypt with 'anyone' said it too).
         if (op === 'sign' || op === 'other') return "Prove it's you (a signature anyone can check)";
-        if (op === 'encrypt') return `Encrypt with your "${name}" keys, readable by anyone`;
+        if (keyOperation(r) === 'encrypt') return `Encrypt and decrypt with your "${name}" keys, readable by anyone`;
         if (named) return `${named} your "${name}" keys`;
       }
       if (isPostSignature(r)) return 'Sign your posts and likes as you';
@@ -1236,7 +1248,9 @@ export const isAutoGrantable = (r: BundleRequest): boolean => {
   if (r.type === 'protocol' && r.counterparty === 'anyone') return false;
   // The wallet's own baskets (coins, ordinals, tokens, locks, names) are never granted without a sheet, and
   // never to an outside site at all (services/reservedBaskets.ts).
-  if (r.type === 'basket') return !!r.basket && !isReservedBasket(r.basket);
+  // The person's ID record, posts and signatures ('bap', 'bsocial', 'sigma') are shared by every site: each site asks
+  // for them on its own sheet (reservedBaskets.ts isIdentityBasket, b-Aware 909).
+  if (r.type === 'basket') return !!r.basket && !isReservedBasket(r.basket) && !isIdentityBasket(r.basket);
   // Protocol permissions are never auto-granted (audit C1): "Don't ask again" must not silently hand a site
   // signing keys, at any level. Key derivation ignores the app, so a new protocol may be one the wallet uses.
   return false;

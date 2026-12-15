@@ -25,6 +25,7 @@ import {
   guardSharedKeySigning,
   isAnyoneCounterparty,
   isLevel0KeyUse,
+  isOneUseKeyUse,
   isOneUseHmac,
   isOneUseRequestID,
   isSharedKeyGrant,
@@ -467,6 +468,96 @@ describe('b-Aware 870: level-0 decrypts and code checks ask every time', () => {
     expect(isLevel0KeyUse({ protocolID: [0, 'p 1sat'], keyID: 'k' })).toBe(false);
     expect(isLevel0KeyUse({ protocolID: [1, 'todo list'], keyID: 'k' })).toBe(false);
     expect(isLevel0KeyUse({ protocolID: [2, 'todo list'], keyID: 'k' })).toBe(false);
+  });
+});
+
+describe('b-Aware 967: level-1 decrypts and code checks for a counterparty ask every time', () => {
+  const setup = (answer: (n: number) => boolean = () => true) => {
+    const store = new InMemoryPermissionStore();
+    const keys = new ProtoWallet(PrivateKey.fromRandom());
+    const underlying = {
+      decrypt: (a: never, o?: string) => keys.decrypt(a, o),
+      verifyHmac: (a: never, o?: string) => keys.verifyHmac(a, o),
+      createHmac: (a: never, o?: string) => keys.createHmac(a, o),
+      listOutputs: async () => ({ outputs: [], totalOutputs: 0 }),
+    };
+    const mgr = new LocalWalletPermissionsManager(underlying as never, ADMIN, {}, { store });
+    const sheets: (Req & { oneUseCall?: string })[] = [];
+    mgr.bindCallback('onProtocolPermissionRequested', (async (r: Req) => {
+      sheets.push(r);
+      if (!answer(sheets.length)) return void (await mgr.denyPermission(r.requestID));
+      await mgr.grantPermission(
+        isOneUseRequestID(r.requestID) ? oneUseGrant(r.requestID) : { requestID: r.requestID, expiry: 0 },
+      );
+    }) as never);
+    const wallet = guardReservedProtocols(
+      guardCrossSiteSigning(guardSharedKeySigning(mgr, { adminOriginator: ADMIN }), ADMIN),
+      ADMIN,
+    ) as unknown as {
+      decrypt: (a: unknown, o?: string) => Promise<{ plaintext: number[] }>;
+      verifyHmac: (a: unknown, o?: string) => Promise<{ valid: boolean }>;
+    };
+    return { wallet, sheets, keys };
+  };
+  const MAIL = [1, 'acme mail'];
+  const secret = enc('meet at the station');
+  const bob = PrivateKey.fromRandom().toPublicKey().toString();
+  const carol = PrivateKey.fromRandom().toPublicKey().toString();
+
+  test("one Allow for 'self' no longer opens Bob's and Carol's messages", async () => {
+    const { wallet, sheets, keys } = setup();
+    const own = await keys.encrypt({ protocolID: MAIL as never, keyID: '1', plaintext: secret });
+    // 'self' (missing or named): the standing level-1 grant, one sheet then remembered.
+    await wallet.decrypt({ protocolID: MAIL, keyID: '1', ciphertext: own.ciphertext }, SITE);
+    await wallet.decrypt({ protocolID: MAIL, keyID: '1', counterparty: 'self', ciphertext: own.ciphertext }, SITE);
+    expect(sheets.length).toBe(1);
+    expect(isOneUseRequestID(sheets[0].requestID)).toBe(false);
+    // Any other counterparty: a sheet of its own every time, naming the call, nothing stored.
+    for (const counterparty of [bob, carol, bob]) {
+      const { ciphertext } = await keys.encrypt({
+        protocolID: MAIL as never,
+        keyID: '1',
+        counterparty,
+        plaintext: secret,
+      });
+      const { plaintext } = await wallet.decrypt({ protocolID: MAIL, keyID: '1', counterparty, ciphertext }, SITE);
+      expect(plaintext).toEqual(secret);
+    }
+    expect(sheets.length).toBe(4);
+    for (const r of sheets.slice(1)) {
+      expect(isOneUseRequestID(r.requestID)).toBe(true);
+      expect(r.oneUseCall).toBe('decrypt');
+    }
+  });
+
+  test('Not now refuses the decrypt and the code check', async () => {
+    const { wallet, sheets, keys } = setup(() => false);
+    const { ciphertext } = await keys.encrypt({
+      protocolID: MAIL as never,
+      keyID: '1',
+      counterparty: bob,
+      plaintext: secret,
+    });
+    await expect(
+      wallet.decrypt({ protocolID: MAIL, keyID: '1', counterparty: bob, ciphertext }, SITE),
+    ).rejects.toThrow();
+    const { hmac } = await keys.createHmac({ protocolID: MAIL as never, keyID: '1', counterparty: bob, data: secret });
+    await expect(
+      wallet.verifyHmac({ protocolID: MAIL, keyID: '1', counterparty: bob, data: secret, hmac }, SITE),
+    ).rejects.toThrow();
+    expect(sheets.map((r) => r.oneUseCall)).toEqual(['decrypt', 'verifyHmac']);
+  });
+
+  test('which calls ask', () => {
+    for (const m of ['decrypt', 'verifyHmac'] as const) {
+      for (const counterparty of [bob, 'anyone', G, G.toUpperCase()])
+        expect(isOneUseKeyUse(m, { protocolID: [1, 'acme mail'], keyID: 'k', counterparty })).toBe(true);
+      for (const counterparty of [undefined, null, 'self'])
+        expect(isOneUseKeyUse(m, { protocolID: [1, 'acme mail'], keyID: 'k', counterparty })).toBe(false);
+      expect(isOneUseKeyUse(m, { protocolID: [0, 'acme mail'], keyID: 'k' })).toBe(true);
+      expect(isOneUseKeyUse(m, { protocolID: [2, 'acme mail'], keyID: 'k', counterparty: bob })).toBe(false);
+      expect(isOneUseKeyUse(m, { protocolID: [1, 'p 1sat'], keyID: 'k', counterparty: bob })).toBe(false);
+    }
   });
 });
 

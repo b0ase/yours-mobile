@@ -29,8 +29,9 @@
  *
  * A site's level-0 decrypt and verifyHmac ask the same way, every time (isLevel0KeyUse, b-Aware 870, bayusetiono27,
  * 9 Dec 2026): the manager passed them with no sheet, so any site could read what a level-0 app had encrypted for the
- * user (a decrypt), or test guesses against a level-0 code (a verifyHmac). Level 1 and 2 keep the manager's own
- * grants. A level-0 encrypt, verifySignature and getPublicKey stay as they were: none of them reveals a secret.
+ * user (a decrypt), or test guesses against a level-0 code (a verifyHmac). At level 1 the same holds for any
+ * counterparty but 'self' (isOneUseKeyUse, b-Aware 967): a level-1 grant has no counterparty, so it would answer them
+ * all. Level 2 and a level-1 'self' keep the manager's own grants. A level-0 encrypt, verifySignature and getPublicKey stay as they were: none of them reveals a secret.
  *
  * How: the request goes straight to the manager's prompt queue (enqueueAndFireEvent) under a key of its own
  * ("once:..."), so no stored or grouped (manifest) grant can answer it and two signatures never share one answer.
@@ -232,6 +233,24 @@ export const isLevel0KeyUse = (args: unknown): boolean => {
   return !!p && p[0] === 0 && !p[1].trim().toLowerCase().startsWith('p ');
 };
 
+/**
+ * A site's decrypt or verifyHmac that must ask every time (b-Aware 967, Lukmana, 15 Dec 2026): level 0 as above, and
+ * level 1 with any counterparty but 'self'. A level-1 grant is stored with no counterparty (the manager's own
+ * convention), so one approval for 'self' answered every later decrypt for Bob, Carol or anyone else with no sheet:
+ * a site the user trusted once could read whatever any counterparty had encrypted to the user under that protocol.
+ * createSignature and createHmac already ask the same way at level 1 (isBearerSignature, isOneUseHmac). A missing
+ * counterparty is the SDK's 'self' for both calls, so it keeps the standing grant. Level 2 grants are stored per
+ * counterparty and stay as they are. Module names ("p …") stay refused (reservedProtocols.ts).
+ */
+export const isOneUseKeyUse = (method: 'decrypt' | 'verifyHmac', args: unknown): boolean => {
+  if (isLevel0KeyUse(args)) return true;
+  if (!args || typeof args !== 'object') return false;
+  const p = asProtocol((args as SignArgs).protocolID);
+  if (!p || p[0] !== 1 || p[1].trim().toLowerCase().startsWith('p ')) return false;
+  const cp = canonicalCounterparty(method, (args as SignArgs).counterparty);
+  return cp !== undefined && cp !== null && cp !== 'self';
+};
+
 export const BEARER_SIGN_DENIED = 'Permission denied.';
 export const LINKAGE_INVALID =
   'This key link request is not complete: it needs a verifier, a counterparty and the key.';
@@ -401,8 +420,8 @@ export function guardSharedKeySigning<T extends object>(
   };
   askOnce('createSignature', (args, site) => isBearerSignature(args, site), 'signing');
   askOnce('createHmac', (args) => isOneUseHmac(args), 'hmac');
-  askOnce('decrypt', (args) => isLevel0KeyUse(args), 'encrypting');
-  askOnce('verifyHmac', (args) => isLevel0KeyUse(args), 'hmac');
+  askOnce('decrypt', (args) => isOneUseKeyUse('decrypt', args), 'encrypting');
+  askOnce('verifyHmac', (args) => isOneUseKeyUse('verifyHmac', args), 'hmac');
 
   // 4. Key linkage reveals (keyLinkage.ts, BRC-69): a site's reveal asks every time, whatever is stored, because what
   //    it shows can't be taken back. The toolbox would ask once and store a grant covering every later reveal for that
