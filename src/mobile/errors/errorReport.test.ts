@@ -125,3 +125,47 @@ describe('reportWithNote (owner, 5 Dec 2026)', () => {
     expect(redactSecrets(reportWithNote('Err', `my words are ${seed}`))).not.toContain(seed);
   });
 });
+
+describe("labelled secrets in a person's own words (b-Aware, 15 Dec 2026)", () => {
+  const hidden: Record<string, string> = {
+    'my password is hunter2': 'hunter2',
+    'My password is correct horse battery staple. The app froze.': 'horse battery',
+    'pin is 4821': '4821',
+    'my pin 4821 stopped working': '4821',
+    '{"password":"s3cret-Value","ok":true}': 's3cret',
+    'password: correct horse battery, then it crashed': 'horse',
+    'passphrase = alpha beta gamma': 'gamma',
+    'the passcode was 135790': '135790',
+    "my password's tr0ub4dor": 'tr0ub4dor',
+    'Seed phrase is abc def ghi': 'ghi',
+  };
+  for (const [text, secret] of Object.entries(hidden)) {
+    test(`hides the value in ${JSON.stringify(text)}`, () => {
+      const out = redactSecrets(text);
+      expect(out).not.toContain(secret);
+      expect(redactSecrets(out)).toBe(out);
+    });
+  }
+  test('the sentence after the secret is kept', () => {
+    expect(redactSecrets('My password is correct horse battery staple. The app froze.')).toBe(
+      'My password: [hidden]. The app froze.',
+    );
+    expect(redactSecrets('{"password":"x y","ok":true}')).toBe('{"password": [hidden],"ok":true}');
+  });
+  test('error wording about a secret stays readable', () => {
+    for (const text of [
+      'Password is incorrect',
+      'Password is required for unlock',
+      'The PIN was not set',
+      'Secret is too short',
+      'password reset failed',
+      'passport is valid',
+      'Unlock failed: password is wrong (WERR_INVALID_PARAMETER)',
+    ])
+      expect(redactSecrets(text)).toBe(text);
+  });
+  test("a person's note goes through it (Report to b)", () => {
+    const out = redactSecrets(reportWithNote('Err', 'my password is hunter2 and it still fails'));
+    expect(out).not.toContain('hunter2');
+  });
+});
