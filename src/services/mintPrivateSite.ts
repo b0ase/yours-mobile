@@ -176,6 +176,44 @@ export type SiteReply = { success: true; data: MintPrivateResult } | { success: 
 /** One mint at a time per wallet, so two chunks of a sequence never both pass the budget check. */
 let queue: Promise<unknown> = Promise.resolve();
 
+/** Most mints one site may have waiting, the running one included (each would show its own sheet in turn). */
+export const MAX_WAITING_MINTS_PER_SITE = 20;
+const waitingBySite = new Map<string, number>();
+
+/**
+ * Revoke All / Forget site (b-Aware, 15 Dec 2026): the approvals without the site's. `same` compares an approval's
+ * originator with the site; `identityKeys` limits it to those accounts (undefined = every account, the device-wide
+ * unpair). The same object when nothing goes.
+ */
+export const withoutSiteSequences = (
+  s: SequenceState,
+  same: (originator: string) => boolean,
+  identityKeys?: readonly string[],
+): SequenceState => {
+  const keep = Object.entries(s).filter(
+    ([, a]) => !(same(a.originator) && (!identityKeys || identityKeys.includes(a.identityKey))),
+  );
+  return keep.length === Object.keys(s).length ? s : Object.fromEntries(keep);
+};
+
+/**
+ * Drops the site's sequence approvals from storage now, and once more after the mint running at this moment (if any)
+ * has finished, so a chunk that read the approvals before this cannot write them back.
+ */
+export async function forgetSiteSequences(
+  kv: Kv,
+  same: (originator: string) => boolean,
+  identityKeys?: readonly string[],
+): Promise<void> {
+  const drop = async () => {
+    const all = ((await kv.get(MINT_SEQUENCES_KEY)) as SequenceState | undefined) ?? {};
+    const next = withoutSiteSequences(all, same, identityKeys);
+    if (next !== all) await kv.set(MINT_SEQUENCES_KEY, next);
+  };
+  queue = queue.then(drop).catch(() => undefined);
+  await drop();
+}
+
 export function runSiteMintPrivate(deps: {
   ctx: OneSatContext;
   originator: string;
@@ -188,7 +226,22 @@ export function runSiteMintPrivate(deps: {
   now?: () => number;
   mint?: typeof handleMintPrivate;
 }): Promise<SiteReply> {
-  const run = queue.then(() => runOne(deps));
+  const site = deps.originator;
+  const waiting = waitingBySite.get(site) ?? 0;
+  if (waiting >= MAX_WAITING_MINTS_PER_SITE)
+    return Promise.resolve({
+      success: false,
+      error: `${site} already has ${waiting} mints waiting. Answer or close them in ${APP_NAME}, then try again.`,
+      code: 'ERROR',
+    });
+  waitingBySite.set(site, waiting + 1);
+  const run = queue
+    .then(() => runOne(deps))
+    .finally(() => {
+      const n = (waitingBySite.get(site) ?? 1) - 1;
+      if (n > 0) waitingBySite.set(site, n);
+      else waitingBySite.delete(site);
+    });
   queue = run.catch(() => undefined);
   return run;
 }

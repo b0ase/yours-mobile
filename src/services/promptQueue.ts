@@ -27,3 +27,31 @@ export const shouldPushPrompt = (
  * the site's waitForAuthentication never resolves. Messages for the panel port, in order.
  */
 export const panelUnlockMessages = () => [{ action: 'HIDE_PROMPT_PANEL' }, { action: 'SHOW_UNLOCK_PANEL' }] as const;
+
+/**
+ * Most sheets one site may have waiting at once (b-Aware, 15 Dec 2026). The permission manager's sheets were already
+ * capped (permissionBundle.ts MAX_QUEUED_PER_SITE), but the wallet's own sheets (manifest, counterparty, envelope and
+ * streaming, mintPrivate, Twetch, proveHoldings, swaps, theme offers) each had their own map with no limit, so a site
+ * could queue sheets without end. Beyond this many, a new one is refused with a plain error and no sheet opens.
+ */
+export const MAX_PENDING_SHEETS_PER_SITE = 20;
+
+type PendingSheet = { request: { originator?: string } };
+
+/** How many sheets in `maps` belong to the site, its originator compared with `same`. */
+export const pendingSheetsFor = (
+  maps: Iterable<Map<string, PendingSheet>>,
+  originator: string,
+  same: (entry: string, site: string) => boolean,
+): number => {
+  let n = 0;
+  for (const map of maps)
+    for (const { request } of map.values()) if (request.originator && same(request.originator, originator)) n++;
+  return n;
+};
+
+/** The refusal's reason when the site already has `count` sheets waiting, else null. */
+export const sheetQueueFullReason = (count: number, host: string, walletName: string): string | null =>
+  count >= MAX_PENDING_SHEETS_PER_SITE
+    ? `${host} already has ${count} requests waiting for an answer. Answer or close them in ${walletName}, then try again.`
+    : null;
