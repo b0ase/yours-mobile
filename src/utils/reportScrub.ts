@@ -18,9 +18,32 @@
  */
 import { hidePhrases } from '../mobile/errors/phraseGuard';
 
-// Not over a phrase already hidden ("seed: [recovery words hidden]" stays whole).
-const SECRET_LABEL =
-  /\b(password|passphrase|pass|pin|seed|mnemonic|recovery words?|private key|priv(?:ate)?key|wif|secret)\s*[:=]\s*(?!\[recovery words hidden\])\S+/gi;
+/**
+ * Labelled secrets, in a person's own words as well as machine text (b-Aware, 15 Dec 2026: the label rule took only
+ * "label: one-token", so "my password is …", the rest of a passphrase, `{"password":"…"}` and "pin 4821" got through).
+ *
+ * A label, then ":" / "=" / "is" / "was" / "'s", then the value: a quoted string, or everything to the end of the
+ * sentence or line (a passphrase has spaces; hiding a few words too many is the safe way to be wrong). After "is" /
+ * "was" a word that describes the secret's STATE ("password is incorrect", "pin was not set") is not a value, so error
+ * wording stays readable. Not over a value already hidden ("seed: [recovery words hidden]" stays whole).
+ */
+const SECRET_WORDS =
+  'password|passphrase|pass\\s?code|pass|pwd|pin(?:\\s?(?:code|number))?|seed(?:\\s?phrase)?|mnemonic|recovery words?|' +
+  'private key|priv(?:ate)?key|wif|secret';
+// "not", "no", "too" always start a description ("pin was not set", "secret is too short"). Any other state word counts
+// only when it ends the clause ("password is incorrect.", "is required for unlock"), so "my password is correct horse
+// battery staple" is still hidden.
+const SECRET_STATE =
+  '(?:(?:not|no|too)\\b|(?:wrong|incorrect|invalid|required|missing|empty|correct|right|set|needed|weak|blank|different|' +
+  'same|ok|okay|fine|accepted|rejected|expired|locked|forgotten|changed|reset|unknown|null|undefined|hidden|shown|' +
+  'saved|stored|encrypted|case-sensitive)(?=\\s*(?:$|[\\n.!?,;:()\\]\'"])|\\s+(?:for|to|and|or|but|because|when|in|on|after|by|with|now|again)\\b))';
+const SECRET_LABEL = new RegExp(
+  `\\b(${SECRET_WORDS})(?![a-z])(["']?)\\s*(?:[:=]|\\b(?:is|was)\\b(?!\\s+${SECRET_STATE})|'s\\b(?!\\s+${SECRET_STATE}))\\s*` +
+    `(?!\\[(?:recovery words hidden|hidden)\\])(?:"[^"\\n]*"|'[^'\\n]*'|[^\\s,;][^\\n,;]*?(?=[.!?](?:\\s|$)|[\\n,;]|$))`,
+  'gi',
+);
+/** A PIN or passcode written straight after its name, no "is": "pin 4821", "passcode number 135790". */
+const SECRET_DIGITS = /\b(pin(?:\s?code)?|passcode|password)\s+(?:number\s+)?\d{4,}\b/gi;
 // Base58 / hex lookarounds, not \b: "_" is a word character, so \b missed a key written as key_<wif>_ (audit 25 Oct 2026).
 const WIF = /(?<![1-9A-HJ-NP-Za-km-z])[5KL][1-9A-HJ-NP-Za-km-z]{50,51}(?![1-9A-HJ-NP-Za-km-z])/g;
 const XPRV = /(?<![1-9A-HJ-NP-Za-km-z])[xt]prv[1-9A-HJ-NP-Za-km-z]{100,112}(?![1-9A-HJ-NP-Za-km-z])/g;
@@ -56,7 +79,8 @@ const redactPiece = (text: string): { out: string; removed: number } => {
   const hidden = hidePhrases(text);
   // A mask is shorter than the 12+ words it hides, so this is the sum of what each one removed.
   removed += text.length - hidden.length;
-  let out = sub(hidden, SECRET_LABEL, (_m, label) => `${label}: [hidden]`);
+  let out = sub(hidden, SECRET_LABEL, (_m, label, quote) => `${label}${quote}: [hidden]`);
+  out = sub(out, SECRET_DIGITS, (_m, label) => `${label}: [hidden]`);
   out = sub(out, XPRV, () => '[private key hidden]');
   out = sub(out, WIF, () => '[private key hidden]');
   out = sub(out, HEX64, () => '[key hidden]');
