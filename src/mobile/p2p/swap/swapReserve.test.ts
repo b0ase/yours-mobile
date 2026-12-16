@@ -50,7 +50,7 @@ describe('offer reservations (reject / counter / expiry void the held token outp
     ).toBe(false);
   });
 
-  test('an expired offer that cannot be spent back goes back in the token basket and is forgotten', async () => {
+  test('an expired offer that cannot be spent back stays held for the next sweep (review of #702)', async () => {
     const store = memStore([res('old', 100), res('live', 10_000)]);
     const calls: unknown[] = [];
     await releaseExpired(
@@ -58,28 +58,8 @@ describe('offer reservations (reject / counter / expiry void the held token outp
       store,
       5_000,
     );
-    expect([...store.m.keys()]).toEqual(['live']);
-    const a = calls[0] as {
-      outputs: { outputIndex: number; protocol: string; insertionRemittance: { basket: string } }[];
-    };
-    expect(a.outputs[0]).toMatchObject({ outputIndex: 1, protocol: 'basket insertion' });
-    expect(a.outputs[0].insertionRemittance.basket).toBeTruthy();
-  });
-
-  test('expiry: already spent (the buyer completed) just ends the reservation; other failures keep it', async () => {
-    const spent = memStore([res('r1', 100)]);
-    await releaseExpired(
-      ctxWith(async () => Promise.reject(new Error('output already spent'))),
-      spent,
-      5_000,
-    );
-    expect(spent.m.size).toBe(0);
-    const offline = memStore([res('r1', 100)]);
-    await releaseExpired(
-      ctxWith(async () => Promise.reject(new Error('offline'))),
-      offline,
-      5_000,
-    );
-    expect(offline.m.size).toBe(1);
+    // Not put back in the basket: that would leave the signed half good.
+    expect(calls).toEqual([]);
+    expect([...store.m.keys()].sort()).toEqual(['live', 'old']);
   });
 });
