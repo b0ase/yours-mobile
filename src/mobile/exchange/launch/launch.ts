@@ -148,8 +148,8 @@ export function approvalLines(
   const c = cleanOptions(o);
   const ticker = f.ticker.trim().replace(/^\$/, '');
   const supply = BigInt((f.supply || '0').replace(/[,_\s]/g, '') || '0').toLocaleString('en-US');
-  // The words written on chain for good, shown whatever filled them in: a link's ?name=&description=&website= prefill
-  // (launchPrefill) reaches the form unseen if the user scrolls past it (b-Aware 906).
+  // The words written on chain for good, shown whatever filled them in: a link's ?name=&description=&website=&category=
+  // prefill (launchPrefill) reaches the form unseen if the user scrolls past it (b-Aware 906). X and Telegram too.
   const name = f.name.trim();
   const description = f.description.trim();
   return [
@@ -157,14 +157,15 @@ export function approvalLines(
     ...(name ? [{ label: 'Name (on-chain, permanent)', value: name }] : []),
     ...(description ? [{ label: 'Description (on-chain, permanent)', value: description }] : []),
     ...(c.website ? [{ label: 'Website (on-chain, permanent)', value: c.website }] : []),
+    ...(c.x ? [{ label: 'X (on-chain, permanent)', value: c.x }] : []),
+    ...(c.telegram ? [{ label: 'Telegram (on-chain, permanent)', value: c.telegram }] : []),
+    ...(c.category ? [{ label: 'Category (on-chain, permanent)', value: c.category }] : []),
     { label: 'Supply to your wallet', value: supply },
     ...(vest && vest.keepBps > 0
       ? [{ label: 'Keep for yourself, locked', value: `${vest.keepBps / 100}% · ${scheduleSummary(vest)}` }]
       : []),
     ...(hasIcon ? [{ label: 'Inscribe icon', value: 'On-chain image' }] : []),
-    ...(hasMapExtras(o)
-      ? [{ label: 'Coin card on-chain', value: 'Links, category and the no-promises disclaimer' }]
-      : []),
+    ...(hasMapExtras(o) ? [{ label: 'Coin card on-chain', value: 'The no-promises disclaimer' }] : []),
     ...(curve
       ? [
           {
