@@ -115,14 +115,14 @@ describe("a backup's storage server is kept only when it is ours (owner, 16 Dec 
   const restoreNoting = async (accounts: Record<string, Account>, selected: string) => {
     const { service, writes } = fakeStorage();
     const notes: string[] = [];
-    await WalletBackupService.restoreFromExtractedData(
+    const result = await WalletBackupService.restoreFromExtractedData(
       service,
       { chromeStorage: archive(accounts, selected), isLegacy: true },
       KEY,
       (e) => void notes.push(e.message),
     );
     const written = (writes.find(([k]) => k === 'update')![1] as { accounts: Record<string, Account> }).accounts;
-    return { written, done: notes[notes.length - 1] };
+    return { written, done: notes[notes.length - 1], result };
   };
 
   test("a stranger's server is replaced with the default, and the restore names it", async () => {
@@ -164,5 +164,50 @@ describe("a backup's storage server is kept only when it is ours (owner, 16 Dec 
     expect(out.accounts.x.storageConfig?.activeRemote).toBe(DEFAULT);
     expect(out.accounts.y.storageConfig?.activeRemote).toBe(DEFAULT);
     expect(out.replaced.sort()).toEqual(['storage.bwalletx.com.evil.example', 'wallet.1sat.app']);
+  });
+
+  test('our own host over plain http is not ours (review of #704)', () => {
+    const out = WalletBackupService.ourStorageOnly({
+      x: {
+        storageConfig: { activeRemote: 'http://storage.bwalletx.com', remotes: ['http://storage.bwalletx.com'] },
+      } as unknown as Account,
+    });
+    expect(out.accounts.x.storageConfig).toEqual({ activeRemote: DEFAULT, remotes: [DEFAULT] });
+    expect(out.replaced).toEqual(['storage.bwalletx.com']);
+  });
+
+  test('only activeRemote and remotes survive, even when every server is ours (review of #704)', () => {
+    const out = WalletBackupService.ourStorageOnly({
+      x: {
+        storageConfig: { activeRemote: OURS, remotes: [OURS], serverKeys: { [OURS]: '02aa' }, extra: 1 },
+      } as unknown as Account,
+    });
+    expect(out.accounts.x.storageConfig).toEqual({ activeRemote: OURS, remotes: [OURS] });
+    expect(out.replaced).toEqual([]);
+  });
+
+  test('entries that are not addresses are dropped and named plainly (review of #704)', () => {
+    const out = WalletBackupService.ourStorageOnly({
+      x: { storageConfig: { activeRemote: OURS, remotes: [OURS, { url: 'x' }, 7] } } as unknown as Account,
+      y: { storageConfig: { activeRemote: OURS, remotes: 'https://evil.example' } } as unknown as Account,
+    });
+    expect(out.accounts.x.storageConfig).toEqual({ activeRemote: OURS, remotes: [DEFAULT, OURS] });
+    expect(out.accounts.y.storageConfig).toEqual({ activeRemote: OURS, remotes: [DEFAULT] });
+    expect(out.replaced).toEqual(['an unreadable entry']);
+    expect(WalletBackupService.storageNote(out.replaced)).not.toContain('[object');
+  });
+
+  test('the restore answers with the note, so the screen can show it (review of #704)', async () => {
+    const main = await realAccount('Main');
+    const edited = withStorage(main.account, { activeRemote: 'https://evil.example/storage' });
+    const { result } = await restoreNoting({ [main.id]: edited }, main.id);
+    expect(result.storageNote).toContain('evil.example');
+
+    const clean = await realAccount('Clean');
+    const { result: plain } = await restoreNoting(
+      { [clean.id]: withStorage(clean.account, { activeRemote: OURS }) },
+      clean.id,
+    );
+    expect(plain.storageNote).toBeUndefined();
   });
 });

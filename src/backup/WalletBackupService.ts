@@ -64,6 +64,8 @@ export interface BackupManifestLegacy {
 }
 
 export type AnyBackupManifestOrLegacy = AnyBackupManifest | BackupManifestLegacy;
+/** What a restore answers: the manifest, plus the line naming a replaced storage server when there was one. */
+export type RestoredManifest = AnyBackupManifestOrLegacy & { storageNote?: string };
 
 function isV2Manifest(m: AnyBackupManifest): m is BackupManifestV2 {
   return m.version === 2;
@@ -391,7 +393,7 @@ export class WalletBackupService {
     onProgress: BackupProgressCallback,
     /** Runs after every check passes and before the first write (e.g. clearing old USB state). */
     beforeWrite?: () => Promise<void>,
-  ): Promise<AnyBackupManifestOrLegacy> {
+  ): Promise<RestoredManifest> {
     // Parse chromeStorage (shared by all formats)
     const chromeStorageJson = new TextDecoder().decode(data.chromeStorage);
 
@@ -424,10 +426,19 @@ export class WalletBackupService {
       console.log('[WalletBackupService] Legacy backup restored (keys only).');
       onProgress({
         stage: 'complete',
-        message: `Keys restored! Wallet data will sync on first unlock.${this.storageNote(legacyStore.replaced)}`,
+        message: ['Keys restored! Wallet data will sync on first unlock.', this.storageNote(legacyStore.replaced)]
+          .join(' ')
+          .trim(),
       });
 
-      return { version: 0, createdAt: new Date().toISOString(), chain: 'main', keysOnly: true };
+      const legacyNote = this.storageNote(legacyStore.replaced);
+      return {
+        version: 0,
+        createdAt: new Date().toISOString(),
+        chain: 'main',
+        keysOnly: true,
+        ...(legacyNote ? { storageNote: legacyNote } : {}),
+      };
     }
 
     // ── v1/v2 restore ──────────────────────────────────────────
@@ -514,10 +525,11 @@ export class WalletBackupService {
     console.log('[WalletBackupService] All pending restore data stored successfully');
     onProgress({
       stage: 'complete',
-      message: `Restore complete! Initializing wallet...${this.storageNote(backupStore.replaced)}`,
+      message: ['Restore complete! Initializing wallet...', this.storageNote(backupStore.replaced)].join(' ').trim(),
     });
 
-    return manifest;
+    const note = this.storageNote(backupStore.replaced);
+    return note ? { ...manifest, storageNote: note } : manifest;
   }
 
   /**
@@ -611,44 +623,53 @@ export class WalletBackupService {
    */
   static ourStorageOnly(accounts: Record<string, Account>): { accounts: Record<string, Account>; replaced: string[] } {
     const defaultOrigin = new URL(DEFAULT_STORAGE_REMOTE_URL).origin;
+    // https only: our own host over http would send the wallet's data in the clear (review of #704, 1).
     const ours = (u: unknown): u is string => {
       if (typeof u !== 'string' || !u) return false;
-      if (isOurServer(u)) return true;
       try {
-        return new URL(u).origin === defaultOrigin;
+        const url = new URL(u);
+        return url.protocol === 'https:' && (isOurServer(u) || url.origin === defaultOrigin);
       } catch {
         return false;
       }
     };
-    const hostOf = (u: unknown): string => {
+    const nameOf = (u: unknown): string => {
+      if (typeof u !== 'string') return 'an unreadable entry';
       try {
-        return new URL(String(u)).host || String(u).slice(0, 100);
+        return new URL(u).host || u.slice(0, 100);
       } catch {
-        return String(u).slice(0, 100);
+        return u.slice(0, 100);
       }
     };
     const replaced = new Set<string>();
     const out: Record<string, Account> = {};
     for (const [id, account] of Object.entries(accounts)) {
       const cfg = account.storageConfig as { activeRemote?: unknown; remotes?: unknown } | undefined;
-      if (!cfg) {
-        out[id] = account;
+      if (!cfg || typeof cfg !== 'object') {
+        const { storageConfig: _drop, ...rest } = account;
+        out[id] = (cfg === undefined ? account : rest) as Account;
         continue;
       }
+      const listed = cfg.remotes === undefined || Array.isArray(cfg.remotes);
       const remotes = Array.isArray(cfg.remotes) ? (cfg.remotes as unknown[]) : [];
       const foreign = [cfg.activeRemote, ...remotes].filter((u) => u !== undefined && u !== '' && !ours(u));
-      if (!foreign.length && (cfg.remotes === undefined || Array.isArray(cfg.remotes))) {
-        out[id] = account;
-        continue;
-      }
-      for (const u of foreign) replaced.add(hostOf(u));
-      const kept = remotes.filter(ours);
+      for (const u of foreign) replaced.add(nameOf(u));
+      if (!listed) replaced.add('an unreadable entry');
+      const kept = [...new Set(remotes.filter(ours))];
+      // Rebuilt from the two fields every time, so nothing else in the file survives: the deprecated serverKeys would
+      // otherwise be trusted at startup as our server's key (review of #704, 2).
       out[id] = {
         ...account,
-        storageConfig: {
-          activeRemote: ours(cfg.activeRemote) ? cfg.activeRemote : DEFAULT_STORAGE_REMOTE_URL,
-          remotes: [...new Set([DEFAULT_STORAGE_REMOTE_URL, ...kept])],
-        },
+        storageConfig:
+          foreign.length || !listed
+            ? {
+                activeRemote: ours(cfg.activeRemote) ? cfg.activeRemote : DEFAULT_STORAGE_REMOTE_URL,
+                remotes: [...new Set([DEFAULT_STORAGE_REMOTE_URL, ...kept])],
+              }
+            : {
+                ...(ours(cfg.activeRemote) ? { activeRemote: cfg.activeRemote } : {}),
+                ...(Array.isArray(cfg.remotes) ? { remotes: kept } : {}),
+              },
       };
     }
     return { accounts: out, replaced: [...replaced] };
@@ -658,7 +679,7 @@ export class WalletBackupService {
   static storageNote(replaced: string[]): string {
     if (!replaced.length) return '';
     const names = replaced.join(', ');
-    return ` This backup used the storage server ${names}, which isn't one of ours, so it was restored with the default storage.`;
+    return `This backup used the storage server ${names}, which isn't one of ours, so it was restored with the default storage.`;
   }
 
   /**
