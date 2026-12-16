@@ -32,7 +32,7 @@ export interface CertificateCallInfo {
 }
 
 export const CERTIFICATE_CALL_INVALID =
-  'This certificate request is not one bWalletX can show you: it needs a certificate type, a certifier and, to delete one, a serial number.';
+  "The wallet can't show you this certificate request: it needs a certificate type, a certifier and, to delete one, a serial number.";
 
 const MAX = 200;
 /** At most this many field names, each at most FIELD_NAME_MAX long: a longer list is refused, never cut short. */

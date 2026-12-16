@@ -4007,6 +4007,12 @@ if (!(
         sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
         return true;
       }
+      // Store editions have no swaps (STORE-AUDIT A7.10). The literal flag folds, so the swap code (offer, accept,
+      // withdraw) is left out of the store bundle; since #702 the release path reaches the withdraw code.
+      if (!PRIVATE_OFFERS_ENABLED) {
+        sendResponse({ type: message.action, success: false, error: 'Unsupported request' });
+        return true;
+      }
       void runSiteSwap(String(message.action), sender.origin, message.params, swapDeps).then((r) =>
         sendResponse({ type: message.action, ...r }),
       );
