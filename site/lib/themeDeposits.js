@@ -11,6 +11,7 @@ const { OP, Script, Utils, P2PKH } = require('@bsv/sdk');
 const { parseIncoming, verifySigned } = require('./paymail');
 const { checkPayment, payAddress, priceSats, publicUrl } = require('./themeOrders');
 const { makeStoreClaim } = require('./storeClaim');
+const { surplusOf } = require('./storeSurplus');
 
 const MEMO_TAG = 'bwx-theme-deposit';
 const QUOTE_MS = 15 * 60 * 1000;
@@ -179,6 +180,7 @@ function makeThemeDepositHandlers({
   broadcast,
   network = async () => 'unclear',
   fetchTx,
+  surplus,
   recheckBudgetMs,
   env = process.env,
   now = () => Date.now(),
@@ -219,6 +221,7 @@ function makeThemeDepositHandlers({
     paid: markPaid,
     paidBody: (row) => ({ deposit: publicRow(row) }),
     pendingBody: (row) => ({ deposit: publicRow(row) }),
+    surplus,
     now,
     log,
   });
@@ -300,6 +303,7 @@ function makeThemeDepositHandlers({
       {
         deposits: (rows || []).map(publicRow),
         pending: (still || []).map((r) => ({ ...publicRow(r), pending: true })),
+        surplus: await surplusOf(surplus, identityKey, 'deposit'),
       },
     ];
   };

@@ -27,7 +27,14 @@
 //      it, so the buyer could be charged twice. `conflict(row, txid)` (the seller's rule: already owned, or another
 //      payment for it on its way) is asked before the txid is recorded, so a claim intent is refused and the wallet
 //      never broadcasts, and asked again right after the write: when two claims for the same item land together,
-//      neither is told to go on while the other holds a txid (at worst both are refused and nothing is paid).
+//      neither is told to go on while the other holds a txid (at worst both are refused and nothing is paid);
+//  10. a refused payment is recorded, not just logged (owner, 16 Dec 2026): agents and the wallet broadcast before or
+//      while they claim, so when a claim (not an intent: a refused intent is never broadcast) is refused with 409
+//      because the quote is already paid, another payment for it is on its way, the txid is held elsewhere, or rule 9,
+//      the payment goes into public.store_surplus (storeSurplus.js) with an ops event, and the refusal carries
+//      `surplus: { txid, sats, status }`. Only a payment proven to pay this quote is recorded (parsed, txid matches,
+//      exact sats to our address with this quote's memo, scripts verify; or already checked for this quote): an
+//      unverified txid is only logged. If it is honoured later (the other payment never landed), it is marked 'kept'.
 'use strict';
 
 /** A pending payment is let go only this long after its quote ran out, and only when nobody has it (recheck). */
@@ -64,6 +71,7 @@ async function scriptsVerify(tx) {
  *  - paidBody(row) → body for a retry of a claim that already went through;
  *  - pendingBody(row, txid) → the extra fields of a 202 (pack, order…);
  *  - conflict(row, txid) → null | [status, body]: why this buyer may not pay for this row's item now (rule 9); optional;
+ *  - surplus: storeSurplus.js store (record, keep, notify) for refused payments (rule 10); optional (log only);
  *  - now(), log.
  */
 function makeStoreClaim(deps) {
@@ -86,13 +94,70 @@ function makeStoreClaim(deps) {
   };
   const conflict = async (row, txid) =>
     typeof deps.conflict === 'function' ? ((await deps.conflict(row, txid)) ?? null) : null;
-  /** A claim refused by rule 9. Without intent the payer may have broadcast already: say so for a refund by hand. */
-  const refuse = (verdict, { quoteId, txid, intent }) => {
-    if (!intent)
+  const surplus = deps.surplus || null;
+  /**
+   * Is `txid` real money to us for this row's quote? `tx` was already parsed, matched and verified by the claim; else
+   * the wallet's copy (rawtx), else the ledger (an earlier claim for this very row checked it before reserving it), else
+   * the network's copy (only once the network has it). Never throws: anything unclear is "not proven".
+   */
+  const proven = async (row, txid, { rawtx, tx }) => {
+    if (tx) return true;
+    const pays = async (t) => !!t && t.id('hex') === txid && !check(t, row) && (await verify(t));
+    try {
+      if (rawtx && (await pays(parse(rawtx).tx))) return true;
+    } catch {
+      /* not a tx we can read: try the others */
+    }
+    try {
+      if (typeof ledger.holder === 'function') {
+        const h = await ledger.holder(txid);
+        if (h && h.kind === kind && String(h.ref_id) === String(row.id)) return true;
+      }
+      if (typeof deps.fetchTx !== 'function' || (await network(txid)) !== 'seen') return false;
+      return await pays(await deps.fetchTx(txid));
+    } catch {
+      return false;
+    }
+  };
+  /**
+   * A claim refused after the payer may have broadcast (rule 10): record the payment when it is proven to pay this
+   * quote, and say so in the answer. An intent is never broadcast by the wallet after a refusal: nothing to record.
+   * If the record can't be written the refusal stands as it is (never turned into a success), logged loudly.
+   */
+  const refuse = async (verdict, { row, txid, rawtx, tx, intent }) => {
+    if (intent) return verdict;
+    const reason = String(verdict[1]?.error || 'refused');
+    const what = `store ${kind}: payment ${txid} for quote ${row.quote_id} refused (${reason})`;
+    if (verdict[0] !== 409 || !surplus || !(await proven(row, txid, { rawtx, tx }))) {
+      log(`${what}; refund by hand if it was sent`);
+      return verdict;
+    }
+    const sats = Number(row.quote_sats);
+    try {
+      const { row: s, created } = await surplus.record({
+        txid,
+        kind,
+        ref_id: String(row.id),
+        quote_id: row.quote_id,
+        identity_key: row.identity_key,
+        sats,
+        reason,
+      });
+      if (created && typeof surplus.notify === 'function')
+        await Promise.resolve(
+          surplus.notify('store_surplus', { txid, kind, ref_id: row.id, quote_id: row.quote_id, sats, reason }),
+        ).catch(() => undefined);
+      log(`${what}; recorded as surplus to refund`);
+      return [
+        verdict[0],
+        { ...verdict[1], surplus: { txid, sats: Number(s?.sats ?? sats), status: s?.status || 'open' } },
+      ];
+    } catch (e) {
       log(
-        `store ${kind}: payment ${txid} for quote ${quoteId} refused (${verdict[1]?.error}); refund by hand if it was sent`,
+        `STORE SURPLUS NOT RECORDED: ${what}; ${sats} sats arrived for nothing: refund by hand (${String(e && e.message ? e.message : e)})`,
       );
-    return verdict;
+      return verdict;
+    }
   };
 
   /**
@@ -146,17 +211,18 @@ function makeStoreClaim(deps) {
     if (!TXID_RE.test(txid)) return [400, { error: 'txid' }];
     const row = await getByQuote(quoteId);
     if (!row || row.identity_key !== identityKey) return [404, { error: 'quote_not_found' }];
+    const extra = { row, txid, rawtx, intent };
     if (row.status !== 'quoted') {
       if (row.txid === txid) return [200, paidBody(row)]; // a retry of a claim that went through
-      log(`store ${kind}: a second payment ${txid} for quote ${quoteId}, already paid by ${row.txid}: refund by hand`);
-      return [409, { error: 'quote_used' }];
+      // A second payment for a quote already paid by row.txid (rule 10).
+      return refuse([409, { error: 'quote_used' }], extra);
     }
     let resuming = !!row.txid && row.txid === txid;
     if (row.txid && !resuming) {
       // Another payment for this quote is out. Only one the network never got gives way.
       const r = await recheck(row);
-      if (r === 'paid') return [409, { error: 'quote_used' }];
-      if (r !== 'dead') return [409, { error: 'payment_pending' }];
+      if (r === 'paid') return refuse([409, { error: 'quote_used' }], extra);
+      if (r !== 'dead') return refuse([409, { error: 'payment_pending' }], extra);
       row.txid = null;
     }
     let tx = null;
@@ -183,26 +249,30 @@ function makeStoreClaim(deps) {
     }
     if (!resuming) {
       const other = await getByTxid(txid);
-      if (other && other.id !== row.id) return [409, { error: 'tx_used' }];
+      if (other && other.id !== row.id) return refuse([409, { error: 'tx_used' }], { ...extra, tx });
       // Rule 9: already owned, or another payment for the item on its way: nothing is recorded or sent.
       const before = await conflict(row, txid);
-      if (before) return refuse(before, { quoteId, txid, intent });
+      if (before) return refuse(before, { ...extra, tx });
       // One txid, one paid record across orders, purchases and deposits (site/lib/paidTxids.js).
-      if ((await ledger.reserve(txid, kind, row.id)) !== 'ok') return [409, { error: 'tx_used' }];
+      if ((await ledger.reserve(txid, kind, row.id)) !== 'ok')
+        return refuse([409, { error: 'tx_used' }], { ...extra, tx });
       if (now() > Date.parse(row.quote_expires_at))
         log(`store ${kind}: payment ${txid} for quote ${quoteId} came after the quote ran out; honoured`);
       // Recorded before any network call, and only if no other txid got there first.
       if (!(await setTxid(row, txid))) {
         const again = await getByQuote(quoteId);
-        if (!again || again.txid !== txid) return [409, { error: 'payment_pending' }];
+        if (!again || again.txid !== txid) return refuse([409, { error: 'payment_pending' }], { ...extra, tx });
       }
       // Rule 9 again, now that this txid is visible: a claim for the same item that wrote at the same moment sees this
       // one, and this one sees it. Whoever sees another gives way and clears its txid, before anything is sent.
       const after = await conflict({ ...row, txid }, txid);
       if (after) {
         await update(row.id, { txid: null });
-        return refuse(after, { quoteId, txid, intent });
+        return refuse(after, { ...extra, tx });
       }
+      // Refused once and recorded as surplus, honoured now (the payment it gave way to never landed): not a refund.
+      if (surplus && typeof surplus.keep === 'function')
+        await Promise.resolve(surplus.keep(txid, `claimed later for quote ${quoteId}`)).catch(() => undefined);
       resuming = true;
     }
     const pendingRow = { ...row, txid };

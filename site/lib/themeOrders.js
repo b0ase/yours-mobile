@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { OP, P2PKH, Script, Utils } = require('@bsv/sdk');
 const { parseIncoming, verifySigned } = require('./paymail');
 const { makeStoreClaim, protocolError } = require('./storeClaim');
+const { surplusOf } = require('./storeSurplus');
 
 const PRICE_USD = 99;
 const TERM_DAYS = 365;
@@ -288,6 +289,7 @@ function makeThemeOrderHandlers({
   broadcast,
   network = async () => 'unclear',
   fetchTx,
+  surplus,
   recheckBudgetMs,
   requireProtocol = false,
   env = process.env,
@@ -349,6 +351,7 @@ function makeThemeOrderHandlers({
     paid: markPaid,
     paidBody: (row) => ({ order: publicRow(row) }),
     pendingBody: (row) => ({ order: publicRow(row) }),
+    surplus,
     now,
     log,
   });
@@ -473,7 +476,11 @@ function makeThemeOrderHandlers({
     if (typeof store.pendingMine === 'function')
       await claimer.recheckAll(((await store.pendingMine(identityKey).catch(() => [])) ?? []).slice(0, 10));
     const rows = await store.listMine(identityKey);
-    return [200, { orders: rows.map(publicRow), configured: !!address() }];
+    // Extra payments the Store refused and recorded for a refund (storeSurplus.js), so the buyer can see them.
+    return [
+      200,
+      { orders: rows.map(publicRow), configured: !!address(), surplus: await surplusOf(surplus, identityKey, 'order') },
+    ];
   };
 
   return { upload, quote, claim, mine };

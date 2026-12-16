@@ -9,6 +9,7 @@ const { parseIncoming, verifySigned } = require('./paymail');
 const { checkPayment, payAddress, priceSats, QUOTE_MS, CLAIM_GRACE_MS } = require('./themeOrders');
 const { signReceipt } = require('./storeReceipt');
 const { makeStoreClaim, protocolError } = require('./storeClaim');
+const { surplusOf } = require('./storeSurplus');
 
 const FEE_ROOM_SATS = 500;
 
@@ -136,6 +137,7 @@ function makeThemeBuyHandlers({
   broadcast,
   network = async () => 'unclear',
   fetchTx,
+  surplus,
   recheckBudgetMs,
   requireProtocol = false,
   env = process.env,
@@ -170,6 +172,7 @@ function makeThemeBuyHandlers({
     // b-Aware shdx (29 Oct 2026): a quote taken before the pack was bought must not be payable once it is owned or
     // another payment for it is on its way (storeClaim.js rule 9). Same answers as a second quote gets below.
     conflict: (row, txid) => packConflict(row.identity_key, row.pack_id, { except: row.id, txid }),
+    surplus,
     now,
     log,
   });
@@ -284,7 +287,15 @@ function makeThemeBuyHandlers({
     // Pending purchases (claimed, not yet seen by the network): newest first, the ones the network has now become paid.
     await claimer.recheckAll((await pendingOf(identityKey)).slice(0, 10));
     const rows = await store.owned(identityKey);
-    return [200, { packs: [...new Set(rows.map((r) => r.pack_id))], configured: !!payAddress(env) }];
+    // Extra payments the Store refused and recorded for a refund (storeSurplus.js), so the buyer can see them.
+    return [
+      200,
+      {
+        packs: [...new Set(rows.map((r) => r.pack_id))],
+        configured: !!payAddress(env),
+        surplus: await surplusOf(surplus, identityKey, 'buy'),
+      },
+    ];
   };
 
   return { quote, claim, owned };
