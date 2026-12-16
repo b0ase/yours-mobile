@@ -592,6 +592,37 @@ describe("the owner's $1 test, replayed: one coin, a Store purchase, a restart",
     expect(chain.posted.filter((t) => t === res.txid).length).toBe(1); // claimed again, never re-paid
     expect(deps.outbox.all()).toEqual([]);
   });
+
+  test('the claim after the broadcast is refused and the Store recorded it to refund: one plain line, kept', async () => {
+    const chain: Chain = { post: 'success', seen: new Set(), mined: new Set(), posted: [] };
+    const { w } = await oneCoin(chain);
+    // As site/lib/storeClaim.js answers a refused payment it recorded in store_surplus (owner, 16 Dec 2026).
+    const server = storeServer(
+      (op, b) => [409, { error: 'already_owned', surplus: { txid: b.fields.txid, sats: PRICE, status: 'open' } }],
+      { chain },
+    );
+    const { deps } = depsFor(chain);
+    const e = (await api.payBuyQuote({ wallet: w.wallet } as never, server.f, buyQuote() as never, { deps }).then(
+      () => null,
+      (x: unknown) => x,
+    )) as InstanceType<Api['ThemeOrderError']> & { sent?: boolean };
+    expect(e).toBeInstanceOf(api.ThemeOrderError);
+    expect(e.message).toBe(api.STORE_SURPLUS_TEXT);
+    expect(e.message).toBe('This extra payment is recorded. It will be refunded.');
+    expect([e.code, e.sent, e.surplus?.status]).toEqual(['already_owned', true, 'open']);
+    expect(chain.posted.length).toBe(1);
+    // Without a surplus record the old words stay: sent, not matched, contact support.
+    const chain2: Chain = { post: 'success', seen: new Set(), mined: new Set(), posted: [] };
+    const { w: w2 } = await oneCoin(chain2);
+    const plain = storeServer(() => [409, { error: 'already_owned' }], { chain: chain2 });
+    const e2 = (await api
+      .payBuyQuote({ wallet: w2.wallet } as never, plain.f, buyQuote() as never, { deps: depsFor(chain2).deps })
+      .then(
+        () => null,
+        (x: unknown) => x,
+      )) as Error;
+    expect(e2.message).toMatch(/couldn't match it to your order \(already_owned\)/);
+  });
 });
 
 describe('every noSend payment is in storage at signing (room spend, pots, posts, paid listening, NPG melt)', () => {
