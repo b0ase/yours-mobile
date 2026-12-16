@@ -9,8 +9,10 @@ import { encode } from '@msgpack/msgpack';
 import { PrivateKey } from '@bsv/sdk';
 import { sdk, type WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import { isRealAccount, type ChromeStorageService } from '../services/ChromeStorage.service';
+import { isOurServer } from '../services/ourServer';
 import type { Account } from '../services/types/chromeStorage.types';
 import type { Theme } from '../theme.types';
+import { DEFAULT_STORAGE_REMOTE_URL } from '../utils/constants';
 import { decrypt, encrypt } from '../utils/crypto';
 
 type Chain = 'main' | 'test';
@@ -62,6 +64,8 @@ export interface BackupManifestLegacy {
 }
 
 export type AnyBackupManifestOrLegacy = AnyBackupManifest | BackupManifestLegacy;
+/** What a restore answers: the manifest, plus the line naming a replaced storage server when there was one. */
+export type RestoredManifest = AnyBackupManifestOrLegacy & { storageNote?: string };
 
 function isV2Manifest(m: AnyBackupManifest): m is BackupManifestV2 {
   return m.version === 2;
@@ -389,7 +393,7 @@ export class WalletBackupService {
     onProgress: BackupProgressCallback,
     /** Runs after every check passes and before the first write (e.g. clearing old USB state). */
     beforeWrite?: () => Promise<void>,
-  ): Promise<AnyBackupManifestOrLegacy> {
+  ): Promise<RestoredManifest> {
     // Parse chromeStorage (shared by all formats)
     const chromeStorageJson = new TextDecoder().decode(data.chromeStorage);
 
@@ -400,7 +404,8 @@ export class WalletBackupService {
       const legacyStorage = this.stripUsbState(JSON.parse(chromeStorageJson) as LegacyChromeStorage);
       const passKey = await this.verifyPasswordKey(legacyStorage, passwordKey);
       await this.assertResidentAccountsSurvive(chromeStorageService.storage?.accounts, legacyStorage.accounts, passKey);
-      legacyStorage.accounts = await this.authenticateAccounts(legacyStorage.accounts, passKey);
+      const legacyStore = this.ourStorageOnly(await this.authenticateAccounts(legacyStorage.accounts, passKey));
+      legacyStorage.accounts = legacyStore.accounts;
       if (!legacyStorage.accounts[legacyStorage.selectedAccount])
         throw new Error('Invalid backup file: missing encrypted keys');
       await beforeWrite?.();
@@ -419,9 +424,21 @@ export class WalletBackupService {
       await chromeStorageService.setPassKey(passKey);
 
       console.log('[WalletBackupService] Legacy backup restored (keys only).');
-      onProgress({ stage: 'complete', message: 'Keys restored! Wallet data will sync on first unlock.' });
+      onProgress({
+        stage: 'complete',
+        message: ['Keys restored! Wallet data will sync on first unlock.', this.storageNote(legacyStore.replaced)]
+          .join(' ')
+          .trim(),
+      });
 
-      return { version: 0, createdAt: new Date().toISOString(), chain: 'main', keysOnly: true };
+      const legacyNote = this.storageNote(legacyStore.replaced);
+      return {
+        version: 0,
+        createdAt: new Date().toISOString(),
+        chain: 'main',
+        keysOnly: true,
+        ...(legacyNote ? { storageNote: legacyNote } : {}),
+      };
     }
 
     // ── v1/v2 restore ──────────────────────────────────────────
@@ -441,7 +458,8 @@ export class WalletBackupService {
       backupChromeStorage.accounts,
       passKey,
     );
-    backupChromeStorage.accounts = await this.authenticateAccounts(backupChromeStorage.accounts, passKey);
+    const backupStore = this.ourStorageOnly(await this.authenticateAccounts(backupChromeStorage.accounts, passKey));
+    backupChromeStorage.accounts = backupStore.accounts;
     if (!backupChromeStorage.accounts[backupChromeStorage.selectedAccount])
       throw new Error('Invalid backup file: missing encrypted keys');
     await beforeWrite?.();
@@ -505,9 +523,13 @@ export class WalletBackupService {
     }
 
     console.log('[WalletBackupService] All pending restore data stored successfully');
-    onProgress({ stage: 'complete', message: 'Restore complete! Initializing wallet...' });
+    onProgress({
+      stage: 'complete',
+      message: ['Restore complete! Initializing wallet...', this.storageNote(backupStore.replaced)].join(' ').trim(),
+    });
 
-    return manifest;
+    const note = this.storageNote(backupStore.replaced);
+    return note ? { ...manifest, storageNote: note } : manifest;
   }
 
   /**
@@ -590,6 +612,74 @@ export class WalletBackupService {
     }
     cleaned.accounts = accounts;
     return cleaned;
+  }
+
+  /**
+   * A backup's storage servers are kept only when they are ours: our storage server (isOurServer) or the default
+   * store (DEFAULT_STORAGE_REMOTE_URL). An account record's storageConfig is plain text in the file, so an edited
+   * backup could otherwise point the restored wallet at a stranger's server, which would then hold its wallet data.
+   * Any other server is replaced with the default and named, so the restore can say which one (owner, 16 Dec 2026:
+   * "ours only, else default").
+   */
+  static ourStorageOnly(accounts: Record<string, Account>): { accounts: Record<string, Account>; replaced: string[] } {
+    const defaultOrigin = new URL(DEFAULT_STORAGE_REMOTE_URL).origin;
+    // https only: our own host over http would send the wallet's data in the clear (review of #704, 1).
+    const ours = (u: unknown): u is string => {
+      if (typeof u !== 'string' || !u) return false;
+      try {
+        const url = new URL(u);
+        return url.protocol === 'https:' && (isOurServer(u) || url.origin === defaultOrigin);
+      } catch {
+        return false;
+      }
+    };
+    const nameOf = (u: unknown): string => {
+      if (typeof u !== 'string') return 'an unreadable entry';
+      try {
+        return new URL(u).host || u.slice(0, 100);
+      } catch {
+        return u.slice(0, 100);
+      }
+    };
+    const replaced = new Set<string>();
+    const out: Record<string, Account> = {};
+    for (const [id, account] of Object.entries(accounts)) {
+      const cfg = account.storageConfig as { activeRemote?: unknown; remotes?: unknown } | undefined;
+      if (!cfg || typeof cfg !== 'object') {
+        const { storageConfig: _drop, ...rest } = account;
+        out[id] = (cfg === undefined ? account : rest) as Account;
+        continue;
+      }
+      const listed = cfg.remotes === undefined || Array.isArray(cfg.remotes);
+      const remotes = Array.isArray(cfg.remotes) ? (cfg.remotes as unknown[]) : [];
+      const foreign = [cfg.activeRemote, ...remotes].filter((u) => u !== undefined && u !== '' && !ours(u));
+      for (const u of foreign) replaced.add(nameOf(u));
+      if (!listed) replaced.add('an unreadable entry');
+      const kept = [...new Set(remotes.filter(ours))];
+      // Rebuilt from the two fields every time, so nothing else in the file survives: the deprecated serverKeys would
+      // otherwise be trusted at startup as our server's key (review of #704, 2).
+      out[id] = {
+        ...account,
+        storageConfig:
+          foreign.length || !listed
+            ? {
+                activeRemote: ours(cfg.activeRemote) ? cfg.activeRemote : DEFAULT_STORAGE_REMOTE_URL,
+                remotes: [...new Set([DEFAULT_STORAGE_REMOTE_URL, ...kept])],
+              }
+            : {
+                ...(ours(cfg.activeRemote) ? { activeRemote: cfg.activeRemote } : {}),
+                ...(Array.isArray(cfg.remotes) ? { remotes: kept } : {}),
+              },
+      };
+    }
+    return { accounts: out, replaced: [...replaced] };
+  }
+
+  /** The line the restore ends with when a backup named a storage server that isn't ours. */
+  static storageNote(replaced: string[]): string {
+    if (!replaced.length) return '';
+    const names = replaced.join(', ');
+    return `This backup used the storage server ${names}, which isn't one of ours, so it was restored with the default storage.`;
   }
 
   /**

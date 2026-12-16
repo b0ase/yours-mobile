@@ -10,7 +10,7 @@ import { errorText } from './usbHelpers';
 
 const STEPS = ['Choose drive', 'Password', 'Done'];
 
-type RestoreResponse = { success: boolean; error?: string };
+type RestoreResponse = { success: boolean; error?: string; data?: { storageNote?: unknown } };
 
 /**
  * Restore a wallet from the backup on a USB key. Fresh install only: no
@@ -22,6 +22,7 @@ export const RestoreFlow = () => {
   const { chromeStorageService } = useServiceContext();
   const [step, setStep] = useState(0);
   const [partial, setPartial] = useState<string[]>([]);
+  const [storageNote, setStorageNote] = useState('');
   const [drive, setDrive] = useState<FileSystemDirectoryHandle | null>(null);
   const [progress, setProgress] = useState('Reading the backup…');
 
@@ -80,6 +81,8 @@ export const RestoreFlow = () => {
     // This drive is now a registered key on this computer too.
     await saveHandle(payload.usb.stickId, drive);
     setPartial(payload.partialAccounts);
+    const note = res.data?.storageNote;
+    setStorageNote(typeof note === 'string' ? note : '');
     setStep(2);
     return null;
   };
@@ -110,9 +113,9 @@ export const RestoreFlow = () => {
             key="s2"
             title="Wallet restored"
             message={
-              partial.length > 0
+              (partial.length > 0
                 ? `Keys restored and this USB security key is on. Open the Yours icon; history finishes importing in the background. ${partial.length} account(s) had no complete backup on this key (${partial.join(', ')}); their history will sync from remote storage if they use it.`
-                : 'Keys restored and this USB security key is on. Open the Yours icon; history finishes importing in the background. Other registered keys need "Find my USB key" once on this computer.'
+                : 'Keys restored and this USB security key is on. Open the Yours icon; history finishes importing in the background. Other registered keys need "Find my USB key" once on this computer.') + (storageNote ? ` ${storageNote}` : '')
             }
           />
         )}

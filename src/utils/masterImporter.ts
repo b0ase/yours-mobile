@@ -27,6 +27,12 @@ function toBase64(data: Uint8Array): string {
   return btoa(binary);
 }
 
+/** The line naming a storage server the restore replaced, when the background sent one. */
+const noteFrom = (response: unknown): string | undefined => {
+  const n = (response as { data?: { storageNote?: unknown } } | undefined)?.data?.storageNote;
+  return typeof n === 'string' && n ? n : undefined;
+};
+
 /**
  * Restore from a master backup ZIP.
  *
@@ -39,9 +45,10 @@ export const restoreMasterFromZip = async (
   progress: MasterBackupProgress,
   file: File,
   password: string,
-) => {
+): Promise<{ storageNote?: string }> => {
   progress({ message: 'Reading backup file...' });
 
+  let note: string | undefined;
   try {
     const arrayBuffer = await file.arrayBuffer();
     const zipData = new Uint8Array(arrayBuffer);
@@ -83,6 +90,7 @@ export const restoreMasterFromZip = async (
       if (!response.success) {
         throw new Error(response.error || 'Restore failed');
       }
+      note = noteFrom(response);
     } else {
       // v1/v2 backup — send manifest, chromeStorage, settings, and chunks
       const settingsRaw = unzipped['settings.bin'];
@@ -113,9 +121,11 @@ export const restoreMasterFromZip = async (
       if (!response.success) {
         throw new Error(response.error || 'Restore failed');
       }
+      note = noteFrom(response);
     }
 
     progress({ message: 'Restore complete!' });
+    return note ? { storageNote: note } : {};
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';
     progress({ message: `Restore failed: ${message}` });

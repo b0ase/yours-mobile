@@ -73,9 +73,15 @@ export const MasterRestore = () => {
     try {
       setLoading(true);
       setPasswordError(false);
-      await restoreMasterFromZip(chromeStorageService, handleProgress, selectedFile, password);
-      addSnackbar('Wallet restored successfully!', 'success');
+      const { storageNote } = await restoreMasterFromZip(chromeStorageService, handleProgress, selectedFile, password);
       acceptTerms();
+      if (storageNote) {
+        // Held on screen long enough to read before the reload clears it.
+        addSnackbar(`Wallet restored. ${storageNote}`, 'info', 8000);
+        await new Promise((r) => setTimeout(r, 8000));
+      } else {
+        addSnackbar('Wallet restored successfully!', 'success');
+      }
       window.location.reload();
     } catch (error) {
       console.error('Error restoring from ZIP file', error);
