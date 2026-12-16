@@ -456,8 +456,12 @@ export function guardSharedKeySigning<T extends object>(
       if (granted !== true) throw Object.assign(new Error(BEARER_SIGN_DENIED), { code: 'ERR_PERMISSION_DENIED' });
       const call =
         method === 'revealSpecificKeyLinkage'
-          ? { ...(args as object), counterparty: canonicalCounterparty(method, a.counterparty) }
-          : args;
+          ? {
+              ...(args as object),
+              counterparty: canonicalCounterparty(method, a.counterparty),
+              privileged: a.privileged === true,
+            }
+          : { ...(args as object), privileged: a.privileged === true };
       const result = await base.call(m.underlying, call, originator);
       try {
         deps.onKeyLinkRevealed?.(site, {
@@ -504,7 +508,8 @@ export function guardSharedKeySigning<T extends object>(
         certificateCall: info,
       });
       if (granted !== true) throw Object.assign(new Error(BEARER_SIGN_DENIED), { code: 'ERR_PERMISSION_DENIED' });
-      return base.call(m.underlying, args, originator);
+      // The call goes on as the sheet showed it: privileged only when it said so (a truthy non-true is not).
+      return base.call(m.underlying, { ...(args as object), privileged: a.privileged === true }, originator);
     };
   };
   askCertificate('acquireCertificate');

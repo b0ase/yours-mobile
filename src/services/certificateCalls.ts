@@ -27,14 +27,33 @@ export interface CertificateCallInfo {
   acquisitionProtocol?: string;
   /** An add: the field names it holds (names only, never values). */
   fields?: string[];
+  /** An issuance: the host the wallet signs in to and sends the fields to (the site names it: certifierUrl). */
+  certifierHost?: string;
 }
 
 export const CERTIFICATE_CALL_INVALID =
   'This certificate request is not one bWalletX can show you: it needs a certificate type, a certifier and, to delete one, a serial number.';
 
 const MAX = 200;
+/** At most this many field names, each at most FIELD_NAME_MAX long: a longer list is refused, never cut short. */
+export const MAX_FIELDS = 20;
+const FIELD_NAME_MAX = 64;
+/**
+ * A value exactly as the call gives it. Padded with spaces is refused rather than trimmed: the call goes on with the
+ * site's own values, so what the sheet shows must be those values.
+ */
 const text = (v: unknown): string | null =>
-  typeof v === 'string' && v.trim().length > 0 && v.length <= MAX ? v.trim() : null;
+  typeof v === 'string' && v.length > 0 && v.length <= MAX && v.trim() === v ? v : null;
+/** The certifier's address for an issuance: https only, read to its host for the sheet. */
+const httpsHost = (v: unknown): string | null => {
+  if (typeof v !== 'string' || v.length > 2048) return null;
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' && u.hostname ? u.host : null;
+  } catch {
+    return null;
+  }
+};
 
 /** The call read into what the sheet shows, or null when it can't be shown (the guard refuses it). */
 export const certificateCallInfoOf = (method: CertificateMethod, args: unknown): CertificateCallInfo | null => {
@@ -50,19 +69,23 @@ export const certificateCallInfoOf = (method: CertificateMethod, args: unknown):
   }
   const serialNumber = text(a.serialNumber);
   const acquisitionProtocol = text(a.acquisitionProtocol);
-  const fields =
-    a.fields && typeof a.fields === 'object' && !Array.isArray(a.fields)
-      ? Object.keys(a.fields as object)
-          .filter((k) => k.length <= 64)
-          .slice(0, 20)
-      : [];
+  if (acquisitionProtocol !== 'direct' && acquisitionProtocol !== 'issuance') return null;
+  // An issuance: the wallet signs in to the certifierUrl the site names and sends it the fields, so the sheet names
+  // that host (a well-known certifier's key next to a site's own server would otherwise look legitimate).
+  const certifierHost = acquisitionProtocol === 'issuance' ? httpsHost(a.certifierUrl) : null;
+  if (acquisitionProtocol === 'issuance' && !certifierHost) return null;
+  if (a.fields !== undefined && (!a.fields || typeof a.fields !== 'object' || Array.isArray(a.fields))) return null;
+  const fields = a.fields ? Object.keys(a.fields as object) : [];
+  // Every name the call stores is on the sheet: too many, or one too long, and the call is refused.
+  if (fields.length > MAX_FIELDS || fields.some((k) => k.length === 0 || k.length > FIELD_NAME_MAX)) return null;
   return {
     call: 'acquire',
     type,
     certifier,
     ...(serialNumber ? { serialNumber } : {}),
-    ...(acquisitionProtocol ? { acquisitionProtocol } : {}),
+    acquisitionProtocol,
     ...(fields.length ? { fields } : {}),
+    ...(certifierHost ? { certifierHost } : {}),
   };
 };
 
@@ -84,10 +107,15 @@ export const certificateCallFromProtocol = (protocolID: unknown): Pick<Certifica
 const short = (s: string, n = 12) => (s.length > n + 3 ? `${s.slice(0, n)}…` : s);
 
 /** The line on the sheet. */
-export const certificateLineText = (info: Pick<CertificateCallInfo, 'call' | 'type'>, site: string): string =>
+export const certificateLineText = (
+  info: Pick<CertificateCallInfo, 'call' | 'type' | 'certifierHost'>,
+  site: string,
+): string =>
   info.call === 'relinquish'
     ? `Delete one certificate (type ${short(info.type)}) from your wallet for ${site}. It can't be undone`
-    : `Add one certificate (type ${short(info.type)}) to your wallet for ${site}`;
+    : info.certifierHost
+      ? `Add one certificate (type ${short(info.type)}) to your wallet for ${site}, issued by ${info.certifierHost}`
+      : `Add one certificate (type ${short(info.type)}) to your wallet for ${site}`;
 
 /** The line's details: the whole type, certifier and serial number. */
 export const certificateDetail = (info: CertificateCallInfo): string =>
@@ -96,5 +124,6 @@ export const certificateDetail = (info: CertificateCallInfo): string =>
     `certifier ${info.certifier}`,
     ...(info.serialNumber ? [`serial ${info.serialNumber}`] : []),
     ...(info.acquisitionProtocol ? [`by ${info.acquisitionProtocol}`] : []),
+    ...(info.certifierHost ? [`your wallet signs in to ${info.certifierHost} and sends it the fields`] : []),
     ...(info.fields?.length ? [`fields: ${info.fields.join(', ')}`] : []),
   ].join(' · ');

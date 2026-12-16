@@ -165,6 +165,67 @@ describe('a certificate add or delete asks every time', () => {
   });
 });
 
+describe('review of #700: what the sheet shows is what the call does', () => {
+  const issuance = (certifierUrl?: unknown) => ({
+    type: TYPE,
+    certifier: CERTIFIER,
+    acquisitionProtocol: 'issuance',
+    ...(certifierUrl === undefined ? {} : { certifierUrl }),
+    fields: { name: 'x' },
+  });
+
+  test('an issuance names the host the wallet signs in to; without an https certifierUrl it is refused', async () => {
+    const { wallet, sheets, made } = setup();
+    await wallet.acquireCertificate(issuance('https://certs.example.com/issue'), SITE);
+    expect(sheets[0].certificateCall?.certifierHost).toBe('certs.example.com');
+    const model = buildSheetModel({ originator: SITE, items: [sheets[0] as BundleRequest] });
+    expect(model.lines[0].text).toContain('issued by certs.example.com');
+    expect(model.lines[0].detail).toContain('signs in to certs.example.com');
+    for (const bad of [undefined, 'http://certs.example.com', 'not a url', 7])
+      await expect(wallet.acquireCertificate(issuance(bad), SITE)).rejects.toThrow(CERTIFICATE_CALL_INVALID);
+    await expect(wallet.acquireCertificate({ ...add(), acquisitionProtocol: 'other' }, SITE)).rejects.toThrow(
+      CERTIFICATE_CALL_INVALID,
+    );
+    expect(sheets.length).toBe(1);
+    expect(made.length).toBe(1);
+  });
+
+  test('a field list the sheet cannot show whole is refused, never shown cut short', async () => {
+    const { wallet, sheets, made } = setup();
+    const many = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`f${i}`, 'v']));
+    await expect(wallet.acquireCertificate({ ...add(), fields: many }, SITE)).rejects.toThrow(CERTIFICATE_CALL_INVALID);
+    await expect(wallet.acquireCertificate({ ...add(), fields: { ['n'.repeat(65)]: 'v' } }, SITE)).rejects.toThrow(
+      CERTIFICATE_CALL_INVALID,
+    );
+    const twenty = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`f${i}`, 'v']));
+    await wallet.acquireCertificate({ ...add(), fields: twenty }, SITE);
+    expect(sheets.length).toBe(1);
+    expect(sheets[0].certificateCall?.fields).toHaveLength(20);
+    expect(made.length).toBe(1);
+  });
+
+  test('a value padded with spaces is refused (the sheet would show it trimmed, the call would not)', async () => {
+    const { wallet, sheets, made } = setup();
+    await expect(wallet.relinquishCertificate({ ...del(), type: ` ${TYPE}` }, SITE)).rejects.toThrow(
+      CERTIFICATE_CALL_INVALID,
+    );
+    await expect(wallet.relinquishCertificate({ ...del(), serialNumber: 'abc ' }, SITE)).rejects.toThrow(
+      CERTIFICATE_CALL_INVALID,
+    );
+    expect(sheets.length).toBe(0);
+    expect(made.length).toBe(0);
+  });
+
+  test('privileged goes on exactly as the sheet showed it (a truthy non-true is not privileged)', async () => {
+    const { wallet, sheets, made } = setup();
+    await wallet.relinquishCertificate({ ...del(), privileged: 'yes' }, SITE);
+    expect(sheets[0].privileged).toBe(false);
+    expect((made[0].args as { privileged: unknown }).privileged).toBe(false);
+    await wallet.relinquishCertificate({ ...del(), privileged: true }, SITE);
+    expect((made[1].args as { privileged: unknown }).privileged).toBe(true);
+  });
+});
+
 describe('the sheet names the certificate and is never pre-ticked', () => {
   const req = (info: CertificateCallInfo, id = 'once:x:1'): BundleRequest => ({
     requestID: id,
