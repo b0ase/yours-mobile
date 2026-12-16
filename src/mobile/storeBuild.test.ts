@@ -2460,6 +2460,10 @@ describe('A7.10: p2p swaps (and prove holdings) cannot reach the wallet in a sto
       'if (PRIVATE_OFFERS_ENABLED && (message?.action === PRIVATE_OFFER_HELD || message?.action === PRIVATE_OFFER_WITHDRAW)) {',
     );
     expect(srcOf('./chat/PendingDocBanner.tsx')).toMatch(/const withdrawable =\s*PRIVATE_OFFERS_ENABLED &&/);
+    // The background's site-swap calls too: since #702 the release path reaches the withdraw code (5.2.75 store grep).
+    expect(srcOf('../background.ts')).toMatch(
+      /if \(isSwapAction\(message\?\.action\)\) \{[\s\S]{0,400}?if \(!PRIVATE_OFFERS_ENABLED\) \{\s*sendResponse\(\{ type: message\.action, success: false, error: 'Unsupported request' \}\);\s*return true;\s*\}\s*void runSiteSwap\(/,
+    );
   });
   test('the gate, the call sites and the store channels are as the allowlist reason says', () => {
     expect(srcOf('./dappBrowser.ts')).toContain(
