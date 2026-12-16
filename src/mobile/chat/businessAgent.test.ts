@@ -3,14 +3,18 @@ import type { BchatClient } from './api';
 import {
   checkPaySpec,
   isBusinessAgentMessage,
+  isOldServerRefusal,
+  isSurplusRecorded,
   looksLikeUrl,
   normaliseUrl,
   orderCardInfo,
   orderReference,
+  orderRefundableSats,
   orderStatuses,
   parsePriceInput,
   payRequests,
   recordOrderPayment,
+  recordPaymentWithRetry,
   recordWithRetry,
   refundCheck,
   refundReference,
@@ -136,6 +140,87 @@ describe('refunds come from the business wallet', () => {
     ).toBe(false));
 });
 
+describe('refunds with server records (bit-sign PR 907)', () => {
+  const RID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const rec = (over: Partial<OrderDetail['order']> = {}): OrderDetail => ({
+    ...detail({
+      status: 'paid',
+      recorded_status: 'paid',
+      refund_to: SHOP,
+      paid_sats: 14_000_000,
+      refundable_sats: 14_000_000,
+      refunded_sats: 0,
+      refunds: [],
+      surplus: [],
+      open_refund: null,
+      ...over,
+    }),
+    pay: null,
+    refund: { address: SHOP, data: [hex(refundReference(ID))] },
+  });
+  test('the order refund is what is left of its own payment', () => {
+    const c = refundCheck(rec(), 'alice');
+    expect(c).toEqual({
+      ok: true,
+      sats: 14_000_000,
+      legacy: { address: SHOP, data: [hex(refundReference(ID))], sats: 14_000_000 },
+    });
+  });
+  test('refundable_sats caps it; a confirmed part refund is taken off', () => {
+    const o = rec({
+      refundable_sats: 9_000_000,
+      refunds: [{ id: RID, sats: 4_000_000, status: 'confirmed', txid: 'ab'.repeat(32), surplus_txid: null }],
+    }).order;
+    expect(orderRefundableSats(o)).toBe(9_000_000);
+    expect(orderRefundableSats({ ...o, refundable_sats: 20_000_000 })).toBe(10_000_000);
+  });
+  test('an open refund blocks a new one (every device sees it)', () => {
+    for (const status of ['reserved', 'submitted', 'unknown'] as const) {
+      const open = { id: RID, sats: 1000, status, txid: null, surplus_txid: null };
+      const c = refundCheck(rec({ open_refund: open, refunds: [open] }), 'alice');
+      expect(c.ok).toBe(false);
+    }
+    const unk = { id: RID, sats: 1000, status: 'unknown' as const, txid: null, surplus_txid: null };
+    const c = refundCheck(rec({ open_refund: unk }), 'alice');
+    expect(!c.ok && c.why).toMatch(/may have gone out/);
+  });
+  test('nothing left to refund', () => {
+    expect(refundCheck(rec({ refundable_sats: 0 }), 'alice').ok).toBe(false);
+    expect(refundCheck(rec({ status: 'refunded', recorded_status: 'paid', refundable_sats: 0 }), 'alice').ok).toBe(
+      false,
+    );
+  });
+  test('a refund_txid alone no longer blocks (partial refunds); refundable_sats does', () =>
+    expect(refundCheck(rec({ refund_txid: 'ab'.repeat(32), refundable_sats: 5 }), 'alice')).toMatchObject({
+      ok: true,
+      sats: 5,
+      legacy: null,
+    }));
+  test('an extra payment: only while open, up to its sats', () => {
+    const TX2 = 'cd'.repeat(32);
+    const d = rec({ refundable_sats: 14_000_700, surplus: [{ txid: TX2, sats: 700, status: 'open' }] });
+    expect(refundCheck(d, 'alice', TX2)).toEqual({ ok: true, sats: 700, legacy: null });
+    expect(refundCheck(rec({ surplus: [{ txid: TX2, sats: 700, status: 'kept' }] }), 'alice', TX2).ok).toBe(false);
+    expect(refundCheck(d, 'alice', 'ef'.repeat(32)).ok).toBe(false);
+    expect(refundCheck(d, 'bob', TX2).ok).toBe(false);
+  });
+  test('an older server cannot refund an extra payment', () =>
+    expect(
+      refundCheck({ ...detail({ status: 'paid', refund_to: SHOP }), pay: null, refund: null }, 'alice', 'cd'.repeat(32))
+        .ok,
+    ).toBe(false));
+  test('older-server refusals of refund_reserve are told apart from real refusals', () => {
+    const e = (status: number, error: string, code?: string) =>
+      Object.assign(new Error(error), { status, data: { error, code } });
+    expect(isOldServerRefusal(e(403, 'Only the customer records a payment'))).toBe(true);
+    expect(isOldServerRefusal(e(400, 'Unknown action: refund_reserve'))).toBe(true);
+    expect(isOldServerRefusal(e(403, 'Only the business records a refund'))).toBe(false);
+    expect(isOldServerRefusal(e(409, 'A refund for this order is already in progress.', 'refund_open'))).toBe(false);
+    expect(isOldServerRefusal(e(400, 'Say how many sats to refund'))).toBe(false);
+    expect(isOldServerRefusal(new Error('Network error'))).toBe(false);
+  });
+});
+
 describe('editor helpers', () => {
   test('prices', () => {
     expect(parsePriceInput('$3.50')).toBe(3.5);
@@ -161,6 +246,32 @@ describe('calls', () => {
     } as unknown as BchatClient;
     await recordOrderPayment(c, '$SHOP', ID, 'ab'.repeat(32));
     expect(calls[0]).toEqual(['POST', `/api/bitsign/rooms/SHOP/orders/${ID}`, { txid: 'ab'.repeat(32) }]);
+  });
+  test('a 409 with code "surplus" means the payment WAS recorded (as an extra payment): no retry', async () => {
+    let n = 0;
+    const c = {
+      request: async () => {
+        n++;
+        throw Object.assign(new Error('This order is paid. Your extra payment of 700 sats is recorded'), {
+          status: 409,
+          data: { code: 'surplus', surplus: { txid: 'ab'.repeat(32), sats: 700, status: 'open' } },
+        });
+      },
+    } as unknown as BchatClient;
+    expect(await recordPaymentWithRetry(c, 'SHOP', ID, 'ab'.repeat(32), 4, 1)).toBe('surplus');
+    expect(n).toBe(1);
+    // Any other 409 is not a record.
+    const other = {
+      request: async () => {
+        throw Object.assign(new Error('This order is paid'), { status: 409, data: { error: 'This order is paid' } });
+      },
+    } as unknown as BchatClient;
+    expect(await recordPaymentWithRetry(other, 'SHOP', ID, 'ab'.repeat(32), 2, 1)).toBeNull();
+    expect(isSurplusRecorded({ status: 409, data: { code: 'refund_open' } })).toBe(false);
+  });
+  test('a normal record is "recorded"', async () => {
+    const c = { request: async () => ({}) } as unknown as BchatClient;
+    expect(await recordPaymentWithRetry(c, 'SHOP', ID, 'ab'.repeat(32), 1, 1)).toBe('recorded');
   });
   test('record retries until it lands', async () => {
     let n = 0;

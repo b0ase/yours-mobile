@@ -368,6 +368,22 @@ export async function bizAgentPay(p: BizPayment, d: BizPayDeps): Promise<BizPayR
   }
 }
 
+/**
+ * A refund from the agent account, as chat/bizRefund.ts needs it: sent (txid), provably not sent (refused or failed
+ * before broadcast), or may have gone out (`maybeSent`: the broadcaster failed after the tx was signed and handed
+ * over). The spec is sent exactly as the server reserved it.
+ */
+export async function bizAgentRefundSend(
+  p: { ticker: string; detail: string; address: string; sats: number; data: string[] },
+  d: BizPayDeps,
+  pay: typeof bizAgentPay = bizAgentPay,
+): Promise<{ sent: string } | { notSent: string } | { unknown: string; txid?: string }> {
+  const r = await pay({ ticker: p.ticker, address: p.address, sats: p.sats, data: p.data, detail: p.detail }, d);
+  if (r.ok) return { sent: r.txid };
+  if (r.maybeSent) return { unknown: r.reason, txid: r.maybeSent };
+  return { notSent: r.reason };
+}
+
 const BRC29_PROTOCOL = '3241645161d8';
 
 /**
