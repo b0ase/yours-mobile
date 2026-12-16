@@ -6,7 +6,9 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
   COLLECTIBLES_CACHE_MS,
+  COLLECTIBLES_GRANT_REASON,
   CollectiblesSummaryMemory,
+  isCurrentCollectiblesGrant,
   runCollectiblesSummary,
   type CollectiblesSources,
   type CollectiblesSummaryDeps,
@@ -440,9 +442,31 @@ describe("listOutputs('1sat') from a site: the background", () => {
     expect(fn).toContain('ordinalsBasketDeps()');
     expect(fn).toContain('return;');
     const deps = bg.slice(bg.indexOf('const ordinalsBasketDeps = () => ({'), bg.indexOf('const revokeBalanceGrant'));
-    expect(deps).toContain('siteReadGrantDeps(COLLECTIBLES_READ_BASKET');
+    expect(deps).toMatch(/siteReadGrantDeps\(\s*COLLECTIBLES_READ_BASKET,/);
     expect(deps).toContain('askCollectiblesRead(o)');
     expect(deps).toContain('readOrdinalsBasket(await collectiblesSources())');
+  });
+  test('b-Aware 924: a collectibles grant allowed on the older sheet asks once more; a new Allow answers', () => {
+    // Control: the reason every grant made before 12 Dec 2026 was stored with no longer answers.
+    expect(isCurrentCollectiblesGrant({ reason: 'See your collectibles (read-only)' })).toBe(false);
+    expect(isCurrentCollectiblesGrant({})).toBe(false);
+    expect(isCurrentCollectiblesGrant(null)).toBe(false);
+    expect(isCurrentCollectiblesGrant({ reason: COLLECTIBLES_GRANT_REASON })).toBe(true);
+    expect(COLLECTIBLES_GRANT_REASON).toContain('on chain');
+    // The background stores new Allows under that reason and checks it on both reads behind the grant.
+    const fn = bg.slice(bg.indexOf('const siteReadGrantDeps = ('), bg.indexOf('const adminReadContext'));
+    expect(fn).toContain('blockActive(grant as { expiry: number } | null) && current(grant)');
+    expect(fn).toContain('reason,');
+    for (const name of ['const collectiblesSummaryDeps = () => ({', 'const ordinalsBasketDeps = () => ({']) {
+      const start = bg.indexOf(name);
+      const deps = bg.slice(start, bg.indexOf('read:', start));
+      expect(deps).toContain('COLLECTIBLES_GRANT_REASON');
+      expect(deps).toContain('isCurrentCollectiblesGrant');
+    }
+    // The balance read is unchanged: any stored grant still answers.
+    expect(bg).toContain(
+      "siteReadGrantDeps(BALANCE_READ_BASKET, 'See your balance (read-only)', (o) => askBalanceRead(o))",
+    );
   });
   test('one sheet for both reads, and Disconnect forgets the cached basket answer too', () => {
     expect(bg).toContain('new OrdinalsBasketMemory(collectiblesMemory)');

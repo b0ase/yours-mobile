@@ -97,12 +97,14 @@ import {
   type BalanceAnswer,
 } from './services/balanceSummary';
 import {
+  COLLECTIBLES_GRANT_REASON,
   COLLECTIBLES_READ_BASKET,
   COLLECTIBLES_READ_PROTOCOL_NAME,
   COLLECTIBLES_REQUEST_PREFIX,
   COLLECTIBLES_SUMMARY_ACTION,
   CollectiblesSummaryMemory,
   isCollectiblesReadRequestId,
+  isCurrentCollectiblesGrant,
   readCollectiblesSummary,
   runCollectiblesSummary,
 } from './services/collectiblesSummary';
@@ -6351,7 +6353,13 @@ if (!(
   const ordinalsBasketMemory = new OrdinalsBasketMemory(collectiblesMemory);
   const balanceAccountId = () =>
     chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
-  const siteReadGrantDeps = (basket: string, reason: string, ask: (o: string) => Promise<BalanceAnswer>) => ({
+  const siteReadGrantDeps = (
+    basket: string,
+    reason: string,
+    ask: (o: string) => Promise<BalanceAnswer>,
+    // A stored grant that was allowed on an older sheet does not answer (collectibles: b-Aware 924).
+    current: (grant: { reason?: unknown } | null) => boolean = () => true,
+  ) => ({
     locked: async () => !(await checkIsAuthenticated()),
     account: balanceAccountId,
     blocked: (o: string) => siteBlocked(o),
@@ -6365,7 +6373,7 @@ if (!(
         originator: normalizeOriginator(o),
         basket,
       });
-      return blockActive(grant as { expiry: number } | null);
+      return blockActive(grant as { expiry: number } | null) && current(grant);
     },
     grant: async (o: string, expiry: number | undefined, account: string) => {
       const store = accountContext?.permissionStore;
@@ -6445,11 +6453,21 @@ if (!(
     } satisfies Parameters<typeof readCollectiblesSummary>[0];
   };
   const collectiblesSummaryDeps = () => ({
-    ...siteReadGrantDeps(COLLECTIBLES_READ_BASKET, 'See your collectibles (read-only)', (o) => askCollectiblesRead(o)),
+    ...siteReadGrantDeps(
+      COLLECTIBLES_READ_BASKET,
+      COLLECTIBLES_GRANT_REASON,
+      (o) => askCollectiblesRead(o),
+      isCurrentCollectiblesGrant,
+    ),
     read: async () => readCollectiblesSummary(await collectiblesSources()),
   });
   const ordinalsBasketDeps = () => ({
-    ...siteReadGrantDeps(COLLECTIBLES_READ_BASKET, 'See your collectibles (read-only)', (o) => askCollectiblesRead(o)),
+    ...siteReadGrantDeps(
+      COLLECTIBLES_READ_BASKET,
+      COLLECTIBLES_GRANT_REASON,
+      (o) => askCollectiblesRead(o),
+      isCurrentCollectiblesGrant,
+    ),
     read: async () => readOrdinalsBasket(await collectiblesSources()),
   });
   /** Disconnect: the site's read-only grants are deleted (when the account is open) and their cached answers dropped. */
