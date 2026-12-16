@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { P2PKH, PrivateKey, ProtoWallet, Transaction } from '@bsv/sdk';
 import {
   bizAgentPay,
+  bizAgentRefundSend,
   bizSpendAllowed,
   bizSpentToday,
   createBizAgent,
@@ -277,5 +278,37 @@ describe('row 212: the daily cap survives the log filling up', () => {
     const r = await bizAgentPay({ ticker: 'SHOP', address: TO, sats: 16_000_000, detail: 'R2' }, deps);
     expect(r.ok).toBe(false);
     expect(sent).toHaveLength(1);
+  });
+});
+
+describe('agent refund send outcome (chat/bizRefund.ts)', () => {
+  const spec = {
+    ticker: 'SHOP',
+    detail: 'Refund $bob',
+    address: '1BoatSLRHtKNngkdXEeobR76b53LETtpyT',
+    sats: 700,
+    data: ['ff'],
+  };
+  const d = {} as Parameters<typeof bizAgentRefundSend>[1];
+  test('sends exactly the reserved spec, and maps paid / refused / maybe sent', async () => {
+    const asked: unknown[] = [];
+    const fake = (r: Awaited<ReturnType<typeof bizAgentPay>>) =>
+      (async (p: unknown) => {
+        asked.push(p);
+        return r;
+      }) as unknown as typeof bizAgentPay;
+    expect(await bizAgentRefundSend(spec, d, fake({ ok: true, txid: 'ab'.repeat(32), usd: 1 }))).toEqual({
+      sent: 'ab'.repeat(32),
+    });
+    expect(asked[0]).toEqual({ ticker: 'SHOP', address: spec.address, sats: 700, data: ['ff'], detail: 'Refund $bob' });
+    expect(await bizAgentRefundSend(spec, d, fake({ ok: false, reason: 'Over the daily limit' }))).toEqual({
+      notSent: 'Over the daily limit',
+    });
+    expect(
+      await bizAgentRefundSend(spec, d, fake({ ok: false, reason: 'timeout', maybeSent: 'cd'.repeat(32) })),
+    ).toEqual({
+      unknown: 'timeout',
+      txid: 'cd'.repeat(32),
+    });
   });
 });

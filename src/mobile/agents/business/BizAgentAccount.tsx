@@ -7,9 +7,10 @@ import { useServiceContext } from '../../../hooks/useServiceContext';
 import { useSnackbar } from '../../../hooks/useSnackbar';
 import { cachedExchangeRate, fetchExchangeRate } from '../../../utils/wallet';
 import { broadcastRaw } from '../../pots/potSend';
+import type { RefundSender } from '../../chat/bizRefund';
 import {
   bizAgentBalance,
-  bizAgentPay,
+  bizAgentRefundSend,
   bizAgentSweep,
   bizSpentToday,
   createBizAgent,
@@ -35,6 +36,16 @@ const useBiz = (ticker: string) => {
 };
 
 const rate = async () => cachedExchangeRate() || (await fetchExchangeRate().catch(() => 0));
+
+/** The agent account's send for a reserved refund (exactly the reserved address, sats and reference). */
+const agentRefundSend = async (
+  a: { ticker: string; label: string; wallet: Parameters<typeof bizAgentRefundSend>[1]['wallet'] },
+  spec: { address: string; sats: number; data: string[] },
+) =>
+  bizAgentRefundSend(
+    { ticker: a.ticker, detail: a.label, address: spec.address, sats: spec.sats, data: spec.data },
+    { wallet: a.wallet, findCoins: defaultFindBizCoins, broadcast: broadcastRaw, usdPerBsv: await rate() },
+  );
 
 export default function BizAgentAccount({ ticker }: { ticker: string }) {
   const { apiContext } = useServiceContext();
@@ -178,26 +189,19 @@ export default function BizAgentAccount({ ticker }: { ticker: string }) {
 
 /**
  * Refund from the agent account (owner taps it; the cap and Stop still apply). Shown only when the room has an
- * agent account. `onPaid` records the refund txid with the server.
+ * agent account. `onRefund` runs the whole refund (chat/bizRefund.ts: reserve on the server, then this send of
+ * exactly the reserved address, sats and reference, then report); this button only supplies the agent's send.
  */
 export function AgentRefundButton({
   ticker,
-  resolve,
-  sats,
   label,
   disabled,
-  onPaid,
-  onNotSent,
+  onRefund,
 }: {
   ticker: string;
-  /** Re-checks the order with the server (refundCheck) and returns where the refund goes. */
-  resolve: () => Promise<{ address: string; data: string[] }>;
-  sats: number;
   label: string;
   disabled?: boolean;
-  onPaid: (txid: string) => Promise<void>;
-  /** The agent refused or failed before broadcasting: nothing went out. */
-  onNotSent?: () => void;
+  onRefund: (send: RefundSender) => Promise<void>;
 }) {
   const { apiContext } = useServiceContext();
   const { addSnackbar } = useSnackbar();
@@ -208,22 +212,9 @@ export function AgentRefundButton({
     const wallet = apiContext?.wallet;
     if (!wallet) return addSnackbar('Unlock the wallet first', 'error');
     setBusy(true);
-    // resolved: resolve() passed (the caller's note is set). mayHaveGone: signed and handed to the network.
-    let resolved = false;
-    let mayHaveGone = false;
     try {
-      const { address, data } = await resolve();
-      resolved = true;
-      const r = await bizAgentPay(
-        { ticker, address, sats, data, detail: label },
-        { wallet, findCoins: defaultFindBizCoins, broadcast: broadcastRaw, usdPerBsv: await rate() },
-      );
-      mayHaveGone = r.ok || !!r.maybeSent;
-      if (!r.ok) throw new Error(r.reason);
-      await onPaid(r.txid);
+      await onRefund((spec) => agentRefundSend({ ticker, label, wallet }, spec));
     } catch (e) {
-      // Nothing went out: drop the note. A broadcast error may still have reached the network, so then it stays.
-      if (resolved && !mayHaveGone) onNotSent?.();
       addSnackbar(e instanceof Error ? e.message : String(e), 'error');
     } finally {
       setBusy(false);

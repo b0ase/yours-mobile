@@ -12,7 +12,17 @@ import type { RoomLook } from './roomLook';
 import { APP_NAME, BIZ_AGENT_ACCOUNT_ENABLED, MARKET_ENABLED } from '../storeBuild';
 import { createPortal } from 'react-dom';
 import { sendBsv } from '../../utils/guardedSendBsv';
-import { heldMessage, sentKey, sentLedger } from './sentOnce';
+import { IN_FLIGHT_MS, heldMessage, sentKey, sentLedger } from './sentOnce';
+import {
+  legacyRefund,
+  legacySave,
+  refundRequests,
+  refundResultOk,
+  refundResultText,
+  reservedRefund,
+  resumeRefund,
+  type RefundSender,
+} from './bizRefund';
 import { Bot, Plus, Trash2, X } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
@@ -38,18 +48,25 @@ import {
   listOrders,
   looksLikeUrl,
   parsePriceInput,
+  keepSurplus,
+  keepsRefunds,
+  orderRefundableSats,
   payRequests,
-  recordOrderPayment,
-  recordRefund,
-  recordWithRetry,
+  recordPaymentWithRetry,
+  refundCancel,
   refundCheck,
+  REFUND_MAYBE,
+  REFUND_WAITING,
   saveBusiness,
+  SURPLUS_RECORDED,
   type BizProfile,
   type BizState,
   type OrderCardInfo,
   type OrderRow,
   type OrderStatus,
   type PaySpec,
+  type RefundStatus,
+  type SurplusStatus,
 } from './businessAgent';
 import { BPulse } from '../../components/BPulse';
 
@@ -122,6 +139,7 @@ export const OrderCard = ({
   const [approve, setApprove] = useState<{ spec: PaySpec; paymail: string | null } | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [note, setNote] = useState('');
   // A payment that went out but whose record failed: kept on this device (b-Aware 963), so it is retried, never resent.
   const payKey = sentKey('pay', ticker, info.orderId);
   const [unrecorded, setUnrecorded] = useState<string | null>(() => {
@@ -153,14 +171,16 @@ export const OrderCard = ({
   };
 
   const record = async (txid: string) => {
-    const ok = await recordWithRetry(() => recordOrderPayment(client, ticker, info.orderId, txid));
-    setUnrecorded(ok ? null : txid);
-    if (ok) {
+    // 'surplus': the order was already paid, and the server kept this payment as an extra one. Recorded all the same.
+    const r = await recordPaymentWithRetry(client, ticker, info.orderId, txid);
+    setUnrecorded(r ? null : txid);
+    if (r) {
       sentLedger.clear(payKey);
       setError('');
+      setNote(r === 'surplus' ? SURPLUS_RECORDED : '');
       onChanged();
     }
-    return ok;
+    return r;
   };
 
   const pay = async () => {
@@ -178,16 +198,20 @@ export const OrderCard = ({
       sentLedger.sent(payKey, res.txid);
       setApprove(null);
       setBusy('Recording…');
-      const ok = await record(res.txid);
+      const r = await record(res.txid);
       const shownSent = celebrateSend(res.txid, {
         amount: { kind: 'token', display: fmtUsd(info.totalUsd), ticker: '' },
         recipients: [`$${info.business}`],
         title: 'Paid!',
       });
-      if (!shownSent)
+      if (!shownSent || r === 'surplus')
         addSnackbar(
-          ok ? `Paid $${info.business}` : 'Paid. Recording the receipt failed; tap Retry.',
-          ok ? 'success' : 'error',
+          r === 'surplus'
+            ? SURPLUS_RECORDED
+            : r
+              ? `Paid $${info.business}`
+              : 'Paid. Recording the receipt failed; tap Retry.',
+          r ? 'success' : 'error',
         );
     } catch (e) {
       setError(errText(e));
@@ -308,6 +332,11 @@ export const OrderCard = ({
           <button onClick={() => void record(unrecorded)} className="mt-2 text-xs underline" style={{ color: GOLD }}>
             Paid on chain; retry saving the receipt
           </button>
+        )}
+        {note && (
+          <div className="text-[11px] mt-1.5" style={{ color: MUTED }}>
+            {note}
+          </div>
         )}
         {error && <div className="text-[11px] mt-1.5 text-[#F97066]">{error}</div>}
       </div>
@@ -463,6 +492,16 @@ const ProfileEditor = ({ p, set }: { p: BizProfile; set: (p: BizProfile) => void
   );
 };
 
+const REFUND_WORD: Record<RefundStatus, string> = {
+  reserved: 'Starting',
+  submitted: 'Sent, waiting for the network',
+  confirmed: 'Done',
+  unknown: 'May have gone out — checking',
+  cancelled: 'Cancelled',
+};
+const SURPLUS_WORD: Record<SurplusStatus, string> = { open: 'Open', refunded: 'Refunded', kept: 'Kept' };
+const short = (txid: string) => `${txid.slice(0, 12)}…`;
+
 const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: string; me: string }) => {
   const { apiContext } = useServiceContext();
   const { addSnackbar } = useSnackbar();
@@ -484,61 +523,67 @@ const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: strin
     void load();
   }, [load]);
 
-  /** Records a refund that went out; the device's note is dropped once it lands (b-Aware 963). */
-  const recordRefundOnce = async (o: OrderRow, txid: string) => {
-    const ok = await recordWithRetry(() => recordRefund(client, ticker, o.id, txid));
-    if (ok) sentLedger.clear(sentKey('refund', ticker, o.id));
-    addSnackbar(
-      ok ? `Refunded $${o.customer_handle}` : 'Refund sent; saving it failed. Tap Retry saving on the order.',
-      ok ? 'success' : 'error',
-    );
-    await load();
+  /** A refund from the business's own wallet: an ordinary send of exactly what the server reserved. */
+  const walletSend: RefundSender = async (pay) => {
+    try {
+      const res = await sendBsv.execute(apiContext, { requests: refundRequests(pay) });
+      return res.txid ? { sent: res.txid } : { notSent: getErrorMessage(res.error) || 'Refund failed' };
+    } catch (e) {
+      return { unknown: errText(e) }; // can't tell whether it was broadcast
+    }
   };
 
-  /** A refund is an ordinary send from the business's own wallet, then the txid is recorded. */
-  const refund = async (o: OrderRow) => {
+  /**
+   * Every refund step for one order (own wallet or agent account): an open refund is only ever resumed (saved or
+   * checked), never sent again; otherwise reserve → send → report (chat/bizRefund.ts), or the old flow on an older
+   * server.
+   */
+  const refund = async (o: OrderRow, send: RefundSender, opts: { surplusTxid?: string; ask?: boolean } = {}) => {
     const key = sentKey('refund', ticker, o.id);
+    const deps = { client, ticker, send };
+    const d = await getOrder(client, ticker, o.id);
+    const order = d.order;
     const held = sentLedger.held(key);
-    // Sent before but not saved: save that one. A second refund is never sent.
-    if (held && 'txid' in held) {
-      setBusy(o.id);
-      setError('');
-      try {
-        await recordRefundOnce(o, held.txid);
-      } finally {
-        setBusy('');
-      }
-      return;
-    }
-    if (held) return setError(heldMessage(key, held));
-    setBusy(o.id);
-    setError('');
-    try {
-      const c = refundCheck(await getOrder(client, ticker, o.id), me);
+    let r: Awaited<ReturnType<typeof resumeRefund>> | null = null;
+    if (order.open_refund) r = await resumeRefund(deps, o.id, order.open_refund);
+    else if (held && 'txid' in held) {
+      // Sent before and not saved. Already on the server's record → drop the note (a retry tap never starts a new
+      // refund); else save it the old way.
+      const known = (order.refunds || []).find((x) => x.txid === held.txid);
+      if (known) sentLedger.clear(key);
+      if (known?.status === 'confirmed') r = { state: 'confirmed', txid: held.txid };
+      else if (!known) r = await legacySave(deps, o.id, held.txid);
+    } else if (held) throw new Error(heldMessage(key, held));
+    if (!r) {
+      const c = refundCheck(d, me, opts.surplusTxid);
       if (!c.ok) throw new Error(c.why);
       if (
+        opts.ask &&
         !window.confirm(
-          `Refund ${sats(Number(o.sats))} (${fmtUsd(Number(o.total_usd))}) to $${o.customer_handle} from your wallet?`,
+          `Refund ${sats(c.sats)}${opts.surplusTxid ? ' (extra payment)' : ''} to $${o.customer_handle} from your wallet?`,
         )
       )
         return;
-      sentLedger.begin(key);
-      const res = await sendBsv.execute(apiContext, {
-        requests: [
-          { address: c.address, satoshis: Number(o.sats) },
-          { satoshis: 0, data: c.data },
-        ],
-      });
-      if (!res.txid) {
-        sentLedger.clear(key); // nothing went out
-        throw new Error(getErrorMessage(res.error) || 'Refund failed');
+      r = keepsRefunds(order) ? await reservedRefund(deps, order, c.sats, opts.surplusTxid) : null;
+      if (!r) {
+        // An older server: today's one-step refund.
+        if (!c.legacy) throw new Error('This order cannot be refunded here');
+        r = await legacyRefund(deps, o.id, c.legacy);
       }
-      sentLedger.sent(key, res.txid);
-      await recordRefundOnce(o, res.txid);
+    }
+    addSnackbar(refundResultText(r, o.customer_handle), refundResultOk(r) ? 'success' : 'error');
+  };
+
+  const run = async (id: string, fn: () => Promise<void>) => {
+    setBusy(id);
+    setError('');
+    try {
+      await fn();
     } catch (e) {
       setError(errText(e));
     } finally {
       setBusy('');
+      await load();
     }
   };
 
@@ -559,6 +604,23 @@ const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: strin
       {orders.map((o) => {
         const st =
           o.status === 'proposed' && isExpired(o.expires_at) ? { word: 'Expired', color: MUTED } : STATUS[o.status];
+        const records = keepsRefunds(o);
+        const open = o.open_refund ?? null;
+        const held = sentLedger.held(sentKey('refund', ticker, o.id));
+        const heldTxid = held && 'txid' in held ? held.txid : null;
+        // The order's own refund: only while something is left to refund and no refund is open.
+        const canRefund =
+          isOwner &&
+          !open &&
+          (!!heldTxid || (!!o.refund_to && (records ? orderRefundableSats(o) > 0 : o.status === 'paid')));
+        // An open refund with no txid anywhere, quiet for a while: the owner may cancel it once Activity shows
+        // nothing went out (else it would block refunds on this order for good).
+        const stale =
+          !!open &&
+          !open.txid &&
+          !heldTxid &&
+          !held &&
+          Date.now() - Date.parse(open.updated_at || open.created_at || '') > IN_FLIGHT_MS;
         return (
           <div
             key={o.id}
@@ -588,44 +650,118 @@ const OrdersList = ({ client, ticker, me }: { client: BchatClient; ticker: strin
                 Receipt {o.paid_txid.slice(0, 16)}…
               </a>
             )}
-            {o.refund_txid && (
+            {!records && o.refund_txid && (
               <div className="text-[11px] break-all" style={{ color: MUTED }}>
                 Refund {o.refund_txid.slice(0, 16)}…
               </div>
             )}
-            {isOwner && o.status === 'paid' && o.refund_to && (
+            {(o.surplus || []).map((s) => (
+              <div key={s.txid} className="mt-1.5 text-[11px]" style={{ color: MUTED }}>
+                <div className="flex justify-between gap-2">
+                  <span>Extra payment {sats(Number(s.sats))}</span>
+                  <span style={{ color: s.status === 'open' ? GOLD : MUTED }}>
+                    {SURPLUS_WORD[s.status] ?? s.status}
+                  </span>
+                </div>
+                {isOwner && s.status === 'open' && !open && (
+                  <div className="flex gap-2 mt-1">
+                    <button
+                      onClick={() =>
+                        void run(`${o.id}:${s.txid}`, () => refund(o, walletSend, { surplusTxid: s.txid, ask: true }))
+                      }
+                      disabled={!!busy}
+                      className="rounded-xl px-3 py-1 text-xs font-semibold disabled:opacity-50"
+                      style={{ border: `1px solid ${GOLD}`, color: GOLD }}
+                    >
+                      {busy === `${o.id}:${s.txid}` ? 'Refunding…' : 'Refund extra payment'}
+                    </button>
+                    <button
+                      onClick={() =>
+                        void run(`${o.id}:${s.txid}`, async () => {
+                          await keepSurplus(client, ticker, o.id, s.txid);
+                        })
+                      }
+                      disabled={!!busy}
+                      className="rounded-xl px-3 py-1 text-xs disabled:opacity-50"
+                      style={{ border: `1px solid ${LINE}`, color: MUTED }}
+                    >
+                      Keep
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+            {(o.refunds || []).map((x) => (
+              <div key={x.id} className="mt-1 flex justify-between gap-2 text-[11px]" style={{ color: MUTED }}>
+                <span>
+                  Refund {sats(Number(x.sats))}
+                  {x.surplus_txid ? ' (extra payment)' : ''}
+                  {x.txid ? ` · ${short(x.txid)}` : ''}
+                </span>
+                <span style={{ color: x.status === 'confirmed' ? '#53B1FD' : x.status === 'cancelled' ? MUTED : GOLD }}>
+                  {REFUND_WORD[x.status] ?? x.status}
+                </span>
+              </div>
+            ))}
+            {isOwner && open && (
+              <div className="mt-2">
+                <div className="text-[11px]" style={{ color: GOLD }}>
+                  {open.status === 'unknown'
+                    ? REFUND_MAYBE
+                    : open.status === 'submitted'
+                      ? REFUND_WAITING
+                      : heldTxid
+                        ? 'Refund sent; not saved yet'
+                        : 'A refund for this order is in progress'}
+                </div>
+                {(open.txid || heldTxid) && (
+                  <button
+                    onClick={() => void run(o.id, () => refund(o, walletSend))}
+                    disabled={!!busy}
+                    className="mt-1 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                    style={{ border: `1px solid ${GOLD}`, color: GOLD }}
+                  >
+                    {busy === o.id ? 'Checking…' : open.status === 'reserved' ? 'Retry saving it' : 'Check again'}
+                  </button>
+                )}
+                {stale && (
+                  <button
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          `Only cancel if your Activity shows no refund to $${o.customer_handle}. Cancel this refund?`,
+                        )
+                      )
+                        void run(o.id, async () => {
+                          await refundCancel(client, ticker, o.id, open.id);
+                        });
+                    }}
+                    disabled={!!busy}
+                    className="mt-1 block text-xs underline disabled:opacity-50"
+                    style={{ color: MUTED }}
+                  >
+                    Nothing went out? Cancel this refund
+                  </button>
+                )}
+              </div>
+            )}
+            {canRefund && (
               <button
-                onClick={() => void refund(o)}
+                onClick={() => void run(o.id, () => refund(o, walletSend, { ask: true }))}
                 disabled={!!busy}
                 className="mt-2 rounded-xl px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
                 style={{ border: `1px solid ${GOLD}`, color: GOLD }}
               >
-                {busy === o.id
-                  ? 'Refunding…'
-                  : (() => {
-                      const h = sentLedger.held(sentKey('refund', ticker, o.id));
-                      return h && 'txid' in h ? 'Refund sent: retry saving it' : 'Refund from my wallet';
-                    })()}
+                {busy === o.id ? 'Refunding…' : heldTxid ? 'Refund sent: retry saving it' : 'Refund from my wallet'}
               </button>
             )}
-            {AgentRefundButton && isOwner && o.status === 'paid' && o.refund_to && (
+            {AgentRefundButton && canRefund && !heldTxid && (
               <Suspense fallback={null}>
                 <AgentRefundButton
                   ticker={ticker}
-                  resolve={async () => {
-                    const c = refundCheck(await getOrder(client, ticker, o.id), me);
-                    if (!c.ok) throw new Error(c.why);
-                    sentLedger.begin(sentKey('refund', ticker, o.id)); // refuses while a refund is held
-                    return { address: c.address, data: c.data };
-                  }}
-                  onNotSent={() => sentLedger.clear(sentKey('refund', ticker, o.id))}
-                  sats={Number(o.sats)}
                   label={`Refund $${o.customer_handle}`}
                   disabled={!!busy}
-                  onPaid={async (txid) => {
-                    sentLedger.sent(sentKey('refund', ticker, o.id), txid);
-                    await recordRefundOnce(o, txid);
-                  }}
+                  onRefund={(send) => run(o.id, () => refund(o, send))}
                 />
               </Suspense>
             )}

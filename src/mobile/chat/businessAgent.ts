@@ -97,6 +97,33 @@ export const isExpired = (iso: string, now = Date.now()) => !!iso && Date.parse(
 
 // ── What the server says to pay, re-checked here ──
 
+/** A second payment for an order that was already paid (bit-sign lib/order-money.ts order_surplus). */
+export type SurplusStatus = 'open' | 'refunded' | 'kept';
+export interface OrderSurplus {
+  txid: string;
+  sats: number;
+  status: SurplusStatus;
+  reason?: string;
+  refund_id?: string | null;
+  created_at?: string;
+  resolved_at?: string | null;
+}
+/** A refund the server keeps (order_refunds): reserved before the wallet sends, then submitted / confirmed. */
+export type RefundStatus = 'reserved' | 'submitted' | 'confirmed' | 'unknown' | 'cancelled';
+export interface OrderRefund {
+  id: string;
+  sats: number;
+  status: RefundStatus;
+  txid: string | null;
+  surplus_txid: string | null;
+  refund_to?: string;
+  approved_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+/** A refund that may still send (or has sent) money: one per order at a time, on every device. */
+export const OPEN_REFUND: readonly RefundStatus[] = ['reserved', 'submitted', 'unknown'];
+
 export interface OrderRow {
   id: string;
   customer_handle: string;
@@ -107,12 +134,22 @@ export interface OrderRow {
   sats: number | string;
   pay_to: string;
   pay_to_paymail?: string | null;
+  /** The DISPLAY status: 'refunded' once the order's own payment is refunded in full. */
   status: OrderStatus;
   expires_at: string;
   paid_txid?: string | null;
+  paid_sats?: number | string | null;
   refund_to?: string | null;
   refund_txid?: string | null;
   created_at: string;
+  // Servers with refund records (bit-sign PR 907). Absent on older servers.
+  /** The row's own status (stays 'paid' after a refund). */
+  recorded_status?: OrderStatus;
+  surplus?: OrderSurplus[];
+  refunds?: OrderRefund[];
+  refundable_sats?: number;
+  refunded_sats?: number;
+  open_refund?: OrderRefund | null;
 }
 export interface PaySpec {
   address: string;
@@ -172,18 +209,84 @@ export const payRequests = (s: PaySpec) => [
   { satoshis: 0, data: s.data },
 ];
 
-export const refundCheck = (
-  d: OrderDetail | null,
-  me: string,
-): { ok: true; address: string; data: string[] } | { ok: false; why: string } => {
-  if (!d?.order || !d.refund) return { ok: false, why: 'This order cannot be refunded here' };
-  if (norm(d.order.business_handle) !== norm(me)) return { ok: false, why: 'Only the business refunds' };
-  if (d.order.status !== 'paid') return { ok: false, why: `This order is ${d.order.status}` };
-  if (d.order.refund_txid) return { ok: false, why: 'This order was already refunded' };
-  if (!P2PKH.test(d.refund.address) || d.refund.address !== d.order.refund_to)
-    return { ok: false, why: 'Unknown refund address' };
-  if (d.refund.data[0] !== hexOf(refundReference(d.order.id))) return { ok: false, why: 'Refund reference is wrong' };
-  return { ok: true, address: d.refund.address, data: d.refund.data };
+/** The OP_RETURN a refund carries: this order's refund reference. */
+export const refundData = (orderId: string) => [hexOf(refundReference(orderId))];
+
+/** Does the server keep refund records (bit-sign PR 907)? Its orders carry `refundable_sats`. */
+export const keepsRefunds = (o: Pick<OrderRow, 'refundable_sats'>) => typeof o.refundable_sats === 'number';
+
+export const REFUND_MAYBE = 'Refund may have gone out — checking';
+export const REFUND_WAITING = 'Refund sent, waiting for the network';
+
+const satsOf = (v: unknown) => Math.max(0, Math.floor(Number(v) || 0));
+
+/** Why a new refund is refused while one is open on the server. */
+export const openRefundWhy = (r: Pick<OrderRefund, 'status'>) =>
+  r.status === 'unknown'
+    ? `${REFUND_MAYBE}. No new refund until it is settled.`
+    : r.status === 'submitted'
+      ? `${REFUND_WAITING}.`
+      : 'A refund for this order is already in progress.';
+
+/** Sats of the order's OWN payment still refundable (its extra payments are refunded one by one). */
+export const orderRefundableSats = (o: OrderRow) => {
+  if (!keepsRefunds(o)) return o.status === 'paid' && !o.refund_txid ? satsOf(o.sats) : 0;
+  if ((o.recorded_status ?? o.status) !== 'paid') return 0;
+  const out = (o.refunds || [])
+    .filter((r) => !r.surplus_txid && (r.status === 'confirmed' || OPEN_REFUND.includes(r.status)))
+    .reduce((a, r) => a + satsOf(r.sats), 0);
+  return Math.max(0, Math.min(satsOf(o.paid_sats ?? o.sats) - out, satsOf(o.refundable_sats)));
+};
+
+/**
+ * What the business may refund now. `legacy` is the old one-step spec (send, then record the txid), used when the
+ * server has no refund records, or answers refund_reserve as an older server would.
+ */
+export type RefundPlan =
+  | { ok: true; sats: number; legacy: { address: string; data: string[]; sats: number } | null }
+  | { ok: false; why: string };
+
+export const refundCheck = (d: OrderDetail | null, me: string, surplusTxid?: string): RefundPlan => {
+  if (!d?.order) return { ok: false, why: 'This order cannot be refunded here' };
+  const o = d.order;
+  if (norm(o.business_handle) !== norm(me)) return { ok: false, why: 'Only the business refunds' };
+  // The server's open refund is the real guard: it blocks a second refund on every device.
+  if (o.open_refund) return { ok: false, why: openRefundWhy(o.open_refund) };
+  const legacyOk =
+    !!d.refund &&
+    o.status === 'paid' &&
+    !o.refund_txid &&
+    P2PKH.test(d.refund.address) &&
+    d.refund.address === o.refund_to &&
+    d.refund.data.length === 1 &&
+    d.refund.data[0] === hexOf(refundReference(o.id));
+  const legacy = legacyOk && d.refund ? { address: d.refund.address, data: d.refund.data, sats: satsOf(o.sats) } : null;
+
+  if (!keepsRefunds(o)) {
+    // An older server: today's one-step refund of the whole order.
+    if (surplusTxid) return { ok: false, why: 'Extra payments cannot be refunded here yet' };
+    if (!d.refund) return { ok: false, why: 'This order cannot be refunded here' };
+    if (o.status !== 'paid') return { ok: false, why: `This order is ${o.status}` };
+    if (o.refund_txid) return { ok: false, why: 'This order was already refunded' };
+    if (!P2PKH.test(d.refund.address) || d.refund.address !== o.refund_to)
+      return { ok: false, why: 'Unknown refund address' };
+    if (!legacy) return { ok: false, why: 'Refund reference is wrong' };
+    return { ok: true, sats: legacy.sats, legacy };
+  }
+
+  if (surplusTxid) {
+    const s = (o.surplus || []).find((x) => x.txid === surplusTxid);
+    if (!s) return { ok: false, why: 'Unknown extra payment' };
+    if (s.status !== 'open') return { ok: false, why: `That extra payment is ${s.status}` };
+    const sats = Math.min(satsOf(s.sats), satsOf(o.refundable_sats));
+    if (sats <= 0) return { ok: false, why: 'Nothing left to refund on this order' };
+    return { ok: true, sats, legacy: null };
+  }
+  if ((o.recorded_status ?? o.status) !== 'paid') return { ok: false, why: `This order is ${o.status}` };
+  if (!o.refund_to || !P2PKH.test(o.refund_to)) return { ok: false, why: 'Unknown refund address' };
+  const sats = orderRefundableSats(o);
+  if (sats <= 0) return { ok: false, why: 'This order was already refunded' };
+  return { ok: true, sats, legacy };
 };
 
 // ── Profile (the host's editor) ──
@@ -272,8 +375,64 @@ export const recordOrderPayment = async (c: BchatClient, ticker: string, id: str
   c.request('POST', `${path(ticker)}/orders/${encodeURIComponent(id)}`, { txid });
 export const cancelOrder = async (c: BchatClient, ticker: string, id: string) =>
   c.request('POST', `${path(ticker)}/orders/${encodeURIComponent(id)}`, { action: 'cancel' });
+/** The OLD one-step refund record (servers before refund records; still accepted by newer ones). */
 export const recordRefund = async (c: BchatClient, ticker: string, id: string, txid: string) =>
   c.request('POST', `${path(ticker)}/orders/${encodeURIComponent(id)}`, { action: 'refunded', txid });
+
+// Refunds with server records (bit-sign PR 907): reserve → send exactly `pay` → submitted → confirmed.
+
+/** What to send for a reserved refund: the customer's address, the reserved sats, this order's refund reference. */
+export interface RefundPay {
+  address: string;
+  sats: number;
+  data: string[];
+  reference?: string;
+}
+export interface ReserveReply {
+  refund: OrderRefund;
+  pay: RefundPay;
+  order?: OrderRow;
+}
+const orderPost = (c: BchatClient, ticker: string, id: string, body: Record<string, unknown>) =>
+  c.request('POST', `${path(ticker)}/orders/${encodeURIComponent(id)}`, body);
+export const reserveRefund = async (c: BchatClient, ticker: string, id: string, sats: number, surplusTxid?: string) =>
+  (await orderPost(c, ticker, id, {
+    action: 'refund_reserve',
+    refund_sats: sats,
+    ...(surplusTxid ? { surplus_txid: surplusTxid } : {}),
+  })) as ReserveReply;
+export const refundSubmitted = (c: BchatClient, ticker: string, id: string, refundId: string, txid: string) =>
+  orderPost(c, ticker, id, { action: 'refund_submitted', refund_id: refundId, txid });
+export const refundUnknown = (c: BchatClient, ticker: string, id: string, refundId: string) =>
+  orderPost(c, ticker, id, { action: 'refund_unknown', refund_id: refundId });
+export const refundConfirmed = (c: BchatClient, ticker: string, id: string, refundId: string, txid?: string) =>
+  orderPost(c, ticker, id, { action: 'refund_confirmed', refund_id: refundId, ...(txid ? { txid } : {}) });
+export const refundCancel = (c: BchatClient, ticker: string, id: string, refundId: string) =>
+  orderPost(c, ticker, id, { action: 'refund_cancel', refund_id: refundId });
+export const keepSurplus = (c: BchatClient, ticker: string, id: string, surplusTxid: string) =>
+  orderPost(c, ticker, id, { action: 'surplus_keep', surplus_txid: surplusTxid });
+
+type Refusal = { status?: unknown; message?: unknown; data?: unknown } | null;
+const refusalText = (e: Refusal) =>
+  `${typeof e?.message === 'string' ? e.message : ''} ${String((e?.data as { error?: unknown } | null)?.error ?? '')}`;
+
+/**
+ * An older server's answer to refund_reserve: it took the owner's POST for a customer's payment ("Only the customer
+ * records a payment", 403), or a 400 that names the action. Nothing was reserved, so the old flow runs instead.
+ */
+export const isOldServerRefusal = (e: unknown) => {
+  const x = e as Refusal;
+  const text = refusalText(x);
+  if (x?.status === 403) return /only the customer records a payment/i.test(text);
+  if (x?.status === 400) return /refund_reserve|unknown action/i.test(text);
+  return false;
+};
+
+/** A 409 that says the payment WAS recorded: an extra payment on an order already paid (code 'surplus'). */
+export const isSurplusRecorded = (e: unknown) => {
+  const x = e as Refusal;
+  return x?.status === 409 && (x.data as { code?: unknown } | null)?.code === 'surplus';
+};
 
 /** Record a broadcast payment, retrying a few times: the money has gone, the record must follow. */
 export const recordWithRetry = async (fn: () => Promise<unknown>, tries = 4, waitMs = 1500): Promise<boolean> => {
@@ -286,6 +445,37 @@ export const recordWithRetry = async (fn: () => Promise<unknown>, tries = 4, wai
     }
   }
   return false;
+};
+
+export const SURPLUS_RECORDED = 'Extra payment recorded. The business can refund it.';
+
+/**
+ * The customer's payment, recorded with retries. 'surplus' = the server stored it as an extra payment (409 code
+ * 'surplus'): recorded all the same, so it is never offered for "retry saving". null = not recorded.
+ */
+export const recordPaymentWithRetry = async (
+  c: BchatClient,
+  ticker: string,
+  id: string,
+  txid: string,
+  tries = 4,
+  waitMs = 1500,
+): Promise<'recorded' | 'surplus' | null> => {
+  let out: 'recorded' | 'surplus' = 'recorded';
+  const ok = await recordWithRetry(
+    async () => {
+      try {
+        await recordOrderPayment(c, ticker, id, txid);
+        out = 'recorded';
+      } catch (e) {
+        if (!isSurplusRecorded(e)) throw e;
+        out = 'surplus';
+      }
+    },
+    tries,
+    waitMs,
+  );
+  return ok ? out : null;
 };
 
 /** Does the room have a business agent (or could this person set one up)? One GET per room open. */
