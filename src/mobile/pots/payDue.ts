@@ -11,7 +11,7 @@
 import { appendAgentLog, checkAgentSpend, getAgentLog } from '../agents/agentAccounts';
 import { serialSpend } from '../agents/spendQueue';
 import { SUBSCRIPTIONS_ENABLED, PNEE_POTS_ENABLED } from '../storeBuild';
-import { isPaused } from '../config/killSwitch';
+import { spendingPausedStrict } from '../config/killSwitch';
 import {
   MAX_CATCH_UP,
   advanced,
@@ -161,7 +161,7 @@ const fail = (s: Subscription, reason: string, deps: PayDeps, lowFunds = false):
 const booked = (potId: string, txid: string) =>
   getAgentLog(potId).some((e) => e.action === 'sub-pay' && e.txid === txid);
 
-const paused = (deps: PayDeps) => (deps.spendingPaused ?? (() => isPaused('spending')))().catch(() => true);
+const paused = (deps: PayDeps) => (deps.spendingPaused ?? (() => spendingPausedStrict()))().catch(() => true);
 
 async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
   // The pause stops pot payments too: no new signature and no broadcast of an already-signed one.

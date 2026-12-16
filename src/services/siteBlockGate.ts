@@ -10,6 +10,9 @@
  * the permission store. The pure parts of that are here: which entries belong to the site being forgotten.
  */
 import { normalizeOriginator } from '@1sat/wallet';
+import { blockActive } from './permissionBundle';
+import { BLOCK_SITE_BASKET } from './reservedBaskets';
+import { internalRefusal } from './refusalCodes';
 
 /**
  * The site a message must be checked against, or null when the gate does not apply: the wallet's own pages, the
@@ -20,6 +23,61 @@ export const blockGateOriginator = (isFromExtension: boolean, originator: unknow
   if (isFromExtension) return null;
   if (typeof originator !== 'string' || !originator || originator === admin) return null;
   return originator;
+};
+
+/**
+ * Is the site blocked: 'blocked', 'open', or 'unknown' when the block store could not be read. Unknown is refused like
+ * a block (CTO audit, 16 Dec 2026: an unreadable store used to let the site through). No store (the wallet is locked)
+ * reads 'open': nothing can be signed until it is unlocked, and the checks after unlock read the store again.
+ */
+export type SiteBlockState = 'blocked' | 'open' | 'unknown';
+type GrantReader = { findGrant: (key: never) => Promise<unknown> };
+export const readSiteBlock = async (
+  store: GrantReader | undefined | null,
+  originator: string | undefined,
+  admin: string,
+): Promise<SiteBlockState> => {
+  if (!store || !originator || originator === admin) return 'open';
+  try {
+    const grant = await store.findGrant({
+      type: 'basket',
+      originator: normalizeOriginator(originator),
+      basket: BLOCK_SITE_BASKET,
+    } as never);
+    return blockActive(grant as { expiry: number } | null) ? 'blocked' : 'open';
+  } catch {
+    return 'unknown';
+  }
+};
+
+export const BLOCK_UNKNOWN_REASON = "this site's settings could not be read, so nothing was signed or paid. Try again.";
+/** The refusal for a site whose block could not be read (ERR_INTERNAL: made before anything was signed). */
+export const blockUnknownError = () => internalRefusal(BLOCK_UNKNOWN_REASON);
+
+/** The block record itself (a basket grant under BLOCK_SITE_BASKET). */
+export const isBlockKey = (key: { type?: unknown; basket?: unknown } | null | undefined): boolean =>
+  key?.type === 'basket' && key.basket === BLOCK_SITE_BASKET;
+
+type GrantKeyLike = { type: string; originator: string; basket?: string };
+/**
+ * Block's "Revoke all" step for the permission store: every grant the site holds goes EXCEPT the block, which Block
+ * writes first (so the site is never unblocked for a moment). Revoke all on its own still removes the block: that is
+ * how a site is unblocked. Returns how many grants were removed.
+ */
+export const revokeGrantsKeepingBlock = async (
+  store: {
+    listGrants: (filter: { originator: string }) => Promise<{ key: GrantKeyLike }[]>;
+    deleteGrant: (key: never) => Promise<void>;
+  },
+  originator: string,
+): Promise<number> => {
+  let n = 0;
+  for (const g of await store.listGrants({ originator: normalizeOriginator(originator) })) {
+    if (isBlockKey(g.key)) continue;
+    await store.deleteGrant(g.key as never);
+    n++;
+  }
+  return n;
 };
 
 /** A site's records are kept under several spellings (https://host, host, host:443). Compared normalised. */

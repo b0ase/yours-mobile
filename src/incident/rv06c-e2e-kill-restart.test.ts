@@ -44,10 +44,15 @@ const pms = require('../../site/lib/paymailStore.js');
 type Api = typeof import('../mobile/themeOrder/api');
 let api: Api;
 const realFetch = globalThis.fetch;
+/** No network, except the kill-switch file, which says nothing is paused (an unreadable one now refuses payments). */
+const offlineButRunning = (async (u: unknown) =>
+  String(u).endsWith('/status.json')
+    ? new Response(JSON.stringify({ paused: [] }), { status: 200 })
+    : new Response('', { status: 404 })) as unknown as typeof fetch;
 const realNow = Date.now;
 let clockMs = realNow();
 beforeAll(async () => {
-  globalThis.fetch = (async () => new Response('', { status: 404 })) as unknown as typeof fetch;
+  globalThis.fetch = offlineButRunning;
   Date.now = () => clockMs;
   api = await import('../mobile/themeOrder/api');
 });

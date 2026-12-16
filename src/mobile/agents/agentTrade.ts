@@ -50,7 +50,7 @@ import {
   purchaseOverlayFee as realPurchaseOverlayFee,
 } from '../p2p/checkedPurchase';
 import { destinationFor, resolvePaymail, trustedKey } from '../names/names';
-import { isPaused } from '../config/killSwitch';
+import { spendingPausedStrict } from '../config/killSwitch';
 import { marketAllowed } from '../region/region';
 import { DIRECTORY_ONLY_REFUSAL, isDirectoryOnly } from '../exchange/directoryOnly';
 
@@ -186,7 +186,7 @@ const realIo: AgentTradeIo = {
   },
   buy: (ctx, input) => buyBsv21.execute(ctx, input),
   send: (ctx, input) => sendBsv.execute(ctx, input),
-  spendingPaused: () => isPaused('spending'),
+  spendingPaused: () => spendingPausedStrict(),
 };
 
 export type AgentActionHooks = {

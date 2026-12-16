@@ -80,6 +80,14 @@ import {
 } from '@1sat/wallet-browser';
 import { preserveOriginalErrors } from './services/permissionAbortGuard';
 import { guardReservedBaskets, revokeReservedBasketGrants } from './services/reservedBaskets';
+import {
+  RevokeGenerations,
+  chromeRevokeGenBackend,
+  guardRevokedSites,
+  type RevokeGuard,
+} from './services/revokeGeneration';
+import { readSiteBlock } from './services/siteBlockGate';
+import { siteBlockedError } from './services/refusalCodes';
 import { guardReservedLabels, revokeReservedLabelGrants } from './services/reservedLabels';
 import { guardSpendRecipients } from './services/spendRecipients';
 import { guardLabelsOnSpend } from './services/labelsOnSpend';
@@ -367,6 +375,10 @@ export interface AccountContext {
   permissionStore: IndexedDbPermissionStore;
   /** Per-site envelopes (services/envelopes.ts): the only payments that go through without a sheet. */
   envelopes: EnvelopeStore;
+  /** Per-site revoke generations (services/revokeGeneration.ts): Revoke all, Block and Coin return bump them first. */
+  revokeGenerations: RevokeGenerations;
+  /** The site actions built and not yet signed, noted by guardRevokedSites; a revoke aborts a site's (abortPending). */
+  siteActions: RevokeGuard;
   setActiveStorage: (target: 'local' | string) => Promise<void>;
   addRemote: (url: string) => Promise<void>;
   /** Find and import token outputs the wallet owns on chain but has no record of (tokenRecovery.ts). */
@@ -1605,6 +1617,22 @@ export const initWallet = async (
           rawTx: localRawTx,
         }),
       });
+  // Revoke all, Block and Coin return reach signing (services/revokeGeneration.ts, CTO audit 16 Dec 2026). Outermost:
+  // a site's unsigned action is noted with the site's revoke generation, and its signAction is refused when the
+  // generation moved, the site is blocked, or either can't be read. background.ts bumps the generation first and then
+  // aborts the site's noted actions (siteActions.abortPending).
+  const revokeGenerations = new RevokeGenerations(chromeRevokeGenBackend());
+  const siteActions = guardRevokedSites(wallet, {
+    generations: revokeGenerations,
+    blocked: async (site) => {
+      const state = await readSiteBlock(permissionStore, site, ADMIN_ORIGINATOR);
+      if (state === 'unknown') throw new Error('the block store could not be read');
+      return state === 'blocked';
+    },
+    blockedError: siteBlockedError,
+    adminOriginator: ADMIN_ORIGINATOR,
+    normalize: normalizeOriginator,
+  });
   // Envelope payments held for actions a stopped background worker never saw signed or aborted are given back now:
   // each is aborted on the base wallet first, so it can never be signed after (services/envelopes.ts, review 3).
   if (ENVELOPES_ENABLED && !ALLOWANCES_ENABLED)
@@ -2703,6 +2731,8 @@ export const initWallet = async (
     remoteStorage,
     permissionStore,
     envelopes,
+    revokeGenerations,
+    siteActions,
     // Settings › Storage, Restore from backup and the move to this device: no pending heal undoes them (review 19, F3).
     setActiveStorage: switchActiveAs(keepActive, setActiveStorage),
     addRemote,

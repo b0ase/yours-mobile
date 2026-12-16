@@ -84,7 +84,8 @@ describe('rejectStillPending', () => {
 describe('background wiring', () => {
   test('F2: Revoke all runs every revoke as a step; envelopes last; failures reported, grants never left', () => {
     const s = section('const processPermissionsRevokeAll', '// PERMISSION RESPONSE HANDLER');
-    expect(s).toContain('const failed = await runEveryStep([');
+    // runSiteRevoke runs them through runEveryStep (services/revokeGeneration.ts), after the revoke generation.
+    expect(s).toContain('const failed = await runSiteRevoke({');
     for (const label of [
       "'site grants'",
       "'basket grants'",
@@ -107,7 +108,7 @@ describe('background wiring', () => {
   test("Revoke all / Forget site forgets the site's frame pairs, as one of the steps", () => {
     const s = section('const processPermissionsRevokeAll', '// PERMISSION RESPONSE HANDLER');
     expect(s).toContain("['frame pairs', () => framePairs.forgetFrame(site)],");
-    expect(s.indexOf("'frame pairs'")).toBeGreaterThan(s.indexOf('const failed = await runEveryStep(['));
+    expect(s.indexOf("'frame pairs'")).toBeGreaterThan(s.indexOf('const failed = await runSiteRevoke({'));
     expect(s.indexOf('const site = normalizeOriginator(message.originator);')).toBeGreaterThan(-1);
   });
 

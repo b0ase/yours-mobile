@@ -79,8 +79,10 @@ describe('Block this site: one gate for every site call', () => {
   test('blocked: refused with the block code; otherwise the message re-enters the listener once', () => {
     const body = listener.slice(gate(), at('// Remember which tab each site talks from'));
     expect(body).toContain('!siteBlockPassed.has(message)');
-    expect(body).toContain('void siteBlocked(blockSite)');
-    expect(body).toContain('code: SITE_BLOCKED_CODE');
+    expect(body).toContain('void siteBlockState(blockSite)');
+    expect(body).toContain("if (state === 'open') return pass();");
+    expect(body).toContain("if (state === 'blocked') return refuse(siteBlockedError());");
+    expect(body).toContain('code: err.code');
     expect(body).toContain('siteBlockPassed.add(message);');
     expect(body).toContain('onRuntimeMessage(message, sender, answer);');
     expect(body).toContain('return true;');
@@ -165,7 +167,8 @@ describe('Revoke All clears every per-site store', () => {
     bg.indexOf('const processPermissionsRevokeAll = async ('),
     bg.indexOf('// PERMISSION RESPONSE HANDLER'),
   );
-  const steps = revokeAll.slice(revokeAll.indexOf('runEveryStep(['), revokeAll.indexOf(']);'));
+  // The steps of Revoke All: runSiteRevoke's `steps` list (services/revokeGeneration.ts), up to the end of that call.
+  const steps = revokeAll.slice(revokeAll.indexOf('steps: ['), revokeAll.indexOf('\n      });'));
 
   test.each([
     ['address-proof sites', 'forgetProveGrantsFor(message.originator, !!message.allAccounts)'],

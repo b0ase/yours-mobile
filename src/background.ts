@@ -161,7 +161,7 @@ import {
   markMicropayments,
   closeEnvelopeInAccounts,
 } from './services/envelopes';
-import { rejectStillPending, runEveryStep } from './services/everyStep';
+import { rejectStillPending } from './services/everyStep';
 import {
   ADDRESS_RESYNC_ALARM,
   ADDRESS_RESYNC_PERIOD_MINUTES,
@@ -246,7 +246,18 @@ import {
   shouldPushPrompt,
   type ShownPrompt,
 } from './services/promptQueue';
-import { blockGateOriginator, proveGrantKey as proveGrantKeyFor, sameSite, siteKey, withoutSite } from './services/siteBlockGate';
+import {
+  blockGateOriginator,
+  blockUnknownError,
+  isBlockKey,
+  proveGrantKey as proveGrantKeyFor,
+  readSiteBlock,
+  revokeGrantsKeepingBlock,
+  sameSite,
+  siteKey,
+  withoutSite,
+} from './services/siteBlockGate';
+import { RevokeGenerations, chromeRevokeGenBackend, runSiteRevoke, type RevokeKind } from './services/revokeGeneration';
 import { CreateActionDedupe, createActionKey } from './services/createActionDedupe';
 import {
   PROMPT_EXPIRY_MS,
@@ -263,6 +274,7 @@ import {
   CONNECTION_LOG_KEY,
   recordCall,
   recordPayment,
+  recordRevoke,
   requestedSats,
   updateConnectionLog,
 } from './mobile/wallet/connectionLog';
@@ -3159,16 +3171,59 @@ const askPostCompanions = (originator: string, items: BundleRequest[]) => {
  * True when the user ticked "Don't ask again" for this site and this request is a routine kind that the approved
  * sheet covered (a basket only if it was one shown on that sheet).
  */
-/** The user chose "Block this site" on a sheet (BundleSheet): every request from it is refused without a sheet. */
-const siteBlocked = async (originator: string | undefined): Promise<boolean> => {
-  const store = accountContext?.permissionStore;
-  if (!store || !originator || originator === ADMIN_ORIGINATOR) return false;
-  try {
-    const grant = await store.findGrant({ type: 'basket', originator: normalizeOriginator(originator), basket: BLOCK_SITE_BASKET });
-    return blockActive(grant as { expiry: number } | null);
-  } catch {
-    return false;
-  }
+/**
+ * The user chose "Block this site" on a sheet (BundleSheet): every request from it is refused without a sheet. A block
+ * store that can't be read counts as blocked (fail closed, CTO audit 16 Dec 2026): the gate in onRuntimeMessage says
+ * so with its own message (blockUnknownError); the handlers' second-line checks just refuse.
+ */
+const siteBlockState = (originator: string | undefined) =>
+  readSiteBlock(accountContext?.permissionStore, originator, ADMIN_ORIGINATOR);
+const siteBlocked = async (originator: string | undefined): Promise<boolean> =>
+  (await siteBlockState(originator)) !== 'open';
+
+/**
+ * Revoke generations (services/revokeGeneration.ts): bumped FIRST by Revoke all, Block and Coin return, so an action a
+ * site built before can't be signed after. Device-wide in chrome.storage.local; works while the wallet is locked.
+ */
+const revokeGenerations = new RevokeGenerations(chromeRevokeGenBackend());
+/** Log a revoke's request and effective times on the site's Connections entry (connectionLog.ts recordRevoke). */
+const logRevoke = (site: string) => (r: Parameters<typeof recordRevoke>[2]) => {
+  console.log(
+    `[revoke] ${r.kind} host=${siteHost(site)} requested=${r.requestedAt} effective=${r.effectiveAt ?? '-'}${r.failed?.length ? ` failed=${r.failed.length}` : ''}`,
+  );
+  return updateConnectionLog((l) => recordRevoke(l, site, r));
+};
+
+/**
+ * Coin return for one site (Settings › Envelopes, Connections, or the site's own revoke): the generation first, then the
+ * envelope, then the site's unsigned actions are aborted. Resolves to the sats released; a failed close rejects.
+ */
+const coinReturn = async (site: string): Promise<number> => {
+  let returned = 0;
+  let closeError: unknown;
+  await runSiteRevoke({
+    kind: 'coinReturn',
+    bump: () => revokeGenerations.bump(site),
+    steps: [
+      [
+        'envelope',
+        async () => {
+          const store = accountContext?.envelopes;
+          if (!store) throw new Error('Wallet is locked');
+          try {
+            returned = await store.close(site);
+          } catch (e) {
+            closeError = e;
+            throw e;
+          }
+        },
+      ],
+    ],
+    abortPending: () => accountContext?.siteActions.abortPending(site) ?? Promise.resolve(0),
+    record: logRevoke(site),
+  });
+  if (closeError) throw closeError;
+  return returned;
 };
 
 /**
@@ -3200,11 +3255,16 @@ const siteTrustedFor = async (request: PermissionRequest & { requestID: string }
   }
 };
 
-/** Forget site, basket part: see revokeBasketGrantsForOriginator. Also clears the manager's recent-grant cover. */
-const revokeBasketGrantsFor = async (originator: string): Promise<void> => {
+/**
+ * Forget site, basket part: see revokeBasketGrantsForOriginator. Also clears the manager's recent-grant cover. With
+ * `keepBlock` (Block this site) the block record stays.
+ */
+const revokeBasketGrantsFor = async (originator: string, keepBlock = false): Promise<void> => {
   const store = accountContext?.permissionStore;
   if (!store || !originator) return;
-  await revokeBasketGrantsForOriginator(store, originator, normalizeOriginator);
+  await revokeBasketGrantsForOriginator(store, originator, normalizeOriginator, (basket) =>
+    keepBlock && isBlockKey({ type: 'basket', basket }),
+  );
   const recent = (accountContext?.wallet as unknown as { recentGrants?: unknown } | undefined)?.recentGrants;
   if (recent instanceof Map) recent.clear();
 };
@@ -3913,11 +3973,17 @@ if (!(
         siteBlockPassed.add(message);
         onRuntimeMessage(message, sender, answer);
       };
-      void siteBlocked(blockSite).then((blocked) => {
-        if (!blocked) return pass();
-        const err = siteBlockedError();
-        sendResponse({ type: message.action, success: false, error: err.message, code: SITE_BLOCKED_CODE });
-      }, pass);
+      // A block store that can't be read refuses too (fail closed, CTO audit 16 Dec 2026), with its own message.
+      const refuse = (err: Error & { code?: string }) =>
+        sendResponse({ type: message.action, success: false, error: err.message, code: err.code });
+      void siteBlockState(blockSite).then(
+        (state) => {
+          if (state === 'open') return pass();
+          if (state === 'blocked') return refuse(siteBlockedError());
+          refuse(blockUnknownError());
+        },
+        () => refuse(blockUnknownError()),
+      );
       return true;
     }
 
@@ -6048,10 +6114,29 @@ if (!(
     if (Object.keys(patch).length) await chromeStorageService.updateNested('accounts', patch as never);
   };
 
+  /**
+   * Revoke all (and Forget site / unpair). With `block` (Block this site on a sheet) the block is written right after
+   * the generation and kept through the rest, instead of being removed with the site's other grants.
+   *
+   * Order (CTO audit, 16 Dec 2026; services/revokeGeneration.ts runSiteRevoke): the site's revoke generation is bumped
+   * FIRST, before the wallet is even opened, so an action the site built earlier can't be signed from that moment; then
+   * the block (Block only); then grants, envelope and the other per-site records; then the site's unsigned actions are
+   * aborted. The request and effective times go on the site's Connections entry.
+   */
   const processPermissionsRevokeAll = async (
-    message: { originator: string; allAccounts?: boolean },
+    message: { originator: string; allAccounts?: boolean; block?: boolean },
     sendResponse: CallbackResponse,
   ) => {
+    const requestedAt = Date.now();
+    const kind: RevokeKind = message.block ? 'block' : 'revokeAll';
+    let bumpSite = '';
+    try {
+      bumpSite = normalizeOriginator(message.originator);
+    } catch {
+      bumpSite = '';
+    }
+    const bumped = bumpSite ? revokeGenerations.bump(bumpSite) : Promise.reject(new Error('no site'));
+    bumped.catch(() => undefined);
     try {
       const wpm = (await ensureWallet(true)) as LocalWalletPermissionsManager;
       // Open sheets for this originator are denied first, so approving one afterwards writes nothing.
@@ -6068,72 +6153,108 @@ if (!(
       let revokedCount = 0;
       // Every step runs whatever the others do, and the failures are reported at the end (review F2, 13 Nov 2026):
       // one step that throws (an envelope close on a web wallet without Web Locks) never leaves grants in place.
-      const failed = await runEveryStep([
-        ['site grants', async () => void (revokedCount = (await wpm.revokeAllForOriginator(message.originator)).length)],
-        // Pact grants are minted on chain and the checks fall back to the chain, which the line above never touches
-        // (b-Aware 898): the site's on-chain permission tokens are spent too.
-        ['on-chain grants', () => revokeOnChainGrantsFor(wpm, message.originator)],
-        // Forget site removes its basket grants and site-trust record too, whatever form the originator was
-        // stored under, and drops the manager's short-lived memory of recent grants.
-        ['basket grants', () => revokeBasketGrantsFor(message.originator)],
-        // Session memory too: its basket-read No's and its manifest sheet (services/sessionDenials.ts).
-        ['basket answers', () => basketDenials.forget(site)],
-        ['one-signature answers', () => onceDenials.forget(site)],
-        ['manifest sheet', () => manifestOnce.forget(site)],
-        // Its "allow inside <parent>" answers (services/frameAccess.ts): framed again, it asks the pair question afresh
-        // (b-Aware, 8 Dec 2026: they outlived Revoke All and Forget site). Device-wide, like the pairs themselves.
-        ['frame pairs', () => framePairs.forgetFrame(site)],
-        // "Let this site see my $SYM balance" answers (services/siteTokens.ts) go too: it must ask again.
-        ['token consent', () => chromeConsentStore().forget(site)],
-        // Its "Share your identity" choice (services/siteIdentity.ts): this account's, or every account's when the
-        // pairing is withdrawn device-wide. Asked afresh next time.
-        [
-          'identity choice',
-          () => {
-            const account = unlockedIdentityKey();
-            if (!message.allAccounts && !account) return Promise.resolve();
-            return updateIdentityChoices((all) =>
-              forgetChoice(all, message.originator, message.allAccounts ? undefined : [account]),
-            );
-          },
+      const failed = await runSiteRevoke({
+        kind,
+        requestedAt,
+        bump: () => bumped,
+        // Block: the block itself, right after the generation and before any grant goes, so the site is never unblocked.
+        first: message.block
+          ? [
+              [
+                'block',
+                async () => {
+                  const store = accountContext?.permissionStore;
+                  if (!store) throw new Error('Wallet is locked');
+                  await store.putGrant({
+                    key: { type: 'basket', originator: site, basket: BLOCK_SITE_BASKET },
+                    expiry: 0,
+                    grantedAt: Date.now(),
+                    reason: 'Blocked: every request is refused',
+                  } as Parameters<typeof store.putGrant>[0]);
+                },
+              ],
+            ]
+          : [],
+        // Then the site's unsigned actions are aborted (accountContext.siteActions, services/revokeGeneration.ts).
+        abortPending: () => accountContext?.siteActions.abortPending(site) ?? Promise.resolve(0),
+        record: logRevoke(site),
+        steps: [
+          [
+            'site grants',
+            async () => {
+              const store = accountContext?.permissionStore;
+              // Block keeps its own block record; Revoke all on its own removes it too (that is how a site is unblocked).
+              if (message.block && store) {
+                revokedCount = await revokeGrantsKeepingBlock(store as never, message.originator);
+                (wpm as unknown as { clearPermissionCache?: () => void }).clearPermissionCache?.();
+              } else revokedCount = (await wpm.revokeAllForOriginator(message.originator)).length;
+            },
+          ],
+          // Pact grants are minted on chain and the checks fall back to the chain, which the line above never touches
+          // (b-Aware 898): the site's on-chain permission tokens are spent too.
+          ['on-chain grants', () => revokeOnChainGrantsFor(wpm, message.originator)],
+          // Forget site removes its basket grants and site-trust record too, whatever form the originator was
+          // stored under, and drops the manager's short-lived memory of recent grants. Block keeps the block.
+          ['basket grants', () => revokeBasketGrantsFor(message.originator, !!message.block)],
+          // Session memory too: its basket-read No's and its manifest sheet (services/sessionDenials.ts).
+          ['basket answers', () => basketDenials.forget(site)],
+          ['one-signature answers', () => onceDenials.forget(site)],
+          ['manifest sheet', () => manifestOnce.forget(site)],
+          // Its "allow inside <parent>" answers (services/frameAccess.ts): framed again, it asks the pair question afresh
+          // (b-Aware, 8 Dec 2026: they outlived Revoke All and Forget site). Device-wide, like the pairs themselves.
+          ['frame pairs', () => framePairs.forgetFrame(site)],
+          // "Let this site see my $SYM balance" answers (services/siteTokens.ts) go too: it must ask again.
+          ['token consent', () => chromeConsentStore().forget(site)],
+          // Its "Share your identity" choice (services/siteIdentity.ts): this account's, or every account's when the
+          // pairing is withdrawn device-wide. Asked afresh next time.
+          [
+            'identity choice',
+            () => {
+              const account = unlockedIdentityKey();
+              if (!message.allAccounts && !account) return Promise.resolve();
+              return updateIdentityChoices((all) =>
+                forgetChoice(all, message.originator, message.allAccounts ? undefined : [account]),
+              );
+            },
+          ],
+          [
+            'streaming grants',
+            () => updateStreamState((st) => ({ state: revokeGrantsForOriginator(st, site, Date.now()), result: undefined })),
+          ],
+          // Per-site records kept outside the permission store (b-Aware, 15 Dec 2026): each asks afresh after Revoke All.
+          // This account's, or every account's for the device-wide unpair (allAccounts).
+          // window.CWI.proveHoldings allow-list (chrome.storage.local bwxProveGrant.<identity>).
+          ['address-proof sites', () => forgetProveGrantsFor(message.originator, !!message.allAccounts)],
+          // wallet.mintPrivate sequence approvals (services/mintPrivateSite.ts MINT_SEQUENCES_KEY): a later chunk shows
+          // its sheet again instead of running on the old approval.
+          [
+            'private-mint runs',
+            () =>
+              forgetSiteSequences(
+                mintKv,
+                (o) => sameSite(o, message.originator),
+                message.allAccounts ? undefined : [unlockedIdentityKey()],
+              ),
+          ],
+          // twetch.loginSign: the sites that may sign in to Twetch without a sheet (settings.twetch.loginSites).
+          ['Twetch sign-ins', () => forgetTwetchLoginSites(message.originator, !!message.allAccounts)],
+          // An approved Seal sheet's pass (services/sealPass.ts) and the read-only answers cached for the site.
+          ['seal pass', () => sealPasses?.drop(permissionSite(message.originator))],
+          [
+            'read-only answers',
+            () => {
+              balanceMemory.forget(site);
+              collectiblesMemory.forget(site);
+              ordinalsBasketMemory.forget(site);
+            },
+          ],
+          // Grants are per account; a device-wide pairing is withdrawn from the other accounts' stores too.
+          ...(message.allAccounts ? ([['other accounts', () => revokeOriginatorInAccounts(ids, site)]] as const) : []),
+          // Envelopes last: no grant waits on them.
+          ['envelope', () => accountContext?.envelopes.close(site)],
+          ...(message.allAccounts ? ([['other accounts\' envelopes', () => closeEnvelopeInAccounts(ids, site)]] as const) : []),
         ],
-        [
-          'streaming grants',
-          () => updateStreamState((st) => ({ state: revokeGrantsForOriginator(st, site, Date.now()), result: undefined })),
-        ],
-        // Per-site records kept outside the permission store (b-Aware, 15 Dec 2026): each asks afresh after Revoke All.
-        // This account's, or every account's for the device-wide unpair (allAccounts).
-        // window.CWI.proveHoldings allow-list (chrome.storage.local bwxProveGrant.<identity>).
-        ['address-proof sites', () => forgetProveGrantsFor(message.originator, !!message.allAccounts)],
-        // wallet.mintPrivate sequence approvals (services/mintPrivateSite.ts MINT_SEQUENCES_KEY): a later chunk shows
-        // its sheet again instead of running on the old approval.
-        [
-          'private-mint runs',
-          () =>
-            forgetSiteSequences(
-              mintKv,
-              (o) => sameSite(o, message.originator),
-              message.allAccounts ? undefined : [unlockedIdentityKey()],
-            ),
-        ],
-        // twetch.loginSign: the sites that may sign in to Twetch without a sheet (settings.twetch.loginSites).
-        ['Twetch sign-ins', () => forgetTwetchLoginSites(message.originator, !!message.allAccounts)],
-        // An approved Seal sheet's pass (services/sealPass.ts) and the read-only answers cached for the site.
-        ['seal pass', () => sealPasses?.drop(permissionSite(message.originator))],
-        [
-          'read-only answers',
-          () => {
-            balanceMemory.forget(site);
-            collectiblesMemory.forget(site);
-            ordinalsBasketMemory.forget(site);
-          },
-        ],
-        // Grants are per account; a device-wide pairing is withdrawn from the other accounts' stores too.
-        ...(message.allAccounts ? ([['other accounts', () => revokeOriginatorInAccounts(ids, site)]] as const) : []),
-        // Envelopes last: no grant waits on them.
-        ['envelope', () => accountContext?.envelopes.close(site)],
-        ...(message.allAccounts ? ([['other accounts\' envelopes', () => closeEnvelopeInAccounts(ids, site)]] as const) : []),
-      ]);
+      });
       if (failed.length)
         sendResponse({
           type: 'PERMISSIONS_REVOKE_ALL',
@@ -6144,6 +6265,19 @@ if (!(
       else sendResponse({ type: 'PERMISSIONS_REVOKE_ALL', success: true, data: { revokedCount } });
     } catch (error) {
       console.error('[PERMISSIONS_REVOKE_ALL] Error:', error);
+      // The generation was still bumped (before the wallet was opened): log when, and whether, that took effect.
+      if (bumpSite) {
+        const took = await bumped.then(
+          () => true,
+          () => false,
+        );
+        void logRevoke(bumpSite)({
+          kind,
+          requestedAt,
+          ...(took && !message.block ? { effectiveAt: Date.now() } : {}),
+          failed: [error instanceof Error ? error.message : String(error)],
+        });
+      }
       sendResponse({
         type: 'PERMISSIONS_REVOKE_ALL',
         success: false,
@@ -6769,7 +6903,8 @@ if (!(
         return reply({ success: true, data: { ...shape(env?.balanceSats ?? 0), grants: env ? [shape(env.balanceSats)] : [] } });
       }
       if (action === SPENDING_AUTH_REVOKE) {
-        const returned = await store.close(site);
+        // Coin return: the revoke generation first, then the envelope, then the site's unsigned actions are aborted.
+        const returned = await coinReturn(site);
         return reply({ success: true, data: { revoked: true, grantId: `envelope:${site}`, returnedSats: returned } });
       }
       if (action !== SPENDING_AUTH_REQUEST) return reply({ success: false, error: 'Unknown call' });
@@ -6836,7 +6971,8 @@ if (!(
           });
         case 'ENVELOPE_COIN_RETURN': {
           const site = normalizeOriginator(String(message.originator ?? ''));
-          return reply({ success: true, data: { returnedSats: await store.close(site) } });
+          // Coin return: the revoke generation first, then the envelope, then the site's unsigned actions are aborted.
+          return reply({ success: true, data: { returnedSats: await coinReturn(site) } });
         }
         default:
           return reply({ success: false, error: 'Unknown call' });
@@ -7054,19 +7190,13 @@ if (!(
       denyPendingPromptsFor(bundle.originator);
     }
     const blockSite = async () => {
-      const store = accountContext?.permissionStore;
-      if (!response.block || !store) return;
-      // Block ends everything Revoke All ends, the open envelope and streaming grants included (b-Aware 961),
-      // then adds the block itself. A step that fails is logged; the block is written either way.
-      await processPermissionsRevokeAll({ originator: bundle.originator }, (r) => {
+      if (!response.block || !accountContext?.permissionStore) return;
+      // Block ends everything Revoke All ends, the open envelope and streaming grants included (b-Aware 961). The
+      // revoke generation and the block itself come FIRST, then the grants, then the site's unsigned actions are
+      // aborted (CTO audit, 16 Dec 2026: processPermissionsRevokeAll with block). A step that fails is logged.
+      await processPermissionsRevokeAll({ originator: bundle.originator, block: true }, (r) => {
         if (!r.success) console.error('[background] block site: revoke all incomplete:', r.error);
       });
-      await store.putGrant({
-        key: { type: 'basket', originator: normalizeOriginator(bundle.originator), basket: BLOCK_SITE_BASKET },
-        expiry: 0,
-        grantedAt: Date.now(),
-        reason: 'Blocked: every request is refused',
-      } as Parameters<typeof store.putGrant>[0]);
     };
 
     // Set when the requests start being settled. A failure before that refused everything (below); a failure after it
