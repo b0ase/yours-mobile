@@ -44,6 +44,8 @@ const {
   acceptSwap,
   withdrawSwap,
   withdrawFee,
+  releaseSwap,
+  releaseExpired,
   withdrawProof,
   _resetSetAsides,
   setAsideTiming,
@@ -752,6 +754,99 @@ describe('Withdraw offer spends the held output back to this wallet', () => {
       alreadyCompleted: false,
     });
     expect(log).toEqual([]);
+  });
+});
+
+describe('b-Aware 933: a rejected, countered or expired offer is spent back, not just put back in the basket', () => {
+  test('the room voids an offer: one spend of exactly the held outpoint, back to this wallet, then forgotten', async () => {
+    const log: string[] = [];
+    const { r } = await heldReservation('deal-933-reject');
+    const res = memReservations();
+    await res.store.put(r);
+    const w = withdrawCtx({ log });
+    expect(await releaseSwap(w.ctx, res.store, r.ref)).toBe(true);
+    expect(log).toEqual(['createAction', 'signAction']);
+    expect(w.seen.create!.inputs).toEqual([expect.objectContaining({ outpoint: r.outpoint })]);
+    expect(w.seen.create!.outputs[0].basket).toBe('bsv21');
+    expect(res.m.size).toBe(0);
+  });
+
+  test('through the bChatX release action too', async () => {
+    const log: string[] = [];
+    const { r } = await heldReservation('deal-933-site');
+    const res = memReservations();
+    await res.store.put(r);
+    const w = withdrawCtx({ log });
+    const out = await runSiteSwap(
+      'bwxSwapRelease',
+      'https://www.bchatx.com',
+      { ref: r.ref },
+      async () => ({ ctx: w.ctx, reservations: res.store }) as never,
+    );
+    expect(out).toEqual({ success: true, data: { released: true } });
+    expect(log).toEqual(['createAction', 'signAction']);
+    expect(res.m.size).toBe(0);
+  });
+
+  test('pays the indexer fee up to the cap, and nothing above it (the offer stays held)', async () => {
+    const fee = { fee_address: deriveFeeAddress(TOKEN)!, fee_per_output: 1000 };
+    {
+      const { r } = await heldReservation('deal-933-fee');
+      const res = memReservations();
+      await res.store.put(r);
+      const w = withdrawCtx({ log: [], fee });
+      expect(await releaseSwap(w.ctx, res.store, r.ref)).toBe(true);
+      const paid = w.seen.create!.outputs.filter((o) => o.satoshis === 1000);
+      expect(paid).toHaveLength(1);
+    }
+    {
+      const { r } = await heldReservation('deal-933-cap');
+      const res = memReservations();
+      await res.store.put(r);
+      const log: string[] = [];
+      const big = { ...fee, fee_per_output: MAX_OVERLAY_FEE_PER_OUTPUT + 1 };
+      expect(await releaseSwap(withdrawCtx({ log, fee: big }).ctx, res.store, r.ref)).toBe(false);
+      expect(log).toEqual([]);
+      expect(res.m.size).toBe(1);
+    }
+  });
+
+  test('the buyer already completed it: nothing is spent and the hold ends', async () => {
+    const log: string[] = [];
+    const { r } = await heldReservation('deal-933-done');
+    const res = memReservations();
+    await res.store.put(r);
+    expect(await releaseSwap(withdrawCtx({ log, state: 'spent' }).ctx, res.store, r.ref)).toBe(true);
+    expect(log).toEqual([]);
+    expect(res.m.size).toBe(0);
+  });
+
+  test('a failed spend keeps the offer held for Withdraw or the expiry sweep, and does not throw', async () => {
+    const log: string[] = [];
+    const { r } = await heldReservation('deal-933-fail');
+    const res = memReservations();
+    await res.store.put(r);
+    const w = withdrawCtx({
+      log,
+      signAction: async () => {
+        log.push('signAction');
+        throw new Error('network timeout while broadcasting');
+      },
+    });
+    expect(await releaseSwap(w.ctx, res.store, r.ref)).toBe(false);
+    expect(res.m.size).toBe(1);
+  });
+
+  test('expired offers are spent back; live ones are left alone', async () => {
+    const log: string[] = [];
+    const old = (await heldReservation('deal-933-old')).r;
+    const live = (await heldReservation('deal-933-live')).r;
+    const res = memReservations();
+    await res.store.put({ ...old, expiresAt: NOW - 1 });
+    await res.store.put(live);
+    await releaseExpired(withdrawCtx({ log }).ctx, res.store, NOW);
+    expect(log).toEqual(['createAction', 'signAction']);
+    expect([...res.m.keys()]).toEqual(['deal-933-live']);
   });
 });
 
