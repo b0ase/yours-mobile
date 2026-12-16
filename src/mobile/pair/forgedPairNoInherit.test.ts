@@ -137,6 +137,9 @@ const expectAskedAgain = async (store: InMemoryPermissionStore) => {
     new Promise((r) => setTimeout(() => r('pending'), 300)),
   ]);
   expect(outcome).toBe('pending');
+  // The sheet is raised after some async work; on a loaded CI runner that can take longer than the 300 ms above
+  // (17 Dec: failed once on #701 with 0 prompts). Wait for it, then require exactly one.
+  for (const end = Date.now() + 5000; m.prompts() < 1 && Date.now() < end; ) await settle();
   expect(m.prompts()).toBe(1);
 };
 
