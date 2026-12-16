@@ -3,7 +3,8 @@
 // The wallet pays a company paymail (e.g. bcorp@<domain>) with one extra OP_RETURN output:
 //   OP_FALSE OP_RETURN "bcorp-offer" <reference> <completedHash hex>
 // When that payment reaches `receive`, this module writes a subscription_receipt for the company:
-// received_pending_allotment, received_shortfall or received_after_lapse. It NEVER allots or issues
+// received_pending_allotment, received_shortfall, received_after_lapse or received_duplicate (a second payment for an
+// offer already paid in full: refund it, never allot it). It NEVER allots or issues
 // anything: `allotment` is always null here; the company's records fill it after a board minute.
 //
 // Generic: no company, offeree, figure or key lives in this file. Companies come from the
@@ -17,7 +18,7 @@ const REF_RE = /^[A-Z0-9][A-Z0-9-]{3,63}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const KEY_RE = /^0[23][0-9a-f]{64}$/;
 const USD_RE = /^\d{1,9}(\.\d{1,2})?$/;
-const STATUSES = ['received_pending_allotment', 'received_shortfall', 'received_after_lapse'];
+const STATUSES = ['received_pending_allotment', 'received_shortfall', 'received_after_lapse', 'received_duplicate'];
 /** rateSource (and `held`) of a receipt that arrived while no USD/BSV rate of ours was available. */
 const RATE_UNAVAILABLE = 'rate_unavailable';
 
@@ -136,24 +137,32 @@ function pickRate(payerRate, serverRate) {
   return { rate: s, source: 'coingecko' };
 }
 
-/** The record (template §B). `allotment` is null and nothing here can set it. */
-function buildReceipt({ company, offer, payment, completedHash, subscriberSig, checks, alias, domain, now }) {
+/**
+ * The record (template §B). `allotment` is null and nothing here can set it.
+ * `paidBy`: the txid of an earlier receipt for this offer that is already pending allotment (paid in full). This payment
+ * is then an extra one: received_duplicate, to be refunded, so the same offer is never allotted twice.
+ * `paidBy: true` = whether it was paid already could not be read: held as received_duplicate too, never pending allotment.
+ */
+function buildReceipt({ company, offer, payment, completedHash, subscriberSig, checks, alias, domain, now, paidBy }) {
   // No rate at receipt: the USD value is unknown. Held as received_shortfall (never pending allotment) with
   // held: 'rate_unavailable' and no shortfall figure, until someone values it at the rate for firstSeen.
   const unrated = payment.rateSource === RATE_UNAVAILABLE;
   const usdValue = unrated ? null : payment.usdValue;
   const want = unrated ? null : cents(offer.amount_usd);
   const got = cents(usdValue) ?? 0;
-  const status = receiptStatus({
-    amountUsd: offer.amount_usd,
-    usdValue,
-    expires: offer.expires,
-    firstSeen: payment.firstSeen,
-  });
+  const status = paidBy
+    ? 'received_duplicate'
+    : receiptStatus({
+        amountUsd: offer.amount_usd,
+        usdValue,
+        expires: offer.expires,
+        firstSeen: payment.firstSeen,
+      });
   return {
     type: 'subscription_receipt',
     status,
     ...(unrated ? { held: RATE_UNAVAILABLE } : {}),
+    ...(paidBy ? { duplicateOf: paidBy === true ? null : paidBy } : {}),
     company: { name: company.name, number: company.number },
     offerRef: offer.ref,
     offeree: { handle: offer.offeree_handle || null, identityKey: offer.offeree_key },

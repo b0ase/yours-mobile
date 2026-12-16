@@ -282,6 +282,8 @@ function supabaseStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(row),
       }),
+    listReceiptsByRef: async (ref) =>
+      (await req(`subscription_receipts?ref=eq.${q(ref)}&select=txid,status&order=created_at.asc&limit=200`)) || [],
     listReceipts: async (alias) =>
       (await req(`subscription_receipts?alias=eq.${q(alias)}&select=record&order=created_at.desc&limit=200`)) || [],
     getBinding: (alias) => one(`bwallet_name_bindings?alias=eq.${q(alias)}&limit=1`),
