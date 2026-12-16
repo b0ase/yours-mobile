@@ -81,3 +81,62 @@ describe('migrations/20261111_paymail_x_holds.sql', () => {
     expect(body).toContain('near boolean not null default true,');
   });
 });
+
+describe('migrations/20261216_store_surplus.sql', () => {
+  const sql = read('20261216_store_surplus.sql');
+  const body = code(sql);
+
+  test('not run yet, one transaction, idempotent, RLS on, nothing for anon / authenticated', () => {
+    expect(sql.split('\n')[0]).toContain('NOT RUN YET: the owner runs it, before the site deploy');
+    expect(body.match(/^begin;$/gm)?.length).toBe(1);
+    expect(body.match(/^commit;$/gm)?.length).toBe(1);
+    expect(sql.trimEnd().endsWith("commit;\nnotify pgrst, 'reload schema';")).toBe(true);
+    expect((body.match(/'/g) || []).length % 2).toBe(0);
+    expect(body).toContain('create table if not exists public.store_surplus (');
+    expect(body).toContain('alter table public.store_surplus enable row level security;');
+    expect(body).toContain('revoke all on public.store_surplus from anon, authenticated;');
+    expect(body).not.toMatch(/create policy/i);
+  });
+
+  test('one row per txid; the columns site/lib/storeSurplus.js writes and reads', () => {
+    expect(body).toContain("txid text primary key check (txid ~ '^[0-9a-f]{64}$')");
+    expect(body).toContain("kind text not null check (kind in ('order', 'buy', 'deposit'))");
+    expect(body).toContain("status text not null default 'open' check (status in ('open', 'refunded', 'kept'))");
+    for (const col of [
+      'ref_id text',
+      'quote_id text',
+      'identity_key text',
+      'sats bigint',
+      'reason text',
+      'refund_txid text',
+    ])
+      expect(body).toContain(col);
+    for (const col of ['note text', 'created_at timestamptz', 'resolved_at timestamptz']) expect(body).toContain(col);
+  });
+});
+
+describe('migrations/20261216_theme_orders_one_paid.sql', () => {
+  const sql = read('20261216_theme_orders_one_paid.sql');
+  const body = code(sql);
+
+  test('lists the duplicates before it builds the indexes, in one transaction', () => {
+    expect(sql.split('\n')[0]).toContain('NOT RUN YET: the owner runs it');
+    const select = body.indexOf('select ');
+    const begin = body.indexOf('begin;');
+    expect(select).toBeGreaterThan(-1);
+    expect(select).toBeLessThan(begin);
+    expect(body.match(/having count\(\*\) > 1/g)?.length).toBe(2);
+    expect(body.match(/^commit;$/gm)?.length).toBe(1);
+    expect(sql.trimEnd().endsWith("commit;\nnotify pgrst, 'reload schema';")).toBe(true);
+    expect((body.match(/'/g) || []).length % 2).toBe(0);
+  });
+
+  test('one paid edition per slug; one paid renewal per slug and period; renewals never hit the edition index', () => {
+    expect(body).toContain(
+      "create unique index if not exists theme_orders_one_paid_edition on public.theme_orders (slug)\n  where renews is null and status in ('paid', 'building', 'live');",
+    );
+    expect(body).toContain(
+      "create unique index if not exists theme_orders_one_paid_renewal on public.theme_orders (slug, expires_at)\n  where renews is not null and status in ('paid', 'building', 'live');",
+    );
+  });
+});
