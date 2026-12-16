@@ -30,6 +30,12 @@ import { COLLECTIBLES_READ_DETAIL, COLLECTIBLES_READ_LINE } from './collectibles
 import { approvalKindForSheet } from './approvalKind';
 import { isSendAll, recipientAmountText } from './spendRecipients';
 import { keyLinkDetail, keyLinkInfoFromProtocol, keyLinkLineText, type KeyLinkInfo } from './keyLinkage';
+import {
+  certificateCallFromProtocol,
+  certificateDetail,
+  certificateLineText,
+  type CertificateCallInfo,
+} from './certificateCalls';
 import { isSiteKeyProtocol, newSiteIdentityLine, siteKeyLine } from './siteIdentity';
 
 export { BLOCK_SITE_BASKET };
@@ -62,6 +68,11 @@ export interface BundleRequest {
    * or everything with a counterparty), who receives it and whose keys. Display only: its "once:" requestID decides.
    */
   linkage?: KeyLinkInfo;
+  /**
+   * A site adding or deleting a certificate (services/certificateCalls.ts), read from the call itself by
+   * sharedKeySigning.ts: the type, the certifier and the serial number. Display only: its "once:" requestID decides.
+   */
+  certificateCall?: CertificateCallInfo;
   basket?: string;
   certificate?: { verifier: string; certType: string; fields: string[] };
   spending?: { satoshis: number; lineItems?: { type: string; description: string; satoshis: number }[] };
@@ -544,8 +555,18 @@ export const isRiskyRequest = (r: BundleRequest): boolean => {
   if (isOneUseRequest(r)) return true;
   // A key linkage reveal (keyLinkage.ts): what it shows can't be taken back, so it is never pre-ticked, even alone.
   if (isKeyLinkRequest(r)) return true;
+  // A certificate added or deleted (certificateCalls.ts): never pre-ticked, even alone; a delete can't be undone.
+  if (isCertificateCallRequest(r)) return true;
   return false;
 };
+
+/** A site adding or deleting a certificate, from the guard (certificateCalls.ts) or the manager's own protocol name. */
+export const isCertificateCallRequest = (r: Pick<BundleRequest, 'type' | 'certificateCall' | 'protocolID'>): boolean =>
+  r.type === 'protocol' && (!!r.certificateCall || !!certificateCallFromProtocol(r.protocolID));
+
+/** Whether the certificate request deletes one (its card says so). */
+export const isCertificateDelete = (r: Pick<BundleRequest, 'type' | 'certificateCall' | 'protocolID'>): boolean =>
+  r.type === 'protocol' && (r.certificateCall ?? certificateCallFromProtocol(r.protocolID))?.call === 'relinquish';
 
 /** A request to reveal key linkage (BRC-69), from the guard (keyLinkage.ts) or the manager itself. */
 export const isKeyLinkRequest = (r: Pick<BundleRequest, 'type' | 'usageType' | 'linkage'>): boolean =>
@@ -827,6 +848,11 @@ const lineText = (r: BundleRequest): string => {
         const info = keyLinkInfo(r);
         if (info) return keyLinkLineText(info, hostOf(r));
       }
+      // A certificate added or deleted names it (certificateCalls.ts, b-Aware 908).
+      {
+        const cert = r.certificateCall ?? certificateCallFromProtocol(r.protocolID);
+        if (cert) return certificateLineText(cert, hostOf(r));
+      }
       if (isIdentityKeyRequest(r))
         return r.newSiteIdentity
           ? newSiteIdentityLine(originHost(r.originator))
@@ -901,6 +927,10 @@ const lineDetail = (r: BundleRequest): string => {
       if (r.collectiblesRead) return COLLECTIBLES_READ_DETAIL;
       if (r.linkage) {
         parts.push(keyLinkDetail(r.linkage));
+        break;
+      }
+      if (r.certificateCall) {
+        parts.push(certificateDetail(r.certificateCall));
         break;
       }
       parts.push(`protocol "${protoName(r)}" level ${protoLevel(r)}`);
@@ -985,7 +1015,13 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // signature and stores nothing, so it is the line's tick (one tap, owner rule; review of ae664e79). With other
     // lines it is risky: unticked, on the careful card.
     // Not a key linkage reveal: it gets the careful card, unticked (isRiskyRequest), never the one-tap card.
-    const once = isOneUseRequest(r) && !isKeyLinkRequest(r) && !r.addedLive && bundle.items.length === 1;
+    // Nor a certificate added or deleted (certificateCalls.ts): the careful card names it.
+    const once =
+      isOneUseRequest(r) &&
+      !isKeyLinkRequest(r) &&
+      !isCertificateCallRequest(r) &&
+      !r.addedLive &&
+      bundle.items.length === 1;
     const risky = once ? false : isRiskyRequest(r);
     // Protocol (key use) lines are not pre-ticked: the user ticks them knowingly (audit C1). The one exception is
     // "Prove it's you" (counterparty 'anyone'), which Sign in with bWalletX needs; reserved wallet protocols never
