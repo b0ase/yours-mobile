@@ -10,8 +10,11 @@
  * 12 words, backups, restore, including restore with a passkey) is never on the list, so no switch can stop anyone getting at their money. The pause
  * message is built in, never taken from the file, so a tampered file can't put a phishing message in the wallet.
  *
- * `spending` fails CLOSED: when the file can't be read (no network, a bad answer) and there is no fresh good copy, a
- * payment is refused as if paused (pauseState 'unknown'). Every other feature fails OPEN: unreadable → not paused.
+ * isPaused / assertNotPaused / guardSpending fail OPEN: unreadable → not paused. They guard EVERY payment, including
+ * the ones a person taps themselves, and a person must always be able to move their money without our server (if
+ * bwalletx.com is down or blocked, the wallet still pays). Payments nobody is tapping for (agents, pots, storage
+ * top-ups) fail CLOSED instead: they call spendingPausedStrict / isPausedOrUnknown, which refuse while the status is
+ * 'unknown' (pauseState).
  */
 export const STATUS_URL = 'https://bwalletx.com/status.json';
 export const STATUS_TTL = 10 * 60_000;
@@ -31,8 +34,11 @@ export const PAUSED_MESSAGE = 'Paused for a fix. Your money is safe. Please try 
 export const STATUS_UNKNOWN_MESSAGE =
   "Couldn't check that payments are running, so nothing was paid. Your money is safe. Check your connection and try again.";
 
-/** Features that are refused while their status is unknown (fail closed). Every other feature fails open. */
-const FAIL_CLOSED: readonly KillFeature[] = ['spending'];
+/**
+ * Features whose plain checks (isPaused / assertNotPaused) refuse while the status is unknown. Empty on purpose:
+ * see the header. Unattended payments use spendingPausedStrict / isPausedOrUnknown instead.
+ */
+const FAIL_CLOSED: readonly KillFeature[] = [];
 
 /** 'unknown': the status file could not be read and there is no fresh copy that was read. */
 export type PauseState = 'paused' | 'running' | 'unknown';
@@ -126,9 +132,8 @@ export const pauseState = async (feature: KillFeature, f?: Fetch, now?: number):
 };
 
 /**
- * Fail CLOSED: paused, or the status file could not be read. Spending callers use this (spendingPausedStrict,
- * isPaused/assertNotPaused for 'spending'), and so do payments nobody is waiting on (automatic storage top-ups,
- * services/storagePaymentGuard.ts) for any feature.
+ * Fail CLOSED: paused, or the status file could not be read. For payments nobody is tapping for: agents
+ * (spendingPausedStrict), pots, automatic storage top-ups (services/storagePaymentGuard.ts).
  */
 export const isPausedOrUnknown = async (feature: KillFeature, f?: Fetch, now?: number): Promise<boolean> =>
   (await pauseState(feature, f, now)) !== 'running';
@@ -137,15 +142,15 @@ export const isPausedOrUnknown = async (feature: KillFeature, f?: Fetch, now?: n
 export const spendingPausedStrict = (f?: Fetch, now?: number): Promise<boolean> =>
   isPausedOrUnknown('spending', f, now);
 
-/** Paused? `spending` fails closed (unknown → true); every other feature fails open (unknown → false). */
+/** Paused? Fails open (unknown → false) for every feature in FAIL_CLOSED's absence: see the header. */
 export const isPaused = async (feature: KillFeature, f?: Fetch, now?: number): Promise<boolean> => {
   const state = await pauseState(feature, f, now);
   return state === 'paused' || (state === 'unknown' && FAIL_CLOSED.includes(feature));
 };
 
 /**
- * Throws FeaturePausedError when `feature` is paused, and for `spending` also when its status could not be read (the
- * error then says so, with `unknown` set).
+ * Throws FeaturePausedError when `feature` is paused (and, for a feature in FAIL_CLOSED, when its status could not
+ * be read: the error then says so, with `unknown` set). Fails open today: a person's own payment never waits on us.
  */
 export const assertNotPaused = async (feature: KillFeature, f?: Fetch, now?: number): Promise<void> => {
   const state = await pauseState(feature, f, now);

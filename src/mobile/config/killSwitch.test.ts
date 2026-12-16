@@ -99,14 +99,14 @@ describe('guardSpending', () => {
  * CTO audit, 16 Dec 2026: the switch failed open, so a status file that could not be read let payments through while
  * spending was meant to be paused. Spending callers now treat "could not read" as paused; other features do not.
  */
-describe('spending fails closed when the status cannot be read', () => {
+describe("unattended payments fail closed when the status cannot be read; a person's own payment does not", () => {
   beforeEach(resetKillSwitchCache);
   const offline = () => Promise.reject(new Error('offline'));
   const running = () => res({ paused: [] });
 
-  test('unreadable: spending reads unknown and counts as paused; passkeyCreate stays open', async () => {
+  test('unreadable: spending reads unknown; strict (unattended) refuses, plain checks stay open', async () => {
     expect(await pauseState('spending', offline, 1)).toBe('unknown');
-    expect(await isPaused('spending', offline, 1)).toBe(true);
+    expect(await isPaused('spending', offline, 1)).toBe(false);
     expect(await spendingPausedStrict(offline, 1)).toBe(true);
     expect(await isPaused('passkeyCreate', offline, 1)).toBe(false);
     await expect(assertNotPaused('passkeyCreate', offline, 1)).resolves.toBeUndefined();
@@ -118,11 +118,9 @@ describe('spending fails closed when the status cannot be read', () => {
     expect(await spendingPausedStrict(() => res({ paused: [] }, false), 1)).toBe(true);
   });
 
-  test('assertNotPaused says the status could not be read, not that spending is paused', async () => {
-    const err = await assertNotPaused('spending', offline, 1).catch((e) => e);
-    expect(err).toBeInstanceOf(FeaturePausedError);
-    expect(err.unknown).toBe(true);
-    expect(err.message).toBe(STATUS_UNKNOWN_MESSAGE);
+  test('assertNotPaused: unreadable lets a person pay; a real pause still refuses with the pause message', async () => {
+    await expect(assertNotPaused('spending', offline, 1)).resolves.toBeUndefined();
+    expect(STATUS_UNKNOWN_MESSAGE).not.toBe(PAUSED_MESSAGE);
     resetKillSwitchCache();
     const paused = await assertNotPaused('spending', () => res({ paused: ['spending'] }), 1).catch((e) => e);
     expect(paused.unknown).toBe(false);
@@ -148,7 +146,7 @@ describe('spending fails closed when the status cannot be read', () => {
     expect(UNREAD_RETRY_MS).toBeLessThan(STATUS_TTL);
   });
 
-  test('the default guard (every wallet payment) refuses when the status cannot be read', async () => {
+  test('the default guard (every wallet payment, taps included) does NOT depend on our server being reachable', async () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = (() => Promise.reject(new Error('offline'))) as unknown as typeof fetch;
     try {
@@ -158,11 +156,11 @@ describe('spending fails closed when the status cannot be read', () => {
         signAction: async () => created++,
         listOutputs: async () => 'listed',
       });
-      await expect(g.createAction()).rejects.toThrow(STATUS_UNKNOWN_MESSAGE);
-      await expect(g.signAction()).rejects.toThrow(STATUS_UNKNOWN_MESSAGE);
+      await g.createAction();
+      await g.signAction();
       expect(await g.listOutputs()).toBe('listed');
-      expect(created).toBe(0);
-      // The default callers (agent trades, paired agents, pot payments) use the same strict check.
+      expect(created).toBe(2);
+      // Unattended callers (agent trades, paired agents, pot payments) use the strict check, which refuses.
       expect(await spendingPausedStrict()).toBe(true);
       expect(await isPaused('passkeyCreate')).toBe(false);
     } finally {
