@@ -26,7 +26,12 @@ import { Beef, P2PKH, PublicKey, Transaction, Utils, type WalletProtocol } from 
 import { FeaturePausedError, assertNotPaused } from '../../config/killSwitch';
 import { withBroadcastNow } from '../../../services/bigDelayed';
 import { guardedSendBsv21 } from '../../../services/tokenSpendGuard';
-import { cappedOverlayFee, checkedServedFeeAddress, withOverlayFeeAddressCheck } from '../../wallet/send/tokenFee';
+import {
+  MAX_OVERLAY_FEE_PER_OUTPUT,
+  cappedOverlayFee,
+  checkedServedFeeAddress,
+  withOverlayFeeAddressCheck,
+} from '../../wallet/send/tokenFee';
 import { checkedContext } from '../checkedWallet';
 import {
   PAYEE_PROTOCOL,
@@ -240,18 +245,37 @@ export async function releaseReservation(
   await store.drop(r.ref);
 }
 
-/** Release one offer's reservation (the room voided it: rejected, countered or expired). */
+/**
+ * Close one offer the room voided (rejected or countered) by spending its held output back to this wallet, the same
+ * transaction as Withdraw (b-Aware 933; owner 16 Dec 2026: "spend it back, a tiny fee each time"). Putting the output
+ * back in the basket was not enough: the seller's signed half stayed good until the tokens moved, so the buyer could
+ * still complete an offer the seller had turned down. Cost: the network fee plus the token indexer's fee, capped at
+ * MAX_OVERLAY_FEE_PER_OUTPUT. Any failure (offline, fee above the cap, spending paused) keeps the offer held so the
+ * room's Withdraw and the expiry sweep can try again; true once nothing is held any more.
+ */
 export async function releaseSwap(ctx: OneSatContext, store: ReservationStore, ref: string): Promise<boolean> {
   const r = (await store.list()).find((x) => x.ref === ref);
   if (!r) return false;
-  await releaseReservation(ctx, store, r);
-  return true;
+  try {
+    const w = await withdrawSwap(ctx, store, ref, MAX_OVERLAY_FEE_PER_OUTPUT);
+    return w.withdrawn || w.alreadyCompleted;
+  } catch (e) {
+    console.warn('[swap] closing a voided offer failed; it stays held for Withdraw or expiry', e);
+    return false;
+  }
 }
 
-/** Release every reservation past its expiry. Never throws (one stuck release must not block an offer). */
+/**
+ * Close every reservation past its expiry: spend it back like Withdraw (b-Aware 933), and only if that fails put the
+ * output back in the basket so the tokens are usable again (any later spend of them also ends the old signature).
+ * Never throws (one stuck release must not block an offer).
+ */
 export async function releaseExpired(ctx: OneSatContext, store: ReservationStore, now: number): Promise<void> {
   for (const r of await store.list().catch(() => [] as SwapReservation[])) {
-    if (now >= r.expiresAt) await releaseReservation(ctx, store, r).catch(() => undefined);
+    if (now < r.expiresAt) continue;
+    const w = await withdrawSwap(ctx, store, r.ref, MAX_OVERLAY_FEE_PER_OUTPUT).catch(() => null);
+    if (w?.withdrawn || w?.alreadyCompleted) continue;
+    await releaseReservation(ctx, store, r).catch(() => undefined);
   }
 }
 
