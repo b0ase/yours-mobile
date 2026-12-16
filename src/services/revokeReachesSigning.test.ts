@@ -185,7 +185,12 @@ async function stack(opts: { onCreate?: (gens: RevokeGenerations) => Promise<voi
   const w = guardLabelsOnSpend(
     preserveOriginalErrors(
       withLocalSpendLedger(
-        guardEnvelopes(mgr, { envelopes, adminOriginator: ADMIN, normalize: normalizeOriginator }),
+        guardEnvelopes(mgr, {
+          unattendedPaused: async () => false,
+          envelopes,
+          adminOriginator: ADMIN,
+          normalize: normalizeOriginator,
+        }),
         ledger as never,
         () => undefined,
       ),

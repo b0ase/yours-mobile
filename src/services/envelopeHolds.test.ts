@@ -135,6 +135,7 @@ async function wallet(opts: { mode?: Mode; sheet?: boolean; holdTimeoutMs?: numb
     preserveOriginalErrors(
       withLocalSpendLedger(
         guardEnvelopes(mgr, {
+          unattendedPaused: async () => false,
           envelopes,
           adminOriginator: ADMIN,
           normalize: normalizeOriginator,

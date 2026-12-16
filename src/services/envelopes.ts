@@ -27,6 +27,7 @@
  */
 import { describeLockingScript } from './spendRecipients';
 import { internalRefusal } from './refusalCodes';
+import { spendingPausedStrict } from '../mobile/config/killSwitch';
 
 export const ENVELOPES_KEY_PREFIX = 'bwxEnvelopes:';
 
@@ -615,6 +616,12 @@ type GuardDeps = {
   /** How long a site may hold a built, unsigned action before its hold is given back (ENVELOPE_HOLD_TIMEOUT_MS). */
   holdTimeoutMs?: number;
   log?: (msg: string) => void;
+  /**
+   * Is spending paused, or its status unreadable (fails closed)? Default: the pause switch's strict check
+   * (spendingPausedStrict). While true, nothing is taken from an envelope without a sheet: the payment goes to the
+   * normal pay sheet, which the person decides on (and which a real pause still refuses).
+   */
+  unattendedPaused?: () => Promise<boolean>;
 };
 
 type Hold = { originator: string; timer?: ReturnType<typeof setTimeout> };
@@ -865,23 +872,28 @@ export function guardEnvelopes<T extends object>(manager: T, deps: GuardDeps): T
     // An envelope that can't be used safely (no shared lock, no answer in time) is treated as "doesn't fit": the
     // normal sheet for this payment, never an unlocked spend (review F4).
     let fits = false;
-    try {
-      if (lookOnly) fits = await deps.envelopes.fits(originator, args.satoshis);
-      else {
-        if (mine) liveHolds.add(mine.reference); // stored by reserve: not for a recovery running meanwhile
-        const createdAt = await deps.envelopes.reserve(
-          originator,
-          args.satoshis,
-          payeesOf(mine?.outputs),
-          mine?.reference,
-        );
-        fits = createdAt !== undefined;
-        if (fits && mine) holds.set(mine.reference, { originator });
-        else if (mine) liveHolds.delete(mine.reference);
+    // A silent payment is an unattended one: while spending is paused, or the pause status can't be read, it is not
+    // taken from the envelope. The person sees the normal sheet instead (unattended payments fail closed).
+    const unattendedPaused = deps.unattendedPaused ?? (() => spendingPausedStrict());
+    const silentAllowed = !(await unattendedPaused().catch(() => true));
+    if (silentAllowed)
+      try {
+        if (lookOnly) fits = await deps.envelopes.fits(originator, args.satoshis);
+        else {
+          if (mine) liveHolds.add(mine.reference); // stored by reserve: not for a recovery running meanwhile
+          const createdAt = await deps.envelopes.reserve(
+            originator,
+            args.satoshis,
+            payeesOf(mine?.outputs),
+            mine?.reference,
+          );
+          fits = createdAt !== undefined;
+          if (fits && mine) holds.set(mine.reference, { originator });
+          else if (mine) liveHolds.delete(mine.reference);
+        }
+      } catch (e) {
+        if (!isEnvelopeUnavailable(e)) throw e;
       }
-    } catch (e) {
-      if (!isEnvelopeUnavailable(e)) throw e;
-    }
     if (fits) return true;
     if (args.seekPermission === false)
       throw new Error(`Spending authorization needs your approval for ${args.satoshis} (seekPermission=false).`);
