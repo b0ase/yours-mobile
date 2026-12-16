@@ -9,6 +9,7 @@ const { parseIncoming, verifySigned } = require('./paymail');
 const { checkPayment, payAddress, priceSats, QUOTE_MS, CLAIM_GRACE_MS } = require('./themeOrders');
 const { signReceipt } = require('./storeReceipt');
 const { makeStoreClaim, protocolError } = require('./storeClaim');
+const { surplusOf } = require('./storeSurplus');
 
 const FEE_ROOM_SATS = 500;
 
@@ -95,6 +96,15 @@ function themeBuyStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(patch),
       }),
+    /** Mark paid only while the row is still 'quoted': true when this call did it (a retry racing a re-check). */
+    markPaidIfQuoted: async (id, patch) =>
+      (
+        (await req(`theme_purchases?id=eq.${q(id)}&status=eq.quoted`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify(patch),
+        })) || []
+      ).length > 0,
     /** Record a txid only if the row has none yet (two claims can't both take one quote). True when this call set it. */
     setTxidIfEmpty: async (id, txid) =>
       (
@@ -136,6 +146,7 @@ function makeThemeBuyHandlers({
   broadcast,
   network = async () => 'unclear',
   fetchTx,
+  surplus,
   recheckBudgetMs,
   requireProtocol = false,
   env = process.env,
@@ -147,7 +158,16 @@ function makeThemeBuyHandlers({
 }) {
   if (!ledger || typeof ledger.reserve !== 'function') throw new Error('paid-txid ledger required');
   const markPaid = async (row, txid) => {
-    await store.update(row.id, { status: 'paid', txid, paid_at: new Date(now()).toISOString() });
+    const patch = { status: 'paid', txid, paid_at: new Date(now()).toISOString() };
+    // Only from 'quoted' (stores without the conditional write, in older tests: a plain update).
+    if (typeof store.markPaidIfQuoted === 'function') {
+      if (!(await store.markPaidIfQuoted(row.id, patch))) {
+        // Another call marked it first (a claim retry racing a re-check): answer with the row as it is.
+        const cur = await store.getByQuote(row.quote_id);
+        if (cur && cur.status !== 'quoted' && cur.txid === txid) return [200, { pack: row.pack_id, txid }];
+        return [409, { error: 'quote_used' }];
+      }
+    } else await store.update(row.id, patch);
     return [200, { pack: row.pack_id, txid }];
   };
   const claimer = makeStoreClaim({
@@ -170,6 +190,7 @@ function makeThemeBuyHandlers({
     // b-Aware shdx (29 Oct 2026): a quote taken before the pack was bought must not be payable once it is owned or
     // another payment for it is on its way (storeClaim.js rule 9). Same answers as a second quote gets below.
     conflict: (row, txid) => packConflict(row.identity_key, row.pack_id, { except: row.id, txid }),
+    surplus,
     now,
     log,
   });
@@ -284,7 +305,15 @@ function makeThemeBuyHandlers({
     // Pending purchases (claimed, not yet seen by the network): newest first, the ones the network has now become paid.
     await claimer.recheckAll((await pendingOf(identityKey)).slice(0, 10));
     const rows = await store.owned(identityKey);
-    return [200, { packs: [...new Set(rows.map((r) => r.pack_id))], configured: !!payAddress(env) }];
+    // Extra payments the Store refused and recorded for a refund (storeSurplus.js), so the buyer can see them.
+    return [
+      200,
+      {
+        packs: [...new Set(rows.map((r) => r.pack_id))],
+        configured: !!payAddress(env),
+        surplus: await surplusOf(surplus, identityKey, 'buy'),
+      },
+    ];
   };
 
   return { quote, claim, owned };

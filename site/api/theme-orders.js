@@ -11,6 +11,7 @@ const { arcSubmit, networkStatus, timed, wocTx } = require('../lib/paymailStore'
 const { chain } = require('../lib/nameFee');
 const { storeKey } = require('../lib/storeReceipt');
 const { paidTxidStore } = require('../lib/paidTxids');
+const { storeSurplusStore } = require('../lib/storeSurplus');
 
 // buy-quote / buy-claim / owned: Store theme purchases, $1 each (site/lib/themeBuys.js).
 // store-key (GET): the public key Store receipts are signed with (site/lib/storeReceipt.js), null if unsigned.
@@ -95,6 +96,8 @@ module.exports = async function handler(req, res) {
       broadcast: arcSubmit(),
       network: networkStatus(),
       fetchTx: wocTx(),
+      // Refused extra payments, recorded for a refund (site/lib/storeSurplus.js; migrations/20261216_store_surplus.sql).
+      surplus: storeSurplusStore(process.env, db),
     };
     // In-app quotes and claims need the current Store protocol: older apps are asked to update (storeClaim.js).
     handlers = {

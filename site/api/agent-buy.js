@@ -12,6 +12,7 @@ const { agentHandlerOptions, listProducts, makeAgentBuyHandlers } = require('../
 const { arcSubmit, networkStatus, timed, wocTx } = require('../lib/paymailStore');
 const { chain } = require('../lib/nameFee');
 const { paidTxidStore } = require('../lib/paidTxids');
+const { storeSurplusStore } = require('../lib/storeSurplus');
 
 const LIMITS = { quote: 10, buy: 20 }; // per minute, per IP and per identity key
 const hits = new Map();
@@ -77,6 +78,8 @@ module.exports = async function handler(req, res) {
       broadcast: arcSubmit(),
       network: networkStatus(),
       fetchTx: wocTx(),
+      // Refused extra payments, recorded for a refund (site/lib/storeSurplus.js; migrations/20261216_store_surplus.sql).
+      surplus: storeSurplusStore(process.env, db),
       ...agentHandlerOptions(),
     };
     handlers = makeAgentBuyHandlers({

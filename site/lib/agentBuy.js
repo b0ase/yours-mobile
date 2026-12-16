@@ -19,6 +19,8 @@
 //                                      after the 5-minute quote ran out. Broadcast the payment from your own wallet too.
 //   502 { error: 'broadcast_failed', pending: true }  ARC refused it and the network doesn't have it.
 //   409 payment_pending                another payment for this quote (or this theme) is still on its way.
+//   409 { error, surplus }             refused, but the payment pays this quote: it is recorded for a refund
+//                                      (site/lib/storeSurplus.js); `surplus` is { txid, sats, status: 'open' }.
 'use strict';
 const { PACKS, PACK_LABELS } = require('./themeBuys');
 const { payAddress, PRICE_USD } = require('./themeOrders');

@@ -56,15 +56,22 @@ import {
 
 type Signer = Pick<WalletInterface, 'getPublicKey' | 'createSignature'>;
 
+/** A refused payment the Store recorded for a refund (site/lib/storeSurplus.js): its claim answer carries this. */
+export type StoreSurplus = { txid: string; sats: number; status: string };
+
 export class ThemeOrderError extends Error {
   constructor(
     message: string,
     readonly code: string,
     readonly status: number,
+    readonly surplus?: StoreSurplus,
   ) {
     super(message);
   }
 }
+
+/** What the buyer is told when the Store refused a payment that went out, and recorded it to refund. */
+export const STORE_SURPLUS_TEXT = 'This extra payment is recorded. It will be refunded.';
 
 /** Orders are closed until the owner sets THEME_ORDER_PAY_ADDRESS on the server. */
 export const isNotConfigured = (e: unknown) => e instanceof ThemeOrderError && e.code === 'not_configured';
@@ -82,6 +89,7 @@ const MESSAGES: Record<string, string> = {
   memo_missing: "The payment didn't carry the order reference. Nothing was paid.",
   already_owned: 'You already own this theme.',
   payment_pending: 'Your payment for this theme is still on its way to the network. It unlocks when it arrives.',
+  already_renewed: 'This year is already renewed. Nothing more to pay.',
   pack_not_for_sale: "This theme isn't for sale.",
   store_unavailable:
     "The Store couldn't check your earlier payments just now. Nothing was paid; try again in a minute.",
@@ -266,7 +274,8 @@ const post = async <T>(f: Fetch, op: string, body: unknown, o: { timeoutMs?: num
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     const code = String(j?.error || `http_${r.status}`);
-    throw new ThemeOrderError(MESSAGES[code] ?? code, code, r.status);
+    const surplus = j?.surplus && typeof j.surplus.txid === 'string' ? (j.surplus as StoreSurplus) : undefined;
+    throw new ThemeOrderError(MESSAGES[code] ?? code, code, r.status, surplus);
   }
   return j as T;
 };
@@ -403,9 +412,13 @@ async function sendAndClaim<T extends { pending?: boolean }>(
     const status = (e as { status?: number }).status;
     if (e instanceof ThemeOrderError && status && status >= 400 && status < 500) {
       const err = new ThemeOrderError(
-        `Your payment was sent (${entry.txid.slice(0, 10)}…), but the Store couldn't match it to your order (${e.code}). It's recorded; please contact support with this reference.`,
+        // The Store refused it but recorded it to refund (site/lib/storeSurplus.js): say that, plainly.
+        e.surplus
+          ? STORE_SURPLUS_TEXT
+          : `Your payment was sent (${entry.txid.slice(0, 10)}…), but the Store couldn't match it to your order (${e.code}). It's recorded; please contact support with this reference.`,
         e.code,
         status,
+        e.surplus,
       );
       (err as ThemeOrderError & { sent?: boolean }).sent = true;
       throw err;

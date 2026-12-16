@@ -31,6 +31,8 @@ function paidTxidStore(env = process.env, f = fetch) {
       const h = await holder(txid);
       return h && h.kind === kind && h.ref_id === String(refId) ? 'ok' : 'used';
     },
+    /** Who holds this txid: { kind, ref_id } or null. Throws when the database can't say. */
+    holder,
     /** When this txid was first recorded (ms), undefined when it never was. Throws when the database can't say. */
     reservedAt: async (txid) => {
       const r = await f(`${url}/rest/v1/theme_paid_txids?txid=eq.${q(txid)}&select=created_at&limit=1`, { headers });
@@ -54,6 +56,10 @@ function memoryPaidTxids(now = () => Date.now()) {
         return 'ok';
       }
       return h.kind === kind && h.ref_id === String(refId) ? 'ok' : 'used';
+    },
+    holder: async (txid) => {
+      const h = m.get(txid);
+      return h ? { kind: h.kind, ref_id: h.ref_id } : null;
     },
     reservedAt: async (txid) => m.get(txid)?.at,
   };
