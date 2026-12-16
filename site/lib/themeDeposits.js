@@ -125,6 +125,15 @@ function themeDepositStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(patch),
       }),
+    /** Mark paid only while the row is still 'quoted': true when this call did it (a retry racing a re-check). */
+    markPaidIfQuoted: async (id, patch) =>
+      (
+        (await req(`theme_deposits?id=eq.${q(id)}&status=eq.quoted`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify(patch),
+        })) || []
+      ).length > 0,
     /** Record a txid only if the row has none yet (two claims can't both take one quote). True when this call set it. */
     setTxidIfEmpty: async (id, txid) =>
       (
@@ -192,7 +201,15 @@ function makeThemeDepositHandlers({
   if (!ledger || typeof ledger.reserve !== 'function') throw new Error('paid-txid ledger required');
   const markPaid = async (row, txid) => {
     const patch = { status: 'paid', txid, paid_at: new Date(now()).toISOString() };
-    await store.updateDeposit(row.id, patch);
+    // Only from 'quoted' (stores without the conditional write, in older tests: a plain update).
+    if (typeof store.markPaidIfQuoted === 'function') {
+      if (!(await store.markPaidIfQuoted(row.id, patch))) {
+        // Another call marked it first (a claim retry racing a re-check) and sent the notice: no second one.
+        const cur = await store.getByQuote(row.quote_id);
+        if (cur && cur.status !== 'quoted' && cur.txid === txid) return [200, { deposit: publicRow(cur) }];
+        return [409, { error: 'quote_used' }];
+      }
+    } else await store.updateDeposit(row.id, patch);
     await store.notify('theme_deposit_paid', {
       id: row.id,
       tier: row.tier,

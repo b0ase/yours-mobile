@@ -24,6 +24,8 @@ const HEX_COLOUR_RE = /^#[0-9a-f]{6}$/;
 const QUOTE_ID_RE = /^[0-9a-f]{32}$/;
 const ALIAS_RE = /^[a-z0-9](?:[a-z0-9_.-]{0,40}[a-z0-9])?$/;
 const FILE_TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' };
+/** An edition row in one of these holds its slug for good (paid or later; not declined). */
+const PAID_STATUSES = ['paid', 'building', 'review', 'live'];
 /** Our own packs and pages under bwalletx.com/themes/ (a custom edition can't take these). */
 const RESERVED_SLUGS = new Set([
   'custom',
@@ -224,6 +226,15 @@ function themeOrderStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(patch),
       }),
+    /** Mark paid only while the row is still 'quoted': true when this call did it (one notice per payment). */
+    markPaidIfQuoted: async (id, patch) =>
+      (
+        (await req(`theme_orders?id=eq.${q(id)}&status=eq.quoted`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify(patch),
+        })) || []
+      ).length > 0,
     /** Record a txid only if the row has none yet (two claims can't both take one quote). True when this call set it. */
     setTxidIfEmpty: async (id, txid) =>
       (
@@ -271,7 +282,7 @@ function themeOrderStore(env = process.env, f = fetch) {
 
 /** Rows that hold a slug: paid or later, a live quote, or a quote whose payment is pending (storeClaim.js). */
 const live = (row, now) =>
-  ['paid', 'building', 'review', 'live'].includes(row.status) ||
+  PAID_STATUSES.includes(row.status) ||
   (row.status === 'quoted' && (!!row.txid || Date.parse(row.quote_expires_at) > now));
 
 /**
@@ -301,25 +312,46 @@ function makeThemeOrderHandlers({
 }) {
   if (!ledger || typeof ledger.reserve !== 'function') throw new Error('paid-txid ledger required');
   const address = () => payAddress(env);
+  /** The paid write, only from 'quoted' (stores without it, in older tests: a plain update). True when this call won. */
+  const writePaid = async (id, patch) => {
+    if (typeof store.markPaidIfQuoted === 'function') return (await store.markPaidIfQuoted(id, patch)) === true;
+    await store.updateOrder(id, patch);
+    return true;
+  };
 
   /** The payment is on the network: the edition is paid (or goes to review if another payer took the slug first). */
   const markPaid = async (row, txid) => {
     const t = now();
     const year = TERM_DAYS * 24 * 60 * 60 * 1000;
     const from = row.renews && row.expires_at && Date.parse(row.expires_at) > t ? Date.parse(row.expires_at) : t;
-    // A paid slug can race another payer inside the quote window: the later one goes to review (refund by hand).
-    const clash =
+    // A paid slug can race another payment (another payer inside the quote window, or this buyer's second quote): the
+    // later one goes to review (refund by hand). The claim's conflict check refuses these first; this is the backstop.
+    let clash =
       !row.renews &&
-      (await store.slugRows(row.slug)).some(
-        (r) => r.identity_key !== row.identity_key && ['paid', 'building', 'review', 'live'].includes(r.status),
-      );
-    const patch = {
+      (await store.slugRows(row.slug)).some((r) => r.id !== row.id && !r.renews && PAID_STATUSES.includes(r.status));
+    let patch = {
       status: clash ? 'review' : 'paid',
       txid,
       paid_at: new Date(t).toISOString(),
       expires_at: new Date(from + year).toISOString(),
     };
-    await store.updateOrder(row.id, patch);
+    let won;
+    try {
+      won = await writePaid(row.id, patch);
+    } catch (e) {
+      // The database allows one paid edition per slug, and one renewal per period (migrations/20261216_theme_orders_
+      // one_paid.sql): a payment that raced past every check above goes to review instead, like any clash.
+      if (patch.status !== 'paid' || !/\b409\b/.test(String(e && e.message))) throw e;
+      clash = true;
+      patch = { ...patch, status: 'review' };
+      won = await writePaid(row.id, patch);
+    }
+    if (!won) {
+      // Another call (a claim retry racing a re-check) marked it paid first and sent the notice: no second one.
+      const cur = await store.getByQuote(row.quote_id);
+      if (cur && cur.status !== 'quoted' && cur.txid === txid) return [200, { order: publicRow(cur) }];
+      return [409, { error: 'quote_used' }];
+    }
     const done = { ...row, ...patch };
     await store.notify(row.renews ? 'theme_order_renewed' : 'theme_order_paid', {
       id: row.id,
@@ -351,10 +383,50 @@ function makeThemeOrderHandlers({
     paid: markPaid,
     paidBody: (row) => ({ order: publicRow(row) }),
     pendingBody: (row) => ({ order: publicRow(row) }),
+    // One edition, one payment (owner, 16 Dec 2026): a second quote taken on another device, or a second renewal of the
+    // same year, must not be payable once the first is paid or on its way (storeClaim.js rule 9).
+    conflict: (row, txid) => editionConflict(row, txid),
     surplus,
     now,
     log,
   });
+
+  /**
+   * Why this row's edition may not be paid now. Another row for the slug with a payment on its way: 409
+   * payment_pending (or, once the network has it, as paid). A new edition: any other paid-or-later row for the slug,
+   * 409 already_owned (this buyer) or slug_taken. A renewal: the edition's expiry moved past the base this quote
+   * extends (another renewal of the same year was paid), 409 already_renewed.
+   */
+  async function editionConflict(row, txid) {
+    // Read strictly: a database error is not "nothing there" (fail closed, as themeBuys.js packConflict).
+    let rows;
+    try {
+      rows = ((await store.slugRows(row.slug)) ?? []).filter((r) => r.id !== row.id);
+    } catch {
+      return [503, { error: 'store_unavailable' }];
+    }
+    let landed = null;
+    for (const p of rows.filter((r) => r.status === 'quoted' && r.txid && r.txid !== txid)) {
+      const v = await claimer.recheck(p);
+      if (v === 'pending' || v === 'missing') return [409, { error: 'payment_pending' }];
+      if (v === 'paid') landed = p;
+    }
+    if (!row.renews) {
+      const held = rows.find((r) => PAID_STATUSES.includes(r.status)) ?? landed;
+      if (held) return [409, { error: held.identity_key === row.identity_key ? 'already_owned' : 'slug_taken' }];
+      return null;
+    }
+    if (landed) return [409, { error: 'already_renewed' }];
+    // The renewal row carries the expiry it extends (set at quote time). Paid since: that year is already bought.
+    const base = row.expires_at ? Date.parse(row.expires_at) : -Infinity;
+    const current = Math.max(
+      -Infinity,
+      ...rows
+        .filter((r) => r.identity_key === row.identity_key && PAID_STATUSES.includes(r.status) && r.expires_at)
+        .map((r) => Date.parse(r.expires_at)),
+    );
+    return current > base ? [409, { error: 'already_renewed' }] : null;
+  }
 
   const upload = async (body) => {
     const sigErr = await verifySigned(body || {}, 'theme-orders-upload', now());
@@ -402,8 +474,9 @@ function makeThemeOrderHandlers({
       if (!mine.length) return [404, { error: 'renew: no edition with that slug' }];
       renewOf = mine;
     } else if (holders.some((r) => r.identity_key !== identityKey)) return [409, { error: 'slug_taken' }];
-    // 06c L2: this buyer already has a payment for this edition on its way: no second quote (and no second $99).
-    else if (holders.some((r) => r.identity_key === identityKey && r.status === 'quoted' && r.txid))
+    // 06c L2: this buyer already has a payment for this edition on its way: no second quote (and no second $99). A
+    // renewal too (16 Dec 2026): two renewal quotes extend the same year, so a second one waits for the first.
+    if (holders.some((r) => r.identity_key === identityKey && r.status === 'quoted' && r.txid))
       return [409, { error: 'payment_pending' }];
     if (v.order.proof) {
       const owner = await store.aliasOwner(v.order.proof.value);
