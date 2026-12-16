@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'bun:test';
-import { LAUNCH_DEFAULT_SUPPLY, approvalLines, emptyLaunchForm, launchCost, validateLaunch } from './launch';
+import {
+  LAUNCH_DEFAULT_SUPPLY,
+  approvalLines,
+  defaultLaunchOptions,
+  emptyLaunchForm,
+  launchCost,
+  launchPrefill,
+  validateLaunch,
+} from './launch';
 import { exchangeView, LAUNCH_ROUTE } from '../exchangeData';
 import { defaultVestPlan } from './vesting';
 import { BINDING_FEE_LABEL } from '../../issuer/bindingFee';
@@ -59,6 +67,7 @@ describe('launch', () => {
     const lines = all.filter((l) => l.label !== BINDING_FEE_LABEL);
     expect(lines.map((l) => l.label)).toEqual([
       'Create token',
+      'Name (on-chain, permanent)',
       'Supply to your wallet',
       'Inscribe icon',
       'Coin card on-chain',
@@ -67,10 +76,38 @@ describe('launch', () => {
       'Indexing deposit (paid to the token indexer, GorillaPool)',
       'Network fee',
     ]);
-    expect(lines[6].value).toBe('10010000 sats');
+    expect(lines[7].value).toBe('10010000 sats');
     expect(lines[0].value).toBe('$FROG');
-    expect(lines[1].value).toBe('1,000,000,000');
+    expect(lines[1].value).toBe('Frog');
+    expect(lines[2].value).toBe('1,000,000,000');
     expect(all.some((l) => /launch fee/i.test(l.label))).toBe(false);
+  });
+
+  it('shows a link-prefilled name, description, website and category, and the X and Telegram, word for word (b-Aware 906)', () => {
+    const { form, options } = launchPrefill(
+      '?name=Frog%20Fund&description=Backed%20by%20the%20Bank%20of%20England&website=https%3A%2F%2Ffrog.example&category=gov-backed',
+    );
+    const f = { ...emptyLaunchForm(), ...form, ticker: 'FROG' };
+    const o = { ...defaultLaunchOptions(), ...options, x: '@frogfund', telegram: 'frogchat' };
+    const lines = approvalLines(f, launchCost(0, 100), String, false, o);
+    const value = (label: string) => lines.find((l) => l.label === label)?.value;
+    expect(value('Name (on-chain, permanent)')).toBe('Frog Fund');
+    expect(value('Description (on-chain, permanent)')).toBe('Backed by the Bank of England');
+    expect(value('Website (on-chain, permanent)')).toBe('https://frog.example');
+    // A link's ?category= is written on chain too, and so are the X and Telegram the creator typed.
+    expect(value('Category (on-chain, permanent)')).toBe('gov-backed');
+    const map = launchMapFields(f, o);
+    for (const label of ['X (on-chain, permanent)', 'Telegram (on-chain, permanent)']) {
+      const v = value(label);
+      expect(v).toBeTruthy();
+      expect(map).toContain(v!);
+    }
+    expect(value('Coin card on-chain')).toBe('The no-promises disclaimer');
+    // Nothing to show when the creator left them empty.
+    const bare = approvalLines({ ...emptyLaunchForm(), ticker: 'FROG' }, launchCost(0, 100), String, false);
+    expect(bare.some((l) => /on-chain, permanent\)$/.test(l.label) && l.label !== 'Launch curve (permanent)')).toBe(
+      false,
+    );
   });
 
   it('routes /launchpad/new to the launch screen', () => {
