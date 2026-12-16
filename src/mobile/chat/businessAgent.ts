@@ -150,6 +150,8 @@ export interface OrderRow {
   refundable_sats?: number;
   refunded_sats?: number;
   open_refund?: OrderRefund | null;
+  /** Another tap of Pay (this or another device) holds the order until then: a payment is on its way (bit-sign #908). */
+  paying_until?: string | null;
 }
 export interface PaySpec {
   address: string;
@@ -170,6 +172,11 @@ export const refundReference = (id: string) => `bchatx-refund:${id}`;
 
 export type PayCheck = { ok: true; spec: PaySpec } | { ok: false; why: string };
 
+export const PAY_ON_ITS_WAY = 'A payment for this order is already on its way. Check again in a few minutes.';
+/** Is a payment for this order on its way (the server's hold, bit-sign #908)? */
+export const payingNow = (o: Pick<OrderRow, 'paying_until'>, now = Date.now()) =>
+  !!o.paying_until && Date.parse(o.paying_until) > now;
+
 /** Defence in depth: the wallet refuses a spec that is not exactly this open order, for me. */
 export const checkPaySpec = (
   d: OrderDetail | null,
@@ -182,6 +189,7 @@ export const checkPaySpec = (
   if (o.status !== 'proposed') return { ok: false, why: `This order is ${o.status}` };
   if (isExpired(o.expires_at))
     return { ok: false, why: 'This order has expired. Ask the agent again for a fresh price.' };
+  if (payingNow(o)) return { ok: false, why: PAY_ON_ITS_WAY };
   const s = d.pay;
   if (!s) return { ok: false, why: 'This order cannot be paid' };
   if (expected && expected.orderId !== o.id) return { ok: false, why: 'Order mismatch' };
@@ -445,6 +453,44 @@ export const recordWithRetry = async (fn: () => Promise<unknown>, tries = 4, wai
     }
   }
   return false;
+};
+
+/**
+ * "Payment on its way" (bit-sign #908): just before sending, the wallet holds the order on the server for one tap of
+ * Pay, so the customer's other device sees "on its way" instead of paying again. A 409 (another attempt holds it, or the
+ * order was paid or cancelled meanwhile) stops the send. Anything else (a server before #908, no network) lets the
+ * payment go on as before: the hold guards against a mistake, and a payment that lands twice is still recorded and
+ * refundable (bit-sign #907).
+ */
+export const newPayAttempt = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+
+export const holdForPay = async (
+  c: BchatClient,
+  ticker: string,
+  id: string,
+  attempt: string,
+): Promise<{ ok: true } | { ok: false; why: string }> => {
+  try {
+    await orderPost(c, ticker, id, { action: 'pay_start', attempt });
+    return { ok: true };
+  } catch (e) {
+    const x = e as Refusal;
+    if (x?.status !== 409) return { ok: true };
+    const d = x.data as { code?: unknown; error?: unknown } | null;
+    if (d?.code === 'payment_pending') return { ok: false, why: PAY_ON_ITS_WAY };
+    const said = typeof d?.error === 'string' ? d.error : typeof x.message === 'string' ? x.message : '';
+    return { ok: false, why: said || 'This order cannot be paid now' };
+  }
+};
+
+/** Nothing went out: let the order go at once (else the hold simply runs out). Never throws. */
+export const releasePayHold = async (c: BchatClient, ticker: string, id: string, attempt: string) => {
+  try {
+    await orderPost(c, ticker, id, { action: 'pay_abort', attempt });
+  } catch {
+    /* the hold runs out by itself */
+  }
 };
 
 export const SURPLUS_RECORDED = 'Extra payment recorded. The business can refund it.';

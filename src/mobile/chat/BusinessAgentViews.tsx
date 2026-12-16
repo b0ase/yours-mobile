@@ -38,6 +38,8 @@ import {
   ORDER_MAX_USD,
   cancelOrder,
   checkPaySpec,
+  holdForPay,
+  newPayAttempt,
   disableBusiness,
   draftBusiness,
   emptyProfile,
@@ -53,6 +55,7 @@ import {
   orderRefundableSats,
   payRequests,
   recordPaymentWithRetry,
+  releasePayHold,
   refundCancel,
   refundCheck,
   REFUND_MAYBE,
@@ -188,10 +191,15 @@ export const OrderCard = ({
     setBusy('Sending…');
     setError('');
     try {
+      // Hold the order on the server first, so another device of mine sees "on its way" and doesn't pay it again.
+      const attempt = newPayAttempt();
+      const hold = await holdForPay(client, ticker, info.orderId, attempt);
+      if (!hold.ok) throw new Error(hold.why);
       sentLedger.begin(payKey);
       const res = await sendBsv.execute(apiContext, { requests: payRequests(approve.spec) });
       if (!res.txid) {
         sentLedger.clear(payKey); // nothing went out
+        void releasePayHold(client, ticker, info.orderId, attempt);
         throw new Error(getErrorMessage(res.error) || 'Payment failed');
       }
       // Out on chain: kept until the record lands, so a second Pay never sends it again.

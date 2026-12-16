@@ -2,10 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import type { BchatClient } from './api';
 import {
   checkPaySpec,
+  holdForPay,
   isBusinessAgentMessage,
   isOldServerRefusal,
   isSurplusRecorded,
   looksLikeUrl,
+  newPayAttempt,
+  PAY_ON_ITS_WAY,
+  payingNow,
   normaliseUrl,
   orderCardInfo,
   orderReference,
@@ -18,6 +22,7 @@ import {
   recordWithRetry,
   refundCheck,
   refundReference,
+  releasePayHold,
   type OrderDetail,
 } from './businessAgent';
 
@@ -284,5 +289,85 @@ describe('calls', () => {
     );
     expect(ok).toBe(true);
     expect(n).toBe(3);
+  });
+});
+
+describe('payment on its way (bit-sign #908)', () => {
+  test('a running hold stops Pay on this device too', () => {
+    const r = checkPaySpec(detail({ paying_until: future() }), 'bob');
+    expect(r).toEqual({ ok: false, why: PAY_ON_ITS_WAY });
+  });
+  test('an expired or absent hold does not', () => {
+    expect(checkPaySpec(detail({ paying_until: new Date(Date.now() - 1).toISOString() }), 'bob').ok).toBe(true);
+    expect(checkPaySpec(detail({ paying_until: null }), 'bob').ok).toBe(true);
+    expect(payingNow({ paying_until: 'not a date' })).toBe(false);
+  });
+  test('attempt ids are 32 hex, fresh each time', () => {
+    const a = newPayAttempt();
+    expect(a).toMatch(/^[0-9a-f]{32}$/);
+    expect(newPayAttempt()).not.toBe(a);
+  });
+  const refusing = (status: number, data: unknown) =>
+    ({
+      request: async () => {
+        throw Object.assign(new Error('refused'), { status, data });
+      },
+    }) as unknown as BchatClient;
+  test('the hold is asked for with the attempt id', async () => {
+    const calls: unknown[] = [];
+    const c = {
+      request: async (...a: unknown[]) => {
+        calls.push(a);
+        return { hold: { until: future() } };
+      },
+    } as unknown as BchatClient;
+    expect(await holdForPay(c, '$SHOP', ID, 'a'.repeat(32))).toEqual({ ok: true });
+    expect(calls[0]).toEqual([
+      'POST',
+      `/api/bitsign/rooms/SHOP/orders/${ID}`,
+      { action: 'pay_start', attempt: 'a'.repeat(32) },
+    ]);
+  });
+  test('another device holds it: no send', async () => {
+    expect(
+      await holdForPay(refusing(409, { code: 'payment_pending', error: 'x' }), 'SHOP', ID, 'a'.repeat(32)),
+    ).toEqual({
+      ok: false,
+      why: PAY_ON_ITS_WAY,
+    });
+  });
+  test('the order moved on: no send, the server says why', async () => {
+    expect(
+      await holdForPay(refusing(409, { code: 'not_open', error: 'This order is paid' }), 'SHOP', ID, 'a'.repeat(32)),
+    ).toEqual({
+      ok: false,
+      why: 'This order is paid',
+    });
+  });
+  test('an older server or no network: the payment goes on as before', async () => {
+    expect(await holdForPay(refusing(400, { error: 'Send the payment txid' }), 'SHOP', ID, 'a'.repeat(32))).toEqual({
+      ok: true,
+    });
+    expect(await holdForPay(refusing(503, null), 'SHOP', ID, 'a'.repeat(32))).toEqual({ ok: true });
+    expect(await holdForPay(refusing(undefined as unknown as number, null), 'SHOP', ID, 'a'.repeat(32))).toEqual({
+      ok: true,
+    });
+  });
+  test('release never throws', async () => {
+    await releasePayHold(refusing(500, null), 'SHOP', ID, 'a'.repeat(32));
+  });
+});
+
+describe('the pay view holds before it sends', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, 'BusinessAgentViews.tsx'), 'utf8') as string;
+  test('hold → refuse on a 409 → begin → send; released only when nothing went out', () => {
+    const hold = src.indexOf('await holdForPay(');
+    const stop = src.indexOf('if (!hold.ok) throw');
+    const begin = src.indexOf('sentLedger.begin(payKey)');
+    const send = src.indexOf('sendBsv.execute(');
+    expect(hold).toBeGreaterThan(0);
+    expect(hold < stop && stop < begin && begin < send).toBe(true);
+    expect(/if \(!res\.txid\) \{[^}]*releasePayHold\(/.test(src)).toBe(true);
+    expect(src.match(/releasePayHold\(/g)?.length).toBe(1);
   });
 });
