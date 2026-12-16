@@ -26,6 +26,8 @@
  * - Each payment records where it went (`to`), and Settings › Envelopes lists it.
  */
 import { describeLockingScript } from './spendRecipients';
+import { internalRefusal } from './refusalCodes';
+import { spendingPausedStrict } from '../mobile/config/killSwitch';
 
 export const ENVELOPES_KEY_PREFIX = 'bwxEnvelopes:';
 
@@ -600,13 +602,26 @@ type SpendArgs = {
   seekPermission?: boolean;
 };
 
+/** Signing a payment taken from an envelope that was closed (Coin return, Revoke all, Block) after it was built. */
+export const ENVELOPE_GONE_REASON =
+  "this payment came from the site's envelope, which was closed before it was signed, so nothing was paid. Ask the site to start again.";
+/** The envelope could not be read when the payment was about to be signed. */
+export const ENVELOPE_UNREAD_REASON =
+  "the site's envelope could not be checked, so nothing was signed or paid. Try again.";
+
 type GuardDeps = {
-  envelopes: Pick<EnvelopeStore, 'reserve' | 'fits' | 'refundHold' | 'releaseHold'>;
+  envelopes: Pick<EnvelopeStore, 'reserve' | 'fits' | 'refundHold' | 'releaseHold' | 'get'>;
   adminOriginator: string;
   normalize: (o: string) => string;
   /** How long a site may hold a built, unsigned action before its hold is given back (ENVELOPE_HOLD_TIMEOUT_MS). */
   holdTimeoutMs?: number;
   log?: (msg: string) => void;
+  /**
+   * Is spending paused, or its status unreadable (fails closed)? Default: the pause switch's strict check
+   * (spendingPausedStrict). While true, nothing is taken from an envelope without a sheet: the payment goes to the
+   * normal pay sheet, which the person decides on (and which a real pause still refuses).
+   */
+  unattendedPaused?: () => Promise<boolean>;
 };
 
 type Hold = { originator: string; timer?: ReturnType<typeof setTimeout> };
@@ -792,6 +807,24 @@ export function guardEnvelopes<T extends object>(manager: T, deps: GuardDeps): T
   });
   wrap('signAction', (orig) => async (...a: unknown[]) => {
     const reference = String((a[0] as { reference?: unknown } | null)?.reference ?? '');
+    // A payment taken from an envelope is signed only while that envelope still holds it (CTO audit, 16 Dec 2026):
+    // Coin return, Revoke all or Block in between closed it, so the action is ended and nothing is signed. An envelope
+    // that can't be read refuses too; the hold's own deadline ends the action later if the site does not.
+    const held = holds.get(reference);
+    if (held) {
+      let still: boolean;
+      try {
+        still = !!(await deps.envelopes.get(held.originator))?.holds?.[reference];
+      } catch (e) {
+        log(`[envelopes] could not read the envelope for ${held.originator} before signing: ${String(e)}`);
+        throw internalRefusal(ENVELOPE_UNREAD_REASON);
+      }
+      if (!still) {
+        const block = m.blockAndAbortAction as ((r: string) => Promise<void>) | undefined;
+        await Promise.resolve(block?.call(manager, reference)).catch(() => undefined);
+        throw internalRefusal(ENVELOPE_GONE_REASON);
+      }
+    }
     signing.set(reference, (signing.get(reference) ?? 0) + 1);
     try {
       return await orig.apply(manager, a);
@@ -839,23 +872,28 @@ export function guardEnvelopes<T extends object>(manager: T, deps: GuardDeps): T
     // An envelope that can't be used safely (no shared lock, no answer in time) is treated as "doesn't fit": the
     // normal sheet for this payment, never an unlocked spend (review F4).
     let fits = false;
-    try {
-      if (lookOnly) fits = await deps.envelopes.fits(originator, args.satoshis);
-      else {
-        if (mine) liveHolds.add(mine.reference); // stored by reserve: not for a recovery running meanwhile
-        const createdAt = await deps.envelopes.reserve(
-          originator,
-          args.satoshis,
-          payeesOf(mine?.outputs),
-          mine?.reference,
-        );
-        fits = createdAt !== undefined;
-        if (fits && mine) holds.set(mine.reference, { originator });
-        else if (mine) liveHolds.delete(mine.reference);
+    // A silent payment is an unattended one: while spending is paused, or the pause status can't be read, it is not
+    // taken from the envelope. The person sees the normal sheet instead (unattended payments fail closed).
+    const unattendedPaused = deps.unattendedPaused ?? (() => spendingPausedStrict());
+    const silentAllowed = !(await unattendedPaused().catch(() => true));
+    if (silentAllowed)
+      try {
+        if (lookOnly) fits = await deps.envelopes.fits(originator, args.satoshis);
+        else {
+          if (mine) liveHolds.add(mine.reference); // stored by reserve: not for a recovery running meanwhile
+          const createdAt = await deps.envelopes.reserve(
+            originator,
+            args.satoshis,
+            payeesOf(mine?.outputs),
+            mine?.reference,
+          );
+          fits = createdAt !== undefined;
+          if (fits && mine) holds.set(mine.reference, { originator });
+          else if (mine) liveHolds.delete(mine.reference);
+        }
+      } catch (e) {
+        if (!isEnvelopeUnavailable(e)) throw e;
       }
-    } catch (e) {
-      if (!isEnvelopeUnavailable(e)) throw e;
-    }
     if (fits) return true;
     if (args.seekPermission === false)
       throw new Error(`Spending authorization needs your approval for ${args.satoshis} (seekPermission=false).`);

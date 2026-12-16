@@ -263,6 +263,8 @@ export const revokeBasketGrantsForOriginator = async (
   store: BasketGrantStore,
   originator: string,
   normalize: (o: string) => string,
+  /** Baskets left in place (Block keeps its own block record: siteBlockGate.ts revokeGrantsKeepingBlock). */
+  keep: (basket: string) => boolean = () => false,
 ): Promise<number> => {
   const targets = new Set([originator, normalize(originator)].filter(Boolean));
   const grants = await store.listGrants({ type: 'basket' });
@@ -271,6 +273,7 @@ export const revokeBasketGrantsForOriginator = async (
     const k = g.key;
     if (k.type !== 'basket') continue;
     if (!targets.has(k.originator) && !targets.has(normalize(k.originator))) continue;
+    if (keep(k.basket ?? '')) continue;
     await store.deleteGrant(k as never);
     removed++;
   }

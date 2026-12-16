@@ -42,9 +42,14 @@ import { PINNED_REVENUE_ADDRESSES } from '../services/guardedPay';
 type Api = typeof import('../mobile/themeOrder/api');
 let api: Api;
 const realFetch = globalThis.fetch;
+/** No network, except the kill-switch file, which says nothing is paused (an unreadable one now refuses payments). */
+const offlineButRunning = (async (u: unknown) =>
+  String(u).endsWith('/status.json')
+    ? new Response(JSON.stringify({ paused: [] }), { status: 200 })
+    : new Response('', { status: 404 })) as unknown as typeof fetch;
 beforeAll(async () => {
   // guardedPay reads the kill-switch file; nothing here may reach a real network.
-  globalThis.fetch = (async () => new Response('', { status: 404 })) as unknown as typeof fetch;
+  globalThis.fetch = offlineButRunning;
   api = await import('../mobile/themeOrder/api');
 });
 afterAll(() => {
@@ -871,11 +876,13 @@ describe('review 4 Nov 2026 (06b), on the real toolbox', () => {
     // The default chain lookups (no injected ones), over a fetch where only 1Sat's BEEF store has a copy.
     let wocHas = false;
     globalThis.fetch = (async (u: string) =>
-      String(u).includes('api.1sat.app')
-        ? new Response('{}', { status: 200 })
-        : String(u).includes('whatsonchain') && wocHas
+      String(u).endsWith('/status.json')
+        ? offlineButRunning(u)
+        : String(u).includes('api.1sat.app')
           ? new Response('{}', { status: 200 })
-          : new Response('{}', { status: 404 })) as unknown as typeof fetch;
+          : String(u).includes('whatsonchain') && wocHas
+            ? new Response('{}', { status: 200 })
+            : new Response('{}', { status: 404 })) as unknown as typeof fetch;
     try {
       const deps: StorePayDeps = { backup: async () => ({ ok: true }), outbox: memoryOutbox(), log: () => undefined };
       const r1 = await api.settleStorePayments({ wallet: w.wallet } as never, server.f, {
@@ -893,7 +900,7 @@ describe('review 4 Nov 2026 (06b), on the real toolbox', () => {
       });
       expect(r2.settledOld).toEqual([old.txid]);
     } finally {
-      globalThis.fetch = (async () => new Response('', { status: 404 })) as unknown as typeof fetch;
+      globalThis.fetch = offlineButRunning;
     }
   });
 });

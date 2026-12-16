@@ -65,6 +65,8 @@ stubGlobals({
     if (u.includes('whatsonchain')) wocAsked.push(u);
     const hash = /\/tx\/hash\/([0-9a-f]{64})$/.exec(u)?.[1];
     if (hash && wocKnows.has(hash)) return new Response(JSON.stringify({ txid: hash }), { status: 200 });
+    // The kill switch's status file: nothing paused (an unreadable one now refuses payments: it fails closed).
+    if (u === 'https://bwalletx.com/status.json') return new Response(JSON.stringify({ paused: [] }), { status: 200 });
     return new Response('', { status: 404 });
   },
 });

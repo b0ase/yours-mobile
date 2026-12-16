@@ -2,6 +2,7 @@ import type { HistoryRow } from './txHistory';
 import { BALANCE_READ_BASKET } from '../../services/balanceSummary';
 import { COLLECTIBLES_READ_BASKET } from '../../services/reservedBaskets';
 import type { KeyLinkDisclosure } from '../../services/keyLinkage';
+import type { RevokeRecord } from '../../services/revokeGeneration';
 
 /** The key a balance-read grant counts under in ConnectionRow.grants (named for people in ConnectionsView). */
 export const BALANCE_GRANT_KEY = 'balance-read';
@@ -22,6 +23,8 @@ const MAX_APPS = 300;
 const MAX_PAYMENTS = 200;
 /** Most key link reveals kept per site (newest first). */
 export const MAX_DISCLOSURES = 100;
+/** Most revokes (Revoke all, Block, Coin return) kept per site (newest first). */
+export const MAX_REVOKES = 50;
 
 export type AppPayment = { at: number; txid: string; sats: number; description?: string };
 
@@ -40,6 +43,11 @@ export type ConnectionEntry = {
    * scope. Public data only, never the linkage itself. Kept because a reveal can't be taken back.
    */
   disclosures?: KeyLinkDisclosure[];
+  /**
+   * Revoke all, Block and Coin return for this site, newest first: when each was asked for and when it took effect
+   * (services/revokeGeneration.ts runSiteRevoke). No effective time: signing was not cut off (see `failed`).
+   */
+  revokes?: RevokeRecord[];
 };
 
 export type ConnectionLog = Record<string, ConnectionEntry>;
@@ -102,6 +110,21 @@ export const recordDisclosure = (log: ConnectionLog, originator: string, d: KeyL
       disclosures: [kept, ...(e.disclosures ?? [])].slice(0, MAX_DISCLOSURES),
     },
   });
+};
+
+/** Record one revoke (runSiteRevoke). Returns a new log (pure). */
+export const recordRevoke = (log: ConnectionLog, originator: string, r: RevokeRecord): ConnectionLog => {
+  const host = clean(originator);
+  if (!host) return log;
+  const at = r.effectiveAt ?? r.requestedAt;
+  const e = log[host] ?? { originator: host, firstSeen: at, lastSeen: at, calls: {}, payments: [], spentSats: 0 };
+  const kept: RevokeRecord = {
+    kind: r.kind,
+    requestedAt: r.requestedAt,
+    ...(r.effectiveAt !== undefined ? { effectiveAt: r.effectiveAt } : {}),
+    ...(r.failed?.length ? { failed: r.failed.slice(0, 20).map((f) => String(f).slice(0, 200)) } : {}),
+  };
+  return prune({ ...log, [host]: { ...e, revokes: [kept, ...(e.revokes ?? [])].slice(0, MAX_REVOKES) } });
 };
 
 const prune = (log: ConnectionLog): ConnectionLog => {

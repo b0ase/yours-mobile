@@ -9,20 +9,47 @@
  * A switch can only turn a feature OFF, never on, and only from the fixed list below. Recovery (unlock, show the
  * 12 words, backups, restore, including restore with a passkey) is never on the list, so no switch can stop anyone getting at their money. The pause
  * message is built in, never taken from the file, so a tampered file can't put a phishing message in the wallet.
- * It fails OPEN: no file, a bad file or no network → nothing paused.
+ *
+ * isPaused / assertNotPaused / guardSpending fail OPEN: unreadable → not paused. They guard EVERY payment, including
+ * the ones a person taps themselves, and a person must always be able to move their money without our server (if
+ * bwalletx.com is down or blocked, the wallet still pays). Payments nobody is tapping for (agents, pots, storage
+ * top-ups) fail CLOSED instead: they call spendingPausedStrict / isPausedOrUnknown, which refuse while the status is
+ * 'unknown' (pauseState).
  */
 export const STATUS_URL = 'https://bwalletx.com/status.json';
 export const STATUS_TTL = 10 * 60_000;
+/**
+ * A read that failed is kept this long, not STATUS_TTL: spending refuses while the status is unknown, so one failed
+ * read (offline for a moment) must not stop payments for ten minutes. Short enough to retry soon, long enough that
+ * every payment while offline doesn't wait out its own fetch.
+ */
+export const UNREAD_RETRY_MS = 30_000;
 const FETCH_TIMEOUT = 3000;
 
 export const KILL_FEATURES = ['spending', 'passkeyCreate'] as const;
 export type KillFeature = (typeof KILL_FEATURES)[number];
 
 export const PAUSED_MESSAGE = 'Paused for a fix. Your money is safe. Please try again soon.';
+/** The spending status could not be read: nothing was paid. Built in, like PAUSED_MESSAGE. */
+export const STATUS_UNKNOWN_MESSAGE =
+  "Couldn't check that payments are running, so nothing was paid. Your money is safe. Check your connection and try again.";
+
+/**
+ * Features whose plain checks (isPaused / assertNotPaused) refuse while the status is unknown. Empty on purpose:
+ * see the header. Unattended payments use spendingPausedStrict / isPausedOrUnknown instead.
+ */
+const FAIL_CLOSED: readonly KillFeature[] = [];
+
+/** 'unknown': the status file could not be read and there is no fresh copy that was read. */
+export type PauseState = 'paused' | 'running' | 'unknown';
 
 export class FeaturePausedError extends Error {
-  constructor(readonly feature: KillFeature) {
-    super(PAUSED_MESSAGE);
+  /** `unknown`: refused because the status could not be read, not because the feature is paused. */
+  constructor(
+    readonly feature: KillFeature,
+    readonly unknown = false,
+  ) {
+    super(unknown ? STATUS_UNKNOWN_MESSAGE : PAUSED_MESSAGE);
     this.name = 'FeaturePausedError';
   }
 }
@@ -56,16 +83,18 @@ export const parseStatus = (raw: unknown, version: string | null): Set<KillFeatu
 };
 
 let cache: { at: number; paused: Set<KillFeature>; read: boolean } | null = null;
-let inflight: Promise<Set<KillFeature>> | null = null;
 /** Bumped by resetKillSwitchCache, so a status read begun before a reset never writes its answer after it. */
 let generation = 0;
 
-/** Paused features, from a fresh (<10 min) in-memory copy or the network. Never throws. */
-export const getPaused = async (
-  f: (url: string, init: RequestInit) => Promise<Response> = (u, i) => fetch(u, i),
-  now = Date.now(),
-): Promise<Set<KillFeature>> => {
-  if (cache && now - cache.at < STATUS_TTL) return cache.paused;
+type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+type Status = { paused: Set<KillFeature>; read: boolean };
+let inflight: Promise<Status> | null = null;
+
+/** The status and whether it was read, from a fresh in-memory copy or the network. Never throws. */
+const readStatus = async (f: Fetch = (u, i) => fetch(u, i), now = Date.now()): Promise<Status> => {
+  // A good copy is fresh for STATUS_TTL; a failed read only for UNREAD_RETRY_MS, then the file is asked again.
+  if (cache && now - cache.at < (cache.read ? STATUS_TTL : UNREAD_RETRY_MS))
+    return { paused: cache.paused, read: cache.read };
   if (inflight) return inflight;
   const gen = generation;
   inflight = (async () => {
@@ -80,35 +109,53 @@ export const getPaused = async (
         read = true;
       }
     } catch {
-      /* fail open */
+      /* not read: pauseState says 'unknown' */
     }
     // A read begun before resetKillSwitchCache never writes its answer afterwards (see `generation`).
     if (gen === generation) {
       cache = { at: now, paused, read };
       inflight = null;
     }
-    return paused;
+    return { paused, read };
   })();
   return inflight;
 };
 
-export const isPaused = async (feature: KillFeature): Promise<boolean> => (await getPaused()).has(feature);
+/** Paused features, from a fresh in-memory copy or the network. Never throws. Unreadable → empty (fails open). */
+export const getPaused = async (f?: Fetch, now?: number): Promise<Set<KillFeature>> =>
+  (await readStatus(f, now)).paused;
 
-/**
- * Fail CLOSED: paused, or the status file could not be read. For payments nobody is waiting on (automatic storage
- * top-ups, services/storagePaymentGuard.ts), where refusing while offline costs nothing.
- */
-export const isPausedOrUnknown = async (
-  feature: KillFeature,
-  f?: (url: string, init: RequestInit) => Promise<Response>,
-): Promise<boolean> => {
-  const paused = await getPaused(f);
-  return paused.has(feature) || !cache?.read;
+/** Paused, running, or 'unknown' when the status could not be read (and no fresh copy that was read). Never throws. */
+export const pauseState = async (feature: KillFeature, f?: Fetch, now?: number): Promise<PauseState> => {
+  const { paused, read } = await readStatus(f, now);
+  return paused.has(feature) ? 'paused' : read ? 'running' : 'unknown';
 };
 
-/** Throws FeaturePausedError when `feature` is paused. */
-export const assertNotPaused = async (feature: KillFeature): Promise<void> => {
-  if (await isPaused(feature)) throw new FeaturePausedError(feature);
+/**
+ * Fail CLOSED: paused, or the status file could not be read. For payments nobody is tapping for: agents
+ * (spendingPausedStrict), pots, automatic storage top-ups (services/storagePaymentGuard.ts).
+ */
+export const isPausedOrUnknown = async (feature: KillFeature, f?: Fetch, now?: number): Promise<boolean> =>
+  (await pauseState(feature, f, now)) !== 'running';
+
+/** The `spending` switch, failing closed: true when spending is paused OR its status could not be read. */
+export const spendingPausedStrict = (f?: Fetch, now?: number): Promise<boolean> =>
+  isPausedOrUnknown('spending', f, now);
+
+/** Paused? Fails open (unknown → false) for every feature in FAIL_CLOSED's absence: see the header. */
+export const isPaused = async (feature: KillFeature, f?: Fetch, now?: number): Promise<boolean> => {
+  const state = await pauseState(feature, f, now);
+  return state === 'paused' || (state === 'unknown' && FAIL_CLOSED.includes(feature));
+};
+
+/**
+ * Throws FeaturePausedError when `feature` is paused (and, for a feature in FAIL_CLOSED, when its status could not
+ * be read: the error then says so, with `unknown` set). Fails open today: a person's own payment never waits on us.
+ */
+export const assertNotPaused = async (feature: KillFeature, f?: Fetch, now?: number): Promise<void> => {
+  const state = await pauseState(feature, f, now);
+  if (state === 'paused') throw new FeaturePausedError(feature);
+  if (state === 'unknown' && FAIL_CLOSED.includes(feature)) throw new FeaturePausedError(feature, true);
 };
 
 /**

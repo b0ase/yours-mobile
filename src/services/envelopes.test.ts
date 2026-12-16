@@ -184,7 +184,12 @@ describe('guardEnvelopes', () => {
     const store = new EnvelopeStore(memBackend());
     if (balance) await store.fill(normalizeOriginator(A), balance);
     const f = fakeManager();
-    const g = guardEnvelopes(f.m, { envelopes: store, adminOriginator: 'admin', normalize: normalizeOriginator });
+    const g = guardEnvelopes(f.m, {
+      unattendedPaused: async () => false,
+      envelopes: store,
+      adminOriginator: 'admin',
+      normalize: normalizeOriginator,
+    });
     const pay = (originator: string, satoshis: number, seekPermission?: boolean) =>
       g.ensureSpendingAuthorization({ originator, satoshis, seekPermission } as never);
     return { store, pay, ...f };
@@ -199,6 +204,26 @@ describe('guardEnvelopes', () => {
     expect(await pay(A, 51)).toBe(false);
     expect(flowCalls).toHaveLength(1);
     expect((await store.get(normalizeOriginator(A)))?.balanceSats).toBe(450);
+  });
+
+  test.each([
+    ['paused', async () => true],
+    ['status unreadable', async () => true],
+    ['the check itself throws', async () => Promise.reject(new Error('boom'))],
+  ] as const)('spending %s: nothing is taken silently; the pay sheet asks instead', async (_, unattendedPaused) => {
+    const store = new EnvelopeStore(memBackend());
+    await store.fill(normalizeOriginator(A), 500);
+    const f = fakeManager();
+    const g = guardEnvelopes(f.m, {
+      unattendedPaused,
+      envelopes: store,
+      adminOriginator: 'admin',
+      normalize: normalizeOriginator,
+    });
+    expect(await g.ensureSpendingAuthorization({ originator: A, satoshis: 50 } as never)).toBe(false);
+    expect(f.flowCalls).toHaveLength(1);
+    expect(f.flowCalls[0].spending.satoshis).toBe(50);
+    expect((await store.get(normalizeOriginator(A)))?.balanceSats).toBe(500);
   });
 
   test('a payment over the balance shows the pay sheet and leaves the envelope alone', async () => {
@@ -267,7 +292,12 @@ describe('no spending caps (owner, 25 Oct 2026)', () => {
           return true; // the user taps Approve
         },
       };
-      const g = guardEnvelopes(m, { envelopes: store, adminOriginator: 'admin', normalize: normalizeOriginator });
+      const g = guardEnvelopes(m, {
+        unattendedPaused: async () => false,
+        envelopes: store,
+        adminOriginator: 'admin',
+        normalize: normalizeOriginator,
+      });
       const ok = await g.ensureSpendingAuthorization({ originator: 'https://www.tokenblaster.lol', satoshis } as never);
       expect(ok).toBe(true);
       expect(sheets).toHaveLength(1);
@@ -300,6 +330,7 @@ describe('migration: old monthly allowances grant nothing', () => {
     };
     const envelopes = new EnvelopeStore(memBackend());
     const mgr = guardEnvelopes(new LocalWalletPermissionsManager(w as never, 'admin', {}, { store } as never), {
+      unattendedPaused: async () => false,
       envelopes,
       adminOriginator: 'admin',
       normalize: normalizeOriginator,
@@ -336,7 +367,12 @@ describe('b-Aware 24 Oct 2026: envelope keys, accounts and Revoke all', () => {
     const store = new EnvelopeStore(memBackend());
     await store.fill(normalizeOriginator('https://shop.com'), 500);
     const f = fakeManager();
-    const g = guardEnvelopes(f.m, { envelopes: store, adminOriginator: 'admin', normalize: normalizeOriginator });
+    const g = guardEnvelopes(f.m, {
+      unattendedPaused: async () => false,
+      envelopes: store,
+      adminOriginator: 'admin',
+      normalize: normalizeOriginator,
+    });
     expect(await g.ensureSpendingAuthorization({ originator: 'https://shop.com:8443', satoshis: 100 } as never)).toBe(
       false,
     );
@@ -480,7 +516,12 @@ describe('13 Nov 2026: one envelope lock per storage key, across store instances
       const store = new EnvelopeStore(cell.backend('bwxEnvelopes:acct-nolock'));
       await expect(store.trySpend(A, 1)).rejects.toThrow('locks unavailable');
       const f = fakeManager();
-      const g = guardEnvelopes(f.m, { envelopes: store, adminOriginator: 'admin', normalize: (o) => o });
+      const g = guardEnvelopes(f.m, {
+        unattendedPaused: async () => false,
+        envelopes: store,
+        adminOriginator: 'admin',
+        normalize: (o) => o,
+      });
       await expect(g.ensureSpendingAuthorization({ originator: A, satoshis: 1 } as never)).rejects.toThrow();
       expect(f.flowCalls).toHaveLength(0);
     } finally {
@@ -628,7 +669,12 @@ describe('review of fix/envelope-queue (13 Nov 2026): deadlines, carrying on, fa
       const cell = sharedCell();
       const store = new EnvelopeStore(cell.backend('bwxEnvelopes:acct-f4'));
       const f = fakeManager();
-      const g = guardEnvelopes(f.m, { envelopes: store, adminOriginator: 'admin', normalize: (o) => o });
+      const g = guardEnvelopes(f.m, {
+        unattendedPaused: async () => false,
+        envelopes: store,
+        adminOriginator: 'admin',
+        normalize: (o) => o,
+      });
       expect(await g.ensureSpendingAuthorization({ originator: A, satoshis: 10 } as never)).toBe(false);
       expect(f.flowCalls).toHaveLength(1);
       expect(f.flowCalls[0].spending.satoshis).toBe(10);
@@ -648,7 +694,12 @@ describe('review of fix/envelope-queue (13 Nov 2026): deadlines, carrying on, fa
     await store.fill(A, 100);
     h.ctl.hangLoad = true;
     const f = fakeManager();
-    const g = guardEnvelopes(f.m, { envelopes: store, adminOriginator: 'admin', normalize: (o) => o });
+    const g = guardEnvelopes(f.m, {
+      unattendedPaused: async () => false,
+      envelopes: store,
+      adminOriginator: 'admin',
+      normalize: (o) => o,
+    });
     expect(await g.ensureSpendingAuthorization({ originator: A, satoshis: 10 } as never)).toBe(false);
     expect(f.flowCalls).toHaveLength(1);
     expect(cell.raw()?.envelopes[A].balanceSats).toBe(100);

@@ -166,6 +166,7 @@ async function moduleWallet(opts: { mode?: Mode; selfAbort?: boolean; ledgerFail
     preserveOriginalErrors(
       withLocalSpendLedger(
         guardEnvelopes(guardPModuleSpends(mgr, { adminOriginator: ADMIN }), {
+          unattendedPaused: async () => false,
           envelopes,
           adminOriginator: ADMIN,
           normalize: normalizeOriginator,
@@ -262,7 +263,13 @@ async function plainWallet(backend: EnvelopeBackend, base: Base, holdTimeoutMs?:
   const w = guardLabelsOnSpend(
     preserveOriginalErrors(
       withLocalSpendLedger(
-        guardEnvelopes(mgr, { envelopes, adminOriginator: ADMIN, normalize: normalizeOriginator, holdTimeoutMs }),
+        guardEnvelopes(mgr, {
+          unattendedPaused: async () => false,
+          envelopes,
+          adminOriginator: ADMIN,
+          normalize: normalizeOriginator,
+          holdTimeoutMs,
+        }),
         ledger as never,
         () => undefined,
       ),

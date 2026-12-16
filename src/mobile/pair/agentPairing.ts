@@ -31,7 +31,7 @@ import {
   getAgentLog,
   isPairableAgent,
 } from '../agents/agentAccounts';
-import { isPaused, PAUSED_MESSAGE } from '../config/killSwitch';
+import { PAUSED_MESSAGE, spendingPausedStrict } from '../config/killSwitch';
 import { runAgentAction, type AgentActionHooks } from '../agents/agentTrade';
 import { serialSpend } from '../agents/spendQueue';
 import { getLoadedStrategy, getPaperBook, parseStrategy } from '../agents/strategy';
@@ -151,7 +151,7 @@ const assertMaySpend = async (grant: AgentGrant, deps: AgentDeps) => {
   if (allAgentsStopped()) throw new AgentCallError('STOPPED', `All agents are stopped in ${APP_NAME}.`);
   if (getAgentAccount(grant.agentId)?.stopped)
     throw new AgentCallError('STOPPED', `${grant.name} is stopped in ${APP_NAME}.`);
-  const paused = deps.spendingPaused ?? (() => isPaused('spending'));
+  const paused = deps.spendingPaused ?? (() => spendingPausedStrict());
   if (await paused().catch(() => true)) throw new AgentCallError('PAUSED', PAUSED_MESSAGE);
 };
 
