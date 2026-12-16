@@ -39,6 +39,8 @@ const store = () => {
       receipts.set(row.txid, row);
     },
     listReceipts: async (alias) => [...receipts.values()].filter((r) => r.alias === alias),
+    listReceiptsByRef: async (ref) =>
+      [...receipts.values()].filter((r) => r.ref === ref).map((r) => ({ txid: r.txid, status: r.status })),
   };
 };
 
@@ -266,6 +268,41 @@ describe('receipt on payment', () => {
     });
     expect(notes.length).toBe(1);
     expect(notes[0][0]).toBe('dir');
+  });
+
+  test('a second full payment for the same offer: received_duplicate (refund it), never a second allotment', async () => {
+    const { h, st, notes } = await setup();
+    await h['offer-register']({}, await signed(company, 'offer-register', fields()));
+    const [, first] = await pay(h, 200_000_000, await meta());
+    const [s2, second] = await pay(h, 200_000_000, await meta());
+    expect(s2).toBe(200);
+    expect(second.txid).not.toBe(first.txid);
+    expect(st.receipts.get(first.txid).status).toBe('received_pending_allotment');
+    const row = st.receipts.get(second.txid);
+    expect(row.status).toBe('received_duplicate');
+    expect(row.record.duplicateOf).toBe(first.txid);
+    expect(row.record.allotment).toBeNull();
+    expect(notes.length).toBe(2); // the director hears about the extra payment too
+  });
+
+  test('a top-up after a short payment is not a duplicate', async () => {
+    const { h, st } = await setup();
+    await h['offer-register']({}, await signed(company, 'offer-register', fields()));
+    await pay(h, 100_000_000, await meta());
+    const [, second] = await pay(h, 200_000_000, await meta());
+    expect(st.receipts.get(second.txid).status).toBe('received_pending_allotment');
+  });
+
+  test('earlier receipts unreadable: held as a duplicate, never pending allotment', async () => {
+    const { h, st } = await setup();
+    st.listReceiptsByRef = async () => {
+      throw new Error('supabase 503');
+    };
+    await h['offer-register']({}, await signed(company, 'offer-register', fields()));
+    const [, r] = await pay(h, 200_000_000, await meta());
+    const row = st.receipts.get(r.txid);
+    expect(row.status).toBe('received_duplicate');
+    expect(row.record.duplicateOf).toBeNull();
   });
 
   test('short payment: received_shortfall with the shortfall in USD', async () => {

@@ -40,7 +40,8 @@ create table if not exists public.subscription_receipts (
   txid text primary key check (txid ~ '^[0-9a-f]{64}$'),
   ref text not null references public.company_offers(ref) on delete restrict,
   alias citext not null,
-  status text not null check (status in ('received_pending_allotment', 'received_shortfall', 'received_after_lapse')),
+  status text not null check (status in ('received_pending_allotment', 'received_shortfall', 'received_after_lapse', 'received_duplicate')),
+  -- received_duplicate (16 Dec 2026): a second payment for an offer already paid in full. Refund it; never allot it.
   -- The full template §B record. The wallet/server never set record->'allotment'; the records session does,
   -- after a board minute, by hand.
   record jsonb not null check (record ? 'allotment'),

@@ -119,7 +119,7 @@ export const registerOffer = async (f: Fetch, wallet: Signer, fields: Record<str
   );
 
 export type Receipt = {
-  status: 'received_pending_allotment' | 'received_shortfall' | 'received_after_lapse';
+  status: 'received_pending_allotment' | 'received_shortfall' | 'received_after_lapse' | 'received_duplicate';
   offerRef: string;
   offeree: { handle: string | null; identityKey: string };
   payment: {
@@ -133,6 +133,8 @@ export type Receipt = {
   checks?: { subscriberSigValid?: boolean };
   /** Set when no USD/BSV rate was available at receipt (site/lib/offerReceipts.js): held, not valued. */
   held?: 'rate_unavailable';
+  /** received_duplicate: the receipt that already paid this offer in full (null when that could not be read). */
+  duplicateOf?: string | null;
   allotment: null;
 };
 export const listReceipts = async (f: Fetch, wallet: Signer, alias: string): Promise<Receipt[]> => {
@@ -150,6 +152,7 @@ export const RECEIPT_STATUS_TEXT: Record<Receipt['status'], string> = {
   received_pending_allotment: 'Received, pending allotment',
   received_shortfall: 'Received, short of the amount',
   received_after_lapse: 'Received after the offer lapsed (held)',
+  received_duplicate: 'Extra payment: the offer was already paid. Refund it, do not allot',
 };
 
 const usdText = (v: string) =>

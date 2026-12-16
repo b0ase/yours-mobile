@@ -937,6 +937,23 @@ function makeHandlers({
     const sats = vouts.reduce((a, v) => a + Number(tx.outputs[v].satoshis), 0);
     const picked = offers.pickRate(meta.rateUsdPerBsv, await offerRate().catch(() => null));
     const firstSeen = new Date(now()).toISOString();
+    // Already paid in full by another payment? Then this one is extra (refund it), never a second allotment.
+    // Unreadable = treated as paid already: held as a duplicate rather than risk allotting twice.
+    let paidBy = null;
+    if (store.listReceiptsByRef) {
+      try {
+        const earlier = (await store.listReceiptsByRef(op.ref)) || [];
+        paidBy = earlier.find((r) => r.txid !== txid && r.status === 'received_pending_allotment')?.txid ?? null;
+      } catch (e) {
+        console.error(
+          'offer receipt: earlier receipts unreadable, held as duplicate',
+          txid,
+          op.ref,
+          String(e?.message || e).slice(0, 120),
+        );
+        paidBy = true;
+      }
+    }
     const receipt = offers.buildReceipt({
       company: co,
       offer,
@@ -961,6 +978,7 @@ function makeHandlers({
       alias: row.alias,
       domain: row._domain || domain(env),
       now: now(),
+      paidBy,
     });
     await store.insertReceipt({ txid, ref: op.ref, alias: row.alias, status: receipt.status, record: receipt });
     await notifyOffer(offer.director_handle, receipt).catch(() => false);
