@@ -250,6 +250,7 @@ overrides:
   'create-hash@^1': '1.2.0'
   'create-hmac@^1': '1.1.7'
   'create-require@^1': '1.1.1'
+  'cross-spawn@^7': '7.1.1'
   'crypto-browserify@^3': '3.12.1'
   'crypto-js@^4': '4.2.0'
   'css-box-model@^1': '1.2.1'
@@ -471,6 +472,7 @@ overrides:
   'tailwind-merge@^3': '3.7.0'
   'tailwindcss@^4': '4.3.3'
   'tapable@^2': '2.3.3'
+  'tar@^7': '7.5.24'
   'timers-browserify@^2': '2.0.12'
   'tiny-invariant@^1': '1.3.3'
   'tinyglobby@~0.2': '0.2.17'
@@ -509,11 +511,6 @@ overrides:
   'yocto-queue@~0.1': '0.1.0'
   'zod@^3': '3.25.76'
 # <<< pinned from upstream bun.lock
-
-# Security pins (Dependabot, 17 Dec 2026). Kept outside the generated block above; vite, ws, qs and zod were raised
-# inside it too (7.3.8, 8.23.0, 6.16.1, 4.6.6). Re-check these after re-running scripts/pin-from-bun-lock.ts.
-  'cross-spawn@^7': '7.1.1'
-  'tar@^7': '7.5.24'
 
 # pnpm 11+ reads settings here, not from .npmrc. Keep the flat layout .npmrc asks for: vite.config.base.ts
 # sets preserveSymlinks, which cannot follow the symlinked store (react-router-dom -> react-router).
