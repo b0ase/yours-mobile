@@ -56,7 +56,17 @@ const FORK_PINS: Record<string, string> = {
   '@1sat/utils@~0.0': '0.0.42',
   '@1sat/wallet-browser@~0.0': '0.0.106',
   '@1sat/wallet@~0.0': '0.0.120',
-  'vite@^7': '7.3.7',
+  // Dependabot alerts, 17 Dec 2026 (PR #713).
+  '@better-auth/core>zod@^4': '4.6.6',
+  '@better-auth/oauth-provider>zod@^4': '4.6.6',
+  '@better-auth/passkey>zod@^4': '4.6.6',
+  'better-auth>zod@^4': '4.6.6',
+  'cross-spawn@^7': '7.1.1',
+  'engine.io-client>ws@^8': '8.23.0',
+  'qs@^6': '6.16.1',
+  'tar@^7': '7.5.24',
+  'vite@^7': '7.3.8',
+  'ws@^8': '8.23.0',
 };
 Object.assign(overrides, FORK_PINS);
 
