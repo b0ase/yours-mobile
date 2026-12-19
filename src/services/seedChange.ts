@@ -281,9 +281,17 @@ export const wocScriptHash = (scriptHex: string): string =>
  *    page) is unclear.
  *  - Every page is read, following nextPageToken (?token=…), confirmed and unconfirmed history alike, up to maxPages
  *    each; a longer history is unclear, never a silently cut list.
- *  - 429, 5xx, timeouts and network errors are retried with growing waits; an answer that is still unclear, a non-empty
- *    `error` or a body that isn't a history page gives undefined (unclear), never "no history".
+ *  - 429, 5xx, timeouts and network errors are retried with growing waits; an answer that is still unclear, an `error`
+ *    that is set (wocErrorSet: any non-empty value of any type), a body that isn't a history page, or any entry without
+ *    a valid 64-hex tx_hash gives undefined (unclear), never "no history" and never a list with the entry skipped.
  */
+/**
+ * Does a WhatsOnChain body's `error` say something went wrong? Anything present and non-empty does: a non-empty string,
+ * any object (not null), any number, or true. Only absent, null, '' and false mean "no error" (review of PR #718).
+ */
+export const wocErrorSet = (e: unknown): boolean =>
+  (typeof e === 'string' && e !== '') || (typeof e === 'object' && e !== null) || typeof e === 'number' || e === true;
+
 export function wocAddressHistory(
   o: WocOptions & { maxPages?: number } = {},
 ): (address: string) => Promise<string[] | undefined> {
@@ -302,7 +310,7 @@ export function wocAddressHistory(
         }
         if (!r.ok) return undefined;
         const j = (await r.json()) as { result?: unknown; nextPageToken?: unknown; error?: unknown };
-        if (!j || !Array.isArray(j.result) || (typeof j.error === 'string' && j.error !== '')) return undefined;
+        if (!j || !Array.isArray(j.result) || wocErrorSet(j.error)) return undefined;
         const next = typeof j.nextPageToken === 'string' && j.nextPageToken !== '' ? j.nextPageToken : undefined;
         return { items: j.result, next };
       } catch {
@@ -320,8 +328,11 @@ export function wocAddressHistory(
       if (p === 'none') return out;
       if (!p) return undefined;
       for (const it of p.items) {
-        const txid = String((it as { tx_hash?: unknown })?.tx_hash ?? '').toLowerCase();
-        if (TXID.test(txid)) out.push(txid);
+        const raw = (it as { tx_hash?: unknown } | null)?.tx_hash;
+        const txid = typeof raw === 'string' ? raw.toLowerCase() : '';
+        // An entry we can't read could be the very payment that matters: the whole answer is unclear, never skipped.
+        if (!TXID.test(txid)) return undefined;
+        out.push(txid);
       }
       if (!p.next) return out;
       token = p.next;

@@ -110,6 +110,19 @@ describe('one-time keys come from the seed, so the sender can always take a text
         opts(fake((k) => (k === 'u' ? { status: 200, body: { result: [], error: 'x' } } : { status: 404 }))),
       ),
     ).toBeNull();
+    // an error of another type, or an entry with no valid tx_hash, on either side (review of PR #718)
+    for (const body of [{ result: [{}] }, { result: [], error: { code: 1 } }]) {
+      expect(await addressHasHistory(addr, opts(fake(() => ({ status: 200, body }))))).toBeNull();
+      expect(
+        await addressHasHistory(addr, opts(fake((k) => (k === 'u' ? { status: 200, body } : { status: 404 })))),
+      ).toBeNull();
+      expect(
+        await addressHasHistory(
+          addr,
+          opts(fake((k) => (k === 'c' ? { status: 200, body } : { status: 200, body: { result: [] } }))),
+        ),
+      ).toBeNull();
+    }
     expect(await addressHasHistory(addr, opts(fake(() => ({ status: 500 }))))).toBeNull();
     expect(await addressHasHistory(addr, opts(fake(() => ({ status: 200, body: { nope: 1 } }))))).toBeNull();
     expect(await addressHasHistory(addr, opts(fake(() => ({ status: 200, body: [] }))))).toBeNull();
