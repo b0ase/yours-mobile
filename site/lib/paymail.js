@@ -61,6 +61,7 @@ const nameProof = require('./nameProof');
 const { makeOpnsResolver } = require('./opnsResolve');
 const { cleanDisplayName, defaultDisplayName, shownDisplayName } = require('./displayName');
 const { lookalike, lookalikeReserved, brandInDisplayName, DISPLAY_NAME_MSG } = require('./brandGuard');
+const reserve = require('./paymailReserve');
 /** Which sign-in proves a social suffix. */
 const SUFFIX_PROVIDER = { x: 'x', gmail: 'google', github: 'github', linkedin: 'linkedin' };
 const suffixOf = (alias) => String(alias).split('.').pop();
@@ -440,6 +441,12 @@ function parseHandle(handle, env = process.env) {
 }
 
 const RESERVED_MSG = 'That alias is reserved';
+/** A name reserved for a Google account with no wallet yet (lib/paymailReserve.js): no key, nothing payable. */
+const NOT_ACTIVE = Object.freeze({
+  error: 'not-active',
+  status: 'reserved',
+  message: "This bWalletX name is reserved and not set up yet. It can't receive payments.",
+});
 /**
  * A reserved plain alias that one designated identity key may claim (owner, 25 Oct 2026). The claim still
  * needs the normal signed register from that key; nobody else can take the name. Identity keys are public.
@@ -805,6 +812,8 @@ function makeHandlers({
     }
     return fw;
   };
+  // A name reserved for a Google account that has no wallet yet (lib/paymailReserve.js): keyless until claimed.
+  const liveReservation = reserve.makeReservationReader(store, now);
   // A name held for an X account (lib/xHolds.js), or null. A store without holds (or before the migration) has none.
   // Any other read error throws: register / names-add then fail closed rather than hand out a held name.
   // A hold never expires while its name has a row (security review, 11 Nov 2026), and a claimed-mark that was lost
@@ -896,6 +905,9 @@ function makeHandlers({
     // ⚠ No bit-sign fallback (owner, 28 Oct 2026). bit-sign's public profile answers ANY handle on an account with
     // that account's active handle (an inactive bChatX handle, a merge, a rename), so `boase@` was silently served
     // as `b0asex@`. A name resolves only to its own row or an explicit forward row; anything else is "no such name".
+    // A reserved name (quiet wallet, not claimed yet) has no key: it answers "not set up yet" and nothing else. No
+    // key, no outputs, no OpNS or other fallback (publicIdentity stops on `not-active`).
+    if (!row && (await liveReservation(p.alias))) return [404, NOT_ACTIVE];
     if (!row) return [404, { error: 'not-found' }];
     return [200, { ...row, _domain: p.domain, ...(forward && { _forward: forward }) }];
   };
@@ -903,7 +915,7 @@ function makeHandlers({
   // name bound on chain to an identity key. Read-only answers: no payments, inbox or ord address.
   const publicIdentity = async (handle) => {
     const [s, row] = await publicAlias(handle);
-    if (s === 200) return [s, row];
+    if (s === 200 || (row && row.error === NOT_ACTIVE.error)) return [s, row];
     const p = parseHandleParts(handle, env);
     if (!p) return [s, row];
     const o = await opns(p.alias, domains(env)).catch(() => null);
@@ -1216,8 +1228,42 @@ function makeHandlers({
       scheme: 'OpenID Connect ID token; nonce = sha256("bwalletx-name-proof|v1|" + identityKey) hex',
     };
   };
+  // A name no one has: no row, no live forward, no X hold (exact or look-alike) and no live reservation.
+  const nameFree = async (alias) =>
+    !(await store.getAlias(alias)) &&
+    !(await liveForward(alias)) &&
+    !(await governingHold(alias)) &&
+    !(await liveReservation(alias));
+  // Quiet-wallet reservations (lib/paymailReserve.js): reserve / reserve-touch / reserve-resolve (services),
+  // reserve-mine / reserve-claim (the wallet), reserve-sweep (admin).
+  const reserveHandlers = reserve.makeReserveHandlers({
+    store,
+    env,
+    now,
+    handleOf: (alias) => handleOf(alias),
+    validAlias,
+    priceUsd: (alias) => nameFee.namePriceUsd(alias),
+    isSocial: (alias) => SOCIAL_RE.test(alias),
+    nameFree,
+    liveReservation,
+    liveForward,
+    governingHold,
+    verifySignedOnce,
+    openTicket,
+    verifyIdToken: nameProof.verifyIdToken,
+    providerJwks,
+    cleanDisplayName,
+    defaultDisplayName,
+    brandBlocked: (identityKey, name) =>
+      !BRAND_KEYS.includes(identityKey) && brandInDisplayName(cleanDisplayName(name)),
+    displayNameMsg: DISPLAY_NAME_MSG,
+    maxPlainNames: MAX_PLAIN_NAMES,
+    hashIp: (ip) => hashIp(ip, env),
+    adminOk: (given) => adminOk(given, env),
+  });
 
   return {
+    ...reserveHandlers,
     caps: async () => [200, capabilities(env)],
 
     // What the app needs before claiming a name (owner pricing, 27 Oct 2026): names of 5+ characters are free;
@@ -1754,6 +1800,8 @@ function makeHandlers({
       // A name still forwarding (renamed < 90 days ago, or an extra name) belongs to its wallet.
       const fwd = taken ? null : await liveForward(alias);
       if (fwd && fwd.identity_key !== identityKey) return [409, { error: 'That name is taken' }];
+      // A name reserved for someone's Google account is theirs to claim (reserve-claim); the database refuses it too.
+      if (!taken && !fwd && (await liveReservation(alias))) return [409, { error: 'That name is taken' }];
       // A name held for an X account (owner, 11 Nov 2026; lib/xHolds.js): only a wallet that proves that X account
       // (by its numeric id: a verified X link on this key, a fresh X sign-in ticket, or, owner 3 Dec 2026, Continue
       // with X on auth.bwalletx.com: its current link or the signed attestation in `xAttestation`) takes it, free.
@@ -1974,6 +2022,8 @@ function makeHandlers({
         }
       } else if (bad) return out('invalid', null, { available: false, reason: 'invalid', message: bad });
       if (taken) return out('taken', null, { available: false, reason: 'taken' });
+      if (aliasOk(alias) && (await liveReservation(alias)))
+        return out('taken', null, { available: false, reason: 'taken' });
       // Held for an X account (lib/xHolds.js): free to the wallet whose key has that X account linked, reserved to
       // everyone else. (A fresh X ticket can't ride on a GET; register still accepts one.)
       const gate = await governingHold(alias);
@@ -2043,6 +2093,7 @@ function makeHandlers({
       if (error) return [400, { error }];
       if (await store.getAlias(row.alias)) return [409, { error: 'That name is already registered' }];
       if (await liveForward(row.alias)) return [409, { error: 'That name is still forwarding for its old owner' }];
+      if (await liveReservation(row.alias)) return [409, { error: 'That name is reserved for a Google account' }];
       const existing = await store.getXHold(row.alias);
       if (existing)
         return [409, { error: 'That name already has a hold', hold: xHolds.publicHold(row.alias, existing, now()) }];
@@ -2076,6 +2127,15 @@ function makeHandlers({
     },
 
     lookup: async (q) => {
+      // By name (?alias= or ?handle=): a reserved, keyless name answers "not set up yet" (no key, nothing payable).
+      if (!q.key && (q.alias || q.handle)) {
+        const h = String(q.handle || q.alias)
+          .trim()
+          .replace(/^\$/, '');
+        const [s, row] = await publicAlias(h.includes('@') ? h : handleOf(h.toLowerCase()));
+        if (s !== 200) return [s, row];
+        return [200, { paymail: handleOf(row.alias), alias: row.alias }];
+      }
       const key = String(q.key || '').toLowerCase();
       if (!PUBKEY_RE.test(key)) return [400, { error: 'invalid-key' }];
       // The wallet's identity: the handle its owner chose (plain) first (owner, 9 Oct 2026), else a
@@ -2232,6 +2292,7 @@ function makeHandlers({
       // A held name (renamed or removed < 90 days ago) is taken unless it is this wallet's own.
       const fwd = await liveForward(alias);
       if (fwd && fwd.identity_key !== key) return [409, { error: 'That name is taken' }];
+      if (!fwd && (await liveReservation(alias))) return [409, { error: 'That name is taken' }];
       // A name held for an X account (lib/xHolds.js): the same proof as register.
       const gate = await governingHold(alias);
       if (gate) {
@@ -2510,6 +2571,7 @@ module.exports = {
   adminOk,
   TOMB_RE,
   MAX_PLAIN_NAMES,
+  NOT_ACTIVE,
   bitsignHandleOwner,
   dotRefusal,
   SYSTEM_TLDS,

@@ -48,6 +48,7 @@
 ^site/api/paymail\.js$
 ^site/lib/paymail\.js$
 ^site/lib/paymailStore\.js$
+^site/lib/paymailReserve\.js$
 ^site/lib/nameFee\.js$
 ^site/lib/offerReceipts\.js$
 ^site/lib/storeReceipt\.js$
