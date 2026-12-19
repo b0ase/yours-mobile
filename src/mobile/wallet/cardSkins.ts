@@ -18,6 +18,8 @@ const KNOWN: Record<string, Skin> = {
   mandala: { pattern: 'topo', colour: '#3CC9A8', finish: 'satin', ink: '#E2FFF6' },
   pnee: { pattern: 'chevron', colour: '#FFD24D', finish: 'lacquer', ink: '#FFE9A8' },
   bcorp: { pattern: 'guilloche', colour: '#C9CED6', finish: 'foil', ink: '#F2F4F7' },
+  // The $b card (bsub/BCardSource.tsx): gold, like every b thing.
+  b: { pattern: 'hex', colour: '#FFD24D', finish: 'foil', ink: '#FFF3C4' },
 };
 const ROTATION: CardPatternId[] = ['stripes', 'hex', 'topo', 'waves', 'starburst', 'circuit', 'halftone', 'chevron'];
 const FINISHES: Finish[] = ['lacquer', 'satin', 'foil', 'enamel', 'neon', 'paper'];

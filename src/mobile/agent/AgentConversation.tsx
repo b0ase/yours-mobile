@@ -33,8 +33,10 @@ import {
   FREE_CAP_CODE,
   FREE_REST_TEXT,
   NOT_YET_RETRY_MS,
+  B_BALANCE_EVENT,
   bitsignPaidBackend,
   freeFallbackReply,
+  newTurnId,
   formatPrice,
   payDecision,
   refuseText,
@@ -47,7 +49,7 @@ import {
   type ReportResult,
 } from './paid';
 import { enqueueReport, failureReason, logQueued, newReportId, outboxText, reportMessageId } from './reportOutbox';
-import { FUNGIBLE_MINT_ENABLED, MARKET_ENABLED, STORE_BUILD } from '../storeBuild';
+import { B_SUBSCRIBE_ENABLED, FUNGIBLE_MINT_ENABLED, MARKET_ENABLED, STORE_BUILD } from '../storeBuild';
 import type { AskCard } from './askCards';
 import { agentAccountPrompt, parseActions, runAgentActionSerial } from '../agents/agentTrade';
 import { consentTarget, grantConsent, hasConsent } from './consent';
@@ -80,6 +82,15 @@ import { BPulse } from '../../components/BPulse';
  * own-key only and never reaches bit-sign's turn.
  */
 const AskCardsView = FUNGIBLE_MINT_ENABLED ? lazy(() => import('./ActionCards')) : null;
+// Subscribe to b (RB, 19 Dec 2026): offered when the free turns run out; "spent $b…" under paid replies; a thank-you
+// back from Stripe. Never in a store build (Apple 3.1.1): the literal flag drops them, and their module, from it.
+const SubscribeB = B_SUBSCRIBE_ENABLED ? lazy(() => import('../bsub/SubscribeBCard')) : null;
+const BReturnNote = B_SUBSCRIBE_ENABLED
+  ? lazy(() => import('../bsub/SubscribeBCard').then((m) => ({ default: m.BReturnNote })))
+  : null;
+const SpentB = B_SUBSCRIBE_ENABLED
+  ? lazy(() => import('../bsub/SubscribeBCard').then((m) => ({ default: m.SpentLine })))
+  : null;
 
 /**
  * The b agent conversation (status, messages, composer). Shown on the full page (/m/ask-b, AgentPage.tsx).
@@ -293,6 +304,10 @@ export const AgentConversation = ({
   // A request handed over from elsewhere (e.g. Mint › Contracts) arrives typed in, ready to send (page only).
   const [input, setInput] = useState(() => (float ? '' : takeAgentDraft()));
   const [busy, setBusy] = useState(false);
+  // The free turns ran out (429 free_cap): offer Subscribe to b under the chat until the next message.
+  const [offerB, setOfferB] = useState(false);
+  // The question in flight and its turnId (bit-sign #911), kept until it is answered.
+  const freeTurn = useRef<{ text: string; id: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [price, setPrice] = useState<PriceInfo | null>(null);
   const [rate, setRate] = useState(0);
@@ -521,11 +536,20 @@ export const AgentConversation = ({
    */
   const runFree = async (sent: AgentMessage[], text: string): Promise<TurnReply> => {
     try {
-      return await backend.free(sent, system);
+      // One turnId per question, the same one when it is sent again after a failure: never charged twice.
+      const turnId = freeTurn.current?.text === text ? freeTurn.current.id : newTurnId();
+      freeTurn.current = { text, id: turnId };
+      const r = await backend.free(sent, system, turnId);
+      freeTurn.current = null;
+      setOfferB(false);
+      if (B_SUBSCRIBE_ENABLED && r.balance)
+        window.dispatchEvent(new CustomEvent(B_BALANCE_EVENT, { detail: r.balance }));
+      return r;
     } catch (e) {
       const status = e instanceof ChatApiError ? e.status : 0;
       const capped = errorCode(e) === FREE_CAP_CODE;
       if (!capped && status !== 404 && status !== 503) throw e;
+      if (capped && SubscribeB) setOfferB(true);
       const r = await tellTeam(text);
       return {
         text: freeFallbackReply(
@@ -544,12 +568,17 @@ export const AgentConversation = ({
   };
 
   /** Show a reply (and its action cards); in an agent account, run any actions it asked for and show each result. */
-  const answer = async (before: AgentMessage[], reply: string, cards: AskCard[] = []) => {
+  const answer = async (before: AgentMessage[], reply: string, cards: AskCard[] = [], spent?: string) => {
     const { text, actions, bad } =
       !MARKET_ENABLED || baseSystem === BWALLET_GUIDE ? { text: reply, actions: [], bad: 0 } : parseActions(reply);
     let shown: AgentMessage[] = [
       ...before,
-      { role: 'assistant', text: text || 'Working on it.', ...(cards.length ? { cards } : {}) },
+      {
+        role: 'assistant',
+        text: text || 'Working on it.',
+        ...(cards.length ? { cards } : {}),
+        ...(B_SUBSCRIBE_ENABLED && spent ? { spent } : {}),
+      },
     ];
     setMessages(shown);
     if (bad)
@@ -610,7 +639,7 @@ export const AgentConversation = ({
       const sent = transcript(next);
       if (freeNow) {
         const r = await runFree(sent, text);
-        await answer(next, r.text, r.cards);
+        await answer(next, r.text, r.cards, r.spent);
         return;
       }
       const reply: TurnReply | null =
@@ -788,6 +817,11 @@ export const AgentConversation = ({
                       {parseInlineActions(m.text).text}
                       {actionRow(parseInlineActions(m.text).actions)}
                       {cardRow(m.cards)}
+                      {SpentB && m.spent && (
+                        <Suspense fallback={null}>
+                          <SpentB spent={m.spent} />
+                        </Suspense>
+                      )}
                     </>
                   ) : (
                     m.text
@@ -802,6 +836,11 @@ export const AgentConversation = ({
                   </button>
                 </div>
               ))}
+              {SubscribeB && offerB && !busy && (
+                <Suspense fallback={null}>
+                  <SubscribeB note="You’ve used today’s free answers." />
+                </Suspense>
+              )}
               {busy && (
                 <div className="askb-bubble note">
                   <BPulse size={12} className="mr-1 align-middle" /> {notice ?? 'b is thinking…'}
@@ -936,6 +975,11 @@ export const AgentConversation = ({
               </button>
             </div>
           )}
+          {BReturnNote && (
+            <Suspense fallback={null}>
+              <BReturnNote />
+            </Suspense>
+          )}
           {messages.map((m, i) => (
             <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
               <div
@@ -949,6 +993,11 @@ export const AgentConversation = ({
                 {m.role === 'assistant' ? parseInlineActions(m.text).text : m.text}
                 {m.role === 'assistant' && actionRow(parseInlineActions(m.text).actions)}
                 {m.role === 'assistant' && cardRow(m.cards)}
+                {SpentB && m.role === 'assistant' && m.spent && (
+                  <Suspense fallback={null}>
+                    <SpentB spent={m.spent} />
+                  </Suspense>
+                )}
                 {m.role === 'assistant' && (
                   <button
                     onClick={() => setReportingReply({ text: m.text, index: i })}
@@ -962,6 +1011,11 @@ export const AgentConversation = ({
               </div>
             </div>
           ))}
+          {SubscribeB && offerB && !busy && (
+            <Suspense fallback={null}>
+              <SubscribeB note="You’ve used today’s free answers." />
+            </Suspense>
+          )}
           {busy && (
             <div className="flex items-center gap-2 text-xs" style={{ color: MUTED }}>
               <BPulse size={14} /> {notice ?? 'b is thinking…'}
