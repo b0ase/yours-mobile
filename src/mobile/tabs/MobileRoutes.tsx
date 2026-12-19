@@ -27,6 +27,7 @@ import {
   RELEASES_ENABLED,
   GAMES_ENABLED,
   TOKEN_ROOMS_ENABLED,
+  SEND_BY_TEXT_ENABLED,
   X_NAME_CLAIM_ENABLED,
 } from '../storeBuild';
 
@@ -34,6 +35,8 @@ import {
 const SettingsHub = lazy(() => import('./SettingsHub'));
 // /claim/<alias>: a name reserved for an X account (names/xClaim.ts). Not built into a store edition.
 const ClaimXNamePage = X_NAME_CLAIM_ENABLED ? lazy(() => import('../names/ClaimXNamePage')) : null;
+// /claim/t/<code>: someone texted you bitcoin (textDrops/). Only when Send by text is on.
+const ClaimTextDropPage = SEND_BY_TEXT_ENABLED ? lazy(() => import('../textDrops/ClaimTextDropPage')) : null;
 // Android direct APK only: once-per-version "update available" banner (update/UpdateCard.tsx).
 const DirectUpdateBanner = DIRECT_UPDATE_ENABLED
   ? lazy(() => import('../update/UpdateCard').then((m) => ({ default: m.DirectUpdateBanner })))
@@ -198,6 +201,7 @@ const MobileRoutes = () => (
         {BsharesPage && <Route path="bshares" element={<BsharesPage />} />}
         <Route path="opns-mint" element={<ToOpnsMint />} />
         <Route path="names" element={<NameStorePage />} />
+        {ClaimTextDropPage && <Route path="claim/t/:code" element={<ClaimTextDropPage />} />}
         {ClaimXNamePage && <Route path="claim/:alias" element={<ClaimXNamePage />} />}
         <Route path="store" element={<ThemeStorePage />} />
         {StockPage && (

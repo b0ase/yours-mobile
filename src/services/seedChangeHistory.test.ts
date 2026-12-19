@@ -87,6 +87,30 @@ describe('wocAddressHistory', () => {
     expect(await woc([{ status: 400 }]).history(address)).toBeUndefined();
   });
 
+  test('an error of any type that is set is unclear, on the confirmed and the unconfirmed side (review of PR #718)', async () => {
+    const ok = { status: 200, body: { result: [], error: '' } };
+    for (const error of ['x', { code: 1 }, {}, [], 1, 0, true]) {
+      const bad = { status: 200, body: { result: [], error } };
+      expect(await woc([bad]).history(address)).toBeUndefined();
+      expect(await woc([ok], [bad]).history(address)).toBeUndefined();
+    }
+    for (const error of [undefined, null, '', false]) {
+      expect(await woc([{ status: 200, body: { result: [], error } }]).history(address)).toEqual([]);
+    }
+  });
+
+  test('an entry without a valid tx_hash makes the whole answer unclear, never skipped', async () => {
+    const ok = { status: 200, body: { result: [], error: '' } };
+    for (const item of [{}, null, { tx_hash: 'abc' }, { tx_hash: 7 }, { tx_hash: 'g'.repeat(64) }]) {
+      const bad = { status: 200, body: { result: [{ tx_hash: txid(1) }, item], error: '' } };
+      expect(await woc([bad]).history(address)).toBeUndefined();
+      expect(await woc([ok], [bad]).history(address)).toBeUndefined();
+    }
+    expect(
+      await woc([{ status: 200, body: { result: [{ tx_hash: txid(1).toUpperCase() }], error: '' } }]).history(address),
+    ).toEqual([txid(1)]);
+  });
+
   test('a history longer than maxPages is unclear, never a silently cut list', async () => {
     const urls: string[] = [];
     const history = wocAddressHistory({

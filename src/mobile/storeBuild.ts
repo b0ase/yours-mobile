@@ -969,3 +969,10 @@ export const SITE_MARKET_ACTIONS_ENABLED: boolean = !(
   import.meta.env.VITE_CHANNEL === 'ios-store' ||
   import.meta.env.VITE_CHANNEL === 'android-play'
 );
+
+/**
+ * Send by text (bwalletx.com/sms, src/mobile/textDrops): pay a UK mobile number by text; the recipient collects from
+ * a link. OFF unless VITE_BWX_SMS=1, and bit-sign must also have SMS on. Literal env check so Vite inlines it and the
+ * lazy imports drop out of a build without it.
+ */
+export const SEND_BY_TEXT_ENABLED: boolean = import.meta.env.VITE_BWX_SMS === '1';

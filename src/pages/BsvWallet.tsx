@@ -5,7 +5,7 @@ import { migrationRowText } from '../utils/migrationRow';
 import { quarantineFor, setQuarantineAccount } from '../mobile/airdrops/inbox';
 import { withoutQuarantined } from '../mobile/airdrops/quarantine';
 import { BsvPriceBar, BuyBsvButton, BuyBsvSheet } from '../mobile/wallet/BuyBsv';
-import { BUY_CRYPTO_ENABLED } from '../mobile/storeBuild';
+import { BUY_CRYPTO_ENABLED, SEND_BY_TEXT_ENABLED } from '../mobile/storeBuild';
 import { opensGetBsv, withoutGetBsv } from '../mobile/wallet/getBsvLink';
 import { phoneLayoutOn } from '../mobile/phone/flag';
 import { loadTokenCache, saveTokenCache } from '../mobile/wallet/tokenCache';
@@ -109,6 +109,8 @@ import { TokenSwipe } from '../mobile/wallet/TokenSwipe';
 import { openHoldersRoom } from '../mobile/wallet/holdersRoom';
 // Swipe › Lock on a token row (BSV-21 time-locks with receipts, locks/tokenLocks.ts).
 const TokenLockSheet = lazy(() => import('../mobile/locks/TokenLockSheet'));
+// Send › "Send to a phone number" (textDrops/). Only when VITE_BWX_SMS=1.
+const SendByTextSheet = SEND_BY_TEXT_ENABLED ? lazy(() => import('../mobile/textDrops/SendByTextSheet')) : null;
 // Lazy: PriceChart is also lazy from the Home modules and the wide shell, so it gets its own chunk.
 const BsvPriceChart = lazy(() => import('../mobile/wallet/PriceChart').then((m) => ({ default: m.BsvPriceChart })));
 import { CoinRow } from '../mobile/wallet/CoinRow';
@@ -221,6 +223,7 @@ export const BsvWallet = () => {
   } | null>(null);
   // Get identityAddress from chrome storage (selected account)
   const identityAddress = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress || '';
+  const [textSendOpen, setTextSendOpen] = useState(false);
 
   // A restored wallet / new device: find its token locks on chain once, in the background (quiet unless found).
   const snackRef = useRef(addSnackbar);
@@ -2561,7 +2564,13 @@ export const BsvWallet = () => {
         onSubmit={(e) => handleSendBsv(e)}
         message={sendMessage}
         onMessage={setSendMessage}
+        onTextSend={SendByTextSheet ? () => setTextSendOpen(true) : undefined}
       />
+      {SendByTextSheet && textSendOpen && (
+        <Suspense fallback={null}>
+          <SendByTextSheet ctx={apiContext} identity={identityAddress} onClose={() => setTextSendOpen(false)} />
+        </Suspense>
+      )}
 
       {/* Price chart and Buy BSV go BELOW the form (owner, 17 Oct 2026: "No one wants to see the price
           chart when they press send"), so Send opens on who you're paying. */}

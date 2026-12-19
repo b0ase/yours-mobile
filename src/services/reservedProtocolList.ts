@@ -28,6 +28,9 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   // Continue with X link statement (src/mobile/auth/xLink.ts): "my key ↔ X user …". Reserved so no site can link the
   // user's key to the site's own X login.
   [2, 'bwalletx x link'],
+  // Send by text one-time keys (src/mobile/textDrops/textDrops.ts): HMAC-derived from the seed so the sender can
+  // always take back an unclaimed text. A site must never derive them.
+  [2, 'bwx text drop'],
   [2, 'bwalletx business agent'],
   [2, 'bwallet calls'],
   // dns-dex.com domain token requests (src/mobile/domains/dnsdex.ts): an app must not sign these as the user.
