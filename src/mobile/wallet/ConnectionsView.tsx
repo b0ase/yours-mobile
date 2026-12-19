@@ -13,6 +13,7 @@ import {
 } from './connectionLog';
 import { ErrorActions } from '../errors/ErrorActions';
 import { forgetSiteConnected, setSiteThemeAllowed, siteThemeAllowed } from '../theme/connectSiteTheme';
+import { forgetAllVouchers, isBvoucherx } from '../vouchers/api';
 import { ALLOWANCES_ENABLED } from '../../services/allowanceFlag';
 import type { Envelope } from '../../services/envelopes';
 import { ENVELOPES_ENABLED } from '../storeBuild';
@@ -84,6 +85,9 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
   const revoke = async (r: ConnectionRow) => {
     if (!r.originator) return;
     if (!window.confirm(`Revoke everything ${r.host} may do? It will have to ask again next time.`)) return;
+    // Revoking bVoucherX forgets the Vouchers card's choice and cached list first: local, and kept even if the revoke
+    // below fails part-way.
+    if (isBvoucherx(r.host)) forgetAllVouchers();
     setBusy(r.host);
     setError('');
     const res = await send({ action: 'PERMISSIONS_REVOKE_ALL', originator: r.originator }).catch((e) => ({

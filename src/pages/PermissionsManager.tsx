@@ -10,6 +10,7 @@ import { ALLOWANCES_ENABLED } from '../services/allowanceFlag';
 import type { Envelope } from '../services/envelopes';
 import { ENVELOPES_ENABLED } from '../mobile/storeBuild';
 import { BLOCK_SITE_BASKET, COLLECTIBLES_READ_BASKET } from '../services/reservedBaskets';
+import { forgetAllVouchers, isBvoucherx } from '../mobile/vouchers/api';
 import { BALANCE_READ_BASKET } from '../services/balanceSummary';
 
 /** Permission token as returned by WPM — passed through as-is from background */
@@ -315,6 +316,8 @@ export const PermissionsManager = ({ onBack: _onBack }: PermissionsManagerProps)
     setRevokeAllTarget(null);
     if (!domain) return;
 
+    // Same as Connections: revoking bVoucherX forgets the Vouchers card's choice and cached list first.
+    if (isBvoucherx(domain)) forgetAllVouchers();
     setFullyRevokingDomain(domain);
     try {
       const response = await chrome.runtime.sendMessage({
