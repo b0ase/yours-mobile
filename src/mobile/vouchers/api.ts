@@ -7,12 +7,12 @@
  * rebuilt here and run through the same origin-bound validator every other sign-in uses (services/signInBinding.ts),
  * so this can only ever sign bVoucherX's own challenge.
  *
- * Consent: nothing is fetched until the user taps "Show my vouchers" once, or already connected bvoucherx.com.
+ * Consent: nothing is fetched until this account taps "Show my vouchers" (a per-account choice; a site connection is not
+ * consent). Revoking bvoucherx.com in Connections, or deleting the account, forgets the choice and the cached list.
  * The list is cached on the device without codes; codes live in memory only and come back on the next refresh.
  */
 import { Utils, type WalletInterface } from '@bsv/sdk';
 import { LOGIN_PROTOCOL, loginMessage, parseSignInRequest } from '../../services/signInBinding';
-import { siteConnected } from '../theme/connectSiteTheme';
 
 export const BVX_ORIGIN = 'https://bvoucherx.com';
 export const BVX_MY_URL = `${BVX_ORIGIN}/my`;
@@ -194,9 +194,8 @@ const write = (account: string, s: Saved) => {
   }
 };
 
-/** May this account fetch its vouchers? Once it tapped "Show my vouchers", or when bvoucherx.com is connected. */
-export const vouchersAllowed = (account: string, connected: (origin: string) => boolean = siteConnected): boolean =>
-  read(account).on || connected(BVX_ORIGIN);
+/** May this account fetch its vouchers? Only once this account tapped "Show my vouchers". */
+export const vouchersAllowed = (account: string): boolean => read(account).on;
 
 export const allowVouchers = (account: string) => write(account, { ...read(account), on: true });
 
@@ -206,8 +205,30 @@ export const cachedVouchers = (account: string): { at: number; list: Voucher[] }
   return { at: s.at, list: s.list };
 };
 
-export const saveVouchers = (account: string, list: Voucher[], at = Date.now()) =>
-  write(account, { on: true, at, list });
+/** Store a fetched list. Never grants consent: only allowVouchers does, so a revoke in between is honoured. */
+export const saveVouchers = (account: string, list: Voucher[], at = Date.now()) => {
+  const s = read(account);
+  if (s.on) write(account, { on: true, at, list });
+};
+
+/** Forget every account's voucher choice and cached list on this device (Connections › revoke bvoucherx.com). */
+export const forgetAllVouchers = () => {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('bwallet.vouchers.')) keys.push(k);
+    }
+    keys.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    /* storage unavailable */
+  }
+  try {
+    window.dispatchEvent(new Event(EVENT));
+  } catch {
+    /* no window (tests) */
+  }
+};
 
 export const onVouchersChange = (fn: () => void) => {
   window.addEventListener(EVENT, fn);

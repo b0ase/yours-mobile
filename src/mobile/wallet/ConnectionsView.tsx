@@ -13,6 +13,7 @@ import {
 } from './connectionLog';
 import { ErrorActions } from '../errors/ErrorActions';
 import { forgetSiteConnected, setSiteThemeAllowed, siteThemeAllowed } from '../theme/connectSiteTheme';
+import { BVX_ORIGIN, forgetAllVouchers } from '../vouchers/api';
 import { ALLOWANCES_ENABLED } from '../../services/allowanceFlag';
 import type { Envelope } from '../../services/envelopes';
 import { ENVELOPES_ENABLED } from '../storeBuild';
@@ -93,6 +94,8 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
     if (!res.success) setError(res.error || 'Could not revoke');
     else {
       forgetSiteConnected(r.host);
+      // Revoking bVoucherX also forgets the Vouchers card's choice and its cached list.
+      if (r.host === new URL(BVX_ORIGIN).host) forgetAllVouchers();
       // Revoking everything also closes its envelope: what is left stays yours.
       if (ENVELOPES_ENABLED) await send({ action: 'ENVELOPE_COIN_RETURN', originator: r.originator }).catch(() => null);
     }

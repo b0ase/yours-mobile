@@ -39,12 +39,14 @@ const useVouchers = () => {
 
   const refresh = useCallback(
     async (quiet: boolean) => {
-      if (!wallet || busy.current) return;
+      // Re-check consent right before signing: a revoke since the last render must stop the fetch.
+      if (!wallet || busy.current || !vouchersAllowed(account)) return;
       busy.current = true;
       if (!quiet) setLoad({ k: 'loading' });
       try {
         const fresh = await fetchVouchers(wallet);
         // The whole list (and its art URLs) is replaced on every fetch, so a stale URL never sticks.
+        if (!vouchersAllowed(account)) return; // revoked while the fetch ran: keep nothing
         setList(fresh);
         saveVouchers(account, fresh);
         setLoad({ k: 'idle' });
@@ -60,7 +62,11 @@ const useVouchers = () => {
   useEffect(() => {
     setAllowed(vouchersAllowed(account));
     setList(cachedVouchers(account).list);
-    return onVouchersChange(() => setAllowed(vouchersAllowed(account)));
+    return onVouchersChange(() => {
+      const ok = vouchersAllowed(account);
+      setAllowed(ok);
+      if (!ok) setList([]);
+    });
   }, [account]);
 
   useEffect(() => {

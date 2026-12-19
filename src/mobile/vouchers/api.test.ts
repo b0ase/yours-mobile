@@ -14,6 +14,7 @@ import {
   qrText,
   readVoucher,
   saveVouchers,
+  forgetAllVouchers,
   statusLine,
   vouchersAllowed,
   vouchersKey,
@@ -25,6 +26,10 @@ const store = new Map<string, string>();
   getItem: (k: string) => store.get(k) ?? null,
   setItem: (k: string, v: string) => void store.set(k, v),
   removeItem: (k: string) => void store.delete(k),
+  get length() {
+    return store.size;
+  },
+  key: (i: number) => [...store.keys()][i] ?? null,
 };
 beforeEach(() => store.clear());
 
@@ -155,15 +160,29 @@ describe('readVoucher', () => {
 });
 
 describe('consent and the on-device copy', () => {
-  test('nothing is fetched until the user says so, or bvoucherx.com is already connected', () => {
-    expect(vouchersAllowed('acct', () => false)).toBe(false);
-    expect(vouchersAllowed('acct', (o) => o === BVX_ORIGIN)).toBe(true);
+  test('nothing is fetched until this account says so; a site connection is not consent', () => {
+    expect(vouchersAllowed('acct')).toBe(false);
     allowVouchers('acct');
-    expect(vouchersAllowed('acct', () => false)).toBe(true);
-    expect(vouchersAllowed('other', () => false)).toBe(false);
+    expect(vouchersAllowed('acct')).toBe(true);
+    expect(vouchersAllowed('other')).toBe(false);
+  });
+  test('saving a fetched list never grants consent (a revoke mid-fetch is honoured)', () => {
+    saveVouchers('nobody', [readVoucher(raw())!], NOW);
+    expect(vouchersAllowed('nobody')).toBe(false);
+    expect(cachedVouchers('nobody').list).toEqual([]);
+  });
+  test("revoking bvoucherx.com forgets every account's choice and list", () => {
+    allowVouchers('a1');
+    saveVouchers('a1', [readVoucher(raw())!], NOW);
+    allowVouchers('a2');
+    forgetAllVouchers();
+    expect(vouchersAllowed('a1')).toBe(false);
+    expect(vouchersAllowed('a2')).toBe(false);
+    expect(cachedVouchers('a1').list).toEqual([]);
   });
   test('codes are never written to the device; a refresh replaces the whole list, art URLs too', () => {
     const v = readVoucher(raw())!;
+    allowVouchers('acct');
     saveVouchers('acct', [v], NOW);
     expect(store.get(vouchersKey('acct'))).not.toContain('ABCD');
     expect(cachedVouchers('acct')).toEqual({ at: NOW, list: [{ ...v, code: null }] });
