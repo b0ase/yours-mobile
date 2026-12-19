@@ -142,15 +142,34 @@ function makeReserveHandlers(deps) {
   const { store, env, now, handleOf } = deps;
   const available = () =>
     !!(store.insertReservation && store.getReservationBySub && store.getReservation && store.claimReservation);
-  const nameOf = (r) => String(r.claimed_alias || r.name);
-  const out = (r) => ({
-    reservationId: r.id,
-    name: nameOf(r),
-    handle: `$${nameOf(r)}`,
-    paymail: handleOf(nameOf(r)),
-    status: r.released_at ? 'released' : r.claimed_at ? 'claimed' : 'reserved',
-    identityKey: r.claimed_key || null,
-  });
+  /**
+   * The name a reservation answers with, read now (security review, 19 Dec 2026): a claimed name may since have been
+   * renamed, or released and taken by someone else, so the stored claimed_alias is never trusted on its own.
+   *   unclaimed  → the reserved name (keyless).
+   *   claimed    → claimed_alias while it is still that key's name, else the key's current main name, else none.
+   *   released   → none (the name is free for anyone; never report it as this buyer's).
+   */
+  const currentName = async (r) => {
+    if (r.released_at) return null;
+    if (!r.claimed_at) return String(r.name);
+    const key = String(r.claimed_key || '').toLowerCase();
+    const row = r.claimed_alias ? await store.getAlias(String(r.claimed_alias)) : null;
+    if (row && String(row.identity_key).toLowerCase() === key) return String(row.alias ?? r.claimed_alias);
+    const main = store.getAliasByKey ? await store.getAliasByKey(key) : null;
+    return main && String(main.identity_key).toLowerCase() === key ? String(main.alias) : null;
+  };
+  const out = async (r) => {
+    const name = await currentName(r);
+    return {
+      reservationId: r.id,
+      name,
+      handle: name ? `$${name}` : null,
+      paymail: name ? handleOf(name) : null,
+      status: r.released_at ? 'released' : r.claimed_at ? 'claimed' : 'reserved',
+      // A released reservation (ran out, or its wallet deleted its account) points at no wallet.
+      identityKey: (!r.released_at && r.claimed_key) || null,
+    };
+  };
   const auth = (ctx) => serviceFor(ctx && ctx.serviceKey, env);
   const idOf = (body) =>
     String((body && body.reservationId) || '')
@@ -203,7 +222,7 @@ function makeReserveHandlers(deps) {
       const prev = await store.getReservationBySub(hash);
       if (prev) {
         const r = await releaseIfStale(prev);
-        if (!r.released_at) return [200, out(r)];
+        if (!r.released_at) return [200, await out(r)];
       }
       const max = Number(env.PAYMAIL_RESERVE_PER_SERVICE_DAY) || PER_SERVICE_DAY;
       if ((await store.countServiceReservations(service, iso(now() - 86_400_000))) >= max)
@@ -216,11 +235,11 @@ function makeReserveHandlers(deps) {
         const saved = await store.insertReservation({ google_sub_hash: hash, name, service });
         if (saved === 'sub-taken') {
           const won = await store.getReservationBySub(hash);
-          if (won) return [200, out(won)];
+          if (won) return [200, await out(won)];
           return [409, { error: 'Try again' }];
         }
         if (saved === 'name-taken' || !saved) continue;
-        return [200, out(saved)];
+        return [200, await out(saved)];
       }
       return [503, { error: 'Could not find a free name. Try again.' }];
     },
@@ -232,7 +251,7 @@ function makeReserveHandlers(deps) {
       if (!ID_RE.test(id)) return [400, { error: 'reservationId' }];
       const r = await store.touchReservation(id, iso(now()), iso(now() - HOLD_MS));
       if (!r) return [404, { error: 'No live reservation with that id' }];
-      return [200, { ...out(r), lastActivityAt: r.last_activity_at }];
+      return [200, { ...(await out(r)), lastActivityAt: r.last_activity_at }];
     },
 
     'reserve-resolve': async (_q, body, ctx = {}) => {
@@ -243,7 +262,7 @@ function makeReserveHandlers(deps) {
       const found = await store.getReservation(id);
       if (!found) return [404, { error: 'No reservation with that id' }];
       const r = await releaseIfStale(found);
-      return [200, out(r)];
+      return [200, await out(r)];
     },
 
     // ---- the wallet (signed by its identity key + a Google sign-in for that key) ---------------------------------
@@ -258,7 +277,7 @@ function makeReserveHandlers(deps) {
       const found = await store.getReservationBySub(subHash(g.sub));
       const r = found ? await releaseIfStale(found) : null;
       if (!r || r.released_at) return [404, { error: 'No name is reserved for this Google account' }];
-      return [200, out(r)];
+      return [200, await out(r)];
     },
 
     /**
@@ -281,7 +300,7 @@ function makeReserveHandlers(deps) {
       if (!r || r.released_at) return [404, { error: 'No name is reserved for this Google account' }];
       if (r.claimed_at) {
         if (String(r.claimed_key).toLowerCase() === identityKey)
-          return [200, { ...out(r), paymail: handleOf(nameOf(r)), pubkey: identityKey, already: true }];
+          return [200, { ...(await out(r)), pubkey: identityKey, already: true }];
         return [409, { error: 'This reserved name was already claimed by another wallet' }];
       }
       const alias = String(f.alias || r.name)
@@ -328,8 +347,11 @@ function makeReserveHandlers(deps) {
         displayName,
         isNew: !keepOwn,
       });
-      if (res === 'already')
-        return [200, { reservationId: r.id, paymail: handleOf(alias), pubkey: identityKey, already: true }];
+      if (res === 'already') {
+        // Claimed by this wallet meanwhile: answer with the name as it stands now, not the one asked for.
+        const latest = (await store.getReservation(r.id)) || { ...r, claimed_at: true, claimed_key: identityKey };
+        return [200, { ...(await out(latest)), pubkey: identityKey, already: true }];
+      }
       if (res === 'claimed') return [409, { error: 'This reserved name was already claimed by another wallet' }];
       if (res === 'wrong-account') return [403, { error: 'That Google account did not reserve this name' }];
       if (res === 'gone') return [404, { error: 'No name is reserved for this Google account' }];

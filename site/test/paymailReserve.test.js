@@ -94,6 +94,13 @@ const memStore = (clock) => {
     },
     recordNameEvent: async (r) => void events.push(r),
     deleteForeignBindings: async () => {},
+    // Account delete (paymailStore.deleteByKey): reservations this key claimed are released, then its names go.
+    deleteByKey: async (k) => {
+      for (const r of reservations.values()) if (r.claimed_key === k && !r.released_at) r.released_at = iso();
+      let n = 0;
+      for (const [a, r] of aliases) if (r.identity_key === k) aliases.delete(a) && n++;
+      return { aliases: n, payments: 0 };
+    },
     countRecentPayments: async () => 0,
     insertPayment: async () => {
       throw new Error('a keyless name must never get a payment row');
@@ -537,6 +544,70 @@ describe('release after 12 months without activity', () => {
   });
 });
 
+describe('a claimed reservation answers with the name as it stands now (security review, 19 Dec 2026)', () => {
+  const claimed = async () => {
+    const t = setup();
+    const [, r] = await t.reserve('g-1', 'Jane Doe');
+    const w = user();
+    expect((await t.h['reserve-claim']({}, await t.claim(w)))[0]).toBe(200);
+    const resolve = async () => (await t.h['reserve-resolve']({}, { reservationId: r.reservationId }, t.svc))[1];
+    return { ...t, r, w, resolve };
+  };
+  const stranger = '02' + 'cc'.repeat(32);
+
+  test('after a rename it answers the new name, never the old one a stranger took', async () => {
+    const { store, w, resolve, reserve } = await claimed();
+    // Renamed away; the old name was later released and taken by someone else.
+    store.aliases.delete('jane-doe');
+    store.putAlias({ alias: 'jane-new', identity_key: w.identityKey, is_primary: true });
+    store.putAlias({ alias: 'jane-doe', identity_key: stranger, is_primary: true });
+    expect(await resolve()).toMatchObject({
+      name: 'jane-new',
+      paymail: 'jane-new@pay.test',
+      identityKey: w.identityKey,
+      status: 'claimed',
+    });
+    expect((await reserve('g-1', 'Jane Doe'))[1].paymail).toBe('jane-new@pay.test');
+  });
+
+  test('a wallet with no name left: no name at all, still never the stranger’s', async () => {
+    const { store, w, resolve } = await claimed();
+    store.aliases.delete('jane-doe');
+    store.putAlias({ alias: 'jane-doe', identity_key: stranger, is_primary: true });
+    const out = await resolve();
+    expect(out).toMatchObject({ name: null, handle: null, paymail: null, identityKey: w.identityKey });
+  });
+
+  test('account delete releases the reservation; the re-taken name is never reported; the account can reserve again', async () => {
+    const { h, w, clock, store, resolve, reserve, r, claim } = await claimed();
+    const del = await w.sign('delete', { confirm: 'DELETE' }, clock.t);
+    expect((await h.delete({}, del))[0]).toBe(200);
+    expect(await resolve()).toMatchObject({ status: 'released', name: null, paymail: null, identityKey: null });
+    store.putAlias({ alias: 'jane-doe', identity_key: stranger, is_primary: true });
+    expect((await resolve()).paymail).toBeNull();
+    const [, again] = await reserve('g-1', 'Jane Doe');
+    expect(again.reservationId).not.toBe(r.reservationId);
+    expect(again.name).toBe('jane-doe-2');
+    // The old wallet's ticket can't claim the old (released) reservation; it finds the new one, keyless.
+    expect(
+      (await h['reserve-resolve']({}, { reservationId: again.reservationId }, { serviceKey: BADS }))[1],
+    ).toMatchObject({ status: 'reserved', identityKey: null });
+    const w2 = user();
+    const [cs, c] = await h['reserve-claim']({}, await claim(w2));
+    expect(cs).toBe(200);
+    expect(c.paymail).toBe('jane-doe-2@pay.test');
+  });
+
+  test('claiming again from the same wallet answers the current name', async () => {
+    const { store, w, h, claim } = await claimed();
+    store.aliases.delete('jane-doe');
+    store.putAlias({ alias: 'jane-new', identity_key: w.identityKey, is_primary: true });
+    const [s, out] = await h['reserve-claim']({}, await claim(w));
+    expect(s).toBe(200);
+    expect(out).toMatchObject({ already: true, paymail: 'jane-new@pay.test' });
+  });
+});
+
 /** A fake PostgREST: records every call; `respond` decides the answer. */
 const fakeFetch = (respond = () => [200, []]) => {
   const calls = [];
@@ -607,6 +678,23 @@ describe('paymailStore: reservations', () => {
     );
     expect(await clash.claimReservation({ identityKey: key })).toBe('taken');
   });
+  test('account delete releases the reservations that key claimed, first; no table yet is fine', async () => {
+    const key = '02' + 'ab'.repeat(32);
+    const { f, calls } = fakeFetch(() => [200, []]);
+    await storeLib.supabaseStore(SENV, f).deleteByKey(key);
+    expect(calls[0].method).toBe('PATCH');
+    expect(calls[0].url).toBe(
+      `https://db.test/rest/v1/bwallet_paymail_reservations?claimed_key=eq.${key}&released_at=is.null`,
+    );
+    expect(Object.keys(JSON.parse(calls[0].body)).sort()).toEqual(['released_at', 'updated_at']);
+    expect(calls.slice(1).map((c) => c.method)).toEqual(['DELETE', 'DELETE', 'DELETE']);
+    const pre = fakeFetch((c) => (c.url.includes('reservations') ? [404, { code: 'PGRST205' }] : [200, []]));
+    expect(await storeLib.supabaseStore(SENV, pre.f).deleteByKey(key)).toEqual({ aliases: 0, payments: 0 });
+    const down = fakeFetch((c) => (c.url.includes('reservations') ? [500, { code: 'XX000' }] : [200, []]));
+    await expect(storeLib.supabaseStore(SENV, down.f).deleteByKey(key)).rejects.toThrow();
+    expect(down.calls.length).toBe(1);
+  });
+
   test('the name read is null before the migration; touch and release are filtered PATCHes', async () => {
     const missing = storeLib.supabaseStore(SENV, fakeFetch(() => [404, { code: 'PGRST205' }]).f);
     expect(await missing.getLiveReservationByName('jane-doe')).toBeNull();

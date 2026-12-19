@@ -16,7 +16,10 @@
 --                    then released (bwallet_release_stale_reservations / the reserve-sweep op; both idempotent).
 --   claimed_*        set once, by bwallet_claim_reservation, when the wallet proves the Google account and signs with
 --                    its identity key. claimed_alias is the name it kept or picked (it may differ from `name`).
---   released_at      ran out unclaimed. A released reservation frees its name and its Google account.
+--   released_at      ran out unclaimed, or (claimed) its wallet deleted its account (paymailStore deleteByKey). A
+--                    released reservation frees its name and its Google account and resolves to no wallet.
+--   A claimed reservation's name is read at request time, never from claimed_alias alone: the server answers
+--   claimed_alias only while that name still belongs to claimed_key, else the key's current main name, else none.
 --
 -- Races: one live reservation per Google account (partial unique index on google_sub_hash), one live reservation
 -- per name (partial unique index on name), and a name is in only one of aliases / reservations: both guard triggers
@@ -51,8 +54,7 @@ create table if not exists public.bwallet_paymail_reservations (
   released_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  check ((claimed_at is null) = (claimed_key is null) and (claimed_at is null) = (claimed_alias is null)),
-  check (not (claimed_at is not null and released_at is not null))
+  check ((claimed_at is null) = (claimed_key is null) and (claimed_at is null) = (claimed_alias is null))
 );
 
 -- One live (claimed or unclaimed, not released) reservation per Google account.

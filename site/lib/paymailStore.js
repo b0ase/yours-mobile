@@ -723,6 +723,17 @@ function supabaseStore(env = process.env, f = fetch) {
           method: 'DELETE',
           headers: { Prefer: 'return=representation' },
         })) ?? [];
+      // Reservations this wallet claimed (lib/paymailReserve.js) are released first, so a service never resolves
+      // them to a name that may later go to someone else. Before the reservations migration there are none.
+      try {
+        await req(`bwallet_paymail_reservations?claimed_key=eq.${q(k)}&released_at=is.null`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({ released_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
+        });
+      } catch (e) {
+        if (!holdsTableMissing(e)) throw e;
+      }
       const payments = (await del('bwallet_paymail_payments')).length;
       const aliases = (await del('bwallet_paymail_aliases')).length;
       await del('bwallet_paymail_forwards');
