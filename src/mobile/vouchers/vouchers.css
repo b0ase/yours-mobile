@@ -1,0 +1,248 @@
+/* Vouchers home module (src/mobile/vouchers). Theme tokens for the panel; the cards are the shop's own art, or gold. */
+.bw-vx-list li > button.bw-vx-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bw-vx-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bw-vx-row:active {
+  transform: scale(0.99);
+}
+.bw-vx-shop {
+  font-size: 14px;
+  font-weight: 700;
+}
+.bw-vx-past {
+  opacity: 0.7;
+}
+.bw-vx-test {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgb(var(--bw-accent-rgb) / 0.5);
+  color: var(--bw-accent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+.bw-vx-thumb {
+  flex-shrink: 0;
+  width: 76px;
+  aspect-ratio: 856 / 540;
+  border-radius: 9px;
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+}
+.bw-vx-thumb > * {
+  width: 100%;
+  height: 100%;
+}
+.bw-vx-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.bw-vx-art.big {
+  height: auto;
+  aspect-ratio: 856 / 540;
+  border-radius: 18px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+}
+
+/* A card drawn from the voucher's own fields: gold by default, the shop's colour when known. */
+.bw-vx-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  color: #fff;
+  overflow: hidden;
+  aspect-ratio: 856 / 540;
+  border-radius: inherit;
+}
+.bw-vx-gold {
+  background:
+    radial-gradient(120% 90% at 100% 0%, rgb(245 184 0 / 0.55), transparent 60%),
+    linear-gradient(135deg, #3a2a05 0%, #120c02 70%);
+  color: #fff6d6;
+}
+.bw-vx-accent {
+  background:
+    radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--vx-c) 55%, transparent), transparent 60%),
+    linear-gradient(135deg, var(--vx-d) 0%, #0b0b0f 75%);
+}
+.bw-vx-amount {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+.bw-vx-eyebrow {
+  position: absolute;
+  top: 8px;
+  left: 9px;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: #f5b800;
+}
+.bw-vx-accent .bw-vx-eyebrow {
+  color: var(--vx-c);
+}
+.bw-vx-card.big {
+  width: 100%;
+  padding: 22px;
+  border-radius: 18px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+}
+.bw-vx-card.big .bw-vx-eyebrow {
+  top: 22px;
+  left: 22px;
+  font-size: 11px;
+}
+.bw-vx-card.big .bw-vx-amount {
+  font-size: 44px;
+}
+.bw-vx-cardshop {
+  font-size: 14px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+/* Empty state: a gold card, one line, one button. */
+.bw-vx-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0 2px;
+  text-align: center;
+}
+.bw-vx-empty .bw-vx-card {
+  width: 150px;
+  border-radius: 12px;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 10px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.3);
+}
+.bw-vx-empty .bw-vx-card svg {
+  color: #f5b800;
+}
+.bw-vx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--bw-accent-lo), var(--bw-accent-hi));
+  color: var(--bw-on-accent, #000);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.bw-vx-btn.ghost {
+  background: transparent;
+  color: var(--bw-text, #fff);
+  border: 1px solid var(--bw-line, rgb(255 255 255 / 0.12));
+}
+.bw-vx-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.bw-vx-refresh {
+  display: inline-flex;
+  align-items: center;
+}
+.bw-vx-spin {
+  animation: bw-vx-spin 0.9s linear infinite;
+}
+@keyframes bw-vx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.bw-vx-error {
+  color: var(--bw-accent);
+}
+
+/* Detail: a full overlay with its own header and safe areas. */
+.bw-vx-detail {
+  position: fixed;
+  inset: 0;
+  z-index: 420;
+  display: flex;
+  flex-direction: column;
+  background: var(--bw-bg, #000);
+  color: var(--bw-text, #fff);
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.bw-vx-dhead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+}
+.bw-vx-dbody {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  width: min(92%, 480px);
+  margin: 0 auto;
+  padding: 6px 0 24px;
+}
+.bw-vx-dtitle {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 18px;
+  font-weight: 700;
+}
+.bw-vx-dvalue {
+  color: var(--bw-accent);
+}
+.bw-vx-code {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 18px;
+  background: var(--bw-surface);
+  border: 1px solid var(--bw-line, rgb(var(--bw-text-rgb, 255 255 255) / 0.08));
+  text-align: center;
+}
+.bw-vx-codetext {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  user-select: all;
+  -webkit-user-select: all;
+}

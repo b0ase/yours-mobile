@@ -472,6 +472,8 @@ describe('L3: the scanned flag belongs to the device store it describes', () => 
     const keys = localKeysFor(idKey.toString());
     for (const k of bsvLockScanKeys(idKey.toAddress())) expect(keys).toContain(k);
     expect(keys).toContain(`bwx.tokenLocks.scanned.${idKey.toAddress()}`);
+    // Delete account also forgets the Vouchers card's choice and cached list (keyed by identity address).
+    expect(keys).toContain(`bwallet.vouchers.${idKey.toAddress()}`);
   });
 });
 

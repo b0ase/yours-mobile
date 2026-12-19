@@ -1378,7 +1378,7 @@ describe('store wording and data, second round', () => {
     const mods = [
       ...h.matchAll(/id: '(\w+)',\s*title: '([^']*)',\s*blurb: ("[^"]*"|'[^']*'),[^}]*?store: (true|false),/g),
     ];
-    expect(mods.length).toBe(9);
+    expect(mods.length).toBe(10);
     const store = mods.filter((m) => m[4] === 'true');
     expect(store.map((m) => m[1])).toEqual([
       'card',
@@ -1388,6 +1388,7 @@ describe('store wording and data, second round', () => {
       'pots',
       'notifications',
       'holdings',
+      'vouchers',
       'music',
     ]);
     for (const m of store) expect(storeBannedWord(`${m[2]} ${m[3]}`)).toBeNull();
