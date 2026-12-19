@@ -6,6 +6,9 @@
 //      comma-separated extra domains served with the same aliases), PAYMAIL_BASE_URL (optional),
 //      SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, ARC_URL / ARC_API_KEY (optional),
 //      BWALLET_NAME_FEE_ADDRESS (extra-name $1 fee; unset = off), PAYMAIL_ADMIN_SECRET (CSV export; unset = off).
+//      PAYMAIL_RESERVE_SERVICE_KEYS (quiet-wallet reservations, lib/paymailReserve.js: comma-separated
+//      `service=secret` pairs, each secret 32+ chars, sent by the service in x-service-key; unset = off),
+//      PAYMAIL_RESERVE_PER_SERVICE_DAY (names one service may reserve per 24 hours; default 500).
 'use strict';
 const { makeHandlers } = require('../lib/paymail');
 const { supabaseStore, arcSubmit } = require('../lib/paymailStore');
@@ -67,10 +70,19 @@ const ROUTES = {
   'x-hold': ['GET', 'x-hold'],
   'x-hold-put': ['POST', 'x-hold-put'],
   'x-hold-release': ['POST', 'x-hold-release'],
+  // Quiet-wallet reservations (lib/paymailReserve.js). Services (x-service-key): reserve, touch, resolve. The wallet
+  // (signed + Google sign-in): mine, claim. Admin (x-admin-secret): sweep, which releases what ran out.
+  reserve: ['POST', 'reserve'],
+  'reserve-touch': ['POST', 'reserve-touch'],
+  'reserve-resolve': ['POST', 'reserve-resolve'],
+  'reserve-mine': ['POST', 'reserve-mine'],
+  'reserve-claim': ['POST', 'reserve-claim'],
+  'reserve-sweep': ['POST', 'reserve-sweep'],
 };
 
 const hits = new Map();
 const nameHits = new Map();
+const reserveHits = new Map();
 function limited(ip, max = 120, map = hits) {
   const now = Date.now();
   const list = (map.get(ip) || []).filter((t) => now - t < 60_000);
@@ -124,6 +136,7 @@ module.exports = async function handler(req, res) {
       .trim() || 'unknown';
   if (limited(ip)) return send(res, 429, { error: 'rate-limited' });
   if (route[1].startsWith('names-') && limited(ip, 20, nameHits)) return send(res, 429, { error: 'rate-limited' });
+  if (route[1].startsWith('reserve') && limited(ip, 60, reserveHits)) return send(res, 429, { error: 'rate-limited' });
 
   if (!handlers) {
     const store = supabaseStore();
@@ -138,6 +151,8 @@ module.exports = async function handler(req, res) {
     const [status, out, headers] = await handlers[route[1]](q, body, {
       ip: ip === 'unknown' ? null : ip,
       adminSecret: req.headers['x-admin-secret'] || null,
+      // Server to server only: CORS allows no custom header, so a browser can't send it.
+      serviceKey: req.headers['x-service-key'] || null,
     });
     if (headers && typeof out === 'string') {
       res.statusCode = status;

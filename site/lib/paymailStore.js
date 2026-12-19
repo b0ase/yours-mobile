@@ -2,6 +2,10 @@
 // Env (Vercel only, never in git): SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY.
 'use strict';
 
+/** The reservation columns any read returns (never more: there is no key, email or display name to return). */
+const RES_COLS =
+  'id,name,service,claimed_at,claimed_key,claimed_alias,released_at,last_activity_at,created_at,google_sub_hash';
+
 function supabaseStore(env = process.env, f = fetch) {
   const url = String(env.SUPABASE_URL || '').replace(/\/$/, '');
   const key = env.SUPABASE_SERVICE_ROLE_KEY;
@@ -266,6 +270,108 @@ function supabaseStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify({ claimed_at: at, claimed_key: key }),
       }),
+    // Quiet-wallet reservations (migrations/20261219_paymail_reservations.sql; lib/paymailReserve.js). Keyless: no
+    // column holds a key until the wallet claims. Before the migration runs the table is missing: the name read answers
+    // null (no reservation), so lookups and claims of names follow the normal rules; every other call throws.
+    getLiveReservationByName: async (name) => {
+      try {
+        return await one(
+          `bwallet_paymail_reservations?name=eq.${q(name)}&claimed_at=is.null&released_at=is.null&select=${RES_COLS}&limit=1`,
+        );
+      } catch (e) {
+        if (holdsTableMissing(e)) return null;
+        throw e;
+      }
+    },
+    getReservation: (id) => one(`bwallet_paymail_reservations?id=eq.${q(id)}&select=${RES_COLS}&limit=1`),
+    // The one reservation of a Google account that is not released (claimed or not).
+    getReservationBySub: (subHash) =>
+      one(
+        `bwallet_paymail_reservations?google_sub_hash=eq.${q(subHash)}&released_at=is.null&select=${RES_COLS}&limit=1`,
+      ),
+    // A plain INSERT. Resolves the row; 'sub-taken' when this Google account got a reservation meanwhile; 'name-taken'
+    // when the name is another live reservation's or a live name's (the unique index / guard trigger decides).
+    insertReservation: async (row) => {
+      try {
+        return (
+          (
+            await req(`bwallet_paymail_reservations?select=${RES_COLS}`, {
+              method: 'POST',
+              headers: { Prefer: 'return=representation' },
+              body: JSON.stringify(row),
+            })
+          )?.[0] ?? null
+        );
+      } catch (e) {
+        if (e && e.status === 409)
+          return /bwallet_paymail_reservations_live_sub/.test(String(e.body || '')) ? 'sub-taken' : 'name-taken';
+        throw e;
+      }
+    },
+    countServiceReservations: async (service, since) =>
+      (
+        (await req(
+          `bwallet_paymail_reservations?service=eq.${q(service)}&created_at=gte.${q(since)}&select=id&limit=100000`,
+        )) ?? []
+      ).length,
+    // A purchase keeps the name held: only a reservation not released and not past its 12 months.
+    touchReservation: async (id, nowIso, staleBefore) =>
+      (
+        await req(
+          `bwallet_paymail_reservations?id=eq.${q(id)}&released_at=is.null&last_activity_at=gte.${q(staleBefore)}&select=${RES_COLS}`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({ last_activity_at: nowIso, updated_at: nowIso }),
+          },
+        )
+      )?.[0] ?? null,
+    // Release one reservation that ran out: only while it is still unclaimed, unreleased and stale (idempotent).
+    releaseReservation: (id, staleBefore, nowIso) =>
+      req(
+        `bwallet_paymail_reservations?id=eq.${q(id)}&claimed_at=is.null&released_at=is.null&last_activity_at=lt.${q(staleBefore)}`,
+        {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({ released_at: nowIso, updated_at: nowIso }),
+        },
+      ),
+    // The sweep: every one that ran out, in one filtered PATCH. Resolves how many were released (0 on a re-run).
+    releaseStaleReservations: async (staleBefore, nowIso) =>
+      (
+        (await req(
+          `bwallet_paymail_reservations?claimed_at=is.null&released_at=is.null&last_activity_at=lt.${q(staleBefore)}&select=id`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({ released_at: nowIso, updated_at: nowIso }),
+          },
+        )) ?? []
+      ).length,
+    // The claim, atomically (bwallet_claim_reservation): the reservation is marked claimed by `identityKey` and the
+    // name written, or neither. 'ok' | 'already' | 'claimed' | 'wrong-account' | 'gone' | 'taken' (the name went to
+    // someone else meanwhile: the alias primary key or the reservation guard refused it).
+    claimReservation: async ({ id, subHash, identityKey, alias, primary, displayName, isNew }) => {
+      try {
+        return String(
+          await req('rpc/bwallet_claim_reservation', {
+            method: 'POST',
+            body: JSON.stringify({
+              p_id: id,
+              p_sub_hash: subHash,
+              p_key: String(identityKey).toLowerCase(),
+              p_alias: alias,
+              p_primary: !!primary,
+              p_display_name: displayName || null,
+              p_new: !!isNew,
+            }),
+          }),
+        );
+      } catch (e) {
+        if (aliasTaken(e)) return 'taken';
+        throw e;
+      }
+    },
     // Signed name bindings + the public append-only log (migrations/20261017_name_bindings.sql).
     // Company offers (migrations/20261024_company_offers.sql). A receipt is insert-only: no code path updates it.
     getOffer: (ref) => one(`company_offers?ref=eq.${q(ref)}&limit=1`),
@@ -617,6 +723,17 @@ function supabaseStore(env = process.env, f = fetch) {
           method: 'DELETE',
           headers: { Prefer: 'return=representation' },
         })) ?? [];
+      // Reservations this wallet claimed (lib/paymailReserve.js) are released first, so a service never resolves
+      // them to a name that may later go to someone else. Before the reservations migration there are none.
+      try {
+        await req(`bwallet_paymail_reservations?claimed_key=eq.${q(k)}&released_at=is.null`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({ released_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
+        });
+      } catch (e) {
+        if (!holdsTableMissing(e)) throw e;
+      }
       const payments = (await del('bwallet_paymail_payments')).length;
       const aliases = (await del('bwallet_paymail_aliases')).length;
       await del('bwallet_paymail_forwards');

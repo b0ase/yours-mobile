@@ -140,3 +140,55 @@ describe('migrations/20261216_theme_orders_one_paid.sql', () => {
     );
   });
 });
+
+describe('migrations/20261219_paymail_reservations.sql', () => {
+  const sql = read('20261219_paymail_reservations.sql');
+  const body = code(sql);
+
+  test('one transaction, not run yet, ends with the schema reload', () => {
+    expect(sql.split('\n')[0]).toContain('NOT RUN YET: the owner runs it');
+    expect(body.match(/^begin;$/gm)?.length).toBe(1);
+    expect(body.match(/^commit;$/gm)?.length).toBe(1);
+    expect(sql.trimEnd().endsWith("commit;\nnotify pgrst, 'reload schema';")).toBe(true);
+    expect((body.match(/'/g) || []).length % 2).toBe(0);
+  });
+
+  test('a keyless table: RLS on, no anon access, no policy, no email or display-name column', () => {
+    expect(body).toContain('create table if not exists public.bwallet_paymail_reservations (');
+    expect(body).toContain('alter table public.bwallet_paymail_reservations enable row level security;');
+    expect(body).toContain('revoke all on public.bwallet_paymail_reservations from anon, authenticated;');
+    expect(body).not.toMatch(/create policy/i);
+    expect(body).not.toMatch(/\bemail\b/i);
+    const table = body.slice(body.indexOf('create table'), body.indexOf(');\n', body.indexOf('create table')));
+    expect(table).not.toMatch(/display|email|wif|priv|seed/i);
+    expect(body).toContain("google_sub_hash text not null check (google_sub_hash ~ '^[0-9a-f]{64}$')");
+    for (const col of ['claimed_at timestamptz', 'released_at timestamptz', 'last_activity_at timestamptz not null'])
+      expect(body).toContain(col);
+  });
+
+  test('the database decides races: one live reservation per account and per name, guarded against aliases', () => {
+    expect(body).toContain(
+      'create unique index if not exists bwallet_paymail_reservations_live_sub\n  on public.bwallet_paymail_reservations (google_sub_hash) where released_at is null;',
+    );
+    expect(body).toContain(
+      'create unique index if not exists bwallet_paymail_reservations_live_name\n  on public.bwallet_paymail_reservations (name) where claimed_at is null and released_at is null;',
+    );
+    // Both guards take the same per-name lock and refuse with a unique violation.
+    expect(body.match(/pg_advisory_xact_lock\(hashtextextended\('bwallet-name\|'/g)?.length).toBe(2);
+    expect(body.match(/errcode = '23505'/g)?.length).toBe(2);
+    expect(body).toContain("detail = format('Key (alias)=(%s) is held by a reservation.', new.alias)");
+    expect(body).toContain('before insert or update of alias on public.bwallet_paymail_aliases');
+  });
+
+  test('the claim and the sweep are service_role only', () => {
+    for (const fn of [
+      'bwallet_claim_reservation(uuid, text, text, text, boolean, text, boolean)',
+      'bwallet_release_stale_reservations(timestamptz)',
+    ]) {
+      expect(body).toContain(`revoke all on function public.${fn}`);
+      expect(body).toContain(`grant execute on function public.${fn}`);
+    }
+    expect(body).not.toMatch(/security definer/i);
+    expect(body.match(/set search_path = public, extensions, pg_temp/g)?.length).toBe(4);
+  });
+});
