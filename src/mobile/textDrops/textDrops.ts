@@ -57,17 +57,51 @@ export async function deriveDropKey(wallet: Hmac, n: number): Promise<PrivateKey
 
 export const addressOf = (k: PrivateKey) => k.toPublicKey().toAddress().toString();
 
-/** The first index ≥ `from` whose address the server has not seen (so a restored wallet never reuses one). */
+/**
+ * Has an address ever been used on chain or in the mempool? true / false, or null when it can't be told. A one-time
+ * key must never be one that already held money (a text from another device, or a cleared index hint).
+ */
+export async function addressHasHistory(
+  address: string,
+  fetchFn: typeof fetch = (...a) => fetch(...a),
+): Promise<boolean | null> {
+  const base = `https://api.whatsonchain.com/v1/bsv/main/address/${encodeURIComponent(address)}`;
+  const list = (j: unknown) => {
+    const l = Array.isArray(j) ? j : (j as { result?: unknown } | null)?.result;
+    return Array.isArray(l) ? l : null;
+  };
+  try {
+    const answers = await Promise.all(
+      ['confirmed/history', 'unconfirmed/history'].map(async (path) => {
+        const r = await fetchFn(`${base}/${path}`, { credentials: 'omit', signal: AbortSignal.timeout(8000) });
+        return r.ok ? list(await r.json()) : null;
+      }),
+    );
+    if (answers.some((a) => a === null)) return null;
+    return answers.some((a) => (a as unknown[]).length > 0);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The first index ≥ `from` whose address is fresh: not in the server's list of this sender's texts, and no history on
+ * chain. Fails CLOSED: if the chain can't be asked, it throws and nothing is paid.
+ */
 export async function nextDropKey(
   wallet: Hmac,
   from: number,
   used: ReadonlySet<string>,
-  limit = 500,
+  hasHistory: (address: string) => Promise<boolean | null> = addressHasHistory,
+  limit = 100,
 ): Promise<{ n: number; key: PrivateKey; address: string }> {
   for (let n = Math.max(0, from); n < from + limit; n++) {
     const key = await deriveDropKey(wallet, n);
     const address = addressOf(key);
-    if (!used.has(address)) return { n, key, address };
+    if (used.has(address)) continue;
+    const seen = await hasHistory(address);
+    if (seen === null) throw new Error("Couldn't check the network. Nothing was sent. Try again.");
+    if (!seen) return { n, key, address };
   }
   throw new Error('No free text key found');
 }
@@ -238,11 +272,11 @@ export class TextDropsApi {
     return this.call('POST', '/api/bitsign/me/phone/verify', { code: code.trim() });
   }
   /** Every server check (verified sender, UK mobile, opt-out, limits) before anything is paid. Sends nothing. */
-  async check(to: string, amountSats: number): Promise<{ to: string; testing: boolean }> {
-    const r = (await this.call('POST', '/api/bitsign/sms/drops/check', { to, amount_sats: amountSats })) as Record<
-      string,
-      unknown
-    >;
+  /** Pass the one-time address too: the server refuses one any earlier text used. */
+  async check(to: string, amountSats: number, fundedAddress?: string): Promise<{ to: string; testing: boolean }> {
+    const body: Record<string, unknown> = { to, amount_sats: amountSats };
+    if (fundedAddress) body.funded_address = fundedAddress;
+    const r = (await this.call('POST', '/api/bitsign/sms/drops/check', body)) as Record<string, unknown>;
     return { to: str(r.to), testing: r.testing === true };
   }
   send(body: Record<string, unknown>) {

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PrivateKey, ProtoWallet } from '@bsv/sdk';
 import {
+  addressHasHistory,
   addressOf,
   claimFragment,
   deriveDropKey,
@@ -22,6 +23,7 @@ import {
   type Caller,
 } from './textDrops';
 import { takeTextClaim, takeTextClaimFragment } from './claimStash';
+import { sendByText } from './sendByText';
 
 const WIF = 'L1aW4aubDFB7yfras2S1mN3bqg9nwySY8nkoLmJebSLD5BWv3ENZ';
 const OPT = 'AbCdEfGhIjKlMnOpQrStUv';
@@ -61,9 +63,54 @@ describe('one-time keys come from the seed, so the sender can always take a text
   });
   test('the next key skips addresses the server has already seen', async () => {
     const used = new Set([addressOf(await deriveDropKey(wallet, 0)), addressOf(await deriveDropKey(wallet, 1))]);
-    const next = await nextDropKey(wallet, 0, used);
+    const next = await nextDropKey(wallet, 0, used, async () => false);
     expect(next.n).toBe(2);
     expect(next.address).toBe(addressOf(next.key));
+  });
+  test('the next key also skips an address with any history on chain', async () => {
+    const busy = addressOf(await deriveDropKey(wallet, 0));
+    const next = await nextDropKey(wallet, 0, new Set(), async (a) => a === busy);
+    expect(next.n).toBe(1);
+  });
+  test('fails closed: if the chain cannot be asked, no key is handed out', async () => {
+    await expect(nextDropKey(wallet, 0, new Set(), async () => null)).rejects.toThrow('Nothing was sent');
+  });
+  test('history check: confirmed or mempool history counts; an indexer error is "can\'t tell"', async () => {
+    const fake = (answers: Record<string, unknown>, ok = true) =>
+      (async (u: string) =>
+        ({
+          ok,
+          json: async () => answers[String(u).endsWith('unconfirmed/history') ? 'u' : 'c'] ?? [],
+        }) as Response) as unknown as typeof fetch;
+    expect(await addressHasHistory('1A', fake({}))).toBe(false);
+    expect(await addressHasHistory('1A', fake({ c: [{ tx_hash: TX }] }))).toBe(true);
+    expect(await addressHasHistory('1A', fake({ u: { result: [{ tx_hash: TX }] } }))).toBe(true);
+    expect(await addressHasHistory('1A', fake({}, false))).toBeNull();
+    expect(await addressHasHistory('1A', fake({ c: { error: 'x' } }))).toBeNull();
+  });
+  test('send fails closed: if my list of texts cannot be read, nothing is touched or paid', async () => {
+    const touched: string[] = [];
+    const ctx = new Proxy({}, { get: (_t, k) => void touched.push(String(k)) }) as never;
+    const calls: string[] = [];
+    const api = {
+      check: async () => void calls.push('check'),
+      mine: async () => {
+        calls.push('mine');
+        throw new Error('offline');
+      },
+      send: async () => void calls.push('send'),
+    } as unknown as TextDropsApi;
+    await expect(sendByText(ctx, api, '1Identity', '+447700900123', 5000)).rejects.toThrow('offline');
+    expect(calls).toEqual(['check', 'mine']);
+    expect(touched).toEqual([]);
+  });
+  test('send: the list is never read with a fallback, and the server checks the address before the payment', () => {
+    const src = readFileSync(join(import.meta.dir, 'sendByText.ts'), 'utf8');
+    expect(src).toMatch(/await api\.mine\(\);/);
+    expect(src).not.toMatch(/api\.mine\(\)\s*\.catch/);
+    const checked = src.indexOf('await api.check(to, amountSats, address)');
+    expect(checked).toBeGreaterThan(src.indexOf('nextDropKey('));
+    expect(checked).toBeLessThan(src.indexOf('sendBsv.execute('));
   });
   test('find re-derives the key of one of my texts, and only mine', async () => {
     const k = await deriveDropKey(wallet, 7);
@@ -183,6 +230,11 @@ describe('server calls', () => {
     const { calls, api } = rec();
     await api.check('+447700900123', 5000);
     expect(calls[0].body).toEqual({ to: '+447700900123', amount_sats: 5000 });
+  });
+  test('the second check also sends the address about to be paid, for the server to refuse a reused one', async () => {
+    const { calls, api } = rec();
+    await api.check('+447700900123', 5000, '1Fresh');
+    expect(calls[0].body).toEqual({ to: '+447700900123', amount_sats: 5000, funded_address: '1Fresh' });
   });
   test('parses my texts and the public status defensively', () => {
     const mine = parseMyDrops({

@@ -34,10 +34,14 @@ export async function sendByText(
 ): Promise<SendResult> {
   onStep('Checking…');
   await api.check(to, amountSats);
-  const mine = await api.mine().catch(() => ({ testing: false, drops: [] as MyDrop[] }));
+  // Fail closed: without the list of this sender's texts we can't rule out reusing a key, so nothing is paid.
+  const mine = await api.mine();
   const used = new Set(mine.drops.map((d) => d.funded_address));
   const start = Math.max(loadNextIndex(identity), 0);
+  // Skips addresses in that list AND any with history on chain; throws (nothing paid) if the chain can't be asked.
   const { n, key, address } = await nextDropKey(ctx.wallet, start, used);
+  // The server has the last word: it refuses an address any earlier text used (and a unique index backs that up).
+  await api.check(to, amountSats, address);
   // Move the hint on before paying, so a crash after the payment never hands the same key to the next text.
   saveNextIndex(identity, n + 1);
 
