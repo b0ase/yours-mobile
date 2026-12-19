@@ -60,6 +60,8 @@ type Props = {
   /** Optional message to the payee, sent sealed by bMail after the payment (one recipient, $handle or paymail). */
   message?: string;
   onMessage?: (m: string) => void;
+  /** Send by text (textDrops/): shown only when the build has it on. */
+  onTextSend?: () => void;
 };
 
 const GOLD = 'var(--bw-accent-hi)';
@@ -474,6 +476,16 @@ export const SendCard = (p: Props) => {
       >
         {btn.label}
       </button>
+      {p.onTextSend && (
+        <button
+          type="button"
+          onClick={p.onTextSend}
+          className="self-center min-h-[44px] px-4 text-sm font-semibold bg-transparent cursor-pointer"
+          style={{ color: GOLD }}
+        >
+          Send to a phone number
+        </button>
+      )}
       {scanFor && (
         <Suspense fallback={null}>
           <ScanSheet

@@ -29,6 +29,8 @@ interface ImportMetaEnv {
   readonly VITE_BMINT_USER_NOTES?: string;
   /** Scam City drops: '1' = live, 'test' = TEST mode (sheet only, nothing signed or reported). Off by default; never in store builds. */
   readonly VITE_SCAMCITY_DROPS?: string;
+  /** '1' = Send by text (pay a UK mobile; src/mobile/textDrops). Off by default; needs bit-sign SMS on. */
+  readonly VITE_BWX_SMS?: string;
   /** '1' = show "Find people you follow on X" (off by default; needs bit-sign #295 turned on). */
   readonly VITE_X_FOLLOWS_IMPORT?: string;
   /** '1' = passkey seed backup prototype + /passkey-check (off by default; never in store builds). */
