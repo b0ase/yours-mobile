@@ -324,6 +324,10 @@ export const BundleSheet = (props: {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   const ordinaryLines = careful ? model.lines.filter((l) => !l.risky && !l.isNew) : [];
+  // Owner, 19 Dec 2026: "A checkbox must never be hidden and unchecked." Every line that starts unticked is drawn at
+  // the top of the card with its own tick (sheetView.faceTicks), never below the tiles or behind the Seal body.
+  const askLines = careful ? [] : model.lines.filter((l) => !l.isNew && view.faceTicks.has(l.requestID));
+  const askIds = new Set(askLines.map((l) => l.requestID));
   // Live sheet: an Allow is bound to exactly the lines on screen (background checks the hash). A line not on
   // screen is never in it, so it can never be granted. Not now and Block decline everything, so they cover all.
   const seenItems = (choice: SheetChoice) => (choice === 'allow' ? shownItems(request.items, view) : request.items);
@@ -382,13 +386,15 @@ export const BundleSheet = (props: {
         </p>
       )}
       {/* A new site's identity line stands on its own, first: what sharing means, in plain words (siteIdentity.ts). */}
-      {!careful && model.lines.filter((l) => l.identityShare && !l.isNew).map((l) => lineRow(l))}
-      {!careful && model.lines.some((l) => !l.isNew && !l.identityShare) && (
+      {!careful &&
+        model.lines.filter((l) => l.identityShare && !l.isNew && !askIds.has(l.requestID)).map((l) => lineRow(l))}
+      {!careful && model.lines.some((l) => !l.isNew && !l.identityShare && !askIds.has(l.requestID)) && (
         <p className="m-0" style={{ fontSize: 13, fontWeight: 700, color: CARD.muted }}>
           This lets {name}:
         </p>
       )}
-      {!careful && model.lines.filter((l) => !l.isNew && !l.identityShare).map((l) => lineRow(l))}
+      {!careful &&
+        model.lines.filter((l) => !l.isNew && !l.identityShare && !askIds.has(l.requestID)).map((l) => lineRow(l))}
       {model.payment && (
         <p className="m-0" style={{ padding: '6px 0' }}>
           Pay <span style={{ color: CARD.gold, fontWeight: 600 }}>{payLabel}</span> now to {request.originator}
@@ -942,6 +948,14 @@ export const BundleSheet = (props: {
         tertiary={careful || kind === 'signonce' ? block : undefined}
         error={usbError || (mustRead ? 'Scroll to read every line before allowing' : '')}
       >
+        {askLines.length > 0 && (
+          <div className="flex flex-col" data-testid="unticked-lines" style={{ gap: 4, marginBottom: 8 }}>
+            <p className="m-0" style={{ fontSize: 13, fontWeight: 700, color: CARD.muted }}>
+              Tick to allow:
+            </p>
+            {askLines.map((l) => lineRow(l, true))}
+          </div>
+        )}
         {body}
         {!(seal && !careful) && (
           <div data-testid="approval-lines" style={{ marginTop: 8 }}>

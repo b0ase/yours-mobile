@@ -1147,7 +1147,10 @@ export const sheetView = (
 ): Required<SheetView> => ({
   summarised: careful ? new Set<string>() : faceSummary(model, kind),
   // Lines that joined live are drawn up front with their own tick on every card ("New: …").
-  faceTicks: new Set(model.lines.filter((l) => careful || l.isNew).map((l) => l.requestID)),
+  // Owner, 19 Dec 2026: "A checkbox must never be hidden and unchecked." A line that starts unticked is drawn at the
+  // top of the face with its own tick, never only further down the card (merchant.bvoucherx.com's "Sign as you" line
+  // sat below the tiles, unticked, and "Connect" granted nothing the site needed).
+  faceTicks: new Set(model.lines.filter((l) => careful || l.isNew || !l.checked).map((l) => l.requestID)),
   hidden: new Set(seen ? model.lines.filter((l) => !seen.has(l.requestID)).map((l) => l.requestID) : []),
 });
 
