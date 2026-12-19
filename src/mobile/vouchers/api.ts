@@ -211,6 +211,21 @@ export const saveVouchers = (account: string, list: Voucher[], at = Date.now()) 
   if (s.on) write(account, { on: true, at, list });
 };
 
+/** Is this originator (a host or an origin) bVoucherX? */
+export const isBvoucherx = (originator: string): boolean => {
+  const h = originator.trim().toLowerCase();
+  const host = /^[a-z][a-z0-9+.-]*:\/\//.test(h)
+    ? (() => {
+        try {
+          return new URL(h).host;
+        } catch {
+          return '';
+        }
+      })()
+    : h.replace(/\/.*$/, '');
+  return host === new URL(BVX_ORIGIN).host;
+};
+
 /** Forget every account's voucher choice and cached list on this device (Connections › revoke bvoucherx.com). */
 export const forgetAllVouchers = () => {
   try {

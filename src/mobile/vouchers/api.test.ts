@@ -15,6 +15,7 @@ import {
   readVoucher,
   saveVouchers,
   forgetAllVouchers,
+  isBvoucherx,
   statusLine,
   vouchersAllowed,
   vouchersKey,
@@ -170,6 +171,13 @@ describe('consent and the on-device copy', () => {
     saveVouchers('nobody', [readVoucher(raw())!], NOW);
     expect(vouchersAllowed('nobody')).toBe(false);
     expect(cachedVouchers('nobody').list).toEqual([]);
+  });
+  test('isBvoucherx matches the host or origin, nothing else', () => {
+    expect(isBvoucherx('bvoucherx.com')).toBe(true);
+    expect(isBvoucherx('https://bvoucherx.com')).toBe(true);
+    expect(isBvoucherx('BVoucherX.com')).toBe(true);
+    expect(isBvoucherx('merchant.bvoucherx.com')).toBe(false);
+    expect(isBvoucherx('bvoucherx.com.evil.io')).toBe(false);
   });
   test("revoking bvoucherx.com forgets every account's choice and list", () => {
     allowVouchers('a1');
