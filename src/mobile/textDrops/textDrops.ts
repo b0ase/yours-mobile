@@ -16,6 +16,7 @@
  * - Request bodies are built field by field (never by spreading a local record), and a phone number never goes into
  *   a log line here.
  */
+import type { wocAddressHistory as WocAddressHistory } from '../../services/seedChange';
 import { P2PKH, PrivateKey, Utils, type WalletInterface } from '@bsv/sdk';
 
 export const TEXT_DROP_PROTOCOL: [2, string] = [2, 'bwx text drop'];
@@ -60,25 +61,18 @@ export const addressOf = (k: PrivateKey) => k.toPublicKey().toAddress().toString
 /**
  * Has an address ever been used on chain or in the mempool? true / false, or null when it can't be told. A one-time
  * key must never be one that already held money (a text from another device, or a cleared index hint).
+ * Uses the wallet's own WhatsOnChain history reader (services/seedChange.ts wocAddressHistory): every page, confirmed
+ * and unconfirmed; a 404 on an unused address is "no history"; a non-empty `error`, a body that isn't a history page,
+ * or anything still unclear after retries is "can't tell". Loaded on demand, so the start-up claim code stays small.
  */
 export async function addressHasHistory(
   address: string,
-  fetchFn: typeof fetch = (...a) => fetch(...a),
+  woc: Parameters<typeof WocAddressHistory>[0] = {},
 ): Promise<boolean | null> {
-  const base = `https://api.whatsonchain.com/v1/bsv/main/address/${encodeURIComponent(address)}`;
-  const list = (j: unknown) => {
-    const l = Array.isArray(j) ? j : (j as { result?: unknown } | null)?.result;
-    return Array.isArray(l) ? l : null;
-  };
   try {
-    const answers = await Promise.all(
-      ['confirmed/history', 'unconfirmed/history'].map(async (path) => {
-        const r = await fetchFn(`${base}/${path}`, { credentials: 'omit', signal: AbortSignal.timeout(8000) });
-        return r.ok ? list(await r.json()) : null;
-      }),
-    );
-    if (answers.some((a) => a === null)) return null;
-    return answers.some((a) => (a as unknown[]).length > 0);
+    const { wocAddressHistory } = await import('../../services/seedChange');
+    const txids = await wocAddressHistory(woc)(address);
+    return txids === undefined ? null : txids.length > 0;
   } catch {
     return null;
   }
@@ -282,8 +276,13 @@ export class TextDropsApi {
   send(body: Record<string, unknown>) {
     return this.call('POST', '/api/bitsign/sms/drops', body);
   }
+  /** My texts. Throws on a malformed answer: a send must never treat "couldn't read the list" as "no texts yet". */
   async mine() {
-    return parseMyDrops(await this.call('GET', '/api/bitsign/sms/drops'));
+    const v = await this.call('GET', '/api/bitsign/sms/drops');
+    if (!Array.isArray((v as { drops?: unknown } | null)?.drops)) {
+      throw new Error("Couldn't read your texts. Nothing was sent. Try again.");
+    }
+    return parseMyDrops(v);
   }
   reclaimed(code: string, sweepTxid: string) {
     return this.call('POST', `/api/bitsign/sms/drops/${enc(code)}/reclaimed`, { sweep_txid: sweepTxid });

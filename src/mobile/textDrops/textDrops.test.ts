@@ -75,18 +75,44 @@ describe('one-time keys come from the seed, so the sender can always take a text
   test('fails closed: if the chain cannot be asked, no key is handed out', async () => {
     await expect(nextDropKey(wallet, 0, new Set(), async () => null)).rejects.toThrow('Nothing was sent');
   });
-  test('history check: confirmed or mempool history counts; an indexer error is "can\'t tell"', async () => {
-    const fake = (answers: Record<string, unknown>, ok = true) =>
-      (async (u: string) =>
-        ({
-          ok,
-          json: async () => answers[String(u).endsWith('unconfirmed/history') ? 'u' : 'c'] ?? [],
-        }) as Response) as unknown as typeof fetch;
-    expect(await addressHasHistory('1A', fake({}))).toBe(false);
-    expect(await addressHasHistory('1A', fake({ c: [{ tx_hash: TX }] }))).toBe(true);
-    expect(await addressHasHistory('1A', fake({ u: { result: [{ tx_hash: TX }] } }))).toBe(true);
-    expect(await addressHasHistory('1A', fake({}, false))).toBeNull();
-    expect(await addressHasHistory('1A', fake({ c: { error: 'x' } }))).toBeNull();
+  test('history check: confirmed or mempool history counts; an unused address (404) is fresh; errors are "can\'t tell"', async () => {
+    const addr = addressOf(PrivateKey.fromRandom());
+    // WhatsOnChain script history: /script/<hash>/confirmed/history and /unconfirmed/history
+    const fake = (answer: (kind: 'c' | 'u') => { status: number; body?: unknown }) =>
+      (async (u: string) => {
+        const a = answer(String(u).includes('/unconfirmed/history') ? 'u' : 'c');
+        return {
+          ok: a.status >= 200 && a.status < 300,
+          status: a.status,
+          json: async () => a.body,
+        } as Response;
+      }) as unknown as typeof fetch;
+    const opts = (f: typeof fetch) => ({ fetch: f, sleep: async () => undefined, minIntervalMs: 0, attempts: 2 });
+    const tx = { tx_hash: TX, height: 1 };
+    expect(await addressHasHistory(addr, opts(fake(() => ({ status: 200, body: { result: [] } }))))).toBe(false);
+    expect(await addressHasHistory(addr, opts(fake(() => ({ status: 404 }))))).toBe(false);
+    expect(
+      await addressHasHistory(addr, opts(fake((k) => ({ status: 200, body: { result: k === 'c' ? [tx] : [] } })))),
+    ).toBe(true);
+    expect(
+      await addressHasHistory(
+        addr,
+        opts(fake((k) => (k === 'u' ? { status: 200, body: { result: [tx] } } : { status: 404 }))),
+      ),
+    ).toBe(true);
+    // fails closed
+    expect(
+      await addressHasHistory(addr, opts(fake(() => ({ status: 200, body: { result: [], error: 'x' } })))),
+    ).toBeNull();
+    expect(
+      await addressHasHistory(
+        addr,
+        opts(fake((k) => (k === 'u' ? { status: 200, body: { result: [], error: 'x' } } : { status: 404 }))),
+      ),
+    ).toBeNull();
+    expect(await addressHasHistory(addr, opts(fake(() => ({ status: 500 }))))).toBeNull();
+    expect(await addressHasHistory(addr, opts(fake(() => ({ status: 200, body: { nope: 1 } }))))).toBeNull();
+    expect(await addressHasHistory(addr, opts(fake(() => ({ status: 200, body: [] }))))).toBeNull();
   });
   test('send fails closed: if my list of texts cannot be read, nothing is touched or paid', async () => {
     const touched: string[] = [];
@@ -230,6 +256,14 @@ describe('server calls', () => {
     const { calls, api } = rec();
     await api.check('+447700900123', 5000);
     expect(calls[0].body).toEqual({ to: '+447700900123', amount_sats: 5000 });
+  });
+  test('my texts: a malformed answer throws, so a send stops instead of reading "no texts yet"', async () => {
+    for (const bad of [{}, null, { drops: 'x' }, { drops: { 0: {} } }, { error: 'down' }]) {
+      const api = new TextDropsApi(async () => bad);
+      await expect(api.mine()).rejects.toThrow('Nothing was sent');
+    }
+    const ok = new TextDropsApi(async () => ({ testing: false, drops: [] }));
+    expect((await ok.mine()).drops).toEqual([]);
   });
   test('the second check also sends the address about to be paid, for the server to refuse a reused one', async () => {
     const { calls, api } = rec();
