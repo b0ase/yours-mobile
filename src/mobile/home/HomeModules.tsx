@@ -12,6 +12,7 @@ import {
   PiggyBank,
   Plus,
   ShoppingBag,
+  Ticket,
   Wallet,
   type LucideIcon,
 } from 'lucide-react';
@@ -36,6 +37,8 @@ import './home.css';
 // Holdings reads the wide layout's wallet feed, so it is a Desktop module.
 const Holdings = WIDE_ON ? lazy(() => import('./Holdings')) : null;
 const StoreShowcase = THEME_STORE_PAID_ENABLED ? lazy(() => import('./StoreShowcase')) : null;
+// Gift vouchers from bVoucherX (owner, 19 Dec 2026): read-only, in every edition. Own chunk.
+const VouchersModule = lazy(() => import('../vouchers/VouchersModule'));
 
 const BIcon = ((p: { size?: number }) => (
   <img src={bGlyph} alt="" width={p.size} height={p.size} />
@@ -127,6 +130,15 @@ const HOME_MODULES: Record<ModuleId, HomeModuleDef> = {
     size: 'full',
     store: true,
     Component: Holdings ?? undefined,
+  },
+  vouchers: {
+    id: 'vouchers',
+    title: 'Vouchers',
+    blurb: 'Gift vouchers from bVoucherX shops',
+    icon: Ticket,
+    size: 'full',
+    store: true,
+    Component: VouchersModule,
   },
   music: {
     id: 'music',

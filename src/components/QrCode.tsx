@@ -7,10 +7,12 @@ export type QrCodeProps = {
   address?: string;
   link?: string;
   onClick?: () => void;
+  /** Alt text for the image (default: a Bitcoin address QR). */
+  alt?: string;
 };
 
 export const QrCode = (props: QrCodeProps) => {
-  const { address, link, onClick } = props;
+  const { address, link, onClick, alt = 'Bitcoin QR Code' } = props;
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
@@ -49,7 +51,7 @@ export const QrCode = (props: QrCodeProps) => {
           backgroundColor: '#ffffff',
         }}
       >
-        <img src={qrUrl} alt="Bitcoin QR Code" className="block rounded-xl" style={{ width: '9rem', height: '9rem' }} />
+        <img src={qrUrl} alt={alt} className="block rounded-xl" style={{ width: '9rem', height: '9rem' }} />
       </div>
 
       <AnimatePresence>

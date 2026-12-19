@@ -15,9 +15,9 @@ import {
 } from './layout';
 
 describe('home layout', () => {
-  test('defaults: card, Ask b last, no Store showcase', () => {
-    expect(DEFAULT_LAYOUT).toEqual(['card', 'askB']);
-    expect(parseLayout(null)).toEqual(['card', 'askB']);
+  test('defaults: card, Vouchers, Ask b last, no Store showcase', () => {
+    expect(DEFAULT_LAYOUT).toEqual(['card', 'vouchers', 'askB']);
+    expect(parseLayout(null)).toEqual(['card', 'vouchers', 'askB']);
   });
 
   test('migration: an existing user with nothing saved gets the defaults; garbage too', () => {
@@ -32,7 +32,7 @@ describe('home layout', () => {
 
   test('round trip through v1', () => {
     const ids = ['card', 'history', 'askB'] as const;
-    expect(JSON.parse(serialise(ids))).toEqual({ v: 2, ids: [...ids] });
+    expect(JSON.parse(serialise(ids))).toEqual({ v: 3, ids: [...ids] });
     expect(parseLayout(serialise(ids))).toEqual([...ids]);
   });
 
@@ -82,9 +82,9 @@ describe('Desktop classic home (19 Oct 2026)', () => {
     expect(migrateWide(['card', 'pots'])).toEqual(['card', 'pots']);
   });
 
-  test('phone/web: the untouched old default moves Ask b last; custom layouts are kept', () => {
-    expect(migrateDefault(['card', 'askB', 'showcase'])).toEqual(['card', 'askB']);
-    expect(migrateDefault(['card', 'showcase', 'askB'])).toEqual(['card', 'askB']);
+  test("phone/web: the untouched old default moves to today's default; custom layouts are kept", () => {
+    expect(migrateDefault(['card', 'askB', 'showcase'])).toEqual(['card', 'vouchers', 'askB']);
+    expect(migrateDefault(['card', 'showcase', 'askB'])).toEqual(['card', 'vouchers', 'askB']);
     expect(migrateDefault(['card', 'askB', 'history'])).toEqual(['card', 'askB', 'history']);
   });
 });
@@ -92,22 +92,41 @@ describe('Desktop classic home (19 Oct 2026)', () => {
 describe('No Store showcase by default (19 Oct 2026)', () => {
   const v1 = (ids: string[]) => JSON.stringify({ v: 1, ids });
   test('nothing saved: no showcase anywhere', () => {
-    expect(resolveLayout(null)).toEqual(['card', 'askB']);
+    expect(resolveLayout(null)).toEqual(['card', 'vouchers', 'askB']);
     expect(resolveLayout(null, WIDE_DEFAULT_LAYOUT, true)).toEqual(['card']);
   });
   test('untouched old defaults (#283/#284/#296/#298) lose the showcase', () => {
-    expect(resolveLayout(v1(['card', 'showcase', 'askB']))).toEqual(['card', 'askB']);
-    expect(resolveLayout(v1(['card', 'askB', 'showcase']))).toEqual(['card', 'askB']);
+    expect(resolveLayout(v1(['card', 'showcase', 'askB']))).toEqual(['card', 'vouchers', 'askB']);
+    expect(resolveLayout(v1(['card', 'askB', 'showcase']))).toEqual(['card', 'vouchers', 'askB']);
     expect(resolveLayout(v1(['card', 'askB', 'holdings', 'showcase']), WIDE_DEFAULT_LAYOUT, true)).toEqual(['card']);
-    expect(resolveLayout(JSON.stringify(['card', 'askB', 'showcase']))).toEqual(['card', 'askB']);
+    expect(resolveLayout(JSON.stringify(['card', 'askB', 'showcase']))).toEqual(['card', 'vouchers', 'askB']);
   });
   test('custom pre-v2 layouts keep everything but the showcase', () => {
-    expect(resolveLayout(v1(['card', 'history', 'showcase', 'pots']))).toEqual(['card', 'history', 'pots']);
+    expect(resolveLayout(v1(['card', 'history', 'showcase', 'pots']))).toEqual(['card', 'vouchers', 'history', 'pots']);
     expect(resolveLayout(v1(['card', 'showcase', 'askB']), WIDE_DEFAULT_LAYOUT, true)).toEqual(['card', 'askB']);
-    expect(resolveLayout(v1(['card', 'history']))).toEqual(['card', 'history']);
+    expect(resolveLayout(v1(['card', 'history']))).toEqual(['card', 'vouchers', 'history']);
   });
   test('a showcase added via Edit home (saved as v2) is kept', () => {
+    const v2 = (ids: string[]) => JSON.stringify({ v: 2, ids });
+    expect(resolveLayout(v2(['card', 'askB', 'showcase']))).toEqual(['card', 'vouchers', 'askB', 'showcase']);
     expect(resolveLayout(serialise(['card', 'askB', 'showcase']))).toEqual(['card', 'askB', 'showcase']);
     expect(resolveLayout(serialise(['card', 'showcase']), WIDE_DEFAULT_LAYOUT, true)).toEqual(['card', 'showcase']);
+  });
+});
+
+describe('Vouchers on the home (19 Dec 2026)', () => {
+  const v2 = (ids: string[]) => JSON.stringify({ v: 2, ids });
+  test('a phone layout saved before v3 gets Vouchers once, under the card', () => {
+    expect(resolveLayout(v2(['card', 'askB']))).toEqual(['card', 'vouchers', 'askB']);
+    expect(resolveLayout(v2(['card', 'pots', 'history']))).toEqual(['card', 'vouchers', 'pots', 'history']);
+    expect(resolveLayout(v2(['askB']))).toEqual(['vouchers', 'askB']);
+    expect(resolveLayout(v2(['card', 'askB', 'vouchers']))).toEqual(['card', 'askB', 'vouchers']);
+  });
+  test('removed after v3 (saved without it): stays removed', () => {
+    expect(resolveLayout(serialise(['card', 'askB']))).toEqual(['card', 'askB']);
+  });
+  test('Desktop is not changed: the card alone, Vouchers via Edit home', () => {
+    expect(resolveLayout(v2(['card']), WIDE_DEFAULT_LAYOUT, true)).toEqual(['card']);
+    expect(resolveLayout(null, WIDE_DEFAULT_LAYOUT, true)).toEqual(['card']);
   });
 });
