@@ -1265,6 +1265,16 @@ export class BchatClient {
   }
 
   /**
+   * A call limited to one bit-sign route family (`prefix`, under /api/bitsign/), for features kept in their own
+   * lazily loaded module so a store build carries none of their paths (bsub/bsub.ts).
+   */
+  async scopedCall(prefix: string, method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
+    if (!prefix.startsWith('/api/bitsign/') || !prefix.endsWith('/') || !path.startsWith(prefix))
+      throw new Error('Not an allowed endpoint');
+    return this.call(method, path, body);
+  }
+
+  /**
    * Who the server says this token is (GET /api/bitsign/whoami). With `address`, also whether that wallet
    * address is a credential of that handle (null when the server can't say). Wallet card mismatch chip.
    */

@@ -1,11 +1,11 @@
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Bot, KeyRound, ShieldCheck } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { DAILY_LIMITS, useAgentPrefs, type AgentMode } from '../agent/agentPrefs';
 import { PROVIDERS, PROVIDER_IDS, callProvider, cleanModel, type ProviderId } from '../agent/providers';
 import { deleteKey, loadKey, maskKey, saveKey } from '../agent/keyStore';
-import { STORE_AGENT_NOTE, STORE_BUILD } from '../storeBuild';
+import { B_SUBSCRIBE_ENABLED, STORE_AGENT_NOTE, STORE_BUILD } from '../storeBuild';
 import { ASK_B_DISCLOSURE, ASK_B_FREE } from '../agent/agent';
 import { consentInfo, consentTarget, hasConsent, revokeConsent } from '../agent/consent';
 
@@ -239,6 +239,9 @@ export const KeyScreen = ({ onBack }: { onBack: () => void }) => {
   );
 };
 
+// Subscribe to b (RB, 19 Dec 2026). Never in a store build (Apple 3.1.1): the literal flag drops it.
+const SubscribeB = B_SUBSCRIBE_ENABLED ? lazy(() => import('../bsub/SubscribeBCard')) : null;
+
 export const AgentSettings = ({ Section, Row, Divider }: Props) => {
   const [prefs, setPrefs] = useAgentPrefs();
   const [keyScreen, setKeyScreen] = useState(false);
@@ -320,6 +323,13 @@ export const AgentSettings = ({ Section, Row, Divider }: Props) => {
           isLast
         />
       </Section>
+      {SubscribeB && prefs.mode === 'paid' && (
+        <div className="px-4 pb-4">
+          <Suspense fallback={null}>
+            <SubscribeB />
+          </Suspense>
+        </div>
+      )}
       {keyScreen && <KeyScreen onBack={() => setKeyScreen(false)} />}
     </>
   );
