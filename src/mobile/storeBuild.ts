@@ -530,6 +530,18 @@ export const BILLING_ENABLED: boolean = !(
 export const billingAllowed = (store = STORE_BUILD) => !store;
 
 /**
+ * Subscribe to b (RB, 19 Dec 2026): $20 a month by card gives 2,000 b credits to spend with b; unused credits roll
+ * over. Never in a store build, even as code (Apple 3.1.1 / Play Payments: digital credit bought outside the store),
+ * so the Ask b subscribe card, the b credits card and the paid-turn line sit behind this literal env check and Rollup
+ * drops them. Same env as STORE_BUILD (storeBuild.test.ts).
+ */
+export const B_SUBSCRIBE_ENABLED: boolean = !(
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+);
+
+/**
  * User-visible text that differs in the store edition, which has no personal token / room, token rooms, paid
  * b agent or app/service subscriptions. Written as `STORE_BUILD ? … : …` on constants so Rollup folds them and
  * the bWalletX wording is not in the store bundle (storeBuild.test.ts checks both editions).

@@ -264,6 +264,11 @@ describe('pots and subscriptions: pots + person standing orders everywhere, serv
     expect(cond(s, 'SUBSCRIPTIONS_ENABLED')).toBe(cond(s, 'STORE_BUILD'));
     expect(cond(s, 'BILLING_ENABLED')).toBe(cond(s, 'STORE_BUILD'));
   });
+  test('B_SUBSCRIBE_ENABLED (Subscribe to b, b credits) is the inverse of STORE_BUILD, from the same literal env', async () => {
+    const { B_SUBSCRIBE_ENABLED } = await import('./storeBuild');
+    expect(B_SUBSCRIBE_ENABLED).toBe(!STORE_BUILD);
+    expect(cond(src('./storeBuild.ts'), 'B_SUBSCRIBE_ENABLED')).toBe(cond(src('./storeBuild.ts'), 'STORE_BUILD'));
+  });
   test('own-service payees are data only behind SUBSCRIPTIONS_ENABLED', () => {
     expect(src('./pots/pots.ts')).toMatch(/ownServicePayees[^=]*=[^=]*=>\s*SUBSCRIPTIONS_ENABLED\s*\?/);
   });

@@ -30,8 +30,15 @@ export type PriceInfo = {
 
 export type Quote = { quoteId: string; sats: number; payTo: string; expiresAt: number };
 
-/** One answer from bit-sign: the text, and any action cards beside it (askCards.ts; none from an older server). */
-export type TurnReply = { text: string; cards: AskCard[] };
+/**
+ * One answer from bit-sign: the text, and any action cards beside it (askCards.ts; none from an older server).
+ * `spent` / `balance`: set when the server paid for this turn from the user's b credits (Subscribe to b): what it
+ * cost and what is left, in credits ("2", "1998"; the first server wrote 8 decimals, "1999.98765433", still read).
+ */
+export type TurnReply = { text: string; cards: AskCard[]; spent?: string; balance?: string };
+
+/** Window event carrying the b credits balance after a credit-paid turn ("1998"), so the Wallet's credits card follows. */
+export const B_BALANCE_EVENT = 'bwx-b-balance';
 
 export interface PaidBackend {
   price(): Promise<PriceInfo>;
@@ -39,7 +46,8 @@ export interface PaidBackend {
   /** `beef` = the signed payment (hex BEEF / raw tx) so the server can verify + broadcast it without waiting on indexers. */
   turn(quote: Quote, txid: string, messages: AgentMessage[], system: string, beef?: string): Promise<TurnReply>;
   /** Free Ask b (agent.ts ASK_B_FREE): answered with no quote and no payment, under bit-sign's daily cap. */
-  free(messages: AgentMessage[], system: string): Promise<TurnReply>;
+  /** `turnId`: one per question, reused on a retry, so a credit-paid turn is never charged twice (bit-sign #911). */
+  free(messages: AgentMessage[], system: string, turnId?: string): Promise<TurnReply>;
 }
 
 const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
@@ -84,8 +92,29 @@ export const parseTurn = (data: unknown): string => {
   return typeof t === 'string' && t.trim() ? t.trim() : 'No reply.';
 };
 
+const CREDIT_AMOUNT = /^\d{1,12}(\.\d{1,8})?$/;
+/** `paidWith` on a credit-paid turn: "credits" now; "$b" from the first server (bit-sign #911), still read. */
+const PAID_WITH_CREDITS: readonly unknown[] = ['credits', '$b'];
+const creditField = (data: unknown, k: 'spent' | 'balance'): string | undefined => {
+  const d = obj(data);
+  const v = d[k];
+  return PAID_WITH_CREDITS.includes(d.paidWith) && typeof v === 'string' && CREDIT_AMOUNT.test(v) ? v : undefined;
+};
+
+/** What a turn paid in b credits (`paidWith: "credits"`, `spent: "2"`), or undefined; malformed amounts are dropped. */
+export const parseSpent = (data: unknown): string | undefined => creditField(data, 'spent');
+
 /** The text and the action cards of a turn (bit-sign PR #870 `cards`); unknown or malformed cards are dropped. */
-export const parseTurnReply = (data: unknown): TurnReply => ({ text: parseTurn(data), cards: parseCards(data) });
+export const parseTurnReply = (data: unknown): TurnReply => {
+  const spent = parseSpent(data);
+  const balance = creditField(data, 'balance');
+  return {
+    text: parseTurn(data),
+    cards: parseCards(data),
+    ...(spent ? { spent } : {}),
+    ...(spent && balance ? { balance } : {}),
+  };
+};
 
 /** USD first: the server's `usd` when given, else sats at the rate ("$0.0005"); "1,234 sats" when neither is known. */
 export const formatPrice = (sats: number, bsvUsd: number, usd: number | null = null): string =>
@@ -135,13 +164,24 @@ export const turnBody = (quote: Quote, txid: string, messages: AgentMessage[], s
   ...addOnsField(),
 });
 
+/** bit-sign's turnId: 1–80 of [A-Za-z0-9_-]. */
+const TURN_ID = /^[A-Za-z0-9_-]{1,80}$/;
+
 /** Body for a free turn: the transcript, the guide, the client and add-ons. No quote, no txid, never a key. */
-export const freeBody = (messages: AgentMessage[], system: string) => ({
+export const freeBody = (messages: AgentMessage[], system: string, turnId?: string) => ({
   messages,
   system,
   client: clientInfo(),
   ...addOnsField(),
+  ...(turnId && TURN_ID.test(turnId) ? { turnId } : {}),
 });
+
+/** A fresh id for one Ask b question (reused when the same question is sent again after a failure). */
+export const newTurnId = (): string => {
+  const b = new Uint8Array(12);
+  crypto.getRandomValues(b);
+  return 't_' + Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+};
 
 /** The error `code` bit-sign returns when b's free daily allowance is used up (429). */
 export const FREE_CAP_CODE = 'free_cap';
@@ -268,6 +308,6 @@ export const bitsignPaidBackend = (
     ),
   turn: async (quote, txid, messages, system, beef) =>
     parseTurnReply(await call('POST', '/api/bitsign/agent/turn', turnBody(quote, txid, messages, system, beef))),
-  free: async (messages, system) =>
-    parseTurnReply(await call('POST', '/api/bitsign/agent/free', freeBody(messages, system))),
+  free: async (messages, system, turnId) =>
+    parseTurnReply(await call('POST', '/api/bitsign/agent/free', freeBody(messages, system, turnId))),
 });

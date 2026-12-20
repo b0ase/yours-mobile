@@ -26,8 +26,11 @@ export const ASK_B_MORE_URL = 'https://bwalletx.com/talk-to-b';
 export const ASK_B_DISCLOSURE = `I'm b, the ${APP_NAME} team. We read these chats to fix bugs and improve b. Don't share your recovery phrase or passwords.`;
 
 export type AgentRole = 'user' | 'assistant';
-/** `cards`: b's action cards under a reply (askCards.ts). Shown and kept with the chat, never sent back to b. */
-export type AgentMessage = { role: AgentRole; text: string; cards?: AskCard[] };
+/**
+ * `cards`: b's action cards under a reply (askCards.ts). Shown and kept with the chat, never sent back to b.
+ * `spent`: what a reply paid for in b credits ("2"), shown quietly under it; never sent back, not kept.
+ */
+export type AgentMessage = { role: AgentRole; text: string; cards?: AskCard[]; spent?: string };
 
 /** Most recent turns sent each time (stateless backends; keeps requests and prices bounded). */
 export const MAX_TURNS = 8;
