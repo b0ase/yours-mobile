@@ -45,6 +45,8 @@ export const UNAVAILABLE_CODE = 'ERR_WALLET_UNAVAILABLE';
 export const INVALID_REQUEST_CODE = 'ERR_INVALID_REQUEST';
 export const UNSUPPORTED_CODE = 'ERR_UNSUPPORTED_REQUEST';
 export const ORIGIN_CODE = 'ERR_ORIGIN_NOT_ALLOWED';
+/** The transaction an abortAction names is already signed or on chain. @bsv/sdk's number for it is 8 (abortRefused). */
+export const ABORT_REFUSED_CODE = 'ERR_ABORT_REFUSED';
 export const REPEAT_PAYMENT_CODE = 'ERR_REPEAT_PAYMENT';
 /** services/preApprovalTimeout.ts' code: the wallet is still starting. */
 export const NOT_READY = 'ERR_WALLET_NOT_READY';

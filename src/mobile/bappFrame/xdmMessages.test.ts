@@ -65,6 +65,7 @@ describe('xdmMessages', () => {
     expect(num('listOutputs', 'bad', 'WERR_INVALID_PARAMETER')).toBe(6);
     expect(num('verifyHmac', 'bad', 'ERR_INVALID_HMAC')).toBe(3);
     expect(num('verifySignature', 'bad', 'ERR_INVALID_SIGNATURE')).toBe(4);
+    expect(num('abortAction', 'too late', 'ERR_ABORT_REFUSED')).toBe(8);
     expect(num('nope', 'bad', 'ERR_UNSUPPORTED_REQUEST')).toBe(2);
   });
 
