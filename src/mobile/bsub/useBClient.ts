@@ -3,9 +3,9 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import { ChatApiError, loadSession, saveSession, type BchatClient } from '../chat/api';
 import { kycClient, signedInClient } from '../kyc/kycWallet';
 import { B_BALANCE_EVENT } from '../agent/paid';
-import { bFailure, fetchBStatus, openBManage, openOutside, parseBAmount, startBSubscribe, type BStatus } from './bsub';
+import { bFailure, fetchBStatus, openBManage, openOutside, parseCredits, startBSubscribe, type BStatus } from './bsub';
 
-/** The signed-in bit-sign client for $b calls, signing in again once with the wallet's key on a stale session. */
+/** The signed-in bit-sign client for b credits calls, signing in again once with the wallet's key on a stale session. */
 export const useBClient = () => {
   const { apiContext } = useServiceContext();
   return useCallback(
@@ -24,8 +24,8 @@ export const useBClient = () => {
 };
 
 /**
- * The user's $b status, read when shown, again whenever the app comes back to the front (after Stripe's page), and
- * updated from each $b-paid Ask b turn's `balance` (B_BALANCE_EVENT). null while loading, or when the wallet is
+ * The user's b credits status, read when shown, again whenever the app comes back to the front (after Stripe's page), and
+ * updated from each credit-paid Ask b turn's `balance` (B_BALANCE_EVENT). null while loading, or when the wallet is
  * locked or the server cannot be reached (nothing is shown then). `signIn: false` (the Wallet's card) only asks when
  * already signed in to bit-sign: opening the Wallet never signs in.
  */
@@ -55,7 +55,7 @@ export const useBStatus = ({ signIn = true }: { signIn?: boolean } = {}) => {
       if (document.visibilityState === 'visible') void refresh();
     };
     const onBalance = (e: Event) => {
-      const units = parseBAmount((e as CustomEvent<unknown>).detail);
+      const units = parseCredits((e as CustomEvent<unknown>).detail);
       if (units === null) return;
       if (known.current) setStatus((s) => (s ? { ...s, units } : s));
       else void refresh(); // not read yet (or the server was away): read the whole status
@@ -71,7 +71,7 @@ export const useBStatus = ({ signIn = true }: { signIn?: boolean } = {}) => {
 };
 
 /**
- * Status plus the Subscribe / Manage button, shared by the Ask b card and the Wallet's $b card. `plan` says which
+ * Status plus the Subscribe / Manage button, shared by the Ask b card and the Wallet's b credits card. `plan` says which
  * button shows: Manage for an active or past-due plan (or after the server says already_subscribed), else Subscribe.
  * `closed` (503 not_configured): subscribing isn't open yet, so no button at all.
  */

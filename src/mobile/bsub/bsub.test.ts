@@ -6,12 +6,13 @@ import {
   bReturnParam,
   bReturnUrl,
   fetchBStatus,
-  formatB,
+  creditsText,
+  formatCredits,
   formatSpent,
   isStripeUrl,
   openBManage,
   openOutside,
-  parseBAmount,
+  parseCredits,
   parseStatus,
   renewLine,
   showBCard,
@@ -31,29 +32,33 @@ const fake = (reply: unknown) => {
   return { c, calls };
 };
 
-describe('Subscribe to b: amounts', () => {
-  test('1 $b = 100,000,000 units; 8 decimals at most', () => {
-    expect(parseBAmount('2000.00000000')).toBe(200_000_000_000n);
-    expect(parseBAmount('2000')).toBe(200_000_000_000n);
-    expect(parseBAmount('0.5')).toBe(50_000_000n);
-    expect(parseBAmount('0.00000001')).toBe(1n);
-    expect(parseBAmount('0.000000001')).toBeNull();
-    expect(parseBAmount('-1')).toBeNull();
-    expect(parseBAmount(12)).toBeNull();
+describe('Subscribe to b: plain b credits (RB, 19 Dec 2026)', () => {
+  test("1 credit = 100,000,000 ledger units; whole credits now, the first server's 8 decimals still read", () => {
+    expect(parseCredits('2000')).toBe(200_000_000_000n);
+    expect(parseCredits('2000.00000000')).toBe(200_000_000_000n);
+    expect(parseCredits('0.5')).toBe(50_000_000n);
+    expect(parseCredits('0.00000001')).toBe(1n);
+    expect(parseCredits('0.000000001')).toBeNull();
+    expect(parseCredits('-1')).toBeNull();
+    expect(parseCredits(12)).toBeNull();
   });
 
-  test('2 decimals on the front (never rounded up), 8 on the back', () => {
-    expect(formatB(200_000_000_000n)).toBe('$b2,000.00');
-    expect(formatB(199_998_765_433n, 2)).toBe('$b1,999.98');
-    expect(formatB(199_998_765_433n, 8)).toBe('$b1,999.98765433');
-    expect(formatB(0n)).toBe('$b0.00');
-    expect(formatB(1n, 8)).toBe('$b0.00000001');
+  test('whole numbers only: no $ sign, no decimals, a balance never rounded up', () => {
+    expect(formatCredits(200_000_000_000n)).toBe('2,000');
+    expect(formatCredits(199_998_765_433n)).toBe('1,999');
+    expect(formatCredits(0n)).toBe('0');
+    expect(formatCredits(1n)).toBe('0');
+    expect(formatCredits(-5n)).toBe('0');
+    expect(creditsText(200_000_000_000n)).toBe('2,000 b credits');
+    expect(creditsText(100_000_000n)).toBe('1 b credit');
+    for (const u of [0n, 1n, 100_000_000n, 199_998_765_433n]) expect(creditsText(u)).not.toMatch(/\$|\./);
   });
 
-  test('spent line: quiet, at least 2 decimals, nothing for zero or junk', () => {
-    expect(formatSpent('0.01234567')).toBe('spent $b0.01234567');
-    expect(formatSpent('0.0123')).toBe('spent $b0.0123');
-    expect(formatSpent('1.5')).toBe('spent $b1.50');
+  test('used line: quiet, whole credits rounded up, nothing for zero or junk', () => {
+    expect(formatSpent('2')).toBe('used 2 b credits');
+    expect(formatSpent('1')).toBe('used 1 b credit');
+    expect(formatSpent('0.01234567')).toBe('used 1 b credit');
+    expect(formatSpent('1.5')).toBe('used 2 b credits');
     expect(formatSpent('0')).toBeNull();
     expect(formatSpent('abc')).toBeNull();
   });
@@ -62,6 +67,7 @@ describe('Subscribe to b: amounts', () => {
 describe('Subscribe to b: server replies', () => {
   test('status follows the contract', () => {
     const s = parseStatus({
+      credits: '2000',
       balance: '2000.00000000',
       units: '200000000000',
       subscribed: true,
@@ -78,7 +84,12 @@ describe('Subscribe to b: server replies', () => {
       priceUsd: 20,
       perMonth: '2000',
     });
-    expect(renewLine(s, 'en-GB')).toBe('Next $b2000 on 19 Jan.');
+    expect(renewLine(s, 'en-GB')).toBe('Next 2,000 b credits on 19 Jan.');
+  });
+
+  test('reads `credits` when the server sends no units', () => {
+    expect(parseStatus({ credits: '1998' }).units).toBe(199_800_000_000n);
+    expect(parseStatus({ credits: '1998', balance: '5' }).units).toBe(199_800_000_000n);
   });
 
   test('a bad or empty reply means nothing held, no plan', () => {
@@ -90,20 +101,23 @@ describe('Subscribe to b: server replies', () => {
     expect(showBCard(parseStatus(null))).toBe(false);
   });
 
-  test('the $b card shows with a balance or a plan, never for 0 and no plan', () => {
-    expect(showBCard(parseStatus({ balance: '0.00000001' }))).toBe(true);
+  test('the credits card shows with a whole credit or a plan, never for 0 and no plan', () => {
+    expect(showBCard(parseStatus({ credits: '1' }))).toBe(true);
+    expect(showBCard(parseStatus({ balance: '0.00000001' }))).toBe(false);
     expect(showBCard(parseStatus({ balance: '0', subscribed: true, status: 'active' }))).toBe(true);
     expect(showBCard(parseStatus({ balance: '0', subscribed: false, status: 'canceled' }))).toBe(false);
   });
 
   test('past due and cancelled say so', () => {
     expect(renewLine(parseStatus({ status: 'past_due' }))).toMatch(/payment didn’t go through/);
-    expect(renewLine(parseStatus({ status: 'canceled' }))).toMatch(/stays yours/);
+    expect(renewLine(parseStatus({ status: 'canceled' }))).toBe(
+      'Your plan is cancelled. Your b credits stay yours to spend.',
+    );
     expect(renewLine(parseStatus({ status: 'none' }))).toBeNull();
   });
 
   test('calls go only to /api/bitsign/b/*, with a return to Ask b', async () => {
-    const s = fake({ balance: '1.00000000', subscribed: false, status: 'none' });
+    const s = fake({ credits: '1', subscribed: false, status: 'none' });
     expect((await fetchBStatus(s.c)).units).toBe(100_000_000n);
     expect(s.calls[0]).toEqual({ prefix: B_API, method: 'GET', path: '/api/bitsign/b/status', body: undefined });
 
@@ -146,12 +160,20 @@ describe('Subscribe to b: server replies', () => {
   test('the copy RB approved', () => {
     expect(B_COPY.title).toBe('Subscribe to b');
     expect(B_COPY.price).toBe('$20 a month');
-    expect(B_COPY.line).toBe('$b2000 each month to spend with b. Unused $b rolls over. Cancel any time.');
+    expect(B_COPY.line).toBe(
+      '2,000 b credits each month for b’s AI: Ask b, bPicturesX and bVoucherX art. Unused credits roll over. Cancel any time.',
+    );
+    expect(B_COPY.fine).toBe('b credits have no cash value. They can’t be transferred or cashed out.');
+    for (const t of Object.values(B_COPY)) expect(t).not.toMatch(/\$b|1¢/);
   });
 });
 
-describe('Ask b replies paid from $b', () => {
-  test('spent comes through only when the server says it paid with $b', () => {
+describe('Ask b replies paid with b credits', () => {
+  test('spent comes through only when the server says it paid with credits', () => {
+    expect(
+      parseTurnReply({ text: 'hi', free: false, remaining: 0, paidWith: 'credits', spent: '2', balance: '1998' }),
+    ).toEqual({ text: 'hi', cards: [], spent: '2', balance: '1998' });
+    // The first server (bit-sign #911) said paidWith "$b" with 8 decimals: still read.
     expect(
       parseTurnReply({
         text: 'hi',
@@ -166,6 +188,7 @@ describe('Ask b replies paid from $b', () => {
     expect('spent' in parseTurnReply({ text: 'hi' })).toBe(false);
     expect(parseSpent({ paidWith: 'bsv', spent: '0.1' })).toBeUndefined();
     expect(parseSpent({ paidWith: '$b', spent: '1e-3' })).toBeUndefined();
+    expect(parseSpent({ paidWith: 'credits', spent: '-2' })).toBeUndefined();
   });
 });
 

@@ -86,7 +86,7 @@ const readMnee = (): number | null => {
 
 type BackButton = { label: string; run: () => void; primary?: boolean };
 
-// The $b card (Subscribe to b, RB 19 Dec 2026). Never in a store build (Apple 3.1.1): the literal flag drops it.
+// The b credits card (Subscribe to b, RB 19 Dec 2026). Never in a store build (Apple 3.1.1): the literal flag drops it.
 const BCardSource = B_SUBSCRIBE_ENABLED ? lazy(() => import('../bsub/BCardSource')) : null;
 type CardDef = {
   id: string;
@@ -541,7 +541,7 @@ export const BalanceCarousel = ({ bsvCard }: { bsvCard: ReactNode }) => {
   const [mnee, setMnee] = useState<number | null>(readMnee);
   const track = useRef<HTMLDivElement>(null);
   const shares = useBshares();
-  // Filled by BCardSource while the user holds $b or has the plan.
+  // Filled by BCardSource while the user holds b credits or has the plan.
   const [bCard, setBCard] = useState<CardDef | null>(null);
 
   // Card values (owner, 15 Oct 2026): the BSV price and Settings › Currency the BSV card uses, and each held

@@ -32,12 +32,12 @@ export type Quote = { quoteId: string; sats: number; payTo: string; expiresAt: n
 
 /**
  * One answer from bit-sign: the text, and any action cards beside it (askCards.ts; none from an older server).
- * `spent` / `balance`: set when the server paid for this turn from the user's $b (Subscribe to b): what it cost and
- * what is left, 8-decimal strings ("0.01234567", "1999.98765433").
+ * `spent` / `balance`: set when the server paid for this turn from the user's b credits (Subscribe to b): what it
+ * cost and what is left, in credits ("2", "1998"; the first server wrote 8 decimals, "1999.98765433", still read).
  */
 export type TurnReply = { text: string; cards: AskCard[]; spent?: string; balance?: string };
 
-/** Window event carrying the $b balance after a $b-paid turn ("1999.98765433"), so the Wallet's $b card follows. */
+/** Window event carrying the b credits balance after a credit-paid turn ("1998"), so the Wallet's credits card follows. */
 export const B_BALANCE_EVENT = 'bwx-b-balance';
 
 export interface PaidBackend {
@@ -46,7 +46,7 @@ export interface PaidBackend {
   /** `beef` = the signed payment (hex BEEF / raw tx) so the server can verify + broadcast it without waiting on indexers. */
   turn(quote: Quote, txid: string, messages: AgentMessage[], system: string, beef?: string): Promise<TurnReply>;
   /** Free Ask b (agent.ts ASK_B_FREE): answered with no quote and no payment, under bit-sign's daily cap. */
-  /** `turnId`: one per question, reused on a retry, so a $b-paid turn is never charged twice (bit-sign #911). */
+  /** `turnId`: one per question, reused on a retry, so a credit-paid turn is never charged twice (bit-sign #911). */
   free(messages: AgentMessage[], system: string, turnId?: string): Promise<TurnReply>;
 }
 
@@ -92,20 +92,22 @@ export const parseTurn = (data: unknown): string => {
   return typeof t === 'string' && t.trim() ? t.trim() : 'No reply.';
 };
 
-const B_AMOUNT = /^\d{1,12}(\.\d{1,8})?$/;
-const bField = (data: unknown, k: 'spent' | 'balance'): string | undefined => {
+const CREDIT_AMOUNT = /^\d{1,12}(\.\d{1,8})?$/;
+/** `paidWith` on a credit-paid turn: "credits" now; "$b" from the first server (bit-sign #911), still read. */
+const PAID_WITH_CREDITS: readonly unknown[] = ['credits', '$b'];
+const creditField = (data: unknown, k: 'spent' | 'balance'): string | undefined => {
   const d = obj(data);
   const v = d[k];
-  return d.paidWith === '$b' && typeof v === 'string' && B_AMOUNT.test(v) ? v : undefined;
+  return PAID_WITH_CREDITS.includes(d.paidWith) && typeof v === 'string' && CREDIT_AMOUNT.test(v) ? v : undefined;
 };
 
-/** What a turn paid from $b (`paidWith: "$b"`, `spent: "0.01234567"`), or undefined; malformed amounts are dropped. */
-export const parseSpent = (data: unknown): string | undefined => bField(data, 'spent');
+/** What a turn paid in b credits (`paidWith: "credits"`, `spent: "2"`), or undefined; malformed amounts are dropped. */
+export const parseSpent = (data: unknown): string | undefined => creditField(data, 'spent');
 
 /** The text and the action cards of a turn (bit-sign PR #870 `cards`); unknown or malformed cards are dropped. */
 export const parseTurnReply = (data: unknown): TurnReply => {
   const spent = parseSpent(data);
-  const balance = bField(data, 'balance');
+  const balance = creditField(data, 'balance');
   return {
     text: parseTurn(data),
     cards: parseCards(data),

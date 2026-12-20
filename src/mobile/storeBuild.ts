@@ -530,10 +530,10 @@ export const BILLING_ENABLED: boolean = !(
 export const billingAllowed = (store = STORE_BUILD) => !store;
 
 /**
- * Subscribe to b (RB, 19 Dec 2026): $20 a month by card gives $b2000 to spend with b; unused $b rolls over. Never in
- * a store build, even as code (Apple 3.1.1 / Play Payments: digital credit bought outside the store), so the Ask b
- * subscribe card, the $b balance card and the paid-turn line sit behind this literal env check and Rollup drops
- * them. Same env as STORE_BUILD (storeBuild.test.ts).
+ * Subscribe to b (RB, 19 Dec 2026): $20 a month by card gives 2,000 b credits to spend with b; unused credits roll
+ * over. Never in a store build, even as code (Apple 3.1.1 / Play Payments: digital credit bought outside the store),
+ * so the Ask b subscribe card, the b credits card and the paid-turn line sit behind this literal env check and Rollup
+ * drops them. Same env as STORE_BUILD (storeBuild.test.ts).
  */
 export const B_SUBSCRIBE_ENABLED: boolean = !(
   import.meta.env.VITE_STORE_BUILD === '1' ||

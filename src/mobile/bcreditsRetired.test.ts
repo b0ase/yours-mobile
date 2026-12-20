@@ -7,10 +7,14 @@ import { join } from 'node:path';
  * and again UNLESS we figure out a model that works"). It was an assistant's invention, never the owner's. Bringing a
  * credits product back is an owner decision; then this test changes on purpose, in the same commit, saying so.
  *
- * Changed on purpose (RB, 19 Dec 2026): RB brought $b credits back as the $20/month subscription, "Subscribe to b"
- * ($b2000 a month to spend with b, unused $b rolls over; notes/subscribe-to-b-plan.md). That model lives in
- * src/mobile/bsub and calls /api/bitsign/b/*. The old module, routes, flag, wallet view and the old name stay banned:
- * code and screens say "$b", never the old product's name.
+ * Changed on purpose (RB, 19 Dec 2026): RB brought credits back as the $20/month subscription, "Subscribe to b",
+ * first written as "$b" (notes/subscribe-to-b-plan.md). That model lives in src/mobile/bsub and calls /api/bitsign/b/*.
+ *
+ * Changed on purpose again (RB, 19 Dec 2026, verbatim: "yes, switch it to plain b credits"): screens now say
+ * "b credits", whole numbers, no $ sign and no decimals: $20 a month buys 2,000 b credits, unused credits roll over,
+ * and they have no cash value, can't be transferred or cashed out and are not a token. So the bsub module must say
+ * "b credits" and must never say "$b" or "1 $b = 1¢". The old module, routes, flag, wallet view and the old name
+ * (one word, "bCredits"/"b-credits") stay banned.
  */
 const ROOT = new URL('../../', import.meta.url).pathname;
 const SELF = 'bcreditsRetired.test.ts';
@@ -30,14 +34,20 @@ describe('bCredits stays retired', () => {
   test('no calls to the retired bit-sign routes', () =>
     expect(hits(/\/api\/bitsign\/credits(\/(deposit|debit|ledger)\b|['"`?])/)).toEqual([]));
   test('no BCREDITS_ flag', () => expect(hits(/\bBCREDITS_[A-Z_]+/)).toEqual([]));
-  test('the $b subscription (RB, 19 Dec 2026) is the model that came back: its own module and routes', () => {
+  test('the b credits subscription (RB, 19 Dec 2026) is the model that came back: its own module and routes', () => {
     const dir = join(ROOT, 'src/mobile/bsub');
     expect(existsSync(dir)).toBe(true);
     const bsub = walk(dir).map((f) => readFileSync(f, 'utf8'));
     expect(bsub.some((t) => t.includes("'/api/bitsign/b/'"))).toBe(true);
-    // Screens say $b: no "credits" word, no old routes.
-    expect(bsub.filter((t) => /credits?\b|\/api\/bitsign\/credits/i.test(t))).toEqual([]);
+    expect(bsub.filter((t) => /\/api\/bitsign\/credits/i.test(t))).toEqual([]);
+    // Plain b credits (RB, 19 Dec 2026): the module says "b credits" and never "$b" (in copy or in comments). Its
+    // tests may still feed it the first server's `paidWith: "$b"` replies, which it reads.
+    expect(bsub.some((t) => /\bb credits\b/.test(t))).toBe(true);
+    const shipped = walk(dir).filter((f) => !f.endsWith('.test.ts'));
+    expect(shipped.filter((f) => /\$b(?![a-z{])/.test(readFileSync(f, 'utf8')))).toEqual([]);
   });
+  test('no "1 $b = 1¢" anywhere in src or docs (RB, 19 Dec 2026: plain b credits)', () =>
+    expect(hits(/1 \$b = 1/)).toEqual([]));
   test('no Credits wallet view or tab', () => {
     expect(readFileSync(join(ROOT, 'src/mobile/wallet/walletKind.ts'), 'utf8')).not.toMatch(/'credits'/);
     expect(readFileSync(join(ROOT, 'src/mobile/nfts/WalletTabs.tsx'), 'utf8')).not.toMatch(/'\/m\/credits'/);

@@ -82,8 +82,8 @@ import { BPulse } from '../../components/BPulse';
  * own-key only and never reaches bit-sign's turn.
  */
 const AskCardsView = FUNGIBLE_MINT_ENABLED ? lazy(() => import('./ActionCards')) : null;
-// Subscribe to b (RB, 19 Dec 2026): offered when the free turns run out; "spent $b…" under paid replies; a thank-you
-// back from Stripe. Never in a store build (Apple 3.1.1): the literal flag drops them, and their module, from it.
+// Subscribe to b (RB, 19 Dec 2026): offered when the free turns run out; "used 2 b credits" under paid replies; a
+// thank-you back from Stripe. Never in a store build (Apple 3.1.1): the literal flag drops them, and their module, from it.
 const SubscribeB = B_SUBSCRIBE_ENABLED ? lazy(() => import('../bsub/SubscribeBCard')) : null;
 const BReturnNote = B_SUBSCRIBE_ENABLED
   ? lazy(() => import('../bsub/SubscribeBCard').then((m) => ({ default: m.BReturnNote })))

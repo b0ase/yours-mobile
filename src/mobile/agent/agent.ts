@@ -28,7 +28,7 @@ export const ASK_B_DISCLOSURE = `I'm b, the ${APP_NAME} team. We read these chat
 export type AgentRole = 'user' | 'assistant';
 /**
  * `cards`: b's action cards under a reply (askCards.ts). Shown and kept with the chat, never sent back to b.
- * `spent`: what a reply paid for in $b ("0.01234567"), shown quietly under it; never sent back, not kept.
+ * `spent`: what a reply paid for in b credits ("2"), shown quietly under it; never sent back, not kept.
  */
 export type AgentMessage = { role: AgentRole; text: string; cards?: AskCard[]; spent?: string };
 

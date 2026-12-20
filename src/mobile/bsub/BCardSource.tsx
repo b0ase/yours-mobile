@@ -1,12 +1,13 @@
 /**
- * The $b balance card for the Wallet's carousel (RB, 19 Dec 2026): gold, the balance to 2 decimals on the front
- * and to all 8 on the back. Hidden while the balance is 0 and there is no plan. This renders nothing itself: it
+ * The b credits card for the Wallet's carousel (RB, 19 Dec 2026; plain b credits, whole numbers, no $ sign): gold,
+ * the balance on the front, what credits are for and what they are not on the back. Hidden while there is no whole
+ * credit and no plan. This renders nothing itself: it
  * hands the carousel a card (onCard), so BalanceCarousel keeps one card design. Lazily imported behind
  * B_SUBSCRIBE_ENABLED; no store build carries it.
  */
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { B_CARD_ID, B_CLOSED_TEXT, B_COPY, formatB, renewLine, showBCard } from './bsub';
+import { B_CARD_ID, B_CLOSED_TEXT, B_COPY, creditsText, renewLine, showBCard } from './bsub';
 import { useBPlan } from './useBClient';
 import { BArt } from './SubscribeBCard';
 
@@ -31,15 +32,16 @@ const BCardSource = ({ onCard }: { onCard: (c: BCard | null) => void }) => {
     const renew = renewLine(status);
     return {
       id: B_CARD_ID,
-      title: '$b',
-      sub: '$b0.00',
-      issuer: 'To spend with b · 1 $b = 1¢',
+      title: 'b credits',
+      sub: '0 b credits',
+      issuer: 'To spend with b',
       colour: '#FFD24D',
       logo: <BArt size={22} />,
-      amount: formatB(status.units, 2),
+      amount: creditsText(status.units),
       backLines: [
-        formatB(status.units, 8),
-        'Spend it in Ask b. Unused $b rolls over.',
+        creditsText(status.units),
+        'For b’s AI: Ask b, bPicturesX and bVoucherX art. Unused credits roll over.',
+        B_COPY.fine,
         ...(renew ? [renew] : []),
         ...(closed ? [B_CLOSED_TEXT] : err ? [err] : []),
       ],
