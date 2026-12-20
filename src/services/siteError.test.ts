@@ -1,0 +1,191 @@
+/** A failed BRC-100 call tells the site what kind of failure it was (BRC-326), and nothing private (docs/BRC-100.md). */
+import { describe, expect, test } from 'bun:test';
+import { CWIEventName } from '@1sat/wallet-browser';
+import {
+  errorText,
+  errorCode,
+  NO_REASON,
+  payFailure,
+  siteFailure,
+  STORE_EDITION_REFUSAL,
+  withFailureFields,
+} from './siteError';
+import { answerLost, hasLastingEffect, isKnownCall, notDelivered } from './failureClass';
+import { REFUSAL_CODES } from './refusalCodes';
+import { PRE_APPROVAL_CODED } from './preApprovalTimeout';
+import { STORE_MARKET_REFUSAL } from './storeMarketGate';
+import { userDeniedError } from './userDenied';
+import { WALLET_INTERNAL_MESSAGE, siteActionError } from './siteActionError';
+
+const coded = (message: string, code: string, more: object = {}) =>
+  Object.assign(new Error(message), { code, ...more });
+const PAY = { description: 'a payment', outputs: [{ lockingScript: '51', satoshis: 1, outputDescription: 'output' }] };
+
+describe('a site can tell its failures apart', () => {
+  const funds = coded('Insufficient funds in the available inputs.', 'WERR_INSUFFICIENT_FUNDS');
+  const seen = {
+    denied: siteFailure('createAction', userDeniedError()),
+    funds: siteFailure('createAction', funds),
+    locked: siteFailure('createAction', new Error('Wallet is locked')),
+    uncertain: siteFailure('createAction', coded("We can't confirm whether this went out.", 'WERR_STORAGE_MAYBE_SENT')),
+  };
+  test('declined, not enough money, locked and unknown outcome', () => {
+    expect(seen.denied).toMatchObject({ class: 'permission-denied', retry: 'unsafe', code: 'ERR_PERMISSION_DENIED' });
+    expect(seen.funds).toMatchObject({ class: 'insufficient-funds', code: 'WERR_INSUFFICIENT_FUNDS' });
+    expect(seen.locked).toMatchObject({ class: 'locked', retry: 'safe', code: 'LOCKED' });
+    expect(seen.uncertain).toMatchObject({ class: 'uncertain-delivery', retry: 'check-first' });
+    expect(new Set(Object.values(seen).map((s) => s.code)).size).toBe(4);
+  });
+  test('the sentence a site already reads is unchanged', () => {
+    expect(seen.denied.error).toBe('Permission denied.');
+    expect(seen.funds.error).toBe(funds.message);
+    expect(seen.locked.error).toBe('Wallet is locked');
+  });
+  test('an unlock that timed out is locked, a wallet still starting is not', () => {
+    const [notReady, lockedTimeout] = PRE_APPROVAL_CODED;
+    expect(siteFailure('getPublicKey', new Error(lockedTimeout[0]), 'before')).toMatchObject({ class: 'locked' });
+    expect(siteFailure('getPublicKey', new Error(notReady[0]), 'before')).toMatchObject({ class: 'unavailable' });
+  });
+  test('every code the wallet refuses with has a class', () => {
+    for (const code of [...REFUSAL_CODES, ...PRE_APPROVAL_CODED.map(([, c]) => c)]) {
+      const r = siteFailure('createAction', coded('x', code)) as { class?: string; code?: string };
+      expect([code, r.code]).toEqual([code, code]);
+      // Raised before anything is signed: never "it may have gone out".
+      expect([code, r.class]).not.toEqual([code, 'uncertain-delivery']);
+      expect(typeof r.class).toBe('string');
+    }
+  });
+  test("the store edition's refusal is a policy, not an unknown outcome", () => {
+    expect(STORE_EDITION_REFUSAL).toBe(STORE_MARKET_REFUSAL);
+    expect(siteFailure('createAction', new Error(STORE_MARKET_REFUSAL))).toMatchObject({ class: 'policy-blocked' });
+  });
+});
+
+describe('money: anything not proven unsent is uncertain', () => {
+  test('a failure with no known meaning', () => {
+    for (const call of ['createAction', 'signAction'])
+      expect(siteFailure(call, new Error('boom'))).toMatchObject({
+        class: 'uncertain-delivery',
+        code: 'ERR_UNCERTAIN_DELIVERY',
+      });
+    expect(siteFailure('getPublicKey', new Error('boom'))).toMatchObject({ class: 'unavailable' });
+  });
+  test('a dropped connection or a timeout, whatever the words say', () => {
+    expect(siteFailure('signAction', new Error('Failed to fetch'))).toMatchObject({ class: 'uncertain-delivery' });
+    expect(siteFailure('internalizeAction', new Error('Failed to fetch'))).toMatchObject({
+      class: 'uncertain-delivery',
+    });
+    expect(siteFailure('createAction', coded('late', 'ERR_WALLET_TIMEOUT'))).toMatchObject({
+      class: 'uncertain-delivery',
+    });
+    expect(siteFailure('listOutputs', coded('late', 'ERR_WALLET_TIMEOUT'))).toMatchObject({ retry: 'safe' });
+  });
+  test('the toolbox internal error keeps its code and is uncertain', () => {
+    const err = coded('An internal error has occurred.', 'WERR_INTERNAL');
+    const reply = { type: 'createAction', success: false, ...siteActionError(err, err.message) };
+    expect(payFailure('createAction', reply, PAY, true)).toMatchObject({
+      error: WALLET_INTERNAL_MESSAGE,
+      code: 'WERR_INTERNAL',
+      class: 'uncertain-delivery',
+    });
+  });
+  test('the same failure before the wallet started on it is not', () => {
+    expect(payFailure('createAction', { success: false, error: 'boom' } as never, PAY, false)).toMatchObject({
+      class: 'unavailable',
+    });
+  });
+  test('an invalid argument is only called that when the arguments really are invalid', () => {
+    const bad = { success: false, error: 'bad', code: 'WERR_INVALID_PARAMETER' };
+    expect(payFailure('createAction', bad, { description: 'x' }, true)).toMatchObject({ class: 'invalid-request' });
+    expect(payFailure('createAction', bad, PAY, true)).toMatchObject({ class: 'uncertain-delivery' });
+  });
+  test('a refused repeat and a queued send point at the payment already made', () => {
+    for (const code of ['ERR_REPEAT_PAYMENT', 'ERR_SEND_QUEUED'])
+      expect(withFailureFields('createAction', { success: false, error: 'x', code })).toMatchObject({
+        class: 'uncertain-delivery',
+        retry: 'check-first',
+      });
+  });
+});
+
+describe('what leaves the wallet', () => {
+  test('only the sentence, code, status and parameter name', () => {
+    const err = coded('The outputs parameter must be valid.', 'WERR_INVALID_PARAMETER', {
+      parameter: 'outputs[0].satoshis',
+      status: 400,
+      details: { key: 'private' },
+      sendWithResults: [{ txid: 'ab' }],
+      moreSatoshisNeeded: 12345,
+    });
+    expect(siteFailure('listOutputs', err)).toEqual({
+      type: 'listOutputs',
+      success: false,
+      error: err.message,
+      code: 'WERR_INVALID_PARAMETER',
+      status: 400,
+      parameter: 'outputs[0].satoshis',
+      class: 'invalid-request',
+      fault: 'application',
+      retry: 'unsafe',
+    } as never);
+  });
+  test('a thrown object is never sent as JSON, nor a name that is not a code', () => {
+    expect(errorText({ secret: 'abc' })).toBe(NO_REASON);
+    expect(siteFailure('getPublicKey', { secret: 'abc' }).error).toBe(NO_REASON);
+    expect(errorCode({ code: 'sk-123 not a code', name: 'TypeError' })).toBeUndefined();
+    expect(
+      JSON.stringify(siteFailure('encrypt', coded('x', 'WERR_X', { parameter: 'a value, with words' }))),
+    ).not.toContain('with words');
+  });
+  test("successes, the wallet's other calls and classified replies pass through untouched", () => {
+    const ok = { success: true, data: 1 };
+    const swap = { success: false, error: 'Offer expired', code: 'EXPIRED' };
+    const done = { success: false, error: 'x', class: 'locked' };
+    expect(withFailureFields('createAction', ok)).toBe(ok);
+    expect(withFailureFields('bwxSwapOffer', swap)).toBe(swap);
+    expect(withFailureFields('createAction', done)).toBe(done);
+  });
+});
+
+describe('calls and transports', () => {
+  test('every BRC-100 call is known, and the ones that change something are marked', () => {
+    const sites = Object.values(CWIEventName).filter((c) => !['getBalance', 'getReceiveAddress'].includes(c));
+    for (const c of sites) expect([c, isKnownCall(c)]).toEqual([c, true]);
+    expect(sites.filter(hasLastingEffect).sort()).toEqual([
+      'abortAction',
+      'acquireCertificate',
+      'createAction',
+      'internalizeAction',
+      'relinquishCertificate',
+      'relinquishOutput',
+      'signAction',
+    ]);
+    expect(hasLastingEffect('somethingNew')).toBe(true);
+  });
+  test('no answer: uncertain for a payment, unreachable for a read; never sent is always unreachable', () => {
+    expect(answerLost('createAction', 'x')).toMatchObject({ class: 'uncertain-delivery' });
+    expect(answerLost('getHeight', 'x')).toMatchObject({ class: 'unreachable' });
+    expect(notDelivered('x')).toMatchObject({ class: 'unreachable', retry: 'safe' });
+  });
+});
+
+describe('the background uses it', () => {
+  const src = async () => Bun.file(new URL('../background.ts', import.meta.url)).text();
+  test('no BRC-100 handler answers a site with the message alone', async () => {
+    const s = await src();
+    const from = s.indexOf('const processCWIWaitForAuthentication');
+    const handlers = s.slice(Math.min(...['const processCWI'].map((x) => s.indexOf(x))));
+    expect(from).toBeGreaterThan(0);
+    const bare = handlers.match(/type: CWIEventName\.(\w+),\s*success: false,\s*error: error instanceof Error/g) ?? [];
+    expect(bare).toEqual([]);
+    expect(s).toContain('answer(toSite ? withFailureFields(message?.action, coded) : coded)');
+  });
+  test('the arguments and the originator reach the wallet', async () => {
+    const s = await src();
+    expect(s).toContain('w.waitForAuthentication(message.params ?? {}, message.originator)');
+    expect(s).toContain('w.getHeaderForHeight(message.params, message.originator)');
+  });
+  test('a declined Reconnect sheet is coded', async () => {
+    expect(await src()).toMatch(/error: RECONNECT_DENIED_MESSAGE,\s*\.\.\.USER_DENIED_FIELDS/);
+  });
+});

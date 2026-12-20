@@ -34,7 +34,6 @@ import {
 } from '../../pair/returnTo';
 import { returnPlatform } from './openReturn';
 import { handleSiteCall } from '../dappBrowser';
-import { isMintPrivateCode } from '../../services/mintPrivateAction';
 import { legacyPairedOrigin, pairedOrigin } from '../../services/originKey';
 import { setProvenPairingCheck } from '../../services/crossSiteSignGuard';
 import { APP_NAME } from '../storeBuild';
@@ -45,8 +44,9 @@ import { ReplyBook } from './replies';
 import { handleBitsignCall, isBitsignAction } from './bitsign';
 import { handleTwetchCall, isTwetchAction, type TwetchWallet } from '../twetch/twetchCalls';
 import type { TwetchStore } from '../twetch/twetchLink';
-import { USER_DENIED_CODE, USER_DENIED_MESSAGE, isUserDenied } from '../../services/userDenied';
-import { isRefusalCode } from '../../services/refusalCodes';
+import { USER_DENIED_CODE, deniedMessage, isUserDenied } from '../../services/userDenied';
+import { DENIED, failureFieldsOf } from '../../services/failureClass';
+import { siteFailure, withFailureFields } from '../../services/siteError';
 import { PAIR_MIRROR_KEY, toPairMirror } from '../../services/pairedPromptGuard';
 import {
   closeConnectCardsFor,
@@ -666,13 +666,17 @@ async function onRequest(l: Live, id: string, action: string, params: unknown) {
       await reply(l, { t: 'res', id, error: { code: REPAIR_NEEDED_CODE, message: REPAIR_NEEDED_MESSAGE } });
     // The user declined on the phone: the standard code (services/userDenied.ts), not the generic REJECTED.
     else if (r?.code === USER_DENIED_CODE || isUserDenied(r?.error))
-      await reply(l, { t: 'res', id, error: { code: USER_DENIED_CODE, message: USER_DENIED_MESSAGE } });
-    // wallet.mintPrivate refusals, and the wallet's own refusals (services/refusalCodes.ts), keep their own code.
-    else if (isMintPrivateCode(r?.code) || isRefusalCode(r?.code))
-      await reply(l, { t: 'res', id, error: { code: r!.code!, message: r?.error || 'Request refused' } });
-    else await reply(l, { t: 'res', id, error: { code: 'REJECTED', message: r?.error || 'Request refused' } });
+      await reply(l, { t: 'res', id, error: { code: USER_DENIED_CODE, message: deniedMessage(r?.error), ...DENIED } });
+    // Every other failure keeps the wallet's own code and its class (docs/BRC-100.md). It was the generic REJECTED
+    // unless the code was a refusal's; that is now only what a reply with no code and no class gets.
+    else {
+      const f = withFailureFields(action, { success: false, error: 'Request refused', ...r });
+      const error = { code: f.code || 'REJECTED', message: f.error || 'Request refused', ...failureFieldsOf(f) };
+      await reply(l, { t: 'res', id, error });
+    }
   } catch (e) {
-    await reply(l, { t: 'res', id, error: { code: 'ERROR', message: e instanceof Error ? e.message : String(e) } });
+    const f = siteFailure(action, e);
+    await reply(l, { t: 'res', id, error: { code: f.code || 'ERROR', message: f.error, ...failureFieldsOf(f) } });
   }
 }
 

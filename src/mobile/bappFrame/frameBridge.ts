@@ -14,7 +14,8 @@ import { BCHAT_ORIGINS } from '../../services/bchatOrigin';
 import { isMintPrivateAction, isMintPrivateCode } from '../../services/mintPrivateAction';
 import { isBalanceSummaryAction } from '../../services/balanceSummary';
 import { isCollectiblesSummaryAction } from '../../services/collectiblesRead';
-import { USER_DENIED_CODE, USER_DENIED_MESSAGE, isUserDenied } from '../../services/userDenied';
+import { USER_DENIED_CODE, deniedMessage, isUserDenied } from '../../services/userDenied';
+import { DENIED, failureFieldsOf, hasFailureClass } from '../../services/failureClass';
 import { ONE_APPROVAL_SEAL } from '../../services/sealPass';
 import { NATIVE_SEAL_ENABLED, PRIVATE_OFFERS_ENABLED } from '../storeBuild';
 import { isSwapAction } from '../../services/swapAction';
@@ -133,15 +134,28 @@ export const toXdmResponse = (id: string, reply: unknown) => {
       isInvocation: false,
       id,
       status: 'error',
-      description: USER_DENIED_MESSAGE,
+      description: deniedMessage(r.error),
       code: USER_DENIED_CODE,
+      ...DENIED,
     } as const;
   const description = typeof r.error === 'string' && r.error ? r.error : 'Request failed';
   // Still starting up, unlock timed out, funding too slow: keep the code so the site can wait and retry. Matched by the
   // sentence too, since an internal reply may carry only the message (10 Dec 2026: bit-sign saw code 1 and gave up).
   const preApproval = PRE_APPROVAL_CODED.find(([message, code]) => r.code === code || description === message);
+  const fields = failureFieldsOf(r);
   if (preApproval)
-    return { type: 'CWI', isInvocation: false, id, status: 'error', description, code: preApproval[1] } as const;
+    return {
+      type: 'CWI',
+      isInvocation: false,
+      id,
+      status: 'error',
+      description,
+      code: preApproval[1],
+      ...fields,
+    } as const;
+  // Every failure the wallet has classified keeps its own code (docs/BRC-100.md).
+  if (hasFailureClass(r) && typeof r.code === 'string' && r.code)
+    return { type: 'CWI', isInvocation: false, id, status: 'error', description, code: r.code, ...fields } as const;
   // wallet.mintPrivate refusals keep their code so the site can read it (services/mintPrivateAction.ts).
   // Timeouts keep their code so the site can offer Retry (mobile/siteGate.ts, docs/BIOMETRIC-GATE.md).
   // The wallet's own refusals (stale sheet, blocked site, payees unreadable…) keep theirs: never read as "you cancelled".
@@ -153,6 +167,37 @@ export const toXdmResponse = (id: string, reply: unknown) => {
   )
     return { type: 'CWI', isInvocation: false, id, status: 'error', description, code: r.code } as const;
   return { type: 'CWI', isInvocation: false, id, status: 'error', description, code: 1 } as const;
+};
+
+/** @bsv/sdk walletErrors, for the failures it has a number for. Anything else is 1 (unknownError). */
+const SDK_NUMBER: Readonly<Record<string, number>> = {
+  ERR_UNSUPPORTED_REQUEST: 2,
+  ERR_INVALID_HMAC: 3,
+  ERR_INVALID_SIGNATURE: 4,
+  ERR_ABORT_REFUSED: 8,
+};
+const SDK_NUMBER_BY_CLASS: Readonly<Record<string, number>> = {
+  'uncertain-delivery': 5,
+  'invalid-request': 6,
+  'insufficient-funds': 7,
+};
+/** The SDK drops an error whose description is over 4096 bytes. */
+const MAX_DESCRIPTION = 1000;
+
+/**
+ * The messages that answer one XDM call, in order. A success, or an error with a numeric code, is one message.
+ *
+ * An error with a string code is two. Current @bsv/sdk (2.8) ignores an error whose `code` isn't a number from 1 to
+ * 255, so its caller waited for ever on a denial or a locked wallet. The first message is the one sites on older SDKs
+ * and our own clients already read; the second, same id, has the SDK's number in `code` and ours in `errorCode`. A
+ * client settles on the first it accepts and ignores the other.
+ */
+export const xdmMessages = (id: string, reply: unknown): object[] => {
+  const first = toXdmResponse(id, reply);
+  if (first.status !== 'error' || typeof first.code !== 'string') return [first];
+  const cls = (first as { class?: string }).class ?? '';
+  const code = SDK_NUMBER[first.code] ?? SDK_NUMBER_BY_CLASS[cls] ?? 1;
+  return [first, { ...first, code, errorCode: first.code, description: first.description.slice(0, MAX_DESCRIPTION) }];
 };
 
 /**

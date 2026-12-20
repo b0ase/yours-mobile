@@ -8,6 +8,9 @@
  * getPublicKey / createAction waited for ever ("Reconnect" never came back until the page was reloaded,
  * TokenBlaster gallery, 24 Oct 2026). Now the page gets a plain error it can act on.
  */
+import { answerLost, notDelivered } from './failureClass';
+import { NOT_DELIVERED } from '../utils/sendErrors';
+
 export const RELOAD_PAGE_ERROR = 'bWalletX was updated or restarted: reload this page to reconnect';
 
 export interface ForwardRuntime {
@@ -22,6 +25,9 @@ export const forwardCwiCall = (
   answer: (detail: unknown) => void,
 ): void => {
   let answered = false;
+  const action = (message as { action?: unknown } | null | undefined)?.action;
+  // Handed over and no answer: a payment may have gone out, so the page is told it is uncertain, not that it failed.
+  const lost = (error: string) => (NOT_DELIVERED.test(error) ? notDelivered(error) : answerLost(action, error));
   const once = (detail: unknown) => {
     if (answered) return;
     answered = true;
@@ -33,12 +39,12 @@ export const forwardCwiCall = (
       const lastError = runtime.lastError;
       once(
         lastError
-          ? { success: false, error: lastError.message || 'Message channel closed' }
-          : (response ?? { success: false, error: 'No response from service worker' }),
+          ? lost(lastError.message || 'Message channel closed')
+          : (response ?? answerLost(action, 'No response from service worker')),
       );
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    once({ success: false, error: /context invalidated/i.test(msg) ? RELOAD_PAGE_ERROR : msg });
+    once(notDelivered(/context invalidated/i.test(msg) ? RELOAD_PAGE_ERROR : msg));
   }
 };
