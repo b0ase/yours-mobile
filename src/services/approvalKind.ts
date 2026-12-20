@@ -96,6 +96,14 @@ export const sheetTitleText = (
 export const nothingTicked = (lines: readonly { isNew?: boolean }[], ticked: (i: number) => boolean): boolean =>
   lines.length > 0 && lines.every((l, i) => !l.isNew && !ticked(i));
 
+/**
+ * Lines that start unticked and are the user's to add: the card draws these right under its title. They used to sit
+ * at the end of the sheet, below the sticky button, so the in-page window showed "Connect without bwallet service
+ * link" with no tick box in sight (owner, 20 Dec 2026). Order and defaults are unchanged: only where a row is drawn.
+ */
+export const choiceLines = <L extends { checked: boolean; isNew?: boolean }>(lines: readonly L[]): L[] =>
+  lines.filter((l) => !l.isNew && !l.checked);
+
 export const withoutSuffix = (lines: readonly { text: string; isNew?: boolean }[], ticked: (i: number) => boolean) => {
   const off = lines.filter((l, i) => !l.isNew && !ticked(i));
   if (!off.length) return '';

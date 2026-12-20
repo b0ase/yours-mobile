@@ -190,12 +190,13 @@ describe('fetch at most every 6 hours', () => {
 });
 
 describe('extension steps', () => {
-  test('update in place, never Remove', () => {
+  test('load the new folder over the old one: no copying, never Remove', () => {
     const steps = extensionSteps('5.2.56').join(' ');
+    expect(extensionSteps('5.2.56')).toHaveLength(3);
     expect(steps).toContain('bwalletx-extension-5.2.56.zip');
-    expect(steps).toContain('folder this extension already loads from');
-    expect(steps).toContain('Loaded from');
-    expect(steps).toMatch(/don't put the new folder inside the old one/);
+    expect(steps).toContain('Load unpacked');
+    expect(steps).toContain('the same wallet');
+    expect(steps).not.toMatch(/[Cc]opy|replacing/);
     expect(steps).not.toMatch(/\bRemove\b/);
     expect(EXTENSION_NEVER_REMOVE).toMatch(/Don't press Remove/);
   });

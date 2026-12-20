@@ -162,14 +162,16 @@ export const planNotice = (p: {
 };
 
 /**
- * How to update an unpacked extension in place. The folder keeps the extension's ID (the build's manifest `key`) and
- * Chrome keeps its data, so the wallet stays. Remove deletes the extension's wallet records on this computer (it has
- * happened to the owner), so the steps never say Remove.
+ * How to update an extension that was loaded by hand. The build's manifest `key` fixes the extension's ID, so loading
+ * the new folder replaces the old build and Chrome keeps its data (checked 20 Dec 2026, 5.2.73 to 5.2.75 from another
+ * folder: IndexedDB and chrome.storage both kept). No copying files over the old folder. Remove deletes the
+ * extension's wallet records on this computer (it has happened to the owner), so the steps never say Remove.
+ * Web Store installs update themselves and never see this.
  */
 export const extensionSteps = (version: string): string[] => [
-  `Download bwalletx-extension-${version}.zip and unzip it.`,
-  'Copy everything inside it into the folder this extension already loads from, replacing the files. That folder is shown under bWalletX on chrome://extensions (turn on Developer mode, see "Loaded from"). Copy the files themselves: don\'t put the new folder inside the old one.',
-  'Come back here and tap Reload (or press ↻ on bWalletX in chrome://extensions).',
+  `Download bwalletx-extension-${version}.zip and unzip it. Keep the new folder: Chrome runs bWalletX from it.`,
+  "Open chrome://extensions and press Load unpacked (turn on Developer mode if you don't see it).",
+  'Choose the new folder. It takes over from the old one, with the same wallet.',
 ];
 export const EXTENSION_NEVER_REMOVE =
-  "Don't press Remove: that deletes this wallet's records on this computer. Same folder, same wallet.";
+  "Don't press Remove, before or after: that deletes this wallet's records on this computer.";
