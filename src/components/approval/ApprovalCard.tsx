@@ -105,6 +105,8 @@ export interface ApprovalCardProps {
   closeDisabled?: boolean;
   hero: ReactNode;
   title: ReactNode;
+  /** A smaller headline, for a card that needs the room (default 36, or 34 on red). */
+  titleSize?: number;
   /** Short, visual body: chips, tiles, a recipient row. */
   children?: ReactNode;
   primary?: CardButton;
@@ -177,7 +179,16 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
       {p.hero}
 
       <div className="flex flex-col" style={{ padding: '20px 22px 0', gap: 12 }}>
-        <h1 className="m-0" style={{ fontSize: red ? 34 : 36, lineHeight: 1.05, fontWeight: 800, letterSpacing: -1 }}>
+        <h1
+          className="m-0"
+          style={{
+            fontSize: p.titleSize ?? (red ? 34 : 36),
+            lineHeight: 1.05,
+            fontWeight: 800,
+            letterSpacing: -1,
+            overflowWrap: 'anywhere', // a long site name wraps; it was cut off at the window's edge
+          }}
+        >
           {p.title}
         </h1>
         {p.children}
@@ -212,9 +223,10 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
             className="flex items-center justify-center gap-2 w-full"
             style={{
               ...btnBase,
-              height: 64,
+              minHeight: 64,
+              padding: '8px 16px',
               borderRadius: 20,
-              fontSize: 22,
+              fontSize: p.primary.label.length > 22 ? 17 : 22,
               fontWeight: 800,
               background: red ? CARD.redInk : 'linear-gradient(180deg, var(--bw-accent-hi), var(--bw-accent))',
               color: red ? CARD.redBg : CARD.bg,

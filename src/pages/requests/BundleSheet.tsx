@@ -31,6 +31,7 @@ import {
 import type { MintSheet } from '../../services/pinnedMint';
 import {
   approvalKindForSheet,
+  choiceLines,
   nothingTicked,
   sheetTitleText,
   siteName,
@@ -323,6 +324,9 @@ export const BundleSheet = (props: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+  // Rows that start unticked sit under the title, where the button's "without …" can be answered (never in Details too).
+  const upFront = kind === 'connect' && !framePair ? choiceLines(model.lines) : [];
+  const inDetails = (l: (typeof model.lines)[number]) => !l.isNew && !upFront.includes(l);
   const ordinaryLines = careful ? model.lines.filter((l) => !l.risky && !l.isNew) : [];
   // Live sheet: an Allow is bound to exactly the lines on screen (background checks the hash). A line not on
   // screen is never in it, so it can never be granted. Not now and Block decline everything, so they cover all.
@@ -382,13 +386,13 @@ export const BundleSheet = (props: {
         </p>
       )}
       {/* A new site's identity line stands on its own, first: what sharing means, in plain words (siteIdentity.ts). */}
-      {!careful && model.lines.filter((l) => l.identityShare && !l.isNew).map((l) => lineRow(l))}
-      {!careful && model.lines.some((l) => !l.isNew && !l.identityShare) && (
+      {!careful && model.lines.filter((l) => l.identityShare && inDetails(l)).map((l) => lineRow(l))}
+      {!careful && model.lines.some((l) => inDetails(l) && !l.identityShare) && (
         <p className="m-0" style={{ fontSize: 13, fontWeight: 700, color: CARD.muted }}>
           This lets {name}:
         </p>
       )}
-      {!careful && model.lines.filter((l) => !l.isNew && !l.identityShare).map((l) => lineRow(l))}
+      {!careful && model.lines.filter((l) => inDetails(l) && !l.identityShare).map((l) => lineRow(l))}
       {model.payment && (
         <p className="m-0" style={{ padding: '6px 0' }}>
           Pay <span style={{ color: CARD.gold, fontWeight: 600 }}>{payLabel}</span> now to {request.originator}
@@ -877,7 +881,8 @@ export const BundleSheet = (props: {
       </>
     );
   } else {
-    hero = <ConnectHero site={request.originator} />;
+    // With a choice to make, the art gives way to it: the in-page window is short.
+    hero = upFront.length ? null : <ConnectHero site={request.originator} />;
     siteSub = 'Wants to connect';
     title = <>{gold(sheetTitleText('connect', name, model))}</>;
     // An action label (see or label payments in your history) uses no key: never a "Sign posts" tile.
@@ -896,6 +901,18 @@ export const BundleSheet = (props: {
     if (types.has('basket')) tiles.push({ label: 'Keep items', icon: <BagIcon /> });
     body = (
       <>
+        {upFront.length > 0 && (
+          <div className="flex flex-col" data-testid="choice-lines" style={{ gap: 8 }}>
+            <p className="m-0" style={{ fontSize: 13, fontWeight: 700, color: CARD.muted }}>
+              Tick what you want to allow:
+            </p>
+            {upFront.map((l) => (
+              <div key={l.requestID} style={{ padding: '4px 14px', borderRadius: 14, background: CARD.chip }}>
+                {lineRow(l)}
+              </div>
+            ))}
+          </div>
+        )}
         <div className="grid" style={{ gridTemplateColumns: `repeat(${tiles.length}, minmax(0, 1fr))`, gap: 8 }}>
           {tiles.map((t) => (
             <div
@@ -937,6 +954,7 @@ export const BundleSheet = (props: {
         closeDisabled={denyDisabled}
         hero={hero}
         title={title}
+        titleSize={upFront.length ? 26 : undefined}
         primary={careful ? deny : allow}
         secondary={careful ? allow : deny}
         tertiary={careful || kind === 'signonce' ? block : undefined}
