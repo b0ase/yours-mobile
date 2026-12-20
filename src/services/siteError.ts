@@ -14,6 +14,7 @@
 import { Validation } from '@bsv/sdk';
 import { classifySendError, type SendErrorInfo } from '../utils/sendErrors';
 import {
+  ABORT_REFUSED_CODE,
   DENIED,
   INSUFFICIENT_FUNDS,
   INVALID_REQUEST,
@@ -76,6 +77,7 @@ const BY_CODE: Readonly<Record<string, Readonly<FailureFields>>> = {
   RATE_LIMITED: UNAVAILABLE,
   ERR_PAIRING_ENDED: UNAVAILABLE_CHECK,
   ERR_INTERNAL: UNAVAILABLE_CHECK,
+  [ABORT_REFUSED_CODE]: UNAVAILABLE_CHECK,
   WERR_NOSEND_UNSAFE: UNAVAILABLE_CHECK,
   [UNREACHABLE_CODE]: UNREACHABLE,
   // These four say the opposite: it may have gone out, or will.
@@ -222,6 +224,13 @@ export function siteFailure(type: string, error: unknown, phase: FailurePhase = 
     phase,
   );
 }
+
+export const ABORT_REFUSED_MESSAGE =
+  "This payment may already be signed or sent, so it can't be cancelled. Check History before you pay again.";
+
+/** The error a site gets when its abortAction changed nothing: BRC-100 has no `{ aborted: false }`. */
+export const abortRefusedError = () =>
+  Object.assign(new Error(ABORT_REFUSED_MESSAGE), { code: ABORT_REFUSED_CODE, status: 409 });
 
 /**
  * A failed createAction / signAction reply with its class. `started` is false until the wallet handed the request to

@@ -2,6 +2,8 @@
 import { describe, expect, test } from 'bun:test';
 import { CWIEventName } from '@1sat/wallet-browser';
 import {
+  ABORT_REFUSED_MESSAGE,
+  abortRefusedError,
   errorText,
   errorCode,
   NO_REASON,
@@ -187,5 +189,24 @@ describe('the background uses it', () => {
   });
   test('a declined Reconnect sheet is coded', async () => {
     expect(await src()).toMatch(/error: RECONNECT_DENIED_MESSAGE,\s*\.\.\.USER_DENIED_FIELDS/);
+  });
+  test('an abort that changed nothing is an error for a site; our own pages keep {aborted:false}', async () => {
+    expect(siteFailure('abortAction', abortRefusedError())).toEqual({
+      type: 'abortAction',
+      success: false,
+      error: ABORT_REFUSED_MESSAGE,
+      code: 'ERR_ABORT_REFUSED',
+      status: 409,
+      class: 'unavailable',
+      fault: 'wallet',
+      retry: 'check-first',
+    } as never);
+    const s = await src();
+    const from = s.indexOf('const nothingAborted');
+    const block = s.slice(from, s.indexOf('const processCWIInternalizeAction'));
+    // One place says aborted:false, and only to our own pages.
+    expect(block.match(/aborted: false/g)).toHaveLength(1);
+    expect(block).toMatch(/isOwnPage\(originator\)\s*\? \{[^}]*\{ aborted: false \}/);
+    expect(block.match(/sendResponse\(nothingAborted\(message\.originator\)\)/g)).toHaveLength(3);
   });
 });

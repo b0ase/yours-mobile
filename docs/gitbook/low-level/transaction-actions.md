@@ -101,10 +101,13 @@ const signed = await wallet.signAction({
 ## abortAction
 
 ```ts
-wallet.abortAction(input: { reference: string }): Promise<void>
+wallet.abortAction(input: { reference: string }): Promise<{ aborted: true }>
 ```
 
 Discard a pending action without broadcasting. Use to clean up after the user backs out.
+
+If the transaction is already signed, shared or on chain, nothing is aborted and the call rejects with code
+`ERR_ABORT_REFUSED`. Look the payment up before you pay again.
 
 ### Example
 

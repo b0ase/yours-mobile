@@ -298,6 +298,7 @@ import { createExcludingUnprovable } from './services/unprovableCoinRetry';
 import { siteActionError } from './services/siteActionError';
 import { ORIGIN_CODE, REPEAT_PAYMENT_CODE, SEND_QUEUED_CODE } from './services/failureClass';
 import {
+  abortRefusedError,
   errorCode,
   errorText,
   payFailure,
@@ -8940,6 +8941,16 @@ if (!(
     return true;
   };
 
+  /**
+   * Nothing was aborted: the transaction is already signed, shared or on chain. BRC-100's result is `{ aborted: true }`
+   * or an error, so a site gets an error. Our own pages keep `{ aborted: false }`: @1sat/actions completeSignedAction
+   * aborts after a failed check, and a throw there would replace the failure it is about to report.
+   */
+  const nothingAborted = (originator?: string): ResponseEventDetail =>
+    isOwnPage(originator)
+      ? { type: CWIEventName.ABORT_ACTION, success: true, data: { aborted: false } }
+      : siteFailure(CWIEventName.ABORT_ACTION, abortRefusedError());
+
   const processCWIAbortAction = async (
     message: { params: AbortActionArgs; originator?: string },
     sendResponse: CallbackResponse,
@@ -8956,23 +8967,25 @@ if (!(
         (await abortTargetKnownOnChain(ref, { txidForReference, knownOnChain: (t) => ctx.knownOnChain(t) }))
       ) {
         console.warn('[abortAction] transaction is already on chain; not aborting:', ref);
-        sendResponse({ type: CWIEventName.ABORT_ACTION, success: true, data: { aborted: false } });
+        sendResponse(nothingAborted(message.originator));
         return true;
       }
       const result = await w.abortAction(message.params, message.originator);
       if (result?.aborted) await withRepeatGuard((g) => g.aborted(String(message.params?.reference ?? '')));
+      else if (!isOwnPage(message.originator)) {
+        sendResponse(nothingAborted(message.originator));
+        return true;
+      }
       sendResponse({
         type: CWIEventName.ABORT_ACTION,
         success: true,
         data: result,
       });
     } catch (error) {
-      // An abort of an action that is already signed or shared has nothing to do. Answer it as done, so the site
-      // reports the step that actually failed instead of this refusal (services/dappChain.ts; @1sat/actions
-      // completeSignedAction aborts after a failed local check and surfaces only the abort's error).
+      // An abort of an action that is already signed or shared has nothing to do (services/dappChain.ts).
       if (isAlreadyProcessedAbort(error)) {
         console.warn('[abortAction] already signed or shared; nothing to abort:', message.params?.reference);
-        sendResponse({ type: CWIEventName.ABORT_ACTION, success: true, data: { aborted: false } });
+        sendResponse(nothingAborted(message.originator));
         return true;
       }
       sendResponse(cwiFailure(CWIEventName.ABORT_ACTION, error, message.originator));
