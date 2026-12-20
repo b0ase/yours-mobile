@@ -245,7 +245,17 @@ describe('phone pairing after the phone sleeps', () => {
     try {
       const id = await ask(site, ws);
       const res = (await readAll(phone, ws)).find((m) => m.t === 'res' && m.id === id);
-      expect(res).toEqual({ t: 'res', id, error: { code: 'ERR_PERMISSION_DENIED', message: 'Permission denied.' } });
+      expect(res).toEqual({
+        t: 'res',
+        id,
+        error: {
+          code: 'ERR_PERMISSION_DENIED',
+          message: 'Permission denied.',
+          class: 'permission-denied',
+          fault: 'user',
+          retry: 'unsafe',
+        },
+      });
     } finally {
       siteCall = async () => ({ success: true, data: { publicKey: '02ab' } });
     }

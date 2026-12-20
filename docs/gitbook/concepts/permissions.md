@@ -38,7 +38,9 @@ BRC-100 call rejects with one standard error, so a site can tell "the user said 
 The same code is used on every path: the extension (`window.CWI`), the phone and web in-app browser, bApps in a
 frame (XDM reply `{ status: 'error', code: 'ERR_PERMISSION_DENIED', description: 'Permission denied.' }`) and
 phone-paired sessions (`{ t: 'res', error: { code: 'ERR_PERMISSION_DENIED', message: 'Permission denied.' } }`).
-Anything else (insufficient funds, locked wallet, network) never carries this code.
+Anything else (insufficient funds, locked wallet, network) never carries this code. Every failed BRC-100 call also has
+a `class` (`permission-denied`, `insufficient-funds`, `locked`, `uncertain-delivery`…), `fault` and `retry`; the list of
+codes and classes is in [`docs/BRC-100.md`](../../BRC-100.md).
 
 Phone-paired sessions have one more code: `REPAIR_NEEDED`. It means the pairing itself has ended (24 hours idle, an
 agent grant expired, Disconnect on the phone, or a different wallet account), not that the user said no. A call on such
@@ -138,9 +140,9 @@ The same calls work on every path a site reaches the wallet by:
 | bApp in the wallet's frame (XDM)        | post `{ type: 'CWI', isInvocation: true, id, call: 'bwxBalanceSummary' \| 'bwxCollectiblesSummary', args: {} }` to `window.parent`; the reply is `{ type: 'CWI', isInvocation: false, id, status: 'success', result }` or `{ status: 'error', code, description }` |
 | Phone pairing (QR, also the web wallet) | send `{ t: 'req', id, action: 'bwxBalanceSummary' \| 'bwxCollectiblesSummary', params: {} }`; the reply is `{ t: 'res', id, result }` or `{ t: 'res', id, error: { code, message } }`                                                                              |
 
-On the frame and pairing paths, `ERR_PERMISSION_DENIED` keeps its code; `LOCKED`, `ACCOUNT_CHANGED` and `ORIGIN` arrive
-as the generic code (`1` in a frame, `REJECTED` on a pairing) with the wallet's message as `description` / `message`.
-Treat any refusal there as "not now" and let the person try again.
+The frame and pairing paths keep the same codes. A frame answers a coded refusal twice, once with the string code and
+once with a number for `@bsv/sdk`; see [`docs/BRC-100.md`](../../BRC-100.md#each-transport). Older versions of bWalletX sent
+`LOCKED`, `ACCOUNT_CHANGED` and `ORIGIN` there as `1` in a frame and `REJECTED` on a pairing.
 
 On a phone pairing the grant belongs to that pairing (it is never shared with the site's own grants on other paths).
 

@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { ChevronLeft, Maximize2, Monitor, RotateCw, Smartphone, X } from 'lucide-react';
 import { BAPPS } from '../bapps';
 import { pushBackCloser } from '../backStack';
+import { siteFailure, withFailureFields } from '../../services/siteError';
 import { handleSiteCall, lastUrlFor } from '../dappBrowser';
 import {
   BAPP_FRAME_ALLOWLIST,
@@ -26,6 +27,7 @@ import {
   isWalletRequestMessage,
   parseXdmRequest,
   toXdmResponse,
+  xdmMessages,
   walletAnnounceMessage,
 } from './frameBridge';
 import bIcon from '../../../assets/bwallet-ext/icon128.png?inline';
@@ -155,21 +157,22 @@ export const BappFrameHost = () => {
       }
       const req = parseXdmRequest(e.data);
       if (!req) return;
+      const answer = (id: string, reply: unknown) => {
+        for (const m of xdmMessages(id, reply)) win.postMessage(m, e.origin);
+      };
       if (req.call === FRAME_BITSIGN_CAPABILITIES_CALL) {
         win.postMessage(toXdmResponse(req.id, { success: true, data: FRAME_BITSIGN_CAPABILITIES }), e.origin);
         return;
       }
       // bChatX signs in as this wallet's account (chat/frameSession.ts): bChatX origins only, checked inside.
       if (req.call === FRAME_SESSION_CALL) {
-        void answerFrameSession(e.origin, req.args, frameSessionDeps.current).then((reply) =>
-          win.postMessage(toXdmResponse(req.id, reply), e.origin),
-        );
+        void answerFrameSession(e.origin, req.args, frameSessionDeps.current).then((reply) => answer(req.id, reply));
         return;
       }
       const pageUrl = lastUrlFor(e.origin) ?? session.url;
       handleSiteCall(e.origin, pageUrl, req.call, req.args)
-        .catch((error: unknown) => ({ success: false, error: error instanceof Error ? error.message : String(error) }))
-        .then((reply) => win.postMessage(toXdmResponse(req.id, reply), e.origin));
+        .catch((error: unknown) => siteFailure(req.call, error))
+        .then((reply) => answer(req.id, withFailureFields(req.call, reply)));
     };
     window.addEventListener('message', onMessage);
     // Push: tell bAgents when agent data changes, so it can re-read.

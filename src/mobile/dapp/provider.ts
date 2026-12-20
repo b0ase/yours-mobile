@@ -11,6 +11,8 @@ import { isBalanceSummaryAction } from '../../services/balanceSummary';
 import { isCollectiblesSummaryAction } from '../../services/collectiblesRead';
 import { CustomListenerName, type RequestEventDetail, type RequestParams } from '../../inject';
 import { CWI } from '../../cwi';
+import { UNREACHABLE_CODE, answerLost, notDelivered } from '../../services/failureClass';
+import { replyError } from '../../services/userDenied';
 import { announceWallet } from '../../brand/discovery';
 import { CONFIRM_USER_CALL, LAST_VERIFICATION_CALL } from '../siteGate';
 import { APP_NAME, SUBSCRIPTIONS_ENABLED, isBWalletX } from '../storeBuild';
@@ -43,7 +45,8 @@ const send = (payload: string): Promise<string> => {
   const ios = w.webkit?.messageHandlers?.yours;
   if (ios) return ios.postMessage(payload);
   const android = w.yoursNative;
-  if (!android) return Promise.reject(new Error('Wallet bridge unavailable'));
+  if (!android)
+    return Promise.reject(Object.assign(new Error('Wallet bridge unavailable'), { code: UNREACHABLE_CODE }));
   return new Promise((resolve) => {
     const id = String(++seq);
     pending.set(id, resolve);
@@ -78,9 +81,12 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   const reply = (detail: unknown) => self.dispatchEvent(new CustomEvent(messageId, { detail }));
   send(JSON.stringify({ type, params }))
     .then((response) => reply(JSON.parse(response)))
-    .catch((error: unknown) =>
-      reply({ success: false, error: error instanceof Error ? error.message : String(error) }),
-    );
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      // No bridge: never sent. Anything else went over and the answer was lost, so a payment is uncertain.
+      const unsent = (error as { code?: unknown } | null)?.code === UNREACHABLE_CODE;
+      reply(unsent ? notDelivered(message) : answerLost(type, message));
+    });
 });
 
 // Subscribe with bWalletX (docs/SUBSCRIBE-API.md): the page posts { type: 'BWX_SUBSCRIBE', … } to itself (at the top
@@ -113,7 +119,7 @@ if (SUBSCRIPTIONS_ENABLED) {
       (e) => {
         const d = (e as CustomEvent<{ success?: boolean; data?: unknown; error?: string }>).detail;
         if (d?.success) resolve(d.data ?? null);
-        else reject(new Error(d?.error || 'Request failed'));
+        else reject(replyError({ ...d, error: d?.error || 'Request failed' }));
       },
       { once: true },
     );
@@ -136,7 +142,7 @@ if (SUBSCRIPTIONS_ENABLED) {
           e as CustomEvent<{ success?: boolean; data?: unknown; error?: string; code?: string; status?: number }>
         ).detail;
         if (d?.success) resolve(d.data ?? null);
-        else reject(Object.assign(new Error(d?.error || 'Not confirmed'), { code: d?.code, status: d?.status }));
+        else reject(replyError({ ...d, error: d?.error || 'Not confirmed' }));
       },
       { once: true },
     );

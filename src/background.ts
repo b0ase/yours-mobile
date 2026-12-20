@@ -280,7 +280,7 @@ import {
 } from './mobile/wallet/connectionLog';
 import { CWIEventName } from './cwi';
 import { describeWalletError } from './brand/walletError';
-import { userDeniedError, withDenialCode } from './services/userDenied';
+import { RECONNECT_DENIED_MESSAGE, USER_DENIED_CODE, USER_DENIED_FIELDS, userDeniedError, withDenialCode } from './services/userDenied';
 import {
   internalRefusal,
   pairingEndedError,
@@ -296,6 +296,15 @@ import { HANDOFF_ALARM, handleExternalHandoff, sweepExpiredHandoff } from './mob
 import { isInvalidTxReview, resyncMessage, resyncSpent, type HealReport } from './services/invalidSendHeal';
 import { createExcludingUnprovable } from './services/unprovableCoinRetry';
 import { siteActionError } from './services/siteActionError';
+import { ORIGIN_CODE, REPEAT_PAYMENT_CODE, SEND_QUEUED_CODE } from './services/failureClass';
+import {
+  errorCode,
+  errorText,
+  payFailure,
+  siteFailure,
+  withFailureFields,
+  type FailurePhase,
+} from './services/siteError';
 import { retryEligible } from './services/spentRetry';
 import {
   chainKnowsTx,
@@ -1668,6 +1677,16 @@ const walletForSiteRequest = (originator?: string): Promise<WalletInterface> =>
 let walletSetupActive = false;
 let walletSetupWindowId: number | undefined;
 const NO_WALLET_MESSAGE = 'No wallet exists - create wallet first';
+
+const isOwnPage = (originator?: string) => originator === ADMIN_ORIGINATOR;
+/**
+ * The answer to a BRC-100 call whose handler threw (services/siteError.ts, docs/BRC-100.md). A site gets the sentence
+ * plus the error's machine code and its BRC-326 class; our own pages get exactly what they always did.
+ */
+const cwiFailure = (type: string, error: unknown, originator?: string, phase?: FailurePhase): ResponseEventDetail =>
+  isOwnPage(originator)
+    ? { type, success: false, error: error instanceof Error ? error.message : JSON.stringify(error) }
+    : siteFailure(type, error, phase);
 
 /** Opens the wallet's start screen (Create / Restore) in its own window, saying which site asked. */
 const showWalletSetupUi = (originator?: string) => {
@@ -3712,7 +3731,12 @@ if (isInServiceWorker) {
   chrome.runtime.onMessage.addListener(function onRuntimeMessage(message: any, sender, answer: CallbackResponse) {
     // Every refusal by the user carries code ERR_PERMISSION_DENIED (services/userDenied.ts), so a site can tell
     // "declined" from "failed" on every path (extension, phone dApp browser, bApp frames, pairing).
-    const sendResponse: CallbackResponse = (response) => answer(withPromptNotShownCode(withRefusalCode(withDenialCode(response))));
+    // A site's failure also says what kind it is (class, fault, retry: services/siteError.ts, docs/BRC-100.md).
+    const toSite = !isExtensionSender(sender, chrome.runtime.id);
+    const sendResponse: CallbackResponse = (response) => {
+      const coded = withPromptNotShownCode(withRefusalCode(withDenialCode(response)));
+      answer(toSite ? withFailureFields(message?.action, coded) : coded);
+    };
     console.log(
       '[background] Received message:',
       message.action,
@@ -3829,7 +3853,7 @@ if (!(
     // and become the wallet itself. Refuse the admin originator from anything but our own pages.
     const reserved = reservedOriginatorRefusal(isFromExtension, message?.originator, ADMIN_ORIGINATOR);
     if (reserved) {
-      sendResponse({ type: message?.action, success: false, error: reserved });
+      sendResponse({ type: message?.action, success: false, error: reserved, code: ORIGIN_CODE });
       return true;
     }
 
@@ -3846,11 +3870,11 @@ if (!(
       // refused so they never share an https site's grants or allowances (security review M3).
       const expected = originatorForOrigin(sender.origin);
       if (!expected.originator) {
-        sendResponse({ type: message.action, success: false, error: expected.error });
+        sendResponse({ type: message.action, success: false, error: expected.error, code: ORIGIN_CODE });
         return true;
       }
       if (message.originator !== expected.originator) {
-        sendResponse({ type: message.action, success: false, error: 'Origin mismatch' });
+        sendResponse({ type: message.action, success: false, error: 'Origin mismatch', code: ORIGIN_CODE });
         return true;
       }
     }
@@ -3889,7 +3913,7 @@ if (!(
     if (!isFromExtension) {
       const frame = framePolicy(sender);
       if (!frame.ok) {
-        sendResponse({ type: message?.action, success: false, error: frame.error });
+        sendResponse({ type: message?.action, success: false, error: frame.error, code: ORIGIN_CODE });
         return true;
       }
       if (frame.framed) {
@@ -5178,8 +5202,19 @@ if (!(
                 if (ask) {
                   try {
                     await reconnectAsks.ask(message.originator, () => askReconnect(message.originator));
-                  } catch {
-                    sendResponse({ type: CWIEventName.GET_PUBLIC_KEY, success: false, error: 'User denied reconnect' });
+                  } catch (e) {
+                    // The person's No carries the standard code; a sheet that could not be shown or expired keeps its own.
+                    const coded = errorCode(e);
+                    sendResponse(
+                      coded && coded !== USER_DENIED_CODE
+                        ? cwiFailure(CWIEventName.GET_PUBLIC_KEY, e, message.originator, 'before')
+                        : {
+                            type: CWIEventName.GET_PUBLIC_KEY,
+                            success: false,
+                            error: RECONNECT_DENIED_MESSAGE,
+                            ...USER_DENIED_FIELDS,
+                          },
+                    );
                     return;
                   }
                 }
@@ -5288,11 +5323,13 @@ if (!(
         }
       })
       .catch((error: Error) => {
-        sendResponse({
-          type: message.action,
-          success: false,
-          error: error.message || 'Wallet unavailable',
-        });
+        // The wallet never opened for this call (locked, still starting, not set up), so nothing was begun.
+        const unavailable = error.message || 'Wallet unavailable';
+        sendResponse(
+          isFromExtension
+            ? { type: message.action, success: false, error: unavailable }
+            : siteFailure(message.action, error.message ? error : new Error(unavailable), 'before'),
+        );
         if (!isFromExtension) void closeDappPopupIfIdle();
       });
 
@@ -7987,18 +8024,14 @@ if (!(
       // The permissions manager handles the grouped-permission flow: it
       // fetches the originator's manifest.json and prompts once for any
       // declared permissions before resolving.
-      const result = await w.waitForAuthentication({}, message.originator);
+      const result = await w.waitForAuthentication(message.params ?? {}, message.originator);
       sendResponse({
         type: CWIEventName.WAIT_FOR_AUTHENTICATION,
         success: true,
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.WAIT_FOR_AUTHENTICATION,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.WAIT_FOR_AUTHENTICATION, error, message.originator));
     }
   };
 
@@ -8030,11 +8063,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.LIST_OUTPUTS,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.LIST_OUTPUTS, error, message.originator));
     }
     return true;
   };
@@ -8069,11 +8098,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.GET_NETWORK,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.GET_NETWORK, error, message.originator));
     }
     return true;
   };
@@ -8089,31 +8114,26 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.GET_HEIGHT,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.GET_HEIGHT, error, message.originator));
     }
     return true;
   };
 
-  const processCWIGetHeaderForHeight = async (message: { params: GetHeaderArgs }, sendResponse: CallbackResponse) => {
+  const processCWIGetHeaderForHeight = async (
+    message: { params: GetHeaderArgs; originator?: string },
+    sendResponse: CallbackResponse,
+  ) => {
     try {
       const w = await ensureWallet();
 
-      const result = await w.getHeaderForHeight(message.params);
+      const result = await w.getHeaderForHeight(message.params, message.originator);
       sendResponse({
         type: CWIEventName.GET_HEADER_FOR_HEIGHT,
         success: true,
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.GET_HEADER_FOR_HEIGHT,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.GET_HEADER_FOR_HEIGHT, error, message.originator));
     }
     return true;
   };
@@ -8140,11 +8160,7 @@ if (!(
       });
     } catch (error) {
       console.error('[background] processCWIGetPublicKey: error:', error);
-      sendResponse({
-        type: CWIEventName.GET_PUBLIC_KEY,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.GET_PUBLIC_KEY, error, message.originator));
     }
     return true;
   };
@@ -8163,11 +8179,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.LIST_ACTIONS,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.LIST_ACTIONS, error, message.originator));
     }
     return true;
   };
@@ -8189,11 +8201,7 @@ if (!(
       });
     } catch (error) {
       console.error('[background] processCWIVerifySignature: error:', error);
-      sendResponse({
-        type: CWIEventName.VERIFY_SIGNATURE,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.VERIFY_SIGNATURE, error, message.originator));
     }
     return true;
   };
@@ -8257,11 +8265,7 @@ if (!(
       });
     } catch (error) {
       console.error('[background] processCWICreateHmac: error:', error);
-      sendResponse({
-        type: CWIEventName.CREATE_HMAC,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.CREATE_HMAC, error, message.originator));
     }
     return true;
   };
@@ -8283,11 +8287,7 @@ if (!(
       });
     } catch (error) {
       console.error('[background] processCWIVerifyHmac: error:', error);
-      sendResponse({
-        type: CWIEventName.VERIFY_HMAC,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.VERIFY_HMAC, error, message.originator));
     }
     return true;
   };
@@ -8370,11 +8370,7 @@ if (!(
     } catch (error) {
       console.error('[background] processCWICreateSignature: error:', error);
       if (sealRecord) sealPasses?.drop(sealSite);
-      sendResponse({
-        type: CWIEventName.CREATE_SIGNATURE,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.CREATE_SIGNATURE, error, message.originator));
     }
     return true;
   };
@@ -8394,11 +8390,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.ENCRYPT,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.ENCRYPT, error, message.originator));
     }
     return true;
   };
@@ -8418,11 +8410,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.DECRYPT,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.DECRYPT, error, message.originator));
     }
     return true;
   };
@@ -8457,6 +8445,8 @@ if (!(
     let spentHeal: HealReport | null | undefined;
     /** The retry stack's plain sentence (an earlier payment went out, a pending double spend), shown instead. */
     let spentNotice: string | undefined;
+    /** Only words the answer (services/siteError.ts): a failure before this turns true can't have paid anything. */
+    let started = false;
     let releasePayeeMark: (() => void) | undefined;
     let releaseMicropay: (() => void) | undefined;
     let ownMintIntent: MintIntent | undefined;
@@ -8589,7 +8579,7 @@ if (!(
       const earlier = await withRepeatGuard((g) => g.check(fingerprint));
       if (earlier) {
         console.warn('[createAction] identical request still going out; refusing a second payment', earlier);
-        sendResponse({ type: CWIEventName.CREATE_ACTION, success: false, error: repeatRefusal(earlier) });
+        sendResponse({ type: CWIEventName.CREATE_ACTION, success: false, error: repeatRefusal(earlier), code: REPEAT_PAYMENT_CODE });
         return true;
       }
       if (continuing) {
@@ -8646,6 +8636,7 @@ if (!(
         // The money path in one place (services/ownSend.ts): for the wallet's own send the coins storage picks are
         // checked on chain before signing (coinPreflight.ts), and a refusal is healed, judged and retried at most once
         // (spentRetry.ts). A manual re-tap is guarded on the Send page (utils/uncertainSends.ts).
+        started = true;
         const ctxForHeal = accountContext;
         const ownSend = retryEligible({ isAdmin, continuing, delayed, sendAll: usesSendAllSentinel, args });
         const outcome = await sendWithChecks({
@@ -8711,7 +8702,7 @@ if (!(
             });
           await withRepeatGuard((g) => g.record(recordedFingerprint, { origin: message.originator, txid: queued?.txid }));
           // With its txid, answer like a send (BRC-100 callers read txid) and say it's pending; else the old message.
-          if (!queued) throw new Error(QUEUED_MESSAGE);
+          if (!queued) throw Object.assign(new Error(QUEUED_MESSAGE), { code: SEND_QUEUED_CODE });
           sendResponse({ type: CWIEventName.CREATE_ACTION, success: true, data: queued });
           return true;
         }
@@ -8780,7 +8771,7 @@ if (!(
     } catch (error) {
       const errorName = error instanceof Error ? error.name : 'Unknown';
       // describeWalletError: WERR_REVIEW_ACTIONS' per-tx status (doubleSpend, invalidTx…) only survives as text here.
-      const errorMessage = error instanceof Error ? describeWalletError(error) : JSON.stringify(error);
+      const errorMessage = error instanceof Error ? describeWalletError(error) : isOwnPage(message.originator) ? JSON.stringify(error) : errorText(error);
       const errorStack = error instanceof Error ? error.stack : undefined;
       if (timing) console.warn(timing.line('own createAction (failed)'));
       console.error('[createAction] Error:', errorName, errorMessage);
@@ -8796,7 +8787,7 @@ if (!(
             ? await healRejectedInputs(accountContext, error)
             : null;
       if (heal) console.warn('[createAction] invalidTx heal:', heal);
-      sendResponse({
+      const failed = {
         type: CWIEventName.CREATE_ACTION,
         success: false,
         // Heal outcome first: the page cuts long errors, and a long broadcaster reason hid "tap Send again" (19 Oct).
@@ -8813,7 +8804,8 @@ if (!(
         // For the wallet page's Details panel only (never to sites): which error and where it was thrown (a bare
         // WERR_INTERNAL says neither).
         detail: message.originator !== ADMIN_ORIGINATOR ? undefined : `${String((error as { code?: unknown })?.code ?? errorName)}\n${errorStack?.split('\n').slice(0, 6).join('\n') ?? ''}`,
-      });
+      };
+      sendResponse(isOwnPage(message.originator) ? failed : payFailure('createAction', failed, message.params, started));
     } finally {
       // Succeeded, failed or refused: the device sync carries on from its checkpoint.
       endOwnPayment?.();
@@ -8852,6 +8844,8 @@ if (!(
     message: { params: SignActionArgs; originator?: string },
     sendResponse: CallbackResponse,
   ) => {
+    /** As createAction: only words the answer. */
+    let started = false;
     try {
       const w = await ensureWallet();
       await ensureUsbSeen('sign a transaction', message.originator);
@@ -8878,6 +8872,7 @@ if (!(
       const signCtx = accountContext;
       const processStarts = processActionStarts(signCtx?.storage);
       const startsBefore = processStarts();
+      started = true;
       let result = await w.signAction(
         delayed ? withDelayedBroadcast(message.params) : site ? withBroadcastNow(message.params) : message.params,
         message.originator,
@@ -8926,12 +8921,21 @@ if (!(
           console.error('[signAction] txid:', txid, 'code:', code);
         }
       }
-      sendResponse({
+      const own = isOwnPage(message.originator);
+      const failed: ResponseEventDetail = {
         type: CWIEventName.SIGN_ACTION,
         success: false,
         // Queued to retry is not a failure (services/repeatGuard.ts): the wallet will send it on its own.
-        error: queuedSend(error) ? QUEUED_MESSAGE : error instanceof Error ? describeWalletError(error) : JSON.stringify(error),
-      });
+        error: queuedSend(error)
+          ? QUEUED_MESSAGE
+          : error instanceof Error
+            ? describeWalletError(error)
+            : own
+              ? JSON.stringify(error)
+              : errorText(error),
+      };
+      const code = queuedSend(error) ? SEND_QUEUED_CODE : errorCode(error);
+      sendResponse(own ? failed : payFailure('signAction', code ? { ...failed, code } : failed, message.params, started));
     }
     return true;
   };
@@ -8971,11 +8975,7 @@ if (!(
         sendResponse({ type: CWIEventName.ABORT_ACTION, success: true, data: { aborted: false } });
         return true;
       }
-      sendResponse({
-        type: CWIEventName.ABORT_ACTION,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.ABORT_ACTION, error, message.originator));
     }
     return true;
   };
@@ -8994,11 +8994,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.INTERNALIZE_ACTION,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.INTERNALIZE_ACTION, error, message.originator));
     }
     return true;
   };
@@ -9017,11 +9013,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.RELINQUISH_OUTPUT,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.RELINQUISH_OUTPUT, error, message.originator));
     }
     return true;
   };
@@ -9040,11 +9032,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.REVEAL_COUNTERPARTY_KEY_LINKAGE,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.REVEAL_COUNTERPARTY_KEY_LINKAGE, error, message.originator));
     }
     return true;
   };
@@ -9063,11 +9051,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.REVEAL_SPECIFIC_KEY_LINKAGE,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.REVEAL_SPECIFIC_KEY_LINKAGE, error, message.originator));
     }
     return true;
   };
@@ -9086,11 +9070,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.ACQUIRE_CERTIFICATE,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.ACQUIRE_CERTIFICATE, error, message.originator));
     }
     return true;
   };
@@ -9108,11 +9088,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.LIST_CERTIFICATES,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.LIST_CERTIFICATES, error, message.originator));
     }
     return true;
   };
@@ -9131,11 +9107,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.PROVE_CERTIFICATE,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.PROVE_CERTIFICATE, error, message.originator));
     }
     return true;
   };
@@ -9154,11 +9126,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.RELINQUISH_CERTIFICATE,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.RELINQUISH_CERTIFICATE, error, message.originator));
     }
     return true;
   };
@@ -9176,11 +9144,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.DISCOVER_BY_IDENTITY_KEY,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.DISCOVER_BY_IDENTITY_KEY, error, message.originator));
     }
     return true;
   };
@@ -9198,11 +9162,7 @@ if (!(
         data: result,
       });
     } catch (error) {
-      sendResponse({
-        type: CWIEventName.DISCOVER_BY_ATTRIBUTES,
-        success: false,
-        error: error instanceof Error ? error.message : JSON.stringify(error),
-      });
+      sendResponse(cwiFailure(CWIEventName.DISCOVER_BY_ATTRIBUTES, error, message.originator));
     }
     return true;
   };

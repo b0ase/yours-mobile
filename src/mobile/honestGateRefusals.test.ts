@@ -86,7 +86,9 @@ describe('transports keep the refusal codes', () => {
 
   test('paired relay passes refusal codes through (pair/sessions.ts)', () => {
     const src = readFileSync(join(import.meta.dir, 'pair', 'sessions.ts'), 'utf8');
-    expect(src).toContain('isRefusalCode(r?.code)');
+    // Every coded failure keeps its code now (pair/siteErrors.test.ts sends each of these through a real pairing).
+    expect(src).toContain('withFailureFields(action, {');
+    expect(src).toContain('code: f.code ||');
     expect(REFUSAL_CODES).toContain(PROMPT_STALE_CODE);
   });
 });

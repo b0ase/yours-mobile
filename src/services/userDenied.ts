@@ -7,9 +7,12 @@
  * on it today) and carry the code, plus `status: 403` and `isError: true`, on every path that answers a site:
  * the extension background, the phone/web dApp bridge, bApp frames and paired sessions (docs/gitbook/concepts/permissions.md).
  */
+import { DENIED, failureFieldsOf } from './failureClass';
 
 export const USER_DENIED_CODE = 'ERR_PERMISSION_DENIED';
 export const USER_DENIED_MESSAGE = 'Permission denied.';
+/** The Reconnect sheet's own sentence for a No: sites already read it, so it stays; the code beside it is the standard one. */
+export const RECONNECT_DENIED_MESSAGE = 'User denied reconnect';
 export const USER_DENIED_STATUS = 403;
 
 /** The fields every refusal carries, as sent to the site. */
@@ -47,10 +50,21 @@ export function withDenialCode<R>(response: R): R {
   return { ...r, error: USER_DENIED_MESSAGE, ...USER_DENIED_FIELDS } as R;
 }
 
+/** The sentence a refusal is answered with, whatever words it came in. */
+export const deniedMessage = (text: unknown): string =>
+  text === RECONNECT_DENIED_MESSAGE ? RECONNECT_DENIED_MESSAGE : USER_DENIED_MESSAGE;
+
 /** The Error a page-side transport rejects with for a `{ success: false, error, code? }` reply. */
 export function replyError(detail: { error?: unknown; code?: unknown; status?: unknown }): Error {
-  if (detail.code === USER_DENIED_CODE || isUserDenied(detail.error)) return userDeniedError();
-  const err = new Error(typeof detail.error === 'string' && detail.error ? detail.error : 'Unknown error');
-  if (detail.code !== undefined) Object.assign(err, { code: detail.code });
-  return err;
+  const text = typeof detail.error === 'string' && detail.error ? detail.error : undefined;
+  if (detail.code === USER_DENIED_CODE || isUserDenied(text)) {
+    const err = userDeniedError(deniedMessage(text));
+    return Object.assign(err, { description: err.message }, DENIED);
+  }
+  const err = new Error(text ?? 'Unknown error');
+  // `description` is BRC-100's name for the sentence; the class, fault and retry are BRC-326's (docs/BRC-100.md).
+  return Object.assign(err, { description: err.message }, failureFieldsOf(detail), {
+    ...(detail.code !== undefined ? { code: detail.code } : {}),
+    ...(typeof detail.status === 'number' ? { status: detail.status } : {}),
+  });
 }

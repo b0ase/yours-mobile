@@ -944,6 +944,10 @@ try {
 (extension, in-app browser, bApp frames, paired sessions). Check `err.code === 'ERR_PERMISSION_DENIED'` to tell a
 refusal from a failure. See `docs/gitbook/concepts/permissions.md`.
 
+**Anything else that failed.** The error has the wallet's `code` and a `class` (`insufficient-funds`, `locked`,
+`uncertain-delivery`…) with `fault` and `retry`. After `uncertain-delivery` on a payment, never pay again without
+checking first. The codes and the paths that carry them are in `docs/BRC-100.md`.
+
 ---
 
 ## Packages
