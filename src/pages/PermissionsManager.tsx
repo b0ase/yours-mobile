@@ -9,7 +9,7 @@ import { useSnackbar } from '../hooks/useSnackbar';
 import { ALLOWANCES_ENABLED } from '../services/allowanceFlag';
 import type { Envelope } from '../services/envelopes';
 import { ENVELOPES_ENABLED } from '../mobile/storeBuild';
-import { BLOCK_SITE_BASKET, COLLECTIBLES_READ_BASKET } from '../services/reservedBaskets';
+import { BLOCK_SITE_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET } from '../services/reservedBaskets';
 import { forgetAllVouchers, isBvoucherx } from '../mobile/vouchers/api';
 import { BALANCE_READ_BASKET } from '../services/balanceSummary';
 
@@ -124,6 +124,7 @@ const friendlyBasketName = (name?: string): string => {
     'bwalletx.trust-site': 'Sign-in and signing without asking',
     [BALANCE_READ_BASKET]: 'Your balance (read-only)',
     [COLLECTIBLES_READ_BASKET]: 'Your collectibles (read-only)',
+    [COLLECTIBLE_PROOF_BASKET]: 'Proving a collectible is yours',
     [BLOCK_SITE_BASKET]: 'Every request from this site is refused. Revoke All Access to unblock it.',
   };
   return map[name] ?? name;
@@ -147,7 +148,8 @@ export const formatPermissionDetail = (perm: PermissionToken, spent?: number): s
         perm.basketName === 'bwalletx.trust-site' ||
         perm.basketName === BLOCK_SITE_BASKET ||
         perm.basketName === BALANCE_READ_BASKET ||
-        perm.basketName === COLLECTIBLES_READ_BASKET
+        perm.basketName === COLLECTIBLES_READ_BASKET ||
+        perm.basketName === COLLECTIBLE_PROOF_BASKET
       )
         return friendlyBasketName(perm.basketName);
       return `Can access: ${friendlyBasketName(perm.basketName)}`;

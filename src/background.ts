@@ -109,6 +109,17 @@ import {
   runCollectiblesSummary,
 } from './services/collectiblesSummary';
 import {
+  COLLECTIBLE_PROOF_BASKET,
+  COLLECTIBLE_PROOF_PROTOCOL_NAME,
+  COLLECTIBLE_PROOF_REASON,
+  COLLECTIBLE_PROOF_REQUEST_PREFIX,
+  CollectibleProofMemory,
+  PROVE_COLLECTIBLE_ACTION,
+  isCollectibleProofRequestId,
+  runCollectibleProof,
+} from './services/collectibleProof';
+import {
+  ORDINALS_BASKET,
   OrdinalsBasketMemory,
   isOrdinalsBasketRead,
   readOrdinalsBasket,
@@ -152,6 +163,7 @@ import {
   type Kv as MintKv,
 } from './services/mintPrivateSite';
 import { createContext, listOrdinals, type OneSatContext } from '@1sat/actions';
+import { everyOutput } from './services/everyOutput';
 import { ALLOWANCES_ENABLED } from './services/allowanceFlag';
 import { APP_NAME, ENVELOPES_ENABLED, PRIVATE_OFFERS_ENABLED } from './mobile/storeBuild';
 import {
@@ -1945,7 +1957,8 @@ const askReconnect = (originator: string): Promise<void> =>
 let siteReadCounter = 0;
 /**
  * A read-only "See your …" line on the site's connect sheet (services/siteRead.ts): the balance
- * (services/balanceSummary.ts) or the collectibles (services/collectiblesSummary.ts). Rides the reconnect request
+ * (services/balanceSummary.ts) or the collectibles (services/collectiblesSummary.ts), or the collectible proof line
+ * (services/collectibleProof.ts). Rides the reconnect request
  * plumbing (RECONNECT_ID_PREFIX: answered here, never sent to the permission manager). Resolves with the expiry the
  * sheet's Remember choice gives the grant on Allow, false on Not now, close or timeout. A blocked site is refused before
  * any sheet, like every other sheet path.
@@ -1955,7 +1968,7 @@ const askSiteReadLine = async (
   prefix: string,
   protocolName: string,
   reason: string,
-  flag: { balanceRead?: true; collectiblesRead?: true },
+  flag: { balanceRead?: true; collectiblesRead?: true; collectibleProof?: true },
 ): Promise<BalanceAnswer> => {
   if (await siteBlocked(originator)) return false;
   return new Promise<BalanceAnswer>((resolve) => {
@@ -2000,6 +2013,15 @@ const askCollectiblesRead = (originator: string) =>
     COLLECTIBLES_READ_PROTOCOL_NAME,
     'See your collectibles',
     { collectiblesRead: true },
+  );
+/** "Prove a collectible is yours" (services/collectibleProof.ts). */
+const askCollectibleProof = (originator: string) =>
+  askSiteReadLine(
+    originator,
+    COLLECTIBLE_PROOF_REQUEST_PREFIX,
+    COLLECTIBLE_PROOF_PROTOCOL_NAME,
+    COLLECTIBLE_PROOF_REASON,
+    { collectibleProof: true },
   );
 
 /**
@@ -5149,6 +5171,15 @@ if (!(
       runDappRequest(processCWICollectiblesSummary(message, sendResponse));
       return true;
     }
+    // The collectible proof likewise (services/collectibleProof.ts): its own path, LOCKED at once when locked.
+    if (!isFromExtension && message?.action === PROVE_COLLECTIBLE_ACTION) {
+      if (typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR) {
+        const origin = message.originator;
+        void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
+      }
+      runDappRequest(processCWIProveCollectible(message, sendResponse));
+      return true;
+    }
 
     let gateAsk: Promise<boolean> | undefined;
     // A site's call never waits silently on the wallet: settling is capped at 5 s, a locked wallet shows its unlock
@@ -5189,6 +5220,10 @@ if (!(
               return true;
             }
             runDappRequest(processCWICollectiblesSummary(message, sendResponse));
+            return true;
+          case PROVE_COLLECTIBLE_ACTION:
+            // A site only (answered above); the wallet's own pages sign with their own keys.
+            sendResponse({ type: PROVE_COLLECTIBLE_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
             return true;
           case CWIEventName.GET_HEIGHT:
             runDappRequest(processCWIGetHeight(message, sendResponse));
@@ -6528,6 +6563,7 @@ if (!(
   const collectiblesMemory = new CollectiblesSummaryMemory();
   // A site's listOutputs({ basket: '1sat' }) (services/ordinalsBasketRead.ts): the same grant and sheet as the summary.
   const ordinalsBasketMemory = new OrdinalsBasketMemory(collectiblesMemory);
+  const collectibleProofMemory = new CollectibleProofMemory();
   const balanceAccountId = () =>
     chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
   const siteReadGrantDeps = (
@@ -6647,6 +6683,33 @@ if (!(
     ),
     read: async () => readOrdinalsBasket(await collectiblesSources()),
   });
+  /** What window.CWI.proveCollectible needs (services/collectibleProof.ts): its own grant, and the wallet's own keys. */
+  const collectibleProofDeps = () => ({
+    ...siteReadGrantDeps(COLLECTIBLE_PROOF_BASKET, COLLECTIBLE_PROOF_REASON, (o) => askCollectibleProof(o)),
+    sources: async () => {
+      const { hold, txStates, meta } = await collectiblesSources();
+      const { admin } = await adminReadContext();
+      const list = (a: Record<string, unknown>) => admin.listOutputs(a as unknown as Parameters<typeof admin.listOutputs>[0]);
+      const basket = ORDINALS_BASKET;
+      return {
+        hold,
+        txStates,
+        rows: () =>
+          everyOutput<{ outpoint: string; tags?: string[]; customInstructions?: string }>(
+            admin,
+            list,
+            { basket, includeTags: true, includeCustomInstructions: true },
+            ADMIN_ORIGINATOR,
+          ),
+        // The script of that one coin only: an inscription's script holds its whole picture or song.
+        coinAt: async (offset: number) =>
+          (await list({ basket, include: 'locking scripts', limit: 1, offset })).outputs[0],
+        meta: async (outpoint: string) => (await meta([outpoint])).get(outpoint),
+        getPublicKey: (k: unknown) => admin.getPublicKey(k as Parameters<typeof admin.getPublicKey>[0]),
+        createSignature: (k: unknown) => admin.createSignature(k as Parameters<typeof admin.createSignature>[0]),
+      };
+    },
+  });
   /** Disconnect: the site's read-only grants are deleted (when the account is open) and their cached answers dropped. */
   const revokeBalanceGrant = async (originator: string): Promise<void> => {
     balanceMemory.forget(normalizeOriginator(originator));
@@ -6654,7 +6717,7 @@ if (!(
     ordinalsBasketMemory.forget(normalizeOriginator(originator));
     const store = accountContext?.permissionStore;
     if (!store) return;
-    for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET])
+    for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET])
       await store
         .deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket } as never)
         .catch(() => undefined);
@@ -7311,7 +7374,11 @@ if (!(
           if (!pending) return;
           // A balance line carries the sheet's Remember choice: its grant expires as the other lines' grants do.
           // (askBalanceRead's resolve takes that expiry; every other line's resolve ignores arguments.)
-          if (isBalanceReadRequestId(r.requestID) || isCollectiblesReadRequestId(r.requestID))
+          if (
+            isBalanceReadRequestId(r.requestID) ||
+            isCollectiblesReadRequestId(r.requestID) ||
+            isCollectibleProofRequestId(r.requestID)
+          )
             return (pending.resolve as (e?: number) => void)(expiry);
           if (isReconnectRequestId(r.requestID) || isSealRequestId(r.requestID)) return pending.resolve();
           try {
@@ -8073,6 +8140,18 @@ if (!(
     const origin = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
     const r = await runCollectiblesSummary(origin, collectiblesSummaryDeps(), APP_NAME, collectiblesMemory);
     sendResponse({ type: COLLECTIBLES_SUMMARY_ACTION, ...r });
+    if (origin) reconnectSeen(origin);
+    return true;
+  };
+
+  /** window.CWI.proveCollectible(): one signed note that a collectible is held, for this site only (services/collectibleProof.ts). */
+  const processCWIProveCollectible = async (
+    message: { originator?: string; params?: unknown },
+    sendResponse: CallbackResponse,
+  ) => {
+    const origin = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
+    const r = await runCollectibleProof(origin, message.params, collectibleProofDeps(), APP_NAME, collectibleProofMemory);
+    sendResponse({ type: PROVE_COLLECTIBLE_ACTION, ...r });
     if (origin) reconnectSeen(origin);
     return true;
   };

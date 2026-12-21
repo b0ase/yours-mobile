@@ -4,6 +4,7 @@ import { isCWIEventName } from '@1sat/wallet-browser';
 import { isMintPrivateAction } from '../services/mintPrivateAction';
 import { isBalanceSummaryAction } from '../services/balanceSummary';
 import { isCollectiblesSummaryAction } from '../services/collectiblesRead';
+import { isProveCollectibleAction } from '../services/collectibleProofAction';
 import { YoursNative, isNative } from './native';
 import { MOBILE_EXTENSION_ID } from './protocol';
 import { isReservedHost } from '../services/adminOriginator';
@@ -159,13 +160,15 @@ export const handleSiteCall = async (origin: string, url: string, type: string, 
   // Private offers (window.CWI.swap, services/swapSite.ts): bWalletX only. PRIVATE_OFFERS_ENABLED is a literal, so a
   // store build drops this branch and the call is refused just below, as before (storeBuild.test.ts A7.10).
   if (PRIVATE_OFFERS_ENABLED && !paired && isSwapAction(type)) return siteSwap(o, url, type, params, key.originator);
-  // wallet.mintPrivate (services/mintPrivateSite.ts) and the two read-only summaries (services/balanceSummary.ts,
-  // services/collectiblesSummary.ts) are the only non-standard calls sites may make here.
+  // wallet.mintPrivate (services/mintPrivateSite.ts), the two read-only summaries (services/balanceSummary.ts,
+  // services/collectiblesSummary.ts) and the collectible proof (services/collectibleProof.ts) are the only non-standard
+  // calls sites may make here.
   if (
     !isCWIEventName(type) &&
     !isMintPrivateAction(type) &&
     !isBalanceSummaryAction(type) &&
-    !isCollectiblesSummaryAction(type)
+    !isCollectiblesSummaryAction(type) &&
+    !isProveCollectibleAction(type)
   )
     throw refused(`Unsupported request: ${type}`, UNSUPPORTED_CODE);
   // Sign-in signatures are bound to this verified origin (services/signInBinding.ts): another site's challenge, or the

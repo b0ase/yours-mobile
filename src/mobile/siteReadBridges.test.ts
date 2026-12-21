@@ -12,10 +12,12 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { BALANCE_SUMMARY_ACTION } from '../services/balanceSummary';
 import { COLLECTIBLES_SUMMARY_ACTION } from '../services/collectiblesRead';
+import { PROVE_COLLECTIBLE_ACTION } from '../services/collectibleProofAction';
 import { pairedOrigin } from '../services/originKey';
 import { parseXdmRequest, toXdmResponse } from './bappFrame/frameBridge';
 import { attachCollectiblesSummary } from '../collectiblesSummaryPage';
 import { attachBalanceSummary } from '../balanceSummaryPage';
+import { attachProveCollectible } from '../collectibleProofPage';
 
 const ORIGIN = 'https://www.scammerscartel.com';
 const PAGE = `${ORIGIN}/city`;
@@ -31,6 +33,9 @@ const COLLECTIBLES = {
   ],
   more: false,
 };
+
+/** proveCollectible (services/collectibleProof.ts) travels the same way, with its two arguments. */
+const PROOF = { outpoint: `${'ab'.repeat(32)}_0`, site: 'www.scammerscartel.com', publicKey: '02', signature: '30' };
 
 type Msg = { action: string; params?: unknown; originator?: string };
 const forwarded: Msg[] = [];
@@ -54,6 +59,7 @@ describe('the phone in-app browser and bApp frames route both read-only calls', 
   for (const [call, data] of [
     [BALANCE_SUMMARY_ACTION, BALANCE],
     [COLLECTIBLES_SUMMARY_ACTION, COLLECTIBLES],
+    [PROVE_COLLECTIBLE_ACTION, PROOF],
   ] as const) {
     test(`${call}: reaches the router as the site's own originator, params empty, answer passed back as is`, async () => {
       forwarded.length = 0;
@@ -90,7 +96,7 @@ describe('the phone in-app browser and bApp frames route both read-only calls', 
     expect(forwarded).toEqual([]);
   });
   test('bApp frames: the XDM call is accepted, and only the answer goes back to the frame', () => {
-    for (const call of [BALANCE_SUMMARY_ACTION, COLLECTIBLES_SUMMARY_ACTION])
+    for (const call of [BALANCE_SUMMARY_ACTION, COLLECTIBLES_SUMMARY_ACTION, PROVE_COLLECTIBLE_ACTION])
       expect(parseXdmRequest({ type: 'CWI', isInvocation: true, id: '7', call, args: {} })).toEqual({
         id: '7',
         call,
@@ -122,18 +128,27 @@ describe('the injected providers expose both calls', () => {
     attachCollectiblesSummary(target, transport as never);
     await (target.getBalanceSummary as () => Promise<unknown>)();
     await (target.getCollectiblesSummary as () => Promise<unknown>)();
+    attachProveCollectible(target, transport as never);
+    // Only the two known arguments travel.
+    const prove = target.proveCollectible as (a?: unknown) => Promise<unknown>;
+    await prove({ outpoint: 'o', challenge: 'c', site: 'other.example' });
     expect(sent).toEqual([
       [BALANCE_SUMMARY_ACTION, {}],
       [COLLECTIBLES_SUMMARY_ACTION, {}],
+      [PROVE_COLLECTIBLE_ACTION, { outpoint: 'o', challenge: 'c' }],
     ]);
   });
   const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
   test('the extension: both page builds attach it, the content script forwards it', () => {
-    for (const p of ['../cwi.ts', '../brand/cwi.ts'])
+    for (const p of ['../cwi.ts', '../brand/cwi.ts']) {
       expect(src(p)).toContain('attachCollectiblesSummary(CWI as unknown as Record<string, unknown>, transport);');
+      expect(src(p)).toContain('attachProveCollectible(CWI as unknown as Record<string, unknown>, transport);');
+    }
     expect(src('../content.ts')).toContain('isCollectiblesSummaryAction(type)');
+    expect(src('../content.ts')).toContain('isProveCollectibleAction(type)');
   });
   test("the phone's injected provider forwards it", () => {
     expect(src('./dapp/provider.ts')).toContain('isCollectiblesSummaryAction(type) ||');
+    expect(src('./dapp/provider.ts')).toContain('isProveCollectibleAction(type) ||');
   });
 });

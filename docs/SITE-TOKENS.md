@@ -217,10 +217,33 @@ deploy: OP_0 OP_IF "ord" OP_1 "application/bsv-20" OP_0 '{"p":"bsv-20","op":"dep
   signed. A deploy into `bsv21` inside `createAction` is refused: `A token deploy goes into your wallet with
 internalizeAction once it is signed`.
 - The wallet writes the records: the deploy gets `{ id, amt, op: 'deploy+mint', sym, dec, icon, protocolID, keyID }`
-  with tags `bsv21:deploy` and `bsv21:<id>`; the icon gets `{ protocolID, keyID }` with tag `type:<contentType>`.
+  with tags `bsv21:deploy` and `bsv21:<id>`; the icon gets `{ protocolID, keyID }` with tags `type:<contentType>`
+  and a random `id:`.
   Whatever you sent there is thrown away.
-- A deploy key takes only a deploy, an ordinal key only an image inscription, a transfer key only its token's
+- A deploy key takes only a deploy, an ordinal key only a collectible (section 6), a transfer key only its token's
   transfer. `bwalletx ordinal receive` is `getPublicKey` only, like `bwalletx token receive`.
+
+### 6. Deliver a collectible (a record, a ticket, a picture)
+
+The same ordinal key takes any collectible, so a shop's copy lands in the buyer's wallet under a key only the wallet has:
+
+```ts
+const { publicKey, keyID } = await wallet.getPublicKey({ protocolID: [1, 'bwalletx ordinal receive'], keyID: 'ordinal', counterparty: 'self' });
+// then, in createAction or internalizeAction:
+{ lockingScript, satoshis: 1, basket: '1sat', customInstructions: JSON.stringify({ keyID, name: 'Side A, copy 7' }) }
+```
+
+`lockingScript` is one of:
+
+- a new inscription to that key: the script in section 5, then nothing, or an `OP_RETURN` and up to 100 KB of data (MAP
+  fields). Types: the image types above; `audio/` mpeg, mp4, ogg, wav, webm, flac, aac; `video/` mp4, webm, ogg; `text/`
+  plain, markdown, html; `application/` json, pdf; `model/` gltf-binary, gltf+json; with or without `; charset=utf-8`.
+  Body: 1 byte to 1 MB.
+- an existing ordinal sent on: a plain P2PKH to that key.
+
+The wallet writes the record and tags. Of what you send it keeps only `name`, as a label (one line, 80 characters). The
+person can send the item on from their wallet. To let whoever holds it open what goes with it, see
+[COLLECTIBLE-PROOF.md](./COLLECTIBLE-PROOF.md).
 
 ## What a site still cannot do
 

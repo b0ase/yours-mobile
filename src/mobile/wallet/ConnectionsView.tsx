@@ -4,6 +4,7 @@ import { bsvString, type HistoryRow } from './txHistory';
 import {
   BALANCE_GRANT_KEY,
   COLLECTIBLES_GRANT_KEY,
+  COLLECTIBLE_PROOF_GRANT_KEY,
   loadConnectionLog,
   mergeConnections,
   readDeviceAppHosts,
@@ -19,6 +20,7 @@ import type { Envelope } from '../../services/envelopes';
 import { ENVELOPES_ENABLED } from '../storeBuild';
 import { BALANCE_READ_LABEL } from '../../services/balanceSummary';
 import { COLLECTIBLES_READ_LABEL } from '../../services/collectiblesRead';
+import { COLLECTIBLE_PROOF_LABEL } from '../../services/collectibleProofAction';
 import { BPulse } from '../../components/BPulse';
 import { disclosureText } from '../../services/keyLinkage';
 
@@ -41,6 +43,7 @@ const GRANT_NAMES: Record<string, string> = {
   basket: 'data access',
   [BALANCE_GRANT_KEY]: BALANCE_READ_LABEL,
   [COLLECTIBLES_GRANT_KEY]: COLLECTIBLES_READ_LABEL,
+  [COLLECTIBLE_PROOF_GRANT_KEY]: COLLECTIBLE_PROOF_LABEL,
   spending: 'spending',
   certificate: 'identity',
 };

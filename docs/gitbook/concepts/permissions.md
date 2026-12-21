@@ -179,6 +179,13 @@ const { totalOutputs, outputs } = await wallet.listOutputs({
   bWalletX Desktop has no bridge of its own: links open in the default browser, where the site uses the extension or
   pairing.
 
+## Proving a collectible is held
+
+`window.CWI.proveCollectible({ outpoint, challenge })` asks the wallet to sign a short note that the person holds one
+collectible your site names, for example to open the full record to whoever holds the copy now. It has its own line,
+"Prove a collectible is yours", unticked at first, and its own grant: it doesn't let the site list anything. How to ask, and
+what your server must check: [`docs/COLLECTIBLE-PROOF.md`](../../COLLECTIBLE-PROOF.md).
+
 ## Account switching
 
 If the user switches accounts in the wallet (multi-account is supported), a `switchAccount` event fires:
