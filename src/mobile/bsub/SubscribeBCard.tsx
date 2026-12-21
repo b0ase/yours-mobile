@@ -10,6 +10,7 @@ import {
   B_CLOSED_TEXT,
   B_COPY,
   bReturnParam,
+  canSubscribe,
   creditsText,
   fetchBStatus,
   formatSpent,
@@ -44,6 +45,10 @@ export const BArt = ({ size = 56 }: { size?: number }) => (
 
 export const SubscribeBCard = ({ note }: { note?: string }) => {
   const { status, plan: subscribed, busy, err, closed, go } = useBPlan();
+  const offer = canSubscribe(status);
+  const held = !!status && wholeCredits(status.units) > 0n;
+  // No plan, no credits, and the server hasn't opened subscribing (or hasn't answered yet): nothing to show.
+  if (!subscribed && !offer && !held) return null;
 
   return (
     <div
@@ -62,7 +67,7 @@ export const SubscribeBCard = ({ note }: { note?: string }) => {
       <BArt />
       <div style={{ display: 'grid', gap: 6, minWidth: 0, flex: 1 }}>
         {note && <span style={{ fontSize: 13, color: MUTED }}>{note}</span>}
-        <b style={{ fontSize: 17, color: GOLD }}>{B_COPY.title}</b>
+        <b style={{ fontSize: 17, color: GOLD }}>{subscribed || offer ? B_COPY.title : 'b credits'}</b>
         {status && subscribed ? (
           <>
             <span style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
@@ -72,9 +77,13 @@ export const SubscribeBCard = ({ note }: { note?: string }) => {
           </>
         ) : (
           <>
-            <span style={{ fontSize: 15, fontWeight: 600 }}>{B_COPY.price}</span>
-            <span style={{ fontSize: 13, color: MUTED, lineHeight: 1.4 }}>{B_COPY.line}</span>
-            {status && wholeCredits(status.units) > 0n && (
+            {offer && (
+              <>
+                <span style={{ fontSize: 15, fontWeight: 600 }}>{B_COPY.price}</span>
+                <span style={{ fontSize: 13, color: MUTED, lineHeight: 1.4 }}>{B_COPY.line}</span>
+              </>
+            )}
+            {status && held && (
               <span style={{ fontSize: 13, color: MUTED }}>You have {creditsText(status.units)} to spend.</span>
             )}
           </>
@@ -82,7 +91,7 @@ export const SubscribeBCard = ({ note }: { note?: string }) => {
         <span style={{ fontSize: 12, color: MUTED, lineHeight: 1.4 }}>{B_COPY.fine}</span>
         {closed ? (
           <span style={{ fontSize: 13, color: MUTED }}>{B_CLOSED_TEXT}</span>
-        ) : (
+        ) : subscribed || offer ? (
           <div style={{ marginTop: 6 }}>
             <button
               type="button"
@@ -104,7 +113,7 @@ export const SubscribeBCard = ({ note }: { note?: string }) => {
               {subscribed ? B_COPY.manage : B_COPY.subscribe}
             </button>
           </div>
-        )}
+        ) : null}
         {err && (
           <span role="alert" style={{ fontSize: 13, color: '#ff8a80' }}>
             {err}

@@ -5,6 +5,7 @@ import {
   bFailure,
   bReturnParam,
   bReturnUrl,
+  canSubscribe,
   fetchBStatus,
   creditsText,
   formatCredits,
@@ -83,6 +84,7 @@ describe('Subscribe to b: server replies', () => {
       renewsAt: '2027-01-19T00:00:00Z',
       priceUsd: 20,
       perMonth: '2000',
+      open: false,
     });
     expect(renewLine(s, 'en-GB')).toBe('Next 2,000 b credits on 19 Jan.');
   });
@@ -106,6 +108,17 @@ describe('Subscribe to b: server replies', () => {
     expect(showBCard(parseStatus({ balance: '0.00000001' }))).toBe(false);
     expect(showBCard(parseStatus({ balance: '0', subscribed: true, status: 'active' }))).toBe(true);
     expect(showBCard(parseStatus({ balance: '0', subscribed: false, status: 'canceled' }))).toBe(false);
+  });
+
+  test('Subscribe is offered only when the server says it is open, and never on top of a plan', () => {
+    // An older server, or payments not switched on: no `open`, so no button that can only fail.
+    expect(canSubscribe(null)).toBe(false);
+    expect(canSubscribe(parseStatus({ credits: '0', status: 'none' }))).toBe(false);
+    expect(canSubscribe(parseStatus({ open: 'yes' }))).toBe(false);
+    expect(canSubscribe(parseStatus({ open: true, status: 'none' }))).toBe(true);
+    expect(canSubscribe(parseStatus({ open: true, status: 'canceled' }))).toBe(true);
+    expect(canSubscribe(parseStatus({ open: true, status: 'active', subscribed: true }))).toBe(false);
+    expect(canSubscribe(parseStatus({ open: true, status: 'past_due' }))).toBe(false);
   });
 
   test('past due and cancelled say so', () => {
