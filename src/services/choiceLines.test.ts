@@ -30,7 +30,9 @@ describe('a line that starts unticked is drawn under the title', () => {
   test('a row is drawn once: up front or in the details, and before the tiles', () => {
     expect(sheet).toContain('const inDetails = (l: (typeof model.lines)[number]) => !l.isNew && !upFront.includes(l);');
     expect(sheet.match(/inDetails\(l\)/g)?.length).toBe(3);
-    expect(sheet.indexOf('data-testid="choice-lines"')).toBeLessThan(sheet.indexOf('{tiles.map((t) => ('));
+    // Above every card's own body (tiles, amount, chips); untickedLinesDrawn.test.ts draws the sheet to prove it.
+    expect(sheet.match(/data-testid="choice-lines"/g)?.length).toBe(1);
+    expect(sheet.indexOf('data-testid="choice-lines"')).toBeLessThan(sheet.indexOf('\n        {body}\n'));
   });
 
   test('a long button label is smaller and can wrap, and a long site name wraps', () => {

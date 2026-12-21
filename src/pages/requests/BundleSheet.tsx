@@ -324,10 +324,12 @@ export const BundleSheet = (props: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  // Rows that start unticked sit under the title, where the button's "without …" can be answered (never in Details too).
-  const upFront = kind === 'connect' && !framePair ? choiceLines(model.lines) : [];
-  const inDetails = (l: (typeof model.lines)[number]) => !l.isNew && !upFront.includes(l);
   const ordinaryLines = careful ? model.lines.filter((l) => !l.risky && !l.isNew) : [];
+  // Owner, 19 Dec 2026: "A checkbox must never be hidden and unchecked." Rows that start unticked sit under the title
+  // on every card kind, where the button's "without …" can be answered: never below the tiles or behind the Seal body,
+  // and never in Details too. The careful card already draws every line. These are sheetView.faceTicks.
+  const upFront = careful ? [] : choiceLines(model.lines);
+  const inDetails = (l: (typeof model.lines)[number]) => !l.isNew && !upFront.includes(l);
   // Live sheet: an Allow is bound to exactly the lines on screen (background checks the hash). A line not on
   // screen is never in it, so it can never be granted. Not now and Block decline everything, so they cover all.
   const seenItems = (choice: SheetChoice) => (choice === 'allow' ? shownItems(request.items, view) : request.items);
@@ -901,18 +903,6 @@ export const BundleSheet = (props: {
     if (types.has('basket')) tiles.push({ label: 'Keep items', icon: <BagIcon /> });
     body = (
       <>
-        {upFront.length > 0 && (
-          <div className="flex flex-col" data-testid="choice-lines" style={{ gap: 8 }}>
-            <p className="m-0" style={{ fontSize: 13, fontWeight: 700, color: CARD.muted }}>
-              Tick what you want to allow:
-            </p>
-            {upFront.map((l) => (
-              <div key={l.requestID} style={{ padding: '4px 14px', borderRadius: 14, background: CARD.chip }}>
-                {lineRow(l)}
-              </div>
-            ))}
-          </div>
-        )}
         <div className="grid" style={{ gridTemplateColumns: `repeat(${tiles.length}, minmax(0, 1fr))`, gap: 8 }}>
           {tiles.map((t) => (
             <div
@@ -960,6 +950,18 @@ export const BundleSheet = (props: {
         tertiary={careful || kind === 'signonce' ? block : undefined}
         error={usbError || (mustRead ? 'Scroll to read every line before allowing' : '')}
       >
+        {upFront.length > 0 && (
+          <div className="flex flex-col" data-testid="choice-lines" style={{ gap: 8, marginBottom: 8 }}>
+            <p className="m-0" style={{ fontSize: 13, fontWeight: 700, color: CARD.muted }}>
+              Tick what you want to allow:
+            </p>
+            {upFront.map((l) => (
+              <div key={l.requestID} style={{ padding: '4px 14px', borderRadius: 14, background: CARD.chip }}>
+                {lineRow(l)}
+              </div>
+            ))}
+          </div>
+        )}
         {body}
         {!(seal && !careful) && (
           <div data-testid="approval-lines" style={{ marginTop: 8 }}>
