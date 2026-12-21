@@ -12,7 +12,7 @@ import { isThemeOfferAction } from './services/themeOfferAction';
 import { isOpenWalletAction } from './services/openWalletAction';
 import { CustomListenerName, RequestEventDetail, RequestParams } from './inject';
 import { originatorForOrigin } from './services/originKey';
-import { TAMPER_POLL_MS, sheetTamper } from './services/inPageTamper';
+import { SHEET_TAMPERED_ACTION, TAMPER_POLL_MS, sheetTamper } from './services/inPageTamper';
 import { forwardCwiCall } from './services/cwiForward';
 import { ORIGIN_CODE, POLICY_BLOCKED } from './services/failureClass';
 import { chromeLocalStore, markAndDetect } from './services/duplicateExtension';
@@ -309,7 +309,7 @@ const watchSheet = (host: HTMLElement) => {
     if (!reason) return;
     hideSheet();
     try {
-      chrome.runtime.sendMessage({ action: 'BWX_INPAGE_SHEET_TAMPERED', reason }).catch(() => undefined);
+      chrome.runtime.sendMessage({ action: SHEET_TAMPERED_ACTION, reason }).catch(() => undefined);
     } catch {
       /* extension reloaded */
     }
