@@ -550,14 +550,14 @@ describe('the createAction error is reported to b, with no secrets', () => {
       const text = sent[0];
       expect(text).toContain('pending_recovery');
       expect(text).toContain('Step: paying');
-      expect(text).toContain('kind network · moneyMoved no');
+      expect(text).toContain('kind network · moneyMoved unknown');
       expect(text).toContain('TypeError');
       expect(text).toContain('Version: 5.2.63');
       expect(text).toContain('Platform: ios');
       for (const secret of ['cd'.repeat(32), WIF, '0100beef', '3045022100', 'QUJDQUJD'])
         expect(text).not.toContain(secret);
       expect(warned[0][0]).toBe(SEAL_FAILURE_PREFIX);
-      expect(String(warned[0][1])).toMatch(/^pending_recovery step=paying kind=network moneyMoved=no: /);
+      expect(String(warned[0][1])).toMatch(/^pending_recovery step=paying kind=network moneyMoved=unknown: /);
       expect(String(warned[0][1])).not.toContain(WIF);
     });
   });
@@ -629,7 +629,7 @@ describe('the createAction error is reported to b, with no secrets', () => {
     });
     expect(String(logged[0].message)).toMatch(/^Your wallet is still loading\. Nothing was sent\./);
     for (const secret of ['cd'.repeat(32), WIF]) expect(JSON.stringify(logged)).not.toContain(secret);
-    expect(logged[1]).toMatchObject({ kind: 'network', outcome: 'pending_recovery/not_paid', moneyMoved: false });
+    expect(logged[1]).toMatchObject({ kind: 'network', outcome: 'pending_recovery/not_paid', moneyMoved: null });
     // bit-sign's limits: a nonce it accepts, a body under 4 KB.
     expect(
       JSON.stringify(

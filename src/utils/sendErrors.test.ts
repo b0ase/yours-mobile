@@ -16,6 +16,7 @@ import {
 } from './sendErrors';
 import { LocalStoreNeededError, LOCAL_STORE_NEEDED_MESSAGE, movingMessage } from '../services/localFirst';
 import { SNAPSHOT_SEND_WAIT } from '../services/spendableFirst';
+import { RATE_LIMIT_MESSAGE } from '../services/wocResilience';
 
 const TXID = 'a'.repeat(64);
 
@@ -235,6 +236,17 @@ describe('classifySendError', () => {
   test('rate limited / offline', () => {
     expect(classifySendError('Too Many Requests').kind).toBe('network');
     expect(classifySendError(new TypeError('Failed to fetch')).kind).toBe('network');
+  });
+  test('a dropped connection once the payment started is never "Nothing was sent"; before it started, it is', () => {
+    for (const e of ['Failed to fetch', 'Too Many Requests', 'Request timed out', RATE_LIMIT_MESSAGE]) {
+      const during = classifySendError(new Error(e), 'send');
+      expect(during).toMatchObject({ kind: 'network', moneyMoved: 'unknown' });
+      expect(during.message).toMatch(/Check History/);
+      expect(during.message).not.toMatch(/nothing was (sent|paid|broadcast)/i);
+      expect(classifySendError(new Error(e), 'before-sign')).toMatchObject({ kind: 'network', moneyMoved: 'no' });
+    }
+    // payWait.ts and indexFund.ts skip looking for the payment when an error says this.
+    expect(RATE_LIMIT_MESSAGE).not.toMatch(/nothing was (sent|paid)/i);
   });
   test('storage quota', () => {
     expect(classifySendError('QUOTA_BYTES quota exceeded').kind).toBe('storage-full');

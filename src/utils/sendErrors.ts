@@ -96,6 +96,14 @@ export const WALLET_LOADING_PATTERN =
   /Your wallet is still loading|Loading your wallet\b|Moving your wallet to this device|still moving to this device/i;
 /** LocalStoreNeededError's code (and name), however the transport carries it: on the error, or in its detail. */
 export const WALLET_LOADING_CODE_PATTERN = /\bWERR_LOCAL_STORE_NEEDED\b/;
+/**
+ * The connection to a Bitcoin service dropped, timed out or was refused (busy) once the payment had started. Usually
+ * that is a lookup made while building it, but the words alone don't prove it: the same error can come from the
+ * broadcast or after it. So it never says "Nothing was sent" (21 Dec 2026), which payWait.ts and indexFund.ts also read
+ * as "no need to look for the payment".
+ */
+export const NETWORK_MAYBE_SENT_MESSAGE =
+  "The wallet lost touch with a Bitcoin service during this payment (busy or offline). It most likely didn't go out, but we can't confirm that. Check History before you try again.";
 /** For a site's answer: the txid of another payment of this wallet is never shared (17b L1, privacy). */
 export const withoutOwnTxids = (text: string): string => text.replace(/ \(tx [0-9a-f]{8,64}…?\)/gi, '');
 
@@ -308,11 +316,13 @@ export function classifySendError(e: unknown, phase: 'before-sign' | 'send' = 's
   if (
     /Too Many Requests|\b429\b|Failed to fetch|NetworkError|network error|ECONNRESET|ETIMEDOUT|timed? ?out/i.test(raw)
   )
-    return make(
-      'network',
-      'The wallet could not reach a Bitcoin service it needs to build this payment (busy or offline). Nothing was sent. Wait a minute and try again.',
-      'no',
-    );
+    return phase === 'before-sign'
+      ? make(
+          'network',
+          'The wallet could not reach a Bitcoin service it needs to build this payment (busy or offline). Nothing was sent. Wait a minute and try again.',
+          'no',
+        )
+      : make('network', NETWORK_MAYBE_SENT_MESSAGE, 'unknown');
 
   // The background's storage failover could not send from This device (services/storageFailover.ts): say which
   // storage is failing and offer the one-tap switch (SendErrorNotice).
