@@ -7,7 +7,7 @@
  */
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { B_CARD_ID, B_CLOSED_TEXT, B_COPY, creditsText, renewLine, showBCard } from './bsub';
+import { B_CARD_ID, B_CLOSED_TEXT, B_COPY, canSubscribe, creditsText, renewLine, showBCard } from './bsub';
 import { useBPlan } from './useBClient';
 import { BArt } from './SubscribeBCard';
 
@@ -47,7 +47,10 @@ const BCardSource = ({ onCard }: { onCard: (c: BCard | null) => void }) => {
       ],
       backButtons: [
         { label: 'Ask b', run: () => navigate('/m/ask-b'), primary: true },
-        ...(closed ? [] : [{ label: plan ? B_COPY.manage : B_COPY.subscribe, run: () => void go() }]),
+        // Subscribe only while the server says it is open; Manage always works for a plan.
+        ...(closed || !(plan || canSubscribe(status))
+          ? []
+          : [{ label: plan ? B_COPY.manage : B_COPY.subscribe, run: () => void go() }]),
       ],
     };
   }, [status, plan, err, closed, go, navigate]);

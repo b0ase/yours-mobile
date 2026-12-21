@@ -40,6 +40,11 @@ export type BStatus = {
   renewsAt: string | null;
   priceUsd: number;
   perMonth: string;
+  /**
+   * The server says this account can subscribe now. Missing (an older server, or payments not switched on): false, so
+   * the wallet never offers a Subscribe button that can only answer "isn't open yet".
+   */
+  open: boolean;
 };
 
 /** Ledger units per b credit (bit-sign's ledger keeps 8 decimal places underneath; screens never show them). */
@@ -70,6 +75,7 @@ export const parseStatus = (data: unknown): BStatus => {
     renewsAt: typeof d.renewsAt === 'string' && !Number.isNaN(Date.parse(d.renewsAt)) ? d.renewsAt : null,
     priceUsd: typeof d.priceUsd === 'number' && d.priceUsd > 0 ? d.priceUsd : 20,
     perMonth: typeof d.perMonth === 'string' && /^\d{1,9}$/.test(d.perMonth) ? d.perMonth : '2000',
+    open: d.open === true,
   };
 };
 
@@ -102,6 +108,9 @@ export const renewLine = (s: BStatus, locale?: string): string | null => {
   const d = new Date(s.renewsAt).toLocaleDateString(locale, { day: 'numeric', month: 'short' });
   return `Next ${creditsText(BigInt(s.perMonth) * UNITS_PER_CREDIT)} on ${d}.`;
 };
+
+/** Offer the plan: only while the server says it is open and there is no plan yet. */
+export const canSubscribe = (s: BStatus | null): boolean => !!s && s.open && !s.subscribed && s.status !== 'past_due';
 
 /** The b credits card shows when there is something to show: at least one whole credit, or a live subscription. */
 export const showBCard = (s: BStatus | null): boolean => !!s && (wholeCredits(s.units) > 0n || s.subscribed);
