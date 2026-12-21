@@ -9,6 +9,7 @@ import { clearConsents } from '../agent/consent';
 import { clearUgcLocal, normHandle } from '../ugc/ugc';
 import { clearHelpDeskUnpin } from '../chat/helpDeskPin';
 import { bsvLockScanKeys } from '../locks/lockFinder';
+import { vouchersKey } from '../vouchers/api';
 import { settleWithin, within } from '../../utils/settleWithin';
 import { CLOSE_FOR_RELOAD_CAP_MS } from './closeForReload';
 
@@ -68,7 +69,7 @@ export const localKeysFor = (identityKey: string) => {
     `bwallet.kyc.summary.${identityKey}`,
     `bwallet.kyc.investor.${identityKey}`,
     `bwallet.kyc.audit.${identityKey}`,
-    ...(address ? [...bsvLockScanKeys(address), `bwx.tokenLocks.scanned.${address}`] : []),
+    ...(address ? [...bsvLockScanKeys(address), `bwx.tokenLocks.scanned.${address}`, vouchersKey(address)] : []),
   ];
 };
 

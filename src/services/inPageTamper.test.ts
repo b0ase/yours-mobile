@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { sheetTamper, type StyleReader } from './inPageTamper';
+import { isExtensionSender } from './adminOriginator';
+import { SHEET_TAMPERED_ACTION, sheetTamper, tamperedSheetTab, type StyleReader } from './inPageTamper';
 
 const plain: Record<string, string> = {
   opacity: '1',
@@ -54,15 +55,18 @@ describe('the wiring', () => {
     expect(content).toContain('stopTamperWatch = watchSheet(host);');
     const hide = content.slice(content.indexOf('const hideSheet = () => {'));
     expect(hide.slice(0, hide.indexOf('};'))).toContain('stopTamperWatch?.()');
-    expect(content).toContain("action: 'BWX_INPAGE_SHEET_TAMPERED'");
+    expect(content).toContain('action: SHEET_TAMPERED_ACTION');
   });
 
-  test('the background only believes the tab the sheet is in, then moves the request to the window', () => {
-    const h = bg.slice(bg.indexOf("case 'BWX_INPAGE_SHEET_TAMPERED':"));
+  test('the background answers the report before the wallet-pages-only list, then moves the request to the window', () => {
+    const at = bg.indexOf('if (message?.action === SHEET_TAMPERED_ACTION) {');
+    expect(at).toBeGreaterThan(0);
+    // The list refuses every content script, so a report that reached it was always "Unauthorized" (19 Dec 2026).
+    expect(at).toBeLessThan(bg.indexOf('const isFromExtension = isExtensionSender('));
+    expect(bg).not.toContain("'BWX_INPAGE_SHEET_TAMPERED'");
+    const h = bg.slice(at);
     const body = h.slice(0, h.indexOf('return true;'));
-    expect(body).toContain('sender.id === chrome.runtime.id');
-    expect(body).toContain('sender.frameId === 0');
-    expect(body).toContain('inPageSheet?.tabId === tabId');
+    expect(body).toContain('tamperedSheetTab(sender, chrome.runtime.id, inPageSheet?.tabId)');
     expect(body).toContain('inPageTamperedTabs.add(tabId)');
     expect(body).toContain('hideInPageSheet()');
     expect(body).toContain('createNewPopup()');
@@ -70,5 +74,33 @@ describe('the wiring', () => {
 
   test('a tab that hid a sheet gets no in-page sheet again', () => {
     expect(bg).toContain('if (inPageTamperedTabs.has(tab.tabId)) return false;');
+  });
+});
+
+describe('whose report counts (b-Aware, 19 Dec 2026)', () => {
+  const me = 'abcdefghijklmnopabcdefghijklmnop';
+  const contentScript = {
+    id: me,
+    origin: 'https://site.example',
+    url: 'https://site.example/',
+    frameId: 0,
+    tab: { id: 7 },
+  };
+
+  test("our content script in the sheet's tab counts, though it is not an extension page", () => {
+    expect(isExtensionSender(contentScript, me)).toBe(false);
+    expect(tamperedSheetTab(contentScript, me, 7)).toBe(7);
+    expect(SHEET_TAMPERED_ACTION).toBe('BWX_INPAGE_SHEET_TAMPERED');
+  });
+
+  test('another tab, a sub-frame, another extension, no sheet, or no sender does not', () => {
+    expect(tamperedSheetTab(contentScript, me, 8)).toBeUndefined();
+    expect(tamperedSheetTab(contentScript, me, undefined)).toBeUndefined();
+    expect(tamperedSheetTab({ ...contentScript, frameId: 3 }, me, 7)).toBeUndefined();
+    expect(tamperedSheetTab({ ...contentScript, frameId: undefined }, me, 7)).toBeUndefined();
+    expect(tamperedSheetTab({ ...contentScript, id: 'other' }, me, 7)).toBeUndefined();
+    expect(tamperedSheetTab({ ...contentScript, tab: undefined }, me, undefined)).toBeUndefined();
+    expect(tamperedSheetTab(undefined, me, 7)).toBeUndefined();
+    expect(tamperedSheetTab({ frameId: 0, tab: { id: 7 } }, '', 7)).toBeUndefined();
   });
 });

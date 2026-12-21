@@ -29,8 +29,8 @@ the separate repo `bwalletx-connect`, which a build run may not touch, so the sp
   the wallet to sign), so the app should tell the person to unlock and call again.
 - Never in the answer: outpoints, addresses, keys, scripts, labels or history.
 - Refusals reject with the wallet's own code: `ERR_PERMISSION_DENIED` (Not now, or a blocked site), `LOCKED` (unlock
-  first), `ACCOUNT_CHANGED` (ask again), `ORIGIN`. In a bApp frame and on a phone pairing only `ERR_PERMISSION_DENIED`
-  keeps its code; the others arrive as the generic code (`1` in a frame, `REJECTED` on a pairing) with the message.
+  first), `ACCOUNT_CHANGED` (ask again), `ORIGIN`. A bApp frame and a phone pairing keep the same codes
+  (`docs/BRC-100.md`).
 - Stores: the call stays available in store builds (owner decision pending; not changed here).
 
 ## `@bwalletx/connect` to add

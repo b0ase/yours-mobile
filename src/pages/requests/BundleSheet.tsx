@@ -31,6 +31,7 @@ import {
 import type { MintSheet } from '../../services/pinnedMint';
 import {
   approvalKindForSheet,
+  choiceLines,
   nothingTicked,
   sheetTitleText,
   siteName,
@@ -324,10 +325,11 @@ export const BundleSheet = (props: {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   const ordinaryLines = careful ? model.lines.filter((l) => !l.risky && !l.isNew) : [];
-  // Owner, 19 Dec 2026: "A checkbox must never be hidden and unchecked." Every line that starts unticked is drawn at
-  // the top of the card with its own tick (sheetView.faceTicks), never below the tiles or behind the Seal body.
-  const askLines = careful ? [] : model.lines.filter((l) => !l.isNew && view.faceTicks.has(l.requestID));
-  const askIds = new Set(askLines.map((l) => l.requestID));
+  // Owner, 19 Dec 2026: "A checkbox must never be hidden and unchecked." Rows that start unticked sit under the title
+  // on every card kind, where the button's "without …" can be answered: never below the tiles or behind the Seal body,
+  // and never in Details too. The careful card already draws every line. These are sheetView.faceTicks.
+  const upFront = careful ? [] : choiceLines(model.lines);
+  const inDetails = (l: (typeof model.lines)[number]) => !l.isNew && !upFront.includes(l);
   // Live sheet: an Allow is bound to exactly the lines on screen (background checks the hash). A line not on
   // screen is never in it, so it can never be granted. Not now and Block decline everything, so they cover all.
   const seenItems = (choice: SheetChoice) => (choice === 'allow' ? shownItems(request.items, view) : request.items);
@@ -386,15 +388,13 @@ export const BundleSheet = (props: {
         </p>
       )}
       {/* A new site's identity line stands on its own, first: what sharing means, in plain words (siteIdentity.ts). */}
-      {!careful &&
-        model.lines.filter((l) => l.identityShare && !l.isNew && !askIds.has(l.requestID)).map((l) => lineRow(l))}
-      {!careful && model.lines.some((l) => !l.isNew && !l.identityShare && !askIds.has(l.requestID)) && (
+      {!careful && model.lines.filter((l) => l.identityShare && inDetails(l)).map((l) => lineRow(l))}
+      {!careful && model.lines.some((l) => inDetails(l) && !l.identityShare) && (
         <p className="m-0" style={{ fontSize: 13, fontWeight: 700, color: CARD.muted }}>
           This lets {name}:
         </p>
       )}
-      {!careful &&
-        model.lines.filter((l) => !l.isNew && !l.identityShare && !askIds.has(l.requestID)).map((l) => lineRow(l))}
+      {!careful && model.lines.filter((l) => inDetails(l) && !l.identityShare).map((l) => lineRow(l))}
       {model.payment && (
         <p className="m-0" style={{ padding: '6px 0' }}>
           Pay <span style={{ color: CARD.gold, fontWeight: 600 }}>{payLabel}</span> now to {request.originator}
@@ -883,15 +883,16 @@ export const BundleSheet = (props: {
       </>
     );
   } else {
-    hero = <ConnectHero site={request.originator} />;
+    // With a choice to make, the art gives way to it: the in-page window is short.
+    hero = upFront.length ? null : <ConnectHero site={request.originator} />;
     siteSub = 'Wants to connect';
     title = <>{gold(sheetTitleText('connect', name, model))}</>;
     // An action label (see or label payments in your history) uses no key: never a "Sign posts" tile.
-    // The balance and collectibles lines use no key and start unticked: their own rows say what they are, so they
-    // add no tile.
+    // The balance, collectibles and collectible proof lines start unticked: their own rows say what they are, so
+    // they add no tile.
     const types = new Set(
       request.items
-        .filter((r) => !r.balanceRead && !r.collectiblesRead)
+        .filter((r) => !r.balanceRead && !r.collectiblesRead && !r.collectibleProof)
         .map((r) => (r.type === 'protocol' && actionLabelOf(r) ? 'history' : r.type)),
     );
     const tiles: { label: string; icon: ReactNode }[] = [
@@ -943,17 +944,22 @@ export const BundleSheet = (props: {
         closeDisabled={denyDisabled}
         hero={hero}
         title={title}
+        titleSize={upFront.length ? 26 : undefined}
         primary={careful ? deny : allow}
         secondary={careful ? allow : deny}
         tertiary={careful || kind === 'signonce' ? block : undefined}
         error={usbError || (mustRead ? 'Scroll to read every line before allowing' : '')}
       >
-        {askLines.length > 0 && (
-          <div className="flex flex-col" data-testid="unticked-lines" style={{ gap: 4, marginBottom: 8 }}>
+        {upFront.length > 0 && (
+          <div className="flex flex-col" data-testid="choice-lines" style={{ gap: 8, marginBottom: 8 }}>
             <p className="m-0" style={{ fontSize: 13, fontWeight: 700, color: CARD.muted }}>
-              Tick to allow:
+              Tick what you want to allow:
             </p>
-            {askLines.map((l) => lineRow(l, true))}
+            {upFront.map((l) => (
+              <div key={l.requestID} style={{ padding: '4px 14px', borderRadius: 14, background: CARD.chip }}>
+                {lineRow(l)}
+              </div>
+            ))}
           </div>
         )}
         {body}

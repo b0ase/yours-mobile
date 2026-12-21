@@ -73,10 +73,20 @@ export type CodeDigits = 4 | 8;
 export const CODE_DIGITS_NEW: CodeDigits = 8;
 const PAIR_CODE_INFO = 'bwallet-pair-code-v2';
 
+/** A failed request. `class`, `fault` and `retry` are BRC-326's (docs/BRC-100.md); an older wallet sends none. */
+export type PairError = {
+  code: string;
+  message: string;
+  class?: string;
+  fault?: string;
+  retry?: string;
+  parameter?: string;
+};
+
 /** Plaintext messages inside encrypted frames. */
 export type PairMessage =
   | { t: 'req'; id: string; action: string; params: unknown }
-  | { t: 'res'; id: string; result?: unknown; error?: { code: string; message: string } }
+  | { t: 'res'; id: string; result?: unknown; error?: PairError }
   /**
    * `wcv: 2` + `nc` (wallet claim v2): the wallet's session claim digest. A site stores that the pairing is v2 (after
    * checking `nc` against its own derivation) and sends it as `wc` on its next connects, re-binding the wallet role to

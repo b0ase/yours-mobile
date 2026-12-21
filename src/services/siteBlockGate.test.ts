@@ -42,7 +42,7 @@ describe('Block this site: one gate for every site call', () => {
 
   test('the gate sits after the origin checks and the reserved-protocol refusal', () => {
     expect(gate()).toBeGreaterThan(
-      at("sendResponse({ type: message.action, success: false, error: 'Origin mismatch' })"),
+      at("sendResponse({ type: message.action, success: false, error: 'Origin mismatch', code: ORIGIN_CODE })"),
     );
     expect(gate()).toBeGreaterThan(at('reservedProtocolRefusal('));
     expect(gate()).toBeGreaterThan(at('siteKeyRefusal('));

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { NETWORK_MAYBE_SENT_MESSAGE } from '../utils/sendErrors';
 import { COIN_HISTORY_MESSAGE, WALLET_INTERNAL_MESSAGE, siteActionError } from './siteActionError';
 
 const werr = (name: string, message: string) => Object.assign(new Error(message), { name, code: name });
@@ -11,6 +12,7 @@ describe('siteActionError', () => {
     );
     expect(r).toEqual({ error: WALLET_INTERNAL_MESSAGE, code: 'WERR_INTERNAL' });
     expect(r.error).not.toMatch(/internal error has occurred/);
+    expect(r.error).not.toMatch(/nothing was (sent|broadcast)/i); // it can come after the broadcast
   });
   test("a coin's parent could not be loaded: coin-history message", () => {
     const e = werr(
@@ -19,9 +21,10 @@ describe('siteActionError', () => {
     );
     expect(siteActionError(e, e.message)).toEqual({ error: COIN_HISTORY_MESSAGE, code: 'WERR_INVALID_PARAMETER' });
   });
-  test('network trouble: says so, nothing sent', () => {
+  test('network trouble: says so, and never promises that nothing was sent', () => {
     const r = siteActionError(new Error('Failed to fetch'), 'Failed to fetch');
-    expect(r.error).toMatch(/Nothing was sent/);
+    expect(r.error).toBe(NETWORK_MAYBE_SENT_MESSAGE);
+    expect(r.error).not.toMatch(/nothing was sent/i);
     expect(r.code).toBeUndefined();
   });
   test('specific messages are left alone', () => {

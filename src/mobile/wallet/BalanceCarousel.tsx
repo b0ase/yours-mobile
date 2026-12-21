@@ -1,7 +1,9 @@
 import { TruthLinesOn } from '../../components/truthLinesContext';
 import { HOLDERS_ROOM_LABEL } from '../chat/roomClass';
 import {
+  Suspense,
   createContext,
+  lazy,
   useCallback,
   useContext,
   useEffect,
@@ -14,7 +16,7 @@ import {
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { BookUser, CalendarDays, PenLine, X } from 'lucide-react';
-import { BUY_CRYPTO_ENABLED, PLACEMENT_ENABLED, STORE_BUILD } from '../storeBuild';
+import { BUY_CRYPTO_ENABLED, B_SUBSCRIBE_ENABLED, PLACEMENT_ENABLED, STORE_BUILD } from '../storeBuild';
 import { PNEE_ICON, PNEE_TOKEN_ID } from '../notes/pnee';
 import { requestWalletAction } from '../phone/walletAction';
 import { MNEE_ICON_URL } from '../../utils/constants';
@@ -83,6 +85,9 @@ const readMnee = (): number | null => {
 };
 
 type BackButton = { label: string; run: () => void; primary?: boolean };
+
+// The b credits card (Subscribe to b, RB 19 Dec 2026). Never in a store build (Apple 3.1.1): the literal flag drops it.
+const BCardSource = B_SUBSCRIBE_ENABLED ? lazy(() => import('../bsub/BCardSource')) : null;
 type CardDef = {
   id: string;
   title: string;
@@ -536,6 +541,8 @@ export const BalanceCarousel = ({ bsvCard }: { bsvCard: ReactNode }) => {
   const [mnee, setMnee] = useState<number | null>(readMnee);
   const track = useRef<HTMLDivElement>(null);
   const shares = useBshares();
+  // Filled by BCardSource while the user holds b credits or has the plan.
+  const [bCard, setBCard] = useState<CardDef | null>(null);
 
   // Card values (owner, 15 Oct 2026): the BSV price and Settings › Currency the BSV card uses, and each held
   // token's last sale on the 1Sat market (exchangeData.ts) for the Tokens card's sum. No price → unpriced.
@@ -703,6 +710,7 @@ export const BalanceCarousel = ({ bsvCard }: { bsvCard: ReactNode }) => {
         ...holdersBtn('pnee'),
       ],
     },
+    ...(bCard ? [bCard] : []),
     {
       id: 'topup',
       title: 'Top up',
@@ -788,6 +796,11 @@ export const BalanceCarousel = ({ bsvCard }: { bsvCard: ReactNode }) => {
 
   return (
     <CardValueContext.Provider value={valueCtx}>
+      {BCardSource && (
+        <Suspense fallback={null}>
+          <BCardSource onCard={setBCard} />
+        </Suspense>
+      )}
       <div className="bw-bcar">
         <div className="bw-bcar-stage">
           <div

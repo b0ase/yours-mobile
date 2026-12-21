@@ -143,7 +143,13 @@ describe('a paired site reads the summaries', () => {
       expect(await request(p, id, action)).toEqual({
         t: 'res',
         id,
-        error: { code: 'ERR_PERMISSION_DENIED', message: 'Permission denied.' },
+        error: {
+          code: 'ERR_PERMISSION_DENIED',
+          message: 'Permission denied.',
+          class: 'permission-denied',
+          fault: 'user',
+          retry: 'unsafe',
+        },
       });
   });
 });

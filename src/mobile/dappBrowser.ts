@@ -4,10 +4,13 @@ import { isCWIEventName } from '@1sat/wallet-browser';
 import { isMintPrivateAction } from '../services/mintPrivateAction';
 import { isBalanceSummaryAction } from '../services/balanceSummary';
 import { isCollectiblesSummaryAction } from '../services/collectiblesRead';
+import { isProveCollectibleAction } from '../services/collectibleProofAction';
 import { YoursNative, isNative } from './native';
 import { MOBILE_EXTENSION_ID } from './protocol';
 import { isReservedHost } from '../services/adminOriginator';
 import { refusalCode } from '../services/reservedProtocols';
+import { NOT_READY, ORIGIN_CODE, UNSUPPORTED_CODE, answerLost } from '../services/failureClass';
+import { siteFailure, withFailureFields } from '../services/siteError';
 import { signInBindingRefusal } from '../services/signInBinding';
 import { isPairedHost, originatorForOrigin } from '../services/originKey';
 import { liveBchatUrl } from '../services/bchatOrigin';
@@ -126,21 +129,24 @@ export const onOverlayCountChanged = (raw: number) => {
 
 let contextFactory: ContextFactory | undefined;
 
+/** Refused here, before the wallet saw it: the code goes to the site with the sentence (docs/BRC-100.md). */
+const refused = (message: string, code: string) => Object.assign(new Error(message), { code });
+
 /**
  * One wallet call from a site, on behalf of `origin` (already verified by the caller: the native
  * WebView's frame info, or a postMessage from our own bApp iframe). Returns the wallet's
  * { success, data, error } reply. Shared by the full-screen browser and in-frame bApps.
  */
 export const handleSiteCall = async (origin: string, url: string, type: string, params: unknown, paired = false) => {
-  if (!contextFactory) throw new Error('Wallet not ready');
+  if (!contextFactory) throw refused('Wallet not ready', NOT_READY);
   const o = new URL(origin);
   // Phone-paired sessions have their own permission key (originKey.ts pairedOrigin); only they may use it.
-  if (isPairedHost(o.hostname) !== paired) throw new Error('Reserved originator');
+  if (isPairedHost(o.hostname) !== paired) throw refused('Reserved originator', ORIGIN_CODE);
   // https only (plus loopback http for development): plain http must not share an https site's grants (M3).
   const key = originatorForOrigin(o.origin);
-  if (!key.originator) throw new Error(key.error);
+  if (!key.originator) throw refused(key.error ?? 'Invalid origin', ORIGIN_CODE);
   // A site at http://yours-mobile/ would carry the wallet's own admin originator (security review H1).
-  if (isReservedHost(o.host, MOBILE_EXTENSION_ID)) throw new Error('Reserved originator');
+  if (isReservedHost(o.host, MOBILE_EXTENSION_ID)) throw refused('Reserved originator', ORIGIN_CODE);
   // window.CWI.getLastVerification() (docs/BIOMETRIC-GATE.md): this origin's last gated call, non-secret.
   if (type === LAST_VERIFICATION_CALL) return { success: true, data: siteGate.lastVerification(o.origin) };
   // confirmUser: the same gate, asked by the site before a Sign or Seal sheet (bChatX). Reaches no wallet code.
@@ -154,15 +160,17 @@ export const handleSiteCall = async (origin: string, url: string, type: string, 
   // Private offers (window.CWI.swap, services/swapSite.ts): bWalletX only. PRIVATE_OFFERS_ENABLED is a literal, so a
   // store build drops this branch and the call is refused just below, as before (storeBuild.test.ts A7.10).
   if (PRIVATE_OFFERS_ENABLED && !paired && isSwapAction(type)) return siteSwap(o, url, type, params, key.originator);
-  // wallet.mintPrivate (services/mintPrivateSite.ts) and the two read-only summaries (services/balanceSummary.ts,
-  // services/collectiblesSummary.ts) are the only non-standard calls sites may make here.
+  // wallet.mintPrivate (services/mintPrivateSite.ts), the two read-only summaries (services/balanceSummary.ts,
+  // services/collectiblesSummary.ts) and the collectible proof (services/collectibleProof.ts) are the only non-standard
+  // calls sites may make here.
   if (
     !isCWIEventName(type) &&
     !isMintPrivateAction(type) &&
     !isBalanceSummaryAction(type) &&
-    !isCollectiblesSummaryAction(type)
+    !isCollectiblesSummaryAction(type) &&
+    !isProveCollectibleAction(type)
   )
-    throw new Error(`Unsupported request: ${type}`);
+    throw refused(`Unsupported request: ${type}`, UNSUPPORTED_CODE);
   // Sign-in signatures are bound to this verified origin (services/signInBinding.ts): another site's challenge, or the
   // SSO hub's protocol from anywhere but the hub, is refused here, before the Face ID gate and any sheet. background.ts
   // checks again with the sender origin this call carries.
@@ -216,7 +224,7 @@ export const handleSiteCall = async (origin: string, url: string, type: string, 
 
 /** This site's hub endpoint (its sender origin is the site's real origin, so background.ts sees a web page). */
 const contextFor = (o: URL, url: string) => {
-  if (!contextFactory) throw new Error('Wallet not ready');
+  if (!contextFactory) throw refused('Wallet not ready', NOT_READY);
   if (url.startsWith(o.origin)) lastUrls.set(o.origin, url);
   let chrome = contexts.get(o.origin);
   if (!chrome) {
@@ -251,6 +259,38 @@ const siteSwap = async (o: URL, url: string, type: string, params: unknown, orig
   );
 };
 
+/**
+ * The answer to one request from the in-app browser's page, as the JSON the native bridge carries. Always an answer: a
+ * failure has its code and class (docs/BRC-100.md).
+ */
+export const answerBrowserRequest = async (req: { origin: string; url?: string; payload: string }): Promise<string> => {
+  let response: unknown;
+  let call = '';
+  try {
+    const { type, params } = JSON.parse(req.payload) as { type: string; params?: unknown };
+    call = type;
+    // Subscribe with bWalletX (docs/SUBSCRIBE-API.md): origin from the native WebView, never the page.
+    // SUBSCRIPTIONS_ENABLED written out (literal env) so the minifier drops it from a store bundle.
+    if (
+      !(
+        import.meta.env.VITE_STORE_BUILD === '1' ||
+        import.meta.env.VITE_CHANNEL === 'ios-store' ||
+        import.meta.env.VITE_CHANNEL === 'android-play'
+      ) &&
+      type === 'BWX_SUBSCRIBE'
+    )
+      response = await (await import('./pots/siteSubscribe')).answerSiteSubscribe(req.origin, params);
+    // bit-sign phone signing (bappFrame/frameBitsign.ts): the wallet's card-back pad; returns a drawing only.
+    else
+      response =
+        (await answerDappBitsign(req.origin, type, params, { cover: sheetOverBrowser })) ??
+        (await handleSiteCall(req.origin, req.url ?? '', type, params));
+  } catch (error) {
+    response = siteFailure(call, error);
+  }
+  return JSON.stringify(withFailureFields(call, response ?? answerLost(call, 'No response from wallet')));
+};
+
 export const initDappBrowser = (createContext: ContextFactory) => {
   contextFactory = createContext;
   if (!isNative) return;
@@ -261,32 +301,8 @@ export const initDappBrowser = (createContext: ContextFactory) => {
   });
 
   void YoursNative.addListener('browserRequest', async (req) => {
-    let response: unknown;
-    try {
-      const { type, params } = JSON.parse(req.payload) as { type: string; params?: unknown };
-      // Subscribe with bWalletX (docs/SUBSCRIBE-API.md): origin from the native WebView, never the page.
-      // SUBSCRIPTIONS_ENABLED written out (literal env) so the minifier drops it from a store bundle.
-      if (
-        !(
-          import.meta.env.VITE_STORE_BUILD === '1' ||
-          import.meta.env.VITE_CHANNEL === 'ios-store' ||
-          import.meta.env.VITE_CHANNEL === 'android-play'
-        ) &&
-        type === 'BWX_SUBSCRIBE'
-      )
-        response = await (await import('./pots/siteSubscribe')).answerSiteSubscribe(req.origin, params);
-      // bit-sign phone signing (bappFrame/frameBitsign.ts): the wallet's card-back pad; returns a drawing only.
-      else
-        response =
-          (await answerDappBitsign(req.origin, type, params, { cover: sheetOverBrowser })) ??
-          (await handleSiteCall(req.origin, req.url ?? '', type, params));
-    } catch (error) {
-      response = { success: false, error: error instanceof Error ? error.message : String(error) };
-    }
-    await YoursNative.browserRespond({
-      requestId: req.requestId,
-      response: JSON.stringify(response ?? { success: false, error: 'No response from wallet' }),
-    });
+    const response = await answerBrowserRequest(req);
+    await YoursNative.browserRespond({ requestId: req.requestId, response });
   });
 };
 

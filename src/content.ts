@@ -8,12 +8,14 @@ import { isSwapAction } from './services/swapAction';
 import { isProveHoldingsAction } from './services/proveHoldingsAction';
 import { isBalanceSummaryAction } from './services/balanceSummary';
 import { isCollectiblesSummaryAction } from './services/collectiblesRead';
+import { isProveCollectibleAction } from './services/collectibleProofAction';
 import { isThemeOfferAction } from './services/themeOfferAction';
 import { isOpenWalletAction } from './services/openWalletAction';
 import { CustomListenerName, RequestEventDetail, RequestParams } from './inject';
 import { originatorForOrigin } from './services/originKey';
-import { TAMPER_POLL_MS, sheetTamper } from './services/inPageTamper';
+import { SHEET_TAMPERED_ACTION, TAMPER_POLL_MS, sheetTamper } from './services/inPageTamper';
 import { forwardCwiCall } from './services/cwiForward';
+import { ORIGIN_CODE, POLICY_BLOCKED } from './services/failureClass';
 import { chromeLocalStore, markAndDetect } from './services/duplicateExtension';
 import { APP_NAME, SUBSCRIPTIONS_ENABLED } from './mobile/storeBuild';
 import { HANDOFF_ENABLED, HANDOFF_WEB_ORIGIN } from './mobile/passkey/extHandoff';
@@ -56,10 +58,13 @@ if (!IS_TOP_FRAME) {
   }
 }
 
+/** This page or frame may not use the wallet: the request never left the page (docs/BRC-100.md). */
+const originRefused = (error: string | undefined) => ({ success: false, error, code: ORIGIN_CODE, ...POLICY_BLOCKED });
+
 // Forward CWI requests from page to background service worker
 self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   const { type, messageId, params: originalParams = {} } = (e as CustomEvent<RequestEventDetail>).detail;
-  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isBalanceSummaryAction(type) || isCollectiblesSummaryAction(type) || isThemeOfferAction(type) || isOpenWalletAction(type))) return;
+  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isBalanceSummaryAction(type) || isCollectiblesSummaryAction(type) || isProveCollectibleAction(type) || isThemeOfferAction(type) || isOpenWalletAction(type))) return;
   // A theme offer must come from a tap on the page (read here, in the isolated world, where the page can't fake it).
   if (isThemeOfferAction(type) && !(navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive) {
     self.dispatchEvent(
@@ -79,7 +84,7 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   }
   if (!frameOk) {
     self.dispatchEvent(
-      new CustomEvent(messageId, { detail: { success: false, error: `${APP_NAME} only works inside a secure (https) site` } }),
+      new CustomEvent(messageId, { detail: originRefused(`${APP_NAME} only works inside a secure (https) site`) }),
     );
     return;
   }
@@ -96,7 +101,7 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   // are refused so they never share an https site's grants or allowances (security review M3).
   const { originator, error } = originatorForOrigin(window.location.origin);
   if (!originator) {
-    self.dispatchEvent(new CustomEvent(messageId, { detail: { success: false, error } }));
+    self.dispatchEvent(new CustomEvent(messageId, { detail: originRefused(error) }));
     return;
   }
 
@@ -305,7 +310,7 @@ const watchSheet = (host: HTMLElement) => {
     if (!reason) return;
     hideSheet();
     try {
-      chrome.runtime.sendMessage({ action: 'BWX_INPAGE_SHEET_TAMPERED', reason }).catch(() => undefined);
+      chrome.runtime.sendMessage({ action: SHEET_TAMPERED_ACTION, reason }).catch(() => undefined);
     } catch {
       /* extension reloaded */
     }

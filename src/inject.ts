@@ -54,6 +54,12 @@ export type ResponseEventDetail = {
   /** Technical detail for the wallet's own Details panel (error code, stack top). Never shown on its own. */
   detail?: string;
   status?: number;
+  /** BRC-326: what kind of failure, whose it is, and whether the same request may be sent again (docs/BRC-100.md). */
+  class?: string;
+  fault?: string;
+  retry?: string;
+  /** The argument an invalid request got wrong, as the toolbox names it. */
+  parameter?: string;
   /** GET_BALANCE: the part of `data` (the total, in satoshis) not yet in a block (services/depositBalance.ts). */
   pending?: number;
 };

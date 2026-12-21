@@ -264,6 +264,11 @@ describe('pots and subscriptions: pots + person standing orders everywhere, serv
     expect(cond(s, 'SUBSCRIPTIONS_ENABLED')).toBe(cond(s, 'STORE_BUILD'));
     expect(cond(s, 'BILLING_ENABLED')).toBe(cond(s, 'STORE_BUILD'));
   });
+  test('B_SUBSCRIBE_ENABLED (Subscribe to b, b credits) is the inverse of STORE_BUILD, from the same literal env', async () => {
+    const { B_SUBSCRIBE_ENABLED } = await import('./storeBuild');
+    expect(B_SUBSCRIBE_ENABLED).toBe(!STORE_BUILD);
+    expect(cond(src('./storeBuild.ts'), 'B_SUBSCRIBE_ENABLED')).toBe(cond(src('./storeBuild.ts'), 'STORE_BUILD'));
+  });
   test('own-service payees are data only behind SUBSCRIPTIONS_ENABLED', () => {
     expect(src('./pots/pots.ts')).toMatch(/ownServicePayees[^=]*=[^=]*=>\s*SUBSCRIPTIONS_ENABLED\s*\?/);
   });
@@ -1378,7 +1383,7 @@ describe('store wording and data, second round', () => {
     const mods = [
       ...h.matchAll(/id: '(\w+)',\s*title: '([^']*)',\s*blurb: ("[^"]*"|'[^']*'),[^}]*?store: (true|false),/g),
     ];
-    expect(mods.length).toBe(9);
+    expect(mods.length).toBe(10);
     const store = mods.filter((m) => m[4] === 'true');
     expect(store.map((m) => m[1])).toEqual([
       'card',
@@ -1388,6 +1393,7 @@ describe('store wording and data, second round', () => {
       'pots',
       'notifications',
       'holdings',
+      'vouchers',
       'music',
     ]);
     for (const m of store) expect(storeBannedWord(`${m[2]} ${m[3]}`)).toBeNull();
@@ -2468,8 +2474,9 @@ describe('A7.10: p2p swaps (and prove holdings) cannot reach the wallet in a sto
   test('the gate, the call sites and the store channels are as the allowlist reason says', () => {
     expect(srcOf('./dappBrowser.ts')).toContain(
       // getBalanceSummary and getCollectiblesSummary (services/balanceSummary.ts, services/collectiblesSummary.ts) are the
-      // read-only calls added: totals, or NFTs by origin, each behind its own per-site grant.
-      '  if (\n    !isCWIEventName(type) &&\n    !isMintPrivateAction(type) &&\n    !isBalanceSummaryAction(type) &&\n    !isCollectiblesSummaryAction(type)\n  )\n    throw new Error(`Unsupported request: ${type}`);',
+      // read-only calls added: totals, or NFTs by origin, each behind its own per-site grant. proveCollectible
+      // (services/collectibleProof.ts) signs a fixed text that one NFT is held: it moves nothing.
+      '  if (\n    !isCWIEventName(type) &&\n    !isMintPrivateAction(type) &&\n    !isBalanceSummaryAction(type) &&\n    !isCollectiblesSummaryAction(type) &&\n    !isProveCollectibleAction(type)\n  )\n    throw refused(`Unsupported request: ${type}`, UNSUPPORTED_CODE);',
     );
     const callers = ['./dappBrowser.ts', './bappFrame/BappFrameHost.tsx', './pair/sessions.ts'];
     for (const f of callers) expect(srcOf(f)).toContain('handleSiteCall(');

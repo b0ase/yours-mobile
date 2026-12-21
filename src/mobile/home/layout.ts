@@ -16,14 +16,17 @@ export const MODULE_IDS = [
   'notifications',
   'music',
   'holdings',
+  'vouchers',
 ] as const;
 export type ModuleId = (typeof MODULE_IDS)[number];
 
 /**
  * Card first, Ask b last (owner, 19 Oct 2026: "a great helper, but not the primary feature on the wallet screen").
  * No Store showcase by default in any edition (owner, 19 Oct 2026): it is an optional module added via Edit home.
+ * Vouchers under the card (owner, 19 Dec 2026: "a 'bVouchers card' ... with rows of entries"); it fetches nothing
+ * until the user taps "Show my vouchers" (or already connected bvoucherx.com).
  */
-export const DEFAULT_LAYOUT: readonly ModuleId[] = ['card', 'askB'];
+export const DEFAULT_LAYOUT: readonly ModuleId[] = ['card', 'vouchers', 'askB'];
 /** Phone/web's earlier untouched defaults: an account still on one moves to today's default. */
 const OLD_DEFAULTS: readonly (readonly ModuleId[])[] = [
   ['card', 'askB', 'showcase'],
@@ -93,32 +96,52 @@ export const parseLayout = (
  * v2 (19 Oct 2026): layouts saved before v2 may carry the Store showcase only because it was a default, and a saved
  * layout cannot tell a default from a choice, so the showcase is dropped once from every pre-v2 layout (owner: "no
  * shop over a forced shop"). Anyone who adds it again via Edit home saves v2 and keeps it.
+ * v3 (19 Dec 2026): phone/web layouts saved before v3 get the Vouchers module once, under the card. Removing it via
+ * Edit home saves v3, so it stays removed. Desktop keeps the card alone; Vouchers is one tap away in Edit home.
  */
-export const LAYOUT_VERSION = 2;
+export const LAYOUT_VERSION = 3;
 export const serialise = (ids: readonly ModuleId[]) => JSON.stringify({ v: LAYOUT_VERSION, ids: normalise(ids) });
 
-/** True when the stored value predates v2 (so the showcase in it came from an old default). */
-export const isPreV2 = (raw: string | null | undefined): boolean => {
-  if (!raw) return false;
+/** The version a stored value was saved with: 0 for the bare array, null when nothing (or nothing readable) is stored. */
+export const storedVersion = (raw: string | null | undefined): number | null => {
+  if (!raw) return null;
   try {
     const v = JSON.parse(raw) as unknown;
-    if (Array.isArray(v)) return true;
-    return !!v && typeof v === 'object' && (v as { v?: unknown }).v !== LAYOUT_VERSION;
+    if (Array.isArray(v)) return 0;
+    if (!v || typeof v !== 'object') return null;
+    const n = (v as { v?: unknown }).v;
+    return typeof n === 'number' && Number.isFinite(n) ? n : 1;
   } catch {
-    return false;
+    return null;
   }
 };
 
-/** Stored value → the layout to show: old untouched defaults migrate, pre-v2 layouts lose the showcase. */
+/** True when the stored value predates v2 (so the showcase in it came from an old default). */
+export const isPreV2 = (raw: string | null | undefined): boolean => {
+  const v = storedVersion(raw);
+  return v !== null && v < 2;
+};
+
+/** Vouchers goes right under the card (or first, when the card was removed). */
+const withVouchers = (ids: readonly ModuleId[]): ModuleId[] => {
+  if (ids.includes('vouchers')) return [...ids];
+  const at = ids[0] === 'card' ? 1 : 0;
+  return normalise([...ids.slice(0, at), 'vouchers', ...ids.slice(at)]);
+};
+
+/** Stored value → the layout to show: old untouched defaults migrate, pre-v2 layouts lose the showcase, pre-v3 phone layouts gain Vouchers. */
 export const resolveLayout = (
   raw: string | null | undefined,
   defaults: readonly ModuleId[] = DEFAULT_LAYOUT,
   wide = false,
 ): ModuleId[] => {
-  const ids = parseLayout(raw, defaults);
-  // v2 layouts are saved after these migrations, so whatever they hold is the user's choice.
-  if (!isPreV2(raw)) return ids;
-  return removeModule(wide ? migrateWide(ids) : migrateDefault(ids), 'showcase');
+  let ids = parseLayout(raw, defaults);
+  const v = storedVersion(raw);
+  // Layouts saved at today's version already went through these migrations: whatever they hold is the user's choice.
+  if (v === null || v >= LAYOUT_VERSION) return ids;
+  if (v < 2) ids = removeModule(wide ? migrateWide(ids) : migrateDefault(ids), 'showcase');
+  if (v < 3 && !wide) ids = withVouchers(ids);
+  return ids;
 };
 
 export const addModule = (ids: readonly ModuleId[], id: ModuleId): ModuleId[] =>

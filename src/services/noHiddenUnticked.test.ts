@@ -6,7 +6,7 @@
  * anyone can check") started unticked further down the card, out of view. One tap granted nothing the site needed.
  *
  * Now every line that starts unticked is a face tick on every card kind: drawn at the top of the card with its own
- * box (BundleSheet askLines), so the user always sees what Allow leaves out.
+ * box (BundleSheet upFront), so the user always sees what Allow leaves out.
  */
 import { describe, expect, test } from 'bun:test';
 import { approvalKindForSheet } from './approvalKind';

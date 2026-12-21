@@ -39,7 +39,21 @@ describe('podcast ownership signer', () => {
     expect(keyOf({ outpoint: `${TX}_5` })).toEqual({
       protocolID: P1SAT_PROTOCOL as never,
       keyID: `${TX}.5`,
+      counterparty: 'self',
     });
+  });
+  test('an NFT someone sent to this wallet signs with their key as the counterparty', async () => {
+    const sender = '03' + 'c'.repeat(64);
+    outputs.length = 0;
+    outputs.push({
+      outpoint: `${TX}_3`,
+      tags: [`origin:${TX}_0`],
+      customInstructions: JSON.stringify({ protocolID: P1SAT_PROTOCOL, keyID: 'sent', counterparty: sender }),
+    });
+    const { ctx, calls } = fakeCtx();
+    await ownerSigner(ctx, `${TX}_0`, list)('m');
+    expect(calls.pub).toMatchObject({ keyID: 'sent', counterparty: sender, forSelf: true });
+    expect(calls.sig).toMatchObject({ keyID: 'sent', counterparty: sender });
   });
   test('OrdLock-listed NFT → PodcastListedError, never signs', async () => {
     outputs.length = 0;

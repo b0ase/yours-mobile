@@ -20,7 +20,7 @@ import {
   DEPLOY_NEEDS_TXID,
   LIST_REJECTED,
   SITE_ORDINAL_RECEIVE,
-  readImageInscription,
+  readCollectibleInscription,
   readTokenDeploy,
   RECEIVE_ONLY_REFUSAL,
   SELL_REJECTED,
@@ -808,7 +808,8 @@ describe('site tokens: deploy + icon', () => {
     const out = last().outputs[0];
     expect(out.basket).toBe('1sat');
     expect(JSON.parse(out.customInstructions)).toEqual({ protocolID: ONESAT, keyID: o.keyID, counterparty: 'self' });
-    expect(out.tags).toEqual(['type:image/png']);
+    // The wallet's own tags only: the type, and the id tag a later send spends by.
+    expect(out.tags).toEqual(['type:image/png', expect.stringMatching(/^id:[0-9a-f]{16}_0$/)]);
     expect(_ticketsFor(SITE, '1sat')).toBe(0);
   });
 
@@ -845,7 +846,76 @@ describe('site tokens: deploy + icon', () => {
     ).rejects.toThrow(BAD_DELIVERY_REFUSAL);
   });
 
-  test('readTokenDeploy / readImageInscription read only exact scripts', () => {
+  test('a shop’s copy (song, page, JSON; with data after an OP_RETURN) goes into 1sat, named, and can be sent on', async () => {
+    const { wallet, last } = setup();
+    const o = await wallet.getPublicKey(
+      { protocolID: SITE_ORDINAL_RECEIVE, keyID: 'ordinal', counterparty: 'self' },
+      SITE,
+    );
+    const addr = PublicKey.fromString(o.publicKey).toAddress();
+    const map = '6a' + Utils.toHex([3, ...Utils.toArray('MAP', 'utf8')]);
+    for (const [type, tail] of [
+      ['audio/mpeg', map],
+      ['text/plain; charset=utf-8', ''],
+      ['application/json', map],
+    ] as const) {
+      await wallet.createAction(
+        {
+          description: 'copy',
+          outputs: [
+            {
+              lockingScript: inscribe(type, [1, 2, 3], addr).toHex() + tail,
+              satoshis: 1,
+              basket: '1sat',
+              customInstructions: JSON.stringify({
+                name: '  Side A \u202e#7\n(first)  ',
+                keyID: o.keyID,
+                protocolID: [2, 'evil'],
+                counterparty: 'anyone',
+              }),
+              tags: ['id:theirs_0', 'ordlock'],
+            },
+          ],
+        },
+        SITE,
+      );
+      const out = last().outputs[0];
+      expect(JSON.parse(out.customInstructions)).toEqual({
+        protocolID: ONESAT,
+        keyID: o.keyID,
+        counterparty: 'self',
+        name: 'Side A #7 (first)',
+      });
+      expect(out.tags).toEqual([`type:${type.split(';')[0]}`, expect.stringMatching(/^id:[0-9a-f]{16}_0$/)]);
+    }
+  });
+
+  test('an existing ordinal sent on to the ordinal key (plain P2PKH) is taken the same way; to any other key, as before', async () => {
+    const { wallet, last } = setup();
+    const o = await wallet.getPublicKey(
+      { protocolID: SITE_ORDINAL_RECEIVE, keyID: 'ordinal', counterparty: 'self' },
+      SITE,
+    );
+    const send = (address: string, satoshis = 1, site = SITE) =>
+      wallet.createAction(
+        {
+          description: 'send on',
+          outputs: [{ lockingScript: new P2PKH().lock(address).toHex(), satoshis, basket: '1sat', tags: ['theirs'] }],
+        },
+        site,
+      );
+    const addr = PublicKey.fromString(o.publicKey).toAddress();
+    await send(addr);
+    const out = last().outputs[0];
+    expect(JSON.parse(out.customInstructions)).toEqual({ protocolID: ONESAT, keyID: o.keyID, counterparty: 'self' });
+    expect(out.tags).toEqual([expect.stringMatching(/^id:[0-9a-f]{16}_0$/)]);
+    await expect(send(addr, 2)).rejects.toThrow(BAD_DELIVERY_REFUSAL);
+    // Not a key this site was given: not a delivery, so the wallet writes nothing and the basket's own rule applies.
+    await send(PrivateKey.fromRandom().toAddress()).catch(() => undefined);
+    expect(last().outputs[0].tags).not.toContain(expect.stringMatching(/^id:/));
+  });
+
+  test('readTokenDeploy / readCollectibleInscription read only exact scripts', () => {
     const a = PrivateKey.fromRandom().toAddress();
     expect(readTokenDeploy(deployScript({ p: 'bsv-20', op: 'deploy+mint', sym: 'X', amt: '1' }, a).toHex())?.sym).toBe(
       'X',
@@ -854,12 +924,15 @@ describe('site tokens: deploy + icon', () => {
       readTokenDeploy(deployScript({ p: 'bsv-20', op: 'deploy+mint', sym: 'X', amt: '01' }, a).toHex()),
     ).toBeNull();
     expect(readTokenDeploy(bsv21(TOKEN, 1n, a).toHex())).toBeNull();
-    expect(readImageInscription(inscribe('image/webp', [9, 9], a).toHex())).toEqual({
+    expect(readCollectibleInscription(inscribe('image/webp', [9, 9], a).toHex())).toEqual({
       contentType: 'image/webp',
       bytes: 2,
       address: a,
     });
-    expect(readImageInscription(inscribe('text/html', [9], a).toHex())).toBeNull();
+    expect(readCollectibleInscription(inscribe('audio/mpeg', [9], a).toHex())?.contentType).toBe('audio/mpeg');
+    // Token and name operations are never collectibles, nor is a type off the list.
+    for (const type of ['application/bsv-20', 'application/op-ns', 'application/x-msdownload', 'IMAGE/PNG'])
+      expect(readCollectibleInscription(inscribe(type, [9], a).toHex())).toBeNull();
   });
 });
 

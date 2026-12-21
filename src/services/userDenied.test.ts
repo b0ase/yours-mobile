@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  RECONNECT_DENIED_MESSAGE,
   USER_DENIED_CODE,
+  USER_DENIED_FIELDS,
   USER_DENIED_MESSAGE,
   isUserDenied,
   replyError,
@@ -58,6 +60,34 @@ describe('user declined: one standard error', () => {
     const f = replyError({ error: 'Insufficient funds' }) as Error & { code?: string };
     expect(f.message).toBe('Insufficient funds');
     expect(f.code).toBeUndefined();
+  });
+
+  test('the rejection also carries the description, class, fault and retry, and nothing else from the reply', () => {
+    const e = replyError({
+      error: 'Wallet is locked',
+      code: 'LOCKED',
+      status: 401,
+      class: 'locked',
+      fault: 'none',
+      retry: 'safe',
+      detail: 'stack at secret.ts:1',
+    } as never);
+    expect({ ...e, message: e.message }).toEqual({
+      message: 'Wallet is locked',
+      description: 'Wallet is locked',
+      code: 'LOCKED',
+      status: 401,
+      class: 'locked',
+      fault: 'none',
+      retry: 'safe',
+    } as never);
+    expect(replyError({ error: 'Permission denied.' })).toMatchObject({ class: 'permission-denied', fault: 'user' });
+  });
+
+  test('a declined Reconnect sheet is a coded denial and keeps its own sentence on every transport', () => {
+    const reply = { success: false, error: RECONNECT_DENIED_MESSAGE, ...USER_DENIED_FIELDS };
+    expect(replyError(reply)).toMatchObject({ message: 'User denied reconnect', code: USER_DENIED_CODE, status: 403 });
+    expect(toXdmResponse('1', reply)).toMatchObject({ description: 'User denied reconnect', code: USER_DENIED_CODE });
   });
 
   test('bApp frames (XDM) answer a denial with the code, not the generic 1', () => {

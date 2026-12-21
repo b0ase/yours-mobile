@@ -4,6 +4,7 @@ import { bsvString, type HistoryRow } from './txHistory';
 import {
   BALANCE_GRANT_KEY,
   COLLECTIBLES_GRANT_KEY,
+  COLLECTIBLE_PROOF_GRANT_KEY,
   loadConnectionLog,
   mergeConnections,
   readDeviceAppHosts,
@@ -13,11 +14,13 @@ import {
 } from './connectionLog';
 import { ErrorActions } from '../errors/ErrorActions';
 import { forgetSiteConnected, setSiteThemeAllowed, siteThemeAllowed } from '../theme/connectSiteTheme';
+import { forgetAllVouchers, isBvoucherx } from '../vouchers/api';
 import { ALLOWANCES_ENABLED } from '../../services/allowanceFlag';
 import type { Envelope } from '../../services/envelopes';
 import { ENVELOPES_ENABLED } from '../storeBuild';
 import { BALANCE_READ_LABEL } from '../../services/balanceSummary';
 import { COLLECTIBLES_READ_LABEL } from '../../services/collectiblesRead';
+import { COLLECTIBLE_PROOF_LABEL } from '../../services/collectibleProofAction';
 import { BPulse } from '../../components/BPulse';
 import { disclosureText } from '../../services/keyLinkage';
 
@@ -40,6 +43,7 @@ const GRANT_NAMES: Record<string, string> = {
   basket: 'data access',
   [BALANCE_GRANT_KEY]: BALANCE_READ_LABEL,
   [COLLECTIBLES_GRANT_KEY]: COLLECTIBLES_READ_LABEL,
+  [COLLECTIBLE_PROOF_GRANT_KEY]: COLLECTIBLE_PROOF_LABEL,
   spending: 'spending',
   certificate: 'identity',
 };
@@ -84,6 +88,9 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
   const revoke = async (r: ConnectionRow) => {
     if (!r.originator) return;
     if (!window.confirm(`Revoke everything ${r.host} may do? It will have to ask again next time.`)) return;
+    // Revoking bVoucherX forgets the Vouchers card's choice and cached list first: local, and kept even if the revoke
+    // below fails part-way.
+    if (isBvoucherx(r.host)) forgetAllVouchers();
     setBusy(r.host);
     setError('');
     const res = await send({ action: 'PERMISSIONS_REVOKE_ALL', originator: r.originator }).catch((e) => ({

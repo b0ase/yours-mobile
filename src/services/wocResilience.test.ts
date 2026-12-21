@@ -29,14 +29,14 @@ describe('withBackoff', () => {
     expect(waits.length).toBe(2);
     expect(waits[1]).toBeGreaterThan(waits[0]); // exponential
   });
-  test('429 every time: clear rate-limited, nothing-sent error, within ~10 s', async () => {
+  test('429 every time: clear rate-limited error that promises nothing about a payment, within ~10 s', async () => {
     const s = scripted([r429]);
     const waits: number[] = [];
     const e = await withBackoff(s.fn, noSleep(waits))('https://api.whatsonchain.com/x', {}).catch((x) => x);
     expect(e).toBeInstanceOf(WocRateLimited);
     expect(e.message).toBe(RATE_LIMIT_MESSAGE);
     expect(e.message).toMatch(/rate-limiting/);
-    expect(e.message).toMatch(/Nothing was sent/);
+    expect(e.message).not.toMatch(/nothing was sent/i);
     expect(e.code).toBe('WOC_RATE_LIMITED');
     expect(s.calls()).toBe(6);
     expect(waits.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(10_000);
