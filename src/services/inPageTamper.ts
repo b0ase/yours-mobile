@@ -45,3 +45,22 @@ export const sheetTamper = (chain: readonly StyleReader[]): string | null => {
 
 /** How often the content script looks again between DOM changes (a stylesheet rule changes no attribute). */
 export const TAMPER_POLL_MS = 50;
+
+/** content.ts → background.ts: the page hid the sheet. */
+export const SHEET_TAMPERED_ACTION = 'BWX_INPAGE_SHEET_TAMPERED';
+
+type ReportSender = { id?: string; frameId?: number; tab?: { id?: number } };
+
+/**
+ * The tab a tamper report is about, or undefined when it must be ignored. Only our own content script, in the top
+ * frame of the tab the sheet is in now. Its sender.origin is the SITE's, so this is never an "extension page" check.
+ */
+export const tamperedSheetTab = (
+  sender: ReportSender | undefined,
+  runtimeId: string,
+  sheetTabId: number | undefined,
+): number | undefined => {
+  const tabId = sender?.tab?.id;
+  if (!runtimeId || sender?.id !== runtimeId || sender.frameId !== 0) return undefined;
+  return tabId !== undefined && tabId === sheetTabId ? tabId : undefined;
+};
