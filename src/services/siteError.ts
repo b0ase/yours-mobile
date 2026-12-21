@@ -135,9 +135,6 @@ export function classifyFailure(
   const info = classifySendError({ message, code }, lasting && phase === 'started' ? 'send' : 'before-sign');
   // A call with nothing to send can't have sent it, whatever words its error uses.
   if (info.moneyMoved !== 'no') return lasting && phase === 'started' ? UNCERTAIN : UNAVAILABLE;
-  // sendErrors reads a dropped connection or a timeout as "nothing was sent", from its words alone. That is right for
-  // almost every payment but it isn't proof, and a site acts on this without a person reading it: check first.
-  if (info.kind === 'network' && lasting && phase === 'started') return UNCERTAIN;
   return BY_KIND[info.kind] ?? UNAVAILABLE;
 }
 

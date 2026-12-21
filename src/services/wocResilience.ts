@@ -9,8 +9,8 @@
  *
  * Three things here, all inside the services layer this wallet controls (no toolbox patch):
  * 1. withBackoff: every WhatsOnChain HTTP request retries 429/503 with exponential backoff and jitter, up to 6
- *    attempts within about 10 s. If every attempt is rate-limited it throws WocRateLimited, which says so and says
- *    nothing was sent. These are read-only lookups made before anything is signed or broadcast.
+ *    attempts within about 10 s. If every attempt is rate-limited it throws WocRateLimited, which says so. It can't
+ *    say nothing was sent: this wraps every request, so it doesn't know whether a payment was already under way.
  * 2. An optional key from the build env VITE_WOC_API_KEY (the name only; never commit a value). A keyed client gets
  *    WhatsOnChain's higher limits.
  * 3. Provider fallback: OneSatServices.getRawTx / getMerklePath (api.1sat.app, GorillaPool's 1sat stack) fall back to
@@ -22,7 +22,7 @@ export type HttpResponse = { status: number; statusText?: string; ok?: boolean; 
 type Request = (url: string, options: Record<string, unknown>) => Promise<HttpResponse>;
 
 export const RATE_LIMIT_MESSAGE =
-  'WhatsOnChain is rate-limiting this wallet (HTTP 429 Too Many Requests). Nothing was sent. Wait a minute and try again.';
+  'WhatsOnChain is rate-limiting this wallet (HTTP 429 Too Many Requests). Wait a minute. If you were paying someone, check History before you try again.';
 
 export class WocRateLimited extends Error {
   code = 'WOC_RATE_LIMITED';

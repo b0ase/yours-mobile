@@ -12,7 +12,11 @@ import { APP_NAME } from '../mobile/storeBuild';
 
 export const COIN_HISTORY_MESSAGE =
   "Couldn't load a coin's history from the Bitcoin data services, so the payment wasn't built. Nothing was sent. Try again in a minute.";
-export const WALLET_INTERNAL_MESSAGE = `${APP_NAME} couldn't build this payment (a coin's data was missing or a Bitcoin data service was busy). Nothing was broadcast. Try again in a minute.`;
+/**
+ * WERR_INTERNAL usually comes from building the payment, but it can also come after the broadcast (utils/sendErrors.ts
+ * 'wallet-internal'), so it promises nothing. The reply's class says the same: `uncertain-delivery`.
+ */
+export const WALLET_INTERNAL_MESSAGE = `${APP_NAME} couldn't finish this payment (a coin's data was missing or a Bitcoin data service was busy). We can't confirm whether it went out. Check History before you try again.`;
 
 const codeOf = (e: unknown): string | undefined => {
   const o = e as { code?: unknown; name?: unknown } | null;
