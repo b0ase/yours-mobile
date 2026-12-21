@@ -1,8 +1,9 @@
 /**
  * Which podcast NFTs this wallet holds, and a signer for the ownership proof (podcasts.ts fetchOwnedAudio).
  * The NFT's output is locked to a P1SAT-derived key; its customInstructions name the protocolID / keyID
- * (else the 1Sat default: P1SAT, keyID = outpoint). The proof is a DER signature (hex) by that same key
- * (counterparty self), with its compressed public key (hex), so the server can match it to the output.
+ * (else the 1Sat default: P1SAT, keyID = outpoint) and its counterparty: 'self', or the sender's key when it was sent to
+ * this wallet's public key (bmail/ordinalReceipt.ts). The proof is a DER signature (hex) by that same key, with its
+ * compressed public key (hex), so the server can match it to the output.
  * An NFT in an OrdLock listing (tag `ordlock`) isn't P2PKH to that key, so the server refuses it: we don't sign.
  */
 import { listOrdinals, P1SAT_PROTOCOL, type OneSatContext } from '@1sat/actions';
@@ -19,14 +20,21 @@ export const originOf = (o: Out): string => {
   return normOutpoint(t ? t.slice(7) : o.outpoint);
 };
 
-export const keyOf = (o: Out): { protocolID: WalletProtocol; keyID: string } => {
+export const keyOf = (o: Out): { protocolID: WalletProtocol; keyID: string; counterparty: string } => {
   try {
-    const ci = JSON.parse(o.customInstructions || 'null') as { protocolID?: WalletProtocol; keyID?: string } | null;
-    if (ci?.protocolID && typeof ci.keyID === 'string') return { protocolID: ci.protocolID, keyID: ci.keyID };
+    const ci = JSON.parse(o.customInstructions || 'null') as {
+      protocolID?: WalletProtocol;
+      keyID?: string;
+      counterparty?: unknown;
+    } | null;
+    if (ci?.protocolID && typeof ci.keyID === 'string') {
+      const counterparty = typeof ci.counterparty === 'string' && ci.counterparty ? ci.counterparty : 'self';
+      return { protocolID: ci.protocolID, keyID: ci.keyID, counterparty };
+    }
   } catch {
     /* not JSON */
   }
-  return { protocolID: P1SAT_PROTOCOL as WalletProtocol, keyID: o.outpoint.replace('_', '.') };
+  return { protocolID: P1SAT_PROTOCOL as WalletProtocol, keyID: o.outpoint.replace('_', '.'), counterparty: 'self' };
 };
 
 const listAll = async (ctx: OneSatContext): Promise<Out[]> => {
@@ -66,7 +74,6 @@ export const ownerSigner =
     const { signature } = await ctx.wallet.createSignature({
       data: Utils.toArray(message, 'utf8'),
       ...k,
-      counterparty: 'self',
     });
     return { pubKey: publicKey, sig: Utils.toHex(signature) };
   };

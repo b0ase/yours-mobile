@@ -14,6 +14,7 @@ import { BCHAT_ORIGINS } from '../../services/bchatOrigin';
 import { isMintPrivateAction, isMintPrivateCode } from '../../services/mintPrivateAction';
 import { isBalanceSummaryAction } from '../../services/balanceSummary';
 import { isCollectiblesSummaryAction } from '../../services/collectiblesRead';
+import { isProveCollectibleAction } from '../../services/collectibleProofAction';
 import { USER_DENIED_CODE, deniedMessage, isUserDenied } from '../../services/userDenied';
 import { DENIED, failureFieldsOf, hasFailureClass } from '../../services/failureClass';
 import { ONE_APPROVAL_SEAL } from '../../services/sealPass';
@@ -104,6 +105,7 @@ export const parseXdmRequest = (data: unknown): XdmRequest | null => {
       isMintPrivateAction(d.call) ||
       isBalanceSummaryAction(d.call) ||
       isCollectiblesSummaryAction(d.call) ||
+      isProveCollectibleAction(d.call) ||
       d.call === LAST_VERIFICATION_CALL ||
       d.call === CONFIRM_USER_CALL ||
       d.call === FRAME_BITSIGN_CAPABILITIES_CALL ||

@@ -27,6 +27,7 @@ import { isAlwaysAskSignIn } from './signInBinding';
 import { APP_NAME } from '../mobile/storeBuild';
 import { BALANCE_READ_DETAIL, BALANCE_READ_LINE } from './balanceSummary';
 import { COLLECTIBLES_READ_DETAIL, COLLECTIBLES_READ_LINE } from './collectiblesRead';
+import { COLLECTIBLE_PROOF_DETAIL, COLLECTIBLE_PROOF_LINE } from './collectibleProofAction';
 import { approvalKindForSheet } from './approvalKind';
 import { isSendAll, recipientAmountText } from './spendRecipients';
 import { keyLinkDetail, keyLinkInfoFromProtocol, keyLinkLineText, type KeyLinkInfo } from './keyLinkage';
@@ -100,6 +101,11 @@ export interface BundleRequest {
    * never sent to the permissions manager; Allow stores that site's collectibles grant.
    */
   collectiblesRead?: boolean;
+  /**
+   * The wallet's own "Prove a collectible is yours" line (services/collectibleProof.ts). Answered by the wallet, never
+   * sent to the permissions manager; Allow stores that site's proof grant.
+   */
+  collectibleProof?: boolean;
   /**
    * The wallet's own "use your wallet inside <top>?" line for a site framed by another (services/frameAccess.ts):
    * the top-level host. Never a grant, never "Don't ask again".
@@ -843,6 +849,7 @@ const lineText = (r: BundleRequest): string => {
     case 'protocol': {
       if (r.balanceRead) return BALANCE_READ_LINE;
       if (r.collectiblesRead) return COLLECTIBLES_READ_LINE;
+      if (r.collectibleProof) return COLLECTIBLE_PROOF_LINE;
       // A key linkage reveal says its scope, who gets it and that it can't be taken back (keyLinkage.ts).
       if (isKeyLinkRequest(r)) {
         const info = keyLinkInfo(r);
@@ -925,6 +932,7 @@ const lineDetail = (r: BundleRequest): string => {
     case 'protocol':
       if (r.balanceRead) return BALANCE_READ_DETAIL;
       if (r.collectiblesRead) return COLLECTIBLES_READ_DETAIL;
+      if (r.collectibleProof) return COLLECTIBLE_PROOF_DETAIL;
       if (r.linkage) {
         parts.push(keyLinkDetail(r.linkage));
         break;
@@ -1044,10 +1052,12 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // any app; the user ticks it knowingly. A payment beside it still pays (its own labels ride on the payment).
     // The balance line is never pre-ticked (privacy decision, 4 Dec 2026): how much someone holds is shared only
     // when they tick it. It is drawn only for a site that asked (getBalanceSummary makes the line, nothing else does).
-    // The collectibles line likewise (getCollectiblesSummary makes it): never pre-ticked.
+    // The collectibles line likewise (getCollectiblesSummary makes it), and the proof line (proveCollectible): never
+    // pre-ticked.
     const checked =
       !r.balanceRead &&
       !r.collectiblesRead &&
+      !r.collectibleProof &&
       (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
     // The hub's sign-in reads "Sign in to <host>" (signInBinding.ts).
     const boundSignIn = isHubSignInSignature(r);

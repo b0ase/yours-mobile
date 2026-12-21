@@ -8,6 +8,7 @@ import { isSwapAction } from './services/swapAction';
 import { isProveHoldingsAction } from './services/proveHoldingsAction';
 import { isBalanceSummaryAction } from './services/balanceSummary';
 import { isCollectiblesSummaryAction } from './services/collectiblesRead';
+import { isProveCollectibleAction } from './services/collectibleProofAction';
 import { isThemeOfferAction } from './services/themeOfferAction';
 import { isOpenWalletAction } from './services/openWalletAction';
 import { CustomListenerName, RequestEventDetail, RequestParams } from './inject';
@@ -63,7 +64,7 @@ const originRefused = (error: string | undefined) => ({ success: false, error, c
 // Forward CWI requests from page to background service worker
 self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   const { type, messageId, params: originalParams = {} } = (e as CustomEvent<RequestEventDetail>).detail;
-  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isBalanceSummaryAction(type) || isCollectiblesSummaryAction(type) || isThemeOfferAction(type) || isOpenWalletAction(type))) return;
+  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isBalanceSummaryAction(type) || isCollectiblesSummaryAction(type) || isProveCollectibleAction(type) || isThemeOfferAction(type) || isOpenWalletAction(type))) return;
   // A theme offer must come from a tap on the page (read here, in the isolated world, where the page can't fake it).
   if (isThemeOfferAction(type) && !(navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive) {
     self.dispatchEvent(

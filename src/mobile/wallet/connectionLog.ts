@@ -1,6 +1,6 @@
 import type { HistoryRow } from './txHistory';
 import { BALANCE_READ_BASKET } from '../../services/balanceSummary';
-import { COLLECTIBLES_READ_BASKET } from '../../services/reservedBaskets';
+import { COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET } from '../../services/reservedBaskets';
 import type { KeyLinkDisclosure } from '../../services/keyLinkage';
 import type { RevokeRecord } from '../../services/revokeGeneration';
 
@@ -8,6 +8,8 @@ import type { RevokeRecord } from '../../services/revokeGeneration';
 export const BALANCE_GRANT_KEY = 'balance-read';
 /** The key a collectibles-read grant counts under (services/collectiblesSummary.ts). */
 export const COLLECTIBLES_GRANT_KEY = 'collectibles-read';
+/** The key a collectible proof grant counts under (services/collectibleProof.ts). */
+export const COLLECTIBLE_PROOF_GRANT_KEY = 'collectible-proof';
 
 /**
  * Connections log (docs/HISTORY-V2-PLAN.md §3): which sites and apps used this wallet over BRC-100 / CWI (the
@@ -215,14 +217,16 @@ export const mergeConnections = (
     const r = get(hostOf(g.originator));
     r.originator = g.originator;
     for (const p of g.permissions) {
-      // The balance and collectibles reads are stored as basket grants under private names; Connections shows them
+      // The balance and collectibles reads and the collectible proofs are stored as basket grants under private names; Connections shows them
       // as what they are.
       const t =
         p.type === 'basket' && p.basketName === BALANCE_READ_BASKET
           ? BALANCE_GRANT_KEY
           : p.type === 'basket' && p.basketName === COLLECTIBLES_READ_BASKET
             ? COLLECTIBLES_GRANT_KEY
-            : (p.type ?? 'other');
+            : p.type === 'basket' && p.basketName === COLLECTIBLE_PROOF_BASKET
+              ? COLLECTIBLE_PROOF_GRANT_KEY
+              : (p.type ?? 'other');
       r.grants[t] = (r.grants[t] ?? 0) + 1;
       if (t === 'spending' && typeof p.authorizedAmount === 'number')
         r.spendLimitSats = (r.spendLimitSats ?? 0) + p.authorizedAmount;

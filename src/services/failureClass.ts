@@ -78,6 +78,7 @@ const NO_LASTING_EFFECT: ReadonlySet<string> = new Set([
   'getVersion',
   'bwxBalanceSummary',
   'bwxCollectiblesSummary',
+  'bwxProveCollectible',
   'getLastVerification',
   'confirmUser',
 ]);

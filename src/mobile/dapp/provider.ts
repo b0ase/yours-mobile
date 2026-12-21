@@ -9,6 +9,7 @@ import { isSpendingAuthAction } from '../../services/streamGrants';
 import { isMintPrivateAction } from '../../services/mintPrivateAction';
 import { isBalanceSummaryAction } from '../../services/balanceSummary';
 import { isCollectiblesSummaryAction } from '../../services/collectiblesRead';
+import { isProveCollectibleAction } from '../../services/collectibleProofAction';
 import { CustomListenerName, type RequestEventDetail, type RequestParams } from '../../inject';
 import { CWI } from '../../cwi';
 import { UNREACHABLE_CODE, answerLost, notDelivered } from '../../services/failureClass';
@@ -64,6 +65,7 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
       isMintPrivateAction(type) ||
       isBalanceSummaryAction(type) ||
       isCollectiblesSummaryAction(type) ||
+      isProveCollectibleAction(type) ||
       (type as string) === LAST_VERIFICATION_CALL ||
       (type as string) === CONFIRM_USER_CALL ||
       isBitsignAction(type) ||

@@ -32,6 +32,11 @@
  *     deploy+mint to a deploy key is taken into 'bsv21' by internalizeAction (its token id is its own outpoint, so
  *     the tx must be signed first); an image inscription to an ordinal key is taken into '1sat'. Both scripts must
  *     rebuild byte for byte, and the wallet writes the record.
+ *  7. Collectibles (21 Dec 2026, a record shop's copies). An ordinal key takes any collectible, not only an icon: a
+ *     fresh inscription of a media, text or JSON type (never a token, name or wallet-tag type), with or without data
+ *     after an OP_RETURN, and an existing ordinal sent on to the key (a plain 1-sat P2PKH). The wallet writes the
+ *     record with its own key, an `id:` tag so the person can send it on, and the site's `name` as a label only.
+ *     So the site never holds a key that could move what it sold. Proving a hold: services/collectibleProof.ts.
  */
 import { OP, P2PKH, PublicKey, Script, Transaction, Utils, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
 import type { PromptRequest } from '@1sat/permission-module';
@@ -114,6 +119,12 @@ export const parseIssuedKeyID = (keyID: unknown): (ReceiveKind & { ms: number })
 const sameKind = (a: ReceiveKind, b: ReceiveKind) =>
   a.kind === b.kind && (a.kind !== 'transfer' || (b.kind === 'transfer' && a.tokenId === b.tokenId));
 
+/** The address of a script that is a P2PKH and nothing else, or null. */
+const plainP2pkhAddress = (scriptHex: string): string | null => {
+  const m = /^76a914([0-9a-f]{40})88ac$/i.exec(scriptHex);
+  return m ? Utils.toBase58Check(Utils.toArray(m[1], 'hex'), [0]) : null;
+};
+
 const p2pkhTail = (scriptHex: string) => /76a914([0-9a-f]{40})88ac$/i.exec(scriptHex);
 
 /** An ordinal inscription envelope + P2PKH, built the standard way (OP_0 OP_IF "ord" OP_1 <type> OP_0 <body> OP_ENDIF). */
@@ -171,29 +182,43 @@ export const readTokenDeploy = (
   }
 };
 
-const ICON_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/avif']);
-const MAX_ICON_BYTES = 1_000_000;
+/** What a collectible may be. A closed list: a token op, an OpNS name or a wallet tag is never one of these. */
+const COLLECTIBLE_TYPES = new Set([
+  ...['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/avif'],
+  ...['audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/webm', 'audio/flac', 'audio/aac'],
+  ...['video/mp4', 'video/webm', 'video/ogg'],
+  ...['text/plain', 'text/markdown', 'text/html', 'application/json', 'application/pdf'],
+  ...['model/gltf-binary', 'model/gltf+json'],
+]);
+const MAX_COLLECTIBLE_BYTES = 1_000_000;
+/** Most bytes of data a collectible may carry after its OP_RETURN (MAP fields and the like). */
+const MAX_COLLECTIBLE_DATA_BYTES = 100_000;
 
 /**
- * Read an image ordinal inscription (a token icon): OP_0 OP_IF "ord" OP_1 <image/*> OP_0 <body> OP_ENDIF, then P2PKH,
- * nothing else, rebuilt byte for byte. Never application/bsv-20 (that is a token op, not an icon). Null otherwise.
+ * Read a collectible inscription: OP_0 OP_IF "ord" OP_1 <type> OP_0 <body> OP_ENDIF, then P2PKH, then nothing or an
+ * OP_RETURN and its data (never run, so it can't change who may spend the coin). Rebuilt byte for byte up to the
+ * OP_RETURN. The type is one of COLLECTIBLE_TYPES, with or without "; charset=utf-8". Null otherwise.
  */
-export const readImageInscription = (
+export const readCollectibleInscription = (
   scriptHex: string,
 ): { contentType: string; bytes: number; address: string } | null => {
   try {
-    const m = p2pkhTail(scriptHex);
-    if (!m) return null;
-    const address = Utils.toBase58Check(Utils.toArray(m[1], 'hex'), [0]);
-    const chunks = Script.fromHex(scriptHex.slice(0, scriptHex.length - 50)).chunks;
-    if (chunks.length !== 8) return null;
+    const chunks = Script.fromHex(scriptHex).chunks;
+    if (chunks.length !== 13 && chunks.length !== 14) return null;
     const [c0, cIf, cOrd, cField, cType, cSep, cBody, cEnd] = chunks;
+    const keyHash = chunks[10].data;
+    if (!keyHash || keyHash.length !== 20) return null;
+    const address = Utils.toBase58Check(keyHash, [0]);
     if (c0.op !== OP.OP_0 || cIf.op !== OP.OP_IF || cField.op !== OP.OP_1 || cSep.op !== OP.OP_0) return null;
     if (cEnd.op !== OP.OP_ENDIF || !cOrd.data || Utils.toUTF8(cOrd.data) !== 'ord') return null;
-    if (!cType.data || !cBody.data || cBody.data.length === 0 || cBody.data.length > MAX_ICON_BYTES) return null;
-    const contentType = Utils.toUTF8(cType.data);
-    if (!ICON_TYPES.has(contentType)) return null;
-    if (inscriptionScript(cType.data, cBody.data, address) !== scriptHex.toLowerCase()) return null;
+    if (!cType.data || !cBody.data || cBody.data.length === 0 || cBody.data.length > MAX_COLLECTIBLE_BYTES) return null;
+    const contentType = Utils.toUTF8(cType.data).replace(/; ?charset=utf-8$/i, '');
+    if (!COLLECTIBLE_TYPES.has(contentType)) return null;
+    const rebuilt = inscriptionScript(cType.data, cBody.data, address);
+    const hex = scriptHex.toLowerCase();
+    if (!hex.startsWith(rebuilt)) return null;
+    const rest = hex.slice(rebuilt.length);
+    if (rest && (!rest.startsWith('6a') || rest.length > MAX_COLLECTIBLE_DATA_BYTES * 2)) return null;
     return { contentType, bytes: cBody.data.length, address };
   } catch {
     return null;
@@ -243,8 +268,27 @@ export const deployNote = (id: string, d: { sym: string; amt: bigint; dec?: stri
     counterparty: 'self',
   });
 
-/** The record on an ordinal (icon) it took in: the key only, as the wallet's own ordinals carry. */
-export const ordinalNote = (keyID: string) => JSON.stringify({ protocolID: ONESAT, keyID, counterparty: 'self' });
+/** The record on an ordinal it took in: the key, as the wallet's own ordinals carry, and the site's name for it. */
+export const ordinalNote = (keyID: string, name?: string) =>
+  JSON.stringify({ protocolID: ONESAT, keyID, counterparty: 'self', ...(name ? { name } : {}) });
+
+const MAX_NAME = 80;
+/** The name a site gave a collectible in its customInstructions: a label, on one line, never read as anything else. */
+const claimedName = (ci: unknown): string | undefined => {
+  if (typeof ci !== 'string') return undefined;
+  try {
+    const { name } = JSON.parse(ci) as { name?: unknown };
+    if (typeof name !== 'string') return undefined;
+    // Control and direction-changing characters go: a name can't hide or reorder the words around it.
+    const clean = name
+      .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return Array.from(clean).slice(0, MAX_NAME).join('') || undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 type Issued = { keyID: string; at: number };
 
@@ -527,7 +571,7 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
 
   /**
    * Validate one delivered output and give the record the wallet writes; throws BAD_DELIVERY_REFUSAL otherwise.
-   * `basket` is TOKEN_BASKET or ORDINAL_BASKET; `outpoint` is known only for internalizeAction (signed tx).
+   * `basket` is TOKEN_BASKET or ORDINAL_BASKET; `txid` is known only for internalizeAction (signed tx).
    */
   const checkDelivery = async (
     site: string,
@@ -535,16 +579,25 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
     scriptHex: string,
     sats: number,
     ci: unknown,
-    outpoint?: { txid: string; vout: number },
+    vout: number,
+    txid?: string,
   ): Promise<{ customInstructions: string; tags: string[] }> => {
     const unknownKey = `${BAD_DELIVERY_REFUSAL} (unknown receive key; ask getPublicKey again)`;
     if (sats !== 1) throw new Error(`${BAD_DELIVERY_REFUSAL} (a delivery is exactly 1 sat)`);
     if (basket === ORDINAL_BASKET) {
-      const ins = readImageInscription(scriptHex);
-      if (!ins) throw new Error(`${BAD_DELIVERY_REFUSAL} (not an image inscription to a P2PKH key)`);
-      const keyID = await keyFor(site, { kind: 'ordinal' }, ins.address, claimedKeyID(ci));
+      const ins = readCollectibleInscription(scriptHex);
+      const address = ins?.address ?? plainP2pkhAddress(scriptHex);
+      if (!address)
+        throw new Error(
+          `${BAD_DELIVERY_REFUSAL} (not a collectible inscription to a P2PKH key, or not a type it takes)`,
+        );
+      const keyID = await keyFor(site, { kind: 'ordinal' }, address, claimedKeyID(ci));
       if (!keyID) throw new Error(unknownKey);
-      return { customInstructions: ordinalNote(keyID), tags: [`type:${ins.contentType}`] };
+      return {
+        customInstructions: ordinalNote(keyID, claimedName(ci)),
+        // The id tag is what Send finds one item by (services/assetIdCheck.ts).
+        tags: [...(ins ? [`type:${ins.contentType}`] : []), randomIdTag(vout)],
+      };
     }
     const t = readTokenTransfer(scriptHex);
     if (t) {
@@ -554,28 +607,35 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
     }
     const d = readTokenDeploy(scriptHex);
     if (!d) throw new Error(`${BAD_DELIVERY_REFUSAL} (not a 1-sat BSV-21 transfer or deploy+mint)`);
-    if (!outpoint) throw new Error(DEPLOY_NEEDS_TXID);
+    if (!txid) throw new Error(DEPLOY_NEEDS_TXID);
     const keyID = await keyFor(site, { kind: 'deploy' }, d.address, claimedKeyID(ci));
     if (!keyID) throw new Error(unknownKey);
-    const id = `${outpoint.txid}_${outpoint.vout}`;
+    const id = `${txid}_${vout}`;
     return {
       customInstructions: deployNote(id, d, keyID),
-      tags: ['bsv21:deploy', `bsv21:${id}`, randomIdTag(outpoint.vout)],
+      tags: ['bsv21:deploy', `bsv21:${id}`, randomIdTag(vout)],
     };
   };
 
   /**
    * Which wallet basket a site output is a delivery into, or null to leave it alone (any other '1sat' or reserved
-   * basket then meets reservedBaskets' refusal). Every 'bsv21' output is checked; a '1sat' output only when it is an
-   * inscription at all, so plain misuse keeps its old answer.
+   * basket then meets reservedBaskets' refusal). Every 'bsv21' output is checked; a '1sat' output when it is an
+   * inscription, or a plain P2PKH to an ordinal key this site was given (an existing ordinal sent on), so anything
+   * else keeps its old answer.
    */
-  const deliveryBasket = (basket: unknown, scriptHex: unknown): string | null => {
+  const deliveryBasket = async (
+    site: string,
+    basket: unknown,
+    scriptHex: unknown,
+    ci: unknown,
+  ): Promise<string | null> => {
     if (typeof basket !== 'string') return null;
     const b = basket.trim().toLowerCase();
     if (TOKEN_BASKETS.has(b)) return TOKEN_BASKET;
-    if (b === ORDINAL_BASKET && typeof scriptHex === 'string' && /^0063036f7264/i.test(scriptHex))
-      return ORDINAL_BASKET;
-    return null;
+    if (b !== ORDINAL_BASKET || typeof scriptHex !== 'string') return null;
+    if (/^0063036f7264/i.test(scriptHex)) return ORDINAL_BASKET;
+    const address = plainP2pkhAddress(scriptHex);
+    return address && (await keyFor(site, { kind: 'ordinal' }, address, claimedKeyID(ci))) ? ORDINAL_BASKET : null;
   };
 
   // 5. One token's coins for a site: outpoint, satoshis, amount. Nothing else.
@@ -781,10 +841,10 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
       // 2. Deliveries into the token basket: rewrite the record, or refuse.
       const deliveries: Record<string, number> = {};
       let next: CreateArgs = inputs ? { ...args, inputs } : args;
-      if (args?.outputs?.some((o) => deliveryBasket(o?.basket, o?.lockingScript))) {
+      if (args?.outputs?.length) {
         const outputs: Out[] = [];
-        for (const o of args.outputs) {
-          const basket = deliveryBasket(o?.basket, o?.lockingScript);
+        for (const [vout, o] of args.outputs.entries()) {
+          const basket = await deliveryBasket(site, o?.basket, o?.lockingScript, o?.customInstructions);
           if (!basket) {
             outputs.push(o);
             continue;
@@ -795,11 +855,12 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
             String(o.lockingScript ?? ''),
             Number(o.satoshis),
             o.customInstructions,
+            vout,
           );
           outputs.push({ ...o, basket, ...rec });
           deliveries[basket] = (deliveries[basket] ?? 0) + 1;
         }
-        next = { ...next, outputs };
+        if (Object.keys(deliveries).length) next = { ...next, outputs };
       }
       // 3. Wallet token coins named as inputs.
       const coins = inputs?.length ? await walletTokenCoins() : new Map<string, TokenCoinRec>();
@@ -887,7 +948,12 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
       for (const o of args.outputs ?? []) {
         const out = insertions.includes(o) ? tx.outputs[o.outputIndex] : undefined;
         const basket = insertions.includes(o)
-          ? deliveryBasket(o.insertionRemittance?.basket, out?.lockingScript.toHex())
+          ? await deliveryBasket(
+              site,
+              o.insertionRemittance?.basket,
+              out?.lockingScript.toHex(),
+              o.insertionRemittance?.customInstructions,
+            )
           : null;
         if (!basket) {
           outputs.push(o);
@@ -900,7 +966,8 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
           out.lockingScript.toHex(),
           Number(out.satoshis),
           o.insertionRemittance?.customInstructions,
-          { txid, vout: o.outputIndex },
+          o.outputIndex,
+          txid,
         );
         outputs.push({ ...o, insertionRemittance: { basket, ...rec } });
         counts[basket] = (counts[basket] ?? 0) + 1;

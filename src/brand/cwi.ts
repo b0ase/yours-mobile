@@ -23,6 +23,7 @@ import { attachSwap } from '../swapPage';
 import { attachProveHoldings } from '../proveHoldingsPage';
 import { attachBalanceSummary } from '../balanceSummaryPage';
 import { attachCollectiblesSummary } from '../collectiblesSummaryPage';
+import { attachProveCollectible } from '../collectibleProofPage';
 import { attachOpenWallet } from '../openWalletPage';
 
 export { CWIEventName };
@@ -61,6 +62,8 @@ attachProveHoldings(CWI as unknown as Record<string, unknown>, transport);
 attachBalanceSummary(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.getCollectiblesSummary() (services/collectiblesSummary.ts): NFTs by origin only, behind its own read-only grant.
 attachCollectiblesSummary(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.proveCollectible() (services/collectibleProof.ts): the wallet signs that one collectible is held, for this site.
+attachProveCollectible(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
 attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 
