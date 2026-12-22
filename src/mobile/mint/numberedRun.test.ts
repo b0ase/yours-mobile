@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { Hash, P2PKH, PrivateKey, Script, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
+import { P2PKH, PrivateKey, Script, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
 import { buildInscriptionScript } from '@1sat/templates';
 import type { OneSatContext } from '@1sat/actions';
 
@@ -19,14 +19,13 @@ const {
 } = await import('./numberedRun');
 const { txFeeSats } = await import('./mint');
 const { lockOfInscription } = await import('./mintMedia');
-const { claimedMaster, copyNumber, masterView, verifyCopy } = await import('../media/masterCopy');
+const { claimedMaster, copyNumber, masterView, sealOf, verifyCopy } = await import('../media/masterCopy');
 const { signIssueWithKey } = await import('../issuer/issuer');
 
 /** Stands in for the wallet's issuer key in tests. */
 const KEY = PrivateKey.fromRandom();
 const SIGNER = KEY.toAddress();
 const keySign = async (_ctx: OneSatContext, s: Script) => signIssueWithKey(s, KEY);
-const COVER = 'c'.repeat(64);
 
 const ADDR = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
 const M = 'a'.repeat(64) + '_0';
@@ -68,7 +67,7 @@ describe('names and MAP', () => {
     expect(JSON.parse(m.subTypeData)).toEqual({ description: 'd', quantity: 1000, rarityLabels: [], traits: {} });
   });
   test('copy k of N names its master as collection and as master', () => {
-    const c = copyMap('bWallet', 'Album', M, 7, 1000, COVER, 'music');
+    const c = copyMap('bWallet', 'Album', M, 7, 1000, 'music');
     expect(c).toMatchObject({
       app: 'bWallet',
       type: 'ord',
@@ -78,7 +77,6 @@ describe('names and MAP', () => {
       edition: '7/1000',
       editions: '1000',
       master: M,
-      cover: COVER,
     });
     expect(JSON.parse(c.subTypeData)).toEqual({ collectionId: M, mintNumber: 7 });
   });
@@ -160,12 +158,11 @@ describe('withNumberedCopies', () => {
       },
     } as unknown as WalletInterface;
     const cover = { base64Content: btoa('jpegbytes'), contentType: 'image/jpeg' };
-    const COVER = Utils.toHex(Hash.sha256(Array.from(enc('jpegbytes'))));
-    const first = buildInscriptionScript(lock, enc('jpegbytes'), 'image/jpeg', copyMap('bWallet', 'T', M, 1, 3, COVER));
+    const first = buildInscriptionScript(lock, enc('jpegbytes'), 'image/jpeg', copyMap('bWallet', 'T', M, 1, 3));
     const ctx = withNumberedCopies(
       { wallet } as OneSatContext,
       cover,
-      [copyMap('bWallet', 'T', M, 2, 3, COVER), copyMap('bWallet', 'T', M, 3, 3, COVER)],
+      [1, 2, 3].map((k) => copyMap('bWallet', 'T', M, k, 3)),
       keySign,
     );
     await ctx.wallet.createAction({
@@ -312,65 +309,63 @@ describe('master of a copy (NFT detail)', () => {
     expect(copyNumber('master')).toBeNull();
     expect(copyNumber(7)).toBeNull();
   });
-  /** A real copy k of n of master M: the cover picture, its hash in the MAP, signed by `key`. */
+  /** A real copy k of n of master M: picture + owner lock sealed into its MAP, signed by `key`. */
   const lock = new P2PKH().lock(PrivateKey.fromRandom().toAddress());
-  const pic = Array.from(enc('small jpeg'));
-  const picSha = Utils.toHex(Hash.sha256(pic));
-  const copy = (k: number, n: number, opts: { key?: PrivateKey; map?: Record<string, string>; body?: number[] } = {}) =>
-    signIssueWithKey(
-      buildInscriptionScript(
-        lock,
-        Uint8Array.from(opts.body ?? pic),
-        'image/jpeg',
-        opts.map ?? copyMap('bWallet', 'Album', M, k, n, picSha, 'music'),
-      ),
-      opts.key ?? KEY,
-    ).toHex();
+  const pic = Uint8Array.from(enc('small jpeg'));
+  const copy = (
+    k: number,
+    n: number,
+    o: { key?: PrivateKey; map?: Record<string, string>; seal?: string; lock?: Script } = {},
+  ) => {
+    const l = o.lock ?? lock;
+    const seal = o.seal ?? sealOf(buildInscriptionScript(l, pic, 'image/jpeg').toHex());
+    const map = { ...(o.map ?? copyMap('bWallet', 'Album', M, k, n, 'music')), seal };
+    return signIssueWithKey(buildInscriptionScript(l, pic, 'image/jpeg', map), o.key ?? KEY).toHex();
+  };
   const master = { edition: 'master', subType: 'collection', editions: '1000', signer: SIGNER };
+  const swapBytes = (hex: string, from: number[], to: number[]) => hex.replace(Utils.toHex(from), Utils.toHex(to));
 
   test('a genuine signed copy is "Copy k of N" of its master', () => {
     const hex = copy(7, 1000);
     expect(claimedMaster(hex)).toBe(M);
     expect(verifyCopy(hex, M, master)).toEqual({ k: 7, n: 1000, master: M, name: 'Album #7 of 1,000' });
   });
+  test('a signed MAP moved onto another owner lock or another picture is rejected', () => {
+    const hex = copy(7, 1000);
+    const other = new P2PKH().lock(PrivateKey.fromRandom().toAddress());
+    const ownLock = lock.chunks[2].data!;
+    const moved = swapBytes(hex, ownLock, other.chunks[2].data!);
+    expect(moved).not.toBe(hex);
+    expect(verifyCopy(moved, M, master)).toBeNull();
+    const repainted = swapBytes(hex, Array.from(enc('small jpeg')), Array.from(enc('other jpeg')));
+    expect(repainted).not.toBe(hex);
+    expect(verifyCopy(repainted, M, master)).toBeNull();
+    // a seal that names a different lock than the one the output carries
+    const otherSeal = sealOf(buildInscriptionScript(other, pic, 'image/jpeg').toHex());
+    expect(verifyCopy(copy(7, 1000, { seal: otherSeal }), M, master)).toBeNull();
+  });
   test('forged or mismatched copies are not shown as copies', () => {
-    // signed by someone else
     expect(verifyCopy(copy(7, 1000, { key: PrivateKey.fromRandom() }), M, master)).toBeNull();
-    // a different master, or a master that is not a master
     expect(verifyCopy(copy(7, 1000), 'b'.repeat(64) + '_0', master)).toBeNull();
     expect(verifyCopy(copy(7, 1000), M, { ...master, edition: '1/1' })).toBeNull();
     expect(verifyCopy(copy(7, 1000), M, { ...master, signer: undefined })).toBeNull();
-    // N does not match the master's run
     expect(verifyCopy(copy(7, 2000), M, master)).toBeNull();
-    // picture swapped after hashing
-    expect(verifyCopy(copy(7, 1000, { body: Array.from(enc('other')) }), M, master)).toBeNull();
-    // extra or reordered MAP fields
-    const extra = { ...copyMap('bWallet', 'Album', M, 7, 1000, picSha, 'music'), url: 'https://x' };
+    const extra = { ...copyMap('bWallet', 'Album', M, 7, 1000, 'music'), url: 'https://x' };
     expect(verifyCopy(copy(7, 1000, { map: extra }), M, master)).toBeNull();
-    const { cover, ...rest } = copyMap('bWallet', 'Album', M, 7, 1000, picSha, 'music');
-    expect(verifyCopy(copy(7, 1000, { map: { cover, ...rest } }), M, master)).toBeNull();
-    // mintNumber disagrees with the edition
+    const { app, ...rest } = copyMap('bWallet', 'Album', M, 7, 1000, 'music');
+    expect(verifyCopy(copy(7, 1000, { map: { ...rest, app } }), M, master)).toBeNull();
     const wrongNo = {
-      ...copyMap('bWallet', 'Album', M, 7, 1000, picSha),
+      ...copyMap('bWallet', 'Album', M, 7, 1000),
       subTypeData: JSON.stringify({ collectionId: M, mintNumber: 8 }),
     };
     expect(verifyCopy(copy(7, 1000, { map: wrongNo }), M, master)).toBeNull();
-    // a signed copy whose MAP was edited afterwards
     const hex = copy(7, 1000);
-    const tampered = hex.replace(
-      Utils.toHex(Utils.toArray('7/1000', 'utf8')),
-      Utils.toHex(Utils.toArray('8/1000', 'utf8')),
-    );
+    const tampered = swapBytes(hex, Array.from(enc('7/1000')), Array.from(enc('8/1000')));
     expect(tampered).not.toBe(hex);
     expect(verifyCopy(tampered, M, master)).toBeNull();
-    // unsigned
-    const plain = buildInscriptionScript(
-      lock,
-      Uint8Array.from(pic),
-      'image/jpeg',
-      copyMap('bWallet', 'Album', M, 7, 1000, picSha),
-    ).toHex();
-    expect(verifyCopy(plain, M, master)).toBeNull();
+    const seal = sealOf(buildInscriptionScript(lock, pic, 'image/jpeg').toHex());
+    const plain = buildInscriptionScript(lock, pic, 'image/jpeg', { ...copyMap('bWallet', 'Album', M, 7, 1000), seal });
+    expect(verifyCopy(plain.toHex(), M, master)).toBeNull();
     expect(verifyCopy('zz', M, master)).toBeNull();
   });
   test('only a real master of a picture, video or audio file is shown', () => {

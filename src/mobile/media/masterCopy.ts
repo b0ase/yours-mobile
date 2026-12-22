@@ -5,12 +5,14 @@
  * Anyone can inscribe a MAP naming a master (security review, 22 Dec 2026), so a copy counts only when:
  *   - its MAP is exactly the copy layout (COPY_KEYS, nothing extra) and AIP-signed, and the signature is valid;
  *   - the signing address is the master's own `signer` (written by the real minter inside the master);
- *   - the numbers agree (k of N, the master's editions, collectionId and mintNumber) and the picture in the copy's
- *     envelope hashes to its MAP `cover`.
+ *   - the numbers agree (k of N, the master's editions, collectionId and mintNumber);
+ *   - `seal` is the sha256 of the script bytes before the MAP (the picture's envelope and the owner lock). AIP signs only
+ *     the MAP, so without the seal the signed MAP could be moved onto another picture or another owner's lock; with it,
+ *     a copied signature is valid only on an identical output, locked to the minter.
  * Only <img>, <video> and <audio> are ever used (airdrops/nftView.ts viewKind), so markup is never rendered.
  */
 import { Hash, OP, Script, Utils } from '@bsv/sdk';
-import { aipValid, expandChunks, MAP_PREFIX, parseCanonicalSigned } from '../issuer/issuer';
+import { aipValid, MAP_PREFIX, parseCanonicalSigned } from '../issuer/issuer';
 import { viewKind, type ViewKind } from '../airdrops/nftView';
 
 /** Keys of a copy's MAP in the order numberedRun writes them ('kind' optional). */
@@ -24,7 +26,7 @@ export const COPY_KEYS = [
   'edition',
   'editions',
   'master',
-  'cover',
+  'seal',
 ] as const;
 
 const OUTPOINT = /^[0-9a-f]{64}_\d+$/;
@@ -54,16 +56,16 @@ export function rebuildCopy(fields: Record<string, string>): Script | null {
   return s;
 }
 
-/** The content bytes of an inscription envelope (OP_FALSE OP_IF "ord" … OP_0 <content> … OP_ENDIF), else null. */
-export function envelopeContent(script: Script): number[] | null {
-  const c = expandChunks(script);
-  if (c[0]?.op !== OP.OP_FALSE || c[1]?.op !== OP.OP_IF) return null;
-  if (Utils.toUTF8(c[2]?.data ?? []) !== 'ord') return null;
-  let content: number[] | null = null;
-  for (let i = 3; i + 1 < c.length && c[i].op !== OP.OP_ENDIF; i += 2) {
-    if (c[i].op === OP.OP_FALSE) content = c[i + 1].data ?? [];
-  }
-  return content;
+/** sha256 (hex) of a copy's script bytes before its MAP: the picture's envelope and the owner lock. */
+export const sealOf = (prefixHex: string) => Utils.toHex(Hash.sha256(Utils.toArray(prefixHex, 'hex')));
+
+/** The raw script bytes (hex) before the first top-level OP_RETURN, or null. */
+export function beforeMap(scriptHex: string): string | null {
+  const chunks = Script.fromHex(scriptHex).chunks;
+  const ret = chunks.findIndex((c) => c.op === OP.OP_RETURN);
+  if (ret <= 0) return null;
+  const prefix = new Script(chunks.slice(0, ret)).toHex();
+  return scriptHex.toLowerCase().startsWith(prefix) ? prefix : null;
 }
 
 /** The master a copy's script names (NOT verified: only to know which master to look up), else null. */
@@ -110,8 +112,8 @@ export function verifyCopy(
   } catch {
     return null;
   }
-  const body = envelopeContent(script);
-  if (!body || Utils.toHex(Hash.sha256(body)) !== f.cover) return null;
+  const prefix = beforeMap(scriptHex);
+  if (!prefix || sealOf(prefix) !== f.seal) return null;
   return { ...num, master: masterId, name: f.name };
 }
 

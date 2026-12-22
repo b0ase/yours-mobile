@@ -12,7 +12,7 @@
  *
  * Proof that a copy is real (security review, 22 Dec 2026): anyone can inscribe a MAP that names a master. So the
  * master records `signer`, the address of the minter's issuer key ([2,'bwallet issuer'], key 1, counterparty anyone,
- * as issuer.ts), and every copy's MAP carries `cover` (sha256 of its picture) and is AIP-signed by that key. The copy
+ * as issuer.ts), and every copy's MAP carries `seal` (sha256 of its script before the MAP: picture + owner lock) and is AIP-signed by that key. The copy
  * screen (media/masterCopy.ts) shows "Copy k of N" only when the signature checks out against the master's signer.
  *
  * Small runs (up to EDITION_INLINE_MAX copies of a small file) still mint N identical full copies in one tx
@@ -20,7 +20,8 @@
  */
 import { applyAip, inscribe, type OneSatContext } from '@1sat/actions';
 import { Hash, Script, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
-import { expandChunks, ISSUER_KEY_ID, ISSUER_PROTOCOL, issuerSigningKey } from '../issuer/issuer';
+import { ISSUER_KEY_ID, ISSUER_PROTOCOL, issuerSigningKey } from '../issuer/issuer';
+import { sealOf } from '../media/masterCopy';
 export { COPY_KEYS } from '../media/masterCopy';
 import { buildInscriptionScript } from '@1sat/templates';
 import { withIssuerSignature } from '../issuer/issuerSign';
@@ -63,17 +64,13 @@ export function masterMap(
   };
 }
 
-/** sha256 (hex) of a copy's picture, as its MAP `cover` names it. */
-export const coverSha256 = (base64Content: string) => Utils.toHex(Hash.sha256(Utils.toArray(base64Content, 'base64')));
-
-/** MAP of copy k of n; `cover` = coverSha256 of its picture. */
+/** MAP of copy k of n (unsealed: withNumberedCopies adds `seal` when it knows the owner lock). */
 export function copyMap(
   app: string,
   title: string,
   masterId: string,
   k: number,
   n: number,
-  cover: string,
   kind?: string,
 ): Record<string, string> {
   return {
@@ -86,7 +83,6 @@ export function copyMap(
     edition: `${k}/${n}`,
     editions: String(n),
     master: masterId,
-    cover,
   };
 }
 
@@ -158,9 +154,9 @@ export async function runSigner(ctx: OneSatContext): Promise<string> {
 }
 
 /**
- * A context whose wallet, on the NEXT createAction, signs output 0 (copy `first`, built by inscribe) and puts copies
- * first+1 … last right after it: the same owner lock and cover picture, each with its own MAP, each AIP-signed by
- * `sign`.
+ * A context whose wallet, on the NEXT createAction, replaces output 0 (built by inscribe for copy maps[0]) with copies
+ * maps[0] … maps[last]: the same owner lock and picture, each with its own MAP sealed to that picture and lock
+ * (masterCopy.ts sealOf) and AIP-signed by `sign`.
  */
 export function withNumberedCopies(
   ctx: OneSatContext,
@@ -178,20 +174,18 @@ export function withNumberedCopies(
           done = true;
           const outs = args.outputs ?? [];
           const first = outs[0];
-          if (!first) return target.createAction(args, originator);
+          if (!first || maps.length === 0) return target.createAction(args, originator);
           const lock = lockOfInscription(first.lockingScript);
           if (!lock) throw new Error('Could not build the numbered copies');
           const signCtx = { ...ctx, wallet: target } as OneSatContext;
           const tags = (first.tags ?? []).filter((t) => !t.startsWith('type:') && !t.startsWith('sha256:'));
-          const signedFirst = {
-            ...first,
-            // a script parsed from hex keeps its MAP as one raw chunk, and pushes written after that chunk are lost
-            lockingScript: (await sign(signCtx, new Script(expandChunks(Script.fromHex(first.lockingScript))))).toHex(),
-          };
-          const added = [];
+          const prefix = buildInscriptionScript(lock, body, cover.contentType).toHex();
+          const seal = sealOf(prefix);
+          const copies = [];
           for (const map of maps) {
-            const unsigned = buildInscriptionScript(lock, body, cover.contentType, map);
-            added.push({
+            const unsigned = buildInscriptionScript(lock, body, cover.contentType, { ...map, seal });
+            if (!unsigned.toHex().startsWith(prefix)) throw new Error('Could not build the numbered copies');
+            copies.push({
               ...first,
               lockingScript: (await sign(signCtx, unsigned)).toHex(),
               outputDescription: `Inscription (${map.name})`.slice(0, 120),
@@ -199,10 +193,7 @@ export function withNumberedCopies(
               customInstructions: renamed(first.customInstructions, map.name),
             });
           }
-          return target.createAction(
-            { ...args, outputs: restampIds([signedFirst, ...added, ...outs.slice(1)]) },
-            originator,
-          );
+          return target.createAction({ ...args, outputs: restampIds([...copies, ...outs.slice(1)]) }, originator);
         };
       }
       const v = Reflect.get(target, prop, receiver);
@@ -288,19 +279,21 @@ export async function mintNumberedRun(
   }
   const app = r.map.app ?? 'bWallet';
   const kind = r.map.kind;
-  const cover = coverSha256(r.copyCover.base64Content);
   let minted = (r.resume?.from ?? 1) - 1;
   r.onProgress?.({ masterId, minted, total: n, txids: [...txids] });
   for (const [a, b] of batchesFrom(n, r.resume?.from ?? 1)) {
     const maps = [];
-    for (let k = a + 1; k <= b; k++) maps.push(copyMap(app, r.title, masterId, k, n, cover, kind));
+    for (let k = a + 1; k <= b; k++) maps.push(copyMap(app, r.title, masterId, k, n, kind));
     let res: { txid?: string; error?: string };
     try {
-      res = await deps.inscribe.execute(withNumberedCopies(base, r.copyCover, maps, deps.aip), {
-        base64Content: r.copyCover.base64Content,
-        contentType: r.copyCover.contentType,
-        map: copyMap(app, r.title, masterId, a, n, cover, kind),
-      });
+      res = await deps.inscribe.execute(
+        withNumberedCopies(base, r.copyCover, [copyMap(app, r.title, masterId, a, n, kind), ...maps], deps.aip),
+        {
+          base64Content: r.copyCover.base64Content,
+          contentType: r.copyCover.contentType,
+          map: copyMap(app, r.title, masterId, a, n, kind),
+        },
+      );
     } catch (e) {
       res = { error: e instanceof Error ? e.message : String(e) };
     }
