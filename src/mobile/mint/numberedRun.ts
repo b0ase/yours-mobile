@@ -10,11 +10,18 @@
  * Copies go out NUMBERED_BATCH to a transaction. A run that stops part-way (network, funds) carries on from the next
  * number: `mintNumberedRun` takes `from` and the master's id.
  *
+ * Proof that a copy is real (security review, 22 Dec 2026): anyone can inscribe a MAP that names a master. So the
+ * master records `signer`, the address of the minter's issuer key ([2,'bwallet issuer'], key 1, counterparty anyone,
+ * as issuer.ts), and every copy's MAP carries `cover` (sha256 of its picture) and is AIP-signed by that key. The copy
+ * screen (media/masterCopy.ts) shows "Copy k of N" only when the signature checks out against the master's signer.
+ *
  * Small runs (up to EDITION_INLINE_MAX copies of a small file) still mint N identical full copies in one tx
  * (mintKinds.planEditions, mode 'inline').
  */
-import { inscribe, type OneSatContext } from '@1sat/actions';
-import { Hash, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
+import { applyAip, inscribe, type OneSatContext } from '@1sat/actions';
+import { Hash, Script, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
+import { expandChunks, ISSUER_KEY_ID, ISSUER_PROTOCOL, issuerSigningKey } from '../issuer/issuer';
+export { COPY_KEYS } from '../media/masterCopy';
 import { buildInscriptionScript } from '@1sat/templates';
 import { withIssuerSignature } from '../issuer/issuerSign';
 import { registerIssuer } from '../issuer/issuerVerify';
@@ -23,8 +30,8 @@ import { lockOfInscription, meterFees, restampIds, withExtraOutputs } from './mi
 
 /** Copies per transaction: keeps each tx small enough to build and broadcast quickly (100 × ~40 KB ≈ 4 MB). */
 export const NUMBERED_BATCH = 100;
-/** MAP, script and output bytes each copy adds on top of its picture. */
-export const COPY_OVERHEAD_BYTES = 300;
+/** MAP, AIP signature, script and output bytes each copy adds on top of its picture. */
+export const COPY_OVERHEAD_BYTES = 500;
 
 const TITLE_MAX = 100;
 
@@ -36,24 +43,37 @@ export function copyName(title: string, k: number, n: number): string {
   return (t.length > room ? `${t.slice(0, Math.max(0, room - 1)).trimEnd()}…` : t) + tail;
 }
 
-/** MAP of the master: the mint's own MAP (buildMap + kindMap) made a 1Sat collection of N. */
-export function masterMap(base: Record<string, string>, n: number, description: string): Record<string, string> {
+/**
+ * MAP of the master: the mint's own MAP (buildMap + kindMap) made a 1Sat collection of N; `signer` = the address
+ * every copy is signed with.
+ */
+export function masterMap(
+  base: Record<string, string>,
+  n: number,
+  description: string,
+  signer: string,
+): Record<string, string> {
   return {
     ...base,
     subType: 'collection',
     subTypeData: JSON.stringify({ description: description.trim(), quantity: n, rarityLabels: [], traits: {} }),
     edition: 'master',
     editions: String(n),
+    signer,
   };
 }
 
-/** MAP of copy k of n. */
+/** sha256 (hex) of a copy's picture, as its MAP `cover` names it. */
+export const coverSha256 = (base64Content: string) => Utils.toHex(Hash.sha256(Utils.toArray(base64Content, 'base64')));
+
+/** MAP of copy k of n; `cover` = coverSha256 of its picture. */
 export function copyMap(
   app: string,
   title: string,
   masterId: string,
   k: number,
   n: number,
+  cover: string,
   kind?: string,
 ): Record<string, string> {
   return {
@@ -66,6 +86,7 @@ export function copyMap(
     edition: `${k}/${n}`,
     editions: String(n),
     master: masterId,
+    cover,
   };
 }
 
@@ -126,38 +147,62 @@ export function renamed(ci: string | undefined, name: string): string | undefine
   }
 }
 
+/** Appends the AIP signature of the minter's issuer key to a script's MAP. */
+export type AipSign = (ctx: OneSatContext, script: Script) => Promise<Script>;
+const walletAip: AipSign = (ctx, script) => applyAip(ctx, script, ISSUER_PROTOCOL, ISSUER_KEY_ID, 'anyone');
+
+/** The address a run's copies are signed with: the minter's issuer key (issuer.ts issuerSigningKey). */
+export async function runSigner(ctx: OneSatContext): Promise<string> {
+  const { publicKey } = await ctx.wallet.getPublicKey({ identityKey: true });
+  return issuerSigningKey(publicKey).toAddress();
+}
+
 /**
- * A context whose wallet, on the NEXT createAction, keeps output 0 (copy `first`, built by inscribe) and puts copies
- * first+1 … last right after it: the same owner lock and cover picture, each with its own MAP.
+ * A context whose wallet, on the NEXT createAction, signs output 0 (copy `first`, built by inscribe) and puts copies
+ * first+1 … last right after it: the same owner lock and cover picture, each with its own MAP, each AIP-signed by
+ * `sign`.
  */
 export function withNumberedCopies(
   ctx: OneSatContext,
   cover: { base64Content: string; contentType: string },
   maps: Record<string, string>[],
+  sign: AipSign = walletAip,
 ): OneSatContext {
-  if (maps.length === 0) return ctx;
   let done = false;
   const body = new Uint8Array(Utils.toArray(cover.base64Content, 'base64'));
   const sha = Utils.toHex(Hash.sha256(Array.from(body)));
   const wallet = new Proxy(ctx.wallet as WalletInterface, {
     get(target, prop, receiver) {
       if (prop === 'createAction' && !done) {
-        return (args: CreateActionArgs, originator?: string) => {
+        return async (args: CreateActionArgs, originator?: string) => {
           done = true;
           const outs = args.outputs ?? [];
           const first = outs[0];
           if (!first) return target.createAction(args, originator);
           const lock = lockOfInscription(first.lockingScript);
           if (!lock) throw new Error('Could not build the numbered copies');
+          const signCtx = { ...ctx, wallet: target } as OneSatContext;
           const tags = (first.tags ?? []).filter((t) => !t.startsWith('type:') && !t.startsWith('sha256:'));
-          const added = maps.map((map) => ({
+          const signedFirst = {
             ...first,
-            lockingScript: buildInscriptionScript(lock, body, cover.contentType, map).toHex(),
-            outputDescription: `Inscription (${map.name})`.slice(0, 120),
-            tags: [`type:${cover.contentType}`, ...tags, `sha256:${sha}`],
-            customInstructions: renamed(first.customInstructions, map.name),
-          }));
-          return target.createAction({ ...args, outputs: restampIds([first, ...added, ...outs.slice(1)]) }, originator);
+            // a script parsed from hex keeps its MAP as one raw chunk, and pushes written after that chunk are lost
+            lockingScript: (await sign(signCtx, new Script(expandChunks(Script.fromHex(first.lockingScript))))).toHex(),
+          };
+          const added = [];
+          for (const map of maps) {
+            const unsigned = buildInscriptionScript(lock, body, cover.contentType, map);
+            added.push({
+              ...first,
+              lockingScript: (await sign(signCtx, unsigned)).toHex(),
+              outputDescription: `Inscription (${map.name})`.slice(0, 120),
+              tags: [`type:${cover.contentType}`, ...tags, `sha256:${sha}`],
+              customInstructions: renamed(first.customInstructions, map.name),
+            });
+          }
+          return target.createAction(
+            { ...args, outputs: restampIds([signedFirst, ...added, ...outs.slice(1)]) },
+            originator,
+          );
         };
       }
       const v = Reflect.get(target, prop, receiver);
@@ -204,10 +249,15 @@ export class NumberedRunStopped extends Error {
 export type NumberedDeps = {
   inscribe: Pick<typeof inscribe, 'execute'>;
   sign: (ctx: OneSatContext, onSigned: (index: number) => void) => OneSatContext;
+  /** Signs each copy's MAP; `signer` is the address it signs with. */
+  aip: AipSign;
+  signer: (ctx: OneSatContext) => Promise<string>;
 };
 const realDeps: NumberedDeps = {
   inscribe,
   sign: (ctx, onSigned) => withIssuerSignature(ctx, 'ordinal', (s) => onSigned(s.index)),
+  aip: walletAip,
+  signer: runSigner,
 };
 
 export async function mintNumberedRun(
@@ -229,7 +279,7 @@ export async function mintNumberedRun(
     const m = await deps.inscribe.execute(signed, {
       base64Content: r.base64Content,
       contentType: r.contentType,
-      map: masterMap(r.map, n, r.description),
+      map: masterMap(r.map, n, r.description, await deps.signer(apiContext)),
     });
     if (!m.txid || m.error) throw new Error(m.error || 'Mint failed');
     if (signedAt !== null) void registerIssuer(`${m.txid}_${signedAt}`);
@@ -238,17 +288,18 @@ export async function mintNumberedRun(
   }
   const app = r.map.app ?? 'bWallet';
   const kind = r.map.kind;
+  const cover = coverSha256(r.copyCover.base64Content);
   let minted = (r.resume?.from ?? 1) - 1;
   r.onProgress?.({ masterId, minted, total: n, txids: [...txids] });
   for (const [a, b] of batchesFrom(n, r.resume?.from ?? 1)) {
     const maps = [];
-    for (let k = a + 1; k <= b; k++) maps.push(copyMap(app, r.title, masterId, k, n, kind));
+    for (let k = a + 1; k <= b; k++) maps.push(copyMap(app, r.title, masterId, k, n, cover, kind));
     let res: { txid?: string; error?: string };
     try {
-      res = await deps.inscribe.execute(withNumberedCopies(base, r.copyCover, maps), {
+      res = await deps.inscribe.execute(withNumberedCopies(base, r.copyCover, maps, deps.aip), {
         base64Content: r.copyCover.base64Content,
         contentType: r.copyCover.contentType,
-        map: copyMap(app, r.title, masterId, a, n, kind),
+        map: copyMap(app, r.title, masterId, a, n, cover, kind),
       });
     } catch (e) {
       res = { error: e instanceof Error ? e.message : String(e) };

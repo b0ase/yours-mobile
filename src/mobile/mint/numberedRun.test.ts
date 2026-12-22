@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { P2PKH, PrivateKey, Script, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
+import { Hash, P2PKH, PrivateKey, Script, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
 import { buildInscriptionScript } from '@1sat/templates';
 import type { OneSatContext } from '@1sat/actions';
 
@@ -19,7 +19,14 @@ const {
 } = await import('./numberedRun');
 const { txFeeSats } = await import('./mint');
 const { lockOfInscription } = await import('./mintMedia');
-const { copyNumber, masterOfCopy, masterView } = await import('../media/masterCopy');
+const { claimedMaster, copyNumber, masterView, verifyCopy } = await import('../media/masterCopy');
+const { signIssueWithKey } = await import('../issuer/issuer');
+
+/** Stands in for the wallet's issuer key in tests. */
+const KEY = PrivateKey.fromRandom();
+const SIGNER = KEY.toAddress();
+const keySign = async (_ctx: OneSatContext, s: Script) => signIssueWithKey(s, KEY);
+const COVER = 'c'.repeat(64);
 
 const ADDR = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
 const M = 'a'.repeat(64) + '_0';
@@ -33,7 +40,7 @@ const mapOf = (hex: string): Record<string, string> => {
   );
   const at = pushes.indexOf('SET');
   const out: Record<string, string> = {};
-  for (let i = at + 1; at >= 0 && i + 1 < pushes.length; i += 2) out[pushes[i]] = pushes[i + 1];
+  for (let i = at + 1; at >= 0 && i + 1 < pushes.length && pushes[i] !== '|'; i += 2) out[pushes[i]] = pushes[i + 1];
   return out;
 };
 
@@ -45,12 +52,23 @@ describe('names and MAP', () => {
     expect(long.endsWith('… #1,000 of 1,000')).toBe(true);
   });
   test('master is a 1Sat collection of N, edition "master"', () => {
-    const m = masterMap({ app: 'bWallet', type: 'ord', name: 'Album', kind: 'music', artist: 'Vex' }, 1000, ' d ');
-    expect(m).toMatchObject({ subType: 'collection', edition: 'master', editions: '1000', artist: 'Vex' });
+    const m = masterMap(
+      { app: 'bWallet', type: 'ord', name: 'Album', kind: 'music', artist: 'Vex' },
+      1000,
+      ' d ',
+      SIGNER,
+    );
+    expect(m).toMatchObject({
+      subType: 'collection',
+      edition: 'master',
+      editions: '1000',
+      artist: 'Vex',
+      signer: SIGNER,
+    });
     expect(JSON.parse(m.subTypeData)).toEqual({ description: 'd', quantity: 1000, rarityLabels: [], traits: {} });
   });
   test('copy k of N names its master as collection and as master', () => {
-    const c = copyMap('bWallet', 'Album', M, 7, 1000, 'music');
+    const c = copyMap('bWallet', 'Album', M, 7, 1000, COVER, 'music');
     expect(c).toMatchObject({
       app: 'bWallet',
       type: 'ord',
@@ -60,6 +78,7 @@ describe('names and MAP', () => {
       edition: '7/1000',
       editions: '1000',
       master: M,
+      cover: COVER,
     });
     expect(JSON.parse(c.subTypeData)).toEqual({ collectionId: M, mintNumber: 7 });
   });
@@ -141,11 +160,14 @@ describe('withNumberedCopies', () => {
       },
     } as unknown as WalletInterface;
     const cover = { base64Content: btoa('jpegbytes'), contentType: 'image/jpeg' };
-    const first = buildInscriptionScript(lock, enc('jpegbytes'), 'image/jpeg', copyMap('bWallet', 'T', M, 1, 3));
-    const ctx = withNumberedCopies({ wallet } as OneSatContext, cover, [
-      copyMap('bWallet', 'T', M, 2, 3),
-      copyMap('bWallet', 'T', M, 3, 3),
-    ]);
+    const COVER = Utils.toHex(Hash.sha256(Array.from(enc('jpegbytes'))));
+    const first = buildInscriptionScript(lock, enc('jpegbytes'), 'image/jpeg', copyMap('bWallet', 'T', M, 1, 3, COVER));
+    const ctx = withNumberedCopies(
+      { wallet } as OneSatContext,
+      cover,
+      [copyMap('bWallet', 'T', M, 2, 3, COVER), copyMap('bWallet', 'T', M, 3, 3, COVER)],
+      keySign,
+    );
     await ctx.wallet.createAction({
       description: 'Create inscription',
       outputs: [
@@ -169,6 +191,13 @@ describe('withNumberedCopies', () => {
     expect(outs[2].tags).toContain('id:q_2');
     expect(JSON.parse(outs[2].customInstructions!).name).toBe('T #3 of 3');
     expect(outs[3].outputDescription).toBe('Issuer signature');
+    // every copy, output 0 included, carries a valid AIP signature by the run's signer
+    for (const o of outs.slice(0, 3)) {
+      const k = Number(mapOf(o.lockingScript).edition.split('/')[0]);
+      expect(
+        verifyCopy(o.lockingScript, M, { edition: 'master', subType: 'collection', editions: '3', signer: SIGNER })?.k,
+      ).toBe(k);
+    }
   });
 });
 
@@ -186,6 +215,8 @@ describe('mintNumberedRun', () => {
     } as unknown as WalletInterface;
     const deps = {
       sign: (ctx: OneSatContext) => ctx,
+      aip: keySign,
+      signer: async () => SIGNER,
       inscribe: {
         execute: async (
           ctx: OneSatContext,
@@ -230,7 +261,13 @@ describe('mintNumberedRun', () => {
     expect(calls.length).toBe(4);
     expect(r.masterId).toBe(`${'0'.repeat(64)}_0`);
     const master = mapOf(calls[0].outputs![0].lockingScript);
-    expect(master).toMatchObject({ subType: 'collection', edition: 'master', editions: '250', kind: 'music' });
+    expect(master).toMatchObject({
+      subType: 'collection',
+      edition: 'master',
+      editions: '250',
+      kind: 'music',
+      signer: SIGNER,
+    });
     const numbers = calls.slice(1).flatMap((c) => c.outputs!.map((o) => mapOf(o.lockingScript).edition));
     expect(numbers.length).toBe(250);
     expect(numbers[0]).toBe('1/250');
@@ -275,12 +312,66 @@ describe('master of a copy (NFT detail)', () => {
     expect(copyNumber('master')).toBeNull();
     expect(copyNumber(7)).toBeNull();
   });
-  test('master only when it is also the collection and the copy is numbered', () => {
-    expect(masterOfCopy({ master: M, edition: '7/1000' }, M)).toBe(M);
-    expect(masterOfCopy({ master: M, edition: '7/1000' }, 'b'.repeat(64) + '_0')).toBeNull();
-    expect(masterOfCopy({ master: M, edition: 'numbered' }, M)).toBeNull();
-    expect(masterOfCopy({ master: 'javascript:alert(1)', edition: '1/2' }, 'javascript:alert(1)')).toBeNull();
-    expect(masterOfCopy({ edition: '1/2' }, M)).toBeNull();
+  /** A real copy k of n of master M: the cover picture, its hash in the MAP, signed by `key`. */
+  const lock = new P2PKH().lock(PrivateKey.fromRandom().toAddress());
+  const pic = Array.from(enc('small jpeg'));
+  const picSha = Utils.toHex(Hash.sha256(pic));
+  const copy = (k: number, n: number, opts: { key?: PrivateKey; map?: Record<string, string>; body?: number[] } = {}) =>
+    signIssueWithKey(
+      buildInscriptionScript(
+        lock,
+        Uint8Array.from(opts.body ?? pic),
+        'image/jpeg',
+        opts.map ?? copyMap('bWallet', 'Album', M, k, n, picSha, 'music'),
+      ),
+      opts.key ?? KEY,
+    ).toHex();
+  const master = { edition: 'master', subType: 'collection', editions: '1000', signer: SIGNER };
+
+  test('a genuine signed copy is "Copy k of N" of its master', () => {
+    const hex = copy(7, 1000);
+    expect(claimedMaster(hex)).toBe(M);
+    expect(verifyCopy(hex, M, master)).toEqual({ k: 7, n: 1000, master: M, name: 'Album #7 of 1,000' });
+  });
+  test('forged or mismatched copies are not shown as copies', () => {
+    // signed by someone else
+    expect(verifyCopy(copy(7, 1000, { key: PrivateKey.fromRandom() }), M, master)).toBeNull();
+    // a different master, or a master that is not a master
+    expect(verifyCopy(copy(7, 1000), 'b'.repeat(64) + '_0', master)).toBeNull();
+    expect(verifyCopy(copy(7, 1000), M, { ...master, edition: '1/1' })).toBeNull();
+    expect(verifyCopy(copy(7, 1000), M, { ...master, signer: undefined })).toBeNull();
+    // N does not match the master's run
+    expect(verifyCopy(copy(7, 2000), M, master)).toBeNull();
+    // picture swapped after hashing
+    expect(verifyCopy(copy(7, 1000, { body: Array.from(enc('other')) }), M, master)).toBeNull();
+    // extra or reordered MAP fields
+    const extra = { ...copyMap('bWallet', 'Album', M, 7, 1000, picSha, 'music'), url: 'https://x' };
+    expect(verifyCopy(copy(7, 1000, { map: extra }), M, master)).toBeNull();
+    const { cover, ...rest } = copyMap('bWallet', 'Album', M, 7, 1000, picSha, 'music');
+    expect(verifyCopy(copy(7, 1000, { map: { cover, ...rest } }), M, master)).toBeNull();
+    // mintNumber disagrees with the edition
+    const wrongNo = {
+      ...copyMap('bWallet', 'Album', M, 7, 1000, picSha),
+      subTypeData: JSON.stringify({ collectionId: M, mintNumber: 8 }),
+    };
+    expect(verifyCopy(copy(7, 1000, { map: wrongNo }), M, master)).toBeNull();
+    // a signed copy whose MAP was edited afterwards
+    const hex = copy(7, 1000);
+    const tampered = hex.replace(
+      Utils.toHex(Utils.toArray('7/1000', 'utf8')),
+      Utils.toHex(Utils.toArray('8/1000', 'utf8')),
+    );
+    expect(tampered).not.toBe(hex);
+    expect(verifyCopy(tampered, M, master)).toBeNull();
+    // unsigned
+    const plain = buildInscriptionScript(
+      lock,
+      Uint8Array.from(pic),
+      'image/jpeg',
+      copyMap('bWallet', 'Album', M, 7, 1000, picSha),
+    ).toHex();
+    expect(verifyCopy(plain, M, master)).toBeNull();
+    expect(verifyCopy('zz', M, master)).toBeNull();
   });
   test('only a real master of a picture, video or audio file is shown', () => {
     const real = { edition: 'master', subType: 'collection' };
