@@ -6,6 +6,7 @@ import { readAssetIdTag } from '@1sat/types';
 import { Copy, Flame, Send, UserCircle, X } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { NftHeader, NftHero, PendingCard } from './NftHero';
+import { MasterPlayer } from './MasterPlayer';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import type { ChromeStorageObject } from '../../services/types/chromeStorage.types';
@@ -323,6 +324,8 @@ export const NftDetail = ({
           origin={origin}
           chainLink={link || undefined}
         />
+        {/* A numbered copy (mint/numberedRun.ts): its number and the master's full file. */}
+        <MasterPlayer origin={origin} />
         {/* A name NFT: what it is and what it can do (Name card, owner 25 Oct 2026). */}
         {isOpnsType(item.type) && !sent && !burned && (
           <OpnsNameSection

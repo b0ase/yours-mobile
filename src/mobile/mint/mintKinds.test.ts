@@ -107,9 +107,10 @@ describe('edition planning', () => {
   test('1 of 1', () => expect(planEditions(1, 5 * MB)).toEqual({ editions: 1, mode: 'single', outputs: 1 }));
   test('small file: N outputs in one tx', () =>
     expect(planEditions(10, 50_000)).toEqual({ editions: 10, mode: 'inline', outputs: 10 }));
-  test('too many or too big: one master with editions metadata', () => {
-    expect(planEditions(EDITION_INLINE_MAX + 1, 1000).mode).toBe('single');
-    expect(planEditions(5, 1 * MB)).toEqual({ editions: 5, mode: 'single', outputs: 1 });
+  test('too many or too big: a numbered run (one master of the file + numbered copies)', () => {
+    expect(planEditions(EDITION_INLINE_MAX + 1, 1000)).toEqual({ editions: 26, mode: 'numbered', outputs: 1 });
+    expect(planEditions(5, 1 * MB)).toEqual({ editions: 5, mode: 'numbered', outputs: 1 });
+    expect(planEditions(1000, 10)).toEqual({ editions: 1000, mode: 'numbered', outputs: 1 });
   });
   test('bad input falls back to 1', () => expect(planEditions(Number.NaN, 10).editions).toBe(1));
   test('tx bytes count every copy plus the poster', () => {

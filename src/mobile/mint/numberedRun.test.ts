@@ -1,0 +1,295 @@
+import { describe, expect, test } from 'bun:test';
+import { P2PKH, PrivateKey, Script, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
+import { buildInscriptionScript } from '@1sat/templates';
+import type { OneSatContext } from '@1sat/actions';
+
+(globalThis as Record<string, unknown>).__MINT_FEE_ADDRESS__ = '';
+const {
+  batchesFrom,
+  copyMap,
+  copyName,
+  COPY_OVERHEAD_BYTES,
+  masterMap,
+  mintNumberedRun,
+  NUMBERED_BATCH,
+  numberedCost,
+  NumberedRunStopped,
+  renamed,
+  withNumberedCopies,
+} = await import('./numberedRun');
+const { txFeeSats } = await import('./mint');
+const { lockOfInscription } = await import('./mintMedia');
+const { copyNumber, masterOfCopy, masterView } = await import('../media/masterCopy');
+
+const ADDR = '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa';
+const M = 'a'.repeat(64) + '_0';
+const enc = (s: string) => new TextEncoder().encode(s);
+
+/** MAP fields of an inscription script: the pushes after OP_RETURN, "SET", then key/value pairs. */
+const mapOf = (hex: string): Record<string, string> => {
+  const ret = Script.fromHex(hex).chunks.find((c) => c.op === 0x6a);
+  const pushes = Script.fromBinary(ret?.data ?? []).chunks.map((c) =>
+    new TextDecoder().decode(new Uint8Array(c.data ?? [])),
+  );
+  const at = pushes.indexOf('SET');
+  const out: Record<string, string> = {};
+  for (let i = at + 1; at >= 0 && i + 1 < pushes.length; i += 2) out[pushes[i]] = pushes[i + 1];
+  return out;
+};
+
+describe('names and MAP', () => {
+  test('copy name: "#7 of 1,000", title shortened to fit 100 characters', () => {
+    expect(copyName(' Night Drive ', 7, 1000)).toBe('Night Drive #7 of 1,000');
+    const long = copyName('x'.repeat(100), 1000, 1000);
+    expect(long.length).toBeLessThanOrEqual(100);
+    expect(long.endsWith('… #1,000 of 1,000')).toBe(true);
+  });
+  test('master is a 1Sat collection of N, edition "master"', () => {
+    const m = masterMap({ app: 'bWallet', type: 'ord', name: 'Album', kind: 'music', artist: 'Vex' }, 1000, ' d ');
+    expect(m).toMatchObject({ subType: 'collection', edition: 'master', editions: '1000', artist: 'Vex' });
+    expect(JSON.parse(m.subTypeData)).toEqual({ description: 'd', quantity: 1000, rarityLabels: [], traits: {} });
+  });
+  test('copy k of N names its master as collection and as master', () => {
+    const c = copyMap('bWallet', 'Album', M, 7, 1000, 'music');
+    expect(c).toMatchObject({
+      app: 'bWallet',
+      type: 'ord',
+      name: 'Album #7 of 1,000',
+      subType: 'collectionItem',
+      kind: 'music',
+      edition: '7/1000',
+      editions: '1000',
+      master: M,
+    });
+    expect(JSON.parse(c.subTypeData)).toEqual({ collectionId: M, mintNumber: 7 });
+  });
+  test('renamed sets the display name in JSON instructions only', () => {
+    expect(JSON.parse(renamed(JSON.stringify({ keyID: 'k', name: 'a #1' }), 'a #2')!)).toEqual({
+      keyID: 'k',
+      name: 'a #2',
+    });
+    expect(renamed('not json', 'x')).toBe('not json');
+    expect(renamed(undefined, 'x')).toBeUndefined();
+    expect(renamed(JSON.stringify({ keyID: 'k' }), 'x')).toBe(JSON.stringify({ keyID: 'k' }));
+  });
+});
+
+describe('batches and cost', () => {
+  test('batches of 100, carrying on from any number', () => {
+    expect(NUMBERED_BATCH).toBe(100);
+    expect(batchesFrom(250)).toEqual([
+      [1, 100],
+      [101, 200],
+      [201, 250],
+    ]);
+    expect(batchesFrom(1000).length).toBe(10);
+    expect(batchesFrom(250, 101)).toEqual([
+      [101, 200],
+      [201, 250],
+    ]);
+    expect(batchesFrom(250, 251)).toEqual([]);
+  });
+  test('cost: master tx + each batch + 1 sat per copy; 1% fee once', () => {
+    const c = numberedCost({ fileBytes: 5e6, coverBytes: 30_000, copyBytes: 20_000, editions: 250, satsPerKb: 100 });
+    const per = 20_000 + COPY_OVERHEAD_BYTES;
+    const expected =
+      txFeeSats(5_030_000, 100) +
+      txFeeSats(per * 100, 100) +
+      99 +
+      txFeeSats(per * 100, 100) +
+      99 +
+      txFeeSats(per * 50, 100) +
+      49;
+    expect(c.networkSats).toBe(expected);
+    expect(c.txCount).toBe(4);
+    expect(c.bytes).toBe(5_030_000 + per * 250);
+    expect(c.feeSats).toBe(0); // no fee address built in here
+    const f = numberedCost({
+      fileBytes: 1e6,
+      coverBytes: 0,
+      copyBytes: 10_000,
+      editions: 30,
+      satsPerKb: 100,
+      feeAddress: ADDR,
+    });
+    expect(f.feeSats).toBe(Math.ceil(f.networkSats * 0.01));
+  });
+  test('carrying on: no master, no second 1% fee, only the copies left', () => {
+    const c = numberedCost({
+      fileBytes: 5e6,
+      coverBytes: 0,
+      copyBytes: 20_000,
+      editions: 250,
+      satsPerKb: 100,
+      from: 201,
+      feeAddress: ADDR,
+    });
+    expect(c.txCount).toBe(1);
+    expect(c.feeSats).toBe(0);
+    expect(c.networkSats).toBe(txFeeSats((20_000 + COPY_OVERHEAD_BYTES) * 50, 100) + 49);
+  });
+});
+
+describe('withNumberedCopies', () => {
+  const lock = new P2PKH().lock(PrivateKey.fromRandom().toAddress());
+  test('copies first+1…last follow output 0 with their own MAP, same owner lock', async () => {
+    let seen: CreateActionArgs | null = null;
+    const wallet = {
+      createAction: async (a: CreateActionArgs) => {
+        seen = a;
+        return { txid: 'f'.repeat(64) };
+      },
+    } as unknown as WalletInterface;
+    const cover = { base64Content: btoa('jpegbytes'), contentType: 'image/jpeg' };
+    const first = buildInscriptionScript(lock, enc('jpegbytes'), 'image/jpeg', copyMap('bWallet', 'T', M, 1, 3));
+    const ctx = withNumberedCopies({ wallet } as OneSatContext, cover, [
+      copyMap('bWallet', 'T', M, 2, 3),
+      copyMap('bWallet', 'T', M, 3, 3),
+    ]);
+    await ctx.wallet.createAction({
+      description: 'Create inscription',
+      outputs: [
+        {
+          lockingScript: first.toHex(),
+          satoshis: 1,
+          outputDescription: 'Inscription',
+          basket: '1sat',
+          tags: ['type:image/jpeg', 'origin', 'sha256:aa', 'id:q_0'],
+          customInstructions: JSON.stringify({ keyID: 'k', name: 'T #1 of 3' }),
+        },
+        { lockingScript: '6a', satoshis: 0, outputDescription: 'Issuer signature' },
+      ],
+    });
+    const outs = seen!.outputs!;
+    expect(outs.length).toBe(4);
+    expect(mapOf(outs[0].lockingScript).edition).toBe('1/3');
+    expect(mapOf(outs[1].lockingScript).edition).toBe('2/3');
+    expect(mapOf(outs[2].lockingScript).name).toBe('T #3 of 3');
+    expect(lockOfInscription(outs[2].lockingScript)?.toHex()).toBe(lock.toHex());
+    expect(outs[2].tags).toContain('id:q_2');
+    expect(JSON.parse(outs[2].customInstructions!).name).toBe('T #3 of 3');
+    expect(outs[3].outputDescription).toBe('Issuer signature');
+  });
+});
+
+describe('mintNumberedRun', () => {
+  const lock = new P2PKH().lock(PrivateKey.fromRandom().toAddress());
+  /** A fake inscribe: builds output 0 like the real one and calls the (wrapped) wallet; `failOn` = call to fail. */
+  const fakeChain = (failOn = -1) => {
+    const calls: CreateActionArgs[] = [];
+    let n = 0;
+    const wallet = {
+      createAction: async (a: CreateActionArgs) => {
+        calls.push(a);
+        return { txid: (calls.length - 1).toString(16).padStart(64, '0') };
+      },
+    } as unknown as WalletInterface;
+    const deps = {
+      sign: (ctx: OneSatContext) => ctx,
+      inscribe: {
+        execute: async (
+          ctx: OneSatContext,
+          i: { base64Content: string; contentType: string; map?: Record<string, string> },
+        ) => {
+          const call = n++;
+          if (call === failOn) return { error: 'insufficient funds' };
+          const body = Uint8Array.from(atob(i.base64Content), (c) => c.charCodeAt(0));
+          const r = await ctx.wallet.createAction({
+            description: 'Create inscription',
+            outputs: [
+              {
+                lockingScript: buildInscriptionScript(lock, body, i.contentType, i.map).toHex(),
+                satoshis: 1,
+                outputDescription: 'Inscription',
+                basket: '1sat',
+                tags: [`type:${i.contentType}`, 'origin', 'id:a_0'],
+              },
+            ],
+          });
+          return { txid: r.txid };
+        },
+      },
+    };
+    return { calls, deps, ctx: { wallet } as unknown as OneSatContext };
+  };
+  const input = (editions: number) => ({
+    base64Content: btoa('the whole album'),
+    contentType: 'audio/mpeg',
+    title: 'Album',
+    description: '',
+    map: { app: 'bWallet', type: 'ord', name: 'Album', kind: 'music' },
+    copyCover: { base64Content: btoa('jpg'), contentType: 'image/jpeg' },
+    editions,
+    feeSats: 0,
+  });
+
+  test('250 copies: master tx, then 3 batches numbered 1…250 pointing at the master', async () => {
+    const { calls, deps, ctx } = fakeChain();
+    const progress: number[] = [];
+    const r = await mintNumberedRun(ctx, { ...input(250), onProgress: (p) => progress.push(p.minted) }, deps);
+    expect(calls.length).toBe(4);
+    expect(r.masterId).toBe(`${'0'.repeat(64)}_0`);
+    const master = mapOf(calls[0].outputs![0].lockingScript);
+    expect(master).toMatchObject({ subType: 'collection', edition: 'master', editions: '250', kind: 'music' });
+    const numbers = calls.slice(1).flatMap((c) => c.outputs!.map((o) => mapOf(o.lockingScript).edition));
+    expect(numbers.length).toBe(250);
+    expect(numbers[0]).toBe('1/250');
+    expect(numbers[249]).toBe('250/250');
+    expect(new Set(numbers).size).toBe(250);
+    expect(calls.slice(1).every((c) => c.outputs!.every((o) => mapOf(o.lockingScript).master === r.masterId))).toBe(
+      true,
+    );
+    expect(progress).toEqual([0, 100, 200, 250]);
+  });
+
+  test('a batch that fails stops with where to carry on; carrying on mints only the rest', async () => {
+    const a = fakeChain(2); // master ok, batch 1 ok, batch 2 fails
+    let stopped: InstanceType<typeof NumberedRunStopped> | null = null;
+    try {
+      await mintNumberedRun(a.ctx, input(250), a.deps);
+    } catch (e) {
+      stopped = e as InstanceType<typeof NumberedRunStopped>;
+    }
+    expect(stopped).toBeInstanceOf(NumberedRunStopped);
+    expect(stopped!.next).toBe(101);
+    expect(stopped!.message).toContain('Minted 100 of 250');
+    const b = fakeChain();
+    await mintNumberedRun(b.ctx, { ...input(250), resume: { masterId: stopped!.masterId, from: 101 } }, b.deps);
+    expect(b.calls.length).toBe(2); // no second master
+    const numbers = b.calls.flatMap((c) => c.outputs!.map((o) => mapOf(o.lockingScript).edition));
+    expect(numbers[0]).toBe('101/250');
+    expect(numbers.length).toBe(150);
+  });
+
+  test('fewer than 2 copies is refused', async () => {
+    const { deps, ctx } = fakeChain();
+    await expect(mintNumberedRun(ctx, input(1), deps)).rejects.toThrow('at least 2');
+  });
+});
+
+describe('master of a copy (NFT detail)', () => {
+  test('copy number', () => {
+    expect(copyNumber('7/1000')).toEqual({ k: 7, n: 1000 });
+    expect(copyNumber('0/10')).toBeNull();
+    expect(copyNumber('11/10')).toBeNull();
+    expect(copyNumber('master')).toBeNull();
+    expect(copyNumber(7)).toBeNull();
+  });
+  test('master only when it is also the collection and the copy is numbered', () => {
+    expect(masterOfCopy({ master: M, edition: '7/1000' }, M)).toBe(M);
+    expect(masterOfCopy({ master: M, edition: '7/1000' }, 'b'.repeat(64) + '_0')).toBeNull();
+    expect(masterOfCopy({ master: M, edition: 'numbered' }, M)).toBeNull();
+    expect(masterOfCopy({ master: 'javascript:alert(1)', edition: '1/2' }, 'javascript:alert(1)')).toBeNull();
+    expect(masterOfCopy({ edition: '1/2' }, M)).toBeNull();
+  });
+  test('only a real master of a picture, video or audio file is shown', () => {
+    const real = { edition: 'master', subType: 'collection' };
+    expect(masterView(real, 'audio/mpeg')).toBe('audio');
+    expect(masterView(real, 'video/mp4')).toBe('video');
+    expect(masterView(real, 'image/png')).toBe('image');
+    expect(masterView(real, 'image/svg+xml')).toBeNull();
+    expect(masterView(real, 'text/html')).toBeNull();
+    expect(masterView({ edition: '1/1', subType: 'collection' }, 'audio/mpeg')).toBeNull();
+    expect(masterView({ edition: 'master' }, 'audio/mpeg')).toBeNull();
+  });
+});
