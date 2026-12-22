@@ -97,6 +97,7 @@ import {
   type MintKind,
 } from './mintKinds';
 import { chooserTitle, MintChooser, type ChooserView } from './MintChooser';
+import { mintNumberedRun, numberedCost, NumberedRunStopped } from './numberedRun';
 import type { MintAction } from './mintCatalog';
 
 /** Upload your archive › one file from a data download: anything the private mint keeps (§9 kinds). */
@@ -119,6 +120,26 @@ const coverFrom = async (file: File): Promise<File> => {
   const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.82));
   if (!blob) throw new Error('Could not read this picture');
   return new File([blob], 'cover.jpg', { type: 'image/jpeg' });
+};
+/** A numbered copy with no cover picture carries a small gold card (gold by default, never grey). */
+const goldCard = async (): Promise<File> => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(77, 51, 10, 128, 128, 200);
+  grad.addColorStop(0, '#4a3806');
+  grad.addColorStop(0.6, '#1a1405');
+  grad.addColorStop(1, '#0b0c0f');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 256, 256);
+  g.fillStyle = '#E0A800';
+  g.font = 'bold 150px Georgia, serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('b', 128, 136);
+  const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.82));
+  if (!blob) throw new Error('Could not draw the copy picture');
+  return new File([blob], 'copy.jpg', { type: 'image/jpeg' });
 };
 
 /**
@@ -250,6 +271,11 @@ export const MintSheet = ({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [txid, setTxid] = useState('');
+  // Numbered run (numberedRun.ts): the small picture each copy carries, progress, and where a stopped run carries on.
+  const [copyCover, setCopyCover] = useState<File | null>(null);
+  const [runProgress, setRunProgress] = useState<{ minted: number; total: number } | null>(null);
+  const [runResume, setRunResume] = useState<{ masterId: string; from: number } | null>(null);
+  const [numberedDone, setNumberedDone] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   // Set when a greeting card was handed to this mint ("Who's it for?" as a $name, or ''): Done offers Send it.
   const [cardTo, setCardTo] = useState<string | null>(null);
@@ -303,14 +329,32 @@ export const MintSheet = ({
   const editionCount = !isPrivate && collection.kind === 'none' ? Math.max(1, Math.floor(Number(editions)) || 1) : 1;
   const plan = planEditions(editionCount, picked?.file.size ?? 0);
   const usePoster = !isPrivate && !!poster && collection.kind === 'none';
+  const numbered = !!picked && !isPrivate && !!kindSel && collection.kind === 'none' && plan.mode === 'numbered';
+  // A numbered run's first tx carries the file (+ cover); the copies follow in their own small txs.
   const txBytes = picked
     ? isPrivate
       ? privateMediaBytes(picked.file.size)
       : mintTxBytes(picked.file.size, plan, usePoster ? poster!.file.size : 0)
     : 0;
-  const cost = picked
-    ? estimateCost(txBytes, satsPerKb, exchangeRate, { newCollection: !isPrivate && collection.kind === 'new' })
-    : null;
+  const runCost =
+    numbered && picked
+      ? numberedCost({
+          fileBytes: picked.file.size,
+          coverBytes: usePoster ? poster!.file.size : 0,
+          copyBytes: copyCover?.size ?? 40_000,
+          editions: plan.editions,
+          satsPerKb,
+          ...(runResume && { from: runResume.from }),
+        })
+      : null;
+  const cost = runCost
+    ? {
+        ...runCost,
+        usd: exchangeRate > 0 ? (runCost.totalSats / 1e8) * exchangeRate : null,
+      }
+    : picked
+      ? estimateCost(txBytes, satsPerKb, exchangeRate, { newCollection: !isPrivate && collection.kind === 'new' })
+      : null;
   const kindFields = {
     artist,
     album,
@@ -324,6 +368,21 @@ export const MintSheet = ({
       return f ? { file: f, url: URL.createObjectURL(f) } : null;
     });
   };
+
+  // The picture each numbered copy carries: a small copy of the picture, else the cover, else a gold card.
+  useEffect(() => {
+    if (!numbered || !picked) return setCopyCover(null);
+    let live = true;
+    const make = kindSel === 'picture' && picked.type.startsWith('image/') ? coverFrom(picked.file) : null;
+    (make ?? (poster ? Promise.resolve(poster.file) : goldCard()))
+      .then((f) => live && setCopyCover(f))
+      .catch(() => live && goldCard().then((f) => live && setCopyCover(f)));
+    return () => {
+      live = false;
+    };
+  }, [numbered, picked, poster, kindSel]);
+  // A stopped run carries on only for the same file, title and count.
+  useEffect(() => setRunResume(null), [picked, editionCount, title]);
 
   const openTile = (t: MintTile) => {
     if (t.media) {
@@ -502,6 +561,46 @@ export const MintSheet = ({
         notifyMinted();
         return;
       }
+      if (numbered && kindSel) {
+        if (!copyCover) return setFormError('Preparing the copy picture… try again in a moment.');
+        const res = await mintNumberedRun(apiContext, {
+          base64Content: fileToBase64(await picked.file.arrayBuffer()),
+          contentType: picked.type,
+          title,
+          description,
+          map: {
+            ...buildMap({ title, description, collection }),
+            ...kindMap(kindSel, kindFields, plan, usePoster ? 1 : undefined),
+          },
+          copyCover: { base64Content: fileToBase64(await copyCover.arrayBuffer()), contentType: copyCover.type },
+          ...(usePoster &&
+            !runResume && {
+              poster: {
+                base64Content: fileToBase64(await poster!.file.arrayBuffer()),
+                contentType: poster!.file.type,
+                map: {
+                  app: 'bWallet',
+                  type: 'ord',
+                  name: `${title.trim()} (cover)`.slice(0, 100),
+                  subType: 'poster',
+                  posterOf: '_0',
+                },
+              },
+            }),
+          editions: plan.editions,
+          feeSats: cost.feeSats,
+          ...(runResume && { resume: runResume }),
+          onProgress: (p) => setRunProgress({ minted: p.minted, total: p.total }),
+        });
+        setRunResume(null);
+        setRunProgress(null);
+        setNumberedDone(plan.editions);
+        setTxid(res.masterId.replace(/_\d+$/, ''));
+        setConfirming(false);
+        setStep('done');
+        notifyMinted();
+        return;
+      }
       const none = collection.kind === 'none';
       const posterVout = usePoster ? plan.outputs : undefined;
       const res = await mintMedia(apiContext, {
@@ -536,7 +635,14 @@ export const MintSheet = ({
       notifyMinted();
     } catch (e) {
       setConfirming(false);
-      setFormError(e instanceof Error ? e.message : 'Mint failed');
+      setRunProgress(null);
+      if (e instanceof NumberedRunStopped) {
+        // The master (and any copies so far) are on chain: Review again carries on from the next number.
+        setRunResume({ masterId: e.masterId, from: e.next });
+        if (e.txids[0]) setTxid(e.txids[0]);
+        notifyMinted();
+        setFormError(`${e.message}. Tap Review again to carry on from #${e.next.toLocaleString('en-GB')}.`);
+      } else setFormError(e instanceof Error ? e.message : 'Mint failed');
     } finally {
       setBusy(false);
     }
@@ -912,7 +1018,7 @@ export const MintSheet = ({
                   <p className="text-xs m-0" style={{ color: '#999' }}>
                     {plan.mode === 'inline'
                       ? `1 of ${editionCount}: ${editionCount} copies in one transaction, each its own NFT.`
-                      : `1 of ${editionCount}: one numbered master inscription (copies of a big file would multiply the fee).`}
+                      : `${editionCount.toLocaleString('en-GB')} numbered copies ("#1 of ${editionCount.toLocaleString('en-GB')}" and so on), each its own NFT with a small picture, plus one master copy of the full file that every copy plays.`}
                   </p>
                 )}
                 <textarea
@@ -988,6 +1094,13 @@ export const MintSheet = ({
                     "{title.trim()}" is minted privately: only you can see it. It is in bMint › Your vault › Private,
                     where you can reveal it later.
                   </p>
+                ) : numberedDone > 0 ? (
+                  <p>
+                    "{title.trim()}" was inscribed publicly: one master copy of the file and{' '}
+                    {numberedDone.toLocaleString('en-GB')} numbered copies (#1 to #
+                    {numberedDone.toLocaleString('en-GB')}
+                    ), all in your wallet. They will appear in Media shortly. The link below is the master.
+                  </p>
                 ) : (
                   <p>
                     "{title.trim()}" was inscribed publicly. It will appear in Media
@@ -1030,9 +1143,23 @@ export const MintSheet = ({
           {
             address: isPrivate
               ? `Mint "${title.trim()}" privately (only you can see it)`
-              : `Inscribe "${title.trim()}" publicly`,
-            amount: picked ? formatBytes(txBytes) : '',
+              : runCost
+                ? runResume
+                  ? `Carry on "${title.trim()}": copies #${runResume.from.toLocaleString('en-GB')} to #${plan.editions.toLocaleString('en-GB')}`
+                  : `Inscribe "${title.trim()}" publicly: master + ${plan.editions.toLocaleString('en-GB')} numbered copies`
+                : `Inscribe "${title.trim()}" publicly`,
+            amount: picked ? formatBytes(runCost ? runCost.bytes : txBytes) : '',
           },
+          ...(runCost
+            ? [
+                {
+                  address: 'Transactions',
+                  amount: runProgress
+                    ? `${runProgress.minted.toLocaleString('en-GB')} of ${runProgress.total.toLocaleString('en-GB')} copies minted`
+                    : String(runCost.txCount),
+                },
+              ]
+            : []),
           ...(cost
             ? [
                 {

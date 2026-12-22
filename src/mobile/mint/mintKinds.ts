@@ -153,15 +153,19 @@ export function kindMap(kind: MintKind, f: KindFields, plan: EditionPlan, poster
 export const EDITION_INLINE_MAX = 25;
 export const EDITION_INLINE_MAX_BYTES = 2 * MB;
 
-export type EditionPlan = { editions: number; mode: 'single' | 'inline'; outputs: number };
+/** `outputs` = full copies of the file in the first tx (a numbered run's copies carry a small picture instead). */
+export type EditionPlan = { editions: number; mode: 'single' | 'inline' | 'numbered'; outputs: number };
 
-/** 1 of N: N outputs in one tx when small enough, else one inscription carrying `editions: N`. */
+/**
+ * 1 of N: N full outputs in one tx when small enough ('inline'), else a numbered run ('numbered', numberedRun.ts):
+ * one master inscription of the file plus N numbered copies ("#7 of 1,000") that carry a small cover picture.
+ */
 export function planEditions(editions: number, bytes: number): EditionPlan {
   const n = Math.max(1, Math.floor(editions) || 1);
   if (n === 1) return { editions: 1, mode: 'single', outputs: 1 };
   if (n <= EDITION_INLINE_MAX && n * bytes <= EDITION_INLINE_MAX_BYTES)
     return { editions: n, mode: 'inline', outputs: n };
-  return { editions: n, mode: 'single', outputs: 1 };
+  return { editions: n, mode: 'numbered', outputs: 1 };
 }
 
 /** Bytes the inscription tx carries: the body × outputs, plus a companion poster. */
