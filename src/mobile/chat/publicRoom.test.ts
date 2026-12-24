@@ -174,6 +174,7 @@ describe('Market tiles', () => {
     expect(apps.length).toBeGreaterThan(10);
     expect(apps.some((a) => a.privateOnly || a.restricted)).toBe(false);
     expect(ukApps(BAPPS).map((a) => a.name)).not.toContain('bSharesX');
+    expect(apps.map((a) => a.name)).not.toContain('bExchange');
     for (const a of apps) expect(storeBannedWord(ukAppLine(a))).toBeNull();
     const h = renderToStaticMarkup(createElement(UkAppsView, { apps, onOpen: () => undefined }));
     expect(h).not.toMatch(/\$b|Not launched|Floor|sats|\bBuy\b|\bSell\b/);
