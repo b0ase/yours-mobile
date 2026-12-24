@@ -121,6 +121,7 @@ import { offerBasketParents } from './services/basketParents';
 import {
   backupFullNotice,
   refuseBackupStorageAutoPay,
+  refuseCertificateIssuerPayments,
   refuseStorageAuthFetchPayments,
   refuseStorageClientPayments,
   storagePaymentHook,
@@ -841,6 +842,9 @@ export const initWallet = async (
   // The factory's own storage calls (/account/status, /account/payment) never pay a 402 (storagePaymentGuard.ts).
   if (!refuseStorageAuthFetchPayments(baseWallet, storageUrls(storage, { activeRemote, backups: configuredBackups })))
     console.error('[initWallet] storage 402 payments are not refused');
+  // Nor does a certificate issuer a site names: the sheet for it shows no amount.
+  if (!refuseCertificateIssuerPayments(baseWallet))
+    console.error('[initWallet] certificate issuer payments are not refused');
   // The stores this wallet signs in to (its online storage and backups): no site may sign in to them as the user. Each
   // store's key is saved under its own chrome.storage key when the store connects (watchStoreConnections, above), so
   // later sessions aren't pending; never inside `accounts`, whose read-merge-write could revert a storage switch.

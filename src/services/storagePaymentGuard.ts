@@ -325,17 +325,47 @@ export class StoragePaymentRefusedError extends Error {
 }
 
 /** The wallet, except that it can't create or sign an action: for AuthFetch clients that must never pay. */
-export function noPayWallet<T extends object>(wallet: T): T {
+export function noPayWallet<T extends object>(
+  wallet: T,
+  refusal: () => Error = () => new StoragePaymentRefusedError(),
+): T {
   return new Proxy(wallet, {
     get(target, prop) {
       if (prop === 'createAction' || prop === 'signAction')
         return async () => {
-          throw new StoragePaymentRefusedError();
+          throw refusal();
         };
       const v = Reflect.get(target, prop, target) as unknown;
       return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
     },
   });
+}
+
+export const CERTIFICATE_402_REFUSED = `The certificate issuer asked to be paid. ${APP_NAME} did not pay it. Nothing was paid.`;
+
+export class CertificatePaymentRefusedError extends Error {
+  readonly code = 'certificate-402-refused';
+  constructor() {
+    super(CERTIFICATE_402_REFUSED);
+    this.name = 'CertificatePaymentRefusedError';
+  }
+}
+
+/**
+ * Getting a certificate from an issuer never pays. The toolbox signs in to the issuer with an AuthFetch on the wallet
+ * itself, and AuthFetch pays any 402 at the amount the server names; the site picks that server, and the sheet the
+ * owner approved shows no amount. So the issuance runs on `noPayWallet`. False when the wallet has no such method.
+ */
+export function refuseCertificateIssuerPayments(wallet: object): boolean {
+  const w = wallet as Record<string, unknown>;
+  const original = w.acquireIssuedCertificateProtocol;
+  if (typeof original !== 'function') return false;
+  w.acquireIssuedCertificateProtocol = (...args: unknown[]) =>
+    (original as (...a: unknown[]) => Promise<unknown>).apply(
+      noPayWallet(wallet, () => new CertificatePaymentRefusedError()),
+      args,
+    );
+  return true;
 }
 
 /** An AuthFetch for status and liveness checks: a 402 answer fails the check instead of being paid. */

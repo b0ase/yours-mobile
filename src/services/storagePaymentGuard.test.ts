@@ -5,12 +5,13 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { PrivateKey, ProtoWallet } from '@bsv/sdk';
-import { StorageClient } from '@bsv/wallet-toolbox-client';
+import { StorageClient, Wallet } from '@bsv/wallet-toolbox-client';
 import { AuthFetch } from '@bsv/sdk/auth';
 import { installStoragePaymentAutoRetry, type StoragePaymentRequiredInfo } from '@1sat/wallet';
 import { installStorageClientPaymentAutoRetry } from '../../node_modules/@1sat/wallet/dist/storagePaymentAutoRetry.js';
 import {
   BACKUP_FULL_NOTICE,
+  CERTIFICATE_402_REFUSED,
   STORAGE_PAY_COOLDOWN_MS,
   STORAGE_PAY_MAX_PER_DAY_SATS,
   STORAGE_PAY_MAX_PER_REQUEST_SATS,
@@ -21,6 +22,7 @@ import {
   createStoragePayLedger,
   readTopUpRefused,
   refuseBackupStorageAutoPay,
+  refuseCertificateIssuerPayments,
   refuseStorageAuthFetchPayments,
   refuseStorageClientPayments,
   statusAuthFetch,
@@ -468,6 +470,59 @@ describe('402 from a storage server', () => {
       expect(src.includes('new AuthFetch(')).toBe(false);
       expect(src.includes('statusAuthFetch(wallet)')).toBe(true);
     }
+  });
+});
+
+// b-Aware Report 11 (24 Dec 2026): a site names the certifierUrl, and that server's 402 was paid at any amount.
+describe('402 from a certificate issuer', () => {
+  const ISSUER = 'https://certs.attacker.example';
+  const vargs = { type: 'dHlwZQ==', certifier: otherKey, certifierUrl: ISSUER, fields: { name: 'x' } };
+  type Issue = (args: unknown) => Promise<unknown>;
+  /** The recording wallet with the toolbox's own issuance method on it. */
+  const issuingWallet = () => {
+    const { wallet, paid } = recordingWallet();
+    const real = (Wallet.prototype as unknown as { acquireIssuedCertificateProtocol: Issue })
+      .acquireIssuedCertificateProtocol;
+    const w = Object.assign(wallet, {
+      encrypt: (a: never, o?: string) => new ProtoWallet(PrivateKey.fromRandom()).encrypt(a, o),
+      validateAuthAndArgs: () => ({ auth: {}, vargs }),
+      acquireIssuedCertificateProtocol: real,
+    });
+    return { w, paid };
+  };
+
+  test('repro: the toolbox pays whatever the issuer names', async () => {
+    fake402(50_000_000, otherKey);
+    const { w, paid } = issuingWallet();
+    await w.acquireIssuedCertificateProtocol({}).catch(() => undefined);
+    expect(paid()).toEqual([50_000_000]);
+  });
+
+  test('with the guard: refused, nothing paid', async () => {
+    fake402(50_000_000, otherKey);
+    const { w, paid } = issuingWallet();
+    expect(refuseCertificateIssuerPayments(w)).toBe(true);
+    await expect(w.acquireIssuedCertificateProtocol({})).rejects.toThrow(CERTIFICATE_402_REFUSED);
+    expect(paid()).toEqual([]);
+    // The wallet's other payments are untouched.
+    await expect(w.createAction({ description: 'Payment for request to https://x.example' })).resolves.toBeDefined();
+  });
+
+  test('an issuer that asks for nothing is still asked for the certificate', async () => {
+    const spy = spyOn(AuthFetch.prototype, 'fetch').mockImplementation(async (url: string, init?: RequestInit) => {
+      fetched.push({ url, method: init?.method });
+      return new Response('{}', { headers: { 'x-bsv-auth-identity-key': otherKey } });
+    });
+    restoreFetch = () => spy.mockRestore();
+    const { w } = issuingWallet();
+    refuseCertificateIssuerPayments(w);
+    await expect(w.acquireIssuedCertificateProtocol({})).rejects.toThrow('No certificate received from certifier!');
+    expect(fetched.at(-1)?.url).toBe(`${ISSUER}/signCertificate`);
+  });
+
+  test('wiring: initWallet guards the wallet, and a wallet without the method is reported', () => {
+    expect(readFileSync('src/initWallet.ts', 'utf8')).toContain('refuseCertificateIssuerPayments(baseWallet)');
+    expect(refuseCertificateIssuerPayments({})).toBe(false);
   });
 });
 
