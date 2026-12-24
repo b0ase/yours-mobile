@@ -80,7 +80,13 @@ import { currentAccountBackupName } from '../utils/accountBackupName';
 import { useSnackbar } from '../hooks/useSnackbar';
 import { ShowSeedWords } from '../components/ShowSeedWords';
 import { saveBackupFile, saveRoute } from '../mobile/backup/backupFile';
-import { requestSettingsScreen, searchSettings, type SettingsEntry } from '../utils/settingsSearch';
+import {
+  ACCOUNT_SYNC_ENTRY,
+  registerSettingsEntries,
+  requestSettingsScreen,
+  searchSettings,
+  type SettingsEntry,
+} from '../utils/settingsSearch';
 import { PermissionsManager } from './PermissionsManager';
 import { StreamingPermissions } from './StreamingPermissions';
 import { EnvelopesSettings } from './EnvelopesSettings';
@@ -95,7 +101,7 @@ import ProgressBar from '@ramonak/react-progress-bar';
 
 import { derivePasswordKey } from '../services/passKey';
 import { AccountSyncRow } from '../mobile/accountSync/AccountSync';
-import { deleteSavedCopyIfAny, removeAccountHere } from '../mobile/accountSync/engine';
+import { accountSyncAvailable, deleteSavedCopyIfAny, removeAccountHere } from '../mobile/accountSync/engine';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { MAX_LOCK_TIMEOUT_MINUTES, lockTimeoutMinutes } from '../utils/lockTimeout';
 
@@ -114,6 +120,8 @@ import {
   wipePendingUsbBackups,
   wipeUsbBackup,
 } from '../services/usbBackup';
+
+if (accountSyncAvailable()) registerSettingsEntries([ACCOUNT_SYNC_ENTRY]);
 
 export type SettingsPage =
   | 'main'
