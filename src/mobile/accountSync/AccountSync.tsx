@@ -10,6 +10,7 @@ import {
   bringBack,
   canBeMain,
   hasSavedCopy,
+  withMain,
   includeAccount,
   isIncluded,
   syncNow,
@@ -119,7 +120,7 @@ export const AccountSyncSheet = ({ onClose }: { onClose: () => void }) => {
   const mainId = picked ?? people.find((p) => p.id === fallback)?.id ?? people[0]?.id;
   const others = rows.filter((r) => r.id !== mainId);
   // A different main account starts afresh (engine.ts turnOn): accounts picked for the last one are asked about again.
-  const included = state.main && state.main.address !== mainId ? { ...state, chosen: {} } : state;
+  const included = mainId ? withMain(state, mainId) : state;
 
   const act = useCallback(async (run: () => Promise<string | null>) => {
     setBusy(true);
