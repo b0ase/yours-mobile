@@ -16,6 +16,7 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { getChatAccount, getChatReceiveAddress, LEGACY_SESSION_KEY, setChatAccount } from './chatAccount';
 import { REPORTED_STORAGE_PREFIX, refusedMark, refusedRecently, reportedKey } from './walletAddress';
 import type { ChatMessage, ChatRoom } from './messages';
+import { tokenKey } from './tokenRooms';
 
 import type { BchatContact } from './contacts';
 import { BCHAT_PRIMARY_ORIGIN, routeBchatUrl } from '../../services/bchatOrigin';
@@ -1437,6 +1438,27 @@ export class BchatClient {
   /** Join by invite code / link, or a public room by ticker. */
   async joinOpenRoom(by: { code: string } | { ticker: string }): Promise<{ ticker: string; name: string }> {
     return this.call('POST', '/api/bitsign/rooms/open/join', by);
+  }
+
+  /**
+   * Enter the public room about one exact token, starting it if nobody has yet (bit-sign rooms/token-public). By id,
+   * never by symbol. The server joins me as an ordinary member; starting it makes nobody its owner.
+   */
+  async openTokenPublicRoom(tokenId: string): Promise<{ ticker: string; name: string }> {
+    const key = tokenKey('bsv21', tokenId);
+    if (!key) throw new ChatApiError('That is not a token ID.', 400);
+    try {
+      const r = await this.call<{ ticker: string; name: string | null }>('POST', '/api/bitsign/rooms/token-public', {
+        key,
+      });
+      return { ticker: r.ticker, name: r.name || r.ticker };
+    } catch (e) {
+      // A server without this route answers 404 with no reason of its own.
+      const said = e instanceof ChatApiError && !!(e.data as { error?: unknown } | null)?.error;
+      if (e instanceof ChatApiError && e.status === 404 && !said)
+        throw new ChatApiError('Public rooms are not ready yet. Please try again later.', 404, e.data);
+      throw e;
+    }
   }
 
   /** The room card: description, role, members, and (owner / moderators) the invite code. */

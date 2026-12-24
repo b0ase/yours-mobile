@@ -25,14 +25,20 @@ export const ChatSessionPlaceholder = ({
   onClaimed: (paymail: string) => Promise<void>;
   onTurnOn: () => void;
 }) => {
-  const [closed, setClosed] = useState(false);
+  // The full-screen step opens on a tap, never by itself: the pager loads Chat in the background, so it used to cover
+  // the wallet of anyone without a name before they had opened Chat (24 Dec 2026).
+  const [closed, setClosed] = useState(true);
   if (state.kind === 'needs-handle')
     return closed ? (
       <div className="px-6 pt-10 flex flex-col items-center text-center gap-2">
         <p className="text-xs" style={{ color: MUTED }}>
           Choose a name to start chatting.
         </p>
-        <button onClick={() => setClosed(false)} className="text-sm font-bold underline" style={{ color: GOLD }}>
+        <button
+          onClick={() => setClosed(false)}
+          className="min-h-11 rounded-full border-0 px-5 text-sm font-bold"
+          style={{ background: 'var(--bw-accent)', color: '#010101' }}
+        >
           Choose a name
         </button>
       </div>

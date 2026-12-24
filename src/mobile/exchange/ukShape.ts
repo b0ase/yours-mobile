@@ -96,9 +96,18 @@ export const UK_TRADE_REFUSAL = 'Tokens like this are listed in the directory on
  * Exchange tabs (ExchangePage.tsx) a UK visitor gets. Markets = the fungible directory; Names, Podcasts and
  * Collectibles are non-fungible and trade normally. Left out: Swap and Launchpad (their own gates, still off),
  * Platforms and Memepool (token prices and curves), My orders (token listings), and Movies (each movie is a fungible
- * token; its clip NFTs are still on Collectibles).
+ * token; its clip NFTs are still on Collectibles). Vouchers are shops' own gift vouchers; Games and bApps open as apps,
+ * and a token beside one opens its directory page.
  */
-export const UK_EXCHANGE_TABS: ReadonlySet<string> = new Set(['markets', 'names', 'podcasts', 'more']);
+export const UK_EXCHANGE_TABS: ReadonlySet<string> = new Set([
+  'markets',
+  'vouchers',
+  'games',
+  'bapps',
+  'names',
+  'podcasts',
+  'more',
+]);
 
 /**
  * Exchange tabs a store build gets (one app, RB 9 Dec 2026): the browse-only ones. The other tabs trade, launch or
@@ -110,8 +119,10 @@ export const STORE_EXCHANGE_TABS: ReadonlySet<string> = new Set(['markets', 'mor
 
 /**
  * Phone Market category tiles (market/MarketPage.tsx) a UK visitor gets: Tokens (the directory), Names and the NFT
- * views. Left out: bApps (their tokens), Tickets (identical general-admission tokens, no serial), Contracts (bonds and
- * strategies) and Games (game tokens open trading rooms), and the Launchpad bar.
+ * views, Vouchers (bVoucherX gift vouchers, bought on its own site), and bApps and Games as apps (RB, 24 Dec 2026: "where
+ * have all our other tabs gone?"). bApps and Games open the app or the game; a token attached to one opens its
+ * UkTokenCard, with no floor, price or trade. Left out: Tickets (identical general-admission tokens, no serial),
+ * Contracts (bonds and strategies) and the Launchpad bar.
  */
 export const UK_MARKET_CATEGORIES: ReadonlySet<string> = new Set([
   'tokens',
@@ -122,6 +133,9 @@ export const UK_MARKET_CATEGORIES: ReadonlySet<string> = new Set([
   'documents',
   'collections',
   '3d',
+  'vouchers',
+  'bapps',
+  'games',
 ]);
 
 /** A directory is alphabetical: no trending or volume order for fungible tokens in the UK. */
@@ -132,11 +146,13 @@ export const directoryOrder = <T extends { title: string }>(rows: readonly T[]):
 
 /* ---------- Contact the issuer ---------- */
 
-/** The one action on a UK fungible token. Neutral: never "Buy" or "Make an offer". */
-export const CONTACT_ISSUER_LABEL = 'Contact the issuer';
+/** The way to a verified issuer, on rows and token pages. Neutral: never "Buy", "Offer" or "Make an offer". */
+export const CONTACT_ISSUER_LABEL = 'Message issuer';
 /** What an unverified visitor sees instead: it leads to ID verification (Settings › Identity). */
 export const VERIFY_ID_LABEL = 'Verify your ID';
 export const VERIFY_ID_NOTE = 'Contacting an issuer needs a verified ID showing you are over 18.';
+/** The token page's line when the issuer check can't name anyone. It sits by the public room button. */
+export const UNKNOWN_ISSUER_LINE = 'We can’t tell who issued this token. You can ask in its public room.';
 /** The directory line on a UK fungible token's card. */
 export const UK_DIRECTORY_LINE = 'Directory listing. Prices and trading for tokens aren’t shown in the UK.';
 

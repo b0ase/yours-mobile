@@ -47,6 +47,13 @@ const norm = (h: string | null | undefined) => (h || '').trim().replace(/^\$/, '
 export const isOpenRoom = (room: Pick<ChatRoom, 'metadata'> | null | undefined): boolean =>
   (room?.metadata as { kind?: unknown } | null | undefined)?.kind === 'open';
 
+/**
+ * A token's public room (chat/TokenTalk.tsx) is text only: bit-sign refuses uploads, edits, reactions and Spaces there,
+ * because nobody runs the room. The screen leaves those buttons out.
+ */
+export const isTextOnlyRoom = (room: Pick<ChatRoom, 'metadata'> | null | undefined): boolean =>
+  typeof (room?.metadata as { publicToken?: { key?: unknown } } | null | undefined)?.publicToken?.key === 'string';
+
 /** The open block of a room's metadata, as the list needs it. */
 export const openInfo = (
   room: Pick<ChatRoom, 'metadata'>,

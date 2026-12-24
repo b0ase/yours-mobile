@@ -154,6 +154,8 @@ export type ExchangeView =
   | { tab: 'names' }
   | { tab: 'podcasts' }
   | { tab: 'memepool' }
+  | { tab: 'games' }
+  | { tab: 'bapps' }
   | { tab: 'movies' }
   | { tab: 'launchpad' }
   | { tab: 'launch' }
@@ -177,6 +179,8 @@ export const exchangeView = (rest: string): ExchangeView => {
   if (seg === 'orders') return { tab: 'orders' };
   if (seg === 'names') return { tab: 'names' };
   if (seg === 'podcasts') return { tab: 'podcasts' };
+  if (seg === 'games') return { tab: 'games' };
+  if (seg === 'bapps') return { tab: 'bapps' };
   if (seg === 'memepool') return { tab: 'memepool' };
   if (seg === 'movies') return { tab: 'movies' };
   if (seg === 'launchpad') return segs[1] === 'new' ? { tab: 'launch' } : { tab: 'launchpad' };
