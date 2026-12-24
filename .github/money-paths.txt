@@ -64,3 +64,6 @@
 # Patched @1sat/actions: which received outputs go to the deposit basket that sweepDeposit spends as plain BSV
 # (a token filed there is burned; 1sat-sdk #110 back-port).
 ^patches/@1sat__actions@
+# Account syncing: seals every account's keys for the user's other devices, and writes the ones that arrive.
+^src/mobile/accountSync/
+^site/(api/account-sync|lib/accountSync)\.js$
