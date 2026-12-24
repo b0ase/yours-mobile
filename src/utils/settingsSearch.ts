@@ -165,6 +165,28 @@ export const BASE_SETTINGS: SettingsEntry[] = [
   },
 ];
 
+/** Added by pages/Settings.tsx where account syncing exists. Its row is on Manage Accounts (and in the account menu). */
+export const ACCOUNT_SYNC_ENTRY: SettingsEntry = {
+  id: 'account-sync',
+  label: 'Keep my accounts on all my devices',
+  description: 'The same accounts on your phone, Chrome and the web',
+  keywords: [
+    'sync',
+    'syncing',
+    'device',
+    'devices',
+    'phone',
+    'chrome',
+    'lost account',
+    'missing account',
+    'lost accounts',
+    'missing accounts',
+    'copy accounts',
+    'other device',
+  ],
+  target: page('manage-accounts'),
+};
+
 /** Settings rows that exist only in some builds (the phone / web settings) add themselves here when loaded. */
 const extra: SettingsEntry[] = [];
 export const registerSettingsEntries = (entries: SettingsEntry[]) => {

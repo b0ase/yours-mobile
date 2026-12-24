@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { SYNC_TITLE } from '../mobile/accountSync/status';
 import {
+  ACCOUNT_SYNC_ENTRY,
   BASE_SETTINGS,
   registerSettingsEntries,
   requestSettingsScreen,
@@ -44,6 +46,21 @@ describe('searchSettings', () => {
     expect(top('password')).toBe('feed-password');
     expect(top('passphrase')).toBe('feed-password');
     expect(BASE_SETTINGS.some((e) => e.id === 'feed-password')).toBe(false);
+  });
+  test('account syncing is found by its name and by plain words (24 Dec 2026)', () => {
+    expect(ACCOUNT_SYNC_ENTRY.label).toBe(SYNC_TITLE);
+    registerSettingsEntries([ACCOUNT_SYNC_ENTRY]);
+    for (const q of [
+      'keep',
+      'keep my accounts',
+      'syncing',
+      'devices',
+      'all my devices',
+      'lost account',
+      'missing account',
+    ])
+      expect(top(q)).toBe('account-sync');
+    expect(searchSettings('sync').map((e) => e.id)).toContain('account-sync');
   });
   test('a screen request waits until taken, once', () => {
     requestSettingsScreen('password');
