@@ -101,7 +101,11 @@ export const withMain = (s: AccountSyncState, mainId: string): AccountSyncState 
   const was = s.main?.address;
   if (!was || was === mainId) return { ...s, left };
   // Before 5.2.79 an arrival was only noted in `chosen`.
-  const arrivals = Object.fromEntries(Object.keys(s.chosen).map((id) => [id, was]));
+  const arrivals = Object.fromEntries(
+    Object.keys({ ...s.chosen, ...s.known })
+      .filter((id) => !s.made[id])
+      .map((id) => [id, was]),
+  );
   return {
     ...s,
     main: { address: mainId, key: '' },
@@ -197,6 +201,9 @@ const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: stri
     await applyLocal(d.store, id, local, m.local, now);
     next.accounts[id] = { ...e, meta: cleanMeta(m.remote) };
     seen(id, e.meta, m.pausedHere);
+    // Made an agent account by this copy, not here: it stays tied to this main account (isIncluded).
+    if (e.meta.agent && !local.agent && !s.made[id] && !s.arrived?.[id])
+      s = { ...s, arrived: { ...s.arrived, [id]: mainId } };
   }
 
   // 2. Accounts from the user's other devices.
@@ -409,11 +416,6 @@ export const turnOn = async (deps: SyncDeps, mainId: string, include: string[] =
   });
 };
 
-/** Copies left under earlier main accounts. One whose account is no longer on this device can't be deleted from here. */
-const deleteLeft = async (d: Deps, o: Open, left: string[] = []) => {
-  for (const id of left) if (o.accounts[id]) await deleteCopy(d.fetch, await mainKeyOf(o, id), d.origin, d.now());
-};
-
 /**
  * Turn off on this device, and with `deleteSaved` delete the copy from the server first. If that fails nothing
  * changes and the reason is thrown, so "deleted" is only ever said when it is.
@@ -423,40 +425,45 @@ export const turnOff = async (deps: SyncDeps, o: { deleteSaved: boolean }): Prom
   return exclusive(async () => {
     if (o.deleteSaved && d.enabled) {
       const opened = await openStorage(d.store, { usbOk: true });
-      const { main, left } = stateOf(opened.storage.accountSync);
+      const { main } = stateOf(opened.storage.accountSync);
       if (!main) throw new SyncError('main-missing');
       await deleteCopy(d.fetch, await mainKeyOf(opened, main.address), d.origin, d.now());
-      await deleteLeft(d, opened, left);
     }
     const deleted = o.deleteSaved && d.enabled;
     await updateState(d.store, (s) => ({
       ...turnedOff(s),
       copyKept: !deleted && (s.on || !!s.copyKept),
-      left: deleted ? [] : s.left,
     }));
   });
 };
 
-/** True when a copy locked with a main account of this device is (as far as it knows) on the server. */
-export const hasSavedCopy = (s: AccountSyncState): boolean => !!s.main && (s.on || !!s.copyKept || !!s.left?.length);
+/** True when a copy locked with this device's main account is (as far as it knows) on the server. */
+export const hasSavedCopy = (s: AccountSyncState): boolean => !!s.main && (s.on || !!s.copyKept);
+
+/** The same, counting copies left under earlier main accounts. */
+export const hasAnyCopy = (s: AccountSyncState): boolean => hasSavedCopy(s) || !!s.left?.length;
 
 /**
- * Before the USB security key goes on, and before the main account is deleted: the copy must go. It opens with the
- * main account's key alone, which would walk around the USB key. Throws when it can't be deleted.
+ * Before the USB security key goes on (every copy), and before a main account is deleted (`onlyFor`: that account's copy
+ * and no other): the copy must go. It opens with the main account's key alone, which would walk around the USB key.
+ * Throws when one can't be deleted. A copy whose main account is no longer on this device stays noted in `left`: only a
+ * device that has that account can delete it, and there is no key of it here for the USB key to protect.
  */
 export const deleteSavedCopyIfAny = async (deps: SyncDeps, onlyFor?: string): Promise<boolean> => {
   const d = full(deps);
   if (!d.enabled) return false;
   const s = stateOf((await d.store.getAndSetStorage())?.accountSync);
-  if (!hasSavedCopy(s)) return false;
-  if (onlyFor && s.main?.address !== onlyFor) {
-    if (!s.left?.includes(onlyFor)) return false;
-    await exclusive(async () => {
-      await deleteLeft(d, await openStorage(d.store, { usbOk: true }), [onlyFor]);
-      await updateState(d.store, (x) => ({ ...x, left: x.left?.filter((id) => id !== onlyFor) }));
-    });
-    return true;
-  }
+  let deleted = false;
+  for (const id of (s.left ?? []).filter((x) => !onlyFor || x === onlyFor))
+    deleted =
+      (await exclusive(async () => {
+        const o = await openStorage(d.store, { usbOk: true });
+        if (!o.accounts[id]) return false;
+        await deleteCopy(d.fetch, await mainKeyOf(o, id), d.origin, d.now());
+        await updateState(d.store, (x) => ({ ...x, left: x.left?.filter((y) => y !== id) }));
+        return true;
+      })) || deleted;
+  if (!hasSavedCopy(s) || (onlyFor && s.main?.address !== onlyFor)) return deleted;
   await turnOff(deps, { deleteSaved: true });
   return true;
 };
