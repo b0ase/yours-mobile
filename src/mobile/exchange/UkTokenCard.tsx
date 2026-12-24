@@ -4,15 +4,8 @@ import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { IssuerBadge } from '../issuer/IssuerBadge';
 import { useIssuer } from '../issuer/useIssuer';
 import { useKyc } from '../kyc/useKyc';
-import {
-  HoldersRoomIfHeld,
-  PublicRoomIcon,
-  RowIssuerIcon,
-  TokenTalkView,
-  issuerIsUnknown,
-  useMessageIssuer,
-  useOpenPublicRoom,
-} from '../chat/TokenTalk';
+import { HoldersRoomIfHeld, PublicRoomIcon, RowIssuerIcon, TokenTalkView } from '../chat/TokenTalk';
+import { issuerIsUnknown, useMessageIssuer, useOpenPublicRoom } from '../chat/tokenTalkActions';
 import { copyText } from '../passkey/passkeyUi';
 import { roomMeta } from '../market/indexer';
 import { groupByTicker, normTicker, shortTokenId } from '../tokens/tokenIdentity';

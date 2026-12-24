@@ -6,7 +6,8 @@ import type { HotRoom } from '../market/indexer';
 import { OUR_GAMES } from './games';
 import { isDirectoryOnly } from '../exchange/directoryOnly';
 import { directoryOrder } from '../exchange/ukShape';
-import { PublicRoomIcon, useOpenPublicRoom } from '../chat/TokenTalk';
+import { PublicRoomIcon } from '../chat/TokenTalk';
+import { useOpenPublicRoom } from '../chat/tokenTalkActions';
 import { BPulse } from '../../components/BPulse';
 
 const ELLIPSIS = 'overflow-hidden text-ellipsis whitespace-nowrap';

@@ -1,19 +1,14 @@
 import { useNavigate } from 'react-router-dom';
 import { AppWindow } from 'lucide-react';
-import { BAPPS, type BApp } from '../bapps';
+import type { BApp } from '../bapps';
 import { openBapp } from '../bappFrame/bappFrame';
-import { storeBannedWord } from '../storeBuild';
+import { ukAppLine, ukApps } from './ukAppList';
 
 /**
  * Market › bApps for a UK visitor (exchange/ukShape.ts; RB, 24 Dec 2026: "where have all our other tabs gone?"): the
  * apps, as apps. A name, what it does and a tap to open it; no token, price or "not launched". Members-only and
  * restricted apps (bShares) stay on the Apps page, and a line that talks of trading or backing is left out.
  */
-export const ukApps = (apps: readonly BApp[] = BAPPS): BApp[] =>
-  apps.filter((a) => a.status === 'live' && !a.privateOnly && !a.restricted);
-
-export const ukAppLine = (a: Pick<BApp, 'verb'>): string => (storeBannedWord(a.verb) ? 'Open the app' : a.verb);
-
 export const UkAppsView = ({ apps, onOpen }: { apps: readonly BApp[]; onOpen: (a: BApp) => void }) => (
   <section className="flex flex-col gap-2" aria-label="bApps">
     {apps.map((a) => (

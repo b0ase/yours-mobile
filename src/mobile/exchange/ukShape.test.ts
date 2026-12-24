@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { IssuerInfo } from '../issuer/issuerVerify';
 import type { KycSummary } from '../kyc/kyc';
 import { exchangeShape } from '../region/region';
-import { PUBLIC_ROOM_LABEL } from '../chat/TokenTalk';
+import { PUBLIC_ROOM_LABEL } from '../chat/tokenTalkActions';
 import { UkDirectory, UkTokenCardView } from './UkTokenCard';
 import {
   CONTACT_ISSUER_LABEL,

@@ -4,7 +4,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BAPPS } from '../bapps';
 import type { IssuerInfo } from '../issuer/issuerVerify';
-import { UkAppsView, ukAppLine, ukApps } from '../market/UkApps';
+import { UkAppsView } from '../market/UkApps';
+import { ukAppLine, ukApps } from '../market/ukAppList';
 import { storeBannedWord } from '../storeBuild';
 import { BchatClient, ChatApiError } from './api';
 import { requestPublicRoom, takePublicRoom } from './nav';
@@ -12,7 +13,9 @@ import { classifyRoom } from './roomClass';
 import { parseLinkedToken } from './linkedToken';
 import { takeChatSegment } from './segmentNav';
 import { normOutpoint, tokenKey } from './tokenRooms';
-import { TokenTalkView, issuerIsUnknown } from './TokenTalk';
+import { TokenTalkView } from './TokenTalk';
+import { issuerIsUnknown } from './tokenTalkActions';
+import { isTextOnlyRoom } from './openRooms';
 
 /** A token's public room (chat/TokenTalk.tsx): one room per exact token id, which bit-sign makes on a tap. */
 
@@ -82,10 +85,20 @@ describe('the hand-off to Chat', () => {
       page.indexOf('// A tapped push notification (src'),
     );
     expect(take).toContain('client.openTokenPublicRoom(id)');
-    expect(take).toContain("openOpenRoom(stubRoom(r.ticker, r.name, { metadata: { kind: 'open'");
+    expect(take).toContain('openOpenRoom(stubRoom(r.ticker, r.name, { metadata }))');
     // The header's Market button needs a token entry and a visitor outside the UK; openOpenRoom sets entry: null.
     expect(page).toContain("MARKET_ENABLED && market && open.entry?.key.startsWith('bsv21:')");
     expect(page).toContain('setOpen({ room, entry: null, joinSpace, draft });');
+  });
+  test('it is text only: no attach, edit, reaction or Space buttons; every other room keeps them', () => {
+    expect(isTextOnlyRoom({ metadata: { kind: 'open', publicToken: { key: `bsv21:${ID}` } } })).toBe(true);
+    expect(isTextOnlyRoom({ metadata: { kind: 'open' } })).toBe(false);
+    expect(isTextOnlyRoom({ metadata: { kind: 'token-gate', tokenGate: { key: `bsv21:${ID}` } } })).toBe(false);
+    const page = src('../tabs/ChatPage.tsx');
+    expect(page).toContain('uploads={!mustPay(charge) && !textOnly}');
+    expect(page).toContain('isPrivateB(acting) || isEphemeral(acting) || textOnly');
+    expect(page).toMatch(/onEdit=\{\s*!textOnly &&/);
+    expect(page.match(/!textOnly && \(BSPACES_ENABLED \|\| roomSpacesAllowed\(room\)\)/g)).toHaveLength(2);
   });
   test('its metadata reads as a public room, with no linked-token (trading) chip', () => {
     const metadata = {

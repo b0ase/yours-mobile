@@ -334,6 +334,7 @@ import {
   byActivity,
   isOpenRoom,
   isStaff,
+  isTextOnlyRoom,
   openInfo,
   parsePublicRooms,
   withoutBlocked,
@@ -934,6 +935,7 @@ const Conversation = ({
   // Space through the room's LiveBanner, which says which of the two this person can do.
   const [spaceCall, setSpaceCall] = useState<'join' | 'start' | null>(null);
   const [spaceSignal, setSpaceSignal] = useState(0);
+  const textOnly = isTextOnlyRoom(room);
   const callKind = useMemo<CallKind>(
     () => (peer ? { kind: 'dm', peer } : spaceCall ? { kind: spaceCall } : null),
     [peer, spaceCall],
@@ -1137,7 +1139,7 @@ const Conversation = ({
       {TOKENBLASTER_ENABLED && <GameRoomPlayer client={client} ticker={room.ticker} signedIn={!!client.current} />}
       {/* Spaces: Live now / Join, or Start for the issuer or admin. bWalletX: any room; store: open rooms (free Spaces). */}
       {/* In the wide layout the Space banner sits in the room details column instead. */}
-      {!WIDE_ON && (BSPACES_ENABLED || roomSpacesAllowed(room)) && (
+      {!WIDE_ON && !textOnly && (BSPACES_ENABLED || roomSpacesAllowed(room)) && (
         <LiveBanner
           client={client}
           ctx={apiContext}
@@ -1186,7 +1188,7 @@ const Conversation = ({
               : null
           }
           space={
-            BSPACES_ENABLED || roomSpacesAllowed(room) ? (
+            !textOnly && (BSPACES_ENABLED || roomSpacesAllowed(room)) ? (
               <LiveBanner
                 client={client}
                 ctx={apiContext}
@@ -1691,7 +1693,7 @@ const Conversation = ({
             inputRef={composer}
             online={online}
             // Photos, files and voice notes are free; hidden in rooms that charge per message.
-            uploads={!mustPay(charge)}
+            uploads={!mustPay(charge) && !textOnly}
             enterSends={!isNative}
             onUploaded={poll}
             call={callKind}
@@ -1707,7 +1709,7 @@ const Conversation = ({
         <ReactionBar
           preview={acting.body || ''}
           onReact={
-            isPrivateB(acting) || isEphemeral(acting)
+            isPrivateB(acting) || isEphemeral(acting) || textOnly
               ? null
               : (e) => {
                   react(acting, e);
@@ -1736,6 +1738,7 @@ const Conversation = ({
               : null
           }
           onEdit={
+            !textOnly &&
             normHandle(acting.author_handle ?? '') === normHandle(me) &&
             acting.kind === 'text' &&
             !acting.pending &&
@@ -3467,7 +3470,8 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       try {
         const r = await client.openTokenPublicRoom(id);
         if (publicAsked.current !== id) return;
-        openOpenRoom(stubRoom(r.ticker, r.name, { metadata: { kind: 'open', open: { visibility: 'public' } } }));
+        const metadata = { kind: 'open', open: { visibility: 'public' }, publicToken: { key: `bsv21:${id}` } };
+        openOpenRoom(stubRoom(r.ticker, r.name, { metadata }));
         refresh();
       } catch (e) {
         if (publicAsked.current !== id) return;

@@ -1,9 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BadgeCheck, MessageCircle, MessagesSquare } from 'lucide-react';
-import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { useServiceContext } from '../../hooks/useServiceContext';
-import { openDappBrowser } from '../dappBrowser';
-import { directoryEntry } from '../exchange/directoryOnly';
 import {
   CONTACT_ISSUER_LABEL,
   UNKNOWN_ISSUER_LINE,
@@ -12,14 +9,11 @@ import {
   issuerHandle,
   type IssuerContact,
 } from '../exchange/ukShape';
-import type { IssuerInfo } from '../issuer/issuerVerify';
 import { useIssuer } from '../issuer/useIssuer';
 import { tokenRoomsEnabled } from '../storeBuild';
-import { asMenuItem } from '../tabs/tabs';
 import { heldBsv21Balances } from '../airdrops/heldBalances';
-import { requestPublicRoom } from './nav';
 import { OpenTokenRoomButton } from './OpenTokenRoomButton';
-import { requestDm } from './segmentNav';
+import { PUBLIC_ROOM_LABEL, issuerIsUnknown, useMessageIssuer, useOpenPublicRoom } from './tokenTalkActions';
 import { normOutpoint } from './tokenRooms';
 
 /**
@@ -31,30 +25,10 @@ import { normOutpoint } from './tokenRooms';
  * number of tokens can share a symbol. A tap opens it, and only a tap creates it. Nothing here reads a price.
  */
 
-export const PUBLIC_ROOM_LABEL = 'Open the public room';
 const MUTED = '#98A2B3';
 const WIDE =
   'flex w-full min-h-11 items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-bold leading-tight text-center border cursor-pointer';
 const OUTLINE = { background: 'transparent', borderColor: '#2b2f36', color: 'var(--bw-accent)' };
-
-/** Open a token's public room in Chat. A directory-only token already has its own public room, so that one opens. */
-export const useOpenPublicRoom = () => {
-  const { handleSelect } = useBottomMenu();
-  return (tokenId: string) => {
-    const own = directoryEntry(tokenId);
-    if (own) return void openDappBrowser(own.roomUrl);
-    requestPublicRoom(tokenId);
-    handleSelect(asMenuItem('chat'));
-  };
-};
-
-export const useMessageIssuer = () => {
-  const { handleSelect } = useBottomMenu();
-  return (handle: string) => {
-    requestDm(handle);
-    handleSelect(asMenuItem('chat'));
-  };
-};
 
 const RowIcon = ({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) => (
   <button
@@ -159,8 +133,6 @@ export const TokenTalkView = ({
     )}
   </div>
 );
-
-export const issuerIsUnknown = (issuer: IssuerInfo | null): boolean => !!issuer && issuer.status !== 'verified';
 
 /** The full Market's token page: the public room, and the issuer when we know who they are. The page has its own holders button. */
 export const TokenTalk = ({ tokenId }: { tokenId: string }) => {
