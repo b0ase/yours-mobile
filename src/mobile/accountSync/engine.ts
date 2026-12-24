@@ -51,7 +51,6 @@ type Deps = ReturnType<typeof full>;
 /** Between automatic syncs. A new account waiting to be sent doesn't wait for it. */
 export const AUTO_EVERY_MS = 5 * 60_000;
 const MAX_TRIES = 4;
-const REMOVE_WAIT_MS = 3_000;
 
 // ── One at a time ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -190,7 +189,9 @@ const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: stri
       setAgentStopped(id, true, now);
       if (e.meta.agent) {
         setAgentLabels(id, e.meta.agent.labels);
-        setAgentDailyCap(id, lowerCap(stale.dailyCapUsd, e.meta.agent.dailyCapUsd));
+        // Only when it changes: setting it also forgets that a pot is still waiting for a price to size its cap.
+        const cap = lowerCap(stale.dailyCapUsd, e.meta.agent.dailyCapUsd);
+        if (cap !== stale.dailyCapUsd) setAgentDailyCap(id, cap);
       }
     }
     try {
@@ -199,7 +200,7 @@ const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: stri
       if (err instanceof AccountExistsError) continue; // added meanwhile: merged on the next sync
       if (err instanceof SyncError) {
         // Stop here, keeping the note of those already added.
-        await saveProgress(d, o, s, skipped);
+        await saveProgress(d, s, skipped);
         throw err;
       }
       skipped.push(id); // its keys don't give this account: left in the copy, never added
@@ -234,37 +235,15 @@ const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: stri
 };
 
 /** Write what a sync worked out, keeping anything the screens changed meanwhile (made, chosen). */
-/** `o` is what this try read. An account the user removed since then (removeAccountHere) stays removed. */
-const saveProgress = (
-  d: Deps,
-  o: Open,
-  s: AccountSyncState,
-  skipped: string[],
-  extra: Partial<AccountSyncState> = {},
-) => {
-  const before = stateOf(o.storage.accountSync).removed;
-  return updateState(d.store, (cur) => {
-    const late = Object.entries(cur.removed).filter(([id, e]) => e.at !== before[id]?.at);
-    const kept = late.reduce(
-      (x, [id]) => ({
-        ...x,
-        known: omit(x.known, id),
-        base: omit(x.base, id),
-        pausedHere: omit(x.pausedHere, id),
-      }),
-      s,
-    );
-    return {
-      ...kept,
-      removed: { ...s.removed, ...Object.fromEntries(late) },
-      made: { ...cur.made, ...s.made },
-      chosen: { ...cur.chosen, ...s.chosen },
-      lastTriedAt: d.now(),
-      skipped,
-      ...extra,
-    };
-  });
-};
+const saveProgress = (d: Deps, s: AccountSyncState, skipped: string[], extra: Partial<AccountSyncState> = {}) =>
+  updateState(d.store, (cur) => ({
+    ...s,
+    made: { ...cur.made, ...s.made },
+    chosen: { ...cur.chosen, ...s.chosen },
+    lastTriedAt: d.now(),
+    skipped,
+    ...extra,
+  }));
 
 export type SyncOutcome = { on: boolean; added: number };
 
@@ -292,10 +271,10 @@ const syncOnce = async (d: Deps): Promise<SyncOutcome> => {
     added += r.added;
     const saved = { problem: null, lastSyncedAt: d.now() };
     if (copy.bundle && JSON.stringify(r.next) === JSON.stringify(remote)) {
-      await saveProgress(d, o, r.state, r.skipped, { version: copy.version, ...saved });
+      await saveProgress(d, r.state, r.skipped, { version: copy.version, ...saved });
       return { on: true, added };
     }
-    await saveProgress(d, o, r.state, r.skipped, copy.bundle ? { version: copy.version } : {});
+    await saveProgress(d, r.state, r.skipped, copy.bundle ? { version: copy.version } : {});
 
     const sealed = await sealBundle(r.next, main, copy.version + 1);
     // USB security, a lock or Turn off may have come in since: nothing is sent after any of them.
@@ -307,12 +286,7 @@ const syncOnce = async (d: Deps): Promise<SyncOutcome> => {
           .filter(([id]) => r.state.known[id])
           .map(([id, e]) => [id, e.meta]),
       );
-      await updateState(d.store, (s) => ({
-        ...s,
-        base: Object.fromEntries(Object.entries(base).filter(([id]) => !s.removed[id])),
-        version: copy.version + 1,
-        ...saved,
-      }));
+      await updateState(d.store, (s) => ({ ...s, base, version: copy.version + 1, ...saved }));
       return { on: true, added };
     }
     // Another device saved first: read its copy, merge, try again.
@@ -322,7 +296,15 @@ const syncOnce = async (d: Deps): Promise<SyncOutcome> => {
 
 const codeOf = (e: unknown): SyncProblem => (e instanceof SyncError ? e.code : 'storage');
 
-const run = async (d: Deps): Promise<SyncOutcome> => {
+/** Ends the wait of the sync under way (this window's) for the server: it stops as if offline, and runs again later. */
+let cutShort: (() => void) | undefined;
+
+const run = async (deps: Deps): Promise<SyncOutcome> => {
+  const cut = new Promise<never>((_, reject) => {
+    cutShort = () => reject(new SyncError('offline'));
+  });
+  cut.catch(() => undefined);
+  const d: Deps = { ...deps, fetch: (url, init) => Promise.race([deps.fetch(url, init), cut]) };
   try {
     return await syncOnce(d);
   } catch (e) {
@@ -451,22 +433,17 @@ export const includeAccount = async (deps: SyncDeps, id: string): Promise<SyncOu
 
 /**
  * Take an account off this device because the user said so. EVERY deliberate removal goes through here: syncing puts
- * back an account that goes missing any other way. In turn with syncs, but a slow server never holds it up for longer
- * than REMOVE_WAIT_MS: then it goes ahead, and the sync under way keeps the note (saveProgress). Safe to run again.
- * Works the same with the feature off.
+ * back an account that goes missing any other way. Always in turn with syncs, never beside one, so neither can write
+ * over the other; one that is waiting for the server is cut short first, so a slow server doesn't hold this up. Safe
+ * to run again. Works the same with the feature off. The main account's saved copy is the caller's to delete first
+ * (deleteSavedCopyIfAny).
  */
 export const removeAccountHere = (store: ChromeStorageService, id: string): Promise<void> => {
-  let removal: Promise<void> | undefined;
-  const remove = () =>
-    (removal ??= (async () => {
-      await noteAccountRemoved(store, id);
-      await store.removeNested('accounts', id);
-    })());
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const waited = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, REMOVE_WAIT_MS);
+  cutShort?.();
+  return exclusive(async () => {
+    await noteAccountRemoved(store, id);
+    await store.removeNested('accounts', id);
   });
-  return Promise.race([exclusive(remove), waited.then(remove)]).finally(() => clearTimeout(timer));
 };
 
 /** Bring back an account that was removed from this device. */

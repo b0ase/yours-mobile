@@ -8,6 +8,7 @@ import {
   checkAgentSpend,
   getAgentAccount,
   markAgentAccount,
+  markCapAwaitsPrice,
   setAgentDailyCap,
   setAgentLabels,
   setAgentStopped,
@@ -469,7 +470,7 @@ describe('accounts a device lost', () => {
       removing ??= phone.remove(a.identityAddress);
       return world.fetch(url, init);
     };
-    await syncNow({ ...phone.deps, fetch: slow });
+    await syncNow({ ...phone.deps, fetch: slow }).catch(() => undefined); // cut short
     await removing;
     await syncNow(phone.deps);
     await syncNow(phone.deps);
@@ -477,19 +478,34 @@ describe('accounts a device lost', () => {
     expect(phone.state.removed[a.identityAddress]?.name).toBe('A');
   });
 
-  test('a slow server doesn’t hold a removal up, and the sync it overtook keeps it', async () => {
+  test('a server that never answers doesn’t hold a removal up', async () => {
     const a = await addMade(phone, 'A');
     await turnOn(phone.deps, main.identityAddress);
-    const slow = async (url: string, init: RequestInit) => {
-      await phone.remove(a.identityAddress); // finishes while this request is still open
-      return world.fetch(url, init);
-    };
-    await syncNow({ ...phone.deps, fetch: slow });
-    expect(phone.state.removed[a.identityAddress]?.name).toBe('A');
-    expect(phone.state.known[a.identityAddress]).toBeUndefined();
+    let asked = () => {};
+    const waiting = new Promise<void>((resolve) => (asked = resolve));
+    const never = () => (asked(), new Promise<Response>(() => {}));
+    const sync = syncNow({ ...phone.deps, fetch: never }).catch(() => undefined);
+    await waiting;
+    await phone.remove(a.identityAddress);
+    await sync;
+    expect(phone.ids).toEqual([main.identityAddress]);
     await syncNow(phone.deps);
     expect(phone.ids).toEqual([main.identityAddress]);
-  }, 20_000);
+    expect(phone.state.removed[a.identityAddress]?.name).toBe('A');
+  });
+
+  test('a lost pot still waiting for a price to size its cap comes back still waiting', async () => {
+    const g = await addMade(phone, 'G');
+    const id = g.identityAddress;
+    markAgentAccount(id);
+    setAgentDailyCap(id, null);
+    markCapAwaitsPrice(id);
+    await turnOn(phone.deps, main.identityAddress);
+    await phone.lose(id);
+    await syncNow(phone.deps);
+    expect(phone.ids).toContain(id);
+    expect(getAgentAccount(id)).toMatchObject({ stopped: true, dailyCapUsd: null, capAwaitsPrice: true });
+  });
 
   test('every deliberate removal in the app goes through removeAccountHere', () => {
     const { stdout } = Bun.spawnSync(['grep', '-rlE', 'removeNested\\(', 'src', '--include=*.ts', '--include=*.tsx']);
