@@ -147,7 +147,14 @@ import { resolveCallee } from '../calls/peer';
 import { mediaPayload } from '../chat/roomMediaInfo';
 import { walletSigner } from '../chat/signer';
 import { proveHoldings, walletHoldings } from '../chat/holdings';
-import { onTokenNav, requestChatRoom, requestMarketToken, takeChatChannel, takeChatRoom } from '../chat/nav';
+import {
+  onTokenNav,
+  requestChatRoom,
+  requestMarketToken,
+  takeChatChannel,
+  takeChatRoom,
+  takePublicRoom,
+} from '../chat/nav';
 import { onRoomTicker, requestRoomByTicker, takeDmDraft, takeRoomTicker } from '../chat/segmentNav';
 import {
   findLinkedRoom,
@@ -3443,6 +3450,38 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle]);
 
+  // The public room about a token, from its row or page (chat/TokenTalk.tsx). By exact token id; the server enters me and
+  // starts the room if nobody has. Only the latest tap opens.
+  const [openingPublic, setOpeningPublic] = useState(false);
+  const publicAsked = useRef('');
+  useEffect(() => {
+    if (!handle) return;
+    const take = async () => {
+      const id = takePublicRoom();
+      if (!id) return;
+      publicAsked.current = id;
+      setListError('');
+      setLocked(null);
+      setOpen(null);
+      setOpeningPublic(true);
+      try {
+        const r = await client.openTokenPublicRoom(id);
+        if (publicAsked.current !== id) return;
+        openOpenRoom(stubRoom(r.ticker, r.name, { metadata: { kind: 'open', open: { visibility: 'public' } } }));
+        refresh();
+      } catch (e) {
+        if (publicAsked.current !== id) return;
+        if (e instanceof ChatApiError && e.status === 401) return authLost();
+        setListError(errText(e));
+      } finally {
+        if (publicAsked.current === id) setOpeningPublic(false);
+      }
+    };
+    void take();
+    return onTokenNav(() => void take());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handle]);
+
   // A tapped push notification (src/mobile/push): open the room by ticker once the lists have loaded.
   const [pushTicker, setPushTicker] = useState<string | null>(null);
   useEffect(() => {
@@ -3929,6 +3968,11 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           </div>
         )}
         {handle && rooms === null && !listError && <SkeletonRows label="Loading chatrooms" />}
+        {handle && openingPublic && (
+          <div className="flex justify-center py-3">
+            <BPulse size={20} label="Opening the public room" />
+          </div>
+        )}
         {handle && indexing && (
           <div
             className="mx-4 mt-3 mb-1 flex items-center gap-3 rounded-xl px-3 py-3 text-xs"

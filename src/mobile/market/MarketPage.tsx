@@ -65,6 +65,7 @@ import { BAPPS } from '../bapps';
 import { CURVE_FILTER, CURVE_LABEL, loadCurvePanel } from './launchpad/tile';
 import {
   CURVE_COINS_ENABLED,
+  MARKET_ENABLED,
   TOKENBLASTER_ENABLED,
   marketFiltersFor,
   marketLabel,
@@ -75,7 +76,9 @@ import { TokenDetails } from '../exchange/TokenDetails';
 import { TokenBoard } from '../exchange/TokenBoard';
 import { DirectoryCard } from '../exchange/DirectoryCard';
 import { directoryEntry, isDirectoryOnly } from '../exchange/directoryOnly';
-import { UkDirectory, UkTokenCard } from '../exchange/UkTokenCard';
+import { UkTokenCard, UkTokenDirectory } from '../exchange/UkTokenCard';
+import { PublicRoomIcon, TokenTalk, useOpenPublicRoom } from '../chat/TokenTalk';
+import { UkApps } from './UkApps';
 import { UK_MARKET_CATEGORIES, UK_TRADE_REFUSAL, directoryOrder, itemView, tradeAllowed } from '../exchange/ukShape';
 import { useExchangeShape } from '../region/useRegion';
 import { STALE_LISTING_MESSAGE, listingSpendState } from './tokenPage';
@@ -106,10 +109,12 @@ import { BPulse } from '../../components/BPulse';
  *
  * UK shape (region.ts exchangeShape 'uk', exchange/ukShape.ts): Tokens is a directory (names only, alphabetical) and a
  * token opens its UkTokenCard (no price, no Buy / Sell, "Contact the issuer" for verified over-18s). Names and the NFT
- * views trade normally; collections drop floor, sales counts and trending order. bApps, Tickets, Contracts, Games and
- * the Launchpad bar are left out.
+ * views trade normally; collections drop floor, sales counts and trending order. bApps and Games open the app or the
+ * game, with no floors (a token opens its UkTokenCard). Tickets, Contracts and the Launchpad bar are left out.
  */
 const ELLIPSIS = 'overflow-hidden text-ellipsis whitespace-nowrap';
+const ROW = 'flex items-center rounded-xl bg-[var(--bw-surface)] pr-1.5';
+const ROW_MAIN = 'flex min-w-0 flex-1 items-center gap-3 bg-transparent py-3 pl-3 pr-1 text-left';
 
 const Art = ({
   outpoint,
@@ -183,6 +188,8 @@ const ModelPreview = TOKENBLASTER_ENABLED
 const OrdnanceGrid = TOKENBLASTER_ENABLED
   ? lazy(() => import('../three3d/OrdnanceGrid').then((m) => ({ default: m.OrdnanceGrid })))
   : null;
+/** bVoucherX's own market of gift vouchers. bWalletX only: buying there is an outside purchase (docs/STORE-AUDIT.md). */
+const VOUCHERS_URL = 'https://bvoucherx.com/market';
 const KIND_KEY = 'bwallet.market.kind';
 const readKind = (): Kind => {
   try {
@@ -257,6 +264,7 @@ const MarketPage = () => {
   useBackClose(!!preview, () => setPreview(null));
   useBackClose(!!reporting, () => setReporting(null));
   const { handleSelect } = useBottomMenu();
+  const openPublicRoom = useOpenPublicRoom();
   /** Set while the open room page is a ticket's (from the Tickets filter). */
   const [ticketPage, setTicketPage] = useState<{ ticket: Ticket; holder: boolean } | null>(null);
   // Tapping the Market tab returns to the board from a room, an NFT preview or a ticket page.
@@ -479,10 +487,12 @@ const MarketPage = () => {
 
   // Big category tiles (owner, 4 Oct 2026): everything that's for sale, visible at a glance instead of
   // hidden in a Tokens/NFTs switch and small chips. Tokens stays the default view.
-  type Cat = { id: string; label: string; kind: Kind; token?: TokenFilter; view?: View; soon?: boolean };
+  type Cat = { id: string; label: string; kind: Kind; token?: TokenFilter; view?: View; soon?: boolean; url?: string };
   const ALL_CATS: Cat[] = [
     { id: 'tokens', label: 'Tokens', kind: 'tokens', token: 'all' },
     { id: 'names', label: 'Names', kind: 'tokens', token: 'names' },
+    // Vouchers (RB, 24 Dec 2026: "vouchers should be in the market"): opens bVoucherX's market, in every region.
+    ...(MARKET_ENABLED ? [{ id: 'vouchers', label: 'Vouchers', kind: 'tokens' as Kind, url: VOUCHERS_URL }] : []),
     { id: 'music', label: 'Music', kind: 'nfts', view: 'music' },
     { id: 'video', label: 'Video', kind: 'nfts', view: 'video' },
     { id: 'images', label: 'Images', kind: 'nfts', view: 'images' },
@@ -506,7 +516,9 @@ const MarketPage = () => {
   ];
   const CATS = uk ? ALL_CATS.filter((c) => UK_MARKET_CATEGORIES.has(c.id)) : ALL_CATS;
   // UK: a category the UK shape leaves out (picked before the region answer came in) falls back to the directory.
-  const ukOff = uk && (gamesOpen || !!panel || (kind === 'tokens' && tokenFilter !== 'all' && tokenFilter !== 'names'));
+  const ukOff =
+    uk &&
+    (!!panel || (kind === 'tokens' && !gamesOpen && tokenFilter !== 'all' && !UK_MARKET_CATEGORIES.has(tokenFilter)));
   // Bonds and Strategies are tabs inside Contracts (owner, 7 / 17 Oct 2026): panel 'bonds' means Contracts › Bonds.
   const activeCat =
     (panel ? 'contracts' : null) ??
@@ -515,6 +527,7 @@ const MarketPage = () => {
   // A grid of square filter buttons, all visible at once: no sideways scrolling, so nothing (e.g. Bonds) is
   // hidden (owner, 5 Oct 2026). Four across, wrapping onto more rows as categories are added.
   const pick = (c: Cat) => {
+    if (c.url) return void openDappBrowser(c.url);
     setGamesOpen(c.id === 'games');
     setPanel(c.id === 'contracts' ? 'contracts' : null);
     setKind(c.kind);
@@ -746,45 +759,47 @@ const MarketPage = () => {
   );
   const dupFor = (title: string) => dupTickers.get(title.replace(/^\$/, '').toUpperCase());
   const personalLinks = knownPersonal();
+  /** A token row: the row's own button, then its public room beside it (chat/TokenTalk.tsx). */
+  const roomIcon = (r: Pick<HotRoom, 'ref' | 'title'>) => (
+    <PublicRoomIcon name={r.title} onClick={() => openPublicRoom(r.ref.id)} />
+  );
   const personalRow = (r: Pick<HotRoom, 'ref' | 'title' | 'icon'>, i: number) => (
-    <button
-      key={r.ref.key}
-      onClick={() => void openRoom(r as HotRoom)}
-      className="flex items-center gap-3 rounded-xl bg-[var(--bw-surface)] px-3 py-3 text-left"
-    >
-      <span className="w-6 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
-      <Art outpoint={r.icon} kind="bsv21" collectionId={r.ref.id} />
-      <div className="min-w-0 flex-1">
-        <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>
-          {tickerLabel(r.title.replace(/^\$/, ''), r.ref.id, personalLinks)}
+    <div key={r.ref.key} className={ROW}>
+      <button onClick={() => void openRoom(r as HotRoom)} className={ROW_MAIN}>
+        <span className="w-6 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
+        <Art outpoint={r.icon} kind="bsv21" collectionId={r.ref.id} />
+        <div className="min-w-0 flex-1">
+          <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>
+            {tickerLabel(r.title.replace(/^\$/, ''), r.ref.id, personalLinks)}
+          </div>
+          <div className="text-[11px] text-[#98A2B3]">Access to a holders' room</div>
         </div>
-        <div className="text-[11px] text-[#98A2B3]">Access to a holders' room</div>
-      </div>
-      <span
-        className="shrink-0 rounded-full px-2 py-[1px] text-[10px] font-bold"
-        style={{ background: '#2a2208', color: 'var(--bw-accent-hi)', border: '1px solid #3a2f0c' }}
-      >
-        Personal token
-      </span>
-    </button>
+        <span
+          className="shrink-0 rounded-full px-2 py-[1px] text-[10px] font-bold"
+          style={{ background: '#2a2208', color: 'var(--bw-accent-hi)', border: '1px solid #3a2f0c' }}
+        >
+          Personal token
+        </span>
+      </button>
+      {roomIcon(r)}
+    </div>
   );
   // A directory-only token (exchange/directoryOnly.ts, $SCAMMERS): name and issuer only. No floor, no sales, no price.
   const directoryRow = (r: Pick<HotRoom, 'ref' | 'title' | 'icon'>, i: number) => (
-    <button
-      key={r.ref.key}
-      onClick={() => void openRoom(r as HotRoom)}
-      className="flex items-center gap-3 rounded-xl bg-[var(--bw-surface)] px-3 py-3 text-left"
-    >
-      <span className="w-6 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
-      <Art outpoint={r.icon} kind="bsv21" collectionId={r.ref.id} />
-      <div className="min-w-0 flex-1">
-        <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>{r.title}</div>
-        <div className={`text-[11px] text-[#98A2B3] ${ELLIPSIS}`}>
-          Issued by {directoryEntry(r.ref.id)?.issuer ?? 'its issuer'}
+    <div key={r.ref.key} className={ROW}>
+      <button onClick={() => void openRoom(r as HotRoom)} className={ROW_MAIN}>
+        <span className="w-6 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
+        <Art outpoint={r.icon} kind="bsv21" collectionId={r.ref.id} />
+        <div className="min-w-0 flex-1">
+          <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>{r.title}</div>
+          <div className={`text-[11px] text-[#98A2B3] ${ELLIPSIS}`}>
+            Issued by {directoryEntry(r.ref.id)?.issuer ?? 'its issuer'}
+          </div>
         </div>
-      </div>
-      <span className="shrink-0 text-[10px] font-semibold text-[#98A2B3]">Not priced</span>
-    </button>
+        <span className="shrink-0 text-[10px] font-semibold text-[#98A2B3]">Not priced</span>
+      </button>
+      {roomIcon(r)}
+    </div>
   );
   const floorsAsked = useRef(new Set<string>());
   useEffect(() => {
@@ -882,30 +897,29 @@ const MarketPage = () => {
           r.outputs ? `${r.outputs.toLocaleString()} outputs` : null,
         ].filter(Boolean);
         return (
-          <button
-            key={r.ref.key}
-            onClick={() => void openRoom(r)}
-            className="flex items-center gap-3 rounded-xl bg-[var(--bw-surface)] px-3 py-3 text-left"
-          >
-            <span className="w-6 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
-            <Art outpoint={r.icon} kind="bsv21" collectionId={r.ref.id} />
-            <div className="min-w-0 flex-1">
-              <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>{r.title}</div>
-              <div className={`text-[11px] text-[#98A2B3] ${ELLIPSIS}`}>{['Token', ...stats].join(' · ')}</div>
-              {dupFor(r.title) && (
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-[10px] font-mono text-[#667085] shrink-0">{shortTokenId(r.ref.id)}</span>
-                  <IssuerBadge tokenId={r.ref.id} compact />
-                </div>
-              )}
-            </div>
-            <div className="text-right shrink-0">
-              <div className="text-[10px] text-[#667085]">Floor</div>
-              <div className="text-xs font-semibold" style={{ color: '#A1FF8B' }}>
-                {floor ?? '—'}
+          <div key={r.ref.key} className={ROW}>
+            <button onClick={() => void openRoom(r)} className={ROW_MAIN}>
+              <span className="w-6 text-[11px] font-semibold text-[#667085]">{i + 1}</span>
+              <Art outpoint={r.icon} kind="bsv21" collectionId={r.ref.id} />
+              <div className="min-w-0 flex-1">
+                <div className={`text-sm font-semibold text-white ${ELLIPSIS}`}>{r.title}</div>
+                <div className={`text-[11px] text-[#98A2B3] ${ELLIPSIS}`}>{['Token', ...stats].join(' · ')}</div>
+                {dupFor(r.title) && (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[10px] font-mono text-[#667085] shrink-0">{shortTokenId(r.ref.id)}</span>
+                    <IssuerBadge tokenId={r.ref.id} compact />
+                  </div>
+                )}
               </div>
-            </div>
-          </button>
+              <div className="text-right shrink-0">
+                <div className="text-[10px] text-[#667085]">Floor</div>
+                <div className="text-xs font-semibold" style={{ color: '#A1FF8B' }}>
+                  {floor ?? '—'}
+                </div>
+              </div>
+            </button>
+            {roomIcon(r)}
+          </div>
         );
       })}
       {shown < filteredTokens.length && <div ref={sentinel} className="h-8" />}
@@ -1054,6 +1068,7 @@ const MarketPage = () => {
           />
         )}
       </div>
+      {room.ref.kind === 'bsv21' && !ticketPage && <TokenTalk tokenId={room.ref.id} />}
       {room.ref.kind === 'bsv21' && !ticketPage && (
         <TokenIdentity
           tokenId={room.ref.id}
@@ -1276,8 +1291,8 @@ const MarketPage = () => {
         {segment}
         {section === 'mine' ? (
           mineView
-        ) : uk && !room && (ukOff || (kind === 'tokens' && tokenFilter === 'all')) ? (
-          <UkDirectory
+        ) : uk && !room && (ukOff || (kind === 'tokens' && !gamesOpen && tokenFilter === 'all')) ? (
+          <UkTokenDirectory
             rows={tokenRows.map((r) => ({ id: r.ref.id, title: r.title, icon: r.icon }))}
             onOpen={(id) => {
               const r = tokenRows.find((x) => x.ref.id === id);
@@ -1285,7 +1300,9 @@ const MarketPage = () => {
             }}
           />
         ) : gamesOpen && !room ? (
-          <GamesMarket tokens={tokenRows} onOpenToken={(r) => void openRoom(r)} />
+          <GamesMarket tokens={tokenRows} onOpenToken={(r) => void openRoom(r)} uk={uk} />
+        ) : uk && kind === 'tokens' && tokenFilter === 'bapps' && !room ? (
+          <UkApps />
         ) : panel && !room ? (
           <ContractsMarket
             tab={panel === 'contracts' ? 'all' : panel}

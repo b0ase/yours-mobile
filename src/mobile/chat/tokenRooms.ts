@@ -156,7 +156,8 @@ const OUTPOINT = /^([0-9a-f]{64})[._](\d{1,6})$/i;
 
 export const normOutpoint = (s: string): string | null => {
   const m = (s || '').trim().match(OUTPOINT);
-  return m ? `${m[1].toLowerCase()}_${m[2]}` : null;
+  // One spelling per token, as bit-sign keeps it: the output is a plain number ("_00" is output 0).
+  return m ? `${m[1].toLowerCase()}_${Number(m[2])}` : null;
 };
 
 export const tokenKey = (kind: TokenKind, id: string): string | null => {

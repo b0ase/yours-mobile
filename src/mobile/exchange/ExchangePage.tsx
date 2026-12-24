@@ -22,7 +22,7 @@ import { useTabHome } from '../tabs/useTabHome';
 import { TradeView } from './TradeView';
 import { directoryEntry, isDirectoryOnly } from './directoryOnly';
 import { DirectoryCard } from './DirectoryCard';
-import { UkDirectory, UkTokenCard } from './UkTokenCard';
+import { UkTokenCard, UkTokenDirectory } from './UkTokenCard';
 import { STORE_EXCHANGE_TABS, UK_EXCHANGE_TABS } from './ukShape';
 import { useExchangeShape, useRegionStatus } from '../region/useRegion';
 import { RegionBlocked } from '../region/RegionGate';
@@ -714,7 +714,7 @@ const ExchangePage = () => {
           (board === null ? (
             <Loading text="Loading the token directory…" />
           ) : (
-            <UkDirectory
+            <UkTokenDirectory
               rows={board.map((r) => ({ id: r.ref.id, title: r.title, icon: r.icon }))}
               onOpen={(id) => navigate(tradeRoute(id))}
             />

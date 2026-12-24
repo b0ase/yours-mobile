@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { X } from 'lucide-react';
 import { roomMarket, type HotRoom, type Listing } from '../market/indexer';
 import { RISK_LINE } from '../feed/reels/bexCards';
+import { PublicRoomIcon, useOpenPublicRoom } from '../chat/TokenTalk';
 import { TokenIcon } from './TokenIcon';
 import { tradeRoute } from './exchangeData';
 import { buyRoute } from './rowActions';
@@ -170,13 +171,14 @@ const SkeletonCard = () => (
   </CardShell>
 );
 
-/** One token: icon, $NAME, the price to buy now, and Buy. Tapping anywhere else opens the token's page. */
+/** One token: icon, $NAME, the price to buy now, its public room, and Buy. Tapping anywhere else opens the token's page. */
 const TokenCard = ({
   r,
   listings,
   rate,
   onOpen,
   onBuy,
+  onRoom,
 }: {
   r: HotRoom;
   /** The token's live listings; undefined while they load. */
@@ -184,6 +186,7 @@ const TokenCard = ({
   rate: number;
   onOpen: (r: HotRoom) => void;
   onBuy: (r: HotRoom) => void;
+  onRoom: (id: string) => void;
 }) => {
   const name = r.title.replace(/^\$/, '');
   const best = listings ? bestBuyable(listings) : null;
@@ -215,6 +218,9 @@ const TokenCard = ({
             'Not for sale'
           )}
         </span>
+      </span>
+      <span className="-mx-2 shrink-0">
+        <PublicRoomIcon name={name} onClick={() => onRoom(r.ref.id)} />
       </span>
       {canBuy ? (
         <button
@@ -263,6 +269,7 @@ export const TokenBoard = ({
   orderKey?: string;
 }) => {
   const navigate = useNavigate();
+  const openRoom = useOpenPublicRoom();
   const onOpen = onOpenIn ?? ((r: HotRoom) => navigate(tradeRoute(r.ref.id)));
   const onBuy = onBuyIn ?? ((r: HotRoom) => navigate(buyRoute(r.ref.id)));
   const [markets, setMarkets] = useState<Record<string, Listing[]>>(() => Object.fromEntries(knownListings));
@@ -341,6 +348,7 @@ export const TokenBoard = ({
                 rate={rate}
                 onOpen={onOpen}
                 onBuy={onBuy}
+                onRoom={openRoom}
               />
             ))}
       </div>
