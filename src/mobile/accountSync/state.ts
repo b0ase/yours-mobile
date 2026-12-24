@@ -81,7 +81,7 @@ const without = <T>(r: Record<string, T>, id: string): Record<string, T> => {
 };
 
 /**
- * The user is removing this account from this device (Delete account), so syncing must not put it back. Only this
+ * The user is removing this account from this device (engine.ts removeAccountHere), so syncing must not put it back. Only this
  * counts as removed: an account that goes missing any other way was lost, and the next sync brings it back.
  */
 export const noteAccountRemoved = async (store: ChromeStorageService, id: string, now = Date.now()): Promise<void> => {

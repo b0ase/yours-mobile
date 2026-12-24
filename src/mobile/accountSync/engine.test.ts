@@ -443,6 +443,60 @@ describe('accounts a device lost', () => {
     expect(Object.keys((await saved()).accounts).length).toBe(2);
   });
 
+  test('a lost agent account that left a running record behind comes back stopped, with the lower cap', async () => {
+    const g = await addMade(phone, 'G');
+    const id = g.identityAddress;
+    markAgentAccount(id);
+    setAgentDailyCap(id, 50);
+    await turnOn(phone.deps, main.identityAddress);
+    await laptop.use();
+    await turnOn(laptop.deps, main.identityAddress);
+    setAgentDailyCap(id, 5);
+    await syncNow(laptop.deps);
+    await phone.use();
+    expect(getAgentAccount(id)).toMatchObject({ stopped: false, dailyCapUsd: 50 });
+    await phone.lose(id);
+    await syncNow(phone.deps);
+    expect(phone.ids).toContain(id);
+    expect(getAgentAccount(id)).toMatchObject({ stopped: true, dailyCapUsd: 5 });
+  });
+
+  test('removed while a sync is under way: the sync can’t undo it', async () => {
+    const a = await addMade(phone, 'A');
+    await turnOn(phone.deps, main.identityAddress);
+    let removing: Promise<void> | undefined;
+    const slow = async (url: string, init: RequestInit) => {
+      removing ??= phone.remove(a.identityAddress);
+      return world.fetch(url, init);
+    };
+    await syncNow({ ...phone.deps, fetch: slow });
+    await removing;
+    await syncNow(phone.deps);
+    await syncNow(phone.deps);
+    expect(phone.ids).toEqual([main.identityAddress]);
+    expect(phone.state.removed[a.identityAddress]?.name).toBe('A');
+  });
+
+  test('a slow server doesn’t hold a removal up, and the sync it overtook keeps it', async () => {
+    const a = await addMade(phone, 'A');
+    await turnOn(phone.deps, main.identityAddress);
+    const slow = async (url: string, init: RequestInit) => {
+      await phone.remove(a.identityAddress); // finishes while this request is still open
+      return world.fetch(url, init);
+    };
+    await syncNow({ ...phone.deps, fetch: slow });
+    expect(phone.state.removed[a.identityAddress]?.name).toBe('A');
+    expect(phone.state.known[a.identityAddress]).toBeUndefined();
+    await syncNow(phone.deps);
+    expect(phone.ids).toEqual([main.identityAddress]);
+  }, 20_000);
+
+  test('every deliberate removal in the app goes through removeAccountHere', () => {
+    const { stdout } = Bun.spawnSync(['grep', '-rlE', 'removeNested\\(', 'src', '--include=*.ts', '--include=*.tsx']);
+    const files = stdout.toString().trim().split('\n').sort();
+    expect(files).toEqual(['src/mobile/accountSync/engine.ts', 'src/mobile/accountSync/testDevices.ts']);
+  });
+
   test('removed on purpose while syncing is off: still away when it is turned on again', async () => {
     const a = await addMade(phone, 'A');
     await turnOn(phone.deps, main.identityAddress);

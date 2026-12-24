@@ -11,6 +11,7 @@ import { AccountExistsError } from '../../services/accountErrors';
 import type { Account } from '../../services/types/chromeStorage.types';
 import {
   addSyncedAgentAccount,
+  getAgentAccount as localAgent,
   getAgentLog,
   isAgentAccount,
   setAgentDailyCap,
@@ -23,10 +24,10 @@ import { addSyncedAccount, localMeta, openKeys, openStorage, type Open } from '.
 import { cleanMeta, emptyBundle, packKeys, type Bundle, type Meta } from './bundle';
 import { deleteCopy, getCopy, putCopy, type SyncFetch } from './client';
 import { ACCOUNT_SYNC_ENABLED, ACCOUNT_SYNC_ORIGIN } from './flag';
-import { freeName, mergeMeta } from './merge';
+import { freeName, lowerCap, mergeMeta } from './merge';
 import { SyncError, type SyncProblem } from './protocol';
 import { openBundle, sealBundle } from './seal';
-import { stateOf, updateState, type AccountSyncState } from './state';
+import { noteAccountRemoved, stateOf, updateState, type AccountSyncState } from './state';
 
 export type SyncDeps = {
   store: ChromeStorageService;
@@ -50,6 +51,7 @@ type Deps = ReturnType<typeof full>;
 /** Between automatic syncs. A new account waiting to be sent doesn't wait for it. */
 export const AUTO_EVERY_MS = 5 * 60_000;
 const MAX_TRIES = 4;
+const REMOVE_WAIT_MS = 3_000;
 
 // ── One at a time ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -181,13 +183,23 @@ const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: stri
   const names = Object.values((await openStorage(d.store)).accounts).map((a) => a.name ?? '');
   for (const [id, e] of arrivals) {
     const name = freeName(e.meta.name, names);
+    // An account this device lost can have left its agent record behind, running and with an old cap. Before its keys
+    // are back: stopped, and the lower cap of the two.
+    const stale = localAgent(id);
+    if (stale) {
+      setAgentStopped(id, true, now);
+      if (e.meta.agent) {
+        setAgentLabels(id, e.meta.agent.labels);
+        setAgentDailyCap(id, lowerCap(stale.dailyCapUsd, e.meta.agent.dailyCapUsd));
+      }
+    }
     try {
       await addSyncedAccount(d.store, mainId, id, e, name, e.meta.icon);
     } catch (err) {
       if (err instanceof AccountExistsError) continue; // added meanwhile: merged on the next sync
       if (err instanceof SyncError) {
         // Stop here, keeping the note of those already added.
-        await saveProgress(d, s, skipped);
+        await saveProgress(d, o, s, skipped);
         throw err;
       }
       skipped.push(id); // its keys don't give this account: left in the copy, never added
@@ -198,6 +210,7 @@ const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: stri
     // The keys are in first: until this runs the account is an ordinary one, which no agent may spend from.
     const { agent, pot } = e.meta;
     if (agent) addSyncedAgentAccount({ identityAddress: id, ...agentRecord(agent) }, now);
+    else if (stale) unmarkAgentAccount(id); // made a normal account on another device meanwhile
     if (pot) addSyncedPot({ identityAddress: id, ...pot });
     next.accounts[id] = { ...e, meta: { ...e.meta, name } };
     seen(id, e.meta, !!agent && !agent.stopped);
@@ -221,15 +234,37 @@ const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: stri
 };
 
 /** Write what a sync worked out, keeping anything the screens changed meanwhile (made, chosen). */
-const saveProgress = (d: Deps, s: AccountSyncState, skipped: string[], extra: Partial<AccountSyncState> = {}) =>
-  updateState(d.store, (cur) => ({
-    ...s,
-    made: { ...cur.made, ...s.made },
-    chosen: { ...cur.chosen, ...s.chosen },
-    lastTriedAt: d.now(),
-    skipped,
-    ...extra,
-  }));
+/** `o` is what this try read. An account the user removed since then (removeAccountHere) stays removed. */
+const saveProgress = (
+  d: Deps,
+  o: Open,
+  s: AccountSyncState,
+  skipped: string[],
+  extra: Partial<AccountSyncState> = {},
+) => {
+  const before = stateOf(o.storage.accountSync).removed;
+  return updateState(d.store, (cur) => {
+    const late = Object.entries(cur.removed).filter(([id, e]) => e.at !== before[id]?.at);
+    const kept = late.reduce(
+      (x, [id]) => ({
+        ...x,
+        known: omit(x.known, id),
+        base: omit(x.base, id),
+        pausedHere: omit(x.pausedHere, id),
+      }),
+      s,
+    );
+    return {
+      ...kept,
+      removed: { ...s.removed, ...Object.fromEntries(late) },
+      made: { ...cur.made, ...s.made },
+      chosen: { ...cur.chosen, ...s.chosen },
+      lastTriedAt: d.now(),
+      skipped,
+      ...extra,
+    };
+  });
+};
 
 export type SyncOutcome = { on: boolean; added: number };
 
@@ -257,10 +292,10 @@ const syncOnce = async (d: Deps): Promise<SyncOutcome> => {
     added += r.added;
     const saved = { problem: null, lastSyncedAt: d.now() };
     if (copy.bundle && JSON.stringify(r.next) === JSON.stringify(remote)) {
-      await saveProgress(d, r.state, r.skipped, { version: copy.version, ...saved });
+      await saveProgress(d, o, r.state, r.skipped, { version: copy.version, ...saved });
       return { on: true, added };
     }
-    await saveProgress(d, r.state, r.skipped, copy.bundle ? { version: copy.version } : {});
+    await saveProgress(d, o, r.state, r.skipped, copy.bundle ? { version: copy.version } : {});
 
     const sealed = await sealBundle(r.next, main, copy.version + 1);
     // USB security, a lock or Turn off may have come in since: nothing is sent after any of them.
@@ -272,7 +307,12 @@ const syncOnce = async (d: Deps): Promise<SyncOutcome> => {
           .filter(([id]) => r.state.known[id])
           .map(([id, e]) => [id, e.meta]),
       );
-      await updateState(d.store, (s) => ({ ...s, base, version: copy.version + 1, ...saved }));
+      await updateState(d.store, (s) => ({
+        ...s,
+        base: Object.fromEntries(Object.entries(base).filter(([id]) => !s.removed[id])),
+        version: copy.version + 1,
+        ...saved,
+      }));
       return { on: true, added };
     }
     // Another device saved first: read its copy, merge, try again.
@@ -407,6 +447,26 @@ export const includeAccount = async (deps: SyncDeps, id: string): Promise<SyncOu
     await updateState(d.store, (s) => ({ ...s, chosen: { ...s.chosen, [id]: true } }));
     return run(d);
   });
+};
+
+/**
+ * Take an account off this device because the user said so. EVERY deliberate removal goes through here: syncing puts
+ * back an account that goes missing any other way. In turn with syncs, but a slow server never holds it up for longer
+ * than REMOVE_WAIT_MS: then it goes ahead, and the sync under way keeps the note (saveProgress). Safe to run again.
+ * Works the same with the feature off.
+ */
+export const removeAccountHere = (store: ChromeStorageService, id: string): Promise<void> => {
+  let removal: Promise<void> | undefined;
+  const remove = () =>
+    (removal ??= (async () => {
+      await noteAccountRemoved(store, id);
+      await store.removeNested('accounts', id);
+    })());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, REMOVE_WAIT_MS);
+  });
+  return Promise.race([exclusive(remove), waited.then(remove)]).finally(() => clearTimeout(timer));
 };
 
 /** Bring back an account that was removed from this device. */

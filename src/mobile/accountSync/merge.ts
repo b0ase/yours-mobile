@@ -21,7 +21,7 @@ const pick = <T>(base: T | undefined, local: T, remote: T, clash: (l: T, r: T) =
   return clash(local, remote);
 };
 
-const lowerCap = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.min(a, b));
+export const lowerCap = (a: number | null, b: number | null) => (a === null ? b : b === null ? a : Math.min(a, b));
 
 export type Merged = { local: Meta; remote: Meta; pausedHere: boolean };
 
