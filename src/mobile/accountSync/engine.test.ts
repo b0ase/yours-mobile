@@ -14,6 +14,7 @@ import {
   unmarkAgentAccount,
 } from '../agents/agentAccounts';
 import { getPot, listSubs, makePot, saveSub } from '../pots/pots';
+import { addSyncedAccount } from './accounts';
 import { emptyBundle, packKeys, type Bundle } from './bundle';
 import {
   AUTO_EVERY_MS,
@@ -509,6 +510,27 @@ describe('when it must not run', () => {
       delete phone.local.usbSecurity;
       phone.local.isLocked = false;
     }
+  });
+
+  test('a password change, re-key or the same account landing after the first check stops the write', async () => {
+    const k = getKeys();
+    const id = k.identityAddress;
+    const add = () => addSyncedAccount(phone.store, main.identityAddress, id, entryOf(k, 'K'), 'K', '');
+    const mine = phone.local.accounts[main.identityAddress];
+    // The first read is the check, the second the last look straight before the write.
+    phone.onRead(2, () => (phone.local.salt = 'changed'));
+    expect(await code(add())).toBe('busy');
+    phone.onRead(2, () => (phone.local.accounts[main.identityAddress] = { ...mine, encryptedKeys: 'v2:other' }));
+    expect(await code(add())).toBe('busy');
+    phone.local.accounts[main.identityAddress] = mine;
+    phone.onRead(2, () => (phone.local.kdfPending = { prevSalt: 'a', salt: 'b' }));
+    expect(await code(add())).toBe('busy');
+    delete phone.local.kdfPending;
+    expect(phone.ids).toEqual([main.identityAddress]);
+    phone.onRead(2, () => (phone.local.accounts[id] = { ...mine, name: 'Already here' }));
+    expect(await add().catch((e) => e.name)).toBe('AccountExistsError');
+    expect(phone.nameOf(id)).toBe('Already here');
+    phone.beforeRead = null;
   });
 
   test("an unlock key that doesn't open the stored accounts is never used to write one", async () => {

@@ -77,8 +77,9 @@ export class Device {
   ls = new Map<string, string>();
   store = new ChromeStorageService();
   password: string;
-  /** Runs before each write of storage.local, with the keys being written. */
-  beforeSet: ((obj: Record<string, any>) => void) | null = null;
+  /** Runs before each whole read of storage.local (getAndSetStorage), with how many there have been. */
+  beforeRead: ((n: number) => void) | null = null;
+  private reads = 0;
 
   constructor(
     readonly name: string,
@@ -101,13 +102,13 @@ export class Device {
   async use() {
     const area = (data: () => Record<string, any>, isLocal: boolean) => ({
       get: (keys: any, cb?: any) => {
+        if (isLocal && keys === null) this.beforeRead?.(++this.reads);
         const all = data();
         const names = keys === null ? Object.keys(all) : Array.isArray(keys) ? keys : [keys];
         const out = clone(Object.fromEntries(names.filter((k: string) => k in all).map((k: string) => [k, all[k]])));
         return cb ? cb(out) : Promise.resolve(out);
       },
       set: (obj: any, cb?: any) => {
-        if (isLocal) this.beforeSet?.(obj);
         Object.assign(data(), clone(obj));
         return cb ? cb() : Promise.resolve();
       },
@@ -178,6 +179,11 @@ export class Device {
   }
   nameOf(id: string): string {
     return this.local.accounts[id]?.name;
+  }
+  /** Run `land` just before the `n`th whole read of storage from now. */
+  onRead(n: number, land: () => void) {
+    this.reads = 0;
+    this.beforeRead = (i) => void (i === n && land());
   }
   /** What is really stored for an account, opened with this device's unlock key. */
   async stored(id: string): Promise<Partial<Keys>> {
