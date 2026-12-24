@@ -53,6 +53,7 @@ import {
   type WalletProtocol,
 } from '@bsv/sdk';
 import { BSV20, BSV21 } from '@1sat/templates';
+import { FUNDING_BASKET } from '@1sat/types';
 import { TAIL_ENTITIES } from './pullTail';
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import type { SpendState } from './unsentExpiry';
@@ -280,6 +281,7 @@ export type SyncChunk = {
   outputTags?: TagRow[];
   outputTagMaps?: TagMapRow[];
   provenTxReqs?: ReqRow[];
+  outputBaskets?: { basketId?: number; name?: string }[];
 };
 type SyncArgs = {
   identityKey?: string;
@@ -305,6 +307,8 @@ export type DeviceStore = {
   findOutputTags?(a: { partial: Record<string, unknown> }): Promise<TagRow[]>;
   findOutputTagMaps?(a: { partial: Record<string, unknown> }): Promise<TagMapRow[]>;
   findProvenTxReqs?(a: { partial: Record<string, unknown> }): Promise<ReqRow[]>;
+  findOutputBaskets?(a: { partial: Record<string, unknown> }): Promise<{ basketId?: number; name?: string }[]>;
+  updateOutput?(id: number, update: Record<string, unknown>): Promise<unknown>;
   getSettings?(): { storageIdentityKey?: string };
 };
 
@@ -365,6 +369,8 @@ export type InboundReport = {
   /** Coins the backup says are spendable, left not spendable here and put on the admission list. */
   queued: number;
   pinned: number;
+  /** Coins this device held as a plain output of a payment, now filed as the wallet's own money (ownMoneyRow). */
+  refiled?: number;
   /** Token tags (amt:, bsv21:, sym:, dec:) its script doesn't bear out, and id tags that would load a second asset. */
   tagsDropped: number;
   /** Spend links not taken (onto a coin the device holds as not spendable; a new row's, unless to a completed one). */
@@ -425,6 +431,7 @@ type IdMaps = {
   transaction?: { idMap?: Record<string, number> };
   output?: { idMap?: Record<string, number> };
   outputTag?: { idMap?: Record<string, number> };
+  outputBasket?: { idMap?: Record<string, number> };
 };
 
 // ── tokens: what a script says, which is what the chain enforces ──
@@ -617,6 +624,40 @@ const parseRawTx = (raw: Bytes | undefined, txid: string): Transaction | undefin
     return undefined;
   }
 };
+
+/**
+ * The one exception to rule 1 (owner, 24 Dec 2026: two devices, two balances). A payment to yourself
+ * reaches this device first as a plain output of a payment; the copy that received it then files the same output as
+ * wallet money. The merge took that row's basket and spendable, but rule 1 kept "not change" here (and the toolbox's
+ * merge never copies a derivation), so the coin sat in the funding basket, neither counted nor spendable.
+ *
+ * So a plain row (no derivation, no record) takes the wallet-money fields when the backup's row is in the funding
+ * basket and its derivation gives exactly this output's script from the wallet's own key (`owns`): proven here, never
+ * the backup's word. A backup row that lost only the flag (pushed by a device with this fault) counts too: its
+ * derivation is the proof. Returns the update for the device's row, or undefined.
+ */
+async function ownMoneyRow(
+  v: InboundVerifier,
+  filed: OutputRow,
+  o: OutputRow,
+  script: string | null | undefined,
+): Promise<Record<string, unknown> | undefined> {
+  if (filed.change === true || filed.derivationPrefix || filed.derivationSuffix || filed.customInstructions) return;
+  if (!script || hex(filed.lockingScript) !== script || filed.satoshis !== o.satoshis) return;
+  if (o.customInstructions || tokenFacts(script, filed.txid, filed.vout)) return;
+  const money = {
+    change: true,
+    type: 'P2PKH',
+    providedBy: 'storage',
+    purpose: 'change',
+    derivationPrefix: o.derivationPrefix,
+    derivationSuffix: o.derivationSuffix,
+    senderIdentityKey: o.senderIdentityKey,
+  };
+  const row = { ...filed, ...money } as OutputRow;
+  if (!isWalletChange(row) || !(await v.owns(row, script).catch(() => false))) return;
+  return money;
+}
 
 /**
  * Make one page safe to merge, in place (rows are rewritten, never removed, so the toolbox's paging is unchanged).
@@ -874,6 +915,22 @@ export async function verifyInboundChunk(
     return deviceTxStatus((await deviceTx(remoteTxId)).id);
   };
 
+  let fundingId: Promise<number | undefined> | undefined;
+  /** The device's funding basket, when the backup files this row in its own. */
+  const fundingBasketOf = async (o: OutputRow): Promise<number | undefined> => {
+    if (typeof o.basketId !== 'number' || !store.findOutputBaskets) return undefined;
+    fundingId ??= store
+      .findOutputBaskets({ partial: { userId, name: FUNDING_BASKET } })
+      .then((b) => b[0]?.basketId)
+      .catch(() => undefined);
+    const mine = await fundingId;
+    if (mine === undefined) return undefined;
+    const named = chunk.outputBaskets?.find((b) => b?.basketId === o.basketId)?.name;
+    const same =
+      named !== undefined ? named === FUNDING_BASKET : maps?.outputBasket?.idMap?.[String(o.basketId)] === mine;
+    return same ? mine : undefined;
+  };
+
   /** Remote output id → this page's row and the device row the merge files it under. */
   const pageRows = new Map<number, { row: OutputRow; deviceOutputId?: number }>();
   for (const o of outputs) {
@@ -885,6 +942,28 @@ export async function verifyInboundChunk(
         : undefined;
     if (typeof o.outputId === 'number') pageRows.set(o.outputId, { row: o, deviceOutputId: filed?.outputId });
     if (filed) {
+      // A coin this device filed as a plain output that is provably the wallet's own money (ownMoneyRow). It goes in not
+      // spendable, its own time kept, and onto the admission list like any other coin: the chain has the last word.
+      if (
+        store.updateOutput &&
+        typeof filed.outputId === 'number' &&
+        (!o.txid || !filed.txid || o.txid === filed.txid)
+      ) {
+        const basketId = await fundingBasketOf(o);
+        const money = basketId === undefined ? undefined : await ownMoneyRow(v, filed, o, await scriptOf(filed));
+        if (money) {
+          const update = { ...money, basketId, spendable: false };
+          await store.updateOutput(filed.outputId, {
+            ...update,
+            ...(filed.updated_at ? { updated_at: filed.updated_at } : {}),
+          });
+          const counted = filed.spendable === true && filed.spentBy == null;
+          Object.assign(filed, update);
+          report.refiled = (report.refiled ?? 0) + 1;
+          const txid = filed.txid ?? tx.txid;
+          if (counted && txid) admitLater(txid, filed.vout);
+        }
+      }
       // Rule 1: what the coin is and how it is signed for stays the device's.
       let changed = false;
       for (const k of PINNED) {
@@ -1088,6 +1167,7 @@ export async function verifyInboundChunk(
     report.queued ||
     report.tagsDropped ||
     report.linksDropped ||
+    report.refiled ||
     report.keptTx ||
     report.admissions.length
   )

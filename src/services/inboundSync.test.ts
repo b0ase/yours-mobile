@@ -942,6 +942,98 @@ describe('2 Dec 2026: a payment this device holds as failed never strands the mo
   });
 });
 
+describe('24 Dec 2026: a payment to yourself, received on the other device, counts here too', () => {
+  const PLAIN = {
+    change: false,
+    type: 'custom',
+    providedBy: 'you',
+    purpose: '',
+    derivationPrefix: undefined,
+    derivationSuffix: undefined,
+    senderIdentityKey: undefined,
+  };
+  const HOUR_AGO = () => new Date(Date.now() - HOUR);
+  /** This device holds `coin` as the plain output of a payment it saw go out, as createAction files it. */
+  const asPlainOutput = async (d: Awaited<ReturnType<typeof phoneWithBackup>>) => {
+    const r = await d.row(d.phone, d.coin);
+    await d.phone.updateOutput(r.outputId, { ...PLAIN, basketId: undefined, updated_at: HOUR_AGO() } as never);
+    await d.forge(d.coin, {}); // the copy that received it: newer
+  };
+
+  test('it is filed as the wallet’s own money once the chain confirms it, and the balance counts it', async () => {
+    const d = await phoneWithBackup();
+    const full = await d.wallet.balance();
+    await asPlainOutput(d);
+    expect(await d.wallet.balance()).toBe(full - 50_000);
+    await d.merge();
+    expect((await d.row(d.phone, d.coin)).spendable).toBe(false); // not on the backup's word
+    expect(await waiting(d.phone, d.kd.identityKey)).toContain(`${d.coin}.0`);
+    d.chain.answer = 'unspent';
+    await admit(d.phone, d.kd.identityKey, d.verifier);
+    const after = await d.row(d.phone, d.coin);
+    const theirs = await d.row(d.remote, d.coin);
+    expect(after).toMatchObject({ spendable: true, change: true, type: 'P2PKH', purpose: 'change' });
+    expect(after.derivationPrefix).toBe(theirs.derivationPrefix);
+    expect(after.senderIdentityKey).toBe(theirs.senderIdentityKey);
+    expect(await d.wallet.balance()).toBe(full);
+    d.unregister();
+  });
+
+  test('the chain says it is spent: it never counts', async () => {
+    const d = await phoneWithBackup();
+    const full = await d.wallet.balance();
+    await asPlainOutput(d);
+    d.chain.answer = 'spent';
+    await d.pull();
+    expect((await d.row(d.phone, d.coin)).spendable).toBe(false);
+    expect(await d.wallet.balance()).toBe(full - 50_000);
+    d.unregister();
+  });
+
+  test('a coin the fault already left in the funding basket is put right, also when the backup lost the flag', async () => {
+    const d = await phoneWithBackup();
+    const full = await d.wallet.balance();
+    const r = await d.row(d.phone, d.coin);
+    await d.phone.updateOutput(r.outputId, { ...PLAIN, updated_at: HOUR_AGO() } as never);
+    expect(await d.wallet.balance()).toBe(full - 50_000);
+    await d.forge(d.coin, { change: false, type: 'custom', providedBy: 'you', purpose: '' });
+    d.chain.answer = 'unspent';
+    await d.pull();
+    expect(await d.wallet.balance()).toBe(full);
+    d.unregister();
+  });
+
+  test('a derivation that does not give this output’s key, or another basket: the row stays as this device has it', async () => {
+    const d = await phoneWithBackup();
+    await asPlainOutput(d);
+    await d.forge(d.coin, { derivationPrefix: 'Zm9yZ2Vk' });
+    d.chain.answer = 'unspent';
+    await d.pull();
+    expect((await d.row(d.phone, d.coin)).change).toBe(false);
+    d.unregister();
+
+    const e = await phoneWithBackup();
+    await asPlainOutput(e);
+    const other = (await e.remote.findOutputs({ partial: { txid: e.token, vout: 0 } }))[0].basketId;
+    await e.forge(e.coin, { basketId: other });
+    e.chain.answer = 'unspent';
+    await e.pull();
+    expect((await e.row(e.phone, e.coin)).change).toBe(false);
+    e.unregister();
+  });
+
+  test('a coin this device already spent stays spent', async () => {
+    const d = await phoneWithBackup();
+    await asPlainOutput(d);
+    const r = await d.row(d.phone, d.coin);
+    await d.phone.updateOutput(r.outputId, { spendable: false, updated_at: HOUR_AGO() } as never);
+    d.chain.answer = 'spent';
+    await d.pull();
+    expect((await d.row(d.phone, d.coin)).spendable).toBe(false);
+    d.unregister();
+  });
+});
+
 describe('honest multi-device sync still works after the review fixes', () => {
   test("the owner's other device receives a coin and spends one; this device pulls both changes", async () => {
     const d = await phoneWithBackup();
