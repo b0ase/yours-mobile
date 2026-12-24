@@ -94,6 +94,7 @@ import activeCircle from '../assets/active-circle.png';
 import ProgressBar from '@ramonak/react-progress-bar';
 
 import { derivePasswordKey } from '../services/passKey';
+import { AccountSyncRow } from '../mobile/accountSync/AccountSync';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { MAX_LOCK_TIMEOUT_MINUTES, lockTimeoutMinutes } from '../utils/lockTimeout';
 
@@ -1566,6 +1567,7 @@ export const Settings = () => {
             isLast
           />
         </Section>
+        <AccountSyncRow boxed />
       </motion.div>
     </motion.div>
   );
