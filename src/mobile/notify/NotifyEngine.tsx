@@ -7,6 +7,7 @@ import { loadSession } from '../chat/api';
 import { mentionNames } from './notify';
 import { startNotify, stopNotify } from './engine';
 import { startPots, stopPots } from '../pots/potsEngine';
+import { startAccountSync, stopAccountSync } from '../accountSync/start';
 import { PAY_STREAM_ENABLED, SCAMCITY_DROPS_ENABLED } from '../storeBuild';
 import { linkAuthorAtUnlock } from '../feed/authorBinding';
 
@@ -60,6 +61,12 @@ const NotifyEngine = () => {
     startPots({ store: chromeStorageService });
   }, [isLocked, chromeStorageService]);
   useEffect(() => stopPots, []);
+  // Accounts kept on all the user's devices (accountSync/engine.ts). Off unless they turned it on.
+  useEffect(() => {
+    if (isLocked || !chromeStorageService) return stopAccountSync();
+    startAccountSync(chromeStorageService);
+  }, [isLocked, chromeStorageService]);
+  useEffect(() => stopAccountSync, []);
   // Pay-per-second streaming: sweep any session key a closed page left funded (media/stream/session.ts).
   useEffect(() => {
     const wallet = apiContext?.wallet;

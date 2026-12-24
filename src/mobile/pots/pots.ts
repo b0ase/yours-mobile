@@ -446,6 +446,16 @@ export const makePot = (identityAddress: string, name: string, emoji?: string, n
 };
 
 /**
+ * Account syncing (accountSync/engine.ts): the pot record of a pot that came from the user's other device. Its
+ * subscriptions are not copied: two devices would each pay them. Never touches a pot already here.
+ */
+export const addSyncedPot = (p: Pot): boolean => {
+  if (getPot(p.identityAddress)) return false;
+  savePot(p);
+  return true;
+};
+
+/**
  * Hold BSV or PNEEs. Only while nothing live pays from the pot, so an order is never paid in a unit it wasn't set
  * up in. Returns whether it changed.
  */

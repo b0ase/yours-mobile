@@ -33,6 +33,8 @@ import { SEEDLESS_ENABLED } from '../../mobile/passkey/prf';
 import { PasskeyCreatePanel, PasskeySavedBanner, PasskeyUnlockButton } from '../../mobile/passkey/PasskeyCreate';
 import { PairDevicePanel } from '../../mobile/passkey/PairDevice';
 import { walletFingerprint } from '../../mobile/passkey/openHere';
+import { NewAccountSyncNote } from '../../mobile/accountSync/AccountSync';
+import { noteAccountMade } from '../../mobile/accountSync/state';
 
 export type CreateAccountProps = {
   onNavigateBack: () => void;
@@ -126,6 +128,8 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
         return;
       }
       setIdentityAddress(keys.identityAddress);
+      // Made here with fresh words, so it is the user's own (accountSync/engine.ts isIncluded).
+      await noteAccountMade(chromeStorageService, keys.identityAddress).catch(() => undefined);
       await saveAccountDataToChromeStorage(chromeStorageService, cleanAccountName(accountName), iconURL);
       setStep(2);
     } catch (error) {
@@ -314,6 +318,8 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
           </p>
         </>
       )}
+
+      {!newWallet && <NewAccountSyncNote />}
 
       {/* Word grid (passkey flow: hidden until "Show my 12 words"; still mounted so the passkey backup runs) */}
       <div

@@ -6,6 +6,9 @@ import { useTheme } from '../../hooks/useTheme';
 import { derivePasswordKey } from '../../services/passKey';
 import { deleteHandle, saveHandle } from '../../services/UsbKey.service';
 import type { UsbSecurity } from '../../services/types/chromeStorage.types';
+import { deleteSavedCopyIfAny, hasSavedCopy } from '../../mobile/accountSync/engine';
+import { stateOf } from '../../mobile/accountSync/state';
+import { errorText } from '../../mobile/accountSync/status';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
 import { computeMasterCheck, newMaster, wrapMaster } from '../../utils/usbCrypto';
 import { Heading, Note, StepBody, StepList, Stepper, TextLink } from './UsbLayout';
@@ -25,6 +28,8 @@ const readBackupConfirmed = async (): Promise<boolean> => {
 
 const OverviewStep = ({ onContinue }: { onContinue: () => void }) => {
   const { theme } = useTheme();
+  const { chromeStorageService } = useServiceContext();
+  const synced = hasSavedCopy(stateOf(chromeStorageService?.storage?.accountSync));
   const [backedUp, setBackedUp] = useState<boolean | null>(null);
   const check = useCallback(async () => setBackedUp(await readBackupConfirmed()), []);
   useEffect(() => {
@@ -38,6 +43,12 @@ const OverviewStep = ({ onContinue }: { onContinue: () => void }) => {
         subtitle="Two-factor unlock: your password plus a USB drive. Takes about a minute."
       />
       <StepList items={['Pick any USB drive', 'Save a recovery code', 'Confirm your password']} />
+      {synced && (
+        <Note tone="warn">
+          This stops keeping your accounts on all your devices and deletes the saved copy, because that copy opens
+          without your USB key. Accounts already on your devices stay there.
+        </Note>
+      )}
       {backedUp === false && (
         <Note tone="warn">
           <p className="m-0 mb-1 font-semibold">Back up first</p>
@@ -69,6 +80,12 @@ export const EnrollFlow = () => {
     const { salt } = chromeStorageService.getCurrentAccountObject();
     if (!salt) return 'Wallet salt is missing';
     const passwordKey = await derivePasswordKey(password, salt);
+    // The saved copy of the accounts opens without the USB key, so it goes first. If it can't be deleted, stop here.
+    try {
+      await deleteSavedCopyIfAny({ store: chromeStorageService });
+    } catch (e) {
+      return `The saved copy of your accounts couldn't be deleted, so nothing was changed. ${errorText(e)}`;
+    }
     const wrappedMaster = await wrapMaster(master, drive.secret, drive.id);
     const masterCheck = await computeMasterCheck(master);
     const usbSecurity: UsbSecurity = {

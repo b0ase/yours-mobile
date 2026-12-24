@@ -7,6 +7,7 @@ import { useBackClose } from '../backStack';
 import { useAccountNames } from '../names/accountNames';
 import { AccountRow } from '../account/AccountSwitcher';
 import { AgentsSheet, SwitchAccountSheet } from '../account/AccountSheets';
+import { AccountSyncRow } from '../accountSync/AccountSync';
 import { useMenuAccounts, useSignOut } from '../account/useMenuAccounts';
 import { getRecent, inlineAccounts, orderAccounts } from '../account/accountMenu';
 import { useAccountSwitch } from '../account/accountSwitch';
@@ -349,6 +350,7 @@ const TopNavBar = () => {
                 startAgentCreate();
                 go('create-account');
               })}
+            <AccountSyncRow />
           </div>
           <div className="shrink-0 border-t border-white/5 px-2 py-2">{signOutBlock()}</div>
         </div>
@@ -564,6 +566,7 @@ const TopNavBar = () => {
                     startAgentCreate();
                     go('create-account');
                   })}
+                <AccountSyncRow />
                 {X_MARK &&
                   action(<Terminal size={16} color="#fff" />, 'Connect CLI & MCP', () => {
                     setDrawer(false);

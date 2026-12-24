@@ -94,6 +94,8 @@ import activeCircle from '../assets/active-circle.png';
 import ProgressBar from '@ramonak/react-progress-bar';
 
 import { derivePasswordKey } from '../services/passKey';
+import { AccountSyncRow } from '../mobile/accountSync/AccountSync';
+import { deleteSavedCopyIfAny, removeAccountHere } from '../mobile/accountSync/engine';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { MAX_LOCK_TIMEOUT_MINUTES, lockTimeoutMinutes } from '../utils/lockTimeout';
 
@@ -744,9 +746,15 @@ export const Settings = () => {
       addSnackbar('You cannot delete the currently selected account. Switch to another account first.', 'error');
       return;
     }
-    const key: keyof ChromeStorageObject = 'accounts';
+    // The main account's saved copy of the user's accounts goes with it, as on the Delete account screen.
+    try {
+      await deleteSavedCopyIfAny({ store: chromeStorageService }, selectedAccountIdentityAddress);
+    } catch {
+      addSnackbar('The saved copy of your accounts couldn’t be deleted, so nothing was removed. Try again.', 'error');
+      return;
+    }
     indexedDB.deleteDatabase(`txos-${selectedAccountIdentityAddress}-${chromeStorageService.getNetwork()}`);
-    await chromeStorageService.removeNested(key, selectedAccountIdentityAddress);
+    await removeAccountHere(chromeStorageService, selectedAccountIdentityAddress);
     await chromeStorageService.getAndSetStorage();
     accounts = chromeStorageService.getAllAccounts();
     await chromeStorageService.switchAccount(accounts[0].addresses.identityAddress);
@@ -1566,6 +1574,7 @@ export const Settings = () => {
             isLast
           />
         </Section>
+        <AccountSyncRow boxed />
       </motion.div>
     </motion.div>
   );

@@ -12,6 +12,8 @@ import { deleteKey } from '../agent/keyStore';
 import { PROVIDER_IDS } from '../agent/providers';
 import { openDappBrowser } from '../dappBrowser';
 import { DELETE_ACCOUNT_URL, SUPPORT_EMAIL } from '../ugc/ugc';
+import { deleteSavedCopyIfAny, removeAccountHere } from '../accountSync/engine';
+import { errorText } from '../accountSync/status';
 import { confirmMatches, deleteAccount, removeFromDevice, type DeleteStep, type RemoveTarget } from './deleteAccount';
 import { CLOSE_FOR_RELOAD_ACTION } from './closeForReload';
 import { IS_EXTENSION } from '../extension';
@@ -97,7 +99,7 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
         closeWallet: IS_EXTENSION
           ? undefined
           : () => chrome.runtime.sendMessage({ action: CLOSE_FOR_RELOAD_ACTION }) as Promise<unknown>,
-        forget: (a) => chromeStorageService.removeNested('accounts', a),
+        forget: (a) => removeAccountHere(chromeStorageService, a),
         dropCaches: (a) => void indexedDB.deleteDatabase(`txos-${a}-${chromeStorageService.getNetwork()}`),
         wipeWallet: async () => {
           wholeWallet = true;
@@ -123,6 +125,11 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
     try {
       const deleted = current; // the account apiContext signs for, read before anything switches
       const next = others[0]?.addresses.identityAddress;
+      // The main account's saved copy of the user's accounts goes with it (accountSync/engine.ts).
+      if (deleted)
+        await deleteSavedCopyIfAny({ store: chromeStorageService }, deleted).catch((e) => {
+          throw new Error(`The saved copy of your accounts couldn't be deleted. ${errorText(e)}`);
+        });
       const r = await deleteAccount(apiContext, { onStep: setStep });
       target.current ??= { deleted, next };
       setNotes(r.notes);

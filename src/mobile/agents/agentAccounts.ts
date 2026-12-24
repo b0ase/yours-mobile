@@ -151,6 +151,22 @@ export const markAgentAccount = (
   return a;
 };
 
+/**
+ * Account syncing (accountSync/engine.ts): an agent account that came from the user's other device. Always saved
+ * stopped, so nothing acts for it on two devices until the user resumes it here. Never touches an existing one.
+ */
+export const addSyncedAgentAccount = (a: AgentAccount, now = Date.now()): boolean => {
+  if (getAgentAccount(a.identityAddress)) return false;
+  save({ ...a, labels: cleanLabels(a.labels), stopped: true });
+  appendAgentLog(a.identityAddress, {
+    at: now,
+    action: 'stop',
+    detail: 'Added from your other device. Stopped here until you resume it',
+    usd: 0,
+  });
+  return true;
+};
+
 /** Turn an agent account back into a normal account. The log is kept. */
 export const unmarkAgentAccount = (identityAddress: string) => {
   const s = read<Store>(KEY, {});

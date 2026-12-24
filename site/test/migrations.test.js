@@ -192,3 +192,46 @@ describe('migrations/20261219_paymail_reservations.sql', () => {
     expect(body.match(/set search_path = public, extensions, pg_temp/g)?.length).toBe(4);
   });
 });
+
+describe('migrations/20261224_account_sync.sql', () => {
+  const sql = read('20261224_account_sync.sql');
+  const body = code(sql);
+
+  test('one transaction, not run yet, additive, ends with the schema reload', () => {
+    expect(sql.split('\n')[0]).toContain('NOT RUN YET: the owner runs it');
+    expect(body.match(/^begin;$/gm)?.length).toBe(1);
+    expect(body.match(/^commit;$/gm)?.length).toBe(1);
+    expect(sql.trimEnd().endsWith("commit;\nnotify pgrst, 'reload schema';")).toBe(true);
+    expect((body.match(/'/g) || []).length % 2).toBe(0);
+    expect((body.match(/\$\$/g) || []).length).toBe(6);
+    expect(body).not.toMatch(/\b(drop|alter column)\b/i);
+  });
+
+  test('both tables are closed to everyone but the server, and hold only what the server needs', () => {
+    for (const t of ['bwallet_account_sync', 'bwallet_account_sync_nonces']) {
+      expect(body).toContain(`create table if not exists public.${t} (`);
+      expect(body).toContain(`alter table public.${t} enable row level security;`);
+      expect(body).toContain(`revoke all on public.${t} from anon, authenticated;`);
+    }
+    expect(body).not.toMatch(/create policy|security definer/i);
+    expect(body).toContain('octet_length(bundle) between 1 and 262144');
+    expect(body).not.toMatch(/\b(ip|email|user_agent|device)\b/i);
+  });
+
+  test('the save compares the number it read, and the functions are service_role only', () => {
+    expect(body).toContain('where s.identity_key = p_key and s.version = p_expect');
+    expect(body).toContain('on conflict (identity_key) do nothing');
+    for (const fn of [
+      'bwallet_account_sync_use(text, text, timestamptz, integer)',
+      'bwallet_account_sync_put(text, bigint, text)',
+      'bwallet_account_sync_delete(text)',
+    ]) {
+      expect(body).toMatch(
+        new RegExp(
+          `revoke all on function public\\.${fn.replace(/[()]/g, '\\$&')}\\s+from public, anon, authenticated;`,
+        ),
+      );
+      expect(body).toContain(`grant execute on function public.${fn} to service_role;`);
+    }
+  });
+});

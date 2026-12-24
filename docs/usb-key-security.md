@@ -25,6 +25,7 @@ Does not protect against:
 - Malware on the host while the wallet is unlocked. Keys are in the service worker's memory exactly as today.
 - A storage dump taken while the drive is inserted, or an attacker holding both a registered drive (or a copy of its file) and the password.
 - Seed phrase theft. A seed restores anywhere with no drive.
+- Accounts kept on other devices (docs/ACCOUNT-SYNC.md). Enrolment deletes the saved copy first and syncing stays off while the key is on, but accounts already on another device stay there.
 - Malicious dApps. That is the job of the permission prompts and the isolated prompt window.
 - A user who points the picker at a folder on the internal disk. The extension cannot tell a removable drive from any other folder. The feature then degrades to password-only against a disk-image attacker.
 

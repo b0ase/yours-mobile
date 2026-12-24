@@ -11,6 +11,7 @@ import {
 } from './provider.types';
 import { Theme } from '../../theme.types';
 import { StoredUtxo } from './bsv.types';
+import type { AccountSyncState } from '../../mobile/accountSync/state';
 
 export type Settings = {
   socialProfile: SocialProfile;
@@ -206,6 +207,11 @@ export interface ChromeStorageObject {
    * kdfNote); builds before 5.2.56 ignore it.
    */
   kdfPending?: KdfPending | null;
+  /**
+   * Account syncing on this device (mobile/accountSync/state.ts): whether it is on, which account it is locked with,
+   * and which accounts it covers. Names and labels only, never keys. Kept with `accounts`, so a wipe takes both.
+   */
+  accountSync?: AccountSyncState | null;
   /** identityAddress → last USB backup. Written by the popup's sync loop. */
   usbBackupStatus?: Record<string, UsbBackupAccountStatus>;
 }

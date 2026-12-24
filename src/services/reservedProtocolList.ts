@@ -74,6 +74,9 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [2, 'bpositive'],
   // b-Aware payout address proof (src/mobile/kyc/payoutProof.ts). Reserved so no app can forge one.
   [2, 'bwalletx payout proof'],
+  // Account syncing (src/mobile/accountSync): signs the requests and derives the key that opens the saved copy of the
+  // user's accounts, 12 words included. A site or paired app that could use it could read every account.
+  [2, 'bwallet account sync'],
   // Signed notes / IOUs (src/mobile/notes/signedNote.ts). Reserved so no app can sign a note in your name.
   [2, 'bwalletx signed note'],
   // Pay statements and pay disputes (src/mobile/wages/statement.ts). Reserved so no app can sign one in your name.
