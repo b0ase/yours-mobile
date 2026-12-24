@@ -507,6 +507,64 @@ describe('accounts a device lost', () => {
     expect(getAgentAccount(id)).toMatchObject({ stopped: true, dailyCapUsd: null, capAwaitsPrice: true });
   });
 
+  test('another main account: agents from the first one’s copy are not sent, and the first copy can still be deleted', async () => {
+    const g = await addMade(phone, 'G');
+    markAgentAccount(g.identityAddress);
+    await turnOn(phone.deps, main.identityAddress);
+    await laptop.use();
+    await turnOn(laptop.deps, main.identityAddress);
+    expect(isIncluded(laptop.state, g.identityAddress)).toBe(true);
+    const other = await laptop.create('Other person');
+    await turnOff(laptop.deps, { deleteSaved: false });
+    await turnOn(laptop.deps, other.identityAddress);
+    expect(laptop.state.known[g.identityAddress]).toBeUndefined();
+    expect(isIncluded(laptop.state, g.identityAddress)).toBe(false);
+    expect(laptop.state.left).toEqual([main.identityAddress]);
+    const copies = [...world.table.rows.values()].filter((r) => r.bundle).length;
+    expect(copies).toBe(2);
+    expect(await deleteSavedCopyIfAny(laptop.deps, main.identityAddress)).toBe(true);
+    expect([...world.table.rows.values()].filter((r) => r.bundle).length).toBe(1);
+    expect(laptop.state).toMatchObject({ on: true, left: [] }); // the other main account's copy is untouched
+    // Back to the first main account: its agents are its own again.
+    await turnOn(laptop.deps, main.identityAddress);
+    expect(isIncluded(laptop.state, g.identityAddress)).toBe(true);
+    expect(laptop.state.left).toEqual([other.identityAddress]);
+    // Turning off deletes this main account's copy only; the USB key step deletes them all.
+    await turnOff(laptop.deps, { deleteSaved: true });
+    expect([...world.table.rows.values()].filter((r) => r.bundle).length).toBe(1);
+    expect(await deleteSavedCopyIfAny(laptop.deps)).toBe(true);
+    expect(laptop.state.left).toEqual([]);
+    expect([...world.table.rows.values()].filter((r) => r.bundle).length).toBe(0);
+  });
+
+  test('an imported account the first copy marked as an agent is asked about again under another main account', async () => {
+    const x = await phone.create('X');
+    await turnOn(phone.deps, main.identityAddress, [x.identityAddress]);
+    markAgentAccount(x.identityAddress);
+    await syncNow(phone.deps);
+    await laptop.use();
+    await laptop.importKeys(x, 'X');
+    unmarkAgentAccount(x.identityAddress); // agent records are per device; the test's two devices keep their own
+    await turnOn(laptop.deps, main.identityAddress);
+    expect(getAgentAccount(x.identityAddress)).toBeTruthy();
+    const other = await laptop.create('Other person');
+    await turnOn(laptop.deps, other.identityAddress);
+    expect(isIncluded(laptop.state, x.identityAddress)).toBe(false);
+  });
+
+  test('a copy whose main account is gone from this device stops the USB key step before anything is deleted', async () => {
+    await turnOn(phone.deps, main.identityAddress);
+    const other = await addMade(phone, 'Other');
+    await turnOn(phone.deps, other.identityAddress);
+    await phone.lose(main.identityAddress);
+    expect(await code(deleteSavedCopyIfAny(phone.deps))).toBe('old-copy');
+    expect(phone.state).toMatchObject({ on: true, left: [main.identityAddress] });
+    expect([...world.table.rows.values()].filter((r) => r.bundle).length).toBe(2);
+    await phone.importKeys(main, 'Main');
+    expect(await deleteSavedCopyIfAny(phone.deps)).toBe(true);
+    expect([...world.table.rows.values()].filter((r) => r.bundle).length).toBe(0);
+  });
+
   test('every deliberate removal in the app goes through removeAccountHere', () => {
     const { stdout } = Bun.spawnSync(['grep', '-rlE', 'removeNested\\(', 'src', '--include=*.ts', '--include=*.tsx']);
     const files = stdout.toString().trim().split('\n').sort();

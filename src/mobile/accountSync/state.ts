@@ -30,6 +30,10 @@ export type AccountSyncState = {
   made: Record<string, true>;
   /** Other accounts the user chose to include. */
   chosen: Record<string, true>;
+  /** Accounts that came from a copy, and the main account of that copy. */
+  arrived?: Record<string, string>;
+  /** Earlier main accounts of this device whose copy was left on the server when another one was picked. */
+  left?: string[];
   /** Agent accounts and pots that arrived stopped and haven't been resumed here. */
   pausedHere: Record<string, true>;
   /** Accounts that couldn't be added here or sent from here, by id. */

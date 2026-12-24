@@ -6,7 +6,7 @@ import { useTheme } from '../../hooks/useTheme';
 import { derivePasswordKey } from '../../services/passKey';
 import { deleteHandle, saveHandle } from '../../services/UsbKey.service';
 import type { UsbSecurity } from '../../services/types/chromeStorage.types';
-import { deleteSavedCopyIfAny, hasSavedCopy } from '../../mobile/accountSync/engine';
+import { deleteSavedCopyIfAny, hasAnyCopy } from '../../mobile/accountSync/engine';
 import { stateOf } from '../../mobile/accountSync/state';
 import { errorText } from '../../mobile/accountSync/status';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
@@ -29,7 +29,7 @@ const readBackupConfirmed = async (): Promise<boolean> => {
 const OverviewStep = ({ onContinue }: { onContinue: () => void }) => {
   const { theme } = useTheme();
   const { chromeStorageService } = useServiceContext();
-  const synced = hasSavedCopy(stateOf(chromeStorageService?.storage?.accountSync));
+  const synced = hasAnyCopy(stateOf(chromeStorageService?.storage?.accountSync));
   const [backedUp, setBackedUp] = useState<boolean | null>(null);
   const check = useCallback(async () => setBackedUp(await readBackupConfirmed()), []);
   useEffect(() => {
