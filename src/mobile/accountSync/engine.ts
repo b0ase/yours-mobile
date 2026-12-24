@@ -125,15 +125,17 @@ const omit = <T>(r: Record<string, T>, id: string): Record<string, T> => {
   return rest;
 };
 
-/** Notice what the user removed here, and what they added back themselves. */
-const noteRemovals = (s: AccountSyncState, accounts: Record<string, Account>, remote: Bundle, now: number) => {
+/**
+ * Forget what this device noted about accounts that are gone, so a lost one arrives again from the copy like any other
+ * (a phone can lose its accounts). One the user removed is in `removed` (state.ts noteAccountRemoved) and stays away,
+ * until they bring it back or add it themselves.
+ */
+const noteMissing = (s: AccountSyncState, accounts: Record<string, Account>) => {
   let out = s;
   for (const id of Object.keys(s.known)) {
     if (accounts[id]) continue;
-    const name = s.base[id]?.name ?? remote.accounts[id]?.meta.name ?? 'Account';
     out = {
       ...out,
-      removed: { ...out.removed, [id]: { name, at: now } },
       known: omit(out.known, id),
       base: omit(out.base, id),
       pausedHere: omit(out.pausedHere, id),
@@ -145,7 +147,7 @@ const noteRemovals = (s: AccountSyncState, accounts: Record<string, Account>, re
 
 const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: string, remote: Bundle) => {
   const now = d.now();
-  let s = noteRemovals(start, o.accounts, remote, now);
+  let s = noteMissing(start, o.accounts);
   const next: Bundle = { v: 1, accounts: { ...remote.accounts } };
   const skipped: string[] = [];
   let added = 0;
@@ -213,7 +215,6 @@ const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: stri
       continue;
     }
     next.accounts[id] = { ...keys, order: ++order, meta: cleanMeta(localMeta(id, account)) };
-    // Known before it is sent: if the reply is lost and the user removes it, it still doesn't come back.
     s = { ...s, known: { ...s.known, [id]: true } };
   }
   return { state: s, next, skipped, added };
@@ -308,7 +309,10 @@ export const autoSync = async (deps: SyncDeps): Promise<void> => {
     const s = stateOf(o.storage.accountSync);
     if (!s.on || !s.main) return;
     const mainId = s.main.address;
-    const unsent = Object.keys(o.accounts).some((id) => id !== mainId && !s.known[id] && isIncluded(s, id));
+    // One that can't be sent (skipped) is not "waiting": it would ask the server every time the app comes back.
+    const unsent = Object.keys(o.accounts).some(
+      (id) => id !== mainId && !s.known[id] && !s.skipped?.includes(id) && isIncluded(s, id),
+    );
     const since = d.now() - (s.lastTriedAt ?? 0);
     // A clock set back must not stop it for good.
     if (since >= 0 && since < AUTO_EVERY_MS && !(unsent && !s.problem)) return;

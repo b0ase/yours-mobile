@@ -10,7 +10,7 @@ import { KeysService } from '../../services/Keys.service';
 import { decrypt } from '../../utils/crypto';
 import type { Keys } from '../../utils/keys';
 import type { SyncDeps } from './engine';
-import { stateOf } from './state';
+import { noteAccountRemoved, stateOf } from './state';
 
 const { makeAccountSync } = createRequire(import.meta.url)('../../../site/lib/accountSync.js');
 
@@ -163,7 +163,13 @@ export class Device {
   async rename(id: string, name: string) {
     await this.store.updateNested('accounts', { [id]: { name } as any });
   }
+  /** Delete account, as the screen does it. */
   async remove(id: string) {
+    await noteAccountRemoved(this.store, id);
+    await this.store.removeNested('accounts', id);
+  }
+  /** The account goes missing without the user removing it. */
+  async lose(id: string) {
     await this.store.removeNested('accounts', id);
   }
   async lock() {

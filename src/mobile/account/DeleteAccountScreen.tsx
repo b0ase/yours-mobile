@@ -13,6 +13,7 @@ import { PROVIDER_IDS } from '../agent/providers';
 import { openDappBrowser } from '../dappBrowser';
 import { DELETE_ACCOUNT_URL, SUPPORT_EMAIL } from '../ugc/ugc';
 import { deleteSavedCopyIfAny } from '../accountSync/engine';
+import { noteAccountRemoved } from '../accountSync/state';
 import { errorText } from '../accountSync/status';
 import { confirmMatches, deleteAccount, removeFromDevice, type DeleteStep, type RemoveTarget } from './deleteAccount';
 import { CLOSE_FOR_RELOAD_ACTION } from './closeForReload';
@@ -99,7 +100,11 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
         closeWallet: IS_EXTENSION
           ? undefined
           : () => chrome.runtime.sendMessage({ action: CLOSE_FOR_RELOAD_ACTION }) as Promise<unknown>,
-        forget: (a) => chromeStorageService.removeNested('accounts', a),
+        forget: async (a) => {
+          // Noted first: account syncing puts back any account that goes missing without the user removing it.
+          await noteAccountRemoved(chromeStorageService, a);
+          await chromeStorageService.removeNested('accounts', a);
+        },
         dropCaches: (a) => void indexedDB.deleteDatabase(`txos-${a}-${chromeStorageService.getNetwork()}`),
         wipeWallet: async () => {
           wholeWallet = true;

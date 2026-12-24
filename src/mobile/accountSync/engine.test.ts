@@ -427,6 +427,33 @@ describe('removing accounts', () => {
   });
 });
 
+describe('accounts a device lost', () => {
+  test('one that goes missing without Delete account comes back by itself, agent accounts stopped', async () => {
+    const a = await addMade(phone, 'A');
+    const g = await addMade(phone, 'G');
+    markAgentAccount(g.identityAddress);
+    await turnOn(phone.deps, main.identityAddress);
+    const words = (await phone.stored(a.identityAddress)).mnemonic;
+    await phone.lose(a.identityAddress);
+    await phone.lose(g.identityAddress);
+    expect((await syncNow(phone.deps)).added).toBe(2);
+    expect(phone.ids).toEqual(expect.arrayContaining([a.identityAddress, g.identityAddress]));
+    expect((await phone.stored(a.identityAddress)).mnemonic).toBe(words);
+    expect(phone.state.removed).toEqual({});
+    expect(Object.keys((await saved()).accounts).length).toBe(2);
+  });
+
+  test('removed on purpose while syncing is off: still away when it is turned on again', async () => {
+    const a = await addMade(phone, 'A');
+    await turnOn(phone.deps, main.identityAddress);
+    await turnOff(phone.deps, { deleteSaved: false });
+    await phone.remove(a.identityAddress);
+    await turnOn(phone.deps, main.identityAddress);
+    expect(phone.ids).toEqual([main.identityAddress]);
+    expect(phone.state.removed[a.identityAddress]?.name).toBe('A');
+  });
+});
+
 describe('when it must not run', () => {
   /** Nothing the wallet needs may change: accounts, salt, selection, unlock key. */
   const snapshot = (d: Device) =>

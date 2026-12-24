@@ -16,7 +16,9 @@ that has the main account reads the copy, adds what it doesn't have, and sends w
 - **Included without asking:** accounts made by Add account › New account, agent accounts and pots.
 - **Asked first:** everything else. A restored or imported account, or one that was here before this feature, stays on
   this device until the user taps Include. It may be someone else's.
-- **Removed on a device:** stays removed there, stays in the copy and on other devices, and "Bring back" undoes it.
+- **Removed on a device** (Delete account): stays removed there, stays in the copy and on other devices, and "Bring
+  back" undoes it.
+- **Lost by a device** (gone without Delete account): the next sync puts it back.
   This is only noticed while syncing is on: turning syncing on again adds everything in the copy.
 
 ## What is in the copy
