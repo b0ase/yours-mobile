@@ -23,6 +23,10 @@ import { TradeView } from './TradeView';
 import { directoryEntry, isDirectoryOnly } from './directoryOnly';
 import { DirectoryCard } from './DirectoryCard';
 import { UkTokenCard, UkTokenDirectory } from './UkTokenCard';
+import { GamesMarket } from '../games/GamesMarket';
+import { openDappBrowser } from '../dappBrowser';
+import { UkApps } from '../market/UkApps';
+import { VOUCHERS_URL } from '../market/vouchersUrl';
 import { STORE_EXCHANGE_TABS, UK_EXCHANGE_TABS } from './ukShape';
 import { useExchangeShape, useRegionStatus } from '../region/useRegion';
 import { RegionBlocked } from '../region/RegionGate';
@@ -627,7 +631,11 @@ const ExchangePage = () => {
   const registry = useRegistry();
   const { board, settled: boardSettled } = useBoard(
     registry,
-    view.tab === 'markets' || view.tab === 'platforms' || view.tab === 'platform' || (uk && view.tab === 'trade'),
+    view.tab === 'markets' ||
+      view.tab === 'games' ||
+      view.tab === 'platforms' ||
+      view.tab === 'platform' ||
+      (uk && view.tab === 'trade'),
   );
 
   // "Buy in Market" from a token room in Chat: tokens open their trade screen, collections the Collectibles tab.
@@ -641,8 +649,12 @@ const ExchangePage = () => {
     }
   }, [navigate]);
 
-  const allTabs: { id: string; label: string; to: string }[] = [
+  // `url`: opens a site instead of a tab here (bVoucherX's market; RB, 24 Dec 2026: "vouchers should be in the market").
+  const allTabs: { id: string; label: string; to?: string; url?: string }[] = [
     { id: 'markets', label: 'Markets', to: EXCHANGE_ROUTE },
+    ...(MARKET_ENABLED ? [{ id: 'vouchers', label: 'Vouchers', url: VOUCHERS_URL }] : []),
+    { id: 'games', label: 'Games', to: `${EXCHANGE_ROUTE}/games` },
+    { id: 'bapps', label: 'bApps', to: `${EXCHANGE_ROUTE}/bapps` },
     ...(SwapLinkCard ? [{ id: 'swap', label: 'Swap', to: `${EXCHANGE_ROUTE}/swap` }] : []),
     { id: 'platforms', label: 'Platforms', to: platformRoute() },
     { id: 'names', label: 'Names', to: `${EXCHANGE_ROUTE}/names` },
@@ -695,7 +707,7 @@ const ExchangePage = () => {
             <button
               key={t.id}
               type="button"
-              onClick={() => navigate(t.to)}
+              onClick={() => (t.url ? void openDappBrowser(t.url) : navigate(t.to ?? EXCHANGE_ROUTE))}
               aria-current={active === t.id ? 'page' : undefined}
               className="shrink-0 whitespace-nowrap px-3 py-2 text-sm font-bold bg-transparent border-0 cursor-pointer -mb-px"
               style={{
@@ -768,6 +780,10 @@ const ExchangePage = () => {
           </Suspense>
         )}
         {MARKET_ENABLED && !uk && view.tab === 'orders' && <Orders />}
+        {MARKET_ENABLED && view.tab === 'games' && (
+          <GamesMarket tokens={board ?? []} onOpenToken={(r) => navigate(tradeRoute(r.ref.id))} uk={uk} />
+        )}
+        {MARKET_ENABLED && view.tab === 'bapps' && <UkApps />}
         {MARKET_ENABLED && view.tab === 'names' && <OpnsMarket rate={rate} />}
         {MARKET_ENABLED && !uk && view.tab === 'movies' && <MoviesMarket rate={rate} />}
         {MARKET_ENABLED && view.tab === 'podcasts' && <PodcastMarket rate={rate} />}

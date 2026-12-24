@@ -96,9 +96,18 @@ export const UK_TRADE_REFUSAL = 'Tokens like this are listed in the directory on
  * Exchange tabs (ExchangePage.tsx) a UK visitor gets. Markets = the fungible directory; Names, Podcasts and
  * Collectibles are non-fungible and trade normally. Left out: Swap and Launchpad (their own gates, still off),
  * Platforms and Memepool (token prices and curves), My orders (token listings), and Movies (each movie is a fungible
- * token; its clip NFTs are still on Collectibles).
+ * token; its clip NFTs are still on Collectibles). Vouchers are shops' own gift vouchers; Games and bApps open as apps,
+ * and a token beside one opens its directory page.
  */
-export const UK_EXCHANGE_TABS: ReadonlySet<string> = new Set(['markets', 'names', 'podcasts', 'more']);
+export const UK_EXCHANGE_TABS: ReadonlySet<string> = new Set([
+  'markets',
+  'vouchers',
+  'games',
+  'bapps',
+  'names',
+  'podcasts',
+  'more',
+]);
 
 /**
  * Exchange tabs a store build gets (one app, RB 9 Dec 2026): the browse-only ones. The other tabs trade, launch or

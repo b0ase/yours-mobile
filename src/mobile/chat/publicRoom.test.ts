@@ -159,7 +159,12 @@ describe('the token page', () => {
 describe('Market tiles', () => {
   const market = src('../market/MarketPage.tsx');
   test('Vouchers opens bVoucherX, and is not in a store build', () => {
-    expect(market).toContain("const VOUCHERS_URL = 'https://bvoucherx.com/market';");
+    expect(src('../market/vouchersUrl.ts')).toContain("export const VOUCHERS_URL = 'https://bvoucherx.com/market';");
+    // The wide Market has it too, beside Games and bApps.
+    const wide = src('../exchange/ExchangePage.tsx');
+    expect(wide).toMatch(/\.\.\.\(MARKET_ENABLED \? \[\{ id: 'vouchers', label: 'Vouchers', url: VOUCHERS_URL/);
+    expect(wide).toContain("view.tab === 'games' && (");
+    expect(wide).toContain("view.tab === 'bapps' && <UkApps />");
     expect(market).toMatch(/\.\.\.\(MARKET_ENABLED \? \[\{ id: 'vouchers'/);
     expect(market).toContain('if (c.url) return void openDappBrowser(c.url);');
   });

@@ -80,6 +80,7 @@ import { UkTokenCard, UkTokenDirectory } from '../exchange/UkTokenCard';
 import { PublicRoomIcon, TokenTalk } from '../chat/TokenTalk';
 import { useOpenPublicRoom } from '../chat/tokenTalkActions';
 import { UkApps } from './UkApps';
+import { VOUCHERS_URL } from './vouchersUrl';
 import { UK_MARKET_CATEGORIES, UK_TRADE_REFUSAL, directoryOrder, itemView, tradeAllowed } from '../exchange/ukShape';
 import { useExchangeShape } from '../region/useRegion';
 import { STALE_LISTING_MESSAGE, listingSpendState } from './tokenPage';
@@ -189,8 +190,6 @@ const ModelPreview = TOKENBLASTER_ENABLED
 const OrdnanceGrid = TOKENBLASTER_ENABLED
   ? lazy(() => import('../three3d/OrdnanceGrid').then((m) => ({ default: m.OrdnanceGrid })))
   : null;
-/** bVoucherX's own market of gift vouchers. bWalletX only: buying there is an outside purchase (docs/STORE-AUDIT.md). */
-const VOUCHERS_URL = 'https://bvoucherx.com/market';
 const KIND_KEY = 'bwallet.market.kind';
 const readKind = (): Kind => {
   try {

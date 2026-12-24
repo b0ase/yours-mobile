@@ -219,7 +219,7 @@ export const UkDirectory = ({
             setQ(e.target.value);
             setShown(60);
           }}
-          placeholder="Search the token directory ($SYMBOL or id)"
+          placeholder="Search by name or token ID"
           autoCorrect="off"
           spellCheck={false}
           className="flex-1 min-w-0 bg-transparent border-0 outline-none text-sm text-white"
