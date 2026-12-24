@@ -552,13 +552,17 @@ describe('accounts a device lost', () => {
     expect(isIncluded(laptop.state, x.identityAddress)).toBe(false);
   });
 
-  test('a copy whose main account is gone from this device stays noted, and doesn’t block', async () => {
+  test('a copy whose main account is gone from this device stops the USB key step before anything is deleted', async () => {
     await turnOn(phone.deps, main.identityAddress);
     const other = await addMade(phone, 'Other');
     await turnOn(phone.deps, other.identityAddress);
     await phone.lose(main.identityAddress);
+    expect(await code(deleteSavedCopyIfAny(phone.deps))).toBe('old-copy');
+    expect(phone.state).toMatchObject({ on: true, left: [main.identityAddress] });
+    expect([...world.table.rows.values()].filter((r) => r.bundle).length).toBe(2);
+    await phone.importKeys(main, 'Main');
     expect(await deleteSavedCopyIfAny(phone.deps)).toBe(true);
-    expect(phone.state).toMatchObject({ on: false, left: [main.identityAddress] });
+    expect([...world.table.rows.values()].filter((r) => r.bundle).length).toBe(0);
   });
 
   test('every deliberate removal in the app goes through removeAccountHere', () => {

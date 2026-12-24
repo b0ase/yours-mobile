@@ -94,18 +94,23 @@ export const isIncluded = (s: AccountSyncState, id: string): boolean =>
   !!s.known[id] ||
   (isAgentAccount(id) && (!s.arrived?.[id] || s.arrived[id] === s.main?.address));
 
+/** Which main account each synced account that wasn't made here belongs with. Before 5.2.79 only `chosen` said so. */
+const arrivedWith = (s: AccountSyncState): Record<string, string> => ({
+  ...(s.main &&
+    Object.fromEntries(
+      Object.keys({ ...s.chosen, ...s.known })
+        .filter((id) => !s.made[id])
+        .map((id) => [id, s.main!.address]),
+    )),
+  ...s.arrived,
+});
+
 /** What this device remembers once `mainId` is the main account. A different one starts afresh: everything that isn't
  *  the device's own is asked about again, and a copy left under the last one is remembered so it can still be deleted. */
 export const withMain = (s: AccountSyncState, mainId: string): AccountSyncState => {
   const left = (s.left ?? []).filter((id) => id !== mainId);
   const was = s.main?.address;
   if (!was || was === mainId) return { ...s, left };
-  // Before 5.2.79 an arrival was only noted in `chosen`.
-  const arrivals = Object.fromEntries(
-    Object.keys({ ...s.chosen, ...s.known })
-      .filter((id) => !s.made[id])
-      .map((id) => [id, was]),
-  );
   return {
     ...s,
     main: { address: mainId, key: '' },
@@ -113,7 +118,7 @@ export const withMain = (s: AccountSyncState, mainId: string): AccountSyncState 
     chosen: {},
     // Accounts removed here stay away, unless this is a different main account (another set of accounts).
     removed: {},
-    arrived: { ...arrivals, ...s.arrived },
+    arrived: arrivedWith(s),
     left: s.on || s.copyKept ? [...left.filter((id) => id !== was), was] : left,
   };
 };
@@ -198,12 +203,15 @@ const reconcile = async (d: Deps, o: Open, start: AccountSyncState, mainId: stri
     // It comes back from the copy, stopped.
     if (base?.agent && !local.agent && !getAgentLog(id).length) base = { ...base, agent: null };
     const m = mergeMeta(base, local, e.meta, !!s.pausedHere[id]);
+    // Not made here and an agent account in this copy: it stays tied to this main account (isIncluded). Written down
+    // before the agent record is, so being cut off in between never leaves an agent account without it.
+    if (e.meta.agent && !s.made[id] && !s.arrived?.[id]) {
+      s = { ...s, arrived: { ...s.arrived, [id]: mainId } };
+      await updateState(d.store, (cur) => ({ ...cur, arrived: { ...cur.arrived, [id]: mainId } }));
+    }
     await applyLocal(d.store, id, local, m.local, now);
     next.accounts[id] = { ...e, meta: cleanMeta(m.remote) };
     seen(id, e.meta, m.pausedHere);
-    // Made an agent account by this copy, not here: it stays tied to this main account (isIncluded).
-    if (e.meta.agent && !local.agent && !s.made[id] && !s.arrived?.[id])
-      s = { ...s, arrived: { ...s.arrived, [id]: mainId } };
   }
 
   // 2. Accounts from the user's other devices.
@@ -379,6 +387,7 @@ export const autoSync = async (deps: SyncDeps): Promise<void> => {
 
 const turnedOff = (s: AccountSyncState): AccountSyncState => ({
   ...s,
+  arrived: arrivedWith(s),
   on: false,
   version: null,
   base: {},
@@ -446,19 +455,23 @@ export const hasAnyCopy = (s: AccountSyncState): boolean => hasSavedCopy(s) || !
 /**
  * Before the USB security key goes on (every copy), and before a main account is deleted (`onlyFor`: that account's copy
  * and no other): the copy must go. It opens with the main account's key alone, which would walk around the USB key.
- * Throws when one can't be deleted. A copy whose main account is no longer on this device stays noted in `left`: only a
- * device that has that account can delete it, and there is no key of it here for the USB key to protect.
+ * Throws when one can't be deleted. A copy left under a main account that is no longer on this device can only be
+ * deleted once that account is back, and it can hold accounts that are still here: before the USB key goes on that is
+ * an error, checked before anything is deleted.
  */
 export const deleteSavedCopyIfAny = async (deps: SyncDeps, onlyFor?: string): Promise<boolean> => {
   const d = full(deps);
   if (!d.enabled) return false;
   const s = stateOf((await d.store.getAndSetStorage())?.accountSync);
+  if (!onlyFor && s.left?.length) {
+    const { accounts } = await openStorage(d.store, { usbOk: true });
+    if (s.left.some((id) => !accounts[id])) throw new SyncError('old-copy');
+  }
   let deleted = false;
   for (const id of (s.left ?? []).filter((x) => !onlyFor || x === onlyFor))
     deleted =
       (await exclusive(async () => {
         const o = await openStorage(d.store, { usbOk: true });
-        if (!o.accounts[id]) return false;
         await deleteCopy(d.fetch, await mainKeyOf(o, id), d.origin, d.now());
         await updateState(d.store, (x) => ({ ...x, left: x.left?.filter((y) => y !== id) }));
         return true;

@@ -46,6 +46,7 @@ export type SyncProblem =
   | 'locked'
   | 'usb'
   | 'main-missing'
+  | 'old-copy'
   | 'newer'
   | 'damaged'
   | 'older'
