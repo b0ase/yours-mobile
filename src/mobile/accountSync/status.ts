@@ -20,6 +20,8 @@ export const problemText = (code: SyncProblem): string => {
       return 'Unlock the wallet, then try again.';
     case 'usb':
       return USB_OFF_REASON;
+    case 'old-copy':
+      return "A copy was saved under an earlier main account that isn't on this device. Add that account back here with its 12 words, then try again.";
     case 'main-missing':
       return "Your main account isn't on this device. Restore it here, then try again.";
     case 'newer':
