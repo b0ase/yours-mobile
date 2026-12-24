@@ -4,12 +4,20 @@
  * request when it mounts, or hears it if it is already mounted.
  */
 import type { NftListing } from '../market/classify';
+import { requestChatSegment } from './segmentNav';
 
 export type TokenRef = { kind: 'bsv21' | 'coll'; id: string };
 
 const EVENT = 'bwallet:token-nav';
-const pending: { chat: string | null; channel: string | null; market: TokenRef | null; nft: NftListing | null } = {
+const pending: {
+  chat: string | null;
+  publicRoom: string | null;
+  channel: string | null;
+  market: TokenRef | null;
+  nft: NftListing | null;
+} = {
   chat: null,
+  publicRoom: null,
   channel: null,
   market: null,
   nft: null,
@@ -32,6 +40,19 @@ export const takeChatRoom = (): string | null => {
   const k = pending.chat;
   pending.chat = null;
   return k;
+};
+
+/** Ask the Chat tab to open the public room about a token, by its exact id (chat/TokenTalk.tsx). */
+export const requestPublicRoom = (tokenId: string) => {
+  pending.publicRoom = tokenId;
+  // Chat may be showing DMs or Calls: rooms open on its Chatrooms page.
+  requestChatSegment('rooms');
+  fire();
+};
+export const takePublicRoom = (): string | null => {
+  const id = pending.publicRoom;
+  pending.publicRoom = null;
+  return id;
 };
 
 /** Ask the Chat tab to open a token's channel by its room ticker (Wallet token page › Channel; chat/ChannelLinks.tsx). */

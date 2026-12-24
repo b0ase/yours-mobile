@@ -31,6 +31,7 @@ import { overlayFeePerOutput } from '../sell/sellActions';
 import { NO_CURVE_LINE, isNoCurve } from '../market/launchpad/noCurve';
 import { BUY_ANCHOR, SELL_ANCHOR } from './rowActions';
 import { useLocation } from 'react-router-dom';
+import { TokenTalk } from '../chat/TokenTalk';
 import { TokenIcon } from './TokenIcon';
 import { TokenIdentity } from '../tokens/TokenIdPanel';
 import { PriceChart } from './PriceChart';
@@ -297,6 +298,7 @@ const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProp
         </button>
       </div>
       <TokenIdentity tokenId={id} ticker={meta?.sym ?? null} onPick={onPick} onTokenPage />
+      <TokenTalk tokenId={id} />
       {isNoCurve(id) && (
         <p className="text-sm m-0" style={{ color: GOLD }} data-testid="earned-by-playing">
           {NO_CURVE_LINE}. Buy from players below, or list yours for sale.

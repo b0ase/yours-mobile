@@ -4,12 +4,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { IssuerInfo } from '../issuer/issuerVerify';
 import type { KycSummary } from '../kyc/kyc';
 import { exchangeShape } from '../region/region';
-import { UkTokenCardView } from './UkTokenCard';
+import { PUBLIC_ROOM_LABEL } from '../chat/tokenTalkActions';
+import { UkDirectory, UkTokenCardView } from './UkTokenCard';
 import {
   CONTACT_ISSUER_LABEL,
   UK_DIRECTORY_LINE,
   UK_EXCHANGE_TABS,
   UK_MARKET_CATEGORIES,
+  UNKNOWN_ISSUER_LINE,
   VERIFY_ID_LABEL,
   directoryOrder,
   fungibility,
@@ -112,10 +114,13 @@ describe('itemView', () => {
     expect(exchangeShape('checking', true)).toBe('uk');
     expect(exchangeShape('allowed', false)).toBe('off');
   });
+  // bApps and Games are back since 24 Dec 2026 (RB: "where have all our other tabs gone?"), as apps: they open the app or
+  // the game, and a token of theirs opens its UkTokenCard. Vouchers open bVoucherX. None of them shows a token price.
   test('UK tabs and categories leave out swaps, launchpads, platforms, memepool, orders, tickets and contracts', () => {
     for (const t of ['swap', 'launchpad', 'launch', 'platforms', 'memepool', 'orders', 'movies'])
       expect(UK_EXCHANGE_TABS.has(t)).toBe(false);
-    for (const c of ['tickets', 'contracts', 'games', 'bapps']) expect(UK_MARKET_CATEGORIES.has(c)).toBe(false);
+    for (const c of ['tickets', 'contracts', 'curve', 'launchpad']) expect(UK_MARKET_CATEGORIES.has(c)).toBe(false);
+    for (const c of ['vouchers', 'games', 'bapps']) expect(UK_MARKET_CATEGORIES.has(c)).toBe(true);
     expect(UK_MARKET_CATEGORIES.has('tokens')).toBe(true);
     expect(UK_MARKET_CATEGORIES.has('names')).toBe(true);
   });
@@ -156,7 +161,7 @@ describe('Contact the issuer', () => {
 });
 
 describe('UkTokenCardView', () => {
-  const render = (contact: IssuerContact | null) =>
+  const render = (contact: IssuerContact | null, over: Partial<Parameters<typeof UkTokenCardView>[0]> = {}) =>
     renderToStaticMarkup(
       createElement(UkTokenCardView, {
         tokenId: 'abc_0',
@@ -165,18 +170,22 @@ describe('UkTokenCardView', () => {
         contact,
         onContact: () => undefined,
         onVerify: () => undefined,
+        onRoom: () => undefined,
+        ...over,
       }),
     );
   test('no price, Buy, Sell or offer on any variant', () => {
     for (const c of [null, { kind: 'none' }, { kind: 'verify' }, { kind: 'contact', handle: 'vexvoid' }] as const) {
       const html = render(c);
       expect(html).toContain('$VEX');
-      expect(html).toContain('abc_0');
+      expect(html).toContain('title="abc_0"');
+      expect(html).toContain('Copy token ID');
+      expect(html).toContain(PUBLIC_ROOM_LABEL);
       expect(html).toContain('Directory listing.');
-      expect(html).not.toMatch(/\bBuy\b|\bSell\b|Make an offer|\$\d|sats|Floor|24h|%/);
+      expect(html).not.toMatch(/\bBuy\b|\bSell\b|\boffer\b|\$\d|sats|Floor|24h|%/);
     }
   });
-  test('"Contact the issuer" only for the contact case; "Verify your ID" only for verify', () => {
+  test('"Message issuer" only for the contact case; "Verify your ID" only for verify', () => {
     expect(render({ kind: 'contact', handle: 'vexvoid' })).toContain(CONTACT_ISSUER_LABEL);
     expect(render({ kind: 'contact', handle: 'vexvoid' })).not.toContain(VERIFY_ID_LABEL);
     expect(render({ kind: 'verify' })).toContain(VERIFY_ID_LABEL);
@@ -186,8 +195,51 @@ describe('UkTokenCardView', () => {
       expect(render(c)).not.toContain(VERIFY_ID_LABEL);
     }
   });
+  test('an issuer we cannot name: one plain line by the room button, and no "Unverified issuer" badge', () => {
+    const badge = createElement('i', null, 'Unverified issuer');
+    const html = render({ kind: 'none' }, { issuerUnknown: true, issuerBadge: badge });
+    expect(html).toContain(UNKNOWN_ISSUER_LINE);
+    expect(html.indexOf(UNKNOWN_ISSUER_LINE)).toBeLessThan(html.indexOf(PUBLIC_ROOM_LABEL));
+    expect(html).not.toContain('Unverified issuer');
+    expect(render({ kind: 'verify' }, { issuerBadge: createElement('i', null, 'Issued by $vex') })).toContain('$vex');
+  });
+  test('the full id is not printed; it is a title and a tap copies it', () => {
+    const id = `${'7f'.repeat(32)}_0`;
+    const html = render({ kind: 'none' }, { tokenId: id });
+    expect(html).toContain('Token ID');
+    expect(html.split(id)).toHaveLength(2);
+  });
+  test('every button is at least 44px tall', () => {
+    const html = render({ kind: 'contact', handle: 'vexvoid' }, { onBack: () => undefined });
+    const buttons = html.match(/<button[^>]*>/g) ?? [];
+    expect(buttons.length).toBe(4);
+    for (const b of buttons) expect(b).toMatch(/min-h-11|h-11/);
+  });
   test('the directory line names no price or trade action', () => {
     expect(UK_DIRECTORY_LINE).not.toMatch(/\bBuy\b|\bSell\b|offer/);
+  });
+});
+
+describe('UkDirectory rows', () => {
+  const rows = [
+    { id: `${'a'.repeat(64)}_0`, title: '$VEX', icon: null },
+    { id: `${'b'.repeat(64)}_0`, title: '$@', icon: null },
+  ];
+  const html = (issuerAction?: (id: string) => ReturnType<typeof createElement>) =>
+    renderToStaticMarkup(
+      createElement(UkDirectory, { rows, onOpen: () => undefined, onRoom: () => undefined, issuerAction }),
+    );
+  test('each row has its own 44px public room button, beside the row button and never inside it', () => {
+    const h = html();
+    expect(h).toContain('aria-label="Public room about $VEX"');
+    expect(h).toContain('aria-label="Public room about $@"');
+    expect(h).toMatch(/aria-label="Public room about \$VEX"[^>]*h-11 w-11/);
+    expect(h).not.toMatch(/<button(?:(?!<\/button>).)*<button/s);
+    expect(h).not.toMatch(/\bBuy\b|\bSell\b|\boffer\b|sats|Floor|24h|%/i);
+  });
+  test('the issuer button shows only where the page passes one', () => {
+    expect(html()).not.toContain('issuer-here');
+    expect(html(() => createElement('i', null, 'issuer-here')).split('issuer-here')).toHaveLength(3);
   });
 });
 

@@ -5,6 +5,9 @@ import { useRegistry } from '../exchange/registry/useRegistry';
 import type { HotRoom } from '../market/indexer';
 import { OUR_GAMES } from './games';
 import { isDirectoryOnly } from '../exchange/directoryOnly';
+import { directoryOrder } from '../exchange/ukShape';
+import { PublicRoomIcon } from '../chat/TokenTalk';
+import { useOpenPublicRoom } from '../chat/tokenTalkActions';
 import { BPulse } from '../../components/BPulse';
 
 const ELLIPSIS = 'overflow-hidden text-ellipsis whitespace-nowrap';
@@ -13,8 +16,18 @@ const ticker = (t: string) => t.replace(/^\$/, '').toLowerCase();
 /**
  * Exchange › Games (owner, 17 Oct 2026): our games as cards that open in the in-app browser (games.ts), then the
  * game tokens, i.e. every token on the board the Exchange registry files under the 'games' category.
+ * `uk` (exchange/ukShape.ts): the same games, and their tokens by name only, alphabetical, with no floor.
  */
-export const GamesMarket = ({ tokens, onOpenToken }: { tokens: HotRoom[]; onOpenToken: (r: HotRoom) => void }) => {
+export const GamesMarket = ({
+  tokens,
+  onOpenToken,
+  uk = false,
+}: {
+  tokens: HotRoom[];
+  onOpenToken: (r: HotRoom) => void;
+  uk?: boolean;
+}) => {
+  const openRoom = useOpenPublicRoom();
   const registry = useRegistry();
   const gameTokens = useMemo(
     () =>
@@ -77,29 +90,33 @@ export const GamesMarket = ({ tokens, onOpenToken }: { tokens: HotRoom[]; onOpen
       ) : gameTokens.length === 0 ? (
         <p className="py-6 text-center text-xs text-[var(--bw-muted)]">No game tokens on the board yet.</p>
       ) : (
-        gameTokens.map((r) => (
-          <button
-            key={r.ref.key}
-            type="button"
-            onClick={() => onOpenToken(r)}
-            className="flex items-center gap-3 rounded-xl border-0 bg-[var(--bw-surface)] px-3 py-3 text-left"
-          >
-            <div className="min-w-0 flex-1">
-              <div className={`text-sm font-semibold text-[var(--bw-text)] ${ELLIPSIS}`}>{r.title}</div>
-              <div className={`text-[11px] text-[var(--bw-muted)] ${ELLIPSIS}`}>{r.subtitle || 'Game token'}</div>
-            </div>
-            {isDirectoryOnly(r.ref.id) ? (
-              // A directory-only token (exchange/directoryOnly.ts): no floor, no price.
-              <span className="shrink-0 text-[10px] font-semibold text-[var(--bw-muted)]">Not priced</span>
-            ) : (
-              <div className="shrink-0 text-right">
-                <div className="text-[10px] text-[var(--bw-muted)]">Floor</div>
-                <div className="text-xs font-semibold" style={{ color: 'var(--bw-accent)' }}>
-                  {r.floorLabel ?? '—'}
+        (uk ? directoryOrder(gameTokens) : gameTokens).map((r) => (
+          <div key={r.ref.key} className="flex items-center rounded-xl bg-[var(--bw-surface)] pr-1.5">
+            <button
+              type="button"
+              onClick={() => onOpenToken(r)}
+              className="flex min-w-0 flex-1 items-center gap-3 border-0 bg-transparent px-3 py-3 text-left"
+            >
+              <div className="min-w-0 flex-1">
+                <div className={`text-sm font-semibold text-[var(--bw-text)] ${ELLIPSIS}`}>{r.title}</div>
+                <div className={`text-[11px] text-[var(--bw-muted)] ${ELLIPSIS}`}>
+                  {(!uk && r.subtitle) || 'Game token'}
                 </div>
               </div>
-            )}
-          </button>
+              {uk ? null : isDirectoryOnly(r.ref.id) ? (
+                // A directory-only token (exchange/directoryOnly.ts): no floor, no price.
+                <span className="shrink-0 text-[10px] font-semibold text-[var(--bw-muted)]">Not priced</span>
+              ) : (
+                <div className="shrink-0 text-right">
+                  <div className="text-[10px] text-[var(--bw-muted)]">Floor</div>
+                  <div className="text-xs font-semibold" style={{ color: 'var(--bw-accent)' }}>
+                    {r.floorLabel ?? '—'}
+                  </div>
+                </div>
+              )}
+            </button>
+            <PublicRoomIcon name={r.title} onClick={() => openRoom(r.ref.id)} />
+          </div>
         ))
       )}
     </section>

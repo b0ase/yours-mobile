@@ -147,7 +147,14 @@ import { resolveCallee } from '../calls/peer';
 import { mediaPayload } from '../chat/roomMediaInfo';
 import { walletSigner } from '../chat/signer';
 import { proveHoldings, walletHoldings } from '../chat/holdings';
-import { onTokenNav, requestChatRoom, requestMarketToken, takeChatChannel, takeChatRoom } from '../chat/nav';
+import {
+  onTokenNav,
+  requestChatRoom,
+  requestMarketToken,
+  takeChatChannel,
+  takeChatRoom,
+  takePublicRoom,
+} from '../chat/nav';
 import { onRoomTicker, requestRoomByTicker, takeDmDraft, takeRoomTicker } from '../chat/segmentNav';
 import {
   findLinkedRoom,
@@ -327,6 +334,7 @@ import {
   byActivity,
   isOpenRoom,
   isStaff,
+  isTextOnlyRoom,
   openInfo,
   parsePublicRooms,
   withoutBlocked,
@@ -927,6 +935,7 @@ const Conversation = ({
   // Space through the room's LiveBanner, which says which of the two this person can do.
   const [spaceCall, setSpaceCall] = useState<'join' | 'start' | null>(null);
   const [spaceSignal, setSpaceSignal] = useState(0);
+  const textOnly = isTextOnlyRoom(room);
   const callKind = useMemo<CallKind>(
     () => (peer ? { kind: 'dm', peer } : spaceCall ? { kind: spaceCall } : null),
     [peer, spaceCall],
@@ -1130,7 +1139,7 @@ const Conversation = ({
       {TOKENBLASTER_ENABLED && <GameRoomPlayer client={client} ticker={room.ticker} signedIn={!!client.current} />}
       {/* Spaces: Live now / Join, or Start for the issuer or admin. bWalletX: any room; store: open rooms (free Spaces). */}
       {/* In the wide layout the Space banner sits in the room details column instead. */}
-      {!WIDE_ON && (BSPACES_ENABLED || roomSpacesAllowed(room)) && (
+      {!WIDE_ON && !textOnly && (BSPACES_ENABLED || roomSpacesAllowed(room)) && (
         <LiveBanner
           client={client}
           ctx={apiContext}
@@ -1179,7 +1188,7 @@ const Conversation = ({
               : null
           }
           space={
-            BSPACES_ENABLED || roomSpacesAllowed(room) ? (
+            !textOnly && (BSPACES_ENABLED || roomSpacesAllowed(room)) ? (
               <LiveBanner
                 client={client}
                 ctx={apiContext}
@@ -1684,7 +1693,7 @@ const Conversation = ({
             inputRef={composer}
             online={online}
             // Photos, files and voice notes are free; hidden in rooms that charge per message.
-            uploads={!mustPay(charge)}
+            uploads={!mustPay(charge) && !textOnly}
             enterSends={!isNative}
             onUploaded={poll}
             call={callKind}
@@ -1700,7 +1709,7 @@ const Conversation = ({
         <ReactionBar
           preview={acting.body || ''}
           onReact={
-            isPrivateB(acting) || isEphemeral(acting)
+            isPrivateB(acting) || isEphemeral(acting) || textOnly
               ? null
               : (e) => {
                   react(acting, e);
@@ -1729,6 +1738,7 @@ const Conversation = ({
               : null
           }
           onEdit={
+            !textOnly &&
             normHandle(acting.author_handle ?? '') === normHandle(me) &&
             acting.kind === 'text' &&
             !acting.pending &&
@@ -3443,6 +3453,39 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handle]);
 
+  // The public room about a token, from its row or page (chat/TokenTalk.tsx). By exact token id; the server enters me and
+  // starts the room if nobody has. Only the latest tap opens.
+  const [openingPublic, setOpeningPublic] = useState(false);
+  const publicAsked = useRef('');
+  useEffect(() => {
+    if (!handle) return;
+    const take = async () => {
+      const id = takePublicRoom();
+      if (!id) return;
+      publicAsked.current = id;
+      setListError('');
+      setLocked(null);
+      setOpen(null);
+      setOpeningPublic(true);
+      try {
+        const r = await client.openTokenPublicRoom(id);
+        if (publicAsked.current !== id) return;
+        const metadata = { kind: 'open', open: { visibility: 'public' }, publicToken: { key: `bsv21:${id}` } };
+        openOpenRoom(stubRoom(r.ticker, r.name, { metadata }));
+        refresh();
+      } catch (e) {
+        if (publicAsked.current !== id) return;
+        if (e instanceof ChatApiError && e.status === 401) return authLost();
+        setListError(errText(e));
+      } finally {
+        if (publicAsked.current === id) setOpeningPublic(false);
+      }
+    };
+    void take();
+    return onTokenNav(() => void take());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handle]);
+
   // A tapped push notification (src/mobile/push): open the room by ticker once the lists have loaded.
   const [pushTicker, setPushTicker] = useState<string | null>(null);
   useEffect(() => {
@@ -3929,6 +3972,11 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           </div>
         )}
         {handle && rooms === null && !listError && <SkeletonRows label="Loading chatrooms" />}
+        {handle && openingPublic && (
+          <div className="flex justify-center py-3">
+            <BPulse size={20} label="Opening the public room" />
+          </div>
+        )}
         {handle && indexing && (
           <div
             className="mx-4 mt-3 mb-1 flex items-center gap-3 rounded-xl px-3 py-3 text-xs"
