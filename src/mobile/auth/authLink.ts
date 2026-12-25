@@ -1,6 +1,7 @@
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { IS_EXTENSION } from '../extension';
+import { launchUrlOnce } from '../launchUrl';
 
 /**
  * Sign in with bWalletX (docs/SIGN-IN-WITH-BWALLETX.md): a site sends the user to auth.bwalletx.com/authorize,
@@ -70,7 +71,7 @@ export const onAuthLink = (f: () => void) => (listeners.add(f), () => void liste
 
 if (Capacitor.isNativePlatform()) {
   void CapApp.addListener('appUrlOpen', ({ url }) => void offerAuthLink(url));
-  void CapApp.getLaunchUrl().then((r) => void offerAuthLink(r?.url));
+  void launchUrlOnce().then((url) => void offerAuthLink(url));
 }
 
 /** Extension: background.ts stores the /wallet?id= URL here when that tab opens (like pairing links). */

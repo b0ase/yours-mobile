@@ -28,6 +28,7 @@ import { ExportForCli } from './ExportForCli';
 import { IS_EXTENSION } from '../extension';
 import { MARKET_ENABLED, STORE_BUILD } from '../storeBuild';
 import { REMOTE_AGENTS, isRemoteAgentReady, remoteAgentBalanceSats, type RemoteAgent } from './remoteAgents';
+import { markLaunchUrlDone } from '../launchUrl';
 
 const PairSheet = lazy(() => import('../pair/PairSheet'));
 
@@ -267,6 +268,7 @@ const AgentAccountScreen = ({ id, onClose }: { id: string; onClose: () => void }
   const switchTo = async (to: string) => {
     setBusy('Switching…');
     await chromeStorageService.switchAccount(to);
+    await markLaunchUrlDone();
     window.location.reload();
   };
 

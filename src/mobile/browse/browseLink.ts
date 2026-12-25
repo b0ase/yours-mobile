@@ -1,5 +1,6 @@
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
+import { launchUrlOnce } from '../launchUrl';
 
 /**
  * "Open in bWallet's browser": a site links to
@@ -48,5 +49,5 @@ export const onBrowseLink = (l: () => void) => (listeners.add(l), () => void lis
 
 if (Capacitor.isNativePlatform()) {
   void CapApp.addListener('appUrlOpen', ({ url }) => void offerBrowseLink(url));
-  void CapApp.getLaunchUrl().then((r) => void offerBrowseLink(r?.url));
+  void launchUrlOnce().then((url) => void offerBrowseLink(url));
 }

@@ -42,6 +42,7 @@ import {
   requestLabel,
   type SubscribeRequest,
 } from './subscribeLink';
+import { markLaunchUrlDone } from '../launchUrl';
 
 /** The held subscribe request, if any (always null in a store build). */
 const useSubscribeRequest = (): SubscribeRequest | null => {
@@ -484,6 +485,7 @@ const PotScreen = ({
               onClick={async () => {
                 requestPayAfterSwitch(address);
                 await chromeStorageService.switchAccount(o.addresses.identityAddress);
+                await markLaunchUrlDone();
                 window.location.reload();
               }}
               className="rounded-lg px-3 py-2 text-xs font-bold border-0 text-left"

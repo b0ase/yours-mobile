@@ -7,6 +7,7 @@ import { YoursNative } from '../native';
 import { bindLinkedHandles } from './linkedHandles';
 import { BMARKETX_API } from './ebayLink';
 import { bindUnfinished, markUnfinished, pendingExpired } from './pendingLink';
+import { launchUrlOnce } from '../launchUrl';
 
 /**
  * "Continue with X / Google" on Create Account (owner, 4 Oct 2026). bWalletX's own sign-in service
@@ -312,5 +313,5 @@ if (
 
 if (Capacitor.isNativePlatform()) {
   void CapApp.addListener('appUrlOpen', ({ url }) => void receiveSocialUrl(url));
-  void CapApp.getLaunchUrl().then((r) => r?.url && void receiveSocialUrl(r.url));
+  void launchUrlOnce().then((url) => url && void receiveSocialUrl(url));
 }

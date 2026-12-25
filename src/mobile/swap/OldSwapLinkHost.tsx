@@ -4,6 +4,7 @@ import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { SWAP_ENABLED } from '../storeBuild';
 import { SWAP_CARD_ROUTE, isOldExtensionSwapLink, isOldSwapLink } from './changeNow';
+import { launchUrlOnce } from '../launchUrl';
 
 /**
  * Old in-app swap links (www.bwallet.space/swap?…, bwalletx://swap?…, an extension #/swap?… hash) open Exchange ›
@@ -19,7 +20,7 @@ const offer = (link?: string | null) => {
 };
 if (SWAP_ENABLED && Capacitor.isNativePlatform()) {
   void CapApp.addListener('appUrlOpen', ({ url }) => offer(url));
-  void CapApp.getLaunchUrl().then((r) => offer(r?.url));
+  void launchUrlOnce().then((url) => offer(url));
 } else if (SWAP_ENABLED && typeof window !== 'undefined' && window.location) {
   pending = isOldExtensionSwapLink(window.location.pathname, window.location.hash);
 }

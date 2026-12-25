@@ -21,6 +21,7 @@ import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { SUBSCRIPTIONS_ENABLED } from '../storeBuild';
 import type { Period } from './pots';
+import { launchUrlOnce } from '../launchUrl';
 
 export type SubscribeRequest = {
   service: string;
@@ -141,7 +142,7 @@ export const SUBSCRIBE_OPEN_EVENT = EVENT;
 
 if (SUBSCRIPTIONS_ENABLED && Capacitor.isNativePlatform()) {
   void CapApp.addListener('appUrlOpen', ({ url }) => void offerSubscribeLink(url));
-  void CapApp.getLaunchUrl().then((r) => void offerSubscribeLink(r?.url));
+  void launchUrlOnce().then((url) => void offerSubscribeLink(url));
 }
 
 /** Mounted once by the top bar / phone shell: a held request opens Settings (which opens Subscriptions). */

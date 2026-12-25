@@ -11,6 +11,7 @@ import { BottomMenuContext } from '../../contexts/BottomMenuContext';
 import { asMenuItem } from '../tabs/tabs';
 import { requestPay } from '../wallet/payNav';
 import { parsePeerPay, type PeerPay } from './peerpay';
+import { launchUrlOnce } from '../launchUrl';
 
 let pending: PeerPay | null = null;
 const listeners = new Set<() => void>();
@@ -34,7 +35,7 @@ export const onPeerPayLink = (l: () => void) => (listeners.add(l), () => void li
 
 if (Capacitor.isNativePlatform()) {
   void CapApp.addListener('appUrlOpen', ({ url }) => void offerPeerPayLink(url));
-  void CapApp.getLaunchUrl().then((r) => void offerPeerPayLink(r?.url));
+  void launchUrlOnce().then((url) => void offerPeerPayLink(url));
 }
 
 /** Mounted once (TopNav, or the phone shell): a held link opens Send with the key and amount filled in. */

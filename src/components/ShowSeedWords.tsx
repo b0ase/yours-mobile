@@ -152,6 +152,9 @@ export const ShowSeedWords = ({
             <li>Anyone with these 12 words can take everything in this account.</li>
             <li>Never share them, type them into a website or send them in a chat.</li>
             <li>We will never ask for them. Nobody from {APP_NAME}, b or support ever will.</li>
+            <li>
+              They restore your keys, not all your wallet data. Save a backup file as well: Settings › Wallet Backup.
+            </li>
             <li>Write them on paper and keep it somewhere safe. Check nobody can see your screen.</li>
           </ul>
         </div>

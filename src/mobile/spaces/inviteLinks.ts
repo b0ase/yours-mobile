@@ -31,6 +31,7 @@ import { openBMailDraft } from '../bmail/store';
 import { appLinkFor, parseSpaceInvite, type PendingLink } from './invite';
 import { isSignLink } from '../chat/signLink';
 import { roomRouteFromUrl } from '../chat/roomUrl';
+import { launchUrlOnce } from '../launchUrl';
 
 let pending: PendingLink | null = null;
 /** A room's own address (/m/chat/<room>), opened by its route. */
@@ -84,7 +85,7 @@ export const onAppLink = (l: () => void) => (listeners.add(l), () => void listen
 // Always listen on device: even a build without these screens must hand /i/x/ links to the browser.
 if (Capacitor.isNativePlatform()) {
   void CapApp.addListener('appUrlOpen', ({ url }) => offerAppLink(url));
-  void CapApp.getLaunchUrl().then((r) => offerAppLink(r?.url));
+  void launchUrlOnce().then((url) => offerAppLink(url));
 }
 
 const client = () => new BchatClient(defaultHttp(isNative), loadSession());

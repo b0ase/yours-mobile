@@ -2,6 +2,7 @@ import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { PAIR_HOST } from '../../pair/protocol';
 import { IS_EXTENSION } from '../extension';
+import { launchUrlOnce } from '../launchUrl';
 import { isWebApp } from '../webApp';
 
 /**
@@ -73,7 +74,7 @@ export const onPairLink = (l: () => void) => (listeners.add(l), () => void liste
 /** Native app: warm links (appUrlOpen) and the cold launch URL. `app` is the Capacitor App plugin; tests hand in a fake. */
 export const startNativeLinks = (app: Pick<typeof CapApp, 'addListener' | 'getLaunchUrl'> = CapApp) => {
   void app.addListener('appUrlOpen', ({ url }) => offerPairLink(url));
-  void app.getLaunchUrl().then((r) => offerPairLink(r?.url));
+  void launchUrlOnce(app).then((url) => offerPairLink(url));
 };
 if (Capacitor.isNativePlatform()) startNativeLinks();
 

@@ -700,9 +700,9 @@ export async function ourServerHeldOut(
 }
 
 /**
- * Open storage for the *currently selected* account for master backup only.
+ * Open storage for the account `chromeStorageService` reads as selected, for master backup only.
  * No address sync, permissions UI, or accountContext side effects.
- * Caller must set selectedAccount before calling, and await close() when done.
+ * The caller passes `new ChromeStorageService(identityAddress)` (never saves the selection), and awaits close() when done.
  */
 export const openAccountStorageForBackup = async (
   chromeStorageService: ChromeStorageService,

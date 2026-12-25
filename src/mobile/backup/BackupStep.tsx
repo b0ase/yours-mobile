@@ -16,6 +16,8 @@ import {
 } from './backupFile';
 import {
   backupCovers,
+  currentBackupSettings,
+  hasBackupFile,
   markBackedUp,
   pickQuizPositions,
   quizCorrect,
@@ -48,6 +50,7 @@ const primary = (enabled = true) => ({ background: GOLD, color: '#000', opacity:
 
 /**
  * "Back up your wallet" (after create / restore, before Receive, from the Wallet banner).
+ * The file is the full backup; the words are a second safety net, never a replacement (owner, 25 Dec 2026).
  * Two ways: an encrypted backup file (the master backup, locked with the wallet password; shared
  * to Files / Mail / AirDrop where the browser can) or the recovery phrase written down and checked
  * with a 3-word quiz. The phrase lives only in this component's state while it is open.
@@ -70,6 +73,8 @@ export const BackupStep = ({ exit, web, onComplete, onExit, start }: Props) => {
   const [positions, setPositions] = useState<number[]>([]);
   const [answers, setAnswers] = useState<string[]>(['', '', '']);
   const [method, setMethod] = useState<BackupMethod>('file');
+  // Fixed when the step opens: whether this account already has a backup file.
+  const [hadFile] = useState(() => hasBackupFile(currentBackupSettings(chromeStorageService)));
   const [confirmSkip, setConfirmSkip] = useState(false);
   const where = web ? 'this browser' : 'this device';
   const [show, setShow] = useState(false);
@@ -171,7 +176,7 @@ export const BackupStep = ({ exit, web, onComplete, onExit, start }: Props) => {
       const list = (keys.mnemonic ?? '').trim().split(/\s+/).filter(Boolean);
       setPassword('');
       if (!list.length) {
-        setError('This account was imported without a recovery phrase. Save an encrypted backup instead.');
+        setError('This account was imported without a recovery phrase. Save a backup file instead.');
         return;
       }
       setWords(list);
@@ -274,6 +279,9 @@ export const BackupStep = ({ exit, web, onComplete, onExit, start }: Props) => {
     </p>
   );
 
+  // The words are saved but no backup file is: say so plainly and offer the file next.
+  const wordsOnly = method === 'phrase' && !hadFile;
+
   let body: JSX.Element;
   if (page === 'choose') {
     body = (
@@ -295,9 +303,10 @@ export const BackupStep = ({ exit, web, onComplete, onExit, start }: Props) => {
           >
             <FileLock2 size={24} color={GOLD} className="shrink-0" />
             <span>
-              <span className="block font-bold text-white">Save an encrypted backup</span>
+              <span className="block font-bold text-white">1. Save a backup file</span>
               <span className="block text-sm mt-1" style={{ color: MUTED }}>
-                A file locked with your wallet password (the one you unlock with).{' '}
+                This is your full backup: your keys and your wallet data (coins, tokens, history and settings), locked
+                with the password you unlock with.{' '}
                 {others > 0 ? `It holds all ${others + 1} accounts in this wallet, including ${target.name}. ` : ''}
                 Save it to Files, email it to yourself or AirDrop it. Keep the password too: the file can't be opened
                 without it.
@@ -311,11 +320,11 @@ export const BackupStep = ({ exit, web, onComplete, onExit, start }: Props) => {
           >
             <PenLine size={24} color={GOLD} className="shrink-0" />
             <span>
-              <span className="block font-bold text-white">Write down the recovery phrase</span>
+              <span className="block font-bold text-white">2. Write down the 12 words too</span>
               <span className="block text-sm mt-1" style={{ color: MUTED }}>
-                {others > 0 ? `${target.name}'s own 12 words` : '12 words'} on paper restore
-                {others > 0 ? ' this account' : ' this wallet'} anywhere, no password needed. Anyone with them can take
-                the money, so keep them private.
+                <b className="text-white">Not a full backup.</b> They bring back{' '}
+                {others > 0 ? `${target.name}'s` : 'your'} keys if you lose the file or forget your password, but some
+                coins, tokens and history can be missing. Anyone with them can take the money, so keep them private.
               </span>
             </span>
           </button>
@@ -333,10 +342,10 @@ export const BackupStep = ({ exit, web, onComplete, onExit, start }: Props) => {
               border: `1px solid color-mix(in srgb, ${GOLD} 53%, transparent)`,
             }}
           >
-            I already have a backup
+            I already have a backup file
           </button>
           <p id="backup-already-have-hint" className="text-xs text-center mt-1.5 mb-0" style={{ color: MUTED }}>
-            You restored this wallet from your own saved recovery phrase or backup file.
+            Only if you have the file and its password. Your 12 words alone don't count.
           </p>
           {error && (
             <div className="flex flex-col gap-1.5">
@@ -610,9 +619,9 @@ export const BackupStep = ({ exit, web, onComplete, onExit, start }: Props) => {
   } else {
     body = (
       <div className="flex flex-col items-center text-center px-6" style={{ paddingTop: '20vh' }}>
-        <ShieldCheck size={44} color="#2ecc71" />
+        {wordsOnly ? <PenLine size={44} color={GOLD} /> : <ShieldCheck size={44} color="#2ecc71" />}
         <p className="mt-3 text-lg font-bold text-white" data-testid="backup-done">
-          Backed up ✓ {target.name}
+          {wordsOnly ? `12 words saved: ${target.name}` : `Backed up ✓ ${target.name}`}
         </p>
         {method === 'file' && others > 0 && (
           <p className="mt-1 text-sm" style={{ color: '#2ecc71' }}>
@@ -621,17 +630,35 @@ export const BackupStep = ({ exit, web, onComplete, onExit, start }: Props) => {
         )}
         <p className="mt-2 text-sm" style={{ color: MUTED }}>
           {method === 'file'
-            ? 'Keep the file and your wallet password. Together they restore this wallet on any device.'
+            ? 'Keep the file and your wallet password. Together they restore this wallet on any device. Your 12 words are separate: write those down too, in case you forget the password.'
             : method === 'imported'
-              ? 'Keep the phrase or backup you restored from safe and private. It restores this wallet on any device.'
-              : 'Keep the paper safe and private. Those words restore this wallet on any device.'}
+              ? 'Keep the file and its password safe. Together they restore this wallet on any device.'
+              : wordsOnly
+                ? "You're not fully backed up yet. The words restore your keys, but some coins, tokens and history can be missing without the backup file."
+                : 'Keep the paper safe and private, along with your backup file.'}
         </p>
+        {wordsOnly && (
+          <button
+            onClick={() => go('file-password')}
+            className="mt-8 w-full rounded-xl py-3 font-bold border-0"
+            style={primary()}
+            data-testid="backup-file-next"
+          >
+            Save the backup file now
+          </button>
+        )}
         <button
           onClick={() => onComplete(method)}
-          className="mt-8 w-full rounded-xl py-3 font-bold border-0"
-          style={primary()}
+          className={`${wordsOnly ? 'mt-3' : 'mt-8'} w-full rounded-xl py-3 font-bold border-0`}
+          style={wordsOnly ? { background: '#2A2E36', color: 'white' } : primary()}
         >
-          <Check size={16} className="inline mr-1" /> Continue
+          {wordsOnly ? (
+            'Later'
+          ) : (
+            <>
+              <Check size={16} className="inline mr-1" /> Continue
+            </>
+          )}
         </button>
       </div>
     );

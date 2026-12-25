@@ -146,6 +146,13 @@ export const kdfNote = (prevSalt: string, salt: string, earlier?: KdfPending | n
 export class ChromeStorageService {
   storage: Partial<ChromeStorageObject> | undefined;
 
+  /**
+   * `viewAs`: read this account as the selected one, in this copy only. The master backup opens every account in turn;
+   * it used to save each one as the wallet's selected account, so an app that restarted halfway stayed on whichever
+   * account the backup had reached (owner, 25 Dec 2026). Nothing about the selection is written now.
+   */
+  constructor(private readonly viewAs?: string) {}
+
   private get cachedPassKey(): string | undefined {
     return cachedPassKey;
   }
@@ -486,6 +493,7 @@ export class ChromeStorageService {
       this.storage = await this.get(null);
     }
 
+    if (this.viewAs) this.storage = { ...this.storage, selectedAccount: this.viewAs };
     return this.storage;
   };
 
