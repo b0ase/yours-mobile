@@ -112,6 +112,30 @@ describe('Revoke all', () => {
     expect([...map.keys()]).toEqual(['2']);
   });
 
+  test('an older block kept with its port also stops building and signing', async () => {
+    const store = new InMemoryPermissionStore();
+    let calls = 0;
+    const wallet = {
+      createAction: async () => ({ signableTransaction: { reference: `r${++calls}` } }),
+      signAction: async () => ({ txid: 'signed' }),
+      abortAction: async () => ({ aborted: true }),
+    };
+    guardRevokedSites(wallet, {
+      generations: { get: async () => 0 },
+      blocked: async (site) => (await readSiteBlock(store as never, site, ADMIN)) === 'blocked',
+      blockedError: () => new Error('blocked'),
+      adminOriginator: ADMIN,
+      normalize: hostKey,
+    });
+    const create = wallet.createAction as (...a: unknown[]) => Promise<unknown>;
+    const sign = wallet.signAction as (...a: unknown[]) => Promise<unknown>;
+    await create({}, 'shop.example:8443');
+    await store.putGrant(grant('shop.example:8443', BLOCK_SITE_BASKET));
+    await expect(sign({ reference: 'r1' }, 'shop.example:8443')).rejects.toThrow('blocked');
+    await expect(create({}, 'shop.example:8443')).rejects.toThrow('blocked');
+    expect(calls).toBe(1);
+  });
+
   test('an unsigned action built on another port is stopped', async () => {
     const aborted: string[] = [];
     const wallet = {

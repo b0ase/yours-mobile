@@ -109,7 +109,7 @@ export const MAX_NOTED = 1000;
 
 export type RevokeGuardDeps = {
   generations: Pick<RevokeGenerations, 'get'>;
-  /** Is the site blocked? Rejects when the block can't be read. `site` is normalised. */
+  /** Is the site blocked? Rejects when the block can't be read. `site` is as the call named it (port kept). */
   blocked: (site: string) => Promise<boolean>;
   /** Thrown for a blocked site (the wallet's usual "You blocked this site" refusal). */
   blockedError: () => Error;
@@ -158,10 +158,10 @@ export function guardRevokedSites<T extends object>(wallet: T, deps: RevokeGuard
       throw revokeUnknownRefusal();
     }
   };
-  const assertNotBlocked = async (site: string) => {
+  const assertNotBlocked = async (site: string, asked: string) => {
     let blocked: boolean;
     try {
-      blocked = await deps.blocked(site);
+      blocked = await deps.blocked(asked);
     } catch (e) {
       log(`[revoke] block for ${site} could not be read: ${String(e)}`);
       throw revokeUnknownRefusal();
@@ -188,7 +188,7 @@ export function guardRevokedSites<T extends object>(wallet: T, deps: RevokeGuard
     if (!site) return create.apply(wallet, a);
     // Read before the action is built: a revoke while it is being built moves the generation past this one.
     const gen = await genOf(site);
-    await assertNotBlocked(site);
+    await assertNotBlocked(site, a[1] as string);
     const r = await create.apply(wallet, a);
     const reference = (r as { signableTransaction?: { reference?: unknown } } | null)?.signableTransaction?.reference;
     if (typeof reference === 'string') {
@@ -219,7 +219,7 @@ export function guardRevokedSites<T extends object>(wallet: T, deps: RevokeGuard
     }
     let blocked: boolean;
     try {
-      blocked = await deps.blocked(site);
+      blocked = await deps.blocked(a[1] as string);
     } catch (e) {
       // Unreadable: refused, and left for the site to retry or abort (or the revoke that follows to abort).
       log(`[revoke] block for ${site} could not be read: ${String(e)}`);
