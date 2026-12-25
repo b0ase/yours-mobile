@@ -17,6 +17,7 @@ import {
 } from './signLink';
 import { heldHere, reportVaultSign, roomRequester } from './useRoomSign';
 import { nativeSealPath, resolveQrForVault, vaultSignRoute, vaultSignUrl } from './vaultSign';
+import { launchUrlOnce } from '../launchUrl';
 
 /**
  * A "Sign on your phone" QR opened the app (chat/signLink.ts): open the room, then (bWalletX) the bChatX vault on
@@ -38,7 +39,7 @@ export const offerSignOrBappLink = (url?: string | null) => {
 
 if (Capacitor.isNativePlatform()) {
   void CapApp.addListener('appUrlOpen', ({ url }) => offerSignOrBappLink(url));
-  void CapApp.getLaunchUrl().then((r) => offerSignOrBappLink(r?.url));
+  void launchUrlOnce().then((url) => offerSignOrBappLink(url));
 }
 
 /** Mounted once by the top bar (or PhoneShell's app services), next to useSpaceInviteLinks. */

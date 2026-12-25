@@ -7740,9 +7740,6 @@ if (!(
   // MASTER BACKUP/RESTORE HANDLERS ********************************
 
   const processMasterBackup = async (passwordKey: string | undefined, sendResponse: CallbackResponse) => {
-    // Remember where the user started so we can restore even if export fails.
-    const originalSelectedAccount = chromeStorageService.getCurrentAccountObject().selectedAccount || '';
-
     const broadcastProgress = (event: {
       message: string;
       stage?: string;
@@ -7780,9 +7777,6 @@ if (!(
     const restoreOriginalAccount = async () => {
       masterBackupInFlight = false;
       try {
-        if (originalSelectedAccount) {
-          await chromeStorageService.update({ selectedAccount: originalSelectedAccount });
-        }
         await chromeStorageService.getAndSetStorage();
         // Full init so the user lands back on a normal live wallet.
         await initializeWallet();
@@ -7854,9 +7848,9 @@ if (!(
         async (acct) => {
           // Do NOT use chromeStorageService.switchAccount — that emits SWITCH_ACCOUNT
           // and would race a full initializeWallet while we hold a backup session.
-          await chromeStorageService.update({ selectedAccount: acct.identityAddress });
-          await chromeStorageService.getAndSetStorage();
-          const opened = await openAccountStorageForBackup(chromeStorageService);
+          // And never save the account as selected: an app that restarts mid-backup would stay on it. A copy of the
+          // storage service that only READS as this account opens its store instead (ChromeStorageService viewAs).
+          const opened = await openAccountStorageForBackup(new ChromeStorageService(acct.identityAddress));
           // wallet-browser vs wallet-toolbox-client WalletStorageManager types differ at compile time only.
           return {
             storage: opened.storage as unknown as import('@bsv/wallet-toolbox-client').WalletStorageManager,

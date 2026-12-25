@@ -9,6 +9,7 @@ import { IS_EXTENSION } from '../extension';
 import { markBootStage } from '../bootWatchdog';
 import { SWITCH_LANDED_KEY } from '../phone/pageEl';
 import { loseAllGl } from '../ui/liveGl';
+import { markLaunchUrlDone } from '../launchUrl';
 import {
   CLOSE_FOR_RELOAD_ACTION,
   claimAccountSwitch,
@@ -36,6 +37,8 @@ export const closeAndReload = async (wallet: LegacyWallet | undefined) => {
         },
   });
   releaseGraphics();
+  // The link this app was last opened with (a website's QR, say) was for before the switch: don't open it again.
+  await markLaunchUrlDone();
   try {
     sessionStorage.setItem(SWITCH_LANDED_KEY, '1'); // the reload opens on the Wallet, not Ask b (phone/pageEl.ts)
   } catch {

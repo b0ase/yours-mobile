@@ -5,7 +5,7 @@
  */
 import { PAYMAIL_ALIAS_RE, toAlias } from './paymail';
 import type { ChromeStorageService } from '../../services/ChromeStorage.service';
-import { markBackupPrompt, markCreatedHere, markImported } from '../backup/backupState';
+import { markBackupPrompt, markCreatedHere, markImported, markImportedFile } from '../backup/backupState';
 
 export type PromptReason = 'create' | 'restore';
 export type PendingPrompt = { id: string; reason: PromptReason };
@@ -64,7 +64,7 @@ export const markMasterRestored = async (
   cs: Pick<ChromeStorageService, 'getAndSetStorage' | 'getAllAccounts' | 'getCurrentAccountObject'>,
 ) => {
   await cs.getAndSetStorage();
-  for (const a of cs.getAllAccounts()) markImported(a.addresses?.identityAddress);
+  for (const a of cs.getAllAccounts()) markImportedFile(a.addresses?.identityAddress);
   markHandlePrompt(cs.getCurrentAccountObject().account?.addresses?.identityAddress, 'restore');
 };
 export const getPendingPrompt = (): PendingPrompt | null => parsePending(store()?.getItem(PENDING));

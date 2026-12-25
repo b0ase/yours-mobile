@@ -3,6 +3,8 @@ import {
   backupCovers,
   backupExit,
   backupFileName,
+  backupPatch,
+  hasBackupFile,
   isBackedUp,
   pickQuizPositions,
   quizCorrect,
@@ -29,6 +31,7 @@ describe('backup state', () => {
     expect(backupExit('receive', false, true)).toBe('skip');
     expect(backupExit('balance', true, false)).toBe('close');
     expect(backupExit('banner', true, true)).toBe('close');
+    expect(backupExit('file', false, false)).toBe('close');
   });
 
   test('balance prompt: web app, not backed up, money, once per session', () => {
@@ -117,5 +120,35 @@ describe('"I already have a backup" is a full button', () => {
     expect(block).toContain('color: GOLD');
     expect(block).not.toContain('underline');
     expect(src).not.toContain('I restored this wallet from my own phrase or backup');
+  });
+});
+
+describe('the 12 words are never a full backup (owner, 25 Dec 2026)', () => {
+  test('words, a passkey or a restore from words open Receive but still ask for the file', () => {
+    for (const backupMethod of ['phrase', 'passkey', 'imported'] as const) {
+      expect(isBackedUp({ backedUpAt: 1, backupMethod })).toBe(true);
+      expect(hasBackupFile({ backedUpAt: 1, backupMethod })).toBe(false);
+    }
+    expect(hasBackupFile({ backedUpAt: 1, backupMethod: 'file' })).toBe(true); // saved before fileBackedUpAt existed
+    expect(hasBackupFile(undefined)).toBe(false);
+  });
+  test('writing the words down after a file keeps the file; before one it does not count as one', () => {
+    expect(hasBackupFile(backupPatch({}, 'phrase', 9))).toBe(false);
+    expect(backupPatch({ backedUpAt: 5, backupMethod: 'file' }, 'phrase', 9)).toMatchObject({
+      backupMethod: 'phrase',
+      fileBackedUpAt: 5,
+    });
+    expect(backupPatch({}, 'file', 9).fileBackedUpAt).toBe(9);
+    expect(backupPatch({}, 'imported', 9).fileBackedUpAt).toBe(9); // "I already have a backup file"
+  });
+  test('the backup screen says so', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const src = readFileSync(join(import.meta.dir, 'BackupStep.tsx'), 'utf8');
+    expect(src).toContain('Not a full backup.');
+    expect(src).toContain('Save the backup file now');
+    expect(src).not.toMatch(/words restore this wallet/i);
+    const settings = readFileSync(join(import.meta.dir, '../../pages/Settings.tsx'), 'utf8');
+    expect(settings).toMatch(/markBackedUp\(\s*chromeStorageService,\s*'file'/);
   });
 });

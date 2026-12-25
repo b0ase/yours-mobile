@@ -4,6 +4,7 @@
  * holds or logs a phrase, key or password.
  *
  * Per account, in account.settings (persisted with the other account settings):
+ *   fileBackedUpAt   ms timestamp of the last encrypted backup FILE (the only full backup; see hasBackupFile)
  *   backedUpAt       ms timestamp of the last completed backup (unset = not backed up)
  *   backupMethod     'file' (encrypted master backup) | 'phrase' (written down + quiz)
  *   backupCheckedAt  last "Yes, I still have it" answer to the 30-day reminder
@@ -12,15 +13,28 @@ import type { ChromeStorageService } from '../../services/ChromeStorage.service'
 
 /** 'passkey' = the 12 words sealed with the user's passkey + recovery file (VITE_SEEDLESS, mobile/passkey). */
 export type BackupMethod = 'file' | 'phrase' | 'imported' | 'passkey';
-export type BackupSettings = { backedUpAt?: number; backupMethod?: BackupMethod; backupCheckedAt?: number };
+export type BackupSettings = {
+  backedUpAt?: number;
+  backupMethod?: BackupMethod;
+  backupCheckedAt?: number;
+  fileBackedUpAt?: number;
+};
 
 /** Why the Backup step is open. */
-export type BackupReason = 'onboarding' | 'receive' | 'balance' | 'banner';
+export type BackupReason = 'onboarding' | 'receive' | 'balance' | 'banner' | 'file';
 /** How the user may leave it without completing a backup. */
 export type BackupExit = 'none' | 'remind-later' | 'skip' | 'cancel' | 'close';
 
 export const REMINDER_DAYS = 30;
 const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * The 12 words (written down, sealed with a passkey, or used to restore) bring back an account's KEYS. The wallet's
+ * records (which coins and tokens it holds, history, settings) are only sure to come back from the encrypted backup
+ * file, so words alone never count as a full backup (owner, 25 Dec 2026). isBackedUp still opens Receive.
+ */
+export const hasBackupFile = (s?: BackupSettings | null) =>
+  !!s && ((s.fileBackedUpAt ?? 0) > 0 || (s.backupMethod === 'file' && isBackedUp(s)));
 
 export const isBackedUp = (s?: BackupSettings | null) => typeof s?.backedUpAt === 'number' && s.backedUpAt > 0;
 
@@ -30,7 +44,7 @@ export const isBackedUp = (s?: BackupSettings | null) => typeof s?.backedUpAt ==
  * (with a warning), which carries on. A balance-triggered or banner-opened step can be closed.
  */
 export const backupExit = (reason: BackupReason, web: boolean, balanceZero: boolean): BackupExit => {
-  if (reason === 'balance' || reason === 'banner') return 'close';
+  if (reason === 'balance' || reason === 'banner' || reason === 'file') return 'close';
   if (!web) return 'skip';
   if (reason === 'receive') return 'cancel';
   return balanceZero ? 'remind-later' : 'none';
@@ -91,6 +105,7 @@ export const currentBackupSettings = (cs: ChromeStorageService): BackupSettings 
     backedUpAt: s.backedUpAt ?? (imported || undefined),
     backupMethod: s.backupMethod ?? (imported ? 'imported' : undefined),
     backupCheckedAt: s.backupCheckedAt,
+    fileBackedUpAt: s.fileBackedUpAt ?? (importedFileAt(id) || undefined),
   };
 };
 
@@ -99,7 +114,11 @@ export const currentBackupSettings = (cs: ChromeStorageService): BackupSettings 
  * captured when the Backup step opened, so a switch (or the master backup's own account walk) in between can't
  * mark the wrong account.
  */
-const saveSettings = async (cs: ChromeStorageService, patch: BackupSettings, ids?: string[]) => {
+const saveSettings = async (
+  cs: ChromeStorageService,
+  patch: BackupSettings | ((had: BackupSettings) => BackupSettings),
+  ids?: string[],
+) => {
   const current = cs.getCurrentAccountObject().account;
   const targets = ids?.length ? ids : current ? [current.addresses.identityAddress] : [];
   const all = cs.getAllAccounts();
@@ -108,7 +127,8 @@ const saveSettings = async (cs: ChromeStorageService, patch: BackupSettings, ids
     const found = all.find((a) => (a.addresses?.identityAddress ?? (a as { address?: string }).address) === id);
     if (!found) continue;
     const { address: _drop, ...account } = found as typeof found & { address?: string };
-    update[id] = { ...account, settings: { ...account.settings, ...patch } };
+    const next = typeof patch === 'function' ? patch((account.settings ?? {}) as BackupSettings) : patch;
+    update[id] = { ...account, settings: { ...account.settings, ...next } };
   }
   if (!Object.keys(update).length) return;
   await cs.updateNested('accounts', update as Parameters<typeof cs.updateNested<'accounts'>>[1]);
@@ -119,8 +139,20 @@ const saveSettings = async (cs: ChromeStorageService, patch: BackupSettings, ids
 export const backupCovers = (method: BackupMethod, currentId: string, allIds: string[]) =>
   method === 'file' ? [...new Set([currentId, ...allIds].filter(Boolean))] : currentId ? [currentId] : [];
 
+/** What a completed backup saves. Writing the words down later never forgets an earlier file, nor counts as one. */
+export const backupPatch = (had: BackupSettings, method: BackupMethod, now: number): BackupSettings => {
+  // 'imported' here is the "I already have a backup file" button.
+  const file =
+    method === 'file' || method === 'imported'
+      ? now
+      : hasBackupFile(had)
+        ? (had.fileBackedUpAt ?? had.backedUpAt)
+        : undefined;
+  return { backedUpAt: now, backupMethod: method, backupCheckedAt: now, ...(file ? { fileBackedUpAt: file } : {}) };
+};
+
 export const markBackedUp = (cs: ChromeStorageService, method: BackupMethod, now = Date.now(), ids?: string[]) =>
-  saveSettings(cs, { backedUpAt: now, backupMethod: method, backupCheckedAt: now }, ids);
+  saveSettings(cs, (had) => backupPatch(had, method, now), ids);
 
 export const markBackupChecked = (cs: ChromeStorageService, now = Date.now()) =>
   saveSettings(cs, { backupCheckedAt: now });
@@ -146,6 +178,15 @@ export const markImported = (id: string | undefined, now = Date.now()) => {
 };
 export const importedAt = (id: string | undefined): number =>
   id ? Number(safe('local')?.getItem(IMPORTED(id))) || 0 : 0;
+
+const IMPORTED_FILE = (id: string) => `bwallet.backup.importedFile.${id}`;
+/** Restored from the user's own backup file (not from words): they hold the file too. */
+export const markImportedFile = (id: string | undefined, now = Date.now()) => {
+  markImported(id, now);
+  if (id) safe('local')?.setItem(IMPORTED_FILE(id), String(now));
+};
+const importedFileAt = (id: string | undefined): number =>
+  id ? Number(safe('local')?.getItem(IMPORTED_FILE(id))) || 0 : 0;
 
 const CREATED = (id: string) => `bwallet.created.${id}`;
 /** A wallet created in this app (not restored): it has no legacy Yours assets to migrate. */

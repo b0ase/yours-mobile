@@ -74,6 +74,7 @@ import { AvatarPicker } from '../components/AvatarPicker';
 import { CreateAccount } from './onboarding/CreateAccount';
 import { RestoreAccount } from './onboarding/RestoreAccount';
 import { ImportAccount } from './onboarding/ImportAccount';
+import { markBackedUp } from '../mobile/backup/backupState';
 import { MasterBackupProgressEvent, streamDataToZip } from '../utils/masterExporter';
 import { accountNamesFor } from '../mobile/names/accountNames';
 import { currentAccountBackupName } from '../utils/accountBackupName';
@@ -1000,6 +1001,14 @@ export const Settings = () => {
       setBackupSavedText(
         route === 'download' ? `Saved to Downloads: ${result.fileName}` : `Saved: ${result.fileName}`,
       );
+      // The same file as the Wallet tab's backup step, so it counts there too: saving one here used to leave "Not
+      // backed up" on the wallet and its address hidden (owner, 25 Dec 2026). Best-effort: the file is already saved.
+      await markBackedUp(
+        chromeStorageService,
+        'file',
+        Date.now(),
+        chromeStorageService.getAllAccounts().map((a) => a.addresses.identityAddress),
+      ).catch((e) => console.warn('[backup] could not mark the accounts as backed up:', e));
       // USB key security enrolment requires a fresh backup this session.
       await chrome.storage.session.set({ usbBackupConfirmedAt: Date.now() });
       setBackupDone(true);

@@ -9,6 +9,7 @@ import {
   balancePromptShown,
   clearBackupPrompt,
   currentBackupSettings,
+  hasBackupFile,
   isBackedUp,
   markBackupChecked,
   onBackupChange,
@@ -36,6 +37,7 @@ export const BackupGate = ({ sats }: { sats: number }) => {
   const [request, setRequest] = useState<BackupRequest | null>(null);
   const [reminder, setReminder] = useState(false);
   const backedUp = isBackedUp(settings);
+  const fileSaved = hasBackupFile(settings);
   const offScreen = useInPeek();
 
   useEffect(() => {
@@ -98,6 +100,22 @@ export const BackupGate = ({ sats }: { sats: number }) => {
           </span>
         </button>
       )}
+      {/* Words only: the keys are safe, the wallet's records aren't (owner, 25 Dec 2026). Stays until a file is saved. */}
+      {backedUp && !fileSaved && (
+        <button
+          onClick={() => setRequest({ reason: 'file' })}
+          className="bw-backup-banner w-[88%] mt-3 flex items-center gap-2 rounded-xl px-3 py-2.5 text-left border-0"
+          style={{ background: '#5C3D00', color: '#FFF1D6' }}
+          role="status"
+          data-testid="backup-file-missing"
+        >
+          <AlertTriangle size={18} className="shrink-0" />
+          <span className="text-[13px] leading-snug">
+            <b>No backup file yet:</b> your 12 words restore your keys, not all your wallet data.{' '}
+            <u className="font-bold">Save a backup file</u>
+          </span>
+        </button>
+      )}
       {reminder && !request && (
         <div className="w-[88%] mt-3 rounded-xl px-3 py-3" style={{ background: '#16181D' }} role="status">
           <p className="text-[13px] m-0 text-white">Still have your backup? iPhone can clear web-app data.</p>
@@ -129,6 +147,7 @@ export const BackupGate = ({ sats }: { sats: number }) => {
       {request && !offScreen && (
         <BackupStep
           web={web}
+          start={request.reason === 'file' ? 'file' : undefined}
           exit={backupExit(request.reason, web, sats === 0)}
           onComplete={() => close(true)}
           onExit={() => close(false)}
