@@ -28,6 +28,7 @@
 import { describeLockingScript } from './spendRecipients';
 import { internalRefusal } from './refusalCodes';
 import { spendingPausedStrict } from '../mobile/config/killSwitch';
+import { sameHost } from './permissionSite';
 
 export const ENVELOPES_KEY_PREFIX = 'bwxEnvelopes:';
 
@@ -515,6 +516,21 @@ export class EnvelopeStore {
       return { state: r.returned || s.envelopes[originator] ? r.state : undefined, result: r.returned };
     }, true);
   }
+
+  /** Coin return for the whole site: its envelope on every port (Revoke all, Block, Forget site). */
+  closeSite(site: string): Promise<number> {
+    return this.run((s) => {
+      let state = s;
+      let returned = 0;
+      const mine = Object.keys(s.envelopes).filter((o) => sameHost(o, site));
+      for (const o of mine) {
+        const r = returnCoins(state, o);
+        state = r.state;
+        returned += r.returned;
+      }
+      return { state: mine.length ? state : undefined, result: returned };
+    }, true);
+  }
 }
 
 /** The wallet's store for one account: chrome.storage.local, one key per account (envelopes never cross accounts). */
@@ -558,7 +574,7 @@ export const closeEnvelopeInAccounts = async (
   // One account that can't be closed never stops the others (review F2); the failure is reported at the end.
   for (const id of new Set(accountIds.filter(Boolean)))
     try {
-      released += await new EnvelopeStore(backendFor(id)).close(originator);
+      released += await new EnvelopeStore(backendFor(id)).closeSite(originator);
     } catch (e) {
       failed.push(e instanceof Error ? e.message : String(e));
     }

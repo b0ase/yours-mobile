@@ -86,6 +86,6 @@ test('background.ts: Block is Revoke All in block mode, and Revoke All still clo
   expect(s).not.toContain('BLOCK_SITE_BASKET');
   const r = background.slice(background.indexOf('const processPermissionsRevokeAll'));
   const revokeAll = r.slice(0, r.indexOf('// PERMISSION RESPONSE HANDLER'));
-  expect(revokeAll).toContain("['envelope', () => accountContext?.envelopes.close(site)]");
+  expect(revokeAll).toContain("['envelope', () => accountContext?.envelopes.closeSite(site)]");
   expect(revokeAll).toContain('basket: BLOCK_SITE_BASKET');
 });

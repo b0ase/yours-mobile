@@ -14,6 +14,7 @@ import {
   HOSTED_YOURS_IMAGE,
   MAINNET_ADDRESS_PREFIX,
 } from '../utils/constants';
+import { safeFeeRate } from '../utils/feeRate';
 import { decrypt, encrypt, generateWalletSalt, isLegacySalt } from '../utils/crypto';
 import { NEVER_LOCK, lockTimeoutMs } from '../utils/lockTimeout';
 import { derivePassKey, type UsbUnlockMaterial } from './passKey';
@@ -610,7 +611,7 @@ export class ChromeStorageService {
     if (!this.storage) return FEE_PER_KB;
     const { accounts, selectedAccount } = this.storage as ChromeStorageObject;
     if (!accounts || !selectedAccount) return FEE_PER_KB;
-    return accounts[selectedAccount]?.settings?.customFeeRate ?? FEE_PER_KB;
+    return safeFeeRate(accounts[selectedAccount]?.settings?.customFeeRate);
   };
 
   /** Returns the auto-lock timeout in milliseconds, or NEVER_LOCK (Infinity), the default (utils/lockTimeout.ts). */

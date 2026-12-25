@@ -1,5 +1,6 @@
 import { IndexedDbPermissionStore } from '@1sat/wallet-browser';
 import { retryReadsOnIdbAbort } from './idbAbortRetry';
+import { revokeSiteGrants } from './siteBlockGate';
 
 /**
  * App grants (site approvals, basket/protocol/spending grants, the monthly allowance) belong to one account
@@ -93,7 +94,7 @@ export async function revokeOriginatorInAccounts(accountIds: string[], originato
   for (const id of new Set(accountIds.filter(Boolean))) {
     const store = new IndexedDbPermissionStore({ scope: permissionScopeFor(id) });
     try {
-      n += await store.deleteAllForOriginator(originator);
+      n += await revokeSiteGrants(store as never, originator);
     } finally {
       await store.close().catch(() => undefined);
     }

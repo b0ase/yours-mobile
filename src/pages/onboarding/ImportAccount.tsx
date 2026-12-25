@@ -1,3 +1,5 @@
+import { AccountExistsError } from '../../services/accountErrors';
+import { APP_NAME } from '../../mobile/storeBuild';
 import { useEffect, useRef, useState } from 'react';
 import { enterWalletNow } from './enterWallet';
 import { AccountNameField } from '../../components/AccountNameField';
@@ -115,6 +117,10 @@ const ImportAccountInner = ({ onNavigateBack, newWallet = false }: ImportAccount
       await saveAccountDataToChromeStorage(chromeStorageService, cleanAccountName(accountName), iconURL);
       setStep(3);
     } catch (error) {
+      if (error instanceof AccountExistsError) {
+        addSnackbar(`That account is already in ${APP_NAME}.`, 'error');
+        return;
+      }
       console.log(error);
       addSnackbar('An error occurred while importing the account!', 'error');
     } finally {

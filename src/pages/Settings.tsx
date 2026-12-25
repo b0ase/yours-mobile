@@ -59,7 +59,8 @@ import { useIdentity, resolveImageUrl } from '../hooks/useIdentity';
 import { useTheme } from '../hooks/useTheme';
 import { useServiceContext } from '../hooks/useServiceContext';
 import { useSignOut } from '../mobile/account/useMenuAccounts';
-import { FEE_PER_KB, SUPPORT_EMAIL_URL } from '../utils/constants';
+import { SUPPORT_EMAIL_URL } from '../utils/constants';
+import { MAX_FEE_PER_KB, safeFeeRate } from '../utils/feeRate';
 import { ChromeStorageObject, UsbBackupAccountStatus, UsbSecurity } from '../services/types/chromeStorage.types';
 import {
   deleteHandle,
@@ -410,7 +411,7 @@ export const Settings = () => {
   const [backupDone, setBackupDone] = useState(false);
   const [backupError, setBackupError] = useState('');
   const currentAccount = chromeStorageService.getCurrentAccountObject();
-  const [customFeeRate, setCustomFeeRate] = useState(currentAccount.account?.settings.customFeeRate ?? FEE_PER_KB);
+  const [customFeeRate, setCustomFeeRate] = useState(safeFeeRate(currentAccount.account?.settings.customFeeRate));
   const [displayCurrency, setDisplayCurrencyState] = useState<DisplayCurrency>(getDisplayCurrency);
   // 0 = Never (the default): chat, Spaces, feed and mail need the wallet to stay open.
   // Face ID / Touch ID / fingerprint (mobile/biometricUnlock.ts). Absent on the extension and on devices without it.
@@ -905,9 +906,10 @@ export const Settings = () => {
 
   const commitCustomFeeRate = useCallback(async () => {
     const rate = customFeeRate;
-    if (!rate || rate < 1) {
-      setCustomFeeRate(currentAccount.account?.settings.customFeeRate ?? FEE_PER_KB);
+    if (!rate || rate < 1 || rate > MAX_FEE_PER_KB) {
+      setCustomFeeRate(safeFeeRate(currentAccount.account?.settings.customFeeRate));
       if (rate !== undefined && rate < 1) addSnackbar('Fee rate must be at least 1 sat/kb', 'error');
+      if (rate > MAX_FEE_PER_KB) addSnackbar(`Fee rate can be at most ${MAX_FEE_PER_KB} sat/kb`, 'error');
       return;
     }
     const { account, selectedAccount } = chromeStorageService.getCurrentAccountObject();

@@ -14,6 +14,7 @@ import type { Account } from '../services/types/chromeStorage.types';
 import type { Theme } from '../theme.types';
 import { DEFAULT_STORAGE_REMOTE_URL } from '../utils/constants';
 import { decrypt, encrypt } from '../utils/crypto';
+import { safeFeeRate } from '../utils/feeRate';
 
 type Chain = 'main' | 'test';
 type SyncChunk = sdk.SyncChunk;
@@ -730,13 +731,38 @@ export class WalletBackupService {
       const ordPubKey = own('pubkey', 'ordWif', 'ordPubKey');
       if (!identityAddress || identityAddress !== id || !bsvAddress || !ordAddress) throw refused;
       if (!identityPubKey || !bsvPubKey || !ordPubKey) throw refused;
+      // Plain text in the file, so not taken from it: the receive address is worked out again from the keys when the
+      // account opens. The settings that move money or set how much work a scan does are checked (safeSettings).
+      const { primaryAddress: _fromFile, ...rest } = account;
       out[id] = {
-        ...account,
+        ...rest,
+        settings: this.safeSettings(account.settings),
         addresses: { bsvAddress, ordAddress, identityAddress },
         pubKeys: { bsvPubKey, ordPubKey, identityPubKey },
       };
     }
     return out;
+  }
+
+  /** Highest receive address index taken from a backup file. */
+  static readonly MAX_RESTORED_KEY_INDEX = 1000;
+
+  /**
+   * An account's settings from a backup file. An edited file could set a fee that burns the balance, an address scan
+   * that never ends, or sites that sign in to Twetch without asking. The scan mark is dropped so history is read again.
+   */
+  private static safeSettings(settings: Account['settings']): Account['settings'] {
+    if (!settings || typeof settings !== 'object') return settings;
+    const { addressScanThrough: _scan, maxKeyIndex, ...rest } = settings;
+    const next = { ...rest, customFeeRate: safeFeeRate(settings.customFeeRate) } as Account['settings'];
+    if (typeof maxKeyIndex === 'number' && Number.isSafeInteger(maxKeyIndex) && maxKeyIndex >= 0)
+      next.maxKeyIndex = Math.min(maxKeyIndex, this.MAX_RESTORED_KEY_INDEX);
+    const twetch = (next as { twetch?: { loginSites?: unknown } }).twetch;
+    if (twetch && typeof twetch === 'object') {
+      const { loginSites: _sites, ...kept } = twetch;
+      (next as { twetch?: unknown }).twetch = kept;
+    }
+    return next;
   }
 
   /**

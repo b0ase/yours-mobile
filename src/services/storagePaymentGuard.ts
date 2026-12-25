@@ -422,8 +422,14 @@ export const brc105Origin = (args: unknown): string | null | undefined => {
   return m ? originOf(m[1]) : null;
 };
 
+/** The wallet's message boxes are free too: bMail, Spaces doors and message sync never pay a server that asks. */
+export const MESSAGE_BOX_ORIGINS: readonly string[] = [
+  'https://messagebox.bwalletx.com',
+  'https://messagebox.1sat.app',
+];
+
 /**
- * Wrap the wallet's createAction so a BRC-105 payment to a storage origin (or one whose origin can't be read) is
+ * Wrap the wallet's createAction so a BRC-105 payment to a storage or message-box origin (or one whose origin can't be read) is
  * refused. Covers the factory's own AuthFetch calls (/account/status, /account/payment), which use the wallet itself.
  */
 export function refuseStorageAuthFetchPayments(
@@ -436,7 +442,7 @@ export function refuseStorageAuthFetchPayments(
   w.createAction = async (...args: unknown[]) => {
     const o = brc105Origin(args[0]);
     if (o !== undefined) {
-      const origins = new Set<string>();
+      const origins = new Set<string>(MESSAGE_BOX_ORIGINS);
       for (const u of storageUrls()) {
         const x = u ? originOf(u) : null;
         if (x) origins.add(x);

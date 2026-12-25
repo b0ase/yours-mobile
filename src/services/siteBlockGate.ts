@@ -9,8 +9,9 @@
  * Revoke All (and Forget site / unpair, which send the same message) also clears the per-site records kept outside
  * the permission store. The pure parts of that are here: which entries belong to the site being forgotten.
  */
-import { normalizeOriginator } from '@1sat/wallet';
+import { normalizeOriginator, permissionKeyToString } from '@1sat/wallet';
 import { blockActive } from './permissionBundle';
+import { hostKey } from './permissionSite';
 import { BLOCK_SITE_BASKET } from './reservedBaskets';
 import { internalRefusal } from './refusalCodes';
 
@@ -39,12 +40,12 @@ export const readSiteBlock = async (
 ): Promise<SiteBlockState> => {
   if (!store || !originator || originator === admin) return 'open';
   try {
-    const grant = await store.findGrant({
-      type: 'basket',
-      originator: normalizeOriginator(originator),
-      basket: BLOCK_SITE_BASKET,
-    } as never);
-    return blockActive(grant as { expiry: number } | null) ? 'blocked' : 'open';
+    // The block is kept under the hostname, whatever port it was made from; older ones may carry the port.
+    for (const o of new Set([hostKey(originator), normalizeOriginator(originator)])) {
+      const grant = await store.findGrant({ type: 'basket', originator: o, basket: BLOCK_SITE_BASKET } as never);
+      if (blockActive(grant as { expiry: number } | null)) return 'blocked';
+    }
+    return 'open';
   } catch {
     return 'unknown';
   }
@@ -64,30 +65,30 @@ type GrantKeyLike = { type: string; originator: string; basket?: string };
  * writes first (so the site is never unblocked for a moment). Revoke all on its own still removes the block: that is
  * how a site is unblocked. Returns how many grants were removed.
  */
-export const revokeGrantsKeepingBlock = async (
-  store: {
-    listGrants: (filter: { originator: string }) => Promise<{ key: GrantKeyLike }[]>;
-    deleteGrant: (key: never) => Promise<void>;
-  },
+export const revokeGrantsKeepingBlock = async (store: SiteGrantStore, originator: string): Promise<number> =>
+  revokeSiteGrants(store, originator, isBlockKey);
+
+type SiteGrantStore = {
+  listGrants: () => Promise<{ key: GrantKeyLike }[]>;
+  deleteGrant: (key: never) => Promise<void>;
+};
+/** Delete every grant the site holds, on any port, except those `keep` names. Returns how many went. */
+export const revokeSiteGrants = async (
+  store: SiteGrantStore,
   originator: string,
+  keep: (key: GrantKeyLike) => boolean = () => false,
 ): Promise<number> => {
   let n = 0;
-  for (const g of await store.listGrants({ originator: normalizeOriginator(originator) })) {
-    if (isBlockKey(g.key)) continue;
+  for (const g of await store.listGrants()) {
+    if (!sameSite(g.key.originator, originator) || keep(g.key)) continue;
     await store.deleteGrant(g.key as never);
     n++;
   }
   return n;
 };
 
-/** A site's records are kept under several spellings (https://host, host, host:443). Compared normalised. */
-export const siteKey = (originator: string): string => {
-  try {
-    return normalizeOriginator(originator);
-  } catch {
-    return originator.trim().toLowerCase();
-  }
-};
+/** A site's records are kept under several spellings (https://host, host, host:8443, host.). Compared by hostname. */
+export const siteKey = (originator: string): string => hostKey(originator);
 
 /** True when `entry` (any spelling) is the site `site` (any spelling). */
 export const sameSite = (entry: unknown, site: string): boolean =>
@@ -104,3 +105,22 @@ export const PROVE_GRANT_PREFIX = 'bwxProveGrant.';
 /** The allow-list key for an account's identity key ('default' before any account is open, as background.ts). */
 export const proveGrantKey = (identityKey: string | undefined): string =>
   `${PROVE_GRANT_PREFIX}${identityKey || 'default'}`;
+
+/**
+ * Delete the one grant a Permissions row stands for. The row's id is "idb:" + the grant's key as text; the manager
+ * splits that text on ":" and gets it wrong for a site with a port, so nothing was deleted. Here the stored grants are
+ * compared with it whole. False when no stored grant has that id.
+ */
+export const revokeGrantByToken = async (
+  store: SiteGrantStore | undefined | null,
+  token: { txid?: unknown } | null | undefined,
+): Promise<boolean> => {
+  const id = typeof token?.txid === 'string' && token.txid.startsWith('idb:') ? token.txid.slice(4) : '';
+  if (!store || !id) return false;
+  for (const g of await store.listGrants())
+    if (permissionKeyToString(g.key as never) === id) {
+      await store.deleteGrant(g.key as never);
+      return true;
+    }
+  return false;
+};

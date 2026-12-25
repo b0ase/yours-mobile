@@ -28,6 +28,8 @@ const PLAIN: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['scale', ['none']],
   ['rotate', ['none']],
   ['offset-path', ['none']],
+  // Shrinks the sheet to a sliver without touching transform or scale.
+  ['zoom', ['1', 'normal', '100%']],
 ];
 
 export type StyleReader = { getPropertyValue(name: string): string };

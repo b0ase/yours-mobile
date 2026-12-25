@@ -20,6 +20,7 @@
 
 import { parsePayees, payeesAllowed } from './allowanceGuard';
 import { isOneUseRequestID } from './sharedKeySigning';
+import { sameHost } from './permissionSite';
 
 export const STREAM_GRANTS_KEY = 'bwxStreamGrants';
 
@@ -295,10 +296,10 @@ export const revokeGrantsForOriginator = (
   originator: string,
   now: number,
 ): StreamState | undefined => {
-  if (!state.grants.some((g) => g.originator === originator && !g.revokedAt)) return undefined;
+  if (!state.grants.some((g) => sameHost(g.originator, originator) && !g.revokedAt)) return undefined;
   return {
     ...state,
-    grants: state.grants.map((g) => (g.originator === originator ? { ...g, revokedAt: g.revokedAt ?? now } : g)),
+    grants: state.grants.map((g) => (sameHost(g.originator, originator) ? { ...g, revokedAt: g.revokedAt ?? now } : g)),
   };
 };
 

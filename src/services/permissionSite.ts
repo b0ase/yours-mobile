@@ -22,3 +22,15 @@ export const permissionSite = (originator: unknown): string => {
     return trimmed.toLowerCase();
   }
 };
+
+/**
+ * One key for a site however it is spelled: permissionSite without a trailing dot ("shop.example." is the same DNS
+ * name). Block, Revoke all and Coin return use it, so a site can't slip past them on another port or with a dot.
+ */
+export const hostKey = (originator: unknown): string => permissionSite(originator).replace(/\.$/, '');
+
+/** True when both are the same site by hostKey. */
+export const sameHost = (a: unknown, b: unknown): boolean => {
+  const k = hostKey(a);
+  return !!k && k === hostKey(b);
+};

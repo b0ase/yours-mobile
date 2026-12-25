@@ -196,6 +196,13 @@ export class KeysService {
   generateKeysFromWifAndStoreEncrypted = async (password: string, wifs: WifKeys, isNewWallet: boolean) => {
     const { passKey, salt } = await this.getPassKeyAndSalt(password, isNewWallet);
     const keys = getKeysFromWifs(wifs);
+    // As for a seed: an account already here is never overwritten by importing its key.
+    if (
+      !isNewWallet &&
+      this.chromeStorageService.getAllAccounts().some((a) => a?.addresses?.identityAddress === keys.identityAddress)
+    ) {
+      throw new AccountExistsError();
+    }
     const encryptedKeys = await encrypt(JSON.stringify(keys), passKey);
     await this.storeEncryptedKeys(passKey, salt, keys as Keys, encryptedKeys);
     return keys;

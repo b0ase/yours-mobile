@@ -17,6 +17,7 @@
 
 import { familySite } from '../mobile/theme/themeSites';
 import { APP_NAME } from '../mobile/storeBuild';
+import { sameHost } from './permissionSite';
 
 const bareHost = (h: string): string =>
   h
@@ -140,8 +141,7 @@ export class FramePairs {
   /** Forget every pair a frame site is part of (its grants were revoked). */
   async forgetFrame(frameHost: string): Promise<void> {
     const s = await this.ready();
-    const pre = `${frameHost.toLowerCase()}|`;
-    for (const k of [...s]) if (k.startsWith(pre)) s.delete(k);
+    for (const k of [...s]) if (sameHost(k.slice(0, k.indexOf('|')), frameHost)) s.delete(k);
     await this.deps.save([...s]);
   }
 }

@@ -171,6 +171,7 @@ import {
   watchStoreConnections,
 } from './services/ownBackendKeys';
 import { normalizeOriginator, parsePrivateKey, type StoragePaymentHook } from '@1sat/wallet';
+import { hostKey } from './services/permissionSite';
 import { assertNotPaused, guardSpending } from './mobile/config/killSwitch';
 import { trackSpendsInFlight } from './services/spendsInFlight';
 import { guardSignInProtocols, revokeSignInGrants } from './services/signInBinding';
@@ -1635,7 +1636,8 @@ export const initWallet = async (
     },
     blockedError: siteBlockedError,
     adminOriginator: ADMIN_ORIGINATOR,
-    normalize: normalizeOriginator,
+    // By hostname, as the bump in background.ts: an action built from another port of the site is stopped too.
+    normalize: hostKey,
   });
   // Envelope payments held for actions a stopped background worker never saw signed or aborted are given back now:
   // each is aborted on the base wallet first, so it can never be signed after (services/envelopes.ts, review 3).
