@@ -195,6 +195,7 @@ import {
   marketLabel,
   tokenRoomsEnabled,
   TOKEN_ROOMS_ENABLED,
+  ROOM_PASS_SALES_ENABLED,
 } from '../storeBuild';
 import { LiveBanner } from '../spaces/LiveBanner';
 import { LoungeCard } from '../chat/LoungeCard';
@@ -221,6 +222,8 @@ import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 
 /** Store build: token rooms are listed but never opened, joined or bought into (storeBuild.ts). */
 const ROOMS = tokenRoomsEnabled();
+/** A room that charges, and this account has no running pass. Plain in every build: no price, nowhere to pay. */
+const PASS_LOCKED_NOTE = 'You need a pass for this room.';
 // New Space picks any of your rooms and can open paid entry: bWalletX only, a lazy chunk behind the inlined
 // flag so a store build never contains it (the store starts a free Space from an open room's banner).
 // Room X invites (host Invites sheet + the claim screen): bWalletX only, lazy chunks behind the inlined flag.
@@ -233,6 +236,11 @@ const XInviteClaim = XINVITES_ENABLED
 // Room settings › Who can enter (RB, 6 Dec 2026): token gates are bWalletX only, so a store bundle has no picker.
 const RoomGatePicker = TOKEN_ROOMS_ENABLED
   ? lazy(() => import('../chat/RoomGatePicker').then((m) => ({ default: m.RoomGatePicker })))
+  : null;
+// Room passes: buying one, and an owner's price, are bWalletX only (storeBuild.ts ROOM_PASS_SALES_ENABLED).
+const RoomPassSheet = ROOM_PASS_SALES_ENABLED ? lazy(() => import('../chat/RoomPassSheet')) : null;
+const RoomPassPicker = ROOM_PASS_SALES_ENABLED
+  ? lazy(() => import('../chat/RoomPassPicker').then((m) => ({ default: m.RoomPassPicker })))
   : null;
 const NewSpaceSheet = BSPACES_ENABLED
   ? lazy(() => import('../spaces/NewSpaceSheet').then((m) => ({ default: m.NewSpaceSheet })))
@@ -348,6 +356,15 @@ import RoomEventLine from '../chat/RoomEventLine';
 import { useRoomDocCards } from '../chat/useRoomDocCards';
 import { MessageMenu, NewRoomSheet, OpenRoomSheet } from '../chat/OpenRoomSheets';
 import type { SavedGate } from '../chat/RoomGatePicker';
+import {
+  agentOwnerOf,
+  isPaidRoom,
+  parsePassView,
+  passNeededOf,
+  passNotice,
+  type PassNeeded,
+  type PassView,
+} from '../chat/roomPass';
 import { useRoomCard } from '../chat/roomCard';
 import { RoomSettingsSheet } from '../chat/RoomSettingsSheet';
 import { WelcomeCard } from '../chat/WelcomeCard';
@@ -467,6 +484,7 @@ const Conversation = ({
   onAuthLost,
   entry,
   onLocked,
+  onPassNeeded,
   onInvite,
   onXInvites = null,
   onBans,
@@ -491,6 +509,8 @@ const Conversation = ({
   entry: TokenRoomEntry | null;
   /** The server refused: you no longer hold enough (or never did). */
   onLocked: (refusal: GateRefusal) => void;
+  /** A room that charges, and my pass has ended or I never had one (chat/roomPass.ts). `renew`: still in, wants more. */
+  onPassNeeded: (door: PassNeeded, renew?: boolean) => void;
   onInvite: (() => void) | null;
   /** Room host (bit-sign says can manage): the X Invites sheet. Null hides the button. */
   onXInvites?: (() => void) | null;
@@ -607,10 +627,27 @@ const Conversation = ({
       if (e instanceof ChatApiError && e.status === 401) return onAuthLost();
       const refusal = e instanceof ChatApiError && e.status === 403 ? parseGateRefusal(e.data) : null;
       if (refusal) return onLocked(refusal);
+      const door = passNeededOf(e, room.ticker);
+      if (door) return onPassNeeded(door);
       setError(errText(e));
     },
-    [onAuthLost, onLocked],
+    [onAuthLost, onLocked, onPassNeeded, room.ticker],
   );
+  // A room that charges (chat/roomPass.ts): when my time runs out, and which accounts are agents.
+  const paidRoom = isPaidRoom(room.metadata);
+  const [passView, setPassView] = useState<PassView | null>(null);
+  useEffect(() => {
+    if (!paidRoom) return setPassView(null);
+    let live = true;
+    void client
+      .roomPass(room.ticker)
+      .then((v) => live && setPassView(parsePassView(v)))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [client, room.ticker, paidRoom]);
+  const passLine = passNotice(passView, Date.now());
 
   // Instant open (chat/threadCache.ts): show the cached tail at once, then fetch only what is newer.
   // latestPage only when nothing is cached for this room and identity.
@@ -881,6 +918,9 @@ const Conversation = ({
         if (e instanceof ChatApiError && e.status === 401) onAuthLost();
         const refusal = e instanceof ChatApiError && e.status === 403 ? parseGateRefusal(e.data) : null;
         if (refusal) onLocked(refusal);
+        const door = passNeededOf(e, room.ticker);
+        if (door) onPassNeeded(door);
+        else if (paidRoom && e instanceof ChatApiError && (e.status === 403 || e.status === 429)) setError(e.message);
       });
   };
 
@@ -1134,12 +1174,31 @@ const Conversation = ({
         </div>
       </div>
 
+      {passLine && (
+        <div
+          className="flex items-center gap-3 px-4 py-1.5 shrink-0 text-[13px] text-white"
+          style={{ background: PANEL, borderBottom: `1px solid ${LINE}` }}
+          role="status"
+        >
+          <span className="flex-1">{passLine}</span>
+          {ROOM_PASS_SALES_ENABLED && passView?.canBuy && (
+            <button
+              type="button"
+              onClick={() => onPassNeeded({ ticker: room.ticker, name: room.name, text: passLine }, true)}
+              className="min-h-11 px-3 font-bold"
+              style={{ color: GOLD }}
+            >
+              {passView.you?.as === 'grace' ? 'Get a pass' : 'Add more time'}
+            </button>
+          )}
+        </div>
+      )}
       {/* Game rooms (TERRORNODE): the compact live player (chat/GameRoomPlayer.tsx). Capped height, so the message bar
           stays on screen. Not in store builds (TOKENBLASTER_ENABLED), like the Play TERRORNODE action. */}
       {TOKENBLASTER_ENABLED && <GameRoomPlayer client={client} ticker={room.ticker} signedIn={!!client.current} />}
       {/* Spaces: Live now / Join, or Start for the issuer or admin. bWalletX: any room; store: open rooms (free Spaces). */}
       {/* In the wide layout the Space banner sits in the room details column instead. */}
-      {!WIDE_ON && !textOnly && (BSPACES_ENABLED || roomSpacesAllowed(room)) && (
+      {!WIDE_ON && !paidRoom && !textOnly && (BSPACES_ENABLED || roomSpacesAllowed(room)) && (
         <LiveBanner
           client={client}
           ctx={apiContext}
@@ -1188,7 +1247,7 @@ const Conversation = ({
               : null
           }
           space={
-            !textOnly && (BSPACES_ENABLED || roomSpacesAllowed(room)) ? (
+            !paidRoom && !textOnly && (BSPACES_ENABLED || roomSpacesAllowed(room)) ? (
               <LiveBanner
                 client={client}
                 ctx={apiContext}
@@ -1440,6 +1499,7 @@ const Conversation = ({
                       style={bubbles ? { color: `hsl(${avatarHue(it.message.author_handle)} 70% 72%)` } : undefined}
                     >
                       ${it.message.author_handle}
+                      <AgentMark owner={agentOwnerOf(it.message, passView?.agents)} />
                       {normHandle(it.message.author_handle) !== 'b' && (
                         <TipButton
                           compact
@@ -1951,6 +2011,18 @@ const LockedRoom = ({
   </Sheet>
 );
 
+/** An agent account, and who runs it, beside its name. Nothing for a person. */
+const AgentMark = ({ owner }: { owner: string | null }) =>
+  owner ? (
+    <span
+      className="shrink-0 rounded-full px-2 text-[11px] font-bold"
+      style={{ border: '1px solid currentColor' }}
+      title={`Agent, run by $${owner}`}
+    >
+      agent · ${owner}
+    </span>
+  ) : null;
+
 /**
  * Invite to a token room (owner, 8 Oct 2026). Two ways, both behind token rooms (tokenRoomsEnabled):
  *
@@ -2175,7 +2247,17 @@ const InviteSheet = ({
  * Room admin: ban a $handle or an address. Membership = holds the token AND not banned; the
  * server enforces it on every read/post, so a banned holder is out on their next request.
  */
-const BansSheet = ({ client, ticker, onClose }: { client: BchatClient; ticker: string; onClose: () => void }) => {
+const BansSheet = ({
+  client,
+  ticker,
+  paid = false,
+  onClose,
+}: {
+  client: BchatClient;
+  ticker: string;
+  paid?: boolean;
+  onClose: () => void;
+}) => {
   const [bans, setBans] = useState<{ handle: string | null; address: string | null }[] | null>(null);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -2204,7 +2286,7 @@ const BansSheet = ({ client, ticker, onClose }: { client: BchatClient; ticker: s
   return (
     <Sheet title="Banned from this room" onClose={onClose}>
       <p className="text-xs mb-3" style={{ color: MUTED }}>
-        A banned handle or address can't read or post here, even holding the token.
+        A banned handle or address can't read or post here, even {paid ? 'with a pass' : 'holding the token'}.
       </p>
       <div
         className="flex items-center gap-2 rounded-2xl px-3"
@@ -2752,6 +2834,8 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
   const [locked, setLocked] = useState<{ gate: TokenGate; heldRaw: string | null; members: number | null } | null>(
     null,
   );
+  // The door of a room that charges (chat/roomPass.ts). `code`: I came with an invite code.
+  const [passDoor, setPassDoor] = useState<(PassNeeded & { code?: string }) | null>(null);
   const [inviting, setInviting] = useState(false);
   // Room X invites: shown only once bit-sign answers that this user manages the open room.
   const [xManage, setXManage] = useState<string | null>(null);
@@ -3253,6 +3337,8 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       setLocked({ gate, heldRaw: gateHeld[gate.key] ?? null, members: room.party_count ?? null });
       return;
     }
+    // No running pass: the door, not the last messages this phone remembers.
+    if (room.pass_locked) return setPassDoor({ ticker: room.ticker, name: room.name, text: PASS_LOCKED_NOTE });
     setRooms((cur) => cur?.map((r) => (r.ticker === room.ticker ? { ...r, unread: 0 } : r)) ?? cur);
     setHidden(new Set());
     setOpen({ room, entry: null, joinSpace, draft });
@@ -3296,6 +3382,8 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
       refresh();
     } catch (e) {
       if (e instanceof ChatApiError && e.status === 401) return authLost();
+      const door = passNeededOf(e, r.ticker);
+      if (door) return setPassDoor(door);
       setListError(errText(e));
     } finally {
       setOpening('');
@@ -3700,7 +3788,9 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           const refusal = e instanceof ChatApiError ? parseGateRefusal(e.data) : null;
           if (refusal)
             return setLocked({ gate: refusal.gate, heldRaw: refusal.heldRaw, members: refusal.room?.members ?? null });
+          const door = passNeededOf(e, act.ticker);
           leaveRoomPath();
+          if (door) return setPassDoor(door);
           return setListError(errText(e));
         }
         openOpenRoom(
@@ -4202,6 +4292,37 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           }}
         />
       )}
+      {passDoor &&
+        (RoomPassSheet ? (
+          <Suspense fallback={null}>
+            <RoomPassSheet
+              key={passDoor.ticker}
+              client={client}
+              door={passDoor}
+              code={passDoor.code}
+              onIn={() => {
+                const d = passDoor;
+                setPassDoor(null);
+                setOpen({
+                  room: {
+                    ...stubRoom(d.ticker, d.name ?? d.ticker, {
+                      metadata: { kind: 'open', open: { visibility: 'public' }, roomPass: true },
+                    }),
+                    ...(rooms ?? []).find((r) => r.ticker === d.ticker),
+                    pass_locked: false,
+                  },
+                  entry: null,
+                });
+                refresh();
+              }}
+              onClose={() => setPassDoor(null)}
+            />
+          </Suspense>
+        ) : (
+          <Sheet title={passDoor.name || `$${passDoor.ticker}`} onClose={() => setPassDoor(null)}>
+            <p className="text-sm text-white text-center pb-2 m-0">{passDoor.text}</p>
+          </Sheet>
+        ))}
       {missingRoom !== null && (
         <Sheet
           title="Room not found"
@@ -4259,6 +4380,11 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           }
           hidden={hidden}
           onMessageMenu={setMsgMenu}
+          onPassNeeded={(door, renew) => {
+            if (!renew) setOpen(null);
+            setPassDoor(door);
+            if (!renew) refresh();
+          }}
           onLocked={(r) => {
             setOpen(null);
             setLocked({ gate: r.gate, heldRaw: r.heldRaw, members: r.room?.members ?? null });
@@ -4306,6 +4432,10 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
             openOpenRoom(stubRoom(r.ticker, r.name, { created_by_handle: handle }));
             refresh();
           }}
+          onPassNeeded={(door) => {
+            setNewRoom(false);
+            setPassDoor(door);
+          }}
         />
       )}
       {showInfo && open && card && handle && (
@@ -4316,18 +4446,24 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           whoCanEnter={
             !TOKEN_ROOMS_ENABLED || !RoomGatePicker || card.official ? null : card.role === 'owner' && !card.closed ? (
               <Suspense fallback={null}>
-                <RoomGatePicker
-                  client={client}
-                  ticker={card.ticker}
-                  gate={roomTokenGate(openRoomView?.metadata)}
-                  holdings={listHoldings}
-                  ownTokens={listOwnTokens()}
-                  onSaved={(gate) => {
-                    setSavedGate({ ticker: card.ticker, gate });
-                    reloadCard();
-                    refresh();
-                  }}
-                />
+                {/* One door or the other: a room is entered with a token, or with a pass, never both. */}
+                {RoomPassPicker && !roomTokenGate(openRoomView?.metadata) && (
+                  <RoomPassPicker client={client} ticker={card.ticker} onSaved={() => (reloadCard(), refresh())} />
+                )}
+                {!isPaidRoom(openRoomView?.metadata) && (
+                  <RoomGatePicker
+                    client={client}
+                    ticker={card.ticker}
+                    gate={roomTokenGate(openRoomView?.metadata)}
+                    holdings={listHoldings}
+                    ownTokens={listOwnTokens()}
+                    onSaved={(gate) => {
+                      setSavedGate({ ticker: card.ticker, gate });
+                      reloadCard();
+                      refresh();
+                    }}
+                  />
+                )}
               </Suspense>
             ) : (
               (() => {
@@ -4340,6 +4476,8 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
               })()
             )
           }
+          paid={isPaidRoom(openRoomView?.metadata)}
+          onBans={() => setBanning(true)}
           onClose={() => setShowInfo(false)}
           onChanged={reloadCard}
           onLeft={() => {
@@ -4378,7 +4516,14 @@ const RoomsPage = ({ header }: { header: React.ReactNode }) => {
           onClose={closeRoomSettings}
         />
       )}
-      {banning && open && <BansSheet client={client} ticker={open.room.ticker} onClose={() => setBanning(false)} />}
+      {banning && open && (
+        <BansSheet
+          client={client}
+          ticker={open.room.ticker}
+          paid={isPaidRoom(openRoomView?.metadata)}
+          onClose={() => setBanning(false)}
+        />
+      )}
       {showBounties && open && handle && (
         <BountiesSheet
           client={client}
@@ -4442,6 +4587,7 @@ const DmConversation = (p: DmConversationProps) => (
     {...p}
     entry={null}
     onLocked={() => p.onBack()}
+    onPassNeeded={() => p.onBack()}
     onInvite={null}
     onBans={null}
     onBounties={null}
