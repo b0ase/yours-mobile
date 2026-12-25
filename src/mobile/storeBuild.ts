@@ -294,6 +294,18 @@ export const BSPACES_ENABLED: boolean = !(
 );
 
 /**
+ * Room passes (RB, 25 Dec 2026; chat/RoomPassSheet.tsx, chat/RoomPassPicker.tsx): paying a chat room's owner for entry,
+ * and setting that price. bWalletX only: entry is a digital sale (Apple 3.1.1, Play Payments), so a store build has
+ * neither, not even as text. Someone with a pass uses the room in every build. Literal env check so Rollup drops both
+ * lazy chunks. Same env as STORE_BUILD.
+ */
+export const ROOM_PASS_SALES_ENABLED: boolean = !(
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+);
+
+/**
  * Free Spaces (owner, 10 Oct 2026): every edition, the store one included, can listen, ask to speak,
  * speak and chat in the bWallet Lounge and other open (non-token) rooms. Nothing is bought, sold or
  * unlocked by holding a token there. Moderation (report / block on people and messages, host remove
