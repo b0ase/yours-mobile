@@ -171,6 +171,7 @@ const checkedDestination = async (req: PaymailRequest, paymail: string) => {
   if (!url) throw refused(`${domain} does not support P2P payment destinations`);
   const res = await f(fill(url, alias, domain), {
     method: 'POST',
+    redirect: 'error', // the address was checked when it was looked up; a redirect would leave it
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ satoshis: req.satoshis }),
   });
@@ -206,6 +207,7 @@ const deliver = async (d: Delivery, beefHex: string) => {
   const body = beefUrl ? { beef: beefHex, reference: d.reference } : { hex: beefHex, reference: d.reference };
   const r = await f(fill(url, d.alias, d.domain), {
     method: 'POST',
+    redirect: 'error', // the address was checked when it was looked up; a redirect would leave it
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });

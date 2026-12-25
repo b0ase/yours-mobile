@@ -16,6 +16,7 @@
  */
 import { normalizeOriginator } from '@1sat/wallet';
 import { isPairedHost, pairedOrigin } from './originKey';
+import { sameHost } from './permissionSite';
 
 /** Same storage key and lapse rules as src/mobile/pair/sessions.ts (kept dependency-free for the background). */
 export const PAIR_SESSIONS_KEY = 'bwallet.pair.sessions';
@@ -108,16 +109,15 @@ export const pairedGrantAllowed = (
   });
 };
 
-/** Remove and return every pending entry whose request came from `originator` (compared normalized). */
+/** Remove and return every pending entry whose request came from `originator`, on any port. */
 export const takePendingFor = <T extends { request: { originator?: string } }>(
   map: Map<string, T>,
   originator: string,
 ): [string, T][] => {
-  const want = norm(originator);
   const taken: [string, T][] = [];
   for (const [id, entry] of map) {
     const o = entry.request.originator;
-    if (o && norm(o) === want) taken.push([id, entry]);
+    if (o && sameHost(o, originator)) taken.push([id, entry]);
   }
   for (const [id] of taken) map.delete(id);
   return taken;

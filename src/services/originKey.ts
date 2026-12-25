@@ -36,8 +36,10 @@ export const originatorForOrigin = (origin: string | undefined | null): Originat
     return { error: 'Invalid origin' };
   }
   if (!url.host) return { error: 'Invalid origin' };
-  if (url.protocol === 'https:') return { originator: url.host };
-  if (url.protocol === 'http:' && isLoopbackHostname(url.hostname)) return { originator: url.host };
+  // "site.example." is the same DNS name as "site.example", so it is the same site here too.
+  const host = url.hostname.replace(/\.$/, '') + (url.port ? `:${url.port}` : '');
+  if (url.protocol === 'https:') return { originator: host };
+  if (url.protocol === 'http:' && isLoopbackHostname(url.hostname)) return { originator: host };
   return { error: INSECURE_ORIGIN_ERROR };
 };
 

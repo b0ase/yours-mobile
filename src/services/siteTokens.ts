@@ -45,6 +45,7 @@ import { canonicalInputs, canonicalOutpoint } from './canonicalOutpoint';
 import { everyOutput } from './everyOutput';
 import { randomIdTag } from './tokenSendHeal';
 import { APP_NAME, MARKET_ENABLED, SITE_MARKET_ACTIONS_ENABLED, STORE_NAME_NOTE } from '../mobile/storeBuild';
+import { sameHost } from './permissionSite';
 
 /**
  * What the token-balance sheet says a site wants. Store wording (CTO decision 9, 16 Nov 2026): reading the balance
@@ -327,7 +328,7 @@ export const memoryConsentStore = (now: () => number = Date.now): ListConsentSto
     add: async (site, id) => void s.set(`${site}|${id}`, now()),
     list: async () => groupConsents([...s].filter(([, at]) => live(at, now())).map(([k]) => k)),
     forget: async (site) => {
-      for (const k of [...s.keys()]) if (k.startsWith(`${site}|`)) s.delete(k);
+      for (const k of [...s.keys()]) if (sameHost(k.slice(0, k.indexOf('|')), site)) s.delete(k);
     },
   };
 };
@@ -419,7 +420,7 @@ const makeChromeConsentStore = (now: () => number, accountId?: string): ListCons
       await write(
         (await read()).filter((e) => {
           const p = parts(e);
-          return !(inScope(p) && p.k.startsWith(`${site}|`));
+          return !(inScope(p) && sameHost(p.k.slice(0, p.k.indexOf('|')), site));
         }),
       );
     },

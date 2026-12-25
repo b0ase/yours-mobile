@@ -146,11 +146,19 @@ export async function prepareFunding(src: FundingSources): Promise<FundingSnapsh
   return snap;
 }
 
+/** @1sat/actions sendAllBsv with no spendable coin at all: the toolbox refuses the empty output it builds. */
+const NOTHING_TO_SEND = /o\.satoshis parameter must be a valid number of satoshis/i;
+
 export function isInsufficientFunds(err: unknown): boolean {
   const name = err instanceof Error ? err.name : '';
   const code = (err as { code?: string } | null)?.code ?? '';
   const msg = err instanceof Error ? err.message : String(err);
-  return name === 'WERR_INSUFFICIENT_FUNDS' || code === 'WERR_INSUFFICIENT_FUNDS' || /Insufficient funds/i.test(msg);
+  return (
+    name === 'WERR_INSUFFICIENT_FUNDS' ||
+    code === 'WERR_INSUFFICIENT_FUNDS' ||
+    /Insufficient funds/i.test(msg) ||
+    NOTHING_TO_SEND.test(msg)
+  );
 }
 
 const neededFrom = (msg: string) => Number(/for a total of (\d+)/.exec(msg)?.[1] ?? 0);

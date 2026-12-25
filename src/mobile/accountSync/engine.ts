@@ -116,9 +116,11 @@ export const withMain = (s: AccountSyncState, mainId: string): AccountSyncState 
     main: { address: mainId, key: '' },
     known: {},
     chosen: {},
+    // Made here while the last one was the main account: theirs, so asked about again, never sent on its own.
+    made: {},
     // Accounts removed here stay away, unless this is a different main account (another set of accounts).
     removed: {},
-    arrived: arrivedWith(s),
+    arrived: { ...Object.fromEntries(Object.keys(s.made).map((id) => [id, was])), ...arrivedWith(s) },
     left: s.on || s.copyKept ? [...left.filter((id) => id !== was), was] : left,
   };
 };

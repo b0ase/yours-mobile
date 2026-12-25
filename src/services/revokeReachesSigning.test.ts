@@ -610,7 +610,7 @@ describe('background.ts wires it this way', () => {
     expect(revokeAll).toContain('revokeGrantsKeepingBlock(store as never, message.originator)');
     expect(revokeAll).toContain("['basket grants', () => revokeBasketGrantsFor(message.originator, !!message.block)]");
     // Revoke All still closes the envelope.
-    expect(revokeAll).toContain("['envelope', () => accountContext?.envelopes.close(site)]");
+    expect(revokeAll).toContain("['envelope', () => accountContext?.envelopes.closeSite(site)]");
   });
 
   test('the generation is bumped before the wallet is even opened, and the revoke is logged', () => {

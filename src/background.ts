@@ -35,7 +35,7 @@ import {
   releaseSpendRuns,
   spendApprovalMatches,
 } from './services/spendRecipients';
-import { permissionSite } from './services/permissionSite';
+import { hostKey, permissionSite } from './services/permissionSite';
 import type { AccentId } from './mobile/theme/accents';
 import { revokeOriginatorInAccounts } from './services/accountPermissionStore';
 import { routeBchatUrl } from './services/bchatOrigin';
@@ -265,7 +265,9 @@ import {
   isBlockKey,
   proveGrantKey as proveGrantKeyFor,
   readSiteBlock,
+  revokeGrantByToken,
   revokeGrantsKeepingBlock,
+  revokeSiteGrants,
   sameSite,
   siteKey,
   withoutSite,
@@ -2334,6 +2336,8 @@ const sheetRoomError = (originator: string | undefined): Error | null => {
 
 let popupWindowId: number | undefined;
 let denyAllPendingPrompts: () => void = () => undefined;
+/** Deny every open permission sheet, leaving sites that wait for an unlock waiting (the account is changing). */
+let denyPermissionSheets: (reason: string) => void = () => undefined;
 /** Deny the open prompts of one originator (its grants were just revoked: Forget, unpair, lapse). */
 let denyPendingPromptsFor: (originator: string) => void = () => undefined;
 
@@ -3245,7 +3249,7 @@ const coinReturn = async (site: string): Promise<number> => {
   let closeError: unknown;
   await runSiteRevoke({
     kind: 'coinReturn',
-    bump: () => revokeGenerations.bump(site),
+    bump: () => revokeGenerations.bump(hostKey(site)),
     steps: [
       [
         'envelope',
@@ -3304,7 +3308,7 @@ const siteTrustedFor = async (request: PermissionRequest & { requestID: string }
 const revokeBasketGrantsFor = async (originator: string, keepBlock = false): Promise<void> => {
   const store = accountContext?.permissionStore;
   if (!store || !originator) return;
-  await revokeBasketGrantsForOriginator(store, originator, normalizeOriginator, (basket) =>
+  await revokeBasketGrantsForOriginator(store, originator, hostKey, (basket) =>
     keepBlock && isBlockKey({ type: 'basket', basket }),
   );
   const recent = (accountContext?.wallet as unknown as { recentGrants?: unknown } | undefined)?.recentGrants;
@@ -3375,6 +3379,8 @@ if (isInServiceWorker) {
       try {
         // An envelope sheet asked under the old account must not be answered on the new one.
         failPendingStreamGrants();
+        // Nor a permission sheet: Allow would write the grant to the account just opened.
+        denyPermissionSheets('The account was changed');
         dropWalletContext('switchAccount');
         // Loaded before it replaces the old one: a message handled while this read is in flight used to meet a service
         // with no storage yet and throw "Storage is not initialized." (seen on the web wallet's Enter, 16 Nov 2026).
@@ -6137,7 +6143,10 @@ if (!(
   const processPermissionsRevokeOne = async (message: { token: PermissionToken }, sendResponse: CallbackResponse) => {
     try {
       const wpm = (await ensureWallet(true)) as LocalWalletPermissionsManager;
-      await wpm.revokePermission(message.token);
+      // By the grant itself: the manager reads the token's id back wrongly when the site has a port.
+      if (!(await revokeGrantByToken(accountContext?.permissionStore as never, message.token)))
+        await wpm.revokePermission(message.token);
+      (wpm as unknown as { clearPermissionCache?: () => void }).clearPermissionCache?.();
       sendResponse({ type: 'PERMISSIONS_REVOKE_ONE', success: true });
     } catch (error) {
       console.error('[PERMISSIONS_REVOKE_ONE] Error:', error);
@@ -6201,7 +6210,7 @@ if (!(
     const kind: RevokeKind = message.block ? 'block' : 'revokeAll';
     let bumpSite = '';
     try {
-      bumpSite = normalizeOriginator(message.originator);
+      bumpSite = hostKey(message.originator);
     } catch {
       bumpSite = '';
     }
@@ -6236,7 +6245,8 @@ if (!(
                   const store = accountContext?.permissionStore;
                   if (!store) throw new Error('Wallet is locked');
                   await store.putGrant({
-                    key: { type: 'basket', originator: site, basket: BLOCK_SITE_BASKET },
+                    // Under the hostname, so it holds on every port of the site.
+                    key: { type: 'basket', originator: hostKey(site), basket: BLOCK_SITE_BASKET },
                     expiry: 0,
                     grantedAt: Date.now(),
                     reason: 'Blocked: every request is refused',
@@ -6257,7 +6267,11 @@ if (!(
               if (message.block && store) {
                 revokedCount = await revokeGrantsKeepingBlock(store as never, message.originator);
                 (wpm as unknown as { clearPermissionCache?: () => void }).clearPermissionCache?.();
-              } else revokedCount = (await wpm.revokeAllForOriginator(message.originator)).length;
+              } else {
+                revokedCount = (await wpm.revokeAllForOriginator(message.originator)).length;
+                // And what the site holds under another port, which the line above matches exactly.
+                if (store) revokedCount += await revokeSiteGrants(store as never, message.originator);
+              }
             },
           ],
           // Pact grants are minted on chain and the checks fall back to the chain, which the line above never touches
@@ -6321,7 +6335,7 @@ if (!(
           // Grants are per account; a device-wide pairing is withdrawn from the other accounts' stores too.
           ...(message.allAccounts ? ([['other accounts', () => revokeOriginatorInAccounts(ids, site)]] as const) : []),
           // Envelopes last: no grant waits on them.
-          ['envelope', () => accountContext?.envelopes.close(site)],
+          ['envelope', () => accountContext?.envelopes.closeSite(site)],
           ...(message.allAccounts ? ([['other accounts\' envelopes', () => closeEnvelopeInAccounts(ids, site)]] as const) : []),
         ],
       });
@@ -9240,28 +9254,32 @@ if (!(
 
   // Deny every pending prompt: the user closed the prompt window, dismissed the side-panel prompt, or
   // closed the side panel while a prompt was showing in it.
+  denyPermissionSheets = (reason) => {
+    for (const [requestID, pending] of pendingPermissionRequests) {
+      if (!isReconnectRequestId(requestID) && !isSealRequestId(requestID))
+        accountContext?.wallet.denyPermission(requestID).catch(console.error);
+      pending.reject(new Error(reason));
+    }
+    pendingPermissionRequests.clear();
+    permissionBundler.clear();
+
+    for (const [requestID, pending] of pendingGroupedPermissionRequests) {
+      accountContext?.wallet.denyGroupedPermission(requestID).catch(console.error);
+      pending.reject(new Error(reason));
+    }
+    pendingGroupedPermissionRequests.clear();
+
+    for (const [requestID, pending] of pendingCounterpartyPermissionRequests) {
+      accountContext?.wallet.denyCounterpartyPermission(requestID).catch(console.error);
+      pending.reject(new Error(reason));
+    }
+    pendingCounterpartyPermissionRequests.clear();
+
+    denyAllOneSatPrompts();
+  };
+
   denyAllPendingPrompts = () => {
-      for (const [requestID, pending] of pendingPermissionRequests) {
-        if (!isReconnectRequestId(requestID) && !isSealRequestId(requestID))
-          accountContext?.wallet.denyPermission(requestID).catch(console.error);
-        pending.reject(new Error('User dismissed the request'));
-      }
-      pendingPermissionRequests.clear();
-      permissionBundler.clear();
-
-      for (const [requestID, pending] of pendingGroupedPermissionRequests) {
-        accountContext?.wallet.denyGroupedPermission(requestID).catch(console.error);
-        pending.reject(new Error('User dismissed the request'));
-      }
-      pendingGroupedPermissionRequests.clear();
-
-      for (const [requestID, pending] of pendingCounterpartyPermissionRequests) {
-        accountContext?.wallet.denyCounterpartyPermission(requestID).catch(console.error);
-        pending.reject(new Error('User dismissed the request'));
-      }
-      pendingCounterpartyPermissionRequests.clear();
-
-      denyAllOneSatPrompts();
+      denyPermissionSheets('User dismissed the request');
 
       failPendingUsbChecks(USB_KEY_ABSENT_MESSAGE);
       failPendingStreamGrants();

@@ -420,7 +420,7 @@ export const resolvePaymail = async (f: Fetch, paymail: string, input = paymail)
     } catch {
       return Promise.resolve({ status: 0 });
     }
-    return statusJson<T>(f, url, init);
+    return statusJson<T>(f, url, { ...init, redirect: 'error' });
   };
   if (!isOurDomain(domain)) r.external = domain.toLowerCase();
 
@@ -649,7 +649,9 @@ export const ourLookalike = async (f: Fetch, handle: string, domain: string): Pr
       try {
         // Only "does our server know this alias" (pki answers with a key); payment capabilities don't matter here.
         const pki = str((await getCapabilities(f, domain))[CAP.pki]);
-        const key = pki ? str((await tryJson<Fields>(f, fill(pki, h, domain)))?.pubkey) : undefined;
+        const key = pki
+          ? str((await tryJson<Fields>(f, fill(pki, h, domain), { redirect: 'error' }))?.pubkey)
+          : undefined;
         return key ? `$${h}` : undefined;
       } catch {
         return undefined;

@@ -11,6 +11,7 @@
  *
  * Pure over deps: unit-tested through balanceSummary.test.ts and collectiblesSummary.test.ts.
  */
+import { sameHost } from './permissionSite';
 
 /** The sheet's answer: false for Not now, close or timeout; else the expiry (unix seconds) the grant should carry. */
 export type SiteReadAnswer = false | { expiry?: number };
@@ -77,7 +78,8 @@ export class SiteReadMemory<T> {
   }
   /** Disconnect / Forget site: nothing is served from before it. */
   forget(origin: string) {
-    for (const k of [...this.cache.keys()]) if (k.endsWith(`\n${origin}`)) this.cache.delete(k);
+    for (const k of [...this.cache.keys()])
+      if (sameHost(k.slice(k.lastIndexOf('\n') + 1), origin)) this.cache.delete(k);
   }
 }
 
