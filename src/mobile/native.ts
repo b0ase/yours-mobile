@@ -63,6 +63,8 @@ export interface YoursNativePlugin {
   openAppSettings(): Promise<void>;
   /** Android: open an intent://…;scheme=https;package=… return URL (pair/openReturn.ts); https fallback inside. */
   openIntentUri?(opts: { uri: string }): Promise<void>;
+  /** iOS: open an https URL in the phone's own browser, not the dApp browser (pair/openReturn.ts). */
+  openInBrowser?(opts: { url: string }): Promise<void>;
   /** iOS: AVCaptureDevice access for the mic or camera; prompts the first time. */
   mediaAccess(opts: { kind: 'mic' | 'camera' }): Promise<{ granted: boolean }>;
 

@@ -52,6 +52,10 @@ export default function PairSheet({
   };
   useBackClose(true, close);
 
+  /** Back to the site's browser; if none opened, say "switch back" instead of "Taking you back". */
+  const goBack = (back: NonNullable<ReturnPlan>, extra?: ReturnExtra) =>
+    void openReturn(back, extra).catch(() => setStage((s) => (s.k === 'done' ? { ...s, back: null } : s)));
+
   const start = (text: string) => {
     setStage({ k: 'joining' });
     beginPairing(text, { allowCli })
@@ -236,8 +240,7 @@ export default function PairSheet({
                       });
                       // Phone apps: return on their own once 'ready' is on its way (it is also in the return, for a
                       // browser tab that slept through it). The web wallet needs a tap (popups).
-                      if (back && returnPlatform() !== 'web')
-                        setTimeout(() => void openReturn(back, extra ?? undefined), 300);
+                      if (back && returnPlatform() !== 'web') setTimeout(() => goBack(back, extra ?? undefined), 300);
                     });
                 }}
                 className="flex-1 rounded-xl py-3 font-bold"
@@ -277,7 +280,7 @@ export default function PairSheet({
             </p>
             {stage.back && (
               <button
-                onClick={() => stage.back && void openReturn(stage.back, stage.extra)}
+                onClick={() => stage.back && goBack(stage.back, stage.extra)}
                 data-testid="pair-return"
                 className="mt-8 w-full rounded-xl py-3 font-bold"
                 style={{ background: GOLD, color: '#000' }}

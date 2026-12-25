@@ -111,6 +111,7 @@ public class YoursNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "authSession", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "pushEnv", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "openAppSettings", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openInBrowser", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "secretCopy", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "secretClear", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "mediaAccess", returnType: CAPPluginReturnPromise),
@@ -256,6 +257,17 @@ public class YoursNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 return
             }
             UIApplication.shared.open(url) { ok in ok ? call.resolve() : call.reject("Could not open Settings") }
+        }
+    }
+
+    /// Return-to-site after a phone pairing (src/mobile/pair/openReturn.ts): open an https URL in the phone's own
+    /// browser, never in the wallet's dApp browser (the site's half of the sign-in is stored in the phone's browser).
+    @objc func openInBrowser(_ call: CAPPluginCall) {
+        guard let raw = call.getString("url"), let url = URL(string: raw), url.scheme?.lowercased() == "https" else {
+            return call.reject("Must provide an https url")
+        }
+        DispatchQueue.main.async {
+            UIApplication.shared.open(url) { ok in ok ? call.resolve() : call.reject("Could not open the browser") }
         }
     }
 
