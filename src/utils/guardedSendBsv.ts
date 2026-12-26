@@ -2,6 +2,7 @@ import { resolvePaymentHandle, sendBsv as upstreamSendBsv } from '@1sat/actions'
 import { Transaction, Utils } from '@bsv/sdk';
 import { CAP, destinationFor, fill, getCapabilities, isOurDomain, resolvePaymail } from '../mobile/names/names';
 import { checkP2pDestination, type P2pOutput } from './paymailDestination';
+import { serverOutputsProblem } from './paymentLimits';
 
 /**
  * sendBsv with a check on what the paymail host returns.
@@ -11,7 +12,8 @@ import { checkP2pDestination, type P2pOutput } from './paymailDestination';
  * checks the outputs handed to createAction against the requests the person approved, and refuses the payment unless:
  * - every paymail's outputs add up to exactly the approved amount for that paymail,
  * - every other output is one the wallet built itself from an approved request (same amount),
- * - there is no output the requests do not account for.
+ * - there is no output the requests do not account for,
+ * - what a host returned stays within paymentLimits.ts (number of outputs, script length, the fee they add).
  *
  * Paymail payments (b_feedback 67) don't go through upstream's own destination fetch: this wrapper fetches the P2P
  * destination itself, re-derives every returned script from the payee's identity key (the one the payer saw, via pki
@@ -66,6 +68,7 @@ export const checkPaymentOutputs = (requests: readonly SendBsvRequest[], outputs
   }
 
   const gotPaymail = new Map<string, number>();
+  const hostOuts = new Map<string, Output[]>();
   const gotPlain: number[] = [];
   for (const o of outputs) {
     if (!isSats(o.satoshis)) return 'output with an invalid amount';
@@ -74,6 +77,8 @@ export const checkPaymentOutputs = (requests: readonly SendBsvRequest[], outputs
       const pm = d.slice(PAYMAIL_PREFIX.length);
       if (!wantPaymail.has(pm)) return `output for an unrequested paymail ${pm}`;
       gotPaymail.set(pm, (gotPaymail.get(pm) ?? 0) + o.satoshis);
+      if (!hostOuts.has(pm)) hostOuts.set(pm, []);
+      hostOuts.get(pm)!.push(o);
       if (gotPaymail.get(pm)! > wantPaymail.get(pm)!) return `${pm} returned more than the approved amount`;
       continue;
     }
@@ -86,6 +91,8 @@ export const checkPaymentOutputs = (requests: readonly SendBsvRequest[], outputs
   }
   for (const [pm, sats] of wantPaymail) {
     if (gotPaymail.get(pm) !== sats) return `${pm} outputs do not add up to the approved amount`;
+    const size = serverOutputsProblem(hostOuts.get(pm) ?? [], sats);
+    if (size) return `${pm}'s host sent payment details we can't accept: ${size}`;
   }
   const a = [...wantPlain].sort((x, y) => x - y);
   const b = [...gotPlain].sort((x, y) => x - y);
@@ -177,7 +184,13 @@ const checkedDestination = async (req: PaymailRequest, paymail: string) => {
   });
   if (!res.ok) throw refused(`the paymail host answered ${res.status}`);
   const dest = (await res.json()) as { outputs?: P2pOutput[]; reference?: string };
-  const outputs = dest.outputs ?? [];
+  const outputs = Array.isArray(dest.outputs) ? dest.outputs : [];
+  // Before the key check below, which does work for every output.
+  const size = serverOutputsProblem(
+    outputs.map((o) => ({ lockingScript: String(o?.script ?? '') })),
+    req.satoshis,
+  );
+  if (size) throw refused(`${paymail}'s host sent payment details we can't accept: ${size}`);
   const check = checkP2pDestination(key, outputs);
   if (!check.ok) throw new PaymentOutputMismatch(check.error);
   // Our host always derives from the key: a missing derivation there means it isn't the server we deployed.

@@ -174,6 +174,18 @@ export const unmarkAgentAccount = (identityAddress: string) => {
   write(KEY, s);
 };
 
+/** The account was removed from this device: its agent record, log and spend totals go with it. */
+export const forgetAgentAccount = (identityAddress: string) => {
+  unmarkAgentAccount(identityAddress);
+  for (const k of [LOG(identityAddress), SPEND(identityAddress), STRAT_SPEND(identityAddress)]) {
+    try {
+      localStorage.removeItem(k);
+    } catch {
+      /* storage unavailable */
+    }
+  }
+};
+
 export const cleanLabels = (labels: string[]) =>
   [...new Set(labels.map((l) => l.trim().slice(0, 24)).filter(Boolean))].slice(0, 8);
 

@@ -1,6 +1,7 @@
 import { Utils, type WalletInterface } from '@bsv/sdk';
 import { resultIsQueued, withBroadcastNow } from '../../services/bigDelayed';
 import { checkP2pDestination } from '../../utils/paymailDestination';
+import { serverOutputsProblem } from '../../utils/paymentLimits';
 import type { Destination, SubmitMeta } from './company';
 import {
   OfferError,
@@ -84,6 +85,14 @@ export const acceptAndPay = async (deps: AcceptDeps, a: AcceptInput): Promise<Ac
   // the outputs must add up to the quote: the paymail host does not get to choose the payee (b-Aware 28 Oct 2026,
   // hilmiadi677 H-3; same check as utils/guardedSendBsv.ts for any paymail payment).
   const dest = await deps.destination(quote.sats);
+  const size = serverOutputsProblem(
+    dest.outputs.map((o) => ({ lockingScript: String(o?.script ?? '') })),
+    quote.sats,
+  );
+  if (size)
+    throw new OfferError(
+      `Payment refused: the company's paymail host sent payment details we can't accept: ${size}. Nothing was sent.`,
+    );
   const check = checkP2pDestination(offer.companyKey, dest.outputs);
   if (!check.ok) throw new OfferError(check.error);
   if (!check.verified)

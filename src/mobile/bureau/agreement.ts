@@ -1,5 +1,6 @@
 import { Hash, ProtoWallet, Script, Utils, type WalletInterface } from '@bsv/sdk';
 import type { DocContent } from './api';
+import { signatureSha256 } from '../signature/signature';
 
 /**
  * Bureau agreements: a document that travels inside a bMail envelope (bmail/envelope.ts `Sealed.agreement`),
@@ -7,11 +8,12 @@ import type { DocContent } from './api';
  *
  *   doc   the terms: plain text, HTML or a small PDF (base64), with the sha256 of its bytes
  *   sigs  one per party: the drawn signature (the card signature, signature/signature.ts) + an identity-key
- *         signature over a record binding the document hash and the drawing's hash
+ *         signature over a record. From 26 Dec 2026 the record binds the document, the drawing and what was shown with
+ *         them (title, file type, author, every party); before that, only the document and the drawing
  *   seal  an on-chain receipt: a 0-sat OP_FALSE OP_RETURN carrying hashes only (no content), paid by the sealer
  *
- * Each party's copy is merged by agreement id (mergeParts); a part whose document hash differs is ignored, and a
- * signature counts only if it verifies against the signer's identity key.
+ * Copies of one agreement are put together (mergeParts), then every signature is checked against its signer's identity
+ * key and the best one each party made is kept (settleSigs). A copy with other terms is its own entry, never mixed in.
  */
 export const AGREEMENT_PROTOCOL: [2, string] = [2, 'bwallet agreement'];
 export const SEAL_TAG = 'bwallet.agreement.seal';
@@ -53,9 +55,28 @@ export const makeDoc = (a: Omit<AgreementDoc, 'v' | 'sha256'>): AgreementDoc => 
   return doc;
 };
 
-/** The exact text the identity key signs. */
-export const signRecord = (doc: Pick<AgreementDoc, 'id' | 'sha256'>, svgSha256: string, at: number) =>
+/** What signatures made before 26 Dec 2026 signed. Kept so they can still be checked; nothing new is signed with it. */
+export const signRecordOld = (doc: Pick<AgreementDoc, 'id' | 'sha256'>, svgSha256: string, at: number) =>
   `bwallet agreement|v1|id=${doc.id}|doc=${doc.sha256}|sig=${svgSha256}|at=${at}`;
+
+/**
+ * Everything the signer was shown besides the document's bytes, as one hash. The order of `parties` doesn't matter.
+ * Never change the shape: signatures already made would stop verifying.
+ */
+export const termsSha256 = (doc: Pick<AgreementDoc, 'title' | 'mime' | 'author' | 'parties' | 'createdAt'>) =>
+  sha256Hex(
+    Utils.toArray(
+      JSON.stringify([doc.title, doc.mime, doc.author, [...new Set(doc.parties)].sort(), doc.createdAt]),
+      'utf8',
+    ),
+  );
+
+/**
+ * The exact text the identity key signs. The version is inside the signed text, so which kind a signature is follows
+ * from what it verifies against: no field in the copy says so, and none can be taken out to make it the older kind.
+ */
+export const signRecord = (doc: AgreementDoc, svgSha256: string, at: number) =>
+  `bwallet agreement|v2|id=${doc.id}|doc=${doc.sha256}|terms=${termsSha256(doc)}|sig=${svgSha256}|at=${at}`;
 
 const str = (v: unknown, max: number) => (typeof v === 'string' && v.length <= max ? v : null);
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
@@ -103,36 +124,81 @@ export const parsePart = (raw: unknown): AgreementPart | null => {
   return { doc, sigs, ...(seal ? { seal } : {}) };
 };
 
-/** Does this signature verify against its signer's identity key, for this document? */
-export const verifySig = async (doc: AgreementDoc, s: AgreementSig): Promise<boolean> => {
+const signedBy = async (doc: AgreementDoc, key: string, record: string, sig: string): Promise<boolean> => {
+  const { valid } = await new ProtoWallet('anyone').verifySignature({
+    data: Utils.toArray(record, 'utf8'),
+    signature: Utils.toArray(sig, 'hex'),
+    protocolID: AGREEMENT_PROTOCOL,
+    keyID: doc.id,
+    counterparty: key,
+  });
+  return valid;
+};
+
+/**
+ * What a signature proves. 'terms': its signer signed this document with this title, file type, author and list of
+ * parties. 'document': an older signature, which proves only that they signed the document's own contents.
+ */
+export type SigCover = 'terms' | 'document';
+
+/** What this signature proves for this document and drawing, or null when it doesn't verify for its signer. */
+export const verifySig = async (doc: AgreementDoc, s: AgreementSig): Promise<SigCover | null> => {
   try {
-    const { valid } = await new ProtoWallet('anyone').verifySignature({
-      data: Utils.toArray(signRecord(doc, s.svgSha256, s.at), 'utf8'),
-      signature: Utils.toArray(s.sig, 'hex'),
-      protocolID: AGREEMENT_PROTOCOL,
-      keyID: doc.id,
-      counterparty: s.key,
-    });
-    return valid && doc.parties.includes(s.key);
+    if (!doc.parties.includes(s.key) || signatureSha256(s.svgPath) !== s.svgSha256.toLowerCase()) return null;
+    const holds = (record: string) => signedBy(doc, s.key, record, s.sig).catch(() => false);
+    if (await holds(signRecord(doc, s.svgSha256, s.at))) return 'terms';
+    return (await holds(signRecordOld(doc, s.svgSha256, s.at))) ? 'document' : null;
   } catch {
-    return false;
+    return null;
   }
 };
 
-/** Merge every copy of each agreement (by id). Copies whose document hash differs from the first seen are dropped. */
+export const OLDER_SIGNATURE_NOTE =
+  'Older signature: it covers the document itself, not the title or the list of signers shown here.';
+
+/** One agreement as shown: its id, its document and its terms. Two copies that differ in any of them are two entries. */
+export const partKey = (p: Pick<AgreementPart, 'doc'>): string => `${p.doc.id}:${p.doc.sha256}:${termsSha256(p.doc)}`;
+
+/**
+ * Put the copies of each agreement together. Nothing is checked yet, so nothing is chosen: every different signature is
+ * kept, and settleSigs picks among them once they are verified.
+ */
 export const mergeParts = (parts: AgreementPart[]): AgreementPart[] => {
-  const byId = new Map<string, AgreementPart>();
+  const byKey = new Map<string, AgreementPart>();
+  const seen = new Set<string>();
   for (const p of parts) {
-    const cur = byId.get(p.doc.id);
-    if (!cur) {
-      byId.set(p.doc.id, { doc: p.doc, sigs: [...p.sigs], ...(p.seal ? { seal: p.seal } : {}) });
-      continue;
+    const key = partKey(p);
+    let cur = byKey.get(key);
+    if (!cur) byKey.set(key, (cur = { doc: p.doc, sigs: [] }));
+    for (const s of p.sigs) {
+      const same = `${key} ${JSON.stringify([s.key, s.svgSha256, s.svgPath, s.at, s.sig])}`;
+      if (seen.has(same)) continue;
+      seen.add(same);
+      cur.sigs.push(s);
     }
-    if (cur.doc.sha256 !== p.doc.sha256) continue;
-    for (const s of p.sigs) if (!cur.sigs.some((x) => x.key === s.key)) cur.sigs.push(s);
     if (p.seal && (!cur.seal || p.seal.at < cur.seal.at)) cur.seal = p.seal;
   }
-  return [...byId.values()];
+  return [...byKey.values()];
+};
+
+/**
+ * Check every signature, then keep the best verified one per party: one that covers the terms before an older one, then
+ * the earliest. The rest are dropped. `signed` covers the terms; `older` covers only the document.
+ */
+export const settleSigs = async (
+  p: AgreementPart,
+): Promise<{ part: AgreementPart; signed: string[]; older: string[] }> => {
+  const covers = await Promise.all(p.sigs.map((s) => verifySig(p.doc, s)));
+  const best = new Map<string, { s: AgreementSig; cover: SigCover }>();
+  p.sigs.forEach((s, i) => {
+    const cover = covers[i];
+    if (!cover) return;
+    const cur = best.get(s.key);
+    if (!cur || (cover === cur.cover ? s.at < cur.s.at : cover === 'terms')) best.set(s.key, { s, cover });
+  });
+  const kept = [...best.values()];
+  const keys = (c: SigCover) => kept.filter((x) => x.cover === c).map((x) => x.s.key);
+  return { part: { ...p, sigs: kept.map((x) => x.s) }, signed: keys('terms'), older: keys('document') };
 };
 
 /** Sign with the identity key (no server). `svgPath` is the card signature or one drawn now. */

@@ -129,6 +129,9 @@ export const statementProblems = (s: Omit<StatementBody, 'type' | 'v' | 'id' | '
   if (isInt(s.grossCents) && s.netCents !== s.grossCents - sum) out.push('Net must be gross minus deductions.');
   if (s.netCents <= 0) out.push('Net pay must be more than zero.');
   if (!(s.usdPerBsv > 0) || !isInt(s.netSats) || s.netSats <= 0) out.push('No BSV price yet. Try again in a moment.');
+  // The sats must be the net at the price given: the worker's wallet works out what it received from them.
+  else if (Math.abs(s.netSats - centsToSats(s.netCents, s.usdPerBsv)) > 1)
+    out.push('The BSV amount does not match net pay at the price given.');
   return out;
 };
 

@@ -7,7 +7,7 @@ import { isLive, updateMail } from '../bmail/store';
 import { quote, PENNY_POST_USD } from '../bmail/route';
 import { fetchPeerBPhone } from '../calls/bphone';
 import { usdToSats } from '../money/money';
-import { mergeParts, parsePart, verifySig, type AgreementPart } from './agreement';
+import { mergeParts, parsePart, partKey, settleSigs, type AgreementPart } from './agreement';
 import type { AgreementItem } from './folders';
 
 const f = (u: string, i?: RequestInit) => fetch(u, i);
@@ -91,8 +91,10 @@ export const useBureau = () => {
   const [archived, setArchivedIds] = useState<string[]>([]);
   useEffect(() => setArchivedIds(me ? readArchived(me) : []), [me]);
   const setArchived = useCallback(
-    (id: string, on: boolean) => {
-      const next = on ? [...new Set([...readArchived(me), id])] : readArchived(me).filter((x) => x !== id);
+    (part: AgreementPart, on: boolean) => {
+      const key = partKey(part);
+      const rest = readArchived(me).filter((x) => x !== key && (on || x !== part.doc.id));
+      const next = on ? [...rest, key] : rest;
       try {
         localStorage.setItem(archKey(me), JSON.stringify(next));
       } catch {
@@ -106,18 +108,19 @@ export const useBureau = () => {
   const [items, setItems] = useState<AgreementItem[]>([]);
   useEffect(() => {
     let live = true;
-    void Promise.all(
-      parts.map(async (part) => {
-        const ok = await Promise.all(part.sigs.map((s) => verifySig(part.doc, s)));
-        return { part, signed: part.sigs.filter((_, i) => ok[i]).map((s) => s.key), archived: false };
-      }),
-    ).then((list) => live && setItems(list));
+    void Promise.all(parts.map(async (part) => ({ ...(await settleSigs(part)), archived: false }))).then(
+      (list) => live && setItems(list),
+    );
     return () => {
       live = false;
     };
   }, [parts]);
   const withArchive = useMemo(
-    () => items.map((it) => ({ ...it, archived: archived.includes(it.part.doc.id) })),
+    () =>
+      items.map((it) => ({
+        ...it,
+        archived: archived.includes(partKey(it.part)) || archived.includes(it.part.doc.id),
+      })),
     [items, archived],
   );
 
@@ -174,7 +177,8 @@ export const useBureau = () => {
     for (const s of state.sent) {
       const p = parsePart(s.agreement);
       if (!p) continue;
-      paid[p.doc.id] = (paid[p.doc.id] ?? 0) + (s.sats || 0);
+      const key = partKey(p);
+      paid[key] = (paid[key] ?? 0) + (s.sats || 0);
       if (s.to !== me && s.toLabel && !/^0[23][0-9a-f]{8}$/i.test(s.toLabel)) names[s.to] = s.toLabel;
     }
     return { postagePaid: paid, labels: names };

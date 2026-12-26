@@ -1,6 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import type { WalletInterface } from '@bsv/sdk';
-import { ANNOUNCE_WALLET, REQUEST_WALLET, announceWallet, claimWindowCwi, type WalletAnnouncement } from './discovery';
+import {
+  ANNOUNCE_WALLET,
+  REQUEST_WALLET,
+  announceWallet,
+  claimWindowCwi,
+  cwiHolder,
+  type WalletAnnouncement,
+} from './discovery';
 
 const wallet = {} as WalletInterface;
 const info = {
@@ -35,5 +42,31 @@ describe('wallet discovery', () => {
     const taken: { CWI?: WalletInterface } = { CWI: other };
     expect(claimWindowCwi(wallet, taken)).toBe(false);
     expect(taken.CWI).toBe(other);
+  });
+
+  test('the shared page event is answered only when no other wallet is in the page', () => {
+    const other = {} as WalletInterface;
+    const alone: { CWI?: WalletInterface } = {};
+    const a = cwiHolder(wallet, alone);
+    a.assert();
+    expect(a.answersLegacy()).toBe(true);
+
+    // Another wallet that was here first: we take window.CWI, but the event is left to it.
+    const w: { CWI?: WalletInterface } = { CWI: other };
+    const b = cwiHolder(wallet, w);
+    b.assert();
+    expect(w.CWI).toBe(wallet);
+    expect(b.answersLegacy()).toBe(false);
+    // Switched off, it gets window.CWI back.
+    b.setTake(false);
+    expect(w.CWI).toBe(other);
+    expect(b.answersLegacy()).toBe(false);
+
+    // One that arrives after us, before and after we take window.CWI back.
+    alone.CWI = other;
+    expect(a.answersLegacy()).toBe(false);
+    a.assert();
+    expect(alone.CWI).toBe(wallet);
+    expect(a.answersLegacy()).toBe(false);
   });
 });

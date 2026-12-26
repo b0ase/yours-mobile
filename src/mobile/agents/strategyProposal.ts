@@ -58,6 +58,16 @@ const lastProposalAt = (id: string): number | null => {
   }
 };
 
+/** The account was removed from this device: its waiting proposal goes with it. */
+export const forgetProposals = (id: string) => {
+  store(id, null);
+  try {
+    localStorage.removeItem(LAST_AT(id));
+  } catch {
+    /* storage unavailable */
+  }
+};
+
 /**
  * A computer proposes a strategy. Stored for the owner; the active strategy is untouched. Returns false (and logs it,
  * one merged line for the account) when this account accepted a proposal, from any pairing, less than

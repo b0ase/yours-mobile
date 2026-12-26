@@ -266,6 +266,7 @@ import {
   needsConfirm,
   payForMessage,
   countSpendOnce,
+  reserveSpend,
   releasePayment,
   sameUnit,
   savePrefs,
@@ -827,6 +828,8 @@ const Conversation = ({
       if (!keepDraft) setDraft('');
       setReplyTo(null);
     }
+    // Counted now, in the same turn as send()'s check, so the next message sees it even while this one is on its way.
+    const release = pay && entryKey && !paidFor.current.has(localId) ? reserveSpend(entryKey, pay) : undefined;
     const go = async () => {
       let spend = paidFor.current.get(localId);
       if (!spend && pay && entryKey) {
@@ -836,8 +839,11 @@ const Conversation = ({
           text: body,
           charge: pay,
           issuerAddress,
+        }).catch((e: unknown) => {
+          release?.(); // nothing was signed
+          throw e;
         });
-        spend = { beef: p.beef, rule: pay.rule, txid: p.txid, charge: pay };
+        spend = { beef: p.beef, rule: pay.rule, txid: p.txid, charge: pay, counted: true, release };
         paidFor.current.set(localId, spend);
       }
       const saved = await client.send(room.ticker, body, spend && { beef: spend.beef, rule: spend.rule }, quoting);
@@ -868,6 +874,7 @@ const Conversation = ({
           // Refused before broadcast: nothing was spent. Release the signed tx; the next send re-signs.
           const signed = paidFor.current.get(localId);
           paidFor.current.delete(localId);
+          signed?.release?.();
           if (signed) void releasePayment(apiContext, signed.txid, e);
           setError(e.message);
           loadCharge();

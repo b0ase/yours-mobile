@@ -284,6 +284,22 @@ describe('accept = sign to pay (atomic)', () => {
     }
   });
 
+  test('a payment split into thousands of parts is refused before paying, even when each part checks out', async () => {
+    const t = await setup();
+    const part = {
+      script: brc29Script(t.s.offer.companyKey, 'p1', 's1'),
+      satoshis: 100_000,
+      derivationPrefix: 'p1',
+      derivationSuffix: 's1',
+    };
+    const destination = async (sats: number) => ({
+      outputs: Array.from({ length: sats / 100_000 }, () => part),
+      reference: 'r'.repeat(32),
+    });
+    await expect(acceptAndPay({ ...t.deps, destination }, t.input)).rejects.toThrow('too many parts');
+    expect(t.wallet.createAction).not.toHaveBeenCalled();
+  });
+
   test('no signature, no payment', async () => {
     const t = await setup({ sign: 'fail' });
     await expect(acceptAndPay(t.deps, t.input)).rejects.toThrow('user cancelled');

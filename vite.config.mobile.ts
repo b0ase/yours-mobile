@@ -99,7 +99,7 @@ const brand = () => sharedBrand(MOBILE_SWAPS);
 
 // All mobile builds: mount the mobile-only tab routes (/m/settings, /m/media,
 // /m/market) in upstream's router without editing App.tsx. Same must-match rule.
-const MOBILE_TEXT: Record<string, [string, string][]> = {
+export const MOBILE_TEXT: Record<string, [string, string][]> = {
   // "Forgot password? Restore with recovery phrase" under Unlock (src/mobile/forgot).
   'src/components/UnlockWallet.tsx': [
     [
