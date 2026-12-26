@@ -143,7 +143,7 @@ export function payoutProblem(b: Bounty, s: PayoutSpec, roomTokenId?: string | n
   const tokens = s.transfers.filter((t): t is Extract<Transfer, { type: 'bsv21' }> => t.type === 'bsv21');
   const raw = tokens.reduce((n, t) => n + BigInt(t.amountRaw), 0n);
   const promised = b.reward_token_raw && /^\d+$/.test(b.reward_token_raw) ? BigInt(b.reward_token_raw) : 0n;
-  if (sats > (b.reward_sats ?? 0) || raw > promised) return wrong('is more than the reward shown');
+  if (sats > (b.reward_sats ?? 0) || raw > promised) return wrong('is more than the amount shown');
   const id = (x: string) => x.toLowerCase().replace('.', '_');
   if (roomTokenId && tokens.some((t) => id(t.tokenId) !== id(roomTokenId))) return wrong("is not in this room's token");
   return null;

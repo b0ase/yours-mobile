@@ -127,7 +127,7 @@ describe('pay', () => {
     expect(payoutProblem(m, spec({ claimant: 'mallory' })!)).toMatch(/person shown/);
     expect(payoutProblem(m, spec({ bountyNo: 2 })!)).toMatch(/bounty and person/);
     const token = (amountRaw: string) => [{ type: 'bsv21', tokenId: TOKEN, amountRaw, address: '1A' }];
-    expect(payoutProblem(m, spec({}, token('1501'))!)).toMatch(/more than the reward/);
+    expect(payoutProblem(m, spec({}, token('1501'))!)).toMatch(/more than the amount/);
     expect(payoutProblem(m, spec({}, [...token('1500'), { type: 'bsv', sats: 1, address: '1A' }])!)).toMatch(
       /more than/,
     );
