@@ -4,21 +4,25 @@
  * the people it belongs to must be able to move it again.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { createContext, type OneSatContext } from '@1sat/actions';
-import { BSV21 } from '@1sat/templates';
+import { buyBsv21, createContext, sendBsv21, type OneSatContext } from '@1sat/actions';
+import { createAssetPermissionModules } from '@1sat/permission-module';
+import { BSV21, ORDLOCK_PREFIX, ORDLOCK_SUFFIX, OrdLockV2 } from '@1sat/templates';
 import { BSV21_BASKET } from '@1sat/types';
 import {
   Beef,
   BigNumber,
   ECDSA,
+  LockingScript,
   MerklePath,
   P2PKH,
   PrivateKey,
+  PublicKey,
   Spend,
   Transaction,
   Utils,
   type WalletInterface,
 } from '@bsv/sdk';
+import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import { storeWallet } from '../../testing/storeWallet';
 import { lockUp, partnerKey, proposeMove, signProposal } from '../placement/partnership/actions';
 import {
@@ -32,7 +36,9 @@ import {
   toChecksig,
 } from '../placement/partnership/partnerLock';
 import { resetKillSwitchCache } from '../config/killSwitch';
-import { decodeListing } from '../sell/sell';
+import { MODULE_FINISHES, purchaseContext } from '../market/walletOutpoint';
+import { checkedPurchaseContext } from '../p2p/checkedPurchase';
+import { buildListingScript, cancelKeyID, decodeListing, type ListingRecord } from '../sell/sell';
 import { cancelListing, createListing, createTranche } from '../sell/sellActions';
 import {
   addEscrowSignature,
@@ -41,6 +47,7 @@ import {
   proposalTx as escrowTx,
   sighash as escrowSighash,
 } from './tokenEscrow';
+import { deriveFeeAddress } from '../tokens/indexFund';
 import { fundEscrow } from './tokenEscrowApi';
 import { tokenRecipient, withExactOutputs } from './exactOutput';
 
@@ -57,16 +64,20 @@ afterEach(() => {
   resetKillSwitchCache();
 });
 
-/** A wallet holding 1,000 of the token and some money. */
-async function holder() {
+/** What the indexer asks per token output, at the token's own fee address. */
+const FEE = 1000;
+
+/** A wallet with some money, and 1,000 of the token unless it is a buyer's. `chain` holds what others have sent. */
+async function holder({ tokens = true, chain = [] as Transaction[] } = {}) {
   const w = await storeWallet();
   await w.fund(100_000);
-  await w.put(BSV21_BASKET, 1, (a) => BSV21.transfer(TOKEN, 1000n).lock(new P2PKH().lock(a)), {
-    tags: [`bsv21:${TOKEN}`, 'id:0011223344556677_0'],
-    ci: { id: TOKEN, amt: '1000', op: 'transfer' },
-  });
+  if (tokens)
+    await w.put(BSV21_BASKET, 1, (a) => BSV21.transfer(TOKEN, 1000n).lock(new P2PKH().lock(a)), {
+      tags: [`bsv21:${TOKEN}`, 'id:0011223344556677_0'],
+      ci: { id: TOKEN, amt: '1000', op: 'transfer' },
+    });
   const beefOf = async (txid: string) => {
-    const tx = w.sent.find((t) => t.id('hex') === txid);
+    const tx = [...w.sent, ...chain].find((t) => t.id('hex') === txid);
     if (!tx) throw new Error('unknown transaction');
     const mined = Transaction.fromBinary(tx.toBinary()); // mined since
     mined.merklePath = new MerklePath(900_000, [[{ offset: 0, hash: txid, txid: true }]]);
@@ -77,15 +88,60 @@ async function holder() {
   const services = {
     chaintracks: { currentHeight: async () => 971_005 },
     bsv21: {
-      getTokenDetails: async () => ({ token: { sym: 'TEST', dec: 0 }, status: { is_active: true } }),
+      getTokenDetails: async () => ({
+        token: { sym: 'TEST', dec: 0 },
+        status: { is_active: true, fee_address: deriveFeeAddress(TOKEN), fee_per_output: FEE },
+      }),
       getOutputStatus: async (_: string, ops: string[]) => ops.map((outpoint) => ({ outpoint, state: 'valid' })),
     },
     overlay: { submitBsv21: async () => ({}) },
     getBeefForTxid: beefOf,
   };
-  const ctx = createContext(w.wallet as unknown as WalletInterface, { chain: 'main', services } as never);
+  // As in the app: every call goes through the permissions manager and the library's asset modules, as the wallet itself.
+  const admin = 'wallet.test';
+  const gate = new WalletPermissionsManager(w.wallet, admin, {
+    permissionModules: createAssetPermissionModules({
+      wallet: w.wallet as never,
+      promptHandler: async () => false,
+      adminOriginator: admin,
+    }),
+  } as never);
+  const app = new Proxy(gate, {
+    get: (t, k) => {
+      const v = Reflect.get(t, k, t) as unknown;
+      return typeof v === 'function' ? (args: unknown) => (v as (...a: unknown[]) => unknown).call(t, args, admin) : v;
+    },
+  });
+  const ctx = createContext(app as unknown as WalletInterface, { chain: 'main', services } as never);
   return { ...w, ctx: ctx as OneSatContext };
 }
+/** The first OrdLock, which the library still cancels but no longer makes. */
+const firstOrdLock = (cancel: string, pay: string) => {
+  const payTo = new P2PKH().lock(pay).toBinary();
+  const parts = new LockingScript()
+    .writeBin(Utils.fromBase58Check(cancel).data as number[])
+    .writeBin(OrdLockV2.buildOutput(5000, payTo));
+  return LockingScript.fromBinary([...ORDLOCK_PREFIX, ...parts.toBinary(), ...ORDLOCK_SUFFIX]);
+};
+/** Runs the script interpreter over the input of `tx` that spends `vout` of `source`. */
+const spends = (tx: Transaction, source: Transaction, vout: number): boolean => {
+  const i = tx.inputs.findIndex((x) => x.sourceTXID === source.id('hex') && x.sourceOutputIndex === vout);
+  if (i < 0) return false;
+  const out = source.outputs[vout];
+  return new Spend({
+    sourceTXID: source.id('hex'),
+    sourceOutputIndex: vout,
+    sourceSatoshis: out.satoshis!,
+    lockingScript: out.lockingScript,
+    transactionVersion: tx.version,
+    otherInputs: tx.inputs.filter((_, k) => k !== i),
+    outputs: tx.outputs,
+    inputIndex: i,
+    unlockingScript: tx.inputs[i].unlockingScript!,
+    inputSequence: tx.inputs[i].sequence ?? 0xffffffff,
+    lockTime: tx.lockTime,
+  }).validate();
+};
 const moved = (w: { sent: Transaction[] }) => w.sent.length;
 
 describe('partnership shares', () => {
@@ -174,30 +230,15 @@ describe('Sell listings', () => {
 
   test('a listing goes out as one the Market reads, and the seller can take it back', async () => {
     const w = await holder();
-    const rec = await createListing(w.ctx, { ...one, amount: 100n, maxOverlayFee: 0 });
+    const rec = await createListing(w.ctx, { ...one, amount: 100n, maxOverlayFee: 2 * FEE, sellerNote: true });
     const tx = w.sent.at(-1)!;
     const out = tx.outputs[Number(rec.outpoint.split('.')[1])];
     expect(decodeListing(out.lockingScript)).toMatchObject({ tokenId: TOKEN, amount: 100n, priceSats: 5000, v2: true });
     expect(out.lockingScript.toHex().split(ENVELOPE)).toHaveLength(2); // one token wrapper
-    const txid = await cancelListing(w.ctx, rec, 0);
+    const txid = await cancelListing(w.ctx, rec, FEE);
     const cancel = w.sent.find((t) => t.id('hex') === txid)!;
-    const i = cancel.inputs.findIndex((x) => x.sourceTXID === tx.id('hex') && x.sourceOutputIndex === 0);
-    expect(i).toBe(0);
-    expect(
-      new Spend({
-        sourceTXID: tx.id('hex'),
-        sourceOutputIndex: 0,
-        sourceSatoshis: 1,
-        lockingScript: out.lockingScript,
-        transactionVersion: cancel.version,
-        otherInputs: cancel.inputs.filter((_, k) => k !== i),
-        outputs: cancel.outputs,
-        inputIndex: i,
-        unlockingScript: cancel.inputs[i].unlockingScript!,
-        inputSequence: cancel.inputs[i].sequence ?? 0xffffffff,
-        lockTime: cancel.lockTime,
-      }).validate(),
-    ).toBe(true);
+    expect(spends(cancel, tx, 0)).toBe(true);
+    expect(BSV21.decode(cancel.outputs[0].lockingScript)?.getAmount()).toBe(100n);
   });
 
   test('listings in a batch are each exactly one listing', async () => {
@@ -209,6 +250,81 @@ describe('Sell listings', () => {
       const hex = tx.outputs[Number(o.split('_')[1])].lockingScript.toHex();
       expect(hex.split(ENVELOPE)).toHaveLength(2);
       expect(decodeListing(tx.outputs[Number(o.split('_')[1])].lockingScript)?.amount).toBe(10n);
+    }
+  });
+
+  /** Buys `outpoint` as the Market does. */
+  const buy = async (b: Awaited<ReturnType<typeof holder>>, outpoint: string, amount: bigint) => {
+    const checked = await checkedPurchaseContext(b.ctx, { tokenId: TOKEN, outpoint, amount, priceSats: 5000 });
+    const r = await buyBsv21.execute(purchaseContext(checked, outpoint), {
+      tokenId: TOKEN,
+      outpoint,
+      amount: amount.toString(),
+      ...MODULE_FINISHES,
+    });
+    expect(r.error).toBeUndefined();
+    return b.sent.find((t) => t.id('hex') === r.txid)!;
+  };
+
+  test('someone else can buy a listing: the seller is paid its price, and the buyer can send the tokens on', async () => {
+    const w = await holder();
+    const rec = await createListing(w.ctx, { ...one, amount: 100n, maxOverlayFee: 3 * FEE, lots: 2 });
+    const listed = w.sent.at(-1)!;
+    const b = await holder({ tokens: false, chain: w.sent });
+    const vout = Number(rec.outpoint.split('.')[1]);
+    const tx = await buy(b, rec.outpoint, 100n);
+    expect(spends(tx, listed, vout)).toBe(true);
+    const pay = OrdLockV2.payoutOutput(listed.outputs[vout].lockingScript);
+    const paid = tx.outputs.filter((o) => o.lockingScript.toHex() === pay.lockingScript.toHex());
+    expect(paid.map((o) => o.satoshis)).toEqual([5000]);
+    const got = tx.outputs.findIndex((o) => BSV21.decode(o.lockingScript)?.getAmount() === 100n);
+    const to = PrivateKey.fromRandom().toAddress();
+    const sent = await sendBsv21.execute(b.ctx, {
+      tokenId: TOKEN,
+      recipients: [{ amount: '40', destination: { address: to } }],
+    });
+    expect(sent.error).toBeUndefined();
+    const on = b.sent.find((t) => t.id('hex') === sent.txid)!;
+    expect(spends(on, tx, got)).toBe(true);
+    expect(on.outputs.slice(0, 2).map((o) => BSV21.decode(o.lockingScript)?.getAmount())).toEqual([40n, 60n]);
+  });
+
+  test('a listing made by an older version (two wrappers, or the first OrdLock) can still be bought and taken back', async () => {
+    for (const make of [
+      (cancel: string, pay: string) => buildListingScript(TOKEN, 100n, cancel, pay, 5000), // wrapped again by the send
+      firstOrdLock,
+    ]) {
+      const w = await holder();
+      const keyID = cancelKeyID(TOKEN);
+      const { publicKey } = await w.wallet.getPublicKey({
+        protocolID: [0, 'onesat'],
+        keyID,
+        counterparty: 'self',
+        forSelf: true,
+      });
+      const old = make(PublicKey.fromString(publicKey).toAddress(), PrivateKey.fromRandom().toAddress());
+      const r = await sendBsv21.execute(w.ctx, {
+        tokenId: TOKEN,
+        recipients: [{ amount: '100', destination: { lockingScript: old.toHex() } }],
+      });
+      const listed = w.sent.find((t) => t.id('hex') === r.txid)!;
+      const rec = {
+        outpoint: `${r.txid}.0`,
+        tokenId: TOKEN,
+        symbol: 'TEST',
+        dec: 0,
+        amount: '100',
+        priceSats: 5000,
+        keyID,
+      };
+      // Only an OrdLock v2 listing is bought in the app; the first kind is refused before anything is signed.
+      const b = await holder({ tokens: false, chain: w.sent });
+      if (decodeListing(listed.outputs[0].lockingScript)?.v2)
+        expect(spends(await buy(b, rec.outpoint, 100n), listed, 0)).toBe(true);
+      const txid = await cancelListing(w.ctx, { ...rec, createdAt: 0 } as ListingRecord, FEE);
+      const cancel = w.sent.find((t) => t.id('hex') === txid)!;
+      expect(spends(cancel, listed, 0)).toBe(true);
+      expect(BSV21.decode(cancel.outputs[0].lockingScript)?.getAmount()).toBe(100n);
     }
   });
 });
