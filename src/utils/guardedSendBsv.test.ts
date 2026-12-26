@@ -44,6 +44,23 @@ describe('checkPaymentOutputs', () => {
   });
 });
 
+describe('number, size and fee of what a host returns', () => {
+  const req = (satoshis: number) => [{ paymail: PAYMAIL, satoshis }];
+  test('a payment split into a few parts passes; thousands of parts do not', () => {
+    expect(checkPaymentOutputs(req(10_000), Array(10).fill(pm(1000)))).toBeNull();
+    expect(checkPaymentOutputs(req(100_000), Array(100).fill(pm(1000)))).toBeNull();
+    expect(checkPaymentOutputs(req(20_000), Array(20_000).fill(pm(1)))).toContain('too many parts');
+  });
+  test('a very long script is refused', () => {
+    expect(checkPaymentOutputs(req(20_000), [pm(20_000, '51'.repeat(1_000_000))])).toContain('too large');
+  });
+  test('our own payments to many people are not limited by it', () => {
+    const many = Array.from({ length: 500 }, () => ({ address: '125GFsvYsDtyzGkExfsX8DoHuXu2UsMUEZ', satoshis: 10 }));
+    const outs = many.map(() => ({ satoshis: 10, lockingScript: scriptA, outputDescription: 'Payment of 10 sats' }));
+    expect(checkPaymentOutputs(many, outs)).toBeNull();
+  });
+});
+
 describe('sendBsv to a paymail host', () => {
   const realFetch = globalThis.fetch;
   afterEach(() => {
@@ -83,6 +100,29 @@ describe('sendBsv to a paymail host', () => {
     expect(calls).toHaveLength(0);
     expect(res.txid).toBeUndefined();
     expect(String(res.error)).toContain('Payment refused');
+  });
+
+  test('host splitting the approved amount into thousands of parts, or one huge script: refused before signing', async () => {
+    for (const outputs of [
+      Array.from({ length: 20_000 }, () => ({ script: scriptA, satoshis: 1 })),
+      [{ script: '51'.repeat(1_000_000), satoshis: 20_000 }],
+    ]) {
+      const { calls, ctx } = setup(outputs);
+      const res = await sendBsv.execute(ctx, { requests: [{ paymail: PAYMAIL, satoshis: 20_000 }] });
+      expect(calls).toHaveLength(0);
+      expect(String(res.error)).toMatch(/^Payment refused: [\s\S]*Nothing was sent\.$/);
+    }
+  });
+
+  test('host splitting it into three parts is paid as before', async () => {
+    const { calls, ctx } = setup([
+      { script: scriptA, satoshis: 400 },
+      { script: scriptB, satoshis: 400 },
+      { script: scriptA, satoshis: 200 },
+    ]);
+    const res = await sendBsv.execute(ctx, { requests: [{ paymail: PAYMAIL, satoshis: 1000 }] });
+    expect(res.error).toBeUndefined();
+    expect((calls[0] as { outputs: unknown[] }).outputs).toHaveLength(3);
   });
 
   test('host returning the approved amount: createAction gets exactly that', async () => {
