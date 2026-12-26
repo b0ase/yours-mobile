@@ -23,6 +23,7 @@ import { COLLECTIBLES_READ_LABEL } from '../../services/collectiblesRead';
 import { COLLECTIBLE_PROOF_LABEL } from '../../services/collectibleProofAction';
 import { BPulse } from '../../components/BPulse';
 import { disclosureText } from '../../services/keyLinkage';
+import { applyStoppedSites, siteSubsLine } from '../pots/stopSiteSubs';
 
 const CARD = '#17191E';
 const LINE = '#2b2f36';
@@ -87,7 +88,8 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
 
   const revoke = async (r: ConnectionRow) => {
     if (!r.originator) return;
-    if (!window.confirm(`Revoke everything ${r.host} may do? It will have to ask again next time.`)) return;
+    const subs = siteSubsLine(r.originator);
+    if (!window.confirm(`Revoke everything ${r.host} may do? It will have to ask again next time.${subs}`)) return;
     // Revoking bVoucherX forgets the Vouchers card's choice and cached list first: local, and kept even if the revoke
     // below fails part-way.
     if (isBvoucherx(r.host)) forgetAllVouchers();
@@ -97,6 +99,7 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
       success: false,
       error: String(e),
     }));
+    await applyStoppedSites(chrome.storage.local).catch(() => undefined); // now, not at the next payment run
     if (!res.success) setError(res.error || 'Could not revoke');
     else {
       forgetSiteConnected(r.host);

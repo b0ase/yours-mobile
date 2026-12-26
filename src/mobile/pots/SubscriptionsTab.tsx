@@ -3,6 +3,7 @@ import { useBsvUsd } from '../money/money';
 import { getPot, listPots, listSubs, monthlyUsd, onPotsChange } from './pots';
 import { SubscriptionCard } from './SubscriptionCard';
 import { subsForTab } from './subsList';
+import { applyStoppedSites } from './stopSiteSubs';
 
 const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
@@ -42,6 +43,8 @@ const SubscriptionsTab = () => {
   const rate = useBsvUsd();
   const [, tick] = useState(0);
   useEffect(() => onPotsChange(() => tick((n) => n + 1)), []);
+  // A site blocked on its own sheet: its subscriptions show as cancelled here straight away.
+  useEffect(() => void applyStoppedSites(chrome.storage.local).catch(() => undefined), []);
   const subs = subsForTab(listSubs());
   const pots = listPots();
   const live = subs.filter((s) => s.status === 'active' || s.status === 'lowFunds');

@@ -4,6 +4,8 @@ import type { ChromeStorageService } from '../../services/ChromeStorage.service'
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
 import { isLowFunds, listPots, listSubs, potCovers, potCoversPnee, type Subscription } from './pots';
 import { payDue } from './payDue';
+import { applyStoppedSites } from './stopSiteSubs';
+import { siteKey } from '../../services/siteBlockGate';
 import {
   broadcastPnee,
   broadcastRaw,
@@ -43,9 +45,24 @@ const confirmCatchUp = async (s: Subscription, missed: number) => {
  */
 export const engineResolve = (p: Subscription['payee']) => resolvePayee(p);
 
+/** A site the user revoked or blocked since the last run: its subscriptions end first. False: couldn't check. */
+const stopSubsOfStoppedSites = async (): Promise<boolean> => {
+  try {
+    for (const s of await applyStoppedSites(chrome.storage.local))
+      void notifyPot(
+        'Subscription stopped',
+        `You removed or blocked ${siteKey(s.payee.origin ?? '')}, so its subscription was cancelled.`,
+      );
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const tick = async () => {
   const e = env;
-  if (!e || !listSubs().some((s) => s.status === 'active' || s.status === 'lowFunds')) return;
+  if (!e || !(await stopSubsOfStoppedSites())) return; // unreadable: nothing is paid this time
+  if (!listSubs().some((s) => s.status === 'active' || s.status === 'lowFunds')) return;
   const bsvUsd = await fetchExchangeRate('main').catch(() => cachedExchangeRate());
   await payDue({
     bsvUsd,
