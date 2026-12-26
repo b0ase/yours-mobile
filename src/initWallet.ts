@@ -94,6 +94,7 @@ import { guardReservedLabels, revokeReservedLabelGrants } from './services/reser
 import { guardSpendRecipients } from './services/spendRecipients';
 import { guardLabelsOnSpend } from './services/labelsOnSpend';
 import { chromeConsentStore, guardSiteTokens } from './services/siteTokens';
+import { guardCertificateListing } from './services/certificateListing';
 import { guardReservedProtocols, revokeReservedProtocolGrants } from './services/reservedProtocols';
 import { guardSharedKeySigning, revokeSharedKeyGrantsOnce } from './services/sharedKeySigning';
 import { recordDisclosure, updateConnectionLog } from './mobile/wallet/connectionLog';
@@ -1512,6 +1513,9 @@ export const initWallet = async (
     ),
     { adminOriginator: ADMIN_ORIGINATOR },
   );
+
+  // A site's certificate list never carries what opens the fields (services/certificateListing.ts).
+  guardCertificateListing(sitePermissions, { adminOriginator: ADMIN_ORIGINATOR });
 
   // 5. Wrap with permissions manager for external app access control.
   // Grants persist in IndexedDB (off-chain) via LocalWalletPermissionsManager.

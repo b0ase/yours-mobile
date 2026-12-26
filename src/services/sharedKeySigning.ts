@@ -42,6 +42,7 @@
  * Pure apart from the manager it wraps, so it can be unit tested with the real LocalWalletPermissionsManager.
  */
 import { PublicKey } from '@bsv/sdk';
+import { opensOwnCertificateField } from './certificateListing';
 import { isOneUseAnswer } from './oneShotGrant';
 import {
   CERTIFICATE_CALL_INVALID,
@@ -244,6 +245,8 @@ export const isLevel0KeyUse = (args: unknown): boolean => {
  */
 export const isOneUseKeyUse = (method: 'decrypt' | 'verifyHmac', args: unknown): boolean => {
   if (isLevel0KeyUse(args)) return true;
+  // A field of the person's own certificate (certificateListing.ts): one yes never opens the rest.
+  if (method === 'decrypt' && opensOwnCertificateField(args)) return true;
   if (!args || typeof args !== 'object') return false;
   const p = asProtocol((args as SignArgs).protocolID);
   if (!p || p[0] !== 1 || p[1].trim().toLowerCase().startsWith('p ')) return false;
@@ -404,7 +407,7 @@ export function guardSharedKeySigning<T extends object>(
         counterparty:
           protocolID[0] === 1
             ? ''
-            : protocolID[0] === 0
+            : protocolID[0] === 0 || method === 'decrypt'
               ? String(canonicalCounterparty(method, a.counterparty) ?? 'self')
               : 'anyone',
         usageType,
