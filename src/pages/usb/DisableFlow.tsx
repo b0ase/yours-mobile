@@ -3,7 +3,8 @@ import { AnimatePresence } from 'framer-motion';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { derivePasswordKey } from '../../services/passKey';
 import { clearHandles, deleteStickFile, getHandle, listPresentSticks } from '../../services/UsbKey.service';
-import { wipeUsbBackup } from '../../services/usbBackup';
+import { backupLeft, backupLeftText, wipeUsbBackup, type WipeResult } from '../../services/usbBackup';
+import { combinePassKey } from '../../utils/usbCrypto';
 import type { UsbSecurity } from '../../services/types/chromeStorage.types';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
 import { Stepper } from './UsbLayout';
@@ -19,6 +20,7 @@ export const DisableFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
   const [identity, setIdentity] = useState<Identified | null>(null);
   const [erase, setErase] = useState(false);
   const [wipedCount, setWipedCount] = useState(0);
+  const [leftCount, setLeftCount] = useState(0);
 
   const confirmPassword = async (password: string): Promise<string | null> => {
     if (!identity) return 'Missing USB key material';
@@ -31,6 +33,8 @@ export const DisableFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
     // Which keys can be reached now, before the handles go: their backup
     // folders are erased below. Keys not inserted keep theirs.
     const { present } = await listPresentSticks(usbSecurity);
+    // The key the backups were made under, which shows a backup is this wallet's own.
+    const passKey = await combinePassKey(passwordKey, identity.master);
     let res: RekeyResponse | undefined;
     try {
       res = await sendMessageAsync<RekeyResponse>({
@@ -43,19 +47,18 @@ export const DisableFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
       res = { success: false, error: e instanceof Error ? e.message : String(e) };
     }
     if (!res?.success) return res?.error ?? 'Could not turn off the USB security key';
-    let wiped = 0;
+    const results: WipeResult[] = [];
+    const wipe = async (handle: FileSystemDirectoryHandle, stickId: string) =>
+      void results.push(await wipeUsbBackup(handle, { salt, usb: usbSecurity, stickId, passKey }));
     for (const stickId of present) {
       const handle = await getHandle(stickId);
-      if (handle && (await wipeUsbBackup(handle, { salt, usb: usbSecurity, stickId })) === 'removed') wiped++;
+      if (handle) await wipe(handle, stickId);
     }
-    if (
-      identity.handle &&
-      !present.includes(identity.stickId ?? '') &&
-      (await wipeUsbBackup(identity.handle, { salt, usb: usbSecurity, stickId: identity.stickId ?? '' })) === 'removed'
-    ) {
-      wiped++;
+    if (identity.handle && !present.includes(identity.stickId ?? '')) {
+      await wipe(identity.handle, identity.stickId ?? '');
     }
-    setWipedCount(wiped);
+    setWipedCount(results.filter((r) => r === 'removed').length);
+    setLeftCount(results.filter(backupLeft).length);
     if (erase && identity.handle) await deleteStickFile(identity.handle);
     await clearHandles();
     await chromeStorageService.getAndSetStorage();
@@ -102,11 +105,14 @@ export const DisableFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
           <DoneStep
             key="s2"
             title="USB security key is off"
-            message={
+            message={[
               wipedCount > 0
                 ? `Your password alone unlocks the wallet. Backup erased from ${wipedCount} inserted key(s); any other key keeps its copy until you delete its .yours folder.`
-                : 'Your password alone unlocks the wallet. Keys that were not inserted keep their backup copy until you delete their .yours folder.'
-            }
+                : 'Your password alone unlocks the wallet. Keys that were not inserted keep their backup copy until you delete their .yours folder.',
+              backupLeftText(leftCount),
+            ]
+              .filter(Boolean)
+              .join(' ')}
           />
         )}
       </AnimatePresence>

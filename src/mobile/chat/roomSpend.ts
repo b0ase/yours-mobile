@@ -33,6 +33,7 @@ import {
   refusedBeforeBroadcast,
   releaseAfterHandoff,
   type ReleaseOpts,
+  type ReleaseOutcome,
   type UnsentWallet,
 } from '../../services/unsentGuard';
 import { assertNotPaused } from '../config/killSwitch';
@@ -261,6 +262,8 @@ export type MessageSpend = {
   charge: SpendCharge;
   counted?: boolean;
   release?: () => void;
+  /** A send failed without a clear answer: this payment may be on the network, so its amount stays counted for good. */
+  mayBeOut?: true;
 };
 
 /**
@@ -329,11 +332,32 @@ export async function releasePayment(
   txid: string,
   cause: unknown,
   opts: Omit<ReleaseOpts, 'notBroadcast'> = {},
-): Promise<void> {
-  await releaseAfterHandoff(ctx.wallet as unknown as UnsentWallet, txid, {
+): Promise<ReleaseOutcome> {
+  return releaseAfterHandoff(ctx.wallet as unknown as UnsentWallet, txid, {
     ...opts,
     notBroadcast: refusedBeforeBroadcast(cause),
   });
+}
+
+/** A send failed and nobody can say whether the payment went out: counted, once, and never given back. */
+export function sendUnclear(roomKey: string, spend: MessageSpend): void {
+  spend.mayBeOut = true;
+  countSpendOnce(roomKey, spend);
+}
+
+/**
+ * The room refused the message. Its payment is dropped (releasePayment), and only when that proves nothing went out is
+ * its amount taken off the session total: the network has no copy, the wallet dropped it, and no earlier send of the
+ * same payment ended without an answer. Until then, and otherwise, it stays counted.
+ */
+export async function sendRefused(
+  ctx: OneSatContext,
+  spend: MessageSpend,
+  cause: unknown,
+  opts: Omit<ReleaseOpts, 'notBroadcast'> = {},
+): Promise<void> {
+  const r = await releasePayment(ctx, spend.txid, cause, opts);
+  if (r.kind === 'aborted' && !r.walletRefused && !spend.mayBeOut) spend.release?.();
 }
 
 /** Minimum charges (owner, 8 Oct 2026). Token rules: at least 1 raw unit. */

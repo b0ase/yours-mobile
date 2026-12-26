@@ -1,10 +1,19 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** One USB key used by two wallets: the second never writes over or erases the first one's backup. */
 import { beforeEach, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { keepGlobals } from '../testing/stubGlobals';
 import type { UsbSecurity } from './types/chromeStorage.types';
 import { makeStickFile, writeStickFile } from './UsbKey.service';
-import { isOtherWalletsBackup, OTHER_WALLET_BACKUP, syncStick, wipeUsbBackup } from './usbBackup';
+import {
+  backupLeft,
+  backupLeftText,
+  isOtherWalletsBackup,
+  OTHER_WALLET_BACKUP,
+  syncStick,
+  wipePendingUsbBackups,
+  wipeUsbBackup,
+} from './usbBackup';
 import {
   combinePassKey,
   computeMasterCheck,
@@ -64,7 +73,7 @@ const secret = newStickSecret();
 let drive: Dir;
 const handle = () => drive as unknown as FileSystemDirectoryHandle;
 
-type W = { salt: string; usb: UsbSecurity; key: CryptoKey; cs: any; name: string };
+type W = { salt: string; usb: UsbSecurity; key: CryptoKey; passKey: string; cs: any; name: string };
 const wallet = async (name: string, salt: string, master = newMaster(), password = 'aa'.repeat(32)): Promise<W> => {
   const usb = {
     enabled: true,
@@ -74,13 +83,22 @@ const wallet = async (name: string, salt: string, master = newMaster(), password
     sticks: [{ id: stickId, label: name, wrappedMaster: await wrapMaster(master, secret, stickId), addedAt: '' }],
   } as UsbSecurity;
   const accounts = { [name]: { name, pubKeys: { identityPubKey: `key-${name}` } } };
+  const passKey = await combinePassKey(password, master);
   const storage = { salt, storageIdentityKey: `store-${name}`, accounts, usbBackupStatus: {} };
   return {
     name,
     salt,
     usb,
-    key: await deriveBackupKey(await combinePassKey(password, master), stickId),
-    cs: { storage, getAndSetStorage: async () => storage, update: async () => undefined },
+    passKey,
+    key: await deriveBackupKey(passKey, stickId),
+    cs: {
+      storage,
+      getAndSetStorage: async () => storage,
+      update: async () => undefined,
+      getPassKey: async () => passKey,
+      getUsbSecurity: () => usb,
+      updateUsbSecurity: async (f: (u: UsbSecurity) => UsbSecurity) => void Object.assign(usb, f(usb)),
+    },
   };
 };
 const sync = (w: W) => syncStick(w.cs, w.usb, w.key, stickId, handle());
@@ -112,7 +130,7 @@ test("a second wallet's sync stops before it writes, and turning its backup off 
   expect(Object.keys(before).some((f) => f.includes('chunk-'))).toBe(true);
   await expect(sync(b)).rejects.toThrow(OTHER_WALLET_BACKUP);
   expect(drive.dump()).toEqual(before);
-  expect(await wipeUsbBackup(handle(), { ...b, stickId })).toBe('absent');
+  expect(await wipeUsbBackup(handle(), { ...b, stickId })).toBe('not-ours');
   expect(drive.dump()).toEqual(before);
   // The first wallet carries on, and can erase its own.
   expect((await sync(a)).errors).toEqual([]);
@@ -138,4 +156,61 @@ test('an empty drive, or a first backup that stopped before any keys were writte
   expect(await isOtherWalletsBackup(handle(), { ...b, stickId })).toBe(false);
   dir.files.set('keys.enc', new Uint8Array([1]));
   expect(await isOtherWalletsBackup(handle(), { ...b, stickId })).toBe(true);
+});
+
+const wipeAt = '2026-12-26T10:00:00.000Z';
+const wipePending = (w: W) => {
+  w.usb.backup = { enabled: false, wipeAt };
+  return wipePendingUsbBackups(w.cs, {
+    listPresentSticks: async () => ({ present: [stickId], needPermission: [] }),
+    getHandle: async () => handle(),
+  });
+};
+
+test("a backup that isn't this wallet's is never recorded as erased, and the user is told", async () => {
+  await sync(await wallet('A', 'salt-a'));
+  const before = drive.dump();
+  const b = await wallet('B', 'salt-b');
+  expect(await wipePending(b)).toBe(1);
+  expect(drive.dump()).toEqual(before);
+  expect(b.usb.sticks[0].backupWipedAt).toBeUndefined();
+  expect(backupLeftText(1)).toContain('was not erased');
+  expect(backupLeftText(0)).toBe('');
+  expect((['removed', 'absent', 'not-ours', 'failed'] as const).filter(backupLeft)).toEqual(['not-ours', 'failed']);
+});
+
+test("this wallet's own backup is erased and recorded, even when its plain file is damaged or doesn't match", async () => {
+  for (const restore of [null, 'not json', '{"salt":"other","sticks":[]}']) {
+    drive.dirs.get('.yours')!.dirs.clear();
+    const a = await wallet('A', 'salt-a');
+    await sync({ ...a, name: 'A' });
+    const files = drive.dirs.get('.yours')!.dirs.get('backup')!.files;
+    if (restore !== null) files.set('restore.json', new TextEncoder().encode(restore));
+    // Without the wallet's key there is nothing left to show it by.
+    if (restore !== null) expect(await wipeUsbBackup(handle(), { salt: a.salt, usb: a.usb, stickId })).toBe('not-ours');
+    expect(await wipePending(a)).toBe(0);
+    expect(drive.dirs.get('.yours')!.dirs.has('backup')).toBe(false);
+    expect(a.usb.sticks[0].backupWipedAt).toBeString();
+  }
+});
+
+test('a drive that can not be read is not taken for an empty one', async () => {
+  const a = await wallet('A', 'salt-a');
+  await sync(a);
+  const dir = drive.dirs.get('.yours')!.dirs.get('backup')!;
+  dir.getFileHandle = async () => {
+    throw Object.assign(new Error('io'), { name: 'NotReadableError' });
+  };
+  const b = await wallet('B', 'salt-b');
+  expect(await isOtherWalletsBackup(handle(), { ...b, stickId })).toBe(true);
+});
+
+test('turning the key off, rotating it and removing one all prove ownership with the key and report what is left', () => {
+  const src = (f: string) => readFileSync(new URL(`../pages/${f}`, import.meta.url), 'utf8');
+  for (const f of ['usb/DisableFlow.tsx', 'usb/RotateFlow.tsx', 'Settings.tsx']) {
+    const calls = src(f).match(/wipeUsbBackup\([^)]*\)/g) ?? [];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) expect(c).toContain('passKey');
+    expect(src(f)).toContain('backupLeftText(');
+  }
 });

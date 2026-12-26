@@ -239,7 +239,8 @@ export type ReleaseOpts = {
 };
 
 export type ReleaseOutcome =
-  | { kind: 'aborted' }
+  /** `walletRefused`: the wallet would not drop it, so it may still be sent. */
+  | { kind: 'aborted'; walletRefused?: true }
   | { kind: 'kept'; reason: 'server-may-have-broadcast' | 'chain-has-it-or-unclear' | 'not-a-txid' };
 
 /**
@@ -269,6 +270,7 @@ export async function releaseAfterHandoff(
     log(`[bwx-unsent] ${txid}: server refused before broadcast and the chain has no copy after retries; aborted`);
   } catch (e) {
     log(`[bwx-unsent] ${txid}: abort refused by the wallet (${e instanceof Error ? e.message : String(e)})`);
+    return { kind: 'aborted', walletRefused: true };
   }
   return { kind: 'aborted' };
 }

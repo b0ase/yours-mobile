@@ -2,12 +2,18 @@ import { useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { derivePasswordKey } from '../../services/passKey';
-import { deleteHandle, getHandle, listPresentSticks, saveHandle } from '../../services/UsbKey.service';
-import { isOtherWalletsBackup, wipeUsbBackup } from '../../services/usbBackup';
+import { deleteHandle, getHandle, listPresentSticks, readStickFile, saveHandle } from '../../services/UsbKey.service';
+import {
+  backupLeft,
+  backupLeftText,
+  isOtherWalletsBackup,
+  wipeUsbBackup,
+  type WipeResult,
+} from '../../services/usbBackup';
 import { endUsbRecoverySession } from '../../services/usbPresence';
 import type { UsbSecurity } from '../../services/types/chromeStorage.types';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
-import { computeMasterCheck, newMaster, wrapMaster } from '../../utils/usbCrypto';
+import { combinePassKey, computeMasterCheck, newMaster, wrapMaster } from '../../utils/usbCrypto';
 import { Note, Stepper } from './UsbLayout';
 import { IdentityStep } from './presence';
 import { ChooseDriveStep, DoneStep, LabelStep, PasswordStep, RecoveryCodeStep } from './steps';
@@ -31,12 +37,14 @@ export const RotateFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
   const [drive, setDrive] = useState<PreparedDrive | null>(null);
   const [label, setLabel] = useState('USB key 1');
   const [master] = useState(() => newMaster());
+  const [leftCount, setLeftCount] = useState(0);
 
   const onPicked = async (handle: FileSystemDirectoryHandle) => {
     // A backup only opens with the secret on its drive, so a new one would lock another wallet out of its own backup.
     const { salt } = chromeStorageService.getCurrentAccountObject();
-    if (await isOtherWalletsBackup(handle, { salt, usb: usbSecurity, stickId: '' }))
-      throw new Error("This drive holds another wallet's backup. Choose a different drive.");
+    const [file, passKey] = [await readStickFile(handle), await chromeStorageService.getPassKey()];
+    if (await isOtherWalletsBackup(handle, { salt, usb: usbSecurity, stickId: file?.id ?? '', passKey }))
+      throw new Error("This drive holds a backup that isn't this wallet's. Choose a different drive.");
     // A new secret on the drive, always: reusing the old one would leave any
     // copy of the old key file able to open the rotated wallet.
     const prepared = await prepareDrive(handle, usbSecurity, { fresh: true });
@@ -67,6 +75,8 @@ export const RotateFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
     await saveHandle(drive.id, drive.handle);
     // The drive's new secret goes on only now that the password is confirmed.
     if (drive.pendingWrite) await commitFreshFile(drive);
+    // The key the backups were made under, which shows a backup is this wallet's own.
+    const passKey = await combinePassKey(passwordKey, oldMaster);
     let res: RekeyResponse | undefined;
     try {
       res = await sendMessageAsync<RekeyResponse>({
@@ -87,11 +97,15 @@ export const RotateFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
     }
     // Old backups are under the old master: erase what can be reached. The
     // kept drive gets a fresh one on the next sync.
+    const results = new Map<string, WipeResult>();
     for (const stickId of present) {
       const handle = await getHandle(stickId);
-      if (handle) await wipeUsbBackup(handle, { salt, usb: usbSecurity, stickId });
+      if (handle) results.set(stickId, await wipeUsbBackup(handle, { salt, usb: usbSecurity, stickId, passKey }));
     }
-    await wipeUsbBackup(drive.handle, { salt, usb: usbSecurity, stickId: drive.id });
+    // The kept drive's backup was made under the id it had before.
+    const keptId = drive.previous?.id ?? drive.id;
+    results.set(keptId, await wipeUsbBackup(drive.handle, { salt, usb: usbSecurity, stickId: keptId, passKey }));
+    setLeftCount([...results.values()].filter(backupLeft).length);
     for (const s of usbSecurity.sticks) {
       if (s.id !== drive.id) await deleteHandle(s.id);
     }
@@ -163,7 +177,11 @@ export const RotateFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
           />
         )}
         {step === 5 && (
-          <DoneStep key="s5" title="Rotation complete" message="Add your other USB keys again from Settings." />
+          <DoneStep
+            key="s5"
+            title="Rotation complete"
+            message={`Add your other USB keys again from Settings. ${backupLeftText(leftCount)}`.trim()}
+          />
         )}
       </AnimatePresence>
     </>

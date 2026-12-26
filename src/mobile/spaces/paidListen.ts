@@ -230,7 +230,7 @@ export async function payPlan(
         approvedPayees: readonly string[];
       },
     ) => Promise<{ beef: string; txid: string }>;
-    releasePayment: (ctx: OneSatContext, txid: string, cause: unknown) => Promise<void>;
+    releasePayment: (ctx: OneSatContext, txid: string, cause: unknown) => Promise<unknown>;
   },
 ): Promise<{ txid: string; paidThrough: number | null }> {
   checkListenPlan(plan, approval);
