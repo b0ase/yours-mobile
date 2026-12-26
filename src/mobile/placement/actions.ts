@@ -3,6 +3,7 @@
 import type { OneSatContext } from '@1sat/actions';
 import { SHARE_LOCK_PROTOCOL, shareLockKeyId, type Company, type PlacementOffer } from './placement';
 import type { PlacementQuote } from './api';
+import { serverOutputsProblem } from '../../utils/paymentLimits';
 import { shareTokenScript, type ShareCertificate } from './token';
 
 /** The seed-derived key this wallet uses for one tranche's share lock (investor or director side). */
@@ -36,6 +37,7 @@ export function checkQuote(
   if (o.satoshis !== offer.sats) return 'The quote amount does not match the offer';
   const m = q.memo_script.toLowerCase();
   if (!/^(00)?6a([0-9a-f]{2})+$/.test(m)) return 'The quote memo is not a data output';
+  if (serverOutputsProblem([{ lockingScript: m }], offer.sats)) return 'The quote memo is too large';
   return null;
 }
 

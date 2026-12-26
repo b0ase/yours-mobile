@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { P2PKH, PrivateKey, Script, Transaction, Utils } from '@bsv/sdk';
 import {
   NO_AUTO_PAY,
@@ -12,7 +13,9 @@ import {
   parseSpendCharge,
   paymentOutputs,
   payForMessage,
+  checkChargeSize,
   countSpendOnce,
+  reserveSpend,
   recordSpent,
   releasePayment,
   resetSessionSpend,
@@ -207,6 +210,55 @@ describe('room spend: confirm and caps', () => {
     // So the cap stops auto-pay after the retried messages.
     expect(needsConfirm(charge([burn]), prefs('5', '12'), spentThisSession('r1', inToken))).toBe(true);
     resetSessionSpend();
+  });
+  test('messages sent before the first one is through each see what is already on its way', () => {
+    resetSessionSpend();
+    // As ChatPage does: check, count, then send without waiting.
+    const auto = [1, 2, 3, 4, 5].filter(() => {
+      if (needsConfirm(charge([burn]), prefs('5', '12'), spentThisSession('r1', inToken))) return false;
+      reserveSpend('r1', charge([burn]));
+      return true;
+    });
+    expect(auto).toHaveLength(2);
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(10));
+    resetSessionSpend();
+  });
+  test('a payment that never happened is taken off again, once; a sent one is not counted twice', () => {
+    resetSessionSpend();
+    const release = reserveSpend('r1', charge([burn]));
+    reserveSpend('r1', charge([burn]));
+    countSpendOnce('r1', { beef: 'b', rule: 'r', txid: 'a'.repeat(64), charge: charge([burn]), counted: true });
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(10));
+    release();
+    release();
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(5));
+    resetSessionSpend();
+    release();
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(0));
+  });
+  test('ChatPage counts a message in the same turn as the check, before anything waits', () => {
+    const src = readFileSync(new URL('../tabs/ChatPage.tsx', import.meta.url), 'utf8');
+    const post = src.slice(
+      src.indexOf('  const post = (body: string'),
+      src.indexOf('client.send(room.ticker, body, spend'),
+    );
+    expect(post.indexOf('reserveSpend(entryKey, pay)')).toBeGreaterThan(0);
+    expect(post.indexOf('reserveSpend(entryKey, pay)')).toBeLessThan(post.indexOf('const go = async'));
+    expect(post.slice(0, post.indexOf('reserveSpend(')).includes('await ')).toBe(false);
+  });
+  test('too many charges, or a very long rule name, is refused before the wallet is touched', async () => {
+    let asked = 0;
+    const ctx = { wallet: { createAction: async () => (asked++, {}) } } as never;
+    const pay = (c: SpendCharge) =>
+      payForMessage(ctx, { ticker: 'CHAT', handle: 'alice', text: 'gm', charge: c, issuerAddress: ISSUER });
+    const one: MessageCharge = { unit: 'sats', amount: '1', to: ISSUER };
+    await expect(pay(charge(Array(5000).fill(one)))).rejects.toThrow(/Nothing was paid/);
+    await expect(pay({ ...charge([sats]), rule: 'x'.repeat(100_000) })).rejects.toThrow(/Nothing was paid/);
+    expect(asked).toBe(0);
+    // A full stage is still paid.
+    expect(() =>
+      checkChargeSize({ ticker: 'CHAT', handle: 'a', text: 'gm', charge: charge(Array(200).fill(one)) }),
+    ).not.toThrow();
   });
   test('issuer is exempt', () => expect(mustPay(charge([burn], true))).toBe(false));
   test('cost line', () => expect(costLine(charge([burn]), 'X', 0)).toBe('This message costs 5 $X, burned'));

@@ -64,6 +64,12 @@ export type TwetchDeps = {
   wallet: TwetchWallet | undefined;
   bsvUsd: () => Promise<number>;
   proven: boolean;
+  /**
+   * What approvals are kept under. The site's own origin when the browser vouches for it; a pairing's own key
+   * (services/originKey.ts pairedOrigin) otherwise, so it starts with no approvals and what it is given goes when it is
+   * disconnected. Always given: there is no falling back to the origin a caller claims.
+   */
+  grantKey: string;
   ask?: (a: TwetchAsk) => Promise<boolean>;
   /** Background watch after hand-off (tests replace it). */
   settle?: (wallet: TwetchWallet, txid: string) => void;
@@ -131,15 +137,16 @@ export async function handleTwetchCall(
   if (!deps.store) return LOCKED;
   const ask = deps.ask ?? askTwetch;
   const host = hostOf(origin);
+  const { grantKey } = deps;
   try {
     if (action === TWETCH_LOGIN) {
       const v = validateChallenge(params, deps.now?.() ?? Date.now());
       if (typeof v === 'string') return err(BAD_REQUEST_CODE, v);
       if (!link) return NOT_LINKED;
       const key = await deps.store.key(); // refuses on a key / account mismatch
-      if (!link.loginSites?.includes(origin)) {
+      if (!link.loginSites?.includes(grantKey)) {
         if (!(await ask({ kind: 'login', host, handle: twetchHandle(link), proven: deps.proven }))) return DENIED;
-        await deps.store.addLoginSite(origin);
+        await deps.store.addLoginSite(grantKey);
       }
       const pub = key.toPublicKey();
       return {
@@ -148,7 +155,7 @@ export async function handleTwetchCall(
     }
     if (action === TWETCH_SIGN_REQUEST) {
       if (!link) return NOT_LINKED;
-      const v = validateSignRequest(params, origin, link.userId, deps.now?.() ?? Date.now());
+      const v = validateSignRequest(params, grantKey, link.userId, deps.now?.() ?? Date.now());
       if (typeof v === 'string') return err(BAD_REQUEST_CODE, v);
       const key = await deps.store.key(); // refuses on a key / account mismatch
       // No sheet here, on purpose: the user approved this exact post (text + fee) on the buildPost sheet moments
@@ -192,7 +199,7 @@ export async function handleTwetchCall(
       if (!ok) return DENIED;
       const txHex = tx.toHex();
       handedOff = true;
-      rememberBuilt(origin, { txHex, text: input.text, reply: !!input.replyTxid, fee }, deps.now?.() ?? Date.now());
+      rememberBuilt(grantKey, { txHex, text: input.text, reply: !!input.replyTxid, fee }, deps.now?.() ?? Date.now());
       (deps.settle ?? defaultSettle)(deps.wallet, txid);
       return { result: { txHex, txid, fee } };
     } finally {

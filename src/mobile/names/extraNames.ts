@@ -14,6 +14,8 @@ import {
 } from './paymail';
 import type { Fetch } from './names';
 import { sendBsv } from '../../utils/guardedSendBsv';
+import { serverOutputsProblem } from '../../utils/paymentLimits';
+import { nameFeeRequests } from './nameFee';
 import { fetchExchangeRate } from '../../utils/wallet';
 import { usdToSats } from '../money/money';
 import { STORE_BUILD, STORE_NAME_NOTE } from '../storeBuild';
@@ -106,6 +108,8 @@ export function checkNamePayment(pay: HandlePayment, approved: { sats: number; t
   if (pay.to !== approved.to) throw new Error('The name fee address changed. Nothing was paid. Try again.');
   if (pay.sats > approved.sats || pay.sats > MAX_NAME_FEE_SATS)
     throw new Error('The name fee is higher than the one you confirmed. Nothing was paid.');
+  const size = serverOutputsProblem(handlePaymentOutputs(pay), pay.sats);
+  if (size) throw new Error(`The name server sent payment details we can't accept: ${size}. Nothing was paid.`);
 }
 
 export async function addExtraName(
@@ -124,7 +128,9 @@ export async function addExtraName(
     if (!fee || fee.address !== approved.to)
       throw new Error('The name fee address changed. Nothing was paid. Try again.');
     if (fee.usd !== approved.usd) throw new Error('The name price changed. Nothing was paid. Try again.');
-    const res = await sendBsv.execute(ctx, { requests: [{ address: approved.to, satoshis: approved.sats }] });
+    // The fee also names this wallet and this name (nameFee.ts): the server only accepts it for them, as for a first name.
+    const { publicKey } = await ctx.wallet.getPublicKey({ identityKey: true });
+    const res = await sendBsv.execute(ctx, { requests: nameFeeRequests(fee, approved.sats, publicKey, alias) });
     if (res.error || !res.txid) throw new Error(String(res.error ?? 'Payment failed'));
     return addPaymail(f, ctx.wallet, alias, { feeTxid: res.txid, feeTx: res.tx ? Utils.toHex(res.tx) : undefined });
   }

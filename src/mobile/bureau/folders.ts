@@ -18,14 +18,18 @@ export const FOLDERS: { id: FolderId; label: string }[] = [
 
 export type AgreementItem = {
   part: AgreementPart;
-  /** Keys whose signature verified. */
+  /** Keys whose signature verified and covers the title, author and signers shown. Only these count as signed. */
   signed: string[];
+  /** Keys with an older signature: it verified, but for the document's contents only. */
+  older: string[];
   archived: boolean;
 };
 
 export type ItemState = {
   mine: boolean;
   iSigned: boolean;
+  /** I signed, but with an older signature. */
+  iSignedOlder: boolean;
   needsMe: boolean;
   complete: boolean;
   sealed: boolean;
@@ -39,6 +43,7 @@ export const stateOf = (it: AgreementItem, me: string): ItemState => {
   return {
     mine: doc.author === me,
     iSigned,
+    iSignedOlder: !iSigned && it.older.includes(me),
     needsMe: doc.parties.includes(me) && !iSigned && !seal,
     complete: waitingOn.length === 0,
     sealed: !!seal,
@@ -78,7 +83,9 @@ export const statusLine = (s: ItemState): string =>
     : s.complete
       ? 'Signed by everyone · ready to seal'
       : s.needsMe
-        ? 'Needs your signature'
+        ? s.iSignedOlder
+          ? 'Sign again: your older signature does not cover the title or signers'
+          : 'Needs your signature'
         : `Waiting on ${s.waitingOn.length} signature${s.waitingOn.length === 1 ? '' : 's'}`;
 
 export type TimelineStep = { label: string; at: number | null; done: boolean; txid?: string };
@@ -86,11 +93,15 @@ export type TimelineStep = { label: string; at: number | null; done: boolean; tx
 /** sent → signed by each party (in signing order, then the ones still to sign) → sealed. */
 export const timeline = (it: AgreementItem, name: (key: string) => string): TimelineStep[] => {
   const { doc, sigs, seal } = it.part;
-  const ok = sigs.filter((s) => it.signed.includes(s.key)).sort((a, b) => a.at - b.at);
+  const ok = sigs.filter((s) => it.signed.includes(s.key) || it.older.includes(s.key)).sort((a, b) => a.at - b.at);
   const todo = doc.parties.filter((p) => !ok.some((s) => s.key === p));
   return [
     { label: `Sent by ${name(doc.author)}`, at: doc.createdAt, done: true },
-    ...ok.map((s) => ({ label: `Signed by ${name(s.key)}`, at: s.at, done: true })),
+    ...ok.map((s) => ({
+      label: `Signed by ${name(s.key)}${it.older.includes(s.key) ? ' (older signature)' : ''}`,
+      at: s.at,
+      done: true,
+    })),
     ...todo.map((k) => ({ label: `Signed by ${name(k)}`, at: null, done: false })),
     seal
       ? { label: 'Sealed on chain', at: seal.at, done: true, txid: seal.txid }

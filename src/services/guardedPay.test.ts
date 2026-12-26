@@ -54,6 +54,39 @@ describe('guardedPay', () => {
   });
 });
 
+describe('size of what the server sent', () => {
+  const shown = [{ address: ours, sats: 20_000 }];
+  const pay = { lockingScript: p2pkhScript(ours), satoshis: 20_000 };
+  const memo = { lockingScript: '006a' + '04' + 'aabbccdd', satoshis: 0 };
+
+  test('a normal quote with its reference passes', () => {
+    expect(() => checkOutputsMatchShown([pay, memo], shown)).not.toThrow();
+  });
+  test('small outputs count like any other: not shown, not paid', () => {
+    const dust = { lockingScript: p2pkhScript(evil), satoshis: 1 };
+    expect(() => checkOutputsMatchShown([pay, dust], shown)).toThrow(/Nothing was paid/);
+    const many = Array.from({ length: 20_000 }, () => ({ script: p2pkhScript(evil), satoshis: 1 }));
+    const q = { quote_id: 'q', outputs: many, memo_hex: '006a', usd: 1, sats: 20_000, expires_at: '' };
+    expect(quoteShown(q)).toHaveLength(20_000); // every one is on the list that is checked against our address
+    const outputs = many.map((o) => ({ lockingScript: o.script, satoshis: 1 }));
+    expect(() => checkOutputsMatchShown(outputs, quoteShown(q))).toThrow(/too many parts/);
+  });
+  test('a 0-sat output must be data, and small', () => {
+    expect(() => checkOutputsMatchShown([pay, { ...pay, satoshis: 0 }], shown)).toThrow(/Nothing was paid/);
+    const big = { lockingScript: '006a' + '00'.repeat(100_000), satoshis: 0 };
+    expect(() => checkOutputsMatchShown([pay, big], shown)).toThrow(/too large/);
+  });
+  test("the wallet's own receipt may be larger, but not without limit and never with sats of its own", () => {
+    const receipt = { lockingScript: '51' + '00'.repeat(80_000), satoshis: 1 };
+    expect(() => checkOutputsMatchShown([pay, memo, receipt], shown, { own: [receipt] })).not.toThrow();
+    expect(() => checkOutputsMatchShown([pay, memo, receipt], shown)).toThrow(/Nothing was paid/);
+    const huge = { lockingScript: '51' + '00'.repeat(1_000_000), satoshis: 1 };
+    expect(() => checkOutputsMatchShown([pay, huge], shown, { own: [huge] })).toThrow(/Nothing was paid/);
+    const rich = { ...receipt, satoshis: 500 };
+    expect(() => checkOutputsMatchShown([pay, rich], shown, { own: [rich] })).toThrow(/Nothing was paid/);
+  });
+});
+
 describe('server quotes and charges', () => {
   test('a theme quote paying anyone but us, or above the ceiling, is refused', async () => {
     const q = (to: string, sats: number) => ({

@@ -27,7 +27,8 @@ import {
 import { buildInputAssetLabel, buildTokenLabel, readAssetIdTag } from '@1sat/types';
 import { formatRaw } from './tokenRooms';
 import { withTokenKeyCheck } from '../../services/tokenSpendGuard';
-import { checkPayTo } from '../../services/guardedPay';
+import { checkPayTo, GuardedPayError } from '../../services/guardedPay';
+import { serverOutputsProblem } from '../../utils/paymentLimits';
 import {
   refusedBeforeBroadcast,
   releaseAfterHandoff,
@@ -253,7 +254,34 @@ export function recordSpent(roomKey: string, c: SpendCharge): void {
 export const resetSessionSpend = () => sessionSpent.clear();
 
 /** A signed payment for one message, kept until it is sent so a retry reuses it (and its charge) instead of paying again. */
-export type MessageSpend = { beef: string; rule: string; txid: string; charge: SpendCharge; counted?: boolean };
+export type MessageSpend = {
+  beef: string;
+  rule: string;
+  txid: string;
+  charge: SpendCharge;
+  counted?: boolean;
+  release?: () => void;
+};
+
+/**
+ * Counts a payment toward the session cap BEFORE it is made, so messages sent quickly one after another are each checked
+ * against a total that already includes the ones still on their way. The caller marks the payment `counted` once it
+ * exists, or calls the returned function when nothing was spent, which takes the amount off again (once).
+ */
+export function reserveSpend(roomKey: string, c: SpendCharge): () => void {
+  recordSpent(roomKey, c);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    for (const x of c.charges) {
+      const u: SpendUnit = x.unit === 'sats' ? { unit: 'sats' } : { unit: 'token', tokenId: x.tokenId };
+      const left = spentThisSession(roomKey, u) - BigInt(x.amount);
+      // Never below zero: the totals may have been reset meanwhile.
+      sessionSpent.set(spentKey(roomKey, u), left > BigInt(0) ? left : BigInt(0));
+    }
+  };
+}
 
 /**
  * Counts a message's payment toward the session cap once, however many sends it takes (b-Aware 927). The charge is
@@ -350,6 +378,25 @@ export function checkApprovedPayees(charges: MessageCharge[], approved: readonly
   }
 }
 
+/** The most people one payment is split between: a paid Space's stage (bit-sign lib/paid-listening.ts MAX_PAYOUTS). */
+export const MAX_CHARGES = 200;
+/**
+ * The server chose how many charges there are and the rule's name: both decide how large the transaction is, and so its
+ * network fee. Checked on what will be signed (utils/paymentLimits.ts). Pure; throws.
+ */
+export function checkChargeSize(m: { ticker: string; handle: string; text: string; charge: SpendCharge }): void {
+  const { charges, rule } = m.charge;
+  // Counted before the scripts are built, and + 1 below for the message's own record.
+  const why =
+    charges.length > MAX_CHARGES
+      ? 'it is split into too many parts'
+      : serverOutputsProblem(paymentOutputs(charges, commitmentFor(m.ticker, m.handle, m.text, rule)), 0, {
+          maxOutputs: MAX_CHARGES + 1,
+          countOnly: true,
+        });
+  if (why) throw new GuardedPayError(`the room sent payment details we can't accept: ${why}`);
+}
+
 /**
  * Paid listening (spaces/paidListen.ts) pays the Space's speakers from a plan the user approved. The payees are
  * checked here, before anything is signed, against `approvedPayees` (what the approval sheet named); it is required,
@@ -360,6 +407,7 @@ export async function payForCharges(
   m: { ticker: string; handle: string; text: string; charge: SpendCharge; approvedPayees: readonly string[] },
 ): Promise<{ beef: string; txid: string }> {
   checkApprovedPayees(m.charge.charges, m.approvedPayees);
+  checkChargeSize(m);
   await assertNotPaused('spending');
   const tokenIds = m.charge.charges.flatMap((c) => (c.unit === 'token' ? [c.tokenId] : []));
   if (!tokenIds.length) return payForMessageOnce(ctx, m);

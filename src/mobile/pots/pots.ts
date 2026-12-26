@@ -437,6 +437,18 @@ export const releaseClaim = (subId: string, by: string) => {
   write(CLAIMS, all);
 };
 
+/** The account was removed from this device: its pot, its standing orders and anything of theirs in progress go too. */
+export const forgetPot = (id: string) => {
+  const subs = new Set(listSubs(id).map((s) => s.id));
+  if (!subs.size && !getPot(id)) return;
+  const drop = <T>(k: string, gone: (key: string) => boolean) =>
+    write(k, Object.fromEntries(Object.entries(read<Record<string, T>>(k, {})).filter(([key]) => !gone(key))));
+  drop(SUBS, (k) => subs.has(k));
+  drop(PENDING, (k) => subs.has(k));
+  drop(CLAIMS, (k) => subs.has(k));
+  drop(POTS, (k) => k === id);
+};
+
 /** Turn a freshly created account into a pot (agent account kind 'pot' + the pot record). */
 export const makePot = (identityAddress: string, name: string, emoji?: string, now = Date.now()): Pot => {
   if (!getAgentAccount(identityAddress)) markAgentAccount(identityAddress, [], now, { kind: 'pot' });
