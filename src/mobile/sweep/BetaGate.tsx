@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { BANNER_VIDEO } from '../../web/betaBanner';
-import { BETA_GATE_TEXT } from './betaTest';
+import { BETA_GATE_TEXT, betaNotice } from './betaTest';
 import './betaGate.css';
 
 /**
@@ -9,8 +9,12 @@ import './betaGate.css';
  * the optional /media/beta-hazard.mp4 clip), a bold headline, Continue. No Swap / Buy here: there is no wallet yet.
  */
 export const BetaGate = ({ children, onBack }: { children: ReactNode; onBack?: () => void }) => {
-  const [ok, setOk] = useState(false);
+  const [ok, setOk] = useState(betaNotice.seen);
   const [video, setVideo] = useState(true);
+  const go = () => {
+    betaNotice.seen = true;
+    setOk(true);
+  };
   if (ok) return <>{children}</>;
   return (
     // The whole screen is the button: tap anywhere (owner, 20 Oct 2026).
@@ -19,8 +23,8 @@ export const BetaGate = ({ children, onBack }: { children: ReactNode; onBack?: (
       data-testid="beta-gate"
       role="button"
       tabIndex={0}
-      onClick={() => setOk(true)}
-      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setOk(true)}
+      onClick={go}
+      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && go()}
     >
       <div className="bw-betagate-tape" aria-hidden="true">
         {video && <video src={`/${BANNER_VIDEO}`} autoPlay loop muted playsInline onError={() => setVideo(false)} />}

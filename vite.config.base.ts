@@ -4,6 +4,8 @@ import tailwindcss from '@tailwindcss/vite';
 import { nodePolyfills } from 'vite-plugin-node-polyfills';
 import { resolve } from 'path';
 import { execSync } from 'child_process';
+import { readFileSync } from 'fs';
+import { buildHotfix } from './src/utils/buildHotfix';
 
 const gitCommit = (() => {
   try {
@@ -20,23 +22,16 @@ const gitCommit = (() => {
   }
 })();
 
-// The release commit is the last one that changed package.json's "version" line. Any other HEAD (a web
-// deploy between releases) is a hotfix build, labelled with its short commit; '' when HEAD is the release
-// or git is missing.
-const buildHotfix = (() => {
-  try {
-    const run = (cmd: string) =>
-      execSync(cmd, { stdio: ['ignore', 'pipe', 'ignore'] })
-        .toString()
-        .trim();
-    const head = run('git rev-parse --short=7 HEAD');
-    const release = run(`git log -1 -G'"version"' --format=%h --abbrev=7 -- package.json`);
-    if (!head || !release) return '';
-    return head.startsWith(release) || release.startsWith(head) ? '' : head;
-  } catch {
-    return '';
-  }
-})();
+const hotfix = buildHotfix(
+  (cmd) =>
+    execSync(cmd, { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim(),
+  {
+    republish: process.env.BWX_REPUBLISH,
+    version: (JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')) as { version: string }).version,
+  },
+);
 
 // three's DRACOLoader (Market › 3D viewer, src/mobile/three3d/gltfLoader.ts) brings its decoder files in with
 // new URL(..., import.meta.url), and Vite emits them as soon as the module is transformed, even when the lazy
@@ -124,6 +119,6 @@ export default defineConfig({
   define: {
     'process.env': {},
     __BUILD_COMMIT__: JSON.stringify(gitCommit),
-    __BUILD_HOTFIX__: JSON.stringify(buildHotfix),
+    __BUILD_HOTFIX__: JSON.stringify(hotfix),
   },
 });

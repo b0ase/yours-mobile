@@ -1675,7 +1675,8 @@ html.ww-on body #root {
    story on the left (.ww-auth), the real phone flow on the right as a ~420px action panel, vertically centred, no
    frame and no fixed tall height. */
 html.ww-on.ww-onb:root {
-  --wallet-width: 420px;
+  /* The whole panel: a fixed 420px sat left of centre in it. */
+  --wallet-width: 100%;
   --wallet-height: 0px;
   --wallet-unlock-width: 420px;
 }

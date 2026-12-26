@@ -59,3 +59,9 @@ export const BETA_SWEEP_TEXT = `${APP_NAME} is in beta. Sweep a small test amoun
 /** The full-screen "Dream big. Start small." notice before a restore or import (owner, 20 Oct 2026). */
 export const BETA_GATE_TEXT = `${APP_NAME} is still in beta and some features may be experimental. Try it with a small amount before moving your main funds here.`;
 export const BETA_RESTORE_TEXT = `${APP_NAME} is in beta. Try it with a small amount before moving your main funds here.`;
+
+/**
+ * Continued once since the app opened. Restore from Backup is its own route, so Back from it mounts Restore again; the
+ * notice must not come back in front of the wallet list (26 Dec 2026). "Not now" doesn't count.
+ */
+export const betaNotice = { seen: false };

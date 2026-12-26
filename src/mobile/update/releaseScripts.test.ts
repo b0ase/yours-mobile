@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 // @ts-expect-error plain .mjs release script, no type declarations
 import { buildLatest, sumFor } from '../../../scripts/write-latest-json.mjs';
+// @ts-expect-error plain .mjs release script, no type declarations
+import { bundleVersion, compare } from '../../../scripts/check-live-versions.mjs';
 import { parseLatest } from './directUpdate';
 import { parseChannelReleases, planNotice } from './updateNotice';
 
@@ -71,6 +74,81 @@ describe('scripts/write-latest-json.mjs', () => {
     const sums = `${H('C')}  bwallet-5.2.56-direct.apk\n${H('d')} *bwallet-5.2.56-direct.aab\n`;
     expect(sumFor(sums, '5.2.56')).toBe(H('c'));
     expect(sumFor(sums, '5.2.55')).toBeNull();
+  });
+});
+
+describe('the Mac app keeps pace', () => {
+  const SCRIPT = resolve(import.meta.dir, '../../../scripts/write-latest-json.mjs');
+  const V = '5.2.81';
+  const DMG = `bwalletx-desktop-${V}-mac.dmg`;
+  const site = (withDmg = true) => {
+    const root = mkdtempSync(join(tmpdir(), 'bwx-site-'));
+    const dl = join(root, 'download');
+    mkdirSync(dl);
+    writeFileSync(join(dl, `bwalletx-android-${V}.apk`), 'apk');
+    writeFileSync(join(dl, `bwalletx-extension-${V}.zip`), 'zip');
+    if (withDmg) writeFileSync(join(dl, DMG), 'dmg');
+    const sums = join(root, 'SHA256SUMS-desktop');
+    writeFileSync(sums, `${createHash('sha256').update('dmg').digest('hex')}  ${DMG}\n`);
+    return { root, sums, out: join(dl, 'latest.json') };
+  };
+  const run = (root: string, ...args: string[]) => {
+    const r = spawnSync('node', [SCRIPT, V, '170', '--site', root, ...args]);
+    return { status: r.status, err: r.stderr.toString() };
+  };
+
+  test('lists the dmg, and an older Mac app then sees the banner', () => {
+    const { root, sums, out } = site();
+    expect(run(root, '--desktop-sums', sums).status).toBe(0);
+    const j = JSON.parse(readFileSync(out, 'utf8'));
+    expect(j.channels.desktop).toEqual({
+      version: V,
+      url: `https://bwalletx.com/download/${DMG}`,
+      sha256: createHash('sha256').update('dmg').digest('hex'),
+      size: 3,
+      notes_url: `https://bwalletx.com/releases#v${V}`,
+    });
+    const releases = parseChannelReleases(j);
+    const n = planNotice({ surface: 'desktop', current: '5.2.80', releases, dismissed: null, now: 0 });
+    expect(n?.downloadUrl).toBe(j.channels.desktop.url);
+  });
+  test('writes nothing when the dmg is missing, its hash is unknown or its hash differs', () => {
+    const missing = site(false);
+    expect(run(missing.root, '--desktop-sums', missing.sums)).toMatchObject({ status: 1 });
+    expect(existsSync(missing.out)).toBe(false);
+    const s = site();
+    expect(run(s.root).err).toContain('--desktop-sums is required');
+    writeFileSync(s.sums, `${H('0')}  ${DMG}\n`);
+    expect(run(s.root, '--desktop-sums', s.sums).err).toContain('SHA-256 mismatch');
+    expect(existsSync(s.out)).toBe(false);
+  });
+  test('--skip-desktop warns loudly and keeps the old entry', () => {
+    const { root, out } = site(false);
+    writeFileSync(out, JSON.stringify({ versionCode: 169, channels: { desktop: { version: '5.2.80' } } }));
+    const r = run(root, '--skip-desktop');
+    expect(r.status).toBe(0);
+    expect(r.err).toContain('MAC APP SKIPPED');
+    expect(JSON.parse(readFileSync(out, 'utf8')).channels.desktop).toEqual({ version: '5.2.80' });
+  });
+  test('check-live-versions flags any channel that is behind or missing', () => {
+    expect(bundleVersion('rootUrl:Z,version:"5.2.81",timers')).toBe(V);
+    expect(bundleVersion('version:"1.0.0"')).toBeNull();
+    const v = { version: V };
+    const channels = { extension: v, 'android-direct': v, 'ios-private': v, web: v, desktop: v };
+    const live = {
+      want: V,
+      latest: { version: V, channels },
+      web: { 'web wallet': V, 'desktop web': V },
+      desktopPage: `<a href="/download/${DMG}">`,
+    };
+    const bad = (x: object) =>
+      compare({ ...live, ...x })
+        .filter((r: { ok: boolean }) => !r.ok)
+        .map((r: { name: string }) => r.name);
+    expect(bad({})).toEqual([]);
+    expect(bad({ latest: { version: V, channels: { ...channels, desktop: undefined } } })).toEqual(['Mac app']);
+    expect(bad({ web: { 'web wallet': V, 'desktop web': '5.2.80' } })).toEqual(['desktop web']);
+    expect(bad({ desktopPage: 'bwalletx-desktop-5.2.32-mac.dmg' })).toEqual(['Mac download page']);
   });
 });
 
