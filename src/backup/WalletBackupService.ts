@@ -164,6 +164,11 @@ interface AccountPendingRestore {
   // to fflate's `Unzipped` when constructing `FileRestoreReader`.
   chunks: Record<string, Uint8Array<ArrayBuffer>>; // flat chunk keys (chunk-XXXX.bin)
   chunkCount: number;
+  /**
+   * The account was moved off a storage server that isn't ours, so no server we use is known to hold this data: it is
+   * kept until it has been taken into this device's own store.
+   */
+  onlyCopy?: boolean;
   /** Failed import attempts so far; the caller gives up after a few. */
   attempts?: number;
 }
@@ -485,10 +490,27 @@ export class WalletBackupService {
     // account's data is stored separately and imported when that account is active.
     onProgress({ stage: 'importing', message: 'Storing wallet data for import...' });
 
+    /** Pieces the file says it has, and those that can be used: a later piece builds on every one before it. */
+    let said = 0;
+    let usable = 0;
+    const wholePieces = (chunkCount: unknown, has: (i: number) => boolean): number => {
+      const count = Number.isSafeInteger(chunkCount) && (chunkCount as number) > 0 ? (chunkCount as number) : 0;
+      let n = 0;
+      while (n < count && has(n)) n++;
+      said += count;
+      usable += n;
+      return n;
+    };
+    const moved = new Set(backupStore.movedKeys);
+
     if (isV2Manifest(manifest)) {
       for (const acct of manifest.accounts) {
+        const pieces = wholePieces(
+          acct.chunkCount,
+          (i) => !!data.chunks![`${acct.identityAddress}/chunk-${String(i).padStart(4, '0')}.bin`],
+        );
         const flatChunks: Record<string, Uint8Array<ArrayBuffer>> = {};
-        for (let i = 0; i < acct.chunkCount; i++) {
+        for (let i = 0; i < pieces; i++) {
           const namespacedKey = `${acct.identityAddress}/chunk-${String(i).padStart(4, '0')}.bin`;
           const flatKey = `chunk-${String(i).padStart(4, '0')}.bin`;
           if (data.chunks[namespacedKey]) {
@@ -500,12 +522,13 @@ export class WalletBackupService {
           createdAt: manifest.createdAt,
           chain: manifest.chain,
           identityKey: acct.identityKey,
-          chunkCount: acct.chunkCount,
+          chunkCount: pieces,
         };
         await this.storeAccountPendingRestore(acct.identityKey, {
           manifest: v1Compat,
           chunks: flatChunks,
-          chunkCount: acct.chunkCount,
+          chunkCount: pieces,
+          ...(moved.has(acct.identityKey) ? { onlyCopy: true } : {}),
         });
         console.log(
           `[WalletBackupService] Stored pending data for "${acct.name}" (${Object.keys(flatChunks).length} chunks)`,
@@ -513,10 +536,12 @@ export class WalletBackupService {
       }
     } else {
       // v1: single account — chunks have flat keys already
+      const pieces = wholePieces(manifest.chunkCount, (i) => !!data.chunks![`chunk-${String(i).padStart(4, '0')}.bin`]);
       await this.storeAccountPendingRestore(manifest.identityKey, {
-        manifest,
+        manifest: { ...manifest, chunkCount: pieces },
         chunks: data.chunks,
-        chunkCount: manifest.chunkCount,
+        chunkCount: pieces,
+        ...(moved.has(manifest.identityKey) ? { onlyCopy: true } : {}),
       });
       console.log(
         `[WalletBackupService] Stored pending data for v1 account (${Object.keys(data.chunks).length} chunks)`,
@@ -524,12 +549,19 @@ export class WalletBackupService {
     }
 
     console.log('[WalletBackupService] All pending restore data stored successfully');
+    const missing = this.missingNote(said - usable, said);
     onProgress({
       stage: 'complete',
-      message: ['Restore complete! Initializing wallet...', this.storageNote(backupStore.replaced)].join(' ').trim(),
+      message: [
+        missing ? 'Keys restored.' : 'Restore complete! Initializing wallet...',
+        missing,
+        this.storageNote(backupStore.replaced),
+      ]
+        .filter(Boolean)
+        .join(' '),
     });
 
-    const note = this.storageNote(backupStore.replaced);
+    const note = [missing, this.storageNote(backupStore.replaced)].filter(Boolean).join(' ');
     return note ? { ...manifest, storageNote: note } : manifest;
   }
 
@@ -622,7 +654,13 @@ export class WalletBackupService {
    * Any other server is replaced with the default and named, so the restore can say which one (owner, 16 Dec 2026:
    * "ours only, else default").
    */
-  static ourStorageOnly(accounts: Record<string, Account>): { accounts: Record<string, Account>; replaced: string[] } {
+  static ourStorageOnly(accounts: Record<string, Account>): {
+    accounts: Record<string, Account>;
+    replaced: string[];
+    /** Identity keys of the accounts whose storage server was replaced. */
+    movedKeys: string[];
+  } {
+    const movedKeys: string[] = [];
     const defaultOrigin = new URL(DEFAULT_STORAGE_REMOTE_URL).origin;
     // https only: our own host over http would send the wallet's data in the clear (review of #704, 1).
     const ours = (u: unknown): u is string => {
@@ -656,6 +694,8 @@ export class WalletBackupService {
       const foreign = [cfg.activeRemote, ...remotes].filter((u) => u !== undefined && u !== '' && !ours(u));
       for (const u of foreign) replaced.add(nameOf(u));
       if (!listed) replaced.add('an unreadable entry');
+      if ((foreign.length || !listed) && account.pubKeys?.identityPubKey)
+        movedKeys.push(account.pubKeys.identityPubKey);
       const kept = [...new Set(remotes.filter(ours))];
       // Rebuilt from the two fields every time, so nothing else in the file survives: the deprecated serverKeys would
       // otherwise be trusted at startup as our server's key (review of #704, 2).
@@ -673,7 +713,13 @@ export class WalletBackupService {
               },
       };
     }
-    return { accounts: out, replaced: [...replaced] };
+    return { accounts: out, replaced: [...replaced], movedKeys };
+  }
+
+  /** The line the restore ends with when pieces of the wallet's records are missing from the file. */
+  static missingNote(missing: number, total: number): string {
+    if (missing <= 0) return '';
+    return `This backup file is damaged: ${missing} of its ${total} pieces can't be used, so some coins, tokens or history may not show. If you have another backup file, restore that one.`;
   }
 
   /** The line the restore ends with when a backup named a storage server that isn't ours. */
@@ -837,6 +883,12 @@ export class WalletBackupService {
     // are dropped. A future "restore as local-only" path (for when the remote
     // is gone) is the right home for that data.
     if (!storage.getActive().isStorageProvider()) {
+      if (pending.onlyCopy) {
+        // The server it came from was replaced, and the one now active may never have seen this account: the file's
+        // records wait here and go in once this device's own store is the active one.
+        onProgress({ stage: 'importing', message: 'Waiting to add your backup’s records to this device.' });
+        return;
+      }
       onProgress({ stage: 'importing', message: 'Remote storage is active; it already holds this account.' });
       await this.clearAccountPendingRestore(identityKey);
       return;

@@ -12,6 +12,7 @@ import {
   activateFailure,
   shortfall,
   summarizeActive,
+  switchChecked,
   switchToLocalVerified,
   type StoreSummary,
 } from './restoreFromRemote';
@@ -201,5 +202,61 @@ describe('summarizeActive: only coins with a txid are checked on the device', ()
       deviceHolds: async (ops) => new Set(ops),
     });
     expect(r.ok).toBe(true);
+  });
+});
+
+describe('a move is complete only when each coin is there, not when the totals match', () => {
+  test('same totals, different coins: stays on the backup and says how many are missing', async () => {
+    const local = { outputs: 3, spendableSats: 300, actions: 10, coins: ['a.0', 'b.0', 'x.0'] };
+    const r = await run({ local, onDevice: ['a.0', 'b.0', 'x.0'] });
+    expect(r.ok).toBe(false);
+    expect(r.ok ? '' : r.reason).toBe('device still holds less than the backup: 1 of 3 coins not on this device');
+  });
+
+  test('a coin that is here but not spendable is counted out loud', async () => {
+    const local = { outputs: 3, spendableSats: 300, actions: 10, coins: ['a.0', 'b.0', 'x.0'] };
+    const r = await run({ local, onDevice: ['a.0', 'b.0', 'c.0', 'x.0'] });
+    expect(r.ok && r.held).toBe(1);
+    const all = await run({ local: remote, onDevice: [] });
+    expect(all.ok && all.held).toBeUndefined();
+  });
+});
+
+describe('a switch made by hand is checked too', () => {
+  const go = async (after: () => StoreSummary) => {
+    const set: string[] = [];
+    let at = 'local';
+    const done = switchChecked({
+      target: 'https://other',
+      previous: 'local',
+      setActiveStorage: async (t) => {
+        set.push(t);
+        at = t;
+      },
+      summarize: async () => (at === 'local' ? remote : after()),
+    });
+    return {
+      set,
+      error: await done.then(
+        () => '',
+        (e: Error) => e.message,
+      ),
+    };
+  };
+
+  test('everything there: switched', async () => {
+    expect(await go(() => ({ ...remote, actions: 12 }))).toEqual({ set: ['https://other'], error: '' });
+  });
+
+  test('coins, records or the answer missing: switched back, with the reason', async () => {
+    const short = await go(() => ({ ...remote, coins: ['a.0', 'b.0'] }));
+    expect(short.set).toEqual(['https://other', 'local']);
+    expect(short.error).toContain('1 of 3 coins missing');
+    expect((await go(() => ({ ...remote, actions: 9 }))).set).toEqual(['https://other', 'local']);
+    const down = await go(() => {
+      throw new Error('down');
+    });
+    expect(down.set).toEqual(['https://other', 'local']);
+    expect(down.error).toContain("couldn't be read");
   });
 });

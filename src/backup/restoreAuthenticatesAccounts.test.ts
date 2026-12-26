@@ -211,3 +211,68 @@ describe("a backup's storage server is kept only when it is ours (owner, 16 Dec 
     expect(plain.storageNote).toBeUndefined();
   });
 });
+
+describe('a restore says what is missing', () => {
+  const svc = WalletBackupService as unknown as Record<string, unknown>;
+  type Parked = { chunkCount: number; onlyCopy?: boolean; manifest: { chunkCount: number }; chunks: object };
+  const restoreV2 = async (have: number[], storageConfig?: unknown) => {
+    const main = await realAccount('Main');
+    const account = { ...main.account, ...(storageConfig ? { storageConfig } : {}) } as Account;
+    const identityKey = account.pubKeys.identityPubKey;
+    const parked: Record<string, Parked> = {};
+    const store = svc.storeAccountPendingRestore;
+    svc.storeAccountPendingRestore = async (k: string, v: Parked) => void (parked[k] = v);
+    const said: string[] = [];
+    try {
+      const json = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
+      const r = await WalletBackupService.restoreFromExtractedData(
+        fakeStorage().service,
+        {
+          chromeStorage: archive({ [main.id]: account }, main.id),
+          manifest: json({
+            version: 2,
+            createdAt: '2026-12-01T00:00:00.000Z',
+            chain: 'main',
+            accounts: [{ identityAddress: main.id, identityKey, chunkCount: 4, name: 'Main' }],
+          }),
+          settings: json({}),
+          chunks: Object.fromEntries(
+            have.map((i) => [`${main.id}/chunk-000${i}.bin`, new Uint8Array(new ArrayBuffer(1))]),
+          ),
+          isLegacy: false,
+        },
+        KEY,
+        (e) => said.push(e.message),
+      );
+      return {
+        note: (r as { storageNote?: string }).storageNote ?? '',
+        last: said.at(-1)!,
+        parked: parked[identityKey],
+      };
+    } finally {
+      svc.storeAccountPendingRestore = store;
+    }
+  };
+
+  test('every piece there: complete, all of it parked', async () => {
+    const r = await restoreV2([0, 1, 2, 3]);
+    expect(r.last).toStartWith('Restore complete!');
+    expect(r.note).toBe('');
+    expect(r.parked.chunkCount).toBe(4);
+    expect(r.parked.onlyCopy).toBeUndefined();
+  });
+
+  test('a piece missing: never "complete", the pieces before it are used, and the note says so', async () => {
+    const r = await restoreV2([0, 1, 3]);
+    expect(r.last).not.toContain('complete');
+    expect(r.last).toStartWith('Keys restored.');
+    expect(r.note).toContain("2 of its 4 pieces can't be used");
+    expect(r.parked.manifest.chunkCount).toBe(2);
+    expect(Object.keys(r.parked.chunks)).toEqual(['chunk-0000.bin', 'chunk-0001.bin']);
+  });
+
+  test("the account's storage server was replaced: its records are marked as the only copy", async () => {
+    const r = await restoreV2([0, 1, 2, 3], { activeRemote: 'https://else.example', remotes: [] });
+    expect(r.parked.onlyCopy).toBe(true);
+  });
+});
