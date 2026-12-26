@@ -5,6 +5,7 @@
 import { PrivateKey, ProtoWallet } from '@bsv/sdk';
 import { InMemoryPermissionStore, LocalWalletPermissionsManager } from '@1sat/wallet';
 import { guardCertificateListing } from '../services/certificateListing';
+import { guardKeyOnlyGrants, type memoryKeyOnlyStore } from '../services/keyOnlyGrants';
 import { oneUseGrant } from '../services/oneShotGrant';
 import { guardSharedKeySigning, isOneUseRequestID } from '../services/sharedKeySigning';
 
@@ -20,6 +21,7 @@ export const siteWallet = (
     slow?: number;
     remember?: (r: Req) => boolean;
     keyOnly?: boolean;
+    notes?: ReturnType<typeof memoryKeyOnlyStore>;
   } = {},
 ) => {
   const store = new InMemoryPermissionStore();
@@ -47,6 +49,7 @@ export const siteWallet = (
     );
   }) as never);
   guardCertificateListing(mgr, { adminOriginator: ADMIN });
+  if (o.keyOnly !== false) guardKeyOnlyGrants(mgr, { adminOriginator: ADMIN, store: o.notes });
   const wallet = guardSharedKeySigning(mgr, { adminOriginator: ADMIN }) as unknown as Wallet;
   return { wallet, sheets, keys, certs, uses: () => sheets.map((s) => s.usageType) };
 };

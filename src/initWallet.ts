@@ -95,6 +95,7 @@ import { guardSpendRecipients } from './services/spendRecipients';
 import { guardLabelsOnSpend } from './services/labelsOnSpend';
 import { chromeConsentStore, guardSiteTokens } from './services/siteTokens';
 import { guardCertificateListing } from './services/certificateListing';
+import { chromeKeyOnlyStore, guardKeyOnlyGrants } from './services/keyOnlyGrants';
 import { guardReservedProtocols, revokeReservedProtocolGrants } from './services/reservedProtocols';
 import { guardSharedKeySigning, revokeSharedKeyGrantsOnce } from './services/sharedKeySigning';
 import { recordDisclosure, updateConnectionLog } from './mobile/wallet/connectionLog';
@@ -1516,6 +1517,12 @@ export const initWallet = async (
 
   // A site's certificate list never carries what opens the fields (services/certificateListing.ts).
   guardCertificateListing(sitePermissions, { adminOriginator: ADMIN_ORIGINATOR });
+  // A yes to a public key is not a yes to sign or decrypt with it (services/keyOnlyGrants.ts). Before
+  // guardSharedKeySigning below, so that one's checks come first.
+  guardKeyOnlyGrants(sitePermissions, {
+    adminOriginator: ADMIN_ORIGINATOR,
+    store: chromeKeyOnlyStore(accountId || 'no-account', () => chrome.storage.local as never),
+  });
 
   // 5. Wrap with permissions manager for external app access control.
   // Grants persist in IndexedDB (off-chain) via LocalWalletPermissionsManager.
