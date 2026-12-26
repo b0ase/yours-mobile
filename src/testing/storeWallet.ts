@@ -136,5 +136,5 @@ export async function storeWallet() {
       description: 'Money in',
     });
   };
-  return { wallet, services, kd, sent, put, fund };
+  return { wallet, store: s, services, kd, sent, put, fund };
 }

@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { LockingScript, P2PKH, type Script } from '@bsv/sdk';
+import { LockingScript, P2PKH, PrivateKey, type Script } from '@bsv/sdk';
 import { BSV21 } from '@1sat/templates';
 import { DEPOSIT_BASKET } from '@1sat/types';
 import { createContext } from '@1sat/actions';
@@ -16,7 +16,17 @@ async function setup() {
   const ctx = createContext(w.wallet as never, { chain: 'main', services: w.services } as never);
   return {
     wallet: w.wallet,
-    put: (sats: number, scriptAt?: (address: string) => Script) => w.put(DEPOSIT_BASKET, sats, scriptAt),
+    put: (sats: number, scriptAt?: (address: string) => Script, ci?: Record<string, unknown>) =>
+      w.put(DEPOSIT_BASKET, sats, scriptAt, { ci }),
+    /** The device no longer holds this coin's transaction. */
+    loseTransaction: async (outpoint: string) => {
+      const [txid] = outpoint.split('.');
+      const [proven] = await w.store.findProvenTxs({ partial: { txid } });
+      const [tx] = await w.store.findTransactions({ partial: { txid } });
+      await w.store.updateTransaction(tx.transactionId, { provenTxId: undefined, rawTx: undefined } as never);
+      const db = (w.store as unknown as { db: { delete(store: string, key: number): Promise<void> } }).db;
+      await db.delete('proven_txs', proven.provenTxId);
+    },
     inputs: () => w.sent.flatMap((tx) => tx.inputs.map((i) => `${i.sourceTXID}.${i.sourceOutputIndex}`)),
     left: async () =>
       (await w.wallet.listOutputs({ basket: DEPOSIT_BASKET, limit: 1000 })).outputs.map((o) => o.outpoint),
@@ -55,6 +65,35 @@ describe('sweepPlainDeposits', () => {
   test('a full page of coins it leaves alone does not hide a payment behind them', async () => {
     const w = await setup();
     for (let i = 0; i < 51; i++) await w.put(1);
+    const coin = await w.put(50_000);
+    expect(await w.sweep()).toMatchObject({ swept: 1 });
+    expect(w.inputs()).toEqual([coin]);
+  });
+
+  test('a payment that carries data after it is money; an inscription in that data is not', async () => {
+    const w = await setup();
+    const withData = (data: string) => (a: string) => LockingScript.fromHex(new P2PKH().lock(a).toHex() + data);
+    const tip = await w.put(50_000, withData('6a0568656c6c6f'));
+    const marked = await w.put(50_000, withData('6a0063036f7264'));
+    expect(await w.sweep()).toMatchObject({ swept: 1 });
+    expect(w.inputs()).toEqual([tip]);
+    expect(await w.left()).toEqual([marked]);
+  });
+
+  test('one coin that can’t be moved never keeps the payments beside it waiting', async () => {
+    const w = await setup();
+    const lost = await w.put(1_000);
+    await w.loseTransaction(lost);
+    const notOurs = await w.put(1_000, () => new P2PKH().lock(PrivateKey.fromRandom().toAddress()));
+    const coin = await w.put(50_000);
+    expect(await w.sweep()).toMatchObject({ swept: 1 });
+    expect(w.inputs()).toEqual([coin]);
+    expect((await w.left()).sort()).toEqual([lost, notOurs].sort());
+  });
+
+  test('a full page of coins without a key on record does not hide a payment behind them', async () => {
+    const w = await setup();
+    for (let i = 0; i < 50; i++) await w.put(100, undefined, { keyID: undefined });
     const coin = await w.put(50_000);
     expect(await w.sweep()).toMatchObject({ swept: 1 });
     expect(w.inputs()).toEqual([coin]);
