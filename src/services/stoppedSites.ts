@@ -32,3 +32,16 @@ export const noteStoppedSite = (kv: KV, originator: string, now = Date.now()): P
   writing = run.catch(() => undefined);
   return run;
 };
+
+/**
+ * The other way round: how many running subscriptions each site has, kept here by the wallet page for the approval
+ * sheet's Block button. A sheet drawn inside a web page can have a localStorage of its own, without the subscriptions.
+ */
+const SUBSCRIBED_SITES_KEY = 'bwxSubscribedSites';
+export const writeSubscribedSites = (kv: Pick<KV, 'set'>, counts: Record<string, number>): Promise<void> =>
+  kv.set({ [SUBSCRIBED_SITES_KEY]: counts });
+export const subscribedSiteCount = async (kv: Pick<KV, 'get'>, originator: string): Promise<number> => {
+  const v = (await kv.get(SUBSCRIBED_SITES_KEY))[SUBSCRIBED_SITES_KEY] as Record<string, unknown> | undefined;
+  const n = v?.[siteKey(originator)];
+  return typeof n === 'number' ? n : 0;
+};

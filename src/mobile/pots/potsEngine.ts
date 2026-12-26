@@ -2,9 +2,9 @@ import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import type { ChromeStorageService } from '../../services/ChromeStorage.service';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
-import { isLowFunds, listPots, listSubs, potCovers, potCoversPnee, type Subscription } from './pots';
+import { isLowFunds, listPots, listSubs, onPotsChange, potCovers, potCoversPnee, type Subscription } from './pots';
 import { payDue } from './payDue';
-import { applyStoppedSites } from './stopSiteSubs';
+import { applyStoppedSites, noteSubscribedSites } from './stopSiteSubs';
 import { siteKey } from '../../services/siteBlockGate';
 import {
   broadcastPnee,
@@ -27,6 +27,7 @@ type Env = { store: ChromeStorageService };
 let env: Env | null = null;
 let resumeSub: { remove: () => Promise<void> } | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
+let offChange: (() => void) | null = null;
 
 /** Too many missed payments: ask once per order per app session (window.confirm on every platform). */
 const asked = new Set<string>();
@@ -66,6 +67,7 @@ const tick = async () => {
   const bsvUsd = await fetchExchangeRate('main').catch(() => cachedExchangeRate());
   await payDue({
     bsvUsd,
+    endStopped: stopSubsOfStoppedSites,
     resolve: engineResolve,
     sign: (potId, outputs, memo) => signFromPot(e.store, potId, outputs, memo),
     broadcast: broadcastRaw,
@@ -111,6 +113,9 @@ export function startPots(next: Env) {
   env = next;
   if (!first) return;
   document.addEventListener('visibilitychange', onVisible);
+  const note = () => void noteSubscribedSites(chrome.storage.local).catch(() => undefined);
+  offChange = onPotsChange(note);
+  note();
   if (Capacitor.isNativePlatform())
     void App.addListener('resume', () => env && schedule(2_000))
       .then((h) => (resumeSub = h))
@@ -131,6 +136,8 @@ export function stopPots() {
   if (timer) clearTimeout(timer);
   timer = null;
   document.removeEventListener('visibilitychange', onVisible);
+  offChange?.();
+  offChange = null;
   void resumeSub?.remove();
   resumeSub = null;
 }

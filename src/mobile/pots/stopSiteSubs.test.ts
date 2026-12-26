@@ -10,8 +10,9 @@ const mem = new Map<string, string>();
   removeItem: (k: string) => void mem.delete(k),
 };
 const { getSub, makePot, saveSub } = await import('./pots');
-const { applyStoppedSites, siteSubsLine } = await import('./stopSiteSubs');
-const { noteStoppedSite } = await import('../../services/stoppedSites');
+const { payDue } = await import('./payDue');
+const { applyStoppedSites, blockSiteLabel, noteSubscribedSites, siteSubsLine } = await import('./stopSiteSubs');
+const { noteStoppedSite, subscribedSiteCount } = await import('../../services/stoppedSites');
 
 const memKv = () => {
   let all: Record<string, unknown> = {};
@@ -51,6 +52,11 @@ describe('stopping a site stops its subscriptions', () => {
     expect(siteSubsLine('site.example')).toBe(' Its 2 subscriptions stop too.');
     expect(siteSubsLine('other.example')).toBe(' Its subscription stops too.');
     expect(siteSubsLine('nobody.example')).toBe('');
+    await noteSubscribedSites(kv);
+    const label = async (site: string) => blockSiteLabel(await subscribedSiteCount(kv, site));
+    expect(await label('site.example')).toBe('Block and stop its subscriptions');
+    expect(await label('https://other.example')).toBe('Block and stop its subscription');
+    expect(await label('nobody.example')).toBe('Block this site');
     expect(await applyStoppedSites(kv)).toEqual([]);
     await noteStoppedSite(kv, 'https://site.example', 100);
     expect((await applyStoppedSites(kv)).map((s) => s.id).sort()).toEqual(['a', 'b']);
@@ -77,6 +83,36 @@ describe('stopping a site stops its subscriptions', () => {
     sub('b', 'https://b.example', 1);
     await Promise.all([noteStoppedSite(kv, 'a.example', 5), noteStoppedSite(kv, 'b.example', 5)]);
     expect(await applyStoppedSites(kv)).toHaveLength(2);
+  });
+
+  test('a site stopped while a pay run is on its way is not paid by it', async () => {
+    const kv = memKv();
+    sub('a', 'https://a.example', 1);
+    const signed: string[] = [];
+    const run = (endStopped?: () => Promise<boolean>) =>
+      payDue(
+        {
+          bsvUsd: 50,
+          spendingPaused: async () => false,
+          resolve: async () => {
+            await noteStoppedSite(kv, 'a.example', 5); // blocked on its own sheet meanwhile
+            return '1abc';
+          },
+          sign: async (potId) => (signed.push(potId), { rawTx: '00', txid: 'T' }),
+          broadcast: async () => undefined,
+          ...(endStopped ? { endStopped } : {}),
+        },
+        1000,
+      );
+    // Couldn't be read: it waits, and nothing about it changes.
+    expect(await run(async () => false)).toMatchObject([{ id: 'a', ok: false }]);
+    expect(getSub('a')?.status).toBe('active');
+    expect(await run(async () => (await applyStoppedSites(kv), true))).toEqual([]);
+    expect(signed).toEqual([]);
+    expect(getSub('a')?.status).toBe('cancelled');
+    expect(readFileSync(new URL('./potsEngine.ts', import.meta.url), 'utf8')).toContain(
+      'endStopped: stopSubsOfStoppedSites',
+    );
   });
 
   test('every way to stop a site leaves the note, and the charger reads it before it pays', () => {
