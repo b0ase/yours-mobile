@@ -4,7 +4,7 @@
  * local nicknames / notes / favourites), suggestions, sorting, the add-friend input and the lookalike guard.
  * No network, no DOM: unit-tested in model.test.ts.
  */
-import { lookalikes, OPNS_KEY_UNVERIFIED, opnsKeyUnverified, type Resolved } from '../names/names';
+import { identityKeyOf, lookalikes } from '../names/names';
 import type { Contact } from '../chat/contacts';
 import { APP_NAME } from '../storeBuild';
 
@@ -310,15 +310,13 @@ export const parseAddInput = (raw: string): AddInput => {
 };
 
 /**
- * The identity key a resolved name is saved under as a friend, lowercased, or throw the words to show. Never an OpNS
- * key that only the index vouches for (b-Aware opns-indexer, round 3): the friend would be saved with whatever key a
- * lying index named.
+ * The identity key a resolved name is saved under as a friend, lowercased, or throw the words to show. Never one
+ * Send refuses, nor an OpNS key only the index vouches for (names.ts identityKeyOf): the friend would be saved with
+ * whatever key a lying server named.
  */
-export const friendKey = (r: Pick<Resolved, 'input' | 'via' | 'pubkey' | 'opnsChecked' | 'opnsKeySigned'>): string => {
-  if (opnsKeyUnverified(r)) throw new Error(OPNS_KEY_UNVERIFIED(r.input));
-  const key = (r.pubkey || '').toLowerCase();
-  if (!/^0[23][0-9a-f]{64}$/.test(key))
-    throw new Error(`${maskEmail(r.input)} has no identity key, so it can't be saved as a friend.`);
+export const friendKey = (r: Parameters<typeof identityKeyOf>[0]): string => {
+  const key = identityKeyOf(r);
+  if (!key) throw new Error(`${maskEmail(r.input)} has no identity key, so it can't be saved as a friend.`);
   return key;
 };
 

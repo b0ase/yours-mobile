@@ -2,7 +2,7 @@
 // partner taps a button; tests never broadcast. The pure rules are in accountRules.ts.
 import type { OneSatContext } from '@1sat/actions';
 import { createChainReader } from '../../../sweep/chainReads';
-import { UNBOUND_NAME, opnsBinding, parseRecipient, resolveRecipient } from '../../names/names';
+import { destinationFor, parseRecipient, resolveRecipient } from '../../names/names';
 import { broadcastRaw } from '../../pots/potSend';
 import { partnerKey } from './actions';
 import { addSignatures, finalize, inputsFor, proposalTx, sighash, toChecksig } from './multisig';
@@ -57,10 +57,11 @@ export async function resolvePayee(input: string): Promise<{ label: string; addr
   if (parsed.kind === 'empty') throw new Error('Say who to pay');
   if (parsed.kind === 'invalid') throw new Error(parsed.reason);
   const r = await resolveRecipient((u, i) => fetch(u, i), parsed);
-  if (opnsBinding(r) === 'unbound') throw new Error(UNBOUND_NAME);
+  const to = destinationFor(r, 'bsv'); // the same refusals as Send
+  if (!to.ok) throw new Error(to.error);
   if (r.targetKind !== 'address')
     throw new Error(`${input.trim()} only takes P2P payments, which the shared account can’t send yet`);
-  return { label: input.trim(), address: r.target };
+  return { label: input.trim(), address: to.to };
 }
 
 /** Sign every input this partner can sign, after checking the card. Returns the updated proposal. */
