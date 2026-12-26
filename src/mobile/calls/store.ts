@@ -21,6 +21,7 @@ import {
   decideMeterPayment,
   parsePayNotice,
   payNotice,
+  capEndReason,
   failPayment,
   holdPayment,
   recordPayment,
@@ -340,7 +341,7 @@ export async function decline() {
   await client.act(s.callId, 'decline').catch(() => undefined);
 }
 
-export async function hangUp(reason?: 'unpaid' | 'cap') {
+export async function hangUp(reason?: 'unpaid' | 'cap' | 'unclear') {
   const s = snap.call;
   const id = 'callId' in s ? s.callId : null;
   dispatch({ type: 'HANGUP', at: Date.now(), reason });
@@ -366,7 +367,7 @@ async function meterTick(s: Extract<CallState, { phase: 'active' }>) {
   const d = decideMeterPayment(meter, elapsedS);
   if (!d.ok) {
     // Out of money under the cap: let what is paid run out, then hang up.
-    if (d.reason === 'cap' && elapsedS >= meter.paidThroughS) await hangUp('cap');
+    if (d.reason === 'cap' && elapsedS >= meter.paidThroughS) await hangUp(capEndReason(meter));
     return;
   }
   if (d.units <= 0) {

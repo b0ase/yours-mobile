@@ -5378,7 +5378,7 @@ if (!(
         const unavailable = error.message || 'Wallet unavailable';
         sendResponse(
           isFromExtension
-            ? { type: message.action, success: false, error: unavailable }
+            ? { type: message.action, success: false, error: unavailable, notSent: true }
             : siteFailure(message.action, error.message ? error : new Error(unavailable), 'before'),
         );
         if (!isFromExtension) void closeDappPopupIfIdle();

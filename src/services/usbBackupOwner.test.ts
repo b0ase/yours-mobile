@@ -205,6 +205,41 @@ test('a drive that can not be read is not taken for an empty one', async () => {
   expect(await isOtherWalletsBackup(handle(), { ...b, stickId })).toBe(true);
 });
 
+test("a backup folder that can't be opened is not taken for a missing one: nothing is erased or written", async () => {
+  await sync(await wallet('A', 'salt-a'));
+  const before = drive.dump();
+  const yours = drive.dirs.get('.yours')!;
+  const open = yours.getDirectoryHandle.bind(yours);
+  let fail = 1; // the first look fails, the next would work
+  yours.getDirectoryHandle = async (n, o) => {
+    if (n === 'backup' && fail-- > 0) throw Object.assign(new Error('io'), { name: 'NotReadableError' });
+    return open(n, o);
+  };
+  const b = await wallet('B', 'salt-b');
+  expect(await wipeUsbBackup(handle(), { ...b, stickId })).toBe('failed');
+  expect(drive.dump()).toEqual(before);
+  fail = 1;
+  await expect(sync(b)).rejects.toThrow('io');
+  expect(drive.dump()).toEqual(before);
+});
+
+test('a key pulled out while its backup is being erased is not recorded as erased', async () => {
+  const a = await wallet('A', 'salt-a');
+  await sync(a);
+  drive.dirs.get('.yours')!.removeEntry = async () => {
+    drive.dirs.clear(); // gone: every look now says "not found"
+    throw Object.assign(new Error('gone'), { name: 'NotFoundError' });
+  };
+  expect(await wipePending(a)).toBe(1);
+  expect(a.usb.sticks[0].backupWipedAt).toBeUndefined();
+});
+
+test('a key with no backup on it is recorded as done', async () => {
+  const a = await wallet('A', 'salt-a');
+  expect(await wipePending(a)).toBe(0);
+  expect(a.usb.sticks[0].backupWipedAt).toBeString();
+});
+
 test('turning the key off, rotating it and removing one all prove ownership with the key and report what is left', () => {
   const src = (f: string) => readFileSync(new URL(`../pages/${f}`, import.meta.url), 'utf8');
   for (const f of ['usb/DisableFlow.tsx', 'usb/RotateFlow.tsx', 'Settings.tsx']) {

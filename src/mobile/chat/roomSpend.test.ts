@@ -262,7 +262,7 @@ describe('room spend: confirm and caps', () => {
         counted: true,
         release: reserveSpend('r1', charge([burn])),
       };
-      if (o.first) sendUnclear('r1', spend);
+      if (o.first) sendUnclear('r1', spend, o.first === 'busy' ? { status: 429 } : new Error('timeout'));
       const ctx = { wallet: { abortAction: o.abort ?? (async () => ({ aborted: true })) } } as never;
       const fast = { lookups: [async () => seen], delaysMs: [0], settleDelaysMs: [], log: () => {} };
       await sendRefused(ctx, spend, o.cause ?? { status: 402 }, fast);
@@ -274,6 +274,10 @@ describe('room spend: confirm and caps', () => {
       expect(await run('missing')).toBe(BigInt(0)));
     test('an earlier try ended without an answer: stays counted, whatever the retry is told', async () =>
       expect(await run('missing', { first: 'unclear' })).toBe(BigInt(5)));
+    test('an earlier try was turned away before sending (busy, signed out): a proven refusal still gives it back', async () => {
+      expect(await run('missing', { first: 'busy' })).toBe(BigInt(0));
+      expect(await run('seen', { first: 'busy' })).toBe(BigInt(5));
+    });
     test('the network has it, or may have it: stays counted', async () => {
       expect(await run('seen')).toBe(BigInt(5));
       expect(await run('unclear')).toBe(BigInt(5));
@@ -290,7 +294,7 @@ describe('room spend: confirm and caps', () => {
     test('ChatPage never gives it back on its own', () => {
       const src = readFileSync(new URL('../tabs/ChatPage.tsx', import.meta.url), 'utf8');
       expect(src).toContain('sendRefused(apiContext, signed, e)');
-      expect(src).toContain('sendUnclear(entryKey, signed)');
+      expect(src).toContain('sendUnclear(entryKey, signed, e)');
       expect(src).not.toContain('signed?.release');
     });
   });

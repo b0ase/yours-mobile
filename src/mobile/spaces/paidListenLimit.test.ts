@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resetSessionSpend, sendRefused, spentThisSession } from '../chat/roomSpend';
-import { newListenSession, payPlan, shouldPay, type ListenApproval, type ListenPlan } from './paidListen';
+import { newListenSession, payPlan, retryDelayMs, shouldPay, type ListenApproval, type ListenPlan } from './paidListen';
 
 // The listener's session limit counts a minute before it is sent, and gives it back only on proof (chat/roomSpend.ts).
 const A = '1BjTE7Az3eUWQn4K56SxHJUwwy6zoHYp5g';
@@ -82,6 +82,29 @@ describe('paid listening: the session limit', () => {
   it('so the next minute is held at the limit after an unclear one', async () => {
     const { total } = await pay({ answer: new Error('timeout') });
     expect(shouldPay({ approval, plan, paidThrough: null, now: 0, spent: total, busy: false })).toBe('limit');
+  });
+
+  it('a busy server does not use the limit up in one go: tries are spaced out', () => {
+    const ask = (now: number, retryAt: number) =>
+      shouldPay({
+        approval: { ...approval, limit: BigInt(500_000) },
+        plan,
+        paidThrough: null,
+        now,
+        spent: BigInt(0),
+        busy: false,
+        retryAt,
+      });
+    let [tries, failures, retryAt] = [0, 0, 0];
+    for (let now = 0; now < 120_000; now += 1_000)
+      if (ask(now, retryAt) === 'pay') {
+        tries++;
+        retryAt = now + retryDelayMs(++failures);
+      }
+    expect(tries).toBe(4); // at 0, 10, 30 and 70 s
+    expect(ask(retryAt, retryAt)).toBe('pay');
+    const src = readFileSync(new URL('./PaidListening.tsx', import.meta.url), 'utf8');
+    expect(src).toContain('retryAt: retry.current.at');
   });
 
   it('each listening session has its own total', () => expect(newListenSession('X')).not.toBe(newListenSession('X')));

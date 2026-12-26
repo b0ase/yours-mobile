@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import {
   bookingSlots,
   calleeShouldHangUp,
+  capEndReason,
   capReachedAtS,
   checkCardToken,
   costForMinutes,
@@ -356,6 +357,13 @@ describe('the call cap counts a payment before it is sent', () => {
     if (!d.ok) throw new Error(d.reason);
     return d;
   };
+  test('a call that ends on an unanswered payment does not say the max spend was reached', () => {
+    const m = startMeter(flat, 50);
+    const d = pick(m, 0);
+    expect(capEndReason(failPayment(holdPayment(m, d, 1), d, null))).toBe('unclear');
+    expect(capEndReason(settlePayment(holdPayment(m, d, 1), d, 'tx'))).toBe('cap');
+    expect(capEndReason(m)).toBe('cap');
+  });
   test('an unclear failure stays counted, so retries never pass the cap', () => {
     let m = startMeter(usdPerMin, 1); // $2 a minute: 0.34 for the first 10 s
     let tries = 0;

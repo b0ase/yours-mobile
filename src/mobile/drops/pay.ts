@@ -27,23 +27,7 @@ export const cantFund = (sym: string) =>
   `Not enough ${sym || 'tokens'} in this wallet to pay these pickups. Nothing was sent.`;
 
 /** sendBsv21 answers that mean nothing was signed or broadcast. */
-const NOT_SENT = new Set([
-  'no-recipients',
-  'amount-must-be-positive',
-  'recipient-missing-destination',
-  'services-required',
-  'token-not-found',
-  'token-not-active',
-  'overlay-validation-failed',
-  'insufficient-tokens',
-  'insufficient-valid-tokens',
-  'tokens-queued',
-  'no-beef-available',
-]);
 const INSUFFICIENT = new Set(['insufficient-tokens', 'insufficient-valid-tokens']);
-
-/** Whether a returned send error reads as "nothing went out". Only picks the words: payBatch needs the proof too. */
-export const sendErrorNotSent = (error: string) => NOT_SENT.has(error) || /nothing was sent/i.test(error);
 
 export type PayDeps = {
   balances: () => Promise<Pick<Bsv21Balance, 'id' | 'all'>[]>;
@@ -84,18 +68,19 @@ const notSent = (m: string) => (/nothing was sent/i.test(m) ? m : `${m.replace(/
 export const payBatch = async (deps: PayDeps, batch: Batch): Promise<PayResult> => {
   const { drop, vouchers } = batch;
   const watched = watchSend({ wallet: deps.wallet });
-  /** `message` when it is proven that nothing went out, else held as uncertain. */
-  const refused = (message: string): PayResult => {
+  /** Refused with `message` when it is proven that nothing went out, else held as uncertain with the error's own words. */
+  const failed = (error: string, message = notSent(error)): PayResult => {
     const proof = provenNotSent({ by: 'watch', watch: watched.watch });
-    return proof ? { kind: 'refused', message, proof } : { kind: 'uncertain', message };
+    return proof ? { kind: 'refused', message, proof } : { kind: 'uncertain', message: error };
   };
-  if (!vouchers.length) return refused('No pickups to pay.');
+  if (!vouchers.length) return failed('No pickups to pay.');
   let fee;
   try {
-    if (heldRaw(await deps.balances(), drop.tokenId) < batchTotal(vouchers)) return refused(cantFund(drop.sym));
+    if (heldRaw(await deps.balances(), drop.tokenId) < batchTotal(vouchers))
+      return failed('insufficient-tokens', cantFund(drop.sym));
     fee = batchFee(drop.tokenId, await deps.feeDetails(drop.tokenId), vouchers.length);
   } catch (e) {
-    return refused(notSent(getErrorMessage(e)));
+    return failed(getErrorMessage(e));
   }
   const wallet = withTokenSendGuard(
     watched.ctx.wallet,
@@ -109,10 +94,12 @@ export const payBatch = async (deps: PayDeps, batch: Batch): Promise<PayResult> 
     });
     if (res.txid && !res.error) return { kind: 'paid', txid: res.txid };
     const error = res.error ?? 'unknown-error';
-    if (INSUFFICIENT.has(error)) return refused(cantFund(drop.sym));
-    if (sendErrorNotSent(error)) return refused(notSent(bsv21ErrorMessage(error, drop.sym) ?? getErrorMessage(error)));
-    return { kind: 'uncertain', message: getErrorMessage(error) };
+    const text = getErrorMessage(error);
+    return failed(
+      text,
+      INSUFFICIENT.has(error) ? cantFund(drop.sym) : notSent(bsv21ErrorMessage(error, drop.sym) ?? text),
+    );
   } catch (e) {
-    return { kind: 'uncertain', message: getErrorMessage(e) };
+    return failed(getErrorMessage(e));
   }
 };

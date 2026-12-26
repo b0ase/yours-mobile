@@ -368,13 +368,15 @@ export const OTHER_WALLET_BACKUP =
 /** What a wallet can show to claim a backup. `passKey`: the wallet's combined key; `stickId`: the id it was made under. */
 export type BackupOwner = { salt: string | undefined; usb: UsbSecurity; stickId: string; passKey?: string };
 
+const notFound = (e: unknown): boolean => (e as { name?: string })?.name === 'NotFoundError';
+
 /** Is the file there? Only a clear "not found" says no: a drive that can't be read must never look empty. */
 const mayExist = async (dir: FileSystemDirectoryHandle, name: string): Promise<boolean> => {
   try {
     await dir.getFileHandle(name);
     return true;
   } catch (e) {
-    return (e as { name?: string })?.name !== 'NotFoundError';
+    return !notFound(e);
   }
 };
 
@@ -383,13 +385,17 @@ const mayExist = async (dir: FileSystemDirectoryHandle, name: string): Promise<b
  * one backup, so it must never be written over or erased by a wallet that can't show it is its own. It is this wallet's
  * when any of these holds: it was made with this wallet's salt (it stays through a new recovery code), its bootstrap
  * opens to this wallet's master (that stays through a new salt), or its manifest opens with this wallet's key. The
- * last is the proof that needs nothing else on the drive, so pass `passKey` (or `key`) whenever there is one.
+ * last is the proof that needs nothing else on the drive, so pass `passKey` (or `key`) whenever there is one. Throws when
+ * the drive can't be read.
  */
 export const isOtherWalletsBackup = async (
   drive: FileSystemDirectoryHandle,
   mine: BackupOwner & { key?: CryptoKey },
 ): Promise<boolean> => {
-  const dir = await backupDir(drive, false).catch(() => null);
+  const dir = await backupDir(drive, false).catch((e: unknown) => {
+    if (notFound(e)) return null;
+    throw e;
+  });
   if (!dir) return false;
   // Nothing anyone could restore from: a first backup that stopped before it wrote its keys.
   if (!(await mayExist(dir, MANIFEST_FILE)) && !(await mayExist(dir, KEYS_FILE))) return false;
@@ -434,7 +440,7 @@ export const wipeUsbBackup = async (drive: FileSystemDirectoryHandle, mine: Back
     await yours.removeEntry(USB_BACKUP_DIR, { recursive: true });
     return 'removed';
   } catch (e) {
-    return (e as { name?: string })?.name === 'NotFoundError' ? 'absent' : 'failed';
+    return notFound(e) ? 'absent' : 'failed';
   }
 };
 
@@ -545,7 +551,10 @@ export const wipePendingUsbBackups = async (
     if (!entry || (entry.backupWipedAt && entry.backupWipedAt >= wipeAt)) continue;
     const handle = await drives.getHandle(stickId);
     const mine = { salt: chromeStorageService.storage?.salt, usb, stickId, passKey };
-    if (!handle || backupLeft(await wipeUsbBackup(handle, mine))) {
+    const wiped = handle ? await wipeUsbBackup(handle, mine) : 'failed';
+    // A key pulled out meanwhile also says "not found": 'absent' counts only while its key file still reads.
+    const gone = wiped === 'absent' && !(await readStickFile(handle!));
+    if (backupLeft(wiped) || gone) {
       left++;
       continue;
     }

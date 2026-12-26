@@ -430,6 +430,10 @@ export const failPayment = (m: Meter, d: Extract<MeterDecision, { ok: true }>, p
   };
 };
 
+/** Why a call ends when the cap leaves no room for a payment: one still unanswered took it, or the money is spent. */
+export const capEndReason = (m: Meter): 'cap' | 'unclear' =>
+  m.paidUnits === 0 && (m.heldUnits ?? 0) > 0 ? 'unclear' : 'cap';
+
 /** Seconds into the call at which the cap stops payments (FOREVER_S for a flat price). */
 export const capReachedAtS = (m: Meter): number => {
   if (m.card.per === 'call') return FOREVER_S;

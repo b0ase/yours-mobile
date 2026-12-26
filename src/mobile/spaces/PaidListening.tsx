@@ -20,6 +20,7 @@ import {
   newListenSession,
   parsePaidState,
   payPlan,
+  retryDelayMs,
   shouldPay,
   type ListenApproval,
   type PaidClient,
@@ -47,6 +48,7 @@ export default function PaidListening({ client, ticker, role }: Props) {
   const [stopped, setStopped] = useState<'' | 'limit'>('');
   const [settings, setSettings] = useState(false);
   const busy = useRef(false);
+  const retry = useRef({ failures: 0, at: 0 });
 
   const refresh = useCallback(async () => {
     try {
@@ -91,6 +93,7 @@ export default function PaidListening({ client, ticker, role }: Props) {
       // Read now, not at the last render: a minute that just started is already in it.
       spent: approval ? spentThisSession(session, listenUnit(approval.currency)) : BigInt(0),
       busy: busy.current,
+      retryAt: retry.current.at,
     });
     if (step === 'refuse' && approval && st.plan) {
       // The plan no longer matches what was approved (new payee, unit or amount): stop and ask again.
@@ -113,11 +116,16 @@ export default function PaidListening({ client, ticker, role }: Props) {
     const ok = approval!;
     void payPlan(apiContext, client, plan, st.sig, ok, session, { payForMessage: payForCharges, sendRefused })
       .then(() => {
+        retry.current = { failures: 0, at: 0 };
         setStopped('');
         setMinutes((m) => m + 1);
         setError('');
       })
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => {
+        const failures = retry.current.failures + 1;
+        retry.current = { failures, at: Date.now() + retryDelayMs(failures) };
+        setError(e instanceof Error ? e.message : String(e));
+      })
       .finally(() => {
         busy.current = false;
         void refresh();

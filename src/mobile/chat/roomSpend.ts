@@ -347,9 +347,12 @@ export async function releasePayment(
   });
 }
 
-/** A send failed and nobody can say whether the payment went out: counted, once, and never given back. */
-export function sendUnclear(roomKey: string, spend: MessageSpend): void {
-  spend.mayBeOut = true;
+/**
+ * A send failed and its payment is kept for a retry: counted, once. Never given back either, unless the room turned the
+ * message away before sending the payment on (busy, signed out): then a proven refusal of the retry still can.
+ */
+export function sendUnclear(roomKey: string, spend: MessageSpend, cause: unknown): void {
+  if (!refusedBeforeBroadcast(cause)) spend.mayBeOut = true;
   countSpendOnce(roomKey, spend);
 }
 

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { Glob } from 'bun';
 import { keepGlobals } from '../testing/stubGlobals';
+import { makeResilientTransport } from '../utils/resilientChromeTransport';
 import { classifySendError } from '../utils/sendErrors';
 import { BEFORE_SIGNING_CODES, isNotSentProof, provenNotSent, watchSend, type NotSentProof } from './notSent';
 
@@ -69,6 +70,18 @@ describe('proof that a payment did not go out', () => {
   test("so is the background's own record, only when it is exactly true", async () => {
     expect(await proven(fails(err('x', { notSent: true })), create)).toBe(true);
     expect(await proven(fails(err('x', { notSent: 'true' })), create)).toBe(false);
+  });
+
+  test('a wallet that never opened for the call (locked, starting) says so to our own pages', async () => {
+    const bg = readFileSync('src/background.ts', 'utf8');
+    const begin = bg.indexOf('The wallet never opened for this call');
+    expect(begin).toBeGreaterThan(0);
+    expect(bg.slice(begin, begin + 500)).toContain('error: unavailable, notSent: true }');
+    // The answer as a page gets it, through the real transport.
+    const answer = { success: false, error: 'Wallet not available', notSent: true };
+    const rt = { id: 'x', sendMessage: (_m: unknown, cb: (r: unknown) => void) => cb(answer) };
+    const send = makeResilientTransport(() => rt as never);
+    expect(await proven({ createAction: () => send('createAction', {}) }, create)).toBe(true);
   });
 
   test('the wallet never asked, or only asked to build: nothing went out', async () => {

@@ -309,16 +309,20 @@ describe('picker address recheck (contract §2a)', () => {
 });
 
 type Sent = { tokenId: string; recipients: { amount: bigint; destination: { address: string } }[] };
-const payDeps = (opts: { held?: bigint; send?: (i: Sent) => Promise<{ txid?: string; error?: string }> } = {}) => {
+type Wallet = import('./pay').PayDeps['wallet'];
+type SendStub = (i: Sent, w: Wallet) => Promise<{ txid?: string; error?: string }>;
+/** A send that reached the wallet's own signing before it failed. */
+const reached = (w: Wallet) => w.createAction({ description: 'token send' });
+const payDeps = (opts: { held?: bigint; send?: SendStub; wallet?: object } = {}) => {
   const sent: Sent[] = [];
   const deps: import('./pay').PayDeps = {
     balances: async () => [{ id: TOKEN, all: { confirmed: opts.held ?? 1000n, pending: 0n } }] as never,
     feeDetails: async () => ({}),
-    send: async (_w, input) => {
+    send: async (w, input) => {
       sent.push(input);
-      return opts.send ? opts.send(input) : { txid: 'ff'.repeat(32) };
+      return opts.send ? opts.send(input, w) : { txid: 'ff'.repeat(32) };
     },
-    wallet: {} as never,
+    wallet: (opts.wallet ?? { createAction: async () => ({}) }) as never,
   };
   return { deps, sent };
 };
@@ -349,13 +353,36 @@ describe('paying a batch (contract §4)', () => {
   });
   test('a throw or an unknown error after signing: uncertain (may have been broadcast)', async () => {
     const thrown = payDeps({
-      send: async () => {
+      send: async (_i, w) => {
+        await reached(w);
         throw new Error('socket hang up');
       },
     });
     expect((await P.payBatch(thrown.deps, { drop: drop(), vouchers: [voucher(ALICE)] })).kind).toBe('uncertain');
-    const odd = payDeps({ send: async () => ({ error: 'broadcast-timeout' }) });
+    const odd = payDeps({ send: async (_i, w) => (await reached(w), { error: 'broadcast-timeout' }) });
     expect((await P.payBatch(odd.deps, { drop: drop(), vouchers: [voucher(ALICE)] })).kind).toBe('uncertain');
+  });
+  test('the wallet itself says nothing went out (locked, declined, short of BSV): refused, whatever the words', async () => {
+    const wallet = { createAction: () => Promise.reject(Object.assign(new Error('x'), { notSent: true })) };
+    for (const send of [
+      async (_i: Sent, w: Wallet) =>
+        reached(w).then(
+          () => ({}),
+          () => ({ error: 'Wallet not available' }),
+        ),
+      async (_i: Sent, w: Wallet) => (await reached(w), {}),
+    ]) {
+      const { deps } = payDeps({ wallet, send });
+      const r = await P.payBatch(deps, { drop: drop(), vouchers: [voucher(ALICE)] });
+      expect(r.kind).toBe('refused');
+      expect((r as { message: string }).message).toMatch(/Nothing was sent\.$/);
+    }
+  });
+  test('an unproven failure never says that nothing was sent', async () => {
+    const { deps } = payDeps({ send: async (_i, w) => (await reached(w), { error: 'tokens-queued' }) });
+    const r = await P.payBatch(deps, { drop: drop(), vouchers: [voucher(ALICE)] });
+    expect(r.kind).toBe('uncertain');
+    expect((r as { message: string }).message).not.toMatch(/nothing was sent/i);
   });
   test('an indexer fee address that is not the token’s own: refused before anything is signed', async () => {
     const { deps, sent } = payDeps();
@@ -462,8 +489,9 @@ describe('a drops check (contract §6, §7, §8)', () => {
     const left = () => S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount;
     let during: number | undefined;
     const { deps } = payDeps({
-      send: async () => {
+      send: async (_i, w) => {
         during = left();
+        await reached(w);
         throw new Error('timed out');
       },
     });
@@ -473,11 +501,21 @@ describe('a drops check (contract §6, §7, §8)', () => {
     expect(S.loadDrops(ACCOUNT).uncertain).toHaveLength(1);
   });
 
+  test('a batch the wallet never sent goes back on the grant and stays payable', async () => {
+    S.saveDrops(ACCOUNT, S.setGrant(S.emptyState(), S.makeGrant(drop(), 0, NOW)!));
+    const wallet = { createAction: () => Promise.reject(Object.assign(new Error('locked'), { notSent: true })) };
+    const { deps } = payDeps({ wallet, send: async (_i, w) => (await reached(w), {}) });
+    await E.runDrops(engine(game([voucher(ALICE), voucher(BOB)]).f, deps));
+    expect(S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount).toBe(10);
+    expect(S.loadDrops(ACCOUNT).uncertain).toEqual([]);
+  });
+
   test('a grant stopped, or stopped and ticked again, while a batch is being paid stays as the person left it', async () => {
     const run = async (after: 'none' | 'new', send: () => Promise<{ error?: string; txid?: string }>) => {
       S.saveDrops(ACCOUNT, S.setGrant(S.emptyState(), S.makeGrant(drop(), 0, NOW)!));
       const { deps } = payDeps({
-        send: async () => {
+        send: async (_i, w) => {
+          await reached(w);
           S.updateDrops(ACCOUNT, (s) => S.revokeGrant(s, 'drop-1'));
           if (after === 'new') S.updateDrops(ACCOUNT, (s) => S.setGrant(s, S.makeGrant(drop({ cap: 4 }), 0, NOW + 1)!));
           return send();

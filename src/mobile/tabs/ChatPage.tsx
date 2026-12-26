@@ -883,7 +883,7 @@ const Conversation = ({
         } else {
           // Any other failure may come after bit-sign broadcast it: it stays counted, even if a retry is then refused.
           const signed = paidFor.current.get(localId);
-          if (signed && entryKey) sendUnclear(entryKey, signed);
+          if (signed && entryKey) sendUnclear(entryKey, signed, e);
           if (!(e instanceof ChatApiError) && pay) setError(errText(e));
         }
         if (e instanceof ChatApiError && e.status === 401) onAuthLost();

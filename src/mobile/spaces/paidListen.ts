@@ -10,7 +10,6 @@ import {
 } from '../chat/roomSpend';
 import { GuardedPayError } from '../../services/guardedPay';
 import { provenNotSent } from '../../services/notSent';
-import { refusedBeforeBroadcast } from '../../services/unsentGuard';
 
 /**
  * Paid listening in a Space (bit-sign lib/paid-listening.ts; owner, 11 Oct 2026).
@@ -169,6 +168,9 @@ export function approveListen(cfg: PaidConfig, plan: ListenPlan | undefined, lim
 /** Total of a plan, checked against the approval (throws on any unit, floor or payee problem). */
 export const planTotal = (p: ListenPlan, a: ListenApproval): bigint => checkListenPlan(p, a);
 
+/** How long to wait after this many failures in a row: each try may be out, so a busy server must not use the limit up. */
+export const retryDelayMs = (failures: number) => Math.min(60_000, 10_000 * 2 ** (failures - 1));
+
 /**
  * Pay this minute now? Pays shortly before the paid time ends, never past the session limit, and never a plan that
  * fails checkListenPlan ('refuse').
@@ -181,6 +183,8 @@ export function shouldPay(o: {
   spent: bigint;
   busy: boolean;
   leadMs?: number;
+  /** Not before this, after a failure (retryDelayMs). */
+  retryAt?: number;
 }): 'pay' | 'wait' | 'limit' | 'refuse' {
   if (!o.approval || !o.plan || o.busy) return 'wait';
   let total: bigint;
@@ -192,7 +196,7 @@ export function shouldPay(o: {
   const lead = o.leadMs ?? 20_000;
   if (o.paidThrough !== null && o.paidThrough - o.now > lead) return 'wait';
   if (o.spent + total > o.approval.limit) return 'limit';
-  return 'pay';
+  return o.retryAt !== undefined && o.now < o.retryAt ? 'wait' : 'pay';
 }
 
 /** "$0.04" for sats at a rate, or "12.5 $PNEE" for raw token units. */
@@ -278,7 +282,7 @@ export async function payPlan(
     const r = obj(await client.spacePaidAction(plan.ticker, { action: 'pay', plan, sig, beef: signed.beef }));
     return { txid: signed.txid, paidThrough: typeof r.paidThrough === 'number' ? r.paidThrough : null };
   } catch (e) {
-    if (!refusedBeforeBroadcast(e)) sendUnclear(session, spend);
+    sendUnclear(session, spend, e);
     void deps.sendRefused(ctx, spend, e);
     throw e;
   }
