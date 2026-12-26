@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { readFileSync } from 'node:fs';
 import {
   Beef,
+  Certificate,
   KeyDeriver,
   MerklePath,
   P2PKH,
@@ -54,6 +55,7 @@ import {
   TOKEN_BASKETS,
   type InboundVerifier,
 } from './inboundSync';
+import { checkedCertificates } from './inboundPage';
 import { bsv21FieldsFromOutput } from '@1sat/actions';
 import { bsv21 } from '../mobile/market/launchpad/tokens';
 import { ASSET_ID_MISMATCH, assetIdIsOnly, guardAssetIdLoads } from './assetIdCheck';
@@ -3189,5 +3191,315 @@ describe('fix 7: a token coin is spendable or not the same way on every device',
         },
       ])('t'),
     ).toBe('unclear');
+  });
+});
+
+describe('a page from another store changes only what it may, and one row never refuses the rest', () => {
+  type D = Awaited<ReturnType<typeof phoneWithBackup>>;
+  let at = 1;
+  const later = () => new Date(Date.now() + HOUR * at++);
+  const userOf = async (s: StorageIdb, d: D) =>
+    (await s.findUsers({ partial: { identityKey: d.kd.identityKey } }))[0].userId;
+  /** A request the backup answers with. Its bytes are its transaction's, as a page's must be. */
+  const plantReq = async (d: D, tx: Transaction, patch: Record<string, unknown>) => {
+    const t = later();
+    return d.remote.insertProvenTxReq({
+      provenTxReqId: 0,
+      created_at: t,
+      updated_at: t,
+      txid: tx.id('hex'),
+      status: 'invalid',
+      attempts: 0,
+      notified: false,
+      history: '{}',
+      notify: '{}',
+      rawTx: tx.toBinary(),
+      ...patch,
+    } as never);
+  };
+  /** What the wallet has on this device in one basket, as it lists and counts it. */
+  const listed = async (d: D, basket: string) =>
+    (await d.wallet.listOutputs({ basket, limit: 100 })).outputs.map((o) => o.outpoint);
+
+  for (const status of ['invalid', 'doubleSpend', 'completed', 'nosend'])
+    test(`a '${status}' request for a payment nobody has yet is not kept`, async () => {
+      const d = await phoneWithBackup();
+      const soon = minedTx(new P2PKH().lock(PrivateKey.fromRandom().toAddress()), 900);
+      const rawTx = soon.toBinary();
+      const read = d.remote.getSyncChunk.bind(d.remote);
+      let sent = false;
+      d.remote.getSyncChunk = (async (a: never) => {
+        const page = await read(a);
+        if (sent || !page.provenTxReqs) return page;
+        sent = true;
+        const t = later();
+        const req = { provenTxReqId: 901, created_at: t, updated_at: t, txid: soon.id('hex'), status, rawTx };
+        const rest = { attempts: 0, notified: false, history: '{}', notify: '{}' };
+        return { ...page, provenTxReqs: [...page.provenTxReqs, { ...req, ...rest }] };
+      }) as never;
+      await d.pull();
+      expect(sent).toBe(true);
+      expect(await d.phone.findProvenTxReqs({ partial: { txid: soon.id('hex') } })).toEqual([]);
+    });
+
+  /** The backup holds a coin (its transaction with it) in `basket`, spendable. */
+  const plantCoin = async (d: D, basket: string, script: Script, sats: number, ci?: string) => {
+    const tx = minedTx(script, sats);
+    const [T] = await d.remote.findTransactions({ partial: { txid: d.coin } });
+    const userId = await userOf(d.remote, d);
+    const t = later();
+    const transactionId = await d.remote.insertTransaction({
+      ...T,
+      transactionId: 0,
+      txid: tx.id('hex'),
+      rawTx: tx.toBinary(),
+      reference: Utils.toBase64(Random(7)),
+      provenTxId: undefined,
+      status: 'unproven',
+      created_at: t,
+      updated_at: t,
+    } as never);
+    const { basketId } = await d.remote.findOrInsertOutputBasket(userId, basket);
+    await d.remote.insertOutput({
+      outputId: 0,
+      created_at: t,
+      updated_at: t,
+      userId,
+      transactionId,
+      basketId,
+      spendable: true,
+      change: false,
+      satoshis: sats,
+      outputDescription: 'in',
+      vout: 0,
+      type: 'custom',
+      providedBy: 'you',
+      purpose: '',
+      txid: tx.id('hex'),
+      customInstructions: ci,
+      lockingScript: script.toBinary(),
+    } as never);
+    return tx.id('hex');
+  };
+
+  test("someone else's unspent coins never count as this wallet's, whatever basket the page files them in", async () => {
+    const d = await phoneWithBackup();
+    d.chain.answer = 'unspent';
+    const theirs = () => PrivateKey.fromRandom().toAddress();
+    const mine = d.kd.derivePublicKey([0, 'onesat'], 'k1', 'self', true);
+    const note = JSON.stringify({ protocolID: [0, 'onesat'], keyID: 'k1' });
+    await plantCoin(d, '1sat-deposit', new P2PKH().lock(theirs()), 5_000_000, note);
+    await plantCoin(d, 'bsv21', bsv21(HARNESS_TOKEN, 1_000_000n, theirs()), 1, undefined);
+    await plantCoin(d, '1sat', new P2PKH().lock(theirs()), 1);
+    const own = await plantCoin(d, '1sat-deposit', new P2PKH().lock(mine.toAddress()), 7_000, note);
+    const site = await plantCoin(d, 'some-site', new P2PKH().lock(theirs()), 3);
+    await d.pull();
+    expect(await listed(d, '1sat-deposit')).toEqual([`${own}.0`]);
+    expect(await listed(d, 'bsv21')).toEqual([]);
+    expect(await listed(d, '1sat')).toEqual([]);
+    expect(await listed(d, 'some-site')).toEqual([`${site}.0`]); // a site's own basket: its contract may hold it
+  });
+
+  /** A certificate about `subject`, signed by its certifier, put straight into a store with its fields. */
+  const certifier = new ProtoWallet(PrivateKey.fromRandom());
+  const plantCert = async (d: D, s: StorageIdb, subject: string, patch: Record<string, unknown> = {}) => {
+    const { publicKey } = await certifier.getPublicKey({ identityKey: true });
+    const fields = { over18: Utils.toBase64(Random(48)) };
+    const c = new Certificate(
+      Utils.toBase64(Random(32)),
+      Utils.toBase64(Random(32)),
+      subject,
+      publicKey,
+      `${'00'.repeat(32)}.0`,
+      fields,
+    );
+    await c.sign(certifier);
+    const t = later();
+    const userId = await userOf(s, d);
+    const certificateId = await s.insertCertificate({
+      certificateId: 0,
+      created_at: t,
+      updated_at: t,
+      userId,
+      type: c.type,
+      subject,
+      verifier: publicKey,
+      serialNumber: c.serialNumber,
+      certifier: publicKey,
+      revocationOutpoint: c.revocationOutpoint,
+      signature: c.signature,
+      isDeleted: false,
+      ...patch,
+    } as never);
+    const field = (fieldName: string, fieldValue: string) =>
+      s.insertCertificateField({
+        created_at: t,
+        updated_at: t,
+        userId,
+        certificateId,
+        fieldName,
+        fieldValue,
+        masterKey: 'a2V5',
+      } as never);
+    await field('over18', fields.over18);
+    return { serial: c.serialNumber, certificateId, value: fields.over18, field };
+  };
+  const certs = async (d: D) =>
+    (await d.wallet.listCertificates({ certifiers: [], types: [], limit: 10 } as never)).certificates;
+  /** The wallet as initWallet opens it: certificates are checked when they are read. */
+  const phoneChecked = async () => {
+    const d = await phoneWithBackup();
+    checkedCertificates(d.sm as never);
+    // The device's store reads an empty list as "none of these" (services/certificateLookup.ts): ask without one.
+    const under = d.phone.findCertificates.bind(d.phone);
+    d.phone.findCertificates = ((a: { certifiers?: string[]; types?: string[] }) =>
+      under({
+        ...a,
+        certifiers: a.certifiers?.length ? a.certifiers : undefined,
+        types: a.types?.length ? a.types : undefined,
+      } as never)) as never;
+    return d;
+  };
+
+  test("a backup's certificates: a signed one about this wallet comes in, any other doesn't show", async () => {
+    const d = await phoneChecked();
+    const good = await plantCert(d, d.remote, d.kd.identityKey);
+    await plantCert(d, d.remote, PrivateKey.fromRandom().toPublicKey().toString()); // about someone else
+    await plantCert(d, d.remote, d.kd.identityKey, { revocationOutpoint: `${'11'.repeat(32)}.1` }); // altered
+    const extra = await plantCert(d, d.remote, d.kd.identityKey);
+    await extra.field('level', 'c3RhZmY='); // a field its certifier never signed
+    await d.pull();
+    expect((await certs(d)).map((c) => c.serialNumber)).toEqual([good.serial]);
+  });
+
+  test('a certificate this device has keeps its details and fields', async () => {
+    const d = await phoneChecked();
+    const mine = await plantCert(d, d.phone, d.kd.identityKey);
+    await d.sm.updateBackups();
+    const [r] = await d.remote.findCertificates({ partial: { serialNumber: mine.serial } });
+    await d.remote.updateCertificate(r.certificateId, {
+      revocationOutpoint: `${'22'.repeat(32)}.0`,
+      signature: '3000',
+      updated_at: later(),
+    } as never);
+    await d.remote.updateCertificateField(r.certificateId, 'over18', {
+      fieldValue: 'bm8=',
+      masterKey: 'eA==',
+      updated_at: later(),
+    } as never);
+    const t = later();
+    await d.remote.insertCertificateField({
+      created_at: t,
+      updated_at: t,
+      userId: r.userId,
+      certificateId: r.certificateId,
+      fieldName: 'added',
+      fieldValue: 'eA==',
+      masterKey: 'eA==',
+    } as never);
+    await d.pull();
+    const [c] = await certs(d);
+    expect(c?.revocationOutpoint).toBe(`${'00'.repeat(32)}.0`);
+    expect(c?.fields).toEqual({ over18: mine.value });
+  });
+
+  test("the wallet's spending labels stay on a payment this device has; other labels still come off", async () => {
+    const d = await phoneWithBackup();
+    const userId = await userOf(d.phone, d);
+    const [T] = await d.phone.findTransactions({ partial: { userId, txid: d.coin }, noRawTx: true });
+    for (const label of ['admin originator shop.example', 'note'])
+      await d.phone.findOrInsertTxLabelMap(
+        T.transactionId,
+        (await d.phone.findOrInsertTxLabel(userId, label)).txLabelId,
+      );
+    await d.sm.updateBackups();
+    const [RT] = await d.remote.findTransactions({ partial: { txid: d.coin }, noRawTx: true });
+    for (const l of await d.remote.findTxLabels({ partial: { userId: RT.userId } })) {
+      await d.remote.updateTxLabel(l.txLabelId, { isDeleted: true, updated_at: later() } as never);
+      for (const m of await d.remote.findTxLabelMaps({ partial: { txLabelId: l.txLabelId } }))
+        await d.remote.updateTxLabelMap(m.transactionId, m.txLabelId, {
+          isDeleted: true,
+          updated_at: later(),
+        } as never);
+    }
+    await d.pull();
+    const live: string[] = [];
+    for (const l of await d.phone.findTxLabels({ partial: { userId } }))
+      if ((await d.phone.findTxLabelMaps({ partial: { txLabelId: l.txLabelId, isDeleted: false } })).length)
+        live.push(l.label);
+    expect(live).toEqual(['admin originator shop.example']);
+  });
+
+  /** The rest of the page still arrives: a coin the backup alone had. */
+  const stillArrives = async (d: D, spoil: () => Promise<unknown>) => {
+    d.chain.answer = 'unspent';
+    const mine = d.kd.derivePublicKey([0, 'onesat'], 'k2', 'self', true);
+    const note = JSON.stringify({ protocolID: [0, 'onesat'], keyID: 'k2' });
+    await spoil();
+    const good = await plantCoin(d, '1sat-deposit', new P2PKH().lock(mine.toAddress()), 4_000, note);
+    await d.pull();
+    expect(await listed(d, '1sat-deposit')).toEqual([`${good}.0`]);
+  };
+
+  test('a request with an unreadable notify field', async () => {
+    const d = await phoneWithBackup();
+    const raw = Transaction.fromBinary((await d.remote.getProvenOrRawTx(d.coin)).proven!.rawTx as number[]);
+    await stillArrives(d, async () => {
+      await plantReq(d, raw, { status: 'nosend', notify: '{not json' });
+    });
+    const own = await phoneWithBackup();
+    const raw2 = Transaction.fromBinary((await own.remote.getProvenOrRawTx(own.coin)).proven!.rawTx as number[]);
+    await stillArrives(own, async () => {
+      await plantReq(own, raw2, { status: 'nosend', notify: JSON.stringify({ transactionIds: 7 }) });
+    });
+  });
+
+  test('a request naming another batch than the one this device has', async () => {
+    const d = await phoneWithBackup();
+    const raw = Transaction.fromBinary((await d.remote.getProvenOrRawTx(d.coin)).proven!.rawTx as number[]);
+    const t = new Date();
+    await d.phone.insertProvenTxReq({
+      provenTxReqId: 0,
+      created_at: t,
+      updated_at: t,
+      txid: d.coin,
+      status: 'completed',
+      attempts: 0,
+      notified: true,
+      history: '{}',
+      notify: '{}',
+      rawTx: raw.toBinary(),
+      batch: 'mine',
+    } as never);
+    await stillArrives(d, () => plantReq(d, raw, { status: 'completed', batch: 'theirs' }));
+    expect((await d.phone.findProvenTxReqs({ partial: { txid: d.coin } }))[0].batch).toBe('mine');
+  });
+
+  test("a different proof that doesn't hold, for a payment this device has a proof of", async () => {
+    const d = await phoneWithBackup();
+    const [p] = await d.remote.findProvenTxs({ partial: { txid: d.coin } });
+    const [before] = await d.phone.findProvenTxs({ partial: { txid: d.coin } });
+    await stillArrives(d, () =>
+      d.remote.updateProvenTx(p.provenTxId, { merkleRoot: 'ab'.repeat(32), updated_at: later() } as never),
+    );
+    expect((await d.phone.findProvenTxs({ partial: { txid: d.coin } }))[0].merkleRoot).toBe(before.merkleRoot);
+  });
+
+  test('a payment whose number now names another one, and an output with no index', async () => {
+    const d = await phoneWithBackup();
+    const other = minedTx(new P2PKH().lock(PrivateKey.fromRandom().toAddress()), 10);
+    const [RT] = await d.remote.findTransactions({ partial: { txid: d.coin2 }, noRawTx: true });
+    const [ro] = await d.remote.findOutputs({ partial: { txid: d.token } });
+    await stillArrives(d, async () => {
+      await d.remote.updateTransaction(RT.transactionId, {
+        txid: other.id('hex'),
+        rawTx: other.toBinary(),
+        reference: 'elsewhere',
+        updated_at: later(),
+      } as never);
+      await d.remote.updateOutput(ro.outputId, { vout: 0.5, updated_at: later() } as never);
+    });
+    expect((await d.row(d.phone, d.coin2)).spendable).toBe(true);
+    expect((await d.row(d.phone, d.token)).spendable).toBe(true);
   });
 });

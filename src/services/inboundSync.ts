@@ -56,11 +56,22 @@ import {
   type WalletProtocol,
 } from '@bsv/sdk';
 import { BSV20, BSV21 } from '@1sat/templates';
-import { DEPOSIT_BASKET, FUNDING_BASKET } from '@1sat/types';
+import {
+  BSV20_BASKET,
+  BSV21_BASKET,
+  DEPOSIT_BASKET,
+  FUNDING_BASKET,
+  LEGACY_ONESAT_PROTOCOL,
+  LOCK_BASKET,
+  OPNS_BASKET,
+  ORDINALS_BASKET,
+  P1SAT_PROTOCOL,
+} from '@1sat/types';
 import { isPlainPayment } from '../utils/plainPayment';
 import { TAIL_ENTITIES } from './pullTail';
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import type { SpendState } from './unsentExpiry';
+import { keepOwnCertificates, keepOwnLabels, keepOwnProofs, mendPage, type EntityMaps } from './inboundPage';
 import { readPushPage, type ParentStore, type PushArgs, type PushPage } from './pushParents';
 import { noteAwaiting } from './pullIntegrity';
 import { explainMergeError, fileMissingBaskets } from './basketParents';
@@ -137,6 +148,9 @@ type TxRow = {
 };
 type ProvenRow = { txid?: string; rawTx?: Bytes | null };
 type ReqRow = {
+  provenTxReqId?: number;
+  batch?: string;
+  notify?: string;
   txid?: string;
   status?: string;
   rawTx?: Bytes | null;
@@ -434,6 +448,7 @@ const PINNED = [
 ] as const;
 
 type IdMaps = {
+  provenTxReq?: { idMap?: Record<string, number> };
   transaction?: { idMap?: Record<string, number> };
   output?: { idMap?: Record<string, number> };
   outputTag?: { idMap?: Record<string, number> };
@@ -665,6 +680,9 @@ async function ownMoneyRow(
   return money;
 }
 
+/** Page lists checked in services/inboundPage.ts, whatever else the page carries. */
+const BESIDE_COINS = ['certificates', 'certificateFields', 'txLabels', 'txLabelMaps', 'provenTxs'] as const;
+
 /**
  * Make one page safe to merge, in place (rows are rewritten, never removed, so the toolbox's paging is unchanged).
  * Nothing here asks the network: what only the chain can settle is returned in `report.admissions`, which the guard
@@ -703,7 +721,8 @@ export async function verifyInboundChunk(
     (!outputs.length &&
       !chunk?.outputTagMaps?.length &&
       !chunk?.transactions?.length &&
-      !chunk?.provenTxReqs?.length) ||
+      !chunk?.provenTxReqs?.length &&
+      !BESIDE_COINS.some((k) => (chunk as Record<string, unknown[] | undefined>)?.[k]?.length)) ||
     !args?.identityKey
   )
     return report;
@@ -727,6 +746,20 @@ export async function verifyInboundChunk(
     : undefined;
   const maps = syncMapOnce(opts.syncMap, state?.syncMap);
   const idMap = maps?.transaction?.idMap ?? {};
+  // Certificates, payment labels and proofs this device has filed stay as they are (services/inboundPage.ts).
+  const mine = store as never;
+  const own =
+    (await keepOwnProofs(mine, chunk)) +
+    (await keepOwnLabels(mine, chunk, userId, maps as EntityMaps | undefined)) +
+    (await keepOwnCertificates(mine, chunk, { userId, identityKey: args.identityKey }, maps as EntityMaps | undefined));
+  if (own)
+    v.log?.(`[inbound-sync] backup page: ${own} proof(s), label(s) or certificate(s) kept as this device has them`);
+  /** A row whose backup id this device files under another of its rows (or one it has since dropped): never merged. */
+  const elsewhere = (entity: 'transaction' | 'output' | 'provenTxReq', id: unknown, local: number | undefined) => {
+    const at = (maps as EntityMaps | undefined)?.[entity]?.idMap?.[String(id)];
+    return typeof at === 'number' && at !== local;
+  };
+  const misfiled = new Set<object>();
   const pageTx = new Map<number, TxRow>();
   for (const t of chunk.transactions ?? []) if (typeof t.transactionId === 'number') pageTx.set(t.transactionId, t);
 
@@ -827,6 +860,11 @@ export async function verifyInboundChunk(
     if (!t) continue;
     let d = t.txid ? (await store.findTransactions({ partial: { userId, txid: t.txid } }))[0] : undefined;
     if (!d && t.reference) d = (await store.findTransactions({ partial: { userId, reference: t.reference } }))[0];
+    if (elsewhere('transaction', t.transactionId, d?.transactionId)) {
+      misfiled.add(t);
+      pageTx.delete(t.transactionId as number);
+      continue;
+    }
     // BRC-177 expiry and reclaim fields of a transaction the device has are never a page's (review round 3, F2): a
     // page that set a payment's state to 'revocation-requested' and pointed its reclaim at the payment itself made the
     // Monitor's NoSendExpiry task post a withheld payment. A new one keeps the page's, checked before any reclaim.
@@ -883,7 +921,19 @@ export async function verifyInboundChunk(
   // copy's Monitor sends it on a page's word, and CheckNoSends collects its proof once the chain has the payment. Both
   // start their attempts, rebroadcast count, "was broadcast" flag and history afresh (freshProofState), so the proof
   // timeout can never turn one back into a send.
-  const pageTxids = new Set((chunk.transactions ?? []).map((t) => t?.txid).filter((x): x is string => !!x));
+  // A request for a payment neither this device nor the page has is left out: it would be waiting, already refused or
+  // already "done", for the day that payment arrives, and the wallet would not send or count it.
+  const pageTxids = new Set(
+    (chunk.transactions ?? []).map((t) => (t && !misfiled.has(t) ? t.txid : undefined)).filter((x): x is string => !!x),
+  );
+  const askedFor = async (q: ReqRow): Promise<boolean> => {
+    if (pageTxids.has(q.txid!)) return true;
+    if ((await store.findTransactions({ partial: { userId, txid: q.txid }, noRawTx: true }))[0]) return true;
+    // A payment this device filed before it had its txid: the request names it by number.
+    const named = (JSON.parse(q.notify || '{}') as { transactionIds?: number[] }).transactionIds ?? [];
+    for (const id of named) if (pageTx.has(id) || typeof (await deviceTx(id)).id === 'number') return true;
+    return false;
+  };
   for (const q of chunk.provenTxReqs ?? []) {
     if (!q) continue;
     // A page adds no history to any request (EntityProvenTxReq.mergeExisting merges a page's notes into the device's
@@ -891,24 +941,26 @@ export async function verifyInboundChunk(
     q.history = '{}';
     if (!q.txid) continue;
     const status = String(q.status);
-    if (status === 'completed') continue;
-    if (
-      typeof store.findProvenTxReqs === 'function' &&
-      (await store.findProvenTxReqs({ partial: { txid: q.txid } }))[0]
-    )
+    const held =
+      typeof store.findProvenTxReqs === 'function'
+        ? (await store.findProvenTxReqs({ partial: { txid: q.txid } }))[0]
+        : undefined;
+    if (elsewhere('provenTxReq', q.provenTxReqId, held?.provenTxReqId) || (!held && !(await askedFor(q)))) {
+      misfiled.add(q);
       continue;
+    }
+    if (held) {
+      // The merge refuses the page when the two name different batches: the device's stays.
+      if (held.batch && q.batch && held.batch !== q.batch) q.batch = undefined;
+      continue;
+    }
+    if (status === 'completed') continue;
     if (!REQ_FAILED.has(status) && status !== 'unfail') {
       // Not counted as a kept transaction: every request new to the device arrives this way, its own included.
       q.status = 'nosend';
       freshProofState(q);
       continue;
     }
-    if (
-      status !== 'unfail' &&
-      !pageTxids.has(q.txid) &&
-      !(await store.findTransactions({ partial: { userId, txid: q.txid }, noRawTx: true }))[0]
-    )
-      continue;
     q.status = 'unknown';
     freshProofState(q);
     report.keptTx++;
@@ -977,6 +1029,10 @@ export async function verifyInboundChunk(
       typeof tx.id === 'number'
         ? (await store.findOutputs({ partial: { userId, transactionId: tx.id, vout: o.vout } }))[0]
         : undefined;
+    if (elsewhere('output', o.outputId, filed?.outputId)) {
+      misfiled.add(o);
+      continue;
+    }
     if (typeof o.outputId === 'number') pageRows.set(o.outputId, { row: o, deviceOutputId: filed?.outputId });
     if (filed) {
       // A coin this device filed as a plain output that is provably the wallet's own money (ownMoneyRow). It goes in not
@@ -1097,8 +1153,15 @@ export async function verifyInboundChunk(
       report.linksDropped++;
     }
     const twin = o.txid ? (await store.findOutputs({ partial: { userId, txid: o.txid, vout: o.vout } }))[0] : undefined;
-    if (twin || (tx.txid && o.txid && tx.txid !== o.txid) || !o.txid) {
-      quarantine(o); // a second row for an outpoint the device files elsewhere, or a row at odds with its transaction
+    if (twin || (tx.txid && o.txid && tx.txid !== o.txid)) {
+      // A second row for an outpoint the device files elsewhere, or a row at odds with its transaction. The device keeps
+      // one row per outpoint, so either would refuse this page, or one day the real coin.
+      withheld(o, o);
+      misfiled.add(o);
+      continue;
+    }
+    if (!o.txid) {
+      quarantine(o);
       continue;
     }
     const script = await scriptOf(o);
@@ -1227,6 +1290,11 @@ export async function verifyInboundChunk(
       ? await idTagTaken(tag.toLowerCase(), tm.outputId, out?.deviceOutputId, localTag)
       : !tagAgrees(tag, out?.script ? tokenFacts(out.script, out.txid, out.vout) : null);
     if (refuse) dropTagMap(tm);
+  }
+  if (misfiled.size) {
+    for (const rows of [chunk.transactions, chunk.outputs, chunk.provenTxReqs] as (object[] | undefined)[])
+      if (rows?.some((r) => misfiled.has(r))) rows.splice(0, rows.length, ...rows.filter((r) => !misfiled.has(r)));
+    v.log?.(`[inbound-sync] backup page: left out ${misfiled.size} row(s) this device files elsewhere or can't use`);
   }
   if (
     report.kept ||
@@ -1447,6 +1515,15 @@ const LOCAL_GIVE_UP_MS = 3 * 24 * 3_600_000;
 export const PROMPT_RETRY_MS = 5_000;
 /** A device transaction that may already be on the network: sent, or being sent, by this device's monitor. */
 const BROADCAST = new Set(['sending', 'unproven', 'unprocessed']);
+
+/**
+ * Baskets the wallet shows and counts as its own coins, tokens, collectibles, names and locks (with their legacy names).
+ * A site's own basket is not one: what is in it may be locked by the site's contract.
+ */
+const OWN_COIN_BASKETS: ReadonlySet<string> = new Set([
+  ...[FUNDING_BASKET, DEPOSIT_BASKET, ORDINALS_BASKET, BSV21_BASKET, BSV20_BASKET, OPNS_BASKET, LOCK_BASKET],
+  ...['ordinals', 'p 1sat ordinals', 'p 1sat bsv21', 'p 1sat opns', 'p 1sat lock'],
+]);
 
 const runs = new Map<string, Promise<unknown>>();
 /** The last entry whose row each list's pre-pass looked up, by store and account: the next run goes on after it. */
@@ -1866,6 +1943,14 @@ async function admitOnce(
       })
       .catch((err: unknown) => v.log?.('[inbound-sync] a spent coin was not marked for the backups:', err));
   };
+  let names: Promise<Map<number, string>> | undefined;
+  const basketNames = () =>
+    (names ??= (async () => {
+      const m = new Map<number, string>();
+      for (const b of (await store.findOutputBaskets?.({ partial: { userId } })) ?? [])
+        if (typeof b.basketId === 'number' && b.name) m.set(b.basketId, b.name);
+      return m;
+    })());
   let reserved: Promise<{ outpoints: Set<string>; txids: Set<string> }> | undefined;
   const settleCoin = async (e: PendingAdmission) => {
     const vout = e.vout ?? 0;
@@ -1914,6 +1999,12 @@ async function admitOnce(
       const k = await known(e.txid);
       if (k === 'unclear') return unclearWait(e);
       if (k !== 'known') return wait(e, 'chain');
+    }
+    // In one of the wallet's own baskets, a coin counts as the wallet's: only one its keys can spend may.
+    if (row.basketId != null && !isWalletChange(row)) {
+      const name = (await basketNames()).get(row.basketId);
+      if (name !== undefined && OWN_COIN_BASKETS.has(name) && !(await v.owns(row, script).catch(() => false)))
+        return refuse(e, "not at one of this wallet's keys");
     }
     // A BSV-21 coin the chain calls unspent: the token overlay is asked last (fix 7). Only its 'spent' holds the coin
     // back, asked again later (never given up on); an error, 'unknown', 'queued' or an unfunded overlay never does.
@@ -2067,8 +2158,6 @@ const p2pkhHex = (pub: PublicKey) => `76a914${hash160Hex(pub)}88ac`;
 const carries = (script: string, pub: PublicKey) =>
   script.includes(`14${hash160Hex(pub)}`) || script.includes(`21${pub.toString().toLowerCase()}`);
 
-type Record_ = { protocolID: [0 | 1 | 2, string]; keyID: string; counterparty?: string };
-
 /** A record (customInstructions) as a JSON object: plaintext, or decrypted as the permissions manager encrypts it. */
 async function readJson(proto: ProtoWallet, ci: unknown): Promise<Record<string, unknown> | undefined> {
   if (typeof ci !== 'string' || !ci) return undefined;
@@ -2096,12 +2185,23 @@ async function readJson(proto: ProtoWallet, ci: unknown): Promise<Record<string,
   }
 }
 
-async function readRecord(proto: ProtoWallet, ci: unknown): Promise<Record_ | undefined> {
-  const o = (await readJson(proto, ci)) as Partial<Record_> | undefined;
-  return o && Array.isArray(o.protocolID) && typeof o.keyID === 'string' ? (o as Record_) : undefined;
+/**
+ * The wallet's keys a record can mean. Older records leave out the protocol, or name the key by its two derivation
+ * halves (@1sat/actions sweepDeposit reads them so); a lock filed without a record is at the wallet's lock key.
+ */
+function keysNamed(rec: Record<string, unknown>): { protocolID: WalletProtocol; keyID: string }[] {
+  const halves =
+    typeof rec.derivationPrefix === 'string' && typeof rec.derivationSuffix === 'string'
+      ? `${rec.derivationPrefix} ${rec.derivationSuffix}`
+      : undefined;
+  const keyID = typeof rec.keyID === 'string' ? rec.keyID : (halves ?? 'lock');
+  const protocols = Array.isArray(rec.protocolID)
+    ? [rec.protocolID as WalletProtocol]
+    : [P1SAT_PROTOCOL as WalletProtocol, LEGACY_ONESAT_PROTOCOL as WalletProtocol, BRC29 as WalletProtocol];
+  return protocols.map((protocolID) => ({ protocolID, keyID }));
 }
 
-/** `readRecord` for the verifier: the account's records, decrypted with its own key (held in this closure). */
+/** `readJson` for the verifier: the account's records, decrypted with its own key (held in this closure). */
 export function walletRecords(rootKey: PrivateKey) {
   const proto = new ProtoWallet(rootKey);
   return (ci: string) => readJson(proto, ci);
@@ -2129,11 +2229,13 @@ export function walletOwnership(rootKey: PrivateKey, legacyKeys: (PrivateKey | u
       }
     }
     if (change) return false;
-    const rec = await readRecord(proto, row.customInstructions);
-    if (rec)
+    const rec = (await readJson(proto, row.customInstructions)) ?? {};
+    for (const { protocolID, keyID } of keysNamed(rec))
       try {
-        const pub = kd.derivePublicKey(rec.protocolID, rec.keyID, rec.counterparty ?? 'self', true);
-        if (carries(script, pub)) return true;
+        // Unnamed: the wallet itself, or a payment from "anyone" (as our paymail server sends them).
+        const named = rec.counterparty ?? rec.senderIdentityKey;
+        for (const by of named ? [named as string] : ['self', 'anyone'])
+          if (carries(script, kd.derivePublicKey(protocolID, keyID, by, true))) return true;
       } catch {
         // an odd record: not the wallet's key
       }
@@ -2317,6 +2419,9 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
     }
     const deviceSik = this.getSettings?.()?.storageIdentityKey ?? '';
     const passKey = `${deviceSik}|${args?.fromStorageIdentityKey ?? ''}`;
+    // One row nothing could file would refuse the whole page, on every pull: left out first (services/inboundPage.ts).
+    const mended = mendPage(chunk);
+    if (mended) v.log?.(`[inbound-sync] backup page: left out ${mended} row(s) that can't be filed`);
     let row = await readerSyncState(this, args);
     /** This page's one reading of the sync map (it grows with the wallet): shared by the checks below. */
     let once: PageSyncMap = {};
