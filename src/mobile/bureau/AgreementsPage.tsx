@@ -12,6 +12,8 @@ import { money } from '../money/money';
 import { SignaturePad } from '../signature/SignaturePad';
 import { SIG_VIEWBOX, getSignature, signatureSha256 } from '../signature/signature';
 import {
+  OLDER_SIGNATURE_NOTE,
+  coversTerms,
   docContent,
   makeDoc,
   sealOnChain,
@@ -428,6 +430,7 @@ const AgreementView = ({ it, bureau, onBack }: { it: AgreementItem; bureau: Bure
                 <div className="ag-grow">
                   <div className="ag-pname">{k === me ? 'You' : name(k)}</div>
                   <div className="ag-fine">{sg ? `Signed ${when(sg.at)}` : 'Not signed yet'}</div>
+                  {sg && !coversTerms(sg) && <div className="ag-fine">{OLDER_SIGNATURE_NOTE}</div>}
                 </div>
                 {sg ? <SigImage path={sg.svgPath} /> : <span className="ag-sigbox ag-unsigned">Not signed</span>}
               </div>

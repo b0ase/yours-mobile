@@ -1,22 +1,26 @@
 import { describe, expect, test } from 'bun:test';
-import { PrivateKey, ProtoWallet, Script } from '@bsv/sdk';
+import { PrivateKey, ProtoWallet, Script, Utils } from '@bsv/sdk';
 import {
+  AGREEMENT_PROTOCOL,
+  coversTerms,
   makeDoc,
   mergeParts,
   parsePart,
   sealOnChain,
   sealScriptHex,
   signAgreement,
+  signRecord,
   verifySig,
   CONTENT_MAX,
 } from './agreement';
+import { signatureSha256 } from '../signature/signature';
 import { bytesToSealed, sealedToBytes } from '../bmail/envelope';
 
 const alice = new ProtoWallet(PrivateKey.fromRandom());
 const bob = new ProtoWallet(PrivateKey.fromRandom());
 const keyOf = async (w: ProtoWallet) => (await w.getPublicKey({ identityKey: true })).publicKey;
 const SVG = 'M0 0L10 10Z';
-const SVG_SHA = 'a'.repeat(64);
+const SVG_SHA = signatureSha256(SVG);
 
 const doc = async () =>
   makeDoc({
@@ -44,6 +48,52 @@ describe('agreements', () => {
     expect(await verifySig(d, s)).toBe(true);
     expect(await verifySig(d, { ...s, key: await keyOf(alice) })).toBe(false);
     expect(await verifySig({ ...d, sha256: 'b'.repeat(64) }, s)).toBe(false);
+  });
+
+  test('a new signature covers the title, file type, author, parties and drawing', async () => {
+    const d = await doc();
+    const s = await signAgreement(bob, await keyOf(bob), d, SVG, SVG_SHA, 5);
+    const carol = PrivateKey.fromRandom().toPublicKey().toString();
+    expect(coversTerms(s)).toBe(true);
+    expect(await verifySig({ ...d, title: 'Loan' }, s)).toBe(false);
+    expect(await verifySig({ ...d, mime: 'text/html' }, s)).toBe(false);
+    expect(await verifySig({ ...d, author: carol }, s)).toBe(false);
+    expect(await verifySig({ ...d, parties: [...d.parties, carol] }, s)).toBe(false);
+    expect(await verifySig({ ...d, createdAt: 2 }, s)).toBe(false);
+    expect(await verifySig(d, { ...s, svgPath: 'M1 1L9 9Z' })).toBe(false);
+    // The order the parties are listed in says nothing.
+    expect(await verifySig({ ...d, parties: [...d.parties].reverse() }, s)).toBe(true);
+  });
+
+  test('a signature made before that still verifies, and is told apart', async () => {
+    const d = await doc();
+    const { signature } = await bob.createSignature({
+      data: Utils.toArray(signRecord(d, SVG_SHA, 5), 'utf8'),
+      protocolID: AGREEMENT_PROTOCOL,
+      keyID: d.id,
+      counterparty: 'anyone',
+    });
+    const old = { key: await keyOf(bob), svgSha256: SVG_SHA, svgPath: SVG, at: 5, sig: Utils.toHex(signature) };
+    expect(parsePart({ doc: d, sigs: [old] })!.sigs).toEqual([old]);
+    expect(await verifySig(d, old)).toBe(true);
+    expect(coversTerms(old)).toBe(false);
+    expect(await verifySig(d, { ...old, svgPath: 'M1 1L9 9Z' })).toBe(false);
+  });
+
+  test('mergeParts drops a copy with another title and keeps the fuller of two copies of one signature', async () => {
+    const d = await doc();
+    const s = await signAgreement(bob, await keyOf(bob), d, SVG, SVG_SHA, 5);
+    const { sig2: _dropped, ...older } = s;
+    const [m] = mergeParts([
+      { doc: d, sigs: [older] },
+      { doc: d, sigs: [s] },
+    ]);
+    expect(m.sigs).toEqual([s]);
+    const [n] = mergeParts([
+      { doc: { ...d, title: 'Loan' }, sigs: [] },
+      { doc: d, sigs: [s] },
+    ]);
+    expect(n.sigs).toEqual([]);
   });
 
   test('a non-party cannot sign', async () => {

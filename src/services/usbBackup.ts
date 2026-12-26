@@ -362,11 +362,56 @@ const collectGarbage = async (dir: FileSystemDirectoryHandle, manifest: Manifest
   for (const name of stray) await removeDir(dir, name);
 };
 
+export const OTHER_WALLET_BACKUP =
+  "This USB key holds another wallet's backup, so that backup was left alone and this wallet was not backed up to it. Use a different USB key. If you no longer need that backup, delete the backup folder inside .yours on the key.";
+
+/**
+ * Does the backup on this drive belong to a wallet other than this one? One drive can unlock several wallets but keeps
+ * one backup, so it must never be written over or erased by a wallet that can't show it is its own. It is this wallet's
+ * when any of these holds: it was made with this wallet's salt (it stays through a new recovery code), its bootstrap
+ * opens to this wallet's master (that stays through a new salt), or its manifest opens with this wallet's key.
+ */
+export const isOtherWalletsBackup = async (
+  drive: FileSystemDirectoryHandle,
+  mine: { salt: string | undefined; usb: UsbSecurity; stickId: string; key?: CryptoKey },
+): Promise<boolean> => {
+  const dir = await backupDir(drive, false).catch(() => null);
+  if (!dir) return false;
+  const [manifest, keys, restore] = await Promise.all([
+    readFile(dir, MANIFEST_FILE, MAX_SMALL_FILE_BYTES),
+    readFile(dir, KEYS_FILE, MAX_SMALL_FILE_BYTES),
+    readFile(dir, RESTORE_FILE, MAX_RESTORE_JSON_BYTES),
+  ]);
+  // Nothing anyone could restore from: a first backup that stopped before it wrote its keys.
+  if (manifest.status === 'absent' && keys.status === 'absent') return false;
+  if (restore.status === 'ok') {
+    try {
+      const r = JSON.parse(dec.decode(restore.bytes)) as Partial<RestoreJson> | null;
+      if (mine.salt && r?.salt === mine.salt) return false;
+      const stick = await readStickFile(drive);
+      const entry = Array.isArray(r?.sticks) ? r.sticks.find((s) => s?.id === stick?.id) : undefined;
+      if (stick && entry) {
+        const master = await unwrapMaster(entry.wrappedMaster, stick.secret, entry.id).catch(() => null);
+        if (master && (await verifyMasterCheck(master, mine.usb.masterCheck))) return false;
+      }
+    } catch {
+      /* not readable: the manifest below decides */
+    }
+  }
+  if (!mine.key) return true;
+  const own = await readEncryptedJson<Manifest>(mine.key, dir, MANIFEST_FILE, backupAad(mine.stickId, 'manifest'));
+  return own.status !== 'ok';
+};
+
 export type WipeResult = 'removed' | 'absent' | 'failed';
 
-/** Erase the whole backup folder from a drive. */
-export const wipeUsbBackup = async (drive: FileSystemDirectoryHandle): Promise<WipeResult> => {
+/** Erase this wallet's backup folder from a drive. Another wallet's backup is left alone ('absent': none of ours). */
+export const wipeUsbBackup = async (
+  drive: FileSystemDirectoryHandle,
+  mine: { salt: string | undefined; usb: UsbSecurity; stickId: string },
+): Promise<WipeResult> => {
   try {
+    if (await isOtherWalletsBackup(drive, mine)) return 'absent';
     const yours = await drive.getDirectoryHandle(USB_FILE_DIR);
     await yours.removeEntry(USB_BACKUP_DIR, { recursive: true });
     return 'removed';
@@ -475,7 +520,8 @@ export const wipePendingUsbBackups = async (chromeStorageService: ChromeStorageS
     const entry = usb.sticks.find((s) => s.id === stickId);
     if (!entry || (entry.backupWipedAt && entry.backupWipedAt >= wipeAt)) continue;
     const handle = await getHandle(stickId);
-    if (!handle || (await wipeUsbBackup(handle)) === 'failed') continue;
+    const mine = { salt: chromeStorageService.storage?.salt, usb, stickId };
+    if (!handle || (await wipeUsbBackup(handle, mine)) === 'failed') continue;
     const now = new Date().toISOString();
     await chromeStorageService.updateUsbSecurity((current) => ({
       ...current,
@@ -516,7 +562,8 @@ const syncAllSticks = async (chromeStorageService: ChromeStorageService): Promis
   return result;
 };
 
-const syncStick = async (
+/** One drive, one pass (exported for tests). */
+export const syncStick = async (
   chromeStorageService: ChromeStorageService,
   usb: UsbSecurity,
   key: CryptoKey,
@@ -527,6 +574,9 @@ const syncStick = async (
   if (!storage?.accounts || !storage.salt || !storage.storageIdentityKey) {
     throw new Error('Wallet storage is not ready');
   }
+  // Before anything is written: restore.json is the first file a sync replaces.
+  if (await isOtherWalletsBackup(drive, { salt: storage.salt, usb, stickId, key }))
+    throw new Error(OTHER_WALLET_BACKUP);
   const dir = await backupDir(drive, true);
   const accounts = Object.entries(storage.accounts).filter(([, a]) => a?.pubKeys?.identityPubKey);
   emit({ phase: 'start', stickId, totalAccounts: accounts.length });

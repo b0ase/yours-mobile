@@ -7,7 +7,7 @@ import { wrapMaster } from '../../utils/usbCrypto';
 import { Stepper } from './UsbLayout';
 import { IdentityStep } from './presence';
 import { ChooseDriveStep, DoneStep, LabelStep, PasswordStep } from './steps';
-import { nextKeyLabel, prepareDrive, type PreparedDrive } from './usbHelpers';
+import { nextKeyLabel, prepareDrive, reusedDriveNote, type PreparedDrive } from './usbHelpers';
 
 const STEPS = ['Confirm key', 'Choose drive', 'Name', 'Password', 'Done'];
 
@@ -74,7 +74,7 @@ export const AddFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
           <LabelStep
             key="s2"
             defaultLabel={nextKeyLabel(usbSecurity)}
-            note={drive?.existed ? 'This drive already has a Yours key file. It will be reused.' : undefined}
+            note={reusedDriveNote(drive)}
             // A drive with a key file this wallet does not know is the classic
             // "rotated elsewhere" case: offer to take over the stale entry.
             replaceOptions={drive?.existed ? usbSecurity.sticks.map((s) => ({ id: s.id, label: s.label })) : undefined}

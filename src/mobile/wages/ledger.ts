@@ -110,9 +110,15 @@ export type PeriodView = {
   nextText: string;
 };
 
-/** Payment sats → cents at the statement's own rate (net sats ↔ net cents). */
-const satsToCents = (sats: number, s: PayStatement) =>
-  s.netSats > 0 ? Math.round((sats * s.netCents) / s.netSats) : 0;
+/** Payment sats → cents at the BSV price on the statement. */
+const satsToCents = (sats: number, s: PayStatement) => (s.usdPerBsv > 0 ? Math.round((sats * s.usdPerBsv) / 1e6) : 0);
+
+/**
+ * The payer picks the BSV price on a statement, and what was received is worked out from it. A price more than twice
+ * today's makes a payment look worth far more than it is, so the worker is told to check. Pure.
+ */
+export const priceLooksHigh = (s: Pick<PayStatement, 'usdPerBsv'>, todayUsd: number): boolean =>
+  todayUsd > 0 && s.usdPerBsv > todayUsd * 2;
 
 /** One row per pay period chain (an original plus its corrections), newest period first. */
 export const periods = (l: Ledger): PeriodView[] => {
