@@ -102,6 +102,8 @@ const FOREIGN_FRAME =
  */
 const useInPageArmed = (enabled: boolean, target: React.RefObject<HTMLDivElement | null>) => {
   const [round, setRound] = useState(0);
+  /** A click or key was ignored for want of a fresh word: the way out to the wallet's own window is offered. */
+  const [ignored, setIgnored] = useState(false);
   // The content script says each time it checked where the sheet is and that nothing hides it. With no fresh word (the
   // page keeps its main thread busy) a click or key does nothing; after the sheet was laid out again, the wait starts over.
   useEffect(() => {
@@ -111,9 +113,11 @@ const useInPageArmed = (enabled: boolean, target: React.RefObject<HTMLDivElement
       if (e.source === window.parent && guard.beat(e.data) === 'again') setRound((r) => r + 1);
     };
     const onUse = (e: Event) => {
-      if (guard.fresh()) return;
+      // Closing it, or moving it to the wallet's own window, gives nothing away: never ignored.
+      if (guard.fresh() || (e.target instanceof Element && e.target.closest('[data-way-out]'))) return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      setIgnored(true);
     };
     const uses = ['pointerdown', 'mousedown', 'click', 'keydown', 'submit'] as const;
     window.addEventListener('message', onBeat);
@@ -168,7 +172,11 @@ const useInPageArmed = (enabled: boolean, target: React.RefObject<HTMLDivElement
     const t = window.setTimeout(() => setStuck(true), 1500);
     return () => window.clearTimeout(t);
   }, [enabled, visible]);
-  return { tokenOk, armed: tokenOk === true && visible, stuck: tokenOk === true && !visible && stuck };
+  return {
+    tokenOk,
+    armed: tokenOk === true && visible,
+    stuck: tokenOk === true && ((!visible && stuck) || ignored),
+  };
 };
 
 const PromptApp = () => {
@@ -340,6 +348,7 @@ const PromptApp = () => {
     <MemoryRouter>
       {INPAGE_TOKEN && (
         <div
+          data-way-out
           className="flex items-center justify-between px-3 py-2"
           style={{ background: walletBg, borderBottom: '1px solid #ffffff14' }}
         >
@@ -382,7 +391,8 @@ const PromptApp = () => {
             ref={armMarkerRef}
             aria-hidden
             // Above everything in the sheet (nothing of ours may count as covering it), and no click ever lands on it.
-            style={{ position: 'absolute', inset: 3, zIndex: 2147483647, pointerEvents: 'none' }}
+            // Fixed to the frame, not the page in it: a header a few pixels taller, or a scroll, never puts one out of view.
+            style={{ position: 'fixed', inset: 3, zIndex: 2147483647, pointerEvents: 'none' }}
           >
             {SHEET_TILES.map((t) => (
               <div key={`${t.left} ${t.top}`} style={{ position: 'absolute', ...t }} />

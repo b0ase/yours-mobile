@@ -17,7 +17,7 @@ import {
   SHEET_BEAT,
   SHEET_TAMPERED_ACTION,
   TAMPER_POLL_MS,
-  sheetMoved,
+  createPlaceWatch,
   sheetTamper,
   type SheetBeat,
   type SheetPlace,
@@ -322,7 +322,7 @@ const watchSheet = (host: HTMLElement, sheet: HTMLElement, tell: (place: number)
     sheet: box(sheet),
     view: [window.innerWidth, window.innerHeight, root.clientWidth, root.clientHeight],
   });
-  let was: SheetPlace | undefined;
+  const placed = createPlaceWatch();
   let place = 0;
   const check = (timed = false) => {
     if (done || sheetHost !== host) return;
@@ -330,11 +330,9 @@ const watchSheet = (host: HTMLElement, sheet: HTMLElement, tell: (place: number)
     for (let el: Element | null = host; el; el = el.parentElement) chain.push(getComputedStyle(el));
     let reason = host.isConnected ? sheetTamper(chain) : 'sheet removed';
     if (!reason) {
-      const now = look();
-      const moved = was ? sheetMoved(was, now) : null;
+      const moved = placed(look());
       if (moved !== 'moved') {
         if (moved === 'window') place++;
-        was = now;
         // A busy page can change its DOM hundreds of times a second: told at the clock's pace, and at once on a change.
         if (timed || moved) tell(place);
         return;

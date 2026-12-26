@@ -7,6 +7,7 @@ import {
   SHEET_TAMPERED_ACTION,
   SHEET_TILES,
   createBeatGuard,
+  createPlaceWatch,
   sheetMoved,
   sheetTamper,
   tamperedSheetTab,
@@ -83,6 +84,15 @@ describe('the sheet stays where it was put', () => {
     expect(sheetMoved(at, now as SheetPlace)).toBe('moved');
   });
 
+  test('a slow drift is a move, though no one step is', () => {
+    const look = createPlaceWatch();
+    const seen = [0, 1, 2, 3].map((n) => look(sheet({ left: 884 - n * 0.9 })));
+    expect(seen).toEqual([null, null, 'moved', 'moved']);
+    const resized = createPlaceWatch();
+    const smaller = { ...sheet({ left: 604 }), view: [1000, 800, 1000, 800] };
+    expect([at, smaller, smaller].map(resized)).toEqual([null, 'window', null]);
+  });
+
   test('the window changed size: laid out again, not the page’s doing; an edited host still is', () => {
     const smaller = { ...sheet({ left: 604 }), host: { ...at.host, width: 1000 }, view: [1000, 800, 1000, 800] };
     expect(sheetMoved(at, smaller)).toBe('window');
@@ -145,6 +155,10 @@ describe('the wiring', () => {
   test('the sheet goes live only with every tile seen, and takes no click or key without a fresh look', () => {
     expect(prompt).toContain('if (seen.size === tiles.length) timer = window.setTimeout(() => setVisible(true), 500);');
     expect(prompt).toContain('SHEET_TILES.map(');
+    // Fixed to the frame: laid out in the page, the last row sat a pixel below the fold and nobody could press Allow.
+    expect(prompt).toContain("style={{ position: 'fixed', inset: 3, zIndex: 2147483647, pointerEvents: 'none' }}");
+    // The way out (close, or the wallet's own window) is never ignored.
+    expect(prompt).toContain("e.target.closest('[data-way-out]')");
     expect(prompt).toContain('for (const u of uses) window.addEventListener(u, onUse, true);');
     expect(prompt).toContain("guard.beat(e.data) === 'again'");
     // The page is never handed this frame's window: nothing in here posts to it.

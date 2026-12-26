@@ -77,6 +77,19 @@ export const sheetMoved = (was: SheetPlace, now: SheetPlace): 'moved' | 'window'
   return sameBox(was.host, now.host) && sameBox(was.sheet, now.sheet) ? null : 'moved';
 };
 
+/**
+ * One look after another at the same sheet. It is held to where it was put, not to where it was at the last look: a
+ * slow drift, each step too small to count, is a move too. A change of window starts afresh from where it is then.
+ */
+export const createPlaceWatch = () => {
+  let was: SheetPlace | undefined;
+  return (now: SheetPlace): 'moved' | 'window' | null => {
+    const moved = was ? sheetMoved(was, now) : null;
+    if (!was || moved === 'window') was = now;
+    return moved;
+  };
+};
+
 /** content.ts → the framed sheet: "I looked just now". `place` goes up when the sheet laid itself out again. */
 export const SHEET_BEAT = 'BWX_INPAGE_SHEET_BEAT';
 export type SheetBeat = { type: typeof SHEET_BEAT; token: string; place: number };
