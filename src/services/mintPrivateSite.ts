@@ -22,6 +22,7 @@ import {
   type RequestStore,
 } from '../mobile/private/privateMint';
 import { APP_NAME } from '../mobile/storeBuild';
+import { siteFundsText } from './siteActionError';
 
 export { MINT_PRIVATE_ACTION, isMintPrivateAction, MINT_PRIVATE_CAPS, MINT_PRIVATE_CODES } from './mintPrivateAction';
 
@@ -302,6 +303,6 @@ async function runOne(deps: Parameters<typeof runSiteMintPrivate>[0]): Promise<S
     return { success: true, data };
   } catch (e) {
     if (e instanceof MintPrivateError) return { success: false, error: e.message, code: e.code };
-    return { success: false, error: e instanceof Error ? e.message : String(e), code: 'ERROR' };
+    return { success: false, error: siteFundsText(e instanceof Error ? e.message : String(e)), code: 'ERROR' };
   }
 }

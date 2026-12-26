@@ -18,6 +18,12 @@ export const COIN_HISTORY_MESSAGE =
  */
 export const WALLET_INTERNAL_MESSAGE = `${APP_NAME} couldn't finish this payment (a coin's data was missing or a Bitcoin data service was busy). We can't confirm whether it went out. Check History before you try again.`;
 
+/** What a site is told when there isn't enough money: never how much there is, or how much is missing. */
+export const SITE_SHORT_MESSAGE = `Insufficient funds: there isn't enough spendable BSV in ${APP_NAME} for this. Open ${APP_NAME} to see your balance.`;
+/** A site's copy of an error text: one about too little money loses its figures (they give away the balance). */
+export const siteFundsText = (text: string): string =>
+  /insufficient funds/i.test(text) && /\d/.test(text) ? SITE_SHORT_MESSAGE : text;
+
 const codeOf = (e: unknown): string | undefined => {
   const o = e as { code?: unknown; name?: unknown } | null;
   const c = (typeof o?.code === 'string' && o.code) || (typeof o?.name === 'string' && o.name) || '';
@@ -26,7 +32,7 @@ const codeOf = (e: unknown): string | undefined => {
 
 /**
  * `described` is the background's own text for the error (describeWalletError, the funding or heal message); it is
- * kept when it is already specific. Returns the site's message and the original code.
+ * kept when it is already specific, without any figure of the wallet's money. Returns the site's message and the original code.
  */
 export function siteActionError(error: unknown, described: string): { error: string; code?: string } {
   const code = codeOf(error);
@@ -38,6 +44,6 @@ export function siteActionError(error: unknown, described: string): { error: str
   const info = classifySendError(error);
   if (info.kind === 'wallet-internal') return c(WALLET_INTERNAL_MESSAGE);
   if (info.kind === 'network') return c(info.message);
-  // Specific already (funding, broadcast verdict, heal advice, denial): leave the background's text alone.
-  return c(described);
+  // Specific already (broadcast verdict, heal advice, denial): leave the background's text alone.
+  return c(siteFundsText(described));
 }
