@@ -203,6 +203,7 @@ describe('mintNumberedRun', () => {
   /** A fake inscribe: builds output 0 like the real one and calls the (wrapped) wallet; `failOn` = call to fail. */
   const fakeChain = (failOn = -1) => {
     const calls: CreateActionArgs[] = [];
+    const signed: string[] = [];
     let n = 0;
     const wallet = {
       createAction: async (a: CreateActionArgs) => {
@@ -212,7 +213,14 @@ describe('mintNumberedRun', () => {
     } as unknown as WalletInterface;
     const deps = {
       sign: (ctx: OneSatContext) => ctx,
-      aip: keySign,
+      // These runs are about numbers and batches. A real signature is ~6 ms of pure arithmetic, so 250 of them took over
+      // 5 s on a busy machine; the tests above check real ones. Here: which scripts were handed over to be signed.
+      aip: async (_ctx: OneSatContext, script: Script) => {
+        signed.push(script.toHex());
+        return new Script(script.chunks.slice())
+          .writeBin([0x7c])
+          .writeBin(Utils.toArray(`signed ${signed.length}`, 'utf8'));
+      },
       signer: async () => SIGNER,
       inscribe: {
         execute: async (
@@ -238,7 +246,7 @@ describe('mintNumberedRun', () => {
         },
       },
     };
-    return { calls, deps, ctx: { wallet } as unknown as OneSatContext };
+    return { calls, signed, deps, ctx: { wallet } as unknown as OneSatContext };
   };
   const input = (editions: number) => ({
     base64Content: btoa('the whole album'),
@@ -252,7 +260,7 @@ describe('mintNumberedRun', () => {
   });
 
   test('250 copies: master tx, then 3 batches numbered 1…250 pointing at the master', async () => {
-    const { calls, deps, ctx } = fakeChain();
+    const { calls, signed, deps, ctx } = fakeChain();
     const progress: number[] = [];
     const r = await mintNumberedRun(ctx, { ...input(250), onProgress: (p) => progress.push(p.minted) }, deps);
     expect(calls.length).toBe(4);
@@ -270,6 +278,10 @@ describe('mintNumberedRun', () => {
     expect(numbers[0]).toBe('1/250');
     expect(numbers[249]).toBe('250/250');
     expect(new Set(numbers).size).toBe(250);
+    // Every copy was signed, each its own script, and the signed script is the one minted.
+    expect(signed.map((h) => mapOf(h).edition)).toEqual(numbers);
+    const minted = calls.slice(1).flatMap((c) => c.outputs!.map((o) => o.lockingScript));
+    expect(minted.every((h, i) => h.startsWith(signed[i]) && h.length > signed[i].length)).toBe(true);
     expect(calls.slice(1).every((c) => c.outputs!.every((o) => mapOf(o.lockingScript).master === r.masterId))).toBe(
       true,
     );
@@ -293,6 +305,7 @@ describe('mintNumberedRun', () => {
     const numbers = b.calls.flatMap((c) => c.outputs!.map((o) => mapOf(o.lockingScript).edition));
     expect(numbers[0]).toBe('101/250');
     expect(numbers.length).toBe(150);
+    expect(b.signed.length).toBe(150);
   });
 
   test('fewer than 2 copies is refused', async () => {

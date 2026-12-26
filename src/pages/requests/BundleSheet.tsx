@@ -336,7 +336,17 @@ export const BundleSheet = (props: {
   const seenHash = (choice: SheetChoice) => sheetHash(seenItems(choice));
 
   const toggle = (id: string, dflt: boolean) => setChecked((c) => ({ ...c, [id]: !isChecked(id, dflt) }));
-  const lineRow = (l: (typeof model.lines)[number], big = false) => (
+  const lineRow = (l: (typeof model.lines)[number], big = false) =>
+    l.detailClosed && l.detail ? (
+      // Outside the label, so opening Details never changes the tick.
+      <div key={l.requestID}>
+        {lineLabel(l, big)}
+        <LineDetails detail={l.detail} />
+      </div>
+    ) : (
+      lineLabel(l, big)
+    );
+  const lineLabel = (l: (typeof model.lines)[number], big: boolean) => (
     <label
       key={l.requestID}
       data-line-id={l.requestID}
@@ -358,12 +368,26 @@ export const BundleSheet = (props: {
       {/* Plain words first, large; the protocol / level / counterparty underneath, secondary (owner, 26 Oct 2026). */}
       <span className="flex flex-col min-w-0" style={{ gap: 2 }}>
         <span style={{ color: l.risky ? '#FF6B6B' : undefined, fontWeight: 600, lineHeight: 1.3 }}>{l.text}</span>
-        {l.note && (
-          <span data-testid="line-note" style={{ fontSize: 13, color: CARD.soft, lineHeight: 1.3 }}>
-            {l.note}
+        {l.siteReason && (
+          <span
+            data-testid="line-site-reason"
+            className="break-words"
+            style={{ fontSize: 14, color: CARD.soft, lineHeight: 1.3 }}
+          >
+            The site says: “<bdi>{l.siteReason}</bdi>”
           </span>
         )}
-        {l.detail && (
+        {l.notes?.map((n) => (
+          <span
+            key={n}
+            data-testid="line-note"
+            className="break-words"
+            style={{ fontSize: 13, color: CARD.soft, lineHeight: 1.3 }}
+          >
+            {n}
+          </span>
+        ))}
+        {l.detail && !l.detailClosed && (
           <span className="break-all" style={{ fontSize: 12, color: CARD.muted }}>
             {l.detail}
           </span>
@@ -982,6 +1006,18 @@ export const BundleSheet = (props: {
     </motion.div>
   );
 };
+
+/** Keys and internal names, closed until tapped. */
+export const LineDetails = ({ detail }: { detail: string }) => (
+  <details data-testid="line-details" style={{ marginLeft: 34 }}>
+    <summary className="cursor-pointer" style={{ fontSize: 13, color: CARD.muted, minHeight: 32, lineHeight: '32px' }}>
+      Details
+    </summary>
+    <span className="break-all" style={{ display: 'block', fontSize: 12, color: CARD.muted, paddingBottom: 6 }}>
+      {detail}
+    </span>
+  </details>
+);
 
 const iconProps = {
   'aria-hidden': true,

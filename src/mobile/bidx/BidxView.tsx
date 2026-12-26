@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { BPulse } from '../../components/BPulse';
 import { bappIconUrl } from '../brand/bappIcons';
+import { joinFieldNames } from '../../services/certificateWords';
 import type { ProofEntry } from './proofLog';
 import { contentsOf, longDay, over18Text, type BidxState } from './model';
 
@@ -224,7 +225,7 @@ const Shown = ({ proofs, onClear }: { proofs: ProofEntry[] | null; onClear: () =
               </span>
               <span className="text-[13px] break-words" style={{ color: MUTED }}>
                 {e.other ? 'Another certificate: ' : ''}
-                {e.fields.length ? e.fields.join(', ') : 'No details'}
+                {e.fields.length ? (e.other ? e.fields.join(', ') : joinFieldNames(e.fields)) : 'No details'}
                 {e.linked ? ' · linked by QR code' : ''}
               </span>
             </li>

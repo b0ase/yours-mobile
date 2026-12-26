@@ -37,7 +37,7 @@ import {
   certificateLineText,
   type CertificateCallInfo,
 } from './certificateCalls';
-import { certFieldList, certTypeName, isKnownCertType, CERTIFICATE_ALSO_SHARES } from './certificateWords';
+import { certFieldList, certTypeName, isKnownCertType, siteReason, CERTIFICATE_ALSO_SHARES } from './certificateWords';
 import { isSiteKeyProtocol, newSiteIdentityLine, siteKeyLine } from './siteIdentity';
 
 export { BLOCK_SITE_BASKET };
@@ -494,8 +494,12 @@ export interface SheetLine {
   text: string;
   /** Protocol IDs, baskets, counterparties, raw sats: shown under Details. */
   detail: string;
-  /** One more plain sentence about what the site gets (a certificate's number and the public key). */
-  note?: string;
+  /** More plain sentences, always shown: what else the site gets, and the real name of a type we have no words for. */
+  notes?: string[];
+  /** The site's own reason, shown in plain view and quoted as its words. */
+  siteReason?: string;
+  /** `detail` is keys and internal names only: drawn under a closed "Details" row. */
+  detailClosed?: boolean;
   /** Risky lines are never pre-ticked and are drawn in red. */
   risky: boolean;
   /** Initial tick. */
@@ -994,6 +998,17 @@ export const allowanceGranted = (
   return true;
 };
 
+/** What a certificate line says beside its text: nothing a person should weigh is only under Details. */
+const certificateLineExtras = (r: BundleRequest): Pick<SheetLine, 'notes' | 'siteReason' | 'detailClosed'> => {
+  const type = r.certificate?.certType;
+  const reason = siteReason(r.reason);
+  return {
+    notes: [...(isKnownCertType(type) || !type ? [] : [`Certificate type: ${type}`]), CERTIFICATE_ALSO_SHARES],
+    ...(reason ? { siteReason: reason } : {}),
+    detailClosed: true,
+  };
+};
+
 /** Build the one sheet for a bundle. Spending requests become the "Pay now" section. */
 export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'items'>): SheetModel => {
   const lines: SheetLine[] = [];
@@ -1081,7 +1096,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       ...(boundSignIn ? { boundSignIn: true } : {}),
       ...(r.addedLive ? { isNew: true } : {}),
       detail: lineDetail(r),
-      ...(r.type === 'certificate' ? { note: CERTIFICATE_ALSO_SHARES } : {}),
+      ...(r.type === 'certificate' ? certificateLineExtras(r) : {}),
       risky,
       checked,
       // A site-only key is a sign-in to that site alone (its SIGN IN card).

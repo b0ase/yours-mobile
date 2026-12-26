@@ -129,11 +129,12 @@ describe('screen', () => {
     const h = view({
       state: verified('true'),
       proofs: [
-        { at: NOW, site: 'shop.example', fields: ['Over 18'] },
+        { at: NOW, site: 'shop.example', fields: ['Over 18', 'When it expires'] },
         { at: NOW - 1, site: 'club.example', fields: ['email'], other: true, linked: true },
       ],
     });
     expect(h).toContain('shop.example');
+    expect(h).toContain('Over 18 and when it expires');
     expect(h).toContain('Another certificate: email · linked by QR code');
     expect(h).toContain('Clear');
     expect(h).toContain('Kept on this device only');

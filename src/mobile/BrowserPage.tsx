@@ -212,6 +212,14 @@ const HOME_ROWS = 6;
 const HOME_SLOTS = 4 * HOME_ROWS;
 const HOME_PAGE_H = 'calc(var(--wallet-height, 100dvh) - 3.5rem - var(--dock-h, 3.75rem) - 1.75rem)';
 const ONE_LINE = 'overflow-hidden text-ellipsis whitespace-nowrap';
+/** A tile's name stays in its own cell: up to two lines, then "…". */
+const TILE_LABEL = 'w-full text-center text-[11px] leading-tight text-white [overflow-wrap:anywhere]';
+const TWO_LINES: React.CSSProperties = {
+  display: '-webkit-box',
+  WebkitBoxOrient: 'vertical',
+  WebkitLineClamp: 2,
+  overflow: 'hidden',
+};
 
 /** Home-screen icon: the site's icon, else a monogram ("b" in gold for bApps). */
 const TileIcon = ({ tile }: { tile: Tile }) => {
@@ -428,7 +436,7 @@ const AppTile = ({
         if (fired.current) return;
         onOpen();
       }}
-      className="flex flex-col items-center gap-1.5 min-w-0 select-none"
+      className="flex w-full flex-col items-center gap-1.5 min-w-0 select-none"
       style={{ WebkitTouchCallout: 'none' }}
       aria-label={tile.name}
     >
@@ -453,7 +461,9 @@ const AppTile = ({
         )}
       </div>
       {label && (
-        <span className={`w-full ${ONE_LINE} text-center text-[11px] leading-tight text-white`}>{tile.name}</span>
+        <span className={TILE_LABEL} style={TWO_LINES}>
+          {tile.name}
+        </span>
       )}
     </motion.button>
   );
@@ -569,7 +579,9 @@ const ArrangeGrid = ({
                 −
               </button>
             </div>
-            <span className={`w-full ${ONE_LINE} text-center text-[11px] leading-tight text-white`}>{t.name}</span>
+            <span className={TILE_LABEL} style={TWO_LINES}>
+              {t.name}
+            </span>
           </motion.div>
         );
       })}
@@ -683,8 +695,8 @@ const readPage = () => {
 
 /** Bottom address bar: 0.5rem above the tab bar / phone dock (--dock-h, mobile.css). */
 const SEARCH_BAR_BOTTOM = 'calc(var(--dock-h, 3.75rem) + 0.5rem)';
-/** Page grids scroll clear of the tab bar + the address bar (~3.25rem) + gaps. */
-const PAGE_BOTTOM_PAD = 'calc(var(--dock-h, 3.75rem) + 5.5rem)';
+/** Page grids scroll clear of the tab bar + the address bar (~4rem with its gap), with a clear space above it. */
+const PAGE_BOTTOM_PAD = 'calc(var(--dock-h, 3.75rem) + 8rem)';
 
 /**
  * Phone layout (phone/, test switch): Apps' pages become swipe screens of their own. `only` shows one of them with
@@ -1259,6 +1271,8 @@ const BrowserPage = ({
 
   const note = (text: string) => <p className="text-[10px] leading-relaxed text-[#98A2B3] text-center px-2">{text}</p>;
 
+  const APPS_NOTE = `Touch and hold an app for details${phone ? ' or to add it to the Dock' : ''}. Grey dot = demo. ${UNOFFICIAL_NOTICE}`;
+
   const pageBody = (i: number) => {
     if (i === 0) {
       return (
@@ -1353,9 +1367,7 @@ const BrowserPage = ({
             </section>
           ))}
           {comingChips(COMING_BAPPS)}
-          {note(
-            `Touch and hold an app for details${phone ? ' or to add it to the Dock' : ''}. Grey dot = demo. ${UNOFFICIAL_NOTICE}`,
-          )}
+          {only !== 'apps' && note(APPS_NOTE)}
         </>
       );
     }
@@ -1376,7 +1388,12 @@ const BrowserPage = ({
     }
     return (
       <>
-        {grid(2, notHome(OTHER_TILES))}
+        {notHome(OTHER_TILES).length > 0 && (
+          <div className="flex flex-col gap-3">
+            {heading('More apps')}
+            {grid(2, notHome(OTHER_TILES))}
+          </div>
+        )}
         {OTHER_SECTIONS.filter((g) => notHome(g.tiles).length).map((g) => (
           <div key={g.label} className="flex flex-col gap-3">
             <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[color:var(--bw-accent-hi)]">
@@ -1386,6 +1403,8 @@ const BrowserPage = ({
           </div>
         ))}
         {note('Not made by The Bitcoin Corporation. Sources: BSVRadar, Metanet app store.')}
+        {/* One long page: the bApps note goes at its very end, not between two groups. */}
+        {only === 'apps' && note(APPS_NOTE)}
       </>
     );
   };

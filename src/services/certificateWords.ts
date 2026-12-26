@@ -29,8 +29,24 @@ export const certFieldName = (type: string | undefined | null, field: string): s
   return Object.hasOwn(KYC_FIELD_WORDS, field) ? KYC_FIELD_WORDS[field] : `"${field}"`;
 };
 
+/**
+ * Plain names as one phrase: "Over 18, country and when it expires". The first keeps its capital; "ID check level" and
+ * a quoted name are left as they are.
+ */
+export const joinFieldNames = (names: readonly string[]): string => {
+  const words = names.map((n, i) => (i > 0 && /^[A-Z][a-z]/.test(n) ? n[0].toLowerCase() + n.slice(1) : n));
+  return words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+};
+
+/** The fields as a phrase for the known certificate; a plain list of real names for any other. */
 export const certFieldList = (type: string | undefined | null, fields: readonly string[]): string =>
-  fields.map((f) => certFieldName(type, f)).join(', ');
+  isKnownCertType(type) ? joinFieldNames(fields.map((f) => certFieldName(type, f))) : fields.join(', ');
+
+/** What the toolbox puts as the reason when a site gave none. */
+const NO_REASON = 'proveCertificate';
+/** The reason a site gave in its own words, or null. Shown in plain view, quoted: never only under Details. */
+export const siteReason = (reason: string | undefined | null): string | null =>
+  reason && reason.trim() && reason !== NO_REASON ? reason : null;
 
 /** Every certificate a site is shown carries these too, whatever fields are ticked. */
 export const CERTIFICATE_ALSO_SHARES = 'The site also gets this certificate’s number and your wallet’s public key.';
