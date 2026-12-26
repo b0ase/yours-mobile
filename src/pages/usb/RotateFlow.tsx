@@ -3,7 +3,7 @@ import { AnimatePresence } from 'framer-motion';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { derivePasswordKey } from '../../services/passKey';
 import { deleteHandle, getHandle, listPresentSticks, saveHandle } from '../../services/UsbKey.service';
-import { wipeUsbBackup } from '../../services/usbBackup';
+import { isOtherWalletsBackup, wipeUsbBackup } from '../../services/usbBackup';
 import { endUsbRecoverySession } from '../../services/usbPresence';
 import type { UsbSecurity } from '../../services/types/chromeStorage.types';
 import { sendMessageAsync } from '../../utils/chromeHelpers';
@@ -33,6 +33,10 @@ export const RotateFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
   const [master] = useState(() => newMaster());
 
   const onPicked = async (handle: FileSystemDirectoryHandle) => {
+    // A backup only opens with the secret on its drive, so a new one would lock another wallet out of its own backup.
+    const { salt } = chromeStorageService.getCurrentAccountObject();
+    if (await isOtherWalletsBackup(handle, { salt, usb: usbSecurity, stickId: '' }))
+      throw new Error("This drive holds another wallet's backup. Choose a different drive.");
     // A new secret on the drive, always: reusing the old one would leave any
     // copy of the old key file able to open the rotated wallet.
     const prepared = await prepareDrive(handle, usbSecurity, { fresh: true });
@@ -85,9 +89,9 @@ export const RotateFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
     // kept drive gets a fresh one on the next sync.
     for (const stickId of present) {
       const handle = await getHandle(stickId);
-      if (handle) await wipeUsbBackup(handle);
+      if (handle) await wipeUsbBackup(handle, { salt, usb: usbSecurity, stickId });
     }
-    await wipeUsbBackup(drive.handle);
+    await wipeUsbBackup(drive.handle, { salt, usb: usbSecurity, stickId: drive.id });
     for (const s of usbSecurity.sticks) {
       if (s.id !== drive.id) await deleteHandle(s.id);
     }

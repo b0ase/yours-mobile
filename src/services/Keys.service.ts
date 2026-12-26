@@ -17,6 +17,8 @@ import { SupportedWalletImports, WifKeys } from './types/keys.types';
 import { P2PKH, PrivateKey, SatoshisPerKilobyte, Transaction, Utils } from '@bsv/sdk';
 import { OneSatServices } from '@1sat/wallet-browser';
 import { AccountExistsError } from './accountErrors';
+import { stateOf } from '../mobile/accountSync/state';
+import { settleReaddedAccount } from '../mobile/agents/forgetAccount';
 import { isRunJig, JIG_DUST } from '../sweep/runGuard';
 
 export class KeysService {
@@ -37,6 +39,8 @@ export class KeysService {
 
   private storeEncryptedKeys = async (passKey: string, salt: string, keys: Keys, encryptedKeys: string) => {
     const currentChromeObj = await this.chromeStorageService.getAndSetStorage();
+    // Before its keys are here: old agent, pot and pairing records for this account must not start running again.
+    settleReaddedAccount(keys.identityAddress, !!stateOf(currentChromeObj?.accountSync).removed[keys.identityAddress]);
     const totalAccounts = this.chromeStorageService.getAllAccounts().length;
     const accountNumber = currentChromeObj?.accountNumber ? currentChromeObj.accountNumber + 1 : totalAccounts + 1;
     await this.chromeStorageService.update({

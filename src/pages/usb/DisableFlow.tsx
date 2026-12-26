@@ -46,12 +46,12 @@ export const DisableFlow = ({ usbSecurity }: { usbSecurity: UsbSecurity }) => {
     let wiped = 0;
     for (const stickId of present) {
       const handle = await getHandle(stickId);
-      if (handle && (await wipeUsbBackup(handle)) === 'removed') wiped++;
+      if (handle && (await wipeUsbBackup(handle, { salt, usb: usbSecurity, stickId })) === 'removed') wiped++;
     }
     if (
       identity.handle &&
       !present.includes(identity.stickId ?? '') &&
-      (await wipeUsbBackup(identity.handle)) === 'removed'
+      (await wipeUsbBackup(identity.handle, { salt, usb: usbSecurity, stickId: identity.stickId ?? '' })) === 'removed'
     ) {
       wiped++;
     }

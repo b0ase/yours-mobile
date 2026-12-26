@@ -3,6 +3,7 @@
  * because those are being edited concurrently.
  */
 import { makeStickFile, readStickFile, writeStickFile } from '../../services/UsbKey.service';
+import { driveHasUsbBackup } from '../../services/usbBackup';
 import type { UsbSecurity, UsbStickEntry } from '../../services/types/chromeStorage.types';
 import { newStickId, newStickSecret } from '../../utils/usbCrypto';
 
@@ -38,7 +39,17 @@ export interface PreparedDrive {
    */
   previous?: { id: string; secret: string };
   pendingWrite?: boolean;
+  /** The drive already carries a wallet backup (this wallet's or another's). */
+  hasBackup?: boolean;
 }
+
+/** What the Name step says about a drive that was used before. */
+export const reusedDriveNote = (drive: PreparedDrive | null): string | undefined =>
+  !drive?.existed
+    ? undefined
+    : drive.hasBackup
+      ? "This drive already has a Yours key file. It will be reused. It also holds a wallet backup. If another wallet made it, that backup is kept and this wallet won't be backed up to this drive."
+      : 'This drive already has a Yours key file. It will be reused.';
 
 export const commitFreshFile = (drive: PreparedDrive): Promise<void> =>
   writeStickFile(drive.handle, makeStickFile(drive.id, drive.secret));
@@ -67,7 +78,8 @@ export const prepareDrive = async (
   const file = await readStickFile(handle);
   if (file && !options?.fresh) {
     const registered = usbSecurity?.sticks.find((s) => s.id === file.id);
-    return { handle, id: file.id, secret: file.secret, existed: true, registered };
+    const hasBackup = await driveHasUsbBackup(handle);
+    return { handle, id: file.id, secret: file.secret, existed: true, registered, hasBackup };
   }
   if (file) {
     const registered = usbSecurity?.sticks.find((s) => s.id === file.id);

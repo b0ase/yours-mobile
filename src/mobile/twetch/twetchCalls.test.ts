@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { LockingScript, MerklePath, P2PKH, PrivateKey, Transaction, Utils } from '@bsv/sdk';
 import {
   BAD_REQUEST_CODE,
@@ -20,7 +21,9 @@ import {
 import { TwetchKeyMismatch, matchingKey, type TwetchLink, type TwetchStore } from './twetchLink';
 import { aipMessage, bsmVerifyAddress, dataPushes } from './twetchPost';
 import { USER_DENIED_CODE } from '../../services/userDenied';
-import { BUILT_TTL_MS, forgetBuilt } from './signRequest';
+import { pairedOrigin } from '../../services/originKey';
+import { sameSite } from '../../services/siteBlockGate';
+import { BUILT_TTL_MS, forgetBuilt, rememberBuilt, validateSignRequest } from './signRequest';
 
 const ORIGIN = 'https://bchatx.com';
 const NOW = 1793083013296;
@@ -96,6 +99,7 @@ const depsFor = (over: Partial<TwetchDeps> & { answer?: boolean } = {}) => {
     bsvUsd: async () => 40,
     proven: true,
     mayRead: async () => 'yes',
+    grantKey: ORIGIN,
     ask: async (a) => {
       asks.push(a);
       return over.answer ?? true;
@@ -273,7 +277,10 @@ describe('twetch.loginSign', () => {
     expect(state.sites).toEqual([ORIGIN]);
     await handleTwetchCall(TWETCH_LOGIN, { challenge: CHALLENGE }, ORIGIN, deps);
     expect(asks).toHaveLength(1);
-    await handleTwetchCall(TWETCH_LOGIN, { challenge: CHALLENGE }, 'https://other.example', deps);
+    await handleTwetchCall(TWETCH_LOGIN, { challenge: CHALLENGE }, 'https://other.example', {
+      ...deps,
+      grantKey: 'https://other.example',
+    });
     expect(asks).toHaveLength(2);
   });
   test('declined: no signature, site not remembered', async () => {
@@ -442,7 +449,8 @@ describe('twetch.signRequest', () => {
       body: body(),
       ...p,
     });
-    const call = (p: unknown, origin = ORIGIN) => handleTwetchCall(TWETCH_SIGN_REQUEST, p, origin, deps);
+    const call = (p: unknown, origin = ORIGIN) =>
+      handleTwetchCall(TWETCH_SIGN_REQUEST, p, origin, { ...deps, grantKey: origin });
     return { key, deps, asks, clock, body, params, call, txHex: r.result.txHex };
   };
   const code = (r: unknown) => (r as { error?: { code: string } }).error?.code;
@@ -549,5 +557,59 @@ describe('twetch.signRequest', () => {
       DISABLED_CODE,
     );
     expect(isTwetchAction(TWETCH_SIGN_REQUEST)).toBe(true); // pair/sessions.ts routes every isTwetchAction call here
+  });
+});
+
+describe('approvals of a pairing are its own', () => {
+  const PAIR = pairedOrigin(ORIGIN, 'A'.repeat(22));
+  const OTHER_PAIR = pairedOrigin(ORIGIN, 'B'.repeat(22));
+
+  test('sign-in: a site approved in the browser still shows the sheet for a pairing that names it', async () => {
+    const key = PrivateKey.fromRandom();
+    const { store, state } = fakeStore(key, linkFor(key, { loginSites: [ORIGIN] }));
+    const asks: TwetchAsk[] = [];
+    const login = (over: Partial<TwetchDeps>, ok: boolean) =>
+      handleTwetchCall(TWETCH_LOGIN, { challenge: CHALLENGE }, ORIGIN, {
+        store,
+        wallet: undefined,
+        bsvUsd: async () => 50,
+        now: () => NOW,
+        enabled: true,
+        proven: false,
+        mayRead: async () => 'yes',
+        grantKey: PAIR,
+        ask: async (a) => (asks.push(a), ok),
+        ...over,
+      });
+    expect(await login({ grantKey: PAIR }, false)).toMatchObject({ error: { code: USER_DENIED_CODE } });
+    expect(asks).toHaveLength(1);
+    // Approved once: that pairing isn't asked again, another one is, and the site itself is unchanged.
+    expect(await login({ grantKey: PAIR }, true)).toHaveProperty('result');
+    expect(await login({ grantKey: PAIR }, false)).toHaveProperty('result');
+    expect(await login({ grantKey: OTHER_PAIR }, false)).toHaveProperty('error');
+    expect(await login({ proven: true, grantKey: ORIGIN }, false)).toHaveProperty('result');
+    // Disconnecting the pairing removes exactly its own approval.
+    expect(state.link?.loginSites?.filter((o) => !sameSite(o, PAIR))).toEqual([ORIGIN]);
+  });
+
+  test('a post built for the site is not registered through a pairing that names it', () => {
+    forgetBuilt();
+    rememberBuilt(ORIGIN, { txHex: 'aa', text: 'hi', reply: false, fee: 1 }, NOW);
+    const params = {
+      method: 'POST',
+      path: '/v1/posts',
+      userId: '19',
+      ts: NOW,
+      body: JSON.stringify({ userId: 19, content: 'hi', txHex: 'aa' }),
+    };
+    expect(typeof validateSignRequest(params, ORIGIN, '19', NOW)).toBe('object');
+    expect(typeof validateSignRequest(params, PAIR, '19', NOW)).toBe('string');
+    forgetBuilt();
+  });
+
+  test('pair/sessions.ts passes the pairing key', () => {
+    const src = readFileSync(new URL('../pair/sessions.ts', import.meta.url), 'utf8');
+    const call = src.slice(src.indexOf('await handleTwetchCall('), src.indexOf('await handlePairLoginCall('));
+    expect(call).toContain('grantKey: keyOf(l.stored)');
   });
 });

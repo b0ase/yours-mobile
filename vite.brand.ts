@@ -82,7 +82,7 @@ const applySwaps = (name: string, table: Swaps) =>
 // bcorp builds: reword upstream UI strings that name "Yours" as the product, at build
 // time. Each entry must still match: the build fails if upstream rewords one, so the
 // list can't silently go stale.
-const BCORP_TEXT: Swaps = {
+export const BCORP_TEXT: Swaps = {
   // Accounts created before the rebrand stored upstream's hosted avatar; show ours instead.
   'src/hooks/useIdentity.ts': [
     [
@@ -210,8 +210,7 @@ export const EXTENSION_TEXT: Swaps = {
     ],
   ],
   'src/pages/usb/RepickFlow.tsx': [['The dialog will name Yours Wallet.', 'The dialog will name bWalletX.']],
-  'src/pages/usb/EnrollFlow.tsx': [['already has a Yours key file', 'already has a wallet key file']],
-  'src/pages/usb/AddFlow.tsx': [['already has a Yours key file', 'already has a wallet key file']],
+  'src/pages/usb/usbHelpers.ts': [['already has a Yours key file', 'already has a wallet key file']],
   'src/pages/usb/RestoreFlow.tsx': [
     ['No Yours backup found on this drive', 'No wallet backup found on this drive'],
     ['Open the Yours icon;', 'Open the bWalletX icon;'],

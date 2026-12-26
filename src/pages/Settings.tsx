@@ -534,7 +534,10 @@ export const Settings = () => {
     // The encrypted wallet copy should not outlive the key's registration
     // when the drive is here to erase it from.
     const handle = await getHandle(id);
-    const wiped = !!handle && (await queryHandlePermission(handle)) === 'granted' && (await wipeUsbBackup(handle));
+    const wiped =
+      !!handle &&
+      (await queryHandlePermission(handle)) === 'granted' &&
+      (await wipeUsbBackup(handle, { salt: chromeStorageService.storage?.salt, usb, stickId: id }));
     await deleteHandle(id);
     addSnackbar(wiped === 'removed' ? 'USB key removed and its backup erased' : 'USB key removed', 'success');
     await refreshUsbSecurity();

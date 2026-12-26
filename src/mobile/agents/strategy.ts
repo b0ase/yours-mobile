@@ -398,6 +398,13 @@ export const unloadStrategy = (id: string, now = Date.now()) => {
   appendAgentLog(id, { at: now, action: 'strategy', detail: `Unloaded ${l.strategy.name}`, usd: 0 });
 };
 
+/** The account was removed from this device: its strategy, paper book and saved payees go with it. */
+export const forgetStrategy = (id: string) => {
+  write(KEY(id), null);
+  write(PAPER(id), null);
+  write(SEND_PINS(id), null);
+};
+
 /**
  * The wallet key each `sendTo` paymail of the loaded strategy was first paid at (b-Aware 880). A paymail host can
  * change the key its name serves; without a pin, later agent sends would follow it to the new wallet. Pinned on the

@@ -13,7 +13,7 @@ import { sendMessageAsync } from '../../utils/chromeHelpers';
 import { computeMasterCheck, newMaster, wrapMaster } from '../../utils/usbCrypto';
 import { Heading, Note, StepBody, StepList, Stepper, TextLink } from './UsbLayout';
 import { ChooseDriveStep, DoneStep, LabelStep, PasswordStep, RecoveryCodeStep } from './steps';
-import { prepareDrive, type PreparedDrive, type RekeyResponse } from './usbHelpers';
+import { prepareDrive, reusedDriveNote, type PreparedDrive, type RekeyResponse } from './usbHelpers';
 
 const STEPS = ['Overview', 'Choose drive', 'Name', 'Recovery code', 'Password', 'Done'];
 
@@ -122,7 +122,7 @@ export const EnrollFlow = () => {
           <LabelStep
             key="s2"
             defaultLabel={label}
-            note={drive?.existed ? 'This drive already has a Yours key file. It will be reused.' : undefined}
+            note={reusedDriveNote(drive)}
             onNext={(l) => {
               setLabel(l);
               setStep(3);

@@ -1,13 +1,21 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
-import { PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk';
+import { PrivateKey, ProtoWallet, Utils, type WalletInterface } from '@bsv/sdk';
 import { isReservedProtocol } from '../../services/reservedProtocols';
 import type { Sealed } from '../bmail/envelope';
 import type { Received } from '../bmail/store';
 import { bytesToSealed, sealedToBytes } from '../bmail/envelope';
 import { checkConfirmations, disputeLine, ingestMail, payWorker, type Send } from './api';
-import { addStatement, closeDispute, emptyLedger, notePayment, payCsv, periods, totalsOf } from './ledger';
-import { PAY_PROTOCOL, signStatement, statementHash, verifyDispute, verifyStatement } from './statement';
+import { addStatement, closeDispute, emptyLedger, notePayment, payCsv, periods, highPrice, totalsOf } from './ledger';
+import {
+  PAY_PROTOCOL,
+  signStatement,
+  statementHash,
+  statementProblems,
+  verifyDispute,
+  verifyStatement,
+} from './statement';
 import { loadWages } from './store';
+import { canonical } from '../storeReceipt/receipt';
 
 // Synthetic pay periods between two wallets (brief HWPE §7). Mail goes through a fake relay; payments are fake txids.
 const mem = new Map<string, string>();
@@ -110,6 +118,55 @@ describe('pay statements', () => {
     expect(verifyStatement({ ...s, payer: worker })).toBe(false);
     expect(statementHash(s)).toMatch(/^[0-9a-f]{64}$/);
     expect(isReservedProtocol(PAY_PROTOCOL)).toBe(true);
+  });
+
+  test('the sats on a statement must be the net pay at its own BSV price', async () => {
+    const s = await signStatement(payerW, base());
+    for (const netSats of [1, s.netSats - 2, s.netSats * 2])
+      expect(statementProblems({ ...s, netSats })).toHaveLength(1);
+    expect(statementProblems({ ...s, netSats: s.netSats + 1 })).toEqual([]); // rounding
+    // Signed by the payer all the same: the worker's wallet doesn't take it.
+    const { keyID: _k, sig: _s, ...body } = s;
+    const bad = { ...body, netSats: 1 };
+    const keyID = 'k';
+    const { signature } = await payerW.createSignature({
+      data: Utils.toArray(canonical(bad), 'utf8'),
+      protocolID: PAY_PROTOCOL,
+      keyID,
+      counterparty: 'anyone',
+    });
+    expect(verifyStatement({ ...bad, keyID, sig: Utils.toHex(signature) } as never)).toBe(false);
+  });
+
+  test('what was received is worked out from the BSV price, for a statement already kept too', async () => {
+    const s = { ...(await signStatement(payerW, base())), netSats: 1 };
+    let l = addStatement(emptyLedger(), s);
+    l = notePayment(l, { txid: 'a'.repeat(64), sats: 1, statementId: s.id, status: 'confirmed', at: 1 });
+    const [v] = periods(l);
+    expect(v.receivedCents).toBe(0);
+    expect(v.outstandingCents).toBe(85_000);
+    expect(v.next).toBe('payer');
+  });
+
+  test('a BSV price far above today is pointed out on whichever statement the payment came with', async () => {
+    const first = await signStatement(payerW, { ...base(), usdPerBsv: 5_000 });
+    const fix = await signStatement(payerW, { ...base(), replaces: first.id }, Date.now() + 1000);
+    const paidTo = (id: string) =>
+      periods(
+        notePayment(addStatement(addStatement(emptyLedger(), first), fix), {
+          txid: 'a'.repeat(64),
+          sats: first.netSats,
+          statementId: id,
+          status: 'confirmed',
+          at: 1,
+        }),
+      )[0];
+    const v = paidTo(first.id);
+    expect(v.statement.id).toBe(fix.id); // the one shown has an ordinary price
+    expect(v.next).toBe('nobody');
+    expect(highPrice(v, 40)).toBe(5_000);
+    expect(highPrice(paidTo(fix.id), 40)).toBeNull(); // the high one paid nothing
+    expect(highPrice(v, 0)).toBeNull(); // no price known
   });
 
   test('sums that do not add up are refused', async () => {

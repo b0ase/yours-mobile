@@ -42,6 +42,36 @@ export function announceWallet(
 
 type CwiWindow = { CWI?: WalletInterface };
 
+/**
+ * Keeps window.CWI ours while `take` is on, and remembers another wallet's so it can be handed back.
+ *
+ * `answersLegacy`: old pages send their calls as one page event that every Yours-based wallet hears for itself. With
+ * another wallet in the page that wallet answers it, so we don't: one request must never reach two wallets.
+ */
+export function cwiHolder(wallet: WalletInterface, w: CwiWindow = window as unknown as CwiWindow) {
+  let take = true;
+  let other: WalletInterface | undefined;
+  const look = () => {
+    if (w.CWI && w.CWI !== wallet) other = w.CWI;
+  };
+  const assert = () => {
+    look();
+    if (take) w.CWI = wallet;
+    else if (w.CWI === wallet && other) w.CWI = other;
+  };
+  return {
+    assert,
+    setTake: (on: boolean) => {
+      take = on;
+      assert();
+    },
+    answersLegacy: () => {
+      look();
+      return w.CWI === wallet && !other;
+    },
+  };
+}
+
 /** Set window.CWI only if no other wallet has (spec §3.2). True if this wallet now holds it. */
 export function claimWindowCwi(wallet: WalletInterface, w: CwiWindow = window as unknown as CwiWindow): boolean {
   if (!w.CWI) w.CWI = wallet;

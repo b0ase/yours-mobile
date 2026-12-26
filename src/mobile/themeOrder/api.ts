@@ -331,7 +331,7 @@ export const quoteShown = (q: Quote): Shown[] => {
   const total = q.outputs.reduce((n, o) => n + o.satoshis, 0);
   if (!Number.isSafeInteger(total) || total !== q.sats)
     throw new GuardedPayError('the payment does not match the price you were shown');
-  return q.outputs.filter((o) => o.satoshis > 1).map((o) => ({ address: scriptAddress(o.script), sats: o.satoshis }));
+  return q.outputs.map((o) => ({ address: scriptAddress(o.script), sats: o.satoshis }));
 };
 
 /** The quote's outputs + the memo as createAction outputs. Pure. */
@@ -536,7 +536,13 @@ export const payBuyQuote = async (
   ];
   const label = opts.label ?? q.receipt?.item.label ?? q.pack;
   const signed = await guardedPay(
-    { outputs, shown: quoteShown(q), trust: { kind: 'pinned' }, maxSats: MAX_THEME_BUY_SATS },
+    {
+      outputs,
+      shown: quoteShown(q),
+      trust: { kind: 'pinned' },
+      maxSats: MAX_THEME_BUY_SATS,
+      own: receipt ? [receipt.output] : [],
+    },
     // "Theme purchase · NPG": the history labels it (wallet/txHistory.ts).
     () => signStorePayment(ctx.wallet as never, { description: `Theme purchase · ${label}`, outputs }),
   );

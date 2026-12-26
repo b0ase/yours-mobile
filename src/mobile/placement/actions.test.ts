@@ -23,6 +23,8 @@ describe('bShares memo-bound payment (audit M5)', () => {
     expect(checkQuote(company, offer, q({ outputs: [{ lockingScript: T, satoshis: 999 }] }))).not.toBeNull());
   test('extra outputs are refused', () =>
     expect(checkQuote(company, offer, q({ outputs: [q().outputs[0], q().outputs[0]] }))).not.toBeNull());
+  test('a very large memo is refused', () =>
+    expect(checkQuote(company, offer, q({ memo_script: '006a' + 'aa'.repeat(100_000) }))).toMatch(/too large/));
   test('a non-data memo is refused', () =>
     expect(checkQuote(company, offer, q({ memo_script: '76a914' }))).not.toBeNull());
 });
