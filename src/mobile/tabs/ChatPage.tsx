@@ -316,6 +316,7 @@ import {
   markSeen,
   parseBounties,
   parseSpec,
+  payoutProblem,
   rewardLabel,
   saveSeen,
   showPay,
@@ -2321,7 +2322,9 @@ const BountiesSheet = ({
   const [agent, setAgent] = useState('');
   const [paying, setPaying] = useState<PayoutSpec | null>(null);
   const [busy, setBusy] = useState('');
-  const token = entry && entry.key.startsWith('bsv21:') ? { symbol: entry.gate.symbol, dec: entry.gate.dec } : null;
+  const gateToken = entry ? parseTokenKey(entry.gate.key) : null;
+  const token =
+    entry && gateToken?.kind === 'bsv21' ? { id: gateToken.id, symbol: entry.gate.symbol, dec: entry.gate.dec } : null;
   const isAdmin = String((room as { created_by_handle?: unknown }).created_by_handle ?? '') === me;
 
   const load = useCallback(async () => {
@@ -2365,6 +2368,8 @@ const BountiesSheet = ({
     try {
       const spec = parseSpec(await client.bountyPayoutSpec(room.ticker, b.bounty_no));
       if (!spec) throw new Error('The server returned no payable transfer');
+      const wrong = payoutProblem(b, spec, token?.id);
+      if (wrong) throw new Error(wrong);
       setPaying(spec);
     } catch (e) {
       setError(errText(e));
