@@ -315,10 +315,9 @@ import {
   loadSeen,
   markSeen,
   parseBounties,
-  parseSpec,
-  roomTokenFrom,
-  ROOM_TOKEN_UNKNOWN,
-  type RoomToken,
+  payoutBlocked,
+  preparePayout,
+  type Payout,
   rewardLabel,
   saveSeen,
   showPay,
@@ -326,7 +325,6 @@ import {
   transferLabel,
   unseenForMe,
   type Bounty,
-  type PayoutSpec,
 } from '../chat/bounties';
 import { PullToRefresh } from '../ui/PullToRefresh';
 import { DmsPage, type DmConversationProps } from '../chat/DmsPage';
@@ -2322,8 +2320,8 @@ const BountiesSheet = ({
   const [claiming, setClaiming] = useState<Bounty | null>(null);
   const [prUrl, setPrUrl] = useState('');
   const [agent, setAgent] = useState('');
-  const [paying, setPaying] = useState<PayoutSpec | null>(null);
-  const [payToken, setPayToken] = useState<RoomToken | null>(null);
+  const [payout, setPayout] = useState<Payout | null>(null);
+  const paying = payout?.spec ?? null;
   const [busy, setBusy] = useState('');
   const gateToken = entry ? parseTokenKey(entry.gate.key) : null;
   const token =
@@ -2369,16 +2367,13 @@ const BountiesSheet = ({
     setBusy('Preparing…');
     setError('');
     try {
-      // Held to the bounty listed and to this room's token (payoutProblem); its name and decimals come from its deploy.
-      const spec = parseSpec(await client.bountyPayoutSpec(room.ticker, b.bounty_no, token?.id ?? null));
-      if (!spec) throw new Error('The server returned no payable transfer');
-      let paid: RoomToken | null = null;
-      if (token && spec.transfers.some((t) => t.type === 'bsv21')) {
-        paid = roomTokenFrom(token.id, await apiContext.services?.bsv21.getTokenDetails(token.id).catch(() => null));
-        if (!paid) throw new Error(ROOM_TOKEN_UNKNOWN);
-      }
-      setPayToken(paid);
-      setPaying(spec);
+      // `b` is the row that was tapped: a list refreshed meanwhile changes nothing here.
+      setPayout(
+        await preparePayout(b, token?.id ?? null, {
+          spec: () => client.bountyPayoutSpec(room.ticker, b.bounty_no),
+          token: async (id) => apiContext.services?.bsv21.getTokenDetails(id),
+        }),
+      );
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -2387,7 +2382,10 @@ const BountiesSheet = ({
   };
 
   const pay = async () => {
-    if (!paying) return;
+    if (!payout || !paying) return;
+    // The very payout on the sheet, held once more to the bounty that was tapped, just before the wallet is asked.
+    const blocked = payoutBlocked(payout);
+    if (blocked) return setError(blocked);
     setBusy('Sending…');
     setError('');
     let confirmed = false;
@@ -2412,14 +2410,14 @@ const BountiesSheet = ({
       const shown = celebrateSend(lastTxid, {
         amount: {
           kind: 'token',
-          display: paying.transfers.map((t) => transferLabel(t, payToken)).join(' + '),
+          display: paying.transfers.map((t) => transferLabel(t, payout?.token ?? null)).join(' + '),
           ticker: '',
         },
         recipients: [`$${paying.claimant}`],
         title: 'Paid!',
       });
       if (!shown) addSnackbar(`Paid #${paying.bountyNo} to $${paying.claimant}`, 'success');
-      setPaying(null);
+      setPayout(null);
       await load();
     } catch (e) {
       setError(confirmed ? `Recorded as paid, but a later transfer failed: ${errText(e)}` : errText(e));
@@ -2436,7 +2434,7 @@ const BountiesSheet = ({
           {paying.transfers.map((t, i) => (
             <div key={i} className="flex justify-between mt-1">
               <span style={{ color: MUTED }}>Send</span>
-              <span className="text-white font-semibold">{transferLabel(t, payToken)}</span>
+              <span className="text-white font-semibold">{transferLabel(t, payout?.token ?? null)}</span>
             </div>
           ))}
           <div className="flex justify-between mt-2">
@@ -2449,7 +2447,7 @@ const BountiesSheet = ({
         </div>
         <div className="flex gap-2 mt-4">
           <button
-            onClick={() => setPaying(null)}
+            onClick={() => setPayout(null)}
             disabled={!!busy}
             className="flex-1 rounded-2xl py-3 font-bold text-white"
             style={{ background: PANEL }}

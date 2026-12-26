@@ -162,6 +162,31 @@ export function payoutProblem(b: Bounty, s: PayoutSpec, roomTokenId: string | nu
   return null;
 }
 
+/** A payout ready to show: the bounty as it was when Pay was tapped, what is sent, and the token's own name. */
+export type Payout = { bounty: Bounty; spec: PayoutSpec; token: RoomToken | null };
+
+/** Why this payout can't be sent: held to the bounty that was tapped, whatever the list says since. Null: it can. */
+export const payoutBlocked = (p: Payout): string | null => payoutProblem(p.bounty, p.spec, p.token?.id ?? null);
+
+/** Get a payout ready for the bounty the person tapped. Throws, in words, when it isn't that bounty's. */
+export const preparePayout = async (
+  tapped: Bounty,
+  roomTokenId: string | null,
+  ask: { spec: () => Promise<unknown>; token: (id: string) => Promise<unknown> },
+): Promise<Payout> => {
+  const bounty = { ...tapped };
+  const spec = parseSpec(await ask.spec());
+  if (!spec) throw new Error('The server returned no payable transfer');
+  const wrong = payoutProblem(bounty, spec, roomTokenId);
+  if (wrong) throw new Error(wrong);
+  let token: RoomToken | null = null;
+  if (roomTokenId && spec.transfers.some((t) => t.type === 'bsv21')) {
+    token = roomTokenFrom(roomTokenId, await ask.token(roomTokenId).catch(() => null));
+    if (!token) throw new Error(ROOM_TOKEN_UNKNOWN);
+  }
+  return { bounty, spec, token };
+};
+
 /** What one transfer sends. A token's name and decimals are the room token's own, never what the payout says of them. */
 export const transferLabel = (t: Transfer, token: RoomToken | null) => {
   if (t.type === 'bsv') return `${t.sats.toLocaleString('en-US')} sats`;

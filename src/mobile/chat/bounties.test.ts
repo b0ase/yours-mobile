@@ -1,12 +1,13 @@
 import { describe, expect, test } from 'bun:test';
-import { BchatClient } from './api';
 import {
   claimCheck,
   formatRaw,
   markSeen,
   parseBounties,
   parseSpec,
+  payoutBlocked,
   payoutProblem,
+  preparePayout,
   roomTokenFrom,
   ROOM_TOKEN_UNKNOWN,
   rewardLabel,
@@ -149,21 +150,42 @@ describe('pay', () => {
     for (const bad of [null, {}, { ...d, tokenId: `${'b'.repeat(64)}_0` }, { ...d, token: { sym: 'CO', dec: 'x' } }])
       expect(roomTokenFrom(TOKEN, bad)).toBeNull();
   });
-  test('the client refuses a payout that is not the listed bounty', async () => {
-    let transfers = [{ type: 'bsv21', tokenId: TOKEN, amountRaw: '1500', address: '1A' }];
-    const c = new BchatClient('https://x.example', null);
-    Object.assign(c, {
-      call: async (_m: string, path: string) =>
-        path.endsWith('/payout')
-          ? { spec: { bountyNo: 1, claimant: 'dev', transfers } }
-          : { bounties: [row({ status: 'merged', claimed_by: 'dev' })] },
-    });
-    await c.bounties('CO');
-    expect(parseSpec(await c.bountyPayoutSpec('CO', 1, TOKEN))?.transfers).toHaveLength(1);
-    await expect(c.bountyPayoutSpec('CO', 1, null)).rejects.toThrow(ROOM_TOKEN_UNKNOWN);
-    await expect(c.bountyPayoutSpec('CO', 2, TOKEN)).rejects.toThrow("isn't in the list");
-    transfers = [{ ...transfers[0], amountRaw: '999999' }];
-    await expect(c.bountyPayoutSpec('CO', 1, TOKEN)).rejects.toThrow('Nothing was sent');
+  const deploy = { tokenId: TOKEN, token: { sym: 'CO', dec: '0' } };
+  const ask = (amountRaw: string, o: { token?: unknown; meanwhile?: () => void } = {}) => ({
+    spec: async () => {
+      o.meanwhile?.();
+      const transfers = [{ type: 'bsv21', tokenId: TOKEN, amountRaw, address: '1A' }];
+      return { spec: { bountyNo: 1, claimant: 'dev', transfers } };
+    },
+    token: async () => ('token' in o ? o.token : deploy),
+  });
+  test('a list refreshed between the tap and the payment changes nothing: the tapped bounty is what counts', async () => {
+    // The row itself is changed under us, and the server pays by the new one.
+    const tapped = { ...m };
+    const grown = () => void (tapped.reward_token_raw = '999999');
+    await expect(preparePayout(tapped, TOKEN, ask('999999'))).rejects.toThrow('more than the amount shown');
+    const row = { ...m };
+    await expect(
+      preparePayout(row, TOKEN, ask('999999', { meanwhile: () => void (row.reward_token_raw = '999999') })),
+    ).rejects.toThrow('more than the amount shown');
+    // Ready and on the sheet, then the list changes: still the tapped terms, checked again before the wallet is asked.
+    const p = await preparePayout(tapped, TOKEN, ask('1500'));
+    grown();
+    expect(p.bounty.reward_token_raw).toBe('1500');
+    expect(payoutBlocked(p)).toBeNull();
+    expect(payoutBlocked({ ...p, spec: { ...p.spec, claimant: 'mallory' } })).toMatch(/person shown/);
+    expect(payoutBlocked({ ...p, token: null })).toBe(ROOM_TOKEN_UNKNOWN);
+  });
+  test('a room token that is unknown or can’t be looked up pays nothing', async () => {
+    await expect(preparePayout(m, null, ask('1500'))).rejects.toThrow(ROOM_TOKEN_UNKNOWN);
+    await expect(preparePayout(m, TOKEN, ask('1500', { token: null }))).rejects.toThrow(ROOM_TOKEN_UNKNOWN);
+  });
+  test('wiring: the page pays only what preparePayout made of the tapped row, checked again before sending', async () => {
+    const page = await Bun.file(new URL('../tabs/ChatPage.tsx', import.meta.url)).text();
+    const pay = page.slice(page.indexOf('const startPay = async (b: Bounty)'));
+    expect(pay).toContain('await preparePayout(b, token?.id ?? null,');
+    expect(pay.indexOf('payoutBlocked(payout)')).toBeLessThan(pay.indexOf('guardedSendBsv21.execute'));
+    expect(page.match(/bountyPayoutSpec\(/g)).toHaveLength(1);
   });
   test('malformed spec refused', () => {
     expect(
