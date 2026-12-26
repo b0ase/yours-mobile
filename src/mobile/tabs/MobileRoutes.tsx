@@ -47,6 +47,8 @@ const SpacesPage = BSPACES_ENABLED ? lazy(() => import('../spaces/SpacesPage')) 
 const CalendarPage = BSPACES_ENABLED ? lazy(() => import('../spaces/CalendarPage')) : null;
 // bPositive (bpositive/): bWalletX only, not even built into a store edition.
 const BPositivePage = BPOSITIVE_ENABLED ? lazy(() => import('../bpositive/BPositivePage')) : null;
+// bIDX (bidx/, bidentityx.com): prove your age without your name. Every edition.
+const BidxPage = lazy(() => import('../bidx/BidxPage'));
 const RoyaltyGrantsPage = ROYALTY_GRANTS_ENABLED ? lazy(() => import('../deals/RoyaltyGrantsPage')) : null;
 // The Market page, in every build (storeBuild.ts MARKET_PAGE_ENABLED; one app, 9 Dec 2026).
 const ExchangePage = MARKET_PAGE_ENABLED ? lazy(() => import('../exchange/ExchangePage')) : null;
@@ -243,6 +245,7 @@ const MobileRoutes = () => (
         {/* The Exchange (was Market, 12 Oct 2026): /m/exchange, /m/exchange/swap, /m/exchange/<token>… */}
         {ExchangePage && <Route path="exchange/*" element={<ExchangeRoute />} />}
         {ExchangePage && <Route path="market/*" element={<Navigate to="/m/exchange" replace />} />}
+        <Route path="bidx" element={<BidxPage />} />
         {BPositivePage && <Route path="bpositive" element={<BPositivePage />} />}
         {RoyaltyGrantsPage && <Route path="royalty-grants" element={<RoyaltyGrantsPage />} />}
         {SpacesPage && <Route path="spaces" element={<SpacesPage />} />}

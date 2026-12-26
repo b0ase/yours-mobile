@@ -51,6 +51,16 @@ const ALL_SLUGS = [
   'bphone',
   'bmedia',
   'block',
+  'bidx',
+  'shopfront',
+  'ticket',
+  'pen',
+  'branch',
+  'page',
+  'megaphone',
+  'chip',
+  'record',
+  'bubbles',
 ];
 
 /** Well-formed SVG: parses as XML with an <svg> root (DOMParser where present, else tag balance). */
@@ -171,4 +181,12 @@ test('every bApp in the grid has a set icon (one family, themed with the rest)',
   // no two bApps share a drawing (labels aside)
   const glyphs = icons.map((s) => s.replace(/aria-label="[^"]*"/, '').replace(/color="[^"]*"|stop-color="[^"]*"/g, ''));
   expect(new Set(glyphs).size).toBe(glyphs.length);
+});
+
+test("bIDX: its own blue with a gold X; a theme look draws the whole glyph in the theme's ink", () => {
+  expect(BAPP_ICONS.bidx.color).toBe('#9BE7FF');
+  const url = bappIconUrl('bidx');
+  expect(decodeURIComponent(url)).toContain('stroke="#F5B800"');
+  const look = { mono: true, tile: '#FFFFFF', edge: '#E0E6F0', ink: '#1D4ED8', hi: '#1E40AF', lo: '#1E3A8A' };
+  expect(decodeURIComponent(themedIconUrl(url, look))).not.toContain('#F5B800');
 });

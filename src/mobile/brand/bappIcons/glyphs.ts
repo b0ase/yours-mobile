@@ -35,6 +35,8 @@ export const GLYPHS = {
   bmint: '<circle cx="11" cy="13" r="7.5"/><path d="M19 3v4.5M16.75 5.25h4.5"/>',
   names: '<path d="M3.5 12.5V4h8.5l9 9-8.5 8.5z"/><path d="M8 8.5h.01"/>',
   bid: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="12" r="2.5"/><path d="M14.5 10.5h4M14.5 13.5h3"/>',
+  // bIDX: the ID card with a gold X (ACCENT_STROKE; a theme look draws it in its own ink, render.ts).
+  bidx: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="12" r="2.5"/><path d="M14 9.5l4.5 5M18.5 9.5l-4.5 5" stroke="#F5B800"/>',
   bsearch: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20.5 20.5"/>',
   bdns: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c-3.5 4-3.5 14 0 18M12 3c3.5 4 3.5 14 0 18"/>',
   bedu: '<path d="M2.5 9.5L12 5l9.5 4.5L12 14z"/><path d="M6.5 11.8v4.2c3 2.5 8 2.5 11 0v-4.2"/>',
@@ -44,7 +46,22 @@ export const GLYPHS = {
   bsheets: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/>',
   bcal: '<rect x="3" y="5" width="18" height="15.5" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   bcode: '<path d="M8.5 7l-5 5 5 5M15.5 7l5 5-5 5"/>',
+  // Named for the drawing, not the app: apps a store build leaves out use these (glyphIconUrl), so no name ships there.
+  shopfront: '<path d="M4 10v10h16V10"/><path d="M3 9l2-5h14l2 5a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0z"/>',
+  ticket:
+    '<path d="M3 7h18v3.5a1.8 1.8 0 0 0 0 3.5V17H3v-3a1.8 1.8 0 0 0 0-3.5z"/><path d="M14.5 7v2M14.5 11v2M14.5 15v2"/>',
+  pen: '<path d="M4 16.5L15.5 5l3.5 3.5L7.5 20H4z"/><path d="M13 20h7.5"/>',
+  branch:
+    '<circle cx="7" cy="5.5" r="2.3"/><circle cx="7" cy="18.5" r="2.3"/><circle cx="17" cy="8.5" r="2.3"/><path d="M7 8v8M17 11c0 3.5-6 2.5-9 5.5"/>',
+  page: '<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M3 9h18M6 6.8h.01M8.5 6.8h.01"/>',
+  megaphone: '<path d="M4 10v4h3.5L18 19V5L7.5 10z"/><path d="M8 14.5l1.5 5h2.5M21 10.5v3"/>',
+  chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 3v3M14.5 3v3M9.5 18v3M14.5 18v3M3 9.5h3M3 14.5h3M18 9.5h3M18 14.5h3"/>',
+  record: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3"/>',
+  bubbles: '<path d="M3 4h12v8H8l-3 2.8V12H3z"/><path d="M18 9h3v8h-2v3l-3.2-3H10v-2"/>',
   bagents: '<rect x="5" y="8" width="14" height="11.5" rx="3"/><path d="M12 8V4.5M9.5 13.5h.01M14.5 13.5h.01"/>',
 } as const;
+
+/** The one second colour in the set: bIDX's gold X. */
+export const ACCENT_STROKE = ' stroke="#F5B800"';
 
 export type GlyphSlug = keyof typeof GLYPHS;

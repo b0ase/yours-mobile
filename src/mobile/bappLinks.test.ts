@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { BAPPS, COMING_BAPPS } from './bapps';
-import { BX_APPS, COMMERCIAL_APPS, bareHostOf, productKey, withoutDuplicates } from './bappStandard';
+import { BAPPS, COMING_BAPPS, familyOf, MOVED_BAPPS } from './bapps';
+import { byFamily } from './bappGroups';
+import { BX_APPS, COMMERCIAL_APPS, bareHostOf, familyOfApp, productKey, withoutDuplicates } from './bappStandard';
 import { RADAR_APPS } from './radarApps';
 import { featuredApps } from '../utils/constants';
 import { BCHAT_FALLBACK_ORIGIN, liveBchatUrl } from '../services/bchatOrigin';
@@ -27,6 +28,21 @@ const LIVE_HOSTS = new Set([
   'authsig.metanet.app',
   'babbageos.com',
   'bananablocks.com',
+  // Our b*X apps added 26 Dec 2026 (each answered 200 with a real page that day).
+  'bsearchx.com',
+  'bmarketx.com',
+  'bphotosx.com',
+  'bmodelx.com',
+  'bgamesx.com',
+  'bidentityx.com',
+  'brecordx.com',
+  'bsignx.com',
+  'bmessagex.com',
+  'bcomputex.com',
+  'bvoucherx.com',
+  'badvertisingx.com',
+  'bwebx.com',
+  'bgitx.com',
   'bcalx.com',
   'bdojox.com',
   'bdrivex.com',
@@ -35,18 +51,12 @@ const LIVE_HOSTS = new Set([
   'bfriendsx.com',
   'bitails.io',
   'bitchart.org',
-  'bitcoin-3d.vercel.app',
   'bitcoin-art.vercel.app',
   'bitcoin-books-bay.vercel.app',
   'bitcoin-code.vercel.app',
-  'bitcoin-dns.vercel.app',
   'bitcoin-exchange-iota.vercel.app',
-  'bitcoin-gaming.vercel.app',
-  'bitcoin-identity.vercel.app',
   'bitcoin-maps.vercel.app',
   'bitcoin-paint.vercel.app',
-  'bitcoin-photos.vercel.app',
-  'bitcoin-search.vercel.app',
   'bitcoin-spreadsheet.vercel.app',
   'bitcoinisbsv.com',
   'bitcoinsv.guide',
@@ -63,7 +73,6 @@ const LIVE_HOSTS = new Set([
   'brandcaster.studio',
   'bsharesx.com',
   'bsocialx.com',
-  'bstorex.com',
   'bsv.lol',
   'bsvblockchain.360learning.com',
   'bsvpatentforge.com',
@@ -235,6 +244,64 @@ describe('bApp links', () => {
     // The in-wallet bMovies/bMail/… entries are the b*X sites now, so they collapse into the Featured cards.
     expect(built.map((a) => a.name)).not.toContain('bMoviesX');
     expect(built.map((a) => a.name)).not.toContain('bChatX');
+  });
+
+  test('bIDX replaced the bID demo tile, and each demo site with a b*X app gave way to it', () => {
+    const urls = [...BAPPS.map((a) => a.url), ...BX_APPS.map((a) => a.url)].join('\n');
+    for (const [old, now] of Object.entries(MOVED_BAPPS)) {
+      expect(urls).not.toContain(old);
+      expect(BAPPS.some((a) => a.url === now)).toBe(true);
+    }
+    expect(BAPPS.find((a) => a.name === 'bIDX')).toMatchObject({
+      url: '/m/bidx',
+      verb: 'Prove your age, keep your name',
+    });
+    expect(BX_APPS.find((a) => a.name === 'bIDX')?.url).toBe('https://bidentityx.com');
+    expect(urls).not.toContain('bitcoin-dns');
+  });
+
+  test('sites that refuse framing on 26 Dec 2026 open full screen', () => {
+    for (const h of ['bsearchx.com', 'bmodelx.com', 'bjobsx.com'])
+      expect(BAPPS.find((a) => bareHostOf(a.url) === h)?.noFrame).toBe(true);
+    for (const id of ['bidx', 'bjobsx', 'brecordx', 'bmessagex', 'bcomputex', 'bvoucherx', 'bwebx'])
+      expect(BX_APPS.find((a) => a.id === id)?.standard.inWallet).toBe(false);
+  });
+
+  test('left out: adult, lottery, contributor-only and the wallet itself', () => {
+    const all = [...tappable(), ...COMING_BAPPS].map((a) => a.name.toLowerCase());
+    for (const n of [
+      'bnaughtyx',
+      'blotteryx',
+      'b0asex',
+      'bopenx',
+      'bforgex',
+      'bgravityx',
+      'bitchatx',
+      'bkintsugix',
+      'bwalletx',
+    ])
+      expect(all).not.toContain(n);
+  });
+
+  test('every bApp has a section, and none is lost', () => {
+    const tiles = [
+      ...BAPPS.map((a) => ({ name: a.name, family: familyOf(a) })),
+      ...BX_APPS.map((a) => ({ name: a.name, family: familyOfApp(a) })),
+      ...COMMERCIAL_APPS.map((a) => ({ name: a.name, family: familyOfApp(a) })),
+    ];
+    const groups = byFamily(tiles);
+    expect(groups.flatMap((g) => g.tiles)).toHaveLength(tiles.length);
+    expect(groups.map((g) => g.label)).toEqual([
+      'Start here',
+      'Money',
+      'Watch, listen, read',
+      'People',
+      'Work and business',
+      'Games',
+      'Our other brands',
+    ]);
+    expect(groups[0].tiles.map((t) => t.name)).toContain('bIDX');
+    expect(byFamily([{ name: 'x' }])[0]).toMatchObject({ id: 'start', tiles: [{ name: 'x' }] });
   });
 
   test('bMintX, bMailX, bCalX and bSharesX open the working in-wallet screens', () => {

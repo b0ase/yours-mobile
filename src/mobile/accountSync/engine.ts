@@ -19,6 +19,7 @@ import {
   setAgentStopped,
   unmarkAgentAccount,
 } from '../agents/agentAccounts';
+import { forgetProofs } from '../bidx/proofLog';
 import { addSyncedPot, renamePot } from '../pots/pots';
 import { addSyncedAccount, localMeta, openKeys, openStorage, type Open } from './accounts';
 import { cleanMeta, emptyBundle, packKeys, type Bundle, type Meta } from './bundle';
@@ -505,6 +506,8 @@ export const removeAccountHere = (store: ChromeStorageService, id: string): Prom
   return exclusive(async () => {
     await noteAccountRemoved(store, id);
     await store.removeNested('accounts', id);
+    // Its own per-account records go with it (bIDX's list of who saw its ID card).
+    await forgetProofs(id).catch((e: unknown) => console.warn('[accountSync] could not clear the share list:', e));
   });
 };
 

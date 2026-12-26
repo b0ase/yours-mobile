@@ -37,6 +37,7 @@ import {
   certificateLineText,
   type CertificateCallInfo,
 } from './certificateCalls';
+import { certFieldList, certTypeName, isKnownCertType, CERTIFICATE_ALSO_SHARES } from './certificateWords';
 import { isSiteKeyProtocol, newSiteIdentityLine, siteKeyLine } from './siteIdentity';
 
 export { BLOCK_SITE_BASKET };
@@ -493,6 +494,8 @@ export interface SheetLine {
   text: string;
   /** Protocol IDs, baskets, counterparties, raw sats: shown under Details. */
   detail: string;
+  /** One more plain sentence about what the site gets (a certificate's number and the public key). */
+  note?: string;
   /** Risky lines are never pre-ticked and are drawn in red. */
   risky: boolean;
   /** Initial tick. */
@@ -901,7 +904,11 @@ const lineText = (r: BundleRequest): string => {
       return 'Keep its tickets and tokens in your wallet';
     case 'certificate': {
       const fields = r.certificate?.fields ?? [];
-      return fields.length ? `See your certificate details (${fields.join(', ')})` : 'See your certificates';
+      const type = r.certificate?.certType;
+      if (!isKnownCertType(type))
+        return fields.length ? `See your certificate details (${fields.join(', ')})` : 'See your certificates';
+      const name = 'See your ID check (bChatX)';
+      return fields.length ? `${name}: ${certFieldList(type, fields)}` : name;
     }
     default:
       return 'Spend from your wallet';
@@ -948,7 +955,12 @@ const lineDetail = (r: BundleRequest): string => {
       parts.push(basketDisplayName(r.basket) === 'Unknown basket' ? 'Unknown basket' : `basket "${r.basket}"`);
       break;
     case 'certificate':
-      parts.push(`certificate ${r.certificate?.certType ?? ''}`, `verifier ${r.certificate?.verifier ?? ''}`);
+      parts.push(
+        isKnownCertType(r.certificate?.certType)
+          ? certTypeName(r.certificate?.certType)
+          : `certificate ${r.certificate?.certType ?? ''}`,
+        `verifier ${r.certificate?.verifier ?? ''}`,
+      );
       break;
     case 'spending':
       parts.push(`${r.spending?.satoshis ?? 0} sats${prefundsSendAll(r) ? ' plus everything left' : ''}`);
@@ -1069,6 +1081,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       ...(boundSignIn ? { boundSignIn: true } : {}),
       ...(r.addedLive ? { isNew: true } : {}),
       detail: lineDetail(r),
+      ...(r.type === 'certificate' ? { note: CERTIFICATE_ALSO_SHARES } : {}),
       risky,
       checked,
       // A site-only key is a sign-in to that site alone (its SIGN IN card).

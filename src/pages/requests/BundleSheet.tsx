@@ -358,6 +358,11 @@ export const BundleSheet = (props: {
       {/* Plain words first, large; the protocol / level / counterparty underneath, secondary (owner, 26 Oct 2026). */}
       <span className="flex flex-col min-w-0" style={{ gap: 2 }}>
         <span style={{ color: l.risky ? '#FF6B6B' : undefined, fontWeight: 600, lineHeight: 1.3 }}>{l.text}</span>
+        {l.note && (
+          <span data-testid="line-note" style={{ fontSize: 13, color: CARD.soft, lineHeight: 1.3 }}>
+            {l.note}
+          </span>
+        )}
         {l.detail && (
           <span className="break-all" style={{ fontSize: 12, color: CARD.muted }}>
             {l.detail}

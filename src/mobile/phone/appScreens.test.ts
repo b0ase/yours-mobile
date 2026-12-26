@@ -3,6 +3,8 @@ import {
   defaultScreens,
   appendToBapps,
   gatherBapps,
+  groupBapps,
+  swapKeys,
   ownIconsFirst,
   moveToScreen,
   parseScreens,
@@ -162,5 +164,50 @@ describe('all bApps in one section', () => {
     expect(out.screens.map((x) => x.title)).toEqual([undefined, 'bApps']);
     expect(out.screens[0].items).toEqual(['b:movies', 'x']);
     expect(out.screens[1].items).toEqual(['b:mint']);
+  });
+});
+
+describe('bApps in the family groups', () => {
+  const s = {
+    v: 1 as const,
+    screens: [
+      { items: ['b:movies', 'x'] },
+      { title: 'bApps', items: ['sys:agent', 'b:money', 'b:news', 'b:radio'] },
+      { title: 'Games', items: ['g:1'] },
+      { title: 'Mine', items: ['b:mail'] },
+    ],
+  };
+  const groups = [
+    { title: 'Money', keys: ['b:money', 'b:market'] },
+    { title: 'Watch', keys: ['b:movies', 'b:radio', 'b:news'] },
+    { title: 'People', keys: ['b:mail', 'b:docked'] },
+    { title: 'Games', keys: ['b:games'] },
+  ];
+  const out = groupBapps(s, groups, new Set(['b:docked']));
+
+  test('only the bApps section is split, in its own order; new apps join their group', () => {
+    expect(out.screens.map((x) => x.title)).toEqual([undefined, 'bApps', 'Games', 'Mine', 'Money', 'Watch']);
+    expect(out.screens.map((x) => x.items)).toEqual([
+      ['b:movies', 'x'],
+      ['sys:agent'],
+      ['g:1', 'b:games'],
+      ['b:mail'],
+      ['b:money', 'b:market'],
+      ['b:news', 'b:radio'],
+    ]);
+  });
+
+  test('running it again changes nothing, and a layout with no bApps section is left alone', () => {
+    expect(groupBapps(out, groups, new Set(['b:docked']))).toEqual(out);
+    const own = { v: 1 as const, screens: [{ items: ['b:money'] }] };
+    expect(groupBapps(own, groups)).toBe(own);
+  });
+
+  test('swapKeys puts the new key where the old one stood, once', () => {
+    const t = swapKeys(
+      { v: 1, screens: [{ items: ['a', 'old', 'b'] }, { title: 'bApps', items: ['new', 'c'] }] },
+      { old: 'new' },
+    );
+    expect(t.screens).toEqual([{ items: ['a', 'new', 'b'] }, { title: 'bApps', items: ['c'] }]);
   });
 });

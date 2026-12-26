@@ -10,6 +10,8 @@ export const useKyc = () => {
   const [kyc, setKyc] = useState<KycSummary | null>(null);
   const [investor, setInvestor] = useState<InvestorCert | null>(null);
   const [loading, setLoading] = useState(true);
+  /** The last read failed: no `kyc` then means "couldn't look", not "none". */
+  const [failed, setFailed] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!apiContext) return;
@@ -18,8 +20,10 @@ export const useKyc = () => {
       setIdentityKey(key);
       setInvestor(loadInvestorCert(key));
       setKyc(await readKyc(apiContext));
+      setFailed(false);
     } catch (e) {
       console.warn('[kyc] status read failed:', e);
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -30,5 +34,5 @@ export const useKyc = () => {
     return onKycChange(() => void refresh());
   }, [refresh]);
 
-  return { identityKey, kyc, investor, loading, refresh };
+  return { identityKey, kyc, investor, loading, failed, refresh };
 };

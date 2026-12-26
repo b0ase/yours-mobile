@@ -156,3 +156,38 @@ export const gatherBapps = (
   screens[i] = { ...screens[i], items: [...ownIconsFirst(keys, hasOwnIcon), ...screens[i].items] };
   return state(screens);
 };
+
+/** Keys that changed (old → new), each new one where the old one stood. */
+export const swapKeys = (s: AppScreensState, moved: Readonly<Record<string, string>>): AppScreensState =>
+  state(s.screens.map((x) => ({ ...x, items: x.items.map((k) => (Object.hasOwn(moved, k) ? moved[k] : k)) })));
+
+/**
+ * Split the bApps section into titled ones (the family page's groups). A tile moves only from the bApps section, in the
+ * order it had there; one placed anywhere else, or in `skip` (the dock), stays put; one placed nowhere joins its group.
+ * A section that already has the title is used (Games); new ones go at the end, so the places of the user's own
+ * sections don't change. No bApps section (renamed or removed): the user has made their own arrangement, so nothing
+ * changes.
+ */
+export const groupBapps = (
+  s: AppScreensState,
+  groups: readonly { title: string; keys: readonly string[] }[],
+  skip: ReadonlySet<string> = new Set(),
+): AppScreensState => {
+  const titled = (list: readonly AppScreen[], t: string) =>
+    list.findIndex((x) => x.title?.trim().toLowerCase() === t.toLowerCase());
+  const from = titled(s.screens, BAPPS_TITLE);
+  if (from < 0) return s;
+  const placed = allKeys(s);
+  const screens = s.screens.map((x) => ({ ...x, items: [...x.items] }));
+  for (const g of groups) {
+    const mine = new Set(g.keys);
+    const moving = screens[from].items.filter((k) => mine.has(k));
+    const fresh = g.keys.filter((k) => !placed.has(k) && !skip.has(k));
+    if (!moving.length && !fresh.length) continue;
+    screens[from].items = screens[from].items.filter((k) => !mine.has(k));
+    let to = titled(screens, g.title);
+    if (to < 0) to = screens.push({ title: g.title, items: [] }) - 1;
+    screens[to].items.push(...moving, ...fresh);
+  }
+  return state(screens);
+};

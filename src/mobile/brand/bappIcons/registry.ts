@@ -45,6 +45,7 @@ export const BAPP_ICONS: Record<GlyphSlug, BappIconDef> = {
   btrust: def('btrust', 'bTrust', '#F5B800'),
   names: def('names', 'Names', '#46A758'),
   bid: def('bid', 'bID', FEED_COLORS.bidentity),
+  bidx: def('bidx', 'bIDX', '#9BE7FF'),
   bsearch: def('bsearch', 'bSearch', '#3E63DD'),
   bdns: def('bdns', 'bDNS', FEED_COLORS.bdns),
   bedu: def('bedu', 'bEdu', FEED_COLORS.bedu),
@@ -53,6 +54,16 @@ export const BAPP_ICONS: Record<GlyphSlug, BappIconDef> = {
   bexchange: def('bexchange', MARKET_ENABLED ? 'bExchange' : '', FEED_COLORS.bexchange),
   // bShares is bWalletX only (PLACEMENT_ENABLED): the store bundle never carries its name.
   bshares: def('bshares', PLACEMENT_ENABLED ? 'bShares' : '', FEED_COLORS.bdns),
+  // Drawings without an app of their own here: the entry that uses one gives its name and colour (api.ts glyphIconUrl).
+  shopfront: def('shopfront', '', undefined),
+  ticket: def('ticket', '', undefined),
+  pen: def('pen', '', undefined),
+  branch: def('branch', '', undefined),
+  page: def('page', '', undefined),
+  megaphone: def('megaphone', '', undefined),
+  chip: def('chip', '', undefined),
+  record: def('record', '', undefined),
+  bubbles: def('bubbles', '', undefined),
 };
 
 /** Other names for the same bApp (feed ids, shelf ids) → glyph slug. */

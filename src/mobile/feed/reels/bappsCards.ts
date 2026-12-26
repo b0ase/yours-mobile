@@ -145,7 +145,6 @@ export const BAPP_ABOUT: Readonly<Record<string, string>> = {
       ? 'Mint your own tokens and media on Bitcoin.'
       : 'Design and mint your own tokens, notes and media on Bitcoin.',
   bTrust: 'Cut a secret into slices for people you trust, and pass your coins on to your heirs.',
-  bPositive: 'Take a journey one day at a time, with three friends as witnesses. Private by default.',
   // Restricted, bWalletX only: the same literal env check as bapps.ts so the store bundle never carries it.
   ...(!(
     import.meta.env.VITE_STORE_BUILD === '1' ||
@@ -153,10 +152,11 @@ export const BAPP_ABOUT: Readonly<Record<string, string>> = {
     import.meta.env.VITE_CHANNEL === 'android-play'
   )
     ? {
+        bPositiveX: 'Take a journey one day at a time, with three friends as witnesses. Private by default.',
         ['b' + 'SharesX']: 'Share registers for any company: register of members, director approvals, locked shares.',
       }
     : {}),
-  Names: 'Pick a name on Bitcoin that people can pay and find you by.',
+  bNamesX: 'Pick a name on Bitcoin that people can pay and find you by.',
   bWriterX: 'A word processor that saves your documents on Bitcoin.',
   bSheets: 'Spreadsheets that save to Bitcoin.',
   bMailX: 'Email where senders can attach a payment and you can set a price to reach you.',
@@ -164,28 +164,23 @@ export const BAPP_ABOUT: Readonly<Record<string, string>> = {
   bCalX: 'A calendar whose events are stored on Bitcoin.',
   bCode: 'A code editor for building apps on Bitcoin.',
   bJobsX: 'Post jobs and find work, paid in BSV.',
-  bID: 'See and manage your on-chain identity.',
-  bSearch: 'Search content stored on Bitcoin.',
+  bIDX: 'Keep your ID check in your wallet, and show a site you are over 18 without your name.',
   ...(!(
     import.meta.env.VITE_STORE_BUILD === '1' ||
     import.meta.env.VITE_CHANNEL === 'ios-store' ||
     import.meta.env.VITE_CHANNEL === 'android-play'
   )
     ? {
-        bDNS: 'Register names on Bitcoin and trade them.',
+        bSearchX: 'Find public chat rooms, tokens and live Spaces.',
+        bMarketX: 'A shop for things people sell, paid in BSV.',
+        bPhotosX: 'Keep your photos sealed to your wallet, and sell the ones you choose.',
+        bModelX: 'Open a 3D model, turn it round and mint it into your wallet.',
       }
     : {}),
   bVideoX: 'Watch videos and publish your own.',
   bRadioX: 'Listen to Bitcoin radio stations, or run one.',
-  bPhotos:
-    import.meta.env.VITE_STORE_BUILD === '1' ||
-    import.meta.env.VITE_CHANNEL === 'ios-store' ||
-    import.meta.env.VITE_CHANNEL === 'android-play'
-      ? 'Turn your photos into NFTs.'
-      : 'Turn your photos into NFTs that can be traded.',
   bArt: 'Collect on-chain art and show it in a gallery.',
   bPaint: 'A paint app that inscribes what you make on Bitcoin.',
-  b3D: 'Make 3D models and own them on Bitcoin.',
   bBooks: 'Read books, or publish your own.',
   bAgents: 'Set up AI agents and give each one a budget to spend.',
   bSocialX: 'Post and follow people on Bitcoin.',
@@ -195,7 +190,7 @@ export const BAPP_ABOUT: Readonly<Record<string, string>> = {
     import.meta.env.VITE_CHANNEL === 'android-play'
   )
     ? {
-        bGames: 'Play games where you can stake BSV.',
+        bGamesX: 'Play our games in the wallet, or add your own.',
       }
     : {}),
   ...(MARKET_ENABLED ? { bExchange: 'Trade tokens, with prices from several exchanges in one place.' } : {}),

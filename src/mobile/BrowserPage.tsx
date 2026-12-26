@@ -21,6 +21,8 @@ import {
   defaultScreens,
   appendToBapps,
   gatherBapps,
+  groupBapps,
+  swapKeys,
   ownIconsFirst,
   parseScreens,
   serialiseScreens,
@@ -38,7 +40,7 @@ import {
   setDefaultBuilder,
   useAppScreens,
 } from './phone/appScreensStore';
-import { getDock, useDock } from './phone/dockStore';
+import { getDock, setDock, useDock } from './phone/dockStore';
 import { screenById, type ScreenId } from './phone/screens';
 import { SCREEN_ICON, screenLabel } from './phone/icons';
 import { PHONE_APPS_TOP, PHONE_GO } from './phone/events';
@@ -47,8 +49,9 @@ import bGlyph from './brand/bwallet-glyph.svg';
 import bspacesGlyph from './brand/bspaces-glyph.svg';
 import bpicsGlyph from './brand/bpics-glyph.svg';
 import { ArrowRight, Clock, Github, Globe, Lock, Plus, Search, Star, X } from 'lucide-react';
-import { BAPP_GROUPS, bappsIn, type BApp } from './bapps';
-import { ALL_BAPP_ICON_SLUGS, bappIconUrl, useThemedIcon } from './brand/bappIcons';
+import { BAPP_GROUPS, bappsIn, COMING_BAPPS, familyOf, MOVED_BAPPS, type BApp } from './bapps';
+import { byFamily, FAMILY_GROUPS, type FamilyGroup } from './bappGroups';
+import { ALL_BAPP_ICON_SLUGS, bappIconUrl, glyphIconUrl, useThemedIcon } from './brand/bappIcons';
 import { CALLS_ROUTE } from './calls/route';
 import { RADAR_APPS, RADAR_GROUPS, UK_GATED_RADAR_URLS } from './radarApps';
 import { EXCHANGE_BAPPS } from './exchangeAppsX';
@@ -80,7 +83,16 @@ import { VideoBackground } from './ui/VideoBackground';
 import { IS_EXTENSION } from './extension';
 import { openInExtensionTab } from './bappFrame/extensionTab';
 import { ADULT_ICON, ADULT_NAME, AdultGate, readAdultOk } from './AdultGate';
-import { BX_APPS, COMMERCIAL_APPS, visibleApps, withoutDuplicates, type StoreApp } from './bappStandard';
+import {
+  BX_APPS,
+  COMMERCIAL_APPS,
+  familyOfApp,
+  matchesQuery,
+  productKey,
+  visibleApps,
+  withoutDuplicates,
+  type StoreApp,
+} from './bappStandard';
 
 /** Home's "Live now" Spaces row: bWalletX only, a lazy chunk behind the inlined flag. */
 const LiveSpacesBarLazy = BSPACES_ENABLED
@@ -190,6 +202,8 @@ type Tile = {
   screen?: ScreenId;
   /** 18+ (NPGX): shows as "Adults only" and opens only after the 18+ confirmation. Absent from store bundles. */
   adult?: boolean;
+  /** Its section on the bApps page (bappGroups.ts); our own apps only. */
+  family?: FamilyGroup;
 };
 
 const ICON = 'h-[60px] w-[60px] rounded-[16px]';
@@ -264,6 +278,7 @@ const bappTile = (a: BApp): Tile => ({
   demo: a.status === 'demo',
   restricted: a.restricted,
   bapp: a,
+  family: familyOf(a),
 });
 
 // Featured first (bChatX, bMoviesX, bMusicX, bMintX, bWriterX), then the rest by group.
@@ -273,17 +288,23 @@ const BAPP_TILES = BAPP_GROUPS.flatMap((g) => bappsIn(g.id))
   .map(bappTile);
 /** The b agent as an Apps tile (owner, 7 Oct 2026): opens /m/ask-b, the same as "Ask b" in the top bar. */
 const AGENT_KEY = 'sys:agent';
-const AGENT_TILE: Tile = { key: AGENT_KEY, name: 'Ask b', url: '/m/ask-b', icon: bGlyph };
+const AGENT_TILE: Tile = { key: AGENT_KEY, name: 'Ask b', url: '/m/ask-b', icon: bGlyph, family: 'start' };
 /** bSpaces (docs/BSPACES-PLAN.md): live audio/video spaces in your token rooms. bWalletX only (no token rooms in a store build). */
 const BSPACES_KEY = 'sys:bspaces';
-const BSPACES_TILE: Tile = { key: BSPACES_KEY, name: 'bSpaces', url: '/m/spaces', icon: bspacesGlyph };
+const BSPACES_TILE: Tile = {
+  key: BSPACES_KEY,
+  name: 'bSpacesX',
+  url: '/m/spaces',
+  icon: bspacesGlyph,
+  family: 'people',
+};
 /** bPics (owner, 12 Oct 2026; src/mobile/bpics): mint your photos as ordinals, browse shared ones. Both editions. */
-const BPICS_TILE: Tile = { key: 'sys:bpics', name: 'bPics', url: '/m/bpics', icon: bpicsGlyph };
+const BPICS_TILE: Tile = { key: 'sys:bpics', name: 'bPicsX', url: '/m/bpics', icon: bpicsGlyph, family: 'watch' };
 /** The wallet's own screens as bApps (owner, 9 Nov 2026), both editions. bMail is already one: bMailX in bapps.ts. */
 const WALLET_SCREEN_TILES: Tile[] = [
-  { key: 'sys:bphone', name: 'bPhone', url: CALLS_ROUTE, icon: bappIconUrl('bphone') },
-  { key: 'sys:media', name: 'Media Player', url: '/m/media', icon: bappIconUrl('bmedia') },
-  { key: 'sys:lock', name: 'Lock', url: '/m/lock', icon: bappIconUrl('block') },
+  { key: 'sys:bphone', name: 'bPhone', url: CALLS_ROUTE, icon: bappIconUrl('bphone'), family: 'people' },
+  { key: 'sys:media', name: 'Media Player', url: '/m/media', icon: bappIconUrl('bmedia'), family: 'watch' },
+  { key: 'sys:lock', name: 'Lock', url: '/m/lock', icon: bappIconUrl('block'), family: 'money' },
 ];
 const SYS_TILES: Tile[] = [
   ...(BSPACES_ENABLED ? [AGENT_TILE, BPICS_TILE, BSPACES_TILE] : [AGENT_TILE, BPICS_TILE]),
@@ -303,7 +324,12 @@ const standardTile = (a: StoreApp): Tile => ({
   name: a.name,
   url: a.url,
   // Its own logo, else the bApp icon set (bnewsx → the bnews glyph; no glyph yet → its initial in its colour).
-  icon: a.logo ?? bappIconUrl(a.id.replace(/x$/, ''), 64, { label: a.name, color: a.color }),
+  icon:
+    a.logo ??
+    (a.glyph
+      ? glyphIconUrl(a.glyph, { label: a.name, color: a.color })
+      : bappIconUrl(a.id.replace(/x$/, ''), 64, { label: a.name, color: a.color })),
+  family: familyOfApp(a),
   adult: a.adult,
   desc: a.verb,
   bapp: a.standard.inWallet
@@ -571,7 +597,6 @@ const DEFAULT_FAVOURITES = [
   'bJobsX',
   'bArt',
   'bPaint',
-  'b3D',
   // bWalletX only: the name is not in a store bundle (MARKET_ENABLED).
   ...(MARKET_ENABLED ? ['bExchange'] : []),
   'Treechat',
@@ -588,6 +613,30 @@ const HOME_ADDITIONS: { flag: string; name: string }[] = TOKENBLASTER_ENABLED
       { flag: 'bwallet:home-add:terrornode', name: 'TERRORNODE' },
     ]
   : [];
+
+// Tiles that moved to a new address (bapps.ts MOVED_BAPPS) keep their place on Home, on the app screens and in the
+// dock. Runs before anything reads them; safe to run again.
+try {
+  const raw = localStorage.getItem(FAV_KEY);
+  const favs = raw ? (JSON.parse(raw) as unknown) : null;
+  if (Array.isArray(favs) && favs.some((u) => typeof u === 'string' && u in MOVED_BAPPS))
+    localStorage.setItem(FAV_KEY, JSON.stringify([...new Set(favs.map((u) => MOVED_BAPPS[u as string] ?? u))]));
+  const saved = parseScreens(localStorage.getItem(APP_SCREENS_KEY));
+  if (saved && saved.screens.some((x) => x.items.some((k) => k in MOVED_BAPPS)))
+    localStorage.setItem(APP_SCREENS_KEY, serialiseScreens(swapKeys(saved, MOVED_BAPPS)));
+  if (getDock().some((i) => i.kind === 'app' && i.url in MOVED_BAPPS))
+    setDock(
+      getDock().flatMap((i) => {
+        const url = i.kind === 'app' ? MOVED_BAPPS[i.url] : undefined;
+        if (!url) return [i];
+        // A wallet screen can't sit in the dock (dockModel.ts keeps web addresses): it joins the bApps section below.
+        const t = url.startsWith('/') ? undefined : ALL_TILES.find((x) => x.url === url);
+        return t ? [{ kind: 'app' as const, url, name: t.name, icon: t.icon }] : [];
+      }),
+    );
+} catch {
+  /* storage unavailable: nothing saved to move */
+}
 
 const readFavourites = (): string[] => mergeFavouriteExtras(readSavedFavourites());
 const readSavedFavourites = (): string[] => {
@@ -673,6 +722,8 @@ const BrowserPage = ({
   const keyboard = useKeyboardInset();
   const reduce = useReducedMotion();
   const [address, setAddress] = useState('');
+  /** "Find an app" at the top of the bApps page: filters every app this page lists. */
+  const [find, setFind] = useState('');
   const [error, setError] = useState('');
   // A family site just opened: offer its colours (theme/siteTheme.ts). Never applied without the tap.
   const [themeSite, setThemeSite] = useState<ThemeSite | null>(null);
@@ -817,6 +868,8 @@ const BrowserPage = ({
 
   const go = (url: string, bapp?: BApp) => {
     if (!adultOk && ALL_TILES.find((t) => t.url === url)?.adult) return setConfirmingAdult(url);
+    // A tile that is a wallet screen (bIDX, bMintX): Open in its details goes there, as tapping it does.
+    if (url.startsWith('/')) return navigate(url);
     setError('');
     setThemeSite(familySite(url));
     rememberRecent(url);
@@ -851,6 +904,64 @@ const BrowserPage = ({
     t.adult && !adultOk ? { ...t, name: ADULT_NAME, icon: ADULT_ICON, desc: undefined } : t;
   const infoFor = (t: Tile) => (t.adult && !adultOk ? setConfirmingAdult(t.url) : setInfo(t));
 
+  const searching = find.trim().length > 0;
+  const findBox = (
+    <label
+      className="flex items-center gap-2 rounded-full px-4 min-h-[44px]"
+      style={{ background: 'var(--bw-surface)', border: '1px solid var(--bw-line)' }}
+    >
+      <Search size={15} aria-hidden style={{ color: '#98A2B3' }} />
+      <input
+        value={find}
+        onChange={(e) => setFind(e.target.value)}
+        placeholder="Find an app"
+        aria-label="Find an app"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[14px] text-white placeholder:text-[#98A2B3]"
+      />
+      {searching && (
+        <button type="button" aria-label="Clear" className="p-2 -mr-2" onClick={() => setFind('')}>
+          <X size={15} style={{ color: '#98A2B3' }} />
+        </button>
+      )}
+    </label>
+  );
+  const heading = (label: string) => (
+    <h2 className="m-0 text-[11px] font-semibold uppercase tracking-wider text-[color:var(--bw-accent-hi)]">{label}</h2>
+  );
+  /** Not open yet: named and marked, never tappable (bapps.ts COMING_BAPPS; none in a store build). */
+  const comingChips = (list: typeof COMING_BAPPS) =>
+    list.length > 0 && (
+      <section className="flex flex-col gap-3" aria-label="Coming">
+        {heading('Coming')}
+        <div className="flex flex-wrap gap-2">
+          {list.map((c) => (
+            <span
+              key={c.name}
+              title={c.verb}
+              className="inline-flex items-center gap-2 rounded-full py-1 pl-1 pr-3 text-[12px] font-semibold"
+              style={{
+                background: 'var(--bw-card, var(--bw-surface))',
+                color: 'var(--bw-text)',
+                border: '1px solid var(--bw-line)',
+              }}
+            >
+              <img src={c.icon} alt="" width={24} height={24} className="h-6 w-6 rounded-[7px] object-cover" />
+              {c.name}
+              <span
+                className="rounded px-1 text-[9px] font-bold uppercase"
+                style={{ background: 'rgb(var(--bw-accent-rgb) / 0.16)', color: 'var(--bw-accent-hi)' }}
+              >
+                Coming
+              </span>
+            </span>
+          ))}
+        </div>
+      </section>
+    );
+
   // Entrance: the grid settles from slightly zoomed-in, like an iOS home screen after unlock
   // (transform/opacity only). A gentler version replays when the switch picks a page.
   const grid = (i: number, all: Tile[]) => {
@@ -882,6 +993,34 @@ const BrowserPage = ({
           />
         ))}
       </motion.div>
+    );
+  };
+
+  const found = () => {
+    const seen = new Set<string>();
+    const hit = (t: Tile) =>
+      matchesQuery({ name: shown(t).name, verb: t.adult && !adultOk ? undefined : (t.bapp?.verb ?? t.desc) }, find) &&
+      !seen.has(t.url) &&
+      !seen.has(productKey(t.name)) &&
+      !!seen.add(t.url).add(productKey(t.name));
+    // By name first ("id" → bIDX), then apps whose line mentions it. One tile per product.
+    const q = find.trim().toLowerCase();
+    const rank = (t: Tile) => {
+      const n = shown(t).name.toLowerCase();
+      return n.startsWith(q) || n.startsWith(`b${q}`) ? 0 : n.includes(q) ? 1 : 2;
+    };
+    const tiles = [...SYS_TILES, ...ALL_TILES, ...userTiles]
+      .filter((t) => allowedTile(t) && hit(t))
+      .sort((x, y) => rank(x) - rank(y));
+    const coming = COMING_BAPPS.filter((c) => matchesQuery(c, find));
+    return (
+      <div className="flex flex-col gap-6" data-testid="apps-found">
+        {tiles.length > 0 && grid(1, tiles)}
+        {comingChips(coming)}
+        {tiles.length === 0 && coming.length === 0 && (
+          <p className="m-0 py-8 text-center text-sm text-[#98A2B3]">No apps match “{find.trim()}”.</p>
+        )}
+      </div>
     );
   };
 
@@ -1073,12 +1212,19 @@ const BrowserPage = ({
             {grid(0, g.tiles)}
           </div>
         ))}
+      {comingChips(COMING_BAPPS)}
       {note(`Touch and hold an app to add it to the Dock or move it to another section. ${UNOFFICIAL_NOTICE}`)}
     </>
   );
 
   /** Round 8: all app screens as sections of one page, each with a sticky header (tap to rename). */
   const sectionsBody = () => (
+    <>
+      <div className="pt-3">{findBox}</div>
+      {searching ? found() : sectionsList()}
+    </>
+  );
+  const sectionsList = () => (
     <>
       {/* TERRORNODE hero opens the bApps page (owner P0, 26 Oct 2026). bWalletX only (TOKENBLASTER_ENABLED). */}
       {TOKENBLASTER_ENABLED && <TerrornodeHero onPlay={(u) => go(u)} />}
@@ -1183,14 +1329,30 @@ const BrowserPage = ({
       );
     }
     if (i === 1) {
+      if (searching)
+        return (
+          <>
+            {findBox}
+            {found()}
+          </>
+        );
       return (
         <>
+          {findBox}
           {TOKENBLASTER_ENABLED && <TerrornodeHero onPlay={(u) => go(u)} />}
-          {/* Owner, 9 Nov 2026: the icon grid again (with his icons), not the card directory of 23 Oct. */}
-          {grid(
-            1,
-            [...BAPPS_GROUPED, ...STANDARD_TILES].filter((t) => SYS_TILES.includes(t) || !favourites.includes(t.url)),
-          )}
+          {/* Owner, 9 Nov 2026: the icon grid again (with his icons), not the card directory of 23 Oct. In the family
+              page's groups since 26 Dec 2026: there are too many for one grid. */}
+          {byFamily(
+            [...BAPPS_GROUPED, ...STANDARD_TILES].filter(
+              (t) => allowedTile(t) && (SYS_TILES.includes(t) || !favourites.includes(t.url)),
+            ),
+          ).map((g) => (
+            <section key={g.id} className="flex flex-col gap-3" aria-label={g.label}>
+              {heading(g.label)}
+              {grid(1, g.tiles)}
+            </section>
+          ))}
+          {comingChips(COMING_BAPPS)}
           {note(
             `Touch and hold an app for details${phone ? ' or to add it to the Dock' : ''}. Grey dot = demo. ${UNOFFICIAL_NOTICE}`,
           )}
@@ -1284,7 +1446,7 @@ const BrowserPage = ({
               ) : (
                 <>
                   {pageBody(1)}
-                  {pageBody(2)}
+                  {!searching && pageBody(2)}
                 </>
               )}
             </div>
@@ -1629,13 +1791,40 @@ try {
   /* storage unavailable: the default layout below already has them */
 }
 
+/** The family page's groups as sections of the Apps page. "Start here" is the bApps section itself. */
+const FAMILY_SECTIONS = FAMILY_GROUPS.filter((g) => g.id !== 'start').map((g) => ({
+  title: g.label,
+  keys: [...BAPPS_GROUPED, ...STANDARD_TILES].filter((t) => t.family === g.id).map(screenKeyOf),
+}));
+const START_KEYS = [...BAPPS_GROUPED, ...STANDARD_TILES].filter((t) => t.family === 'start').map(screenKeyOf);
+
+// Existing layouts: the one long bApps section becomes the family groups, once, and the new apps join them. Tiles the
+// user put on another screen or in the dock stay there.
+const FAMILY_SECTIONS_FLAG = 'bwallet:bapps-family-groups:v1';
+try {
+  if (!localStorage.getItem(FAMILY_SECTIONS_FLAG)) {
+    const saved = parseScreens(localStorage.getItem(APP_SCREENS_KEY));
+    if (saved) {
+      const dockUrls = new Set(getDock().flatMap((i) => (i.kind === 'app' ? [i.url] : [])));
+      const next = groupBapps(appendToBapps(saved, START_KEYS, dockUrls), FAMILY_SECTIONS, dockUrls);
+      localStorage.setItem(APP_SCREENS_KEY, serialiseScreens(next));
+    }
+    localStorage.setItem(FAMILY_SECTIONS_FLAG, '1');
+  }
+} catch {
+  /* storage unavailable: the default layout below is already grouped */
+}
+
 setDefaultBuilder(() =>
-  oneBappsSection(
-    defaultScreens(
-      readFavourites(),
-      BAPP_TILES.map((t) => t.url),
-      GAME_SECTIONS.flatMap((s) => s.tiles.map((t) => t.url)),
+  groupBapps(
+    oneBappsSection(
+      defaultScreens(
+        readFavourites(),
+        BAPP_TILES.map((t) => t.url),
+        GAME_SECTIONS.flatMap((s) => s.tiles.map((t) => t.url)),
+      ),
     ),
+    FAMILY_SECTIONS,
   ),
 );
 

@@ -15,6 +15,8 @@
  */
 import { BAPPS, type BApp } from './bapps';
 import { isBappRoom } from './chat/bappRooms';
+import type { FamilyGroup } from './bappGroups';
+import type { GlyphSlug } from './brand/bappIcons';
 import { familySite } from './theme/themeSites';
 import bdojoxLogo from './brand/bx/bdojox.png';
 import bmoviesxLogo from './brand/bx/bmoviesx.png';
@@ -43,6 +45,10 @@ export interface StoreApp {
   /** Brand colour: the generated b-mark / monogram tile when there is no logo. */
   color: string;
   logo?: string;
+  /** Without a logo: the drawing for its tile (brand/bappIcons/glyphs.ts), else its own glyph or initial. */
+  glyph?: GlyphSlug;
+  /** Its section on the bApps page; from the tier and category when unset (familyOfApp). */
+  family?: FamilyGroup;
   standard: BappStandard;
   /** Adult (18+): shown only after the 18+ confirmation, never in a store build. */
   adult?: boolean;
@@ -194,6 +200,7 @@ export const BX_APPS: StoreApp[] = [
           '#C8141C',
           'BDOJOX',
           {
+            family: 'money',
             logo: bdojoxLogo,
           },
         ),
@@ -278,24 +285,6 @@ export const BX_APPS: StoreApp[] = [
         ),
       ]
     : []),
-  // Sells themes and packs for bWalletX. bWalletX only: not in a store bundle even as data (literal env check).
-  ...(!(
-    import.meta.env.VITE_STORE_BUILD === '1' ||
-    import.meta.env.VITE_CHANNEL === 'ios-store' ||
-    import.meta.env.VITE_CHANNEL === 'android-play'
-  )
-    ? [
-        bx(
-          'bstorex',
-          'bStoreX',
-          'https://bstorex.com',
-          'Themes, icons and packs for bWalletX',
-          'Own & trade',
-          '#FFB020',
-          'BSTORE',
-        ),
-      ]
-    : []),
   bx(
     'bdrivex',
     'bDriveX',
@@ -328,8 +317,63 @@ export const BX_APPS: StoreApp[] = [
     '#FF7A59',
     'BCAL',
   ),
-  bx('bjobsx', 'bJobsX', 'https://bjobsx.com', 'Micro-jobs for people and agents', 'Work', '#00C2A8', 'BJOBS'),
+  // X-Frame-Options DENY (26 Dec 2026): opens full screen, as bapps.ts bJobsX.
+  bx('bjobsx', 'bJobsX', 'https://bjobsx.com', 'Micro-jobs for people and agents', 'Work', '#00C2A8', 'BJOBS', {
+    inWallet: false,
+  }),
+  // The in-wallet card is the tile (bapps.ts bIDX, /m/bidx); this is its site, which refuses framing.
+  bx('bidx', 'bIDX', 'https://bidentityx.com', 'Prove your age, keep your name', 'Work', '#9BE7FF', null, {
+    inWallet: false,
+    family: 'start',
+  }),
+  // Records are sealed with the wallet's own keys; nothing is sold there. Refuses framing (26 Dec 2026).
+  bx('brecordx', 'bRecordX', 'https://brecordx.com', 'Your AI chats, sealed with your key', 'Work', '#F5B800', null, {
+    inWallet: false,
+    glyph: 'record',
+  }),
+  // Paid work, contracts, vouchers, compute and token rooms. bWalletX only: not in a store bundle even as data
+  // (literal env check). Checked 26 Dec 2026; inWallet: false where the site refuses framing, or signs in with an old
+  // @bwalletx/connect that can't find the wallet in a frame (bWebX, as bVideoX).
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        bx('bsignx', 'bSignX', 'https://bsignx.com', 'Contracts both sides sign', 'Work', '#FACC15', null, {
+          glyph: 'pen',
+        }),
+        bx('bmessagex', 'bMessageX', 'https://bmessagex.com', 'Channels for your team', 'Talk', '#F5B800', null, {
+          inWallet: false,
+          glyph: 'bubbles',
+        }),
+        bx('bcomputex', 'bComputeX', 'https://bcomputex.com', 'Sell spare computer time', 'Work', '#F5B800', null, {
+          inWallet: false,
+          glyph: 'chip',
+        }),
+        bx('bvoucherx', 'bVoucherX', 'https://bvoucherx.com', 'Gift vouchers for shops', 'Work', '#FF5C8D', null, {
+          inWallet: false,
+          glyph: 'ticket',
+        }),
+        bx('badvertisingx', 'bAdvertisingX', 'https://badvertisingx.com', 'Ads made by b', 'Work', '#B44DFF', null, {
+          glyph: 'megaphone',
+        }),
+        bx('bwebx', 'bWebX', 'https://bwebx.com', 'Get a website made', 'Work', '#38BDF8', null, {
+          inWallet: false,
+          glyph: 'page',
+        }),
+        bx('bgitx', 'bGitX', 'https://bgitx.com', 'A room for each GitHub repo', 'Work', '#F5B800', null, {
+          glyph: 'branch',
+        }),
+      ]
+    : []),
 ];
+
+/** Its section on the bApps page (bappGroups.ts). */
+export const familyOfApp = (a: Pick<StoreApp, 'tier' | 'category' | 'family'>): FamilyGroup =>
+  a.family ??
+  (a.tier !== 'bx' ? 'brands' : ({ Talk: 'people', 'Watch & make': 'watch', Work: 'work' } as const)[a.category]) ??
+  'money';
 
 /**
  * Tier 2: commercial apps with tokens. NPG (all ages) and NPGX (adult) are separate brands and never share a tile,

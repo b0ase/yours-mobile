@@ -50,6 +50,8 @@ export const THEME_SITES: readonly ThemeSite[] = [
   ...(STORE_BUILD ? [] : [{ id: 'bmodelx', host: 'bmodelx.com' }]),
   { id: 'brecordx', host: 'brecordx.com' },
   { id: 'bidentityx', host: 'bidentityx.com' },
+  // Photographers sell there: not in a store build, not even as code (mobile/bapps.ts bPhotosX).
+  ...(STORE_BUILD ? [] : [{ id: 'bphotosx', host: 'bphotosx.com' }]),
 ];
 
 /** Other hosts that serve the same deployment as a family site (same theme file): chat.bwalletx.com is bChatX. */

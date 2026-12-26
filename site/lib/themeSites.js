@@ -45,6 +45,7 @@ const THEME_SITES = [
   { id: 'bmodelx', host: 'bmodelx.com' },
   { id: 'brecordx', host: 'brecordx.com' },
   { id: 'bidentityx', host: 'bidentityx.com' },
+  { id: 'bphotosx', host: 'bphotosx.com' },
 ];
 
 module.exports = { THEME_SITES };
