@@ -531,9 +531,37 @@ describe('the real initWallet wiring', () => {
         'shop.example',
       );
     let allow = true;
-    w.bindCallback('onCertificateAccessRequested', async (r) =>
-      allow ? w.grantPermission({ requestID: r.requestID, ephemeral: true }) : w.denyPermission(r.requestID),
-    );
+    let sheets = 0;
+    w.bindCallback('onCertificateAccessRequested', async (r) => {
+      sheets++;
+      return allow ? w.grantPermission({ requestID: r.requestID, ephemeral: true }) : w.denyPermission(r.requestID);
+    });
+    // One certificate in the wallet, so a request that names it loosely would match it: refused before any sheet.
+    for (const field of ['type', 'serialNumber', 'certifier', 'signature'])
+      for (const value of ['', ' ', undefined, null, ['x'], ` ${String(certificates[0][field])}`]) {
+        const loose = {
+          type,
+          serialNumber,
+          certifier: by,
+          subject,
+          revocationOutpoint,
+          signature,
+          fields,
+          [field]: value,
+        };
+        await expect(
+          w.proveCertificate(
+            {
+              certificate: loose,
+              fieldsToReveal: ['over18'],
+              verifier: PrivateKey.fromRandom().toPublicKey().toString(),
+            },
+            'loose.example',
+          ),
+        ).rejects.toThrow('needs its type, serial number, certifier and signature');
+      }
+    expect(sheets).toBe(0);
+    expect(local[PROOF_LOG_KEY]).toBeUndefined();
     expect(Object.keys((await ask(['over18'])).keyringForVerifier)).toEqual(['over18']);
     allow = false;
     await expect(ask(['country'])).rejects.toThrow();
