@@ -140,6 +140,7 @@ export const createChromeShim = (opts: ShimOptions) => {
     create: host('windows.create'),
     remove: host('windows.remove'),
     update: host('windows.update'),
+    get: host('windows.get'),
     getAll: host('windows.getAll'),
     onRemoved: windowsOnRemoved,
   };

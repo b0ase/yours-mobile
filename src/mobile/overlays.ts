@@ -92,6 +92,13 @@ export const handleHostOp = async (op: HostOp, args: any[]): Promise<unknown> =>
       document.body.appendChild(overlay.el);
       return describe(overlay);
     }
+    // The background asks what is in the prompt's window before it closes it (background.ts closePromptSurface).
+    // Without this the call threw, and an answered approval sheet stayed on screen.
+    case 'windows.get': {
+      const overlay = overlays.get(args[0]);
+      if (!overlay) throw new Error(`No window with id: ${args[0]}.`);
+      return describe(overlay);
+    }
     case 'windows.getAll':
       return [...overlays.values()].map(describe);
     case 'tabs.update': {
