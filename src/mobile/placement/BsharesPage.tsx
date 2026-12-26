@@ -10,8 +10,8 @@ import { Lock, ShieldCheck } from 'lucide-react';
 import { TopNav } from '../../components/TopNav';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
-import { issueShareToken, shareLockKey } from './actions';
-import { payAndClaim } from './payClaim';
+import { issueShareToken, offerProblem, shareLockKey } from './actions';
+import { payAndClaim, treasuryChanged } from './payClaim';
 import { OVERPAYMENT_TERM, allotmentMinute, excessRefundDue, type ExcessChoice } from './minute';
 import {
   STATUS_LABEL,
@@ -24,7 +24,7 @@ import {
   type BsharesMe,
   type PlacementOffer,
 } from './placement';
-import { DEFAULT_LOCK_MONTHS, shareLabel } from './scripts';
+import { DEFAULT_LOCK_MONTHS, parseTreasury, shareLabel } from './scripts';
 import { useBshares, useCompanies } from './useBshares';
 import { CompanySetup, CreateCompany } from './CompanySetup';
 import type { BsharesApi } from './api';
@@ -138,6 +138,43 @@ const NewTranche = ({ api, onDone }: { api: BsharesApi; onDone: () => void }) =>
   );
 };
 
+/** Who a tranche pays, before the tap: the treasury's own keys, read from the script that will be paid. */
+const PayTo = ({
+  company,
+  offer,
+  changed,
+  checked,
+  onChecked,
+}: {
+  company: BsharesMe['company'];
+  offer: PlacementOffer;
+  changed: boolean;
+  checked: boolean;
+  onChecked: (v: boolean) => void;
+}) => {
+  const wrong = offerProblem(company, offer);
+  if (wrong) return <p className="m-0 text-xs text-[#F97066]">{wrong}</p>;
+  const t = parseTreasury(company.treasury!.lockingScriptHex)!;
+  return (
+    <div className="flex flex-col gap-1 text-xs" style={{ color: MUTED }}>
+      <span>
+        Pays {bsv(offer.sats)} to the company treasury ({t.m} of {t.pubKeys.length} keys must sign to spend it):
+      </span>
+      {t.pubKeys.map((k) => (
+        <span key={k} className="break-all text-[11px]">
+          {k}
+        </span>
+      ))}
+      {changed && (
+        <label className="flex items-start gap-2 text-[#F5C542]">
+          <input type="checkbox" checked={checked} onChange={(e) => onChecked(e.target.checked)} />
+          These keys are not the ones you paid last time. I’ve checked them with a director.
+        </label>
+      )}
+    </div>
+  );
+};
+
 const OfferCard = ({
   offer,
   me,
@@ -154,6 +191,7 @@ const OfferCard = ({
   const [busy, setBusy] = useState(false);
   const [minuteNo, setMinuteNo] = useState('');
   const [excessChoice, setExcessChoice] = useState<ExcessChoice>('refund');
+  const [treasuryChecked, setTreasuryChecked] = useState(false);
   const role = me.role === 'director' ? 'director' : 'investor';
   const step = nextStep(offer, role);
   const run = async () => {
@@ -168,6 +206,7 @@ const OfferCard = ({
           offer,
           excessChoice,
           store: window.localStorage,
+          treasuryChecked,
         });
       } else if (step === 'Approve allotment') {
         const no = Number(minuteNo);
@@ -255,6 +294,15 @@ const OfferCard = ({
         {pounds(offer.pricePence)} a share · {bsv(offer.sats)} at {pounds(offer.gbpPerBsvPence)}/BSV ({offer.rateDate})
         · locked 2-of-2, yours alone after {offer.lockMonths} months
       </p>
+      {step === 'Pay' && (
+        <PayTo
+          company={me.company}
+          offer={offer}
+          changed={treasuryChanged(window.localStorage, me.company)}
+          checked={treasuryChecked}
+          onChecked={setTreasuryChecked}
+        />
+      )}
       {step === 'Pay' && (
         <fieldset className="m-0 p-0 border-0 flex flex-col gap-1 text-xs" style={{ color: MUTED }}>
           <legend className="text-white text-sm mb-1">{OVERPAYMENT_TERM}</legend>

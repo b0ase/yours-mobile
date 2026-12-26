@@ -3,18 +3,40 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { OneSatContext } from '@1sat/actions';
+import { PrivateKey } from '@bsv/sdk';
+import { treasuryLock } from './scripts';
 import { BsharesApi } from './api';
 import type { PlacementQuote } from './api';
 import { ChatApiError } from '../chat/api';
-import { DEAD_PAYMENT, payAndClaim, RETRYABLE_CLAIM, UNCLEAR_PAYMENT, type ClaimStore, type PayDeps } from './payClaim';
+import {
+  DEAD_PAYMENT,
+  payAndClaim,
+  RETRYABLE_CLAIM,
+  TREASURY_CHANGED,
+  UNCLEAR_PAYMENT,
+  treasuryChanged,
+  type ClaimStore,
+  type PayDeps,
+} from './payClaim';
 import type { BsharesMe, Company, PlacementOffer } from './placement';
 
-const T = '5221' + '00'.repeat(10) + 'ae';
+const T = treasuryLock(
+  2,
+  [1, 2, 3].map((k) => new PrivateKey(k).toPublicKey()),
+).toHex();
 const TX = 'ab'.repeat(32);
 const MEMO = '006a04deadbeef';
 const company = { name: 'Co', ticker: 'CO', treasury: { lockingScriptHex: T, m: 2, n: 3 } } as unknown as Company;
 let n = 0;
-const newOffer = () => ({ id: `o${++n}`, sats: 1000, shares: 10, status: 'accepted' }) as unknown as PlacementOffer;
+const newOffer = () =>
+  ({
+    id: `o${++n}`,
+    sats: 1000,
+    shares: 10,
+    pricePence: 1,
+    gbpPerBsvPence: 1_000_000,
+    status: 'accepted',
+  }) as unknown as PlacementOffer;
 const quote = (p: Partial<PlacementQuote> = {}): PlacementQuote => ({
   quote_id: 'q1',
   expires_at: new Date(Date.now() + 600_000).toISOString(),
@@ -98,6 +120,10 @@ function rig(
   return { offer, paid, sends, aborted, claims, store, run, ctx, api };
 }
 
+/** Payment records still kept (the note of which treasury was paid is not one). */
+const claimsKept = (s: { map: Map<string, string> }) =>
+  [...s.map.keys()].filter((k) => !k.startsWith('bshares-treasury:')).length;
+
 describe('bShares quote → pay → claim', () => {
   test('pays exactly the quoted treasury output plus the memo, then claims with quote and txid', async () => {
     const r = rig();
@@ -108,7 +134,7 @@ describe('bShares quote → pay → claim', () => {
       [MEMO, 0],
     ]);
     expect(r.claims).toEqual([{ quote_id: 'q1', txid: TX, excessChoice: 'refund' }]);
-    expect(r.store.map.size).toBe(0);
+    expect(claimsKept(r.store)).toBe(0);
   });
 
   test.each([
@@ -157,7 +183,7 @@ describe('bShares quote → pay → claim', () => {
   test('refused because an earlier claim already landed: success, no refund message', async () => {
     const r = rig({ claim: [refusal('replayed')], me: { status: 'paid', paymentTxid: TX } });
     await r.run();
-    expect(r.store.map.size).toBe(0);
+    expect(claimsKept(r.store)).toBe(0);
   });
 
   test("the register showing a different payment doesn't count", async () => {
@@ -218,7 +244,7 @@ describe('bShares quote → pay → claim', () => {
     await expect(
       payAndClaim({ ctx, api: r.api, company, offer: r.offer, excessChoice: 'refund', store: r.store }),
     ).rejects.toThrow('declined');
-    expect(r.store.map.size).toBe(0);
+    expect(claimsKept(r.store)).toBe(0);
     await r.run();
     expect(r.paid.length).toBe(1);
   });
@@ -365,5 +391,42 @@ describe('bShares pay intent: a retry sends the SAME transaction, never a new on
     await expect(r.run(s)).rejects.toThrow(/can't save a payment record/);
     expect(r.sends.length).toBe(0);
     expect(r.aborted).toEqual([TX]);
+  });
+});
+
+describe('who is paid is held to what this device knows', () => {
+  test('a treasury that changed since the last payment is paid only once the person has checked it', async () => {
+    const r = rig();
+    await r.run();
+    expect(treasuryChanged(r.store, company)).toBe(false);
+    const lock = treasuryLock(
+      2,
+      [4, 5, 6].map((k) => new PrivateKey(k).toPublicKey()),
+    ).toHex();
+    const moved = { ...company, treasury: { lockingScriptHex: lock, m: 2, n: 3 } } as unknown as Company;
+    expect(treasuryChanged(r.store, moved)).toBe(true);
+    const next = rig({ q: { outputs: [{ lockingScript: lock, satoshis: 1000 }] } });
+    const pay = (treasuryChecked?: boolean) =>
+      payAndClaim({
+        ctx: next.ctx,
+        api: next.api,
+        company: moved,
+        offer: next.offer,
+        excessChoice: 'refund',
+        store: r.store,
+        treasuryChecked,
+      });
+    await expect(pay()).rejects.toThrow(TREASURY_CHANGED);
+    expect(next.paid).toHaveLength(0);
+    await pay(true);
+    expect(next.paid).toHaveLength(1);
+    expect(treasuryChanged(r.store, moved)).toBe(false);
+  });
+
+  test("an offer naming a share key that isn't this wallet's is not paid", async () => {
+    const r = rig();
+    Object.assign(r.offer, { investorPubKey: `03${'22'.repeat(32)}` });
+    await expect(r.run()).rejects.toThrow("isn't this wallet's");
+    expect(r.paid).toHaveLength(0);
   });
 });

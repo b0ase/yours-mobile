@@ -1,9 +1,10 @@
 // bShares wallet actions, all through the BRC-100 wallet (keys never leave it; nothing custodial).
 // Nothing here runs without the person tapping a button and approving in the wallet. Tests never broadcast.
 import type { OneSatContext } from '@1sat/actions';
-import { SHARE_LOCK_PROTOCOL, shareLockKeyId, type Company, type PlacementOffer } from './placement';
+import { SHARE_LOCK_PROTOCOL, satsFor, shareLockKeyId, type Company, type PlacementOffer } from './placement';
 import type { PlacementQuote } from './api';
 import { serverOutputsProblem } from '../../utils/paymentLimits';
+import { parseTreasury } from './scripts';
 import { shareTokenScript, type ShareCertificate } from './token';
 
 /** The seed-derived key this wallet uses for one tranche's share lock (investor or director side). */
@@ -19,6 +20,26 @@ export async function shareLockKey(ctx: OneSatContext, offerId: string): Promise
 /** Time left on a quote below which we don't start paying: the wallet approval and broadcast take a while. */
 export const QUOTE_MARGIN_MS = 30_000;
 
+/**
+ * What this device can check about a payment before the quote: the treasury is the multisig the company page says it
+ * is, and the total is the shares at the price shown. Null when both hold.
+ */
+export function offerProblem(company: Company, offer: PlacementOffer): string | null {
+  const t = company.treasury;
+  if (!t) return 'The treasury multisig is not set up yet';
+  const keys = parseTreasury(t.lockingScriptHex);
+  if (!keys || keys.m !== t.m || keys.pubKeys.length !== t.n)
+    return `The treasury is not the ${t.m}-of-${t.n} it says it is. Nothing was paid`;
+  let due: number;
+  try {
+    due = satsFor(offer.shares, offer.pricePence, offer.gbpPerBsvPence);
+  } catch {
+    return 'The offer has no price to check. Nothing was paid';
+  }
+  if (due !== offer.sats) return 'The total is not the shares at the price shown. Nothing was paid';
+  return null;
+}
+
 /** Checks a bit-sign quote is live, pays exactly this offer's treasury amount and carries a data-only memo. */
 export function checkQuote(
   company: Company,
@@ -29,7 +50,8 @@ export function checkQuote(
   if (!q.quote_id) return 'The quote has no reference';
   const expires = Date.parse(q.expires_at);
   if (!(expires > now + QUOTE_MARGIN_MS)) return 'The quote has expired. Tap Pay again';
-  if (!company.treasury) return 'The treasury multisig is not set up yet';
+  const wrong = offerProblem(company, offer);
+  if (wrong || !company.treasury) return wrong ?? 'The treasury multisig is not set up yet';
   if (q.outputs.length !== 1) return 'The quote must have exactly one treasury output';
   const [o] = q.outputs;
   if (o.lockingScript.toLowerCase() !== company.treasury.lockingScriptHex.toLowerCase())
@@ -59,6 +81,9 @@ export async function buildTreasuryPayment(
   if (offer.status !== 'accepted' && offer.status !== 'offered') throw new Error('Accept the offer first');
   const bad = checkQuote(company, offer, q);
   if (bad) throw new Error(bad);
+  // The shares will be locked to the key on the offer: it must be the one this wallet holds.
+  if (offer.investorPubKey && offer.investorPubKey.toLowerCase() !== (await shareLockKey(ctx, offer.id)).toLowerCase())
+    throw new Error("The offer names a share key that isn't this wallet's. Nothing was paid.");
   const r = await ctx.wallet.createAction({
     description: `bShares: ${offer.shares} ${company.ticker} shares`,
     outputs: [
@@ -102,6 +127,10 @@ export async function issueShareToken(
   if (!offer.investorPubKey || !offer.directorPubKey || !offer.unlockHeight)
     throw new Error('The offer is missing its lock keys');
   if (cert.shares !== offer.shares) throw new Error('Token must carry exactly the allotted shares');
+  if (offer.directorPubKey.toLowerCase() !== (await shareLockKey(ctx, offer.id)).toLowerCase())
+    throw new Error(
+      "These shares would be locked with a director key that isn't this wallet's. The director who approved the allotment issues them.",
+    );
   const script = shareTokenScript(cert, {
     directorPubKey: offer.directorPubKey,
     investorPubKey: offer.investorPubKey,
