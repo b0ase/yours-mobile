@@ -34,11 +34,22 @@ const ASK_MS = 6_000;
 /** The indexer has checked the coin and found it real, whether or not it has been spent since. */
 const CHECKED = new Set(['valid', 'spent']);
 
+/**
+ * The right to mint more of a token (op 'auth'): more than any amount. A transaction that spends it may hand out what it
+ * likes, that right included; one that hands it out without spending it is made up.
+ */
+const MINTER = 1n << 256n;
+
 const amountIn = (script: string, tokenId: string, txid?: string, vout?: number) => {
   const f = tokenFacts(script, txid, vout);
-  if (f?.kind !== 'bsv21' || f.auth || f.id !== tokenId || !/^\d+$/.test(f.amt)) return undefined;
-  return { amt: BigInt(f.amt), deploy: f.deploy };
+  if (f?.kind !== 'bsv21' || f.id !== tokenId) return undefined;
+  if (f.auth) return { amt: MINTER, deploy: f.deploy };
+  return /^\d+$/.test(f.amt) ? { amt: BigInt(f.amt), deploy: f.deploy } : undefined;
 };
+
+/** What a transaction must have spent to hand these out. */
+const needed = (amts: (bigint | undefined)[]): bigint =>
+  amts.includes(MINTER) ? MINTER : amts.reduce<bigint>((n, a) => n + (a ?? 0n), 0n);
 
 export async function tokenBacking(a: BackingArgs): Promise<Backing> {
   const tokenId = a.tokenId.toLowerCase().replace('.', '_');
@@ -89,10 +100,7 @@ export async function tokenBacking(a: BackingArgs): Promise<Backing> {
       if (++steps > MAX_STEPS) b = 'unknown';
       else {
         const inputs = tx.inputs.map((i) => ({ txid: i.sourceTXID ?? '', vout: i.sourceOutputIndex }));
-        const out = tx.outputs.reduce(
-          (n, o, v) => n + (amountIn(o.lockingScript.toHex(), tokenId, txid, v)?.amt ?? 0n),
-          0n,
-        );
+        const out = needed(tx.outputs.map((o, v) => amountIn(o.lockingScript.toHex(), tokenId, txid, v)?.amt));
         // Mined, with nothing before it shown: that is where the trail ends, and the indexer is asked.
         b = inputs.every((i) => !a.sourceTx(i.txid)) ? 'unknown' : carried(inputs, out);
       }
@@ -102,7 +110,7 @@ export async function tokenBacking(a: BackingArgs): Promise<Backing> {
     return b;
   };
 
-  const out = a.outputs.reduce((n, s) => n + (amountIn(s, tokenId)?.amt ?? 0n), 0n);
+  const out = needed(a.outputs.map((s) => amountIn(s, tokenId)?.amt));
   const first = carried(a.inputs, out);
   if (first !== 'unknown' || blind || !ask.size || !a.states) return first;
   /** The coins this transaction spends itself: if the indexer vouches for each unsure one, nothing further back matters. */

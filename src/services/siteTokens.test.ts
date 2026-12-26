@@ -438,6 +438,33 @@ describe('site tokens: deliveries', () => {
     expect(calls.filter((c) => c.startsWith('internalize'))).toHaveLength(2);
   });
 
+  test('new tokens from a token whose issuer can mint more: real when the right to mint is spent, fake without it', async () => {
+    const auth = (op: string, id?: string) =>
+      deployScript({ p: 'bsv-20', op, ...(id ? { id } : { sym: 'MORE', dec: '0' }) }, someone());
+    const mint = fakeSource();
+    mint.outputs[0].satoshis = 1;
+    mint.outputs[0].lockingScript = auth('deploy+auth');
+    const id = `${mint.id('hex')}_0`;
+    const quiet = setup({ indexer: () => 'unknown' });
+    const first = spendInto([mint], [[70n, await mine(quiet.wallet, SITE, id)]], id);
+    first.addOutput({ lockingScript: auth('auth', id), satoshis: 1 });
+    await quiet.wallet.internalizeAction(takeIn(first), SITE);
+    expect(quiet.prompts).toEqual([]);
+    // The right to mint, made up from nothing one step back.
+    const made = fakeSource();
+    made.outputs[0].satoshis = 1;
+    made.outputs[0].lockingScript = auth('auth', id);
+    const root = fakeSource();
+    made.addInput({
+      sourceTransaction: root,
+      sourceOutputIndex: 0,
+      sequence: 0xffffffff,
+      unlockingScript: new UnlockingScript(),
+    });
+    const fake = spendInto([made], [[70n, await mine(quiet.wallet, SITE, id)]], id);
+    await expect(quiet.wallet.internalizeAction(takeIn(fake), SITE)).rejects.toThrow(FAKE_DELIVERY_REFUSAL);
+  });
+
   test('when nobody can say, the person is asked once for that site and token; no means nothing is added', async () => {
     const quiet = { indexer: () => 'unknown' };
     const no = setup({ ...quiet, approve: false });
