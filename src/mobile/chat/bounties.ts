@@ -24,7 +24,7 @@ export interface Bounty {
 }
 
 export type Transfer =
-  | { type: 'bsv21'; tokenId: string; symbol: string; dec: number; amountRaw: string; address: string }
+  | { type: 'bsv21'; tokenId: string; amountRaw: string; address: string }
   | { type: 'bsv'; sats: number; address: string };
 
 export interface PayoutSpec {
@@ -114,8 +114,6 @@ export function parseSpec(data: unknown): PayoutSpec | null {
       transfers.push({
         type: 'bsv21',
         tokenId: String(t.tokenId),
-        symbol: str(t.symbol) ?? '',
-        dec: num(t.dec) ?? 0,
         amountRaw: String(t.amountRaw),
         address,
       });
@@ -130,11 +128,26 @@ export function parseSpec(data: unknown): PayoutSpec | null {
   return { ticker: str(o.ticker) ?? '', bountyNo, claimant: String(o.claimant), transfers };
 }
 
+export const ROOM_TOKEN_UNKNOWN = "Couldn't check this room's token. Try again.";
+/** A room's token as its own deploy names it. */
+export type RoomToken = { id: string; symbol: string; dec: number };
+const tokenIdOf = (x: string) => x.toLowerCase().replace('.', '_');
+
+/** The room's token from the token indexer's record of its deploy (getTokenDetails), or null when it isn't that token's. */
+export const roomTokenFrom = (id: string, details: unknown): RoomToken | null => {
+  const d = (details ?? {}) as { tokenId?: unknown; token?: { sym?: unknown; dec?: unknown } };
+  const dec = Number(d.token?.dec ?? 0);
+  if (typeof d.tokenId !== 'string' || tokenIdOf(d.tokenId) !== tokenIdOf(id) || !d.token) return null;
+  if (!Number.isInteger(dec) || dec < 0 || dec > 18) return null;
+  return { id: tokenIdOf(id), symbol: str(d.token.sym) ?? 'TOKEN', dec };
+};
+
 /**
  * What the payer pressed Pay on, against what the server says to send: the same bounty and claimant, and no more than
- * the reward the list showed. Null when they match.
+ * the reward the list showed, in the room's own token. Null when they match. `roomTokenId` null: the room has no token, or
+ * it isn't known, so nothing in tokens is paid.
  */
-export function payoutProblem(b: Bounty, s: PayoutSpec, roomTokenId?: string | null): string | null {
+export function payoutProblem(b: Bounty, s: PayoutSpec, roomTokenId: string | null): string | null {
   const wrong = (what: string) => `This payout ${what}. Nothing was sent; refresh and look again.`;
   const name = (h: string | null) => (h ?? '').toLowerCase().replace(/^[@$]/, '');
   if (s.bountyNo !== b.bounty_no || !name(b.claimed_by) || name(s.claimant) !== name(b.claimed_by))
@@ -144,13 +157,17 @@ export function payoutProblem(b: Bounty, s: PayoutSpec, roomTokenId?: string | n
   const raw = tokens.reduce((n, t) => n + BigInt(t.amountRaw), 0n);
   const promised = b.reward_token_raw && /^\d+$/.test(b.reward_token_raw) ? BigInt(b.reward_token_raw) : 0n;
   if (sats > (b.reward_sats ?? 0) || raw > promised) return wrong('is more than the amount shown');
-  const id = (x: string) => x.toLowerCase().replace('.', '_');
-  if (roomTokenId && tokens.some((t) => id(t.tokenId) !== id(roomTokenId))) return wrong("is not in this room's token");
+  if (tokens.length && !roomTokenId) return ROOM_TOKEN_UNKNOWN;
+  if (tokens.some((t) => tokenIdOf(t.tokenId) !== tokenIdOf(roomTokenId!))) return wrong("is not in this room's token");
   return null;
 }
 
-export const transferLabel = (t: Transfer) =>
-  t.type === 'bsv21' ? `${formatRaw(t.amountRaw, t.dec)} $${t.symbol}` : `${t.sats.toLocaleString('en-US')} sats`;
+/** What one transfer sends. A token's name and decimals are the room token's own, never what the payout says of them. */
+export const transferLabel = (t: Transfer, token: RoomToken | null) => {
+  if (t.type === 'bsv') return `${t.sats.toLocaleString('en-US')} sats`;
+  if (!token || tokenIdOf(token.id) !== tokenIdOf(t.tokenId)) throw new Error(ROOM_TOKEN_UNKNOWN);
+  return `${formatRaw(t.amountRaw, token.dec)} $${token.symbol}`;
+};
 
 // ── Notifications: my bounties that became merged / paid since I last looked ──
 

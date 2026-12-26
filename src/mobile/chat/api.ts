@@ -1213,12 +1213,13 @@ export class BchatClient {
     });
   }
 
-  /** Admin / treasury holder: the transfer spec this wallet performs. */
-  async bountyPayoutSpec(ticker: string, no: number): Promise<unknown> {
+  /** Admin / treasury holder: the transfer spec this wallet performs. `roomTokenId`: see payoutProblem. */
+  async bountyPayoutSpec(ticker: string, no: number, roomTokenId: string | null): Promise<unknown> {
     const data = await this.call('GET', `${BchatClient.path(ticker)}/bounty/${no}/payout`);
     const listed = this.listedBounties.get(`${ticker}#${no}`);
     const spec = parseSpec(data);
-    const wrong = listed && spec ? payoutProblem(listed, spec) : null;
+    if (!listed) throw new Error("This bounty isn't in the list. Refresh and look again.");
+    const wrong = spec ? payoutProblem(listed, spec, roomTokenId) : null;
     if (wrong) throw new Error(wrong);
     return data;
   }

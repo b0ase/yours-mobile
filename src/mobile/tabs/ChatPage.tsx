@@ -316,7 +316,9 @@ import {
   markSeen,
   parseBounties,
   parseSpec,
-  payoutProblem,
+  roomTokenFrom,
+  ROOM_TOKEN_UNKNOWN,
+  type RoomToken,
   rewardLabel,
   saveSeen,
   showPay,
@@ -2321,6 +2323,7 @@ const BountiesSheet = ({
   const [prUrl, setPrUrl] = useState('');
   const [agent, setAgent] = useState('');
   const [paying, setPaying] = useState<PayoutSpec | null>(null);
+  const [payToken, setPayToken] = useState<RoomToken | null>(null);
   const [busy, setBusy] = useState('');
   const gateToken = entry ? parseTokenKey(entry.gate.key) : null;
   const token =
@@ -2366,10 +2369,15 @@ const BountiesSheet = ({
     setBusy('Preparing…');
     setError('');
     try {
-      const spec = parseSpec(await client.bountyPayoutSpec(room.ticker, b.bounty_no));
+      // Held to the bounty listed and to this room's token (payoutProblem); its name and decimals come from its deploy.
+      const spec = parseSpec(await client.bountyPayoutSpec(room.ticker, b.bounty_no, token?.id ?? null));
       if (!spec) throw new Error('The server returned no payable transfer');
-      const wrong = payoutProblem(b, spec, token?.id);
-      if (wrong) throw new Error(wrong);
+      let paid: RoomToken | null = null;
+      if (token && spec.transfers.some((t) => t.type === 'bsv21')) {
+        paid = roomTokenFrom(token.id, await apiContext.services?.bsv21.getTokenDetails(token.id).catch(() => null));
+        if (!paid) throw new Error(ROOM_TOKEN_UNKNOWN);
+      }
+      setPayToken(paid);
       setPaying(spec);
     } catch (e) {
       setError(errText(e));
@@ -2402,7 +2410,11 @@ const BountiesSheet = ({
         }
       }
       const shown = celebrateSend(lastTxid, {
-        amount: { kind: 'token', display: paying.transfers.map(transferLabel).join(' + '), ticker: '' },
+        amount: {
+          kind: 'token',
+          display: paying.transfers.map((t) => transferLabel(t, payToken)).join(' + '),
+          ticker: '',
+        },
         recipients: [`$${paying.claimant}`],
         title: 'Paid!',
       });
@@ -2424,7 +2436,7 @@ const BountiesSheet = ({
           {paying.transfers.map((t, i) => (
             <div key={i} className="flex justify-between mt-1">
               <span style={{ color: MUTED }}>Send</span>
-              <span className="text-white font-semibold">{transferLabel(t)}</span>
+              <span className="text-white font-semibold">{transferLabel(t, payToken)}</span>
             </div>
           ))}
           <div className="flex justify-between mt-2">

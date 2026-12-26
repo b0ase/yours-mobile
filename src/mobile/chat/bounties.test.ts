@@ -7,6 +7,8 @@ import {
   parseBounties,
   parseSpec,
   payoutProblem,
+  roomTokenFrom,
+  ROOM_TOKEN_UNKNOWN,
   rewardLabel,
   showPay,
   sortBounties,
@@ -107,7 +109,10 @@ describe('pay', () => {
         ],
       },
     });
-    expect(spec?.transfers.map(transferLabel)).toEqual(['10000 $BWRITER', '500 sats']);
+    // The room token's own name and decimals, whatever the payout says of them.
+    const own = { id: `${'a'.repeat(64)}_0`, symbol: 'REAL', dec: 2 };
+    expect(spec?.transfers.map((t) => transferLabel(t, own))).toEqual(['100 $REAL', '500 sats']);
+    expect(() => transferLabel(spec!.transfers[0], null)).toThrow(ROOM_TOKEN_UNKNOWN);
   });
   const TOKEN = `${'a'.repeat(64)}_0`;
   const spec = (
@@ -122,16 +127,27 @@ describe('pay', () => {
     expect(spec({}, two)).toBeNull();
   });
   test('the payout is held to the bounty the payer tapped', () => {
-    expect(payoutProblem(m, spec()!)).toBeNull();
+    expect(payoutProblem(m, spec()!, TOKEN)).toBeNull();
     expect(payoutProblem(m, spec({ claimant: '$Dev' })!, TOKEN)).toBeNull();
-    expect(payoutProblem(m, spec({ claimant: 'mallory' })!)).toMatch(/person shown/);
-    expect(payoutProblem(m, spec({ bountyNo: 2 })!)).toMatch(/bounty and person/);
+    expect(payoutProblem(m, spec({ claimant: 'mallory' })!, TOKEN)).toMatch(/person shown/);
+    expect(payoutProblem(m, spec({ bountyNo: 2 })!, TOKEN)).toMatch(/bounty and person/);
     const token = (amountRaw: string) => [{ type: 'bsv21', tokenId: TOKEN, amountRaw, address: '1A' }];
-    expect(payoutProblem(m, spec({}, token('1501'))!)).toMatch(/more than the amount/);
-    expect(payoutProblem(m, spec({}, [...token('1500'), { type: 'bsv', sats: 1, address: '1A' }])!)).toMatch(
+    expect(payoutProblem(m, spec({}, token('1501'))!, TOKEN)).toMatch(/more than the amount/);
+    expect(payoutProblem(m, spec({}, [...token('1500'), { type: 'bsv', sats: 1, address: '1A' }])!, TOKEN)).toMatch(
       /more than/,
     );
     expect(payoutProblem(m, spec()!, `${'b'.repeat(64)}_0`)).toMatch(/room's token/);
+  });
+  test("the room's token isn't known: nothing in tokens is paid; sats alone still are", () => {
+    expect(payoutProblem(m, spec()!, null)).toBe(ROOM_TOKEN_UNKNOWN);
+    const sats = { ...m, reward_token_raw: null, reward_sats: 500 };
+    expect(payoutProblem(sats, spec({}, [{ type: 'bsv', sats: 500, address: '1A' }])!, null)).toBeNull();
+  });
+  test("the token's name and decimals are read from its own deploy", () => {
+    const d = { tokenId: TOKEN, token: { sym: 'CO', dec: '3' } };
+    expect(roomTokenFrom(TOKEN.replace('_', '.'), d)).toEqual({ id: TOKEN, symbol: 'CO', dec: 3 });
+    for (const bad of [null, {}, { ...d, tokenId: `${'b'.repeat(64)}_0` }, { ...d, token: { sym: 'CO', dec: 'x' } }])
+      expect(roomTokenFrom(TOKEN, bad)).toBeNull();
   });
   test('the client refuses a payout that is not the listed bounty', async () => {
     let transfers = [{ type: 'bsv21', tokenId: TOKEN, amountRaw: '1500', address: '1A' }];
@@ -143,9 +159,11 @@ describe('pay', () => {
           : { bounties: [row({ status: 'merged', claimed_by: 'dev' })] },
     });
     await c.bounties('CO');
-    expect(parseSpec(await c.bountyPayoutSpec('CO', 1))?.transfers).toHaveLength(1);
+    expect(parseSpec(await c.bountyPayoutSpec('CO', 1, TOKEN))?.transfers).toHaveLength(1);
+    await expect(c.bountyPayoutSpec('CO', 1, null)).rejects.toThrow(ROOM_TOKEN_UNKNOWN);
+    await expect(c.bountyPayoutSpec('CO', 2, TOKEN)).rejects.toThrow("isn't in the list");
     transfers = [{ ...transfers[0], amountRaw: '999999' }];
-    await expect(c.bountyPayoutSpec('CO', 1)).rejects.toThrow('Nothing was sent');
+    await expect(c.bountyPayoutSpec('CO', 1, TOKEN)).rejects.toThrow('Nothing was sent');
   });
   test('malformed spec refused', () => {
     expect(
