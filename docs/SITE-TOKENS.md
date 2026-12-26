@@ -73,6 +73,12 @@ What the wallet does with it:
 - Throws away the site's `customInstructions` and `tags` and writes its own record: id, amount (read from the
   script), the key. Name, symbol, decimals and icon come from the token's own deploy, not from the site.
 - No basket permission sheet and no stored grant: this one checked insertion only.
+- Checks the tokens are real. The transaction must spend at least as many of the token as it hands out, so put your
+  token coins in the same transaction and send their BEEF (`inputBEEF`, or the BEEF in `tx`). Otherwise it is refused:
+  `These tokens are not real: the payment hands out more of them than it spends`.
+- When your coins trace back to the token's own mint, or the token indexer knows them, nothing extra is shown. When
+  neither can say (a token whose indexing nobody has paid for), the user is asked once per site and token whether to
+  add tokens that couldn't be checked. To avoid that sheet, keep the token's index funded.
 - The rest of the transaction is a normal site payment with its normal payment sheet.
 
 `customInstructions: { keyID }` is how a delivery survives the wallet restarting between steps 1 and 2 (the

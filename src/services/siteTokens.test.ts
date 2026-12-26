@@ -3,7 +3,9 @@ import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import { createAssetPermissionModules } from '@1sat/permission-module';
 import { describe, expect, test } from 'bun:test';
 import {
+  Beef,
   LockingScript,
+  MerklePath,
   UnlockingScript,
   P2PKH,
   PrivateKey,
@@ -18,6 +20,8 @@ import { guardReservedProtocols, RESERVED_REFUSAL } from './reservedProtocols';
 import {
   BAD_DELIVERY_REFUSAL,
   DEPLOY_NEEDS_TXID,
+  FAKE_DELIVERY_REFUSAL,
+  UNCHECKED_REJECTED,
   LIST_REJECTED,
   SITE_ORDINAL_RECEIVE,
   readCollectibleInscription,
@@ -39,12 +43,44 @@ const EVIL = 'evil.example';
 const TOKEN = `${'ab'.repeat(32)}_0`;
 const OTHER_TOKEN = `${'cd'.repeat(32)}_1`;
 
+/** A site's pool coin: `amt` of a token on a mined transaction, the coins it can hand out from. */
+const POOL_COINS = new Set<string>();
+const pool = (amt: bigint, id = TOKEN) => {
+  const tx = fakeSource();
+  tx.outputs[0].lockingScript = bsv21(id, amt, PrivateKey.fromRandom().toAddress());
+  tx.outputs[0].satoshis = 1;
+  tx.merklePath = new MerklePath(900_000, [[{ offset: 0, hash: tx.id('hex'), txid: true }]]);
+  POOL_COINS.add(`${tx.id('hex')}.0`);
+  return tx;
+};
+/** What a site's createAction carries when it hands out tokens: its pool coins, with their BEEF. */
+const from = (...txs: Transaction[]) => {
+  const beef = new Beef();
+  for (const t of txs) beef.mergeTransaction(t);
+  return {
+    inputBEEF: beef.toBinary(),
+    inputs: txs.map((t) => ({
+      outpoint: `${t.id('hex')}.0`,
+      unlockingScriptLength: 108,
+      inputDescription: 'pool',
+    })),
+  };
+};
+
 /**
  * A fake permissions manager over a real key deriver: getPublicKey/createSignature derive real keys, createAction
  * asks ensureBasketAccess for every basketed output (like the toolbox) and returns a signable tx whose token inputs
  * come from listOutputs, signAction records the spends it was given.
  */
-const setup = (opts: { approve?: boolean | ((r: any) => boolean); bare?: boolean; listing?: (a: any) => any } = {}) => {
+const setup = (
+  opts: {
+    approve?: boolean | ((r: any) => boolean);
+    bare?: boolean;
+    listing?: (a: any) => any;
+    /** The token indexer: the coins it vouches for (default: every pool's), or no answer at all. */
+    indexer?: (op: string) => string;
+  } = {},
+) => {
   const proto = new ProtoWallet(PrivateKey.fromRandom());
   const calls: string[] = [];
   const signed: Record<number, unknown>[] = [];
@@ -137,6 +173,8 @@ const setup = (opts: { approve?: boolean | ((r: any) => boolean); bare?: boolean
       prompts.push(r);
       return typeof opts.approve === 'function' ? opts.approve(r) : (opts.approve ?? true);
     },
+    tokenStates: async (_id, ops) =>
+      new Map(ops.map((op) => [op, opts.indexer ? opts.indexer(op) : POOL_COINS.has(op) ? 'valid' : 'unknown'])),
   }) as Record<string, (a: unknown, o?: string) => Promise<any>>;
   /** A coin the wallet holds, written the way its own trades write one. */
   const hold = async (id: string, amt: bigint, keyID = `${id}-1761400000000`) => {
@@ -229,7 +267,7 @@ describe('site tokens: deliveries', () => {
       protocolID: [2, 'x'],
       keyID: k.keyID,
     });
-    await wallet.createAction(buyArgs(address, fake), SITE);
+    await wallet.createAction({ ...buyArgs(address, fake), ...from(pool(500n)) }, SITE);
     const out = last().outputs[0];
     expect(out.basket).toBe('bsv21');
     const ci = JSON.parse(out.customInstructions);
@@ -286,7 +324,8 @@ describe('site tokens: deliveries', () => {
     const { wallet, proto, last } = setup();
     const keyID = `${TOKEN}-1761400000123`;
     const { publicKey } = await proto.getPublicKey({ protocolID: ONESAT, keyID, counterparty: 'self' });
-    await wallet.createAction(buyArgs(PublicKey.fromString(publicKey).toAddress(), JSON.stringify({ keyID })), SITE);
+    const buy = buyArgs(PublicKey.fromString(publicKey).toAddress(), JSON.stringify({ keyID }));
+    await wallet.createAction({ ...buy, ...from(pool(600n)) }, SITE);
     expect(JSON.parse(last().outputs[0].customInstructions).keyID).toBe(keyID);
   });
 
@@ -295,7 +334,7 @@ describe('site tokens: deliveries', () => {
     const k = await receive(wallet);
     const tx = new Transaction();
     tx.addInput({
-      sourceTransaction: fakeSource(),
+      sourceTransaction: pool(7n),
       sourceOutputIndex: 0,
       sequence: 0xffffffff,
       unlockingScript: new UnlockingScript(),
@@ -334,6 +373,85 @@ describe('site tokens: deliveries', () => {
         SITE,
       ),
     ).rejects.toThrow(BAD_DELIVERY_REFUSAL);
+  });
+
+  /** A transaction spending these coins (first output of each) into token outputs. */
+  const spendInto = (from: Transaction[], outs: [bigint, string][], id = TOKEN) => {
+    const tx = new Transaction();
+    for (const t of from)
+      tx.addInput({
+        sourceTransaction: t,
+        sourceOutputIndex: 0,
+        sequence: 0xffffffff,
+        unlockingScript: new UnlockingScript(),
+      });
+    for (const [amt, to] of outs) tx.addOutput({ lockingScript: bsv21(id, amt, to), satoshis: 1 });
+    return tx;
+  };
+  const someone = () => PrivateKey.fromRandom().toAddress();
+  const mine = async (wallet: Parameters<typeof receive>[0], site = SITE, id = TOKEN) =>
+    PublicKey.fromString((await receive(wallet, site, id)).publicKey).toAddress();
+  const takeIn = (tx: Transaction) => ({
+    tx: tx.toAtomicBEEF(),
+    description: 'tokens',
+    outputs: [{ outputIndex: 0, protocol: 'basket insertion', insertionRemittance: { basket: 'bsv21' } }],
+  });
+
+  test('tokens made from nothing are refused, whichever call brings them', async () => {
+    const { wallet, calls, prompts } = setup();
+    const to = await mine(wallet, EVIL);
+    const huge = spendInto([fakeSource()], [[10n ** 15n, to]]);
+    await expect(wallet.internalizeAction(takeIn(huge), EVIL)).rejects.toThrow(FAKE_DELIVERY_REFUSAL);
+    await expect(wallet.createAction(buyArgs(to), EVIL)).rejects.toThrow(FAKE_DELIVERY_REFUSAL);
+    // More than the coins spent hold, another token's coins, or the same coin twice in the sum.
+    await expect(wallet.createAction({ ...buyArgs(to), ...from(pool(499n)) }, EVIL)).rejects.toThrow(
+      FAKE_DELIVERY_REFUSAL,
+    );
+    await expect(wallet.createAction({ ...buyArgs(to), ...from(pool(500n, OTHER_TOKEN)) }, EVIL)).rejects.toThrow(
+      FAKE_DELIVERY_REFUSAL,
+    );
+    const over = spendInto(
+      [pool(7n)],
+      [
+        [7n, to],
+        [1n, someone()],
+      ],
+    );
+    await expect(wallet.internalizeAction(takeIn(over), EVIL)).rejects.toThrow(FAKE_DELIVERY_REFUSAL);
+    // A made-up coin one step back is no better.
+    const back = spendInto([spendInto([fakeSource()], [[9n, someone()]])], [[9n, to]]);
+    await expect(wallet.internalizeAction(takeIn(back), EVIL)).rejects.toThrow(FAKE_DELIVERY_REFUSAL);
+    expect(prompts).toEqual([]);
+    expect(calls.filter((c) => /^(internalize|createAction)/.test(c))).toEqual([]);
+  });
+
+  test('a real token passes quietly: through unmined steps, from its own mint, or on the indexer’s word', async () => {
+    const { wallet, calls, prompts } = setup();
+    const steps = spendInto([spendInto([pool(9n)], [[9n, someone()]])], [[9n, await mine(wallet)]]);
+    await wallet.internalizeAction(takeIn(steps), SITE);
+    const mint = fakeSource();
+    mint.outputs[0].satoshis = 1;
+    mint.outputs[0].lockingScript = deployScript({ p: 'bsv-20', op: 'deploy+mint', sym: 'NEW', amt: '50' }, someone());
+    const id = `${mint.id('hex')}_0`;
+    await wallet.internalizeAction(takeIn(spendInto([mint], [[50n, await mine(wallet, SITE, id)]], id)), SITE);
+    expect(prompts).toEqual([]);
+    expect(calls.filter((c) => c.startsWith('internalize'))).toHaveLength(2);
+  });
+
+  test('when nobody can say, the person is asked once for that site and token; no means nothing is added', async () => {
+    const quiet = { indexer: () => 'unknown' };
+    const no = setup({ ...quiet, approve: false });
+    const tx = async (w: Parameters<typeof receive>[0]) => takeIn(spendInto([pool(5n)], [[5n, await mine(w)]]));
+    await expect(no.wallet.internalizeAction(await tx(no.wallet), SITE)).rejects.toThrow(UNCHECKED_REJECTED);
+    expect(no.calls.filter((c) => c.startsWith('internalize'))).toEqual([]);
+    const yes = setup(quiet);
+    await yes.wallet.internalizeAction(await tx(yes.wallet), SITE);
+    await yes.wallet.internalizeAction(await tx(yes.wallet), SITE);
+    expect(yes.prompts).toHaveLength(1);
+    expect(JSON.stringify(yes.prompts[0])).toContain('May not be real');
+    // A yes is never a yes to tokens made from nothing.
+    const fake = takeIn(spendInto([fakeSource()], [[5n, await mine(yes.wallet)]]));
+    await expect(yes.wallet.internalizeAction(fake, SITE)).rejects.toThrow(FAKE_DELIVERY_REFUSAL);
   });
 
   test('ATTACK: sites still cannot list or relinquish the token basket, or insert into other wallet baskets', async () => {

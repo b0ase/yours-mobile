@@ -1594,6 +1594,13 @@ export const initWallet = async (
       adminOriginator: ADMIN_ORIGINATOR,
       normalize: normalizeOriginator,
       prompt: showOneSatPrompt,
+      tokenStates: async (tokenId, outpoints) => {
+        const { bsv21 } = toolboxServices as unknown as {
+          bsv21?: { getOutputStatus?: (id: string, ops: string[]) => Promise<{ outpoint: string; state: string }[]> };
+        };
+        const said = await bsv21?.getOutputStatus?.(tokenId, outpoints);
+        return new Map((said ?? []).map((s) => [s.outpoint.toLowerCase().replace('_', '.'), s.state]));
+      },
       listConsent: chromeConsentStore(undefined, accountId || 'no-account'),
     },
   );
