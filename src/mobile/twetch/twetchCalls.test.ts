@@ -4,6 +4,7 @@ import {
   BAD_REQUEST_CODE,
   DISABLED_CODE,
   KEY_MISMATCH_CODE,
+  NEEDS_CONNECT_CODE,
   NOT_LINKED_CODE,
   TWETCH_LOGIN,
   TWETCH_POST,
@@ -163,10 +164,96 @@ describe('twetch.status is for sites you use, while the wallet is open', () => {
         store: fakeStore(PrivateKey.fromRandom(), undefined).store,
       }),
     ).toEqual(answer);
-    expect(await status({ mayRead: undefined })).toEqual(answer);
+    expect(await status({ mayRead: undefined as never })).toEqual(answer);
+    expect(await status({ mayRead: () => Promise.reject(new Error('x')) })).toEqual(answer);
   });
   test('locked: refused, connected or not', async () => {
     expect(await status({ mayRead: async () => 'locked' })).toMatchObject({ error: { code: 'LOCKED' } });
+  });
+});
+
+describe('a site that is not connected cannot tell who is linked, or whether anyone is', () => {
+  const key = PrivateKey.fromRandom();
+  const sign = (userId: string) => ({
+    method: 'POST',
+    path: '/v1/posts',
+    userId,
+    ts: NOW,
+    body: JSON.stringify({ userId: Number(userId), content: 'gm', txHex: 'aa' }),
+  });
+  const linked = () => fakeStore(key, linkFor(key)).store; // userId 19
+  const unlinked = () => fakeStore(key, undefined).store;
+  const CASES: [string, () => TwetchStore, string][] = [
+    ['linked', linked, '19'],
+    ['linked, another id', linked, '20'],
+    ['not linked', unlinked, '19'],
+  ];
+  const answers = async (over: Partial<TwetchDeps>) => {
+    const out: string[] = [];
+    for (const [, store, userId] of CASES) {
+      forgetBuilt();
+      const all: unknown[] = [];
+      for (const [action, params] of [
+        [TWETCH_STATUS, {}],
+        [TWETCH_LOGIN, { challenge: CHALLENGE }],
+        [TWETCH_LOGIN, { challenge: 'x' }],
+        [TWETCH_POST, { text: 'gm' }],
+        [TWETCH_SIGN_REQUEST, sign(userId)],
+      ] as const) {
+        const { deps, asks } = depsFor({ store: store(), wallet: fakeWallet().wallet, ...over });
+        all.push(await handleTwetchCall(action, params, ORIGIN, deps), asks.length);
+      }
+      out.push(JSON.stringify(all));
+    }
+    return out;
+  };
+
+  test('not connected: every call gives the same answer in every case', async () => {
+    const a = await answers({ mayRead: async () => 'not-connected' });
+    expect(new Set(a).size).toBe(1);
+    expect(a[0]).toContain(NEEDS_CONNECT_CODE);
+    expect(a[0]).not.toContain('dagashi');
+  });
+  test('the connect sheet declined: the same', async () => {
+    const a = await answers({ mayRead: async () => 'not-connected', connect: async () => false });
+    expect(new Set(a).size).toBe(1);
+    expect(a[0]).toContain(USER_DENIED_CODE);
+  });
+  test('locked: the same', async () => {
+    const a = await answers({ mayRead: async () => 'locked' });
+    expect(new Set(a).size).toBe(1);
+    expect(JSON.parse(a[0]).filter((x: unknown) => typeof x === 'object')).toEqual(
+      Array(5).fill({ error: { code: 'LOCKED', message: expect.any(String) } }),
+    );
+  });
+  test('connected, but nothing built: signRequest is still the same for a right id, a wrong one and no account', async () => {
+    const got = new Set<string>();
+    for (const [, store, userId] of CASES) {
+      forgetBuilt();
+      got.add(
+        JSON.stringify(
+          await handleTwetchCall(TWETCH_SIGN_REQUEST, sign(userId), ORIGIN, depsFor({ store: store() }).deps),
+        ),
+      );
+    }
+    expect(got.size).toBe(1);
+  });
+  test('first sign-in from a new site: connect, then the Twetch sheet, then the signature; no sheets after that', async () => {
+    const { store, state } = fakeStore(key, linkFor(key));
+    const order: string[] = [];
+    let connected = false;
+    const deps = {
+      ...depsFor({ store }).deps,
+      mayRead: async () => (connected ? ('yes' as const) : ('not-connected' as const)),
+      connect: async () => (order.push('connect'), (connected = true)),
+      ask: async (a: TwetchAsk) => (order.push(a.kind), true),
+    };
+    const login = () => handleTwetchCall(TWETCH_LOGIN, { challenge: CHALLENGE }, ORIGIN, deps);
+    expect(await login()).toMatchObject({ result: { address: key.toPublicKey().toAddress() } });
+    expect(order).toEqual(['connect', 'login']);
+    expect(state.sites).toEqual([ORIGIN]);
+    expect(await login()).toHaveProperty('result');
+    expect(order).toHaveLength(2);
   });
 });
 
@@ -456,7 +543,7 @@ describe('twetch.signRequest', () => {
     );
     const { store: none } = fakeStore(t.key, undefined);
     expect(code(await handleTwetchCall(TWETCH_SIGN_REQUEST, t.params(), ORIGIN, { ...t.deps, store: none }))).toBe(
-      NOT_LINKED_CODE,
+      BAD_REQUEST_CODE,
     );
     expect(code(await handleTwetchCall(TWETCH_SIGN_REQUEST, t.params(), ORIGIN, { ...t.deps, enabled: false }))).toBe(
       DISABLED_CODE,

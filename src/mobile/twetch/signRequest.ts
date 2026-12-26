@@ -44,11 +44,17 @@ const normId = (v: unknown): string | null => {
 /** The exact string Twetch verifies. */
 export const signRequestString = (r: SignRequest) => `${r.method}\n${r.path}\n${r.userId}\n${r.ts}\n${r.body}`;
 
+/**
+ * The one answer when there is nothing to register: no recent post from this site, no linked account, or a user id that
+ * isn't the linked one. The same words for all three, so the answer says nothing about which account is linked.
+ */
+export const NOT_BUILT = 'no recent twetch.buildPost from this site';
+
 /** Check twetch.signRequest params against the linked account and this origin's last build. A string = refused. */
 export const validateSignRequest = (
   params: unknown,
   origin: string,
-  linkedUserId: string,
+  linkedUserId: string | undefined,
   now = Date.now(),
 ): SignRequest | string => {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return 'params must be an object';
@@ -59,9 +65,14 @@ export const validateSignRequest = (
   if (path !== SIGN_PATH) return 'only /v1/posts is signed';
   if (typeof ts !== 'number' || !Number.isSafeInteger(ts) || Math.abs(ts - now) > SIGN_TS_SKEW_MS)
     return 'ts must be now, in ms';
+  // Before anything that depends on the linked account.
+  const last = built.get(origin);
+  if (!last || now - last.at > BUILT_TTL_MS || now < last.at) {
+    built.delete(origin);
+    return NOT_BUILT;
+  }
   const linked = normId(linkedUserId);
-  const uid = normId(userId);
-  if (!linked || uid !== linked) return 'userId is not the linked Twetch account';
+  if (!linked || normId(userId) !== linked) return NOT_BUILT;
   if (typeof body !== 'string' || body.length > BODY_MAX) return 'body must be a JSON string';
   const out: SignRequest = { method, path, userId: String(userId), ts, body };
   // A caller's own message is never signed; one that differs from the string we build is refused outright.
@@ -75,12 +86,7 @@ export const validateSignRequest = (
   if (!b || typeof b !== 'object' || Array.isArray(b)) return 'body must be a JSON object';
   const o = b as Record<string, unknown>;
   for (const k of Object.keys(o)) if (!BODY_KEYS.has(k)) return `body field ${k} is not allowed`;
-  if (normId(o.userId) !== linked) return 'body userId is not the linked Twetch account';
-  const last = built.get(origin);
-  if (!last || now - last.at > BUILT_TTL_MS || now < last.at) {
-    built.delete(origin);
-    return 'no recent twetch.buildPost from this site';
-  }
+  if (normId(o.userId) !== linked) return NOT_BUILT;
   if (typeof o.txHex !== 'string' || o.txHex !== last.txHex) return 'txHex is not the post this wallet built';
   if (typeof o.content !== 'string' || (o.content !== last.text && o.content !== last.text.trim()))
     return 'content is not the text of the post';

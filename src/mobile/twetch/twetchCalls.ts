@@ -5,7 +5,8 @@
  *
  * - `twetch.status()` → `{ linked, handle?, userId?, publicKey? }`. Read-only, no sheet. Only for a site this wallet is
  *   connected to, while it is unlocked (`mayRead`): any other site gets `{ linked: false, needsConnect: true }` whether
- *   or not an account is linked, and a locked wallet answers LOCKED.
+ *   or not an account is linked, and a locked wallet answers LOCKED. The other calls check the same thing first; a
+ *   sign-in or a post from a site that isn't connected yet shows the connect sheet, then its own.
  * - `twetch.loginSign({ challenge })` → `{ signature, publicKey, address }`. BSM signature (compact, base64) by the
  *   Twetch key over Twetch's login challenge, and only that: `twetch-login:<64 hex>:<ms>` stamped within 10 minutes.
  *   "Sign in to Twetch as @name?" shows the first time per site; after that it signs without a sheet.
@@ -49,6 +50,7 @@ export { TWETCH_LOGIN, TWETCH_POST, TWETCH_SIGN_REQUEST, TWETCH_STATUS, isTwetch
 export const BAD_REQUEST_CODE = 'INVALID_PARAMS';
 export const NOT_LINKED_CODE = 'TWETCH_NOT_LINKED';
 export const KEY_MISMATCH_CODE = 'TWETCH_KEY_MISMATCH';
+export const NEEDS_CONNECT_CODE = 'NEEDS_CONNECT';
 export const DISABLED_CODE = 'NOT_SUPPORTED';
 
 /** What the sheet shows. `kind: 'login'` has no text / fee. */
@@ -72,8 +74,10 @@ export type TwetchDeps = {
   settle?: (wallet: TwetchWallet, txid: string) => void;
   now?: () => number;
   enabled?: boolean;
-  /** May this caller read which Twetch account is linked? Absent: no. */
-  mayRead?: () => Promise<TwetchRead>;
+  /** May this caller be told anything about the linked Twetch account? Asked before every call. */
+  mayRead: () => Promise<TwetchRead>;
+  /** Show the wallet's connect sheet for this site. True once connected. Absent: a site must connect first. */
+  connect?: () => Promise<boolean>;
 };
 export type TwetchRead = 'yes' | 'not-connected' | 'locked';
 
@@ -82,6 +86,7 @@ export type TwetchReply = { result: unknown } | { error: { code: string; message
 const err = (code: string, message: string): TwetchReply => ({ error: { code, message } });
 const LOCKED = err('LOCKED', `${APP_NAME} is locked. Unlock it and try again.`);
 const NOT_LINKED = err(NOT_LINKED_CODE, `Link your Twetch account in ${APP_NAME} first (Settings › Twetch).`);
+const NEEDS_CONNECT = err(NEEDS_CONNECT_CODE, `Connect this site to ${APP_NAME} first.`);
 const DENIED = err(USER_DENIED_CODE, USER_DENIED_MESSAGE);
 
 const hostOf = (origin: string) => {
@@ -127,10 +132,23 @@ export async function handleTwetchCall(
   deps: TwetchDeps,
 ): Promise<TwetchReply> {
   if (!(deps.enabled ?? TWETCH_POST_ENABLED)) return err(DISABLED_CODE, 'Twetch posting is not available here.');
-  if (action === TWETCH_STATUS) {
-    const may = (await deps.mayRead?.().catch(() => undefined)) ?? 'not-connected';
-    if (may === 'locked') return LOCKED;
-    if (may !== 'yes') return { result: { linked: false, needsConnect: true } };
+  // Nothing below may depend on the linked account until this has passed: a site the user isn't connected to gets the
+  // same answers whether an account is linked or not, and whichever one it is.
+  let may: TwetchRead;
+  try {
+    may = await deps.mayRead();
+  } catch {
+    may = 'not-connected';
+  }
+  if (may === 'locked') return LOCKED;
+  if (may !== 'yes') {
+    if (action === TWETCH_STATUS) return { result: { linked: false, needsConnect: true } };
+    if (action === TWETCH_SIGN_REQUEST) return NEEDS_CONNECT;
+    const bad =
+      action === TWETCH_LOGIN ? validateChallenge(params, deps.now?.() ?? Date.now()) : validatePostParams(params);
+    if (typeof bad === 'string') return err(BAD_REQUEST_CODE, bad);
+    if (!deps.connect) return NEEDS_CONNECT;
+    if (!(await deps.connect().catch(() => false))) return DENIED;
   }
   const link = deps.store?.link();
   if (action === TWETCH_STATUS)
@@ -158,8 +176,7 @@ export async function handleTwetchCall(
       };
     }
     if (action === TWETCH_SIGN_REQUEST) {
-      if (!link) return NOT_LINKED;
-      const v = validateSignRequest(params, origin, link.userId, deps.now?.() ?? Date.now());
+      const v = validateSignRequest(params, origin, link?.userId, deps.now?.() ?? Date.now());
       if (typeof v === 'string') return err(BAD_REQUEST_CODE, v);
       const key = await deps.store.key(); // refuses on a key / account mismatch
       // No sheet here, on purpose: the user approved this exact post (text + fee) on the buildPost sheet moments
