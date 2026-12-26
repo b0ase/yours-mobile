@@ -38,7 +38,8 @@ const BitSignImportPage = () => {
         if (!onChainTxid(r)) continue;
         const seal = await checkVaultSeal(r, seals.lookup);
         if (!live) return;
-        if (seal) setFound((cur) => ({ ...cur, [r.id]: seal }));
+        // One opened meanwhile has the fuller answer.
+        if (seal) setFound((cur) => (cur[r.id] === 'sealed' ? cur : { ...cur, [r.id]: seal }));
       }
     })();
     return () => {
@@ -53,11 +54,23 @@ const BitSignImportPage = () => {
   }, [client]);
   useEffect(() => {
     if (!sel) return;
+    let live = true;
     setContent(null);
-    client
-      .preview(sel.id)
-      .then(setContent)
-      .catch((e: Error) => setContent({ kind: 'empty', reason: e.message }));
+    void (async () => {
+      try {
+        const doc = await client.open(sel.id);
+        if (!live) return;
+        setContent(doc.content);
+        // Only an opened document can be held to its seal.
+        const seal = await checkVaultSeal(sel, seals.lookup, doc.bytes);
+        if (live && seal) setFound((cur) => ({ ...cur, [sel.id]: seal }));
+      } catch (e) {
+        if (live) setContent({ kind: 'empty', reason: e instanceof Error ? e.message : String(e) });
+      }
+    })();
+    return () => {
+      live = false;
+    };
   }, [client, sel]);
   return (
     <div className={`ag ag-two ag-pane-${sel ? 'detail' : 'list'}`}>
@@ -98,6 +111,7 @@ const BitSignImportPage = () => {
                 </button>
                 <div className="ag-h ag-grow">{vaultItemName(sel)}</div>
               </div>
+              <p className="ag-fine">{vaultSealLine(sel, found[sel.id])}</p>
               <div className="ag-paper ag-doc">
                 {content ? (
                   <DocView content={content} title={vaultItemName(sel)} />

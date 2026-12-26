@@ -135,36 +135,99 @@ describe('seal lookup', () => {
 });
 
 describe('a bit-sign document’s seal', () => {
-  const hash = 'd1'.repeat(32);
-  const json = JSON.stringify({ protocol: 'b0ase-bitsign', signatureHash: hash });
-  const asText = txWith(
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const sha = (t: string | Uint8Array) => new Bun.CryptoHasher('sha256').update(t).digest('hex');
+  const html = '<!doctype html><html><body><p>We agree.</p></body></html>';
+  const hash = sha(html);
+  /** bit-sign's seal output: OP_FALSE OP_RETURN and one push of JSON (its sealLockingScriptHex). */
+  const seal = (o: object) =>
     new Script([])
       .writeOpCode(0)
       .writeOpCode(106)
-      .writeBin([...Buffer.from(json)])
-      .toHex(),
-  );
+      .writeBin([...enc(JSON.stringify({ protocol: 'b0ase-bitsign', version: '1.0', ...o }))])
+      .toHex();
+  const real = txWith(seal({ type: 'signature_registration', signatureHash: hash }));
+  const id = real.id('hex');
+  /** The stamp bit-sign adds after hashing (its injectSealStamp, byte for byte). */
+  const stamped = (txid: string, extra = '') =>
+    html.replace(
+      '</body>',
+      `<div id="nds-seals" style="margin-top:28px;padding-top:12px;border-top:2px solid #18181b"><div style="font:700 11px/1.4 -apple-system,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#71717a;margin-bottom:8px">On-chain seals</div><div class="nds-seal" data-seal-handle="ann" style="margin:6px 0;padding:10px 14px;border:1px solid #d4d4d8;border-radius:8px;font:12px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;color:#3f3f46;background:#fafafa;overflow-wrap:anywhere"><span style="font-weight:700;color:#16a34a">⛓ Sealed on Bitcoin</span> &middot; <span style="font-weight:600">$ann</span>${extra} &middot; 2026-08-20 10:47:01 UTC &middot; tx <a href="https://whatsonchain.com/tx/${txid}" style="color:#2563eb;text-decoration:none;word-break:break-all">${txid}</a> &middot; sha-256 <code style="font-size:11px;word-break:break-all">${hash}</code></div><!--nds-seal-slot--></div></body>`,
+    );
   const row = (o: object = {}) => ({
     id: 'r1',
     signature_type: 'SEALED_DOCUMENT',
     created_at: '2026-08-20',
-    txid: asText.id('hex'),
+    txid: id,
     payload_hash: hash,
     ...o,
   });
 
-  test('sealed when its transaction carries its hash, whichever of its hashes was sealed', async () => {
-    expect(await checkVaultSeal(row(), chainOf(asText))).toBe('sealed');
-    const later = row({ payload_hash: 'ee'.repeat(32), metadata: { preInscriptionHash: hash } });
-    expect(await checkVaultSeal(later, chainOf(asText))).toBe('sealed');
+  test('sealed: the opened document is the one its record on chain names, stamped or not', async () => {
+    expect(await checkVaultSeal(row(), chainOf(real), enc(html))).toBe('sealed');
+    expect(await checkVaultSeal(row(), chainOf(real), enc(stamped(id)))).toBe('sealed');
     expect(vaultSealLine(row(), 'sealed')).toBe('Sealed on chain');
+    // Stored and hashed as base64 text, and with no hash listed.
+    const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 1, 2]);
+    const b64 = txWith(seal({ signatureHash: sha(Buffer.from(pdf).toString('base64')) }));
+    expect(await checkVaultSeal(row({ txid: b64.id('hex'), payload_hash: null }), chainOf(b64), pdf)).toBe('sealed');
+    // An image: its finished form is named by the second record.
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 5]);
+    const url = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+    const second = txWith(seal({ type: 'document_seal_confirmation', finalHash: sha(url), preInscriptionHash: hash }));
+    const image = row({ payload_hash: sha(url), metadata: { confirmationTxid: second.id('hex') } });
+    expect(await checkVaultSeal(image, chainOf(real, second), png)).toBe('sealed');
+    expect(await checkVaultSeal(image, chainOf(real), png)).toBe('onChain');
   });
 
-  test('anything less is said as it is, and never as a fault while it is only unanswered', async () => {
-    expect(await checkVaultSeal(row({ payload_hash: 'ee'.repeat(32) }), chainOf(asText))).toBe('onChain');
-    expect(await checkVaultSeal(row(), chainOf())).toBe('notFound');
-    expect(await checkVaultSeal(row(), down)).toBe('noAnswer');
+  test('the hash anywhere else in a transaction is not a seal', async () => {
+    const inScript = [...Buffer.from(hash, 'hex')];
+    const spend = txWith('51');
+    spend.addInput({
+      sourceTXID: 'ab'.repeat(32),
+      sourceOutputIndex: 0,
+      sequence: 0xffffffff,
+      unlockingScript: new Script([]).writeBin(inScript) as never,
+    });
+    const paid = txWith(
+      new Script([])
+        .writeBin([...enc(JSON.stringify({ signatureHash: hash }))])
+        .writeOpCode(117)
+        .toHex(),
+    );
+    const other = txWith(
+      new Script([])
+        .writeOpCode(0)
+        .writeOpCode(106)
+        .writeBin([...enc(hash)])
+        .toHex(),
+    );
+    const field = txWith(seal({ origHash: hash }));
+    for (const tx of [spend, paid, other, field])
+      expect(await checkVaultSeal(row({ txid: tx.id('hex') }), chainOf(tx), enc(html))).toBe('onChain');
+  });
+
+  test('a changed document is not sealed, whatever hashes come with it', async () => {
+    const changed = enc(html.replace('We agree', 'We never agree'));
+    expect(await checkVaultSeal(row(), chainOf(real), changed)).toBe('onChain');
+    const listed = row({ payload_hash: sha(changed), metadata: { docHash: hash, preInscriptionHash: hash } });
+    expect(await checkVaultSeal(listed, chainOf(real), changed)).toBe('onChain');
+    // The right document under another listed hash: never a way round it.
+    const odd = row({ payload_hash: 'ee'.repeat(32), metadata: { docHash: hash } });
+    expect(await checkVaultSeal(odd, chainOf(real), enc(html))).toBe('onChain');
+    // Words added inside the stamp are part of what is read, so they count.
+    expect(await checkVaultSeal(row(), chainOf(real), enc(stamped(id, ' owes 5 BSV')))).toBe('onChain');
+    expect(await checkVaultSeal(row(), chainOf(real), enc(stamped('cd'.repeat(32))))).toBe('onChain');
+  });
+
+  test('not opened, or no answer: said calmly, and never as sealed', async () => {
+    expect(await checkVaultSeal(row(), chainOf(real))).toBe('onChain');
+    expect(await checkVaultSeal(row(), chainOf(real), new Uint8Array())).toBe('onChain');
+    expect(await checkVaultSeal(row(), chainOf(), enc(html))).toBe('unchecked');
+    expect(await checkVaultSeal(row(), down, enc(html))).toBe('unchecked');
     expect(await checkVaultSeal(row({ txid: 'pending-abc' }), down)).toBeNull();
+    expect(vaultSealLine(row(), 'onChain')).toBe('Recorded on chain');
+    expect(vaultSealLine(row(), 'unchecked')).toBe('Has a seal, not checked yet');
     expect(vaultSealLine(row(), undefined)).toBe('Checking its seal…');
     expect(vaultSealLine(row({ txid: 'pending-abc' }), undefined)).toBe('Not sealed');
   });
