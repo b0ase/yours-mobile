@@ -419,12 +419,14 @@ const WideShell = ({ children }: { children: ReactNode }) => {
       ? 'NFT'
       : pathname.startsWith('/m/bmint')
         ? 'bMint'
-        : pathname.startsWith('/m/chat/bapps')
-          ? 'bApp rooms'
-          : friendPage
-            ? 'Friends'
-            : (current?.label.replace(/\s*\(⌘L\)$/, '') ??
-              (seg ? seg.charAt(0).toUpperCase() + seg.slice(1).replace(/-/g, ' ') : '')),
+        : pathname === '/m/bidx'
+          ? 'bIDX'
+          : pathname.startsWith('/m/chat/bapps')
+            ? 'bApp rooms'
+            : friendPage
+              ? 'Friends'
+              : (current?.label.replace(/\s*\(⌘L\)$/, '') ??
+                (seg ? seg.charAt(0).toUpperCase() + seg.slice(1).replace(/-/g, ' ') : '')),
     root: !!current,
   };
   const navBtn = (it: Item) =>
