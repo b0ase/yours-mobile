@@ -24,6 +24,9 @@ import {
 } from './agreement';
 import {
   FOLDERS,
+  SEAL_NOT_FOUND,
+  SEAL_UNCHECKED,
+  canSeal,
   countFolders,
   firstFolder,
   listFolder,
@@ -373,7 +376,7 @@ const AgreementView = ({ it, bureau, onBack }: { it: AgreementItem; bureau: Bure
     });
   const doSeal = () =>
     run('Sealing on chain…', async () => {
-      const sl = await sealOnChain(bureau.wallet, me, it.part);
+      const sl = await sealOnChain(bureau.wallet, me, it.part, Date.now(), bureau.sealSent);
       await bureau.deliver(
         { doc, sigs, seal: sl },
         `Sealed: ${doc.title}`,
@@ -399,7 +402,7 @@ const AgreementView = ({ it, bureau, onBack }: { it: AgreementItem; bureau: Bure
               Review &amp; sign
             </button>
           )}
-          {s.complete && !s.sealed && (
+          {canSeal(s) && (
             <button type="button" className="ag-btn primary" disabled={!!busy} onClick={() => void doSeal()}>
               Seal on chain
             </button>
@@ -411,7 +414,17 @@ const AgreementView = ({ it, bureau, onBack }: { it: AgreementItem; bureau: Bure
       </div>
       {busy && <p className="ag-note">{busy}</p>}
       {err && <p className="ag-err">{err}</p>}
-      {s.complete && !s.sealed && (
+      {s.sealState === 'unchecked' && (
+        <p className="ag-fine">
+          {SEAL_UNCHECKED}. A copy of this agreement says it is sealed. We’re looking for the seal on chain.
+        </p>
+      )}
+      {s.sealState === 'notFound' && (
+        <p className="ag-fine">
+          {SEAL_NOT_FOUND}. A copy of this agreement says it is sealed, but we can’t find a seal that matches it.
+        </p>
+      )}
+      {canSeal(s) && (
         <p className="ag-fine">
           Sealing writes the document and signature hashes (never the content) on chain from this wallet, then tells the
           signers{cost !== null && others.length > 0 ? ` (postage ${money(cost, bureau.rate)})` : ''}.
@@ -461,7 +474,7 @@ const AgreementView = ({ it, bureau, onBack }: { it: AgreementItem; bureau: Bure
                   </>
                 )}
               </span>
-              <span className="ag-fine">{t.at ? when(t.at) : 'Pending'}</span>
+              <span className="ag-fine">{t.at ? when(t.at) : t.done ? '' : 'Pending'}</span>
             </li>
           ))}
         </ol>

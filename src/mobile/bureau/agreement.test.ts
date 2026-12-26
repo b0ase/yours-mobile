@@ -146,7 +146,7 @@ describe('agreements', () => {
     expect(parsePart(null)).toBeNull();
   });
 
-  test('mergeParts unions signatures and keeps the earliest seal; a different document is its own entry', async () => {
+  test('mergeParts unions signatures and keeps every seal as a claim; a different document is its own entry', async () => {
     const d = await doc();
     const a = await signAgreement(alice, d.author, d, SVG, SVG_SHA, 2);
     const b = await signAgreement(bob, await keyOf(bob), d, SVG, SVG_SHA, 3);
@@ -159,7 +159,11 @@ describe('agreements', () => {
       { doc: other, sigs: [] },
     ]);
     expect(m.sigs.map((s) => s.key)).toEqual([a.key, b.key]);
-    expect(m.seal).toEqual(seal2);
+    expect(m.seal).toBeUndefined();
+    expect(m.claims).toEqual([
+      { seal: seal1, sigs: [a] },
+      { seal: seal2, sigs: [b, a] },
+    ]);
   });
 
   test('the seal is one 0-sat OP_RETURN with hashes only', async () => {

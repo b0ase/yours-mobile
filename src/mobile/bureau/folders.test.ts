@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import type { AgreementPart } from './agreement';
+import type { SealState } from './sealProof';
 import {
   countFolders,
+  canSeal,
   firstFolder,
   folderOf,
   listFolder,
@@ -18,6 +20,7 @@ const item = (o: {
   signed?: string[];
   older?: string[];
   seal?: boolean;
+  sealState?: SealState;
   archived?: boolean;
   at?: number;
   title?: string;
@@ -45,10 +48,27 @@ const item = (o: {
   } as AgreementPart,
   signed: o.signed ?? [],
   older: o.older ?? [],
+  sealState: o.sealState ?? (o.seal ? 'sealed' : 'none'),
   archived: !!o.archived,
 });
 
 describe('agreement folders', () => {
+  test('a seal still to check, or not found, is never shown as sealed', () => {
+    const both = { signed: [ME, YOU], seal: true };
+    const wait = stateOf(item({ ...both, sealState: 'unchecked' }), ME);
+    expect(wait.sealed).toBe(false);
+    expect(statusLine(wait)).toBe('Signed by everyone · seal not checked yet');
+    expect(canSeal(wait)).toBe(false);
+    const none = item({ ...both, sealState: 'notFound' });
+    expect(statusLine(stateOf(none, ME))).toBe('Signed by everyone · ready to seal');
+    expect(canSeal(stateOf(none, ME))).toBe(true);
+    expect(folderOf(none, ME)).toBe('waiting');
+    expect(timeline(none, () => 'x').at(-1)).toEqual({ label: 'Sealed on chain', at: null, done: false });
+    expect(timeline(item({ ...both, sealState: 'unchecked' }), () => 'x').at(-1)!.label).toBe('Seal not checked yet');
+    // It can't be used to stop me being asked to sign.
+    expect(folderOf(item({ author: YOU, seal: true, sealState: 'unchecked' }), ME)).toBe('needs');
+  });
+
   test('state of an agreement', () => {
     const s = stateOf(item({ author: YOU, signed: [YOU] }), ME);
     expect(s).toMatchObject({ mine: false, needsMe: true, complete: false, sealed: false, waitingOn: [ME] });

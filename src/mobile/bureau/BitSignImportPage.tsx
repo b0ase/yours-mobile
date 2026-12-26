@@ -7,6 +7,7 @@ import { useBackClose } from '../backStack';
 import { TopNav } from '../../components/TopNav';
 import { DocView } from './DocView';
 import { bureauClient } from './session';
+import { SEAL_UNCHECKED } from './folders';
 import { onChainTxid, vaultItemName } from './legacy';
 import type { DocContent, VaultItem } from './api';
 import './agreements.css';
@@ -59,7 +60,7 @@ const BitSignImportPage = () => {
               <button type="button" className="ag-item-main" onClick={() => setSel(r)}>
                 <span className="ag-item-title">{vaultItemName(r)}</span>
                 <span className="ag-item-sub">
-                  {onChainTxid(r) ? 'Sealed on chain' : 'Not sealed'} · {new Date(r.created_at).toLocaleDateString()}
+                  {onChainTxid(r) ? SEAL_UNCHECKED : 'Not sealed'} · {new Date(r.created_at).toLocaleDateString()}
                 </span>
               </button>
             </div>

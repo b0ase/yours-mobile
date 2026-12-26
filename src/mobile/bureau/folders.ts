@@ -1,10 +1,11 @@
 import type { AgreementPart } from './agreement';
+import type { SealState } from './sealProof';
 
 /**
  * bMail › Agreements folders (owner, 18 Oct 2026): four, each one place an agreement can be, so the counts add up.
  *   needs    I am a party and have not signed
  *   waiting  I signed (or don't sign); someone else still has to, or everyone has and it is not sealed yet
- *   sealed   the hashes-only receipt is on chain
+ *   sealed   the hashes-only receipt was found on chain (sealProof.ts)
  *   archive  put away by me (only here)
  */
 export type FolderId = 'needs' | 'waiting' | 'sealed' | 'archive';
@@ -22,6 +23,8 @@ export type AgreementItem = {
   signed: string[];
   /** Keys with an older signature: it verified, but for the document's contents only. */
   older: string[];
+  /** What the check on chain said about the seal. Only 'sealed' is ever shown as sealed. */
+  sealState: SealState;
   archived: boolean;
 };
 
@@ -33,20 +36,23 @@ export type ItemState = {
   needsMe: boolean;
   complete: boolean;
   sealed: boolean;
+  sealState: SealState;
   waitingOn: string[];
 };
 
 export const stateOf = (it: AgreementItem, me: string): ItemState => {
-  const { doc, seal } = it.part;
+  const { doc } = it.part;
+  const sealed = it.sealState === 'sealed';
   const waitingOn = doc.parties.filter((p) => !it.signed.includes(p));
   const iSigned = it.signed.includes(me);
   return {
     mine: doc.author === me,
     iSigned,
     iSignedOlder: !iSigned && it.older.includes(me),
-    needsMe: doc.parties.includes(me) && !iSigned && !seal,
+    needsMe: doc.parties.includes(me) && !iSigned && !sealed,
     complete: waitingOn.length === 0,
-    sealed: !!seal,
+    sealed,
+    sealState: it.sealState,
     waitingOn,
   };
 };
@@ -74,6 +80,12 @@ export const countFolders = (items: AgreementItem[], me: string): Record<FolderI
 export const firstFolder = (c: Record<FolderId, number>): FolderId =>
   (['needs', 'waiting', 'sealed'] as const).find((f) => c[f] > 0) ?? 'needs';
 
+export const SEAL_UNCHECKED = 'Seal not checked yet';
+export const SEAL_NOT_FOUND = 'Its seal was not found on chain';
+
+/** Everyone has signed: can it be sealed now? Not while a seal it may already have is still being checked. */
+export const canSeal = (s: ItemState): boolean => s.complete && !s.sealed && s.sealState !== 'unchecked';
+
 /** One line under the title, in words the record supports. */
 export const statusLine = (s: ItemState): string =>
   s.sealed
@@ -81,7 +93,9 @@ export const statusLine = (s: ItemState): string =>
       ? 'Signed by everyone · sealed on chain'
       : 'Sealed on chain'
     : s.complete
-      ? 'Signed by everyone · ready to seal'
+      ? s.sealState === 'unchecked'
+        ? `Signed by everyone · ${SEAL_UNCHECKED.toLowerCase()}`
+        : 'Signed by everyone · ready to seal'
       : s.needsMe
         ? s.iSignedOlder
           ? 'Sign again: your older signature does not cover the title or signers'
@@ -103,8 +117,9 @@ export const timeline = (it: AgreementItem, name: (key: string) => string): Time
       done: true,
     })),
     ...todo.map((k) => ({ label: `Signed by ${name(k)}`, at: null, done: false })),
-    seal
-      ? { label: 'Sealed on chain', at: seal.at, done: true, txid: seal.txid }
-      : { label: 'Sealed on chain', at: null, done: false },
+    // No time: a copy's own word for when it was sealed proves nothing. The transaction's page has it.
+    seal && it.sealState === 'sealed'
+      ? { label: 'Sealed on chain', at: null, done: true, txid: seal.txid }
+      : { label: it.sealState === 'unchecked' ? SEAL_UNCHECKED : 'Sealed on chain', at: null, done: false },
   ];
 };

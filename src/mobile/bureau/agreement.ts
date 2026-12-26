@@ -1,4 +1,4 @@
-import { Hash, ProtoWallet, Script, Utils, type WalletInterface } from '@bsv/sdk';
+import { Hash, ProtoWallet, Script, Transaction, Utils, type WalletInterface } from '@bsv/sdk';
 import type { DocContent } from './api';
 import { signatureSha256 } from '../signature/signature';
 
@@ -10,7 +10,8 @@ import { signatureSha256 } from '../signature/signature';
  *   sigs  one per party: the drawn signature (the card signature, signature/signature.ts) + an identity-key
  *         signature over a record. From 26 Dec 2026 the record binds the document, the drawing and what was shown with
  *         them (title, file type, author, every party); before that, only the document and the drawing
- *   seal  an on-chain receipt: a 0-sat OP_FALSE OP_RETURN carrying hashes only (no content), paid by the sealer
+ *   seal  an on-chain receipt: a 0-sat OP_FALSE OP_RETURN carrying hashes only (no content), paid by the sealer. In a
+ *         copy it is only a claim, until sealProof.ts finds it on chain
  *
  * Copies of one agreement are put together (mergeParts), then every signature is checked against its signer's identity
  * key and the best one each party made is kept (settleSigs). A copy with other terms is its own entry, never mixed in.
@@ -40,6 +41,10 @@ export type AgreementDoc = {
 export type AgreementSig = { key: string; svgSha256: string; svgPath: string; at: number; sig: string };
 export type AgreementSeal = { txid: string; at: number; by: string };
 export type AgreementPart = { doc: AgreementDoc; sigs: AgreementSig[]; seal?: AgreementSeal };
+/** A seal as a copy claims it, with the signatures that copy carried (what it would have sealed). Not checked. */
+export type SealClaim = { seal: AgreementSeal; sigs: AgreementSig[] };
+/** The copies of one agreement put together. It never has a `seal`: only sealProof.ts turns a claim into one. */
+export type MergedPart = Omit<AgreementPart, 'seal'> & { seal?: undefined; claims: SealClaim[] };
 
 const sha256Hex = (bytes: number[]) => Utils.toHex(Hash.sha256(bytes));
 export const docBytes = (d: Pick<AgreementDoc, 'mime' | 'content'>): number[] =>
@@ -161,22 +166,28 @@ export const partKey = (p: Pick<AgreementPart, 'doc'>): string => `${p.doc.id}:$
 
 /**
  * Put the copies of each agreement together. Nothing is checked yet, so nothing is chosen: every different signature is
- * kept, and settleSigs picks among them once they are verified.
+ * kept, and settleSigs picks among them once they are verified. Every different seal is kept as a claim (sealProof.ts).
  */
-export const mergeParts = (parts: AgreementPart[]): AgreementPart[] => {
-  const byKey = new Map<string, AgreementPart>();
+export const mergeParts = (parts: AgreementPart[]): MergedPart[] => {
+  const byKey = new Map<string, MergedPart>();
   const seen = new Set<string>();
   for (const p of parts) {
     const key = partKey(p);
     let cur = byKey.get(key);
-    if (!cur) byKey.set(key, (cur = { doc: p.doc, sigs: [] }));
+    if (!cur) byKey.set(key, (cur = { doc: p.doc, sigs: [], claims: [] }));
     for (const s of p.sigs) {
       const same = `${key} ${JSON.stringify([s.key, s.svgSha256, s.svgPath, s.at, s.sig])}`;
       if (seen.has(same)) continue;
       seen.add(same);
       cur.sigs.push(s);
     }
-    if (p.seal && (!cur.seal || p.seal.at < cur.seal.at)) cur.seal = p.seal;
+    if (p.seal) {
+      const claim = `${key} ${p.seal.txid.toLowerCase()} ${sealScriptHex(p)}`;
+      if (!seen.has(claim)) {
+        seen.add(claim);
+        cur.claims.push({ seal: p.seal, sigs: p.sigs });
+      }
+    }
   }
   return [...byKey.values()];
 };
@@ -247,6 +258,8 @@ export const sealOnChain = async (
   me: string,
   p: AgreementPart,
   at = Date.now(),
+  /** The transaction as this wallet sent it, for the check that follows (sealProof.ts). */
+  sent: (txid: string, rawTx: number[]) => void = () => undefined,
 ): Promise<AgreementSeal> => {
   const r = await wallet.createAction({
     description: 'Seal an agreement (hashes only)',
@@ -254,6 +267,12 @@ export const sealOnChain = async (
     options: { randomizeOutputs: false, acceptDelayedBroadcast: false },
   });
   if (!r.txid) throw new Error('The wallet did not return a transaction, so nothing was sealed.');
+  try {
+    const tx = r.tx ? Transaction.fromAtomicBEEF(r.tx) : null;
+    if (tx && tx.id('hex') === r.txid.toLowerCase()) sent(r.txid.toLowerCase(), tx.toBinary());
+  } catch {
+    // no readable copy: the seal is looked up on chain like any other
+  }
   return { txid: r.txid.toLowerCase(), at, by: me };
 };
 
