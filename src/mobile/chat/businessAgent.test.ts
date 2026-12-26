@@ -115,6 +115,18 @@ describe('checkPaySpec: the wallet re-checks before the approval card', () => {
     expect(checkPaySpec(detail({}, { sats: 99_000_000 }), 'bob').ok).toBe(false));
   test('amount differs from the card', () =>
     expect(checkPaySpec(detail(), 'bob', { orderId: ID, sats: 1 }).ok).toBe(false));
+  test('another business, or another dollar total, than the card shows', () => {
+    const card = { orderId: ID, sats: 14_000_000, business: 'alice', totalUsd: 7 };
+    expect(checkPaySpec(detail(), 'bob', card).ok).toBe(true);
+    expect(checkPaySpec(detail(), 'bob', { ...card, business: 'mallory' }).ok).toBe(false);
+    expect(checkPaySpec(detail(), 'bob', { ...card, totalUsd: 5 }).ok).toBe(false);
+  });
+  test('far more BSV than the dollars say, by this wallet’s own price; a moving price is fine', () => {
+    expect(checkPaySpec(detail(), 'bob', undefined, 50).ok).toBe(true);
+    expect(checkPaySpec(detail(), 'bob', undefined, 60).ok).toBe(true);
+    expect(checkPaySpec(detail(), 'bob', undefined, 500).ok).toBe(false);
+    expect(checkPaySpec(detail(), 'bob', undefined, 0).ok).toBe(true); // no price to be had
+  });
   test('over the $100 cap', () => expect(checkPaySpec(detail({ total_usd: 150 }), 'bob').ok).toBe(false));
   test('wrong reference', () =>
     expect(checkPaySpec(detail({}, { data: [hex('bchatx-order:other')] }), 'bob').ok).toBe(false));

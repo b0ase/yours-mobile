@@ -16,6 +16,7 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { getChatAccount, getChatReceiveAddress, LEGACY_SESSION_KEY, setChatAccount } from './chatAccount';
 import { REPORTED_STORAGE_PREFIX, refusedMark, refusedRecently, reportedKey } from './walletAddress';
 import type { ChatMessage, ChatRoom } from './messages';
+import { parseBounties, parseSpec, payoutProblem, type Bounty } from './bounties';
 import { tokenKey } from './tokenRooms';
 
 import type { BchatContact } from './contacts';
@@ -1195,8 +1196,13 @@ export class BchatClient {
 
   // ── Bounties paid on merge (bit-sign feat/bounty-payouts; src/mobile/chat/bounties.ts) ──
 
+  /** The bounties as last listed, by room and number: what a payout is held to (bountyPayoutSpec). */
+  private listedBounties = new Map<string, Bounty>();
+
   async bounties(ticker: string): Promise<unknown> {
-    return this.call('GET', `${BchatClient.path(ticker)}/bounty`);
+    const data = await this.call('GET', `${BchatClient.path(ticker)}/bounty`);
+    for (const b of parseBounties(data)) this.listedBounties.set(`${ticker}#${b.bounty_no}`, b);
+    return data;
   }
 
   /** Claim by linking the PR. `agentLabel` names an agent acting for this handle. */
@@ -1209,7 +1215,12 @@ export class BchatClient {
 
   /** Admin / treasury holder: the transfer spec this wallet performs. */
   async bountyPayoutSpec(ticker: string, no: number): Promise<unknown> {
-    return this.call('GET', `${BchatClient.path(ticker)}/bounty/${no}/payout`);
+    const data = await this.call('GET', `${BchatClient.path(ticker)}/bounty/${no}/payout`);
+    const listed = this.listedBounties.get(`${ticker}#${no}`);
+    const spec = parseSpec(data);
+    const wrong = listed && spec ? payoutProblem(listed, spec) : null;
+    if (wrong) throw new Error(wrong);
+    return data;
   }
 
   /** After the wallet broadcast: record the txid (server marks the bounty paid, once). */

@@ -7,6 +7,8 @@ import { inscribe, type OneSatContext } from '@1sat/actions';
 import { ONESAT_BASKET } from '@1sat/types';
 import { Utils } from '@bsv/sdk';
 import { derivationOf } from '../chat/tokenRooms';
+import { canonical } from '../contracts/contractNft';
+import { inscriptionText } from '../mint/inscriptionText';
 import { withFeeOutput } from '../mint/mint';
 import type { Strategy } from '../agents/strategy';
 import { openStrategy, parseEnvelope, proofMessage, STRATEGY_CONTENT_TYPE, type Envelope } from './strategyNft';
@@ -100,14 +102,43 @@ export const publishStrategy = async (ctx: OneSatContext, env: Envelope, key: st
 /** Sats the author is paid for one copy at today's price. */
 export const priceSats = (env: Pick<Envelope, 'sale'>, bsvUsd: number) => Math.ceil((env.sale.priceUsd / bsvUsd) * 1e8);
 
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+
+/**
+ * The strategy to pay for, checked: the catalogue is asked again (sold out? the encrypted program?), and what it says
+ * must be exactly what the buyer pressed Buy on, and exactly what the author put on chain at the origin. So neither the
+ * price nor who is paid can change between showing it and paying, nor be the catalogue's own from the start.
+ */
+export const checkedStrategy = async (approved: Listing): Promise<{ envelope: Envelope; sold: number }> => {
+  const refuse = (why: string) => new Error(`${why} Nothing was paid.`);
+  const s = await getStrategy(approved.origin);
+  const envelope = parseEnvelope(s.envelope);
+  if (!envelope) throw refuse("This strategy can't be read.");
+  const { iv: _iv, ciphertext: _program, ...shown } = envelope;
+  if (s.origin !== approved.origin || !sameJson(shown, approved.envelope))
+    throw refuse('This strategy changed since you opened it. Refresh and check it again.');
+  if (envelope.sale.payTo !== envelope.author.address)
+    throw refuse("This strategy pays someone other than its author's address.");
+  let text: string;
+  try {
+    text = await inscriptionText(approved.origin);
+  } catch {
+    throw refuse("Couldn't read this strategy's original on chain to check who is paid. Try again shortly.");
+  }
+  const onChain = parseEnvelope(text);
+  if (!onChain || !sameJson(onChain, envelope))
+    throw refuse("This listing doesn't match the strategy its author put on chain.");
+  return { envelope, sold: s.sold };
+};
+
 /** Buy a copy: pay the author and mint the buyer's copy in one transaction, then unlock it. */
 export const buyStrategy = async (
   ctx: OneSatContext,
-  origin: string,
+  approved: Listing,
   bsvUsd: number,
 ): Promise<{ outpoint: string; strategy: Strategy }> => {
   if (!(bsvUsd > 0)) throw new Error('No BSV price right now; try again shortly.');
-  const { envelope, sold } = await getStrategy(origin);
+  const { envelope, sold } = await checkedStrategy(approved);
   if (sold >= envelope.sale.copies) throw new Error('Sold out');
   const sats = priceSats(envelope, bsvUsd);
   const paying = withFeeOutput(ctx, sats, envelope.sale.payTo);

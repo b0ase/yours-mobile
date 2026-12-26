@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test';
+import { BchatClient } from './api';
 import {
   claimCheck,
   formatRaw,
   markSeen,
   parseBounties,
   parseSpec,
+  payoutProblem,
   rewardLabel,
   showPay,
   sortBounties,
@@ -106,6 +108,44 @@ describe('pay', () => {
       },
     });
     expect(spec?.transfers.map(transferLabel)).toEqual(['10000 $BWRITER', '500 sats']);
+  });
+  const TOKEN = `${'a'.repeat(64)}_0`;
+  const spec = (
+    over: object = {},
+    to: object[] = [{ type: 'bsv21', tokenId: TOKEN, amountRaw: '1500', address: '1A' }],
+  ) => parseSpec({ spec: { bountyNo: 1, claimant: 'dev', transfers: to, ...over } });
+  test('a second address the sheet would not show: refused', () => {
+    const two = [
+      { type: 'bsv21', tokenId: TOKEN, amountRaw: '1500', address: '1A' },
+      { type: 'bsv', sats: 5, address: '1B' },
+    ];
+    expect(spec({}, two)).toBeNull();
+  });
+  test('the payout is held to the bounty the payer tapped', () => {
+    expect(payoutProblem(m, spec()!)).toBeNull();
+    expect(payoutProblem(m, spec({ claimant: '$Dev' })!, TOKEN)).toBeNull();
+    expect(payoutProblem(m, spec({ claimant: 'mallory' })!)).toMatch(/person shown/);
+    expect(payoutProblem(m, spec({ bountyNo: 2 })!)).toMatch(/bounty and person/);
+    const token = (amountRaw: string) => [{ type: 'bsv21', tokenId: TOKEN, amountRaw, address: '1A' }];
+    expect(payoutProblem(m, spec({}, token('1501'))!)).toMatch(/more than the reward/);
+    expect(payoutProblem(m, spec({}, [...token('1500'), { type: 'bsv', sats: 1, address: '1A' }])!)).toMatch(
+      /more than/,
+    );
+    expect(payoutProblem(m, spec()!, `${'b'.repeat(64)}_0`)).toMatch(/room's token/);
+  });
+  test('the client refuses a payout that is not the listed bounty', async () => {
+    let transfers = [{ type: 'bsv21', tokenId: TOKEN, amountRaw: '1500', address: '1A' }];
+    const c = new BchatClient('https://x.example', null);
+    Object.assign(c, {
+      call: async (_m: string, path: string) =>
+        path.endsWith('/payout')
+          ? { spec: { bountyNo: 1, claimant: 'dev', transfers } }
+          : { bounties: [row({ status: 'merged', claimed_by: 'dev' })] },
+    });
+    await c.bounties('CO');
+    expect(parseSpec(await c.bountyPayoutSpec('CO', 1))?.transfers).toHaveLength(1);
+    transfers = [{ ...transfers[0], amountRaw: '999999' }];
+    await expect(c.bountyPayoutSpec('CO', 1)).rejects.toThrow('Nothing was sent');
   });
   test('malformed spec refused', () => {
     expect(

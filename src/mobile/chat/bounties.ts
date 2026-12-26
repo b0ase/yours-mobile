@@ -123,9 +123,30 @@ export function parseSpec(data: unknown): PayoutSpec | null {
       transfers.push({ type: 'bsv', sats: num(t.sats)!, address });
     } else return null;
   }
+  // Everything goes to the claimant's one receive address, and the sheet shows one: never a second it doesn't name.
+  if (transfers.some((t) => t.address !== transfers[0].address)) return null;
   const bountyNo = num(o.bountyNo);
   if (!transfers.length || !bountyNo || !str(o.claimant)) return null;
   return { ticker: str(o.ticker) ?? '', bountyNo, claimant: String(o.claimant), transfers };
+}
+
+/**
+ * What the payer pressed Pay on, against what the server says to send: the same bounty and claimant, and no more than
+ * the reward the list showed. Null when they match.
+ */
+export function payoutProblem(b: Bounty, s: PayoutSpec, roomTokenId?: string | null): string | null {
+  const wrong = (what: string) => `This payout ${what}. Nothing was sent; refresh and look again.`;
+  const name = (h: string | null) => (h ?? '').toLowerCase().replace(/^[@$]/, '');
+  if (s.bountyNo !== b.bounty_no || !name(b.claimed_by) || name(s.claimant) !== name(b.claimed_by))
+    return wrong('is not for the bounty and person shown');
+  const sats = s.transfers.reduce((n, t) => n + (t.type === 'bsv' ? t.sats : 0), 0);
+  const tokens = s.transfers.filter((t): t is Extract<Transfer, { type: 'bsv21' }> => t.type === 'bsv21');
+  const raw = tokens.reduce((n, t) => n + BigInt(t.amountRaw), 0n);
+  const promised = b.reward_token_raw && /^\d+$/.test(b.reward_token_raw) ? BigInt(b.reward_token_raw) : 0n;
+  if (sats > (b.reward_sats ?? 0) || raw > promised) return wrong('is more than the reward shown');
+  const id = (x: string) => x.toLowerCase().replace('.', '_');
+  if (roomTokenId && tokens.some((t) => id(t.tokenId) !== id(roomTokenId))) return wrong("is not in this room's token");
+  return null;
 }
 
 export const transferLabel = (t: Transfer) =>
