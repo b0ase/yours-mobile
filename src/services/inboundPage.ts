@@ -42,6 +42,31 @@ const leaveOut = (chunk: object, key: string, drop: (r: Row) => boolean): number
   return n;
 };
 
+/** How many rows each of a page's lists has. */
+export const pageCounts = (chunk: object | undefined): Map<string, number> =>
+  new Map(TAIL_ENTITIES.map((e) => [e.key, chunk ? (rowsOf(chunk, e.key)?.length ?? 0) : 0]));
+
+/**
+ * Rows left out of a page still count as read. The toolbox asks for the next page by how many rows this one had, and a
+ * page with none ends the pull: a page short of rows would be asked for again (for ever, when it had no others), or
+ * end the pull before the rows after it. So the list keeps the length it came with, and only its real rows are read.
+ */
+export function countLeftOut(chunk: object, came: Map<string, number>): void {
+  for (const [key, n] of came) {
+    const rows = rowsOf(chunk, key);
+    if (!rows || rows.length >= n) continue;
+    const real = [...rows];
+    rows.length = n;
+    const as = (value: unknown) => ({ value, configurable: true });
+    Object.defineProperties(rows, {
+      [Symbol.iterator]: as(() => real[Symbol.iterator]()),
+      map: as(real.map.bind(real)),
+      filter: as(real.filter.bind(real)),
+      find: as(real.find.bind(real)),
+    });
+  }
+}
+
 /** A proof request's notify field: JSON the toolbox can read, naming payments by number only. */
 const notifyOf = (raw: unknown): string => {
   try {

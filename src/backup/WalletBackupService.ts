@@ -150,6 +150,28 @@ function chunkHasData(chunk: SyncChunk): boolean {
   );
 }
 
+/** The lists a page carries, one per entity. */
+const PAGE_LISTS = [
+  ...['provenTxs', 'outputBaskets', 'outputTags', 'txLabels', 'transactions', 'outputs'],
+  ...['txLabelMaps', 'outputTagMaps', 'certificates', 'certificateFields', 'commissions', 'provenTxReqs'],
+];
+
+/**
+ * A backup file's pieces, one page each. A whole file ends with a page of empty lists, which is what tells the toolbox
+ * it is done. A file cut short has none, and the reader's own answer past its last piece has no lists at all, which the
+ * toolbox takes for "more to come": it asked again for ever, holding the wallet's lock. So that page gets them here.
+ */
+export const backupFileReader = (chunks: Record<string, Uint8Array<ArrayBuffer>>, manifest: BackupManifest) => {
+  const reader = new FileRestoreReader(chunks, manifest);
+  const read = reader.getSyncChunk.bind(reader);
+  reader.getSyncChunk = async (args) => {
+    const page = (await read(args)) as unknown as Record<string, unknown>;
+    if (!PAGE_LISTS.some((k) => page[k] !== undefined)) for (const k of PAGE_LISTS) page[k] = [];
+    return page as unknown as SyncChunk;
+  };
+  return reader;
+};
+
 /**
  * Per-account pending restore data stored in IndexedDB.
  * Keyed by identityKey so each account's data can be imported independently
@@ -870,7 +892,7 @@ export class WalletBackupService {
       message: `Importing wallet data (${pending.chunkCount} chunks)...`,
     });
 
-    const reader = new FileRestoreReader(pending.chunks, pending.manifest);
+    const reader = backupFileReader(pending.chunks, pending.manifest);
     const t0 = Date.now();
     const mark = (step: string) => onProgress({ stage: 'importing', message: `+${Date.now() - t0}ms ${step}` });
 

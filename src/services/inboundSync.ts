@@ -71,7 +71,15 @@ import { isPlainPayment } from '../utils/plainPayment';
 import { TAIL_ENTITIES } from './pullTail';
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import type { SpendState } from './unsentExpiry';
-import { keepOwnCertificates, keepOwnLabels, keepOwnProofs, mendPage, type EntityMaps } from './inboundPage';
+import {
+  countLeftOut,
+  keepOwnCertificates,
+  keepOwnLabels,
+  keepOwnProofs,
+  mendPage,
+  pageCounts,
+  type EntityMaps,
+} from './inboundPage';
 import { readPushPage, type ParentStore, type PushArgs, type PushPage } from './pushParents';
 import { noteAwaiting } from './pullIntegrity';
 import { explainMergeError, fileMissingBaskets } from './basketParents';
@@ -2420,6 +2428,7 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
     const deviceSik = this.getSettings?.()?.storageIdentityKey ?? '';
     const passKey = `${deviceSik}|${args?.fromStorageIdentityKey ?? ''}`;
     // One row nothing could file would refuse the whole page, on every pull: left out first (services/inboundPage.ts).
+    const came = pageCounts(chunk);
     const mended = mendPage(chunk);
     if (mended) v.log?.(`[inbound-sync] backup page: left out ${mended} row(s) that can't be filed`);
     let row = await readerSyncState(this, args);
@@ -2457,6 +2466,7 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
       for (const e of from < 0 ? [] : TAIL_ENTITIES.slice(from))
         if (rows[e.key]?.length) {
           rows[e.key] = [];
+          came.delete(e.key);
           endsHere = true;
         }
     }
@@ -2528,6 +2538,7 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
         throw new Error(UNCHECKED_PAGE);
       }
     }
+    countLeftOut(chunk, came);
     // A merge that fails names the row it couldn't file (6 Dec 2026: "An integer is required." said nothing more).
     const merged = (await original.call(this, args, chunk).catch((e: unknown) => {
       throw explainMergeError(e, chunk as never, row?.syncMap);

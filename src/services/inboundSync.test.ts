@@ -56,6 +56,8 @@ import {
   type InboundVerifier,
 } from './inboundSync';
 import { checkedCertificates } from './inboundPage';
+import { encode } from '@msgpack/msgpack';
+import { backupFileReader } from '../backup/WalletBackupService';
 import { bsv21FieldsFromOutput } from '@1sat/actions';
 import { bsv21 } from '../mobile/market/launchpad/tokens';
 import { ASSET_ID_MISMATCH, assetIdIsOnly, guardAssetIdLoads } from './assetIdCheck';
@@ -3501,5 +3503,67 @@ describe('a page from another store changes only what it may, and one row never 
     });
     expect((await d.row(d.phone, d.coin2)).spendable).toBe(true);
     expect((await d.row(d.phone, d.token)).spendable).toBe(true);
+  });
+
+  /** Answer the backup's pages at most `n` rows at a time (a slow connection's budget), and stop a pull that loops. */
+  const smallPages = (d: D, n: number, most: number) => {
+    const read = d.remote.getSyncChunk.bind(d.remote);
+    let asked = 0;
+    d.remote.getSyncChunk = (async (a: { maxItems: number }) => {
+      if (++asked > most) throw new Error('the pull never moves on');
+      return read({ ...a, maxItems: n } as never);
+    }) as never;
+  };
+
+  test('one row that is left out never holds a slow pull, whose pages have one row each', async () => {
+    const d = await phoneWithBackup();
+    await stillArrives(d, async () => {
+      const [ro] = await d.remote.findOutputs({ partial: { txid: d.token } });
+      await d.remote.updateOutput(ro.outputId, { vout: 0.5, updated_at: later() } as never);
+      smallPages(d, 1, 200);
+    });
+  });
+
+  test('a whole page of left-out rows: the rows after it still arrive', async () => {
+    const d = await phoneWithBackup();
+    await stillArrives(d, async () => {
+      const [ro] = await d.remote.findOutputs({ partial: { txid: d.token } });
+      const t = later();
+      for (let i = 0; i < 12; i++)
+        await d.remote.insertOutput({ ...ro, outputId: 0, vout: i + 0.5, spendable: false, updated_at: t } as never);
+      smallPages(d, 10, 200);
+    });
+  });
+
+  test('a backup file cut short: what is there comes in, and the import ends', async () => {
+    const d = await phoneWithBackup();
+    const names = ['provenTx', 'outputBasket', 'outputTag', 'txLabel', 'transaction', 'output'];
+    names.push('txLabelMap', 'outputTagMap', 'certificate', 'certificateField', 'commission', 'provenTxReq');
+    const page = await d.remote.getSyncChunk({
+      identityKey: d.kd.identityKey,
+      fromStorageIdentityKey: 'file',
+      toStorageIdentityKey: 'file',
+      maxItems: 1000,
+      maxRoughSize: 1e7,
+      offsets: names.map((name) => ({ name, offset: 0 })),
+    } as never);
+    const bytes = encode(page, { ignoreUndefined: true });
+    const fresh = await store(`a3-file-${++n}`);
+    registerInboundVerifier(fresh.getSettings().storageIdentityKey, d.kd.identityKey, d.verifier);
+    const sm = new WalletStorageManager(d.kd.identityKey, fresh, []);
+    await sm.makeAvailable();
+    const manifest = { version: 1, createdAt: new Date().toISOString(), chain: 'main', identityKey: d.kd.identityKey };
+    for (const chunkCount of [1, 0]) {
+      const chunks = { 'chunk-0000.bin': new Uint8Array(bytes) };
+      const reader = backupFileReader(chunks as never, { ...manifest, chunkCount } as never);
+      const read = reader.getSyncChunk.bind(reader);
+      let asked = 0;
+      reader.getSyncChunk = async (a) => {
+        if (++asked > 20) throw new Error('the import never ends');
+        return read(a);
+      };
+      await sm.syncFromReader(d.kd.identityKey, reader as never);
+    }
+    expect((await fresh.findOutputs({ partial: { txid: d.coin } })).length).toBe(1);
   });
 });
