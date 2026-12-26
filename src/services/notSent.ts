@@ -59,7 +59,7 @@ const holds = (e: NotSentEvidence): boolean => {
     case 'watch':
       return e.watch.nothingLeft();
     case 'release':
-      return e.outcome.kind === 'aborted' && !e.outcome.walletRefused;
+      return e.outcome.kind === 'aborted' && e.outcome.aborted === true;
     case 'unsigned':
       return true;
     case 'abort':

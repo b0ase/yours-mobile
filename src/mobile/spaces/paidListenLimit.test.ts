@@ -31,7 +31,7 @@ const pay = async (o: {
   let asked: bigint | undefined;
   let settled: Promise<void> = Promise.resolve();
   const fast = { lookups: [async () => o.chain ?? 'missing'], delaysMs: [0], settleDelaysMs: [], log: () => {} };
-  const ctx = { wallet: { abortAction: async () => undefined } } as never;
+  const ctx = { wallet: { abortAction: async () => ({ aborted: true }) } } as never;
   await payPlan(
     ctx,
     {

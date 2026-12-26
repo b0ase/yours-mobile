@@ -239,9 +239,9 @@ export type ReleaseOpts = {
 };
 
 export type ReleaseOutcome =
-  /** `walletRefused`: the wallet would not drop it, so it may still be sent. */
-  | { kind: 'aborted'; walletRefused?: true }
-  | { kind: 'kept'; reason: 'server-may-have-broadcast' | 'chain-has-it-or-unclear' | 'not-a-txid' };
+  /** `aborted`: the wallet's own answer. Only an exact true counts: it can also resolve and say it did not. */
+  { kind: 'aborted'; aborted: true } | { kind: 'kept'; reason: KeptReason | 'not-a-txid' };
+type KeptReason = 'server-may-have-broadcast' | 'chain-has-it-or-unclear' | 'wallet-did-not-drop-it';
 
 /**
  * The one way to release an unsent transaction after its rawtx left the device. Returns what it did; never
@@ -257,7 +257,7 @@ export async function releaseAfterHandoff(
     log(`[bwx-unsent] ${txid}: not a txid; kept (no abort)`);
     return { kind: 'kept', reason: 'not-a-txid' };
   }
-  const keep = (reason: 'server-may-have-broadcast' | 'chain-has-it-or-unclear') => {
+  const keep = (reason: KeptReason) => {
     log(`[bwx-unsent] ${txid}: kept, not aborted (${reason}); watching the chain`);
     const settled = settleWhenSeen(wallet, txid, o);
     if (o.background !== false) void settled;
@@ -266,13 +266,14 @@ export async function releaseAfterHandoff(
   if (!o.notBroadcast) return keep('server-may-have-broadcast');
   if (!(await chainSaysUnknown(txid, o))) return keep('chain-has-it-or-unclear');
   try {
-    await wallet.abortAction({ reference: txid });
+    const r = (await wallet.abortAction({ reference: txid })) as { aborted?: unknown } | null | undefined;
+    if (r?.aborted !== true) return keep('wallet-did-not-drop-it');
     log(`[bwx-unsent] ${txid}: server refused before broadcast and the chain has no copy after retries; aborted`);
   } catch (e) {
     log(`[bwx-unsent] ${txid}: abort refused by the wallet (${e instanceof Error ? e.message : String(e)})`);
-    return { kind: 'aborted', walletRefused: true };
+    return keep('wallet-did-not-drop-it');
   }
-  return { kind: 'aborted' };
+  return { kind: 'aborted', aborted: true };
 }
 
 export type SettleResult = 'sent' | 'not-seen' | 'send-failed' | 'no-wallet-send';

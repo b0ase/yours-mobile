@@ -492,6 +492,93 @@ describe('a drops check (contract §6, §7, §8)', () => {
     expect(await run('new', refused)).toEqual([4]);
   });
 
+  describe('a standing grant is checked and held in one step, on what is stored at that moment', () => {
+    const grantNow = (at = NOW) => S.setGrant(S.emptyState(), S.makeGrant(drop(), 0, at)!);
+    const revoke = () => void S.updateDrops(ACCOUNT, (s) => S.revokeGrant(s, 'drop-1'));
+    /** One run with something done while the list is fetched, or while a picker is looked up again. */
+    const run = async (when: 'fetch' | 'recheck', act: () => void) => {
+      S.saveDrops(ACCOUNT, grantNow());
+      const g = game([voucher(ALICE), voucher(BOB)]);
+      const { deps, sent } = payDeps();
+      const f = async (u: string, init?: RequestInit) => {
+        if (when === 'fetch' && u.includes('/vouchers?')) act();
+        return g.f(u, init);
+      };
+      const recheck = async () => {
+        if (when === 'recheck') act();
+        return 'ok' as const;
+      };
+      return { r: await E.runDrops(engine(f, deps, { recheck })), sent };
+    };
+
+    test('stopped while the list is fetched, or during the look-up: nothing is paid, the sheet asks', async () => {
+      for (const when of ['fetch', 'recheck'] as const) {
+        const { r, sent } = await run(when, revoke);
+        expect(sent).toHaveLength(0);
+        expect(r.sheets).toHaveLength(1);
+        expect(r.sheets[0].offerGrant).toBe(true);
+        expect(S.loadDrops(ACCOUNT).uncertain).toEqual([]);
+      }
+    });
+
+    test('stopped and ticked again meanwhile: not the grant this run began with, so it asks', async () => {
+      const again = () => void S.updateDrops(ACCOUNT, (s) => S.setGrant(s, S.makeGrant(drop(), 0, NOW + 5)!));
+      const { r, sent } = await run('recheck', again);
+      expect(sent).toHaveLength(0);
+      expect(r.sheets).toHaveLength(1);
+    });
+
+    test('a picker blocked mid-run is left out; the rest is paid and counted', async () => {
+      const { r, sent } = await run('recheck', () => void S.updateDrops(ACCOUNT, (s) => S.block(s, BOB.pub)));
+      expect(sent.map((x) => x.recipients.map((y) => y.destination.address))).toEqual([[ALICE.address]]);
+      expect(r.sheets).toHaveLength(0);
+      expect(S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount).toBe(9);
+    });
+
+    test('two runs at once pay each pickup once', async () => {
+      S.saveDrops(ACCOUNT, grantNow());
+      const g = game([voucher(ALICE), voucher(BOB)]);
+      const { deps, sent } = payDeps({
+        send: async () => {
+          await new Promise((r) => setTimeout(r, 5));
+          return { txid: 'ff'.repeat(32) };
+        },
+      });
+      const [a, b] = await Promise.all([E.runDrops(engine(g.f, deps)), E.runDrops(engine(g.f, deps))]);
+      expect(sent).toHaveLength(1);
+      expect([...a.sheets, ...b.sheets]).toHaveLength(0);
+      expect(S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount).toBe(8);
+      expect(S.loadDrops(ACCOUNT).uncertain).toEqual([]);
+    });
+
+    test('while a batch is being paid its pickups are held; a crash there leaves them held', async () => {
+      S.saveDrops(ACCOUNT, grantNow());
+      const v = voucher(ALICE);
+      let during: string[] = [];
+      const { deps } = payDeps({
+        send: async () => {
+          during = [...S.heldVoucherIds(S.loadDrops(ACCOUNT))];
+          return { txid: 'ff'.repeat(32) };
+        },
+      });
+      await E.runDrops(engine(game([v]).f, deps));
+      expect(during).toEqual([v.voucherId]);
+    });
+
+    test('a hold that cannot be stored pays nothing by itself', async () => {
+      S.saveDrops(ACCOUNT, grantNow());
+      const { deps, sent } = payDeps();
+      const ls = globalThis.localStorage;
+      const setItem = ls.setItem;
+      ls.setItem = () => {
+        throw new Error('full');
+      };
+      const r = await E.runDrops(engine(game([voucher(ALICE)]).f, deps)).finally(() => (ls.setItem = setItem));
+      expect(sent).toHaveLength(0);
+      expect(r.sheets).toHaveLength(1);
+    });
+  });
+
   test('a lost report stays queued and is retried on the next check until the game records it', async () => {
     const vs = [voucher(ALICE)];
     const down = game(vs, { paidStatus: 503 });

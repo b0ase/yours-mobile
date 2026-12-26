@@ -93,8 +93,8 @@ describe('proof that a payment did not go out', () => {
 
   test('a handed-over payment, an abort and a stream call need the strong answer', () => {
     const ok = (e: Parameters<typeof provenNotSent>[0]) => provenNotSent(e) !== null;
-    expect(ok({ by: 'release', outcome: { kind: 'aborted' } })).toBe(true);
-    expect(ok({ by: 'release', outcome: { kind: 'aborted', walletRefused: true } })).toBe(false);
+    expect(ok({ by: 'release', outcome: { kind: 'aborted', aborted: true } })).toBe(true);
+    expect(ok({ by: 'release', outcome: { kind: 'aborted' } as never })).toBe(false);
     expect(ok({ by: 'release', outcome: { kind: 'kept', reason: 'not-a-txid' } })).toBe(false);
     expect(ok({ by: 'abort', aborted: true })).toBe(true);
     expect(ok({ by: 'abort', aborted: 'yes' })).toBe(false);

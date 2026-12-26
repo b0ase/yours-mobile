@@ -263,7 +263,7 @@ describe('room spend: confirm and caps', () => {
         release: reserveSpend('r1', charge([burn])),
       };
       if (o.first) sendUnclear('r1', spend);
-      const ctx = { wallet: { abortAction: o.abort ?? (async () => undefined) } } as never;
+      const ctx = { wallet: { abortAction: o.abort ?? (async () => ({ aborted: true })) } } as never;
       const fast = { lookups: [async () => seen], delaysMs: [0], settleDelaysMs: [], log: () => {} };
       await sendRefused(ctx, spend, o.cause ?? { status: 402 }, fast);
       const left = spentThisSession('r1', inToken);
@@ -283,6 +283,8 @@ describe('room spend: confirm and caps', () => {
         throw new Error('no');
       };
       expect(await run('missing', { abort })).toBe(BigInt(5));
+      for (const r of [{ aborted: false }, undefined, {}, { aborted: 'true' }])
+        expect(await run('missing', { abort: async () => r })).toBe(BigInt(5));
       expect(await run('missing', { cause: { status: 502 } })).toBe(BigInt(5));
     });
     test('ChatPage never gives it back on its own', () => {

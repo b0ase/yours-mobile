@@ -115,8 +115,31 @@ describe('releaseAfterHandoff', () => {
       notBroadcast: true,
       lookups: [async () => 'missing', async () => 'missing'],
     });
-    expect(r.kind).toBe('aborted');
+    expect(r).toEqual({ kind: 'aborted', aborted: true });
     expect(w.aborted).toEqual([TXID]);
+  });
+
+  test('a wallet that did not drop it (says so, says nothing, or throws): kept, and watched', async () => {
+    const answers: (() => Promise<unknown>)[] = [
+      async () => ({ aborted: false }),
+      async () => undefined,
+      async () => Promise.reject(new Error('already shared')),
+    ];
+    for (const abortAction of answers) {
+      const w = { ...fakeWallet(), abortAction };
+      let looks = 0;
+      const r = await releaseAfterHandoff(w, TXID, {
+        ...quiet,
+        notBroadcast: true,
+        delaysMs: [0],
+        settleDelaysMs: [0],
+        lookups: [async () => (looks++ ? 'seen' : 'missing')],
+        background: false,
+      });
+      expect(r).toMatchObject({ kind: 'kept', reason: 'wallet-did-not-drop-it' });
+      expect(await r.settled).toBe('sent');
+      expect(w.sent).toEqual([[TXID]]);
+    }
   });
 
   test('network error / timeout (no HTTP status) is not "not broadcast"', async () => {
