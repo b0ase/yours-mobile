@@ -1,4 +1,5 @@
 import { missingLogKV, repairNullTxids, type NullTxidRepairReport } from './services/nullTxidRepair';
+import { sweepPlainDeposits } from './services/depositSweep';
 import { openAccountPermissionStore } from './services/accountPermissionStore';
 import { openSpendLedger, withLocalSpendLedger } from './services/spendLedger';
 import { rememberRefusals } from './services/broadcastRefusals';
@@ -178,7 +179,6 @@ import { guardSignInProtocols, revokeSignInGrants } from './services/signInBindi
 import { guardSiteKeys } from './services/siteKeys';
 import {
   syncMessages,
-  sweepDeposit,
   internalizeBeef,
   signP2PKHInput,
   deriveDepositAddresses,
@@ -397,7 +397,7 @@ export interface AccountContext {
   lastAddressSyncAt: () => number;
   /** True while an address sync is running. */
   addressSyncBusy: () => boolean;
-  /** Move anything waiting in the deposit basket into the funding basket (sweepDeposit). */
+  /** Move anything waiting in the deposit basket into the funding basket (services/depositSweep.ts). */
   sweepDeposits: () => Promise<{ swept?: number }>;
   /** Credit payments seen on chain at our receive addresses that storage lacks (receive guard), now. */
   creditArriving: () => Promise<void>;
@@ -1922,8 +1922,7 @@ export const initWallet = async (
   // sweep that failed before (or never ran) otherwise leaves received money unspendable until the next payment
   // arrives (owner, 10 Oct 2026, the new $vexvoid account). The balance counts the basket either way
   // (services/depositBalance.ts).
-  sweepDeposit
-    .execute(actionCtx, {})
+  sweepPlainDeposits(actionCtx)
     .then((r) => {
       if (r.swept) console.log(`[initWallet] Swept ${r.swept} waiting deposit(s) into the wallet`, r.txid);
     })
@@ -2194,9 +2193,7 @@ export const initWallet = async (
         });
       }
     }
-    await sweepDeposit
-      .execute(actionCtx, {})
-      .catch((err: unknown) => console.error('[receiveGuard] sweep failed:', err));
+    await sweepPlainDeposits(actionCtx).catch((err: unknown) => console.error('[receiveGuard] sweep failed:', err));
     const after = await checkReceiveAddresses(addresses, {
       ownerSync: (a) => syncContext.services.owner.sync(a),
       outputSats,
@@ -2266,9 +2263,9 @@ export const initWallet = async (
       });
       if (rescued.length) {
         rememberMoved(rescued.map((r) => r.from));
-        await sweepDeposit
-          .execute(actionCtx, {})
-          .catch((err: unknown) => console.error('[receiveGuard] sweep after rescue failed:', err));
+        await sweepPlainDeposits(actionCtx).catch((err: unknown) =>
+          console.error('[receiveGuard] sweep after rescue failed:', err),
+        );
         final = await checkReceiveAddresses(addresses, {
           ownerSync: (a) => syncContext.services.owner.sync(a),
           outputSats,
@@ -2358,16 +2355,16 @@ export const initWallet = async (
         onCoinsReady: (r) => {
           // The balance is complete now: let the Wallet tab read it while names keep loading.
           sendSyncStatus({ status: 'coins-ready', ...r });
-          sweepDeposit
-            .execute(actionCtx, {})
-            .catch((err: unknown) => console.error('[initWallet] deposit sweep failed:', err));
+          sweepPlainDeposits(actionCtx).catch((err: unknown) =>
+            console.error('[initWallet] deposit sweep failed:', err),
+          );
         },
       }),
     )
       .then(async (result) => {
-        await sweepDeposit
-          .execute(actionCtx, {})
-          .catch((err: unknown) => console.error('[initWallet] deposit sweep failed:', err));
+        await sweepPlainDeposits(actionCtx).catch((err: unknown) =>
+          console.error('[initWallet] deposit sweep failed:', err),
+        );
         // Everything at the legacy addresses joins the wallet (NFTs, names, tokens, BSV; nothing is moved here).
         // Before 'complete' so the list refresh it triggers sees them.
         let legacyAdded = 0;
@@ -2386,9 +2383,9 @@ export const initWallet = async (
         // Plain BSV taken in sits in the deposit basket (already in the balance): move it into funding now, as
         // for any deposit, so it is spendable without waiting for the next unlock.
         if (legacyAdded) {
-          await sweepDeposit
-            .execute(actionCtx, {})
-            .catch((err: unknown) => console.error('[initWallet] deposit sweep failed:', err));
+          await sweepPlainDeposits(actionCtx).catch((err: unknown) =>
+            console.error('[initWallet] deposit sweep failed:', err),
+          );
         }
         sendSyncStatus({ status: 'complete', ...result });
         void deliverFailedNotices().catch((err: unknown) => console.warn('[failedRow] notices:', err));
@@ -2749,7 +2746,7 @@ export const initWallet = async (
     resyncAddresses,
     lastAddressSyncAt: addressSync.lastFinishedAt,
     addressSyncBusy: addressSync.busy,
-    sweepDeposits: () => sweepDeposit.execute(actionCtx, {}),
+    sweepDeposits: () => sweepPlainDeposits(actionCtx),
     creditArriving: () => runReceiveGuard(),
     balanceSplit: () => balanceSplit(baseWallet, { accountedFor, spenderCarries: carriesVia(deviceReads) }),
     balanceTruth: async () => {

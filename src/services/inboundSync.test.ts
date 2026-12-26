@@ -1034,6 +1034,86 @@ describe('24 Dec 2026: a payment to yourself, received on the other device, coun
   });
 });
 
+describe('the basket a coin is in is this device’s', () => {
+  /** The backup's id for a basket called `name` (made there if it has none). */
+  const remoteBasket = async (d: Awaited<ReturnType<typeof phoneWithBackup>>, name: string) => {
+    const userId = (await d.remote.findUsers({ partial: { identityKey: d.kd.identityKey } }))[0].userId;
+    return (await d.remote.findOrInsertOutputBasket(userId, name)).basketId;
+  };
+  const basketName = async (s: StorageIdb, basketId: number | null | undefined) =>
+    basketId == null ? undefined : (await s.findOutputBaskets({ partial: { basketId } }))[0]?.name;
+
+  test('a token is not moved to the deposit basket, and the rest of the row still merges', async () => {
+    const d = await phoneWithBackup();
+    await d.forge(d.token, { basketId: await remoteBasket(d, '1sat-deposit'), outputDescription: 'newer' });
+    await d.pull();
+    const got = await d.row(d.phone, d.token);
+    expect(await basketName(d.phone, got.basketId)).toBe('tokens-test');
+    expect(got.outputDescription).toBe('newer');
+    expect(got.spendable).toBe(true);
+    d.unregister();
+  });
+
+  test('nor to any other basket, nor in two steps through no basket at all', async () => {
+    const d = await phoneWithBackup();
+    await d.forge(d.token, { basketId: await remoteBasket(d, 'another') });
+    await d.pull();
+    expect(await basketName(d.phone, (await d.row(d.phone, d.token)).basketId)).toBe('tokens-test');
+    await d.forge(d.token, { basketId: undefined, updated_at: undefined });
+    const r = await d.row(d.remote, d.token);
+    await d.remote.updateOutput(r.outputId, { updated_at: new Date(Date.now() + 2 * HOUR) } as never);
+    await d.pull();
+    for (const [i, name] of ['1sat-deposit', 'default'].entries()) {
+      await d.remote.updateOutput(r.outputId, {
+        basketId: await remoteBasket(d, name),
+        updated_at: new Date(Date.now() + (3 + i) * HOUR),
+      } as never);
+      await d.pull();
+      expect((await d.row(d.phone, d.token)).basketId ?? null).toBeNull();
+    }
+    d.unregister();
+  });
+
+  test('a coin let go on another copy still leaves its basket here', async () => {
+    const d = await phoneWithBackup();
+    await d.forge(d.token, { basketId: undefined });
+    await d.pull();
+    expect((await d.row(d.phone, d.token)).basketId ?? null).toBeNull();
+    d.unregister();
+  });
+
+  test('a backup without that basket: the row stays, and a spend it reports is still taken', async () => {
+    const d = await phoneWithBackup();
+    const mine = await d.row(d.phone, d.token);
+    const userId = (await d.phone.findUsers({ partial: { identityKey: d.kd.identityKey } }))[0].userId;
+    const own = await d.phone.findOrInsertOutputBasket(userId, 'only-here');
+    await d.phone.updateOutput(mine.outputId, { basketId: own.basketId, updated_at: mine.updated_at } as never);
+    await d.forge(d.token, { basketId: await remoteBasket(d, '1sat-deposit'), spendable: false });
+    await d.pull();
+    const got = await d.row(d.phone, d.token);
+    expect(await basketName(d.phone, got.basketId)).toBe('only-here');
+    expect(got.spendable).toBe(false);
+    d.unregister();
+  });
+
+  test('new here: a token in the deposit basket is set aside; a plain payment there comes in', async () => {
+    const d = await phoneWithBackup();
+    const deposit = await remoteBasket(d, '1sat-deposit');
+    await d.forge(d.token, { basketId: deposit });
+    await d.forge(d.coin, { basketId: deposit, change: false, type: 'custom', providedBy: 'you', purpose: '' });
+    d.chain.answer = 'unspent';
+    const r = await d.restore();
+    const token = await d.row(r.fresh, d.token);
+    expect(token.basketId ?? null).toBeNull();
+    expect(token.spendable).toBe(false);
+    const coin = await d.row(r.fresh, d.coin);
+    expect(await basketName(r.fresh, coin.basketId)).toBe('1sat-deposit');
+    expect(coin.spendable).toBe(true);
+    r.unregister();
+    d.unregister();
+  });
+});
+
 describe('honest multi-device sync still works after the review fixes', () => {
   test("the owner's other device receives a coin and spends one; this device pulls both changes", async () => {
     const d = await phoneWithBackup();

@@ -18,6 +18,9 @@
  * Per page, before the toolbox merges it (verifyInboundChunk):
  *  1. A row this device already holds keeps what the coin is and how the wallet signs for it: script (and offsets),
  *     sender key, record (customInstructions), change role. (The toolbox never merges derivations or amounts.)
+ *     So does the basket it is in: a page may take a coin out of its basket (let go on another copy), never move it
+ *     to another one; ownMoneyRow is the one exception. A coin in no basket, or new here, goes into the deposit
+ *     basket (whose coins are swept into change) only as a plain payment; a token never goes into the funding basket.
  *  2. Its spendability only goes down. Another store may mark it spent; a coin the device holds as spent or not
  *     spendable stays so, and the backup's "spendable" goes on the admission list. A spend link is never removed,
  *     moved to another transaction, or put on a coin the device holds as not spendable: the toolbox frees a coin when
@@ -53,7 +56,8 @@ import {
   type WalletProtocol,
 } from '@bsv/sdk';
 import { BSV20, BSV21 } from '@1sat/templates';
-import { FUNDING_BASKET } from '@1sat/types';
+import { DEPOSIT_BASKET, FUNDING_BASKET } from '@1sat/types';
+import { isPlainPayment } from '../utils/plainPayment';
 import { TAIL_ENTITIES } from './pullTail';
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import type { SpendState } from './unsentExpiry';
@@ -371,6 +375,8 @@ export type InboundReport = {
   pinned: number;
   /** Coins this device held as a plain output of a payment, now filed as the wallet's own money (ownMoneyRow). */
   refiled?: number;
+  /** Coins a page would have moved to another basket, kept as this device has them. */
+  basketsKept?: number;
   /** Token tags (amt:, bsv21:, sym:, dec:) its script doesn't bear out, and id tags that would load a second asset. */
   tagsDropped: number;
   /** Spend links not taken (onto a coin the device holds as not spendable; a new row's, unless to a completed one). */
@@ -915,6 +921,37 @@ export async function verifyInboundChunk(
     return deviceTxStatus((await deviceTx(remoteTxId)).id);
   };
 
+  let basketNames: Promise<Map<number, string>> | undefined;
+  /** This device's baskets, by id. */
+  const deviceBaskets = () =>
+    (basketNames ??= (async () => {
+      const m = new Map<number, string>();
+      for (const b of (await store.findOutputBaskets?.({ partial: { userId } })) ?? [])
+        if (typeof b.basketId === 'number' && b.name) m.set(b.basketId, b.name);
+      return m;
+    })());
+  /** The name of the basket the merge will file a row in: the page's own name for it, else through the sync map. */
+  const basketNameOf = async (remoteBasketId: number | null | undefined): Promise<string | undefined> => {
+    if (typeof remoteBasketId !== 'number') return undefined;
+    const named = chunk.outputBaskets?.find((b) => b?.basketId === remoteBasketId)?.name;
+    if (named !== undefined) return named;
+    const local = maps?.outputBasket?.idMap?.[String(remoteBasketId)];
+    return typeof local === 'number' ? (await deviceBaskets()).get(local) : undefined;
+  };
+  /** The backup's id for one of this device's baskets, when it is known. */
+  const remoteBasketOf = (local: number, name: string | undefined): number | undefined => {
+    const named = name === undefined ? undefined : chunk.outputBaskets?.find((b) => b?.name === name)?.basketId;
+    if (typeof named === 'number') return named;
+    const hit = Object.entries(maps?.outputBasket?.idMap ?? {}).find(([, id]) => id === local);
+    return hit ? Number(hit[0]) : undefined;
+  };
+  /** May a coin with this script go into the basket called `name` on a page's word? */
+  const mayEnter = (name: string | undefined, o: OutputRow, script: string | null | undefined): boolean => {
+    if (name === DEPOSIT_BASKET) return isPlainPayment(script, o.satoshis);
+    if (name === FUNDING_BASKET) return !!script && !tokenFacts(script, o.txid, o.vout);
+    return true;
+  };
+
   let fundingId: Promise<number | undefined> | undefined;
   /** The device's funding basket, when the backup files this row in its own. */
   const fundingBasketOf = async (o: OutputRow): Promise<number | undefined> => {
@@ -1001,6 +1038,32 @@ export async function verifyInboundChunk(
         }
         continue;
       }
+      // Rule 1 for its basket: a page never moves a coin from one to another.
+      if (typeof o.basketId === 'number') {
+        const to = await basketNameOf(o.basketId);
+        if (typeof filed.basketId !== 'number') {
+          if (!mayEnter(to, filed, await scriptOf(filed))) {
+            o.basketId = undefined;
+            report.basketsKept = (report.basketsKept ?? 0) + 1;
+          }
+        } else {
+          const from = (await deviceBaskets()).get(filed.basketId);
+          if (to !== from) {
+            report.basketsKept = (report.basketsKept ?? 0) + 1;
+            const mine = remoteBasketOf(filed.basketId, from);
+            if (mine === undefined) {
+              // The backup has no such basket, so the merge has no way to keep it: the device's row stays, only lowered.
+              if (o.spendable !== true && filed.spendable === true && typeof filed.outputId === 'number') {
+                await store.updateOutput?.(filed.outputId, { spendable: false });
+                filed.spendable = false;
+              }
+              keep(o, filed);
+              continue;
+            }
+            o.basketId = mine;
+          }
+        }
+      }
       // Rule 2: spendability only goes down. A coin the device holds as spent or not spendable stays as the device
       // has it; the backup's "spendable" is for the chain to settle (C1: no marker the backup can set decides it).
       if (o.spendable === true && (filed.spendable !== true || filed.spentBy != null)) {
@@ -1039,7 +1102,11 @@ export async function verifyInboundChunk(
       continue;
     }
     const script = await scriptOf(o);
-    if (!script || (await admissibleRow(v, o, script)) === 'refuse') {
+    if (
+      !script ||
+      !mayEnter(await basketNameOf(o.basketId), o, script) ||
+      (await admissibleRow(v, o, script)) === 'refuse'
+    ) {
       quarantine(o);
       continue;
     }
@@ -1168,11 +1235,12 @@ export async function verifyInboundChunk(
     report.tagsDropped ||
     report.linksDropped ||
     report.refiled ||
+    report.basketsKept ||
     report.keptTx ||
     report.admissions.length
   )
     v.log?.(
-      `[inbound-sync] backup page: kept ${report.kept} device row(s) and ${report.keptTx} transaction(s), quarantined ${report.quarantined} new row(s), ${report.admissions.length} for the chain to settle, dropped ${report.linksDropped} spend link(s) and ${report.tagsDropped} tag(s)`,
+      `[inbound-sync] backup page: kept ${report.kept} device row(s) and ${report.keptTx} transaction(s), quarantined ${report.quarantined} new row(s), ${report.admissions.length} for the chain to settle, dropped ${report.linksDropped} spend link(s) and ${report.tagsDropped} tag(s)${report.basketsKept ? `, kept the basket of ${report.basketsKept}` : ''}`,
     );
   return report;
 }
