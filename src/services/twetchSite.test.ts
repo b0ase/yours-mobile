@@ -84,6 +84,7 @@ const setup = (answer: boolean, extra: Partial<TwetchDeps> = {}) => {
       settle: () => undefined,
       now: () => NOW,
       enabled: true,
+      mayRead: async () => 'yes' as const,
       ...extra,
     };
   };

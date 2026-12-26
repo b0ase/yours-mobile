@@ -30,7 +30,7 @@ export type TwetchSiteReply =
 export async function routeTwetchMessage(
   message: { action?: unknown; params?: unknown },
   sender: { origin?: string; isFromExtension: boolean },
-  deps: (action: string) => Promise<Omit<TwetchDeps, 'proven'>>,
+  deps: (action: string, origin: string) => Promise<Omit<TwetchDeps, 'proven'>>,
 ): Promise<TwetchSiteReply> {
   const action = message.action;
   if (!isTwetchAction(action)) return { success: false, error: 'Unknown action', code: 'ERROR' };
@@ -40,7 +40,7 @@ export async function routeTwetchMessage(
   const origin = new URL(sender.origin as string).origin;
   let d: Omit<TwetchDeps, 'proven'>;
   try {
-    d = await deps(action);
+    d = await deps(action, origin);
   } catch (e) {
     return { success: false, error: e instanceof Error ? e.message : String(e), code: 'LOCKED' };
   }

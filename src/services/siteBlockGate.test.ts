@@ -5,10 +5,12 @@ import {
   PROVE_GRANT_PREFIX,
   proveGrantKey,
   sameSite,
+  siteHoldsGrant,
   siteKey,
   withoutSite,
 } from './siteBlockGate';
 import { MAX_PENDING_SHEETS_PER_SITE, pendingSheetsFor, sheetQueueFullReason } from './promptQueue';
+import { BLOCK_SITE_BASKET } from './reservedBaskets';
 import { loginSitesPatch } from '../mobile/twetch/twetchLink';
 
 (globalThis as Record<string, unknown>).__MINT_FEE_ADDRESS__ = '';
@@ -285,4 +287,15 @@ describe('pending sheets are capped per site', () => {
     // Drained: the site may mint again.
     expect((await call('flood.example')).success).toBe(true);
   });
+});
+
+test('a site is let in while it holds a grant; its block record alone is not one', async () => {
+  const store = (keys: object[]) => ({ listGrants: async () => keys.map((key) => ({ key })) as never });
+  const basket = (originator: string, name: string) => ({ type: 'basket', originator, basket: name });
+  expect(await siteHoldsGrant(store([]), 'https://site.example')).toBe(false);
+  expect(await siteHoldsGrant(store([basket('other.example', 'posts')]), 'https://site.example')).toBe(false);
+  expect(await siteHoldsGrant(store([basket('site.example', BLOCK_SITE_BASKET)]), 'https://site.example')).toBe(false);
+  expect(await siteHoldsGrant(store([{ type: 'protocol', originator: 'site.example' }]), 'https://site.example')).toBe(
+    true,
+  );
 });

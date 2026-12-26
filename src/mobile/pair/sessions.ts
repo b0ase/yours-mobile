@@ -634,6 +634,7 @@ async function onRequest(l: Live, id: string, action: string, params: unknown) {
       t: 'res',
       id,
       ...(await handleTwetchCall(action, params, l.stored.origin, {
+        mayRead: async () => (agentDeps.ctx ? 'yes' : 'locked'), // a pairing the user accepted
         store: agentDeps.twetch,
         wallet: agentDeps.ctx?.wallet as unknown as TwetchWallet | undefined,
         bsvUsd,

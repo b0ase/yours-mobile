@@ -94,6 +94,7 @@ const depsFor = (over: Partial<TwetchDeps> & { answer?: boolean } = {}) => {
     wallet: undefined,
     bsvUsd: async () => 40,
     proven: true,
+    mayRead: async () => 'yes',
     ask: async (a) => {
       asks.push(a);
       return over.answer ?? true;
@@ -142,6 +143,30 @@ describe('twetch.status', () => {
     });
     expect(JSON.stringify(r)).not.toContain(key.toWif());
     expect(asks).toHaveLength(0);
+  });
+});
+
+describe('twetch.status is for sites you use, while the wallet is open', () => {
+  const linked = () => {
+    const key = PrivateKey.fromRandom();
+    return fakeStore(key, linkFor(key)).store;
+  };
+  const status = (over: Partial<TwetchDeps>) =>
+    handleTwetchCall(TWETCH_STATUS, undefined, ORIGIN, depsFor({ store: linked(), ...over }).deps);
+
+  test('a site that is not connected learns nothing about the account, linked or not', async () => {
+    const answer = { result: { linked: false, needsConnect: true } };
+    expect(await status({ mayRead: async () => 'not-connected' })).toEqual(answer);
+    expect(
+      await status({
+        mayRead: async () => 'not-connected',
+        store: fakeStore(PrivateKey.fromRandom(), undefined).store,
+      }),
+    ).toEqual(answer);
+    expect(await status({ mayRead: undefined })).toEqual(answer);
+  });
+  test('locked: refused, connected or not', async () => {
+    expect(await status({ mayRead: async () => 'locked' })).toMatchObject({ error: { code: 'LOCKED' } });
   });
 });
 

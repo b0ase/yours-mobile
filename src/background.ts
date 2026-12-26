@@ -156,7 +156,7 @@ import {
 import { PRIVATE_OFFER_HELD, PRIVATE_OFFER_WITHDRAW, confirmedWithdrawFee } from './services/swapAction';
 import { isTwetchAction, routeTwetchMessage } from './services/twetchSite';
 import { loginSitesPatch, twetchStoreFor } from './mobile/twetch/twetchLink';
-import type { TwetchAsk, TwetchWallet } from './mobile/twetch/twetchCalls';
+import type { TwetchAsk, TwetchRead, TwetchWallet } from './mobile/twetch/twetchCalls';
 import {
   forgetSiteSequences,
   isMintPrivateAction,
@@ -269,6 +269,7 @@ import {
   revokeGrantsKeepingBlock,
   revokeSiteGrants,
   sameSite,
+  siteHoldsGrant,
   siteKey,
   withoutSite,
 } from './services/siteBlockGate';
@@ -6848,13 +6849,26 @@ if (!(
   };
 
   /**
-   * What twetch.* needs (services/twetchSite.ts). status reads only the public link (no unlock, no sheet). The
+   * What twetch.* needs (services/twetchSite.ts). status reads only the public link (no sheet), for a site
+   * that holds a grant or may already sign in to Twetch, while the wallet is unlocked. The
    * others bring the wallet up (unlock sheet if locked) and run createAction / abortAction as the wallet itself, so
    * the Twetch sheet is the one approval; the site gets only a signature or the unsent txHex it approved.
    */
-  const twetchDeps = async (action: string) => {
+  const twetchDeps = async (action: string, origin: string) => {
     const store = twetchStoreFor(chromeStorageService);
-    if (action === 'twetch.status') return { store, wallet: undefined, bsvUsd: () => Promise.resolve(0) };
+    if (action === 'twetch.status')
+      return {
+        store,
+        wallet: undefined,
+        bsvUsd: () => Promise.resolve(0),
+        mayRead: async (): Promise<TwetchRead> => {
+          if (!(await checkIsAuthenticated())) return 'locked';
+          if (store.link()?.loginSites?.includes(origin)) return 'yes';
+          await ensureWallet(); // unlocked, so no sheet: the account's grants may not be open yet
+          const grants = accountContext?.permissionStore;
+          return grants && (await siteHoldsGrant(grants, origin)) ? 'yes' : 'not-connected';
+        },
+      };
     const wpm = (await ensureWallet()) as unknown as Record<string, (args: unknown, o?: string) => Promise<unknown>>;
     const wallet = {
       createAction: (a: unknown) => wpm.createAction(a, ADMIN_ORIGINATOR),

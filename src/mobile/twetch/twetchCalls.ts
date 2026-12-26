@@ -3,7 +3,9 @@
  *
  * Also reachable from the Chrome extension (window.CWI.twetch.*, services/twetchSite.ts), same rules.
  *
- * - `twetch.status()` → `{ linked, handle?, userId?, publicKey? }`. Read-only, no sheet.
+ * - `twetch.status()` → `{ linked, handle?, userId?, publicKey? }`. Read-only, no sheet. Only for a site this wallet is
+ *   connected to, while it is unlocked (`mayRead`): any other site gets `{ linked: false, needsConnect: true }` whether
+ *   or not an account is linked, and a locked wallet answers LOCKED.
  * - `twetch.loginSign({ challenge })` → `{ signature, publicKey, address }`. BSM signature (compact, base64) by the
  *   Twetch key over Twetch's login challenge, and only that: `twetch-login:<64 hex>:<ms>` stamped within 10 minutes.
  *   "Sign in to Twetch as @name?" shows the first time per site; after that it signs without a sheet.
@@ -23,6 +25,7 @@
  */
 import { Transaction, Utils } from '@bsv/sdk';
 import { USER_DENIED_CODE, USER_DENIED_MESSAGE } from '../../services/userDenied';
+import { siteFundsText } from '../../services/siteActionError';
 import { settleWhenSeen, type UnsentWallet } from '../../services/unsentGuard';
 import { APP_NAME, TWETCH_POST_ENABLED } from '../storeBuild';
 import { TwetchKeyMismatch, twetchHandle, type TwetchStore } from './twetchLink';
@@ -69,7 +72,10 @@ export type TwetchDeps = {
   settle?: (wallet: TwetchWallet, txid: string) => void;
   now?: () => number;
   enabled?: boolean;
+  /** May this caller read which Twetch account is linked? Absent: no. */
+  mayRead?: () => Promise<TwetchRead>;
 };
+export type TwetchRead = 'yes' | 'not-connected' | 'locked';
 
 export type TwetchReply = { result: unknown } | { error: { code: string; message: string } };
 
@@ -121,6 +127,11 @@ export async function handleTwetchCall(
   deps: TwetchDeps,
 ): Promise<TwetchReply> {
   if (!(deps.enabled ?? TWETCH_POST_ENABLED)) return err(DISABLED_CODE, 'Twetch posting is not available here.');
+  if (action === TWETCH_STATUS) {
+    const may = (await deps.mayRead?.().catch(() => undefined)) ?? 'not-connected';
+    if (may === 'locked') return LOCKED;
+    if (may !== 'yes') return { result: { linked: false, needsConnect: true } };
+  }
   const link = deps.store?.link();
   if (action === TWETCH_STATUS)
     return {
@@ -200,7 +211,7 @@ export async function handleTwetchCall(
     }
   } catch (e) {
     if (e instanceof TwetchKeyMismatch) return err(KEY_MISMATCH_CODE, e.message);
-    return err('ERROR', e instanceof Error ? e.message : String(e));
+    return err('ERROR', siteFundsText(e instanceof Error ? e.message : String(e)));
   }
 }
 

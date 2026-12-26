@@ -2,7 +2,7 @@
  * Page side of twetch.* in the Chrome extension (services/twetchSite.ts). Non-standard methods next to the BRC-100
  * ones on window.CWI, sent through the provider's own transport; the wallet takes the origin from the browser.
  *
- *   await window.CWI.twetch.status()                       → { linked, handle?, userId?, publicKey? }
+ *   await window.CWI.twetch.status()                       → { linked, handle?, userId?, publicKey?, needsConnect? }
  *   await window.CWI.twetch.loginSign({ challenge })       → { signature, publicKey, address }
  *   await window.CWI.twetch.buildPost({ text, replyTxid?, files? }) → { txHex, txid }  (unsent: the site submits it)
  *   await window.CWI.twetch.signRequest({ method, path, userId, ts, body }) → { signature }  (POST /v1/posts only)

@@ -87,6 +87,10 @@ export const revokeSiteGrants = async (
   return n;
 };
 
+/** Has the user let this site in? True while it holds any grant other than the record that blocks it. */
+export const siteHoldsGrant = async (store: Pick<SiteGrantStore, 'listGrants'>, originator: string): Promise<boolean> =>
+  (await store.listGrants()).some((g) => sameSite(g.key.originator, originator) && !isBlockKey(g.key));
+
 /** A site's records are kept under several spellings (https://host, host, host:8443, host.). Compared by hostname. */
 export const siteKey = (originator: string): string => hostKey(originator);
 
