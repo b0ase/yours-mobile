@@ -63,6 +63,7 @@ import {
   parseSpendingAuthRequest,
   parseStreamState,
   publicGrant,
+  failedStreamSpend,
   reserveStream,
   settleHold,
   revokeGrant,
@@ -8532,6 +8533,8 @@ if (!(
     let spentNotice: string | undefined;
     /** Only words the answer (services/siteError.ts): a failure before this turns true can't have paid anything. */
     let started = false;
+    /** Has a signed payment reached storage since this call began to send (storageFailover.ts processActionStarts)? */
+    let sentToStorage = () => false;
     let releasePayeeMark: (() => void) | undefined;
     let releaseMicropay: (() => void) | undefined;
     let ownMintIntent: MintIntent | undefined;
@@ -8723,6 +8726,9 @@ if (!(
         // (spentRetry.ts). A manual re-tap is guarded on the Send page (utils/uncertainSends.ts).
         started = true;
         const ctxForHeal = accountContext;
+        const processStarts = processActionStarts(ctxForHeal?.storage);
+        const startsBefore = processStarts();
+        sentToStorage = () => processStarts() > startsBefore;
         const ownSend = retryEligible({ isAdmin, continuing, delayed, sendAll: usesSendAllSentinel, args });
         const outcome = await sendWithChecks({
           // A coin whose parent can't be loaded is set aside for one retry instead of failing the payment
@@ -8749,7 +8755,7 @@ if (!(
                   eligible: !!ctxForHeal && failoverEligible({ continuing, args }),
                   // Once the signed payment reached processAction (which broadcasts on the online storage), a failure
                   // is never retried or failed over: it reads "can't confirm" (17d P1).
-                  processStarts: processActionStarts(ctxForHeal?.storage),
+                  processStarts,
                   switchToLocal: async () => {
                     if (!ctxForHeal || !switchActiveStorageRef) throw new Error('No local store');
                     await switchActiveStorageRef(ctxForHeal, 'local');
@@ -8872,6 +8878,17 @@ if (!(
             ? await healRejectedInputs(accountContext, error)
             : null;
       if (heal) console.warn('[createAction] invalidTx heal:', heal);
+      // A stream call that failed without a clear answer keeps its amount on the budget (the finally below gives the
+      // rest back).
+      if (streamPass) {
+        const kept = failedStreamSpend({
+          processStarted: sentToStorage(),
+          error: sendFailureText({ errorText: errorMessage, heal, notice: spentNotice, isSite: false }),
+          sats: streamPass.charged ?? outputSats(message.params.outputs),
+          at: Date.now(),
+        });
+        if (kept) await settleStreamPass(streamPass, kept);
+      }
       const failed = {
         type: CWIEventName.CREATE_ACTION,
         success: false,

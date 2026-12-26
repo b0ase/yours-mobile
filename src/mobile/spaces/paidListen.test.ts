@@ -96,7 +96,7 @@ describe('paid listening', () => {
         calls.push('sign');
         return { beef: 'beef', txid: 'tx1' };
       },
-      releasePayment: async () => {
+      sendRefused: async () => {
         calls.push('release');
       },
     };
@@ -106,6 +106,7 @@ describe('paid listening', () => {
       plan,
       'sig',
       approval,
+      's1',
       deps,
     );
     expect(ok).toEqual({ txid: 'tx1', paidThrough: 99 });
@@ -115,7 +116,7 @@ describe('paid listening', () => {
         throw new Error('no');
       },
     };
-    await expect(payPlan({} as never, refuse, plan, 'sig', approval, deps)).rejects.toThrow('no');
+    await expect(payPlan({} as never, refuse, plan, 'sig', approval, 's1', deps)).rejects.toThrow('no');
     await new Promise((r) => setTimeout(r, 0));
     expect(calls).toEqual(['sign', 'sign', 'release']);
   });

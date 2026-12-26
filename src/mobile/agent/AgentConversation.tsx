@@ -28,7 +28,7 @@ import { NotInRegion } from '../region/RegionGate';
 import { PROVIDERS, callProvider } from './providers';
 import { loadKey } from './keyStore';
 import { KeyScreen } from '../settings/AgentSettings';
-import { limitSats, loadSpend, recordSpend, spentToday, useAgentPrefs } from './agentPrefs';
+import { limitSats, loadSpend, payCounted, spentToday, useAgentPrefs } from './agentPrefs';
 import {
   FREE_CAP_CODE,
   FREE_REST_TEXT,
@@ -465,7 +465,9 @@ export const AgentConversation = ({
     savePending(pending);
     let res: Awaited<ReturnType<typeof sendBsv.execute>>;
     try {
-      res = await sendBsv.execute(apiContext, { requests: [{ address: quote.payTo, satoshis: quote.sats }] });
+      res = await payCounted(quote.sats, () =>
+        sendBsv.execute(apiContext, { requests: [{ address: quote.payTo, satoshis: quote.sats }] }),
+      );
     } catch (e) {
       clearPending();
       throw new Error(paymentFailedText(e));
@@ -475,7 +477,6 @@ export const AgentConversation = ({
       const friendly = getErrorMessage(res.error);
       throw new Error(paymentFailedText(/unknown error/i.test(friendly) ? res.error : friendly));
     }
-    recordSpend(quote.sats);
     const beef = res.tx?.length ? res.tx.map((b) => b.toString(16).padStart(2, '0')).join('') : undefined;
     return answerPaid({ ...pending, txid: res.txid, beef });
   };

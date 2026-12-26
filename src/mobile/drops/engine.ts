@@ -124,8 +124,10 @@ export const applyPayResult = (
   }
   if (res.kind === 'refused') return { state: s, notice: `Drop '${b.drop.name}': ${res.message}` };
   const u: Uncertain = { at: now, dropId: b.drop.dropId, name: b.drop.name, voucherIds: ids, error: res.message };
+  // May have gone out: it counts against the standing grant too.
+  const held = { ...s, uncertain: [...s.uncertain, u] };
   return {
-    state: { ...s, uncertain: [...s.uncertain, u] },
+    state: viaGrant ? spendGrant(held, b.drop.dropId, ids.length) : held,
     notice: `Drop '${b.drop.name}': ${res.message} It may have been sent; check History before paying these pickups again (Pots › Drops).`,
   };
 };
@@ -197,6 +199,8 @@ export const runDrops = async (deps: EngineDeps): Promise<RunResult> => {
   for (const b of batches) {
     const grant = liveGrant(s, b.drop.dropId, now);
     if (deps.live && deps.pay && grantFits(grant, b, now)) {
+      // Counted against the grant before it is paid; applyPayResult gives it back only when nothing was sent.
+      saveDrops(deps.account, spendGrant(s, b.drop.dropId, b.vouchers.length));
       const res = await payBatch(deps.pay, b);
       const applied = applyPayResult(s, b, res, now, true);
       s = applied.state;

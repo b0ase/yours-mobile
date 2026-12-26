@@ -201,6 +201,32 @@ describe('mineName orchestration', () => {
     expect(steps.map((s) => s.newDomain)).toEqual(['ab', 'abc']);
   });
 
+  test('tells the batch about each paid character: before it is sent, then how it ended', async () => {
+    const f = routes({ '/origin/abc': undefined, '/mine/abc': { outpoint: `${'a'.repeat(64)}.1`, domain: 'a' } });
+    const run = async (fail: string) => {
+      const seen: string[] = [];
+      await mineName(
+        {
+          ctx: fakeCtx,
+          fetch: f,
+          mineChar: instantMiner,
+          load: async (_c, op) => fakeNode(op, op.startsWith('a'.repeat(64)) ? 'a' : 'ab'),
+          mint: async (_c, n) => {
+            if (n.state.domain === 'ab') throw new Error(fail);
+            return { txid: 'b'.repeat(64), newDomain: 'ab', childOutpoint: `${'b'.repeat(64)}.1` };
+          },
+          onSpend: (e) => void seen.push(e),
+        },
+        'abc',
+        new AbortController().signal,
+        () => undefined,
+      ).catch(() => undefined);
+      return seen;
+    };
+    expect(await run('timed out')).toEqual(['sending', 'sent', 'sending']);
+    expect(await run('The wallet is locked')).toEqual(['sending', 'sent', 'sending', 'not-sent']);
+  });
+
   test("a node whose next char is already claimed is never re-mined: it moves to that tx's child node", async () => {
     // Live 13 Oct: the restated "dan" node (e03354a0…:0) already had "i" claimed by our own mint; mining "i"
     // from it again failed the covenant (OP_VERIFY, PC 2703). The child "dani" is output 1 of the same tx.

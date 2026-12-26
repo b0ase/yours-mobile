@@ -333,6 +333,8 @@ export interface Meter {
   /** The most the caller agreed to spend, in the card's units. */
   maxUnits: number;
   paidUnits: number;
+  /** Sent or on its way with no clear answer yet: counts toward maxUnits, but buys no call time. */
+  heldUnits?: number;
   /** Receipts sent so far; each payment gets the next number (idempotent on the far side). */
   seq: number;
   /** The call is paid up to this many seconds after it was answered (FOREVER_S once a flat price is paid). */
@@ -370,7 +372,7 @@ export const decideMeterPayment = (m: Meter, elapsedS: number): MeterDecision =>
   if (m.paying) return { ok: false, reason: 'paying' };
   if (m.card.per === 'call') {
     if (m.paidUnits > 0) return { ok: false, reason: 'not-due' };
-    return m.card.amount > m.maxUnits
+    return m.card.amount + (m.heldUnits ?? 0) > m.maxUnits
       ? { ok: false, reason: 'cap' }
       : { ok: true, units: m.card.amount, seq: m.seq + 1, throughS: FOREVER_S };
   }
@@ -378,7 +380,7 @@ export const decideMeterPayment = (m: Meter, elapsedS: number): MeterDecision =>
   const throughS = Math.max(m.paidThroughS, elapsedS) + payInterval(m.card);
   const units = roundUnits(owedThrough(m.card, throughS) - m.paidUnits, assetDecimals(m.card.asset));
   if (units <= 0) return { ok: true, units: 0, seq: m.seq, throughS }; // a free stretch (rounding): extend only
-  if (m.paidUnits + units > m.maxUnits + 1e-9) return { ok: false, reason: 'cap' };
+  if (m.paidUnits + (m.heldUnits ?? 0) + units > m.maxUnits + 1e-9) return { ok: false, reason: 'cap' };
   return { ok: true, units, seq: m.seq + 1, throughS };
 };
 
@@ -391,13 +393,35 @@ export const recordPayment = (m: Meter, d: Extract<MeterDecision, { ok: true }>,
   paying: false,
 });
 
+/** Count a payment toward the cap before it is sent. recordPayment (on the meter before this) is how it settles. */
+export const holdPayment = (m: Meter, d: Extract<MeterDecision, { ok: true }>): Meter => ({
+  ...m,
+  heldUnits: roundUnits((m.heldUnits ?? 0) + d.units, assetDecimals(m.card.asset)),
+  paying: true,
+});
+
+/** A held payment failed. It comes off the cap only when nothing was sent; otherwise it stays counted. */
+export const failPayment = (
+  m: Meter,
+  d: Extract<MeterDecision, { ok: true }>,
+  o: { nothingSent: boolean; stopped: boolean },
+): Meter => ({
+  ...m,
+  heldUnits: o.nothingSent
+    ? Math.max(0, roundUnits((m.heldUnits ?? 0) - d.units, assetDecimals(m.card.asset)))
+    : m.heldUnits,
+  paying: false,
+  stopped: o.stopped,
+});
+
 /** Seconds into the call at which the cap stops payments (FOREVER_S for a flat price). */
 export const capReachedAtS = (m: Meter): number => {
   if (m.card.per === 'call') return FOREVER_S;
   // Whole intervals the cap affords from the start of the call, by the same rounding the meter uses.
   const interval = payInterval(m.card);
-  let k = Math.floor(((m.maxUnits + 1e-9) * perSeconds(m.card.per)) / m.card.amount / interval);
-  while (k > 0 && owedThrough(m.card, k * interval) > m.maxUnits + 1e-9) k--;
+  const max = m.maxUnits - (m.heldUnits ?? 0);
+  let k = Math.floor(((max + 1e-9) * perSeconds(m.card.per)) / m.card.amount / interval);
+  while (k > 0 && owedThrough(m.card, k * interval) > max + 1e-9) k--;
   return Math.max(m.paidThroughS, k * interval);
 };
 

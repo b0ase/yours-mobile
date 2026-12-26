@@ -7,6 +7,8 @@ import {
   checkCardToken,
   costForMinutes,
   decideMeterPayment,
+  failPayment,
+  holdPayment,
   FIRST_PAYMENT_S,
   FOREVER_S,
   GRACE_S,
@@ -27,6 +29,7 @@ import {
   recordPayment,
   secondsLeftUnderCap,
   startMeter,
+  type Meter,
   upcomingBookings,
   WEEKDAYS_9_5,
   type Booking,
@@ -341,5 +344,45 @@ describe('bookings', () => {
       booking({ id: 'soon', status: 'requested' }),
     ];
     expect(upcomingBookings(list, now).map((b) => b.id)).toEqual(['soon', 'late']);
+  });
+});
+
+describe('the call cap counts a payment before it is sent', () => {
+  const pick = (m: Meter, at: number) => {
+    const d = decideMeterPayment(m, at);
+    if (!d.ok) throw new Error(d.reason);
+    return d;
+  };
+  test('an unclear failure stays counted, so retries never pass the cap', () => {
+    let m = startMeter(usdPerMin, 1); // $2 a minute: 0.34 for the first 10 s
+    let tries = 0;
+    for (; tries < 9 && decideMeterPayment(m, 0).ok; tries++) {
+      const d = pick(m, 0);
+      m = failPayment(holdPayment(m, d), d, { nothingSent: false, stopped: false });
+    }
+    expect(tries).toBe(2);
+    expect(m.heldUnits).toBe(0.68);
+    expect(m.paidUnits).toBe(0);
+    expect(decideMeterPayment(m, 0)).toEqual({ ok: false, reason: 'cap' });
+    expect(capReachedAtS(m)).toBeLessThan(capReachedAtS(startMeter(usdPerMin, 1)));
+  });
+  test('nothing sent: given back in full', () => {
+    const m = startMeter(usdPerMin, 1);
+    const d = pick(m, 0);
+    const back = failPayment(holdPayment(m, d), d, { nothingSent: true, stopped: false });
+    expect(back.heldUnits).toBe(0);
+    expect(decideMeterPayment(back, 0)).toEqual(d);
+  });
+  test('a flat price that may have gone out is not paid twice', () => {
+    const m = startMeter(flat, 50);
+    const d = pick(m, 0);
+    const after = failPayment(holdPayment(m, d), d, { nothingSent: false, stopped: false });
+    expect(decideMeterPayment(after, 1)).toEqual({ ok: false, reason: 'cap' });
+  });
+  test('the call loop holds before it pays', () => {
+    const src = readFileSync(new URL('./store.ts', import.meta.url), 'utf8');
+    expect(src.indexOf('holdPayment(meter, d)')).toBeGreaterThan(0);
+    expect(src.indexOf('holdPayment(meter, d)')).toBeLessThan(src.indexOf('await pay(ctxRef'));
+    expect(src).toContain('nothingSent: !sending || nothingWasSent(e)');
   });
 });

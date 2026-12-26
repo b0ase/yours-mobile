@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { PROVIDERS, PROVIDER_IDS, cleanModel, isProviderId, type ProviderId } from './providers';
 import { agentModeFor } from '../storeBuild';
+import { nothingWasSent } from '../../utils/sendErrors';
 
 /**
  * b agent settings (Settings › b agent). Device-wide localStorage: UI choices only. Keys are NOT
@@ -105,6 +106,38 @@ export const loadSpend = (): SpendLedger | null => {
   } catch {
     return null;
   }
+};
+
+/** Take a counted message off again. Only for the day it was counted on. */
+export const takeBackSpend = (sats: number, countedAt: number) => {
+  const l = loadSpend();
+  if (!l || l.day !== dayOf(countedAt)) return;
+  try {
+    localStorage.setItem(SPEND_KEY, JSON.stringify({ ...l, sats: Math.max(0, l.sats - sats) }));
+  } catch {
+    /* ignore: it stays counted */
+  }
+};
+
+/**
+ * Pay for one message inside the daily limit: counted before the payment is sent, and taken off again only when the
+ * failure proves nothing went out (utils/sendErrors.ts). A failure without a clear answer stays counted.
+ */
+export const payCounted = async <T extends { txid?: string; error?: unknown }>(
+  sats: number,
+  pay: () => Promise<T>,
+  now = Date.now(),
+): Promise<T> => {
+  recordSpend(sats, now);
+  let res: T;
+  try {
+    res = await pay();
+  } catch (e) {
+    if (nothingWasSent(e)) takeBackSpend(sats, now);
+    throw e;
+  }
+  if (!res.txid && nothingWasSent(res.error)) takeBackSpend(sats, now);
+  return res;
 };
 
 export const recordSpend = (sats: number, now = Date.now()) => {

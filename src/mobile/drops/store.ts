@@ -120,7 +120,7 @@ export const setGrant = (s: DropsState, g: DropGrant): DropsState => ({
   grants: [...s.grants.filter((x) => x.dropId !== g.dropId), g],
 });
 
-/** Count a paid batch against the grant; a grant at zero is removed (contract §6: it ends at the cap). */
+/** Count a batch that was paid, or may have been, against the grant; a grant at zero is removed (contract §6: it ends at the cap). */
 export const spendGrant = (s: DropsState, dropId: string, count: number): DropsState => ({
   ...s,
   grants: s.grants

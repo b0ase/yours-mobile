@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
   addGrant,
   budgetLeft,
   decide,
   emptyStreamState,
+  failedStreamSpend,
   HOUR_MS,
   isSpendingAuthAction,
   MAX_GRANT_MS,
@@ -319,5 +321,24 @@ describe('concurrent calls share one budget (b-Aware report, streaming cap)', ()
     expect(held.decision.approve && held.decision.budget).toBe(52_000);
     expect(budgetLeft(held.state!, held.state!.grants[0], T0 + 1000)).toBe(48_000);
     expect(held.state!.grants[0].totalSats).toBe(0);
+  });
+});
+
+describe('a failed stream call', () => {
+  const failed = (processStarted: boolean, error: unknown) =>
+    failedStreamSpend({ processStarted, error, sats: 500, at: T0 });
+  test('never reached storage to be sent, or says nothing went out: given back', () => {
+    expect(failed(false, 'timed out')).toBeNull();
+    expect(failed(true, 'You cancelled: denied by user')).toBeNull();
+  });
+  test('no clear answer once it was being sent: stays on the budget', () => {
+    for (const e of ['timed out', 'WERR_INTERNAL', "We can't confirm whether this went out.", 'odd'])
+      expect(failed(true, e)).toEqual({ at: T0, sats: 500 });
+  });
+  test('the background settles it before the hold is dropped', () => {
+    const src = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    const at = src.indexOf('if (kept) await settleStreamPass(streamPass, kept);');
+    expect(at).toBeGreaterThan(0);
+    expect(at).toBeLessThan(src.indexOf('await settleStreamPass(streamPass, null);'));
   });
 });

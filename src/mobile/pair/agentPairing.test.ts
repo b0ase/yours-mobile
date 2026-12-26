@@ -149,6 +149,27 @@ describe('paired CLI spends: Stop all, Stop, pause and the daily cap', () => {
     expect(getAgentLog('1A')[0].action).toBe('refused');
   });
 
+  test("a mint that may have gone out stays on the account's daily cap; one that never did comes off", async () => {
+    setAgentDailyCap('1A', oneMintUsd * 1.5);
+    const failing = (sign: boolean) =>
+      deps({
+        ctx: { wallet: { signAction: async () => ({}) } } as unknown as OneSatContext,
+        mintMedia: async (ctx) => {
+          expect(getAgentLog('1A')[0]).toMatchObject({ action: 'pending' });
+          if (sign) await (ctx.wallet as unknown as { signAction: () => Promise<unknown> }).signAction();
+          throw new Error('timed out');
+        },
+      });
+    const spent = () => getAgentLog('1A').reduce((n, e) => n + e.usd, 0);
+    await callCode(mintGrant(), 'mint', mintParams, failing(false));
+    expect(spent()).toBe(0);
+    await callCode(mintGrant(), 'mint', mintParams, failing(true));
+    expect(spent()).toBeCloseTo(oneMintUsd);
+    expect(getAgentLog('1A')[0].detail).toContain('outcome unknown');
+    expect(await callCode(mintGrant(), 'mint', mintParams, deps())).toBe('REFUSED');
+    expect(signed).toBe(0);
+  });
+
   test('buy and send from a paired CLI are refused under Stop all or the pause before anything runs', async () => {
     const g = makeGrant('1A', 'trader', ['trade', 'send'], 7, Date.now());
     setAllAgentsStopped(true);

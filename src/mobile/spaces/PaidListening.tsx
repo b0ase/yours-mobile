@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useServiceContext } from '../../hooks/useServiceContext';
-import { payForCharges, releasePayment } from '../chat/roomSpend';
+import { payForCharges, sendRefused, spentThisSession } from '../chat/roomSpend';
 import { useBsvUsd } from '../money/money';
 import { ErrorActions } from '../errors/ErrorActions';
 import {
@@ -16,9 +16,10 @@ import {
   checkListenPlan,
   formatSpent,
   limitRaw,
+  listenUnit,
+  newListenSession,
   parsePaidState,
   payPlan,
-  planTotal,
   shouldPay,
   type ListenApproval,
   type PaidClient,
@@ -40,7 +41,7 @@ export default function PaidListening({ client, ticker, role }: Props) {
   const [asked, setAsked] = useState(false);
   const [approval, setApproval] = useState<ListenApproval | null>(null);
   const [limitUsd, setLimitUsd] = useState('1');
-  const [spent, setSpent] = useState(BigInt(0));
+  const [session] = useState(() => newListenSession(ticker));
   const [minutes, setMinutes] = useState(0);
   const [error, setError] = useState('');
   const [stopped, setStopped] = useState<'' | 'limit'>('');
@@ -76,6 +77,9 @@ export default function PaidListening({ client, ticker, role }: Props) {
   const listener = role === 'listener' && !!cfg?.enabled && !!st?.me;
   const limit = cfg ? limitRaw(Number(limitUsd) || 0, cfg.currency, bsvUsd) : BigInt(0);
 
+  // Every minute sent or on its way counts. Read again on each poll, so a proven refusal shows as given back.
+  const spent = cfg ? spentThisSession(session, listenUnit(cfg.currency)) : BigInt(0);
+
   // Pay each minute shortly before the paid time ends.
   useEffect(() => {
     if (!listener || !st) return;
@@ -84,7 +88,8 @@ export default function PaidListening({ client, ticker, role }: Props) {
       plan: st.plan,
       paidThrough: st.me?.paidThrough ?? null,
       now: Date.now(),
-      spent,
+      // Read now, not at the last render: a minute that just started is already in it.
+      spent: approval ? spentThisSession(session, listenUnit(approval.currency)) : BigInt(0),
       busy: busy.current,
     });
     if (step === 'refuse' && approval && st.plan) {
@@ -106,9 +111,9 @@ export default function PaidListening({ client, ticker, role }: Props) {
     busy.current = true;
     const plan = st.plan;
     const ok = approval!;
-    void payPlan(apiContext, client, plan, st.sig, ok, { payForMessage: payForCharges, releasePayment })
+    void payPlan(apiContext, client, plan, st.sig, ok, session, { payForMessage: payForCharges, sendRefused })
       .then(() => {
-        setSpent((s) => s + planTotal(plan, ok));
+        setStopped('');
         setMinutes((m) => m + 1);
         setError('');
       })
@@ -117,7 +122,7 @@ export default function PaidListening({ client, ticker, role }: Props) {
         busy.current = false;
         void refresh();
       });
-  }, [listener, st, approval, spent, apiContext, client, refresh]);
+  }, [listener, st, approval, session, apiContext, client, refresh]);
 
   if (!cfg && !st?.canConfigure) return null;
 
@@ -139,8 +144,8 @@ export default function PaidListening({ client, ticker, role }: Props) {
           style={{ background: '#1d1e23', color: '#fff' }}
         >
           {stopped === 'limit'
-            ? `Limit reached · ${formatSpent(spent, cfg!.currency, bsvUsd)} paid`
-            : `Paid ${formatSpent(spent, cfg!.currency, bsvUsd)} · ${minutes} min · ${st?.price}`}
+            ? `Limit reached · ${formatSpent(spent, cfg!.currency, bsvUsd)} used`
+            : `Used ${formatSpent(spent, cfg!.currency, bsvUsd)} · ${minutes} min · ${st?.price}`}
         </div>
       )}
 

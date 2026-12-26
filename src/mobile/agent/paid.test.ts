@@ -16,7 +16,10 @@ import { ASK_B_DISCLOSURE, ASK_B_FREE } from './agent';
 import { BWALLET_GUIDE as GUIDE } from './guide';
 import { consentInfo } from './consent';
 import { ADD_ON_PRICE_NOTE } from '../bweb/bweb';
-import { addSpend, dayOf, parseAgentPrefs, spentToday } from './agentPrefs';
+import { addSpend, dayOf, loadSpend, parseAgentPrefs, payCounted, spentToday } from './agentPrefs';
+import { keepGlobals } from '../../testing/stubGlobals';
+
+keepGlobals('localStorage');
 
 const ADDR = '1BoatSLRHtKNngkdXEeobR76b53LETtpyT';
 
@@ -196,5 +199,38 @@ describe('paymentFailedText', () => {
     expect(paymentFailedText('An unknown error has occurred! Try again.')).toContain('gave no reason');
     expect(paymentFailedText(new Error('Balance timed out after 15 s'))).toContain('took too long');
     expect(paymentFailedText('Broadcast failed: mempool conflict!')).toContain('Broadcast failed: mempool conflict.');
+  });
+});
+
+describe('the daily limit counts a paid message before it is sent', () => {
+  const NOW = Date.UTC(2026, 11, 26, 12);
+  const run = async (pay: () => Promise<{ txid?: string; error?: unknown }>) => {
+    const mem = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, v),
+      removeItem: (k: string) => void mem.delete(k),
+    };
+    let during = -1;
+    await payCounted(
+      700,
+      () => {
+        during = spentToday(loadSpend(), NOW);
+        return pay();
+      },
+      NOW,
+    ).catch(() => undefined);
+    return [during, spentToday(loadSpend(), NOW)];
+  };
+  test('sent: counted once', async () => expect(await run(async () => ({ txid: 'a' }))).toEqual([700, 700]));
+  test('no clear answer, thrown or returned: stays counted', async () => {
+    expect(await run(() => Promise.reject(new Error('Failed to fetch')))).toEqual([700, 700]);
+    expect(await run(async () => ({ error: 'broadcast timed out' }))).toEqual([700, 700]);
+    expect(await run(async () => ({}))).toEqual([700, 700]);
+    expect(await run(async () => ({ txid: 'a', error: 'delivery-failed: x' }))).toEqual([700, 700]);
+  });
+  test('nothing was sent: given back', async () => {
+    expect(await run(() => Promise.reject(new Error('Insufficient funds: need 5')))).toEqual([700, 0]);
+    expect(await run(async () => ({ error: 'The wallet is locked' }))).toEqual([700, 0]);
   });
 });

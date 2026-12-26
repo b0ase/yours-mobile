@@ -269,4 +269,62 @@ describe('batch allowance', () => {
     expect(r.state.spentSats).toBe(600);
     expect(r.state.items.map((i) => i.status)).toEqual(['done', 'done', 'pending']);
   });
+
+  const batchOf = (sats: number) => newBatch(planBatch([{ name: 'abc', state: 'free', domain: '' }]), sats);
+  const go = (mine: MineOne, start: BatchState, saved: BatchState[] = []) =>
+    runBatch(
+      {
+        fetch: fakeFetch(new Set()),
+        mine,
+        isMine: () => false,
+        save: (s) => void saved.push(s),
+        onUpdate: () => {},
+        perCharSats: 100,
+      },
+      start,
+      new AbortController().signal,
+    );
+
+  test('each character counts before it is sent; a name that stops half way keeps what it used', async () => {
+    const saved: BatchState[] = [];
+    const r = await go(
+      async (_n, _s, spend) => {
+        spend?.('sending');
+        expect(saved.at(-1)?.spentSats).toBe(100);
+        spend?.('sent');
+        spend?.('sending'); // no clear answer
+        throw new Error('timed out');
+      },
+      batchOf(600),
+      saved,
+    );
+    expect(r.state.spentSats).toBe(200);
+    expect(r.state.items[0]).toMatchObject({ status: 'pending', mined: 1 });
+    // Resume pays only for the rest.
+    const again = await go(async (_n, _s, spend) => {
+      for (const e of ['sending', 'sent', 'sending', 'sent'] as const) spend?.(e);
+      return [{ txid: '2' }, { txid: '3' }];
+    }, r.state);
+    expect(again.state.spentSats).toBe(400);
+    expect(again.state.items[0].status).toBe('done');
+    expect(again.state.items[0].mined).toBeUndefined();
+  });
+
+  test('nothing went out: given back; past the approved amount: stopped before sending', async () => {
+    const back = await go(async (_n, _s, spend) => {
+      spend?.('sending');
+      spend?.('not-sent');
+      throw new Error('locked');
+    }, batchOf(300));
+    expect(back.state.spentSats).toBe(0);
+    let sent = 0;
+    const over = await go(async (_n, _s, spend) => {
+      for (;;) {
+        spend?.('sending');
+        sent++;
+      }
+    }, batchOf(300));
+    expect(sent).toBe(3);
+    expect(over.error).toBe(ALLOWANCE_USED_UP);
+  });
 });

@@ -21,6 +21,7 @@
 import { parsePayees, payeesAllowed } from './allowanceGuard';
 import { isOneUseRequestID } from './sharedKeySigning';
 import { sameHost } from './permissionSite';
+import { nothingWasSent } from '../utils/sendErrors';
 
 export const STREAM_GRANTS_KEY = 'bwxStreamGrants';
 
@@ -274,6 +275,17 @@ export const settleHold = (
   };
   return spend ? recordSpend(released, grantId, spend) : released;
 };
+
+/**
+ * What a failed call leaves on the budget: nothing (null) when its signed payment never reached storage to be sent
+ * (`processStarted`), or when the failure says nothing went out. Otherwise it may be on the network and stays counted.
+ */
+export const failedStreamSpend = (o: {
+  processStarted: boolean;
+  error: unknown;
+  sats: number;
+  at: number;
+}): StreamSpend | null => (!o.processStarted || nothingWasSent(o.error) ? null : { at: o.at, sats: o.sats });
 
 /**
  * Revoke a grant. With `originator`, only that site's grant (what a page may revoke); without, any (the

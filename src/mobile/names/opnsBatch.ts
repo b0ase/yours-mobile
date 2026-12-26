@@ -1,7 +1,7 @@
 import type { Fetch } from './names';
 import { estimateMintFee, fetchMineNode, isTaken, NamesServerError, OPNS_CHARSET } from './opnsMint';
 import { EXPECTED_HASHES } from './opnsPow';
-import { MiningCancelled, NameTakenError, TreeHoldError } from './opnsRegister';
+import { MiningCancelled, NameTakenError, TreeHoldError, type OnSpend } from './opnsRegister';
 import type { OpnsTree } from './opnsTree';
 import { releasedNote, type SweepResult } from './opnsTxStatus';
 import { STORE_BUILD, bcorpFeeAddress } from '../storeBuild';
@@ -203,6 +203,8 @@ export type BatchItem = {
   txids: string[];
   note?: string;
   chars?: number;
+  /** Characters already mined by a try that didn't finish the name: Resume doesn't pay for them again. */
+  mined?: number;
   /** Auto-list: true once listed for sale after minting, false when that listing failed (retry offered). */
   listed?: boolean;
 };
@@ -273,7 +275,7 @@ export const OPNS_FEE_USD_PER_NAME = 1;
 export const serviceFeeUsd = (namesToMint: number, address = OPNS_FEE_ADDRESS) =>
   address ? namesToMint * OPNS_FEE_USD_PER_NAME : 0;
 
-export type MineOne = (name: string, signal: AbortSignal) => Promise<{ txid: string }[]>;
+export type MineOne = (name: string, signal: AbortSignal, onSpend?: OnSpend) => Promise<{ txid: string }[]>;
 
 export type RunDeps = {
   fetch: Fetch;
@@ -338,7 +340,14 @@ export const applySweep = (state: BatchState, sweep: SweepResult, perCharSats = 
     if (!released.has(it.name) || it.status === 'skipped') return it;
     const txids = it.txids.filter((t) => !deadTx.has(t));
     credit += (it.txids.length - txids.length) * perCharSats;
-    return { ...it, status: 'pending' as const, txids, note: releasedNote(it.name), listed: undefined };
+    return {
+      ...it,
+      status: 'pending' as const,
+      txids,
+      note: releasedNote(it.name),
+      listed: undefined,
+      mined: undefined,
+    };
   });
   return { ...state, items, spentSats: Math.max(0, (state.spentSats ?? 0) - credit) };
 };
@@ -415,22 +424,32 @@ export const runBatch = async (deps: RunDeps, start: BatchState, signal: AbortSi
         continue;
       }
       if (deps.perCharSats && it.chars !== undefined) {
-        const need = it.chars * deps.perCharSats + (deps.perNameSats ?? 0);
+        const need = Math.max(0, it.chars - (it.mined ?? 0)) * deps.perCharSats + (deps.perNameSats ?? 0);
         if (need > allowanceLeft(state)) {
           set(i, { status: 'pending', note: 'Over the approved amount' });
           return { stopped: 'error', error: ALLOWANCE_USED_UP, state };
         }
       }
       set(i, { status: 'mining', note: undefined });
-      const steps = await deps.mine(it.name, signal);
+      // Each character counts before it is sent, and comes off only when nothing went out (opnsRegister.ts onSpend).
+      const perChar = deps.perCharSats ?? 0;
+      let counted = 0;
+      const steps = await deps.mine(it.name, signal, (e) => {
+        if (e === 'sending' && perChar > allowanceLeft(state)) throw new Error(ALLOWANCE_USED_UP);
+        if (e === 'sent') return set(i, { mined: (state.items[i].mined ?? 0) + 1 });
+        const by = e === 'sending' ? 1 : -1;
+        counted += by;
+        state = { ...state, spentSats: Math.max(0, (state.spentSats ?? 0) + by * perChar) };
+        deps.save(state);
+      });
       const txids = [...it.txids, ...steps.map((s) => s.txid)];
       state = {
         ...state,
-        spentSats: (state.spentSats ?? 0) + steps.length * (deps.perCharSats ?? 0) + (deps.perNameSats ?? 0),
+        spentSats: (state.spentSats ?? 0) + Math.max(0, steps.length - counted) * perChar + (deps.perNameSats ?? 0),
       };
       const feeTxid = deps.payFee ? await deps.payFee(it.name) : undefined;
       const minted = feeTxid ? [...txids, feeTxid] : txids;
-      set(i, { status: 'done', txids: minted });
+      set(i, { status: 'done', txids: minted, mined: undefined });
       if (deps.afterMint && steps.length && deps.keep?.(it.name)) {
         set(i, { note: 'In your Vault · not listed' });
       } else if (deps.afterMint && steps.length) {

@@ -454,6 +454,22 @@ describe('a drops check (contract §6, §7, §8)', () => {
     expect(S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount).toBe(10);
   });
 
+  test('a batch that may have gone out counts against the grant, from before it is sent', async () => {
+    S.saveDrops(ACCOUNT, S.setGrant(S.emptyState(), S.makeGrant(drop(), 0, NOW)!));
+    const left = () => S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount;
+    let during: number | undefined;
+    const { deps } = payDeps({
+      send: async () => {
+        during = left();
+        throw new Error('timed out');
+      },
+    });
+    await E.runDrops(engine(game([voucher(ALICE), voucher(BOB)]).f, deps));
+    expect(during).toBe(8);
+    expect(left()).toBe(8);
+    expect(S.loadDrops(ACCOUNT).uncertain).toHaveLength(1);
+  });
+
   test('a lost report stays queued and is retried on the next check until the game records it', async () => {
     const vs = [voucher(ALICE)];
     const down = game(vs, { paidStatus: 503 });

@@ -26,9 +26,12 @@ import {
 import {
   allAgentsStopped,
   appendAgentLog,
+  bookAgentSpend,
   checkAgentSpend,
   getAgentAccount,
   getAgentLog,
+  releaseAgentSpend,
+  settleAgentSpend,
   isPairableAgent,
 } from '../agents/agentAccounts';
 import { PAUSED_MESSAGE, spendingPausedStrict } from '../config/killSwitch';
@@ -325,8 +328,8 @@ const wrapLimit = <T>(fn: () => T): T => {
 
 /**
  * On an agent account a mint is an agent spend too: the account's daily cap and hourly limit apply, refusals are
- * logged, and the spend is logged after broadcast so it counts against them. Mint-only pairings on an ordinary
- * account keep only the pairing's own limits (it has no agent cap).
+ * logged, and the spend is booked before anything is signed, so it counts even when its outcome is unclear. Mint-only
+ * pairings on an ordinary account keep only the pairing's own limits (it has no agent cap).
  */
 const assertAgentCap = (grant: AgentGrant, usd: number) => {
   if (!getAgentAccount(grant.agentId)) return;
@@ -396,6 +399,14 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
   };
   grant.mint = held.mint;
   deps.saveGrant?.(held);
+  // The agent account's own daily cap counts it from here too, and keeps it unless nothing was sent.
+  const booking = getAgentAccount(grant.agentId)
+    ? bookAgentSpend(grant.agentId, {
+        at: Date.now(),
+        detail: `Minting ${form.title.trim()} from a paired computer`,
+        usd: cost.usd ?? 0,
+      })
+    : null;
   const watch = watchSends(deps.ctx);
   let r: Awaited<ReturnType<typeof mintMedia>>;
   try {
@@ -416,7 +427,12 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
       const back: AgentGrant = { ...grant, mint: releaseMint(grant.mint!, hold.id) };
       grant.mint = back.mint;
       deps.saveGrant?.(back);
-    }
+      if (booking) releaseAgentSpend(grant.agentId, booking);
+    } else if (booking)
+      settleAgentSpend(grant.agentId, booking, {
+        action: 'mint',
+        detail: `Minting ${form.title.trim()} from a paired computer: outcome unknown. Check History before trying again`,
+      });
     throw e;
   }
   const spentSats = r.networkSats === null ? cost.totalSats : r.networkSats + cost.feeSats;
@@ -435,7 +451,9 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
   };
   grant.mint = next.mint;
   deps.saveGrant?.(next);
-  if (getAgentAccount(grant.agentId))
+  if (booking) {
+    // Swapped for the line with what it really cost.
+    releaseAgentSpend(grant.agentId, booking);
     appendAgentLog(grant.agentId, {
       at: Date.now(),
       action: 'mint',
@@ -443,6 +461,7 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
       usd,
       txid: r.txid,
     });
+  }
   notifyMinted();
   return {
     txid: r.txid,

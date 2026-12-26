@@ -410,8 +410,13 @@ export const OpnsMintPage = () => {
       const r = await runBatch(
         {
           fetch: f,
-          mine: (name, signal) =>
-            mineName({ ctx: apiContext, fetch: f, tree: opnsTreeFor(identityAddress) }, name, signal, () => undefined),
+          mine: (name, signal, onSpend) =>
+            mineName(
+              { ctx: apiContext, fetch: f, tree: opnsTreeFor(identityAddress), onSpend },
+              name,
+              signal,
+              () => undefined,
+            ),
           sweep: () => sweep(false),
           takenBy,
           payFee,

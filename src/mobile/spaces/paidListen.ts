@@ -1,6 +1,15 @@
 import type { OneSatContext } from '@1sat/actions';
-import { checkApprovedPayees, type MessageCharge } from '../chat/roomSpend';
+import {
+  checkApprovedPayees,
+  reserveSpend,
+  sendUnclear,
+  type MessageCharge,
+  type MessageSpend,
+  type sendRefused,
+  type SpendUnit,
+} from '../chat/roomSpend';
 import { GuardedPayError } from '../../services/guardedPay';
+import { refusedBeforeBroadcast } from '../../services/unsentGuard';
 
 /**
  * Paid listening in a Space (bit-sign lib/paid-listening.ts; owner, 11 Oct 2026).
@@ -202,6 +211,13 @@ export function limitRaw(amount: number, currency: PaidCurrency, bsvUsd: number 
   return BigInt(Math.floor(amount * 10 ** currency.dec));
 }
 
+/** The coin the listener's limit is in, as the session totals count it (roomSpend.ts spentThisSession). */
+export const listenUnit = (c: PaidCurrency): SpendUnit =>
+  c.kind === 'bsv' ? { unit: 'sats' } : { unit: 'token', tokenId: c.tokenId };
+
+/** A new key for one listening session's total: apart from every room's, and from the last time this Space was open. */
+export const newListenSession = (ticker: string): string => `space-listen:${ticker}:${crypto.randomUUID()}`;
+
 export interface PaidClient {
   spacePaid(ticker: string): Promise<unknown>;
   spacePaidAction(ticker: string, body: Record<string, unknown>): Promise<unknown>;
@@ -212,6 +228,10 @@ export interface PaidClient {
  * signs a transaction paying exactly the plan (and committing to this
  * Space and minute); bit-sign checks it, broadcasts it and records it. A refused payment is
  * released so its coins are spendable again.
+ *
+ * The minute counts toward the session's limit before anything is signed, with the priced rooms' own counting
+ * (chat/roomSpend.ts). It comes off again only when signing itself failed, or when the refusal is proven (sendRefused).
+ * A failure without a clear answer stays counted.
  */
 export async function payPlan(
   ctx: OneSatContext,
@@ -219,6 +239,8 @@ export async function payPlan(
   plan: ListenPlan,
   sig: string,
   approval: ListenApproval,
+  /** newListenSession: where this session's total is kept. */
+  session: string,
   deps: {
     payForMessage: (
       ctx: OneSatContext,
@@ -230,22 +252,33 @@ export async function payPlan(
         approvedPayees: readonly string[];
       },
     ) => Promise<{ beef: string; txid: string }>;
-    releasePayment: (ctx: OneSatContext, txid: string, cause: unknown) => Promise<unknown>;
+    sendRefused: typeof sendRefused;
   },
 ): Promise<{ txid: string; paidThrough: number | null }> {
   checkListenPlan(plan, approval);
-  const signed = await deps.payForMessage(ctx, {
-    ticker: plan.ticker,
-    handle: plan.payer,
-    text: plan.body,
-    charge: { rule: plan.rule, charges: plan.charges, unenforced: null, exempt: false },
-    approvedPayees: approval.payees,
-  });
+  const charge = { rule: plan.rule, charges: plan.charges, unenforced: null, exempt: false as const };
+  const release = reserveSpend(session, charge);
+  let signed: { beef: string; txid: string };
+  try {
+    signed = await deps.payForMessage(ctx, {
+      ticker: plan.ticker,
+      handle: plan.payer,
+      text: plan.body,
+      charge,
+      approvedPayees: approval.payees,
+    });
+  } catch (e) {
+    // Signing never sends (NO_SEND), so nothing left the wallet.
+    release();
+    throw e;
+  }
+  const spend: MessageSpend = { ...signed, rule: plan.rule, charge, counted: true, release };
   try {
     const r = obj(await client.spacePaidAction(plan.ticker, { action: 'pay', plan, sig, beef: signed.beef }));
     return { txid: signed.txid, paidThrough: typeof r.paidThrough === 'number' ? r.paidThrough : null };
   } catch (e) {
-    void deps.releasePayment(ctx, signed.txid, e);
+    if (!refusedBeforeBroadcast(e)) sendUnclear(session, spend);
+    void deps.sendRefused(ctx, spend, e);
     throw e;
   }
 }

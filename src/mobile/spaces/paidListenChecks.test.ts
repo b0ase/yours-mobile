@@ -61,13 +61,13 @@ describe('paid listening: (a) payees are the ones the listener approved', () => 
     let signed = false;
     const deps = {
       payForMessage: async () => ((signed = true), { beef: 'b', txid: 't' }),
-      releasePayment: async () => undefined,
+      sendRefused: async () => undefined,
     };
     const client = { spacePaid: async () => ({}), spacePaidAction: async () => ({}) };
     const swapped = plan([{ unit: 'sats', amount: '500', to: EVIL }]);
-    await expect(payPlan({} as never, client, swapped, 'sig', approval, deps)).rejects.toThrow('Payment refused');
+    await expect(payPlan({} as never, client, swapped, 'sig', approval, 's1', deps)).rejects.toThrow('Payment refused');
     expect(signed).toBe(false);
-    await payPlan({} as never, client, approved, 'sig', approval, deps);
+    await payPlan({} as never, client, approved, 'sig', approval, 's1', deps);
     expect(signed).toBe(true);
   });
 
