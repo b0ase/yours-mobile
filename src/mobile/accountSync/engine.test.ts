@@ -582,6 +582,75 @@ describe('accounts a device lost', () => {
   });
 });
 
+describe('an account taken off the device takes its permissions with it', () => {
+  const PAIRS = 'bwallet.pair.sessions';
+  const running = async () => {
+    const k = await phone.create('G');
+    const id = k.identityAddress;
+    makePot(id, 'Rent');
+    saveSub(newSub(id));
+    localStorage.setItem(`bwallet.strategy.${id}`, '{"mode":"live"}');
+    localStorage.setItem(
+      PAIRS,
+      JSON.stringify([
+        { c: 'A'.repeat(22), origin: 'https://a.example', account: id },
+        { c: 'B'.repeat(22), origin: 'https://b.example', account: main.identityAddress },
+      ]),
+    );
+    expect(checkAgentSpend(id, 1).ok).toBe(true);
+    // The app switches to another account before it removes one.
+    await phone.store.update({ selectedAccount: main.identityAddress });
+    return k;
+  };
+  const newSub = (potId: string) =>
+    ({
+      id: 'sub-1',
+      potId,
+      payee: { name: 'Shop', address: '1Shop' },
+      amount: { value: 5, currency: 'USD' },
+      period: 'month',
+      start: 1,
+      maxCount: null,
+      paidCount: 0,
+      periodIndex: 0,
+      nextDue: 1,
+      status: 'active',
+      mode: 'onOpen',
+    }) as never;
+
+  test('removed, then added again from its keys: an ordinary account', async () => {
+    const k = await running();
+    const id = k.identityAddress;
+    await phone.remove(id);
+    const left = [...phone.ls.keys()].filter((key) => key.includes(id));
+    expect(left).toEqual([]);
+    expect(JSON.parse(localStorage.getItem(PAIRS)!).map((s: any) => s.origin)).toEqual(['https://b.example']);
+    expect(JSON.parse(localStorage.getItem('bwallet.pair.revokeQueue')!)).toHaveLength(1);
+    await phone.importKeys(k, 'G');
+    expect(getAgentAccount(id)).toBeNull();
+    expect(getPot(id)).toBeNull();
+    expect(listSubs(id)).toEqual([]);
+    expect(checkAgentSpend(id, 1).ok).toBe(false);
+  });
+
+  test('records left by an older version: dropped when the user had removed it, stopped when it was lost', async () => {
+    const k = await running();
+    const id = k.identityAddress;
+    const kept = [...phone.ls];
+    await phone.remove(id);
+    for (const [key, v] of kept) phone.ls.set(key, v);
+    await phone.importKeys(k, 'G');
+    expect(getAgentAccount(id)).toBeNull();
+    expect(listSubs(id)).toEqual([]);
+
+    const k2 = await running();
+    await phone.lose(k2.identityAddress);
+    await phone.importKeys(k2, 'G');
+    expect(getAgentAccount(k2.identityAddress)?.stopped).toBe(true);
+    expect(checkAgentSpend(k2.identityAddress, 1).ok).toBe(false);
+  });
+});
+
 describe('when it must not run', () => {
   /** Nothing the wallet needs may change: accounts, salt, selection, unlock key. */
   const snapshot = (d: Device) =>

@@ -57,6 +57,7 @@ import {
   watchConnectCard,
 } from './pairLogin';
 import { accountNamesFor } from '../names/accountNames';
+import { PAIR_REVOKE_QUEUE_KEY, PAIR_SESSIONS_KEY } from './storage';
 import { dropProposalFromSession } from '../agents/strategyProposal';
 
 /**
@@ -129,8 +130,8 @@ const bsvUsd = async () => {
   return rateCache.rate;
 };
 
-const KEY = 'bwallet.pair.sessions';
-const REVOKE_QUEUE = 'bwallet.pair.revokeQueue';
+const KEY = PAIR_SESSIONS_KEY;
+const REVOKE_QUEUE = PAIR_REVOKE_QUEUE_KEY;
 const SWEEP_FLAG = 'bwallet.pair.sweptBareHostGrants.v1';
 const SWEEP_HOST_KEY_FLAG = 'bwallet.pair.sweptHostPairedKeys.v1';
 /** A session's permission key: its host plus its own channel (originKey.ts pairedOrigin). */
@@ -638,6 +639,7 @@ async function onRequest(l: Live, id: string, action: string, params: unknown) {
         wallet: agentDeps.ctx?.wallet as unknown as TwetchWallet | undefined,
         bsvUsd,
         proven: false, // review 3 (22 Nov 2026): origin proofs are not trusted
+        grantKey: keyOf(l.stored), // this pairing's own, as for every other call below
       })),
     });
   try {

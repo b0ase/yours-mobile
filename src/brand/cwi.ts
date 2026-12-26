@@ -10,12 +10,13 @@
  *    use window.CWI with no picker, so with Yours installed bWalletX was unreachable). Settings ›
  *    "Be the wallet websites connect to" off → hands window.CWI back to the other wallet. The content
  *    script tells the page the setting via the `bwalletx:cwi-pref` event;
- *  - answers legacy `YoursRequest` calls only while it holds window.CWI.
+ *  - answers legacy `YoursRequest` calls only while it holds window.CWI and no other wallet is in the page (that one
+ *    hears the same event itself).
  */
 import type { WalletInterface } from '@bsv/sdk';
 import { createCWI, CWIEventName } from '@1sat/wallet-browser';
 import icon from '../../assets/bwalletx-ext/icon128.png?inline';
-import { announceWallet, claimWindowCwi } from './discovery';
+import { announceWallet, claimWindowCwi, cwiHolder } from './discovery';
 import { replyError } from '../services/userDenied';
 import { attachMintPrivate } from '../mintPrivatePage';
 import { attachTwetch } from '../twetchPage';
@@ -70,26 +71,19 @@ attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 // In a sub-frame, nothing is exposed until the content script says the background allowed this frame (an https
 // frame inside an https top-level page; services/frameAccess.ts). Every call is re-checked there anyway.
 const exposeWallet = () => {
-  const w = window as unknown as { CWI?: WalletInterface };
-  let take = true; // until the content script says otherwise
-  let other: WalletInterface | undefined; // another wallet's window.CWI, kept to hand back
-  const assert = () => {
-    if (w.CWI && w.CWI !== CWI) other = w.CWI;
-    if (take) w.CWI = CWI;
-    else if (w.CWI === CWI && other) w.CWI = other;
-  };
+  // Takes window.CWI until the content script says otherwise; another wallet's is kept to hand back.
+  const holder = cwiHolder(CWI);
   claimWindowCwi(CWI);
-  assert();
+  holder.assert();
   // Another wallet may inject after us: check again shortly.
-  for (const ms of [250, 1000, 3000]) setTimeout(assert, ms);
+  for (const ms of [250, 1000, 3000]) setTimeout(holder.assert, ms);
   self.addEventListener('bwalletx:cwi-pref', (e) => {
-    take = (e as CustomEvent<{ take?: boolean }>).detail?.take !== false;
-    assert();
+    holder.setTake((e as CustomEvent<{ take?: boolean }>).detail?.take !== false);
   });
-  // Legacy pages: answer upstream's event only while window.CWI is ours (checked per request, since
-  // another wallet may inject after us).
+  // Legacy pages: answer upstream's event only when we are the only wallet here (checked per request, since another
+  // wallet may inject after us).
   self.addEventListener(LEGACY_REQUEST, (e) => {
-    if ((window as unknown as { CWI?: WalletInterface }).CWI !== CWI) return;
+    if (!holder.answersLegacy()) return;
     self.dispatchEvent(new CustomEvent(BWALLETX_REQUEST, { detail: (e as CustomEvent<Detail>).detail }));
   });
   announceWallet({ name: 'bWalletX', icon, rdns: 'com.bwalletx.extension', kind: 'extension' }, CWI);
