@@ -161,7 +161,7 @@ export class BureauClient {
   }
 
   /** The same, with the bytes as they came (to check them against the document's seal). */
-  async open(id: string): Promise<{ content: DocContent; bytes?: Uint8Array }> {
+  async open(id: string): Promise<{ content: DocContent; bytes?: Uint8Array; mime?: string }> {
     const url = `${this.origin}/api/bitsign/signatures/${encodeURIComponent(id)}/preview`;
     const get = async (token: string) => {
       try {
@@ -185,6 +185,6 @@ export class BureauClient {
       }
       throw new BureauError(reason || `Couldn't open the document (${res.status})`, res.status);
     }
-    return { content: classifyBytes(res.bytes, res.mime), bytes: res.bytes };
+    return { content: classifyBytes(res.bytes, res.mime), bytes: res.bytes, mime: res.mime };
   }
 }

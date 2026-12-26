@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { PrivateKey, ProtoWallet, Script, Transaction } from '@bsv/sdk';
 import { signatureSha256 } from '../signature/signature';
 import { makeDoc, mergeParts, sealOnChain, sealScriptHex, signAgreement, type AgreementPart } from './agreement';
-import { checkVaultSeal, vaultSealLine } from './legacy';
+import { checkVaultSeal, vaultSealLine, vaultSealNote } from './legacy';
 import { sealLookup, settleAgreement, type SealLookup } from './sealProof';
 
 const SVG = 'M0 0L10 10';
@@ -163,38 +163,72 @@ describe('a bit-sign document’s seal', () => {
     ...o,
   });
 
-  test('sealed: the opened document is the one its record on chain names, stamped or not', async () => {
-    expect(await checkVaultSeal(row(), chainOf(real), enc(html))).toBe('sealed');
-    expect(await checkVaultSeal(row(), chainOf(real), enc(stamped(id)))).toBe('sealed');
-    expect(vaultSealLine(row(), 'sealed')).toBe('Sealed on chain');
+  const state = async (...a: Parameters<typeof checkVaultSeal>) => (await checkVaultSeal(...a))?.seal ?? null;
+
+  test('exact: the opened document is the one its record names, and what is shown is what was hashed', async () => {
+    const bare = await checkVaultSeal(row(), chainOf(real), enc(html));
+    expect(bare?.seal).toBe('exact');
+    // Stamped after hashing: the match is with the document without its stamp, so that is what is handed back to show.
+    const r = await checkVaultSeal(row(), chainOf(real), enc(stamped(id)));
+    expect(r?.seal).toBe('exact');
+    expect(sha(r!.shown!)).toBe(hash);
+    expect(new TextDecoder().decode(r!.shown)).toBe(html);
     // Stored and hashed as base64 text, and with no hash listed.
     const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 1, 2]);
-    const b64 = txWith(seal({ signatureHash: sha(Buffer.from(pdf).toString('base64')) }));
-    expect(await checkVaultSeal(row({ txid: b64.id('hex'), payload_hash: null }), chainOf(b64), pdf)).toBe('sealed');
-    // An image: its finished form is named by the second record.
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 5]);
-    const url = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
-    const second = txWith(seal({ type: 'document_seal_confirmation', finalHash: sha(url), preInscriptionHash: hash }));
-    const image = row({ payload_hash: sha(url), metadata: { confirmationTxid: second.id('hex') } });
-    expect(await checkVaultSeal(image, chainOf(real, second), png)).toBe('sealed');
-    expect(await checkVaultSeal(image, chainOf(real), png)).toBe('onChain');
+    const b64 = txWith(
+      seal({ type: 'signature_registration', signatureHash: sha(Buffer.from(pdf).toString('base64')) }),
+    );
+    const p = await checkVaultSeal(row({ txid: b64.id('hex'), payload_hash: null }), chainOf(b64), pdf);
+    expect(p?.shown).toEqual(pdf);
   });
 
-  test('the hash anywhere else in a transaction is not a seal', async () => {
-    const inScript = [...Buffer.from(hash, 'hex')];
+  test('a stamp in any but bit-sign’s own words and looks stays in what is hashed, so nothing matches', async () => {
+    const mark = stamped(id);
+    const altered = [
+      mark.replace('margin:6px 0;', 'margin:6px 0;position:fixed;inset:0;'),
+      mark.replace('color:#16a34a', 'color:#fff'),
+      mark.replace('font-size:11px;word-break', 'font-size:99px;word-break'),
+      mark.replace('data-seal-handle="ann"', 'data-seal-handle="bob"'),
+      mark.replace('Sealed on Bitcoin', 'Paid in full'),
+      stamped(id, ' owes 5 BSV'),
+      stamped('cd'.repeat(32)),
+    ];
+    for (const a of altered) expect(await state(row(), chainOf(real), enc(a))).toBe('onChain');
+    // The block around the stamps, restyled: the stamp comes out, the block stays in, and it doesn't match.
+    expect(await state(row(), chainOf(real), enc(mark.replace('margin-top:28px', 'margin-top:-999px')))).toBe(
+      'onChain',
+    );
+  });
+
+  test('an image’s second record counts only as what it is, about what the first one sealed', async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 5]);
+    const url = (b: Uint8Array) => `data:image/png;base64,${Buffer.from(b).toString('base64')}`;
+    const ask = (o: object, bytes = png) => {
+      const second = txWith(seal(o));
+      const r = row({ payload_hash: null, metadata: { confirmationTxid: second.id('hex') } });
+      return state(r, chainOf(real, second), bytes);
+    };
+    const good = { type: 'document_seal_confirmation', finalHash: sha(url(png)), preInscriptionHash: hash };
+    expect(await ask(good)).toBe('exact');
+    expect(await ask({ ...good, type: 'document_seal' })).toBe('onChain');
+    expect(await ask({ ...good, preInscriptionHash: 'ee'.repeat(32) })).toBe('onChain');
+    expect(await ask({ ...good, preInscriptionHash: undefined })).toBe('onChain');
+    expect(await ask({ ...good, finalHash: 'ee'.repeat(32), signatureHash: sha(url(png)) })).toBe('onChain');
+    expect(await ask({ ...good, finalHash: sha(enc('words')) }, enc('words'))).toBe('onChain'); // not an image
+    const image = row({ payload_hash: sha(url(png)), metadata: { confirmationTxid: 'ab'.repeat(32) } });
+    expect(await state(image, chainOf(real), png)).toBe('onChain');
+  });
+
+  test('the hash anywhere else in a transaction is not a record of it', async () => {
     const spend = txWith('51');
     spend.addInput({
       sourceTXID: 'ab'.repeat(32),
       sourceOutputIndex: 0,
       sequence: 0xffffffff,
-      unlockingScript: new Script([]).writeBin(inScript) as never,
+      unlockingScript: new Script([]).writeBin([...Buffer.from(hash, 'hex')]) as never,
     });
-    const paid = txWith(
-      new Script([])
-        .writeBin([...enc(JSON.stringify({ signatureHash: hash }))])
-        .writeOpCode(117)
-        .toHex(),
-    );
+    const json = [...enc(JSON.stringify({ protocol: 'b0ase-bitsign', type: 'document_seal', documentHash: hash }))];
+    const paid = txWith(new Script([]).writeBin(json).writeOpCode(117).toHex());
     const other = txWith(
       new Script([])
         .writeOpCode(0)
@@ -202,33 +236,49 @@ describe('a bit-sign document’s seal', () => {
         .writeBin([...enc(hash)])
         .toHex(),
     );
-    const field = txWith(seal({ origHash: hash }));
-    for (const tx of [spend, paid, other, field])
-      expect(await checkVaultSeal(row({ txid: tx.id('hex') }), chainOf(tx), enc(html))).toBe('onChain');
+    const field = txWith(seal({ type: 'nds_field_seal', origHash: hash }));
+    const kind = txWith(seal({ type: 'identity_root', signatureHash: hash }));
+    for (const tx of [spend, paid, other, field, kind])
+      expect(await state(row({ txid: tx.id('hex') }), chainOf(tx), enc(html))).toBe('onChain');
   });
 
-  test('a changed document is not sealed, whatever hashes come with it', async () => {
+  test('a changed document matches nothing, whatever hashes come with it', async () => {
     const changed = enc(html.replace('We agree', 'We never agree'));
-    expect(await checkVaultSeal(row(), chainOf(real), changed)).toBe('onChain');
+    expect(await state(row(), chainOf(real), changed)).toBe('onChain');
     const listed = row({ payload_hash: sha(changed), metadata: { docHash: hash, preInscriptionHash: hash } });
-    expect(await checkVaultSeal(listed, chainOf(real), changed)).toBe('onChain');
-    // The right document under another listed hash: never a way round it.
+    expect(await state(listed, chainOf(real), changed)).toBe('onChain');
     const odd = row({ payload_hash: 'ee'.repeat(32), metadata: { docHash: hash } });
-    expect(await checkVaultSeal(odd, chainOf(real), enc(html))).toBe('onChain');
-    // Words added inside the stamp are part of what is read, so they count.
-    expect(await checkVaultSeal(row(), chainOf(real), enc(stamped(id, ' owes 5 BSV')))).toBe('onChain');
-    expect(await checkVaultSeal(row(), chainOf(real), enc(stamped('cd'.repeat(32))))).toBe('onChain');
+    expect(await state(odd, chainOf(real), enc(html))).toBe('onChain');
   });
 
-  test('not opened, or no answer: said calmly, and never as sealed', async () => {
-    expect(await checkVaultSeal(row(), chainOf(real))).toBe('onChain');
-    expect(await checkVaultSeal(row(), chainOf(real), new Uint8Array())).toBe('onChain');
-    expect(await checkVaultSeal(row(), chainOf(), enc(html))).toBe('unchecked');
-    expect(await checkVaultSeal(row(), down, enc(html))).toBe('unchecked');
-    expect(await checkVaultSeal(row({ txid: 'pending-abc' }), down)).toBeNull();
-    expect(vaultSealLine(row(), 'onChain')).toBe('Recorded on chain');
-    expect(vaultSealLine(row(), 'unchecked')).toBe('Has a seal, not checked yet');
-    expect(vaultSealLine(row(), undefined)).toBe('Checking its seal…');
-    expect(vaultSealLine(row({ txid: 'pending-abc' }), undefined)).toBe('Not sealed');
+  test('not opened, or no answer: said calmly', async () => {
+    expect(await state(row(), chainOf(real))).toBe('onChain');
+    expect(await state(row(), chainOf(real), new Uint8Array())).toBe('onChain');
+    expect(await state(row(), chainOf(), enc(html))).toBe('unchecked');
+    expect(await state(row(), down, enc(html))).toBe('unchecked');
+    expect(await state(row({ txid: 'pending-abc' }), down)).toBeNull();
+  });
+
+  test('anyone can write a record, so no words claim a seal, a signer or a real signature', async () => {
+    const r = await checkVaultSeal(row(), chainOf(real), enc(html));
+    const said = [undefined, 'exact', 'onChain', 'unchecked'].map((s) => vaultSealLine(row(), s as never));
+    expect(said.join(' ')).not.toMatch(/seal|sign/i);
+    expect(said[1]).toBe('This exact document is recorded on chain');
+    expect(vaultSealNote(r)).toContain('doesn’t prove who recorded it or that the signatures are genuine');
+    const named = txWith(
+      seal({ type: 'document_seal', documentHash: hash, signerHandle: 'ann<b>\u202e', timestamp: '2026-08-20' }),
+    );
+    const n = await checkVaultSeal(row({ txid: named.id('hex') }), chainOf(named), enc(html));
+    expect(vaultSealNote(n)).toStartWith('The record says: annb, 2026-08-20.');
+  });
+
+  test('wiring: the page shows the bytes that were hashed, and a document fetches nothing of its own', async () => {
+    const read = (f: string) => Bun.file(new URL(f, import.meta.url)).text();
+    const page = await read('./BitSignImportPage.tsx');
+    expect(page).toContain("check?.shown ? classifyBytes(check.shown, got.mime ?? '') : got.content");
+    expect(page).not.toContain('setContent');
+    const view = await read('./DocView.tsx');
+    expect(view).toContain('srcDoc={FETCH_NOTHING + content.html}');
+    expect(view).toContain("default-src \\'none\\'");
   });
 });

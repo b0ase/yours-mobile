@@ -7,13 +7,23 @@ import { useBackClose } from '../backStack';
 import { TopNav } from '../../components/TopNav';
 import { DocView } from './DocView';
 import { bureauClient } from './session';
-import { checkVaultSeal, onChainTxid, vaultItemName, vaultSealLine, type VaultSeal } from './legacy';
+import {
+  checkVaultSeal,
+  onChainTxid,
+  vaultItemName,
+  vaultSealLine,
+  vaultSealNote,
+  type VaultCheck,
+  type VaultSeal,
+} from './legacy';
 import { appSealLookup } from './sealProof';
-import type { DocContent, VaultItem } from './api';
+import { classifyBytes, type DocContent, type VaultItem } from './api';
 import './agreements.css';
 
 /** Kept for the session: a seal once found isn't looked up again. */
 const seals = appSealLookup();
+/** How long an opened document waits for its record before it is shown without that check. */
+const CHECK_MS = 10_000;
 
 /**
  * Import from bit-sign (/m/bmail/older-agreements/bit-sign), opened once from Settings › Tools: the documents this identity
@@ -27,7 +37,10 @@ const BitSignImportPage = () => {
   const [rows, setRows] = useState<VaultItem[] | null>(null);
   const [err, setErr] = useState('');
   const [sel, setSel] = useState<VaultItem | null>(null);
-  const [content, setContent] = useState<DocContent | null>(null);
+  /** What is shown and what was checked, always set together: the words are only ever about these very bytes. */
+  const [opened, setOpened] = useState<{ id: string; content: DocContent; check: VaultCheck | null } | null>(null);
+  // Never the last document, or what was found about it, under another one's name.
+  const doc = opened && opened.id === sel?.id ? opened : null;
   const [found, setFound] = useState<Record<string, VaultSeal>>({});
   useBackClose(!!sel, () => setSel(null));
   // One at a time, newest first: the list shows at once and each seal's line follows.
@@ -38,8 +51,7 @@ const BitSignImportPage = () => {
         if (!onChainTxid(r)) continue;
         const seal = await checkVaultSeal(r, seals.lookup);
         if (!live) return;
-        // One opened meanwhile has the fuller answer.
-        if (seal) setFound((cur) => (cur[r.id] === 'sealed' ? cur : { ...cur, [r.id]: seal }));
+        if (seal) setFound((cur) => ({ ...cur, [r.id]: seal.seal }));
       }
     })();
     return () => {
@@ -55,17 +67,23 @@ const BitSignImportPage = () => {
   useEffect(() => {
     if (!sel) return;
     let live = true;
-    setContent(null);
+    setOpened(null);
     void (async () => {
       try {
-        const doc = await client.open(sel.id);
-        if (!live) return;
-        setContent(doc.content);
-        // Only an opened document can be held to its seal.
-        const seal = await checkVaultSeal(sel, seals.lookup, doc.bytes);
-        if (live && seal) setFound((cur) => ({ ...cur, [sel.id]: seal }));
+        const got = await client.open(sel.id);
+        const check = await Promise.race([
+          checkVaultSeal(sel, seals.lookup, got.bytes),
+          new Promise<VaultCheck>((done) => setTimeout(() => done({ seal: 'unchecked' }), CHECK_MS)),
+        ]);
+        const content = check?.shown ? classifyBytes(check.shown, got.mime ?? '') : got.content;
+        if (live) setOpened({ id: sel.id, content, check });
       } catch (e) {
-        if (live) setContent({ kind: 'empty', reason: e instanceof Error ? e.message : String(e) });
+        if (live)
+          setOpened({
+            id: sel.id,
+            content: { kind: 'empty', reason: e instanceof Error ? e.message : String(e) },
+            check: null,
+          });
       }
     })();
     return () => {
@@ -111,10 +129,13 @@ const BitSignImportPage = () => {
                 </button>
                 <div className="ag-h ag-grow">{vaultItemName(sel)}</div>
               </div>
-              <p className="ag-fine">{vaultSealLine(sel, found[sel.id])}</p>
+              <p className="ag-fine">
+                {vaultSealLine(sel, doc?.check?.seal ?? (doc ? 'unchecked' : undefined))}.{' '}
+                {vaultSealNote(doc?.check ?? null)}
+              </p>
               <div className="ag-paper ag-doc">
-                {content ? (
-                  <DocView content={content} title={vaultItemName(sel)} />
+                {doc ? (
+                  <DocView content={doc.content} title={vaultItemName(sel)} />
                 ) : (
                   <p className="ag-note">Opening…</p>
                 )}

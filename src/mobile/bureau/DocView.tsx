@@ -47,13 +47,17 @@ const PdfView = ({ bytes }: { bytes: Uint8Array }) => {
   );
 };
 
+/** Before the document's own markup: it fetches nothing, so what is seen is what is in its bytes. */
+const FETCH_NOTHING =
+  '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">';
+
 export const DocView = ({ content, title }: { content: DocContent; title: string }) => {
   switch (content.kind) {
     case 'pdf':
       return <PdfView bytes={content.bytes} />;
     case 'html':
       // No scripts, no same-origin: the document can show itself and nothing else.
-      return <iframe className="bu-html" sandbox="" srcDoc={content.html} title={title} />;
+      return <iframe className="bu-html" sandbox="" srcDoc={FETCH_NOTHING + content.html} title={title} />;
     case 'image':
       return (
         <img
