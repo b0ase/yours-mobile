@@ -78,7 +78,7 @@ export const Start = () => {
   return (
     <Show when={showStart}>
       <div
-        className="flex flex-col items-center justify-between w-full h-full min-h-[var(--wallet-height)] px-6 py-8"
+        className="flex flex-col items-center justify-between gap-5 w-full h-full min-h-[var(--wallet-height)] px-6 py-8"
         style={{ backgroundColor: bg, isolation: 'isolate' }}
       >
         <ObsidianBackdrop />
