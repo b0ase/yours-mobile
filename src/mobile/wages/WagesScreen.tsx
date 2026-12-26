@@ -13,7 +13,7 @@ import {
   payCsv,
   payStatementHtml,
   periods,
-  priceLooksHigh,
+  highPrice,
   totalsOf,
   usd,
   type Ledger,
@@ -149,6 +149,7 @@ const PeriodCard = ({ v, role }: { v: PeriodView; role: 'worker' | 'payer' }) =>
   const [correcting, setCorrecting] = useState(false);
   const s = v.statement;
   const today = useBsvUsd();
+  const high = role === 'worker' ? highPrice(v, today) : null;
   const pdf = () => {
     const html = payStatementHtml(v, !isNative);
     if (!isNative) {
@@ -185,10 +186,10 @@ const PeriodCard = ({ v, role }: { v: PeriodView; role: 'worker' | 'payer' }) =>
           {v.nextText}
         </div>
       </button>
-      {role === 'worker' && priceLooksHigh(s, today) && (
+      {high !== null && (
         <p className="text-[11px] m-0" style={{ color: '#F97066' }}>
-          The payer valued BSV at ${s.usdPerBsv.toLocaleString('en-US')}. Today it is about $
-          {today.toLocaleString('en-US')}. Check the payment is worth what this says.
+          The payer valued BSV at ${high.toLocaleString('en-US')}. Today it is about ${today.toLocaleString('en-US')}.
+          Check the payment is worth what this says.
         </p>
       )}
       {open && (

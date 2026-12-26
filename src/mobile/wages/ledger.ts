@@ -115,10 +115,16 @@ const satsToCents = (sats: number, s: PayStatement) => (s.usdPerBsv > 0 ? Math.r
 
 /**
  * The payer picks the BSV price on a statement, and what was received is worked out from it. A price more than twice
- * today's makes a payment look worth far more than it is, so the worker is told to check. Pure.
+ * today's makes a payment look worth far more than it is, so the worker is told to check. Each payment counts at the
+ * price of the statement it came with, which after a correction may be an earlier one: every such statement is looked
+ * at. Returns the highest such price, or null. Pure.
  */
-export const priceLooksHigh = (s: Pick<PayStatement, 'usdPerBsv'>, todayUsd: number): boolean =>
-  todayUsd > 0 && s.usdPerBsv > todayUsd * 2;
+export const highPrice = (v: Pick<PeriodView, 'statement' | 'history' | 'payments'>, todayUsd: number) => {
+  if (!(todayUsd > 0)) return null;
+  const used = [v.statement, ...v.history].filter((s) => v.payments.some((p) => p.statementId === s.id));
+  const top = Math.max(0, ...used.map((s) => s.usdPerBsv));
+  return top > todayUsd * 2 ? top : null;
+};
 
 /** One row per pay period chain (an original plus its corrections), newest period first. */
 export const periods = (l: Ledger): PeriodView[] => {

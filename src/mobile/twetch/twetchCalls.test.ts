@@ -97,6 +97,7 @@ const depsFor = (over: Partial<TwetchDeps> & { answer?: boolean } = {}) => {
     wallet: undefined,
     bsvUsd: async () => 40,
     proven: true,
+    grantKey: ORIGIN,
     ask: async (a) => {
       asks.push(a);
       return over.answer ?? true;
@@ -164,7 +165,10 @@ describe('twetch.loginSign', () => {
     expect(state.sites).toEqual([ORIGIN]);
     await handleTwetchCall(TWETCH_LOGIN, { challenge: CHALLENGE }, ORIGIN, deps);
     expect(asks).toHaveLength(1);
-    await handleTwetchCall(TWETCH_LOGIN, { challenge: CHALLENGE }, 'https://other.example', deps);
+    await handleTwetchCall(TWETCH_LOGIN, { challenge: CHALLENGE }, 'https://other.example', {
+      ...deps,
+      grantKey: 'https://other.example',
+    });
     expect(asks).toHaveLength(2);
   });
   test('declined: no signature, site not remembered', async () => {
@@ -333,7 +337,8 @@ describe('twetch.signRequest', () => {
       body: body(),
       ...p,
     });
-    const call = (p: unknown, origin = ORIGIN) => handleTwetchCall(TWETCH_SIGN_REQUEST, p, origin, deps);
+    const call = (p: unknown, origin = ORIGIN) =>
+      handleTwetchCall(TWETCH_SIGN_REQUEST, p, origin, { ...deps, grantKey: origin });
     return { key, deps, asks, clock, body, params, call, txHex: r.result.txHex };
   };
   const code = (r: unknown) => (r as { error?: { code: string } }).error?.code;
@@ -459,6 +464,7 @@ describe('approvals of a pairing are its own', () => {
         now: () => NOW,
         enabled: true,
         proven: false,
+        grantKey: PAIR,
         ask: async (a) => (asks.push(a), ok),
         ...over,
       });
@@ -468,7 +474,7 @@ describe('approvals of a pairing are its own', () => {
     expect(await login({ grantKey: PAIR }, true)).toHaveProperty('result');
     expect(await login({ grantKey: PAIR }, false)).toHaveProperty('result');
     expect(await login({ grantKey: OTHER_PAIR }, false)).toHaveProperty('error');
-    expect(await login({ proven: true }, false)).toHaveProperty('result');
+    expect(await login({ proven: true, grantKey: ORIGIN }, false)).toHaveProperty('result');
     // Disconnecting the pairing removes exactly its own approval.
     expect(state.link?.loginSites?.filter((o) => !sameSite(o, PAIR))).toEqual([ORIGIN]);
   });

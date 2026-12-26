@@ -16,6 +16,7 @@ const YOU = '03' + '2'.repeat(64);
 const item = (o: {
   author?: string;
   signed?: string[];
+  older?: string[];
   seal?: boolean;
   archived?: boolean;
   at?: number;
@@ -33,10 +34,17 @@ const item = (o: {
       parties: [ME, YOU],
       createdAt: o.at ?? 1,
     },
-    sigs: (o.signed ?? []).map((key, i) => ({ key, svgSha256: '', svgPath: '', at: 10 + i, sig: '' })),
+    sigs: [...(o.signed ?? []), ...(o.older ?? [])].map((key, i) => ({
+      key,
+      svgSha256: '',
+      svgPath: '',
+      at: 10 + i,
+      sig: '',
+    })),
     ...(o.seal ? { seal: { txid: 'b'.repeat(64), at: 99, by: ME } } : {}),
   } as AgreementPart,
   signed: o.signed ?? [],
+  older: o.older ?? [],
   archived: !!o.archived,
 });
 
@@ -48,6 +56,17 @@ describe('agreement folders', () => {
     expect(statusLine(stateOf(item({ signed: [ME, YOU], seal: true }), ME))).toBe(
       'Signed by everyone · sealed on chain',
     );
+  });
+
+  test('older signatures are shown but never make an agreement complete', () => {
+    const s = stateOf(item({ signed: [ME], older: [YOU] }), ME);
+    expect(s).toMatchObject({ complete: false, waitingOn: [YOU] });
+    const mine = stateOf(item({ older: [ME, YOU] }), ME);
+    expect(mine).toMatchObject({ complete: false, iSigned: false, iSignedOlder: true, needsMe: true });
+    expect(statusLine(mine)).toMatch(/^Sign again/);
+    // Sealed already: it stays sealed, without "signed by everyone".
+    expect(statusLine(stateOf(item({ older: [ME, YOU], seal: true }), ME))).toBe('Sealed on chain');
+    expect(timeline(item({ older: [YOU] }), () => 'Ann')[1].label).toBe('Signed by Ann (older signature)');
   });
 
   test('every agreement is in exactly one folder', () => {

@@ -42,6 +42,9 @@ export const serverOutputsProblem = (
   limits: ServerOutputLimits = {},
 ): string | null => {
   if (outputs.length > (limits.maxOutputs ?? MAX_SERVER_OUTPUTS)) return 'it is split into too many parts';
+  // From a server's JSON: anything but text has no length to go by.
+  if (outputs.some((o) => o.lockingScript !== undefined && typeof o.lockingScript !== 'string'))
+    return 'part of it can not be read';
   const maxScript = limits.maxScriptBytes ?? MAX_SERVER_SCRIPT_BYTES;
   if (outputs.some((o) => (o.lockingScript?.length ?? 0) > maxScript * 2)) return 'part of it is too large';
   if (limits.countOnly) return null;

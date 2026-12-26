@@ -13,9 +13,9 @@ import { SignaturePad } from '../signature/SignaturePad';
 import { SIG_VIEWBOX, getSignature, signatureSha256 } from '../signature/signature';
 import {
   OLDER_SIGNATURE_NOTE,
-  coversTerms,
   docContent,
   makeDoc,
+  partKey,
   sealOnChain,
   signAgreement,
   CONTENT_MAX,
@@ -348,7 +348,7 @@ const AgreementView = ({ it, bureau, onBack }: { it: AgreementItem; bureau: Bure
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc.id]);
   const content = useMemo(() => docContent(doc), [doc]);
-  const paid = bureau.postagePaid[doc.id] ?? 0;
+  const paid = bureau.postagePaid[partKey(it.part)] ?? 0;
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setErr('');
@@ -404,7 +404,7 @@ const AgreementView = ({ it, bureau, onBack }: { it: AgreementItem; bureau: Bure
               Seal on chain
             </button>
           )}
-          <button type="button" className="ag-btn" onClick={() => bureau.setArchived(doc.id, !it.archived)}>
+          <button type="button" className="ag-btn" onClick={() => bureau.setArchived(it.part, !it.archived)}>
             {it.archived ? 'Put back' : 'Archive'}
           </button>
         </div>
@@ -424,13 +424,13 @@ const AgreementView = ({ it, bureau, onBack }: { it: AgreementItem; bureau: Bure
         <div className="ag-label">Signatures</div>
         <div className="ag-parties">
           {doc.parties.map((k) => {
-            const sg = sigs.find((x) => x.key === k && it.signed.includes(k));
+            const sg = sigs.find((x) => x.key === k);
             return (
               <div key={k} className="ag-party">
                 <div className="ag-grow">
                   <div className="ag-pname">{k === me ? 'You' : name(k)}</div>
                   <div className="ag-fine">{sg ? `Signed ${when(sg.at)}` : 'Not signed yet'}</div>
-                  {sg && !coversTerms(sg) && <div className="ag-fine">{OLDER_SIGNATURE_NOTE}</div>}
+                  {sg && it.older.includes(k) && <div className="ag-fine">{OLDER_SIGNATURE_NOTE}</div>}
                 </div>
                 {sg ? <SigImage path={sg.svgPath} /> : <span className="ag-sigbox ag-unsigned">Not signed</span>}
               </div>
@@ -498,7 +498,7 @@ const AgreementsPage = () => {
     () => listFolder(bureau.items, shownFolder, bureau.me, q),
     [bureau.items, shownFolder, bureau.me, q],
   );
-  const active = bureau.items.find((it) => it.part.doc.id === sel) ?? null;
+  const active = bureau.items.find((it) => partKey(it.part) === sel) ?? null;
   const pane = composing ? 'compose' : active ? 'detail' : 'list';
   useBackClose(pane !== 'list', () => {
     setComposing(false);
@@ -592,7 +592,7 @@ const AgreementsPage = () => {
           )}
           {shown.map((it) => {
             const s = stateOf(it, bureau.me);
-            const on = active?.part.doc.id === it.part.doc.id;
+            const on = !!active && partKey(active.part) === partKey(it.part);
             const who = s.mine
               ? `to ${
                   it.part.doc.parties
@@ -602,15 +602,15 @@ const AgreementsPage = () => {
                 }`
               : `from ${name(it.part.doc.author)}`;
             return (
-              <div key={it.part.doc.id} className={`ag-item${on ? ' on' : ''}${s.needsMe ? ' needs' : ''}`}>
-                <button type="button" className="ag-item-main" onClick={() => open(it.part.doc.id)}>
+              <div key={partKey(it.part)} className={`ag-item${on ? ' on' : ''}${s.needsMe ? ' needs' : ''}`}>
+                <button type="button" className="ag-item-main" onClick={() => open(partKey(it.part))}>
                   <span className="ag-item-title">{it.part.doc.title}</span>
                   <span className="ag-item-sub">
                     {statusLine(s)} · {who}
                   </span>
                 </button>
                 {s.needsMe && (
-                  <button type="button" className="ag-btn primary ag-sm" onClick={() => open(it.part.doc.id)}>
+                  <button type="button" className="ag-btn primary ag-sm" onClick={() => open(partKey(it.part))}>
                     Review &amp; sign
                   </button>
                 )}
@@ -622,7 +622,7 @@ const AgreementsPage = () => {
           {composing ? (
             <Composer bureau={bureau} onDone={() => setComposing(false)} />
           ) : active ? (
-            <AgreementView key={active.part.doc.id} it={active} bureau={bureau} onBack={() => setSel(null)} />
+            <AgreementView key={partKey(active.part)} it={active} bureau={bureau} onBack={() => setSel(null)} />
           ) : (
             <div className="ag-blank">
               <FilePen size={28} aria-hidden="true" />

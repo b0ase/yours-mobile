@@ -65,10 +65,11 @@ export type TwetchDeps = {
   bsvUsd: () => Promise<number>;
   proven: boolean;
   /**
-   * What approvals are kept under when it is not the site itself: a pairing passes its own key (services/originKey.ts
-   * pairedOrigin), so it starts with no approvals and what it is given goes when it is disconnected.
+   * What approvals are kept under. The site's own origin when the browser vouches for it; a pairing's own key
+   * (services/originKey.ts pairedOrigin) otherwise, so it starts with no approvals and what it is given goes when it is
+   * disconnected. Always given: there is no falling back to the origin a caller claims.
    */
-  grantKey?: string;
+  grantKey: string;
   ask?: (a: TwetchAsk) => Promise<boolean>;
   /** Background watch after hand-off (tests replace it). */
   settle?: (wallet: TwetchWallet, txid: string) => void;
@@ -136,7 +137,7 @@ export async function handleTwetchCall(
   if (!deps.store) return LOCKED;
   const ask = deps.ask ?? askTwetch;
   const host = hostOf(origin);
-  const grantKey = deps.grantKey ?? origin;
+  const { grantKey } = deps;
   try {
     if (action === TWETCH_LOGIN) {
       const v = validateChallenge(params, deps.now?.() ?? Date.now());

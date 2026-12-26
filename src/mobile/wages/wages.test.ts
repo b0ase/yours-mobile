@@ -5,16 +5,7 @@ import type { Sealed } from '../bmail/envelope';
 import type { Received } from '../bmail/store';
 import { bytesToSealed, sealedToBytes } from '../bmail/envelope';
 import { checkConfirmations, disputeLine, ingestMail, payWorker, type Send } from './api';
-import {
-  addStatement,
-  closeDispute,
-  emptyLedger,
-  notePayment,
-  payCsv,
-  periods,
-  priceLooksHigh,
-  totalsOf,
-} from './ledger';
+import { addStatement, closeDispute, emptyLedger, notePayment, payCsv, periods, highPrice, totalsOf } from './ledger';
 import {
   PAY_PROTOCOL,
   signStatement,
@@ -157,10 +148,25 @@ describe('pay statements', () => {
     expect(v.next).toBe('payer');
   });
 
-  test('a BSV price far above today is pointed out', () => {
-    expect(priceLooksHigh({ usdPerBsv: 50 }, 40)).toBe(false);
-    expect(priceLooksHigh({ usdPerBsv: 5_000 }, 40)).toBe(true);
-    expect(priceLooksHigh({ usdPerBsv: 5_000 }, 0)).toBe(false); // no price known
+  test('a BSV price far above today is pointed out on whichever statement the payment came with', async () => {
+    const first = await signStatement(payerW, { ...base(), usdPerBsv: 5_000 });
+    const fix = await signStatement(payerW, { ...base(), replaces: first.id }, Date.now() + 1000);
+    const paidTo = (id: string) =>
+      periods(
+        notePayment(addStatement(addStatement(emptyLedger(), first), fix), {
+          txid: 'a'.repeat(64),
+          sats: first.netSats,
+          statementId: id,
+          status: 'confirmed',
+          at: 1,
+        }),
+      )[0];
+    const v = paidTo(first.id);
+    expect(v.statement.id).toBe(fix.id); // the one shown has an ordinary price
+    expect(v.next).toBe('nobody');
+    expect(highPrice(v, 40)).toBe(5_000);
+    expect(highPrice(paidTo(fix.id), 40)).toBeNull(); // the high one paid nothing
+    expect(highPrice(v, 0)).toBeNull(); // no price known
   });
 
   test('sums that do not add up are refused', async () => {
