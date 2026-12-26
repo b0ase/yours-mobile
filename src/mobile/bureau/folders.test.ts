@@ -57,14 +57,16 @@ describe('agreement folders', () => {
     const both = { signed: [ME, YOU], seal: true };
     const wait = stateOf(item({ ...both, sealState: 'unchecked' }), ME);
     expect(wait.sealed).toBe(false);
-    expect(statusLine(wait)).toBe('Signed by everyone · seal not checked yet');
+    expect(statusLine(wait)).toBe('Signed by everyone · checking its seal on chain');
     expect(canSeal(wait)).toBe(false);
     const none = item({ ...both, sealState: 'notFound' });
     expect(statusLine(stateOf(none, ME))).toBe('Signed by everyone · ready to seal');
     expect(canSeal(stateOf(none, ME))).toBe(true);
     expect(folderOf(none, ME)).toBe('waiting');
     expect(timeline(none, () => 'x').at(-1)).toEqual({ label: 'Sealed on chain', at: null, done: false });
-    expect(timeline(item({ ...both, sealState: 'unchecked' }), () => 'x').at(-1)!.label).toBe('Seal not checked yet');
+    expect(timeline(item({ ...both, sealState: 'unchecked' }), () => 'x').at(-1)!.label).toBe(
+      'Checking its seal on chain',
+    );
     // It can't be used to stop me being asked to sign.
     expect(folderOf(item({ author: YOU, seal: true, sealState: 'unchecked' }), ME)).toBe('needs');
   });

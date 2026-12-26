@@ -416,7 +416,8 @@ const AgreementView = ({ it, bureau, onBack }: { it: AgreementItem; bureau: Bure
       {err && <p className="ag-err">{err}</p>}
       {s.sealState === 'unchecked' && (
         <p className="ag-fine">
-          {SEAL_UNCHECKED}. A copy of this agreement says it is sealed. We’re looking for the seal on chain.
+          {SEAL_UNCHECKED}. This agreement came marked as sealed; it shows as sealed here once we find the seal. Nothing
+          for you to do.
         </p>
       )}
       {s.sealState === 'notFound' && (

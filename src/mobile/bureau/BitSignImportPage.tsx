@@ -7,10 +7,13 @@ import { useBackClose } from '../backStack';
 import { TopNav } from '../../components/TopNav';
 import { DocView } from './DocView';
 import { bureauClient } from './session';
-import { SEAL_UNCHECKED } from './folders';
-import { onChainTxid, vaultItemName } from './legacy';
+import { checkVaultSeal, onChainTxid, vaultItemName, vaultSealLine, type VaultSeal } from './legacy';
+import { appSealLookup } from './sealProof';
 import type { DocContent, VaultItem } from './api';
 import './agreements.css';
+
+/** Kept for the session: a seal once found isn't looked up again. */
+const seals = appSealLookup();
 
 /**
  * Import from bit-sign (/m/bmail/older-agreements/bit-sign), opened once from Settings › Tools: the documents this identity
@@ -25,7 +28,23 @@ const BitSignImportPage = () => {
   const [err, setErr] = useState('');
   const [sel, setSel] = useState<VaultItem | null>(null);
   const [content, setContent] = useState<DocContent | null>(null);
+  const [found, setFound] = useState<Record<string, VaultSeal>>({});
   useBackClose(!!sel, () => setSel(null));
+  // One at a time, newest first: the list shows at once and each seal's line follows.
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      for (const r of rows ?? []) {
+        if (!onChainTxid(r)) continue;
+        const seal = await checkVaultSeal(r, seals.lookup);
+        if (!live) return;
+        if (seal) setFound((cur) => ({ ...cur, [r.id]: seal }));
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [rows]);
   useEffect(() => {
     client
       .vault()
@@ -60,7 +79,7 @@ const BitSignImportPage = () => {
               <button type="button" className="ag-item-main" onClick={() => setSel(r)}>
                 <span className="ag-item-title">{vaultItemName(r)}</span>
                 <span className="ag-item-sub">
-                  {onChainTxid(r) ? SEAL_UNCHECKED : 'Not sealed'} · {new Date(r.created_at).toLocaleDateString()}
+                  {vaultSealLine(r, found[r.id])} · {new Date(r.created_at).toLocaleDateString()}
                 </span>
               </button>
             </div>

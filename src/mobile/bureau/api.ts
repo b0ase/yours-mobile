@@ -48,6 +48,7 @@ export type VaultItem = {
   deleted_at?: string | null;
   txid?: string | null;
   seal_txid?: string | null;
+  payload_hash?: string | null;
   wallet_signed?: boolean;
   metadata?: Record<string, unknown> | null;
 };

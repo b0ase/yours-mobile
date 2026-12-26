@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { PrivateKey, ProtoWallet, Script, Transaction } from '@bsv/sdk';
 import { signatureSha256 } from '../signature/signature';
 import { makeDoc, mergeParts, sealOnChain, sealScriptHex, signAgreement, type AgreementPart } from './agreement';
+import { checkVaultSeal, vaultSealLine } from './legacy';
 import { sealLookup, settleAgreement, type SealLookup } from './sealProof';
 
 const SVG = 'M0 0L10 10';
@@ -130,5 +131,41 @@ describe('seal lookup', () => {
     })();
     const seal = await sealOnChain({ createAction: async () => beef }, ALICE, whole, 7, s.made);
     expect((await settle([{ ...whole, seal }], s.lookup)).sealState).toBe('sealed');
+  });
+});
+
+describe('a bit-sign document’s seal', () => {
+  const hash = 'd1'.repeat(32);
+  const json = JSON.stringify({ protocol: 'b0ase-bitsign', signatureHash: hash });
+  const asText = txWith(
+    new Script([])
+      .writeOpCode(0)
+      .writeOpCode(106)
+      .writeBin([...Buffer.from(json)])
+      .toHex(),
+  );
+  const row = (o: object = {}) => ({
+    id: 'r1',
+    signature_type: 'SEALED_DOCUMENT',
+    created_at: '2026-08-20',
+    txid: asText.id('hex'),
+    payload_hash: hash,
+    ...o,
+  });
+
+  test('sealed when its transaction carries its hash, whichever of its hashes was sealed', async () => {
+    expect(await checkVaultSeal(row(), chainOf(asText))).toBe('sealed');
+    const later = row({ payload_hash: 'ee'.repeat(32), metadata: { preInscriptionHash: hash } });
+    expect(await checkVaultSeal(later, chainOf(asText))).toBe('sealed');
+    expect(vaultSealLine(row(), 'sealed')).toBe('Sealed on chain');
+  });
+
+  test('anything less is said as it is, and never as a fault while it is only unanswered', async () => {
+    expect(await checkVaultSeal(row({ payload_hash: 'ee'.repeat(32) }), chainOf(asText))).toBe('onChain');
+    expect(await checkVaultSeal(row(), chainOf())).toBe('notFound');
+    expect(await checkVaultSeal(row(), down)).toBe('noAnswer');
+    expect(await checkVaultSeal(row({ txid: 'pending-abc' }), down)).toBeNull();
+    expect(vaultSealLine(row(), undefined)).toBe('Checking its seal…');
+    expect(vaultSealLine(row({ txid: 'pending-abc' }), undefined)).toBe('Not sealed');
   });
 });

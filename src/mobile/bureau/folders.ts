@@ -80,7 +80,7 @@ export const countFolders = (items: AgreementItem[], me: string): Record<FolderI
 export const firstFolder = (c: Record<FolderId, number>): FolderId =>
   (['needs', 'waiting', 'sealed'] as const).find((f) => c[f] > 0) ?? 'needs';
 
-export const SEAL_UNCHECKED = 'Seal not checked yet';
+export const SEAL_UNCHECKED = 'Checking its seal on chain';
 export const SEAL_NOT_FOUND = 'Its seal was not found on chain';
 
 /** Everyone has signed: can it be sealed now? Not while a seal it may already have is still being checked. */
