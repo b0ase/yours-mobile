@@ -49,6 +49,7 @@ export const THEME_SITES: readonly ThemeSite[] = [
   // bmodelx.com never appears in a store build, not even as code (docs/STORE-AUDIT.md).
   ...(STORE_BUILD ? [] : [{ id: 'bmodelx', host: 'bmodelx.com' }]),
   { id: 'brecordx', host: 'brecordx.com' },
+  { id: 'bidentityx', host: 'bidentityx.com' },
 ];
 
 /** Other hosts that serve the same deployment as a family site (same theme file): chat.bwalletx.com is bChatX. */
