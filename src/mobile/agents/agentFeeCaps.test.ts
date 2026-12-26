@@ -170,7 +170,7 @@ describe('b-Aware 876: agent spends are booked before signing', () => {
       wallet: {
         ...ctx.wallet,
         createAction: async () => {
-          throw new Error('Insufficient funds in the available inputs');
+          throw Object.assign(new Error('x'), { code: 'WERR_INSUFFICIENT_FUNDS' });
         },
       },
     } as unknown as OneSatContext;
@@ -178,6 +178,19 @@ describe('b-Aware 876: agent spends are booked before signing', () => {
     expect(r.ok).toBe(false);
     expect(spends()).toEqual([]);
     expect(ledgerSpentToday(ID)).toBe(0);
+  });
+
+  test('a failure that only says so in words keeps the booking', async () => {
+    const saysSo = {
+      wallet: {
+        ...ctx.wallet,
+        createAction: async () => {
+          throw new Error('Insufficient funds. Nothing was sent.');
+        },
+      },
+    } as unknown as OneSatContext;
+    await runAgentAction(saysSo, ID, send(0.5), RATE, { io: io() });
+    expect(ledgerSpentToday(ID)).toBe(0.5);
   });
 
   test('Stop pressed while the send runs: refused at the last look, booking released, nothing signed', async () => {

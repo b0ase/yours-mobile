@@ -21,7 +21,7 @@
 import { parsePayees, payeesAllowed } from './allowanceGuard';
 import { isOneUseRequestID } from './sharedKeySigning';
 import { sameHost } from './permissionSite';
-import { nothingWasSent } from '../utils/sendErrors';
+import { isNotSentProof, provenNotSent, type NotSentProof } from './notSent';
 
 export const STREAM_GRANTS_KEY = 'bwxStreamGrants';
 
@@ -258,34 +258,36 @@ export const reserveStream = (
 };
 
 /**
- * Replace a hold with what the call really spent (`spend`), or drop it when nothing went out (`null`), so the
- * hold and the spend are never both counted. Unknown holds are a no-op apart from recording `spend`.
+ * Replace a hold with what the call really spent (`spend`), or drop it with the proof that nothing went out, so the
+ * hold and the spend are never both counted. Without either the hold stays.
  */
 export const settleHold = (
   state: StreamState,
   grantId: string,
   holdId: string,
-  spend: StreamSpend | null,
+  spend: StreamSpend | NotSentProof,
 ): StreamState => {
+  const proven = isNotSentProof(spend);
+  if (!proven && typeof (spend as StreamSpend | null)?.sats !== 'number') return state;
   const released: StreamState = {
     ...state,
     grants: state.grants.map((g) =>
       g.id === grantId ? { ...g, spends: g.spends.filter((s) => s.hold !== holdId) } : g,
     ),
   };
-  return spend ? recordSpend(released, grantId, spend) : released;
+  return proven ? released : recordSpend(released, grantId, spend as StreamSpend);
 };
 
 /**
- * What a failed call leaves on the budget: nothing (null) when its signed payment never reached storage to be sent
- * (`processStarted`), or when the failure says nothing went out. Otherwise it may be on the network and stays counted.
+ * How a failed call settles: its hold is dropped only when no signed payment reached storage to be sent, or when the
+ * network's refusal is proven on chain. Otherwise it may be out and stays on the budget.
  */
 export const failedStreamSpend = (o: {
   processStarted: boolean;
-  error: unknown;
+  refusalProven: boolean;
   sats: number;
   at: number;
-}): StreamSpend | null => (!o.processStarted || nothingWasSent(o.error) ? null : { at: o.at, sats: o.sats });
+}): StreamSpend | NotSentProof => provenNotSent({ by: 'storage', ...o }) ?? { at: o.at, sats: o.sats };
 
 /**
  * Revoke a grant. With `originator`, only that site's grant (what a page may revoke); without, any (the

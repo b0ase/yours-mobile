@@ -5,7 +5,7 @@ import { isPermissionDenied, type MediaKind } from '../permissions/mediaPermissi
 import { defaultHttp } from '../chat/api';
 import { mneeKeyDerivations } from '../../utils/mneeDerivations';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
-import { nothingWasSent } from '../../utils/sendErrors';
+import { provenNotSent, watchSend } from '../../services/notSent';
 import { usdToSats } from '../money/money';
 import { PAID_CALLS_ENABLED } from '../storeBuild';
 import { CallsClient, walletCallSigner, type BlockEntry } from './api';
@@ -24,6 +24,7 @@ import {
   failPayment,
   holdPayment,
   recordPayment,
+  settlePayment,
   type Meter,
   type PayTo,
   type RateCard,
@@ -46,8 +47,6 @@ const POLL_CALL_MS = 1500;
 const f = (u: string, i?: RequestInit) => fetch(u, i);
 /** Smallest BSV payment the meter sends (above common dust limits); a tiny rate rounds up to it. */
 const MIN_PAY_SATS = 546;
-/** Give up (and let the callee's phone cut the call) after this many payment failures in a row. */
-const MAX_PAY_FAILURES = 3;
 
 type Listener = (s: Snapshot) => void;
 export interface Snapshot {
@@ -80,7 +79,7 @@ let media: CallMedia | null = null;
 let myLabel: string | undefined;
 /** How many MNEE deposit keys to scan when paying in MNEE (the account's maxKeyIndex + 1). */
 let mneeKeyCount = 5;
-let payFailures = 0;
+let payments = 0;
 const seenIncoming = new Set<string>();
 /** Token decimals this wallet looked up itself (dial), by token id; pay() sends nothing on any other value. */
 const checkedTokenDec = new Map<string, number>();
@@ -295,7 +294,6 @@ export async function acceptQuote(maxUnits: number) {
   const s = snap.call;
   if (!client || s.phase !== 'quote') return;
   dispatch({ type: 'ACCEPT_QUOTE', maxUnits });
-  payFailures = 0;
   await place(s.peer);
 }
 
@@ -375,45 +373,31 @@ async function meterTick(s: Extract<CallState, { phase: 'active' }>) {
     dispatch({ type: 'METER', meter: recordPayment(meter, d, null) });
     return;
   }
-  // Counted toward the cap before it is sent, and taken off again only when nothing went out.
-  dispatch({ type: 'METER', meter: holdPayment(meter, d) });
-  let sending = false;
+  // Counted toward the cap before it is sent, and taken off again only with proof that nothing went out. The result may
+  // come after this call ended and another began: it settles only this payment of this call (machine.ts PAID).
+  const payment = ++payments;
+  const w = watchSend(ctxRef);
+  const settle = (f: (m: Meter) => Meter) => {
+    const before = snap.call;
+    dispatch({ type: 'PAID', callId: s.callId, payment, settle: f });
+    return snap.call !== before;
+  };
+  dispatch({ type: 'METER', meter: holdPayment(meter, d, payment) });
   try {
-    const txid = await pay(ctxRef, meter.card, payTo, d.units, () => (sending = true));
-    payFailures = 0;
-    const next = recordPayment(meter, d, txid);
-    // The call may have ended while the payment was in flight: never resurrect it.
-    if (snap.call.phase === 'active' && snap.call.callId === s.callId) {
-      dispatch({ type: 'METER', meter: next });
-      await media?.sendData(payNotice(d.seq, d.units, d.throughS, txid));
-    }
+    const txid = await pay(w.ctx, meter.card, payTo, d.units);
+    if (settle((m) => settlePayment(m, d, txid))) await media?.sendData(payNotice(d.seq, d.units, d.throughS, txid));
   } catch (e) {
-    payFailures += 1;
-    set({ error: `Payment failed: ${e instanceof Error ? e.message : String(e)}` });
-    const cur = snap.call;
-    if (cur.phase === 'active' && cur.paying) {
-      dispatch({
-        type: 'METER',
-        meter: failPayment(cur.paying.meter, d, {
-          nothingSent: !sending || nothingWasSent(e),
-          stopped: payFailures >= MAX_PAY_FAILURES,
-        }),
-      });
-    }
+    const proof = provenNotSent({ by: 'watch', watch: w.watch });
+    if (settle((m) => failPayment(m, d, proof)))
+      set({ error: `Payment failed: ${e instanceof Error ? e.message : String(e)}` });
   }
 }
 
 /**
- * One interval's payment, wallet to wallet. Returns the txid (null when the action gives none). `onSend` is called right
- * before the send: a failure before it sent nothing.
+ * One interval's payment, wallet to wallet. Returns the txid (null when the action gives none). Every send uses
+ * `ctx`, which the caller watches.
  */
-async function pay(
-  ctx: OneSatContext,
-  card: RateCard,
-  payTo: PayTo,
-  units: number,
-  onSend: () => void,
-): Promise<string | null> {
+async function pay(ctx: OneSatContext, card: RateCard, payTo: PayTo, units: number): Promise<string | null> {
   const asset = card.asset;
   if (asset.kind === 'bsv') {
     if (!('paymail' in payTo) || !payTo.identityKey) throw new Error('No paymail to pay');
@@ -426,7 +410,6 @@ async function pay(
       satoshis: Math.max(sats, MIN_PAY_SATS),
       identityKey: payTo.identityKey,
     };
-    onSend();
     const res = await sendBsv.execute(ctx, {
       requests: [request],
       requireVerified: true,
@@ -436,7 +419,6 @@ async function pay(
   }
   if (!('address' in payTo)) throw new Error('No address to pay');
   if (asset.kind === 'mnee') {
-    onSend();
     const res = await sendMnee.execute(ctx, {
       recipients: [{ address: payTo.address, amount: units }],
       derivations: mneeKeyDerivations(0, mneeKeyCount),
@@ -446,7 +428,6 @@ async function pay(
   }
   if (checkedTokenDec.get(asset.id) !== asset.dec) throw new Error(`${asset.sym}'s details were not checked`);
   const raw = BigInt(Math.round(units * 10 ** asset.dec));
-  onSend();
   const res = await guardedSendBsv21.execute(ctx, {
     tokenId: asset.id,
     recipients: [{ amount: raw, destination: { address: payTo.address } }],

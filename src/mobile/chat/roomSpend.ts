@@ -28,6 +28,7 @@ import { buildInputAssetLabel, buildTokenLabel, readAssetIdTag } from '@1sat/typ
 import { formatRaw } from './tokenRooms';
 import { withTokenKeyCheck } from '../../services/tokenSpendGuard';
 import { checkPayTo, GuardedPayError } from '../../services/guardedPay';
+import { isNotSentProof, provenNotSent, type NotSentProof } from '../../services/notSent';
 import { serverOutputsProblem } from '../../utils/paymentLimits';
 import {
   refusedBeforeBroadcast,
@@ -252,7 +253,12 @@ export function recordSpent(roomKey: string, c: SpendCharge): void {
     sessionSpent.set(spentKey(roomKey, u), spentThisSession(roomKey, u) + BigInt(x.amount));
   }
 }
-export const resetSessionSpend = () => sessionSpent.clear();
+/** Which run of totals this is: a payment counted before a reset gives nothing back to the totals after it. */
+let totalsRun = 0;
+export const resetSessionSpend = () => {
+  totalsRun++;
+  sessionSpent.clear();
+};
 
 /** A signed payment for one message, kept until it is sent so a retry reuses it (and its charge) instead of paying again. */
 export type MessageSpend = {
@@ -261,7 +267,7 @@ export type MessageSpend = {
   txid: string;
   charge: SpendCharge;
   counted?: boolean;
-  release?: () => void;
+  release?: (proof: NotSentProof | null) => void;
   /** A send failed without a clear answer: this payment may be on the network, so its amount stays counted for good. */
   mayBeOut?: true;
 };
@@ -269,14 +275,16 @@ export type MessageSpend = {
 /**
  * Counts a payment toward the session cap BEFORE it is made, so messages sent quickly one after another are each checked
  * against a total that already includes the ones still on their way. The caller marks the payment `counted` once it
- * exists, or calls the returned function when nothing was spent, which takes the amount off again (once).
+ * exists, or calls the returned function with the proof that nothing went out, which takes the amount off again (once).
  */
-export function reserveSpend(roomKey: string, c: SpendCharge): () => void {
+export function reserveSpend(roomKey: string, c: SpendCharge): (proof: NotSentProof | null) => void {
   recordSpent(roomKey, c);
   let held = true;
-  return () => {
-    if (!held) return;
+  const run = totalsRun;
+  return (proof) => {
+    if (!held || !isNotSentProof(proof)) return;
     held = false;
+    if (run !== totalsRun) return;
     for (const x of c.charges) {
       const u: SpendUnit = x.unit === 'sats' ? { unit: 'sats' } : { unit: 'token', tokenId: x.tokenId };
       const left = spentThisSession(roomKey, u) - BigInt(x.amount);
@@ -356,8 +364,8 @@ export async function sendRefused(
   cause: unknown,
   opts: Omit<ReleaseOpts, 'notBroadcast'> = {},
 ): Promise<void> {
-  const r = await releasePayment(ctx, spend.txid, cause, opts);
-  if (r.kind === 'aborted' && !r.walletRefused && !spend.mayBeOut) spend.release?.();
+  const outcome = await releasePayment(ctx, spend.txid, cause, opts);
+  if (!spend.mayBeOut) spend.release?.(provenNotSent({ by: 'release', outcome }));
 }
 
 /** Minimum charges (owner, 8 Oct 2026). Token rules: at least 1 raw unit. */

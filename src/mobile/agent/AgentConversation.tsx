@@ -465,8 +465,8 @@ export const AgentConversation = ({
     savePending(pending);
     let res: Awaited<ReturnType<typeof sendBsv.execute>>;
     try {
-      res = await payCounted(quote.sats, () =>
-        sendBsv.execute(apiContext, { requests: [{ address: quote.payTo, satoshis: quote.sats }] }),
+      res = await payCounted(apiContext, quote.sats, (ctx) =>
+        sendBsv.execute(ctx, { requests: [{ address: quote.payTo, satoshis: quote.sats }] }),
       );
     } catch (e) {
       clearPending();

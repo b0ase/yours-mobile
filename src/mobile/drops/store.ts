@@ -11,6 +11,7 @@
  * - blocked: picker keys the user blocked on a sheet; their pickups are never paid or shown again.
  */
 import type { Batch, Drop } from './voucher';
+import { isNotSentProof, type NotSentProof } from '../../services/notSent';
 
 export type DropGrant = {
   dropId: string;
@@ -120,13 +121,17 @@ export const setGrant = (s: DropsState, g: DropGrant): DropsState => ({
   grants: [...s.grants.filter((x) => x.dropId !== g.dropId), g],
 });
 
-/** Count a batch that was paid, or may have been, against the grant; a grant at zero is removed (contract §6: it ends at the cap). */
-export const spendGrant = (s: DropsState, dropId: string, count: number): DropsState => ({
+/** Count a batch against the grant before it is paid. A grant at zero stays until the payment settles. */
+export const holdGrant = (s: DropsState, g: DropGrant, count: number): DropsState => ({
   ...s,
-  grants: s.grants
-    .map((g) => (g.dropId === dropId ? { ...g, remainingCount: g.remainingCount - count } : g))
-    .filter((g) => g.remainingCount > 0),
+  grants: s.grants.map((x) => (sameGrant(x, g) ? { ...x, remainingCount: x.remainingCount - count } : x)),
 });
+
+/** Give a held batch back, with the proof it never went out: only to the grant it was held on, if that still stands. */
+export const giveBackGrant = (s: DropsState, g: DropGrant, count: number, proof: NotSentProof | null): DropsState =>
+  isNotSentProof(proof) ? holdGrant(s, g, -count) : s;
+
+const sameGrant = (a: DropGrant, b: DropGrant) => a.dropId === b.dropId && a.grantedAt === b.grantedAt;
 
 export const revokeGrant = (s: DropsState, dropId: string): DropsState => ({
   ...s,

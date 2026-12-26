@@ -9,6 +9,7 @@ import {
   type SpendUnit,
 } from '../chat/roomSpend';
 import { GuardedPayError } from '../../services/guardedPay';
+import { provenNotSent } from '../../services/notSent';
 import { refusedBeforeBroadcast } from '../../services/unsentGuard';
 
 /**
@@ -269,7 +270,7 @@ export async function payPlan(
     });
   } catch (e) {
     // Signing never sends (NO_SEND), so nothing left the wallet.
-    release();
+    release(provenNotSent({ by: 'unsigned' }));
     throw e;
   }
   const spend: MessageSpend = { ...signed, rule: plan.rule, charge, counted: true, release };

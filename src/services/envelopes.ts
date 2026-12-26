@@ -29,6 +29,7 @@ import { describeLockingScript } from './spendRecipients';
 import { internalRefusal } from './refusalCodes';
 import { spendingPausedStrict } from '../mobile/config/killSwitch';
 import { sameHost } from './permissionSite';
+import { isNotSentProof, provenNotSent, type NotSentProof } from './notSent';
 
 export const ENVELOPES_KEY_PREFIX = 'bwxEnvelopes:';
 
@@ -475,8 +476,9 @@ export class EnvelopeStore {
     return this.run((s) => ({ result: envelopeFits(s, originator, sats) }));
   }
 
-  /** Give the payment held for this action back (refundHold). Resolves to what was given back (0: nothing held). */
-  refundHold(originator: string, reference: string): Promise<number> {
+  /** Give the payment held for this action back, with proof. Resolves to what was given back (0: nothing held). */
+  refundHold(originator: string, reference: string, proof: NotSentProof | null): Promise<number> {
+    if (!isNotSentProof(proof)) return Promise.resolve(0);
     return this.run((s) => {
       const r = refundHold(s, originator, reference, this.now());
       return { state: r.state !== s ? r.state : undefined, result: r.refunded };
@@ -731,7 +733,7 @@ export function guardEnvelopes<T extends object>(manager: T, deps: GuardDeps): T
     // A refund that fails is retried by recoverEnvelopeHolds at the next start (the hold is still stored); until then
     // the payment stays taken: never more spending than the user allowed.
     await deps.envelopes
-      .refundHold(h.originator, reference)
+      .refundHold(h.originator, reference, provenNotSent({ by: 'abort', aborted: true }))
       .catch((e: unknown) => log(`[envelopes] could not return a payment to ${h.originator}: ${String(e)}`));
   };
   const armTimer = (reference: string) => {
@@ -966,7 +968,8 @@ export const recoverEnvelopeHolds = async (
         continue;
       }
     }
-    if (aborted) out.refunded += await store.refundHold(h.originator, h.reference);
+    if (aborted)
+      out.refunded += await store.refundHold(h.originator, h.reference, provenNotSent({ by: 'abort', aborted }));
     else {
       await store.releaseHold(h.originator, h.reference);
       out.dropped++;

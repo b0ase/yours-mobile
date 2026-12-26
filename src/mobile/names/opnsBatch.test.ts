@@ -17,6 +17,7 @@ import {
   type MineOne,
 } from './opnsBatch';
 import { MiningCancelled, NameTakenError } from './opnsRegister';
+import { provenNotSent } from '../../services/notSent';
 
 const memKV = (): KV & { m: Map<string, string> } => {
   const m = new Map<string, string>();
@@ -311,11 +312,18 @@ describe('batch allowance', () => {
   });
 
   test('nothing went out: given back; past the approved amount: stopped before sending', async () => {
-    const back = await go(async (_n, _s, spend) => {
-      spend?.('sending');
-      spend?.('not-sent');
-      throw new Error('locked');
-    }, batchOf(300));
+    const kept: BatchState[] = [];
+    const back = await go(
+      async (_n, _s, spend) => {
+        spend?.('sending');
+        spend?.({} as never); // not a proof
+        expect(kept.at(-1)?.spentSats).toBe(100);
+        spend?.(provenNotSent({ by: 'unsigned' })!);
+        throw new Error('locked');
+      },
+      batchOf(300),
+      kept,
+    );
     expect(back.state.spentSats).toBe(0);
     let sent = 0;
     const over = await go(async (_n, _s, spend) => {

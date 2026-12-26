@@ -24,6 +24,7 @@ import {
   settleAgentSpend,
 } from './agentAccounts';
 import { serialSpend } from './spendQueue';
+import { provenNotSent, watchSend } from '../../services/notSent';
 import {
   checkAgentAction,
   getLoadedStrategy,
@@ -230,22 +231,6 @@ export const gatedContext = <C extends { wallet: W }, W extends WalletLike>(
   return Object.assign(Object.create(Object.getPrototypeOf(ctx)), ctx, { wallet });
 };
 
-/** A context whose wallet calls `entered` as its createAction starts: every check wrapped around it has passed. */
-const signMarked = <C extends { wallet: W }, W extends WalletLike>(ctx: C, entered: () => void): C => {
-  const wallet = new Proxy(ctx.wallet, {
-    get(target, prop, receiver) {
-      if (prop === 'createAction')
-        return (args: never, originator?: string) => {
-          entered();
-          return target.createAction(args, originator);
-        };
-      const v = Reflect.get(target, prop, receiver);
-      return typeof v === 'function' ? v.bind(target) : v;
-    },
-  });
-  return Object.assign(Object.create(Object.getPrototypeOf(ctx)), ctx, { wallet });
-};
-
 /** Quote, gate and run one action on the current (agent) account. */
 export const runAgentAction = async (
   ctx: OneSatContext,
@@ -296,16 +281,13 @@ export const runAgentAction = async (
   };
   const refused = () => ({ ok: false, text: `Refused: ${refusal}` });
   const rule = getLoadedStrategy(id)?.strategy.name;
-  // Set while a booked spend runs: the account's own wallet was asked to create (and sign) the transaction.
-  let reached = false;
-  const walletCtx = signMarked(ctx, () => {
-    reached = true;
-  });
+  // The account's own wallet, watched: every check wrapped around it has passed once it is asked for anything.
+  const { ctx: walletCtx, watch } = watchSend(ctx);
   /**
    * b-Aware 876: the spend is booked against the caps BEFORE anything is signed, then settled. A txid settles it. A
-   * failure before the account's own wallet was asked to createAction (a refusal, or any check around it), or for want
-   * of funds, releases it: nothing can have gone out. Anything else (a throw, or an error once signing began) keeps it,
-   * marked unknown, so a crash or a throw after broadcast still counts against the caps. The looks after booking check
+   * failure proven to have sent nothing (services/notSent.ts: the account's own wallet was never asked, or answered
+   * that it stopped before signing) releases it. Anything else (a throw, or an error once signing began) keeps it, marked
+   * unknown, so a crash or a throw after broadcast still counts against the caps. The looks after booking check
    * with $0: the booking already counts. Returns the result, or null when refused.
    */
   const bookedSpend = async <R extends { txid?: string; error?: unknown }>(
@@ -317,7 +299,6 @@ export const runAgentAction = async (
     run: (gate: <C extends { wallet: WalletLike }>(c: C) => C) => Promise<R>,
   ): Promise<R | null> => {
     const booking = bookAgentSpend(id, { at: Date.now(), detail: pendingDetail, usd, rule });
-    reached = false;
     const gate = <C extends { wallet: WalletLike }>(c: C): C => gatedContext(c, () => lastLook(kind, 0));
     const unknown = (why: string) =>
       settleAgentSpend(id, booking, {
@@ -328,7 +309,8 @@ export const runAgentAction = async (
     try {
       res = await run(gate);
     } catch (e) {
-      if (!reached) releaseAgentSpend(id, booking);
+      const proof = provenNotSent({ by: 'watch', watch });
+      if (proof) releaseAgentSpend(id, booking, proof);
       else unknown(e instanceof Error ? e.message : String(e));
       if (e instanceof SpendRefused || refusal) return null;
       throw e;
@@ -337,7 +319,8 @@ export const runAgentAction = async (
       settleAgentSpend(id, booking, { action: kind, detail: doneDetail(res), txid: res.txid });
       return res;
     }
-    if (!reached || /insufficient/i.test(String(res.error ?? ''))) releaseAgentSpend(id, booking);
+    const proof = provenNotSent({ by: 'watch', watch });
+    if (proof) releaseAgentSpend(id, booking, proof);
     else unknown(String(res.error ?? 'no transaction id came back'));
     return refusal ? null : res;
   };

@@ -234,6 +234,7 @@ describe('row 245: the mint budget is held before signing, not recorded after br
     const { d, saved } = deps(async () => {
       throw new Error('Not enough funds');
     });
+    d.ctx = { wallet: {} } as unknown as AgentDeps['ctx'];
     expect(await codeOf(() => handleAgentCall(g, 'mint', mp3, d))).not.toBe('OK');
     const last = saved.at(-1)!.mint!;
     expect(last.items).toBe(0);

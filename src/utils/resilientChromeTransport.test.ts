@@ -41,6 +41,17 @@ describe('resilient chrome transport', () => {
     await expect(makeResilientTransport(() => rt, noWait)('createAction', {})).rejects.toThrow(/port closed/);
     expect(calls.length).toBe(1);
   });
+  test("passes on the background's record that nothing was sent, and only that", async () => {
+    for (const [notSent, want] of [
+      [true, true],
+      ['true', undefined],
+      [undefined, undefined],
+    ] as const) {
+      const { rt } = fakeRuntime([{ response: { success: false, error: 'x', notSent } }]);
+      const e = await makeResilientTransport(() => rt, noWait)('createAction', {}).catch((x) => x);
+      expect(e.notSent).toBe(want);
+    }
+  });
   test('never retries an error answer, and keeps code/detail', async () => {
     const { rt, calls } = fakeRuntime([
       { response: { success: false, error: 'An internal error has occurred.', detail: 'WERR_INTERNAL\nat x' } },

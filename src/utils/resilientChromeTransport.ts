@@ -19,11 +19,16 @@ type Runtime = { id?: string; lastError?: { message?: string }; sendMessage: Sen
 export interface TransportError extends Error {
   code?: string;
   detail?: string;
+  /** The background's record that no signed payment left the wallet (services/notSent.ts). */
+  notSent?: true;
   delivered: boolean;
 }
 
-const err = (message: string, delivered: boolean, fields: { code?: string; detail?: string } = {}): TransportError =>
-  Object.assign(new Error(message), { delivered, ...fields }) as TransportError;
+const err = (
+  message: string,
+  delivered: boolean,
+  fields: { code?: string; detail?: string; notSent?: true } = {},
+): TransportError => Object.assign(new Error(message), { delivered, ...fields }) as TransportError;
 
 const once = (rt: Runtime, action: string, params: unknown): Promise<unknown> =>
   new Promise((resolve, reject) => {
@@ -36,7 +41,7 @@ const once = (rt: Runtime, action: string, params: unknown): Promise<unknown> =>
           return;
         }
         const r = response as
-          | { success?: boolean; data?: unknown; error?: unknown; code?: unknown; detail?: unknown }
+          | { success?: boolean; data?: unknown; error?: unknown; code?: unknown; detail?: unknown; notSent?: unknown }
           | undefined;
         if (!r || typeof r !== 'object') {
           reject(err('The wallet background answered nothing (message port closed before a response)', true));
@@ -48,6 +53,7 @@ const once = (rt: Runtime, action: string, params: unknown): Promise<unknown> =>
             err(typeof r.error === 'string' && r.error ? r.error : 'Unknown error', true, {
               code: typeof r.code === 'string' ? r.code : undefined,
               detail: typeof r.detail === 'string' ? r.detail : undefined,
+              ...(r.notSent === true && { notSent: true as const }),
             }),
           );
       });

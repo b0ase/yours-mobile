@@ -276,6 +276,7 @@ import {
   type MessageSpend,
   type SpendCharge,
 } from '../chat/roomSpend';
+import { provenNotSent } from '../../services/notSent';
 import { formatRaw, toRawAmount } from '../chat/tokenRooms';
 import { addToInviteList, inviteLine, inviteState, loadInviteList } from '../chat/invites';
 import { knownPersonal, rememberPersonal, tickerLabel } from '../names/personalToken';
@@ -841,7 +842,7 @@ const Conversation = ({
           charge: pay,
           issuerAddress,
         }).catch((e: unknown) => {
-          release?.(); // nothing was signed
+          release?.(provenNotSent({ by: 'unsigned' }));
           throw e;
         });
         spend = { beef: p.beef, rule: pay.rule, txid: p.txid, charge: pay, counted: true, release };

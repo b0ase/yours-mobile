@@ -251,7 +251,7 @@ describe('runBatch with the three states', () => {
     expect(r.state.items[1]).toMatchObject({ name: 'dav', status: 'mine', note: 'Yours, confirming' });
   });
 
-  test('applySweep: released names go back to pending with the honest note, dead txids dropped, fee credited', () => {
+  test('applySweep: released names go back to pending with the honest note, dead txids dropped, fee still counted', () => {
     const s: BatchState = {
       ...start('dan', 'dani', 'dav', 'zed'),
       items: [
@@ -262,7 +262,7 @@ describe('runBatch with the three states', () => {
       ],
       spentSats: 300,
     };
-    const n = applySweep(s, { dead: [{ txid: T0, names: ['dan', 'dani', 'zed'] }], seen: [], unknown: [] }, 100);
+    const n = applySweep(s, { dead: [{ txid: T0, names: ['dan', 'dani', 'zed'] }], seen: [], unknown: [] });
     expect(n.items[0]).toEqual({
       name: 'dan',
       status: 'pending',
@@ -277,7 +277,7 @@ describe('runBatch with the three states', () => {
     expect(n.items[1].txids).toEqual([T1]); // T1 wasn't the sweep's dead txid, so its link stays until its own sweep
     expect(n.items[2].status).toBe('done');
     expect(n.items[3].status).toBe('skipped');
-    expect(n.spentSats).toBe(200);
+    expect(n.spentSats).toBe(300);
     expect(applySweep(s, { dead: [], seen: [], unknown: [] })).toBe(s);
   });
 

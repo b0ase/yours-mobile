@@ -32,6 +32,7 @@ import {
   type SpendUnit,
 } from './roomSpend';
 import { parseLookup, parseSpend, spendEnforced, spendLabel } from './tokenRooms';
+import { provenNotSent } from '../../services/notSent';
 
 const TOKEN = `${'ab'.repeat(32)}_0`;
 const ISSUER = PrivateKey.fromRandom().toAddress();
@@ -232,12 +233,19 @@ describe('room spend: confirm and caps', () => {
     reserveSpend('r1', charge([burn]));
     countSpendOnce('r1', { beef: 'b', rule: 'r', txid: 'a'.repeat(64), charge: charge([burn]), counted: true });
     expect(spentThisSession('r1', inToken)).toBe(BigInt(10));
-    release();
-    release();
+    const proof = provenNotSent({ by: 'unsigned' });
+    release(null);
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(10));
+    release(proof);
+    release(proof);
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(5));
+    // Counted before the totals were reset: it gives nothing back to the new ones.
+    const late = reserveSpend('r1', charge([burn]));
+    resetSessionSpend();
+    reserveSpend('r1', charge([burn]));
+    late(proof);
     expect(spentThisSession('r1', inToken)).toBe(BigInt(5));
     resetSessionSpend();
-    release();
-    expect(spentThisSession('r1', inToken)).toBe(BigInt(0));
   });
   describe('giving a counted amount back', () => {
     const TX = 'cd'.repeat(32);

@@ -20,8 +20,10 @@ import {
   recordPaid,
   saveDrops,
   setGrant,
-  spendGrant,
+  giveBackGrant,
+  holdGrant,
   updateDrops,
+  type DropGrant,
   type DropsState,
   type Uncertain,
 } from './store';
@@ -115,19 +117,22 @@ export const applyPayResult = (
   b: Batch,
   res: PayResult,
   now: number,
-  viaGrant: boolean,
+  /** The standing grant this batch was held on (store.ts holdGrant), if one paid it. */
+  grant?: DropGrant | null,
 ): { state: DropsState; notice: string } => {
   const ids = b.vouchers.map((v) => v.voucherId);
   if (res.kind === 'paid') {
     const paid = recordPaid(s, res.txid, ids);
-    return { state: viaGrant ? spendGrant(paid, b.drop.dropId, ids.length) : paid, notice: paidNotice(b) };
+    return { state: paid, notice: paidNotice(b) };
   }
-  if (res.kind === 'refused') return { state: s, notice: `Drop '${b.drop.name}': ${res.message}` };
+  if (res.kind === 'refused')
+    return {
+      state: grant ? giveBackGrant(s, grant, ids.length, res.proof) : s,
+      notice: `Drop '${b.drop.name}': ${res.message}`,
+    };
   const u: Uncertain = { at: now, dropId: b.drop.dropId, name: b.drop.name, voucherIds: ids, error: res.message };
-  // May have gone out: it counts against the standing grant too.
-  const held = { ...s, uncertain: [...s.uncertain, u] };
   return {
-    state: viaGrant ? spendGrant(held, b.drop.dropId, ids.length) : held,
+    state: { ...s, uncertain: [...s.uncertain, u] },
     notice: `Drop '${b.drop.name}': ${res.message} It may have been sent; check History before paying these pickups again (Pots › Drops).`,
   };
 };
@@ -140,12 +145,12 @@ export const reportNow = async (deps: EngineDeps, s: DropsState, txid: string): 
     () => reportPaid(deps.fetch, deps.wallet, deps.idKey, txid, r.voucherIds, (deps.now ?? Date.now)()),
     deps.pause,
   );
-  return ok
-    ? { ...s, reports: s.reports.filter((x) => x.txid !== txid) }
-    : {
-        ...s,
-        reports: s.reports.map((x) => (x.txid === txid ? { ...x, tries: x.tries + 1, lastTry: Date.now() } : x)),
-      };
+  return updateDrops(deps.account, (x) => ({
+    ...x,
+    reports: ok
+      ? x.reports.filter((y) => y.txid !== txid)
+      : x.reports.map((y) => (y.txid === txid ? { ...y, tries: y.tries + 1, lastTry: Date.now() } : y)),
+  }));
 };
 
 /** Contract §2a for every voucher that passed §2; returns those still payable. */
@@ -174,8 +179,11 @@ export const runDrops = async (deps: EngineDeps): Promise<RunResult> => {
   const now = (deps.now ?? Date.now)();
   let s = pruneGrants(loadDrops(deps.account), now);
   const result: RunResult = { sheets: [], notices: [], refused: [] };
-  if (deps.live) s = await retryReports(deps, s, now);
   saveDrops(deps.account, s);
+  if (deps.live) {
+    const { reports } = await retryReports(deps, s, now);
+    s = updateDrops(deps.account, (x) => ({ ...x, reports }));
+  }
 
   let list;
   try {
@@ -198,18 +206,19 @@ export const runDrops = async (deps: EngineDeps): Promise<RunResult> => {
 
   for (const b of batches) {
     const grant = liveGrant(s, b.drop.dropId, now);
-    if (deps.live && deps.pay && grantFits(grant, b, now)) {
-      // Counted against the grant before it is paid; applyPayResult gives it back only when nothing was sent.
-      saveDrops(deps.account, spendGrant(s, b.drop.dropId, b.vouchers.length));
+    if (deps.live && deps.pay && grant && grantFits(grant, b, now)) {
+      // Counted against the grant before it is paid. Every change after a wait is made to what is stored now, so a grant
+      // stopped or replaced meanwhile stays that way.
+      updateDrops(deps.account, (x) => holdGrant(x, grant, b.vouchers.length));
       const res = await payBatch(deps.pay, b);
-      const applied = applyPayResult(s, b, res, now, true);
-      s = applied.state;
-      saveDrops(deps.account, s);
-      result.notices.push(applied.notice);
-      if (res.kind === 'paid') {
-        s = await reportNow(deps, s, res.txid);
-        saveDrops(deps.account, s);
-      }
+      let notice = '';
+      s = updateDrops(deps.account, (x) => {
+        const applied = applyPayResult(x, b, res, now, grant);
+        notice = applied.notice;
+        return applied.state;
+      });
+      result.notices.push(notice);
+      if (res.kind === 'paid') s = await reportNow(deps, s, res.txid);
       continue;
     }
     result.sheets.push({ batch: b, offerGrant: !grant });
@@ -261,15 +270,15 @@ export const payFromSheet = async (
     if (!vouchers.length) return { notice: 'Nothing left to pay in this drop.', paid: false };
     const b = { drop: batch.drop, vouchers };
     const res = await payBatch(pay, b);
-    const applied = applyPayResult(s, b, res, now, false);
-    s = applied.state;
-    if (res.kind === 'paid' && opts.grant) {
-      const g = makeGrant(batch.drop, vouchers.length, now);
-      if (g) s = setGrant(s, g);
-    }
-    saveDrops(deps.account, s);
-    if (res.kind === 'paid') saveDrops(deps.account, await reportNow(deps, s, res.txid));
-    return { notice: applied.notice, paid: res.kind === 'paid' };
+    let notice = '';
+    s = updateDrops(deps.account, (x) => {
+      const applied = applyPayResult(x, b, res, now);
+      notice = applied.notice;
+      const g = res.kind === 'paid' && opts.grant ? makeGrant(batch.drop, vouchers.length, now) : null;
+      return g ? setGrant(applied.state, g) : applied.state;
+    });
+    if (res.kind === 'paid') await reportNow(deps, s, res.txid);
+    return { notice, paid: res.kind === 'paid' };
   });
   return r ?? { notice: BUSY_NOTICE, paid: false };
 };

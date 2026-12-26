@@ -23,6 +23,7 @@ import {
   type StreamGrant,
   type StreamState,
 } from './streamGrants';
+import { isNotSentProof, provenNotSent } from './notSent';
 
 const T0 = 1_800_000_000_000;
 const LABEL = 'bmovies stream';
@@ -289,7 +290,12 @@ describe('concurrent calls share one budget (b-Aware report, streaming cap)', ()
         if (!d.approve) return false;
         await Promise.resolve(); // the signer runs
         await s.update((st) => ({
-          state: settleHold(st, d.grant.id, holdId, ok ? { at: T0, sats, txid: holdId } : null),
+          state: settleHold(
+            st,
+            d.grant.id,
+            holdId,
+            ok ? { at: T0, sats, txid: holdId } : provenNotSent({ by: 'unsigned' })!,
+          ),
           result: undefined,
         }));
         return true;
@@ -325,20 +331,17 @@ describe('concurrent calls share one budget (b-Aware report, streaming cap)', ()
 });
 
 describe('a failed stream call', () => {
-  const failed = (processStarted: boolean, error: unknown) =>
-    failedStreamSpend({ processStarted, error, sats: 500, at: T0 });
-  test('never reached storage to be sent, or says nothing went out: given back', () => {
-    expect(failed(false, 'timed out')).toBeNull();
-    expect(failed(true, 'You cancelled: denied by user')).toBeNull();
+  const failed = (processStarted: boolean, refusalProven: boolean) =>
+    failedStreamSpend({ processStarted, refusalProven, sats: 500, at: T0 });
+  test('never reached storage to be sent, or refused and dead on chain: given back', () => {
+    expect(isNotSentProof(failed(false, false))).toBe(true);
+    expect(isNotSentProof(failed(true, true))).toBe(true);
   });
-  test('no clear answer once it was being sent: stays on the budget', () => {
-    for (const e of ['timed out', 'WERR_INTERNAL', "We can't confirm whether this went out.", 'odd'])
-      expect(failed(true, e)).toEqual({ at: T0, sats: 500 });
-  });
-  test('the background settles it before the hold is dropped', () => {
+  test('anything else once it was being sent: stays on the budget', () =>
+    expect(failed(true, false)).toEqual({ at: T0, sats: 500 }));
+  test('the background never drops a hold any other way, and never counts on another account', () => {
     const src = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
-    const at = src.indexOf('if (kept) await settleStreamPass(streamPass, kept);');
-    expect(at).toBeGreaterThan(0);
-    expect(at).toBeLessThan(src.indexOf('await settleStreamPass(streamPass, null);'));
+    expect(src).not.toContain('settleStreamPass(streamPass, null)');
+    expect(src).toContain("if (ctx?.wallet !== w || typeof storage?.processAction !== 'function') return () => true;");
   });
 });

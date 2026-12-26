@@ -351,9 +351,3 @@ export function classifySendError(e: unknown, phase: 'before-sign' | 'send' = 's
     phase === 'before-sign' ? 'no' : 'unknown',
   );
 }
-
-/**
- * A failed send that provably never went out (moneyMoved 'no'). A spending limit gives an amount back only on this:
- * "may have gone out" and every error nobody recognises stay counted.
- */
-export const nothingWasSent = (e: unknown): boolean => classifySendError(e).moneyMoved === 'no';

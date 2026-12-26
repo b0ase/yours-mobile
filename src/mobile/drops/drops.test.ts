@@ -192,9 +192,12 @@ describe('allowance (contract §6)', () => {
   });
   test('spending counts down and ends the grant at the cap; revoke removes it', () => {
     let s = S.setGrant(S.emptyState(), S.makeGrant(drop({ cap: 3 }), 0, NOW)!);
-    s = S.spendGrant(s, 'drop-1', 2);
+    const g = s.grants[0];
+    s = S.holdGrant(s, g, 2);
     expect(S.liveGrant(s, 'drop-1', NOW)?.remainingCount).toBe(1);
-    expect(S.spendGrant(s, 'drop-1', 1).grants).toHaveLength(0);
+    const used = S.holdGrant(s, g, 1);
+    expect(S.liveGrant(used, 'drop-1', NOW)).toBeNull();
+    expect(S.pruneGrants(used, NOW).grants).toHaveLength(0);
     expect(S.revokeGrant(s, 'drop-1').grants).toHaveLength(0);
     expect(S.liveGrant(s, 'drop-1', NOW + 11 * DAY)).toBeNull();
   });
@@ -337,7 +340,7 @@ describe('paying a batch (contract §4)', () => {
   test("can't fund: refused with a clear message, nothing sent", async () => {
     const { deps, sent } = payDeps({ held: 9n });
     const r = await P.payBatch(deps, { drop: drop(), vouchers: [voucher(ALICE), voucher(BOB)] });
-    expect(r).toEqual({ kind: 'refused', message: P.cantFund('SCAM') });
+    expect(r).toMatchObject({ kind: 'refused', message: P.cantFund('SCAM') });
     expect(sent).toHaveLength(0);
   });
   test('the send itself says insufficient-tokens: refused, not uncertain', async () => {
@@ -468,6 +471,25 @@ describe('a drops check (contract §6, §7, §8)', () => {
     expect(during).toBe(8);
     expect(left()).toBe(8);
     expect(S.loadDrops(ACCOUNT).uncertain).toHaveLength(1);
+  });
+
+  test('a grant stopped, or stopped and ticked again, while a batch is being paid stays as the person left it', async () => {
+    const run = async (after: 'none' | 'new', send: () => Promise<{ error?: string; txid?: string }>) => {
+      S.saveDrops(ACCOUNT, S.setGrant(S.emptyState(), S.makeGrant(drop(), 0, NOW)!));
+      const { deps } = payDeps({
+        send: async () => {
+          S.updateDrops(ACCOUNT, (s) => S.revokeGrant(s, 'drop-1'));
+          if (after === 'new') S.updateDrops(ACCOUNT, (s) => S.setGrant(s, S.makeGrant(drop({ cap: 4 }), 0, NOW + 1)!));
+          return send();
+        },
+      });
+      await E.runDrops(engine(game([voucher(ALICE), voucher(BOB)]).f, deps));
+      return S.loadDrops(ACCOUNT).grants.map((g) => g.remainingCount);
+    };
+    const refused = async () => ({ error: 'insufficient-tokens' });
+    expect(await run('none', refused)).toEqual([]);
+    expect(await run('none', async () => ({ txid: 'ff'.repeat(32) }))).toEqual([]);
+    expect(await run('new', refused)).toEqual([4]);
   });
 
   test('a lost report stays queued and is retried on the next check until the game records it', async () => {

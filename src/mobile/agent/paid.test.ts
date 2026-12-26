@@ -16,7 +16,7 @@ import { ASK_B_DISCLOSURE, ASK_B_FREE } from './agent';
 import { BWALLET_GUIDE as GUIDE } from './guide';
 import { consentInfo } from './consent';
 import { ADD_ON_PRICE_NOTE } from '../bweb/bweb';
-import { addSpend, dayOf, loadSpend, parseAgentPrefs, payCounted, spentToday } from './agentPrefs';
+import { addSpend, dayOf, loadSpend, parseAgentPrefs, payCounted, recordSpend, spentToday } from './agentPrefs';
 import { keepGlobals } from '../../testing/stubGlobals';
 
 keepGlobals('localStorage');
@@ -204,7 +204,9 @@ describe('paymentFailedText', () => {
 
 describe('the daily limit counts a paid message before it is sent', () => {
   const NOW = Date.UTC(2026, 11, 26, 12);
-  const run = async (pay: () => Promise<{ txid?: string; error?: unknown }>) => {
+  type Res = { txid?: string; error?: unknown };
+  /** `wallet`: what createAction answers. As sendBsv does, a throw comes back as { error: its words }. */
+  const run = async (wallet: () => Promise<Res>, meanwhile = () => {}) => {
     const mem = new Map<string, string>();
     (globalThis as { localStorage?: unknown }).localStorage = {
       getItem: (k: string) => mem.get(k) ?? null,
@@ -213,24 +215,34 @@ describe('the daily limit counts a paid message before it is sent', () => {
     };
     let during = -1;
     await payCounted(
+      { wallet: { createAction: wallet } },
       700,
-      () => {
+      (ctx) => {
         during = spentToday(loadSpend(), NOW);
-        return pay();
+        meanwhile();
+        return ctx.wallet.createAction().catch((e: Error) => ({ error: e.message }));
       },
       NOW,
-    ).catch(() => undefined);
+    );
     return [during, spentToday(loadSpend(), NOW)];
   };
+  const no =
+    (message: string, fields = {}) =>
+    () =>
+      Promise.reject(Object.assign(new Error(message), fields));
   test('sent: counted once', async () => expect(await run(async () => ({ txid: 'a' }))).toEqual([700, 700]));
-  test('no clear answer, thrown or returned: stays counted', async () => {
-    expect(await run(() => Promise.reject(new Error('Failed to fetch')))).toEqual([700, 700]);
-    expect(await run(async () => ({ error: 'broadcast timed out' }))).toEqual([700, 700]);
+  test('no clear answer: stays counted, whatever the words say', async () => {
+    for (const m of ['Failed to fetch', 'The wallet is locked', 'Insufficient funds: need 5', 'storage is full'])
+      expect(await run(no(m))).toEqual([700, 700]);
     expect(await run(async () => ({}))).toEqual([700, 700]);
-    expect(await run(async () => ({ txid: 'a', error: 'delivery-failed: x' }))).toEqual([700, 700]);
   });
-  test('nothing was sent: given back', async () => {
-    expect(await run(() => Promise.reject(new Error('Insufficient funds: need 5')))).toEqual([700, 0]);
-    expect(await run(async () => ({ error: 'The wallet is locked' }))).toEqual([700, 0]);
+  test('the wallet itself says nothing was sent: given back', async () => {
+    expect(await run(no('x', { code: 'WERR_INSUFFICIENT_FUNDS' }))).toEqual([700, 0]);
+    expect(await run(no('x', { notSent: true }))).toEqual([700, 0]);
+  });
+  test('a late answer never lowers a newer day', async () => {
+    const back = no('x', { notSent: true });
+    await run(back, () => recordSpend(900, NOW + 86_400_000));
+    expect(spentToday(loadSpend(), NOW + 86_400_000)).toBe(900);
   });
 });

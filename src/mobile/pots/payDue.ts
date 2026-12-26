@@ -12,7 +12,7 @@ import {
   appendAgentLog,
   checkAgentSpend,
   getAgentLog,
-  releaseAgentSpend,
+  replaceAgentSpend,
   settleAgentSpend,
 } from '../agents/agentAccounts';
 import { serialSpend } from '../agents/spendQueue';
@@ -419,9 +419,9 @@ async function settlePending(
   // Booked once per txid, before it is sent: a payment whose broadcast gave no clear answer, or a run killed right after
   // it, is on the pot's cap already, whatever then happens to its order (b-Aware row 272).
   const line = `${s.payee.name} ${formatAmount(s.amount)}${p.count > 1 ? ` × ${p.count}` : ''}`;
-  if (!booked(p.potId, p.txid, now)) {
-    releaseAgentSpend(p.potId, p.txid); // an earlier day's line for it, replaced by today's
-    appendAgentLog(p.potId, {
+  if (!booked(p.potId, p.txid, now))
+    // Takes the place of an earlier day's line for the same payment, if there is one.
+    replaceAgentSpend(p.potId, p.txid, {
       at: now,
       action: 'sub-pay',
       detail: `Paying ${line}`,
@@ -429,7 +429,6 @@ async function settlePending(
       txid: p.txid,
       booking: p.txid,
     });
-  }
   // Otherwise the SAME signed tx is posted again (same txid, same signature): idempotent at the network, accepted once,
   // so it can never pay twice. A fresh signature for these periods is what could, and none is made while the record
   // exists. Any error or a timeout is an unsure result: the record stays.

@@ -12,6 +12,7 @@
  * whose next payment is overdue past the grace period is ended (`calleeShouldHangUp`). Receipts
  * travel over the call's own data channel (`PayNotice`); the money arrives through paymail.
  */
+import { isNotSentProof, type NotSentProof } from '../../services/notSent';
 
 export type RatePer = 'second' | 'minute' | 'hour' | 'call';
 export type AssetKind = 'bsv' | 'mnee' | 'bsv21';
@@ -344,6 +345,10 @@ export interface Meter {
   stopped: boolean;
   /** A payment is in flight (so the loop never sends two at once). */
   paying: boolean;
+  /** Which payment is in flight (or was last): a late result settles only its own. */
+  payment?: number;
+  /** Payment failures in a row on this call. */
+  failures?: number;
 }
 
 export const startMeter = (card: RateCard, maxUnits: number): Meter => ({
@@ -391,28 +396,39 @@ export const recordPayment = (m: Meter, d: Extract<MeterDecision, { ok: true }>,
   paidThroughS: d.throughS,
   lastTxid: txid ?? m.lastTxid,
   paying: false,
+  ...(d.units > 0 && { failures: 0 }),
 });
 
-/** Count a payment toward the cap before it is sent. recordPayment (on the meter before this) is how it settles. */
-export const holdPayment = (m: Meter, d: Extract<MeterDecision, { ok: true }>): Meter => ({
+/** Count payment number `payment` toward the cap before it is sent. */
+export const holdPayment = (m: Meter, d: Extract<MeterDecision, { ok: true }>, payment: number): Meter => ({
   ...m,
   heldUnits: roundUnits((m.heldUnits ?? 0) + d.units, assetDecimals(m.card.asset)),
   paying: true,
+  payment,
 });
 
-/** A held payment failed. It comes off the cap only when nothing was sent; otherwise it stays counted. */
-export const failPayment = (
-  m: Meter,
-  d: Extract<MeterDecision, { ok: true }>,
-  o: { nothingSent: boolean; stopped: boolean },
-): Meter => ({
+const unhold = (m: Meter, units: number): Meter => ({
   ...m,
-  heldUnits: o.nothingSent
-    ? Math.max(0, roundUnits((m.heldUnits ?? 0) - d.units, assetDecimals(m.card.asset)))
-    : m.heldUnits,
-  paying: false,
-  stopped: o.stopped,
+  heldUnits: Math.max(0, roundUnits((m.heldUnits ?? 0) - units, assetDecimals(m.card.asset))),
 });
+
+/** A held payment went out: what it held becomes what was paid. */
+export const settlePayment = (m: Meter, d: Extract<MeterDecision, { ok: true }>, txid: string | null): Meter =>
+  recordPayment(unhold(m, d.units), d, txid);
+
+/** Give up (and let the callee's phone cut the call) after this many payment failures in a row. */
+export const MAX_PAY_FAILURES = 3;
+
+/** A held payment failed. It comes off the cap only with the proof that it never went out. */
+export const failPayment = (m: Meter, d: Extract<MeterDecision, { ok: true }>, proof: NotSentProof | null): Meter => {
+  const failures = (m.failures ?? 0) + 1;
+  return {
+    ...(isNotSentProof(proof) ? unhold(m, d.units) : m),
+    paying: false,
+    failures,
+    stopped: failures >= MAX_PAY_FAILURES,
+  };
+};
 
 /** Seconds into the call at which the cap stops payments (FOREVER_S for a flat price). */
 export const capReachedAtS = (m: Meter): number => {

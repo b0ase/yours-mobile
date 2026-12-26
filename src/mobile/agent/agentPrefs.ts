@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { PROVIDERS, PROVIDER_IDS, cleanModel, isProviderId, type ProviderId } from './providers';
 import { agentModeFor } from '../storeBuild';
-import { nothingWasSent } from '../../utils/sendErrors';
+import { isNotSentProof, provenNotSent, watchSend, type NotSentProof } from '../../services/notSent';
 
 /**
  * b agent settings (Settings › b agent). Device-wide localStorage: UI choices only. Keys are NOT
@@ -108,8 +108,9 @@ export const loadSpend = (): SpendLedger | null => {
   }
 };
 
-/** Take a counted message off again. Only for the day it was counted on. */
-export const takeBackSpend = (sats: number, countedAt: number) => {
+/** Take a counted message off again, with the proof it never went out. Only for the day it was counted on. */
+export const takeBackSpend = (sats: number, countedAt: number, proof: NotSentProof | null) => {
+  if (!isNotSentProof(proof)) return;
   const l = loadSpend();
   if (!l || l.day !== dayOf(countedAt)) return;
   try {
@@ -120,24 +121,24 @@ export const takeBackSpend = (sats: number, countedAt: number) => {
 };
 
 /**
- * Pay for one message inside the daily limit: counted before the payment is sent, and taken off again only when the
- * failure proves nothing went out (utils/sendErrors.ts). A failure without a clear answer stays counted.
+ * Pay for one message inside the daily limit: counted before the payment is sent, and taken off again only when it is
+ * proven that nothing went out (services/notSent.ts). `pay` must use the context it is given.
  */
-export const payCounted = async <T extends { txid?: string; error?: unknown }>(
+export const payCounted = async <C, T extends { txid?: string }>(
+  ctx: C,
   sats: number,
-  pay: () => Promise<T>,
+  pay: (ctx: C) => Promise<T>,
   now = Date.now(),
 ): Promise<T> => {
   recordSpend(sats, now);
-  let res: T;
+  const w = watchSend(ctx);
+  let res: T | undefined;
   try {
-    res = await pay();
-  } catch (e) {
-    if (nothingWasSent(e)) takeBackSpend(sats, now);
-    throw e;
+    res = await pay(w.ctx);
+    return res;
+  } finally {
+    if (!res?.txid) takeBackSpend(sats, now, provenNotSent({ by: 'watch', watch: w.watch }));
   }
-  if (!res.txid && nothingWasSent(res.error)) takeBackSpend(sats, now);
-  return res;
 };
 
 export const recordSpend = (sats: number, now = Date.now()) => {
