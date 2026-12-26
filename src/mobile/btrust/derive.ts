@@ -192,18 +192,21 @@ export async function broadcast(tx: Transaction, fetcher: typeof fetch = fetch):
 
 /**
  * Find the live lock for a plan file (what an heir has): read the owner's beacon address from the plan's
- * owner key and return the unspent output that is exactly this plan's lock, if any.
+ * owner key and return the unspent output that is exactly this plan's lock, if any. The script is public, so anyone
+ * can pay a tiny copy of it: the largest one is the lock (every heir picks the same one; the first when equal).
  */
 export async function findPlanLock(plan: InheritancePlan, chain: ChainReader): Promise<FoundLock | null> {
   const want = inheritanceLock(plan).toHex();
+  let best: FoundLock | null = null;
   for (const txid of [...new Set(await chain.history(beaconAddress(plan.ownerPubKey)))]) {
     const tx = Transaction.fromHex(await chain.rawTx(txid));
     const vouts = tx.outputs.flatMap((o, v) => (o.lockingScript.toHex() === want && o.satoshis ? [v] : []));
     if (!vouts.length) continue;
     const spent = await chain.spent(txid, vouts);
-    const vout = vouts.find((v) => !spent.has(v));
-    if (vout !== undefined)
-      return { slot: -1, txid, vout, sats: tx.outputs[vout].satoshis ?? 0, plan, spent: false, tx };
+    for (const vout of vouts) {
+      const sats = tx.outputs[vout].satoshis ?? 0;
+      if (!spent.has(vout) && sats > (best?.sats ?? 0)) best = { slot: -1, txid, vout, sats, plan, spent: false, tx };
+    }
   }
-  return null;
+  return best;
 }

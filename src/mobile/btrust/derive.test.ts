@@ -145,3 +145,22 @@ test('an heir finds the live lock from the plan file alone', async () => {
   expect(await findPlanLock(p0, fakeChain([f0], new Set([`${f0.id('hex')}:0`])))).toBeNull();
   expect(await findPlanLock({ ...p0, heirsHeight: 999_999 }, fakeChain([f0]))).toBeNull();
 });
+
+test('a tiny copy of the same lock, before the real one or beside it, does not hide the money', async () => {
+  const { findPlanLock } = await import('./derive');
+  const p0 = await planFor(0);
+  const real = fund(p0);
+  const tiny = fund(p0);
+  tiny.outputs[0].satoshis = 1;
+  const both = fund(p0);
+  both.outputs[0].satoshis = 1;
+  both.addOutput({ lockingScript: inheritanceLock(p0), satoshis: 70_000_000 });
+  for (const order of [
+    [tiny, real],
+    [real, tiny],
+  ])
+    expect((await findPlanLock(p0, fakeChain(order)))?.txid).toBe(real.id('hex'));
+  expect((await findPlanLock(p0, fakeChain([both])))?.sats).toBe(70_000_000);
+  // The real one claimed: what is left is still reported, so the next claim can take it.
+  expect((await findPlanLock(p0, fakeChain([tiny, real], new Set([`${real.id('hex')}:0`]))))?.sats).toBe(1);
+});
