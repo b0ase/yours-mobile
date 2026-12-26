@@ -24,6 +24,8 @@ import './agreements.css';
 const seals = appSealLookup();
 /** How long an opened document waits for its record before it is shown without that check. */
 const CHECK_MS = 10_000;
+/** What has something to read. The rest is a line saying why there isn't. */
+const READABLE: ReadonlySet<DocContent['kind']> = new Set(['html', 'pdf', 'image', 'text']);
 
 /**
  * Import from bit-sign (/m/bmail/older-agreements/bit-sign), opened once from Settings › Tools: the documents this identity
@@ -37,12 +39,15 @@ const BitSignImportPage = () => {
   const [rows, setRows] = useState<VaultItem[] | null>(null);
   const [err, setErr] = useState('');
   const [sel, setSel] = useState<VaultItem | null>(null);
-  /** What is shown and what was checked, always set together: the words are only ever about these very bytes. */
+  /** The file and what was found about it, always set together: the words are about the file, on its details screen. */
   const [opened, setOpened] = useState<{ id: string; content: DocContent; check: VaultCheck | null } | null>(null);
   // Never the last document, or what was found about it, under another one's name.
   const doc = opened && opened.id === sel?.id ? opened : null;
   const [found, setFound] = useState<Record<string, VaultSeal>>({});
+  /** The document itself opens on a screen of its own, where nothing is said about its record. */
+  const [preview, setPreview] = useState(false);
   useBackClose(!!sel, () => setSel(null));
+  useBackClose(preview, () => setPreview(false));
   // One at a time, newest first: the list shows at once and each seal's line follows.
   useEffect(() => {
     let live = true;
@@ -68,6 +73,7 @@ const BitSignImportPage = () => {
     if (!sel) return;
     let live = true;
     setOpened(null);
+    setPreview(false);
     void (async () => {
       try {
         const got = await client.open(sel.id);
@@ -90,6 +96,21 @@ const BitSignImportPage = () => {
       live = false;
     };
   }, [client, sel]);
+  if (preview && doc)
+    return (
+      <div className="ag">
+        <TopNav />
+        <header className="ag-top">
+          <button type="button" className="ag-btn ag-back" onClick={() => setPreview(false)}>
+            <ChevronLeft size={16} aria-hidden="true" /> Back
+          </button>
+          <h1 className="ag-title">Document preview</h1>
+        </header>
+        <div className="ag-paper ag-doc">
+          <DocView content={doc.content} title="Document preview" />
+        </div>
+      </div>
+    );
   return (
     <div className={`ag ag-two ag-pane-${sel ? 'detail' : 'list'}`}>
       {/* The wallet's top bar, as bMail (BMailPage): on the wide layout it is clipped by the shell. */}
@@ -133,13 +154,13 @@ const BitSignImportPage = () => {
                 {vaultSealLine(sel, doc?.check?.seal ?? (doc ? 'unchecked' : undefined))}.{' '}
                 {vaultSealNote(doc?.check ?? null)}
               </p>
-              <div className="ag-paper ag-doc">
-                {doc ? (
-                  <DocView content={doc.content} title={vaultItemName(sel)} />
-                ) : (
-                  <p className="ag-note">Opening…</p>
-                )}
-              </div>
+              {!doc && <p className="ag-note">Opening…</p>}
+              {doc && READABLE.has(doc.content.kind) && (
+                <button type="button" className="ag-btn primary" onClick={() => setPreview(true)}>
+                  Read the document
+                </button>
+              )}
+              {doc && !READABLE.has(doc.content.kind) && <DocView content={doc.content} title={vaultItemName(sel)} />}
             </div>
           )}
         </div>

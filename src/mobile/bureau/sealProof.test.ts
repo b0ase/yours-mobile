@@ -272,13 +272,28 @@ describe('a bit-sign document’s seal', () => {
     expect(vaultSealNote(n)).toStartWith('The record says: annb, 2026-08-20.');
   });
 
-  test('wiring: the page shows the bytes that were hashed, and a document fetches nothing of its own', async () => {
+  test('wiring: the preview is of the bytes that were hashed, on a screen that says nothing of the record', async () => {
     const read = (f: string) => Bun.file(new URL(f, import.meta.url)).text();
     const page = await read('./BitSignImportPage.tsx');
     expect(page).toContain("check?.shown ? classifyBytes(check.shown, got.mime ?? '') : got.content");
-    expect(page).not.toContain('setContent');
-    const view = await read('./DocView.tsx');
-    expect(view).toContain('srcDoc={FETCH_NOTHING + content.html}');
-    expect(view).toContain("default-src \\'none\\'");
+    const at = page.indexOf('if (preview && doc)');
+    const screen = page.slice(at, page.indexOf('  return (\n    <div className={`ag ag-two', at));
+    expect(screen).toContain('Document preview</h1>');
+    expect(screen).toContain('<DocView content={doc.content} title="Document preview" />');
+    expect(screen).not.toMatch(/vaultSeal|vaultItemName|check|found|record|seal/i);
+    // On the details screen only a line with nothing to read is drawn, never the document.
+    expect(page.slice(at + screen.length).match(/<DocView/g)).toHaveLength(1);
+    expect(page).toContain('!READABLE.has(doc.content.kind) && <DocView');
+  });
+
+  test('wiring: the frame runs and fetches nothing, its policy comes first, and a second load closes it', async () => {
+    const view = await Bun.file(new URL('./DocView.tsx', import.meta.url)).text();
+    expect(view).toContain('sandbox=""');
+    expect(view).toContain('srcDoc={FETCH_NOTHING + html}');
+    expect(view.replace(/\\/g, '')).toMatch(
+      /<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; [^\n]*form-action 'none'/,
+    );
+    expect(view).toContain('if (loads.current > 1) setLeft(true);');
+    expect(view.match(/<iframe/g)).toHaveLength(1);
   });
 });

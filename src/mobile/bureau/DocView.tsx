@@ -47,17 +47,36 @@ const PdfView = ({ bytes }: { bytes: Uint8Array }) => {
   );
 };
 
-/** Before the document's own markup: it fetches nothing, so what is seen is what is in its bytes. */
+/** A constant, before the document's own text: it fetches, frames and sends nothing. The text itself is never changed. */
 const FETCH_NOTHING =
-  '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">';
+  "<!doctype html><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'\">";
+
+/** A frame still follows a tapped link. Best effort: once it loads anything after the document, it is closed. */
+const HtmlView = ({ html, title }: { html: string; title: string }) => {
+  const loads = useRef(0);
+  const [left, setLeft] = useState(false);
+  if (left) return <p className="bu-note">This document tried to open another page.</p>;
+  return (
+    <iframe
+      className="bu-html"
+      // No scripts, forms, pop-ups, same origin or top navigation.
+      sandbox=""
+      srcDoc={FETCH_NOTHING + html}
+      title={title}
+      onLoad={() => {
+        loads.current += 1;
+        if (loads.current > 1) setLeft(true);
+      }}
+    />
+  );
+};
 
 export const DocView = ({ content, title }: { content: DocContent; title: string }) => {
   switch (content.kind) {
     case 'pdf':
       return <PdfView bytes={content.bytes} />;
     case 'html':
-      // No scripts, no same-origin: the document can show itself and nothing else.
-      return <iframe className="bu-html" sandbox="" srcDoc={FETCH_NOTHING + content.html} title={title} />;
+      return <HtmlView key={content.html} html={content.html} title={title} />;
     case 'image':
       return (
         <img
