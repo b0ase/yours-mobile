@@ -65,6 +65,8 @@ export type ScanDeps = {
   onlyActive?: boolean;
   /** Leave these txids out (the wallet heal's recently-looked cache, so the chain isn't asked again and again). */
   skipTxid?: (txid: string) => boolean;
+  /** When this txid was last asked about without a clear answer: never first, then the longest ago (rotation). */
+  lastAsked?: (txid: string) => number;
   log?: (m: string) => void;
 };
 
@@ -100,6 +102,8 @@ export type ScanReport = {
   activeStore?: string;
   /** Candidate txids the chain doesn't have (never broadcast): left as they are. */
   missing?: string[];
+  /** Candidate txids not looked at this time (maxTxids). */
+  left?: number;
 };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -187,7 +191,11 @@ export async function scanMissingCoins(deps: ScanDeps): Promise<ScanReport> {
     if (c) c.inActive = true;
   }
   const newest = (c: Cand) => Math.max(0, ...[...c.outs.values()].map((o) => o.createdAt ?? 0));
-  const txids = [...byTx.entries()].sort((a, b) => newest(b[1]) - newest(a[1])).slice(0, deps.maxTxids ?? 100);
+  const asked = (txid: string) => deps.lastAsked?.(txid) ?? 0;
+  const txids = [...byTx.entries()]
+    .sort((a, b) => asked(a[0]) - asked(b[0]) || newest(b[1]) - newest(a[1]))
+    .slice(0, deps.maxTxids ?? 100);
+  report.left = byTx.size - txids.length;
   log(`[bwx-recover] scan: ${rows.length} store(s) read, ${txids.length} candidate transaction(s)`);
 
   for (const [txid, c] of txids) {
@@ -320,6 +328,7 @@ export const foundHeadline = (r: ScanReport): string => {
     // Say which: a store that never answered is not the same as one read only in part (Jon S., 12 Dec 2026).
     if (r.unreachable?.length) return `Couldn’t reach ${withWhy(r, r.unreachable)}; nothing changed. Try again.`;
     if (r.incomplete?.length) return `Couldn’t finish reading ${withWhy(r, r.incomplete)}; nothing changed. Try again.`;
+    if (r.unclear.length || r.left) return 'Nothing found so far, but some coins couldn’t be checked. Try again later.';
     return 'Your balance is up to date.';
   }
   return `We found ${bsv(sats) === '0' ? bsvExact(sats) : bsv(sats)} BSV to add to your balance. Add it now?`;
@@ -330,6 +339,7 @@ export const scanNote = (r: ScanReport): string => {
   const parts: string[] = [];
   if (r.unconfirmed.length) parts.push(`${r.unconfirmed.length} not confirmed yet; try again later`);
   if (r.unclear.length) parts.push(`${r.unclear.length} couldn’t be checked`);
+  if (r.left) parts.push(`${r.left} more not looked at yet`);
   // The headline already says which backup wasn't read when this device was (item 25).
   if (!r.found.length && backupsNotRead(r).length && deviceReadInFull(r)) return parts.join('. ');
   if (r.unreachable.length) parts.push(`couldn’t reach ${r.unreachable.join(', ')}`);

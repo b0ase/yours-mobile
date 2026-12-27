@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { MissingCoin, ScanReport } from './findMissingCoins';
+import { scanMissingCoins, type MissingCoin, type ScanReport } from './findMissingCoins';
 import type { TxidRecoverReport } from './recoverByTxid';
 import {
   emptyHealState,
@@ -222,6 +222,91 @@ describe('wallet heal: the four rules', () => {
     await runWalletHeal(d, { force: true });
     await runWalletHeal({ ...d, now: () => NOW + 24 * 3600_000 }, { force: true });
     expect(skipped).toEqual([false, true]);
+  });
+});
+
+describe('wallet heal: coins the chain gives no clear answer about', () => {
+  /** A real scan over `n` hidden coins; the chain answers for none but `answers`. */
+  const hidden = (n: number, answers: Set<string>, asked: string[]) => {
+    const ids = Array.from({ length: n }, (_, i) => (i + 1).toString(16).padStart(64, '0'));
+    const scan: WalletHealDeps['scan'] = (o) =>
+      scanMissingCoins({
+        ...o,
+        stores: async () => [
+          {
+            name: 'this device',
+            active: true,
+            outputs: async () =>
+              ids.map((txid, i) => ({
+                txid,
+                vout: 0,
+                satoshis: 10,
+                change: true,
+                spendable: false,
+                spentBy: null,
+                createdAt: 1000 - i,
+              })),
+          },
+        ],
+        chain: async (t) => (asked.push(t), answers.has(t) ? 'mined' : 'unclear'),
+        isUnspent: async () => true,
+        log: quiet,
+      });
+    return { ids, scan };
+  };
+
+  test('every one gets its turn, and nothing says "Everything matches" meanwhile', async () => {
+    const asked: string[] = [];
+    const answers = new Set<string>();
+    const { ids, scan } = hidden(20, answers, asked);
+    answers.add(ids[19]); // the oldest, behind 19 the chain won't answer about
+    let have = 0;
+    const { d } = deps({
+      scan,
+      restore: {
+        recoverTxid: async (t) => ((have = 10), rec(t, 'restored', 10)),
+        spendableSats: async () => have,
+        log: quiet,
+      },
+    });
+    let added = 0;
+    for (let run = 0; run < 3; run++) {
+      const r = (await runWalletHeal({ ...d, now: () => NOW + run * HEAL_FULL_GAP_MS }, { force: true }))!;
+      added += r.addedBack.count;
+      const s = healSummary(r);
+      expect(s.ok).toBe(false);
+      expect(s.text).not.toContain('Everything matches');
+      expect(s.text).toContain('may be missing from your balance');
+      expect(healLine(r, NOW)?.text).toContain('still to check');
+    }
+    expect(new Set(asked).size).toBe(20);
+    expect(added).toBe(1);
+  });
+
+  test('records with no txid are not crowded out by them, and rotate too', async () => {
+    const { scan } = hidden(20, new Set(), []);
+    const scripts: string[] = [];
+    const rows = [1, 2, 3, 4].map((n) => ({ outputId: n, vout: 0, satoshis: 1, lockingScript: `0${n}` }));
+    const { d } = deps({
+      scan,
+      brokenRows: async () => rows,
+      scriptUtxos: async (s) => (scripts.push(s), undefined),
+    });
+    for (let run = 0; run < 2; run++)
+      await runWalletHeal({ ...d, now: () => NOW + run * HEAL_FULL_GAP_MS }, { force: true });
+    expect(scripts).toEqual(['01', '02', '03', '04']);
+  });
+
+  test('found but not added back: still said on the next pass, though it is not looked up again', async () => {
+    let scans = 0;
+    const { d } = deps({
+      scan: async () => emptyScan(scans++ ? {} : { found: [coin(T1, 10)], checked: 1 }),
+      restore: { recoverTxid: async (t) => rec(t, 'error'), spendableSats: async () => 0, log: quiet },
+    });
+    expect((await runWalletHeal(d, { force: true }))?.unsettled).toBe(1);
+    const next = await runWalletHeal({ ...d, now: () => NOW + HEAL_FULL_GAP_MS }, { force: true });
+    expect(next?.unsettled).toBe(1);
+    expect(healSummary(next!).text).not.toContain('Everything matches');
   });
 });
 

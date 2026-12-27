@@ -32,6 +32,19 @@ import type { KeyDeriver } from '@bsv/sdk';
 export const BRC29_PROTOCOL: [2, string] = [2, '3241645161d8'];
 const TXID = /^[0-9a-f]{64}$/i;
 
+/**
+ * A row for the wallet's own money that nothing counts: it has the BRC-29 pair only such money has, no recorded
+ * spender, and no basket. A row from a backup page the device couldn't check is set aside this way (inboundSync's
+ * quarantine: "not change", no basket), so a search by the change flag never sees it and the balance never adds it.
+ * This says it is worth checking; whether the coin is ours and unspent is still proven as for any other.
+ */
+export const isSetAsideMoney = (o: {
+  basketId?: number | null;
+  spentBy?: number | null;
+  derivationPrefix?: string | null;
+  derivationSuffix?: string | null;
+}): boolean => o.basketId == null && o.spentBy == null && !!o.derivationPrefix && !!o.derivationSuffix;
+
 /** A derivation pair some store holds for one of this wallet's outputs. */
 export type Derivation = {
   derivationPrefix: string;
@@ -52,6 +65,7 @@ export type ActiveRows = {
     vout: number;
     spendable: boolean;
     spentBy?: number;
+    basketId?: number | null;
     change: boolean;
     derivationPrefix?: string;
     derivationSuffix?: string;
@@ -110,6 +124,8 @@ export type TxidRecoverDeps = {
     merklePath: MerklePath;
     transactionId: number;
     outputIds: number[];
+    /** Rows proven to be the wallet's own money by this pair: one that was set aside is counted as money again. */
+    money?: { outputId: number; derivation: Derivation }[];
   }) => Promise<void>;
   /** Push the repair to the other stores afterwards (backups; or the active remote when it is remote). */
   pushBackups?: () => Promise<unknown>;
@@ -348,7 +364,7 @@ async function recoverInner(rawTxid: string, deps: TxidRecoverDeps): Promise<Txi
         )
       : new Set<number>();
     const toInternalize: { vout: number; d: Derivation }[] = [];
-    const toRepair: { vout: number; outputId: number }[] = [];
+    const toRepair: { vout: number; outputId: number; d?: Derivation }[] = [];
     for (let vout = 0; vout < tx.outputs.length; vout++) {
       const satoshis = tx.outputs[vout].satoshis ?? 0;
       const d = owned.get(vout);
@@ -359,7 +375,8 @@ async function recoverInner(rawTxid: string, deps: TxidRecoverDeps): Promise<Txi
         continue;
       }
       const row = rows?.outputs.find((o) => o.vout === vout);
-      if (row?.spendable && rows?.tx && SETTLED_FOR_INTERNALIZE.includes(rows.tx.status)) {
+      const setAside = !!d && !!row && isSetAsideMoney(row);
+      if (row?.spendable && !setAside && rows?.tx && SETTLED_FOR_INTERNALIZE.includes(rows.tx.status)) {
         report.outputs.push({ vout, satoshis, state: 'already' });
         continue;
       }
@@ -400,7 +417,7 @@ async function recoverInner(rawTxid: string, deps: TxidRecoverDeps): Promise<Txi
         report.outputs.push({ vout, satoshis, state: 'legacy', detail: legacyLabel });
         continue;
       }
-      if (row && rows?.tx) toRepair.push({ vout, outputId: row.outputId });
+      if (row && rows?.tx) toRepair.push({ vout, outputId: row.outputId, d });
       else toInternalize.push({ vout, d });
     }
 
@@ -415,6 +432,7 @@ async function recoverInner(rawTxid: string, deps: TxidRecoverDeps): Promise<Txi
           merklePath,
           transactionId: rows.tx.transactionId,
           outputIds: toRepair.map((r) => r.outputId),
+          money: toRepair.flatMap((r) => (r.d ? [{ outputId: r.outputId, derivation: r.d }] : [])),
         });
         for (const r of toRepair) {
           const satoshis = tx.outputs[r.vout].satoshis ?? 0;

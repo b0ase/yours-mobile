@@ -251,7 +251,7 @@ import {
   type RestoreReport,
   type ScanReport,
 } from './services/findMissingCoins';
-import { recoverPaymentByTxid, type TxidRecoverReport } from './services/recoverByTxid';
+import { isSetAsideMoney, recoverPaymentByTxid, type TxidRecoverReport } from './services/recoverByTxid';
 import { makePostageReconcileWiring, makeTxidRecoverDeps, sweepCandidateTxids } from './services/recoverByTxidWiring';
 import {
   recoverSeedChange,
@@ -3027,7 +3027,7 @@ export const initWallet = async (
       const mc = missingCoins();
       return {
         isLocal: () => storage.isActiveStorageProvider(),
-        scan: (o) => scanMissingCoins({ ...mc.scan, onlyActive: true, skipTxid: o.skipTxid, maxTxids: o.maxTxids }),
+        scan: (o) => scanMissingCoins({ ...mc.scan, onlyActive: true, ...o }),
         restore: {
           recoverTxid: async (txid) => {
             const r = await recoverTxidImpl(txid);
@@ -3039,22 +3039,32 @@ export const initWallet = async (
           log: mc.restore.log,
         },
         // Change records with no txid on this device's store (set aside or not): rule 4b looks their script up.
-        brokenRows: async () => {
+        brokenRows: async (skip) => {
           if (!storage.isActiveStorageProvider()) return [];
           const { userId } = await storage.getAuth();
           return storage.runAsStorageProvider(async (sp) => {
             const ids: number[] = [];
             for (let offset = 0; offset < 200_000; offset += 1000) {
               const page = await sp.findOutputs({
-                partial: { userId, change: true },
+                partial: { userId },
                 noScript: true,
                 paged: { limit: 1000, offset },
               });
-              for (const o of page) if (!o.txid && o.satoshis > 0 && o.spentBy == null) ids.push(o.outputId);
+              // Change, or money set aside from a backup page (its change flag and basket went with it).
+              for (const o of page)
+                if (
+                  !o.txid &&
+                  o.satoshis > 0 &&
+                  o.spentBy == null &&
+                  (o.change || isSetAsideMoney(o)) &&
+                  !skip(o.outputId)
+                )
+                  ids.push(o.outputId);
               if (page.length < 1000) break;
             }
             const rows: BrokenRow[] = [];
-            for (const outputId of ids.slice(0, 50)) {
+            for (const outputId of ids.slice(0, 500)) {
+              if (rows.length >= 50) break;
               const [o] = await sp.findOutputs({ partial: { userId, outputId } });
               // The change of a payment that was never signed (failed or unsigned, no txid) never existed on chain:
               // nothing to look up. Only records whose transaction says it went out (or is gone) are.

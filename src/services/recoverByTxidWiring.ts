@@ -7,7 +7,7 @@ import { CONTESTED } from './recoverFailed';
 import { Beef, Hash, MerklePath, Transaction, Utils } from '@bsv/sdk';
 import type { KeyDeriver } from '@bsv/sdk';
 import type { StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-toolbox-client';
-import { REMOTE_READ_MS, timedStep, type Derivation, type TxidRecoverDeps } from './recoverByTxid';
+import { REMOTE_READ_MS, isSetAsideMoney, timedStep, type Derivation, type TxidRecoverDeps } from './recoverByTxid';
 import { IN_FLIGHT } from './inboundSync';
 
 type Row = {
@@ -18,6 +18,7 @@ type Row = {
   satoshis: number;
   spendable: boolean;
   spentBy?: number;
+  basketId?: number | null;
   change: boolean;
   derivationPrefix?: string;
   derivationSuffix?: string;
@@ -189,6 +190,10 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
           noScript: true,
         })) as unknown as Row[];
         for (const o of outs) {
+          if (isSetAsideMoney(o)) {
+            hiddenOutputs++;
+            continue;
+          }
           if (o.spendable) continue;
           if (o.spentBy == null || o.spentBy === t.transactionId) {
             hiddenOutputs++;
@@ -273,7 +278,7 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
         sp.internalizeAction({ userId, identityKey, isActive: false } as never, args as never),
       );
     },
-    repairRows: async ({ txid, rawTx, merklePath, transactionId, outputIds }) => {
+    repairRows: async ({ txid, rawTx, merklePath, transactionId, outputIds, money }) => {
       // Another live payment of this wallet spends a coin this one spent: settled by the sync's repair (that payment
       // failed through the toolbox, the proof checked, three confirmations), or nothing is written.
       if (await withRepairStore(storage, (sp) => spendsContested(sp as never, txid, rawTx))) {
@@ -313,6 +318,32 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
             await sp.updateProvenTxReq(req.provenTxReqId, { status: 'completed', provenTxId: proven.provenTxId }, trx);
           for (const outputId of outputIds)
             await sp.updateOutput(outputId, { spendable: true, spentBy: undefined }, trx);
+          // A row that was set aside lost its basket and its change flag with it: spendable alone, it would still be in
+          // no balance and fund nothing. Proven ours by its pair (recoverPaymentByTxid), it is money again.
+          for (const { outputId, derivation } of money ?? []) {
+            const [o] = (await sp.findOutputs({
+              partial: { userId, outputId },
+              noScript: true,
+              trx,
+            })) as unknown as Row[];
+            if (!o || !isSetAsideMoney(o)) continue;
+            const [basket] = await sp.findOutputBaskets({ partial: { userId, name: 'default' }, trx });
+            if (!basket) throw new Error('this wallet has no funding basket');
+            await sp.updateOutput(
+              outputId,
+              {
+                basketId: basket.basketId,
+                change: true,
+                type: 'P2PKH',
+                providedBy: 'storage',
+                purpose: 'change',
+                derivationPrefix: derivation.derivationPrefix,
+                derivationSuffix: derivation.derivationSuffix,
+                senderIdentityKey: derivation.senderIdentityKey,
+              },
+              trx,
+            );
+          }
           // The mined tx really spent its inputs: any of them the wallet holds (a failed action released them) are spent.
           for (const input of tx.inputs) {
             const [o] = await sp.findOutputs({

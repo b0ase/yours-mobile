@@ -23,7 +23,7 @@ import { fixUtxoStatus } from '../services/utxoStatus';
 import { guardIntake } from '../services/guardIntake';
 import { createInternalizeBackoff } from '../services/internalizeBackoff';
 import { accountedVia, type HeldStore } from '../services/heldOutpoints';
-import { restoreMissingCoins, type MissingCoin } from '../services/findMissingCoins';
+import { restoreMissingCoins, scanMissingCoins, type MissingCoin } from '../services/findMissingCoins';
 import { makeMissingCoinsDeps } from '../services/findMissingCoinsWiring';
 import { recoverPaymentByTxid } from '../services/recoverByTxid';
 import { makeTxidRecoverDeps } from '../services/recoverByTxidWiring';
@@ -937,5 +937,57 @@ describe('#385 fifth review', () => {
     await sp.unfailTransactionsForProof(req, 0, { status: 'unmined', attempts: 0 });
     expect(await statusOf(dv, dv.txid)).toBe('failed');
     expect(await statusOf(dv, dv.bTxid!)).toBe('unproven');
+  }, 30000);
+});
+
+describe('the wallet’s own money set aside from a backup page', () => {
+  test('is found by the search, proven, and counted again', async () => {
+    const dv = await device({ mined: false });
+    expect(await balanceOf(dv)).toBe(FUND);
+    const fund = async () =>
+      dv.w.storage.runAsStorageProvider(
+        async (sp) => (await sp.findOutputs({ partial: { txid: dv.fundTxid, vout: 0 } }))[0],
+      );
+    const before = await fund();
+    // How inboundSync's quarantine leaves a row it can't check: not spendable, no link, no basket, not change.
+    await dv.w.storage.runAsStorageProvider((sp) =>
+      sp.updateOutput(before.outputId, { spendable: false, spentBy: undefined, basketId: undefined, change: false }),
+    );
+    expect(await balanceOf(dv)).toBe(0);
+
+    const deps = makeMissingCoinsDeps({
+      storage: dv.w.storage as never,
+      identityKey: dv.w.kd.identityKey,
+      services: dv.services as never,
+      recoverTxid: (txid) =>
+        recoverPaymentByTxid(
+          txid,
+          makeTxidRecoverDeps({
+            storage: dv.w.storage as never,
+            wallet: dv.w.wallet as never,
+            services: dv.services as never,
+            log: () => undefined,
+          } as never),
+        ),
+      log: () => undefined,
+    });
+    const search = () => scanMissingCoins({ ...deps.scan, onlyActive: true });
+    const report = await search();
+    expect(report.found.map((c) => [c.txid, c.sats])).toEqual([[dv.fundTxid, FUND]]);
+    const restored = await restoreMissingCoins(report.found, deps.restore);
+    expect(restored).toEqual({ restored: [{ txid: dv.fundTxid, sats: FUND }], notRestored: [] });
+    expect(await balanceOf(dv)).toBe(FUND);
+    expect(await fund()).toMatchObject({ basketId: before.basketId, change: true, spendable: true });
+    expect((await search()).found).toEqual([]);
+
+    // Spent on chain meanwhile: it stays where it is.
+    await dv.w.storage.runAsStorageProvider((sp) =>
+      sp.updateOutput(before.outputId, { spendable: false, spentBy: undefined, basketId: undefined, change: false }),
+    );
+    dv.chain.spent.set(`${dv.fundTxid}.0`, 'cd'.repeat(32));
+    const again = await search();
+    expect(again.found).toEqual([]);
+    expect(again.spent).toEqual([`${dv.fundTxid}.0`]);
+    expect(await balanceOf(dv)).toBe(0);
   }, 30000);
 });
