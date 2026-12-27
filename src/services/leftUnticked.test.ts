@@ -9,6 +9,7 @@ import {
   leftEntry,
   leftKey,
   leftList,
+  refusedAgain,
   staysLeftOut,
   withLeft,
   withoutLeft,
@@ -70,6 +71,17 @@ describe('when it is asked for again', () => {
     expect(staysLeftOut({ ...entry, times: 99 }, undefined, t0 + WAIT_UNKNOWN_MS[2])).toBe(false);
   });
 
+  test('refused when it came back: the wait starts over and grows, counted once', () => {
+    const asked = t0 + WAIT_AFTER_TAP_MS[0];
+    const no = refusedAgain(once, 'acct', SITE, key, asked, asked + 3_000);
+    const e = leftEntry(no, 'acct', SITE, key)!;
+    expect(e).toMatchObject({ times: 2, at: asked + 3_000, text: 'Your chats' });
+    expect(staysLeftOut(e, true, asked + 3_000 + WAIT_AFTER_TAP_MS[0])).toBe(true);
+    // Already counted (its Allow left it unticked), never left out, or granted meanwhile: nothing more is added.
+    expect(leftEntry(refusedAgain(no, 'acct', SITE, key, asked, asked + 9_000), 'acct', SITE, key)).toEqual(e);
+    expect(refusedAgain({}, 'acct', SITE, key, asked, asked)).toEqual({});
+  });
+
   test("it is listed for its own account, and can be forgotten: one line, or all of the site's", () => {
     const two = withLeft(once, 'acct', SITE, [{ key: 'basket:x', text: 'Items' }], t0);
     expect(leftList(two, 'acct')).toMatchObject([{ site: SITE, items: [{ key }, { key: 'basket:x' }] }]);
@@ -101,10 +113,13 @@ test('taps are kept per site, and a site that says nothing is unknown', () => {
 
 test('the background keeps it on Allow, forgets it on Revoke all, and Settings lists it', () => {
   const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
-  expect(bg).toContain('response.approved === true || response.leftUnticked === true || r.leftBefore');
+  expect(bg).toContain('response.approved === true || response.leftUnticked === true');
   expect(bg).toContain("'unticked lines',");
   expect(bg).toContain('siteTaps.note(message.originator, message.tap)');
   const settings = readFileSync(new URL('../pages/PermissionsManager.tsx', import.meta.url), 'utf8');
   expect(settings).toContain("action: 'PERMISSIONS_LEFT_LIST'");
   expect(settings).toContain('Let it ask again');
+  // Every way a card that came back can be refused goes through one place, for the wallet's own read-only lines too.
+  expect(bg).toMatch(/const reject = \(error: unknown\) => \{\s*if \(left === 'ask'/);
+  expect(bg).toMatch(/noteDenied: \(o: string\) => \{[^}]*noteRefusedAgain\(/);
 });

@@ -34,6 +34,7 @@ import {
   leftEntry,
   leftKey,
   leftList,
+  refusedAgain,
   staysLeftOut,
   withLeft,
   withoutLeft,
@@ -1949,6 +1950,15 @@ const leftStatus = async (originator: string | undefined, key: string | undefine
     return 'none';
   }
 };
+/** The card that came back for something left unticked was refused too: ask later still (services/leftUnticked.ts). */
+const noteRefusedAgain = (originator: string | undefined, key: string | undefined, askedAt: number) => {
+  const account = unlockedIdentityKey();
+  if (!account || !originator || !key) return;
+  void updateLeft((all) => refusedAgain(all, account, originator, key, askedAt, Date.now())).catch(() => undefined);
+};
+/** When each read-only line that had been left unticked was asked for again (account, site and key). */
+const leftAskedAt = new Map<string, number>();
+const leftAskKey = (originator: string, key: string) => [unlockedIdentityKey(), permissionSite(originator), key].join('\n');
 /** What one Allow left unticked, and what it granted that had been left out before. */
 const noteLeft = (originator: string, left: BundleRequest[], granted: BundleRequest[]) => {
   const account = unlockedIdentityKey();
@@ -2041,6 +2051,8 @@ const askSiteReadLine = async (
   flag: { balanceRead?: true; collectiblesRead?: true; collectibleProof?: true },
 ): Promise<BalanceAnswer> => {
   if (await siteBlocked(originator)) return false;
+  const leftBefore =
+    (await leftStatus(originator, leftKey({ requestID: '', type: 'protocol', originator, ...flag }))) === 'ask';
   return new Promise<BalanceAnswer>((resolve) => {
     const requestID = `${prefix}${Date.now().toString(36)}-${(siteReadCounter++).toString(36)}`;
     const request = {
@@ -2051,6 +2063,7 @@ const askSiteReadLine = async (
       protocolID: [1, protocolName],
       counterparty: 'self',
       ...flag,
+      ...(leftBefore ? { leftBefore } : {}),
       reason,
     } as unknown as BundledRequest & BundleRequest;
     pendingPermissionRequests.set(requestID, {
@@ -3120,7 +3133,15 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
     leftStatus(request.originator, leftKey(request as BundleRequest)),
   ]).then(
     ([blocked, trusted, refusedBefore, identity, left]) =>
-      new Promise<void>((resolve, reject) => {
+      new Promise<void>((resolve, settleNo) => {
+        const askedAt = Date.now();
+        // However a card that came back is refused (Not now, closed, expired), it counts; one that changed under the
+        // tap was not the person's answer.
+        const reject = (error: unknown) => {
+          if (left === 'ask' && (error as { code?: unknown } | null)?.code !== promptStaleError().code)
+            noteRefusedAgain(request.originator, leftKey(request as BundleRequest), askedAt);
+          settleNo(error);
+        };
         // The person's own earlier No, answered without another sheet:
         // - left unticked on a sheet they allowed, and nothing they did since needs it (services/leftUnticked.ts);
         // - refused earlier this browser session (refusedBefore), unless that was a line left unticked;
@@ -6748,9 +6769,16 @@ if (!(
     // Left unticked on an Allow: it waits for a tap, then may ask again (services/leftUnticked.ts).
     denied: async (o: string) => {
       const left = await leftStatus(o, SITE_READ_LEFT_KEYS[basket]);
+      if (left === 'ask') leftAskedAt.set(leftAskKey(o, SITE_READ_LEFT_KEYS[basket]), Date.now());
       return left === 'none' ? basketDenials.has(normalizeOriginator(o), basket) : left === 'wait';
     },
-    noteDenied: (o: string) => basketDenials.add(normalizeOriginator(o), basket),
+    noteDenied: (o: string) => {
+      const asked = leftAskKey(o, SITE_READ_LEFT_KEYS[basket]);
+      const askedAt = leftAskedAt.get(asked);
+      leftAskedAt.delete(asked);
+      if (askedAt !== undefined) noteRefusedAgain(o, SITE_READ_LEFT_KEYS[basket], askedAt);
+      return basketDenials.add(normalizeOriginator(o), basket);
+    },
     ask,
   });
   /** The open wallet, every call made as the wallet itself (never as a site): the readers' own view of it. */
@@ -7534,7 +7562,7 @@ if (!(
         noteLeft(
           bundle.originator,
           (result.denied as BundleRequest[]).filter(
-            (r) => response.approved === true || response.leftUnticked === true || r.leftBefore,
+            () => response.approved === true || response.leftUnticked === true,
           ),
           result.granted as BundleRequest[],
         );

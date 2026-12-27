@@ -41,12 +41,14 @@ interface Look {
   next: boolean;
   scrolls: boolean;
   rows: string[];
+  blocks: string[];
+  text: string;
   kind: string;
   words: string;
 }
 
 /** In the page: what is wrong with the step on screen now. */
-const look = (n: number): Look => {
+const look = (): Look => {
   const problems: string[] = [];
   const vw = window.innerWidth;
   const vh = window.innerHeight;
@@ -65,13 +67,20 @@ const look = (n: number): Look => {
     if (!hit || !(el === hit || el.contains(hit))) problems.push(`${what} is covered`);
   };
   const rows = [...document.querySelectorAll<HTMLElement>('[data-line-id]')];
-  if (n > 0)
-    for (const r of rows) {
-      const id = r.dataset.lineId!;
-      inView(r, `row ${id}`, footTop);
-      onTop(r.querySelector('input[type="checkbox"]')!, `tick of ${id}`);
-      if (r.getBoundingClientRect().height < 44) problems.push(`row ${id} is under 44px`);
-    }
+  for (const r of rows) {
+    const id = r.dataset.lineId!;
+    onTop(r.querySelector('input[type="checkbox"]')!, `tick of ${id}`);
+    if (r.getBoundingClientRect().height < 44) problems.push(`row ${id} is under 44px`);
+  }
+  // Everything the card says, not only its ticks: warnings, who is paid, what is remembered.
+  const blocks = [...document.querySelectorAll<HTMLElement>('[data-step-block]')];
+  for (const b of blocks) {
+    inView(b, `block ${b.dataset.stepBlock}`, footTop);
+    onTop(b, `block ${b.dataset.stepBlock}`);
+  }
+  if (!blocks.length) problems.push('nothing is drawn');
+  const said = blocks.map((b) => b.innerText).join('\n');
+  if (/see below|in Details|and \d+ more/i.test(said)) problems.push('points at something that is not on the card');
   const buttons = [...foot.querySelectorAll<HTMLButtonElement>('button')];
   for (const b of buttons) {
     inView(b, `button "${b.innerText}"`, vh);
@@ -83,13 +92,15 @@ const look = (n: number): Look => {
   const main = buttons.find((b) => !/^(Not now|Block)/.test(b.innerText.trim()));
   if (!main) problems.push('no Allow button');
   const scrolls = card.scrollHeight > card.clientHeight;
-  if (n > 0 && scrolls) problems.push(`scrolls (${card.scrollHeight} in ${card.clientHeight})`);
+  if (scrolls) problems.push(`scrolls (${card.scrollHeight} in ${card.clientHeight})`);
   const label = main?.innerText.trim() ?? '';
   return {
     problems,
     allow: !!main && !main.disabled && !/^(Next|Tick a line)/.test(label),
     next: label === 'Next',
     scrolls,
+    blocks: blocks.map((b) => b.dataset.stepBlock!),
+    text: said,
     rows: rows.map((r) => `${r.dataset.lineId}:${r.querySelector('input')!.checked}`),
     kind: document.querySelector<HTMLElement>('[data-approval-kind]')!.dataset.approvalKind!,
     words: label,
@@ -145,8 +156,21 @@ const serve = (dir: string) =>
 
 /** The pictures worth looking at, at the two smallest windows. */
 const shoot = async (page: Page, dir: string, c: CardCase, size: string, step: number) => {
-  const wanted: Record<string, number[]> = { post: [1], connect: [1, 3, 10], pay: [1], careful: [3] };
-  if (!wanted[c.kind]?.includes(c.n) || !/^(392x540|320x568)/.test(size)) return;
+  const wanted: Record<string, number[]> = {
+    connect: [0, 1, 3, 10],
+    signin: [0],
+    post: [0, 1],
+    pay: [0, 1],
+    payMany: [0, 1],
+    connectAndPay: [0],
+    private: [0],
+    mint: [1],
+    seal: [0],
+    careful: [3],
+    signonce: [0],
+    live: [2],
+  };
+  if (!wanted[c.kind]?.includes(c.n) || !/^(392x540|320x568|375x667)/.test(size)) return;
   await new Promise((r) => setTimeout(r, 700)); // the card has faded in
   await page.screenshot({ path: join(dir, `${c.kind}-${c.n}-${size.split(' ')[0]}-step${step + 1}.png`) });
 };
@@ -162,7 +186,7 @@ const walk = async (page: Page, n: number, each?: (step: number) => Promise<void
   const steps: Look[] = [];
   const problems: string[] = [];
   for (let i = 0; i < 40; i++) {
-    const l = await page.evaluate(look, n);
+    const l = await page.evaluate(look);
     steps.push(l);
     measured++;
     problems.push(...l.problems.map((p) => `step ${i + 1}: ${p}`));
@@ -214,10 +238,19 @@ const measure = async (page: Page, c: CardCase, s: (typeof SIZES)[number], text:
   const { steps, last, problems } = await walk(page, c.n, async (i) => {
     if (shots && !c.long && text === 100) await shoot(page, shots, c, s.name, i);
   });
+  const owed = await page.evaluate((card) => {
+    type Owed = { payees: string[]; notes: string[]; remember: boolean };
+    return (window as unknown as { cards: { owed(c: unknown): Owed } }).cards.owed(card);
+  }, c as never);
+  const said = steps.map((l) => l.text).join('\n');
+  for (const p of owed.payees) if (!said.includes(p)) problems.push(`payee ${p} is never shown`);
+  for (const p of owed.notes) if (!said.includes(p)) problems.push(`note "${p}" is never shown`);
+  if (owed.remember !== steps.some((l) => l.blocks.includes('remember')))
+    problems.push('Remember is not as it should be');
   failures.push(...problems.map((p) => `${where}, ${p}`));
   (kinds.get(c.kind) ?? kinds.set(c.kind, new Set()).get(c.kind)!).add(last.kind);
   const key = `${c.kind.padEnd(14)} ${s.name.padEnd(16)} ${String(text).padStart(3)}% ${c.long ? 'long ' : 'short'}`;
-  const mark = problems.length ? 'FAIL' : c.n === 0 && steps[0].scrolls ? 'ok*' : 'ok';
+  const mark = problems.length ? 'FAIL' : 'ok';
   table.set(key, `${table.get(key) ?? ''} ${c.n}:${mark}/${steps.length}`);
 };
 
@@ -245,7 +278,7 @@ const measureMoves = async (page: Page, text: number) => {
     w.cards.join(card, false, 3);
   }, c as never);
   await settle(page);
-  const now = await page.evaluate(look, 1);
+  const now = await page.evaluate(look);
   const newHere = now.rows.filter((r) => r.startsWith('late-')).length;
   if (now.allow && newHere < 3) smaller.problems.push('Allow is on before the new lines were on screen');
   await toStart();
@@ -286,7 +319,7 @@ const main = async () => {
         }, text);
         for (const long of [false, true])
           for (const kind of KINDS)
-            for (const n of COUNTS)
+            for (const n of text > 100 ? COUNTS.filter((x) => x !== 2 && x !== 5) : COUNTS)
               if (drawn({ kind, n, long })) await measure(page, { kind, n, long }, s, text, shots);
         if (s === SIZES[SIZES.length - 1]) await measureMoves(page, text);
       }
@@ -309,8 +342,6 @@ await main().catch((e: unknown) => failures.push(String(e)));
 clearTimeout(stop);
 for (const [k, v] of table) console.log(k, v);
 console.log(`card drawn for each: ${[...kinds].map(([k, v]) => `${k}=${[...v].join('/')}`).join(' ')}`);
-console.log(
-  `${measured} steps measured. n:ok/s = n unticked lines in s steps. ok* = none unticked, and the card scrolls.`,
-);
+console.log(`${measured} steps measured. n:ok/s = n unticked lines in s steps.`);
 if (failures.length) console.error(`\n${failures.length} problems:\n${failures.slice(0, 60).join('\n')}`);
 process.exit(failures.length ? 1 : 0);

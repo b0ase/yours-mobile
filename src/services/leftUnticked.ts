@@ -121,6 +121,22 @@ export const withLeft = (
   return next;
 };
 
+/**
+ * A card that came back for one of these was refused again (Not now, closed or left to expire): the wait starts over
+ * and grows. `askedAt` is when that card was raised, so an answer that was already counted is not counted twice.
+ */
+export const refusedAgain = (
+  all: unknown,
+  account: string,
+  originator: string,
+  key: string | undefined,
+  askedAt: number,
+  now: number,
+): Store => {
+  const e = leftEntry(all, account, originator, key);
+  return e && e.at < askedAt ? withLeft(all, account, originator, [{ key: e.key, text: e.text }], now) : parse(all);
+};
+
 /** Forgets entries: the given keys, or all of the site's. For every account when none is named. */
 export const withoutLeft = (all: unknown, originator: string, account?: string, keys?: readonly string[]): Store => {
   const next = parse(all);

@@ -1007,7 +1007,12 @@ const certificateLineExtras = (r: BundleRequest): Pick<SheetLine, 'notes' | 'sit
   const type = r.certificate?.certType;
   const reason = siteReason(r.reason);
   return {
-    notes: [...(isKnownCertType(type) || !type ? [] : [`Certificate type: ${type}`]), CERTIFICATE_ALSO_SHARES],
+    notes: [
+      ...(isKnownCertType(type) || !type
+        ? []
+        : [`Certificate type: ${type.length > 64 ? `${type.slice(0, 63)}…` : type}`]),
+      CERTIFICATE_ALSO_SHARES,
+    ],
     ...(reason ? { siteReason: reason } : {}),
     detailClosed: true,
   };

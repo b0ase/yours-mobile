@@ -19,6 +19,12 @@ describe('lines go on as many steps as they need', () => {
     expect(packSteps([44, 44, 44], 131)).toEqual([[0, 1], [2]]);
     expect(packSteps([44, 400, 44], 100)).toEqual([[0], [1], [2]]);
     expect(packSteps([44, 44], -20)).toEqual([[0], [1]]);
+    // The step on screen starts where it did, and nothing before it is lost.
+    expect(packSteps([44, 44, 44, 44], 140, 2)).toEqual([
+      [0, 1],
+      [2, 3],
+    ]);
+    expect(packSteps([44, 44], 100, -1)).toEqual([[0, 1]]);
   });
 });
 

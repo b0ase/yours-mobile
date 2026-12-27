@@ -26,7 +26,7 @@ describe('the SIGN ONCE card', () => {
   test('shows the protocol name on its face, and keeps the warning words', () => {
     expect(signOnce).toContain('data-testid="sign-once-protocol"');
     expect(signOnce).toContain('request.items[0]?.protocolID?.[1]');
-    expect(signOnce).toContain('Other sites could accept it as you. Only sign if you trust {name}.');
+    expect(signOnce).toContain('Other sites could accept it as you. Only sign if you trust {shortName}.');
   });
   test('careful style (red tone), one tap on "Sign once", with Not now and Block this site', () => {
     expect(sheet).toContain("tone={careful || kind === 'signonce' ? 'red' : 'gold'}");

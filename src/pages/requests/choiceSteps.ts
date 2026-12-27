@@ -10,13 +10,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
  * and Allow stays off until each row has been fully on screen.
  */
 
-/** Consecutive rows per step, none taller than `room` unless a single row is. Every row is on exactly one step. */
-export const packSteps = (heights: readonly number[], room: number): number[][] => {
+/**
+ * Consecutive rows per step, none taller than `room` unless a single row is. Every row is on exactly one step. `from`
+ * always starts a step: the one the person is on keeps its first row when a longer button leaves less room.
+ */
+export const packSteps = (heights: readonly number[], room: number, from = 0): number[][] => {
   const steps: number[][] = [];
   let used = 0;
   heights.forEach((h, i) => {
     const last = steps[steps.length - 1];
-    if (last && used + h <= room) {
+    if (last && i !== from && used + h <= room) {
       last.push(i);
       used += h;
     } else {
@@ -47,8 +50,8 @@ export const rowSeen = (
 
 /**
  * How much the card has given up so that its tallest line fits: 0 nothing; 1 the heading and buttons stop growing with
- * the phone's text size; 2 the lines stop growing at 130% too; 3 a site's own long reason moves
- * into the line's Details. Only as far as a line needs.
+ * the phone's text size; 2 the lines stop growing at 130% too; 3 a site's own long
+ * words are shortened (whole under the line's ⓘ). Only as far as a line needs.
  */
 export type Squeeze = 0 | 1 | 2 | 3;
 const MOST: Squeeze = 3;
@@ -97,8 +100,6 @@ const parts = (rows: HTMLElement) => {
 };
 
 export function useChoiceSteps(o: {
-  /** The card has ticks to make: it is laid out in steps. */
-  on: boolean;
   /** One id per row block, in order. */
   ids: readonly string[];
   /** The rows' own container. */
@@ -106,13 +107,15 @@ export function useChoiceSteps(o: {
   /** The rows are off screen (Details is open): leave the last measurement alone. */
   paused: boolean;
 }) {
-  const { on, ids, rows, paused } = o;
+  const { ids, rows, paused } = o;
   const key = ids.join('\n');
   const size = useRef<Measured | null>(null);
-  const [layout, setLayout] = useState<{ key: string; steps: number[][]; tall: boolean } | null>(null);
+  /** Measured again at the same window size: the step on screen stays where it is. */
+  const keep = useRef(false);
+  const [layout, setLayout] = useState<{ key: string; steps: number[][]; tall: boolean; spare: number } | null>(null);
   // The step is kept by its first row, so measuring again never throws the person back to the start.
   const [at, setAt] = useState('');
-  const ready = on && layout?.key === key ? layout : null;
+  const ready = layout?.key === key ? layout : null;
   const found = ready ? ready.steps.findIndex((s) => s.some((i) => ids[i] === at)) : 0;
   const step = Math.max(found, 0);
   const [, again] = useState(0);
@@ -123,14 +126,18 @@ export function useChoiceSteps(o: {
   // the same sizes give the same steps, and `chrome` only grows at one size.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useLayoutEffect(() => {
-    if (!on || paused || !rows.current) return;
+    if (paused || !rows.current) return;
     const p = parts(rows.current);
     if (!p || p.card.clientHeight === 0) return;
     const w = p.card.clientWidth;
     const h = p.card.clientHeight;
     // The buttons are pushed to the bottom, so the spare room is theirs: add up the pieces, not scrollHeight.
     const chrome =
-      [...p.card.children].reduce((n, c) => n + (c as HTMLElement).offsetHeight, 0) - rows.current.offsetHeight;
+      [...p.card.children].reduce(
+        // The art is drawn in what is left over, so it is no part of what the lines have to leave room for.
+        (n, c) => n + ((c as HTMLElement).dataset.hero === undefined ? (c as HTMLElement).offsetHeight : 0),
+        0,
+      ) - rows.current.offsetHeight;
     const was = size.current;
     const same = !!was && was.w === w && was.h === h;
     if (!ready) {
@@ -147,7 +154,12 @@ export function useChoiceSteps(o: {
         setSqueeze((squeeze + 1) as Squeeze);
         return;
       }
-      setLayout({ key, steps: packSteps(list, room), tall: list.some((x) => x > room) });
+      setLayout({
+        key,
+        steps: packSteps(list, room, keep.current ? ids.indexOf(at) : 0),
+        tall: list.some((x) => x > room),
+        spare: room - list.reduce((a, b) => a + b, 0),
+      });
       return;
     }
     const moved = p.blocks.some(
@@ -155,6 +167,7 @@ export function useChoiceSteps(o: {
     );
     if (same && !moved && chrome <= was.chrome) return;
     // The taller buttons are kept, or the next layout (drawn with the shorter ones) would come back here for ever.
+    keep.current = same;
     if (same) size.current = { ...was, chrome: Math.max(was.chrome, chrome) };
     else setSqueeze(0);
     setLayout(null);
@@ -162,7 +175,7 @@ export function useChoiceSteps(o: {
 
   // The window, the text size or a label changed: look again (the effect above decides whether to lay out afresh).
   useEffect(() => {
-    if (!on || !rows.current) return;
+    if (!rows.current) return;
     const p = parts(rows.current);
     if (!p) return;
     const look = () => again((n) => n + 1);
@@ -173,7 +186,7 @@ export function useChoiceSteps(o: {
       window.removeEventListener('resize', look);
       ro?.disconnect();
     };
-  }, [on, rows, ready, step, paused]);
+  }, [rows, ready, step, paused]);
 
   const go = useCallback(
     (to: number) => {
@@ -190,11 +203,13 @@ export function useChoiceSteps(o: {
     count: ready?.steps.length ?? 1,
     /** A row is taller than the card has room for: that step scrolls. */
     scrolls: !!ready?.tall,
+    /** Room left on a card of one step. */
+    spare: ready?.spare ?? 0,
     go,
     squeeze,
     /** Heading and buttons. */
     chromePx: (px: number) => (squeeze >= 1 ? cappedPx(px, textScale, 1.15) : px),
     /** The lines. */
-    linePx: (px: number) => (squeeze >= 2 ? cappedPx(px, textScale, 1.3) : px),
+    linePx: (px: number) => (squeeze >= 2 ? cappedPx(px, textScale, squeeze >= 3 ? 1.15 : 1.3) : px),
   };
 }

@@ -45,8 +45,13 @@ export const certFieldList = (type: string | undefined | null, fields: readonly 
 /** What the toolbox puts as the reason when a site gave none. */
 const NO_REASON = 'proveCertificate';
 /** The reason a site gave in its own words, or null. Shown in plain view, quoted: never only under Details. */
-export const siteReason = (reason: string | undefined | null): string | null =>
-  reason && reason.trim() && reason !== NO_REASON ? reason : null;
+export const siteReason = (reason: string | undefined | null): string | null => {
+  if (!reason || !reason.trim() || reason === NO_REASON) return null;
+  const said = reason.replace(/\s+/g, ' ').trim();
+  return said.length > SITE_REASON_MAX ? `${said.slice(0, SITE_REASON_MAX - 1)}…` : said;
+};
+/** A site's reason is its own words, as long as it likes: more than this would push the wallet's words off the card. */
+export const SITE_REASON_MAX = 160;
 
 /** Every certificate a site is shown carries these too, whatever fields are ticked. */
 export const CERTIFICATE_ALSO_SHARES = 'The site also gets this certificate’s number and your wallet’s public key.';

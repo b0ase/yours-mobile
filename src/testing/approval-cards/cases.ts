@@ -10,6 +10,7 @@ export const KINDS = [
   'signin',
   'post',
   'pay',
+  'payMany',
   'connectAndPay',
   'private',
   'mint',
@@ -29,8 +30,13 @@ export interface CardCase {
   long: boolean;
 }
 
-/** SEAL and SIGN ONCE are for one request alone: with anything else the card is another kind, drawn in its own row. */
-export const drawn = ({ kind, n }: CardCase) => !((kind === 'seal' || kind === 'signonce') && n > 0);
+/** Outputs of the many-payee payment; the last two go to one address, so they are one row. */
+const MANY = 14;
+
+/** SEAL and SIGN ONCE are for one request alone: with anything else the card is another kind, drawn in its own row.
+ * CAREFUL needs something to be careful of. */
+export const drawn = ({ kind, n }: CardCase) =>
+  kind === 'seal' || kind === 'signonce' ? n === 0 : kind !== 'careful' || n > 0;
 
 const LONG_HOST = 'members.the-very-long-merchant-name-of-somewhere.example.com';
 const LONG_WORDS =
@@ -80,6 +86,10 @@ export const caseRequest = (c: CardCase) => {
     recipients: [{ to: '1BoatSLRHtKNngkdXEeobR76b53LETtpyT', satoshis: 250_000 }],
     recipientsHash: 'h',
   });
+  const many = Array.from({ length: MANY }, (_, i) => ({
+    to: `1${String.fromCharCode(65 + Math.min(i, MANY - 2)).repeat(8)}TLRHtKNngkdXEeobR76b53LET`,
+    satoshis: 1000 * (i + 1),
+  }));
   const post = [
     req('bap', { type: 'basket', basket: 'bap' }),
     req('sigma', { protocolID: proto(1, 'sigma'), counterparty: 'self', usageType: 'signing' }),
@@ -115,6 +125,8 @@ export const caseRequest = (c: CardCase) => {
         ];
       case 'pay':
         return [pay, ...some(unticked)];
+      case 'payMany':
+        return [{ ...pay, spending: { satoshis: 105_000 }, recipients: many }, ...some(unticked)];
       case 'connectAndPay':
         return [pay, name, basket, ...some(unticked)];
       case 'private':
@@ -138,7 +150,7 @@ export const caseRequest = (c: CardCase) => {
           } as unknown as Partial<BundleRequest>),
         ];
       case 'careful':
-        return c.n ? [name, ...some(secret)] : [];
+        return [name, ...some(secret)];
       case 'signonce':
         return [req('once:a', { protocolID: proto(1, 'bitcoin auth'), counterparty: 'anyone', usageType: 'signing' })];
       case 'live':

@@ -10,6 +10,7 @@ import { ServiceContext } from '../../contexts/ServiceContext';
 import { SnackbarContext } from '../../contexts/SnackbarContext';
 import { SiteThemeFrame } from '../../mobile/theme/SiteThemeFrame';
 import { BundleSheet, type BundlePayload } from '../../pages/requests/BundleSheet';
+import { buildSheetModel } from '../../services/permissionBundle';
 import { type CardCase, caseRequest } from './cases';
 
 // The holds before a button works are real time; the check walks every step of every card, so they run fast here.
@@ -46,12 +47,12 @@ const account = {
 const service = { chromeStorageService: { getCurrentAccountObject: () => account } };
 const theme = {
   name: 'The Merchant',
-  bg: '#101820',
-  surface: '#1B2A38',
+  bg: '#17191E',
+  surface: '#17191E',
   text: '#FFFFFF',
   accent: '#38BDF8',
   accentHi: '#7DD3FC',
-  onAccent: '#001018',
+  onAccent: '#0F1013',
   origin: 'https://shop.example.com',
 };
 const give = (C: { Provider: unknown }, value: unknown, child: ReactNode) =>
@@ -96,6 +97,16 @@ const draw = (c: CardCase, inPage: boolean, request: BundlePayload, key: number)
 
 w.cards = {
   sent,
+  /** Every payee and note the card has to draw. */
+  owed(c: CardCase) {
+    const { items } = caseRequest(c) as BundlePayload;
+    const model = buildSheetModel({ originator: items[0]?.originator ?? '', items });
+    return {
+      payees: items.flatMap((i) => [...new Set(i.recipients?.map((x) => x.to))]),
+      notes: model.lines.flatMap((l) => l.notes ?? []),
+      remember: model.lines.length > 0 && c.kind !== 'seal' && c.kind !== 'signonce',
+    };
+  },
   show(c: CardCase, inPage: boolean) {
     sent.length = 0;
     draw(c, inPage, caseRequest(c) as BundlePayload, ++n);

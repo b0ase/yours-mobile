@@ -13,7 +13,8 @@ import { resolve } from 'path';
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { normalizeOriginator } from '@1sat/wallet';
-import { PaymentRecipients } from './PaymentRecipients';
+import { PayeeRow } from './PayeeRow';
+import { payeeRows } from './payeeRows';
 import {
   buildSheetModel,
   prefundsSendAll,
@@ -68,31 +69,31 @@ describe('the marker amount', () => {
   });
 });
 
+const drawn = (recipients: { to: string; satoshis: number }[] | undefined) =>
+  payeeRows({ requestID: 'p', type: 'spending', originator: 'x', recipients } as BundleRequest)
+    .map((payee) => renderToStaticMarkup(h(PayeeRow, { payee })).replace(/<[^>]+>/g, ''))
+    .join('\n');
+
 describe('payee list', () => {
   test('a send-all output reads "everything left", never the raw marker', () => {
-    const html = renderToStaticMarkup(
-      h(PaymentRecipients, {
-        recipients: [
-          { to: MERCHANT_ADDR, satoshis: 700 },
-          { to: CHANGE_ADDR, satoshis: MAX_POSSIBLE_SATOSHIS },
-        ],
-      }),
-    );
-    expect(html).toContain(`to ${CHANGE_ADDR}: everything left`);
-    expect(html).toContain(`to ${MERCHANT_ADDR}: 700 sats`);
+    const html = drawn([
+      { to: MERCHANT_ADDR, satoshis: 700 },
+      { to: CHANGE_ADDR, satoshis: MAX_POSSIBLE_SATOSHIS },
+    ]);
+    expect(html).toContain(`Everything left to ${CHANGE_ADDR}`);
+    expect(html).toContain(`700 sats to ${MERCHANT_ADDR}`);
     expect(html).not.toContain(RAW);
     expect(html).not.toContain(String(MAX_POSSIBLE_SATOSHIS));
   });
 
-  test('a long list with a send-all output: its total leaves the marker out', () => {
+  test('a long list with a send-all output: it leads, and every other payee has a row', () => {
     const dust = Array.from({ length: 12 }, (_, i) => ({
       to: describeLockingScript(script((i + 64).toString(16))),
       satoshis: 1,
     }));
-    const html = renderToStaticMarkup(
-      h(PaymentRecipients, { recipients: [...dust, { to: CHANGE_ADDR, satoshis: MAX_POSSIBLE_SATOSHIS }] }),
-    );
-    expect(html).toContain('13 outputs, 12 sats plus everything left in all');
+    const html = drawn([...dust, { to: CHANGE_ADDR, satoshis: MAX_POSSIBLE_SATOSHIS }]);
+    expect(html.split('\n')).toHaveLength(13);
+    expect(html.split('\n')[0]).toBe(`Everything left to ${CHANGE_ADDR}`);
     expect(html).not.toContain(RAW);
   });
 
@@ -230,8 +231,8 @@ describe('BRC-177 prefunding sheet', () => {
     expect(spendApprovalMatches(pre)).toBe(true);
     const model = buildSheetModel({ originator: pre.originator, items: [pre] });
     expect(model.payment?.everythingLeft).toBe(true);
-    const html = renderToStaticMarkup(h(PaymentRecipients, { recipients: model.payment?.recipients }));
-    expect(html).toContain(`to ${CHANGE_ADDR}: everything left`);
+    const html = drawn(model.payment?.recipients);
+    expect(html).toContain(`Everything left to ${CHANGE_ADDR}`);
     expect(html).not.toContain(RAW);
     answers.get(pre.requestID)?.(true);
     await action;

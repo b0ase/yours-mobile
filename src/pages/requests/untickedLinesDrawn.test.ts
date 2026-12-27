@@ -92,7 +92,31 @@ describe('an unticked line is drawn once, under the title', () => {
   }
 
   test('nothing unticked: no "Tick what you want" block', () => {
-    expect(draw([name, items])).not.toContain('data-testid="choice-lines"');
+    expect(draw([name, items])).not.toContain('Tick what you want to allow');
+  });
+
+  // Reviewed 27 Dec 2026: what Allow grants, or pays, is on the card itself, never only in its Details.
+  test('Remember and "Don\'t ask again" are drawn with their ticks, and a payment names every payee and amount', () => {
+    const to = ['1Aaaa', '1Bbbb', '1Cccc'];
+    const paying = { ...pay, recipients: to.map((t, i) => ({ to: t, satoshis: 1000 * (i + 1) })), recipientsHash: 'h' };
+    const html = draw([paying, items, balance]);
+    for (const id of ['remember', 'trust']) expect(html).toContain(`data-step-block="${id}"`);
+    for (const t of to) expect(html).toContain(` to ${t}`);
+    expect(html).not.toContain('addresses');
+    // Nothing to remember on a payment alone, so nothing is said to be.
+    expect(draw([paying])).not.toContain('data-step-block="remember"');
+  });
+
+  test("a certificate's own notes are on its row", () => {
+    const cert = req('cert', {
+      type: 'certificate',
+      certificate: { verifier: 'v', certType: 't', fields: ['email'] },
+      reason: 'x '.repeat(400),
+    });
+    const html = draw([cert]);
+    expect(html).toContain('Certificate type: t');
+    expect(html).toContain('The site also gets this certificate');
+    expect(html).not.toContain('in Details');
   });
 
   test('the careful card draws its own ticks, once each, with no second block', () => {
