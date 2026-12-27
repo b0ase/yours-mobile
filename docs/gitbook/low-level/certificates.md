@@ -66,6 +66,9 @@ const { certificates } = await wallet.listCertificates({
 });
 ```
 
+The fields are encrypted, and a site's list does not include `keyring` (the keys that open them). To read a field, ask
+for it with `proveCertificate`: the user sees which fields you want and chooses.
+
 ---
 
 ## proveCertificate

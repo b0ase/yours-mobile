@@ -61,6 +61,7 @@ import {
   type WriteAheadStorage,
 } from './services/changeWriteAhead';
 import { guardPostBeef, heldLocally, knownByServices, type HeldTxStore } from './services/beefAncestors';
+import { checkedCertificates } from './services/inboundPage';
 import { createReleaseMarks, markReleases, watchSigned, type ReleaseRecord } from './services/releaseMarks';
 import { guardReclaimActivation, reclaimLockFor, reclaimVerdict, type ReclaimStore } from './services/reclaimGuard';
 import { forceLegacyActionBatch, requireLegacyForNoSend } from './services/actionBatchMode';
@@ -93,6 +94,8 @@ import { guardReservedLabels, revokeReservedLabelGrants } from './services/reser
 import { guardSpendRecipients } from './services/spendRecipients';
 import { guardLabelsOnSpend } from './services/labelsOnSpend';
 import { chromeConsentStore, guardSiteTokens } from './services/siteTokens';
+import { guardCertificateListing } from './services/certificateListing';
+import { chromeKeyOnlyStore, guardKeyOnlyGrants } from './services/keyOnlyGrants';
 import { guardReservedProtocols, revokeReservedProtocolGrants } from './services/reservedProtocols';
 import { guardSharedKeySigning, revokeSharedKeyGrantsOnce } from './services/sharedKeySigning';
 import { recordDisclosure, updateConnectionLog } from './mobile/wallet/connectionLog';
@@ -1381,6 +1384,8 @@ export const initWallet = async (
   markReleases(baseWallet, releaseMarks, { admin: ADMIN_ORIGINATOR });
   // What this device's signer hands to storage, so a call that then throws knows its own txid (round 6, c).
   if (!watchSigned(storage, releaseMarks)) console.warn('[initWallet] storage has no processAction to watch');
+  // A certificate that reached the store from a backup counts only if its certifier signed it (services/inboundPage.ts).
+  checkedCertificates(storage, (...a) => console.warn(...a));
   /** An output is the wallet's when this account's own keys derive its script (held payments' recipients, stuckSends). */
   const ownsOutput = walletOwnership(parsePrivateKey(keys.identityWif), [
     legacyOrdKey(keys.ordWif, account?.addresses?.ordAddress),
@@ -1512,6 +1517,15 @@ export const initWallet = async (
     { adminOriginator: ADMIN_ORIGINATOR },
   );
 
+  // A site's certificate list never carries what opens the fields (services/certificateListing.ts).
+  guardCertificateListing(sitePermissions, { adminOriginator: ADMIN_ORIGINATOR });
+  // A yes to a public key is not a yes to sign or decrypt with it (services/keyOnlyGrants.ts). Before
+  // guardSharedKeySigning below, so that one's checks come first.
+  guardKeyOnlyGrants(sitePermissions, {
+    adminOriginator: ADMIN_ORIGINATOR,
+    store: chromeKeyOnlyStore(accountId || 'no-account', () => chrome.storage.local as never),
+  });
+
   // 5. Wrap with permissions manager for external app access control.
   // Grants persist in IndexedDB (off-chain) via LocalWalletPermissionsManager.
   // Wallet-internal protocols (bTrust, Locks, funds, presign…) are refused to every outside originator before any
@@ -1593,6 +1607,13 @@ export const initWallet = async (
       adminOriginator: ADMIN_ORIGINATOR,
       normalize: normalizeOriginator,
       prompt: showOneSatPrompt,
+      tokenStates: async (tokenId, outpoints) => {
+        const { bsv21 } = toolboxServices as unknown as {
+          bsv21?: { getOutputStatus?: (id: string, ops: string[]) => Promise<{ outpoint: string; state: string }[]> };
+        };
+        const said = await bsv21?.getOutputStatus?.(tokenId, outpoints);
+        return new Map((said ?? []).map((s) => [s.outpoint.toLowerCase().replace('_', '.'), s.state]));
+      },
       listConsent: chromeConsentStore(undefined, accountId || 'no-account'),
     },
   );

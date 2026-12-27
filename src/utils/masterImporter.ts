@@ -124,7 +124,7 @@ export const restoreMasterFromZip = async (
       note = noteFrom(response);
     }
 
-    progress({ message: 'Restore complete!' });
+    progress({ message: note ? `Restored. ${note}` : 'Restore complete!' });
     return note ? { storageNote: note } : {};
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error';

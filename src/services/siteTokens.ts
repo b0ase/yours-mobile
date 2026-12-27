@@ -37,12 +37,15 @@
  *     after an OP_RETURN, and an existing ordinal sent on to the key (a plain 1-sat P2PKH). The wallet writes the
  *     record with its own key, an `id:` tag so the person can send it on, and the site's `name` as a label only.
  *     So the site never holds a key that could move what it sold. Proving a hold: services/collectibleProof.ts.
+ *  8. Are they real? A transaction that hands out more of a token than it spends is refused. When neither the coins the
+ *     site sent nor the token indexer can say, the person is asked once per site and token (services/tokenBacking.ts).
  */
 import { OP, P2PKH, PublicKey, Script, Transaction, Utils, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
 import type { PromptRequest } from '@1sat/permission-module';
 import { ONESAT, bsv21, tokenOutputTags, tokenSpends } from '../mobile/market/launchpad/tokens';
 import { canonicalInputs, canonicalOutpoint } from './canonicalOutpoint';
 import { everyOutput } from './everyOutput';
+import { beefSources, tokenBacking, type BackingArgs } from './tokenBacking';
 import { randomIdTag } from './tokenSendHeal';
 import { APP_NAME, MARKET_ENABLED, SITE_MARKET_ACTIONS_ENABLED, STORE_NAME_NOTE } from '../mobile/storeBuild';
 import { sameHost } from './permissionSite';
@@ -66,6 +69,9 @@ const TOKEN_BASKETS = new Set(['bsv21', 'p 1sat bsv21']);
 
 export const RECEIVE_ONLY_REFUSAL = 'bwalletx token receive is for getPublicKey only';
 export const BAD_DELIVERY_REFUSAL = `${APP_NAME} takes a token into your wallet only to a receive key it gave this site`;
+export const FAKE_DELIVERY_REFUSAL =
+  'These tokens are not real: the payment hands out more of them than it spends. Nothing was added to your wallet';
+export const UNCHECKED_REJECTED = 'You said no: these tokens were not added';
 export const SITE_SPENDS_REFUSAL = `${APP_NAME} signs its own token inputs; a site may not supply them`;
 export const SELL_REJECTED = 'You said no: nothing was signed';
 export const LIST_REJECTED = 'You said no: this site cannot see that balance';
@@ -434,6 +440,8 @@ export type SiteTokenDeps = {
   prompt: (req: PromptRequest) => Promise<boolean>;
   /** Time source (tests). */
   now?: () => number;
+  /** The token indexer's word on coins of one token, by outpoint ("txid.vout"). Absent: never known. */
+  tokenStates?: BackingArgs['states'];
   /** Where "see my balance" answers are kept (default: memory). */
   listConsent?: ListConsentStore;
 };
@@ -616,6 +624,58 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
       customInstructions: deployNote(id, d, keyID),
       tags: ['bsv21:deploy', `bsv21:${id}`, randomIdTag(vout)],
     };
+  };
+
+  /** Sites and tokens the person has said yes to, unconfirmed, since the wallet opened. */
+  const vouched = new Set<string>();
+  /** Every token a site's transaction delivers here is one it really holds, or the person has been told it can't be said. */
+  const checkBacking = async (
+    originator: string,
+    site: string,
+    delivered: string[],
+    tx: Omit<BackingArgs, 'tokenId' | 'states'>,
+    outpointOf: (n: number) => string | undefined,
+  ) => {
+    const amounts = new Map<string, { amt: bigint; at: string[] }>();
+    delivered.forEach((script, n) => {
+      const t = readTokenTransfer(script);
+      if (!t) return; // a deploy: its supply is its own say
+      const had = amounts.get(t.id) ?? { amt: 0n, at: [] };
+      const op = outpointOf(n);
+      amounts.set(t.id, { amt: had.amt + t.amt, at: op ? [...had.at, op] : had.at });
+    });
+    for (const [tokenId, { amt, at }] of amounts) {
+      let real = await tokenBacking({ ...tx, tokenId, states: deps.tokenStates });
+      if (real === 'fake') throw new Error(FAKE_DELIVERY_REFUSAL);
+      if (real === 'unknown' && at.length && deps.tokenStates) {
+        const said = await deps.tokenStates(tokenId, at).catch(() => new Map<string, string>());
+        if (at.every((op) => ['valid', 'spent'].includes(String(said.get(op)).toLowerCase()))) real = 'real';
+      }
+      const key = `${site}|${tokenId}`;
+      if (real === 'real' || vouched.has(key)) continue;
+      const short = `${tokenId.slice(0, 8)}…${tokenId.slice(-4)}`;
+      const ok = await deps.prompt({
+        kind: 'transaction',
+        originator,
+        summary: `${originator} wants to add tokens that couldn’t be checked`,
+        payload: {
+          title: 'Tokens that couldn’t be checked',
+          subtitle: originator,
+          panels: [
+            {
+              title: `${amt.toLocaleString()} ${short}`,
+              subtitle: 'May not be real. Only say yes if you trust this site.',
+              subtitleCopy: tokenId,
+              variant: 'token',
+              tone: 'danger',
+            },
+          ],
+          rows: [],
+        },
+      });
+      if (!ok) throw new Error(UNCHECKED_REJECTED);
+      vouched.add(key);
+    }
   };
 
   /**
@@ -865,6 +925,27 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
       }
       // 3. Wallet token coins named as inputs.
       const coins = inputs?.length ? await walletTokenCoins() : new Map<string, TokenCoinRec>();
+      if (deliveries[TOKEN_BASKET]) {
+        const scripts = (next.outputs ?? []).map((o) => String(o.lockingScript ?? ''));
+        await checkBacking(
+          originator!,
+          site,
+          (next.outputs ?? []).filter((o) => o.basket === TOKEN_BASKET).map((o) => String(o.lockingScript ?? '')),
+          {
+            inputs: (inputs ?? []).map((i) => {
+              const [txid, vout] = i.outpoint.split('.');
+              return { txid, vout: Number(vout) };
+            }),
+            outputs: scripts,
+            sourceTx: beefSources(args.inputBEEF),
+            own: (op) => {
+              const c = coins.get(op);
+              return c ? c.amt : undefined;
+            },
+          },
+          () => undefined,
+        );
+      }
       const sold = (inputs ?? []).map((i) => coins.get(i.outpoint)).filter((c): c is TokenCoinRec => !!c);
       const wantsAuto = sold.length > 0 && next.options?.signAndProcess !== false;
       if (sold.length > 0) {
@@ -973,6 +1054,22 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
         outputs.push({ ...o, insertionRemittance: { basket, ...rec } });
         counts[basket] = (counts[basket] ?? 0) + 1;
       }
+      const taken = outputs.filter((o) => o.insertionRemittance?.basket === TOKEN_BASKET);
+      if (taken.length)
+        await checkBacking(
+          originator!,
+          site,
+          taken.map((o) => tx.outputs[o.outputIndex].lockingScript.toHex()),
+          {
+            inputs: tx.inputs.map((i) => ({
+              txid: i.sourceTXID ?? i.sourceTransaction?.id('hex') ?? '',
+              vout: i.sourceOutputIndex,
+            })),
+            outputs: tx.outputs.map((o) => o.lockingScript.toHex()),
+            sourceTx: beefSources(args.tx),
+          },
+          (n) => `${txid}.${taken[n].outputIndex}`,
+        );
       const release = addTickets(originator!, counts);
       try {
         return await call('internalizeAction', { ...args, outputs }, originator);

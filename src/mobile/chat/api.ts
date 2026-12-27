@@ -1207,7 +1207,7 @@ export class BchatClient {
     });
   }
 
-  /** Admin / treasury holder: the transfer spec this wallet performs. */
+  /** Admin / treasury holder: what the server says to send. Not checked: bounties.ts preparePayout is the way to pay. */
   async bountyPayoutSpec(ticker: string, no: number): Promise<unknown> {
     return this.call('GET', `${BchatClient.path(ticker)}/bounty/${no}/payout`);
   }

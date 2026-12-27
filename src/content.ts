@@ -13,7 +13,15 @@ import { isThemeOfferAction } from './services/themeOfferAction';
 import { isOpenWalletAction } from './services/openWalletAction';
 import { CustomListenerName, RequestEventDetail, RequestParams } from './inject';
 import { originatorForOrigin } from './services/originKey';
-import { SHEET_TAMPERED_ACTION, TAMPER_POLL_MS, sheetTamper } from './services/inPageTamper';
+import {
+  SHEET_BEAT,
+  SHEET_TAMPERED_ACTION,
+  TAMPER_POLL_MS,
+  createPlaceWatch,
+  sheetTamper,
+  type SheetBeat,
+  type SheetPlace,
+} from './services/inPageTamper';
 import { forwardCwiCall } from './services/cwiForward';
 import { ORIGIN_CODE, POLICY_BLOCKED } from './services/failureClass';
 import { chromeLocalStore, markAndDetect } from './services/duplicateExtension';
@@ -297,17 +305,40 @@ const hideSheet = () => {
 /**
  * While the sheet shows, the page must not hide it in a way the visibility check can't see (services/inPageTamper.ts):
  * a mask, clip-path, filter, blend mode, opacity or transform on the host or any ancestor takes the sheet down at once
- * and the background moves the request to the wallet's own window. Checked on every DOM change and every 50 ms (a
- * stylesheet rule changes no attribute).
+ * and the background moves the request to the wallet's own window. So does moving it, whatever moved it. Checked on
+ * every DOM change and every 50 ms (a stylesheet rule changes no attribute); each look is told to the sheet, which
+ * takes no click without a fresh one.
  */
-const watchSheet = (host: HTMLElement) => {
+const watchSheet = (host: HTMLElement, sheet: HTMLElement, tell: (place: number) => void) => {
   let done = false;
-  const check = () => {
+  const box = (el: HTMLElement) => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    return { left, top, width, height };
+  };
+  const root = document.documentElement;
+  const look = (): SheetPlace => ({
+    attributes: [...host.attributes].map((a) => `${a.name}=${a.value}`).join('\n'),
+    host: box(host),
+    sheet: box(sheet),
+    view: [window.innerWidth, window.innerHeight, root.clientWidth, root.clientHeight],
+  });
+  const placed = createPlaceWatch();
+  let place = 0;
+  const check = (timed = false) => {
     if (done || sheetHost !== host) return;
     const chain: CSSStyleDeclaration[] = [];
     for (let el: Element | null = host; el; el = el.parentElement) chain.push(getComputedStyle(el));
-    const reason = host.isConnected ? sheetTamper(chain) : 'sheet removed';
-    if (!reason) return;
+    let reason = host.isConnected ? sheetTamper(chain) : 'sheet removed';
+    if (!reason) {
+      const moved = placed(look());
+      if (moved !== 'moved') {
+        if (moved === 'window') place++;
+        // A busy page can change its DOM hundreds of times a second: told at the clock's pace, and at once on a change.
+        if (timed || moved) tell(place);
+        return;
+      }
+      reason = 'sheet moved';
+    }
     hideSheet();
     try {
       chrome.runtime.sendMessage({ action: SHEET_TAMPERED_ACTION, reason }).catch(() => undefined);
@@ -315,10 +346,10 @@ const watchSheet = (host: HTMLElement) => {
       /* extension reloaded */
     }
   };
-  const mo = new MutationObserver(check);
+  const mo = new MutationObserver(() => check());
   mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-  const timer = window.setInterval(check, TAMPER_POLL_MS);
-  check();
+  const timer = window.setInterval(() => check(true), TAMPER_POLL_MS);
+  check(true);
   return () => {
     done = true;
     mo.disconnect();
@@ -328,7 +359,11 @@ const watchSheet = (host: HTMLElement) => {
 const showSheet = (src: string) => {
   hideSheet();
   const host = document.createElement('div');
-  host.setAttribute('style', 'all:initial;position:fixed;inset:0;z-index:2147483647;');
+  // !important: a page's own stylesheet can't place it.
+  host.setAttribute(
+    'style',
+    'all:initial!important;position:fixed!important;inset:0!important;z-index:2147483647!important;',
+  );
   const root = host.attachShadow({ mode: 'closed' });
   const style = document.createElement('style');
   style.textContent = `
@@ -349,7 +384,14 @@ const showSheet = (src: string) => {
   root.append(style, scrim, sheet);
   (document.body ?? document.documentElement).appendChild(host);
   sheetHost = host;
-  stopTamperWatch = watchSheet(host);
+  // Only this frame gets the beats, with the one-time token the page never sees.
+  const { origin, searchParams } = new URL(src);
+  const token = searchParams.get('inpage') ?? '';
+  let loaded = false; // before that there is no one to tell, and Chrome logs an error on the page's console
+  frame.addEventListener('load', () => (loaded = true));
+  stopTamperWatch = watchSheet(host, sheet, (place) => {
+    if (loaded) frame.contentWindow?.postMessage({ type: SHEET_BEAT, token, place } satisfies SheetBeat, origin);
+  });
 };
 try {
   chrome.runtime.onMessage.addListener((msg: { action?: string; query?: string }, sender, sendResponse) => {

@@ -97,6 +97,19 @@ function drop(store: ClaimStore, key: string) {
   }
 }
 
+const treasuryKey = (c: Company) => `bshares-treasury:${c.id ?? c.ticker.toLowerCase()}`;
+export const TREASURY_CHANGED =
+  "The company's treasury is not the one you last paid. Nothing was paid. Check the new keys with a director first, then tick the box and pay again.";
+/** Has the company's treasury changed since this device last paid it? Nothing kept: first time. */
+export const treasuryChanged = (store: ClaimStore, c: Company): boolean => {
+  try {
+    const was = store.getItem(treasuryKey(c));
+    return !!was && !!c.treasury && was !== c.treasury.lockingScriptHex.toLowerCase();
+  } catch {
+    return false;
+  }
+};
+
 /** Throws before any money moves if a payment record couldn't be kept. */
 function assertWritable(store: ClaimStore) {
   const probe = 'bshares-claim-probe';
@@ -115,6 +128,8 @@ export async function payAndClaim(d: {
   offer: PlacementOffer;
   excessChoice: ExcessChoice;
   store: ClaimStore;
+  /** The person has checked a changed treasury (treasuryChanged) with a director. */
+  treasuryChecked?: boolean;
   deps?: PayDeps;
 }): Promise<void> {
   const { ctx, api, company, offer, excessChoice, store } = d;
@@ -156,6 +171,7 @@ export async function payAndClaim(d: {
         save(store, key, pending);
       } else {
         assertWritable(store);
+        if (treasuryChanged(store, company) && !d.treasuryChecked) throw new Error(TREASURY_CHANGED);
         const q = await api.quote(offer.id, await shareLockKey(ctx, offer.id));
         const txid = await buildTreasuryPayment(ctx, company, offer, q);
         const rec: PayIntent = {
@@ -175,6 +191,11 @@ export async function payAndClaim(d: {
         if (sent !== 'sent') throw new Error(SEND_REFUSED);
         pending = { quote_id: q.quote_id, txid };
         save(store, key, pending);
+        try {
+          store.setItem(treasuryKey(company), q.outputs[0].lockingScript.toLowerCase());
+        } catch {
+          /* only the "has it changed" note */
+        }
       }
     }
     try {

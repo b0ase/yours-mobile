@@ -3,6 +3,8 @@
  * buy (one transaction pays the author and mints your copy, bCorp takes no fee; then the catalogue counts it).
  */
 import type { OneSatContext } from '@1sat/actions';
+import { inscriptionText, isOutpointId } from '../mint/inscriptionText';
+export { ORDFS_CONTENT } from '../mint/inscriptionText';
 import { Hash, Utils } from '@bsv/sdk';
 import { ONESAT_BASKET } from '@1sat/types';
 import { withFeeOutput } from '../mint/mint';
@@ -178,10 +180,6 @@ export const publishContract = async (
 export const contractPriceSats = (env: ContractEnvelope, bsvUsd: number) =>
   env.sale.priceUsd > 0 ? Math.ceil((env.sale.priceUsd / bsvUsd) * 1e8) : 0;
 
-/** Raw content of the inscription at an outpoint (ORDFS, no origin resolution), read from outside the catalogue. */
-export const ORDFS_CONTENT = 'https://ordfs.network/content/';
-const OUTPOINT_RE = /^[0-9a-f]{64}_\d{1,10}$/;
-
 /**
  * The listing's terms as its author inscribed them. The catalogue serves `envelope` (whose sale.payTo is paid) and
  * `body` (what is minted); both must be exactly the original inscription at `origin`, read from the chain through
@@ -191,12 +189,10 @@ const OUTPOINT_RE = /^[0-9a-f]{64}_\d{1,10}$/;
  */
 export const checkAgainstOriginal = async (listing: Pick<ContractListing, 'origin' | 'envelope' | 'body'>) => {
   const refuse = (why: string) => new Error(`${why} Nothing was paid.`);
-  if (!OUTPOINT_RE.test(listing.origin)) throw refuse('This contract has no valid original on chain.');
+  if (!isOutpointId(listing.origin)) throw refuse('This contract has no valid original on chain.');
   let text: string;
   try {
-    const r = await fetch(`${ORDFS_CONTENT}${listing.origin}`);
-    if (!r.ok) throw new Error(String(r.status));
-    text = await r.text();
+    text = await inscriptionText(listing.origin);
   } catch {
     throw refuse("Couldn't read this contract's original on chain to check who is paid. Try again shortly.");
   }

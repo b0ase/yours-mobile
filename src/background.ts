@@ -197,6 +197,7 @@ import {
   isEmpty,
   outpointsOnDevice,
   summarizeActive,
+  switchChecked,
   switchToLocalVerified,
   type SwitchDeps,
   verifiedSwitchRunning,
@@ -1150,6 +1151,11 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
     }
     void (async () => {
       await localReady;
+      // A backup file's records that waited for this device's own store (WalletBackupService onlyCopy).
+      if (lockGeneration === startedUnder && accountContext === ctx && ctx.storage.isActiveStorageProvider())
+        await importPendingRestore({ storage: ctx.storage as never }).catch((err: unknown) =>
+          console.warn('[background] backup file records not added yet:', err),
+        );
       // Paymail receipts whose derivation only the server recorded (restore from seed, 14 Oct 2026). Idempotent.
       await ctx
         .restorePaymails()
@@ -5759,7 +5765,10 @@ if (!(
         sendRestoreStatus(r.ok ? undefined : null);
         console.log('[STORAGE_RESTORE_BACKUP] store', r);
         if (r.ok) {
-          parts.push(`Backup copied (${r.local.outputs} coins, ${r.local.spendableSats.toLocaleString()} sats)`);
+          parts.push(
+            `Backup copied (${r.local.outputs} coins, ${r.local.spendableSats.toLocaleString()} sats)` +
+              (r.held ? `. ${r.held} more can't be spent here: spent already, or still being checked` : ''),
+          );
           if (account && config?.activeRemote) {
             await chromeStorageService.updateNested('accounts', {
               [account.addresses.identityAddress]: {
@@ -5962,7 +5971,16 @@ if (!(
   const switchActiveStorage = async (ctx: AccountContext, target: 'local' | string): Promise<StorageConfig> => {
     // Never our server unless its whole fill ran on this device (review of 6888544a, 1): the toolbox's switch copies
     // only from the last sync point, so a half-filled server would become the account's store.
-    await ourControls.guardSetActive((t) => ctx.setActiveStorage(t))(target);
+    const setActive = ourControls.guardSetActive((t) => ctx.setActiveStorage(t));
+    const from = ctx.storage.getStores().find((s) => s.isActive && !s.isConflicting)?.endpointURL;
+    if (target === 'local' && from) {
+      // Checked the way the move at every open is: the backup stays active unless this device has it all.
+      const r = await switchToLocalVerified(restoreDeps(ctx, from));
+      if (!r.ok) throw new Error(`This device doesn't have your whole wallet yet: ${r.reason}`);
+    } else if (target !== 'local' && target !== from) {
+      const summarize = () => summarizeActive(ctx.baseWallet as never);
+      await switchChecked({ target, previous: from ?? 'local', setActiveStorage: setActive, summarize });
+    } else await setActive(target);
     return updateStorageConfig((current) => {
       if (target === 'local') {
         return { ...current, activeRemote: undefined, remotes: current.remotes ?? [] };

@@ -64,6 +64,9 @@ describe('payDecision', () => {
     expect(asked).toBe(0); // a refused message never uses a one-click slot
     expect(payDecision(1000, 10_000, 0, yes)).toEqual({ kind: 'auto' });
     expect(payDecision(1000, 10_000, 0, () => false)).toEqual({ kind: 'confirm' });
+    // Dearer than the price on screen: seen first, whatever one-click allows.
+    expect(payDecision(1000, 10_000, 0, yes, 950)).toEqual({ kind: 'auto' });
+    expect(payDecision(1000, 10_000, 0, yes, 500)).toEqual({ kind: 'confirm' });
     expect(payDecision(MAX_MESSAGE_SATS + 1, 1e9, 0, yes).kind).toBe('refuse');
   });
 

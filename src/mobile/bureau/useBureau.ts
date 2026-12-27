@@ -7,12 +7,17 @@ import { isLive, updateMail } from '../bmail/store';
 import { quote, PENNY_POST_USD } from '../bmail/route';
 import { fetchPeerBPhone } from '../calls/bphone';
 import { usdToSats } from '../money/money';
-import { mergeParts, parsePart, partKey, settleSigs, type AgreementPart } from './agreement';
-import type { AgreementItem } from './folders';
+import { mergeParts, parsePart, partKey, type AgreementPart, type MergedPart } from './agreement';
+import { appSealLookup, settleAgreement, type Settled } from './sealProof';
 
 const f = (u: string, i?: RequestInit) => fetch(u, i);
 /** How many unopened letters the Bureau decrypts to find agreements (newest first). */
 const SCAN_MAX = 200;
+/** How long before a seal the chain gave no answer for is looked up again. */
+const SEAL_AGAIN_MS = 35_000;
+/** Kept for the session, so opening this page again doesn't look every seal up again. */
+const seals = appSealLookup();
+type Checked = { of: MergedPart[]; list: Settled[] };
 
 const archKey = (me: string) => `bwallet.bureau.archived.${me}`;
 const readArchived = (me: string): string[] => {
@@ -105,23 +110,33 @@ export const useBureau = () => {
     [me],
   );
 
-  const [items, setItems] = useState<AgreementItem[]>([]);
+  // Shown at once with every seal still to check, then again once the chain has answered.
+  const [settled, setSettled] = useState<Checked>({ of: [], list: [] });
+  const [round, setRound] = useState(0);
   useEffect(() => {
     let live = true;
-    void Promise.all(parts.map(async (part) => ({ ...(await settleSigs(part)), archived: false }))).then(
-      (list) => live && setItems(list),
-    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    void (async () => {
+      const first = await Promise.all(parts.map((p) => settleAgreement(p, async () => ({ state: 'unclear' }))));
+      if (live) setSettled((cur) => (cur.of === parts ? cur : { of: parts, list: first }));
+      const list = await Promise.all(parts.map((p) => settleAgreement(p, seals.lookup)));
+      if (!live) return;
+      setSettled({ of: parts, list });
+      if (list.some((x) => x.sealState === 'unchecked' || x.sealState === 'notFound'))
+        timer = setTimeout(() => setRound((n) => n + 1), SEAL_AGAIN_MS);
+    })();
     return () => {
       live = false;
+      clearTimeout(timer);
     };
-  }, [parts]);
+  }, [parts, round]);
   const withArchive = useMemo(
     () =>
-      items.map((it) => ({
+      settled.list.map((it) => ({
         ...it,
         archived: archived.includes(partKey(it.part)) || archived.includes(it.part.doc.id),
       })),
-    [items, archived],
+    [settled, archived],
   );
 
   /** Postage to each party (their bMail price, Penny post when unknown), in sats. */
@@ -192,6 +207,7 @@ export const useBureau = () => {
     items: withArchive,
     setArchived,
     deliver,
+    sealSent: seals.made,
     postageFor,
     rate,
     refresh: mail.refresh,

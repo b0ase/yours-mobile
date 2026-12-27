@@ -148,12 +148,14 @@ type Unanswered = PendingPaid & { txid: string; beef?: string };
 
 const ConfirmSheet = ({
   sats,
+  payTo,
   bsvUsd,
   usd,
   onPay,
   onCancel,
 }: {
   sats: number;
+  payTo: string;
   bsvUsd: number;
   usd: number | null;
   onPay: () => void;
@@ -182,6 +184,9 @@ const ConfirmSheet = ({
             Paid as {sats.toLocaleString('en-US')} sats
           </p>
         )}
+        <p className="mt-0.5 text-[11px] break-all" style={{ color: MUTED, opacity: 0.7 }}>
+          To {payTo}
+        </p>
         <button
           onClick={onPay}
           className="mt-4 w-full rounded-2xl py-3 text-sm font-bold"
@@ -312,7 +317,7 @@ export const AgentConversation = ({
   const [price, setPrice] = useState<PriceInfo | null>(null);
   const [rate, setRate] = useState(0);
   const [keyReady, setKeyReady] = useState<boolean | null>(null);
-  const [confirm, setConfirm] = useState<{ sats: number; resolve: (ok: boolean) => void } | null>(null);
+  const [confirm, setConfirm] = useState<{ sats: number; payTo: string; resolve: (ok: boolean) => void } | null>(null);
   const [unanswered, setUnanswered] = useState<Unanswered | null>(null);
   /** Shown while a saved paid answer is fetched after a reload, then "ready". */
   // Hold the b to talk (phone/Dock.tsx): a short note when voice didn't work.
@@ -414,7 +419,8 @@ export const AgentConversation = ({
         <AskCardsView cards={cards} account={accountId} rate={bsvUsd} call={bitsignCall} />
       </Suspense>
     ) : null;
-  const askConfirm = (sats: number) => new Promise<boolean>((resolve) => setConfirm({ sats, resolve }));
+  const askConfirm = (sats: number, payTo: string) =>
+    new Promise<boolean>((resolve) => setConfirm({ sats, payTo, resolve }));
 
   /** Ask for the answer with the quote + txid already paid. A failure that can never succeed clears the slot. */
   const answerPaid = async (u: Unanswered) => {
@@ -455,10 +461,11 @@ export const AgentConversation = ({
       limitSats(prefs.dailyLimitCents, bsvUsd),
       spentToday(loadSpend(), Date.now()),
       () => oneClick.take(quote.sats).ok,
+      price?.sats,
     );
     if (decision.kind === 'refuse')
       throw new Error(refuseText(decision.reason, limitSats(prefs.dailyLimitCents, bsvUsd), bsvUsd));
-    if (decision.kind === 'confirm' && !(await askConfirm(quote.sats))) return null;
+    if (decision.kind === 'confirm' && !(await askConfirm(quote.sats, quote.payTo))) return null;
     if (!accountId) throw new Error('Wallet is locked.');
     // Saved BEFORE paying, so a reload mid-payment is never silent (pending.ts).
     const pending: PendingPaid = { account: accountId, quote, txid: null, messages: sent, shown, at: Date.now() };
@@ -773,6 +780,7 @@ export const AgentConversation = ({
       {confirm && (
         <ConfirmSheet
           sats={confirm.sats}
+          payTo={confirm.payTo}
           bsvUsd={bsvUsd}
           usd={price?.usd && confirm.sats === price.sats ? price.usd : null}
           onPay={() => {

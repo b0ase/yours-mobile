@@ -8,7 +8,7 @@ import { WalletBackupService } from './WalletBackupService';
 
 const svc = WalletBackupService as unknown as Record<string, unknown>;
 
-const withPending = async (fn: () => Promise<void>) => {
+const withPending = async (fn: () => Promise<void>, extra: object = {}) => {
   const get = svc.getAccountPendingRestore;
   const clear = svc.clearAccountPendingRestore;
   const cleared: string[] = [];
@@ -16,6 +16,7 @@ const withPending = async (fn: () => Promise<void>) => {
     manifest: { version: 1, createdAt: '', chain: 'main', identityKey: 'idk', chunkCount: 0 },
     chunks: {},
     chunkCount: 0,
+    ...extra,
   });
   svc.clearAccountPendingRestore = async (k: string) => {
     cleared.push(k);
@@ -49,5 +50,13 @@ describe('master restore is merge-only', () => {
     };
     await withPending(() => WalletBackupService.importPendingWalletData(storage as never, 'idk', () => {}));
     expect(calls).toEqual(['syncFromReader']);
+  });
+
+  test("remote active, but the file's own server was replaced: its records are kept for this device", async () => {
+    const storage = { getActive: () => ({ isStorageProvider: () => false }), syncFromReader: async () => undefined };
+    const go = (extra?: object) =>
+      withPending(() => WalletBackupService.importPendingWalletData(storage as never, 'idk', () => {}), extra);
+    expect(await go()).toEqual(['idk']);
+    expect(await go({ onlyCopy: true })).toEqual([]);
   });
 });

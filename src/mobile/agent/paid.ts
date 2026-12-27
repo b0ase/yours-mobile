@@ -120,6 +120,9 @@ export const parseTurnReply = (data: unknown): TurnReply => {
 export const formatPrice = (sats: number, bsvUsd: number, usd: number | null = null): string =>
   usd !== null && usd > 0 ? fmtUsd(usd) : money(sats, bsvUsd);
 
+/** A quote this much over the shown price is the BSV rate moving, not another price. */
+export const QUOTE_SLACK = 1.1;
+
 export type PayDecision =
   | { kind: 'auto' }
   | { kind: 'confirm' }
@@ -135,10 +138,13 @@ export const payDecision = (
   dailyLimitSats: number,
   spentTodaySats: number,
   oneClickOk: () => boolean,
+  /** The price shown before Send, in sats (0: none was). A dearer quote is never paid without being seen. */
+  shownSats = 0,
 ): PayDecision => {
   if (sats > MAX_MESSAGE_SATS) return { kind: 'refuse', reason: 'over-max' };
   if (dailyLimitSats <= 0) return { kind: 'refuse', reason: 'limit-off' };
   if (spentTodaySats + sats > dailyLimitSats) return { kind: 'refuse', reason: 'over-daily' };
+  if (shownSats > 0 && sats > shownSats * QUOTE_SLACK) return { kind: 'confirm' };
   return oneClickOk() ? { kind: 'auto' } : { kind: 'confirm' };
 };
 

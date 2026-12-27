@@ -207,7 +207,13 @@ export type SwitchDeps = {
 };
 
 export type SwitchResult =
-  | { ok: true; remote: StoreSummary; local: StoreSummary }
+  | {
+      ok: true;
+      remote: StoreSummary;
+      local: StoreSummary;
+      /** Coins the backup calls spendable that are on this device but can't be spent from it (yet): being checked. */
+      held?: number;
+    }
   | { ok: false; reason: string; remote?: StoreSummary; local?: StoreSummary; activeIsRemote: boolean };
 
 /** The switch running for each store (SwitchDeps.key), so every caller joins it rather than start a second copy. */
@@ -311,9 +317,16 @@ async function switchVerified(d: SwitchDeps): Promise<SwitchResult> {
   };
   /** Which count was short at the last check (the failure's reason). */
   let short = 'device still holds less than the backup';
+  /** Coins the backup calls spendable that the device doesn't, at the last check. */
+  let held = 0;
   const complete = async (found: StoreSummary): Promise<boolean> => {
     const local = { ...found, actions: found.actions + heldActions };
-    if (covers(local, remote)) return true;
+    // Matching totals don't say they are the same coins: each one the backup calls spendable is looked for by name.
+    // Those the device lists itself are here; only the others need asking.
+    const listed = new Set(found.coins ?? []);
+    const unseen = (remote.coins ?? []).filter((c) => !listed.has(c));
+    held = unseen.length;
+    if (covers(local, remote) && (!unseen.length || !d.deviceHolds)) return true;
     // Payments: the device's own count in any state (2 Dec 2026). The merge never deletes, so a payment the backup
     // lists is on the device; the inbound check may hold it as failed, as it may hold a coin back. Its coins are what
     // money depends on, and they are checked one by one below.
@@ -323,8 +336,8 @@ async function switchVerified(d: SwitchDeps): Promise<SwitchResult> {
       short = shortfall(local, remote, { actionsHeld });
       return false;
     }
-    const have = await d.deviceHolds(remote.coins).catch(() => new Set<string>());
-    const missing = remote.coins.filter((c) => !have.has(c));
+    const have = await d.deviceHolds(unseen).catch(() => new Set<string>());
+    const missing = unseen.filter((c) => !have.has(c));
     if (missing.length) {
       short = shortfall(local, remote, { actionsHeld, missingCoins: missing.length });
       return false;
@@ -360,5 +373,34 @@ async function switchVerified(d: SwitchDeps): Promise<SwitchResult> {
   if (!(await complete(local))) return backToRemote(short, remote, local);
   log('[restore] device verified', local);
   d.onSwitched?.();
-  return { ok: true, remote, local };
+  return { ok: true, remote, local, ...(held ? { held } : {}) };
+}
+
+/**
+ * A switch the user asks for by hand, checked: the store switched to must list everything the one it replaces listed,
+ * or the old one is made active again and the reason thrown. (A switch to this device goes through
+ * switchToLocalVerified instead: there the inbound check may hold coins back.)
+ */
+export async function switchChecked(d: {
+  target: string;
+  previous: 'local' | string;
+  setActiveStorage: (target: 'local' | string) => Promise<void>;
+  summarize: () => Promise<StoreSummary>;
+}): Promise<void> {
+  const before = await d.summarize();
+  await d.setActiveStorage(d.target);
+  let reason: string;
+  try {
+    const after = await d.summarize();
+    const there = new Set(after.coins ?? []);
+    const missing = (before.coins ?? []).filter((c) => !there.has(c)).length;
+    if (covers(after, before) && !missing) return;
+    reason = missing ? `${n(missing)} of ${n(before.coins?.length ?? 0)} coins missing` : 'some records missing';
+  } catch (e) {
+    reason = `it couldn't be read: ${String(e)}`;
+  }
+  await d.setActiveStorage(d.previous);
+  throw new Error(
+    `That storage doesn't have your whole wallet yet (${reason}), so nothing was changed. Try again later.`,
+  );
 }

@@ -25,10 +25,20 @@ describe('everyOutput', () => {
     expect(asked.every((a) => a.limit === 10_000 && a.basket === 'lock')).toBe(true);
   });
 
-  test('stops on an exact multiple without another read', async () => {
+  test('a full page is never taken for the last one, whatever the total says', async () => {
     const { read, asked } = lister(rows(20_000));
     expect(await everyOutput({}, read, { basket: 'lock' }, ADMIN)).toHaveLength(20_000);
-    expect(asked).toHaveLength(2);
+    expect(asked.map((a) => a.offset)).toEqual([0, 10_000, 20_000]);
+    const all = rows(25_000);
+    for (const said of [10_000, 1, 0]) {
+      const short = (async (a: A) => ({
+        outputs: all.slice(a.offset, a.offset + a.limit),
+        totalOutputs: said,
+      })) as never;
+      const got = everyOutput({}, short, { basket: 'lock' }, ADMIN);
+      if (said) await expect(got).rejects.toThrow(OUTPUTS_UNREADABLE);
+      else expect(await got).toHaveLength(25_000);
+    }
   });
 
   test('with no total, a full page means read on and a short page means done', async () => {

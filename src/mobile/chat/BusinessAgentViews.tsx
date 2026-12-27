@@ -27,6 +27,7 @@ import { Bot, Plus, Trash2, X } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { getErrorMessage } from '../../utils/tools';
+import { fetchExchangeRate } from '../../utils/wallet';
 import { ApprovalCard, Chip } from '../../components/approval/ApprovalCard';
 import { PayHero } from '../../components/approval/ApprovalHeroes';
 import { CARD } from '../../components/approval/cardTheme';
@@ -163,7 +164,7 @@ export const OrderCard = ({
     setError('');
     try {
       const d = await getOrder(client, ticker, info.orderId);
-      const c = checkPaySpec(d, me, info);
+      const c = checkPaySpec(d, me, info, await fetchExchangeRate('main').catch(() => 0));
       if (!c.ok) throw new Error(c.why);
       setApprove({ spec: c.spec, paymail: d.order.pay_to_paymail ?? null });
     } catch (e) {
@@ -265,8 +266,6 @@ export const OrderCard = ({
                   {l.qty} × {l.name} — {fmtUsd(l.unitUsd * l.qty)}
                 </div>
               ))}
-              <div className="mt-2">To: {approve.paymail || `$${info.business}`}</div>
-              <div>Address: {approve.spec.address}</div>
               <div>Reference: {approve.spec.reference}</div>
             </div>
           }
@@ -276,6 +275,9 @@ export const OrderCard = ({
             <Chip>Proposed by an AI agent</Chip>
             <Chip>Straight to the business</Chip>
             <Chip>Plus a small network fee</Chip>
+          </div>
+          <div className="mt-2 text-[12px] break-all" style={{ color: CARD.soft }}>
+            To {approve.paymail || `$${info.business}`}, at {approve.spec.address}
           </div>
         </ApprovalCard>
       </FullSheet>

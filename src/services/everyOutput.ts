@@ -28,15 +28,20 @@ export const everyOutput = async <R>(manager: object, plain: Read<R>, args: Args
     return typeof m.decryptListOutputsMetadata === 'function' ? m.decryptListOutputsMetadata(page) : page;
   };
   const all: R[] = [];
+  /** The most any page said there is. A total below what was read is never a reason to stop: only a short page is. */
+  let total = 0;
   for (let n = 0; n < MAX_PAGES; n++) {
     const page = await read({ ...args, limit: PAGE, offset: all.length }, admin);
     const rows = page?.outputs ?? [];
+    const before = all.length;
     all.push(...rows);
-    const total = page?.totalOutputs;
-    // More rows than the total: the listing is ignoring the offset, so these are repeats and others are missing.
-    if (typeof total === 'number' && all.length > total) break;
-    const more = typeof total === 'number' ? all.length < total : rows.length === PAGE;
-    if (!more) return all;
+    if (typeof page?.totalOutputs === 'number') total = Math.max(total, page.totalOutputs);
+    if (rows.length < PAGE && all.length >= total) {
+      // More rows than any page's total, on a later page that brought some: the listing ignores the offset, so these are
+      // repeats and others are missing.
+      if (before > 0 && rows.length > 0 && total > 0 && all.length > total) break;
+      return all;
+    }
     if (rows.length === 0) break;
   }
   throw new Error(OUTPUTS_UNREADABLE);

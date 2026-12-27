@@ -1,11 +1,21 @@
 import { describe, expect, test } from 'bun:test';
-import { checkQuote } from './actions';
+import { PrivateKey } from '@bsv/sdk';
+import { checkQuote, issueShareToken, offerProblem } from './actions';
+import { parseTreasury, treasuryLock } from './scripts';
 import type { PlacementQuote } from './api';
 import type { Company, PlacementOffer } from './placement';
 
-const T = '5221' + '00'.repeat(10) + 'ae';
+const KEYS = [1, 2, 3].map((n) => new PrivateKey(n).toPublicKey().toString());
+const T = treasuryLock(2, KEYS).toHex();
 const company = { name: 'Co', ticker: 'CO', treasury: { lockingScriptHex: T, m: 2, n: 3 } } as unknown as Company;
-const offer = { id: 'o1', sats: 1000, shares: 10, status: 'accepted' } as unknown as PlacementOffer;
+const offer = {
+  id: 'o1',
+  sats: 1000,
+  shares: 10,
+  pricePence: 1,
+  gbpPerBsvPence: 1_000_000,
+  status: 'accepted',
+} as unknown as PlacementOffer;
 const q = (p: Partial<PlacementQuote> = {}): PlacementQuote => ({
   quote_id: 'q',
   expires_at: '2999-01-01T00:00:00Z',
@@ -27,4 +37,45 @@ describe('bShares memo-bound payment (audit M5)', () => {
     expect(checkQuote(company, offer, q({ memo_script: '006a' + 'aa'.repeat(100_000) }))).toMatch(/too large/));
   test('a non-data memo is refused', () =>
     expect(checkQuote(company, offer, q({ memo_script: '76a914' }))).not.toBeNull());
+});
+
+describe('what an investor pays is checked before the quote', () => {
+  const at = (treasury: object, over: object = {}) =>
+    offerProblem({ ...company, treasury } as never, { ...offer, ...over } as never);
+
+  test('the treasury is the multisig the page says, and the total is shares × price', () => {
+    expect(offerProblem(company, offer)).toBeNull();
+    expect(parseTreasury(T)).toEqual({ m: 2, pubKeys: KEYS });
+  });
+
+  test('one key where the page says two of three, a plain address, or anything after the keys: refused', () => {
+    const one = treasuryLock(1, KEYS).toHex();
+    expect(at({ lockingScriptHex: one, m: 2, n: 3 })).toMatch(/not the 2-of-3/);
+    expect(at({ lockingScriptHex: treasuryLock(2, KEYS.slice(0, 2)).toHex(), m: 2, n: 3 })).toMatch(/not the 2-of-3/);
+    for (const script of [`76a914${'11'.repeat(20)}88ac`, `${T}51`, '', 'zz'])
+      expect(at({ lockingScriptHex: script, m: 2, n: 3 })).toMatch(/not the 2-of-3/);
+    // The quote agreeing with it changes nothing: both come from the same server.
+    const bad = { ...company, treasury: { lockingScriptHex: one, m: 2, n: 3 } } as never;
+    expect(checkQuote(bad, offer, q({ outputs: [{ lockingScript: one, satoshis: 1000 }] }))).toMatch(/not the 2-of-3/);
+  });
+
+  test('a total that is not the price shown: refused', () => {
+    expect(at(company.treasury!, { sats: 100_000 })).toMatch(/not the shares at the price/);
+    expect(at(company.treasury!, { pricePence: undefined })).toMatch(/no price/);
+  });
+
+  test("a director's wallet locks shares only with its own key", async () => {
+    const made: unknown[] = [];
+    const ctx = {
+      wallet: {
+        getPublicKey: async () => ({ publicKey: KEYS[0] }),
+        createAction: async (a: unknown) => void made.push(a),
+      },
+    } as never;
+    const approved = { ...offer, status: 'approved', unlockHeight: 900_000, investorPubKey: KEYS[1] };
+    const issue = (directorPubKey: string) =>
+      issueShareToken(ctx, { ...approved, directorPubKey } as never, { shares: 10 } as never);
+    await expect(issue(KEYS[2])).rejects.toThrow("isn't this wallet's");
+    expect(made).toEqual([]);
+  });
 });

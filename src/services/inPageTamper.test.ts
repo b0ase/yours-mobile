@@ -1,7 +1,19 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { isExtensionSender } from './adminOriginator';
-import { SHEET_TAMPERED_ACTION, sheetTamper, tamperedSheetTab, type StyleReader } from './inPageTamper';
+import {
+  BEAT_MAX_AGE_MS,
+  SHEET_BEAT,
+  SHEET_TAMPERED_ACTION,
+  SHEET_TILES,
+  createBeatGuard,
+  createPlaceWatch,
+  sheetMoved,
+  sheetTamper,
+  tamperedSheetTab,
+  type SheetPlace,
+  type StyleReader,
+} from './inPageTamper';
 
 const plain: Record<string, string> = {
   opacity: '1',
@@ -47,12 +59,120 @@ describe('in-page sheet tamper check (b-Aware 941)', () => {
   });
 });
 
+describe('the sheet stays where it was put', () => {
+  const at: SheetPlace = {
+    attributes: 'style=ours',
+    host: { left: 0, top: 0, width: 1280, height: 800 },
+    sheet: { left: 884, top: 184, width: 380, height: 600 },
+    view: [1280, 800, 1280, 800],
+  };
+  const sheet = (over: object): SheetPlace => ({ ...at, sheet: { ...at.sheet, ...over } });
+
+  test('nothing changed, or a fraction of a pixel: fine', () => {
+    expect(sheetMoved(at, at)).toBeNull();
+    expect(sheetMoved(at, sheet({ left: 884.4 }))).toBeNull();
+  });
+
+  test.each([
+    ['slid sideways', sheet({ left: 500 })],
+    ['slid a few pixels', sheet({ top: 190 })],
+    ['shrunk', sheet({ height: 60 })],
+    ['the host pushed off', { ...at, host: { ...at.host, left: -300 } }],
+    ['the host edited by the page', { ...at, attributes: 'style=ours;left:-300px' }],
+    ['a class added to the host', { ...at, attributes: 'style=ours\nclass=x' }],
+  ])('%s with the window as it was: the page did it', (_n, now) => {
+    expect(sheetMoved(at, now as SheetPlace)).toBe('moved');
+  });
+
+  test('a slow drift is a move, though no one step is', () => {
+    const look = createPlaceWatch();
+    const seen = [0, 1, 2, 3].map((n) => look(sheet({ left: 884 - n * 0.9 })));
+    expect(seen).toEqual([null, null, 'moved', 'moved']);
+    const resized = createPlaceWatch();
+    const smaller = { ...sheet({ left: 604 }), view: [1000, 800, 1000, 800] };
+    expect([at, smaller, smaller].map(resized)).toEqual([null, 'window', null]);
+  });
+
+  test('the window changed size: laid out again, not the page’s doing; an edited host still is', () => {
+    const smaller = { ...sheet({ left: 604 }), host: { ...at.host, width: 1000 }, view: [1000, 800, 1000, 800] };
+    expect(sheetMoved(at, smaller)).toBe('window');
+    expect(sheetMoved(at, { ...smaller, attributes: 'x' })).toBe('moved');
+  });
+});
+
+describe('no click without a fresh look', () => {
+  const guard = () => {
+    let t = 1_000;
+    const g = createBeatGuard('token', () => t);
+    return {
+      g,
+      pass: (ms: number) => void (t += ms),
+      beat: (place = 0) => g.beat({ type: SHEET_BEAT, token: 'token', place }),
+    };
+  };
+
+  test('fresh after a beat, stale once the page has kept the checks from running', () => {
+    const { g, pass, beat } = guard();
+    expect(g.fresh()).toBe(false);
+    expect(beat()).toBe('ok');
+    pass(BEAT_MAX_AGE_MS);
+    expect(g.fresh()).toBe(true);
+    pass(1);
+    expect(g.fresh()).toBe(false);
+    beat();
+    expect(g.fresh()).toBe(true);
+  });
+
+  test('a new place makes the buttons wait again; the same place does not', () => {
+    const { beat } = guard();
+    expect([beat(0), beat(0), beat(1), beat(1)]).toEqual(['ok', 'ok', 'again', 'ok']);
+  });
+
+  test('only a beat with this sheet’s own token counts', () => {
+    const { g } = guard();
+    for (const data of [null, 'x', {}, { type: SHEET_BEAT, place: 0 }, { type: SHEET_BEAT, token: 'other', place: 0 }])
+      expect(g.beat(data)).toBeNull();
+    expect(g.fresh()).toBe(false);
+    const none = createBeatGuard(null);
+    expect(none.beat({ type: SHEET_BEAT, token: null, place: 0 })).toBeNull();
+  });
+});
+
+test('the tiles cover the whole sheet, with no gap and no overlap', () => {
+  const n = (v: string) => Number.parseFloat(v);
+  const area = SHEET_TILES.reduce((sum, t) => sum + n(t.width) * n(t.height), 0);
+  expect(area).toBeCloseTo(100 * 100, 6);
+  expect(new Set(SHEET_TILES.map((t) => `${t.left} ${t.top}`)).size).toBe(SHEET_TILES.length);
+  for (const t of SHEET_TILES) {
+    expect(n(t.left) + n(t.width)).toBeLessThanOrEqual(100.0001);
+    expect(n(t.top) + n(t.height)).toBeLessThanOrEqual(100.0001);
+  }
+});
+
 describe('the wiring', () => {
+  const prompt = readFileSync(new URL('../prompt-tab.tsx', import.meta.url), 'utf8');
+
+  test('the sheet goes live only with every tile seen, and takes no click or key without a fresh look', () => {
+    expect(prompt).toContain('if (seen.size === tiles.length) timer = window.setTimeout(() => setVisible(true), 500);');
+    expect(prompt).toContain('SHEET_TILES.map(');
+    // Fixed to the frame: laid out in the page, the last row sat a pixel below the fold and nobody could press Allow.
+    expect(prompt).toContain("style={{ position: 'fixed', inset: 3, zIndex: 2147483647, pointerEvents: 'none' }}");
+    // The way out (close, or the wallet's own window) is never ignored.
+    expect(prompt).toContain("e.target.closest('[data-way-out]')");
+    expect(prompt).toContain('for (const u of uses) window.addEventListener(u, onUse, true);');
+    expect(prompt).toContain("guard.beat(e.data) === 'again'");
+    // The page is never handed this frame's window: nothing in here posts to it.
+    expect(prompt).not.toMatch(/parent\.postMessage|top[!?]?\.postMessage/);
+    // The host's own styles beat any the page writes, and the beats go to our frame alone.
+    expect(content).toContain('position:fixed!important;inset:0!important;z-index:2147483647!important;');
+    expect(content).toContain('satisfies SheetBeat, origin)');
+  });
+
   const content = readFileSync(new URL('../content.ts', import.meta.url), 'utf8');
   const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
 
   test('the content script watches the sheet while it shows and stops when it hides', () => {
-    expect(content).toContain('stopTamperWatch = watchSheet(host);');
+    expect(content).toContain('stopTamperWatch = watchSheet(host, sheet, (place) =>');
     const hide = content.slice(content.indexOf('const hideSheet = () => {'));
     expect(hide.slice(0, hide.indexOf('};'))).toContain('stopTamperWatch?.()');
     expect(content).toContain('action: SHEET_TAMPERED_ACTION');

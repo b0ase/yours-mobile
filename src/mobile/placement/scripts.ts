@@ -135,6 +135,19 @@ export function treasuryLock(m: number, pubKeys: (PublicKey | string)[]): Lockin
   return new LockingScript(s.chunks);
 }
 
+/** Reads a treasury script back: how many signatures, and whose keys. Null when it isn't exactly a bare multisig. */
+export function parseTreasury(scriptHex: string): { m: number; pubKeys: string[] } | null {
+  try {
+    const c = Script.fromHex(scriptHex).chunks;
+    const m = c[0].op - OP.OP_1 + 1;
+    const pubKeys = c.slice(1, -2).map((k) => Utils.toHex(k.data ?? []));
+    // Built again from what was read: any other byte in it, and it is not one.
+    return treasuryLock(m, pubKeys).toHex() === scriptHex.toLowerCase() ? { m, pubKeys } : null;
+  } catch {
+    return null;
+  }
+}
+
 export const TREASURY_M = 2;
 export const TREASURY_N = 3;
 

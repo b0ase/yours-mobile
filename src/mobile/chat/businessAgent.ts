@@ -170,6 +170,9 @@ const hexOf = (s: string) => Array.from(new TextEncoder().encode(s), (b) => b.to
 export const orderReference = (id: string) => `bchatx-order:${id}`;
 export const refundReference = (id: string) => `bchatx-refund:${id}`;
 
+/** The BSV price moves while an order waits: this much over its dollars is still fine. */
+const PRICE_SLACK = 1.25;
+
 export type PayCheck = { ok: true; spec: PaySpec } | { ok: false; why: string };
 
 export const PAY_ON_ITS_WAY = 'A payment for this order is already on its way. Check again in a few minutes.';
@@ -181,7 +184,9 @@ export const payingNow = (o: Pick<OrderRow, 'paying_until'>, now = Date.now()) =
 export const checkPaySpec = (
   d: OrderDetail | null,
   me: string,
-  expected?: Pick<OrderCardInfo, 'orderId' | 'sats'>,
+  expected?: Pick<OrderCardInfo, 'orderId' | 'sats'> & Partial<Pick<OrderCardInfo, 'business' | 'totalUsd'>>,
+  /** Dollars a BSV, from this wallet's own price source: the sats must be about what the dollars say. */
+  bsvUsd = 0,
 ): PayCheck => {
   if (!d?.order) return { ok: false, why: 'Order not found' };
   const o = d.order;
@@ -193,6 +198,10 @@ export const checkPaySpec = (
   const s = d.pay;
   if (!s) return { ok: false, why: 'This order cannot be paid' };
   if (expected && expected.orderId !== o.id) return { ok: false, why: 'Order mismatch' };
+  if (expected?.business !== undefined && expected.business !== norm(o.business_handle))
+    return { ok: false, why: 'This order is for another business than the one shown; not paying' };
+  if (expected?.totalUsd !== undefined && Math.abs(expected.totalUsd - Number(o.total_usd)) >= 0.005)
+    return { ok: false, why: 'The total is not the one shown; not paying' };
   if (!P2PKH.test(s.address) || s.address !== o.pay_to)
     return { ok: false, why: 'The payment address looks wrong; not paying' };
   const sats = Number(s.sats);
@@ -206,6 +215,8 @@ export const checkPaySpec = (
   }
   if (!(Number(o.total_usd) > 0) || Number(o.total_usd) > ORDER_MAX_USD)
     return { ok: false, why: `Orders in chat are limited to $${ORDER_MAX_USD}` };
+  if (bsvUsd > 0 && (sats / 1e8) * bsvUsd > Number(o.total_usd) * PRICE_SLACK + 0.01)
+    return { ok: false, why: `That is more BSV than $${Number(o.total_usd).toFixed(2)} at today’s price; not paying` };
   if (s.data.length !== 1 || s.data[0] !== hexOf(orderReference(o.id)))
     return { ok: false, why: 'The order reference is wrong; not paying' };
   return { ok: true, spec: { ...s, sats } };

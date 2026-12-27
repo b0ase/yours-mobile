@@ -45,6 +45,7 @@ import { StreamGrantRequestPage } from './pages/requests/StreamGrantRequest';
 import { EnvelopeRequestPage } from './pages/requests/EnvelopeRequest';
 import { APP_NAME, ENVELOPES_ENABLED } from './mobile/storeBuild';
 import { SiteThemeFrame } from './mobile/theme/SiteThemeFrame';
+import { SHEET_TILES, createBeatGuard } from './services/inPageTamper';
 import './index.css';
 
 // WhatsOnChain requests share the app's one ~3/s budget (services/wocLimiter.ts).
@@ -100,6 +101,32 @@ const FOREIGN_FRAME =
  * the frame, but then the buttons stay off.
  */
 const useInPageArmed = (enabled: boolean, target: React.RefObject<HTMLDivElement | null>) => {
+  const [round, setRound] = useState(0);
+  /** A click or key was ignored for want of a fresh word: the way out to the wallet's own window is offered. */
+  const [ignored, setIgnored] = useState(false);
+  // The content script says each time it checked where the sheet is and that nothing hides it. With no fresh word (the
+  // page keeps its main thread busy) a click or key does nothing; after the sheet was laid out again, the wait starts over.
+  useEffect(() => {
+    if (!enabled) return;
+    const guard = createBeatGuard(INPAGE_TOKEN);
+    const onBeat = (e: MessageEvent) => {
+      if (e.source === window.parent && guard.beat(e.data) === 'again') setRound((r) => r + 1);
+    };
+    const onUse = (e: Event) => {
+      // Closing it, or moving it to the wallet's own window, gives nothing away: never ignored.
+      if (guard.fresh() || (e.target instanceof Element && e.target.closest('[data-way-out]'))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setIgnored(true);
+    };
+    const uses = ['pointerdown', 'mousedown', 'click', 'keydown', 'submit'] as const;
+    window.addEventListener('message', onBeat);
+    for (const u of uses) window.addEventListener(u, onUse, true);
+    return () => {
+      window.removeEventListener('message', onBeat);
+      for (const u of uses) window.removeEventListener(u, onUse, true);
+    };
+  }, [enabled]);
   const [tokenOk, setTokenOk] = useState<boolean | undefined>(enabled ? undefined : true);
   const [visible, setVisible] = useState(!enabled);
   const [stuck, setStuck] = useState(false);
@@ -112,25 +139,30 @@ const useInPageArmed = (enabled: boolean, target: React.RefObject<HTMLDivElement
   useEffect(() => {
     if (!enabled || tokenOk !== true || !target.current) return;
     let timer: number | undefined;
-    // `target` is a small marker at the top of the sheet, not the whole sheet: a full-height box
-    // sized with calc(100vh - 41px) can round to 99.9% visible and never reach a 1.0 threshold,
-    // which left the buttons dead (owner, 11 Oct 2026, bChatX /welcome). The clickjacking guard
-    // stays: Chrome's isVisible (IntersectionObserver v2) must still say nothing covers the frame.
+    // Tiles over the whole sheet (SHEET_TILES), not the sheet's own box: a full-height box sized with
+    // calc(100vh - 41px) can round to 99.9% visible and never reach a 1.0 threshold, which left the buttons dead
+    // (owner, 11 Oct 2026, bChatX /welcome). Each one must be in view with nothing over it, by Chrome's own word
+    // (isVisible, IntersectionObserver v2).
+    const tiles = [...target.current.children];
+    const seen = new Set<Element>();
+    setVisible(false);
     const io = new IntersectionObserver(
       (entries) => {
-        const e = entries[entries.length - 1] as IntersectionObserverEntry & { isVisible?: boolean };
+        for (const e of entries as (IntersectionObserverEntry & { isVisible?: boolean })[])
+          if (e.isVisible && e.intersectionRatio >= 0.99) seen.add(e.target);
+          else seen.delete(e.target);
         window.clearTimeout(timer);
-        if (e.isVisible && e.intersectionRatio >= 0.99) timer = window.setTimeout(() => setVisible(true), 500);
+        if (seen.size === tiles.length) timer = window.setTimeout(() => setVisible(true), 500);
         else setVisible(false);
       },
       { threshold: [0, 0.99, 1.0], trackVisibility: true, delay: 100 } as IntersectionObserverInit,
     );
-    io.observe(target.current);
+    for (const t of tiles) io.observe(t);
     return () => {
       window.clearTimeout(timer);
       io.disconnect();
     };
-  }, [enabled, target, tokenOk]);
+  }, [enabled, target, tokenOk, round]);
   // Still not armed after 1.5s: offer the wallet's own popup window (see MOVE_PROMPT_TO_WINDOW).
   useEffect(() => {
     if (!enabled || visible) {
@@ -140,7 +172,11 @@ const useInPageArmed = (enabled: boolean, target: React.RefObject<HTMLDivElement
     const t = window.setTimeout(() => setStuck(true), 1500);
     return () => window.clearTimeout(t);
   }, [enabled, visible]);
-  return { tokenOk, armed: tokenOk === true && visible, stuck: tokenOk === true && !visible && stuck };
+  return {
+    tokenOk,
+    armed: tokenOk === true && visible,
+    stuck: tokenOk === true && ((!visible && stuck) || ignored),
+  };
 };
 
 const PromptApp = () => {
@@ -312,6 +348,7 @@ const PromptApp = () => {
     <MemoryRouter>
       {INPAGE_TOKEN && (
         <div
+          data-way-out
           className="flex items-center justify-between px-3 py-2"
           style={{ background: walletBg, borderBottom: '1px solid #ffffff14' }}
         >
@@ -353,8 +390,14 @@ const PromptApp = () => {
           <div
             ref={armMarkerRef}
             aria-hidden
-            style={{ position: 'absolute', top: 0, left: 0, width: 24, height: 24, pointerEvents: 'none' }}
-          />
+            // Above everything in the sheet (nothing of ours may count as covering it), and no click ever lands on it.
+            // Fixed to the frame, not the page in it: a header a few pixels taller, or a scroll, never puts one out of view.
+            style={{ position: 'fixed', inset: 3, zIndex: 2147483647, pointerEvents: 'none' }}
+          >
+            {SHEET_TILES.map((t) => (
+              <div key={`${t.left} ${t.top}`} style={{ position: 'absolute', ...t }} />
+            ))}
+          </div>
         )}
         {(!isReady || screen.kind === 'loading') && <PageLoader message="Loading..." theme={theme} />}
         {screen.kind === 'waiting' && <PageLoader message="Waiting for request..." theme={theme} />}

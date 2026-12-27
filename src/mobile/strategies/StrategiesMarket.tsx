@@ -89,7 +89,7 @@ export const StrategiesMarket = () => {
     if (!apiContext) return;
     setBusy('Buying…');
     try {
-      const { outpoint, strategy } = await buyStrategy(apiContext, l.origin, rate);
+      const { outpoint, strategy } = await buyStrategy(apiContext, l, rate);
       rememberStrategy(outpoint, strategy);
       setBought(strategy);
       addSnackbar(`Bought ${strategy.name}.`, 'success');
@@ -288,6 +288,12 @@ export const StrategiesMarket = () => {
                           {open.envelope.author.name || open.envelope.author.address.slice(0, 10)} · v
                           {open.envelope.version}
                         </span>
+                      </div>
+                      <div className="flex gap-2 text-xs">
+                        <span className="w-36 shrink-0" style={{ color: MUTED }}>
+                          You pay
+                        </span>
+                        <span className="text-white break-all">{open.envelope.sale.payTo}</span>
                       </div>
                       <div className="flex gap-2 text-xs">
                         <span className="w-36 shrink-0" style={{ color: MUTED }}>

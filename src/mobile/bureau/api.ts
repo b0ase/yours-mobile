@@ -48,6 +48,7 @@ export type VaultItem = {
   deleted_at?: string | null;
   txid?: string | null;
   seal_txid?: string | null;
+  payload_hash?: string | null;
   wallet_signed?: boolean;
   metadata?: Record<string, unknown> | null;
 };
@@ -156,6 +157,11 @@ export class BureauClient {
 
   /** A document's bytes, decrypted server-side where bit-sign can (member-gated), classified for the viewer. */
   async preview(id: string): Promise<DocContent> {
+    return (await this.open(id)).content;
+  }
+
+  /** The same, with the bytes as they came (to check them against the document's seal). */
+  async open(id: string): Promise<{ content: DocContent; bytes?: Uint8Array; mime?: string }> {
     const url = `${this.origin}/api/bitsign/signatures/${encodeURIComponent(id)}/preview`;
     const get = async (token: string) => {
       try {
@@ -175,10 +181,10 @@ export class BureauClient {
       }
       // "No data stored" is a state (an attestation or an on-chain receipt), not a failure.
       if (res.status === 404 && /no data stored/i.test(reason)) {
-        return { kind: 'empty', reason: 'This item is a record, not a file: there is nothing to show.' };
+        return { content: { kind: 'empty', reason: 'This item is a record, not a file: there is nothing to show.' } };
       }
       throw new BureauError(reason || `Couldn't open the document (${res.status})`, res.status);
     }
-    return classifyBytes(res.bytes, res.mime);
+    return { content: classifyBytes(res.bytes, res.mime), bytes: res.bytes, mime: res.mime };
   }
 }
