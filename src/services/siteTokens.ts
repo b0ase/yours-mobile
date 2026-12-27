@@ -43,6 +43,7 @@
 import { OP, P2PKH, PublicKey, Script, Transaction, Utils, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
 import type { PromptRequest } from '@1sat/permission-module';
 import { ONESAT, bsv21, tokenOutputTags, tokenSpends } from '../mobile/market/launchpad/tokens';
+import { DEPOSIT_BASKET } from '@1sat/types';
 import { canonicalInputs, canonicalOutpoint } from './canonicalOutpoint';
 import { everyOutput } from './everyOutput';
 import { beefSources, tokenBacking, type BackingArgs } from './tokenBacking';
@@ -69,6 +70,8 @@ const TOKEN_BASKETS = new Set(['bsv21', 'p 1sat bsv21']);
 
 export const RECEIVE_ONLY_REFUSAL = 'bwalletx token receive is for getPublicKey only';
 export const BAD_DELIVERY_REFUSAL = `${APP_NAME} takes a token into your wallet only to a receive key it gave this site`;
+/** An output a site puts in the wallet's money or collectibles that no key of this wallet locks. */
+export const NOT_YOURS_REFUSAL = `${APP_NAME} adds only what is locked to a key in your wallet (name it in customInstructions: protocolID, keyID, counterparty)`;
 export const FAKE_DELIVERY_REFUSAL =
   'These tokens are not real: the payment hands out more of them than it spends. Nothing was added to your wallet';
 export const UNCHECKED_REJECTED = 'You said no: these tokens were not added';
@@ -494,6 +497,8 @@ type PendingSell = {
 type Ticket = { left: number };
 const tickets = new Map<string, Ticket[]>(); // `${originator}|${basket}`
 const TICKET_BASKETS = new Set([TOKEN_BASKET, ORDINAL_BASKET]);
+/** Baskets a site may put things in (reservedBaskets.ts SITE_INSERTABLE) and the wallet shows as the user's. */
+const SHOWN_BASKETS = new Set<string>([ORDINAL_BASKET, DEPOSIT_BASKET]);
 
 /** Called by reservedBaskets.ensureBasketAccess: consume one validated-delivery ticket for this originator+basket. */
 export const takeTokenInsertionTicket = (originator: unknown, basket: unknown, usage: unknown): boolean => {
@@ -697,6 +702,40 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
     if (/^0063036f7264/i.test(scriptHex)) return ORDINAL_BASKET;
     const address = plainP2pkhAddress(scriptHex);
     return address && (await keyFor(site, { kind: 'ordinal' }, address, claimedKeyID(ci))) ? ORDINAL_BASKET : null;
+  };
+
+  /**
+   * An output for the deposit or collectibles basket that is not a checked delivery: the wallet counts it as the user's
+   * money or collectible, so one of its own keys, the one the record names, must lock it. A deposit must be a plain
+   * payment to that key.
+   */
+  const assertOurs = async (basket: unknown, scriptHex: unknown, ci: unknown) => {
+    const b = typeof basket === 'string' ? basket.trim().toLowerCase() : '';
+    if (!SHOWN_BASKETS.has(b)) return;
+    try {
+      const note = JSON.parse(String(ci)) as { protocolID?: unknown; keyID?: unknown; counterparty?: unknown };
+      if (typeof note.keyID === 'string' && note.keyID && typeof scriptHex === 'string') {
+        const { publicKey } = await call<{ publicKey: string }>(
+          'getPublicKey',
+          {
+            protocolID: note.protocolID ?? ONESAT,
+            keyID: note.keyID,
+            counterparty: note.counterparty ?? 'self',
+            forSelf: true,
+          },
+          admin,
+        );
+        const script = scriptHex.toLowerCase();
+        const hash = Utils.toHex(PublicKey.fromString(publicKey).toHash() as number[]);
+        if (script === `76a914${hash}88ac`) return;
+        // A listing or another contract holding a collectible names the owner's key inside it.
+        if (b === ORDINAL_BASKET && !plainP2pkhAddress(script) && (script.includes(hash) || script.includes(publicKey)))
+          return;
+      }
+    } catch {
+      /* not a record we can read, or no such key: refused below */
+    }
+    throw new Error(NOT_YOURS_REFUSAL);
   };
 
   // 5. One token's coins for a site: outpoint, satoshis, amount. Nothing else.
@@ -907,6 +946,7 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
         for (const [vout, o] of args.outputs.entries()) {
           const basket = await deliveryBasket(site, o?.basket, o?.lockingScript, o?.customInstructions);
           if (!basket) {
+            await assertOurs(o?.basket, o?.lockingScript, o?.customInstructions);
             outputs.push(o);
             continue;
           }
@@ -1018,6 +1058,7 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
         !insertions.some(
           (o) =>
             TICKET_BASKETS.has(named(o.insertionRemittance?.basket)) ||
+            SHOWN_BASKETS.has(named(o.insertionRemittance?.basket)) ||
             TOKEN_BASKETS.has(named(o.insertionRemittance?.basket)),
         )
       )
@@ -1038,6 +1079,12 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
             )
           : null;
         if (!basket) {
+          if (insertions.includes(o))
+            await assertOurs(
+              o.insertionRemittance?.basket,
+              out?.lockingScript.toHex(),
+              o.insertionRemittance?.customInstructions,
+            );
           outputs.push(o);
           continue;
         }

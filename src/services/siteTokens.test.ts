@@ -23,6 +23,7 @@ import {
   FAKE_DELIVERY_REFUSAL,
   UNCHECKED_REJECTED,
   LIST_REJECTED,
+  NOT_YOURS_REFUSAL,
   SITE_ORDINAL_RECEIVE,
   readCollectibleInscription,
   readTokenDeploy,
@@ -1091,5 +1092,82 @@ describe('site tokens: list consent can be revoked', () => {
     await st.forget('a.com');
     expect(await st.has('a.com', 'x')).toBe(false);
     expect(await st.has('b.com', 'x')).toBe(true);
+  });
+});
+
+describe('what a site adds to the balance or the collectibles is really the user’s', () => {
+  const keyOf = async (wallet: Parameters<typeof receive>[0], protocolID: [0 | 1 | 2, string], keyID: string) => {
+    const { publicKey } = await wallet.getPublicKey({ protocolID, keyID, counterparty: 'self', forSelf: true }, ADMIN);
+    return PublicKey.fromString(publicKey).toAddress();
+  };
+  const note = (keyID: string, protocolID?: [number, string]) =>
+    JSON.stringify({ keyID, ...(protocolID && { protocolID }) });
+  /** The same output both ways a site can add one: in a transaction it asks for, or in one it hands over. */
+  const bothWays = async (
+    wallet: Parameters<typeof receive>[0],
+    lockingScript: LockingScript,
+    basket: string,
+    customInstructions: string | undefined,
+    check: (p: Promise<unknown>) => Promise<unknown>,
+  ) => {
+    await check(
+      wallet.createAction(
+        {
+          description: 'x',
+          outputs: [{ lockingScript: lockingScript.toHex(), satoshis: 5_000_000, basket, customInstructions }],
+        },
+        EVIL,
+      ),
+    );
+    const tx = new Transaction(1, [], [], 0);
+    tx.addInput({ sourceTransaction: fakeSource(), sourceOutputIndex: 0, unlockingScript: new UnlockingScript([]) });
+    tx.addOutput({ lockingScript, satoshis: 5_000_000 });
+    await check(
+      wallet.internalizeAction(
+        {
+          tx: tx.toAtomicBEEF(true),
+          description: 'x',
+          outputs: [
+            {
+              outputIndex: 0,
+              protocol: 'basket insertion',
+              insertionRemittance: { basket, ...(customInstructions ? { customInstructions } : {}) },
+            },
+          ],
+        },
+        EVIL,
+      ),
+    );
+  };
+  const refused = (p: Promise<unknown>) => expect(p).rejects.toThrow(NOT_YOURS_REFUSAL);
+  const taken = (p: Promise<unknown>) => expect(p).resolves.toBeDefined();
+
+  test('somebody else’s coin is refused, whatever its record claims', async () => {
+    const { wallet, calls } = setup();
+    const theirs = new P2PKH().lock(PrivateKey.fromRandom().toAddress());
+    for (const basket of ['1sat-deposit', ' 1SAT-Deposit', '1sat'])
+      for (const ci of [undefined, 'not json', note('deposit 0'), note('x', [2, 'mine'])])
+        await bothWays(wallet, theirs, basket, ci, refused);
+    expect(calls.filter((c) => c.startsWith('internalize'))).toEqual([]);
+  });
+
+  test('a payment to a key of this wallet, named in its record, is taken', async () => {
+    const { wallet } = setup();
+    for (const [keyID, protocolID] of [
+      ['deposit 0', undefined],
+      ['ord 1', [1, 'some shop']],
+    ] as [string, [1, string] | undefined][]) {
+      const lock = new P2PKH().lock(await keyOf(wallet, protocolID ?? ONESAT, keyID));
+      for (const basket of ['1sat-deposit', '1sat'])
+        await bothWays(wallet, lock, basket, note(keyID, protocolID), taken);
+    }
+  });
+
+  test('a contract can hold a collectible of ours, but is never a deposit', async () => {
+    const { wallet } = setup();
+    const lock = new P2PKH().lock(await keyOf(wallet, ONESAT, 'k'));
+    const contract = LockingScript.fromHex(`${lock.toHex()}51`);
+    await bothWays(wallet, contract, '1sat', note('k'), taken);
+    await bothWays(wallet, contract, '1sat-deposit', note('k'), refused);
   });
 });
