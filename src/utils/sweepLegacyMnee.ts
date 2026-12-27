@@ -21,6 +21,7 @@ import {
   Utils,
 } from '@bsv/sdk';
 import type { MneeClient, MneeConfig } from '@1sat/client';
+import { MNEE_APPROVER, MNEE_NEW_COSIGNER, checkMneeSource, checkedMneeConfig, mneeFeeOk } from './mneeGuard';
 import { assertNotPaused, FeaturePausedError } from '../mobile/config/killSwitch';
 
 // ─── Cosign tx helpers (mirrored from @1sat/actions/mnee) ────
@@ -124,12 +125,7 @@ function signCosignInputLegacy(tx: Transaction, inputIndex: number, privateKey: 
  * The sweep refuses any fee above 1 MNEE, or above the larger of 0.01 MNEE and 1% of the balance. Atomic units
  * (5 decimals: 100_000 = 1 MNEE).
  */
-export const MAX_SWEEP_FEE_ATOMIC = 100_000;
-export const sweepFeeOk = (tokensIn: number, fee: number): boolean =>
-  Number.isSafeInteger(fee) &&
-  fee >= 0 &&
-  fee <= MAX_SWEEP_FEE_ATOMIC &&
-  fee <= Math.max(1_000, Math.floor(tokensIn / 100));
+export const sweepFeeOk = mneeFeeOk;
 
 export interface SweepLegacyMneeInput {
   /** The MneeClient instance (from apiContext.services.mnee) */
@@ -177,6 +173,7 @@ export async function sweepLegacyMnee(input: SweepLegacyMneeInput): Promise<Swee
     onProgress?.('Fetching MNEE configuration...');
     const config = await mneeClient.getConfig();
     if (!config?.approver) return { error: 'Failed to get MNEE config' };
+    checkedMneeConfig(config);
 
     // Get all UTXOs at legacy address
     onProgress?.('Scanning legacy address...');
@@ -206,6 +203,9 @@ export async function sweepLegacyMnee(input: SweepLegacyMneeInput): Promise<Swee
     for (const utxo of allUtxos) {
       const rawHex = await mneeClient.fetchRawTx(utxo.txid);
       if (!rawHex) return { error: `Failed to fetch source tx: ${utxo.txid}` };
+      // The coin itself says whose it is, what it holds and its co-signer: MNEE's server must agree with it.
+      const [cosigner] = checkMneeSource(rawHex, utxo.txid, [utxo]);
+      if (config.approver !== MNEE_APPROVER && cosigner !== config.approver) return { error: MNEE_NEW_COSIGNER };
 
       const sourceTx = Transaction.fromHex(rawHex);
       tx.addInput({

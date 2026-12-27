@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { P2PKH, PrivateKey, Transaction } from '@bsv/sdk';
+import { Cosign } from '@1sat/templates';
+import { LockingScript, PrivateKey, Transaction, Utils } from '@bsv/sdk';
 import { FeaturePausedError, resetKillSwitchCache } from '../mobile/config/killSwitch';
+import { MNEE_TOKEN_ID } from '../mobile/wallet/holdersRoom';
 import { sweepLegacyMnee } from './sweepLegacyMnee';
 
 const realFetch = globalThis.fetch;
@@ -13,30 +15,34 @@ const key = PrivateKey.fromRandom();
 const approver = PrivateKey.fromRandom().toPublicKey().toString();
 const dest = PrivateKey.fromRandom().toPublicKey().toAddress();
 
-// A source tx paying 1 sat to the legacy address, so the sweep can build and sign.
-const sourceHex = () => {
-  const tx = new Transaction(1, [], [], 0);
-  tx.addOutput({
-    lockingScript: new P2PKH().lock(key.toPublicKey().toAddress()),
-    satoshis: 1,
-  });
-  return tx.toHex();
-};
+// A source tx holding 5 MNEE at the legacy address, so the sweep can build and sign.
+const hex = (t: string) => Utils.toHex(Utils.toArray(t, 'utf8'));
+const source = new Transaction(1, [], [], 0);
+source.addOutput({
+  lockingScript: LockingScript.fromASM(
+    `OP_0 OP_IF ${hex('ord')} OP_1 ${hex('application/bsv-20')} OP_0 ${hex(
+      JSON.stringify({ p: 'bsv-20', op: 'transfer', id: MNEE_TOKEN_ID, amt: '500000' }),
+    )} OP_ENDIF ${Cosign.lock(key.toPublicKey().toAddress(), approver).toASM()}`,
+  ),
+  satoshis: 1,
+});
 
 const makeClient = () => {
   const calls = { getConfig: 0, getAllUtxos: 0, fetchRawTx: 0, submitRawTx: 0 };
   const client = {
     getConfig: async () => {
       calls.getConfig++;
-      return { approver, tokenId: 'x_0', feeAddress: dest, fees: [{ min: 0, max: 1e12, fee: 0 }] };
+      return { approver, tokenId: MNEE_TOKEN_ID, feeAddress: dest, fees: [{ min: 0, max: 1e12, fee: 0 }] };
     },
     getAllUtxos: async () => {
       calls.getAllUtxos++;
-      return [{ txid: 'aa'.repeat(32), vout: 0, data: { bsv21: { amt: 500_000 } } }];
+      return [
+        { txid: source.id('hex'), vout: 0, owners: [key.toPublicKey().toAddress()], data: { bsv21: { amt: 500_000 } } },
+      ];
     },
     fetchRawTx: async () => {
       calls.fetchRawTx++;
-      return sourceHex();
+      return source.toHex();
     },
     submitRawTx: async () => {
       calls.submitRawTx++;

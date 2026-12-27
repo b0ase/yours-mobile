@@ -79,12 +79,13 @@ import { AssetPicker, type PickableAsset } from '../components/AssetPicker';
 import { SendConfirmation, type SendLineItem } from '../components/SendConfirmation';
 import { celebrateSend } from '../components/sent/sent';
 import { CoinHistory } from '../components/CoinHistory';
-import { getMneeBalance, sendMnee, deriveDepositAddresses } from '@1sat/actions';
+import { getMneeBalance, deriveDepositAddresses } from '@1sat/actions';
 import { MNEE_PROTOCOLS, mneeKeyDerivations } from '../utils/mneeDerivations';
 import { MneeClient } from '@1sat/client';
 import { PrivateKey, type WalletInterface } from '@bsv/sdk';
 import { sendPaymentNote } from '../mobile/wallet/send/paymentNote';
 import { planAddressScan } from '../services/addressScan';
+import { guardedSendMnee, mneeFeeLines, mneeFeeQuote, type MneeFee } from '../utils/mneeGuard';
 import { getLegacyMneeBalance, sweepLegacyMnee } from '../utils/sweepLegacyMnee';
 import { mneeRefreshGate, type MneePlan } from '../utils/mneeRefreshGate';
 import { syncBackoff } from '../utils/syncBackoff';
@@ -1161,6 +1162,16 @@ export const BsvWallet = () => {
       address: addr,
       amount: `$${mneeConsolidated.get(addr)!.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 5 })} MNEE`,
     }));
+    // MNEE's server sets the fee, who gets it and the co-signer: shown here, and the send may use nothing else.
+    let mneeFee: MneeFee;
+    try {
+      if (!apiContext.services?.mnee) throw new Error('MNEE is not available right now.');
+      mneeFee = await mneeFeeQuote(apiContext.services.mnee, mneeTotal);
+    } catch (error: unknown) {
+      addSnackbar(error instanceof Error ? error.message : 'Could not get MNEE’s fee. Try again.', 'error');
+      return;
+    }
+    lineItems.push(...mneeFeeLines(mneeFee));
 
     setSendConfirmation({
       icon: MNEE_ICON_URL,
@@ -1176,10 +1187,14 @@ export const BsvWallet = () => {
 
           addSnackbar('Transaction initiated. Processing...', 'info');
 
-          const res = await sendMnee.execute(apiContext, {
-            recipients: mneeRecipients.map((r) => ({ address: r.address, amount: r.amount as number })),
-            derivations: mneeKeyDerivations(0, sendCount),
-          });
+          const res = await guardedSendMnee.execute(
+            apiContext,
+            {
+              recipients: mneeRecipients.map((r) => ({ address: r.address, amount: r.amount as number })),
+              derivations: mneeKeyDerivations(0, sendCount),
+            },
+            mneeFee,
+          );
 
           if (res.error) {
             addSnackbar(`Transaction failed: ${res.error}`, 'error');
