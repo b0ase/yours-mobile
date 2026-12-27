@@ -320,7 +320,7 @@ const main = async () => {
         }, text);
         for (const long of [false, true])
           for (const kind of KINDS)
-            for (const n of text > 100 ? COUNTS.filter((x) => x !== 2 && x !== 5) : COUNTS)
+            for (const n of text > 100 ? COUNTS.filter((x) => x < 2 || x === 10) : COUNTS)
               if (drawn({ kind, n, long })) await measure(page, { kind, n, long }, s, text, shots);
         if (s === SIZES[SIZES.length - 1]) await measureMoves(page, text);
       }
