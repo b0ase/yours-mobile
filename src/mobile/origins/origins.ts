@@ -108,7 +108,7 @@ export type OriginScan = { at: number; results: OriginResult[] };
 const empty = (): Holdings => ({ sats: 0, ordinals: 0, runJigs: 0, tokens: 0, names: 0 });
 const add = (h: Holdings, a: ScannedAssets): void => {
   h.sats += a.totalBsv;
-  h.ordinals += a.ordinals.length;
+  h.ordinals += a.ordinals.length + a.inscribed.length;
   h.runJigs += a.runJigs.length;
   h.tokens += a.bsv21Tokens.length + a.bsv20Tokens.length;
   h.names += a.opnsNames.length;

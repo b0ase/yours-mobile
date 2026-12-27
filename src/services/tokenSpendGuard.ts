@@ -16,7 +16,7 @@
  *
  * guardedSendBsv21 is sendBsv21 with the guard: every caller of sendBsv21.execute uses it.
  */
-import { sendBsv21, type OneSatContext } from '@1sat/actions';
+import { sendBsv21, sweepBsv21, type OneSatContext } from '@1sat/actions';
 import type { OneSatServices } from '@1sat/wallet-browser';
 import type { WalletInterface } from '@bsv/sdk';
 import { EMPTY_UNLOCK_MESSAGE, isEmptyUnlockError } from '../utils/bsv21SendErrors';
@@ -103,6 +103,15 @@ export const withTokenKeyCheck = <T>(
 
 type SendInput = Parameters<typeof sendBsv21.execute>[1];
 type SendResult = Awaited<ReturnType<typeof sendBsv21.execute>>;
+
+/** The indexer's fee on a token brought in from another wallet: sweepBsv21 pays it as served, so it gets the same check. */
+export const guardedSweepBsv21 = {
+  execute: (ctx: OneSatContext, input: Parameters<typeof sweepBsv21.execute>[1]) =>
+    sweepBsv21.execute(
+      input.inputs?.length ? { ...ctx, wallet: withOverlayFeeAddressCheck(ctx.wallet, input.inputs[0].tokenId) } : ctx,
+      input,
+    ),
+};
 
 /**
  * sendBsv21 with the guard; a second empty unlock comes back as { error: EMPTY_UNLOCK_MESSAGE }. Its overlay fee output

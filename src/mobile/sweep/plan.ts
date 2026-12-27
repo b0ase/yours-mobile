@@ -9,6 +9,7 @@
  *    as "token found, amount unknown, not swept" (we never guess an amount: a wrong one burns tokens).
  */
 import type { IndexedOutput } from '@1sat/types';
+import { MAX_OVERLAY_FEE_PER_OUTPUT } from '../wallet/send/tokenFee';
 import type { EnrichedOrdinal, ScannedAssets, TokenBalance } from '../../sweep/scanner';
 
 export type OrdinalKind = 'nft' | 'token' | 'unknown';
@@ -84,9 +85,11 @@ export function tokenFeeNote(p: Plan, selected: ReadonlySet<string>): string | u
 
 /** The note itself; `bsvToo` = this sweep also brings BSV in (swept first). */
 export const tokenFeeText = (bsvToo: boolean): string =>
-  bsvToo
-    ? 'Token fees come from this account’s BSV, including the BSV this sweep brings in first.'
-    : 'Moving tokens costs a small BSV fee, paid from this account, not from the old address. If this account has no BSV yet, add a little first (or tick BSV above if the old address has some).';
+  `${
+    bsvToo
+      ? 'Token fees come from this account’s BSV, including the BSV this sweep brings in first.'
+      : 'Moving tokens costs a small BSV fee, paid from this account, not from the old address. If this account has no BSV yet, add a little first (or tick BSV above if the old address has some).'
+  } The token’s own fee is never more than ${MAX_OVERLAY_FEE_PER_OUTPUT.toLocaleString('en-US')} sats a token; anything higher is refused.`;
 
 /** Ticked by default: every known-safe class. (Possible tokens are not classes, so never ticked.) */
 export const defaultSelection = (p: Plan): Set<string> => new Set(p.classes.filter((c) => c.safe).map((c) => c.key));

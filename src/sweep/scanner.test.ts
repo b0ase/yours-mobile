@@ -142,6 +142,23 @@ describe('scanAddress BSV-21', () => {
   });
 });
 
+describe('coins above 1 sat with something inscribed on them', () => {
+  const coin = (outpoint: string, events: string[]): IndexedOutput => ({ outpoint, score: 0, satoshis: 5_000, events });
+  test('are held back from the BSV sweep; plain coins are not', async () => {
+    const plain = ['p2pkh:x', `own:${ADDR}`, `txid:${TXID}`]; // the events api.1sat.app gives a plain coin
+    const { services } = fakeServices([
+      coin('a.0', plain),
+      coin('b.0', [...plain, 'origin:b.0']),
+      coin('c.0', [...plain, 'insc', 'type:image', 'type:image/png']),
+      coin('d.0', [...plain, 'type:image/png']),
+    ]);
+    const r = await scanAddress(services, ADDR);
+    expect(r.funding.map((o) => o.outpoint)).toEqual(['a.0']);
+    expect(r.inscribed.map((o) => o.outpoint)).toEqual(['b.0', 'c.0', 'd.0']);
+    expect(r.totalBsv).toBe(5_000);
+  });
+});
+
 const bal = (tokenId: string, amounts: Array<[string, bigint]>, unknown: string[] = []): TokenBalance => ({
   tokenId,
   decimals: 0,

@@ -157,6 +157,15 @@ export type ChainReaderOpts = SchedulerOpts & {
   batchMs?: number;
 };
 
+/** Is this really transaction `txid`? Its id is the hash of its bytes, so a wrong or altered answer never passes. */
+const isTx = (txid: string, hex: string): boolean => {
+  try {
+    return Utils.toHex(Hash.hash256(Utils.toArray(hex, 'hex')).reverse()) === txid.toLowerCase();
+  } catch {
+    return false;
+  }
+};
+
 export function createChainReader(opts: ChainReaderOpts = {}) {
   const f = opts.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const run = createScheduler(opts);
@@ -210,7 +219,7 @@ export function createChainReader(opts: ChainReaderOpts = {}) {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ txids }),
       });
-      for (const r of rows) if (r.hex) got.set(r.txid, r.hex);
+      for (const r of rows) if (r.hex && isTx(r.txid, r.hex)) got.set(r.txid, r.hex);
     } catch {
       // WoC gave up even after retries: every txid falls through to 1sat below.
     }
@@ -221,7 +230,8 @@ export function createChainReader(opts: ChainReaderOpts = {}) {
           if (!r.ok) throw new HttpError(r.status, `${ONESAT}/beef/${t}`);
           return new Uint8Array(await r.arrayBuffer());
         });
-        got.set(t, Transaction.fromAtomicBEEF([...bytes]).toHex());
+        const hex = Transaction.fromAtomicBEEF([...bytes]).toHex();
+        if (isTx(t, hex)) got.set(t, hex);
       } catch {
         // Unreadable from both: the caller marks this item "couldn't be read".
       }

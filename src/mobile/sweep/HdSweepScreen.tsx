@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, ArrowLeft, Check, ChevronDown, ChevronRight, X } from 'lucide-react';
 import { HD, Mnemonic, PrivateKey } from '@bsv/sdk';
-import { prepareSweepInputs, sweepBsv, sweepBsv21, sweepOrdinals } from '@1sat/actions';
+import { prepareSweepInputs, sweepBsv, sweepOrdinals } from '@1sat/actions';
 import type { IndexedOutput } from '@1sat/types';
 import { useBackClose } from '../backStack';
 import { useServiceContext } from '../../hooks/useServiceContext';
@@ -55,6 +55,7 @@ import { mapLimit, rateLimiter, withBeefCache } from './speed';
 import { RelayxJigs } from './RelayxJigs';
 import { requestWalletRefresh, useGoToWallet } from '../wallet/walletRefresh';
 import { APP_NAME } from '../storeBuild';
+import { guardedSweepBsv21 } from '../../services/tokenSpendGuard';
 import { BPulse } from '../../components/BPulse';
 
 const GOLD = 'var(--bw-accent-hi)';
@@ -153,6 +154,7 @@ const emptyAssets = (): ScannedAssets => ({
   bsv20Tokens: [],
   locked: [],
   runJigs: [],
+  inscribed: [],
   totalBsv: 0,
 });
 
@@ -368,6 +370,7 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
         assets.bsv20Tokens.push(...r.bsv20Tokens);
         assets.locked.push(...r.locked);
         assets.runJigs.push(...r.runJigs);
+        assets.inscribed.push(...r.inscribed);
         assets.totalBsv += r.totalBsv;
         tokens.push(...r.bsv21Tokens);
       }
@@ -487,7 +490,7 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
         // Each input carries its own amount: sweepBsv21 adds them up (passing the total on every input
         // would claim N times the tokens and burn them).
         const tokenInputs = bsv21SweepInputs(t, inputs);
-        const r = await sweepBsv21.execute(ctx, { inputs: tokenInputs, keys: keysFor(tokenInputs) });
+        const r = await guardedSweepBsv21.execute(ctx, { inputs: tokenInputs, keys: keysFor(tokenInputs) });
         out.push({
           label: `${label} (${tokenAmount(t.totalAmount, t.decimals)})`,
           txid: r.txid,
@@ -677,6 +680,14 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
                 <p className="text-[11px] font-semibold" style={{ color: GOLD }}>
                   Kept safe, not swept: {jigs} Run NFT{jigs === 1 ? '' : 's'} (e.g. a RelayX collection). Sweeping them
                   as BSV would destroy them.
+                </p>
+              )}
+              {!!a?.inscribed.length && (
+                <p className="text-[11px]" style={{ color: MUTED }}>
+                  Kept safe, not swept: {a.inscribed.length} coin{a.inscribed.length === 1 ? '' : 's'} with art or a
+                  file on {a.inscribed.length === 1 ? 'it' : 'them'} (
+                  {moneyNow(a.inscribed.reduce((n, o) => n + (o.satoshis ?? 0), 0))}). Moving one as BSV would lose what
+                  is on it.
                 </p>
               )}
               {!!skipped && (
