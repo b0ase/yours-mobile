@@ -8,6 +8,7 @@ import { Theme } from '../theme.types';
 import { statusAuthFetch } from '../services/storagePaymentGuard';
 import type { WalletInterface } from '@bsv/sdk';
 import type { RemoteStatus, RemoteStatusResult } from '../hooks/useRemoteStatus';
+import { PLAIN_REMOTE_WARNING, isPlainRemote } from '../services/ourServer';
 import { KNOWN_PROVIDERS } from './storageProviders';
 
 // ── Types ──────────────────────────────────────────────────────────────────
@@ -39,7 +40,8 @@ type Props = {
   wallet: WalletInterface;
   existingRemotes: string[];
   exchangeRate: number;
-  onSelectProvider: (url: string) => void;
+  /** `plainOk`: an http server the person was warned about and still wants. */
+  onSelectProvider: (url: string, plainOk?: boolean) => void;
   onClose: () => void;
   busy?: boolean;
 };
@@ -59,6 +61,8 @@ export const ProviderPicker = ({
   const [customUrl, setCustomUrl] = useState('');
   const [customError, setCustomError] = useState('');
   const [customChecking, setCustomChecking] = useState(false);
+  // The http address the person has read the warning for: the next tap adds it.
+  const [plainWarned, setPlainWarned] = useState('');
   const [statusMap, setStatusMap] = useState<Record<string, RemoteStatusResult>>({});
   const [fetching, setFetching] = useState(true);
 
@@ -108,13 +112,18 @@ export const ProviderPicker = ({
       return;
     }
     setCustomError('');
+    const plain = isPlainRemote(url);
+    if (plain && plainWarned !== url) {
+      setPlainWarned(url);
+      return;
+    }
     setCustomChecking(true);
 
     const live = await checkLiveness(url);
     setCustomChecking(false);
 
     if (live) {
-      onSelectProvider(url);
+      onSelectProvider(url, plain);
     } else {
       setCustomError('Server is unreachable');
     }
@@ -376,6 +385,7 @@ export const ProviderPicker = ({
                           onChange={(e) => {
                             setCustomUrl(e.target.value);
                             setCustomError('');
+                            setPlainWarned('');
                           }}
                           value={customUrl}
                         />
@@ -385,10 +395,23 @@ export const ProviderPicker = ({
                           {customError}
                         </p>
                       )}
+                      {plainWarned && (
+                        <p role="alert" className="text-xs" style={{ color: '#F97066' }}>
+                          {PLAIN_REMOTE_WARNING}
+                        </p>
+                      )}
                       <Button
                         theme={theme}
                         type="secondary-outline"
-                        label={customChecking ? 'Checking…' : busy ? 'Adding…' : 'Add Custom Remote'}
+                        label={
+                          customChecking
+                            ? 'Checking…'
+                            : busy
+                              ? 'Adding…'
+                              : plainWarned
+                                ? 'Add it without protection'
+                                : 'Add Custom Remote'
+                        }
                         onClick={busy || customChecking ? () => {} : handleCustomAdd}
                         loading={customChecking || busy}
                       />

@@ -80,9 +80,27 @@ export function repairSyncRemote(
 /** Settings › Storage: our server is never added by hand (it joins only through its fill and hold-out). */
 export const OUR_SERVER_ADD_REFUSAL = `This server is added by ${APP_NAME} itself once your backup to it is complete, so it cannot be added here.`;
 /** Settings › Storage's add: the refusal for our server's URL in any spelling (review of f42df01f, 3), else undefined. */
-export function addRemoteRefusal(url: string): string | undefined {
-  return isOurServer(url) ? OUR_SERVER_ADD_REFUSAL : undefined;
+export function addRemoteRefusal(url: string, plainOk = false): string | undefined {
+  if (isOurServer(url)) return OUR_SERVER_ADD_REFUSAL;
+  return isPlainRemote(url) && !plainOk ? PLAIN_REMOTE_REFUSAL : undefined;
 }
+
+/**
+ * A storage server reached without encryption (http) over a network. This computer itself (localhost) is not one:
+ * nothing leaves the device.
+ */
+export function isPlainRemote(url: string | undefined): boolean {
+  try {
+    const u = new URL(url ?? '');
+    return u.protocol === 'http:' && !/^(localhost|127(\.\d+){3}|\[::1\])$/.test(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+export const PLAIN_REMOTE_REFUSAL = 'This server’s address starts with http, so it was not added.';
+/** What the person reads before they may add one anyway. */
+export const PLAIN_REMOTE_WARNING =
+  'This address starts with http, not https. Your wallet’s records (what you hold, your payments, who you paid) would travel unprotected, and anyone on the way could read or change them. Use an https address unless this is your own private network.';
 
 /**
  * Sign-out (background signOut deletes the stores): the install's storage identity key and every one-time repair

@@ -18,6 +18,7 @@ import {
 import { Button } from '../components/Button';
 import { PageLoader } from '../components/PageLoader';
 import { ProviderPicker } from '../components/ProviderPicker';
+import { isPlainRemote } from '../services/ourServer';
 import { KNOWN_PROVIDERS } from '../components/storageProviders';
 import { SpeedBump } from '../components/SpeedBump';
 import { FindMissingCoins } from '../components/FindMissingCoins';
@@ -281,8 +282,8 @@ export const StorageStatus = ({ onBack }: StorageStatusProps) => {
     if (showAdvanced) advancedRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [showAdvanced]);
 
-  const handleAddRemote = async (url: string) => {
-    await runAction('STORAGE_ADD_REMOTE', { url }, 'Remote added');
+  const handleAddRemote = async (url: string, plainOk = false) => {
+    await runAction('STORAGE_ADD_REMOTE', { url, plainOk }, 'Remote added');
     setShowProviderPicker(false);
   };
 
@@ -424,6 +425,11 @@ export const StorageStatus = ({ onBack }: StorageStatusProps) => {
               {!isLocal && (
                 <p className="text-[9px] font-mono mt-0.5" style={{ color: gray }}>
                   {url}
+                </p>
+              )}
+              {!isLocal && isPlainRemote(url) && (
+                <p className="text-[10px] mt-0.5" style={{ color: '#F97066' }}>
+                  Not protected: this address starts with http, so others on the way can read your wallet’s records.
                 </p>
               )}
             </div>

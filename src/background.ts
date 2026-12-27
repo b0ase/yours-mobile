@@ -4993,7 +4993,7 @@ if (!(
           processStorageSetActiveStorage(message.target, sendResponse);
           return true;
         case 'STORAGE_ADD_REMOTE':
-          processStorageAddRemote(message.url, sendResponse);
+          processStorageAddRemote(message.url, message.plainOk === true, sendResponse);
           return true;
         case 'STORAGE_REMOVE_REMOTE':
           processStorageRemoveRemote(message.url, sendResponse);
@@ -6027,9 +6027,10 @@ if (!(
     }
   };
 
-  const processStorageAddRemote = async (url: string, sendResponse: CallbackResponse) => {
+  const processStorageAddRemote = async (url: string, plainOk: boolean, sendResponse: CallbackResponse) => {
     // Our server joins only through its fill and hold-out (spendableFirstWiring), never by hand (review of f42df01f, 3).
-    const refused = addRemoteRefusal(url);
+    // Nor an unencrypted one, unless the person read the warning and chose it (ProviderPicker).
+    const refused = addRemoteRefusal(url, plainOk);
     if (refused) {
       sendResponse({ type: 'STORAGE_ADD_REMOTE', success: false, error: refused });
       return;
