@@ -15,7 +15,13 @@ import { InMemoryPermissionStore, LocalWalletPermissionsManager } from '@1sat/wa
 import { oneUseGrant } from './oneShotGrant';
 import { guardCrossSiteSigning } from './crossSiteSignGuard';
 import { guardReservedProtocols } from './reservedProtocols';
-import { guardSharedKeySigning, isBearerSignature, isOneUseRequestID, isTimeKeyID } from './sharedKeySigning';
+import {
+  guardSharedKeySigning,
+  isBearerSignature,
+  isOneUseHmac,
+  isOneUseRequestID,
+  isTimeKeyID,
+} from './sharedKeySigning';
 
 const ADMIN = 'admin.bwalletx.invalid';
 const SITE = 'evil.example';
@@ -265,6 +271,47 @@ describe('regression: sign-ins that kept their one tap still do (one sheet, then
       data: [n],
     }));
     expect(sheets.length).toBe(1);
+  });
+});
+
+describe('a login made for one named service', () => {
+  const SERVICE = PrivateKey.fromRandom().toPublicKey().toString();
+  const login = (over: object = {}) => ({
+    protocolID: [2, 'acme login'] as [2, string],
+    keyID: 'k',
+    counterparty: SERVICE,
+    data: enc('log me in'),
+    ...over,
+  });
+
+  test('asks every time: one Allow is never a standing right to log in there', async () => {
+    const { wallet, sheets } = setup({ answer: (_r, n) => n === 1 });
+    await wallet.createSignature(login(), SITE);
+    await expect(wallet.createSignature(login({ keyID: 'k2' }), SITE)).rejects.toThrow('Permission denied');
+    expect(sheets.map((s) => [isOneUseRequestID(s.requestID), s.counterparty])).toEqual([
+      [true, SERVICE],
+      [true, SERVICE],
+    ]);
+  });
+
+  test('BRC-103 (it signs every request) and keys shared for anything else keep their one Allow', async () => {
+    for (const protocolID of [
+      [2, 'auth message signature'],
+      [2, 'acme deals'],
+    ]) {
+      const { wallet, sheets } = setup();
+      await wallet.createSignature(login({ protocolID, keyID: `a ${NOW_S}` }), SITE);
+      await wallet.createSignature(login({ protocolID, keyID: `b ${NOW_S}` }), SITE);
+      expect(sheets).toHaveLength(1);
+      expect(isOneUseRequestID(sheets[0].requestID)).toBe(false);
+    }
+  });
+
+  test('login codes (HMAC) the same way', () => {
+    expect(isOneUseHmac(login())).toBe(true);
+    expect(isOneUseHmac(login({ counterparty: 'self' }))).toBe(false);
+    expect(isOneUseHmac(login({ counterparty: undefined }))).toBe(false);
+    expect(isOneUseHmac(login({ protocolID: [2, 'acme deals'] }))).toBe(false);
   });
 });
 

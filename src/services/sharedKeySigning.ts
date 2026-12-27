@@ -21,6 +21,9 @@
  *  - level 2 with counterparty 'anyone': one approval per signature when it looks like a token: a sign-in name (auth,
  *    login, sign in...), BRC-77 'message signing', or a time in the keyID. Our own one-tap sign-ins
  *    (ONE_TAP_SIGN_INS) keep their grant.
+ *  - level 2 with a named counterparty: the same for a sign-in name (isNamedServiceToken). The service named checks it as
+ *    the user, so a standing grant would let the site make logins there for as long as it lasts. BRC-103 ('auth message
+ *    signature') keeps its grant: it signs every request, so a sheet each time isn't possible.
  *  - level 0, any counterparty: ALWAYS one approval per signature (LOW, bsvarcade.com, 30 Nov 2026: BRC-100 apps
  *    sign in with [0, '<app> signin'] as 'anyone'). The manager never asks for level 0 and stores no level-0 grant,
  *    so without this a site's level-0 signature would need no sheet at all. A raw hash at level 0 stays refused
@@ -178,6 +181,19 @@ function asProtocol(p: unknown): [number, string] | null {
 }
 
 /**
+ * Level 2, a sign-in name, and one named service (a public key): what is made is a login token for that service. Only
+ * the name decides: a time in the keyID is common in keys shared with one party that sign nobody in (a payment, a deal).
+ */
+const isNamedServiceToken = (p: [number, string], cp: unknown): boolean =>
+  p[0] === 2 &&
+  typeof cp === 'string' &&
+  cp !== 'self' &&
+  cp !== 'anyone' &&
+  !p[1].trim().toLowerCase().startsWith('p ') &&
+  !ONE_TAP_SIGN_INS.has(protoKey(p)) &&
+  isSignInShapedName(p[1]);
+
+/**
  * True for a site's createSignature that needs its own approval every time (the rule above). Reads the counterparty
  * the signature really uses: missing, 'anyone' and the written-out 'anyone' key all count as 'anyone'. `host` is the
  * calling site's hostname (the manager's site key); without it no host-pinned exception applies.
@@ -195,7 +211,7 @@ export const isBearerSignature = (args: unknown, host?: string): boolean => {
   if (p[0] === 0) return true;
   // Level 1: every signature not made as 'self' (a level-1 grant covers every counterparty).
   if (p[0] === 1) return cp !== 'self' && !(cp === 'anyone' && isLevel1AnyoneOk(p, host));
-  if (cp !== 'anyone') return false;
+  if (cp !== 'anyone') return isNamedServiceToken(p, cp);
   if (ONE_TAP_SIGN_INS.has(protoKey(p))) return false;
   return SIGN_IN_NAME.test(name) || name === 'message signing' || isTimeKeyID(a.keyID);
 };
@@ -210,6 +226,7 @@ export const isBearerSignature = (args: unknown, host?: string): boolean => {
  *    level 0 and stores no level-0 grant, so without this a site got an HMAC under the user's key with no sheet. The
  *    same rule as a level-0 signature (isBearerSignature, 30 Nov 2026). Module names ("p …") stay refused
  *    (reservedProtocols.ts), never asked about.
+ *  - level 2 under a sign-in name for one named service: a login code for it (isNamedServiceToken).
  */
 export const isOneUseHmac = (args: unknown): boolean => {
   if (!args || typeof args !== 'object') return false;
@@ -218,8 +235,8 @@ export const isOneUseHmac = (args: unknown): boolean => {
   if (!p || p[1].trim().toLowerCase().startsWith('p ')) return false;
   // Level 0: every HMAC (the manager would ask for none).
   if (p[0] === 0) return true;
-  if (p[0] !== 1) return false;
   const cp = canonicalCounterparty('createHmac', a.counterparty);
+  if (p[0] !== 1) return isNamedServiceToken(p, cp);
   return cp !== undefined && cp !== null && cp !== 'self';
 };
 
@@ -407,7 +424,7 @@ export function guardSharedKeySigning<T extends object>(
         counterparty:
           protocolID[0] === 1
             ? ''
-            : protocolID[0] === 0 || method === 'decrypt'
+            : protocolID[0] === 0 || protocolID[0] === 2 || method === 'decrypt'
               ? String(canonicalCounterparty(method, a.counterparty) ?? 'self')
               : 'anyone',
         usageType,
