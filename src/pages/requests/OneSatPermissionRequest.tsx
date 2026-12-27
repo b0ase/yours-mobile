@@ -5,6 +5,7 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import { useTheme } from '../../hooks/useTheme';
 import { sendMessage } from '../../utils/chromeHelpers';
 import type { OneSatPromptStorageEntry } from '../../services/oneSatPrompt';
+import { settleSheet, settledSheet } from '../../services/boughtItem';
 import { confirmUsbForApproval } from '../../services/usbPresence';
 
 export type OneSatPermissionRequestProps = {
@@ -25,6 +26,17 @@ export const OneSatPermissionRequestPage = ({ request, onResponse }: OneSatPermi
   // data. The prompt does its own lookups with the wallet's own services.
   const { apiContext, chromeStorageService } = useServiceContext();
   const services = apiContext?.services;
+
+  // "Verified" only for the item the transaction really buys: the module looks up whatever the site named.
+  const [sheet, setSheet] = useState(() => settleSheet(request.request, 'unknown'));
+  useEffect(() => {
+    let live = true;
+    setSheet(settleSheet(request.request, 'unknown'));
+    void settledSheet(request.request, services).then((s) => live && setSheet(s));
+    return () => {
+      live = false;
+    };
+  }, [request.request, services]);
 
   useEffect(() => {
     handleSelect('bsv');
@@ -80,7 +92,7 @@ export const OneSatPermissionRequestPage = ({ request, onResponse }: OneSatPermi
         </p>
       )}
       <OneSatPermissionPrompt
-        request={request.request}
+        request={sheet}
         onApprove={() => void respond(true)}
         onReject={() => void respond(false)}
         theme={themeProp}

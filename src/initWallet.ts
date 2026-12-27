@@ -205,6 +205,7 @@ import { installLegacySigner, legacyOrdKey, legacyPayKey, syncLegacyOrd } from '
 import { readReconcileRecord, reconcileStorage } from './services/storageReconcileBackground';
 import { shouldResumeReconcile } from './services/storageReconcile';
 import { showOneSatPrompt } from './services/oneSatPrompt';
+import { purchaseTracker } from './services/boughtItem';
 import {
   runSpendPass,
   runStaleFix,
@@ -1495,15 +1496,19 @@ export const initWallet = async (
   // 4. Build per-asset permission modules (1sat / opns / bsv21 / lock).
   //    Shared toolkit; separate BRC-99 scheme ids. Base wallet is used for
   //    internal apply crypto so createSignature does not re-prompt.
-  const assetModules = createAssetPermissionModules({
-    wallet: baseWallet,
-    promptHandler: showOneSatPrompt,
-    adminOriginator: ADMIN_ORIGINATOR,
-    // Reuse the same permission store the LocalWalletPermissionsManager
-    // uses, so basket grants persisted via the grouped-permission popup
-    // are picked up by the module's basket-access checks (and vice versa).
-    permissionStore,
-  });
+  //    A purchase sheet is told which outpoints it really buys (services/boughtItem.ts).
+  const purchases = purchaseTracker();
+  const assetModules = purchases.wrap(
+    createAssetPermissionModules({
+      wallet: baseWallet,
+      promptHandler: (request) => showOneSatPrompt(purchases.attach(request)),
+      adminOriginator: ADMIN_ORIGINATOR,
+      // Reuse the same permission store the LocalWalletPermissionsManager
+      // uses, so basket grants persisted via the grouped-permission popup
+      // are picked up by the module's basket-access checks (and vice versa).
+      permissionStore,
+    }),
+  );
   // The one permissions manager every site call goes through. A "p <scheme>" label or basket hands a site's action to
   // the asset modules above, which finish it on the base wallet; the action now passes the wallet's spend gate first,
   // and a site can't name the wallet's own assets for a module to sign (services/pModuleSpendGate.ts, b-Aware D-L).
