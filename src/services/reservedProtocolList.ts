@@ -116,6 +116,7 @@ export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
   [2, 'bdrivex records', 'bDriveX private file records: pinned to bdrivex.com only (pinnedProtocols.ts)'],
   [2, 'bcalx records', 'bCalX private calendar records: pinned to bcalx.com only (pinnedProtocols.ts)'],
   [2, 'bchatx chat key', 'bChatX DM key backup: pinned to the bChatX room hosts only (pinnedProtocols.ts)'],
+  [2, 'bchat documents', 'bChatX / Bit-Sign documents key: pinned to the sites that keep them (pinnedProtocols.ts)'],
   [
     2,
     'bchatx room sig',

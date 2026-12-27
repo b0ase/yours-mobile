@@ -117,6 +117,21 @@ describe('pinned protocols', () => {
     }
     expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(8);
   });
+  test('the key to private documents is pinned to the sites that keep them (bChatX, Bit-Sign)', () => {
+    const DOCS = [2, 'bchat documents'] as const;
+    const args = { protocolID: DOCS, keyID: 'e2e-private-key-v1', counterparty: 'self' };
+    for (const o of ['www.bchatx.com', 'bchatx.com', 'chat.bwalletx.com', 'www.bit-sign.online', 'bit-sign.online'])
+      for (const m of ['encrypt', 'decrypt']) expect(pinnedProtocolRefusal(m, args, o)).toBeNull();
+    for (const o of ['evil.com', 'www.bchatx.com.evil.com', 'x.bit-sign.online', 'scammerscartel.com', undefined])
+      for (const m of ['encrypt', 'decrypt', 'getPublicKey', 'revealSpecificKeyLinkage'])
+        expect(pinnedProtocolRefusal(m, args, o)).toContain(PINNED_REFUSAL);
+    expect(pinnedProtocolRefusal('decrypt', { ...args, protocolID: [2, ' BChat Documents '] }, 'evil.com')).toContain(
+      PINNED_REFUSAL,
+    );
+    expect(pinnedAllowed(DOCS, 'evil.com')).toBe(false);
+    expect(knownProtocol(DOCS)?.label).toBe('Your private documents (bChatX)');
+    expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(9);
+  });
   test('the Scammers Cartel battle keys are pinned to scammerscartel.com (CTO review of scammerscartel PR 244)', () => {
     const BATTLE = [2, 'scammers battle'] as const;
     const args = { protocolID: BATTLE, keyID: '0123456789abcdef', counterparty: 'self' };
