@@ -2012,8 +2012,9 @@ const askSiteReadLine = async (
   flag: { balanceRead?: true; collectiblesRead?: true; collectibleProof?: true },
 ): Promise<BalanceAnswer> => {
   if (await siteBlocked(originator)) return false;
-  const leftBefore =
-    (await leftOut.status(originator, leftKey({ requestID: '', type: 'protocol', originator, ...flag }))) === 'ask';
+  const key = leftKey({ requestID: '', type: 'protocol', originator, ...flag });
+  const leftBefore = (await leftOut.status(originator, key)) === 'ask';
+  const askedAt = Date.now();
   return new Promise<BalanceAnswer>((resolve) => {
     const requestID = `${prefix}${Date.now().toString(36)}-${(siteReadCounter++).toString(36)}`;
     const request = {
@@ -2037,12 +2038,11 @@ const askSiteReadLine = async (
       reject: (error?: unknown) => {
         cardSettled();
         const e = error as { message?: string; code?: unknown } | undefined;
-        // Only the person's own No is remembered; a card that expired or never showed says so.
-        resolve(
-          !e || personRefused(e, sheetOnScreen(requestID)) || typeof e.code !== 'string'
-            ? false
-            : { failed: { message: e.message ?? '', code: e.code } },
-        );
+        // Only the person's own No is remembered (noteDenied); a card that expired or never showed says so.
+        const onScreen = sheetOnScreen(requestID);
+        if (!e || personRefused(e, onScreen) || typeof e.code !== 'string') return resolve(false);
+        if (leftBefore && key) void leftOut.cameBack(originator, key, askedAt, e, onScreen);
+        resolve({ failed: { message: e.message ?? '', code: e.code } });
       },
     });
     // Unanswered, it expires like every other sheet (nothing was read).
@@ -2050,6 +2050,7 @@ const askSiteReadLine = async (
     try {
       permissionBundler.add(request);
     } catch {
+      cardSettled();
       pendingPermissionRequests.delete(requestID);
       resolve(false);
     }

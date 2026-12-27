@@ -125,8 +125,7 @@ export const withLeft = (
 };
 
 /**
- * A card that came back for one of these was refused again (Not now, closed or left to expire): the wait starts over
- * and grows. `askedAt` is when that card was raised, so an answer that was already counted is not counted twice.
+ * A card that came back for one of these was refused again (Not now, or closed): the wait starts over and grows. `askedAt` is when that card was raised, so an answer that was already counted is not counted twice.
  */
 export const refusedAgain = (
   all: unknown,
@@ -138,6 +137,15 @@ export const refusedAgain = (
 ): Store => {
   const e = leftEntry(all, account, originator, key);
   return e && e.at < askedAt ? withLeft(all, account, originator, [{ key: e.key, text: e.text }], now) : parse(all);
+};
+
+/** A card that came back was left to expire: the wait starts over. Not counted, since it may never have been noticed. */
+export const waitsAgain = (all: unknown, account: string, originator: string, key: string, now: number): Store => {
+  const next = parse(all);
+  const site = permissionSite(originator);
+  const list = next[account]?.[site];
+  if (list) next[account][site] = list.map((e) => (e.key === key ? { ...e, at: now } : e));
+  return next;
 };
 
 /** Forgets entries: the given keys, or all of the site's. For every account when none is named. */

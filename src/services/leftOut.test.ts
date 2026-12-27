@@ -88,7 +88,32 @@ describe('a card that came back', () => {
     expect(await cameBack(userDeniedError())).toBe(2);
     expect(await cameBack(new Error(DISMISSED))).toBe(2);
   });
-  test('nothing else does', async () => {
+  test('left to expire, it starts the same wait over: one tap never brings card after card', async () => {
+    for (const tapped of [true, undefined]) {
+      const { o, left } = setup();
+      await allowWithout(left);
+      o.now += WAIT_UNKNOWN_MS[0];
+      left.taps.note(SITE, tapped);
+      let cards = 0;
+      for (const end = o.now + WAIT_UNKNOWN_MS[0]; o.now < end; o.now += 1_000) {
+        if (tapped) left.taps.note(SITE, o.now + WAIT_UNKNOWN_MS[0] === end);
+        if ((await left.status(SITE, key)) !== 'ask') continue;
+        cards++;
+        const askedAt = o.now;
+        const settled = left.taps.cardOpen(SITE);
+        o.now += 60_000;
+        settled();
+        await left.cameBack(SITE, key, askedAt, promptExpiredError(), true);
+      }
+      expect(cards).toBe(1);
+      expect((await left.list())[0].items[0].times).toBe(1);
+      // A new tap still brings it.
+      o.now += WAIT_AFTER_TAP_MS[0];
+      left.taps.note(SITE, true);
+      expect(await left.status(SITE, key)).toBe('ask');
+    }
+  });
+  test('nothing else makes it longer', async () => {
     for (const e of [
       promptExpiredError(),
       promptNotShownError(),
@@ -103,6 +128,16 @@ describe('a card that came back', () => {
     expect(await cameBack(new Error(DISMISSED), false)).toBe(1);
     expect(personRefused(undefined, true)).toBe(false);
   });
+});
+
+test('two lines that read alike are told apart in the record, as on the card', async () => {
+  const { left } = setup();
+  const other = req('other', { type: 'basket', basket: 'receipts', usageType: 'listing' });
+  await left.answered(SITE, { approved: true }, [items, other], []);
+  const said = (await left.list())[0].items.map((e) => e.text);
+  expect(said).toHaveLength(2);
+  expect(said[0]).toContain('"tickets"');
+  expect(said[1]).toContain('"receipts"');
 });
 
 describe('taps', () => {

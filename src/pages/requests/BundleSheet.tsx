@@ -48,7 +48,7 @@ import { useFaceHold } from './faceHold';
 import { SaidText } from '../../components/approval/SaidText';
 import { PayeeRow } from './PayeeRow';
 import { rowSeen, textProbe, useChoiceSteps } from './choiceSteps';
-import { APPEAR_HOLD_MS, escapeDenies, holdsOnAppear, sheetControls } from './sheetControls';
+import { APPEAR_HOLD_MS, escapeDenies, sheetControls } from './sheetControls';
 import { SEAL_BUTTON, SEAL_SITE_SUB, SEAL_PARTS, sealParts } from './SealSheetBody';
 import { ENVELOPES_ENABLED } from '../../mobile/storeBuild';
 import { subscribedSiteCount } from '../../services/stoppedSites';
@@ -236,14 +236,14 @@ export const BundleSheet = (props: {
 
   const kind = approvalKindForSheet(model);
   const careful = kind === 'careful';
-  // Each new sheet (a queued one promoted into this window included) holds Allow briefly on pay and red cards.
+  // Each new sheet (a queued one promoted into this window included) holds Allow briefly (sheetControls.ts).
   const [appearing, setAppearing] = useState(true);
   useEffect(() => {
     setAppearing(true);
     const t = setTimeout(() => setAppearing(false), APPEAR_HOLD_MS);
     return () => clearTimeout(t);
   }, [request.bundleID]);
-  const held = hold || (appearing && holdsOnAppear(kind));
+  const held = hold || appearing;
   const name = siteName(request.originator);
   const many = model.lines.length + (model.payment ? 1 : 0) > 1;
   const payLabel = model.payment?.everythingLeft
@@ -563,12 +563,12 @@ export const BundleSheet = (props: {
   // Refusing never waits for the arm delay or a hold, only for an answer already being sent (N3-4).
   const { allowDisabled, denyDisabled } = sheetControls({ busy, armed, hold: held || settling, mustRead });
   // Nothing ticked: Allow would grant nothing, so it says what to do and stays off. Not when the person unticked a line
-  // that started ticked: that Allow keeps their choice (services/siteIdentity.ts).
+  // that started ticked: that Allow keeps their choice (services/siteIdentity.ts). A card with a payment always has
+  // something to allow: the button says the amount and what it leaves out.
   const noneTicked =
     nothingTicked(model.lines, lineTicked) &&
-    (careful ||
-      kind === 'signonce' ||
-      (!model.payment && !reconnect && !framePair && model.lines.every((l) => !l.checked)));
+    !model.payment &&
+    (careful || kind === 'signonce' || (!reconnect && !framePair && model.lines.every((l) => !l.checked)));
   const inPane = pane !== null;
   // A line that joined live and was left unticked is asked about next, on its own sheet (permissionBundle.ts).
   const unanswered = model.lines.filter((l) => l.isNew && checked[l.requestID] === undefined).length;

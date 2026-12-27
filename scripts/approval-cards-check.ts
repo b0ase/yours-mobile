@@ -445,6 +445,26 @@ const tapChecks = async (page: Page, url: string) => {
     await none(`a line joined ${gap} ms before the tap`);
     done++;
   }
+  // One card answered, the next one opens in its place: whatever it asks for.
+  for (const [kind, n] of [
+    ['connect', 0],
+    ['signin', 0],
+    ['private', 0],
+    ['pay', 0],
+  ] as const)
+    for (const gap of [0, 120, 250, 500]) {
+      await open('connect', 0);
+      const at = await tap(MAIN, `the card before ${kind}`);
+      if (!at) continue;
+      await show(page, { kind, n, long: false }, true);
+      await wait(gap);
+      const before = (await answers(page)).length;
+      for (const y of [at.y, (await spot(MAIN))?.y ?? at.y]) await page.mouse.click(at.x, y);
+      await wait(120);
+      if ((await answers(page)).length > before)
+        failures.push(`taps: ${kind} answered ${gap} ms after the card before`);
+      done++;
+    }
   // Not stuck: the same cards answer a proper tap, with what they drew and no more.
   const expectAnswer = async (what: string, want: Record<string, unknown>) => {
     await wait(100);
@@ -458,6 +478,24 @@ const tapChecks = async (page: Page, url: string) => {
   await open('pay', 0);
   await tap(MAIN, 'pay');
   await expectAnswer('a payment alone', { approved: true, remember: false, trustSite: false, envelopeUsd: 0 });
+  // Two payments: either can be paid alone, and the button says exactly what it pays.
+  const main = () => page.evaluate(() => document.querySelector('[data-testid="approval-choices"]')!.textContent ?? '');
+  const phone = { width: 392, height: 540, deviceScaleFactor: 1, isMobile: true, hasTouch: true };
+  await page.setViewport({ ...phone, height: 900 }); // room for all of it on one step
+  await open('twoPays', 1);
+  const alone = await main();
+  if (!/pay .*without/.test(alone)) failures.push(`taps: the first of two payments alone: "${alone}"`);
+  await page.evaluate(() => document.querySelector<HTMLInputElement>('[data-line-id] input')!.click());
+  await wait(900);
+  const both = await main();
+  const amount = (words: string) => /pay ([^,]*?)(?:,|Block|$)/.exec(words)?.[1];
+  if (!amount(both) || amount(both) === amount(alone) || /without/.test(both))
+    failures.push(`taps: both of two payments: "${both}"`);
+  await page.evaluate(() => document.querySelector<HTMLInputElement>('[data-line-id] input')!.click());
+  await wait(900);
+  await tap(MAIN, 'one of two payments');
+  await expectAnswer('one of two payments', { approved: true, decisions: { pay0: false, pay: true } });
+  await page.setViewport(phone);
   await open('connect', 0);
   await tap(MAIN, 'connect');
   await expectAnswer('connect', { approved: true, remember: true, trustSite: true, envelopeUsd: 0 });

@@ -12,9 +12,11 @@ import {
   noticed,
   refusedAgain,
   staysLeftOut,
+  waitsAgain,
   withLeft,
   withoutLeft,
 } from './leftUnticked';
+import { PROMPT_EXPIRED_CODE } from './promptWatchdog';
 import { isUserDenied } from './userDenied';
 
 export type LeftStatus = 'none' | 'wait' | 'ask';
@@ -47,7 +49,7 @@ export const NOTICE_GAP_MS = 60_000;
 export const DISMISSED = 'User dismissed the request';
 /**
  * Was this refusal the person's own No to a card they could see? Not an expiry: a card nobody answered may never have
- * been noticed, and it takes a new tap to bring the next one, so it can't loop. Not a failure of the wallet's either
+ * been noticed, so it only starts the same wait over (cameBack below). Not a failure of the wallet's either
  * (never shown, queue full, pairing ended, account changed, card changed under the tap).
  */
 export const personRefused = (error: unknown, onScreen: boolean): boolean =>
@@ -103,11 +105,14 @@ export class LeftOut {
     const account = this.deps.account();
     if (!account || !originator || answer.block || answer.stale) return Promise.resolve();
     const left = answer.approved === true || answer.leftUnticked === true ? denied : [];
-    const lines = left.flatMap((r) => {
+    // Read together, so two that say the same are told apart here as on the card; and without the "New: " of a line that
+    // joined late.
+    const kept = left.filter((r) => leftKey(r)).map((r) => ({ ...r, addedLive: undefined }));
+    const drawn = kept.length ? buildSheetModel({ originator, items: kept }).lines : [];
+    const lines = kept.flatMap((r) => {
       const key = leftKey(r);
-      // On its own the line reads without the "New: " of a line that joined late.
-      const text = key && buildSheetModel({ originator, items: [{ ...r, addedLive: undefined }] }).lines[0]?.text;
-      return key && text ? [{ key, text }] : [];
+      const line = drawn.find((l) => l.requestID === r.requestID);
+      return key && line ? [{ key, text: line.tag ? `${line.text} (${line.tag})` : line.text }] : [];
     });
     const given = granted.map(leftKey).filter((k): k is string => !!k);
     if (lines.length === 0 && given.length === 0) return Promise.resolve();
@@ -122,10 +127,16 @@ export class LeftOut {
     ).catch(() => undefined);
   }
 
-  /** A card that came back for one line was settled with `error`: only the person's own No makes the wait longer. */
+  /**
+   * A card that came back for one line was settled with `error`. The person's own No makes the wait longer; a card left
+   * to expire starts the same wait over, so one tap never brings card after card.
+   */
   cameBack(originator: string, key: string, askedAt: number, error: unknown, onScreen: boolean): Promise<void> {
     const account = this.deps.account();
-    if (!account || !personRefused(error, onScreen)) return Promise.resolve();
+    if (!account) return Promise.resolve();
+    if ((error as { code?: unknown } | undefined)?.code === PROMPT_EXPIRED_CODE)
+      return this.update((all) => waitsAgain(all, account, originator, key, this.now())).catch(() => undefined);
+    if (!personRefused(error, onScreen)) return Promise.resolve();
     return this.update((all) => refusedAgain(all, account, originator, key, askedAt, this.now())).catch(
       () => undefined,
     );

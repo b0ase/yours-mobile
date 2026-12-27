@@ -1,11 +1,14 @@
 /**
  * Text a site chose, made safe to put beside the wallet's own words: no control, direction or invisible characters
- * (they can hide part of a name, or turn the words around it), and white space as single spaces. Pure.
+ * (they can hide part of a name, or turn the words around it), white space as single spaces, and no more marks on one
+ * letter than any language writes, so they stay on their own line. Pure.
  */
 export const plainText = (text: string): string =>
   text
     .replace(/[\p{Zl}\p{Zp}\p{Zs}\t\n\r]+/gu, ' ')
-    .replace(/[\p{C}\u115F\u1160\u3164\uFFA0]/gu, '')
+    .replace(/[\p{C}\p{Default_Ignorable_Code_Point}\u2800]/gu, '')
+    .normalize('NFC')
+    .replace(/([\p{Mn}\p{Me}]{3})[\p{Mn}\p{Me}]+/gu, '$1')
     .replace(/ {2,}/g, ' ')
     .trim();
 
