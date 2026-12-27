@@ -514,6 +514,8 @@ export interface SheetLine {
   privateLabel?: string;
   /** Part of a first post (identity basket or post signature): what the POST card's face describes. */
   post?: boolean;
+  /** On a first-post sheet: something posting does not need. Unticked, and the sheet's face says there is more. */
+  extra?: boolean;
   /**
    * The sign-on hub's sign-in (services/signInBinding.ts): its text was already checked to be the hub's own
    * challenge, so the line (and a SIGN IN card's title) reads "Sign in to <host>".
@@ -1013,6 +1015,15 @@ const certificateLineExtras = (r: BundleRequest): Pick<SheetLine, 'notes' | 'sit
 export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'items'>): SheetModel => {
   const lines: SheetLine[] = [];
   let payment: SheetPayment | undefined;
+  // A first-post sheet's one button says "post": only what posting and signing in need rides on it. Anything else the
+  // site asked for in the same breath is on the sheet unticked, and granted only when the person ticks it.
+  const post = bundle.items.some(isPostPackRequest);
+  const partOfPosting = (r: BundleRequest) =>
+    isPostPackRequest(r) ||
+    (r.type === 'basket' && isIdentityBasket(r.basket)) ||
+    isIdentityKeyRequest(r) ||
+    isSignInRequest(r) ||
+    isSiteKeySignIn(r);
   for (const r of bundle.items) {
     if (r.type === 'spending') {
       const sats = r.spending?.satoshis ?? 0;
@@ -1085,6 +1096,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       !r.balanceRead &&
       !r.collectiblesRead &&
       !r.collectibleProof &&
+      (!post || partOfPosting(r)) &&
       (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
     // The hub's sign-in reads "Sign in to <host>" (signInBinding.ts).
     const boundSignIn = isHubSignInSignature(r);
@@ -1104,11 +1116,11 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       privateLabel: privateLabelFor(r),
       ...(r.newSiteIdentity && isIdentityKeyRequest(r) ? { identityShare: true } : {}),
       ...(isPostSignature(r) || isPostBasket(r) ? { post: true } : {}),
+      ...(post && !partOfPosting(r) ? { extra: true } : {}),
       ...(actionLabelOf(r) ? { historyLabel: shownLabel(actionLabelOf(r)!) } : {}),
     });
   }
   const mode: SheetModel['mode'] = payment ? (lines.length ? 'connectAndPay' : 'pay') : 'connect';
-  const post = bundle.items.some(isPostSignature) || bundle.items.some(isPostBasket);
   return { originator: bundle.originator, lines, payment, mode, ...(post ? { purpose: 'post' as const } : {}) };
 };
 

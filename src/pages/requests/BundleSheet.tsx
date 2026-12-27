@@ -761,8 +761,14 @@ export const BundleSheet = (props: {
             Post and like as you
           </Chip>
           <Chip>
-            <Check />
-            Nothing else moves
+            {model.lines.some((l) => l.extra || l.risky) ? (
+              'It asks for more: see below'
+            ) : (
+              <>
+                <Check />
+                Nothing else moves
+              </>
+            )}
           </Chip>
         </div>
         <div className="flex items-center gap-2" style={{ fontSize: 14 }} data-testid="post-cost">

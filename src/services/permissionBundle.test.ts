@@ -370,7 +370,9 @@ describe('sheetDecisions (chat.bwalletx.com, 23 Oct 2026)', () => {
 
   test('once Details was opened, the ticks decide', () => {
     const m = buildSheetModel({ originator: 'chat.bwalletx.com', items: [history, sigma] });
-    expect(sheetDecisions(m, true, {}, true)).toEqual({ h1: true, s1: true });
+    // The chat history is not part of posting: on a first-post sheet it starts unticked.
+    expect(sheetDecisions(m, true, {}, true)).toEqual({ h1: false, s1: true });
+    expect(sheetDecisions(m, true, { h1: true }, true)).toEqual({ h1: true, s1: true });
     expect(sheetDecisions(m, true, { h1: false }, true)).toEqual({ h1: false, s1: true });
     expect(sheetDecisions(m, true, { s1: true, h1: false }, true)).toEqual({ h1: false, s1: true });
   });

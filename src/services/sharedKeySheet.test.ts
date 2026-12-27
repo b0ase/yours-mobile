@@ -13,6 +13,7 @@
  * Requests are built the way the toolbox raises them (usageType set; a level-1 request has no counterparty).
  */
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { PrivateKey } from '@bsv/sdk';
 import { approvalKindForSheet } from './approvalKind';
 import {
@@ -303,6 +304,34 @@ describe('regression: sign-ins that were one tap still are', () => {
     });
     expect(s.kind).toBe('post');
     expect(oneTap(s)).toEqual({ s: true, b: true });
+  });
+  test('what posting does not need is on the POST card unticked: its one button never grants it', () => {
+    const post = [
+      req('s', { protocolID: [1, 'sigma'], counterparty: 'self', usageType: 'signing' }),
+      { requestID: 'b', type: 'basket' as const, originator: SITE, basket: 'bap' },
+    ];
+    const extras = [
+      req('docs', { protocolID: [2, 'some docs'], counterparty: 'self' }),
+      { requestID: 'tickets', type: 'basket' as const, originator: SITE, basket: 'tickets' },
+    ];
+    // The site's own post records and signing in still go with posting.
+    const needed = [
+      { requestID: 'rec', type: 'basket' as const, originator: SITE, basket: 'bsocial' },
+      req('id', { protocolID: [1, 'identity key retrieval'], counterparty: 'self' }),
+    ];
+    const model = buildSheetModel({ originator: SITE, items: [...post, ...extras, ...needed] as never });
+    const of = (id: string) => model.lines.find((l) => l.requestID === id)!;
+    for (const id of ['docs', 'tickets']) expect(of(id)).toMatchObject({ checked: false, extra: true });
+    for (const id of ['s', 'b', 'rec', 'id']) {
+      expect(of(id).checked).toBe(true);
+      expect(of(id).extra).toBeUndefined();
+    }
+    // Without a post on the sheet nothing changes (owner, 26 Oct 2026: shown ticked, in plain view).
+    const plain = buildSheetModel({ originator: SITE, items: extras as never });
+    expect(plain.lines.map((l) => l.checked)).toEqual([true, true]);
+    // The card's face stops saying there is nothing else.
+    const card = readFileSync('src/pages/requests/BundleSheet.tsx', 'utf8');
+    expect(card).toMatch(/l\.extra \|\| l\.risky\) \? \(\s*'It asks for more: see below'/);
   });
 });
 
