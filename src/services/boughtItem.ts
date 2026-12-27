@@ -2,28 +2,21 @@
  * Keeps a purchase sheet's "Verified" about the item the transaction really buys.
  *
  * The wallet knows which outpoints a site's request spends, so it asks the index where those come from and compares that
- * with the item the sheet names: the same item keeps its "Verified"; another item is said to be another item; no answer
- * stays "Unverified". A token purchase never says "Verified" (how many tokens a listing holds isn't checked here), but
+ * with the item the sheet names: the same item, and nothing else, keeps its "Verified"; another item is said to be
+ * another item; no answer stays "Unverified". A token purchase never says "Verified" (how many tokens a listing holds isn't checked here), but
  * anything the index says is wrong with it is still shown.
  */
 import { verifyIntent, type PromptRequest, type VerificationServices } from '@1sat/permission-module';
-import { parseOneInputLabel } from '@1sat/types';
 import { canonicalOutpoint } from './canonicalOutpoint';
 
 export const OTHER_ITEM_NOTE = 'The item shown is not the item for sale. Don’t buy this.';
 
-type CreateArgs = { labels?: unknown; inputs?: unknown };
-
-/** Outpoints a request would spend from outside the wallet: its own inputs and the module's "input <outpoint>" labels. */
+/** Outpoints a request would spend from outside the wallet: its own inputs. A label or tag is only the site's word. */
 export function boughtOutpoints(args: unknown): string[] | null {
-  const { labels, inputs } = (args ?? {}) as CreateArgs;
-  const named = [
-    ...(Array.isArray(inputs) ? inputs : []).map((i) => (i as { outpoint?: unknown } | null)?.outpoint),
-    ...(Array.isArray(labels) ? labels : []).flatMap((l) => {
-      const p = typeof l === 'string' ? parseOneInputLabel(l) : undefined;
-      return p?.kind === 'outpoint' ? [p.outpoint] : [];
-    }),
-  ].map((o) => canonicalOutpoint(o));
+  const { inputs } = (args ?? {}) as { inputs?: unknown };
+  const named = (Array.isArray(inputs) ? inputs : []).map((i) =>
+    canonicalOutpoint((i as { outpoint?: unknown } | null)?.outpoint),
+  );
   return named.length && named.every((o) => o !== null) ? [...new Set(named as string[])] : null;
 }
 
@@ -78,7 +71,10 @@ const tagsOf = (v: Verify, key: string): string[] =>
     (x.tags ?? []).filter((t) => t.startsWith(`${key}:`)).map((t) => t.slice(key.length + 1)),
   );
 
-/** Is the item the sheet names the one being bought? 'unknown' when it can't be said. Never throws. */
+/**
+ * Is the item the sheet names the one being bought? 'same' only when it is the one thing bought: beside anything else,
+ * the money may be for the other thing. 'unknown' when it can't be said. Never throws.
+ */
 export async function sameItem(
   request: PromptRequest,
   services: VerificationServices | undefined,
@@ -87,7 +83,8 @@ export async function sameItem(
   if (!verify || !bought?.length || tagsOf(verify, 'bsv21').length) return 'unknown';
   const claimed = [...new Set(tagsOf(verify, 'origin').map((o) => canonicalOutpoint(o)))];
   if (!claimed.length || claimed.some((c) => c === null)) return 'unknown';
-  if (claimed.every((c) => bought.includes(c!))) return 'same';
+  const only = bought.length === 1;
+  if (only && claimed.every((c) => c === bought[0])) return 'same';
   const ordfs = services?.ordfs;
   if (typeof ordfs?.bulkMetadata !== 'function') return 'unknown';
   const key = (op: string) => `${op.replace('.', '_')}:-2`;
@@ -98,7 +95,7 @@ export async function sameItem(
   ]);
   clearTimeout(timer);
   const origins = bought.map((op) => canonicalOutpoint(found?.[key(op)]?.origin));
-  if (claimed.every((c) => bought.includes(c!) || origins.includes(c))) return 'same';
+  if (claimed.every((c) => bought.includes(c!) || origins.includes(c))) return only ? 'same' : 'unknown';
   // Only an answer for everything bought can say it is a different item.
   return origins.every((o) => o !== null) ? 'other' : 'unknown';
 }

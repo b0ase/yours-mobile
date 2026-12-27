@@ -104,6 +104,8 @@ export type ScanReport = {
   missing?: string[];
   /** Candidate txids not looked at this time (maxTxids). */
   left?: number;
+  /** Every candidate txid not looked at this time: over maxTxids, or left out by skipTxid. Still not settled here. */
+  waiting?: string[];
 };
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -168,6 +170,7 @@ export async function scanMissingCoins(deps: ScanDeps): Promise<ScanReport> {
   const spentSomewhere = new Set<string>();
   for (const r of rows) for (const o of r.outs) if (o.spentBy != null) spentSomewhere.add(key(o));
 
+  const waiting = new Set<string>();
   type Cand = { outs: Map<number, StoreOutput>; stores: Set<string>; inActive: boolean };
   const byTx = new Map<string, Cand>();
   for (const r of rows)
@@ -178,7 +181,10 @@ export async function scanMissingCoins(deps: ScanDeps): Promise<ScanReport> {
       const a = active.get(k);
       if (a && a.spendable) continue;
       const txid = o.txid.toLowerCase();
-      if (deps.skipTxid?.(txid)) continue;
+      if (deps.skipTxid?.(txid)) {
+        waiting.add(txid);
+        continue;
+      }
       const c = byTx.get(txid) ?? { outs: new Map(), stores: new Set(), inActive: false };
       if (!c.outs.has(o.vout) || r.store.active) c.outs.set(o.vout, o);
       c.stores.add(r.store.name);
@@ -192,10 +198,11 @@ export async function scanMissingCoins(deps: ScanDeps): Promise<ScanReport> {
   }
   const newest = (c: Cand) => Math.max(0, ...[...c.outs.values()].map((o) => o.createdAt ?? 0));
   const asked = (txid: string) => deps.lastAsked?.(txid) ?? 0;
-  const txids = [...byTx.entries()]
-    .sort((a, b) => asked(a[0]) - asked(b[0]) || newest(b[1]) - newest(a[1]))
-    .slice(0, deps.maxTxids ?? 100);
-  report.left = byTx.size - txids.length;
+  const all = [...byTx.entries()].sort((a, b) => asked(a[0]) - asked(b[0]) || newest(b[1]) - newest(a[1]));
+  const txids = all.slice(0, deps.maxTxids ?? 100);
+  report.left = all.length - txids.length;
+  for (const [txid] of all.slice(txids.length)) waiting.add(txid);
+  report.waiting = [...waiting];
   log(`[bwx-recover] scan: ${rows.length} store(s) read, ${txids.length} candidate transaction(s)`);
 
   for (const [txid, c] of txids) {

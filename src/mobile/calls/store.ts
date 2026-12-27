@@ -421,10 +421,14 @@ async function pay(ctx: OneSatContext, card: RateCard, payTo: PayTo, units: numb
   }
   if (!('address' in payTo)) throw new Error('No address to pay');
   if (asset.kind === 'mnee') {
-    const res = await guardedSendMnee.execute(ctx, {
-      recipients: [{ address: payTo.address, amount: units }],
-      derivations: mneeKeyDerivations(0, mneeKeyCount),
-    });
+    const res = await guardedSendMnee.execute(
+      ctx,
+      {
+        recipients: [{ address: payTo.address, amount: units }],
+        derivations: mneeKeyDerivations(0, mneeKeyCount),
+      },
+      null,
+    );
     if (res.error) throw new Error(res.error);
     return res.txid ?? null;
   }

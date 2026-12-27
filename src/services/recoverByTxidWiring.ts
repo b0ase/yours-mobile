@@ -7,7 +7,15 @@ import { CONTESTED } from './recoverFailed';
 import { Beef, Hash, MerklePath, Transaction, Utils } from '@bsv/sdk';
 import type { KeyDeriver } from '@bsv/sdk';
 import type { StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-toolbox-client';
-import { REMOTE_READ_MS, isSetAsideMoney, timedStep, type Derivation, type TxidRecoverDeps } from './recoverByTxid';
+import {
+  REMOTE_READ_MS,
+  isSetAsideMoney,
+  rowContradicts,
+  rowMatchesOutput,
+  timedStep,
+  type Derivation,
+  type TxidRecoverDeps,
+} from './recoverByTxid';
 import { IN_FLIGHT } from './inboundSync';
 
 type Row = {
@@ -16,6 +24,7 @@ type Row = {
   txid?: string;
   vout: number;
   satoshis: number;
+  lockingScript?: number[];
   spendable: boolean;
   spentBy?: number;
   basketId?: number | null;
@@ -108,6 +117,18 @@ function deviceStore(storage: TxidWiring['storage']): { sp: SP; userId: number }
   return m ? { sp: m.storage as unknown as SP, userId: m.user!.userId } : undefined;
 }
 
+/** The transaction as this store holds it, read only when its bytes really are `txid`'s. */
+async function ownBytes(sp: SP, txid: string): Promise<Transaction | undefined> {
+  try {
+    const { rawTx, proven } = await sp.getProvenOrRawTx(txid);
+    const raw = proven?.rawTx ?? rawTx;
+    const tx = raw?.length ? Transaction.fromBinary(Array.from(raw)) : undefined;
+    return tx?.id('hex') === txid ? tx : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
   const { storage, services } = w;
   const identityKey = w.wallet.keyDeriver.identityKey;
@@ -187,14 +208,18 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
         // An output of ours held unspendable with no settled spender of ours (dkg's state) is not "in the wallet".
         const outs = (await dev.sp.findOutputs({
           partial: { userId: dev.userId, transactionId: t.transactionId },
-          noScript: true,
         })) as unknown as Row[];
+        const own = await ownBytes(dev.sp, txid);
         for (const o of outs) {
           if (isSetAsideMoney(o)) {
             hiddenOutputs++;
             continue;
           }
-          if (o.spendable) continue;
+          if (o.spendable) {
+            // A row that contradicts its own transaction isn't that transaction's coin in the wallet.
+            if (own && !rowMatchesOutput(o, own.outputs[o.vout])) hiddenOutputs++;
+            continue;
+          }
           if (o.spentBy == null || o.spentBy === t.transactionId) {
             hiddenOutputs++;
             continue;
@@ -295,7 +320,10 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
       const blockHash = Utils.toHex(Hash.hash256(header).reverse());
       const merkleRoot = merklePath.computeRoot(txid);
       const tx = Transaction.fromBinary(rawTx);
+      if (tx.id('hex') !== txid) throw new Error('raw tx does not hash to txid');
+      const scriptAt = Transaction.parseScriptOffsets(rawTx).outputs;
       await withRepairStore(storage, async (sp, userId) => {
+        const maxScript = sp.getSettings().maxOutputScript;
         await sp.transaction(async (trx) => {
           const now = new Date();
           const { proven } = await sp.findOrInsertProvenTx(
@@ -316,8 +344,30 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
           await sp.updateTransaction(transactionId, { status: 'completed', provenTxId: proven.provenTxId, txid }, trx);
           for (const req of await sp.findProvenTxReqs({ partial: { txid }, trx }))
             await sp.updateProvenTxReq(req.provenTxReqId, { status: 'completed', provenTxId: proven.provenTxId }, trx);
-          for (const outputId of outputIds)
-            await sp.updateOutput(outputId, { spendable: true, spentBy: undefined }, trx);
+          // What the coin is (amount, script and where the script sits) comes from the transaction, never the row.
+          for (const outputId of outputIds) {
+            const [o] = (await sp.findOutputs({
+              partial: { userId, outputId },
+              noScript: true,
+              trx,
+            })) as unknown as Row[];
+            const out = o && o.transactionId === transactionId ? tx.outputs[o.vout] : undefined;
+            if (!out) throw new Error('the record isn’t an output of this transaction');
+            await sp.updateOutput(
+              outputId,
+              {
+                spendable: true,
+                spentBy: undefined,
+                txid,
+                satoshis: out.satoshis,
+                // A script over the store's own limit is left off the row, as the toolbox does, and read from the raw tx.
+                lockingScript: scriptAt[o.vout].length > maxScript ? undefined : out.lockingScript.toBinary(),
+                scriptLength: scriptAt[o.vout].length,
+                scriptOffset: scriptAt[o.vout].offset,
+              },
+              trx,
+            );
+          }
           // A row that was set aside lost its basket and its change flag with it: spendable alone, it would still be in
           // no balance and fund nothing. Proven ours by its pair (recoverPaymentByTxid), it is money again.
           for (const { outputId, derivation } of money ?? []) {
@@ -326,7 +376,17 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
               noScript: true,
               trx,
             })) as unknown as Row[];
-            if (!o || !isSetAsideMoney(o)) continue;
+            if (!o) continue;
+            const pair = {
+              derivationPrefix: derivation.derivationPrefix,
+              derivationSuffix: derivation.derivationSuffix,
+              senderIdentityKey: derivation.senderIdentityKey,
+            };
+            if (!isSetAsideMoney(o)) {
+              // Its pair is what signs for it: the proven one.
+              if (o.derivationPrefix || o.derivationSuffix) await sp.updateOutput(outputId, pair, trx);
+              continue;
+            }
             const [basket] = await sp.findOutputBaskets({ partial: { userId, name: 'default' }, trx });
             if (!basket) throw new Error('this wallet has no funding basket');
             await sp.updateOutput(
@@ -337,9 +397,7 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
                 type: 'P2PKH',
                 providedBy: 'storage',
                 purpose: 'change',
-                derivationPrefix: derivation.derivationPrefix,
-                derivationSuffix: derivation.derivationSuffix,
-                senderIdentityKey: derivation.senderIdentityKey,
+                ...pair,
               },
               trx,
             );
@@ -432,7 +490,10 @@ export function makePostageReconcileWiring(w: TxidWiring) {
       if (!merklePath?.path?.[0]?.some((l) => l.hash === row.txid)) throw new Error('no merkle proof yet');
       const rows = await deps.activeRows(row.txid);
       const outputIds: number[] = [];
+      const tx = Transaction.fromBinary(rawTx);
       for (const o of rows?.outputs ?? []) {
+        // A row that says something else than the transaction needs its owner proven first (recoverPaymentByTxid).
+        if (rowContradicts(o, tx.outputs[o.vout])) continue;
         // Only outputs the chain says are still unspent become spendable; a spent or unclear one is left as is.
         if ((await deps.isUnspent(`${row.txid}.${o.vout}`).catch(() => undefined)) === true) outputIds.push(o.outputId);
       }

@@ -18,7 +18,10 @@ import { guardReservedProtocols } from './reservedProtocols';
 import {
   guardSharedKeySigning,
   isBearerSignature,
+  ANYONE_PUBLIC_KEY,
+  isOneTapSignIn,
   isOneUseHmac,
+  isSignInShapedName,
   isOneUseRequestID,
   isTimeKeyID,
 } from './sharedKeySigning';
@@ -305,6 +308,96 @@ describe('a login made for one named service', () => {
       expect(sheets).toHaveLength(1);
       expect(isOneUseRequestID(sheets[0].requestID)).toBe(false);
     }
+  });
+
+  test('however the login is named; ordinary words that only look like it keep their one Allow', () => {
+    // The same names whoever the login is for: one service, anyone, or nobody named (which signs for anyone).
+    const asks = (name: string) => {
+      const said = [SERVICE, 'anyone', ANYONE_PUBLIC_KEY, undefined, null].map((counterparty) =>
+        isBearerSignature(login({ protocolID: [2, name], counterparty })),
+      );
+      expect([name, new Set(said).size]).toEqual([name, 1]);
+      // An HMAC counts for a named service (a missing counterparty is 'self' there).
+      expect([name, isOneUseHmac(login({ protocolID: [2, name] }))]).toEqual([name, said[0]]);
+      expect([name, isSignInShapedName(name)]).toEqual([name, said[0]]); // what the sheet and the upgrade go by
+      return said[0];
+    };
+    for (const name of [
+      'acme session',
+      'acme sessions',
+      'user session',
+      'game login session',
+      'acme session token',
+      'acme session key',
+      'acme session v2',
+      'session notes',
+      'chat session',
+      'video session',
+      'acme game session',
+      'game session token',
+      'game session key',
+      'game session id',
+      'game session cookie',
+      'game session code',
+      'game session v2',
+      'game session 2',
+      'acme logon',
+      'acme log on',
+      'acmelogin',
+      'login2 acme',
+      'loginacme',
+      'Acme OAuth',
+      'oauth2 acme',
+      'acmeauth',
+      'acme signin',
+      'acmesignin',
+      'acme sign on',
+      'acme sso',
+      'acme authenticate',
+      'acme auth',
+    ])
+      expect([name, asks(name)]).toEqual([name, true]);
+    for (const name of [
+      'acme deals',
+      'blog index',
+      'blogindex',
+      'blog in review',
+      'author profile',
+      'authority list',
+      'authentic goods',
+      'possession record',
+      'obsession club',
+      'design in colour',
+      'dialog on screen',
+      'catalog only',
+      'signing records',
+      'logo ink',
+      'game session',
+      'Game Session',
+      'obsessions',
+    ])
+      expect([name, asks(name)]).toEqual([name, false]);
+  });
+
+  test('our own one-tap sign-ins keep their grant, whoever they are for', () => {
+    for (const name of ['bwallet sign in', 'bads session', 'auth message signature'])
+      for (const counterparty of [SERVICE, 'anyone', undefined]) {
+        expect(isOneTapSignIn([2, name])).toBe(true);
+        expect(isBearerSignature(login({ protocolID: [2, name], counterparty }))).toBe(false);
+      }
+  });
+
+  test('the wallet’s own music session key (its own, for itself) asks nothing', () => {
+    const own = login({ protocolID: [2, 'bmusic session'], counterparty: 'self' });
+    expect([isBearerSignature(own), isOneUseHmac(own)]).toEqual([false, false]);
+    expect(isOneUseHmac({ ...own, counterparty: undefined })).toBe(false);
+  });
+
+  test('one Allow for anyone is not a standing right either', async () => {
+    const { wallet, sheets } = setup();
+    for (const keyID of ['k', 'k2'])
+      await wallet.createSignature(login({ protocolID: [2, 'acme session'], keyID, counterparty: undefined }), SITE);
+    expect(sheets.map((s) => isOneUseRequestID(s.requestID))).toEqual([true, true]);
   });
 
   test('login codes (HMAC) the same way', () => {

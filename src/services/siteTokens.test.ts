@@ -1,4 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- test doubles return loosely typed wallet results */
+import { collectibleLockedTo } from './collectibleLock';
+import { OrdLockV2 } from '@1sat/templates';
+import { buildListingScript } from '../mobile/sell/sell';
+import { ORD_LOCK_PREFIX, ORD_LOCK_SUFFIX } from '@1sat/types';
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import { createAssetPermissionModules } from '@1sat/permission-module';
 import { describe, expect, test } from 'bun:test';
@@ -1163,11 +1167,71 @@ describe('what a site adds to the balance or the collectibles is really the user
     }
   });
 
-  test('a contract can hold a collectible of ours, but is never a deposit', async () => {
+  test('a listing or an inscribed coin of ours can hold a collectible, but is never a deposit', async () => {
     const { wallet } = setup();
-    const lock = new P2PKH().lock(await keyOf(wallet, ONESAT, 'k'));
-    const contract = LockingScript.fromHex(`${lock.toHex()}51`);
-    await bothWays(wallet, contract, '1sat', note('k'), taken);
-    await bothWays(wallet, contract, '1sat-deposit', note('k'), refused);
+    const address = await keyOf(wallet, ONESAT, 'k');
+    const lock = new P2PKH().lock(address).toHex();
+    const hash = lock.slice(6, 46);
+    const pay = `${'e803000000000000'}19${lock}`; // 1,000 sats to the same key
+    const listing = `${ORD_LOCK_PREFIX}14${hash}22${pay}${ORD_LOCK_SUFFIX}`;
+    const picture = '0063036f7264510a746578742f706c61696e000568656c6c6f68';
+    const map = '6a2231505551';
+    const v2 = OrdLockV2.lock(address, PrivateKey.fromRandom().toAddress(), 5_000).toHex();
+    for (const hex of [
+      `${lock}${picture}`,
+      `${lock}${map}`,
+      `${lock}${picture}${map}`,
+      listing,
+      `${listing}${map}`,
+      v2,
+      `${v2}${map}`,
+    ]) {
+      const script = LockingScript.fromHex(hex);
+      await bothWays(wallet, script, '1sat', note('k'), taken);
+      await bothWays(wallet, script, '1sat-deposit', note('k'), refused);
+    }
+    // One that starts with the inscription is a delivery, checked as one before this.
+    for (const hex of [`${picture}${lock}`, `${picture}${lock}${map}`, `${picture}${listing}`, `${picture}${v2}${map}`])
+      expect(collectibleLockedTo(hex, hash)).toBe(true);
+    // What the wallet's own Sell screen makes.
+    const sold = buildListingScript(`${'ab'.repeat(32)}_0`, 5n, address, address, 1_000).toHex();
+    expect(collectibleLockedTo(sold, hash)).toBe(true);
+  });
+
+  test('a script that only mentions our key is not ours', async () => {
+    const { wallet } = setup();
+    const address = await keyOf(wallet, ONESAT, 'k');
+    const lock = new P2PKH().lock(address).toHex();
+    const hash = lock.slice(6, 46);
+    const theirs = new P2PKH().lock(PrivateKey.fromRandom().toAddress()).toHex();
+    const other = theirs.slice(6, 46);
+    const pay = `${'e803000000000000'}19${lock}`;
+    for (const hex of [
+      `${lock}51`, // something after the signature check decides
+      `${lock}7551`,
+      `14${hash}75${theirs}`,
+      `0063${lock}6851`, // our lock in a branch that never runs
+      `0063036f726451ac68${lock}`, // not only data inside
+      `${theirs}6a14${hash}`,
+      `${lock}630068`,
+      `${ORD_LOCK_PREFIX}14${other}22${pay}${ORD_LOCK_SUFFIX}`, // paid to us, cancelled by someone else
+      `${ORD_LOCK_PREFIX}14${hash}22${pay}${ORD_LOCK_SUFFIX}51`,
+      `${ORD_LOCK_PREFIX}14${hash}${ORD_LOCK_SUFFIX}`,
+      // What a buyer pays must be one whole push of one whole output, with the contract right behind it.
+      `${ORD_LOCK_PREFIX}14${hash}6a22${pay}${ORD_LOCK_SUFFIX}`,
+      `${ORD_LOCK_PREFIX}14${hash}22${pay}6a${ORD_LOCK_SUFFIX}`,
+      `${ORD_LOCK_PREFIX}14${hash}4e22ffff00${pay}${ORD_LOCK_SUFFIX}`,
+      `${ORD_LOCK_PREFIX}14${hash}4c22${pay}${ORD_LOCK_SUFFIX}`,
+      `${ORD_LOCK_PREFIX}14${hash}23${pay}00${ORD_LOCK_SUFFIX}`,
+      `${ORD_LOCK_PREFIX}14${hash}21${pay.slice(0, -2)}${ORD_LOCK_SUFFIX}`,
+      OrdLockV2.lock(PrivateKey.fromRandom().toAddress(), address, 5_000).toHex(),
+      `${OrdLockV2.lock(address, address, 5_000).toHex()}51`,
+      `51${OrdLockV2.lock(address, address, 5_000).toHex()}`,
+      OrdLockV2.lockRaw(Utils.toArray(hash, 'hex'), Utils.toArray(`${pay}00`, 'hex')).toHex(),
+    ]) {
+      expect([hex, collectibleLockedTo(hex, hash)]).toEqual([hex, false]);
+      if (!hex.startsWith('0063036f7264'))
+        await bothWays(wallet, LockingScript.fromHex(hex), '1sat', note('k'), refused);
+    }
   });
 });

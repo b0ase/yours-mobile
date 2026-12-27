@@ -19,8 +19,8 @@
  *     same proof as rule 1).
  *
  * Chain lookups are capped per run (HEAL_MAX_LOOKUPS) and a txid or record that led nowhere is not asked about again
- * for LOOKED_TTL_MS. One the chain gave no clear answer about is asked again, after the others have had their turn, and
- * the result says how many coins are still unsettled. Pure apart from the injected deps; tested in walletHeal.test.ts.
+ * for LOOKED_TTL_MS. One the chain gave no clear answer about is asked again, after the others have had their turn. A
+ * coin that isn't settled, or isn't provably ours, is kept in the saved state and said on every pass until it is. Pure apart from the injected deps; tested in walletHeal.test.ts.
  */
 import type { MissingCoin, RestoreDeps, ScanReport } from './findMissingCoins';
 import { restoreMissingCoins } from './findMissingCoins';
@@ -63,8 +63,8 @@ export type WalletHealResult = {
   /** Coins on chain whose ownership couldn't be proven: never added; the one thing worth saying out loud. */
   unproven: Unproven[];
   /**
-   * Coins that may be missing from the balance and aren't settled yet: no clear answer from the chain, not looked at in
-   * this pass, or found but not added back. While there are any, nothing says everything matches.
+   * Coins that may be missing from the balance and aren't settled yet: no clear answer from the chain, not looked at
+   * yet, or found but not added back (now or in an earlier pass). While there are any, nothing says everything matches.
    */
   unsettled?: number;
   /** Why the check couldn't run in full this time (moving to this device, a step failed). Quiet. */
@@ -78,8 +78,10 @@ export type HealState = {
   looked: Record<string, number>;
   /** The same keys → when they were last asked about without a clear answer (rotation). */
   asked?: Record<string, number>;
-  /** txid → until when it counts as found on chain but not added back. */
-  stuck?: Record<string, number>;
+  /** The same keys → a coin not settled yet, or (`unproven`) on chain but not provably ours. Kept until it is settled. */
+  pending?: Record<string, { unproven?: Unproven }>;
+  /** Why the last full pass wasn't complete: said until the next full pass. */
+  fullNote?: string;
   result?: WalletHealResult;
 };
 
@@ -87,6 +89,12 @@ export const emptyHealState = (): HealState => ({ lastAt: 0, lastFullAt: 0, look
 
 /** A coin record with no txid anywhere (rule 4b). */
 export type BrokenRow = { outputId: number; vout: number; satoshis: number; lockingScript: string };
+export type BrokenRows = {
+  /** The next ones to look up. */
+  rows: BrokenRow[];
+  /** Every such record (outputId), looked up in this pass or not. */
+  open: number[];
+};
 /** One unspent output a chain index lists for a script. */
 export type ScriptUtxo = { txid: string; vout: number; satoshis: number };
 
@@ -112,8 +120,11 @@ export interface WalletHealDeps {
   }) => Promise<ScanReport>;
   /** Rule 1: restoreMissingCoins' deps (without UnFail: only the derivation-proof path adds a coin). */
   restore: Omit<RestoreDeps, 'unfail'>;
-  /** Rule 4b. `skip`: records not to bring back (looked at lately, or done for good). */
-  brokenRows: (skip: (outputId: number) => boolean) => Promise<BrokenRow[]>;
+  /** Rule 4b. `skip`: records not to look up again yet (or done for good); the others, the longest unasked first. */
+  brokenRows: (o: {
+    skip: (outputId: number) => boolean;
+    lastAsked: (outputId: number) => number;
+  }) => Promise<BrokenRows>;
   scriptUtxos: (lockingScriptHex: string) => Promise<ScriptUtxo[] | undefined>;
   log?: (m: string, d?: unknown) => void;
 }
@@ -168,9 +179,8 @@ export async function runWalletHeal(d: WalletHealDeps, o: HealRunOptions = {}): 
   const recent = (k: string) => k in looked;
   const asked: Record<string, number> = {};
   for (const [k, at] of Object.entries(state.asked ?? {})) if (now - at < NEVER_SEEN_TTL_MS) asked[k] = at;
-  const stuck: Record<string, number> = {};
-  for (const [k, until] of Object.entries(state.stuck ?? {})) if (until > now) stuck[k] = until;
-  let unsettled = 0;
+  const pending = new Map(Object.entries(state.pending ?? {}));
+  let fullNote = state.fullNote;
   const r: WalletHealResult = {
     checkedAt: now,
     full,
@@ -216,13 +226,22 @@ export async function runWalletHeal(d: WalletHealDeps, o: HealRunOptions = {}): 
   }
 
   if (full && local) {
+    const fullNotes: string[] = [];
     let rows: BrokenRow[] = [];
     try {
-      rows = (await d.brokenRows((id) => recent(`row:${id}`)))
+      const found = await d.brokenRows({
+        skip: (id) => recent(`row:${id}`),
+        lastAsked: (id) => asked[`row:${id}`] ?? 0,
+      });
+      rows = found.rows
         .filter((row) => !recent(`row:${row.outputId}`))
         .sort((a, b) => (asked[`row:${a.outputId}`] ?? 0) - (asked[`row:${b.outputId}`] ?? 0));
+      // A record that is no longer broken was settled some other way; one not looked up yet isn't settled.
+      const open = new Set(found.open.map((id) => `row:${id}`));
+      for (const k of pending.keys()) if (k.startsWith('row:') && !open.has(k)) pending.delete(k);
+      for (const k of open) if (!recent(k) && !pending.has(k)) pending.set(k, {});
     } catch (e) {
-      notes.push(`broken records: ${errText(e)}`);
+      fullNotes.push(`broken records: ${errText(e)}`);
     }
     // Rule 1: coins of ours on chain that the records set aside or lost.
     try {
@@ -232,46 +251,68 @@ export async function runWalletHeal(d: WalletHealDeps, o: HealRunOptions = {}): 
         maxTxids: HEAL_MAX_LOOKUPS - Math.min(rows.length, HEAL_ROW_LOOKUPS),
       });
       lookups += scan.checked;
-      for (const t of scan.unclear) asked[t] = now;
-      unsettled += scan.unclear.length + scan.unconfirmed.length + (scan.left ?? 0);
-      for (const t of scan.missing ?? []) looked[t] = now + NEVER_SEEN_TTL_MS;
-      for (const t of [...scan.spent.map((op) => op.split('.')[0]), ...scan.unconfirmed])
+      const waiting = new Set(scan.waiting ?? []);
+      const unread = [...scan.unreachable, ...scan.incomplete];
+      // Every hidden coin was listed: one that isn't hidden any more was settled some other way.
+      if (scan.waiting && !unread.length)
+        for (const k of pending.keys()) if (!k.startsWith('row:') && !waiting.has(k)) pending.delete(k);
+      if (unread.length) fullNotes.push(`missing coins: couldn’t read ${unread.join(', ')} in full`);
+      for (const t of waiting) if (!recent(t) && !pending.has(t)) pending.set(t, {});
+      for (const t of scan.missing ?? []) {
+        looked[t] = now + NEVER_SEEN_TTL_MS;
+        pending.delete(t);
+      }
+      for (const t of scan.spent.map((op) => op.split('.')[0])) {
         looked[t] = now + LOOKED_TTL_MS;
+        pending.delete(t);
+      }
+      for (const t of scan.unconfirmed) {
+        looked[t] = now + LOOKED_TTL_MS;
+        pending.set(t, {});
+      }
+      for (const t of scan.unclear) {
+        asked[t] = now;
+        pending.set(t, {});
+      }
       if (scan.found.length) {
+        for (const { txid } of scan.found) pending.set(txid, {});
         const ran = await restoreProven(scan.found, d.restore);
         for (const x of ran.report.restored) {
           r.addedBack.count++;
           r.addedBack.sats += x.sats;
         }
-        r.unproven.push(...ran.notOurs);
-        for (const c of scan.found)
-          if (!ran.report.restored.some((x) => x.txid === c.txid)) {
-            looked[c.txid] = now + LOOKED_TTL_MS;
-            stuck[c.txid] = now + LOOKED_TTL_MS;
+        for (const { txid } of scan.found) {
+          if (ran.report.restored.some((x) => x.txid === txid)) {
+            if (!scan.unclear.includes(txid)) pending.delete(txid);
+            continue;
           }
+          looked[txid] = now + LOOKED_TTL_MS;
+          const unproven = ran.notOurs.find((u) => u.txid === txid);
+          pending.set(txid, unproven ? { unproven } : {});
+        }
       }
     } catch (e) {
-      notes.push(`missing coins: ${errText(e)}`);
+      fullNotes.push(`missing coins: ${errText(e)}`);
     }
 
     // Rule 4b: records with no txid anywhere, rebuilt from the chain by their script.
     try {
-      for (const [i, row] of rows.entries()) {
+      for (const row of rows) {
         const k = `row:${row.outputId}`;
-        if (lookups >= HEAL_MAX_LOOKUPS) {
-          unsettled += rows.length - i;
-          break;
-        }
+        if (lookups >= HEAL_MAX_LOOKUPS) break; // the rest are pending already
         lookups++;
         const utxos = await d.scriptUtxos(row.lockingScript).catch(() => undefined);
         if (!utxos) {
           asked[k] = now; // no answer: try again, after the others
-          unsettled++;
           continue;
         }
         looked[k] = now + LOOKED_TTL_MS;
         const txid = matchScriptUtxo(row, utxos);
-        if (!txid) continue;
+        if (!txid) {
+          // Nothing unspent there: no coin is missing. Something there that this record can't be matched to: not settled.
+          if (!utxos.length) pending.delete(k);
+          continue;
+        }
         const rec = await d.restore
           .recoverTxid(txid)
           .catch(
@@ -282,32 +323,44 @@ export async function runWalletHeal(d: WalletHealDeps, o: HealRunOptions = {}): 
           r.rebuilt++;
           r.addedBack.count++;
           r.addedBack.sats += rec.restoredSats;
+        }
+        if (rec.result === 'restored' || rec.result === 'already') {
           looked[k] = Number.MAX_SAFE_INTEGER; // done for good
-        } else if (rec.result === 'already') looked[k] = Number.MAX_SAFE_INTEGER;
-        else if (rec.result === 'error') stuck[k] = now + LOOKED_TTL_MS;
-        else if (rec.result === 'not-ours')
-          r.unproven.push({ outpoint: `${txid}.${row.vout}`, sats: row.satoshis, why: 'not provably this wallet’s' });
+          pending.delete(k);
+        } else if (provenNotOurs(rec))
+          pending.set(k, {
+            unproven: { outpoint: `${txid}.${row.vout}`, sats: row.satoshis, why: NOT_PROVEN },
+          });
       }
     } catch (e) {
-      notes.push(`broken records: ${errText(e)}`);
+      fullNotes.push(`broken records: ${errText(e)}`);
     }
+    fullNote = fullNotes.join('; ') || undefined;
   }
 
-  unsettled += Object.keys(stuck).filter((t) => !r.unproven.some((u) => u.txid === t)).length;
+  for (const p of pending.values()) if (p.unproven) r.unproven.push(p.unproven);
+  const unsettled = pending.size - r.unproven.length;
   if (unsettled) r.unsettled = unsettled;
+  if (fullNote) notes.push(fullNote);
   if (notes.length) r.notChecked = notes.join('; ');
   const next: HealState = {
     lastAt: now,
     lastFullAt: full && local ? now : state.lastFullAt,
     looked,
     asked,
-    stuck,
+    pending: Object.fromEntries(pending),
+    ...(fullNote ? { fullNote } : {}),
     result: r,
   };
   await d.save(next).catch((e) => log('[wallet-heal] could not save state', errText(e)));
   if (healChanged(r) || r.unproven.length) log('[wallet-heal] healed', r);
   return r;
 }
+
+const NOT_PROVEN = 'not provably this wallet’s';
+/** "Not ours" about the coin itself. A coin found spent, or one the chain gave no clear answer about, says nothing. */
+const provenNotOurs = (x: TxidRecoverReport): boolean =>
+  x.result === 'not-ours' && !x.outputs.some((o) => o.state === 'spent' || o.state === 'unknown-spend');
 
 /**
  * Rule 1's restore: restoreMissingCoins (reused as is) without UnFail, so the only way a coin is added is
@@ -317,19 +370,22 @@ export async function restoreProven(
   coins: MissingCoin[],
   deps: Omit<RestoreDeps, 'unfail'>,
 ): Promise<{ report: Awaited<ReturnType<typeof restoreMissingCoins>>; notOurs: Unproven[] }> {
-  const answers = new Map<string, TxidRecoverReport['result']>();
+  const answers = new Map<string, TxidRecoverReport>();
   const report = await restoreMissingCoins(coins, {
     ...deps,
     unfail: undefined,
     recoverTxid: async (txid) => {
       const x = await deps.recoverTxid(txid);
-      answers.set(txid, x.result);
+      answers.set(txid, x);
       return x;
     },
   });
   const notOurs = coins
-    .filter((c) => answers.get(c.txid) === 'not-ours')
-    .map((c) => ({ txid: c.txid, sats: c.sats, why: 'not provably this wallet’s' }));
+    .filter((c) => {
+      const x = answers.get(c.txid);
+      return !!x && provenNotOurs(x);
+    })
+    .map((c) => ({ txid: c.txid, sats: c.sats, why: NOT_PROVEN }));
   return { report, notOurs };
 }
 

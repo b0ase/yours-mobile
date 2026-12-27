@@ -29,8 +29,10 @@ export const mneeFeeOk = (amount: number, fee: number): boolean =>
 export const MNEE_WRONG_TOKEN = "MNEE's server named a different token. Nothing was sent.";
 export const MNEE_WRONG_COIN =
   "MNEE's server gave details of a coin that don't match the coin itself. Nothing was sent.";
-export const MNEE_NEW_COSIGNER = "MNEE's server named a co-signer your coins don't use. Nothing was sent.";
+export const MNEE_NEW_COSIGNER =
+  "MNEE's server named a different MNEE key from the one your coins use. Nothing was sent.";
 export const MNEE_FEE_CHANGED = "MNEE's fee changed since you confirmed. Nothing was sent. Review and try again.";
+export const MNEE_FEE_NOT_SHOWN = 'MNEE’s fee wasn’t shown. Nothing was sent.';
 export const mneeFeeTooHigh = (fee: number) =>
   `MNEE asked for a fee of ${fee / 100_000} MNEE, which is too high. Nothing was sent.`;
 
@@ -69,7 +71,7 @@ export function mneeFeeLines(q: MneeFee): { address: string; amount: string }[] 
   if (q.approver !== MNEE_APPROVER)
     lines.push({
       address:
-        'MNEE’s server named a new co-signer we don’t know. The money you send, and your change, would need it to move again. If MNEE hasn’t announced a change, press Cancel.',
+        'MNEE approves every payment with its own key, and its server now names a key we don’t know. The money you send, and your change, could only move again with that key. If MNEE hasn’t announced a change, press Cancel.',
       amount: 'Check',
     });
   return lines;
@@ -120,11 +122,13 @@ type SendInput = Parameters<typeof sendMnee.execute>[1];
 
 /**
  * sendMnee with every answer from MNEE's server checked (above). `confirmed` is what the send sheet showed: nothing
- * else may be paid. Without one (a call paid by the minute) the fee must be ordinary (mneeFeeOk) and the co-signer the
- * published one or the one the coins already have. Refusals come back as { error }, like sendMnee's own.
+ * else may be paid. `null` when nobody was shown one (a call paid by the minute): the fee must be ordinary (mneeFeeOk)
+ * and the co-signer the published one or the one the coins already have. Refusals come back as { error }, like
+ * sendMnee's own.
  */
 export const guardedSendMnee = {
-  async execute(ctx: OneSatContext, input: SendInput, confirmed?: MneeFee) {
+  async execute(ctx: OneSatContext, input: SendInput, confirmed: MneeFee | null) {
+    if (confirmed === undefined) return { error: MNEE_FEE_NOT_SHOWN };
     const client = ctx.services?.mnee;
     if (!client) return sendMnee.execute(ctx, input);
     const total = MneeClient.toAtomicAmount(input.recipients.reduce((n, r) => n + r.amount, 0));

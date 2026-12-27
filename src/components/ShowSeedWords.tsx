@@ -4,7 +4,7 @@ import { Capacitor } from '@capacitor/core';
 import { PasskeyUnlockButton } from '../mobile/passkey/PasskeyCreate';
 import { SEEDLESS_ENABLED } from '../mobile/passkey/prf';
 import { getPlatform } from '../platform';
-import { copySeedWords, revealSeed, seedCopyText, SeedRevealError } from '../utils/seedReveal';
+import { copySeedWords, quietClipboard, revealSeed, seedCopyText, SeedRevealError } from '../utils/seedReveal';
 import { copySecret } from '../mobile/secretClipboard';
 import { isNative } from '../mobile/native';
 import { DeviceDataNote } from './DeviceDataNote';
@@ -108,7 +108,7 @@ export const ShowSeedWords = ({
       cancelClear.current = await copySeedWords(words.join(' '), {
         native: isNative,
         copySecret,
-        clipboard: () => navigator.clipboard,
+        clipboard: () => quietClipboard(),
       });
       onCopied?.(COPY_TEXT.done);
     } catch {
