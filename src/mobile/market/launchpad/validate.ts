@@ -31,7 +31,14 @@ const refuse = (why: string): never => {
 };
 
 /** One output as the user will see it before confirming. */
-export type PlanRow = { what: string; to: string; sats: number; tokens?: bigint };
+export type PlanRow = {
+  what: string;
+  to: string;
+  sats: number;
+  tokens?: bigint;
+  /** The address is only the server's word: nothing on chain or in our own records says whose it is. */
+  unchecked?: boolean;
+};
 export type CheckedPlan = {
   quote: Quote; // our quote, at the pool's on-chain state
   sold: bigint; // tokens sold, from the pool's token coin
@@ -43,6 +50,11 @@ export type CheckedPlan = {
   minSats: bigint;
   /** True when the plan still carries the old 0.70% house fee (a server not yet on HOUSE_BPS 0). */
   legacyHouseFee: boolean;
+  /**
+   * The first buy of a coin: the pool has no BSV coin yet, so the address that takes the whole purchase can't be read
+   * from the chain. The person must be told and agree before it is signed (executeTrade refuses without it).
+   */
+  firstBuy: boolean;
 };
 
 const OP_IF = 0x63;
@@ -227,7 +239,8 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
         tokens: rest,
       });
     const addr = reserveAddr ?? null;
-    if (!addr && reserve !== BigInt(0)) refuse('the pool’s BSV is missing.');
+    // Tokens already sold were paid for: such a pool holds a BSV coin, and leaving it out hides where it is.
+    if (!addr && sold > BigInt(0)) refuse('the pool’s BSV is missing.');
     want.push({
       script: addr ? p2pkhHex(addr) : null,
       sats: reserve + q.curveSats,
@@ -281,12 +294,14 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
     if (!Number.isSafeInteger(o.sats) || BigInt(o.sats) !== w.sats)
       refuse(`output ${i} (${w.what}) is ${o.sats} sats, expected ${w.sats}.`);
     let to = w.to;
+    let unchecked = false;
     if (w.script === null) {
       // Pool reserve on a first buy / a vault route: any plain P2PKH that isn't ours.
       const a = p2pkhAddress(o.script);
       if (!a) refuse(`output ${i} (${w.what}) is not a plain payment.`);
       if (mine.has(a!)) refuse(`output ${i} (${w.what}) has the wrong recipient.`);
       to = a!;
+      unchecked = true;
     } else if (o.script !== w.script) {
       if (i === 0 && side === 'buy') {
         const jj = bsv20Json(o.script);
@@ -299,7 +314,13 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
     // No hidden fee: nothing pays bCorp's address unless the row above names it (legacy house fee, creator route).
     if (!w.bcorpOk && (to === HOUSE_ADDRESS || trailingAddress(o.script) === HOUSE_ADDRESS))
       refuse(`output ${i} (${w.what}) pays TokenBlaster, which this trade does not charge.`);
-    rows.push({ what: w.what, to, sats: o.sats, ...(w.tokens !== undefined ? { tokens: w.tokens } : {}) });
+    rows.push({
+      what: w.what,
+      to,
+      sats: o.sats,
+      ...(w.tokens !== undefined ? { tokens: w.tokens } : {}),
+      ...(unchecked ? { unchecked } : {}),
+    });
   }
   // Optional last output: the token's index fund, capped and exactly the quoted index fee.
   if (outs.length > i) {
@@ -308,7 +329,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
     if (!a || mine.has(a)) refuse('the index fee output is not a plain payment.');
     if (a === HOUSE_ADDRESS) refuse('the index fee output pays TokenBlaster, which this trade does not charge.');
     if (o.sats !== indexFee) refuse(`the index fee output is ${o.sats} sats, quoted ${indexFee}.`);
-    rows.push({ what: 'Token index fund', to: a!, sats: o.sats });
+    rows.push({ what: 'Token index fund', to: a!, sats: o.sats, unchecked: true });
     i++;
   } else if (indexFee !== 0) refuse('the index fee is quoted but not paid.');
   if (outs.length !== i) refuse(`the plan has ${outs.length - i} unexpected output(s).`);
@@ -319,7 +340,16 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
   if (side === 'buy' && net > amount + BigInt(indexFee) + ALLOWANCE)
     refuse(`the trade would take ${exactBsv(net)} from your wallet, more than ${exactBsv(amount)} + index fee.`);
   if (side === 'sell' && -net + BigInt(indexFee) < q.userSats) refuse('the pool does not release your payout.');
-  return { quote: q, sold, indexFee, net, rows, minSats, legacyHouseFee: legacy };
+  return {
+    quote: q,
+    sold,
+    indexFee,
+    net,
+    rows,
+    minSats,
+    legacyHouseFee: legacy,
+    firstBuy: side === 'buy' && !reserveAddr,
+  };
 }
 
 /** The P2PKH payout the client adds to a sell (to the user's own address). */

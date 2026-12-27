@@ -13,7 +13,7 @@ import {
   validatePlan,
   type PlanContext,
 } from './validate';
-import { trade } from './client';
+import { FIRST_BUY_UNCONFIRMED, executeTrade, prepareTrade } from './client';
 import { __setRegionStatusForTests } from '../../region/region';
 import { CURVE_COINS_ENABLED, STORE_BUILD } from '../../storeBuild';
 
@@ -28,14 +28,20 @@ const BUY_TO = addr();
 const p2pkh = (a: string) => new P2PKH().lock(a).toHex();
 
 const SOLD = BigInt(96_657_870);
+const DEFAULT_SOLD = SOLD;
 const RESERVE = poolSats(SOLD);
 
 /**
  * A pool with SOLD tokens out, and a plan built the way the honest server builds it: no house fee (HOUSE_BPS 0,
  * 8 Dec 2026), or `legacy` for a server still on the old 0.70% house fee (the transition).
  */
-function honest(side: 'buy' | 'sell', amount: bigint, opts: { reserve?: boolean; legacy?: boolean } = {}) {
+function honest(
+  side: 'buy' | 'sell',
+  amount: bigint,
+  opts: { reserve?: boolean; legacy?: boolean; sold?: bigint } = {},
+) {
   const withReserve = opts.reserve ?? true;
+  const SOLD = opts.sold ?? DEFAULT_SOLD;
   const houseBps = opts.legacy ? LEGACY_HOUSE_BPS : 0n;
   const src = new Transaction();
   src.addOutput({ lockingScript: bsv21(COIN, SUPPLY - SOLD, TOKEN_ADDR), satoshis: 1 });
@@ -112,8 +118,23 @@ describe('validatePlan: accepts the honest plan', () => {
     expect(-c.net + BigInt(2000)).toBe(q.userSats);
   });
   test('first buy (no pool BSV input yet), vault route (unknown address)', () => {
-    const { plan, ctx } = honest('buy', BUY, { reserve: false });
-    expect(() => validatePlan(plan, { ...ctx, routeAddress: null })).not.toThrow();
+    const { plan, ctx } = honest('buy', BUY, { reserve: false, sold: 0n });
+    const c = validatePlan(plan, { ...ctx, routeAddress: null });
+    // Nothing on chain says whose these addresses are: the person is told, and must agree to the first buy.
+    expect(c.firstBuy).toBe(true);
+    expect(c.rows.filter((r) => r.unchecked).map((r) => r.what)).toEqual([
+      'BSV into the pool',
+      'Coin route fee (0.30%)',
+      'Token index fund',
+    ]);
+  });
+  test('later buys and sells read the pool address from the chain', () => {
+    for (const side of ['buy', 'sell'] as const) {
+      const { plan, ctx } = honest(side, side === 'buy' ? BUY : SELL);
+      const c = validatePlan(plan, ctx);
+      expect(c.firstBuy).toBe(false);
+      expect(c.rows.filter((r) => r.unchecked).map((r) => r.what)).toEqual(['Token index fund']);
+    }
   });
 });
 
@@ -250,8 +271,12 @@ describe('house fee: none since 8 Dec 2026, legacy 0.70% accepted only while ser
     plan.outputs[3].script = p2pkh(HOUSE_ADDRESS);
     expect(() => validatePlan(plan, { ...ctx, routeAddress: null })).toThrow(/pays TokenBlaster/);
   });
-  test('first buy whose pool BSV goes to bCorp: refused', () => {
+  test('tokens already sold but no pool BSV in the plan: refused', () => {
     const { plan, ctx } = honest('buy', BUY, { reserve: false });
+    expect(() => validatePlan(plan, ctx)).toThrow(/pool’s BSV is missing/);
+  });
+  test('first buy whose pool BSV goes to bCorp: refused', () => {
+    const { plan, ctx } = honest('buy', BUY, { reserve: false, sold: 0n });
     plan.outputs[2].script = p2pkh(HOUSE_ADDRESS);
     expect(() => validatePlan(plan, { ...ctx, routeAddress: null })).toThrow(/pays TokenBlaster/);
   });
@@ -299,7 +324,10 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
   afterEach(() => {
     globalThis.fetch = realFetch;
   });
-  const run = async (mutate: (p: TradePlan) => void, opts: { legacy?: boolean } = {}) => {
+  const run = async (
+    mutate: (p: TradePlan) => void,
+    opts: { legacy?: boolean; reserve?: boolean; sold?: bigint; firstBuyOk?: boolean } = {},
+  ) => {
     const { plan } = honest('buy', BUY, opts);
     const steps: string[] = [];
     let prepared: { minTokens?: string } = {};
@@ -323,17 +351,19 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
         throw new Error('should not be reached');
       },
     } as unknown as WalletInterface;
-    const err = await trade(
+    const err = await prepareTrade(
       { client, address: ME, publicKey: pub },
       { id: COIN, sym: 'TEST', routeAddress: ROUTE_ADDR },
       'buy',
       BUY,
-      SOLD,
+      opts.sold ?? SOLD,
       300,
-    ).then(
-      () => null,
-      (e: Error) => e,
-    );
+    )
+      .then((p) => executeTrade({ ...p, firstBuyOk: opts.firstBuyOk }))
+      .then(
+        () => null,
+        (e: Error) => e,
+      );
     return { err, created, steps, prepared };
   };
   test('extra output: refused, pool released, wallet never asked', async () => {
@@ -351,6 +381,14 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
     const r = await run(() => undefined);
     expect(r.created).toBe(1);
     expect(r.err?.message).toBe('should not be reached');
+  });
+  test('a first buy reaches the wallet only once the person has agreed to the unchecked pool address', async () => {
+    const first = { reserve: false, sold: 0n };
+    const no = await run(() => undefined, first);
+    expect(no.err?.message).toContain(FIRST_BUY_UNCONFIRMED);
+    expect(no.created).toBe(0);
+    expect(no.steps).toEqual(['prepare', 'cancel']);
+    expect((await run(() => undefined, { ...first, firstBuyOk: true })).created).toBe(1);
   });
   test('a server still on the legacy 0.70% fee: the plan reaches the wallet too (transition)', async () => {
     const r = await run(() => undefined, { legacy: true });

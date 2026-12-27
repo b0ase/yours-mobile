@@ -305,6 +305,8 @@ const CoinSheet = ({
   // Real money: the first tap fetches and checks the server's plan; nothing is signed until Confirm,
   // and the confirmation lists the plan's checked outputs (what is actually signed).
   const [prepared, setPrepared] = useState<PreparedTrade | null>(null);
+  /** First buy of a coin: the person agreed to pay a pool address we can't check. */
+  const [firstBuyOk, setFirstBuyOk] = useState(false);
   const dropPlan = useCallback(() => {
     setPrepared((p) => {
       if (p) void cancelTrade(p);
@@ -355,6 +357,7 @@ const CoinSheet = ({
     setBusy(true);
     setError('');
     setDone(null);
+    setFirstBuyOk(false);
     try {
       const account = chromeStorageService.getCurrentAccountObject().account;
       const address = account?.addresses.bsvAddress ?? '';
@@ -387,7 +390,7 @@ const CoinSheet = ({
     setError('');
     setDone(null);
     try {
-      const r = await executeTrade(p, setStatus);
+      const r = await executeTrade({ ...p, firstBuyOk }, setStatus);
       setDone(r);
       setAmount('');
       refresh();
@@ -591,11 +594,14 @@ const CoinSheet = ({
                 </p>
                 <div className="flex flex-col gap-1">
                   <span className="text-[11px] text-[#98A2B3]">
-                    This transaction pays exactly (checked against the curve):
+                    This transaction pays exactly (amounts checked against the curve):
                   </span>
                   {prepared.checked.rows.map((r, i) => (
                     <div key={i} className="flex justify-between gap-2 text-[11px]">
-                      <span className="text-[#98A2B3]">{r.what}</span>
+                      <span className="text-[#98A2B3]">
+                        {r.what}
+                        {r.unchecked && ' (address not checked)'}
+                      </span>
                       <span className="text-white text-right break-all">{describeRow(r, coin.sym)}</span>
                     </div>
                   ))}
@@ -615,6 +621,13 @@ const CoinSheet = ({
                   From this account: the pool inputs above are the pool&apos;s; your wallet adds its own coins, the
                   index fee and a few hundred sats network fee. Trades are final. The quote holds for about a minute.
                 </p>
+                {prepared.checked.firstBuy && (
+                  <label className="flex items-start gap-2 text-xs text-[#F5C542]">
+                    <input type="checkbox" checked={firstBuyOk} onChange={(e) => setFirstBuyOk(e.target.checked)} />
+                    You are the first to buy this coin. We can’t check that the pool address above belongs to the coin,
+                    only that TokenBlaster gave it. If it is wrong, your BSV is gone. I want to go on.
+                  </label>
+                )}
                 <div className="flex gap-2">
                   <button
                     type="button"
@@ -626,7 +639,8 @@ const CoinSheet = ({
                   <button
                     type="button"
                     onClick={() => void go()}
-                    className="flex-1 h-11 rounded-xl text-sm font-bold"
+                    disabled={prepared.checked.firstBuy && !firstBuyOk}
+                    className="flex-1 h-11 rounded-xl text-sm font-bold disabled:opacity-40"
                     style={{ background: GOLD, color: '#010101' }}
                   >
                     Confirm {side === 'buy' ? 'buy' : 'sell'}
