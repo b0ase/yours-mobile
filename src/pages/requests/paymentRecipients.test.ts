@@ -40,6 +40,27 @@ describe('0xrard #2: no paying output is hidden', () => {
     }
   });
 
+  test('two rows that would read the same are numbered, in the order they are drawn; one alone is not', () => {
+    const script = 'a custom script';
+    expect(
+      drawn([{ to: script, satoshis: 100 }, REAL, { to: script, satoshis: 100 }, { to: script, satoshis: 900 }]),
+    ).toBe(
+      [
+        `250,000 sats to ${REAL.to}`,
+        '900 sats to custom script 1',
+        '100 sats to custom script 2',
+        '100 sats to custom script 3',
+      ].join('\n'),
+    );
+    expect(drawn([REAL, { to: script, satoshis: 100 }])).toContain('100 sats to a custom script');
+    const token = `${REAL.to} (token or ordinal)`;
+    const rows = drawn([
+      { to: token, satoshis: 1 },
+      { to: token, satoshis: 1 },
+    ]);
+    expect(rows).toBe(`1 sats to ${token}, 1 of 2\n1 sats to ${token}, 2 of 2`);
+  });
+
   test('outputs to the same address are one row with their sum, and say so', () => {
     const split = Array.from({ length: 40 }, () => ({ to: REAL.to, satoshis: 1000 }));
     expect(drawn([...split, DUST[0]]).split('\n')).toEqual([

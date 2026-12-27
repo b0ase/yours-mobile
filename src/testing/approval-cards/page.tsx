@@ -10,6 +10,7 @@ import { ServiceContext } from '../../contexts/ServiceContext';
 import { SnackbarContext } from '../../contexts/SnackbarContext';
 import { SiteThemeFrame } from '../../mobile/theme/SiteThemeFrame';
 import { BundleSheet, type BundlePayload } from '../../pages/requests/BundleSheet';
+import { payeeRows } from '../../pages/requests/payeeRows';
 import { buildSheetModel } from '../../services/permissionBundle';
 import { type CardCase, caseRequest } from './cases';
 
@@ -105,7 +106,7 @@ w.cards = {
     const { items } = caseRequest(c) as BundlePayload;
     const model = buildSheetModel({ originator: items[0]?.originator ?? '', items });
     return {
-      payees: items.flatMap((i) => [...new Set(i.recipients?.map((x) => x.to))]),
+      payees: items.flatMap((i) => (i.recipients ? payeeRows(i).map((p) => p.to) : [])),
       notes: [
         ...model.lines.flatMap((l) => l.notes ?? []),
         ...items.flatMap((i) => (i.framePair ? [`${i.originator} is shown inside ${i.framePair}. Only allow it`] : [])),

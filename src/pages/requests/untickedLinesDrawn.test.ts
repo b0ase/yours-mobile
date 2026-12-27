@@ -126,4 +126,45 @@ describe('an unticked line is drawn once, under the title', () => {
     expect(html).not.toContain('data-testid="choice-lines"');
     expect([count(html, 'second'), count(html, 'balance')]).toEqual([1, 1]);
   });
+
+  // Two payments on one card: it is always plain which of them a payee belongs to.
+  test("each payment's payees follow that payment's own heading or tick, the first payment first", () => {
+    const second = req('pay2', {
+      type: 'spending',
+      spending: { satoshis: 500 },
+      recipients: [
+        { to: '1Dddd', satoshis: 300 },
+        { to: '1Eeee', satoshis: 200 },
+      ],
+      recipientsHash: 'h2',
+    });
+    const first = {
+      ...pay,
+      recipients: [
+        { to: '1Aaaa', satoshis: 4000 },
+        { to: '1Bbbb', satoshis: 1000 },
+      ],
+      recipientsHash: 'h',
+    };
+    for (const requests of [
+      [first, second],
+      [first, name, second, balance],
+    ]) {
+      const html = draw(requests);
+      const places = [
+        'data-testid="step-payment"',
+        'data-step-block="to:0:pay"',
+        'data-step-block="to:1:pay"',
+        'data-step-block="pay2"',
+        'data-step-block="to:0:pay2"',
+        'data-step-block="to:1:pay2"',
+      ].map((t) => html.indexOf(t));
+      expect(places).not.toContain(-1);
+      expect(places).toEqual([...places].sort((a, b) => a - b));
+      // Nothing between a payment and who it pays, not even the card's warning.
+      const between = (a: number, b: number) => html.slice(places[a], places[b]).match(/data-step-block/g)?.length;
+      expect([between(0, 1), between(1, 2), between(3, 4), between(4, 5)]).toEqual([undefined, 1, 1, 1]);
+      expect(html.indexOf('data-testid="careful-warning"')).toBeLessThan(places[0]);
+    }
+  });
 });

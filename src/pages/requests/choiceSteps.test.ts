@@ -50,3 +50,27 @@ test('large text is capped only past the cap', () => {
   expect(cappedPx(18, 1, 1.15)).toBe(18);
   expect(cappedPx(18, 2, 1.15) * 2).toBeCloseTo(18 * 1.15, 1);
 });
+
+describe('a payment and who it pays', () => {
+  const at = (of: (string | undefined)[], lead = 10) => ({ of, lead: of.map((g) => (g ? lead : 0)) });
+
+  test('stay on one step when they fit on one', () => {
+    // A 40 line, then a payment of 30 + 20 + 20: it would start on the first step and end on the second.
+    expect(packSteps([40, 30, 20, 20], 90, 0, at([undefined, 'p', 'p', 'p']))).toEqual([[0], [1, 2, 3]]);
+    // Two payments share a step when both fit whole.
+    expect(packSteps([20, 20, 20, 20], 90, 0, at(['p', 'p', 'q', 'q']))).toEqual([[0, 1, 2, 3]]);
+  });
+
+  test('too many for one step: the next one leaves room for the line that says whose they are', () => {
+    // 30 + 30 + 30 fill the first; after it, 10 of the 90 is the repeated line, so only two 30s fit, never three.
+    expect(packSteps([30, 30, 30, 30, 30, 30], 90, 0, at(['p', 'p', 'p', 'p', 'p', 'p']))).toEqual([
+      [0, 1, 2],
+      [3, 4],
+      [5],
+    ]);
+  });
+
+  test('the heading is never left alone at the foot of a step', () => {
+    expect(packSteps([60, 30, 30, 30, 30], 90, 0, at([undefined, 'p', 'p', 'p', 'p']))).toEqual([[0], [1, 2, 3], [4]]);
+  });
+});

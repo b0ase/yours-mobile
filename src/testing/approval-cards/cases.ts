@@ -181,11 +181,15 @@ export const caseRequest = (c: CardCase) => {
             req(`pay${i}`, {
               type: 'spending',
               spending: { satoshis: 500 + i },
-              recipients: [
-                { to: `1${String.fromCharCode(65 + i).repeat(10)}SecondKNngkdXEeobR7`, satoshis: 300 + i },
-                { to: 'a custom script', satoshis: 100 },
-                { to: 'a custom script', satoshis: 100 },
-              ],
+              // One of a pair pays more people than a step has room for: its payees go on over the next.
+              recipients:
+                c.n === 2 && i === 1
+                  ? many
+                  : [
+                      { to: `1${String.fromCharCode(65 + i).repeat(10)}SecondKNngkdXEeobR7`, satoshis: 300 + i },
+                      { to: 'a custom script', satoshis: 100 },
+                      { to: 'a custom script', satoshis: 100 },
+                    ],
               recipientsHash: `h${i}`,
             }),
           ),

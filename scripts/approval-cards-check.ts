@@ -40,6 +40,10 @@ const CHROME = [
 
 interface Look {
   problems: string[];
+  /** Each payee drawn: its payment, then its words. */
+  payeesOf: string[];
+  /** The line that repeats a payment whose payees go on from the step before. */
+  lead: string;
   allow: boolean;
   next: boolean;
   scrolls: boolean;
@@ -82,6 +86,26 @@ const look = (): Look => {
     onTop(b, `block ${b.dataset.stepBlock}`);
   }
   if (!blocks.length) problems.push('nothing is drawn');
+  // Whose payees are these? Each is right under its own payment's heading or tick, or under the line that repeats it.
+  let owner = '';
+  const payeesOf: string[] = [];
+  const marks = '[data-step-block], [data-step-lead]:not([aria-hidden])';
+  for (const el of document.querySelectorAll<HTMLElement>(marks)) {
+    if (el.dataset.stepLead !== undefined) {
+      owner = el.dataset.stepLead;
+      inView(el, `"${el.innerText}"`, footTop);
+      if (!/^(Pay|Costs|This post costs|Also pay|New: pay).*, continued$/.test(el.innerText))
+        problems.push(`the repeated line says "${el.innerText}"`);
+      continue;
+    }
+    const id = el.dataset.stepBlock!;
+    const to = /^to:\d+:(.*)$/.exec(id)?.[1];
+    if (to === undefined) owner = el.querySelector<HTMLElement>('[data-pays]')?.dataset.pays ?? id;
+    else {
+      if (owner !== to) problems.push(`payee "${el.innerText}" is under ${owner || 'nothing'}, not ${to}`);
+      payeesOf.push(`${to}\n${el.innerText}`);
+    }
+  }
   const said = blocks.map((b) => b.innerText).join('\n');
   if (/see below|in Details|and \d+ more/i.test(said)) problems.push('points at something that is not on the card');
   const buttons = [...foot.querySelectorAll<HTMLButtonElement>('button')];
@@ -99,6 +123,8 @@ const look = (): Look => {
   const label = main?.innerText.trim() ?? '';
   return {
     problems,
+    payeesOf,
+    lead: document.querySelector<HTMLElement>('[data-step-lead]:not([aria-hidden])')?.innerText ?? '',
     allow: !!main && !main.disabled && !/^(Next|Tick a line)/.test(label),
     next: label === 'Next',
     scrolls,
@@ -186,6 +212,8 @@ const failures: string[] = [];
 const table = new Map<string, string>();
 const kinds = new Map<string, Set<string>>();
 let measured = 0;
+/** Every repeated payment line drawn, to see that the split cards were really there. */
+const leads: string[] = [];
 
 /** Walks the card's steps from the first to the last, measuring each. */
 const walk = async (page: Page, n: number, each?: (step: number) => Promise<void>) => {
@@ -219,6 +247,13 @@ const walk = async (page: Page, n: number, each?: (step: number) => Promise<void
   if (last.next) problems.push('the steps never end');
   if (steps.slice(0, -1).some((l) => l.allow)) problems.push('Allow before the last step');
   if (steps.some((l) => new Set(l.rows).size !== l.rows.length)) problems.push('a row is drawn twice');
+  // Two payees of one payment never read the same, and the card's own payment is always first.
+  for (const l of steps)
+    if (new Set(l.payeesOf).size !== l.payeesOf.length) problems.push('two payees of one payment read the same');
+  const paid = steps.flatMap((l) => l.payeesOf.map((p) => p.split('\n')[0]));
+  if (paid.includes('pay') && paid[0] !== 'pay')
+    problems.push(`the first payees are of ${paid[0]}, not of the payment`);
+  leads.push(...steps.map((l) => l.lead).filter(Boolean));
   // A row may come round again when a longer button moved it to the next step; none may be missing.
   const unticked = new Set(steps.flatMap((l) => l.rows).filter((r) => r.endsWith(':false')));
   if (unticked.size !== n) problems.push(`${unticked.size} unticked rows drawn, not ${n}`);
@@ -518,5 +553,6 @@ clearTimeout(stop);
 for (const [k, v] of table) console.log(k, v);
 console.log(`card drawn for each: ${[...kinds].map(([k, v]) => `${k}=${[...v].join('/')}`).join(' ')}`);
 console.log(`${measured} steps measured. n:ok/s = n unticked lines in s steps.`);
+if (leads.length) console.log(`${leads.length} steps go on with a payment: ${[...new Set(leads)].join(' | ')}`);
 if (failures.length) console.error(`\n${failures.length} problems:\n${failures.slice(0, 60).join('\n')}`);
 process.exit(failures.length ? 1 : 0);

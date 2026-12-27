@@ -13,18 +13,35 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 /**
  * Consecutive rows per step, none taller than `room` unless a single row is. Every row is on exactly one step. `from`
  * always starts a step: the one the person is on keeps its first row when a longer button leaves less room.
+ *
+ * `groups`: rows that belong together, a payment and who it pays (`of`: its name, for each row). They share a step when
+ * they fit on one. When they can't, the first row is never left alone at the foot of a step, and a step that starts part
+ * way through leaves room for `lead`: the line that says again which payment it is.
  */
-export const packSteps = (heights: readonly number[], room: number, from = 0): number[][] => {
+export const packSteps = (
+  heights: readonly number[],
+  room: number,
+  from = 0,
+  groups?: { of: readonly (string | undefined)[]; lead: readonly number[] },
+): number[][] => {
   const steps: number[][] = [];
   let used = 0;
+  const inside = (i: number) => i > 0 && groups?.of[i] !== undefined && groups.of[i] === groups.of[i - 1];
+  /** The room row `i` needs to go on the step so far: its own, or its whole group's where that would fit on a step. */
+  const needs = (i: number) => {
+    if (groups?.of[i] === undefined || inside(i) || !inside(i + 1)) return heights[i];
+    let all = heights[i];
+    for (let j = i + 1; inside(j); j++) all += heights[j];
+    return all <= room ? all : heights[i] + heights[i + 1];
+  };
   heights.forEach((h, i) => {
     const last = steps[steps.length - 1];
-    if (last && i !== from && used + h <= room) {
+    if (last && i !== from && used + needs(i) <= room) {
       last.push(i);
       used += h;
     } else {
       steps.push([i]);
-      used = h;
+      used = h + (inside(i) ? (groups?.lead[i] ?? 0) : 0);
     }
   });
   return steps;
@@ -104,10 +121,12 @@ export function useChoiceSteps(o: {
   ids: readonly string[];
   /** The rows' own container. */
   rows: RefObject<HTMLElement | null>;
+  /** The payment each row belongs to, if any (packSteps). Its repeated line is measured from `[data-step-lead]`. */
+  groupOf: (id: string) => string | undefined;
   /** The rows are off screen (Details is open): leave the last measurement alone. */
   paused: boolean;
 }) {
-  const { ids, rows, paused } = o;
+  const { ids, rows, groupOf, paused } = o;
   const key = ids.join('\n');
   const size = useRef<Measured | null>(null);
   /** Measured again at the same window size: the step on screen stays where it is. */
@@ -146,9 +165,15 @@ export function useChoiceSteps(o: {
       size.current = { w, h, chrome: most, heights };
       const list = ids.map((id) => heights.get(id) ?? 0);
       const room = h - most - 1;
+      const leads = new Map(
+        [...p.card.querySelectorAll<HTMLElement>('[data-step-lead]')].map((e) => [e.dataset.stepLead, e.offsetHeight]),
+      );
+      const of = ids.map(groupOf);
+      const lead = of.map((g, i) => (g !== undefined && g === of[i - 1] ? (leads.get(g) ?? 0) : 0));
+      const tooTall = list.some((x, i) => x + lead[i] > room);
       const scale = textScaleOf(p.card.querySelector('[data-text-probe]'));
       if (Math.abs(scale - textScale) > 0.02) setTextScale(scale);
-      if (list.some((x) => x > room) && squeeze < MOST) {
+      if (tooTall && squeeze < MOST) {
         // Give up a little more and measure again: the sizes so far were for a roomier card.
         size.current = null;
         setSqueeze((squeeze + 1) as Squeeze);
@@ -156,8 +181,8 @@ export function useChoiceSteps(o: {
       }
       setLayout({
         key,
-        steps: packSteps(list, room, keep.current ? ids.indexOf(at) : 0),
-        tall: list.some((x) => x > room),
+        steps: packSteps(list, room, keep.current ? ids.indexOf(at) : 0, { of, lead }),
+        tall: tooTall,
         spare: room - list.reduce((a, b) => a + b, 0),
       });
       return;

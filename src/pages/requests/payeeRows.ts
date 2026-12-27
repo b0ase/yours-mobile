@@ -7,12 +7,15 @@ export interface Payee {
   satoshis?: number;
   outputs: number;
 }
+/** What spendRecipients.ts describeLockingScript calls a script it has no better name for. */
+const CUSTOM_SCRIPT = 'a custom script';
 /** Exactly an address (spendRecipients.ts describeLockingScript): the only payees whose outputs can be added up. */
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{25,35}$/;
 
 /**
  * Everyone a payment pays, largest first, one row each, never shortened. Outputs to the same address are added up;
- * a custom script, data or token output has a row of its own, since two that read alike may pay different people.
+ * a custom script, data or token output has a row of its own, since two that read alike may pay different people. Those
+ * are numbered, in the order they are drawn.
  */
 export const payeeRows = (item: BundleRequest): Payee[] => {
   if (!item.recipients)
@@ -32,5 +35,11 @@ export const payeeRows = (item: BundleRequest): Payee[] => {
     if (ADDRESS.test(x.to) && !isSendAll(x.satoshis)) at.set(x.to, rows.length);
     rows.push({ to: x.to, satoshis: x.satoshis, outputs: 1 });
   }
-  return sortedRecipients(rows);
+  const sorted = sortedRecipients(rows);
+  return sorted.map((row) => {
+    const alike = sorted.filter((r) => r.to === row.to);
+    if (alike.length < 2 || ADDRESS.test(row.to)) return row;
+    const n = alike.indexOf(row) + 1;
+    return { ...row, to: row.to === CUSTOM_SCRIPT ? `custom script ${n}` : `${row.to}, ${n} of ${alike.length}` };
+  });
 };

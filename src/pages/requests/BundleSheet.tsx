@@ -343,8 +343,9 @@ export const BundleSheet = (props: {
     const withPayees = (l: { requestID: string }) => [l.requestID, ...(payees.get(l.requestID) ?? []).map((p) => p.id)];
     return [
       ...Array.from({ length: introParts }, (_, i) => `intro${i}`),
-      ...(seal ? [] : rowLines.flatMap(withPayees)),
+      // Who each payment pays comes straight after it: the card's own payment, then the lines.
       ...mainPayees.map((p) => p.id),
+      ...(seal ? [] : rowLines.flatMap(withPayees)),
       ...(showEnvelope ? ['envelope'] : []),
       ...(offersRemember ? ['remember'] : []),
       ...(offersTrust ? ['trust'] : []),
@@ -352,7 +353,13 @@ export const BundleSheet = (props: {
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mainPayees is read from payees
   }, [introParts, seal, rowLines, lateLines, payees, showEnvelope, offersRemember, offersTrust]);
-  const steps = useChoiceSteps({ ids: blockIds, rows: rowsRef, paused: pane !== null });
+  // The payment a block belongs to: its heading (the last of the intro) or its tick, and its payees.
+  const mainPays = mainPayees.length ? model.payment?.requestID : undefined;
+  const payeeOf = (id: string) => /^to:\d+:([^]*)$/.exec(id)?.[1];
+  const groupOf = (id: string) =>
+    payeeOf(id) ??
+    (id === `intro${framePair ? 1 : 0}` ? mainPays : payees.get(id)?.length && id !== mainPays ? id : undefined);
+  const steps = useChoiceSteps({ ids: blockIds, rows: rowsRef, groupOf, paused: pane !== null });
   const lastStep = steps.step === steps.count - 1;
   // The buttons change what they do in the same spot: Next becomes Allow, Back in Details becomes Allow or Next, a line
   // joins, the amount arrives. Whatever changed, a tap already on its way to the old button presses nothing
@@ -838,16 +845,18 @@ export const BundleSheet = (props: {
     ...ownParts.slice(0, bodyCount),
   ];
   const payPart = framePair ? 1 : 0;
+  const payVerb = mint ? 'Costs' : kind === 'post' ? 'This post costs' : careful ? 'Also pays' : 'Pay';
   const introPart = (part: number) => (
     <div
       className="flex flex-col"
       style={{ gap: 4, paddingBottom: 6, fontSize: steps.linePx(13), lineHeight: 1.3, overflowWrap: 'anywhere' }}
     >
+      {/* The red card's warning is about all of it, so it comes before the payment, not between it and its payees. */}
+      {careful && introNodes[part]}
       {part === payPart && model.payment && (
-        <div className="flex flex-col" data-testid="step-payment">
+        <div className="flex flex-col" data-testid="step-payment" data-pays={model.payment.requestID}>
           <span style={{ fontSize: steps.linePx(20), fontWeight: 800 }}>
-            {mint ? 'Costs' : kind === 'post' ? 'This post costs' : careful ? 'Also pays' : 'Pay'}{' '}
-            {gold(payAmount?.main ?? payLabel)}
+            {payVerb} {gold(payAmount?.main ?? payLabel)}
             {payAmount?.sub && (
               <span style={{ fontSize: steps.linePx(13), fontWeight: 400, color: CARD.muted }}> {payAmount.sub}</span>
             )}
@@ -870,7 +879,32 @@ export const BundleSheet = (props: {
           )}
         </div>
       )}
-      {introNodes[part]}
+      {!careful && introNodes[part]}
+    </div>
+  );
+  // A payment whose payees go on over a step says again which one it is.
+  const leadText = (requestID: string) =>
+    `${
+      requestID === mainPays
+        ? `${payVerb} ${payAmount?.main ?? payLabel}`
+        : (model.lines.find((l) => l.requestID === requestID)?.text ?? 'Also pay')
+    }, continued`;
+  const leadLine = (requestID: string, measuring: boolean) => (
+    <div
+      key={`lead:${requestID}`}
+      data-step-lead={requestID}
+      aria-hidden={measuring || undefined}
+      style={{
+        fontSize: steps.linePx(14),
+        fontWeight: 700,
+        lineHeight: 1.3,
+        padding: '2px 0 6px',
+        overflowWrap: 'anywhere',
+        // Drawn unseen while the card is being laid out: packSteps leaves room for it.
+        ...(measuring ? { position: 'absolute', left: 0, right: 0, top: 0, visibility: 'hidden' } : {}),
+      }}
+    >
+      <SaidText text={leadText(requestID)} />
     </div>
   );
   const payeeRow = (p: Payee) => <PayeeRow payee={p} amount={satsText} px={steps.linePx} />;
@@ -906,6 +940,18 @@ export const BundleSheet = (props: {
     ],
     ...lateLines.flatMap(lineBlocks),
   ]);
+  // Each payment and its payees in a box of their own; the other lines between them share one.
+  const boxed: { id: string; box: string; gap: boolean }[] = [];
+  for (const id of blockIds.filter((b) => !/^intro\d$/.test(b))) {
+    const was = boxed[boxed.length - 1];
+    const group = groupOf(id);
+    const box = group !== undefined ? `pay:${group}` : was?.box.startsWith('lines') ? was.box : `lines${boxed.length}`;
+    boxed.push({ id, box, gap: !!was && was.box !== box });
+  }
+  const splittable = [...new Set(blockIds.filter((id) => payeeOf(id) !== undefined).map((id) => payeeOf(id)!))];
+  // The payment this step goes on with, when its heading or tick was on the one before.
+  const firstShown = blockIds.find((id) => steps.shown.has(id));
+  const continued = firstShown === undefined ? undefined : payeeOf(firstShown);
   const paneLine = model.lines.find((l) => l.requestID === pane);
   const heroShown = !!hero && !hasChoices && steps.count === 1 && steps.spare >= HERO_MIN;
   const heading =
@@ -968,7 +1014,7 @@ export const BundleSheet = (props: {
         </span>
         {heading}
       </p>
-      <div ref={rowsRef} data-testid={careful ? 'careful-lines' : 'choice-lines'}>
+      <div ref={rowsRef} className="relative" data-testid={careful ? 'careful-lines' : 'choice-lines'}>
         {introNodes.map(
           (_, i) =>
             steps.shown.has(`intro${i}`) && (
@@ -977,21 +1023,28 @@ export const BundleSheet = (props: {
               </div>
             ),
         )}
-        {blockIds
-          .filter((id) => !/^intro\d$/.test(id) && steps.shown.has(id))
-          .map((id, i, all) => (
-            <div
-              key={id}
-              data-step-block={id}
-              style={{
-                background: careful ? CARD.redChip : CARD.chip,
-                borderTop: `1px solid ${i ? (careful ? CARD.redBg : CARD.bg) : 'transparent'}`,
-                borderRadius: `${i ? 0 : 14}px ${i ? 0 : 14}px ${i < all.length - 1 ? '0 0' : '14px 14px'}`,
-              }}
-            >
-              {rows.get(id)}
-            </div>
-          ))}
+        {!steps.measured && splittable.map((g) => leadLine(g, true))}
+        {steps.measured && continued !== undefined && leadLine(continued, false)}
+        {boxed
+          .filter((b) => steps.shown.has(b.id))
+          .map(({ id, box, gap }, i, all) => {
+            const top = all[i - 1]?.box !== box;
+            const bottom = all[i + 1]?.box !== box;
+            return (
+              // The gap between boxes is part of the block, and the same on every step: its height never changes.
+              <div key={id} data-step-block={id} style={{ paddingTop: gap ? 8 : 0 }}>
+                <div
+                  style={{
+                    background: careful ? CARD.redChip : CARD.chip,
+                    borderTop: `1px solid ${top ? 'transparent' : careful ? CARD.redBg : CARD.bg}`,
+                    borderRadius: `${top ? '14px 14px' : '0 0'} ${bottom ? '14px 14px' : '0 0'}`,
+                  }}
+                >
+                  {rows.get(id)}
+                </div>
+              </div>
+            );
+          })}
       </div>
     </>
   );
