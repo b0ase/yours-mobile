@@ -53,10 +53,14 @@ export type CheckedPlan = {
   legacyHouseFee: boolean;
   /**
    * The first buy of a coin: nothing is sold yet, so no trade of the pool's says which address its BSV goes to, and
-   * the one that takes the whole purchase can't be checked. The person must be told and agree before it is signed
-   * (executeTrade refuses without it).
+   * the one that takes the whole purchase can't be checked.
    */
   firstBuy: boolean;
+  /**
+   * A buy whose pool address nothing independent vouches for: the first buy, or a later one while the token index gives
+   * no answer. The person must be told and agree before it is signed (executeTrade refuses without it).
+   */
+  poolUnchecked: boolean;
 };
 
 const OP_IF = 0x63;
@@ -113,6 +117,8 @@ export type PlanContext = {
   buyAddress?: string;
   /** The coin's route fee address when known (creator route); otherwise any P2PKH of the exact fee. */
   routeAddress?: string | null;
+  /** Buy: the token index, not the trade server, has the pool's token coin as real (client.ts poolBacking). */
+  poolProven?: boolean;
   /** Addresses of this wallet: no pool input may be locked to them. */
   mine?: string[];
 };
@@ -202,6 +208,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
   // the house output below is shown on the sheet. Any other rate fails the exact quote check.
   const sold = SUPPLY - poolTokens;
   const firstBuy = side === 'buy' && sold === BigInt(0);
+  const poolUnchecked = side === 'buy' && (firstBuy || !ctx.poolProven);
   // Every curve trade leaves the pool's tokens and its BSV side by side in one transaction, the BSV exactly what the
   // curve holds at that point (0 once everything is sold back). Money goes only to a coin that is that one.
   if (side === 'buy' && reserveAddr) {
@@ -263,7 +270,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
       sats: reserve + q.curveSats,
       what: 'BSV into the pool',
       to: addr ?? '',
-      unchecked: firstBuy,
+      unchecked: poolUnchecked,
     });
   } else {
     want.push({
@@ -367,6 +374,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
     minSats,
     legacyHouseFee: legacy,
     firstBuy,
+    poolUnchecked,
   };
 }
 

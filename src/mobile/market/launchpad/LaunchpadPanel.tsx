@@ -305,9 +305,9 @@ const CoinSheet = ({
   // Real money: the first tap fetches and checks the server's plan; nothing is signed until Confirm,
   // and the confirmation lists the plan's checked outputs (what is actually signed).
   const [prepared, setPrepared] = useState<PreparedTrade | null>(null);
-  /** First buy of a coin: the checked plan for which the person agreed to pay a pool address we can't check. */
-  const [firstBuyAgreed, setFirstBuyAgreed] = useState<PreparedTrade['checked'] | null>(null);
-  const firstBuyOk = !!prepared && firstBuyAgreed === prepared.checked;
+  /** The checked plan for which the person agreed to pay a pool address we can't check. */
+  const [poolAgreed, setPoolAgreed] = useState<PreparedTrade['checked'] | null>(null);
+  const poolOk = !!prepared && poolAgreed === prepared.checked;
   const dropPlan = useCallback(() => {
     setPrepared((p) => {
       if (p) void cancelTrade(p);
@@ -365,7 +365,15 @@ const CoinSheet = ({
       const { publicKey } = await apiContext.wallet.getPublicKey({ identityKey: true });
       setPrepared(
         await prepareTrade(
-          { client: apiContext.wallet, address, publicKey },
+          {
+            client: apiContext.wallet,
+            address,
+            publicKey,
+            tokenStates: async (tokenId, outpoints) => {
+              const said = (await apiContext.services?.bsv21.getOutputStatus(tokenId, outpoints)) ?? [];
+              return new Map(said.map((s) => [s.outpoint.toLowerCase().replace('_', '.'), s.state]));
+            },
+          },
           { id, sym: coin.sym, icon: coinImage(id).replace('https://ordfs.network/', ''), routeAddress },
           side,
           amt,
@@ -390,7 +398,7 @@ const CoinSheet = ({
     setError('');
     setDone(null);
     try {
-      const r = await executeTrade({ ...p, firstBuyAgreed }, setStatus);
+      const r = await executeTrade({ ...p, poolAgreed }, setStatus);
       setDone(r);
       setAmount('');
       refresh();
@@ -621,15 +629,18 @@ const CoinSheet = ({
                   From this account: the pool inputs above are the pool&apos;s; your wallet adds its own coins, the
                   index fee and a few hundred sats network fee. Trades are final. The quote holds for about a minute.
                 </p>
-                {prepared.checked.firstBuy && (
+                {prepared.checked.poolUnchecked && (
                   <label className="flex items-start gap-2 text-xs text-[#F5C542]">
                     <input
                       type="checkbox"
-                      checked={firstBuyOk}
-                      onChange={(e) => setFirstBuyAgreed(e.target.checked ? prepared.checked : null)}
+                      checked={poolOk}
+                      onChange={(e) => setPoolAgreed(e.target.checked ? prepared.checked : null)}
                     />
-                    You are the first to buy this coin. We can’t check that the pool address above belongs to the coin,
-                    only that TokenBlaster gave it. If it is wrong, your BSV is gone. I want to go on.
+                    {prepared.checked.firstBuy
+                      ? 'You are the first to buy this coin.'
+                      : 'The token index didn’t answer about this coin’s pool.'}{' '}
+                    We can’t check that the pool address above belongs to the coin, only that TokenBlaster gave it. If
+                    it is wrong, your BSV is gone. I want to go on.
                   </label>
                 )}
                 <div className="flex gap-2">
@@ -643,7 +654,7 @@ const CoinSheet = ({
                   <button
                     type="button"
                     onClick={() => void go()}
-                    disabled={prepared.checked.firstBuy && !firstBuyOk}
+                    disabled={prepared.checked.poolUnchecked && !poolOk}
                     className="flex-1 h-11 rounded-xl text-sm font-bold disabled:opacity-40"
                     style={{ background: GOLD, color: '#010101' }}
                   >

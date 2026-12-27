@@ -17,7 +17,8 @@ const NEVER_SENT = ['failed', 'unsigned', 'unprocessed', 'nosend'] as const;
 
 /**
  * Money records with no txid on this device's store (set aside or not) that may exist on chain: every one of them in
- * `open`, and the next ones to look up in `rows`.
+ * `open`, and the next ones to look up in `rows`. One that keeps neither a script nor a pair that gives one names no
+ * coin: there is nothing to look up, now or later, so it is in neither.
  */
 export async function findBrokenRows(
   sp: Store,
@@ -30,6 +31,7 @@ export async function findBrokenRows(
     for (const t of await sp.findTransactions({ partial: { userId, status }, noRawTx: true }))
       if (!t.txid) neverSent.add(t.transactionId);
   const open: number[] = [];
+  const noPair: number[] = [];
   for (let offset = 0; ; offset += PAGE) {
     const page = await sp.findOutputs({ partial: { userId }, noScript: true, paged: { limit: PAGE, offset } });
     // Change, or money set aside from a backup page (its change flag and basket went with it).
@@ -41,9 +43,14 @@ export async function findBrokenRows(
         (r.change || isSetAsideMoney(r)) &&
         !neverSent.has(r.transactionId)
       )
-        open.push(r.outputId);
+        (r.derivationPrefix && r.derivationSuffix ? open : noPair).push(r.outputId);
     if (page.length < PAGE) break;
   }
+  // Without a pair, only a kept script can name the coin.
+  for (const outputId of noPair)
+    if ((await sp.findOutputs({ partial: { userId, outputId } }))[0]?.lockingScript?.length) open.push(outputId);
+  open.sort((a, b) => a - b);
+  const nothing = new Set<number>();
   const next = open.filter((id) => !o.skip(id)).sort((a, b) => o.lastAsked(a) - o.lastAsked(b));
   const rows: BrokenRow[] = [];
   for (const outputId of next) {
@@ -60,11 +67,12 @@ export async function findBrokenRows(
           senderIdentityKey: r.senderIdentityKey,
         });
       } catch {
-        // not a pair this wallet can derive: it stays open
+        // not a pair this wallet can derive
       }
     if (lockingScript) rows.push({ outputId, vout: r.vout, satoshis: r.satoshis, lockingScript });
+    else nothing.add(outputId);
   }
-  return { rows, open };
+  return { rows, open: open.filter((id) => !nothing.has(id)) };
 }
 
 export function makeHealDeps(w: {

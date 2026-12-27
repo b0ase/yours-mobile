@@ -10,6 +10,7 @@ import type { StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-
 import {
   REMOTE_READ_MS,
   isSetAsideMoney,
+  rowContradicts,
   rowMatchesOutput,
   timedStep,
   type Derivation,
@@ -322,6 +323,7 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
       if (tx.id('hex') !== txid) throw new Error('raw tx does not hash to txid');
       const scriptAt = Transaction.parseScriptOffsets(rawTx).outputs;
       await withRepairStore(storage, async (sp, userId) => {
+        const maxScript = sp.getSettings().maxOutputScript;
         await sp.transaction(async (trx) => {
           const now = new Date();
           const { proven } = await sp.findOrInsertProvenTx(
@@ -358,7 +360,8 @@ export function makeTxidRecoverDeps(w: TxidWiring): TxidRecoverDeps {
                 spentBy: undefined,
                 txid,
                 satoshis: out.satoshis,
-                lockingScript: out.lockingScript.toBinary(),
+                // A script over the store's own limit is left off the row, as the toolbox does, and read from the raw tx.
+                lockingScript: scriptAt[o.vout].length > maxScript ? undefined : out.lockingScript.toBinary(),
                 scriptLength: scriptAt[o.vout].length,
                 scriptOffset: scriptAt[o.vout].offset,
               },
@@ -490,7 +493,7 @@ export function makePostageReconcileWiring(w: TxidWiring) {
       const tx = Transaction.fromBinary(rawTx);
       for (const o of rows?.outputs ?? []) {
         // A row that says something else than the transaction needs its owner proven first (recoverPaymentByTxid).
-        if (!rowMatchesOutput(o, tx.outputs[o.vout])) continue;
+        if (rowContradicts(o, tx.outputs[o.vout])) continue;
         // Only outputs the chain says are still unspent become spendable; a spent or unclear one is left as is.
         if ((await deps.isUnspent(`${row.txid}.${o.vout}`).catch(() => undefined)) === true) outputIds.push(o.outputId);
       }

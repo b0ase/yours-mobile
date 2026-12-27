@@ -63,6 +63,18 @@ export const isOneUseRequestID = (requestID: unknown): boolean =>
 /** The same words permissionBundle.ts reads as a sign-in protocol. */
 export const SIGN_IN_NAME = /\b(auth|authentication|sign[- ]?in|login|log[- ]?in)\b/i;
 
+/** More ways of naming a login, also run together ("acmelogin"): whole words or word ends, so not "blogindex". */
+const LOGIN_NAME =
+  /(auth|login|logon|signin|signon)\d*\b|\b(login\w*|log[- ]?(in|on)|sign[- ]?(in|on)|oauth\w*|authenticat\w+|authn|sso|oidc)\b/i;
+/**
+ * "acme session" is a login too, but plenty of things people do are sessions: a game that signs every move under
+ * "game session" would ask at every move. So "session" counts only as the last word, and not when the name says what
+ * is being done. Such a name keeps the ordinary one Allow, on its own sheet.
+ */
+const SESSION_NAME = /\bsessions?$/i;
+const ACTIVITY =
+  /\b(games?|gaming|play|playing|match|round|battle|arcade|poker|chess|jam|music|listening|recording|studio|stream|streaming|video|photo|call|chat|training|workout|study)\b/i;
+
 /** The 'anyone' public key (private key 1, the generator point), compressed: what 'anyone' means to the SDK. */
 export const ANYONE_PUBLIC_KEY = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
 
@@ -133,7 +145,9 @@ const protoKey = (p: readonly [number, string]) => `${p[0]}:${p[1].trim().toLowe
 export const isSignInShapedName = (name: unknown): boolean => {
   if (typeof name !== 'string') return false;
   const n = name.trim().toLowerCase();
-  return SIGN_IN_NAME.test(n) || n === 'message signing';
+  return (
+    SIGN_IN_NAME.test(n) || n === 'message signing' || LOGIN_NAME.test(n) || (SESSION_NAME.test(n) && !ACTIVITY.test(n))
+  );
 };
 
 /** A one-tap sign-in of ours (see ONE_TAP_SIGN_INS). */
@@ -180,13 +194,6 @@ function asProtocol(p: unknown): [number, string] | null {
 }
 
 /**
- * A login by name, for one named service: also a session, "log on", OAuth or SSO, and names run together ("acmelogin").
- * Whole words or word ends only, so "blogindex", "author" and "possession" are not logins.
- */
-const LOGIN_NAME =
-  /(auth|login|logon|signin|signon)\d*\b|\b(login\w*|log[- ]?(in|on)|sign[- ]?(in|on)|sessions?|oauth\w*|authenticat\w+|authn|sso|oidc)\b/i;
-
-/**
  * Level 2, a login name, and one named service (a public key): what is made is a login token for that service. Only
  * the name decides: a time in the keyID is common in keys shared with one party that sign nobody in (a payment, a deal).
  */
@@ -197,7 +204,7 @@ const isNamedServiceToken = (p: [number, string], cp: unknown): boolean =>
   cp !== 'anyone' &&
   !p[1].trim().toLowerCase().startsWith('p ') &&
   !ONE_TAP_SIGN_INS.has(protoKey(p)) &&
-  (isSignInShapedName(p[1]) || LOGIN_NAME.test(p[1]));
+  isSignInShapedName(p[1]);
 
 /**
  * True for a site's createSignature that needs its own approval every time (the rule above). Reads the counterparty
@@ -217,9 +224,9 @@ export const isBearerSignature = (args: unknown, host?: string): boolean => {
   if (p[0] === 0) return true;
   // Level 1: every signature not made as 'self' (a level-1 grant covers every counterparty).
   if (p[0] === 1) return cp !== 'self' && !(cp === 'anyone' && isLevel1AnyoneOk(p, host));
-  if (cp !== 'anyone') return isNamedServiceToken(p, cp);
   if (ONE_TAP_SIGN_INS.has(protoKey(p))) return false;
-  return SIGN_IN_NAME.test(name) || name === 'message signing' || isTimeKeyID(a.keyID);
+  if (cp !== 'anyone') return isNamedServiceToken(p, cp);
+  return isSignInShapedName(name) || isTimeKeyID(a.keyID);
 };
 
 /**

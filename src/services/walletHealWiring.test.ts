@@ -76,16 +76,21 @@ describe('records with no txid', () => {
     expect(seen.size).toBe(600);
   });
 
-  test('a record with no script gets it from its own pair; one with neither stays open and takes no turn', async () => {
+  test('a record with no script gets it from its own pair; one that can never be looked up is left out', async () => {
     const pair = { derivationPrefix: 'YQ==', derivationSuffix: 'Yg==' };
     const r = await findBrokenRows(
-      store([row(1, { lockingScript: undefined }), row(2, { lockingScript: undefined, ...pair })]),
+      store([
+        row(1, { lockingScript: undefined }),
+        row(2, { lockingScript: undefined, ...pair }),
+        // A pair with no key in it: nothing to look up either.
+        row(3, { lockingScript: undefined, ...pair, senderIdentityKey: 'not a key' }),
+      ]),
       1,
       kd,
       all,
     );
     expect(r.rows).toEqual([{ outputId: 2, vout: 0, satoshis: 10, lockingScript: brc29Script(kd, pair) }]);
-    expect(r.open).toEqual([1, 2]);
+    expect(r.open).toEqual([2]);
     expect(Utils.toArray(r.rows[0].lockingScript, 'hex')).toHaveLength(25);
   });
 

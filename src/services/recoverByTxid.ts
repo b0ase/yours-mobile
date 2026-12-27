@@ -75,15 +75,23 @@ export type ActiveRows = {
   }[];
 };
 
-/** Does a stored row say what the transaction's own output says: the same amount and the same locking script? */
-export const rowMatchesOutput = (
+/**
+ * Does a stored row say something else than the transaction's own output? A row with no script says nothing about it:
+ * the toolbox leaves the script off its own change and off long scripts, and reads it back from the transaction.
+ */
+export const rowContradicts = (
   row: { satoshis?: number; lockingScript?: ArrayLike<number> | null },
   out: Pick<TransactionOutput, 'lockingScript' | 'satoshis'> | undefined,
 ): boolean =>
-  !!out &&
-  row.satoshis === out.satoshis &&
-  !!row.lockingScript?.length &&
-  Utils.toHex(Array.from(row.lockingScript)) === out.lockingScript.toHex();
+  !out ||
+  row.satoshis !== out.satoshis ||
+  (!!row.lockingScript?.length && Utils.toHex(Array.from(row.lockingScript)) !== out.lockingScript.toHex());
+
+/** Does a stored row say, in full, what the transaction's own output says: the same amount and the same locking script? */
+export const rowMatchesOutput = (
+  row: { satoshis?: number; lockingScript?: ArrayLike<number> | null },
+  out: Pick<TransactionOutput, 'lockingScript' | 'satoshis'> | undefined,
+): boolean => !!row.lockingScript?.length && !rowContradicts(row, out);
 
 export type TxidRecoverDeps = {
   keyDeriver: Pick<KeyDeriver, 'derivePrivateKey'> & { identityKey: string };

@@ -18,7 +18,10 @@ import { guardReservedProtocols } from './reservedProtocols';
 import {
   guardSharedKeySigning,
   isBearerSignature,
+  ANYONE_PUBLIC_KEY,
+  isOneTapSignIn,
   isOneUseHmac,
+  isSignInShapedName,
   isOneUseRequestID,
   isTimeKeyID,
 } from './sharedKeySigning';
@@ -308,10 +311,20 @@ describe('a login made for one named service', () => {
   });
 
   test('however the login is named; ordinary words that only look like it keep their one Allow', () => {
-    const asks = (name: string) => isBearerSignature(login({ protocolID: [2, name] }));
+    // The same names whoever the login is for: one service, anyone, or nobody named (which signs for anyone).
+    const asks = (name: string) => {
+      const said = [SERVICE, 'anyone', ANYONE_PUBLIC_KEY, undefined, null].map((counterparty) =>
+        isBearerSignature(login({ protocolID: [2, name], counterparty })),
+      );
+      expect([name, new Set(said).size]).toEqual([name, 1]);
+      expect([name, isSignInShapedName(name)]).toEqual([name, said[0]]); // what the sheet and the upgrade go by
+      return said[0];
+    };
     for (const name of [
       'acme session',
       'acme sessions',
+      'user session',
+      'game login session',
       'acme logon',
       'acme log on',
       'acmelogin',
@@ -343,8 +356,28 @@ describe('a login made for one named service', () => {
       'catalog only',
       'signing records',
       'logo ink',
+      'game session',
+      'acme game session',
+      'jam session',
+      'session notes',
+      'session scores',
     ])
       expect([name, asks(name)]).toEqual([name, false]);
+  });
+
+  test('our own one-tap sign-ins keep their grant, whoever they are for', () => {
+    for (const name of ['bwallet sign in', 'bads session', 'auth message signature'])
+      for (const counterparty of [SERVICE, 'anyone', undefined]) {
+        expect(isOneTapSignIn([2, name])).toBe(true);
+        expect(isBearerSignature(login({ protocolID: [2, name], counterparty }))).toBe(false);
+      }
+  });
+
+  test('one Allow for anyone is not a standing right either', async () => {
+    const { wallet, sheets } = setup();
+    for (const keyID of ['k', 'k2'])
+      await wallet.createSignature(login({ protocolID: [2, 'acme session'], keyID, counterparty: undefined }), SITE);
+    expect(sheets.map((s) => isOneUseRequestID(s.requestID))).toEqual([true, true]);
   });
 
   test('login codes (HMAC) the same way', () => {

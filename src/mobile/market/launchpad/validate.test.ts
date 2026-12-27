@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
-import { Beef, P2PKH, PrivateKey, Script, Transaction, type WalletInterface } from '@bsv/sdk';
+import { Beef, P2PKH, PrivateKey, Script, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk';
 import { LEGACY_HOUSE_BPS, SUPPLY, poolSats, quoteBuy, quoteSell } from './curve';
 import { bsv21 } from './tokens';
 import type { TradePlan } from './shape';
@@ -13,7 +13,7 @@ import {
   validatePlan,
   type PlanContext,
 } from './validate';
-import { FIRST_BUY_UNCONFIRMED, executeTrade, prepareTrade } from './client';
+import { FIRST_BUY_UNCONFIRMED, POOL_UNCONFIRMED, executeTrade, prepareTrade } from './client';
 import { __setRegionStatusForTests } from '../../region/region';
 import { CURVE_COINS_ENABLED, STORE_BUILD } from '../../storeBuild';
 
@@ -94,6 +94,7 @@ function honest(
     buyAddress: side === 'buy' ? BUY_TO : undefined,
     routeAddress: ROUTE_ADDR,
     mine: [ME],
+    poolProven: true,
   };
   return { plan, ctx, q };
 }
@@ -164,6 +165,15 @@ describe('validatePlan: accepts the honest plan', () => {
     expect(withPoolBsv(SOLD, RESERVE, { sameTx: false, to: addr() })).toThrow(/doesn’t fit/);
     for (const sats of [1n, RESERVE - 1n, RESERVE + 1n])
       expect(withPoolBsv(SOLD, sats, { sameTx: true, to: addr() })).toThrow(/doesn’t fit/);
+  });
+  test('a pool nothing independent has confirmed: its address is unchecked and the person must agree', () => {
+    const { plan, ctx } = honest('buy', BUY);
+    const c = validatePlan(plan, { ...ctx, poolProven: undefined });
+    expect([c.firstBuy, c.poolUnchecked]).toEqual([false, true]);
+    expect(c.rows.find((r) => r.what === 'BSV into the pool')?.unchecked).toBe(true);
+    expect(validatePlan(plan, ctx).poolUnchecked).toBe(false);
+    const sell = honest('sell', SELL);
+    expect(validatePlan(sell.plan, { ...sell.ctx, poolProven: undefined }).poolUnchecked).toBe(false);
   });
   test('later buys and sells read the pool address from the chain', () => {
     for (const side of ['buy', 'sell'] as const) {
@@ -353,6 +363,13 @@ describe('sell payout', () => {
   });
 });
 
+/** The token index's word on every coin it is asked about. */
+type PoolIndex = NonNullable<Parameters<typeof prepareTrade>[0]['tokenStates']>;
+const says =
+  (state: string): PoolIndex =>
+  async (_id, ops) =>
+    new Map(ops.map((op) => [op, state]));
+
 describe('trade() refuses a malicious server plan before the wallet signs anything', () => {
   const realFetch = globalThis.fetch;
   // A visitor the region check let through (region/region.ts; the UK / unknown case is regionGate.test.ts).
@@ -363,7 +380,13 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
   });
   const run = async (
     mutate: (p: TradePlan) => void,
-    opts: { legacy?: boolean; reserve?: boolean; sold?: bigint; agree?: 'this quote' | 'another quote' } = {},
+    opts: {
+      legacy?: boolean;
+      reserve?: boolean;
+      sold?: bigint;
+      agree?: 'this quote' | 'another quote';
+      index?: PoolIndex | null;
+    } = {},
   ) => {
     const { plan } = honest('buy', BUY, opts);
     const steps: string[] = [];
@@ -389,7 +412,12 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
       },
     } as unknown as WalletInterface;
     const err = await prepareTrade(
-      { client, address: ME, publicKey: pub },
+      {
+        client,
+        address: ME,
+        publicKey: pub,
+        tokenStates: opts.index === null ? undefined : (opts.index ?? says('valid')),
+      },
       { id: COIN, sym: 'TEST', routeAddress: ROUTE_ADDR },
       'buy',
       BUY,
@@ -400,7 +428,7 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
         executeTrade({
           ...p,
           // What another quote's tick would leave behind: the same plan, checked separately.
-          firstBuyAgreed: opts.agree === 'this quote' ? p.checked : opts.agree ? { ...p.checked } : undefined,
+          poolAgreed: opts.agree === 'this quote' ? p.checked : opts.agree ? { ...p.checked } : undefined,
         }),
       )
       .then(
@@ -437,11 +465,50 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
     expect((await run(() => undefined, { ...first, agree: 'this quote' })).created).toBe(1);
     // The panel's tick is for the plan on screen, so a new quote starts unticked.
     const panel = readFileSync(new URL('./LaunchpadPanel.tsx', import.meta.url), 'utf8');
-    expect(panel).toContain('const firstBuyOk = !!prepared && firstBuyAgreed === prepared.checked;');
-    expect(panel).toContain('checked={firstBuyOk}');
-    expect(panel).toContain('setFirstBuyAgreed(e.target.checked ? prepared.checked : null)');
-    expect(panel).toContain('executeTrade({ ...p, firstBuyAgreed }, setStatus)');
-    expect(panel).toContain('disabled={prepared.checked.firstBuy && !firstBuyOk}');
+    expect(panel).toContain('const poolOk = !!prepared && poolAgreed === prepared.checked;');
+    expect(panel).toContain('checked={poolOk}');
+    expect(panel).toContain('setPoolAgreed(e.target.checked ? prepared.checked : null)');
+    expect(panel).toContain('executeTrade({ ...p, poolAgreed }, setStatus)');
+    expect(panel).toContain('disabled={prepared.checked.poolUnchecked && !poolOk}');
+  });
+  test('a later buy needs no tick once the token index has the pool’s coin; without its word, it does', async () => {
+    const asked: [string, string[]][] = [];
+    const index: PoolIndex = async (id, ops) => (asked.push([id, ops]), new Map(ops.map((op) => [op, 'Valid'])));
+    expect((await run(() => undefined, { index })).created).toBe(1);
+    expect(asked[0][0]).toBe(COIN);
+    expect(asked[0][1]).toHaveLength(1);
+    for (const silent of [
+      null,
+      says('unknown'),
+      async () => new Map<string, string>(),
+      async () => Promise.reject(new Error('down')),
+    ]) {
+      const no = await run(() => undefined, { index: silent });
+      expect(no.err?.message).toContain(POOL_UNCONFIRMED);
+      expect(no.created).toBe(0);
+      expect((await run(() => undefined, { index: silent, agree: 'this quote' })).created).toBe(1);
+    }
+    // The panel asks the wallet's own index, not the trade server.
+    const panel = readFileSync(new URL('./LaunchpadPanel.tsx', import.meta.url), 'utf8');
+    expect(panel).toMatch(/tokenStates: [\s\S]{0,160}bsv21\.getOutputStatus\(/);
+  });
+  test('a pool coin that holds more tokens than it was given: refused', async () => {
+    const r = await run((p) => {
+      const from = new Transaction();
+      from.addOutput({ lockingScript: bsv21(COIN, 5n, TOKEN_ADDR), satoshis: 1 });
+      const src = new Transaction();
+      src.addInput({ sourceTransaction: from, sourceOutputIndex: 0, unlockingScript: new UnlockingScript([]) });
+      src.addOutput({ lockingScript: bsv21(COIN, SUPPLY - SOLD, TOKEN_ADDR), satoshis: 1 });
+      src.addOutput({ lockingScript: Script.fromHex(p2pkh(RESERVE_ADDR)), satoshis: Number(RESERVE) });
+      const beef = new Beef();
+      beef.mergeTransaction(src);
+      p.beef = beef.toHex();
+      p.inputs[0].outpoint = `${src.id('hex')}_0`;
+      p.inputs[1].outpoint = `${src.id('hex')}_1`;
+    });
+    expect(r.err?.message).toMatch(/Refusing to sign/);
+    expect(r.created).toBe(0);
+    expect(r.steps).toEqual(['prepare', 'cancel']);
   });
   test('a server still on the legacy 0.70% fee: the plan reaches the wallet too (transition)', async () => {
     const r = await run(() => undefined, { legacy: true });
