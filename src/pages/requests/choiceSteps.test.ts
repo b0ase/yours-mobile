@@ -1,6 +1,6 @@
 /** Owner, 27 Dec 2026: "If you untick permissions you must show them in the card with no scrolling." */
 import { describe, expect, test } from 'bun:test';
-import { cappedPx, packSteps, rowSeen } from './choiceSteps';
+import { cappedPx, manySteps, packSteps, rowSeen } from './choiceSteps';
 
 describe('lines go on as many steps as they need', () => {
   test('every line is on exactly one step, in order, and no step is taller than the room', () => {
@@ -73,4 +73,15 @@ describe('a payment and who it pays', () => {
   test('the heading is never left alone at the foot of a step', () => {
     expect(packSteps([60, 30, 30, 30, 30], 90, 0, at([undefined, 'p', 'p', 'p', 'p']))).toEqual([[0], [1, 2, 3], [4]]);
   });
+});
+
+test('a card that would take many steps in large text gives up some of it; at the usual size nothing changes', () => {
+  expect([manySteps(4, 2, 0), manySteps(5, 2, 0), manySteps(8, 2, 1), manySteps(9, 2, 1)]).toEqual([
+    false,
+    true,
+    false,
+    true,
+  ]);
+  // Never as far as shortening a site's words, and not for a phone at 100%.
+  expect([manySteps(40, 2, 2), manySteps(40, 1, 0)]).toEqual([false, false]);
 });

@@ -68,7 +68,8 @@ export const rowSeen = (
 /**
  * How much the card has given up so that its tallest line fits: 0 nothing; 1 the heading and buttons stop growing with
  * the phone's text size; 2 the lines stop growing at 130% too; 3 a site's own long
- * words are shortened (whole under the line's ⓘ). Only as far as a line needs.
+ * words are shortened (whole under the line's ⓘ). Only as far as a line needs, or a long card in large text: more than
+ * four steps give up 1, more than eight give up 2.
  */
 export type Squeeze = 0 | 1 | 2 | 3;
 const MOST: Squeeze = 3;
@@ -76,6 +77,9 @@ const MOST: Squeeze = 3;
 /** A text size that stops growing at `most` times its design size, whatever the phone's text setting. */
 export const cappedPx = (px: number, textScale: number, most: number): number =>
   textScale > most ? Math.round(((px * most) / textScale) * 100) / 100 : px;
+
+export const manySteps = (steps: number, textScale: number, squeeze: Squeeze): boolean =>
+  textScale > 1.15 && squeeze < 2 && steps > 4 * (squeeze + 1);
 
 /** The phone's own text setting (Android's font size reaches px sizes too): drawn width over the plain width. */
 const PROBE = 'MMMMMMMMMM';
@@ -108,12 +112,16 @@ interface Measured {
   heights: Map<string, number>;
 }
 
+/** To the fraction of a pixel: a dozen rows each rounded down are a row's edge under the buttons. */
+const heightOf = (el: HTMLElement) => el.getBoundingClientRect().height;
+const leadKey = (el: HTMLElement) => `lead\n${el.dataset.stepLead}`;
 const SCROLLER = '[data-approval-scroll]';
 const parts = (rows: HTMLElement) => {
   const card = rows.closest<HTMLElement>(SCROLLER);
   const footer = card?.querySelector<HTMLElement>('[data-testid="approval-choices"]');
   const blocks = [...rows.querySelectorAll<HTMLElement>('[data-step-block]')];
-  return card && footer ? { card, footer, blocks } : undefined;
+  const leads = [...rows.querySelectorAll<HTMLElement>('[data-step-lead]')];
+  return card && footer ? { card, footer, blocks, leads } : undefined;
 };
 
 export function useChoiceSteps(o: {
@@ -154,26 +162,27 @@ export function useChoiceSteps(o: {
     const chrome =
       [...p.card.children].reduce(
         // The art is drawn in what is left over, so it is no part of what the lines have to leave room for.
-        (n, c) => n + ((c as HTMLElement).dataset.hero === undefined ? (c as HTMLElement).offsetHeight : 0),
+        (n, c) => n + ((c as HTMLElement).dataset.hero === undefined ? heightOf(c as HTMLElement) : 0),
         0,
-      ) - rows.current.offsetHeight;
+      ) - heightOf(rows.current);
     const was = size.current;
     const same = !!was && was.w === w && was.h === h;
     if (!ready) {
-      const heights = new Map(p.blocks.map((b) => [b.dataset.stepBlock ?? '', b.offsetHeight]));
+      const heights = new Map([
+        ...p.blocks.map((b): [string, number] => [b.dataset.stepBlock ?? '', heightOf(b)]),
+        ...p.leads.map((e): [string, number] => [leadKey(e), heightOf(e)]),
+      ]);
       const most = same ? Math.max(was.chrome, chrome) : chrome;
       size.current = { w, h, chrome: most, heights };
       const list = ids.map((id) => heights.get(id) ?? 0);
       const room = h - most - 1;
-      const leads = new Map(
-        [...p.card.querySelectorAll<HTMLElement>('[data-step-lead]')].map((e) => [e.dataset.stepLead, e.offsetHeight]),
-      );
       const of = ids.map(groupOf);
-      const lead = of.map((g, i) => (g !== undefined && g === of[i - 1] ? (leads.get(g) ?? 0) : 0));
+      const lead = of.map((g, i) => (g !== undefined && g === of[i - 1] ? (heights.get(`lead\n${g}`) ?? 0) : 0));
       const tooTall = list.some((x, i) => x + lead[i] > room);
       const scale = textScaleOf(p.card.querySelector('[data-text-probe]'));
       if (Math.abs(scale - textScale) > 0.02) setTextScale(scale);
-      if (tooTall && squeeze < MOST) {
+      const steps = packSteps(list, room, keep.current ? ids.indexOf(at) : 0, { of, lead });
+      if ((tooTall && squeeze < MOST) || manySteps(steps.length, scale, squeeze)) {
         // Give up a little more and measure again: the sizes so far were for a roomier card.
         size.current = null;
         setSqueeze((squeeze + 1) as Squeeze);
@@ -181,16 +190,16 @@ export function useChoiceSteps(o: {
       }
       setLayout({
         key,
-        steps: packSteps(list, room, keep.current ? ids.indexOf(at) : 0, { of, lead }),
+        steps,
         tall: tooTall,
         spare: room - list.reduce((a, b) => a + b, 0),
       });
       return;
     }
-    const moved = p.blocks.some(
-      (b) => Math.abs(b.offsetHeight - (was?.heights.get(b.dataset.stepBlock ?? '') ?? 0)) > 1,
-    );
-    if (same && !moved && chrome <= was.chrome) return;
+    const differs = (el: HTMLElement, id: string) => Math.abs(heightOf(el) - (was?.heights.get(id) ?? 0)) > 0.5;
+    const moved =
+      p.blocks.some((b) => differs(b, b.dataset.stepBlock ?? '')) || p.leads.some((e) => differs(e, leadKey(e)));
+    if (same && !moved && chrome <= was.chrome + 0.5) return;
     // The taller buttons are kept, or the next layout (drawn with the shorter ones) would come back here for ever.
     keep.current = same;
     if (same) size.current = { ...was, chrome: Math.max(was.chrome, chrome) };
