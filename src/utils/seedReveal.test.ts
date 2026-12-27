@@ -1,6 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
-import { copySeedWords, copyWithAutoClear, revealSeed, seedCopyText, SeedRevealError, seedWords } from './seedReveal';
+import {
+  copySeedWords,
+  copyWithAutoClear,
+  quietClipboard,
+  revealSeed,
+  seedCopyText,
+  SeedRevealError,
+  seedWords,
+} from './seedReveal';
 
 const PHRASE = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
 
@@ -142,6 +150,58 @@ describe('copying the 12 words from Settings', () => {
     waiting.fn?.();
     await Promise.resolve();
     expect(board).toBe('');
+  });
+  describe('what the late wipe takes', () => {
+    /** Copy the words, lose the focus, let 60 s pass, put `then` on the clipboard, come back. */
+    const comeBack = async (then: string | undefined, readText?: () => Promise<string>) => {
+      let board = '';
+      let focused = true;
+      let back: (() => void) | undefined;
+      let fire: (() => unknown) | undefined;
+      const clipboard = {
+        writeText: async (t: string) => {
+          if (!focused) throw new Error('not focused');
+          board = t;
+        },
+        ...(readText ? { readText: () => (focused ? readText() : Promise.reject(new Error('not focused'))) } : {}),
+      };
+      const timers = { set: ((fn: () => void) => ((fire = fn), 1)) as never, clear: (() => {}) as never };
+      await copyWithAutoClear('w1 w2', clipboard, undefined, timers, (fn) => ((back = fn), () => undefined));
+      focused = false;
+      await fire?.();
+      if (then !== undefined) board = then;
+      focused = true;
+      back?.();
+      await new Promise((r) => setTimeout(r, 0));
+      return () => board;
+    };
+    let now = '';
+    const reads = async () => now;
+
+    test('something else copied since is left alone, when the clipboard can be read', async () => {
+      now = 'an address';
+      expect((await comeBack('an address', reads))()).toBe('an address');
+    });
+    test('the words still there go, also inside a longer text', async () => {
+      for (now of ['w1 w2', ' w1\n w2 ', 'note: w1 w2 .']) expect((await comeBack(now, reads))()).toBe('');
+    });
+    test('a clipboard that can’t be read is emptied: the words left there are the greater loss', async () => {
+      expect((await comeBack('an address'))()).toBe('');
+      expect((await comeBack('an address', async () => Promise.reject(new Error('no'))))()).toBe('');
+    });
+    test('the clipboard is only read where that asks the person nothing', async () => {
+      const board = { writeText: async () => undefined, readText: async () => 'x' };
+      const nav = (query?: () => Promise<{ state: string }>) =>
+        ({ clipboard: board, ...(query ? { permissions: { query } } : {}) }) as never;
+      expect(await quietClipboard(nav(async () => ({ state: 'granted' }))).readText!()).toBe('x');
+      for (const n of [
+        nav(),
+        nav(async () => ({ state: 'prompt' })),
+        nav(async () => Promise.reject(new TypeError('unknown permission'))),
+      ])
+        await expect(quietClipboard(n).readText!()).rejects.toThrow();
+      expect(readFileSync('src/components/ShowSeedWords.tsx', 'utf8')).toContain('clipboard: () => quietClipboard()');
+    });
   });
   test('only an iPhone promises the 60 seconds; elsewhere the button says to keep the wallet open', () => {
     expect(seedCopyText(true).button).toContain('cleared after 60 s');

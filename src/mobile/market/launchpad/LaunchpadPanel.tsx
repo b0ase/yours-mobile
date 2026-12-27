@@ -305,8 +305,9 @@ const CoinSheet = ({
   // Real money: the first tap fetches and checks the server's plan; nothing is signed until Confirm,
   // and the confirmation lists the plan's checked outputs (what is actually signed).
   const [prepared, setPrepared] = useState<PreparedTrade | null>(null);
-  /** First buy of a coin: the person agreed to pay a pool address we can't check. */
-  const [firstBuyOk, setFirstBuyOk] = useState(false);
+  /** First buy of a coin: the checked plan for which the person agreed to pay a pool address we can't check. */
+  const [firstBuyAgreed, setFirstBuyAgreed] = useState<PreparedTrade['checked'] | null>(null);
+  const firstBuyOk = !!prepared && firstBuyAgreed === prepared.checked;
   const dropPlan = useCallback(() => {
     setPrepared((p) => {
       if (p) void cancelTrade(p);
@@ -357,7 +358,6 @@ const CoinSheet = ({
     setBusy(true);
     setError('');
     setDone(null);
-    setFirstBuyOk(false);
     try {
       const account = chromeStorageService.getCurrentAccountObject().account;
       const address = account?.addresses.bsvAddress ?? '';
@@ -390,7 +390,7 @@ const CoinSheet = ({
     setError('');
     setDone(null);
     try {
-      const r = await executeTrade({ ...p, firstBuyOk }, setStatus);
+      const r = await executeTrade({ ...p, firstBuyAgreed }, setStatus);
       setDone(r);
       setAmount('');
       refresh();
@@ -623,7 +623,11 @@ const CoinSheet = ({
                 </p>
                 {prepared.checked.firstBuy && (
                   <label className="flex items-start gap-2 text-xs text-[#F5C542]">
-                    <input type="checkbox" checked={firstBuyOk} onChange={(e) => setFirstBuyOk(e.target.checked)} />
+                    <input
+                      type="checkbox"
+                      checked={firstBuyOk}
+                      onChange={(e) => setFirstBuyAgreed(e.target.checked ? prepared.checked : null)}
+                    />
                     You are the first to buy this coin. We can’t check that the pool address above belongs to the coin,
                     only that TokenBlaster gave it. If it is wrong, your BSV is gone. I want to go on.
                   </label>

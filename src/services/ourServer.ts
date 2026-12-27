@@ -80,9 +80,9 @@ export function repairSyncRemote(
 /** Settings › Storage: our server is never added by hand (it joins only through its fill and hold-out). */
 export const OUR_SERVER_ADD_REFUSAL = `This server is added by ${APP_NAME} itself once your backup to it is complete, so it cannot be added here.`;
 /** Settings › Storage's add: the refusal for our server's URL in any spelling (review of f42df01f, 3), else undefined. */
-export function addRemoteRefusal(url: string, plainOk = false): string | undefined {
+export function addRemoteRefusal(url: string, plainOk?: unknown): string | undefined {
   if (isOurServer(url)) return OUR_SERVER_ADD_REFUSAL;
-  return isPlainRemote(url) && !plainOk ? PLAIN_REMOTE_REFUSAL : undefined;
+  return isPlainRemote(url) && plainOk !== true ? PLAIN_REMOTE_REFUSAL : undefined;
 }
 
 /**

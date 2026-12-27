@@ -8,6 +8,8 @@ describe('a storage server without encryption', () => {
       expect(isPlainRemote(url)).toBe(true);
       expect(addRemoteRefusal(url)).toBe(PLAIN_REMOTE_REFUSAL);
       expect(addRemoteRefusal(url, true)).toBeUndefined();
+      for (const no of [undefined, false, null, 'false', 1])
+        expect(addRemoteRefusal(url, no)).toBe(PLAIN_REMOTE_REFUSAL);
     }
   });
   test('https, and a server on this computer, are added as before', () => {
@@ -23,6 +25,11 @@ describe('a storage server without encryption', () => {
     const picker = readFileSync('src/components/ProviderPicker.tsx', 'utf8');
     expect(picker.indexOf('plainWarned !== url')).toBeGreaterThan(0);
     expect(picker.indexOf('plainWarned !== url')).toBeLessThan(picker.indexOf('await checkLiveness(url)'));
-    expect(readFileSync('src/background.ts', 'utf8')).toContain('addRemoteRefusal(url, plainOk)');
+    // The page's own answer, passed on as it came: nothing in between turns it into a yes.
+    const bg = readFileSync('src/background.ts', 'utf8');
+    expect(bg).toContain('processStorageAddRemote(message.url, message.plainOk, sendResponse);');
+    expect(bg).toMatch(
+      /processStorageAddRemote = async \(url: string, plainOk: unknown,[^{]*\{\s*(\/\/[^\n]*\s*)*const refused = addRemoteRefusal\(url, plainOk\);\s*if \(refused\) \{/,
+    );
   });
 });

@@ -45,6 +45,7 @@ import type { PromptRequest } from '@1sat/permission-module';
 import { ONESAT, bsv21, tokenOutputTags, tokenSpends } from '../mobile/market/launchpad/tokens';
 import { DEPOSIT_BASKET } from '@1sat/types';
 import { canonicalInputs, canonicalOutpoint } from './canonicalOutpoint';
+import { collectibleLockedTo } from './collectibleLock';
 import { everyOutput } from './everyOutput';
 import { beefSources, tokenBacking, type BackingArgs } from './tokenBacking';
 import { randomIdTag } from './tokenSendHeal';
@@ -728,9 +729,8 @@ export function guardSiteTokens<T extends object>(wallet: T, deps: SiteTokenDeps
         const script = scriptHex.toLowerCase();
         const hash = Utils.toHex(PublicKey.fromString(publicKey).toHash() as number[]);
         if (script === `76a914${hash}88ac`) return;
-        // A listing or another contract holding a collectible names the owner's key inside it.
-        if (b === ORDINAL_BASKET && !plainP2pkhAddress(script) && (script.includes(hash) || script.includes(publicKey)))
-          return;
+        // A collectible may also be inscribed on its coin, or listed for sale: only in a shape that key controls.
+        if (b === ORDINAL_BASKET && collectibleLockedTo(script, hash)) return;
       }
     } catch {
       /* not a record we can read, or no such key: refused below */

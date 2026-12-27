@@ -9,6 +9,7 @@ import {
   MNEE_APPROVER,
   MNEE_FEE_ADDRESS,
   MNEE_FEE_CHANGED,
+  MNEE_FEE_NOT_SHOWN,
   MNEE_NEW_COSIGNER,
   MNEE_WRONG_COIN,
   MNEE_WRONG_TOKEN,
@@ -21,7 +22,7 @@ import { sweepLegacyMnee } from './sweepLegacyMnee';
 const key = PrivateKey.fromRandom();
 const me = key.toPublicKey().toAddress();
 const them = PrivateKey.fromRandom().toPublicKey().toAddress();
-const thief = PrivateKey.fromRandom();
+const other = PrivateKey.fromRandom();
 const hex = (s: string) => Utils.toHex(Utils.toArray(s, 'utf8'));
 
 const coinScript = (owner: string, amt: number, id = MNEE_TOKEN_ID, cosigner = MNEE_APPROVER) =>
@@ -75,7 +76,7 @@ function rig(o: { config?: object; script?: LockingScript; utxo?: object; raw?: 
     mnee: mnee as never,
     submitted,
     signed: () => signed,
-    send: (confirmed?: Parameters<typeof guardedSendMnee.execute>[2]) =>
+    send: (confirmed: Parameters<typeof guardedSendMnee.execute>[2] = null) =>
       guardedSendMnee.execute(ctx, input as never, confirmed),
     sweep: () => sweepLegacyMnee({ mneeClient: mnee as never, legacyPrivateKey: key, destinationAddress: them }),
   };
@@ -85,7 +86,7 @@ const SHOWN = { fee: 100, feeAddress: MNEE_FEE_ADDRESS, approver: MNEE_APPROVER 
 
 describe('an ordinary send', () => {
   test('goes to MNEE with the recipient, the fee and the change to us', async () => {
-    for (const shown of [undefined, SHOWN]) {
+    for (const shown of [null, SHOWN]) {
       const r = rig();
       expect((await r.send(shown)).error).toBe('no-ticket-id-returned'); // the stub stops there
       expect(r.submitted).toHaveLength(1);
@@ -96,9 +97,9 @@ describe('an ordinary send', () => {
     const q = await mneeFeeQuote(rig().mnee, 1);
     expect(q).toEqual(SHOWN);
     expect(mneeFeeLines(q)).toEqual([{ address: 'MNEE’s fee', amount: '$0.001 MNEE' }]);
-    const odd = mneeFeeLines({ fee: 100, feeAddress: them, approver: thief.toPublicKey().toString() });
+    const odd = mneeFeeLines({ fee: 100, feeAddress: them, approver: other.toPublicKey().toString() });
     expect(odd[0].address).toContain('an address we don’t know');
-    expect(odd[1].address).toContain('co-signer we don’t know');
+    expect(odd[1].address).toContain('a key we don’t know');
   });
 });
 
@@ -114,8 +115,8 @@ describe('refused before anything is signed', () => {
   test('a fee, fee address or co-signer other than the sheet showed', async () => {
     for (const config of [
       { fees: [{ min: 0, max: 1e15, fee: 101 }] },
-      { feeAddress: thief.toPublicKey().toAddress() },
-      { approver: thief.toPublicKey().toString() },
+      { feeAddress: other.toPublicKey().toAddress() },
+      { approver: other.toPublicKey().toString() },
     ])
       await refused(rig({ config }), MNEE_FEE_CHANGED, SHOWN);
   });
@@ -124,20 +125,23 @@ describe('refused before anything is signed', () => {
       'too high',
     ));
   test('a co-signer the coins do not use, with no sheet', () =>
-    refused(rig({ config: { approver: thief.toPublicKey().toString() } }), MNEE_NEW_COSIGNER));
-  test('a source transaction that is not the one asked for (its owner would get the change)', () => {
-    const other = new Transaction(1, [], [], 0);
-    other.addOutput({ lockingScript: coinScript(thief.toPublicKey().toAddress(), 500_000), satoshis: 1 });
-    return refused(rig({ raw: () => other.toHex() }), MNEE_WRONG_COIN);
+    refused(rig({ config: { approver: other.toPublicKey().toString() } }), MNEE_NEW_COSIGNER));
+  test('a source transaction that is not the one asked for', () => {
+    const another = new Transaction(1, [], [], 0);
+    another.addOutput({ lockingScript: coinScript(me, 500_000), satoshis: 1 });
+    another.addOutput({ lockingScript: coinScript(me, 1), satoshis: 1 });
+    return refused(rig({ raw: () => another.toHex() }), MNEE_WRONG_COIN);
   });
-  test('an amount below what the coin really holds (the rest would be lost)', () =>
+  test('an amount other than what the coin really holds', () =>
     refused(rig({ utxo: { data: { bsv21: { amt: 200_000 } } } }), MNEE_WRONG_COIN));
+  test('a coin that belongs to somebody else', () =>
+    refused(rig({ script: coinScript(them, 500_000) }), MNEE_WRONG_COIN));
   test('a coin of another token', () =>
     refused(rig({ script: coinScript(me, 500_000, `${'11'.repeat(32)}_0`) }), MNEE_WRONG_COIN));
 });
 
 describe('a co-signer MNEE really changed', () => {
-  const next = thief.toPublicKey().toString();
+  const next = other.toPublicKey().toString();
   test('is used once the coins are on it, or once the person agreed to it on the sheet', async () => {
     const moved = rig({ config: { approver: next }, script: coinScript(me, 500_000, MNEE_TOKEN_ID, next) });
     await moved.send();
@@ -153,7 +157,7 @@ describe('the old-address sweep makes the same checks', () => {
     const bad: [Parameters<typeof rig>[0], string][] = [
       [{ config: { tokenId: `${'11'.repeat(32)}_0` } }, MNEE_WRONG_TOKEN],
       [{ utxo: { data: { bsv21: { amt: 200_000 } } } }, MNEE_WRONG_COIN],
-      [{ config: { approver: thief.toPublicKey().toString() } }, MNEE_NEW_COSIGNER],
+      [{ config: { approver: other.toPublicKey().toString() } }, MNEE_NEW_COSIGNER],
     ];
     for (const [o, why] of bad) {
       const r = rig(o);
@@ -164,6 +168,16 @@ describe('the old-address sweep makes the same checks', () => {
     await ok.sweep();
     expect(outs(ok.submitted[0])).toEqual([them, MNEE_FEE_ADDRESS]);
   });
+});
+
+test('the send sheet passes on the fee it showed; a send that says nothing about it is refused', async () => {
+  const r = rig();
+  const say = guardedSendMnee.execute as unknown as (c: unknown, i: unknown) => Promise<{ error?: string }>;
+  expect((await say({ services: { mnee: r.mnee } }, { recipients: [] })).error).toBe(MNEE_FEE_NOT_SHOWN);
+  const page = readFileSync(join(import.meta.dir, '../pages/BsvWallet.tsx'), 'utf8');
+  expect(page).toMatch(/lineItems\.push\(\.\.\.mneeFeeLines\(mneeFee\)\);/);
+  expect(page.match(/guardedSendMnee\.execute\(/g)).toHaveLength(1);
+  expect(page).toMatch(/guardedSendMnee\.execute\(\s*apiContext,\s*\{[^}]*\}[^}]*\},\s*mneeFee,\s*\);/);
 });
 
 test('no other code calls sendMnee directly', () => {

@@ -128,6 +128,43 @@ describe('validatePlan: accepts the honest plan', () => {
       'Token index fund',
     ]);
   });
+  /** The plan with another coin as the pool's BSV input, its amount and outputs otherwise consistent. */
+  const withPoolBsv = (sold: bigint, sats: bigint, o: { sameTx: boolean; to: string }) => {
+    const { plan, ctx, q } = honest('buy', BUY, { reserve: false, sold });
+    const p = clone(plan);
+    const beef = Beef.fromString(p.beef, 'hex');
+    const coin = { lockingScript: Script.fromHex(p2pkh(o.to)), satoshis: Number(sats) };
+    if (o.sameTx) {
+      const src = new Transaction();
+      src.addOutput({ lockingScript: bsv21(COIN, SUPPLY - sold, TOKEN_ADDR), satoshis: 1 });
+      src.addOutput(coin);
+      beef.mergeTransaction(src);
+      p.inputs[0].outpoint = `${src.id('hex')}_0`;
+      p.inputs.push({ outpoint: `${src.id('hex')}_1`, sats: Number(sats), what: 'pool BSV' });
+    } else {
+      const src = new Transaction();
+      src.addOutput(coin);
+      beef.mergeTransaction(src);
+      p.inputs.push({ outpoint: `${src.id('hex')}_0`, sats: Number(sats), what: 'pool BSV' });
+    }
+    p.beef = beef.toHex();
+    p.outputs[2] = { ...p.outputs[2], script: p2pkh(o.to), sats: Number(sats + q.curveSats) };
+    return () => validatePlan(p, ctx);
+  };
+  test('nothing sold yet is always a first buy, whatever the pool inputs', () => {
+    expect(withPoolBsv(0n, 1n, { sameTx: false, to: addr() })).toThrow(/doesn’t fit/);
+    expect(withPoolBsv(0n, 1n, { sameTx: true, to: addr() })).toThrow(/doesn’t fit/);
+    // Every token sold back leaves the pool's BSV coin at 0 sats: still a first buy, still unchecked.
+    const c = withPoolBsv(0n, 0n, { sameTx: true, to: RESERVE_ADDR })();
+    expect(c.firstBuy).toBe(true);
+    expect(c.rows.find((r) => r.what === 'BSV into the pool')?.unchecked).toBe(true);
+  });
+  test('later buys: the pool’s BSV is the coin its last trade left beside its tokens, of exactly the curve’s amount', () => {
+    expect(withPoolBsv(SOLD, RESERVE, { sameTx: true, to: RESERVE_ADDR })().firstBuy).toBe(false);
+    expect(withPoolBsv(SOLD, RESERVE, { sameTx: false, to: addr() })).toThrow(/doesn’t fit/);
+    for (const sats of [1n, RESERVE - 1n, RESERVE + 1n])
+      expect(withPoolBsv(SOLD, sats, { sameTx: true, to: addr() })).toThrow(/doesn’t fit/);
+  });
   test('later buys and sells read the pool address from the chain', () => {
     for (const side of ['buy', 'sell'] as const) {
       const { plan, ctx } = honest(side, side === 'buy' ? BUY : SELL);
@@ -326,7 +363,7 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
   });
   const run = async (
     mutate: (p: TradePlan) => void,
-    opts: { legacy?: boolean; reserve?: boolean; sold?: bigint; firstBuyOk?: boolean } = {},
+    opts: { legacy?: boolean; reserve?: boolean; sold?: bigint; agree?: 'this quote' | 'another quote' } = {},
   ) => {
     const { plan } = honest('buy', BUY, opts);
     const steps: string[] = [];
@@ -359,7 +396,13 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
       opts.sold ?? SOLD,
       300,
     )
-      .then((p) => executeTrade({ ...p, firstBuyOk: opts.firstBuyOk }))
+      .then((p) =>
+        executeTrade({
+          ...p,
+          // What another quote's tick would leave behind: the same plan, checked separately.
+          firstBuyAgreed: opts.agree === 'this quote' ? p.checked : opts.agree ? { ...p.checked } : undefined,
+        }),
+      )
       .then(
         () => null,
         (e: Error) => e,
@@ -388,7 +431,17 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
     expect(no.err?.message).toContain(FIRST_BUY_UNCONFIRMED);
     expect(no.created).toBe(0);
     expect(no.steps).toEqual(['prepare', 'cancel']);
-    expect((await run(() => undefined, { ...first, firstBuyOk: true })).created).toBe(1);
+    const stale = await run(() => undefined, { ...first, agree: 'another quote' });
+    expect(stale.err?.message).toContain(FIRST_BUY_UNCONFIRMED);
+    expect(stale.created).toBe(0);
+    expect((await run(() => undefined, { ...first, agree: 'this quote' })).created).toBe(1);
+    // The panel's tick is for the plan on screen, so a new quote starts unticked.
+    const panel = readFileSync(new URL('./LaunchpadPanel.tsx', import.meta.url), 'utf8');
+    expect(panel).toContain('const firstBuyOk = !!prepared && firstBuyAgreed === prepared.checked;');
+    expect(panel).toContain('checked={firstBuyOk}');
+    expect(panel).toContain('setFirstBuyAgreed(e.target.checked ? prepared.checked : null)');
+    expect(panel).toContain('executeTrade({ ...p, firstBuyAgreed }, setStatus)');
+    expect(panel).toContain('disabled={prepared.checked.firstBuy && !firstBuyOk}');
   });
   test('a server still on the legacy 0.70% fee: the plan reaches the wallet too (transition)', async () => {
     const r = await run(() => undefined, { legacy: true });

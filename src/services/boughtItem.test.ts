@@ -13,7 +13,7 @@ import { OTHER_ITEM_NOTE, boughtOutpoints, purchaseTracker, sameItem, settleShee
 
 const op = (c: string) => `${c.repeat(32)}.0`;
 const FAMOUS = op('fa');
-const LISTING = op('11'); // the worthless listing really bought
+const LISTING = op('11'); // the listing being bought
 const FAMOUS_LISTING = op('22');
 const JUNK = op('33');
 const address = PrivateKey.fromRandom().toAddress();
@@ -94,6 +94,27 @@ describe('a purchase that names another item', () => {
     }
   });
 
+  test('the named item beside another one: Unverified, whichever input or label names it', async () => {
+    const sheet = await sheetFor(LISTING, FAMOUS);
+    const buys = (args: object) => ({ ...sheet, payload: { ...sheet.payload, bought: boughtOutpoints(args) } });
+    const inputs = (...o: string[]) => o.map((outpoint) => ({ outpoint }));
+    for (const says of [
+      { inputs: inputs(LISTING, FAMOUS) },
+      { inputs: inputs(LISTING, FAMOUS_LISTING) },
+      { inputs: inputs(FAMOUS_LISTING, LISTING) },
+    ]) {
+      expect(await sameItem(buys(says), index())).toBe('unknown');
+      expect(trust(await settledSheet(buys(says), index()))).toEqual({ state: 'unverified' });
+    }
+    // A label is only the site's word: it is never something the transaction buys.
+    expect(await sameItem(buys({ inputs: inputs(LISTING), labels: [`p 1sat input ${FAMOUS}`] }), index())).toBe(
+      'other',
+    );
+    expect(await sameItem(buys({ labels: [`p 1sat input ${FAMOUS}`] }), index())).toBe('unknown');
+    // Several things bought, none of them the named one: still said.
+    expect(await sameItem(buys({ inputs: inputs(LISTING, JUNK) }), index())).toBe('other');
+  });
+
   test('no answer from the index: Unverified, never Verified', async () => {
     const sheet = await sheetFor(LISTING, FAMOUS);
     for (const services of [undefined, {}, index(true)]) {
@@ -127,8 +148,9 @@ describe('which request a sheet belongs to', () => {
     expect(got.at(-1)).toEqual([LISTING]);
   });
 
-  test('outpoints come from the inputs and the module’s own labels; one that can’t be read settles nothing', () => {
-    expect(boughtOutpoints({ labels: [`p 1sat input ${LISTING.replace('.', '_')}`] })).toEqual([LISTING]);
+  test('outpoints come from the inputs alone; one that can’t be read settles nothing', () => {
+    expect(boughtOutpoints({ inputs: [{ outpoint: LISTING.replace('.', '_') }] })).toEqual([LISTING]);
+    expect(boughtOutpoints({ labels: [`p 1sat input ${LISTING}`] })).toBeNull();
     expect(boughtOutpoints({ inputs: [{ outpoint: LISTING }, { outpoint: 'x' }] })).toBeNull();
     expect(boughtOutpoints({})).toBeNull();
   });

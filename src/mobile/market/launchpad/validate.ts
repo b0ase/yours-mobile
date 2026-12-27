@@ -14,6 +14,7 @@ import {
   SUPPLY,
   exactBsv,
   exactTokens,
+  poolSats,
   quoteBuy,
   quoteSell,
   type Quote,
@@ -51,8 +52,9 @@ export type CheckedPlan = {
   /** True when the plan still carries the old 0.70% house fee (a server not yet on HOUSE_BPS 0). */
   legacyHouseFee: boolean;
   /**
-   * The first buy of a coin: the pool has no BSV coin yet, so the address that takes the whole purchase can't be read
-   * from the chain. The person must be told and agree before it is signed (executeTrade refuses without it).
+   * The first buy of a coin: nothing is sold yet, so no trade of the pool's says which address its BSV goes to, and
+   * the one that takes the whole purchase can't be checked. The person must be told and agree before it is signed
+   * (executeTrade refuses without it).
    */
   firstBuy: boolean;
 };
@@ -199,6 +201,13 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
   // unless the server quotes a house fee: then it must be exactly the legacy 0.70% (transition, see curve.ts) and
   // the house output below is shown on the sheet. Any other rate fails the exact quote check.
   const sold = SUPPLY - poolTokens;
+  const firstBuy = side === 'buy' && sold === BigInt(0);
+  // Every curve trade leaves the pool's tokens and its BSV side by side in one transaction, the BSV exactly what the
+  // curve holds at that point (0 once everything is sold back). Money goes only to a coin that is that one.
+  if (side === 'buy' && reserveAddr) {
+    const txidOf = (i: number) => plan.inputs[i].outpoint.split('_')[0];
+    if (txidOf(0) !== txidOf(1) || reserve !== poolSats(sold)) refuse('the pool’s BSV doesn’t fit its last trade.');
+  }
   const pq = plan.quote ?? ({} as TradePlan['quote']);
   const legacy = String(pq.houseFee) !== '0';
   const houseBps = legacy ? LEGACY_HOUSE_BPS : HOUSE_BPS;
@@ -217,7 +226,15 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
   if (!Number.isInteger(indexFee) || indexFee < 0 || indexFee > MAX_INDEX_FEE) refuse('the index fee is too high.');
 
   // Rebuild the fixed outputs. Fees go to known addresses with exact amounts; nothing else is allowed.
-  type Want = { script: string | null; sats: bigint; what: string; to: string; tokens?: bigint; bcorpOk?: boolean };
+  type Want = {
+    script: string | null;
+    sats: bigint;
+    what: string;
+    to: string;
+    tokens?: bigint;
+    bcorpOk?: boolean;
+    unchecked?: boolean;
+  };
   const want: Want[] = [];
   if (side === 'buy') {
     const to = ctx.buyAddress!;
@@ -238,7 +255,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
         to: tokenAddr!,
         tokens: rest,
       });
-    const addr = reserveAddr ?? null;
+    const addr = reserveAddr;
     // Tokens already sold were paid for: such a pool holds a BSV coin, and leaving it out hides where it is.
     if (!addr && sold > BigInt(0)) refuse('the pool’s BSV is missing.');
     want.push({
@@ -246,6 +263,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
       sats: reserve + q.curveSats,
       what: 'BSV into the pool',
       to: addr ?? '',
+      unchecked: firstBuy,
     });
   } else {
     want.push({
@@ -294,7 +312,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
     if (!Number.isSafeInteger(o.sats) || BigInt(o.sats) !== w.sats)
       refuse(`output ${i} (${w.what}) is ${o.sats} sats, expected ${w.sats}.`);
     let to = w.to;
-    let unchecked = false;
+    let unchecked = !!w.unchecked;
     if (w.script === null) {
       // Pool reserve on a first buy / a vault route: any plain P2PKH that isn't ours.
       const a = p2pkhAddress(o.script);
@@ -348,7 +366,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
     rows,
     minSats,
     legacyHouseFee: legacy,
-    firstBuy: side === 'buy' && !reserveAddr,
+    firstBuy,
   };
 }
 

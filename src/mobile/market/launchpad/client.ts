@@ -52,8 +52,11 @@ export type PreparedTrade = {
   buyKey: { keyID: string; address: string } | null;
   sellCoins: { outpoint: string; amt: bigint; protocolID: [0 | 1 | 2, string]; keyID: string }[];
   walletBeef?: number[];
-  /** The person was told the pool's address can't be checked on a first buy, and chose to go on. */
-  firstBuyOk?: boolean;
+  /**
+   * First buy: the checked plan the person was shown when they agreed that the pool's address can't be checked. An
+   * agreement to one quote never counts for another.
+   */
+  firstBuyAgreed?: CheckedPlan | null;
 };
 
 export const FIRST_BUY_UNCONFIRMED =
@@ -162,7 +165,7 @@ export const cancelTrade = (p: PreparedTrade) => cancel(p.plan.lease);
 export async function executeTrade(p: PreparedTrade, onStatus?: (s: string) => void): Promise<TradeResult> {
   const { w, coin, side, amount, plan, checked, buyKey, sellCoins, walletBeef } = p;
   try {
-    if (checked.firstBuy && !p.firstBuyOk) throw new PlanError(FIRST_BUY_UNCONFIRMED);
+    if (checked.firstBuy && p.firstBuyAgreed !== checked) throw new PlanError(FIRST_BUY_UNCONFIRMED);
     if (plan.expires && plan.expires - 5_000 < Date.now()) throw new Error('This quote expired. Quote again.');
     const q = checked.quote;
     const beef = Beef.fromString(plan.beef, 'hex');

@@ -307,6 +307,46 @@ describe('a login made for one named service', () => {
     }
   });
 
+  test('however the login is named; ordinary words that only look like it keep their one Allow', () => {
+    const asks = (name: string) => isBearerSignature(login({ protocolID: [2, name] }));
+    for (const name of [
+      'acme session',
+      'acme sessions',
+      'acme logon',
+      'acme log on',
+      'acmelogin',
+      'login2 acme',
+      'loginacme',
+      'Acme OAuth',
+      'oauth2 acme',
+      'acmeauth',
+      'acme signin',
+      'acmesignin',
+      'acme sign on',
+      'acme sso',
+      'acme authenticate',
+      'acme auth',
+    ])
+      expect([name, asks(name)]).toEqual([name, true]);
+    for (const name of [
+      'acme deals',
+      'blog index',
+      'blogindex',
+      'blog in review',
+      'author profile',
+      'authority list',
+      'authentic goods',
+      'possession record',
+      'obsession club',
+      'design in colour',
+      'dialog on screen',
+      'catalog only',
+      'signing records',
+      'logo ink',
+    ])
+      expect([name, asks(name)]).toEqual([name, false]);
+  });
+
   test('login codes (HMAC) the same way', () => {
     expect(isOneUseHmac(login())).toBe(true);
     expect(isOneUseHmac(login({ counterparty: 'self' }))).toBe(false);

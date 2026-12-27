@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- test doubles return loosely typed wallet results */
+import { collectibleLockedTo } from './collectibleLock';
+import { ORD_LOCK_PREFIX, ORD_LOCK_SUFFIX } from '@1sat/types';
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import { createAssetPermissionModules } from '@1sat/permission-module';
 import { describe, expect, test } from 'bun:test';
@@ -1163,11 +1165,48 @@ describe('what a site adds to the balance or the collectibles is really the user
     }
   });
 
-  test('a contract can hold a collectible of ours, but is never a deposit', async () => {
+  test('a listing or an inscribed coin of ours can hold a collectible, but is never a deposit', async () => {
     const { wallet } = setup();
-    const lock = new P2PKH().lock(await keyOf(wallet, ONESAT, 'k'));
-    const contract = LockingScript.fromHex(`${lock.toHex()}51`);
-    await bothWays(wallet, contract, '1sat', note('k'), taken);
-    await bothWays(wallet, contract, '1sat-deposit', note('k'), refused);
+    const address = await keyOf(wallet, ONESAT, 'k');
+    const lock = new P2PKH().lock(address).toHex();
+    const hash = lock.slice(6, 46);
+    const pay = `${'e803000000000000'}19${lock}`; // 1,000 sats to the same key
+    const listing = `${ORD_LOCK_PREFIX}14${hash}22${pay}${ORD_LOCK_SUFFIX}`;
+    const picture = '0063036f7264510a746578742f706c61696e000568656c6c6f68';
+    const map = '6a2231505551';
+    for (const hex of [`${lock}${picture}`, `${lock}${map}`, `${lock}${picture}${map}`, listing]) {
+      const script = LockingScript.fromHex(hex);
+      await bothWays(wallet, script, '1sat', note('k'), taken);
+      await bothWays(wallet, script, '1sat-deposit', note('k'), refused);
+    }
+    // One that starts with the inscription is a delivery, checked as one before this.
+    for (const hex of [`${picture}${lock}`, `${picture}${lock}${map}`, `${picture}${listing}`])
+      expect(collectibleLockedTo(hex, hash)).toBe(true);
+  });
+
+  test('a script that only mentions our key is not ours', async () => {
+    const { wallet } = setup();
+    const address = await keyOf(wallet, ONESAT, 'k');
+    const lock = new P2PKH().lock(address).toHex();
+    const hash = lock.slice(6, 46);
+    const theirs = new P2PKH().lock(PrivateKey.fromRandom().toAddress()).toHex();
+    const other = theirs.slice(6, 46);
+    const pay = `${'e803000000000000'}19${lock}`;
+    for (const hex of [
+      `${lock}51`, // something after the signature check decides
+      `${lock}7551`,
+      `14${hash}75${theirs}`,
+      `0063${lock}6851`, // our lock in a branch that never runs
+      `0063036f726451ac68${lock}`, // not only data inside
+      `${theirs}6a14${hash}`,
+      `${lock}630068`,
+      `${ORD_LOCK_PREFIX}14${other}22${pay}${ORD_LOCK_SUFFIX}`, // paid to us, cancelled by someone else
+      `${ORD_LOCK_PREFIX}14${hash}22${pay}${ORD_LOCK_SUFFIX}51`,
+      `${ORD_LOCK_PREFIX}14${hash}${ORD_LOCK_SUFFIX}`,
+    ]) {
+      expect([hex, collectibleLockedTo(hex, hash)]).toEqual([hex, false]);
+      if (!hex.startsWith('0063036f7264'))
+        await bothWays(wallet, LockingScript.fromHex(hex), '1sat', note('k'), refused);
+    }
   });
 });

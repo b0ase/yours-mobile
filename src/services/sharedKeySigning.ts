@@ -21,9 +21,8 @@
  *  - level 2 with counterparty 'anyone': one approval per signature when it looks like a token: a sign-in name (auth,
  *    login, sign in...), BRC-77 'message signing', or a time in the keyID. Our own one-tap sign-ins
  *    (ONE_TAP_SIGN_INS) keep their grant.
- *  - level 2 with a named counterparty: the same for a sign-in name (isNamedServiceToken). The service named checks it as
- *    the user, so a standing grant would let the site make logins there for as long as it lasts. BRC-103 ('auth message
- *    signature') keeps its grant: it signs every request, so a sheet each time isn't possible.
+ *  - level 2 with a named counterparty: one approval per signature for a login name (isNamedServiceToken). BRC-103
+ *    ('auth message signature') keeps its grant.
  *  - level 0, any counterparty: ALWAYS one approval per signature (LOW, bsvarcade.com, 30 Nov 2026: BRC-100 apps
  *    sign in with [0, '<app> signin'] as 'anyone'). The manager never asks for level 0 and stores no level-0 grant,
  *    so without this a site's level-0 signature would need no sheet at all. A raw hash at level 0 stays refused
@@ -181,7 +180,14 @@ function asProtocol(p: unknown): [number, string] | null {
 }
 
 /**
- * Level 2, a sign-in name, and one named service (a public key): what is made is a login token for that service. Only
+ * A login by name, for one named service: also a session, "log on", OAuth or SSO, and names run together ("acmelogin").
+ * Whole words or word ends only, so "blogindex", "author" and "possession" are not logins.
+ */
+const LOGIN_NAME =
+  /(auth|login|logon|signin|signon)\d*\b|\b(login\w*|log[- ]?(in|on)|sign[- ]?(in|on)|sessions?|oauth\w*|authenticat\w+|authn|sso|oidc)\b/i;
+
+/**
+ * Level 2, a login name, and one named service (a public key): what is made is a login token for that service. Only
  * the name decides: a time in the keyID is common in keys shared with one party that sign nobody in (a payment, a deal).
  */
 const isNamedServiceToken = (p: [number, string], cp: unknown): boolean =>
@@ -191,7 +197,7 @@ const isNamedServiceToken = (p: [number, string], cp: unknown): boolean =>
   cp !== 'anyone' &&
   !p[1].trim().toLowerCase().startsWith('p ') &&
   !ONE_TAP_SIGN_INS.has(protoKey(p)) &&
-  isSignInShapedName(p[1]);
+  (isSignInShapedName(p[1]) || LOGIN_NAME.test(p[1]));
 
 /**
  * True for a site's createSignature that needs its own approval every time (the rule above). Reads the counterparty
@@ -226,7 +232,7 @@ export const isBearerSignature = (args: unknown, host?: string): boolean => {
  *    level 0 and stores no level-0 grant, so without this a site got an HMAC under the user's key with no sheet. The
  *    same rule as a level-0 signature (isBearerSignature, 30 Nov 2026). Module names ("p …") stay refused
  *    (reservedProtocols.ts), never asked about.
- *  - level 2 under a sign-in name for one named service: a login code for it (isNamedServiceToken).
+ *  - level 2 under a login name for one named service: a login code for it (isNamedServiceToken).
  */
 export const isOneUseHmac = (args: unknown): boolean => {
   if (!args || typeof args !== 'object') return false;
