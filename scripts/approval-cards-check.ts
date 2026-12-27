@@ -170,6 +170,8 @@ const shoot = async (page: Page, dir: string, c: CardCase, size: string, step: n
     signonce: [0],
     live: [2],
     framed: [0, 1],
+    twoPays: [1],
+    reconnectPay: [0],
   };
   if (!wanted[c.kind]?.includes(c.n) || !/^(392x540|320x568|375x667)/.test(size)) return;
   await new Promise((r) => setTimeout(r, 700)); // the card has faded in
@@ -212,6 +214,7 @@ const walk = async (page: Page, n: number, each?: (step: number) => Promise<void
   }
   const last = steps[steps.length - 1];
   if (last.next) problems.push('the steps never end');
+  if (steps.slice(0, -1).some((l) => l.allow)) problems.push('Allow before the last step');
   if (steps.some((l) => new Set(l.rows).size !== l.rows.length)) problems.push('a row is drawn twice');
   // A row may come round again when a longer button moved it to the next step; none may be missing.
   const unticked = new Set(steps.flatMap((l) => l.rows).filter((r) => r.endsWith(':false')));
@@ -240,12 +243,23 @@ const measure = async (page: Page, c: CardCase, s: (typeof SIZES)[number], text:
     if (shots && !c.long && text === 100) await shoot(page, shots, c, s.name, i);
   });
   const owed = await page.evaluate((card) => {
-    type Owed = { payees: string[]; notes: string[]; remember: boolean };
+    type Owed = { payees: string[]; notes: string[]; remember: boolean; pays: string };
     return (window as unknown as { cards: { owed(c: unknown): Owed } }).cards.owed(card);
   }, c as never);
   const said = steps.map((l) => l.text).join('\n');
   for (const p of owed.payees) if (!said.includes(p)) problems.push(`payee ${p} is never shown`);
   for (const p of owed.notes) if (!said.includes(p)) problems.push(`note "${p}" is never shown`);
+  if (
+    c.n > 0 &&
+    last.allow &&
+    !/without/.test(last.words) &&
+    c.kind !== 'live' &&
+    c.kind !== 'signin' &&
+    c.kind !== 'private'
+  )
+    problems.push(`the button does not say what is left out ("${last.words}")`);
+  if (owed.pays && last.allow && !last.words.includes(owed.pays))
+    problems.push(`the button does not say it pays ("${last.words}")`);
   if (owed.remember !== steps.some((l) => l.blocks.includes('remember')))
     problems.push('Remember is not as it should be');
   failures.push(...problems.map((p) => `${where}, ${p}`));
@@ -294,6 +308,162 @@ const measureMoves = async (page: Page, text: number) => {
   );
 };
 
+type Sent = { action?: string; [k: string]: unknown };
+/** What the card has answered so far (its BUNDLE_PERMISSION_RESPONSE messages). */
+const answers = (page: Page): Promise<Sent[]> =>
+  page.evaluate(() =>
+    (window as unknown as { cards: { sent: Sent[] } }).cards.sent.filter(
+      (m) => m.action === 'BUNDLE_PERMISSION_RESPONSE',
+    ),
+  );
+const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/**
+ * Real taps, with the real holds: a second tap in the same spot must not press the button that has just appeared there.
+ * Each case leaves the card with a tap that would do harm, then taps again properly and sees the card is not stuck.
+ */
+const tapChecks = async (page: Page, url: string) => {
+  await page.setViewport({ width: 392, height: 540, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+  await page.goto(`${url}?real`, { waitUntil: 'load' });
+  const spot = (words: RegExp) =>
+    page.evaluate((src) => {
+      const re = new RegExp(src);
+      const b = [...document.querySelectorAll<HTMLButtonElement>('[data-approval-scroll] button')].find((x) =>
+        re.test((x.innerText.trim() || x.getAttribute('aria-label')) ?? ''),
+      );
+      const box = b?.getBoundingClientRect();
+      return box ? { x: box.left + box.width / 2, y: box.top + box.height / 2, off: b!.disabled } : null;
+    }, words.source);
+  /** Waits for the button to be on, then taps it. Returns where. */
+  const tap = async (words: RegExp, what: string) => {
+    for (let i = 0; i < 40; i++) {
+      const at = await spot(words);
+      if (at && !at.off) {
+        await page.mouse.click(at.x, at.y);
+        return at;
+      }
+      await wait(50);
+    }
+    failures.push(`taps: ${what}: no ${words} to tap`);
+    return null;
+  };
+  const none = async (what: string) => {
+    const got = await answers(page);
+    if (got.length) failures.push(`taps: ${what}: the second tap answered (${JSON.stringify(got[0]).slice(0, 160)})`);
+  };
+  const open = async (kind: CardCase['kind'], n: number) => {
+    await show(page, { kind, n, long: false }, true);
+    await wait(900);
+  };
+  let done = 0;
+  const MAIN = /^(Connect|Pay|Allow|I trust|Mint|Sign|Reconnect|Seal)/;
+
+  // Details: Back turns into Allow (or into Next) where it was.
+  for (const [kind, n] of [
+    ['connect', 0],
+    ['pay', 0],
+    ['careful', 1],
+    ['signonce', 0],
+  ] as const)
+    for (const gap of [0, 90, 120, 250, 500]) {
+      await open(kind, n);
+      if (n) await page.evaluate(() => document.querySelector<HTMLInputElement>('[data-line-id] input')!.click());
+      await tap(/^Details$/, `${kind} details`);
+      const at = await tap(/^Back$/, `${kind} back`);
+      if (!at) continue;
+      await wait(gap);
+      await page.mouse.click(at.x, at.y);
+      await wait(120);
+      await none(`${kind}, Back twice ${gap} ms apart`);
+      done++;
+    }
+  // Next turns into Allow, or, on a red card, makes room for Block this site.
+  for (const [kind, n] of [
+    ['connect', 3],
+    ['payMany', 0],
+    ['careful', 3],
+  ] as const)
+    for (const gap of [0, 90, 120, 250, 500]) {
+      await open(kind, n);
+      const at = await tap(/^Next$/, `${kind} next`);
+      if (!at) continue;
+      await wait(gap);
+      await page.mouse.click(at.x, at.y);
+      await wait(120);
+      await none(`${kind}, Next twice ${gap} ms apart`);
+      done++;
+    }
+  // A line joins, or the site's amount arrives, just as the finger comes down.
+  for (const gap of [0, 90, 250, 500, 900]) {
+    await open('connect', 0);
+    const at = await spot(MAIN);
+    await page.evaluate(() => {
+      const w = window as unknown as { cards: { join(c: unknown, p: boolean, n: number): void } };
+      w.cards.join({ kind: 'connect', n: 0, long: false }, true, 1);
+    });
+    await wait(gap);
+    if (at) await page.mouse.click(at.x, at.y);
+    await wait(60);
+    await none(`a line joined ${gap} ms before the tap`);
+    done++;
+  }
+  // Not stuck: the same cards answer a proper tap, with what they drew and no more.
+  const expectAnswer = async (what: string, want: Record<string, unknown>) => {
+    await wait(100);
+    const [got] = await answers(page);
+    if (!got) return void failures.push(`taps: ${what}: Allow did nothing`);
+    for (const [k, v] of Object.entries(want))
+      if (JSON.stringify(got[k]) !== JSON.stringify(v))
+        failures.push(`taps: ${what}: sent ${k}=${JSON.stringify(got[k])}, not ${JSON.stringify(v)}`);
+    done++;
+  };
+  await open('pay', 0);
+  await tap(MAIN, 'pay');
+  await expectAnswer('a payment alone', { approved: true, remember: false, trustSite: false, envelopeUsd: 0 });
+  await open('connect', 0);
+  await tap(MAIN, 'connect');
+  await expectAnswer('connect', { approved: true, remember: true, trustSite: true, envelopeUsd: 0 });
+  await open('connect', 1);
+  await tap(/^Not now$/, 'not now');
+  await expectAnswer('Not now to a card with ticked lines too', {
+    approved: false,
+    leftUnticked: false,
+    remember: false,
+  });
+
+  // The keyboard: Escape in Details closes Details; after Next the step is announced and holds the focus.
+  await open('connect', 3);
+  await tap(/^Details$/, 'details');
+  await page.keyboard.press('Escape');
+  await wait(100);
+  await none('Escape in Details');
+  if (await page.$('[data-testid="step-details"]')) failures.push('taps: Escape did not close Details');
+  await tap(/^Next$/, 'next');
+  await wait(100);
+  const focus = await page.evaluate(() => ({
+    on: document.activeElement?.textContent ?? '',
+    live: document.activeElement?.getAttribute('aria-live'),
+  }));
+  if (!/Choices 2 of/.test(focus.on) || focus.live !== 'polite')
+    failures.push(`taps: after Next the focus is on "${focus.on}" (${focus.live})`);
+  await page.keyboard.press('Escape');
+  await expectAnswer('Escape on the card', { approved: false });
+
+  // Nothing could be measured: Allow is off, and the card says why.
+  await page.evaluate(() => {
+    const zero = { configurable: true, get: () => 0 };
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', zero);
+    Object.defineProperty(Element.prototype, 'clientHeight', zero);
+  });
+  await show(page, { kind: 'connect', n: 10, long: false }, true);
+  await wait(1500);
+  const unmeasured = await page.evaluate(() => document.querySelector('[role="alert"]')?.textContent ?? '');
+  const allow = await spot(MAIN);
+  if (!/scrolled/.test(unmeasured) || !allow?.off)
+    failures.push(`taps: not measured: "${unmeasured}", Allow ${allow?.off ? 'off' : 'on'}`);
+  console.log(`${done + 3} tap checks with the real holds`);
+};
+
 const main = async () => {
   if (!CHROME) throw new Error('Chrome not found: set CHROME_PATH');
   const out = mkdtempSync(join(tmpdir(), 'approval-cards-'));
@@ -310,6 +480,7 @@ const main = async () => {
     });
     const page = await browser.newPage();
     page.on('pageerror', (e) => failures.push(`page error: ${String(e)}`));
+    if (!process.env.ONLY || process.env.ONLY === 'taps') await tapChecks(page, server.url);
     for (const text of TEXT)
       for (const s of SIZES) {
         await page.setViewport({ width: s.w, height: s.h, deviceScaleFactor: shots ? 2 : 1, isMobile: true });

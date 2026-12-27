@@ -1,17 +1,18 @@
 /**
- * Lines left unticked on a sheet the person allowed (owner, 27 Dec 2026): the site must not bring the same card back
- * on every page load or call, and the choice must never become a silent refusal nobody can see or change.
+ * Lines left unticked on a card the person allowed (owner, 27 Dec 2026): the same card does not come back on every page
+ * load or call, and the choice stays visible and changeable.
  *
  * For each account and site, what was left unticked is kept here. When the site asks for the same thing again:
- *  - its call did not follow a tap on the page: refused with the normal denial, no sheet;
+ *  - its call did not follow a tap on the page: refused with its own code, no card;
  *  - it followed a tap: asked again, on one card for that one thing, once the wait is over (it grows each time the
  *    person leaves it out again);
- *  - the wallet can't tell (a phone pairing, an older page script): only the wait counts, a longer one.
+ *  - the wallet can't tell (a phone pairing, an app inside the wallet, an older page script): only the wait counts, a
+ *    longer one.
  * Settings › Permissions lists every entry with "Let it ask again", and Revoke all forgets the site's entries.
  *
- * Whether a tap happened is only used to ask less often. A page that lies about it gets the sheet it could always get.
+ * Whether a tap happened is used only to ask less often.
  *
- * Pure: background.ts reads and writes the record in chrome.storage.local.
+ * Pure: services/leftOut.ts reads and writes the record.
  */
 import {
   isCertificateCallRequest,
@@ -42,6 +43,8 @@ export interface LeftUnticked {
   at: number;
   /** How many times. */
   times: number;
+  /** The wallet's notice was shown for this many of them (leftOut.ts). */
+  told?: number;
 }
 type Store = Record<string, Record<string, LeftUnticked[]>>;
 
@@ -159,21 +162,60 @@ export const staysLeftOut = (e: LeftUnticked, tapped: boolean | undefined, now: 
   return Math.abs(now - e.at) < waits[Math.min(Math.max(e.times, 1), waits.length) - 1];
 };
 
-/** Which sites' calls followed a tap on the page, as their page scripts said. */
+/** The notice for this entry was shown: not again until it is left out once more. */
+export const noticed = (all: unknown, account: string, originator: string, key: string): Store => {
+  const next = parse(all);
+  const list = next[account]?.[permissionSite(originator)];
+  if (list) next[account][permissionSite(originator)] = list.map((e) => (e.key === key ? { ...e, told: e.times } : e));
+  return next;
+};
+
+/**
+ * Which sites' calls followed a tap on the page, as their page scripts said. Time a card of ours was open does not
+ * count: a person reading it has not stopped asking for what they tapped.
+ */
 export class SiteTaps {
-  private readonly last = new Map<string, number>();
+  private readonly sites = new Map<
+    string,
+    { tapAt?: number; said: boolean | undefined; cards: number; since: number }
+  >();
   constructor(private readonly now: () => number = Date.now) {}
 
-  /** `tap` is what the page script sent with the call: undefined when it sent nothing. */
-  note(originator: string | undefined, tap: unknown): void {
-    if (!originator || typeof tap !== 'boolean') return;
+  private of(originator: string) {
     const site = permissionSite(originator);
-    if (tap) this.last.set(site, this.now());
-    else if (!this.last.has(site)) this.last.set(site, 0);
+    let s = this.sites.get(site);
+    if (!s) this.sites.set(site, (s = { said: undefined, cards: 0, since: 0 }));
+    return s;
   }
 
+  /** One call from a site. `tap` is what its page script sent: undefined when it sent nothing. */
+  note(originator: string | undefined, tap: unknown): void {
+    if (!originator) return;
+    const s = this.of(originator);
+    s.said = typeof tap === 'boolean' ? tap : undefined;
+    if (tap === true) {
+      s.tapAt = this.now();
+      s.since = this.now();
+    }
+  }
+
+  /** A card for this site opened. Call what it returns when that card is settled. */
+  cardOpen(originator: string): () => void {
+    const s = this.of(originator);
+    if (s.cards++ === 0) s.since = this.now();
+    let open = true;
+    return () => {
+      if (!open) return;
+      open = false;
+      if (--s.cards === 0 && s.tapAt !== undefined) s.tapAt += this.now() - s.since;
+    };
+  }
+
+  /** true: this site's latest call followed a tap. undefined: the wallet can't tell. */
   recent(originator: string): boolean | undefined {
-    const t = this.last.get(permissionSite(originator));
-    return t === undefined ? undefined : this.now() - t < TAP_WINDOW_MS;
+    const s = this.sites.get(permissionSite(originator));
+    if (!s) return undefined;
+    if (s.tapAt !== undefined && (s.cards > 0 ? s.since : this.now()) - s.tapAt < TAP_WINDOW_MS) return true;
+    return s.said === undefined ? undefined : false;
   }
 }

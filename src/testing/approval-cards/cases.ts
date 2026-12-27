@@ -19,6 +19,8 @@ export const KINDS = [
   'signonce',
   'live',
   'framed',
+  'twoPays',
+  'reconnectPay',
 ] as const;
 export type CardKind = (typeof KINDS)[number];
 export const COUNTS = [0, 1, 2, 3, 5, 10] as const;
@@ -37,7 +39,7 @@ const MANY = 14;
 /** SEAL and SIGN ONCE are for one request alone: with anything else the card is another kind, drawn in its own row.
  * CAREFUL needs something to be careful of. */
 export const drawn = ({ kind, n }: CardCase) =>
-  kind === 'seal' || kind === 'signonce' ? n === 0 : kind !== 'careful' || n > 0;
+  kind === 'seal' || kind === 'signonce' ? n === 0 : (kind !== 'careful' && kind !== 'twoPays') || n > 0;
 
 const LONG_HOST = 'members.the-very-long-merchant-name-of-somewhere.example.com';
 const LONG_WORDS =
@@ -164,6 +166,29 @@ export const caseRequest = (c: CardCase) => {
             framePair: c.long ? `news.${LONG_HOST}` : 'news.example.org',
           }),
           ...some(unticked),
+        ];
+      case 'reconnectPay':
+        return [
+          pay,
+          req('reconnect-1', { protocolID: proto(1, 'identity key retrieval'), counterparty: 'self', reconnect: true }),
+          ...some(unticked),
+        ];
+      case 'twoPays':
+        // Each further payment is a red line of its own, with payees of its own.
+        return [
+          pay,
+          ...some((i) =>
+            req(`pay${i}`, {
+              type: 'spending',
+              spending: { satoshis: 500 + i },
+              recipients: [
+                { to: `1${String.fromCharCode(65 + i).repeat(10)}SecondKNngkdXEeobR7`, satoshis: 300 + i },
+                { to: 'a custom script', satoshis: 100 },
+                { to: 'a custom script', satoshis: 100 },
+              ],
+              recipientsHash: `h${i}`,
+            }),
+          ),
         ];
       case 'live':
         return [name, basket, ...some((i) => ({ ...unticked(i + 1), addedLive: true }))];

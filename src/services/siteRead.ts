@@ -13,8 +13,10 @@
  */
 import { sameHost } from './permissionSite';
 
-/** The sheet's answer: false for Not now, close or timeout; else the expiry (unix seconds) the grant should carry. */
-export type SiteReadAnswer = false | { expiry?: number };
+/** The sheet's answer: false for Not now or close; else the expiry (unix seconds) the grant should carry. */
+export type SiteReadAnswer = false | { expiry?: number } | SiteReadFailure;
+/** The card was never answered (it expired, or could not be shown): not a No, so nothing is remembered. */
+export type SiteReadFailure = { failed: { message: string; code: string } };
 
 export type SiteReadDeps<T> = {
   /** True when no account is open: refused, never an unlock sheet just for this. */
@@ -32,8 +34,8 @@ export type SiteReadDeps<T> = {
    * stored account A's Allow in account B).
    */
   grant: (origin: string, expiry: number | undefined, account: string) => Promise<void>;
-  /** This origin said Not now earlier in the browser session. */
-  denied: (origin: string) => Promise<boolean>;
+  /** This origin was told Not now earlier in the browser session; or, with a sentence and code, left unticked. */
+  denied: (origin: string) => Promise<boolean | { message: string; code: string }>;
   /** Remembers Not now for the session. */
   noteDenied: (origin: string) => Promise<void>;
   /** Shows the sheet line and resolves with the person's answer. */
@@ -100,12 +102,17 @@ export async function runSiteRead<T>(
     const account = deps.account();
     const key = `${account}\n${origin}`;
     if (!(await deps.granted(origin))) {
-      if (await deps.denied(origin)) return { success: false, error: 'Declined', code: 'ERR_PERMISSION_DENIED' };
+      const denied = await deps.denied(origin);
+      if (denied)
+        return denied === true
+          ? { success: false, error: 'Declined', code: 'ERR_PERMISSION_DENIED' }
+          : { success: false, error: denied.message, code: denied.code };
       const answer = await memory.ask(key, () => deps.ask(origin));
       if (!answer) {
         await deps.noteDenied(origin);
         return { success: false, error: 'Declined', code: 'ERR_PERMISSION_DENIED' };
       }
+      if ('failed' in answer) return { success: false, error: answer.failed.message, code: answer.failed.code };
       // Switched account while the sheet was open: it was about the other one, so it grants nothing here.
       if (deps.account() !== account)
         return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };

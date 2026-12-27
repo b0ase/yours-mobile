@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import { CARD, CARD_FONT } from './cardTheme';
+import { SaidText } from './SaidText';
 
 /**
  * The approval card shell (owner-approved designs, 11 Oct 2026): site row, a hero art panel that looks
@@ -103,6 +104,8 @@ export const SiteTile = (props: { site: string; size?: number; tone?: CardTone; 
 
 export interface CardButton {
   label: string;
+  /** A site's own name in the label: kept in its own direction (SaidText.tsx). */
+  name?: string;
   onClick: () => void;
   disabled?: boolean;
   busy?: boolean;
@@ -299,7 +302,9 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
             }}
           >
             {p.primary.busy && <Loader2 size={20} className="animate-spin" />}
-            {p.primary.label}
+            <span>
+              <SaidText text={p.primary.label} name={p.primary.name} />
+            </span>
           </button>
         )}
         <div className="flex flex-wrap justify-between items-center" style={{ gap: tight ? 4 : 0 }}>
@@ -326,7 +331,9 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
               }}
             >
               {p.secondary.busy && <Loader2 size={14} className="animate-spin" />}
-              {p.secondary.label}
+              <span>
+                <SaidText text={p.secondary.label} name={p.secondary.name} />
+              </span>
             </button>
           ) : (
             <span />

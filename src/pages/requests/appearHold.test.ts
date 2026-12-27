@@ -19,7 +19,7 @@ describe('a new pay or red sheet holds Allow as it appears (review of #558, L7)'
     const sheet = readFileSync(resolve(import.meta.dir, 'BundleSheet.tsx'), 'utf8');
     expect(sheet).toContain('}, [request.bundleID]);');
     expect(sheet).toContain('const held = hold || (appearing && holdsOnAppear(kind));');
-    expect(sheet).toContain('sheetControls({ busy, armed, hold: held || stepHold, mustRead })');
+    expect(sheet).toContain('sheetControls({ busy, armed, hold: held || settling, mustRead })');
     // The sheet sends the lines it showed, so a line joining mid-tap never makes the answer stale (L5).
     expect(sheet).toContain('seenIDs: seenItems(choice).map((r) => r.requestID),');
   });

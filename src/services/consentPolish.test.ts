@@ -140,12 +140,12 @@ describe('a "Not now" to a one-signature request stands for 3 minutes', () => {
   });
   test('background: while it stands, the site gets no sheet (refused like a session basket No)', () => {
     const prompt = bg.slice(bg.indexOf('const showPermissionPrompt'));
-    const check = prompt.slice(prompt.indexOf('const deniedThisSession ='), prompt.indexOf('if (denied) {'));
+    const check = prompt.slice(prompt.indexOf('const deniedThisSession ='), prompt.indexOf('if (earlier) {'));
     expect(check).toContain('isOneUseRequestID(request.requestID)');
     expect(check).toContain('.active(normalizeOriginator(request.originator))');
     // The cap is not counted here (a blocked site or a queued request would use it up): only when a sheet shows.
     expect(check).not.toContain('allowSheet');
-    const branch = prompt.slice(prompt.indexOf('if (denied) {'), prompt.indexOf('if (blocked) {'));
+    const branch = prompt.slice(prompt.indexOf('if (earlier) {'), prompt.indexOf('if (blocked) {'));
     expect(branch).toContain('reject(userDeniedError())');
   });
   test('background: the cap is counted when a sheet really shows (onReady), after the blocked check', () => {

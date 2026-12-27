@@ -23,6 +23,7 @@ import {
   shownItems,
   UP_TO_WHOLE_BALANCE,
   type SheetChoice,
+  prefundsSendAll,
   type BundleRequest,
 } from '../../services/permissionBundle';
 import type { MintSheet } from '../../services/pinnedMint';
@@ -39,8 +40,12 @@ import { CARD } from '../../components/approval/cardTheme';
 import { ConnectHero, PayHero, SignInHero } from '../../components/approval/ApprovalHeroes';
 import { useSheetPrice } from '../../components/DollarAmount';
 import { EnvelopePresets } from '../../components/approval/EnvelopePresets';
+import { cutTo, plainText } from '../../services/plainText';
 import { envelopeUsdText } from '../../services/envelopes';
 import { payeeRows, type Payee } from './payeeRows';
+import { mainLabel, notNowLeavesUnticked, standingAnswers } from './cardAnswer';
+import { useFaceHold } from './faceHold';
+import { SaidText } from '../../components/approval/SaidText';
 import { PayeeRow } from './PayeeRow';
 import { rowSeen, textProbe, useChoiceSteps } from './choiceSteps';
 import { APPEAR_HOLD_MS, escapeDenies, holdsOnAppear, sheetControls } from './sheetControls';
@@ -118,6 +123,9 @@ export const BundleSheet = (props: {
     frozen.current = true;
     sendMessageAsync({ action: 'BUNDLE_SHEET_FREEZE', bundleID: request.bundleID }).catch(() => undefined);
   };
+  // Going through the card keeps it from expiring (services/sheetExpiry.ts).
+  const stillHere = () =>
+    void sendMessageAsync({ action: 'BUNDLE_SHEET_ACTIVE', bundleID: request.bundleID }).catch(() => undefined);
   const isChecked = (id: string, dflt: boolean) => checked[id] ?? dflt;
 
   const [allowance, setAllowance] = useState<Allowance | undefined>();
@@ -201,13 +209,17 @@ export const BundleSheet = (props: {
         // Allow was tapped: an unticked new-site identity line is the person's choice (services/siteIdentity.ts).
         approved: choice === 'allow',
         // Not now to a card with nothing but unticked lines leaves them unticked just the same (leftUnticked.ts).
-        leftUnticked: choice === 'notNow' && !careful && noneTicked,
+        leftUnticked:
+          choice === 'notNow' &&
+          notNowLeavesUnticked({
+            careful,
+            pays: !!model.payment,
+            lines: model.lines.map((l, i) => ({ checked: l.checked, ticked: lineTicked(i) })),
+          }),
         // Pay in the moment (owner, 24 Oct 2026): these sheets never offer a monthly allowance.
         allowanceUsd: 0,
-        envelopeUsd: answer.mayStore && showEnvelope ? envelopeUsd : 0,
-        // Only what the card drew with its tick (offersRemember, offersTrust): never granted unseen.
-        remember: answer.mayStore && offersRemember && remember,
-        trustSite: answer.mayStore && offersTrust && trustSite,
+        // Only what the card drew: never granted unseen (cardAnswer.ts).
+        ...standingAnswers({ allowed: answer.mayStore, drawn: blockIds, remember, trustSite, envelopeUsd }),
         block: answer.block,
       });
       if (res && res.success === false && res.error) {
@@ -242,37 +254,57 @@ export const BundleSheet = (props: {
   const reconnect = request.items.some((r) => r.reconnect);
   // A site framed by another asking for the first time inside it (services/frameAccess.ts).
   const framePair = request.items.find((r) => r.framePair)?.framePair;
-  const primary = framePair
-    ? 'Allow inside this site'
-    : reconnect
-      ? 'Reconnect'
-      : mint
-        ? `${mint.title.split(' ')[0]} · ${payLabel}`
-        : seal
-          ? SEAL_BUTTON
-          : kind === 'post'
-            ? model.payment
-              ? `Allow & pay ${payLabel}`
-              : 'Allow posting'
-            : kind === 'signonce'
-              ? request.items[0]?.usageType === 'hmac' || request.items[0]?.oneUseCall === 'decrypt'
-                ? 'Allow once'
-                : 'Sign once'
-              : kind === 'private'
+  const verb = careful
+    ? 'I trust it, allow'
+    : framePair
+      ? 'Allow inside this site'
+      : reconnect
+        ? 'Reconnect'
+        : mint
+          ? mint.title.split(' ')[0]
+          : seal
+            ? SEAL_BUTTON
+            : kind === 'post'
+              ? model.payment
                 ? 'Allow'
-                : kind === 'signin'
-                  ? 'Connect and sign in'
-                  : kind === 'pay'
-                    ? model.mode === 'connectAndPay'
-                      ? `Connect & pay ${payLabel}`
-                      : `Pay ${payLabel}`
-                    : many
-                      ? 'Allow all'
-                      : 'Connect';
+                : 'Allow posting'
+              : kind === 'signonce'
+                ? request.items[0]?.usageType === 'hmac' || request.items[0]?.oneUseCall === 'decrypt'
+                  ? 'Allow once'
+                  : 'Sign once'
+                : kind === 'private'
+                  ? 'Allow'
+                  : kind === 'signin'
+                    ? 'Connect and sign in'
+                    : kind === 'pay'
+                      ? model.mode === 'connectAndPay'
+                        ? 'Connect'
+                        : 'Pay'
+                      : many
+                        ? 'Allow all'
+                        : 'Connect';
   // A requested line left unticked is named on the button (owner, 26 Oct 2026: Connect silently left "bchat
   // documents" ungranted). Display only: the decisions are the ticks as drawn.
   const lineTicked = (i: number) => isChecked(model.lines[i].requestID, model.lines[i].checked);
   const leftOut = withoutSuffix(model.lines, lineTicked);
+  // Everything this button pays: the card's payment, and any second one that is ticked.
+  const paying = request.items.filter(
+    (r) =>
+      r.type === 'spending' &&
+      (r.requestID === model.payment?.requestID ||
+        model.lines.some((l, i) => l.requestID === r.requestID && lineTicked(i))),
+  );
+  const pays = !paying.length
+    ? ''
+    : paying.some(prefundsSendAll)
+      ? UP_TO_WHOLE_BALANCE
+      : dollarsInline(
+          paying.reduce((n, r) => n + (r.spending?.satoshis ?? 0), 0),
+          price,
+        );
+  // Said only when it is so: not once this site has an envelope, or is being given one here.
+  const asksFirst =
+    !ENVELOPES_ENABLED || (!!allowance && allowance.envelope?.balanceSats === undefined && envelopeUsd === 0);
   const riskyLines = model.lines.filter((l) => l.risky);
   // Every card is laid out in steps that fit the window (owner, 27 Dec 2026; choiceSteps.ts): what is allowed, what is
   // left unticked, who is paid and what is remembered are all drawn on the card, and all of it has been on screen before
@@ -322,18 +354,27 @@ export const BundleSheet = (props: {
   }, [introParts, seal, rowLines, lateLines, payees, showEnvelope, offersRemember, offersTrust]);
   const steps = useChoiceSteps({ ids: blockIds, rows: rowsRef, paused: pane !== null });
   const lastStep = steps.step === steps.count - 1;
-  // Next and Allow share a spot: a double tap on Next must not land on Allow.
-  const [stepHold, setStepHold] = useState(false);
+  // The buttons change what they do in the same spot: Next becomes Allow, Back in Details becomes Allow or Next, a line
+  // joins, the amount arrives. Whatever changed, a tap already on its way to the old button presses nothing
+  // (faceHold.ts). The person's own ticks are not in here: they change words, not what the button is.
+  const face = [request.bundleID, pane ?? '', `${steps.step + 1}/${steps.count}`, pays, ...blockIds].join('\n');
+  const settling = useFaceHold(face, APPEAR_HOLD_MS);
+  const goStep = (to: number) => steps.go(to);
+  // Focus goes to the step's own line, which says where you are; the buttons keep their places for the next Tab.
+  const headingRef = useRef<HTMLParagraphElement>(null);
+  const firstStep = useRef(true);
   useEffect(() => {
-    if (!stepHold) return;
-    const t = setTimeout(() => setStepHold(false), APPEAR_HOLD_MS);
+    if (firstStep.current) firstStep.current = false;
+    else headingRef.current?.focus({ preventScroll: true });
+  }, [steps.step, pane]);
+  // Nothing could be measured (choiceSteps.ts): the card scrolls, and Allow waits. Say so, but not in the first moment.
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (steps.measured || pane !== null) return setSlow(false);
+    const t = setTimeout(() => setSlow(true), 1000);
     return () => clearTimeout(t);
-  }, [stepHold, steps.step]);
-  const goStep = (to: number) => {
-    setStepHold(true);
-    steps.go(to);
-  };
-  const disabled = busy || !armed || held || stepHold;
+  }, [steps.measured, pane]);
+  const disabled = busy || !armed || held || settling;
   // Every line a tap can grant is on the face (owner: never approve something the user can't read).
   // The blocks that have been fully on screen (above the buttons). Allow waits until every one of them was;
   // on the careful card a line never on screen is also never granted (sheetView.hidden).
@@ -372,12 +413,14 @@ export const BundleSheet = (props: {
   // "Allow" waits until everything on the card has been on screen: lines, who is paid, what is remembered.
   const mustRead = blockIds.some((id) => !seenLines.has(id));
   // Escape is "Not now" (N3-4). The latest send/busy are read through a ref so the listener is added once.
-  const escapeRef = useRef({ busy, send });
-  escapeRef.current = { busy, send };
+  const escapeRef = useRef({ busy, send, pane });
+  escapeRef.current = { busy, send, pane };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!escapeDenies(e, escapeRef.current.busy)) return;
       e.preventDefault();
+      // In Details it closes Details, and answers nothing.
+      if (escapeRef.current.pane !== null) return setPane(null);
       void escapeRef.current.send('notNow');
     };
     window.addEventListener('keydown', onKey);
@@ -394,7 +437,11 @@ export const BundleSheet = (props: {
     const [head, rest] = lineParts(l.text, request.originator);
     const { linePx } = steps;
     // No room for a site's own long words even alone on its step: they are shortened here, whole under the row's ⓘ.
-    const short = (t: string, max: number) => (steps.squeeze >= 3 && t.length > max ? `${t.slice(0, max - 1)}…` : t);
+    const short = (t: string, max: number) => (steps.squeeze >= 3 ? cutTo(t, max) : t);
+    // Never so short that it reads like another row's.
+    const cut = (t: string) => t.replace(/"([^"]+)"/g, (_, q: string) => `"${short(q, 40)}"`);
+    const shortNames = (t: string) =>
+      model.lines.some((o) => o !== l && o.text !== l.text && cut(o.text) === cut(l.text)) ? t : cut(t);
     return (
       <div className="flex items-center" style={{ minHeight: 44, padding: '0 2px 0 12px' }}>
         <label
@@ -410,18 +457,27 @@ export const BundleSheet = (props: {
           />
           <span className="flex flex-col min-w-0" style={{ overflowWrap: 'anywhere', lineHeight: 1.25 }}>
             <span style={{ fontSize: linePx(15), fontWeight: 600, color: l.risky ? '#FF6B6B' : undefined }}>
-              {head.replace(/"([^"]+)"/g, (_, q: string) => `"${short(q, 40)}"`)}
+              <SaidText text={shortNames(head)} />
             </span>
-            {rest && <span style={{ fontSize: linePx(12.5), color: CARD.soft }}>{rest}</span>}
+            {rest && (
+              <span style={{ fontSize: linePx(12.5), color: CARD.soft }}>
+                <SaidText text={rest} />
+              </span>
+            )}
+            {l.tag && (
+              <span data-testid="line-tag" style={{ fontSize: linePx(12.5), color: CARD.soft }}>
+                <SaidText text={l.tag} />
+              </span>
+            )}
             {l.siteReason && (
               <span data-testid="line-site-reason" style={{ fontSize: linePx(13), color: CARD.soft }}>
-                The site says: “<bdi>{short(l.siteReason, 60)}</bdi>”
+                {l.detailClosed ? 'The site says' : 'For'}: “<bdi>{short(l.siteReason, 60)}</bdi>”
               </span>
             )}
             {/* The wallet's own words are never shortened or put behind Details. */}
             {l.notes?.map((n) => (
               <span key={n} data-testid="line-note" style={{ fontSize: linePx(12.5), color: CARD.soft }}>
-                {n}
+                <bdi>{n}</bdi>
               </span>
             ))}
           </span>
@@ -484,12 +540,12 @@ export const BundleSheet = (props: {
       <p className="m-0">Asked by {request.originator}</p>
       {model.payment && (
         <p className="m-0 break-all" style={{ fontSize: 12, color: CARD.muted }}>
-          pay: {model.payment.detail}
+          pay: <bdi>{plainText(model.payment.detail)}</bdi>
         </p>
       )}
       {model.lines.map((l) => (
         <p key={l.requestID} className="m-0 break-all" style={{ fontSize: 12, color: CARD.muted }}>
-          {l.detail}
+          <bdi>{plainText(l.detail)}</bdi>
         </p>
       ))}
     </div>
@@ -498,7 +554,7 @@ export const BundleSheet = (props: {
   // Careful card: three choices (owner, 24 Oct 2026). The large, safe default is Not now (this request only);
   // Block this site really blocks (background stores a block record and revokes its grants).
   // Refusing never waits for the arm delay or a hold, only for an answer already being sent (N3-4).
-  const { allowDisabled, denyDisabled } = sheetControls({ busy, armed, hold: held || stepHold, mustRead });
+  const { allowDisabled, denyDisabled } = sheetControls({ busy, armed, hold: held || settling, mustRead });
   // Nothing ticked: Allow would grant nothing, so it says what to do and stays off. Not when the person unticked a line
   // that started ticked: that Allow keeps their choice (services/siteIdentity.ts).
   const noneTicked =
@@ -508,20 +564,23 @@ export const BundleSheet = (props: {
       (!model.payment && !reconnect && !framePair && model.lines.every((l) => !l.checked)));
   const inPane = pane !== null;
   // A line that joined live and was left unticked is asked about next, on its own sheet (permissionBundle.ts).
-  const newLeft = model.lines.filter((l) => l.isNew && checked[l.requestID] === undefined).length;
-  const main = careful ? 'I trust it, allow' : (leftOut || newLeft) && primary === 'Allow all' ? 'Allow' : primary;
-  const said =
-    main +
-    (seal || !leftOut ? '' : model.payment && !careful ? `,${leftOut}` : leftOut) +
-    (newLeft ? `, then ask about the new one${newLeft > 1 ? 's' : ''}` : '');
+  const unanswered = model.lines.filter((l) => l.isNew && checked[l.requestID] === undefined).length;
+  const said = mainLabel({
+    verb: verb === 'Allow all' && (leftOut || unanswered) ? 'Allow' : verb,
+    pays,
+    mint: !!mint && !careful,
+    leftOut: seal ? '' : leftOut,
+    unanswered,
+  });
   const deny = { label: 'Not now', onClick: () => void send('notNow'), disabled: denyDisabled };
-  const block = { label: blockSiteLabel(subs), onClick: () => void send('block'), disabled: denyDisabled };
+  const block = { label: blockSiteLabel(subs), onClick: () => void send('block'), disabled: denyDisabled || settling };
   const allow = inPane
     ? { label: 'Back', onClick: () => setPane(null) }
     : !lastStep
-      ? { label: 'Next', onClick: () => goStep(steps.step + 1), disabled: busy || stepHold }
+      ? { label: 'Next', onClick: () => goStep(steps.step + 1), disabled: busy || settling }
       : {
           label: noneTicked ? 'Tick a line to allow' : said,
+          name: leftOut.replace(/^ without /, ''),
           onClick: () => void send('allow'),
           disabled: allowDisabled || noneTicked,
           busy,
@@ -580,7 +639,7 @@ export const BundleSheet = (props: {
     body = (
       <span data-testid="mint-cost" style={{ color: CARD.soft }}>
         {satsText(mint.premiumSats)} + {satsText(mint.feeSats)} network fee. Locked with your keys, only on {mint.site}.
-        The next payment asks again.
+        {asksFirst && ' The next payment asks again.'}
       </span>
     );
   } else if (kind === 'careful') {
@@ -654,7 +713,11 @@ export const BundleSheet = (props: {
         Pay {gold(payLabel)} to {gold(shortName)}
       </>
     );
-    siteSub = 'Every payment asks you first';
+    siteSub = asksFirst
+      ? 'Every payment asks you first'
+      : allowance?.envelope?.balanceSats !== undefined
+        ? 'Small payments can come out of its envelope'
+        : undefined;
   } else if (kind === 'post') {
     // One sheet for a site's first post (identity basket, post signature, the post's cost). The amount is plain
     // text, never themed or hidden (one-sheet rule).
@@ -662,7 +725,7 @@ export const BundleSheet = (props: {
     title = <>Allow {gold(shortName)} to post for you</>;
     body = !model.payment && (
       <span data-testid="post-cost" style={{ color: CARD.soft }}>
-        Each paid post asks you first
+        {asksFirst ? 'Each paid post asks you first' : 'Paid posts ask, or use its envelope'}
       </span>
     );
   } else if (kind === 'signonce') {
@@ -740,7 +803,7 @@ export const BundleSheet = (props: {
     title = gold(sheetTitleText('signin', shortName, model, originHost(request.originator)));
   } else {
     hero = <ConnectHero site={request.originator} />;
-    siteSub = 'Payments still ask you first';
+    siteSub = asksFirst ? 'Payments still ask you first' : undefined;
     title = gold(`Connect to ${shortName}`);
   }
   // Only where nothing else has been put in the body: a line never takes a warning's place.
@@ -789,10 +852,20 @@ export const BundleSheet = (props: {
               <span style={{ fontSize: steps.linePx(13), fontWeight: 400, color: CARD.muted }}> {payAmount.sub}</span>
             )}
           </span>
-          {model.payment.description && <span style={{ color: CARD.soft }}>“{model.payment.description}”</span>}
+          {model.payment.description && (
+            <span style={{ color: CARD.soft }}>
+              “<bdi>{model.payment.description}</bdi>”
+            </span>
+          )}
           {!!model.payment.labels?.length && (
             <span data-testid="payment-labels" style={{ color: CARD.soft }}>
-              Labels: {model.payment.labels.join(', ')}
+              Labels:{' '}
+              {model.payment.labels.map((l, i) => (
+                <span key={l}>
+                  {i > 0 && ', '}
+                  <bdi>{l}</bdi>
+                </span>
+              ))}
             </span>
           )}
         </div>
@@ -846,11 +919,18 @@ export const BundleSheet = (props: {
             ? 'What you allow'
             : 'Who gets paid';
   const steppedBody = inPane ? (
-    <div data-testid="step-details" style={{ fontSize: 14, color: CARD.soft, paddingTop: 6 }}>
+    <div
+      data-testid="step-details"
+      ref={headingRef}
+      tabIndex={-1}
+      role="region"
+      aria-label="Details"
+      style={{ fontSize: 14, color: CARD.soft, paddingTop: 6 }}
+    >
       {paneLine ? (
         <>
           <p className="m-0" style={{ fontSize: 16, fontWeight: 600, color: CARD.ink }}>
-            {paneLine.text}
+            <SaidText text={paneLine.text} />
           </p>
           {paneLine.siteReason && (
             <p style={{ overflowWrap: 'anywhere' }}>
@@ -858,7 +938,7 @@ export const BundleSheet = (props: {
             </p>
           )}
           <p className="break-all" style={{ fontSize: 12, color: CARD.muted }}>
-            {paneLine.detail}
+            <bdi>{plainText(paneLine.detail)}</bdi>
           </p>
         </>
       ) : (
@@ -870,12 +950,17 @@ export const BundleSheet = (props: {
       <p
         className="m-0"
         data-testid="step-count"
+        ref={headingRef}
+        tabIndex={-1}
+        aria-live="polite"
+        aria-atomic="true"
         style={{
           fontSize: steps.chromePx(13),
           fontWeight: 700,
           color: CARD.muted,
           lineHeight: 1.2,
           padding: '2px 0 4px',
+          outline: 'none',
         }}
       >
         <span aria-hidden="true" data-text-probe style={textProbe.style}>
@@ -921,7 +1006,11 @@ export const BundleSheet = (props: {
       transition={{ type: 'spring', damping: 24, stiffness: 260 }}
       data-approval-kind={kind}
       data-card-steps={steps.squeeze}
-      onPointerDownCapture={freeze}
+      onPointerDownCapture={() => {
+        freeze();
+        stillHere();
+      }}
+      onKeyDownCapture={stillHere}
     >
       <ApprovalCard
         tone={careful || kind === 'signonce' ? 'red' : 'gold'}
@@ -944,7 +1033,12 @@ export const BundleSheet = (props: {
         primary={careful ? deny : allow}
         secondary={careful ? allow : deny}
         tertiary={careful || kind === 'signonce' ? block : undefined}
-        error={usbError || (mustRead && steps.scrolls && !inPane ? 'Scroll to read every line before allowing' : '')}
+        error={
+          usbError ||
+          (mustRead && !inPane && (steps.scrolls || slow)
+            ? 'Allow is off until you have scrolled through every line'
+            : '')
+        }
       >
         {steppedBody}
       </ApprovalCard>

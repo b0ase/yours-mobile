@@ -22,7 +22,7 @@ import {
   type SheetBeat,
   type SheetPlace,
 } from './services/inPageTamper';
-import { forwardCwiCall } from './services/cwiForward';
+import { cwiMessage, forwardCwiCall } from './services/cwiForward';
 import { ORIGIN_CODE, POLICY_BLOCKED } from './services/failureClass';
 import { chromeLocalStore, markAndDetect } from './services/duplicateExtension';
 import { APP_NAME, SUBSCRIPTIONS_ENABLED } from './mobile/storeBuild';
@@ -114,8 +114,7 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   }
 
   // Whether this call followed a tap: the wallet then asks again for something left unticked (services/leftUnticked.ts).
-  const tap = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive;
-  const message = { action: type, params, originator, ...(tap === undefined ? {} : { tap }) };
+  const message = cwiMessage(type, params, originator, navigator);
   // Always answers the page, even when the extension was reloaded under this tab (services/cwiForward.ts).
   forwardCwiCall(chrome.runtime as unknown as Parameters<typeof forwardCwiCall>[0], message, (detail) =>
     self.dispatchEvent(new CustomEvent(messageId, { detail })),

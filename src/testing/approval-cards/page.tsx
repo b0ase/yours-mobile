@@ -14,8 +14,11 @@ import { buildSheetModel } from '../../services/permissionBundle';
 import { type CardCase, caseRequest } from './cases';
 
 // The holds before a button works are real time; the check walks every step of every card, so they run fast here.
+// With ?real they are left alone, for the taps the check aims at them.
+const REAL = new URLSearchParams(location.search).has('real');
 const realTimeout = window.setTimeout.bind(window);
-window.setTimeout = ((f: TimerHandler, ms?: number) => realTimeout(f, (ms ?? 0) / 50)) as typeof window.setTimeout;
+if (!REAL)
+  window.setTimeout = ((f: TimerHandler, ms?: number) => realTimeout(f, (ms ?? 0) / 50)) as typeof window.setTimeout;
 
 const sent: { action?: string; [k: string]: unknown }[] = [];
 const w = window as unknown as { chrome: unknown; cards: unknown };
@@ -44,7 +47,7 @@ const account = {
     pubKeys: { identityPubKey: `02${'ab'.repeat(32)}` },
   },
 };
-const service = { chromeStorageService: { getCurrentAccountObject: () => account } };
+const service = { chromeStorageService: { getCurrentAccountObject: () => account, getUsbSecurity: () => undefined } };
 const theme = {
   name: 'The Merchant',
   bg: '#17191E',
@@ -107,6 +110,8 @@ w.cards = {
         ...model.lines.flatMap((l) => l.notes ?? []),
         ...items.flatMap((i) => (i.framePair ? [`${i.originator} is shown inside ${i.framePair}. Only allow it`] : [])),
       ],
+      // The harness price: $40 a coin.
+      pays: model.payment ? `${Math.round((model.payment.satoshis / 1e8) * 40 * 100)}¢` : '',
       remember: items.some((i) => i.type !== 'spending' && !i.reconnect) && c.kind !== 'seal' && c.kind !== 'signonce',
     };
   },

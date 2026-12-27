@@ -1,8 +1,6 @@
 /** A line left unticked must not send people in circles, and must never become a refusal nobody can see or change. */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import {
-  SiteTaps,
   TAP_WINDOW_MS,
   WAIT_AFTER_TAP_MS,
   WAIT_UNKNOWN_MS,
@@ -94,32 +92,4 @@ describe('when it is asked for again', () => {
     for (const bad of [null, 'x', [], { acct: { [SITE]: [null, { key: 1 }] } }])
       expect(leftEntry(bad, 'acct', SITE, key)).toBeUndefined();
   });
-});
-
-test('taps are kept per site, and a site that says nothing is unknown', () => {
-  let now = 50_000;
-  const taps = new SiteTaps(() => now);
-  taps.note(SITE, undefined);
-  expect(taps.recent(SITE)).toBeUndefined();
-  taps.note(SITE, false);
-  expect(taps.recent(SITE)).toBe(false);
-  taps.note(SITE, true);
-  taps.note(SITE, false);
-  expect(taps.recent(SITE)).toBe(true);
-  expect(taps.recent('other.example')).toBeUndefined();
-  now += TAP_WINDOW_MS;
-  expect(taps.recent(SITE)).toBe(false);
-});
-
-test('the background keeps it on Allow, forgets it on Revoke all, and Settings lists it', () => {
-  const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
-  expect(bg).toContain('response.approved === true || response.leftUnticked === true');
-  expect(bg).toContain("'unticked lines',");
-  expect(bg).toContain('siteTaps.note(message.originator, message.tap)');
-  const settings = readFileSync(new URL('../pages/PermissionsManager.tsx', import.meta.url), 'utf8');
-  expect(settings).toContain("action: 'PERMISSIONS_LEFT_LIST'");
-  expect(settings).toContain('Let it ask again');
-  // Every way a card that came back can be refused goes through one place, for the wallet's own read-only lines too.
-  expect(bg).toMatch(/const reject = \(error: unknown\) => \{\s*if \(left === 'ask'/);
-  expect(bg).toMatch(/noteDenied: \(o: string\) => \{[^}]*noteRefusedAgain\(/);
 });
