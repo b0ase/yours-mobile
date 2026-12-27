@@ -8,6 +8,7 @@ import { P2PKH, PublicKey, Transaction } from '@bsv/sdk';
 import { withExtraOutput } from '../airdrops/note';
 import { broadcastRaw } from '../pots/potSend';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
+import { tokenRecipient, withExactOutputs } from './exactOutput';
 import {
   COMMISSION_TERMS_PROTOCOL,
   ESCROW_PROTOCOL,
@@ -139,14 +140,19 @@ export async function fundEscrow(
   const height = await ctx.services?.chaintracks.currentHeight();
   if (!height) throw new Error('Could not read the block height; nothing was locked.');
   const refundAfterHeight = refundHeightFor(a.deadline, new Date(), height);
-  const wallet = withExtraOutput(ctx.wallet, {
+  // Checked before the wallet signs: nothing is locked unless both outputs are exactly as built (exactOutput.ts).
+  const exact = withExactOutputs(ctx.wallet, [
+    { lockingScript: script.toHex(), satoshis: 1 },
+    { lockingScript: reserveScript.toHex(), satoshis: RESERVE_SATS },
+  ]);
+  const wallet = withExtraOutput(exact, {
     lockingScript: reserveScript.toHex(),
     satoshis: RESERVE_SATS,
     outputDescription: 'Network fee reserve for a commission escrow',
   });
   const res = await guardedSendBsv21.execute({ ...ctx, wallet }, {
     tokenId: a.tokenId,
-    recipients: [{ amount: a.amt.toString(), destination: { lockingScript: script.toHex() } }],
+    recipients: [tokenRecipient(a.tokenId, a.amt, script)],
   } as Parameters<typeof sendBsv21.execute>[1]);
   if (!res.txid || res.error) throw new Error(res.error ?? 'The reward was not locked');
   const fundTx = parseTx(res.tx);

@@ -10,6 +10,7 @@ import { ALLOWANCES_ENABLED } from '../services/allowanceFlag';
 import type { Envelope } from '../services/envelopes';
 import { ENVELOPES_ENABLED } from '../mobile/storeBuild';
 import { BLOCK_SITE_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET } from '../services/reservedBaskets';
+import { applyStoppedSites, siteSubsLine } from '../mobile/pots/stopSiteSubs';
 import { forgetAllVouchers, isBvoucherx } from '../mobile/vouchers/api';
 import { BALANCE_READ_BASKET } from '../services/balanceSummary';
 
@@ -326,6 +327,7 @@ export const PermissionsManager = ({ onBack: _onBack }: PermissionsManagerProps)
         action: 'PERMISSIONS_REVOKE_ALL',
         originator: domain,
       });
+      await applyStoppedSites(chrome.storage.local).catch(() => undefined); // now, not at the next payment run
       if (response.success) {
         setGroups((prev) => prev.filter((g) => g.originator !== domain));
         // Revoking everything also closes its envelope.
@@ -363,7 +365,7 @@ export const PermissionsManager = ({ onBack: _onBack }: PermissionsManagerProps)
     <div className="flex flex-col items-center w-full py-2 px-3 pb-20">
       <SpeedBump
         theme={theme}
-        message={`Revoke all access for ${revokeAllTarget ? extractDomain(revokeAllTarget) : 'this app'}? This revokes every permission granted to this app.`}
+        message={`Revoke all access for ${revokeAllTarget ? extractDomain(revokeAllTarget) : 'this app'}? This revokes every permission granted to this app.${revokeAllTarget ? siteSubsLine(revokeAllTarget) : ''}`}
         showSpeedBump={showSpeedBump}
         onCancel={() => {
           setShowSpeedBump(false);

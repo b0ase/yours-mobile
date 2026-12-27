@@ -39,6 +39,7 @@ import {
 } from './partnerLock';
 import { wocChainLookups, type SpendState } from '../../../services/seedChange';
 import { guardedSendBsv21 } from '../../../services/tokenSpendGuard';
+import { tokenRecipient, withExactOutputs } from '../../locks/exactOutput';
 
 const hex = (b: number[]) => b.map((x) => x.toString(16).padStart(2, '0')).join('');
 const parseTx = (raw: number[] | Uint8Array | undefined): Transaction => {
@@ -70,9 +71,11 @@ export async function lockUp(
   a: { tokenId: string; amt: bigint; keyset: Keyset; myKey: string },
 ): Promise<{ outpoint: string; rawTx: string }> {
   const script = partnerLockScript({ tokenId: a.tokenId, amt: a.amt, holder: a.myKey }, a.keyset);
-  const res = await guardedSendBsv21.execute(ctx, {
+  // Checked before the wallet signs: the shares only leave if the output is exactly this lock (locks/exactOutput.ts).
+  const wallet = withExactOutputs(ctx.wallet, [{ lockingScript: script.toHex(), satoshis: 1 }]);
+  const res = await guardedSendBsv21.execute({ ...ctx, wallet }, {
     tokenId: a.tokenId,
-    recipients: [{ amount: a.amt.toString(), destination: { lockingScript: script.toHex() } }],
+    recipients: [tokenRecipient(a.tokenId, a.amt, script)],
   } as Parameters<typeof sendBsv21.execute>[1]);
   if (!res.txid || res.error) throw new Error(res.error ?? 'Your shares were not locked');
   const tx = parseTx(res.tx);

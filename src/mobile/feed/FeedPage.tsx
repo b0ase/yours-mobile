@@ -191,7 +191,7 @@ import {
   willSendMessage,
   type TipDest,
 } from './tipMessage';
-import { resolvePaymail } from '../names/names';
+import { identityKeyOf, resolvePaymail } from '../names/names';
 import { bavatarSeedDataUri } from '../names/avatar';
 import { sendMail } from '../bmail/client';
 import type { WalletInterface } from '@bsv/sdk';
@@ -1283,9 +1283,10 @@ const TipSheet = ({
           );
         } else {
           const r = await resolvePaymail(fetch.bind(globalThis), post.author.paymail!);
-          if (!r.pubkey) throw new Error('no key');
+          const to = identityKeyOf(r); // refuses what Send refuses
+          if (!to) throw new Error('no key');
           await sendMail(apiContext.wallet as unknown as WalletInterface, {
-            to: r.pubkey,
+            to,
             toLabel: post.author.paymail!,
             sealed: tipMailBody(text, tipLabel, post.txid),
             sats: 0,

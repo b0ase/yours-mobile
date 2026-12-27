@@ -1,8 +1,8 @@
 /**
  * Sell tickets / BSV-21: create and cancel OrdLock listings (wallet side).
  *
- * Create: upstream `sendBsv21` with one recipient whose destination is our listing script
- * (sell.ts buildListingScript). sendBsv21 already does what a listing needs: picks overlay-valid
+ * Create: upstream `sendBsv21` with one recipient whose output is our listing script (sell.ts
+ * buildListingScript; locks/exactOutput.ts tokenRecipient, because sendBsv21 adds the token wrapper itself). sendBsv21 already does what a listing needs: picks overlay-valid
  * token inputs, returns token change to the wallet, adds the 1sat-stack overlay fee
  * (fee_per_output × token outputs) and submits the tx to the overlay — so the listing is indexed
  * and shows on 1sat.market and in our Market. Broadcast is 0-conf (the wallet's normal path).
@@ -34,6 +34,7 @@ import {
   type ListingRecord,
 } from './sell';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
+import { tokenRecipient, withExactOutputs } from '../locks/exactOutput';
 import { checkedContext } from '../p2p/checkedWallet';
 import { verifyCancelArgs, verifyListingArgs } from '../p2p/verify';
 import { cappedOverlayFee } from '../wallet/send/tokenFee';
@@ -135,10 +136,7 @@ export async function createListing(ctx: OneSatContext, input: CreateListingInpu
     : checked;
   const res = await guardedSendBsv21.execute(sending, {
     tokenId,
-    recipients: Array.from({ length: lots }, () => ({
-      amount: input.amount.toString(),
-      destination: { lockingScript: script.toHex() },
-    })),
+    recipients: Array.from({ length: lots }, () => tokenRecipient(tokenId, input.amount, script)),
   } as Parameters<typeof sendBsv21.execute>[1]);
   if (!res.txid || res.error) throw new Error(friendly(res.error) ?? 'Listing was not broadcast');
   const found = lots > 1 ? listingVouts(res.tx, tokenId) : [listingVout(res.tx, tokenId)];
@@ -228,6 +226,7 @@ export async function cancelListing(
     args,
     undefined,
     inputBEEF,
+    // No `spends` option: with one, the library ignores this callback and unlocks the listing as a purchase.
     async (tx: Transaction) => {
       const idx = tx.inputs.findIndex(
         (i) => (i.sourceTXID ?? i.sourceTransaction?.id('hex')) === txid && i.sourceOutputIndex === vout,
@@ -240,9 +239,6 @@ export async function cancelListing(
       const unlock = await unlocker.sign(tx, idx);
       return { [idx]: { unlockingScript: unlock.toHex() } };
     },
-    { spends: [{ outpoint, scheme: 'bsv21' }], permissionScheme: 'bsv21' } as Parameters<
-      typeof executeTrackedAction
-    >[5],
   );
   if ('error' in res && res.error) throw new Error(String(res.error));
   if (!res.txid) throw new Error('Cancel was not broadcast');
@@ -319,13 +315,11 @@ export async function createTranche(ctx: OneSatContext, input: CreateTrancheInpu
   const count = Math.max(1, Math.min(50, Math.floor(input.count)));
   const keyID = cancelKeyID(tokenId);
   const [cancel, pay] = await Promise.all([cancelAddress(ctx, keyID), defaultPayAddress(ctx)]);
-  const script = buildListingScript(tokenId, input.pack, cancel, pay, input.priceSats).toHex();
-  const res = await guardedSendBsv21.execute(ctx, {
+  const script = buildListingScript(tokenId, input.pack, cancel, pay, input.priceSats);
+  const wallet = withExactOutputs(ctx.wallet, [{ lockingScript: script.toHex(), satoshis: 1, count }]);
+  const res = await guardedSendBsv21.execute({ ...ctx, wallet }, {
     tokenId,
-    recipients: Array.from({ length: count }, () => ({
-      amount: input.pack.toString(),
-      destination: { lockingScript: script },
-    })),
+    recipients: Array.from({ length: count }, () => tokenRecipient(tokenId, input.pack, script)),
   } as Parameters<typeof sendBsv21.execute>[1]);
   if (!res.txid || res.error) throw new Error(friendly(res.error) ?? 'Listings were not broadcast');
   const vouts = listingVouts(res.tx, tokenId);

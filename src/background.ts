@@ -156,7 +156,7 @@ import {
 import { PRIVATE_OFFER_HELD, PRIVATE_OFFER_WITHDRAW, confirmedWithdrawFee } from './services/swapAction';
 import { isTwetchAction, routeTwetchMessage } from './services/twetchSite';
 import { loginSitesPatch, twetchStoreFor } from './mobile/twetch/twetchLink';
-import type { TwetchAsk, TwetchWallet } from './mobile/twetch/twetchCalls';
+import type { TwetchAsk, TwetchRead, TwetchWallet } from './mobile/twetch/twetchCalls';
 import {
   forgetSiteSequences,
   isMintPrivateAction,
@@ -269,6 +269,7 @@ import {
   revokeGrantsKeepingBlock,
   revokeSiteGrants,
   sameSite,
+  siteHoldsGrant,
   siteKey,
   withoutSite,
 } from './services/siteBlockGate';
@@ -311,6 +312,7 @@ import { HANDOFF_ALARM, handleExternalHandoff, sweepExpiredHandoff } from './mob
 import { isInvalidTxReview, resyncMessage, resyncSpent, type HealReport } from './services/invalidSendHeal';
 import { createExcludingUnprovable } from './services/unprovableCoinRetry';
 import { siteActionError } from './services/siteActionError';
+import { noteStoppedSite } from './services/stoppedSites';
 import { ORIGIN_CODE, REPEAT_PAYMENT_CODE, SEND_QUEUED_CODE } from './services/failureClass';
 import {
   errorCode,
@@ -6322,6 +6324,8 @@ if (!(
           ],
           // twetch.loginSign: the sites that may sign in to Twetch without a sheet (settings.twetch.loginSites).
           ['Twetch sign-ins', () => forgetTwetchLoginSites(message.originator, !!message.allAccounts)],
+          // Its subscriptions (mobile/pots, kept by the wallet page): cancelled there before anything more is paid.
+          ['subscriptions', () => noteStoppedSite(chrome.storage.local, message.originator)],
           // An approved Seal sheet's pass (services/sealPass.ts) and the read-only answers cached for the site.
           ['seal pass', () => sealPasses?.drop(permissionSite(message.originator))],
           [
@@ -6848,13 +6852,21 @@ if (!(
   };
 
   /**
-   * What twetch.* needs (services/twetchSite.ts). status reads only the public link (no unlock, no sheet). The
+   * What twetch.* needs (services/twetchSite.ts). status reads only the public link (no sheet). mayRead: a site
+   * that holds a grant or may already sign in to Twetch, while the wallet is unlocked. The
    * others bring the wallet up (unlock sheet if locked) and run createAction / abortAction as the wallet itself, so
    * the Twetch sheet is the one approval; the site gets only a signature or the unsent txHex it approved.
    */
-  const twetchDeps = async (action: string) => {
+  const twetchDeps = async (action: string, origin: string) => {
     const store = twetchStoreFor(chromeStorageService);
-    if (action === 'twetch.status') return { store, wallet: undefined, bsvUsd: () => Promise.resolve(0) };
+    const mayRead = async (): Promise<TwetchRead> => {
+      if (!(await checkIsAuthenticated())) return 'locked';
+      if (store.link()?.loginSites?.includes(origin)) return 'yes';
+      await ensureWallet(); // unlocked, so no sheet: the account's grants may not be open yet
+      const grants = accountContext?.permissionStore;
+      return grants && (await siteHoldsGrant(grants, origin)) ? 'yes' : 'not-connected';
+    };
+    if (action === 'twetch.status') return { store, wallet: undefined, bsvUsd: () => Promise.resolve(0), mayRead };
     const wpm = (await ensureWallet()) as unknown as Record<string, (args: unknown, o?: string) => Promise<unknown>>;
     const wallet = {
       createAction: (a: unknown) => wpm.createAction(a, ADMIN_ORIGINATOR),
@@ -6863,6 +6875,14 @@ if (!(
     return {
       store,
       wallet,
+      mayRead,
+      // The ordinary connect sheet (an identity-key request in the site's name). The key itself goes nowhere.
+      connect: async () => {
+        const site = originatorForOrigin(origin).originator;
+        if (!site) return false;
+        await wpm.getPublicKey({ identityKey: true }, normalizeOriginator(site));
+        return true;
+      },
       bsvUsd: async () => (await cachedUsdPerBsv().catch(() => undefined)) ?? 0,
       ask: (ask: TwetchAsk) =>
         openSiteSheet(ask.host, () => new Promise<boolean>((resolve) => {

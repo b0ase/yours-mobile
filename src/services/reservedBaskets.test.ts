@@ -23,6 +23,7 @@ import {
   revokeReservedBasketGrants,
   withoutReservedBaskets,
 } from './reservedBaskets';
+import { storeWallet } from '../testing/storeWallet';
 import { PRIVATE_BASKET } from '../mobile/private/privateMint';
 
 const ADMIN = 'admin.bwalletx';
@@ -523,6 +524,56 @@ describe('coins a site names are compared in one canonical form', () => {
     const args = { inputs: [{ outpoint: `${T.toUpperCase()}.0` }] };
     await m.createAction(args, ADMIN);
     expect(created[0]).toBe(args);
+  });
+});
+
+describe('basket names the libraries turn into another read', () => {
+  const SITE = 'site.example';
+  const read = (m: object, args: object, who?: string) =>
+    (m as { listOutputs: (a: object, o?: string) => Promise<{ totalOutputs: number }> }).listOutputs(args, who);
+
+  test('a "balance …" name is a read of the wallet’s money: refused to a site, kept for the wallet', async () => {
+    const w = await storeWallet();
+    await w.fund(70_000);
+    const m = guardReservedBaskets(
+      { listOutputs: (a: never) => w.wallet.listOutputs(a) } as unknown as Record<string, unknown>,
+      ADMIN,
+    );
+    expect((await read(m, { basket: 'balance default' }, ADMIN)).totalOutputs).toBe(70_000);
+    for (const b of ['balance default', ' Balance default', 'balance  default', `balance ${sdk.specOpInvalidChange}`]) {
+      await expect(read(m, { basket: b }, SITE)).rejects.toThrow(/reserved/);
+      expect(isReservedBasket(b)).toBe(true);
+    }
+    for (const b of ['balances', 'my balance', 'balance-sheet']) expect(isReservedBasket(b)).toBe(false);
+  });
+
+  test('"p 1sat id" reads the ordinals basket: refused to a site before the module answers it', async () => {
+    const asked: string[] = [];
+    const modules = createAssetPermissionModules({
+      wallet: {} as never,
+      promptHandler: async () => false,
+      adminOriginator: ADMIN,
+    });
+    const pm = new WalletPermissionsManager(
+      {
+        listOutputs: async (a: { basket: string }) => (asked.push(a.basket), { outputs: [], totalOutputs: 0 }),
+      } as never,
+      ADMIN,
+      { permissionModules: modules as never, encryptWalletMetadata: false },
+    );
+    try {
+      const m = guardReservedBaskets(pm, ADMIN);
+      for (const b of ['p 1sat id', ' P 1SAT  ID '])
+        await expect(
+          read(m, { basket: b, tags: ['id:x', 'type:image/png'], tagQueryMode: 'any' }, SITE),
+        ).rejects.toThrow(/reserved/);
+      expect(asked).toEqual([]);
+      // The scopes that ask on a sheet are left as they were.
+      expect(isReservedBasket('p 1sat all')).toBe(false);
+      expect(isReservedBasket('p 1sat collection')).toBe(false);
+    } finally {
+      for (const mod of Object.values(modules) as { dispose?: () => void }[]) mod.dispose?.();
+    }
   });
 });
 

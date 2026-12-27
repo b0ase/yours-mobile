@@ -15,6 +15,7 @@ import {
   type SwapStore,
 } from '../mobile/p2p/swap/swapActions';
 import { SWAP_ACCEPT_ACTION, SWAP_OFFER_ACTION, SWAP_RELEASE_ACTION, cleanHandle, isSwapOrigin } from './swapAction';
+import { siteFundsText } from './siteActionError';
 
 export { isSwapAction, isSwapOrigin } from './swapAction';
 
@@ -125,7 +126,7 @@ async function runSwap(
     const msg = e instanceof Error ? e.message : String(e);
     return {
       success: false,
-      error: msg,
+      error: siteFundsText(msg),
       code:
         e instanceof SwapError && /declined/.test(msg) ? 'USER_REFUSED' : /^Timed out/.test(msg) ? 'TIMEOUT' : 'ERROR',
     };

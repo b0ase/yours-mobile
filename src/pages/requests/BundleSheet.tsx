@@ -48,6 +48,8 @@ import { APPEAR_HOLD_MS, escapeDenies, holdsOnAppear, sheetControls } from './sh
 import { SEAL_BUTTON, SEAL_SITE_SUB, SealHero, SealSheetBody, SealTitle } from './SealSheetBody';
 import { PaymentRecipients } from './PaymentRecipients';
 import { ENVELOPES_ENABLED } from '../../mobile/storeBuild';
+import { subscribedSiteCount } from '../../services/stoppedSites';
+import { blockSiteLabel, siteSubs } from '../../mobile/pots/stopSiteSubs';
 import { dollarsFirst, dollarsInline } from '../../utils/dollarsFirst';
 
 /**
@@ -152,6 +154,14 @@ export const BundleSheet = (props: {
         setAllowance(res.data);
         setAllowanceUsd(res.data.defaultUsd);
       })
+      .catch(() => undefined);
+  }, [request.originator]);
+
+  // How many subscriptions Block would stop, for its button.
+  const [subs, setSubs] = useState(() => siteSubs(request.originator).length);
+  useEffect(() => {
+    void subscribedSiteCount(chrome.storage.local, request.originator)
+      .then((n) => n && setSubs(n))
       .catch(() => undefined);
   }, [request.originator]);
 
@@ -476,7 +486,7 @@ export const BundleSheet = (props: {
   // Careful card with nothing ticked: Allow would grant nothing, so it says what to do and stays off.
   const noneTicked = careful && nothingTicked(model.lines, lineTicked);
   const deny = { label: 'Not now', onClick: () => void send('notNow'), disabled: denyDisabled };
-  const block = { label: 'Block this site', onClick: () => void send('block'), disabled: denyDisabled };
+  const block = { label: blockSiteLabel(subs), onClick: () => void send('block'), disabled: denyDisabled };
   const allow = {
     label: noneTicked
       ? 'Tick a line to allow'

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import type { Contact } from '../chat/contacts';
-import { resolvePaymail } from '../names/names';
+import { identityKeyOf, resolvePaymail } from '../names/names';
 import { addFriend } from '../calls/friends';
 import { isEmptyNotes, loadNotes, saveNotes } from './contactNotes';
 import {
@@ -105,10 +105,8 @@ export const AddressBookImport = ({
         let lookup: Lookup;
         try {
           const res = await resolvePaymail(f, r.paymail);
-          lookup =
-            res.pubkey && /^0[23][0-9a-f]{64}$/i.test(res.pubkey)
-              ? { state: 'found', key: res.pubkey.toLowerCase(), display: res.displayName }
-              : { state: 'missing' };
+          const key = identityKeyOf(res); // refuses what Send refuses
+          lookup = key ? { state: 'found', key, display: res.displayName } : { state: 'missing' };
         } catch {
           lookup = { state: 'missing' };
         }

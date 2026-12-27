@@ -60,6 +60,11 @@ export type PayDeps = {
    * wait and pay on a later run (b-Aware report, 24 Oct 2026: pot payments bypassed the pause). Default: the switch.
    */
   spendingPaused?: () => Promise<boolean>;
+  /**
+   * Cancels the orders of sites stopped since the run began (stopSiteSubs.ts); false when that couldn't be checked, and
+   * then this order waits. Asked right before each order is signed or sent again: a run can sit on a question for long.
+   */
+  endStopped?: () => Promise<boolean>;
   /** Dollars per BSV now (0 = unknown: USD orders wait). */
   bsvUsd: number;
   /**
@@ -129,6 +134,9 @@ const acrossTabs = (fn: () => Promise<PayOutcome[]>): Promise<PayOutcome[]> => {
     : fn();
 };
 
+const STOPS_UNREAD = 'Couldn’t check which sites you stopped; will try again';
+const stopsRead = (deps: PayDeps) => (deps.endStopped ? deps.endStopped().catch(() => false) : Promise.resolve(true));
+
 const IN_OTHER_TAB = 'Being paid in another window';
 
 /** Pay everything due. Concurrent calls share one run, and tabs take turns, so a quick resume can't pay twice. */
@@ -191,6 +199,7 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
       // Re-read, cap check and broadcast-and-log as one queued step, like the fresh branch below: the log entry lands
       // only after the broadcast, so a spend running beside this one could otherwise pass the same daily cap.
       const r = await serialSpend(async (): Promise<PayOutcome> => {
+        if (!(await stopsRead(deps))) return { id, ok: false, reason: STOPS_UNREAD };
         const cur = live(id);
         // Gated against the pot the signed tx spends (pending.potId), not the order's current pot (moveSub). Already
         // booked (a kill after the log, before the record was cleared): its dollars are on the cap already, so only
@@ -325,7 +334,8 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
         }
         return fail(s, e instanceof Error ? e.message : String(e), deps);
       }
-      // Last look before anything is signed: a Pause or Cancel tapped while resolving stops it here.
+      // Last look before anything is signed: a Pause or Cancel tapped while resolving, or its site stopped, stops it here.
+      if (!(await stopsRead(deps))) return { id: s.id, ok: false, reason: STOPS_UNREAD };
       const fresh = live(s.id);
       if (!fresh || fresh.periodIndex !== s.periodIndex) return null;
       // The outputs pay the checked destination exactly the scheduled amount, nothing more and nowhere else.

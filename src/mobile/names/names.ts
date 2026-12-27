@@ -813,16 +813,36 @@ export const proofKeyOverride = (r: Pick<Resolved, 'pubkey' | 'nameBinding' | 'n
   // A key change has its own override, which trusts the same key (and the proof key too: trustResolvedKey).
   r.nameBinding !== 'changed';
 
+/** Why nothing shows that this name's owner chose the key or address it answers with, or undefined. */
+const bindingRefusal = (r: Pick<Resolved, 'nameBinding' | 'nameProof'>): string | undefined => {
+  if (r.nameBinding === 'bad') return BAD_BINDING;
+  if (r.nameBinding === 'mismatch') return NAME_MISMATCH;
+  if (r.nameBinding === 'changed') return KEY_CHANGED;
+  return proofRefusal(r);
+};
+
+/**
+ * The wallet key a name is acted on with, lowercased: called, saved as a friend, paid a wage or a door ticket, mailed,
+ * sent an offer or handed a name. Refuses (throws the words to show) what Send refuses, and an OpNS key only the index
+ * vouches for. Every feature takes a name's key from here, never `pubkey` itself. '' when the name has no key.
+ */
+export const identityKeyOf = (
+  r: Pick<Resolved, 'input' | 'via' | 'pubkey' | 'opnsChecked' | 'opnsKeySigned' | 'nameBinding' | 'nameProof'>,
+): string => {
+  if (opnsKeyUnverified(r)) throw new ResolveError(OPNS_KEY_UNVERIFIED(r.input));
+  const refused = bindingRefusal(r);
+  if (refused) throw new ResolveError(refused.replace('Not paying it.', 'Not using it.'));
+  const key = (r.pubkey ?? '').toLowerCase();
+  return /^0[23][0-9a-f]{64}$/.test(key) ? key : '';
+};
+
 export const destinationFor = (
   r: Resolved,
   asset: 'bsv' | 'token',
 ): { ok: true; to: string } | { ok: false; error: string } => {
   if (opnsBinding(r) === 'unbound') return { ok: false, error: UNBOUND_NAME };
-  if (r.nameBinding === 'bad') return { ok: false, error: BAD_BINDING };
-  if (r.nameBinding === 'mismatch') return { ok: false, error: NAME_MISMATCH };
-  if (r.nameBinding === 'changed') return { ok: false, error: KEY_CHANGED };
-  const proofErr = proofRefusal(r);
-  if (proofErr) return { ok: false, error: proofErr };
+  const refused = bindingRefusal(r);
+  if (refused) return { ok: false, error: refused };
   if (asset === 'bsv') return { ok: true, to: r.target };
   if (r.ordProofBad) return { ok: false, error: BAD_ORD_PROOF };
   if (r.ordUnsigned) return { ok: false, error: UNSIGNED_ORD };

@@ -141,13 +141,26 @@ export const isSpecOpBasket = (basket: unknown): boolean => {
   return /^[0-9a-f]{64}$/.test(b) && !ISSUED_HEX_BASKETS.has(b);
 };
 
+/**
+ * Names that aren't baskets but another way to read the wallet's own: 'balance <name>' (BRC-112: the toolbox answers
+ * with a total, whatever basket the name goes on to say) and 'p 1sat id' (@1sat/permission-module answers it from the
+ * ordinals basket with no sheet). The other 'p 1sat' scopes ask on a sheet and stay as they are.
+ */
+const READS_OWN = [/^balance\s/, /^p\s+1sat\s+id$/];
+
 export const isReservedBasket = (basket: unknown): boolean => {
   if (typeof basket !== 'string') return false;
   // Not plain ASCII: a database that compares text without accents could read it as one of the names below.
   if (!/^[\x20-\x7e]*$/.test(basket)) return true;
   const b = basket.trim().toLowerCase();
   if (!b) return false;
-  return RESERVED.has(b) || b.startsWith('admin') || b.startsWith('bwalletx.') || isSpecOpBasket(b);
+  return (
+    RESERVED.has(b) ||
+    b.startsWith('admin') ||
+    b.startsWith('bwalletx.') ||
+    isSpecOpBasket(b) ||
+    READS_OWN.some((r) => r.test(b))
+  );
 };
 
 /** How a sheet names a basket: names the wallet can't describe (special operations, hex) read "Unknown basket". */
