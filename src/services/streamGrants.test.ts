@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import {
   addGrant,
   budgetLeft,
   decide,
   emptyStreamState,
+  failedStreamSpend,
   HOUR_MS,
   isSpendingAuthAction,
   MAX_GRANT_MS,
@@ -21,6 +23,7 @@ import {
   type StreamGrant,
   type StreamState,
 } from './streamGrants';
+import { isNotSentProof, provenNotSent } from './notSent';
 
 const T0 = 1_800_000_000_000;
 const LABEL = 'bmovies stream';
@@ -287,7 +290,12 @@ describe('concurrent calls share one budget (b-Aware report, streaming cap)', ()
         if (!d.approve) return false;
         await Promise.resolve(); // the signer runs
         await s.update((st) => ({
-          state: settleHold(st, d.grant.id, holdId, ok ? { at: T0, sats, txid: holdId } : null),
+          state: settleHold(
+            st,
+            d.grant.id,
+            holdId,
+            ok ? { at: T0, sats, txid: holdId } : provenNotSent({ by: 'unsigned' })!,
+          ),
           result: undefined,
         }));
         return true;
@@ -319,5 +327,21 @@ describe('concurrent calls share one budget (b-Aware report, streaming cap)', ()
     expect(held.decision.approve && held.decision.budget).toBe(52_000);
     expect(budgetLeft(held.state!, held.state!.grants[0], T0 + 1000)).toBe(48_000);
     expect(held.state!.grants[0].totalSats).toBe(0);
+  });
+});
+
+describe('a failed stream call', () => {
+  const failed = (processStarted: boolean, refusalProven: boolean) =>
+    failedStreamSpend({ processStarted, refusalProven, sats: 500, at: T0 });
+  test('never reached storage to be sent, or refused and dead on chain: given back', () => {
+    expect(isNotSentProof(failed(false, false))).toBe(true);
+    expect(isNotSentProof(failed(true, true))).toBe(true);
+  });
+  test('anything else once it was being sent: stays on the budget', () =>
+    expect(failed(true, false)).toEqual({ at: T0, sats: 500 }));
+  test('the background never drops a hold any other way, and never counts on another account', () => {
+    const src = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    expect(src).not.toContain('settleStreamPass(streamPass, null)');
+    expect(src).toContain("if (ctx?.wallet !== w || typeof storage?.processAction !== 'function') return () => true;");
   });
 });

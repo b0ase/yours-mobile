@@ -3,10 +3,13 @@ import { readFileSync } from 'node:fs';
 import {
   bookingSlots,
   calleeShouldHangUp,
+  capEndReason,
   capReachedAtS,
   checkCardToken,
   costForMinutes,
   decideMeterPayment,
+  failPayment,
+  holdPayment,
   FIRST_PAYMENT_S,
   FOREVER_S,
   GRACE_S,
@@ -25,13 +28,17 @@ import {
   rateLabel,
   rateShort,
   recordPayment,
+  settlePayment,
   secondsLeftUnderCap,
   startMeter,
+  type Meter,
   upcomingBookings,
   WEEKDAYS_9_5,
   type Booking,
   type RateCard,
 } from './rateCard';
+import { provenNotSent } from '../../services/notSent';
+import { IDLE, reduce, type CallEvent, type CallState, type Peer } from './machine';
 
 const usdPerMin: RateCard = { amount: 2, per: 'minute', asset: { kind: 'bsv' } };
 const mneePerHour: RateCard = { amount: 90, per: 'hour', asset: { kind: 'mnee' } };
@@ -341,5 +348,89 @@ describe('bookings', () => {
       booking({ id: 'soon', status: 'requested' }),
     ];
     expect(upcomingBookings(list, now).map((b) => b.id)).toEqual(['soon', 'late']);
+  });
+});
+
+describe('the call cap counts a payment before it is sent', () => {
+  const pick = (m: Meter, at: number) => {
+    const d = decideMeterPayment(m, at);
+    if (!d.ok) throw new Error(d.reason);
+    return d;
+  };
+  test('a call that ends on an unanswered payment does not say the max spend was reached', () => {
+    const m = startMeter(flat, 50);
+    const d = pick(m, 0);
+    expect(capEndReason(failPayment(holdPayment(m, d, 1), d, null))).toBe('unclear');
+    expect(capEndReason(settlePayment(holdPayment(m, d, 1), d, 'tx'))).toBe('cap');
+    expect(capEndReason(m)).toBe('cap');
+  });
+  test('an unclear failure stays counted, so retries never pass the cap', () => {
+    let m = startMeter(usdPerMin, 1); // $2 a minute: 0.34 for the first 10 s
+    let tries = 0;
+    for (; tries < 9 && decideMeterPayment(m, 0).ok; tries++) {
+      const d = pick(m, 0);
+      m = failPayment(holdPayment(m, d, tries), d, null);
+    }
+    expect(tries).toBe(2);
+    expect(m.heldUnits).toBe(0.68);
+    expect(m.paidUnits).toBe(0);
+    expect(decideMeterPayment(m, 0)).toEqual({ ok: false, reason: 'cap' });
+    expect(capReachedAtS(m)).toBeLessThan(capReachedAtS(startMeter(usdPerMin, 1)));
+  });
+  test('proven not sent: given back in full; three failures in a row stop it', () => {
+    let m = startMeter(usdPerMin, 1);
+    const d = pick(m, 0);
+    const proof = provenNotSent({ by: 'unsigned' });
+    for (let i = 1; i <= 3; i++) {
+      m = failPayment(holdPayment(m, d, i), d, proof);
+      expect(m.heldUnits).toBe(0);
+      expect(m.stopped).toBe(i === 3);
+    }
+  });
+  test('sent: the held amount becomes the paid one, and failures start again', () => {
+    const m = startMeter(usdPerMin, 1);
+    const d = pick(m, 0);
+    const failed = failPayment(holdPayment(m, d, 1), d, null);
+    const paid = settlePayment(holdPayment(failed, d, 2), d, 'tx');
+    expect(paid).toMatchObject({ paidUnits: 0.34, heldUnits: 0.34, failures: 0, paying: false, lastTxid: 'tx' });
+  });
+  test('a flat price that may have gone out is not paid twice', () => {
+    const m = startMeter(flat, 50);
+    const d = pick(m, 0);
+    expect(decideMeterPayment(failPayment(holdPayment(m, d, 1), d, null), 1)).toEqual({ ok: false, reason: 'cap' });
+  });
+});
+
+describe('a payment settles only its own call', () => {
+  const PEER = { key: '02aa', label: 'Bob' } as Peer;
+  const inCall = (callId: string, payment: number | null, maxUnits = 1): CallState => {
+    const m = startMeter(usdPerMin, maxUnits);
+    const d = decideMeterPayment(m, 0) as Extract<ReturnType<typeof decideMeterPayment>, { ok: true }>;
+    return {
+      phase: 'active',
+      peer: PEER,
+      callId,
+      since: 0,
+      muted: false,
+      speaker: false,
+      camera: false,
+      facing: 'user',
+      remoteVideo: false,
+      paying: { meter: payment === null ? m : holdPayment(m, d, payment), payTo: { address: 'x' } },
+    };
+  };
+  const fail = (callId: string, payment: number): CallEvent => ({
+    type: 'PAID',
+    callId,
+    payment,
+    settle: (m) => ({ ...m, paying: false, stopped: true, heldUnits: 0 }),
+  });
+  test('its own payment: applied', () => {
+    const s = reduce(inCall('c1', 1), fail('c1', 1));
+    expect(s.phase === 'active' && s.paying?.meter.stopped).toBe(true);
+  });
+  test('an old call, an older payment, one already settled, or no call: nothing changes', () => {
+    for (const s of [inCall('c2', 2), inCall('c2', 1), inCall('c1', 2), inCall('c1', null), IDLE])
+      expect(reduce(s, fail('c1', 1))).toBe(s);
   });
 });

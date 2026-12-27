@@ -63,6 +63,7 @@ import {
   parseSpendingAuthRequest,
   parseStreamState,
   publicGrant,
+  failedStreamSpend,
   reserveStream,
   settleHold,
   revokeGrant,
@@ -296,6 +297,7 @@ import {
 } from './mobile/wallet/connectionLog';
 import { CWIEventName } from './cwi';
 import { describeWalletError } from './brand/walletError';
+import type { NotSentProof } from './services/notSent';
 import { RECONNECT_DENIED_MESSAGE, USER_DENIED_CODE, USER_DENIED_FIELDS, userDeniedError, withDenialCode } from './services/userDenied';
 import {
   internalRefusal,
@@ -2243,14 +2245,24 @@ const mintBundles = new Map<string, MintSheet>();
 /** One in-flight stream-approved createAction per originator (see StreamPass). */
 type StreamPassRun = StreamPass & { holdId: string; settled?: boolean; done: Promise<void>; finish: () => void };
 const streamPasses = new Map<string, StreamPassRun>();
-/** Swap a pass's budget hold for what it really spent (or drop it with null). Once per pass. */
-const settleStreamPass = (pass: StreamPassRun, spend: { at: number; sats: number; txid?: string } | null) => {
+/** Swap a pass's budget hold for what it really spent (or drop it with proof nothing went out). Once per pass. */
+const settleStreamPass = (pass: StreamPassRun, spend: { at: number; sats: number; txid?: string } | NotSentProof) => {
   if (pass.settled) return Promise.resolve();
   pass.settled = true;
   return updateStreamState((st) => ({
     state: settleHold(st, pass.grantId, pass.holdId, spend),
     result: undefined,
   })).catch((e: unknown) => console.warn('[createAction] stream hold not settled:', e));
+};
+/**
+ * Has a signed payment reached this account's storage since now? Yes whenever it can't be counted: no processAction to
+ * watch, or the open account is not the one this call signs with.
+ */
+const reachedStorage = (ctx: typeof accountContext, w: WalletInterface, starts: () => number): (() => boolean) => {
+  const storage = ctx?.storage as { processAction?: unknown } | undefined;
+  if (ctx?.wallet !== w || typeof storage?.processAction !== 'function') return () => true;
+  const before = starts();
+  return () => starts() > before;
 };
 /** Sites waiting on the "Allow <site> to stream up to $X/hour" sheet. */
 const pendingStreamGrantRequests = new Map<
@@ -5368,7 +5380,7 @@ if (!(
         const unavailable = error.message || 'Wallet unavailable';
         sendResponse(
           isFromExtension
-            ? { type: message.action, success: false, error: unavailable }
+            ? { type: message.action, success: false, error: unavailable, notSent: true }
             : siteFailure(message.action, error.message ? error : new Error(unavailable), 'before'),
         );
         if (!isFromExtension) void closeDappPopupIfIdle();
@@ -8552,6 +8564,10 @@ if (!(
     let spentNotice: string | undefined;
     /** Only words the answer (services/siteError.ts): a failure before this turns true can't have paid anything. */
     let started = false;
+    /** Has a signed payment reached storage since this call began to send (storageFailover.ts processActionStarts)? */
+    let sentToStorage = () => false;
+    /** The network refused it and it is proven dead on chain (spentRetry.ts refusalDeadOnChain). */
+    let refusalProven = false;
     let releasePayeeMark: (() => void) | undefined;
     let releaseMicropay: (() => void) | undefined;
     let ownMintIntent: MintIntent | undefined;
@@ -8743,6 +8759,8 @@ if (!(
         // (spentRetry.ts). A manual re-tap is guarded on the Send page (utils/uncertainSends.ts).
         started = true;
         const ctxForHeal = accountContext;
+        const processStarts = processActionStarts(ctxForHeal?.storage);
+        sentToStorage = reachedStorage(ctxForHeal, w, processStarts);
         const ownSend = retryEligible({ isAdmin, continuing, delayed, sendAll: usesSendAllSentinel, args });
         const outcome = await sendWithChecks({
           // A coin whose parent can't be loaded is set aside for one retry instead of failing the payment
@@ -8769,7 +8787,7 @@ if (!(
                   eligible: !!ctxForHeal && failoverEligible({ continuing, args }),
                   // Once the signed payment reached processAction (which broadcasts on the online storage), a failure
                   // is never retried or failed over: it reads "can't confirm" (17d P1).
-                  processStarts: processActionStarts(ctxForHeal?.storage),
+                  processStarts,
                   switchToLocal: async () => {
                     if (!ctxForHeal || !switchActiveStorageRef) throw new Error('No local store');
                     await switchActiveStorageRef(ctxForHeal, 'local');
@@ -8787,6 +8805,7 @@ if (!(
         });
         spentHeal = outcome.heal;
         if (!outcome.ok) spentNotice = outcome.notice;
+        refusalProven = !outcome.ok && !!outcome.refusalProven;
         if (spentHeal?.released || outcome.cleared) notifyBalanceUpdate();
         if (!outcome.ok) throw outcome.error;
         if (outcome.retried) console.warn('[createAction] sent on retry after clearing spent coins', spentHeal);
@@ -8908,6 +8927,9 @@ if (!(
           : { error: sendFailureText({ errorText: friendly ?? errorMessage, heal, notice: spentNotice, isSite: false }) }),
         // For the wallet page's Details panel only (never to sites): which error and where it was thrown (a bare
         // WERR_INTERNAL says neither).
+        // Own pages: may their spending limits give this amount back (services/notSent.ts)?
+        notSent:
+          message.originator === ADMIN_ORIGINATOR && (!sentToStorage() || refusalProven) ? (true as const) : undefined,
         detail: message.originator !== ADMIN_ORIGINATOR ? undefined : `${String((error as { code?: unknown })?.code ?? errorName)}\n${errorStack?.split('\n').slice(0, 6).join('\n') ?? ''}`,
       };
       sendResponse(isOwnPage(message.originator) ? failed : payFailure('createAction', failed, message.params, started));
@@ -8918,8 +8940,17 @@ if (!(
       releaseMicropay?.();
       if (ownMintIntent && mintIntents.get(ownMintIntent.origin) === ownMintIntent) mintIntents.delete(ownMintIntent.origin);
       if (streamPass) {
-        // Nothing went out (the call failed or was refused): give the held budget back before the next call runs.
-        await settleStreamPass(streamPass, null);
+        // Not settled above: the call failed or was refused. The held budget goes back before the next call runs only
+        // when nothing went out.
+        await settleStreamPass(
+          streamPass,
+          failedStreamSpend({
+            processStarted: sentToStorage(),
+            refusalProven,
+            sats: streamPass.charged ?? outputSats(message.params.outputs),
+            at: Date.now(),
+          }),
+        );
         if (streamPasses.get(streamPass.originator) === streamPass) streamPasses.delete(streamPass.originator);
         streamPass.finish();
       }
@@ -8951,6 +8982,7 @@ if (!(
   ) => {
     /** As createAction: only words the answer. */
     let started = false;
+    let sentToStorage = () => false;
     try {
       const w = await ensureWallet();
       await ensureUsbSeen('sign a transaction', message.originator);
@@ -8977,6 +9009,7 @@ if (!(
       const signCtx = accountContext;
       const processStarts = processActionStarts(signCtx?.storage);
       const startsBefore = processStarts();
+      sentToStorage = reachedStorage(signCtx, w, processStarts);
       started = true;
       let result = await w.signAction(
         delayed ? withDelayedBroadcast(message.params) : site ? withBroadcastNow(message.params) : message.params,
@@ -9038,6 +9071,7 @@ if (!(
             : own
               ? JSON.stringify(error)
               : errorText(error),
+        notSent: own && !sentToStorage() ? true : undefined,
       };
       const code = queuedSend(error) ? SEND_QUEUED_CODE : errorCode(error);
       sendResponse(own ? failed : payFailure('signAction', code ? { ...failed, code } : failed, message.params, started));

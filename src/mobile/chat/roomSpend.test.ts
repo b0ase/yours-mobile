@@ -16,6 +16,8 @@ import {
   checkChargeSize,
   countSpendOnce,
   reserveSpend,
+  sendRefused,
+  sendUnclear,
   recordSpent,
   releasePayment,
   resetSessionSpend,
@@ -24,11 +26,13 @@ import {
   spendFloorError,
   spentThisSession,
   type MessageCharge,
+  type MessageSpend,
   type SpendCharge,
   type SpendPrefs,
   type SpendUnit,
 } from './roomSpend';
 import { parseLookup, parseSpend, spendEnforced, spendLabel } from './tokenRooms';
+import { provenNotSent } from '../../services/notSent';
 
 const TOKEN = `${'ab'.repeat(32)}_0`;
 const ISSUER = PrivateKey.fromRandom().toAddress();
@@ -229,12 +233,70 @@ describe('room spend: confirm and caps', () => {
     reserveSpend('r1', charge([burn]));
     countSpendOnce('r1', { beef: 'b', rule: 'r', txid: 'a'.repeat(64), charge: charge([burn]), counted: true });
     expect(spentThisSession('r1', inToken)).toBe(BigInt(10));
-    release();
-    release();
+    const proof = provenNotSent({ by: 'unsigned' });
+    release(null);
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(10));
+    release(proof);
+    release(proof);
+    expect(spentThisSession('r1', inToken)).toBe(BigInt(5));
+    // Counted before the totals were reset: it gives nothing back to the new ones.
+    const late = reserveSpend('r1', charge([burn]));
+    resetSessionSpend();
+    reserveSpend('r1', charge([burn]));
+    late(proof);
     expect(spentThisSession('r1', inToken)).toBe(BigInt(5));
     resetSessionSpend();
-    release();
-    expect(spentThisSession('r1', inToken)).toBe(BigInt(0));
+  });
+  describe('giving a counted amount back', () => {
+    const TX = 'cd'.repeat(32);
+    const run = async (
+      seen: 'missing' | 'seen' | 'unclear',
+      o: { cause?: unknown; first?: 'unclear'; abort?: () => Promise<unknown> } = {},
+    ) => {
+      resetSessionSpend();
+      const spend: MessageSpend = {
+        beef: 'b',
+        rule: 'r',
+        txid: TX,
+        charge: charge([burn]),
+        counted: true,
+        release: reserveSpend('r1', charge([burn])),
+      };
+      if (o.first) sendUnclear('r1', spend, o.first === 'busy' ? { status: 429 } : new Error('timeout'));
+      const ctx = { wallet: { abortAction: o.abort ?? (async () => ({ aborted: true })) } } as never;
+      const fast = { lookups: [async () => seen], delaysMs: [0], settleDelaysMs: [], log: () => {} };
+      await sendRefused(ctx, spend, o.cause ?? { status: 402 }, fast);
+      const left = spentThisSession('r1', inToken);
+      resetSessionSpend();
+      return left;
+    };
+    test('refused, not on the network, dropped by the wallet: given back', async () =>
+      expect(await run('missing')).toBe(BigInt(0)));
+    test('an earlier try ended without an answer: stays counted, whatever the retry is told', async () =>
+      expect(await run('missing', { first: 'unclear' })).toBe(BigInt(5)));
+    test('an earlier try was turned away before sending (busy, signed out): a proven refusal still gives it back', async () => {
+      expect(await run('missing', { first: 'busy' })).toBe(BigInt(0));
+      expect(await run('seen', { first: 'busy' })).toBe(BigInt(5));
+    });
+    test('the network has it, or may have it: stays counted', async () => {
+      expect(await run('seen')).toBe(BigInt(5));
+      expect(await run('unclear')).toBe(BigInt(5));
+    });
+    test('the wallet would not drop it, or the answer was not a refusal: stays counted', async () => {
+      const abort = async () => {
+        throw new Error('no');
+      };
+      expect(await run('missing', { abort })).toBe(BigInt(5));
+      for (const r of [{ aborted: false }, undefined, {}, { aborted: 'true' }])
+        expect(await run('missing', { abort: async () => r })).toBe(BigInt(5));
+      expect(await run('missing', { cause: { status: 502 } })).toBe(BigInt(5));
+    });
+    test('ChatPage never gives it back on its own', () => {
+      const src = readFileSync(new URL('../tabs/ChatPage.tsx', import.meta.url), 'utf8');
+      expect(src).toContain('sendRefused(apiContext, signed, e)');
+      expect(src).toContain('sendUnclear(entryKey, signed, e)');
+      expect(src).not.toContain('signed?.release');
+    });
   });
   test('ChatPage counts a message in the same turn as the check, before anything waits', () => {
     const src = readFileSync(new URL('../tabs/ChatPage.tsx', import.meta.url), 'utf8');

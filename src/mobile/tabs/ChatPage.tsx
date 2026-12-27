@@ -267,7 +267,8 @@ import {
   payForMessage,
   countSpendOnce,
   reserveSpend,
-  releasePayment,
+  sendRefused,
+  sendUnclear,
   sameUnit,
   savePrefs,
   spentThisSession,
@@ -275,6 +276,7 @@ import {
   type MessageSpend,
   type SpendCharge,
 } from '../chat/roomSpend';
+import { provenNotSent } from '../../services/notSent';
 import { formatRaw, toRawAmount } from '../chat/tokenRooms';
 import { addToInviteList, inviteLine, inviteState, loadInviteList } from '../chat/invites';
 import { knownPersonal, rememberPersonal, tickerLabel } from '../names/personalToken';
@@ -840,7 +842,7 @@ const Conversation = ({
           charge: pay,
           issuerAddress,
         }).catch((e: unknown) => {
-          release?.(); // nothing was signed
+          release?.(provenNotSent({ by: 'unsigned' }));
           throw e;
         });
         spend = { beef: p.beef, rule: pay.rule, txid: p.txid, charge: pay, counted: true, release };
@@ -871,18 +873,17 @@ const Conversation = ({
         setMessages((cur) => cur.map((m) => (m.localId === localId ? { ...m, failed: true } : m)));
         // Priced room: needs payment (402) or the price changed (409). Say so; refresh the price.
         if (e instanceof ChatApiError && (e.status === 402 || e.status === 409)) {
-          // Refused before broadcast: nothing was spent. Release the signed tx; the next send re-signs.
+          // Refused: release the signed tx; the next send re-signs. Its amount comes off the session total only once it is
+          // certain nothing went out.
           const signed = paidFor.current.get(localId);
           paidFor.current.delete(localId);
-          signed?.release?.();
-          if (signed) void releasePayment(apiContext, signed.txid, e);
+          if (signed) void sendRefused(apiContext, signed, e);
           setError(e.message);
           loadCharge();
         } else {
-          // Any other failure may come after bit-sign broadcast it: count it now (once), so the cap holds even if the
-          // message is never retried.
+          // Any other failure may come after bit-sign broadcast it: it stays counted, even if a retry is then refused.
           const signed = paidFor.current.get(localId);
-          if (signed && entryKey) countSpendOnce(entryKey, signed);
+          if (signed && entryKey) sendUnclear(entryKey, signed, e);
           if (!(e instanceof ChatApiError) && pay) setError(errText(e));
         }
         if (e instanceof ChatApiError && e.status === 401) onAuthLost();

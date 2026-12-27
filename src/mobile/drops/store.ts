@@ -11,6 +11,7 @@
  * - blocked: picker keys the user blocked on a sheet; their pickups are never paid or shown again.
  */
 import type { Batch, Drop } from './voucher';
+import { isNotSentProof, type NotSentProof } from '../../services/notSent';
 
 export type DropGrant = {
   dropId: string;
@@ -24,7 +25,14 @@ export type DropGrant = {
   grantedAt: number;
 };
 export type PendingReport = { txid: string; voucherIds: string[]; tries: number; lastTry: number };
-export type Uncertain = { at: number; dropId: string; name: string; voucherIds: string[]; error: string };
+export type Uncertain = {
+  at: number;
+  dropId: string;
+  name: string;
+  voucherIds: string[];
+  error: string;
+  paying?: true;
+};
 
 export type DropsState = {
   v: 1;
@@ -120,13 +128,68 @@ export const setGrant = (s: DropsState, g: DropGrant): DropsState => ({
   grants: [...s.grants.filter((x) => x.dropId !== g.dropId), g],
 });
 
-/** Count a paid batch against the grant; a grant at zero is removed (contract §6: it ends at the cap). */
-export const spendGrant = (s: DropsState, dropId: string, count: number): DropsState => ({
+/** Count a batch against the grant before it is paid. A grant at zero stays until the payment settles. */
+export const holdGrant = (s: DropsState, g: DropGrant, count: number): DropsState => ({
   ...s,
-  grants: s.grants
-    .map((g) => (g.dropId === dropId ? { ...g, remainingCount: g.remainingCount - count } : g))
-    .filter((g) => g.remainingCount > 0),
+  grants: s.grants.map((x) => (sameGrant(x, g) ? { ...x, remainingCount: x.remainingCount - count } : x)),
 });
+
+/** Give a held batch back, with the proof it never went out: only to the grant it was held on, if that still stands. */
+export const giveBackGrant = (s: DropsState, g: DropGrant, count: number, proof: NotSentProof | null): DropsState =>
+  isNotSentProof(proof) ? holdGrant(s, g, -count) : s;
+
+const sameGrant = (a: DropGrant, b: DropGrant) => a.dropId === b.dropId && a.grantedAt === b.grantedAt;
+
+/** Kept on a batch from before it is paid until its result is in, so a crash in between leaves it held. */
+export const PAYING_NOTE = 'This payment was started and has not finished.';
+
+/** Hold a batch's vouchers as being paid: no other run or sheet can pay them. */
+export const startPaying = (s: DropsState, b: Batch, at: number): DropsState => ({
+  ...s,
+  uncertain: [
+    ...s.uncertain,
+    {
+      at,
+      dropId: b.drop.dropId,
+      name: b.drop.name,
+      voucherIds: b.vouchers.map((v) => v.voucherId),
+      error: PAYING_NOTE,
+      paying: true,
+    },
+  ],
+});
+export const donePaying = (s: DropsState, b: Batch, at: number): DropsState => ({
+  ...s,
+  uncertain: s.uncertain.filter(
+    (u) =>
+      !(u.paying && u.at === at && u.dropId === b.drop.dropId && u.voucherIds.includes(b.vouchers[0]?.voucherId ?? '')),
+  ),
+});
+
+/** The batch without pickups already paid or held, and without pickers blocked, as stored now. null: none left. */
+export const stillPayable = (s: DropsState, b: Batch): Batch | null => {
+  const held = heldVoucherIds(s);
+  const vouchers = b.vouchers.filter((v) => !held.has(v.voucherId) && !s.blocked.includes(v.pickerKey));
+  return vouchers.length ? { drop: b.drop, vouchers } : null;
+};
+
+/**
+ * May a standing grant pay this batch without asking? Check and hold in one step on the state as stored now (run inside
+ * updateDrops): the grant seen when the run began still stands, and still fits what is left of the batch. Then the
+ * grant is counted down and the vouchers are held. `grant` null: not held, ask with `batch` (null: nothing left).
+ */
+export const claimBatch = (
+  s: DropsState,
+  b: Batch,
+  seen: DropGrant | null,
+  now: number,
+): { state: DropsState; batch: Batch | null; grant: DropGrant | null } => {
+  const batch = stillPayable(s, b);
+  const grant = liveGrant(s, b.drop.dropId, now);
+  if (!batch || !seen || !grant || !sameGrant(grant, seen) || !grantFits(grant, batch, now))
+    return { state: s, batch, grant: null };
+  return { state: holdGrant(startPaying(s, batch, now), grant, batch.vouchers.length), batch, grant };
+};
 
 export const revokeGrant = (s: DropsState, dropId: string): DropsState => ({
   ...s,

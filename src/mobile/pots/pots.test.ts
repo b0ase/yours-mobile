@@ -595,6 +595,68 @@ describe('store: pots, orders, pause/resume, pay-on-open', () => {
     expect(getPending(secondSub.id)).toBeNull();
   });
 
+  test('a payment with no clear answer is on the cap at once, even if its order is then cancelled', async () => {
+    const a = setup({ start: NOW - 1000 }); // $10
+    setAgentDailyCap('1Pot', 15);
+    const deps = (broadcast: (raw: string) => Promise<void>) => ({
+      bsvUsd: 50,
+      resolve: async () => '1L',
+      sign: async (_p: string, o: { sats: number }[]) => ({ rawTx: `R${o[0].sats}`, txid: `T${o[0].sats}` }),
+      broadcast,
+    });
+    const down = () => Promise.reject(new Error('timed out'));
+    const spent = () => getAgentLog('1Pot').reduce((n, l) => n + l.usd, 0);
+    await payDue(deps(down), NOW);
+    expect(spent()).toBe(10);
+    expect(getAgentLog('1Pot').find((l) => l.usd > 0)?.detail).toContain('Paying Landlord');
+    // Asked again the same day: counted once.
+    await payDue(deps(down), NOW + 1);
+    expect(spent()).toBe(10);
+    cancelSub(a.id, NOW + 2);
+    addSubscription(
+      {
+        potId: '1Pot',
+        payee: { name: 'Gym', address: '1Gym' },
+        amount: { value: 6, currency: 'USD' },
+        period: 'day',
+        start: NOW - 1000,
+        maxCount: null,
+      },
+      50,
+      NOW,
+    );
+    const sent: string[] = [];
+    await payDue(
+      deps(async (raw) => void sent.push(raw)),
+      NOW + 3,
+    );
+    expect(sent).toEqual([]);
+    expect(spent()).toBe(10);
+  });
+
+  test('a waiting payment sent on a later day counts on that day', async () => {
+    setup({ start: NOW - 1000, maxCount: 1 });
+    setAgentDailyCap('1Pot', 15);
+    const deps = (broadcast: () => Promise<void>) => ({
+      bsvUsd: 50,
+      resolve: async () => '1L',
+      sign: async () => ({ rawTx: 'R', txid: 'T' }),
+      broadcast,
+    });
+    await payDue(
+      deps(() => Promise.reject(new Error('timed out'))),
+      NOW,
+    );
+    await payDue(
+      deps(async () => undefined),
+      NOW + DAY,
+    );
+    const lines = getAgentLog('1Pot').filter((l) => l.action === 'sub-pay');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ at: NOW + DAY, usd: 10, txid: 'T' });
+    expect(lines[0].detail).toContain('Paid Landlord');
+  });
+
   test('stopped pot and the daily cap refuse; nothing is signed', async () => {
     const s = setup();
     setAgentStopped('1Pot', true, NOW);

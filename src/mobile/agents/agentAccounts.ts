@@ -7,6 +7,7 @@
  *   - `checkAgentSpend`, the gate every agent action must pass before signing.
  * Global "Stop all agents" sits beside them. Pure helpers + localStorage; nothing here signs.
  */
+import { isNotSentProof, type NotSentProof } from '../../services/notSent';
 
 export type AgentAccount = {
   identityAddress: string;
@@ -329,8 +330,18 @@ export const settleAgentSpend = (
   );
 };
 
-/** Undo a booked spend that never reached signing: its line goes and its dollars come off both ledgers. */
-export const releaseAgentSpend = (id: string, booking: string) => {
+/** Undo a booked spend, with the proof it never went out: its line goes and its dollars come off both ledgers. */
+export const releaseAgentSpend = (id: string, booking: string, proof: NotSentProof | null) => {
+  if (isNotSentProof(proof)) unbook(id, booking);
+};
+
+/** Swap a booked spend for the line that takes its place: its real cost, or the same payment on a later day. */
+export const replaceAgentSpend = (id: string, booking: string, entry: AgentLogEntry) => {
+  unbook(id, booking);
+  appendAgentLog(id, entry);
+};
+
+const unbook = (id: string, booking: string) => {
   const log = getAgentLog(id);
   const e = log.find((x) => x.booking === booking);
   if (!e) return;

@@ -26,11 +26,16 @@ import {
 import {
   allAgentsStopped,
   appendAgentLog,
+  bookAgentSpend,
   checkAgentSpend,
   getAgentAccount,
   getAgentLog,
+  releaseAgentSpend,
+  replaceAgentSpend,
+  settleAgentSpend,
   isPairableAgent,
 } from '../agents/agentAccounts';
+import { provenNotSent, watchSend } from '../../services/notSent';
 import { PAUSED_MESSAGE, spendingPausedStrict } from '../config/killSwitch';
 import { runAgentAction, type AgentActionHooks } from '../agents/agentTrade';
 import { serialSpend } from '../agents/spendQueue';
@@ -325,8 +330,8 @@ const wrapLimit = <T>(fn: () => T): T => {
 
 /**
  * On an agent account a mint is an agent spend too: the account's daily cap and hourly limit apply, refusals are
- * logged, and the spend is logged after broadcast so it counts against them. Mint-only pairings on an ordinary
- * account keep only the pairing's own limits (it has no agent cap).
+ * logged, and the spend is booked before anything is signed, so it counts even when its outcome is unclear. Mint-only
+ * pairings on an ordinary account keep only the pairing's own limits (it has no agent cap).
  */
 const assertAgentCap = (grant: AgentGrant, usd: number) => {
   if (!getAgentAccount(grant.agentId)) return;
@@ -396,13 +401,21 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
   };
   grant.mint = held.mint;
   deps.saveGrant?.(held);
-  const watch = watchSends(deps.ctx);
+  // The agent account's own daily cap counts it from here too, and keeps it unless nothing was sent.
+  const booking = getAgentAccount(grant.agentId)
+    ? bookAgentSpend(grant.agentId, {
+        at: Date.now(),
+        detail: `Minting ${form.title.trim()} from a paired computer`,
+        usd: cost.usd ?? 0,
+      })
+    : null;
+  const { ctx: watched, watch } = watchSend(deps.ctx);
   let r: Awaited<ReturnType<typeof mintMedia>>;
   try {
     // A new collection is two transactions (the collection, then the item): the last look runs again before each one
     // is built and signed, so an unpair or Stop between them stops the second (b-Aware 921).
     r = await (deps.mintMedia ?? mintMedia)(
-      gateSigns(watch.ctx, () => assertSpendJob(grant, 'mint', deps)),
+      gateSigns(watched, () => assertSpendJob(grant, 'mint', deps)),
       {
         base64Content,
         contentType,
@@ -412,11 +425,17 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
     );
   } catch (e) {
     // A tx that may be out (a new collection minted before the item failed) keeps its hold on the budget.
-    if (!watch.sent()) {
-      const back: AgentGrant = { ...grant, mint: releaseMint(grant.mint!, hold.id) };
+    const proof = provenNotSent({ by: 'watch', watch });
+    if (proof) {
+      const back: AgentGrant = { ...grant, mint: releaseMint(grant.mint!, hold.id, proof) };
       grant.mint = back.mint;
       deps.saveGrant?.(back);
-    }
+      if (booking) releaseAgentSpend(grant.agentId, booking, proof);
+    } else if (booking)
+      settleAgentSpend(grant.agentId, booking, {
+        action: 'mint',
+        detail: `Minting ${form.title.trim()} from a paired computer: outcome unknown. Check History before trying again`,
+      });
     throw e;
   }
   const spentSats = r.networkSats === null ? cost.totalSats : r.networkSats + cost.feeSats;
@@ -435,14 +454,16 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
   };
   grant.mint = next.mint;
   deps.saveGrant?.(next);
-  if (getAgentAccount(grant.agentId))
-    appendAgentLog(grant.agentId, {
+  if (booking) {
+    // Swapped for the line with what it really cost.
+    replaceAgentSpend(grant.agentId, booking, {
       at: Date.now(),
       action: 'mint',
       detail: `Minted ${form.title.trim()} from a paired computer`,
       usd,
       txid: r.txid,
     });
+  }
   notifyMinted();
   return {
     txid: r.txid,
@@ -455,41 +476,6 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
     mint: remainingOf(next.mint!),
   };
 }
-
-/**
- * The wallet context a mint runs on, watched: sent() is true once a tx may be on the network. That is as soon as
- * signAction is called (the @1sat/actions path: createAction with signAndProcess:false only builds, signAction signs
- * and broadcasts, and can throw after broadcasting), or a createAction that signs and processes itself is called (it
- * too can broadcast and then throw), or any createAction comes back with a tx. A createAction with
- * signAndProcess:false that throws or returns only a signableTransaction has sent nothing. A context with no wallet
- * (tests with a stub mint) is passed as it is.
- */
-const watchSends = (ctx: OneSatContext) => {
-  let sent = false;
-  const w = (ctx as { wallet?: object }).wallet;
-  if (!w) return { ctx, sent: () => sent };
-  const wallet = new Proxy(w, {
-    get(target, prop, recv) {
-      const v = Reflect.get(target, prop, recv) as unknown;
-      if ((prop !== 'createAction' && prop !== 'signAction') || typeof v !== 'function')
-        return typeof v === 'function' ? v.bind(target) : v;
-      return async (...args: unknown[]) => {
-        if (prop === 'signAction') sent = true;
-        else {
-          const opts = (args[0] as { options?: { signAndProcess?: boolean } } | undefined)?.options;
-          if (opts?.signAndProcess !== false) sent = true;
-        }
-        const res = (await (v as (...a: unknown[]) => Promise<unknown>).apply(target, args)) as {
-          txid?: string;
-          tx?: unknown;
-        } | null;
-        if (res?.txid || res?.tx) sent = true;
-        return res;
-      };
-    },
-  });
-  return { ctx: { ...ctx, wallet } as OneSatContext, sent: () => sent };
-};
 
 /**
  * The context with `look` run (and awaited) before every createAction and signAction its wallet is asked for. A

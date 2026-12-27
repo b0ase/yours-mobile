@@ -11,7 +11,6 @@ import { fetchPending, recheckPickerAddress, reportPaid, reportWithRetry, type F
 import { payBatch, type PayDeps, type PayResult } from './pay';
 import {
   block,
-  grantFits,
   heldVoucherIds,
   liveGrant,
   loadDrops,
@@ -20,8 +19,13 @@ import {
   recordPaid,
   saveDrops,
   setGrant,
-  spendGrant,
+  claimBatch,
+  donePaying,
+  giveBackGrant,
+  startPaying,
+  stillPayable,
   updateDrops,
+  type DropGrant,
   type DropsState,
   type Uncertain,
 } from './store';
@@ -96,33 +100,44 @@ export const paidNotice = (b: Batch) =>
     b.drop.sym,
   )}.`;
 
-/** Retry every paid report the game hasn't recorded (contract §5). */
+/** Retry every paid report the game hasn't recorded (contract §5). Reports added meanwhile are left alone. */
 const retryReports = async (deps: EngineDeps, s: DropsState, now: number): Promise<DropsState> => {
-  const reports = [];
+  const recorded = new Map<string, boolean>();
   for (const r of s.reports) {
     const { ok } = await reportWithRetry(
       () => reportPaid(deps.fetch, deps.wallet, deps.idKey, r.txid, r.voucherIds, (deps.now ?? Date.now)()),
       deps.pause,
     );
-    if (!ok) reports.push({ ...r, tries: r.tries + 1, lastTry: now });
+    recorded.set(r.txid, ok);
   }
-  return { ...s, reports };
+  return updateDrops(deps.account, (x) => ({
+    ...x,
+    reports: x.reports
+      .filter((r) => !recorded.get(r.txid))
+      .map((r) => (recorded.has(r.txid) ? { ...r, tries: r.tries + 1, lastTry: now } : r)),
+  }));
 };
 
-/** Record a pay result in the state; returns the new state and what to tell the user. */
+/** Record a held batch's pay result (`now`: when it was held); returns the new state and what to tell the user. */
 export const applyPayResult = (
-  s: DropsState,
+  state: DropsState,
   b: Batch,
   res: PayResult,
   now: number,
-  viaGrant: boolean,
+  /** The standing grant this batch was held on (store.ts holdGrant), if one paid it. */
+  grant?: DropGrant | null,
 ): { state: DropsState; notice: string } => {
+  const s = donePaying(state, b, now);
   const ids = b.vouchers.map((v) => v.voucherId);
   if (res.kind === 'paid') {
     const paid = recordPaid(s, res.txid, ids);
-    return { state: viaGrant ? spendGrant(paid, b.drop.dropId, ids.length) : paid, notice: paidNotice(b) };
+    return { state: paid, notice: paidNotice(b) };
   }
-  if (res.kind === 'refused') return { state: s, notice: `Drop '${b.drop.name}': ${res.message}` };
+  if (res.kind === 'refused')
+    return {
+      state: grant ? giveBackGrant(s, grant, ids.length, res.proof) : s,
+      notice: `Drop '${b.drop.name}': ${res.message}`,
+    };
   const u: Uncertain = { at: now, dropId: b.drop.dropId, name: b.drop.name, voucherIds: ids, error: res.message };
   return {
     state: { ...s, uncertain: [...s.uncertain, u] },
@@ -138,12 +153,12 @@ export const reportNow = async (deps: EngineDeps, s: DropsState, txid: string): 
     () => reportPaid(deps.fetch, deps.wallet, deps.idKey, txid, r.voucherIds, (deps.now ?? Date.now)()),
     deps.pause,
   );
-  return ok
-    ? { ...s, reports: s.reports.filter((x) => x.txid !== txid) }
-    : {
-        ...s,
-        reports: s.reports.map((x) => (x.txid === txid ? { ...x, tries: x.tries + 1, lastTry: Date.now() } : x)),
-      };
+  return updateDrops(deps.account, (x) => ({
+    ...x,
+    reports: ok
+      ? x.reports.filter((y) => y.txid !== txid)
+      : x.reports.map((y) => (y.txid === txid ? { ...y, tries: y.tries + 1, lastTry: Date.now() } : y)),
+  }));
 };
 
 /** Contract §2a for every voucher that passed §2; returns those still payable. */
@@ -172,8 +187,9 @@ export const runDrops = async (deps: EngineDeps): Promise<RunResult> => {
   const now = (deps.now ?? Date.now)();
   let s = pruneGrants(loadDrops(deps.account), now);
   const result: RunResult = { sheets: [], notices: [], refused: [] };
-  if (deps.live) s = await retryReports(deps, s, now);
   saveDrops(deps.account, s);
+  const seen = s;
+  if (deps.live) s = await retryReports(deps, s, now);
 
   let list;
   try {
@@ -195,20 +211,32 @@ export const runDrops = async (deps: EngineDeps): Promise<RunResult> => {
   result.refused.push(...refused);
 
   for (const b of batches) {
-    const grant = liveGrant(s, b.drop.dropId, now);
-    if (deps.live && deps.pay && grantFits(grant, b, now)) {
-      const res = await payBatch(deps.pay, b);
-      const applied = applyPayResult(s, b, res, now, true);
-      s = applied.state;
-      saveDrops(deps.account, s);
-      result.notices.push(applied.notice);
-      if (res.kind === 'paid') {
-        s = await reportNow(deps, s, res.txid);
-        saveDrops(deps.account, s);
-      }
+    const at = (deps.now ?? Date.now)();
+    let claim: ReturnType<typeof claimBatch> | undefined;
+    const pay = deps.live ? deps.pay : null;
+    // One step on what is stored now: the grant may have been stopped, or a picker blocked, since the run began. Every
+    // change after a wait is made to the stored state too.
+    const stored = updateDrops(deps.account, (x) => {
+      claim = claimBatch(x, b, pay ? liveGrant(seen, b.drop.dropId, now) : null, at);
+      return claim.state;
+    });
+    const { batch, grant } = claim!;
+    if (!batch) continue;
+    // A hold that could not be stored (storage full or blocked) holds nothing: ask instead.
+    const isHeld = () => heldVoucherIds(loadDrops(deps.account)).has(batch.vouchers[0].voucherId);
+    if (pay && grant && isHeld()) {
+      const res = await payBatch(pay, batch);
+      let notice = '';
+      s = updateDrops(deps.account, (x) => {
+        const applied = applyPayResult(x, batch, res, at, grant);
+        notice = applied.notice;
+        return applied.state;
+      });
+      result.notices.push(notice);
+      if (res.kind === 'paid') await reportNow(deps, s, res.txid);
       continue;
     }
-    result.sheets.push({ batch: b, offerGrant: !grant });
+    result.sheets.push({ batch, offerGrant: !liveGrant(stored, b.drop.dropId, at) });
   }
   return result;
 };
@@ -249,23 +277,24 @@ export const payFromSheet = async (
   if (!deps.live || !pay) return { notice: TEST_NOTICE, paid: false };
   const r = await withDropsLock(deps.account, async () => {
     const now = (deps.now ?? Date.now)();
-    let s = loadDrops(deps.account);
-    for (const k of opts.blocked) s = block(s, k);
-    const held = heldVoucherIds(s);
-    const vouchers = batch.vouchers.filter((v) => !held.has(v.voucherId) && !s.blocked.includes(v.pickerKey));
-    saveDrops(deps.account, s);
-    if (!vouchers.length) return { notice: 'Nothing left to pay in this drop.', paid: false };
-    const b = { drop: batch.drop, vouchers };
-    const res = await payBatch(pay, b);
-    const applied = applyPayResult(s, b, res, now, false);
-    s = applied.state;
-    if (res.kind === 'paid' && opts.grant) {
-      const g = makeGrant(batch.drop, vouchers.length, now);
-      if (g) s = setGrant(s, g);
-    }
-    saveDrops(deps.account, s);
-    if (res.kind === 'paid') saveDrops(deps.account, await reportNow(deps, s, res.txid));
-    return { notice: applied.notice, paid: res.kind === 'paid' };
+    let b: Batch | null = null;
+    let s = updateDrops(deps.account, (x) => {
+      const y = opts.blocked.reduce(block, x);
+      b = stillPayable(y, batch);
+      return b ? startPaying(y, b, now) : y;
+    });
+    const held = b as Batch | null;
+    if (!held) return { notice: 'Nothing left to pay in this drop.', paid: false };
+    const res = await payBatch(pay, held);
+    let notice = '';
+    s = updateDrops(deps.account, (x) => {
+      const applied = applyPayResult(x, held, res, now);
+      notice = applied.notice;
+      const g = res.kind === 'paid' && opts.grant ? makeGrant(batch.drop, held.vouchers.length, now) : null;
+      return g ? setGrant(applied.state, g) : applied.state;
+    });
+    if (res.kind === 'paid') await reportNow(deps, s, res.txid);
+    return { notice, paid: res.kind === 'paid' };
   });
   return r ?? { notice: BUSY_NOTICE, paid: false };
 };

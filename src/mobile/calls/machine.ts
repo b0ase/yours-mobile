@@ -45,7 +45,9 @@ export type EndReason =
   /** bPhone: the callee's phone ended an unpaid call. */
   | 'unpaid'
   /** bPhone: the caller's max spend ran out. */
-  | 'cap';
+  | 'cap'
+  /** bPhone: a payment that got no clear answer took the whole max spend. */
+  | 'unclear';
 
 /** Which camera: the selfie one, or the one on the back. */
 export type Facing = 'user' | 'environment';
@@ -109,9 +111,11 @@ export type CallEvent =
   | { type: 'REMOTE'; callId: string; status: ServerStatus; at: number }
   /** Caller side: the meter advanced (a payment went out, or it stopped). */
   | { type: 'METER'; meter: Meter }
+  /** Caller side: a payment ended. Applied only to the call and the payment it belongs to, while still in flight. */
+  | { type: 'PAID'; callId: string; payment: number; settle: (m: Meter) => Meter }
   /** Callee side: a receipt arrived over the data channel. Out-of-order / repeated seqs are ignored. */
   | { type: 'RECEIPT'; notice: PayNotice }
-  | { type: 'HANGUP'; at: number; reason?: 'unpaid' | 'cap' }
+  | { type: 'HANGUP'; at: number; reason?: 'unpaid' | 'cap' | 'unclear' }
   | { type: 'FAIL'; message: string; reason?: EndReason }
   | { type: 'TOGGLE_MUTE' }
   | { type: 'TOGGLE_SPEAKER' }
@@ -225,6 +229,12 @@ export function reduce(s: CallState, e: CallEvent): CallState {
         : s;
     case 'METER':
       return hasVideo(s) && s.paying ? { ...s, paying: { ...s.paying, meter: e.meter } } : s;
+    case 'PAID': {
+      if (s.phase !== 'active' || s.callId !== e.callId || !s.paying) return s;
+      const { meter } = s.paying;
+      if (!meter.paying || meter.payment !== e.payment) return s;
+      return { ...s, paying: { ...s.paying, meter: e.settle(meter) } };
+    }
     case 'RECEIPT': {
       if (s.phase !== 'active' || !s.charging) return s;
       const n = e.notice;
@@ -323,4 +333,5 @@ export const END_TEXT: Record<EndReason, string> = {
   unavailable: 'Unavailable',
   unpaid: 'Ended: not paid',
   cap: 'Ended: max spend reached',
+  unclear: 'Ended: payment not confirmed, check History',
 };

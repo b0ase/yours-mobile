@@ -16,6 +16,7 @@ import {
   type MintStepResult,
 } from './opnsMint';
 import type { OpnsTree } from './opnsTree';
+import { provenNotSent, watchSend, type NotSentProof } from '../../services/notSent';
 import { confirmingNote, DEAD_GRACE_MS, txNetStatus } from './opnsTxStatus';
 
 /**
@@ -112,7 +113,13 @@ export type RegisterDeps = {
   load?: typeof loadNode;
   /** Local mine-tree cache: our own (maybe unconfirmed) nodes, preferred over the indexer. See opnsTree.ts. */
   tree?: OpnsTree;
+  /**
+   * Each paid character, for a batch's allowance (opnsBatch.ts): 'sending' before it is signed and sent (a throw stops
+   * it there), then 'sent', or the proof when nothing went out. An unclear failure says no more.
+   */
+  onSpend?: OnSpend;
 };
+export type OnSpend = (e: 'sending' | 'sent' | NotSentProof) => void;
 
 const errText = (e: unknown) => {
   const o = (e ?? {}) as { name?: unknown; code?: unknown };
@@ -303,9 +310,13 @@ export const mineName = async (
 
     onProgress({ phase: 'broadcasting', domain, charIndex, charsTotal: totalChars, tried: 0, rate: 0, etaSeconds: 0 });
     let step: MintStepResult;
+    deps.onSpend?.('sending');
+    const w = watchSend(deps.ctx);
     try {
-      step = await mint(deps.ctx, node, char, nonce, hash);
+      step = await mint(w.ctx, node, char, nonce, hash);
     } catch (e) {
+      const proof = provenNotSent({ by: 'watch', watch: w.watch });
+      if (proof) deps.onSpend?.(proof);
       if (!isDoubleSpend(e)) throw e;
       // That node is gone (spent by someone, maybe our own unconfirmed mint): never try it again.
       tree?.markSpent(node.outpoint);
@@ -317,6 +328,7 @@ export const mineName = async (
       fromIndexer = next.fromIndexer;
       continue;
     }
+    deps.onSpend?.('sent');
     tree?.record(node.outpoint, domain, step);
     steps.push(step);
     if (step.newDomain === name) break;

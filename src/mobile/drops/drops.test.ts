@@ -192,9 +192,12 @@ describe('allowance (contract §6)', () => {
   });
   test('spending counts down and ends the grant at the cap; revoke removes it', () => {
     let s = S.setGrant(S.emptyState(), S.makeGrant(drop({ cap: 3 }), 0, NOW)!);
-    s = S.spendGrant(s, 'drop-1', 2);
+    const g = s.grants[0];
+    s = S.holdGrant(s, g, 2);
     expect(S.liveGrant(s, 'drop-1', NOW)?.remainingCount).toBe(1);
-    expect(S.spendGrant(s, 'drop-1', 1).grants).toHaveLength(0);
+    const used = S.holdGrant(s, g, 1);
+    expect(S.liveGrant(used, 'drop-1', NOW)).toBeNull();
+    expect(S.pruneGrants(used, NOW).grants).toHaveLength(0);
     expect(S.revokeGrant(s, 'drop-1').grants).toHaveLength(0);
     expect(S.liveGrant(s, 'drop-1', NOW + 11 * DAY)).toBeNull();
   });
@@ -306,16 +309,20 @@ describe('picker address recheck (contract §2a)', () => {
 });
 
 type Sent = { tokenId: string; recipients: { amount: bigint; destination: { address: string } }[] };
-const payDeps = (opts: { held?: bigint; send?: (i: Sent) => Promise<{ txid?: string; error?: string }> } = {}) => {
+type Wallet = import('./pay').PayDeps['wallet'];
+type SendStub = (i: Sent, w: Wallet) => Promise<{ txid?: string; error?: string }>;
+/** A send that reached the wallet's own signing before it failed. */
+const reached = (w: Wallet) => w.createAction({ description: 'token send' });
+const payDeps = (opts: { held?: bigint; send?: SendStub; wallet?: object } = {}) => {
   const sent: Sent[] = [];
   const deps: import('./pay').PayDeps = {
     balances: async () => [{ id: TOKEN, all: { confirmed: opts.held ?? 1000n, pending: 0n } }] as never,
     feeDetails: async () => ({}),
-    send: async (_w, input) => {
+    send: async (w, input) => {
       sent.push(input);
-      return opts.send ? opts.send(input) : { txid: 'ff'.repeat(32) };
+      return opts.send ? opts.send(input, w) : { txid: 'ff'.repeat(32) };
     },
-    wallet: {} as never,
+    wallet: (opts.wallet ?? { createAction: async () => ({}) }) as never,
   };
   return { deps, sent };
 };
@@ -337,7 +344,7 @@ describe('paying a batch (contract §4)', () => {
   test("can't fund: refused with a clear message, nothing sent", async () => {
     const { deps, sent } = payDeps({ held: 9n });
     const r = await P.payBatch(deps, { drop: drop(), vouchers: [voucher(ALICE), voucher(BOB)] });
-    expect(r).toEqual({ kind: 'refused', message: P.cantFund('SCAM') });
+    expect(r).toMatchObject({ kind: 'refused', message: P.cantFund('SCAM') });
     expect(sent).toHaveLength(0);
   });
   test('the send itself says insufficient-tokens: refused, not uncertain', async () => {
@@ -346,13 +353,36 @@ describe('paying a batch (contract §4)', () => {
   });
   test('a throw or an unknown error after signing: uncertain (may have been broadcast)', async () => {
     const thrown = payDeps({
-      send: async () => {
+      send: async (_i, w) => {
+        await reached(w);
         throw new Error('socket hang up');
       },
     });
     expect((await P.payBatch(thrown.deps, { drop: drop(), vouchers: [voucher(ALICE)] })).kind).toBe('uncertain');
-    const odd = payDeps({ send: async () => ({ error: 'broadcast-timeout' }) });
+    const odd = payDeps({ send: async (_i, w) => (await reached(w), { error: 'broadcast-timeout' }) });
     expect((await P.payBatch(odd.deps, { drop: drop(), vouchers: [voucher(ALICE)] })).kind).toBe('uncertain');
+  });
+  test('the wallet itself says nothing went out (locked, declined, short of BSV): refused, whatever the words', async () => {
+    const wallet = { createAction: () => Promise.reject(Object.assign(new Error('x'), { notSent: true })) };
+    for (const send of [
+      async (_i: Sent, w: Wallet) =>
+        reached(w).then(
+          () => ({}),
+          () => ({ error: 'Wallet not available' }),
+        ),
+      async (_i: Sent, w: Wallet) => (await reached(w), {}),
+    ]) {
+      const { deps } = payDeps({ wallet, send });
+      const r = await P.payBatch(deps, { drop: drop(), vouchers: [voucher(ALICE)] });
+      expect(r.kind).toBe('refused');
+      expect((r as { message: string }).message).toMatch(/Nothing was sent\.$/);
+    }
+  });
+  test('an unproven failure never says that nothing was sent', async () => {
+    const { deps } = payDeps({ send: async (_i, w) => (await reached(w), { error: 'tokens-queued' }) });
+    const r = await P.payBatch(deps, { drop: drop(), vouchers: [voucher(ALICE)] });
+    expect(r.kind).toBe('uncertain');
+    expect((r as { message: string }).message).not.toMatch(/nothing was sent/i);
   });
   test('an indexer fee address that is not the token’s own: refused before anything is signed', async () => {
     const { deps, sent } = payDeps();
@@ -452,6 +482,139 @@ describe('a drops check (contract §6, §7, §8)', () => {
     expect(reports).toHaveLength(0);
     expect(S.loadDrops(ACCOUNT).paid).toEqual({});
     expect(S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount).toBe(10);
+  });
+
+  test('a batch that may have gone out counts against the grant, from before it is sent', async () => {
+    S.saveDrops(ACCOUNT, S.setGrant(S.emptyState(), S.makeGrant(drop(), 0, NOW)!));
+    const left = () => S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount;
+    let during: number | undefined;
+    const { deps } = payDeps({
+      send: async (_i, w) => {
+        during = left();
+        await reached(w);
+        throw new Error('timed out');
+      },
+    });
+    await E.runDrops(engine(game([voucher(ALICE), voucher(BOB)]).f, deps));
+    expect(during).toBe(8);
+    expect(left()).toBe(8);
+    expect(S.loadDrops(ACCOUNT).uncertain).toHaveLength(1);
+  });
+
+  test('a batch the wallet never sent goes back on the grant and stays payable', async () => {
+    S.saveDrops(ACCOUNT, S.setGrant(S.emptyState(), S.makeGrant(drop(), 0, NOW)!));
+    const wallet = { createAction: () => Promise.reject(Object.assign(new Error('locked'), { notSent: true })) };
+    const { deps } = payDeps({ wallet, send: async (_i, w) => (await reached(w), {}) });
+    await E.runDrops(engine(game([voucher(ALICE), voucher(BOB)]).f, deps));
+    expect(S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount).toBe(10);
+    expect(S.loadDrops(ACCOUNT).uncertain).toEqual([]);
+  });
+
+  test('a grant stopped, or stopped and ticked again, while a batch is being paid stays as the person left it', async () => {
+    const run = async (after: 'none' | 'new', send: () => Promise<{ error?: string; txid?: string }>) => {
+      S.saveDrops(ACCOUNT, S.setGrant(S.emptyState(), S.makeGrant(drop(), 0, NOW)!));
+      const { deps } = payDeps({
+        send: async (_i, w) => {
+          await reached(w);
+          S.updateDrops(ACCOUNT, (s) => S.revokeGrant(s, 'drop-1'));
+          if (after === 'new') S.updateDrops(ACCOUNT, (s) => S.setGrant(s, S.makeGrant(drop({ cap: 4 }), 0, NOW + 1)!));
+          return send();
+        },
+      });
+      await E.runDrops(engine(game([voucher(ALICE), voucher(BOB)]).f, deps));
+      return S.loadDrops(ACCOUNT).grants.map((g) => g.remainingCount);
+    };
+    const refused = async () => ({ error: 'insufficient-tokens' });
+    expect(await run('none', refused)).toEqual([]);
+    expect(await run('none', async () => ({ txid: 'ff'.repeat(32) }))).toEqual([]);
+    expect(await run('new', refused)).toEqual([4]);
+  });
+
+  describe('a standing grant is checked and held in one step, on what is stored at that moment', () => {
+    const grantNow = (at = NOW) => S.setGrant(S.emptyState(), S.makeGrant(drop(), 0, at)!);
+    const revoke = () => void S.updateDrops(ACCOUNT, (s) => S.revokeGrant(s, 'drop-1'));
+    /** One run with something done while the list is fetched, or while a picker is looked up again. */
+    const run = async (when: 'fetch' | 'recheck', act: () => void) => {
+      S.saveDrops(ACCOUNT, grantNow());
+      const g = game([voucher(ALICE), voucher(BOB)]);
+      const { deps, sent } = payDeps();
+      const f = async (u: string, init?: RequestInit) => {
+        if (when === 'fetch' && u.includes('/vouchers?')) act();
+        return g.f(u, init);
+      };
+      const recheck = async () => {
+        if (when === 'recheck') act();
+        return 'ok' as const;
+      };
+      return { r: await E.runDrops(engine(f, deps, { recheck })), sent };
+    };
+
+    test('stopped while the list is fetched, or during the look-up: nothing is paid, the sheet asks', async () => {
+      for (const when of ['fetch', 'recheck'] as const) {
+        const { r, sent } = await run(when, revoke);
+        expect(sent).toHaveLength(0);
+        expect(r.sheets).toHaveLength(1);
+        expect(r.sheets[0].offerGrant).toBe(true);
+        expect(S.loadDrops(ACCOUNT).uncertain).toEqual([]);
+      }
+    });
+
+    test('stopped and ticked again meanwhile: not the grant this run began with, so it asks', async () => {
+      const again = () => void S.updateDrops(ACCOUNT, (s) => S.setGrant(s, S.makeGrant(drop(), 0, NOW + 5)!));
+      const { r, sent } = await run('recheck', again);
+      expect(sent).toHaveLength(0);
+      expect(r.sheets).toHaveLength(1);
+    });
+
+    test('a picker blocked mid-run is left out; the rest is paid and counted', async () => {
+      const { r, sent } = await run('recheck', () => void S.updateDrops(ACCOUNT, (s) => S.block(s, BOB.pub)));
+      expect(sent.map((x) => x.recipients.map((y) => y.destination.address))).toEqual([[ALICE.address]]);
+      expect(r.sheets).toHaveLength(0);
+      expect(S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount).toBe(9);
+    });
+
+    test('two runs at once pay each pickup once', async () => {
+      S.saveDrops(ACCOUNT, grantNow());
+      const g = game([voucher(ALICE), voucher(BOB)]);
+      const { deps, sent } = payDeps({
+        send: async () => {
+          await new Promise((r) => setTimeout(r, 5));
+          return { txid: 'ff'.repeat(32) };
+        },
+      });
+      const [a, b] = await Promise.all([E.runDrops(engine(g.f, deps)), E.runDrops(engine(g.f, deps))]);
+      expect(sent).toHaveLength(1);
+      expect([...a.sheets, ...b.sheets]).toHaveLength(0);
+      expect(S.liveGrant(S.loadDrops(ACCOUNT), 'drop-1', NOW)?.remainingCount).toBe(8);
+      expect(S.loadDrops(ACCOUNT).uncertain).toEqual([]);
+    });
+
+    test('while a batch is being paid its pickups are held; a crash there leaves them held', async () => {
+      S.saveDrops(ACCOUNT, grantNow());
+      const v = voucher(ALICE);
+      let during: string[] = [];
+      const { deps } = payDeps({
+        send: async () => {
+          during = [...S.heldVoucherIds(S.loadDrops(ACCOUNT))];
+          return { txid: 'ff'.repeat(32) };
+        },
+      });
+      await E.runDrops(engine(game([v]).f, deps));
+      expect(during).toEqual([v.voucherId]);
+    });
+
+    test('a hold that cannot be stored pays nothing by itself', async () => {
+      S.saveDrops(ACCOUNT, grantNow());
+      const { deps, sent } = payDeps();
+      const ls = globalThis.localStorage;
+      const setItem = ls.setItem;
+      ls.setItem = () => {
+        throw new Error('full');
+      };
+      const r = await E.runDrops(engine(game([voucher(ALICE)]).f, deps)).finally(() => (ls.setItem = setItem));
+      expect(sent).toHaveLength(0);
+      expect(r.sheets).toHaveLength(1);
+    });
   });
 
   test('a lost report stays queued and is retried on the next check until the game records it', async () => {

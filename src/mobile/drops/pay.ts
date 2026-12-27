@@ -9,6 +9,7 @@ import type { Bsv21Balance, OneSatContext } from '@1sat/actions';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 import { bsv21ErrorMessage } from '../../utils/bsv21SendErrors';
 import { getErrorMessage } from '../../utils/tools';
+import { provenNotSent, watchSend, type NotSentProof } from '../../services/notSent';
 import { heldBsv21Balances } from '../airdrops/heldBalances';
 import { normTokenId } from '../holderDrop/holderDrop';
 import { cappedOverlayFee, withTokenSendGuard } from '../wallet/send/tokenFee';
@@ -17,8 +18,8 @@ import { batchTotal, type Batch } from './voucher';
 export type PayResult =
   /** Sent: report it. */
   | { kind: 'paid'; txid: string }
-  /** Not sent (refused before signing): nothing to report, the vouchers stay pending. */
-  | { kind: 'refused'; message: string }
+  /** Not sent, with the proof: nothing to report, the vouchers stay pending. */
+  | { kind: 'refused'; message: string; proof: NotSentProof }
   /** The send threw or failed in a way that may come after the broadcast: hold the vouchers, check History. */
   | { kind: 'uncertain'; message: string };
 
@@ -26,23 +27,7 @@ export const cantFund = (sym: string) =>
   `Not enough ${sym || 'tokens'} in this wallet to pay these pickups. Nothing was sent.`;
 
 /** sendBsv21 answers that mean nothing was signed or broadcast. */
-const NOT_SENT = new Set([
-  'no-recipients',
-  'amount-must-be-positive',
-  'recipient-missing-destination',
-  'services-required',
-  'token-not-found',
-  'token-not-active',
-  'overlay-validation-failed',
-  'insufficient-tokens',
-  'insufficient-valid-tokens',
-  'tokens-queued',
-  'no-beef-available',
-]);
 const INSUFFICIENT = new Set(['insufficient-tokens', 'insufficient-valid-tokens']);
-
-/** Whether a returned send error means nothing went out (guard refusals all say "Nothing was sent"). */
-export const sendErrorNotSent = (error: string) => NOT_SENT.has(error) || /nothing was sent/i.test(error);
 
 export type PayDeps = {
   balances: () => Promise<Pick<Bsv21Balance, 'id' | 'all'>[]>;
@@ -82,17 +67,23 @@ const notSent = (m: string) => (/nothing was sent/i.test(m) ? m : `${m.replace(/
 
 export const payBatch = async (deps: PayDeps, batch: Batch): Promise<PayResult> => {
   const { drop, vouchers } = batch;
-  if (!vouchers.length) return { kind: 'refused', message: 'No pickups to pay.' };
+  const watched = watchSend({ wallet: deps.wallet });
+  /** Refused with `message` when it is proven that nothing went out, else held as uncertain with the error's own words. */
+  const failed = (error: string, message = notSent(error)): PayResult => {
+    const proof = provenNotSent({ by: 'watch', watch: watched.watch });
+    return proof ? { kind: 'refused', message, proof } : { kind: 'uncertain', message: error };
+  };
+  if (!vouchers.length) return failed('No pickups to pay.');
   let fee;
   try {
     if (heldRaw(await deps.balances(), drop.tokenId) < batchTotal(vouchers))
-      return { kind: 'refused', message: cantFund(drop.sym) };
+      return failed('insufficient-tokens', cantFund(drop.sym));
     fee = batchFee(drop.tokenId, await deps.feeDetails(drop.tokenId), vouchers.length);
   } catch (e) {
-    return { kind: 'refused', message: notSent(getErrorMessage(e)) };
+    return failed(getErrorMessage(e));
   }
   const wallet = withTokenSendGuard(
-    deps.wallet,
+    watched.ctx.wallet,
     fee ? { feeScript: new P2PKH().lock(fee.address).toHex(), maxSats: fee.sats } : null,
     drop.tokenId,
   );
@@ -103,11 +94,12 @@ export const payBatch = async (deps: PayDeps, batch: Batch): Promise<PayResult> 
     });
     if (res.txid && !res.error) return { kind: 'paid', txid: res.txid };
     const error = res.error ?? 'unknown-error';
-    if (INSUFFICIENT.has(error)) return { kind: 'refused', message: cantFund(drop.sym) };
-    if (sendErrorNotSent(error))
-      return { kind: 'refused', message: notSent(bsv21ErrorMessage(error, drop.sym) ?? getErrorMessage(error)) };
-    return { kind: 'uncertain', message: getErrorMessage(error) };
+    const text = getErrorMessage(error);
+    return failed(
+      text,
+      INSUFFICIENT.has(error) ? cantFund(drop.sym) : notSent(bsv21ErrorMessage(error, drop.sym) ?? text),
+    );
   } catch (e) {
-    return { kind: 'uncertain', message: getErrorMessage(e) };
+    return failed(getErrorMessage(e));
   }
 };

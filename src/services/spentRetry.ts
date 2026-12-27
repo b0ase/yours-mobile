@@ -105,7 +105,15 @@ export interface SpentRetryDeps<R> {
  */
 export type SpentRetryOutcome<R> =
   | { ok: true; result: R; retried: boolean; heal: HealReport | null }
-  | { ok: false; error: unknown; retried: boolean; heal: HealReport | null; notice?: string };
+  | {
+      ok: false;
+      error: unknown;
+      retried: boolean;
+      heal: HealReport | null;
+      notice?: string;
+      /** Every transaction the network refused here is dead on chain (refusalDeadOnChain). Absent: not proven. */
+      refusalProven?: true;
+    };
 
 const addReports = (a: HealReport | null, b: HealReport | null): HealReport | null =>
   !a
@@ -164,6 +172,28 @@ export function provenNotSent(txid: string | undefined, reason: string | undefin
   if (named) return true;
   const inputs = heal?.inputs ?? [];
   return inputs.length > 0 && inputs.every((op) => !!heal?.spenders?.[op] && heal.spenders[op] !== txid);
+}
+
+/**
+ * Stricter than provenNotSent, for giving a spending limit back: an input of the refused transaction is spent by another
+ * transaction and that spend is mined (looked up on chain here), so it can never be. The broadcaster's own words count
+ * for nothing.
+ */
+export async function refusalDeadOnChain(
+  d: Pick<SpentRetryDeps<unknown>, 'spendMined'>,
+  error: unknown,
+  heal: HealReport | null,
+): Promise<boolean> {
+  const txid = refusal(error)?.txid;
+  const inputs = heal?.inputs ?? [];
+  if (!txid || !inputs.length) return false;
+  const dead = await Promise.all(
+    inputs.map(async (op) => {
+      const by = heal?.spenders?.[op];
+      return !!by && by !== txid && (await ask(() => d.spendMined(op, by))) === true;
+    }),
+  );
+  return dead.some(Boolean);
 }
 
 /** What a refusal means, in order of what can still move money. Never throws. */
@@ -252,7 +282,8 @@ export async function createWithSpentRetry<R>(d: SpentRetryDeps<R>): Promise<Spe
   const v = await judge(d as SpentRetryDeps<unknown>, first, heal, true);
   if (!v.retry) {
     d.log?.(`[spentRetry] no retry: ${v.why}`);
-    return { ok: false, error: first, retried: false, heal, notice: v.notice };
+    const dead = await refusalDeadOnChain(d, first, heal);
+    return { ok: false, error: first, retried: false, heal, notice: v.notice, ...(dead && { refusalProven: true }) };
   }
   d.log?.('[spentRetry] coins cleared; retrying once with fresh inputs', { released: heal!.released });
   try {
@@ -263,12 +294,14 @@ export async function createWithSpentRetry<R>(d: SpentRetryDeps<R>): Promise<Spe
     const heal2 = await ask(() => d.heal(second));
     const v2 = await judge(d as SpentRetryDeps<unknown>, second, heal2, false);
     d.log?.(`[spentRetry] the retry was refused too: ${v2.why}`);
+    const dead = (await refusalDeadOnChain(d, first, heal)) && (await refusalDeadOnChain(d, second, heal2));
     return {
       ok: false,
       error: second,
       retried: true,
       heal: addReports(heal, heal2),
       notice: v2.notice,
+      ...(dead && { refusalProven: true }),
     };
   }
 }

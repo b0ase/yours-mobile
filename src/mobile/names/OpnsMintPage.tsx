@@ -259,7 +259,7 @@ export const OpnsMintPage = () => {
       .then((sw) => {
         if (!live || !sw.dead.length) return;
         setBatch((b) => {
-          const next = b ? applySweep(b, sw, perChar) : b;
+          const next = b ? applySweep(b, sw) : b;
           if (next && next !== b) saveBatch(identityAddress, next);
           return next;
         });
@@ -402,7 +402,7 @@ export const OpnsMintPage = () => {
     setMsg('');
     try {
       // Resume: first drop the mints the network never received, so their names are mined again, not waited on.
-      const begin = applySweep(start, await sweep(true).catch(() => ({ dead: [], seen: [], unknown: [] })), perChar);
+      const begin = applySweep(start, await sweep(true).catch(() => ({ dead: [], seen: [], unknown: [] })));
       if (begin !== start) {
         saveBatch(identityAddress, begin);
         setBatch(begin);
@@ -410,8 +410,13 @@ export const OpnsMintPage = () => {
       const r = await runBatch(
         {
           fetch: f,
-          mine: (name, signal) =>
-            mineName({ ctx: apiContext, fetch: f, tree: opnsTreeFor(identityAddress) }, name, signal, () => undefined),
+          mine: (name, signal, onSpend) =>
+            mineName(
+              { ctx: apiContext, fetch: f, tree: opnsTreeFor(identityAddress), onSpend },
+              name,
+              signal,
+              () => undefined,
+            ),
           sweep: () => sweep(false),
           takenBy,
           payFee,

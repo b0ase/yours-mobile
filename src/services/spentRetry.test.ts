@@ -167,6 +167,17 @@ describe('UTXO_SPENT: coin spent on another device', () => {
     expect(w.balance()).toBe(1000); // coin 0 cleared, coin 1 spent by the retry
   });
 
+  test('a refusal counts as proven only when the other spend is looked up and mined, whatever the broadcaster says', async () => {
+    const once = async (spendMined: () => Promise<boolean | null>) => {
+      const r = await createWithSpentRetry(deps(simWallet(3, [0]), { eligible: false, spendMined }));
+      return !r.ok && r.refusalProven;
+    };
+    expect(await once(async () => true)).toBe(true);
+    expect(await once(async () => false)).toBeUndefined();
+    expect(await once(async () => null)).toBeUndefined();
+    expect(await once(async () => Promise.reject(new Error('woc down')))).toBeUndefined();
+  });
+
   test('DOUBLE_SPEND_ATTEMPTED with the competing spend NOT mined (review 17, F2): healed, never retried', async () => {
     for (const spendMined of [async () => false, async () => null, async () => Promise.reject(new Error('woc down'))]) {
       const w = simWallet(3, [0], 'doubleSpend');

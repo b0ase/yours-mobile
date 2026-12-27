@@ -5,6 +5,7 @@
  * Pure apart from crypto.subtle; the handler is in agentPairing.ts.
  */
 import { APP_NAME } from '../storeBuild';
+import { isNotSentProof, type NotSentProof } from '../../services/notSent';
 import { MAX_MINT_BYTES } from '../mint/mint';
 
 export const MAX_MINT_ITEMS = 500;
@@ -109,8 +110,9 @@ export const settleMint = (l: MintLimits, id: string, rec: MintRecord): MintLimi
   };
 };
 
-/** Nothing was sent: the hold `id` is given back (one item and its dollars). */
-export const releaseMint = (l: MintLimits, id: string): MintLimits => {
+/** Proven that nothing was sent: the hold `id` is given back (one item and its dollars). */
+export const releaseMint = (l: MintLimits, id: string, proof: NotSentProof | null): MintLimits => {
+  if (!isNotSentProof(proof)) return l;
   const hold = l.recent.find((r) => r.pending && r.id === id);
   if (!hold) return l;
   return {

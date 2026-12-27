@@ -7,6 +7,7 @@ import { lastWordMask, meetsDifficulty, mineRange, opnsHash, OPNS_DIFFICULTY } f
 import { buildMintOutputs, estimateUnlockLength, isCharClaimed, miningPath, verifyCovenantSpend } from './opnsMint';
 import { mineName, NameTakenError, MiningCancelled, type MineChar } from './opnsRegister';
 import { opnsBinding, type Fetch } from './names';
+import { isNotSentProof } from '../../services/notSent';
 
 // Golden vector from @1sat/templates (b-open-io/1sat-sdk packages/templates/src/opns/testdata):
 // parent output 1 is node "s"; the mint spends it, mining 'h' to create "sh".
@@ -199,6 +200,33 @@ describe('mineName orchestration', () => {
     );
     expect(minted).toEqual(['ab', 'abc']);
     expect(steps.map((s) => s.newDomain)).toEqual(['ab', 'abc']);
+  });
+
+  test('tells the batch about each paid character: before it is sent, then how it ended', async () => {
+    const f = routes({ '/origin/abc': undefined, '/mine/abc': { outpoint: `${'a'.repeat(64)}.1`, domain: 'a' } });
+    const run = async (fail: unknown) => {
+      const seen: unknown[] = [];
+      await mineName(
+        {
+          ctx: { wallet: { createAction: () => Promise.reject(fail) } } as never,
+          fetch: f,
+          mineChar: instantMiner,
+          load: async (_c, op) => fakeNode(op, op.startsWith('a'.repeat(64)) ? 'a' : 'ab'),
+          mint: async (c, n) => {
+            if (n.state.domain === 'ab') await c.wallet.createAction({} as never);
+            return { txid: 'b'.repeat(64), newDomain: 'ab', childOutpoint: `${'b'.repeat(64)}.1` };
+          },
+          onSpend: (e) => void seen.push(isNotSentProof(e) ? 'proof' : e),
+        },
+        'abc',
+        new AbortController().signal,
+        () => undefined,
+      ).catch(() => undefined);
+      return seen;
+    };
+    expect(await run(new Error('The wallet is locked. Nothing was sent.'))).toEqual(['sending', 'sent', 'sending']);
+    const locked = Object.assign(new Error('x'), { code: 'ERR_WALLET_LOCKED' });
+    expect(await run(locked)).toEqual(['sending', 'sent', 'sending', 'proof']);
   });
 
   test("a node whose next char is already claimed is never re-mined: it moves to that tx's child node", async () => {

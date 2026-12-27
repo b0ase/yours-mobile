@@ -121,6 +121,8 @@ import {
   usbBackupTotalBytes,
   wipePendingUsbBackups,
   wipeUsbBackup,
+  backupLeft,
+  backupLeftText,
 } from '../services/usbBackup';
 
 if (accountSyncAvailable()) registerSettingsEntries([ACCOUNT_SYNC_ENTRY]);
@@ -534,12 +536,14 @@ export const Settings = () => {
     // The encrypted wallet copy should not outlive the key's registration
     // when the drive is here to erase it from.
     const handle = await getHandle(id);
+    const passKey = await chromeStorageService.getPassKey();
     const wiped =
-      !!handle &&
-      (await queryHandlePermission(handle)) === 'granted' &&
-      (await wipeUsbBackup(handle, { salt: chromeStorageService.storage?.salt, usb, stickId: id }));
+      handle && (await queryHandlePermission(handle)) === 'granted'
+        ? await wipeUsbBackup(handle, { salt: chromeStorageService.storage?.salt, usb, stickId: id, passKey })
+        : null;
     await deleteHandle(id);
-    addSnackbar(wiped === 'removed' ? 'USB key removed and its backup erased' : 'USB key removed', 'success');
+    if (wiped && backupLeft(wiped)) addSnackbar(`USB key removed. ${backupLeftText(1)}`, 'info');
+    else addSnackbar(wiped === 'removed' ? 'USB key removed and its backup erased' : 'USB key removed', 'success');
     await refreshUsbSecurity();
   };
 
@@ -581,13 +585,14 @@ export const Settings = () => {
   };
 
   const handleDisableUsbBackup = async () => {
+    let left = 0;
     try {
       await chromeStorageService.updateUsbSecurity((current) => ({
         ...current,
         backup: { enabled: false, wipeAt: new Date().toISOString() },
       }));
       // Inserted keys are erased right away; the rest as they turn up.
-      await wipePendingUsbBackups(chromeStorageService);
+      left = await wipePendingUsbBackups(chromeStorageService);
     } catch (err) {
       addSnackbar(err instanceof Error ? err.message : 'Could not turn off USB backup', 'error');
       return;
@@ -595,11 +600,11 @@ export const Settings = () => {
     await refreshUsbSecurity();
     const usb = chromeStorageService.getUsbSecurity();
     const wipeAt = usb?.backup?.wipeAt ?? '';
-    const remaining = usb?.sticks.filter((s) => !s.backupWipedAt || s.backupWipedAt < wipeAt).length ?? 0;
-    addSnackbar(
-      remaining > 0 ? `USB backup off. ${remaining} key(s) will be erased when inserted` : 'USB backup off and erased',
-      'success',
-    );
+    const pending = usb?.sticks.filter((s) => !s.backupWipedAt || s.backupWipedAt < wipeAt).length ?? 0;
+    const later = Math.max(0, pending - left);
+    const laterText = later > 0 ? `${later} key(s) will be erased when inserted` : '';
+    if (left > 0) addSnackbar(['USB backup off.', backupLeftText(left), laterText].filter(Boolean).join(' '), 'info');
+    else addSnackbar(laterText ? `USB backup off. ${laterText}` : 'USB backup off and erased', 'success');
   };
 
   // React to query deep-links (e.g. clicking "+ Add New Account" in the TopNav

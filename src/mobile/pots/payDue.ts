@@ -8,7 +8,13 @@
  * then the sub is advanced and the pending record cleared. A run that finds a pending record rebroadcasts that
  * same raw tx (idempotent: one txid) and marks its periods paid; it never signs a fresh tx for them.
  */
-import { appendAgentLog, checkAgentSpend, getAgentLog } from '../agents/agentAccounts';
+import {
+  appendAgentLog,
+  checkAgentSpend,
+  getAgentLog,
+  replaceAgentSpend,
+  settleAgentSpend,
+} from '../agents/agentAccounts';
 import { serialSpend } from '../agents/spendQueue';
 import { SUBSCRIPTIONS_ENABLED, PNEE_POTS_ENABLED } from '../storeBuild';
 import { spendingPausedStrict } from '../config/killSwitch';
@@ -165,9 +171,15 @@ const fail = (s: Subscription, reason: string, deps: PayDeps, lowFunds = false):
   return { id: s.id, ok: false, reason };
 };
 
-/** This payment is on the pot's log (and so on its day ledger) already. */
-const booked = (potId: string, txid: string) =>
-  getAgentLog(potId).some((e) => e.action === 'sub-pay' && e.txid === txid);
+const utcDay = (at: number) => Math.floor(at / 86_400_000);
+/**
+ * This payment counts toward the pot's cap already: its final line is on the log, or it was booked before sending
+ * (`booking`) today. One still waiting from an earlier day is checked and counted again on the day it is sent.
+ */
+const booked = (potId: string, txid: string, now: number) =>
+  getAgentLog(potId).some(
+    (e) => e.action === 'sub-pay' && e.txid === txid && (!e.booking || utcDay(e.at) === utcDay(now)),
+  );
 
 const paused = (deps: PayDeps) => (deps.spendingPaused ?? (() => spendingPausedStrict()))().catch(() => true);
 
@@ -204,7 +216,7 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
         // Gated against the pot the signed tx spends (pending.potId), not the order's current pot (moveSub). Already
         // booked (a kill after the log, before the record was cleared): its dollars are on the cap already, so only
         // Stop and Stop all are checked again.
-        const usd = booked(pending.potId, pending.txid) ? 0 : pending.usd;
+        const usd = booked(pending.potId, pending.txid, now) ? 0 : pending.usd;
         settleAwaitedCap(pending.potId, deps.bsvUsd);
         const gate = cur ? checkAgentSpend(pending.potId, usd, now) : null;
         if (!cur || !gate?.ok) {
@@ -414,6 +426,19 @@ async function settlePending(
           () => false,
         )
       : false;
+  // Booked once per txid, before it is sent: a payment whose broadcast gave no clear answer, or a run killed right after
+  // it, is on the pot's cap already, whatever then happens to its order (b-Aware row 272).
+  const line = `${s.payee.name} ${formatAmount(s.amount)}${p.count > 1 ? ` × ${p.count}` : ''}`;
+  if (!booked(p.potId, p.txid, now))
+    // Takes the place of an earlier day's line for the same payment, if there is one.
+    replaceAgentSpend(p.potId, p.txid, {
+      at: now,
+      action: 'sub-pay',
+      detail: `Paying ${line}`,
+      usd: p.usd,
+      txid: p.txid,
+      booking: p.txid,
+    });
   // Otherwise the SAME signed tx is posted again (same txid, same signature): idempotent at the network, accepted once,
   // so it can never pay twice. A fresh signature for these periods is what could, and none is made while the record
   // exists. Any error or a timeout is an unsure result: the record stays.
@@ -431,16 +456,7 @@ async function settlePending(
       deps.notify?.(`Payment to ${s.payee.name} is waiting to go through`, m);
       return { id: s.id, ok: false, reason: m };
     }
-  // Booked once per txid, whichever run settles it, before the order advances: a run killed after the advance but
-  // before the log left the payment off the cap for good, so its cap space was spent twice (b-Aware row 272).
-  if (!booked(p.potId, p.txid))
-    appendAgentLog(p.potId, {
-      at: now,
-      action: 'sub-pay',
-      detail: `Paid ${s.payee.name} ${formatAmount(s.amount)}${p.count > 1 ? ` × ${p.count}` : ''}`,
-      usd: p.usd,
-      txid: p.txid,
-    });
+  settleAgentSpend(p.potId, p.txid, { action: 'sub-pay', detail: `Paid ${line}`, txid: p.txid });
   // Already advanced past these periods (crash after saveSub, before clearPending)? Then only clear.
   const cur = getSub(s.id) ?? s;
   if (cur.periodIndex === p.periodIndex) {
