@@ -13,7 +13,7 @@ import {
   validatePlan,
   type PlanContext,
 } from './validate';
-import { FIRST_BUY_UNCONFIRMED, POOL_UNCONFIRMED, executeTrade, prepareTrade } from './client';
+import { FIRST_BUY_UNCONFIRMED, POOL_NOT_CONFIRMED, POOL_UNCONFIRMED, executeTrade, prepareTrade } from './client';
 import { __setRegionStatusForTests } from '../../region/region';
 import { CURVE_COINS_ENABLED, STORE_BUILD } from '../../storeBuild';
 
@@ -171,7 +171,13 @@ describe('validatePlan: accepts the honest plan', () => {
     const c = validatePlan(plan, { ...ctx, poolProven: undefined });
     expect([c.firstBuy, c.poolUnchecked]).toEqual([false, true]);
     expect(c.rows.find((r) => r.what === 'BSV into the pool')?.unchecked).toBe(true);
-    expect(validatePlan(plan, ctx).poolUnchecked).toBe(false);
+    const proven = validatePlan(plan, ctx);
+    expect(proven.poolUnchecked).toBe(false);
+    // The tokens were confirmed, not whose address it is: the row says exactly that.
+    expect(proven.rows.filter((r) => r.note).map((r) => [r.what, r.note])).toEqual([
+      ['BSV into the pool', 'the pool’s tokens are real'],
+    ]);
+    expect(c.rows.some((r) => r.note)).toBe(false);
     const sell = honest('sell', SELL);
     expect(validatePlan(sell.plan, { ...sell.ctx, poolProven: undefined }).poolUnchecked).toBe(false);
   });
@@ -488,8 +494,13 @@ describe('trade() refuses a malicious server plan before the wallet signs anythi
       expect(no.created).toBe(0);
       expect((await run(() => undefined, { index: silent, agree: 'this quote' })).created).toBe(1);
     }
+    // It may have answered without knowing the coin: the words are true either way.
+    expect(POOL_UNCONFIRMED).toStartWith(POOL_NOT_CONFIRMED);
+    expect(POOL_NOT_CONFIRMED).toBe('The token index can’t confirm this coin’s pool.');
     // The panel asks the wallet's own index, not the trade server.
     const panel = readFileSync(new URL('./LaunchpadPanel.tsx', import.meta.url), 'utf8');
+    expect(panel).toContain('{r.note && ` (${r.note})`}');
+    expect(panel).toContain(': POOL_NOT_CONFIRMED}');
     expect(panel).toMatch(/tokenStates: [\s\S]{0,160}bsv21\.getOutputStatus\(/);
   });
   test('a pool coin that holds more tokens than it was given: refused', async () => {

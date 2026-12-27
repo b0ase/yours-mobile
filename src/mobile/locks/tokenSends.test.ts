@@ -3,7 +3,7 @@
  * sendBsv21 and a real toolbox wallet: the output on chain must be exactly the script the lock's own code reads, and
  * the people it belongs to must be able to move it again.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from 'bun:test';
 import { buyBsv21, createContext, sendBsv21, type OneSatContext } from '@1sat/actions';
 import { createAssetPermissionModules } from '@1sat/permission-module';
 import { BSV21, ORDLOCK_PREFIX, ORDLOCK_SUFFIX, OrdLockV2 } from '@1sat/templates';
@@ -50,6 +50,9 @@ import {
 import { deriveFeeAddress } from '../tokens/indexFund';
 import { fundEscrow } from './tokenEscrowApi';
 import { tokenRecipient, withExactOutputs } from './exactOutput';
+
+// Whole wallets that build and sign real scripts: over 5 s each when every test file runs at once.
+setDefaultTimeout(30_000);
 
 /** How an inscription starts: OP_FALSE OP_IF "ord". */
 const ENVELOPE = '0063036f7264';

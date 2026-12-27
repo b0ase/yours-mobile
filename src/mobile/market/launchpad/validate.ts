@@ -39,6 +39,8 @@ export type PlanRow = {
   tokens?: bigint;
   /** The address is only the server's word: nothing on chain or in our own records says whose it is. */
   unchecked?: boolean;
+  /** What was checked about it, when that is less than whose address it is. */
+  note?: string;
 };
 export type CheckedPlan = {
   quote: Quote; // our quote, at the pool's on-chain state
@@ -57,8 +59,8 @@ export type CheckedPlan = {
    */
   firstBuy: boolean;
   /**
-   * A buy whose pool address nothing independent vouches for: the first buy, or a later one while the token index gives
-   * no answer. The person must be told and agree before it is signed (executeTrade refuses without it).
+   * A buy whose pool nothing independent confirms: the first buy, or a later one while the token index can't confirm
+   * that the pool's tokens are real. The person must be told and agree before it is signed (executeTrade refuses without it).
    */
   poolUnchecked: boolean;
 };
@@ -241,6 +243,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
     tokens?: bigint;
     bcorpOk?: boolean;
     unchecked?: boolean;
+    note?: string;
   };
   const want: Want[] = [];
   if (side === 'buy') {
@@ -271,6 +274,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
       what: 'BSV into the pool',
       to: addr ?? '',
       unchecked: poolUnchecked,
+      note: poolUnchecked ? undefined : 'the pool’s tokens are real',
     });
   } else {
     want.push({
@@ -345,6 +349,7 @@ export function validatePlan(plan: TradePlan, ctx: PlanContext): CheckedPlan {
       sats: o.sats,
       ...(w.tokens !== undefined ? { tokens: w.tokens } : {}),
       ...(unchecked ? { unchecked } : {}),
+      ...(w.note ? { note: w.note } : {}),
     });
   }
   // Optional last output: the token's index fund, capped and exactly the quoted index fee.

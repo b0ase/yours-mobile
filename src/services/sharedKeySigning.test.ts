@@ -317,6 +317,8 @@ describe('a login made for one named service', () => {
         isBearerSignature(login({ protocolID: [2, name], counterparty })),
       );
       expect([name, new Set(said).size]).toEqual([name, 1]);
+      // An HMAC counts for a named service (a missing counterparty is 'self' there).
+      expect([name, isOneUseHmac(login({ protocolID: [2, name] }))]).toEqual([name, said[0]]);
       expect([name, isSignInShapedName(name)]).toEqual([name, said[0]]); // what the sheet and the upgrade go by
       return said[0];
     };
@@ -325,6 +327,20 @@ describe('a login made for one named service', () => {
       'acme sessions',
       'user session',
       'game login session',
+      'acme session token',
+      'acme session key',
+      'acme session v2',
+      'session notes',
+      'chat session',
+      'video session',
+      'acme game session',
+      'game session token',
+      'game session key',
+      'game session id',
+      'game session cookie',
+      'game session code',
+      'game session v2',
+      'game session 2',
       'acme logon',
       'acme log on',
       'acmelogin',
@@ -357,10 +373,8 @@ describe('a login made for one named service', () => {
       'signing records',
       'logo ink',
       'game session',
-      'acme game session',
-      'jam session',
-      'session notes',
-      'session scores',
+      'Game Session',
+      'obsessions',
     ])
       expect([name, asks(name)]).toEqual([name, false]);
   });
@@ -371,6 +385,12 @@ describe('a login made for one named service', () => {
         expect(isOneTapSignIn([2, name])).toBe(true);
         expect(isBearerSignature(login({ protocolID: [2, name], counterparty }))).toBe(false);
       }
+  });
+
+  test('the wallet’s own music session key (its own, for itself) asks nothing', () => {
+    const own = login({ protocolID: [2, 'bmusic session'], counterparty: 'self' });
+    expect([isBearerSignature(own), isOneUseHmac(own)]).toEqual([false, false]);
+    expect(isOneUseHmac({ ...own, counterparty: undefined })).toBe(false);
   });
 
   test('one Allow for anyone is not a standing right either', async () => {

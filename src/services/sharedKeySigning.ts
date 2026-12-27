@@ -67,13 +67,12 @@ export const SIGN_IN_NAME = /\b(auth|authentication|sign[- ]?in|login|log[- ]?in
 const LOGIN_NAME =
   /(auth|login|logon|signin|signon)\d*\b|\b(login\w*|log[- ]?(in|on)|sign[- ]?(in|on)|oauth\w*|authenticat\w+|authn|sso|oidc)\b/i;
 /**
- * "acme session" is a login too, but plenty of things people do are sessions: a game that signs every move under
- * "game session" would ask at every move. So "session" counts only as the last word, and not when the name says what
- * is being done. Such a name keeps the ordinary one Allow, on its own sheet.
+ * A session is a login too, wherever the word stands ("acme session token", "session v2"). Only these exact names are
+ * not: a game that signs every move under one would ask at every move. Anything added to such a name (a token, a key, an
+ * id, a version) makes it another name, so it is not exempt.
  */
-const SESSION_NAME = /\bsessions?$/i;
-const ACTIVITY =
-  /\b(games?|gaming|play|playing|match|round|battle|arcade|poker|chess|jam|music|listening|recording|studio|stream|streaming|video|photo|call|chat|training|workout|study)\b/i;
+const SESSION_NAME = /\bsessions?\b/i;
+const NOT_A_LOGIN = new Set(['game session']);
 
 /** The 'anyone' public key (private key 1, the generator point), compressed: what 'anyone' means to the SDK. */
 export const ANYONE_PUBLIC_KEY = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
@@ -146,7 +145,10 @@ export const isSignInShapedName = (name: unknown): boolean => {
   if (typeof name !== 'string') return false;
   const n = name.trim().toLowerCase();
   return (
-    SIGN_IN_NAME.test(n) || n === 'message signing' || LOGIN_NAME.test(n) || (SESSION_NAME.test(n) && !ACTIVITY.test(n))
+    SIGN_IN_NAME.test(n) ||
+    n === 'message signing' ||
+    LOGIN_NAME.test(n) ||
+    (SESSION_NAME.test(n) && !NOT_A_LOGIN.has(n))
   );
 };
 

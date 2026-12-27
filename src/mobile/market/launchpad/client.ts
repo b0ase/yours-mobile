@@ -77,8 +77,9 @@ export type PreparedTrade = {
 export const FIRST_BUY_UNCONFIRMED =
   'This is the first buy of this coin, so its pool address can’t be checked. Nothing was paid.';
 
-export const POOL_UNCONFIRMED =
-  'The token index gave no answer about this coin’s pool, so its address can’t be checked. Nothing was paid.';
+/** The index gave no answer, or doesn't know the coin: said the same way for both. */
+export const POOL_NOT_CONFIRMED = 'The token index can’t confirm this coin’s pool.';
+export const POOL_UNCONFIRMED = `${POOL_NOT_CONFIRMED} Nothing was paid.`;
 
 const INDEX_MS = 6_000;
 /** Is the pool's token coin in this plan really the token? Its own history first, then the token index. */

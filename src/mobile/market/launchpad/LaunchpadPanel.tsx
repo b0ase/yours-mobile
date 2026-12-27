@@ -44,7 +44,7 @@ import {
   quoteBuy,
   quoteSell,
 } from './curve';
-import { cancelTrade, executeTrade, prepareTrade, type PreparedTrade } from './client';
+import { POOL_NOT_CONFIRMED, cancelTrade, executeTrade, prepareTrade, type PreparedTrade } from './client';
 import { describeRow } from './validate';
 import { NO_CURVE_LINE, earnUrl, isNoCurve } from './noCurve';
 import { marketTradingEnabled } from '../../storeBuild';
@@ -609,6 +609,7 @@ const CoinSheet = ({
                       <span className="text-[#98A2B3]">
                         {r.what}
                         {r.unchecked && ' (address not checked)'}
+                        {r.note && ` (${r.note})`}
                       </span>
                       <span className="text-white text-right break-all">{describeRow(r, coin.sym)}</span>
                     </div>
@@ -636,11 +637,9 @@ const CoinSheet = ({
                       checked={poolOk}
                       onChange={(e) => setPoolAgreed(e.target.checked ? prepared.checked : null)}
                     />
-                    {prepared.checked.firstBuy
-                      ? 'You are the first to buy this coin.'
-                      : 'The token index didn’t answer about this coin’s pool.'}{' '}
-                    We can’t check that the pool address above belongs to the coin, only that TokenBlaster gave it. If
-                    it is wrong, your BSV is gone. I want to go on.
+                    {prepared.checked.firstBuy ? 'You are the first to buy this coin.' : POOL_NOT_CONFIRMED} We can’t
+                    check that the pool address above belongs to the coin, only that TokenBlaster gave it. If it is
+                    wrong, your BSV is gone. I want to go on.
                   </label>
                 )}
                 <div className="flex gap-2">
