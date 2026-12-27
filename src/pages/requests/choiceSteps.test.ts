@@ -1,0 +1,46 @@
+/** Owner, 27 Dec 2026: "If you untick permissions you must show them in the card with no scrolling." */
+import { describe, expect, test } from 'bun:test';
+import { cappedPx, packSteps, rowSeen } from './choiceSteps';
+
+describe('lines go on as many steps as they need', () => {
+  test('every line is on exactly one step, in order, and no step is taller than the room', () => {
+    for (const room of [44, 100, 175, 300])
+      for (let n = 0; n <= 12; n++) {
+        const heights = Array.from({ length: n }, (_, i) => 44 + ((i * 37) % 90));
+        const steps = packSteps(heights, room);
+        expect(steps.flat()).toEqual(heights.map((_, i) => i));
+        for (const s of steps)
+          if (s.length > 1) expect(s.reduce((h, i) => h + heights[i], 0)).toBeLessThanOrEqual(room);
+      }
+  });
+
+  test('what fits stays on one step; a line taller than the room gets its own', () => {
+    expect(packSteps([44, 44, 44], 132)).toEqual([[0, 1, 2]]);
+    expect(packSteps([44, 44, 44], 131)).toEqual([[0, 1], [2]]);
+    expect(packSteps([44, 400, 44], 100)).toEqual([[0], [1], [2]]);
+    expect(packSteps([44, 44], -20)).toEqual([[0], [1]]);
+  });
+});
+
+describe('a line counts as read only when all of it was on screen', () => {
+  const area = { top: 100, bottom: 300 };
+  test('whole, cut off, and with no size', () => {
+    expect(rowSeen({ top: 120, bottom: 180 }, area, {})).toBe(true);
+    expect(rowSeen({ top: 270, bottom: 330 }, area, {})).toBe(false);
+    expect(rowSeen({ top: 0, bottom: 0 }, { top: 0, bottom: 0 }, {})).toBe(false);
+  });
+
+  test('a short line half seen twice is still not read; a line taller than the card needs both its ends', () => {
+    const short = {};
+    expect(rowSeen({ top: 270, bottom: 330 }, area, short)).toBe(false);
+    expect(rowSeen({ top: 80, bottom: 140 }, area, short)).toBe(false);
+    const tall = {};
+    expect(rowSeen({ top: 110, bottom: 500 }, area, tall)).toBe(false);
+    expect(rowSeen({ top: -100, bottom: 290 }, area, tall)).toBe(true);
+  });
+});
+
+test('large text is capped only past the cap', () => {
+  expect(cappedPx(18, 1, 1.15)).toBe(18);
+  expect(cappedPx(18, 2, 1.15) * 2).toBeCloseTo(18 * 1.15, 1);
+});

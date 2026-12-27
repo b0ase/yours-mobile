@@ -113,8 +113,11 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
     return;
   }
 
+  // Whether this call followed a tap: the wallet then asks again for something left unticked (services/leftUnticked.ts).
+  const tap = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive;
+  const message = { action: type, params, originator, ...(tap === undefined ? {} : { tap }) };
   // Always answers the page, even when the extension was reloaded under this tab (services/cwiForward.ts).
-  forwardCwiCall(chrome.runtime as unknown as Parameters<typeof forwardCwiCall>[0], { action: type, params, originator }, (detail) =>
+  forwardCwiCall(chrome.runtime as unknown as Parameters<typeof forwardCwiCall>[0], message, (detail) =>
     self.dispatchEvent(new CustomEvent(messageId, { detail })),
   );
   try {

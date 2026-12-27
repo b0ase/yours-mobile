@@ -104,9 +104,36 @@ export const nothingTicked = (lines: readonly { isNew?: boolean }[], ticked: (i:
 export const choiceLines = <L extends { checked: boolean; isNew?: boolean }>(lines: readonly L[]): L[] =>
   lines.filter((l) => !l.isNew && !l.checked);
 
-export const withoutSuffix = (lines: readonly { text: string; isNew?: boolean }[], ticked: (i: number) => boolean) => {
+export const withoutSuffix = (
+  lines: readonly { text: string; isNew?: boolean; privateLabel?: string }[],
+  ticked: (i: number) => boolean,
+) => {
   const off = lines.filter((l, i) => !l.isNew && !ticked(i));
   if (!off.length) return '';
   if (off.length > 1) return ` without ${off.length} permissions`;
-  return ` without ${keysName(off[0].text) || 'one permission'}`;
+  return ` without ${leftOutName(off[0]) || 'one permission'}`;
+};
+
+/** Longest name the button says whole; a site can choose a longer one, and the button has to fit. */
+const NAME_ON_BUTTON = 32;
+/** What one line is called on the button: "your balance", "your Ask b chats", or the key name the line quotes. */
+const leftOutName = (l: { text: string; privateLabel?: string }): string => {
+  if (l.privateLabel) return `your ${l.privateLabel}`;
+  const name = keysName(l.text) || (/^See your ([a-z ]+)/.exec(l.text)?.[1] ?? '').trim();
+  if (!name) return '';
+  const said = keysName(l.text) ? name : `your ${name}`;
+  return said.length > NAME_ON_BUTTON ? `${said.slice(0, NAME_ON_BUTTON - 1)}…` : said;
+};
+
+/**
+ * A line in two parts for a small card: what it does, then what follows from it. Every word stays on the card, except
+ * the asking site's own name, which heads the card already.
+ */
+export const lineParts = (text: string, originator: string): [string, string] => {
+  const said = text.replace(` for ${originator}`, '');
+  const m =
+    /^(.+?[)"\w])(?:\. |, )(?=(?:a signature|Other|The service|It can|Once|Sites|readable|shared with))(.+)$/.exec(
+      said,
+    );
+  return m ? [m[1], m[2][0].toUpperCase() + m[2].slice(1)] : [said, ''];
 };

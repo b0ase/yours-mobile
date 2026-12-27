@@ -329,9 +329,9 @@ describe('regression: sign-ins that were one tap still are', () => {
     // Without a post on the sheet nothing changes (owner, 26 Oct 2026: shown ticked, in plain view).
     const plain = buildSheetModel({ originator: SITE, items: extras as never });
     expect(plain.lines.map((l) => l.checked)).toEqual([true, true]);
-    // The card's face stops saying there is nothing else.
+    // The extra lines are on the card itself; it never points at something further down.
     const card = readFileSync('src/pages/requests/BundleSheet.tsx', 'utf8');
-    expect(card).toMatch(/l\.extra \|\| l\.risky\) \? \(\s*'It asks for more: see below'/);
+    expect(card).not.toContain('see below');
   });
 });
 

@@ -1,7 +1,7 @@
 /**
  * Owner rule, 19 Dec 2026: "A checkbox must never be hidden and unchecked." This draws the real sheet for each card
- * kind and reads where each line's tick box lands: a line that starts unticked is in the block under the title, above
- * the card's own body, and every line is drawn exactly once.
+ * kind and reads where each line's tick box lands: a line that starts unticked comes first, above the buttons, and every line
+ * is drawn exactly once. scripts/approval-cards-check.ts measures the same cards in a browser: all of it on screen.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createElement as h, type ComponentType, type ReactNode } from 'react';
@@ -73,15 +73,21 @@ describe('an unticked line is drawn once, under the title', () => {
       expect(unticked.length).toBeGreaterThan(0);
       const html = draw(requests);
       const top = html.indexOf('data-testid="choice-lines"');
-      const rest = html.indexOf('data-testid="approval-lines"');
+      const buttons = html.indexOf('data-testid="approval-choices"');
       expect(top).toBeGreaterThan(-1);
-      expect(rest).toBeGreaterThan(top);
-      for (const l of model.lines) expect([l.requestID, count(html, l.requestID)]).toEqual([l.requestID, 1]);
+      const at = (id: string) => html.indexOf(`data-line-id="${id}"`);
       for (const l of model.lines) {
-        const at = html.indexOf(`data-line-id="${l.requestID}"`);
-        if (l.checked) expect(at).toBeGreaterThan(rest);
-        else expect(at > top && at < rest).toBe(true);
+        expect([l.requestID, count(html, l.requestID)]).toEqual([l.requestID, 1]);
+        expect(at(l.requestID) > top && at(l.requestID) < buttons).toBe(true);
       }
+      // Unticked first. The hero, tiles and long body are not drawn at all: nothing pushes a line down.
+      const lastOff = Math.max(...unticked.map((l) => at(l.requestID)));
+      for (const l of model.lines.filter((x) => x.checked)) expect(at(l.requestID)).toBeGreaterThan(lastOff);
+      expect(html).not.toContain('data-testid="approval-lines"');
+      // Nothing is measured here (no browser), so nothing counts as read: Allow is off, Not now is not.
+      const main = html.slice(buttons).match(/<button[^>]*>/g)!;
+      expect(main[0]).toContain('disabled=""');
+      expect(main[1]).not.toContain('disabled=""');
     });
   }
 

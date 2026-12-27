@@ -13,6 +13,7 @@ import { BLOCK_SITE_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET }
 import { applyStoppedSites, siteSubsLine } from '../mobile/pots/stopSiteSubs';
 import { forgetAllVouchers, isBvoucherx } from '../mobile/vouchers/api';
 import { BALANCE_READ_BASKET } from '../services/balanceSummary';
+import type { LeftUnticked } from '../services/leftUnticked';
 
 /** Permission token as returned by WPM — passed through as-is from background */
 interface PermissionToken {
@@ -240,6 +241,24 @@ export const PermissionsManager = ({ onBack: _onBack }: PermissionsManagerProps)
     await loadEnvelopes();
   };
 
+  // What was left unticked on a sheet (services/leftUnticked.ts): shown, and each can be asked for again.
+  const [left, setLeft] = useState<{ site: string; items: LeftUnticked[] }[]>([]);
+  const loadLeft = useCallback(async () => {
+    const r = await chrome.runtime.sendMessage({ action: 'PERMISSIONS_LEFT_LIST' }).catch(() => null);
+    if (r?.success && Array.isArray(r.data)) setLeft(r.data);
+  }, []);
+  useEffect(() => {
+    void loadLeft();
+  }, [loadLeft]);
+  const askAgain = async (site: string, key: string) => {
+    const r = await chrome.runtime
+      .sendMessage({ action: 'PERMISSIONS_LEFT_FORGET', originator: site, key })
+      .catch(() => null);
+    if (r?.success) addSnackbar(`${site} can ask you again`, 'success');
+    else addSnackbar(r?.error || 'Could not change this. Try again', 'error');
+    await loadLeft();
+  };
+
   // One entry per originator that holds permission grants.
   const entries: DomainEntry[] = useMemo(
     () =>
@@ -344,6 +363,7 @@ export const PermissionsManager = ({ onBack: _onBack }: PermissionsManagerProps)
         return;
       }
 
+      await loadLeft(); // Revoke all forgets those too
       if (expandedDomain === domain) setExpandedDomain(null);
       addSnackbar(`Revoked access for ${extractDomain(domain)}`, 'success');
     } catch (error) {
@@ -375,7 +395,7 @@ export const PermissionsManager = ({ onBack: _onBack }: PermissionsManagerProps)
       />
 
       {/* Empty state */}
-      <Show when={entries.length === 0}>
+      <Show when={entries.length === 0 && left.length === 0}>
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -542,6 +562,44 @@ export const PermissionsManager = ({ onBack: _onBack }: PermissionsManagerProps)
           );
         })}
       </div>
+
+      {left.length > 0 && (
+        <section className="w-full mt-5" data-testid="left-unticked">
+          <h2 className="text-sm font-bold m-0" style={{ color: contrast }}>
+            Left unticked
+          </h2>
+          <p className="text-xs mt-1 mb-2" style={{ color: gray }}>
+            These sites can&apos;t do this. They ask again only after you tap something on the site.
+          </p>
+          <div className="flex flex-col gap-2">
+            {left.map(({ site, items }) => (
+              <div
+                key={site}
+                className="rounded-xl px-3 py-1"
+                style={{ border: `1px solid ${gray}15`, backgroundColor: '#17191E' }}
+              >
+                <p className="text-xs font-semibold m-0 pt-2 break-all" style={{ color: contrast }}>
+                  {site}
+                </p>
+                {items.map((e) => (
+                  <div key={e.key} className="flex items-center gap-3" style={{ minHeight: 48 }}>
+                    <span className="text-xs flex-1 min-w-0 break-words" style={{ color: gray }}>
+                      {e.text}
+                    </span>
+                    <button
+                      onClick={() => void askAgain(site, e.key)}
+                      className="shrink-0 px-3 rounded-lg text-xs font-semibold border cursor-pointer bg-transparent"
+                      style={{ color: contrast, borderColor: `${gray}40`, minHeight: 44 }}
+                    >
+                      Let it ask again
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 };

@@ -40,6 +40,10 @@ runs:
       shell: bash
       run: pnpm test
 
+    - name: Approval cards fit (every unticked line on screen)
+      shell: bash
+      run: bun scripts/approval-cards-check.ts
+
     - name: Build
       shell: bash
       env:

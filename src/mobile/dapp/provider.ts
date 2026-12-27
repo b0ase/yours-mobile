@@ -81,7 +81,9 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   else if (typeof originalParams === 'object') params = { ...params, ...originalParams };
 
   const reply = (detail: unknown) => self.dispatchEvent(new CustomEvent(messageId, { detail }));
-  send(JSON.stringify({ type, params }))
+  // Whether this call followed a tap: the wallet then asks again for something left unticked (services/leftUnticked.ts).
+  const tap = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive;
+  send(JSON.stringify({ type, params, ...(tap === undefined ? {} : { tap }) }))
     .then((response) => reply(JSON.parse(response)))
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);

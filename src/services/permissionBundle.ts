@@ -123,6 +123,8 @@ export interface BundleRequest {
    * normal denial; nothing else is ever returned in its place.
    */
   newSiteIdentity?: boolean;
+  /** The person left this unticked before and has now done something that asks for it again (leftUnticked.ts). */
+  leftBefore?: boolean;
 }
 
 /** Most lines that may join one open sheet. More queue for their own sheet. */
