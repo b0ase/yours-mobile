@@ -169,6 +169,7 @@ const shoot = async (page: Page, dir: string, c: CardCase, size: string, step: n
     careful: [3],
     signonce: [0],
     live: [2],
+    framed: [0, 1],
   };
   if (!wanted[c.kind]?.includes(c.n) || !/^(392x540|320x568|375x667)/.test(size)) return;
   await new Promise((r) => setTimeout(r, 700)); // the card has faded in

@@ -18,6 +18,7 @@ export const KINDS = [
   'careful',
   'signonce',
   'live',
+  'framed',
 ] as const;
 export type CardKind = (typeof KINDS)[number];
 export const COUNTS = [0, 1, 2, 3, 5, 10] as const;
@@ -153,6 +154,17 @@ export const caseRequest = (c: CardCase) => {
         return [name, ...some(secret)];
       case 'signonce':
         return [req('once:a', { protocolID: proto(1, 'bitcoin auth'), counterparty: 'anyone', usageType: 'signing' })];
+      case 'framed':
+        // background.ts askFramePair: the wallet's own question for a site inside another site.
+        return [
+          req('reconnect-frame-1', {
+            protocolID: proto(1, 'identity key retrieval'),
+            counterparty: 'self',
+            reconnect: true,
+            framePair: c.long ? `news.${LONG_HOST}` : 'news.example.org',
+          }),
+          ...some(unticked),
+        ];
       case 'live':
         return [name, basket, ...some((i) => ({ ...unticked(i + 1), addedLive: true }))];
     }

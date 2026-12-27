@@ -290,10 +290,14 @@ export const BundleSheet = (props: {
   const [pane, setPane] = useState<string | null>(null); // Details: 'all', or one line's requestID
   const rowsRef = useRef<HTMLDivElement>(null);
   // What comes before the lines: in more than one part where a short card may have to share it between steps.
-  const hasIntro = !!seal || careful || !!model.payment || !!framePair || ['post', 'signin', 'signonce'].includes(kind);
-  const introParts = !hasIntro ? 0 : seal && !careful ? SEAL_PARTS : kind === 'signonce' ? 2 : 1;
+  // The warning for a site inside another site is a part of its own, first, whatever kind of card it is.
+  const hasBody = !!seal || careful || !!model.payment || ['post', 'signin', 'signonce'].includes(kind);
+  const bodyCount = !hasBody ? 0 : seal && !careful ? SEAL_PARTS : kind === 'signonce' ? 2 : 1;
+  const introParts = bodyCount + (framePair ? 1 : 0);
   // A sheet that answers one thing once stores nothing, so it has nothing to remember.
-  const offersRemember = !seal && kind !== 'signonce' && model.lines.length > 0;
+  // Nor has a line whose answer is kept elsewhere: a reconnect, or "inside this site" (services/frameAccess.ts).
+  const offersRemember =
+    !seal && kind !== 'signonce' && request.items.some((i) => i.type !== 'spending' && !i.reconnect && !i.framePair);
   const offersTrust = offersRemember && !mint && canTrust && remember;
   const payees = useMemo(() => {
     const of = (requestID: string) => {
@@ -723,18 +727,11 @@ export const BundleSheet = (props: {
     hero = <ConnectHero site={request.originator} />;
     title = (
       <>
-        Let {gold(shortName)} use your wallet inside {gold(framePair)}?
+        Let {gold(shortName)} use your wallet inside {gold(framePair.length <= 24 ? framePair : 'another site')}?
       </>
-    );
-    body = (
-      <span style={{ color: CARD.soft }}>
-        {request.originator} is shown inside {framePair}. Only allow it if you opened it there yourself. After this,
-        what you already allowed {request.originator} applies here too.
-      </span>
     );
   } else if (reconnect && kind === 'signin') {
     hero = <ConnectHero site={request.originator} />;
-    siteSub = 'You disconnected this site';
     title = <>Reconnect to {gold(shortName)}?</>;
   } else if (kind === 'signin') {
     hero = <SignInHero />;
@@ -746,20 +743,44 @@ export const BundleSheet = (props: {
     siteSub = 'Payments still ask you first';
     title = gold(`Connect to ${shortName}`);
   }
-  if (kind === 'signin' && signingAs)
+  // Only where nothing else has been put in the body: a line never takes a warning's place.
+  if (kind === 'signin' && signingAs && !body)
     body = (
       <span data-testid="signin-as" style={{ fontSize: steps.linePx(15), fontWeight: 600 }}>
         as {signingAs}
       </span>
     );
 
-  const bodyParts = Array.isArray(body) ? (body as ReactNode[]) : [body];
+  // Added up, never one in place of another.
+  const underHeading = [
+    request.items.some((i) => i.leftBefore) && 'You left this out before',
+    reconnect && !framePair && 'You disconnected this site',
+    siteSub,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const ownParts = Array.isArray(body) ? (body as ReactNode[]) : [body];
+  const introNodes: ReactNode[] = [
+    ...(framePair
+      ? [
+          <span key="framed" className="flex items-start gap-2" data-testid="framed-warning">
+            <Cross size={16} />
+            <span className="flex-1 min-w-0">
+              {`${request.originator} is shown inside ${framePair}. Only allow it if you opened it there yourself. What you already allowed it applies here too.`}
+            </span>
+          </span>,
+        ]
+      : []),
+    ...ownParts.slice(0, bodyCount),
+  ];
+  const payPart = framePair ? 1 : 0;
   const introPart = (part: number) => (
     <div
       className="flex flex-col"
       style={{ gap: 4, paddingBottom: 6, fontSize: steps.linePx(13), lineHeight: 1.3, overflowWrap: 'anywhere' }}
     >
-      {part === 0 && model.payment && (
+      {part === payPart && model.payment && (
         <div className="flex flex-col" data-testid="step-payment">
           <span style={{ fontSize: steps.linePx(20), fontWeight: 800 }}>
             {mint ? 'Costs' : kind === 'post' ? 'This post costs' : careful ? 'Also pays' : 'Pay'}{' '}
@@ -776,7 +797,7 @@ export const BundleSheet = (props: {
           )}
         </div>
       )}
-      {bodyParts[part]}
+      {introNodes[part]}
     </div>
   );
   const payeeRow = (p: Payee) => <PayeeRow payee={p} amount={satsText} px={steps.linePx} />;
@@ -863,7 +884,7 @@ export const BundleSheet = (props: {
         {heading}
       </p>
       <div ref={rowsRef} data-testid={careful ? 'careful-lines' : 'choice-lines'}>
-        {bodyParts.map(
+        {introNodes.map(
           (_, i) =>
             steps.shown.has(`intro${i}`) && (
               <div key={`intro${i}`} data-step-block={`intro${i}`}>
@@ -905,7 +926,7 @@ export const BundleSheet = (props: {
       <ApprovalCard
         tone={careful || kind === 'signonce' ? 'red' : 'gold'}
         site={request.originator}
-        siteSub={request.items.some((r) => r.leftBefore) ? 'You left this out before' : siteSub}
+        siteSub={underHeading || undefined}
         onClose={() => void send('notNow')}
         closeLabel="Deny and close"
         closeDisabled={denyDisabled}

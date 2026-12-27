@@ -103,8 +103,11 @@ w.cards = {
     const model = buildSheetModel({ originator: items[0]?.originator ?? '', items });
     return {
       payees: items.flatMap((i) => [...new Set(i.recipients?.map((x) => x.to))]),
-      notes: model.lines.flatMap((l) => l.notes ?? []),
-      remember: model.lines.length > 0 && c.kind !== 'seal' && c.kind !== 'signonce',
+      notes: [
+        ...model.lines.flatMap((l) => l.notes ?? []),
+        ...items.flatMap((i) => (i.framePair ? [`${i.originator} is shown inside ${i.framePair}. Only allow it`] : [])),
+      ],
+      remember: items.some((i) => i.type !== 'spending' && !i.reconnect) && c.kind !== 'seal' && c.kind !== 'signonce',
     };
   },
   show(c: CardCase, inPage: boolean) {
