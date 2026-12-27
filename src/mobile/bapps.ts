@@ -1,6 +1,7 @@
-import { bappIconUrl } from './brand/bappIcons';
+import { bappIconUrl, glyphIconUrl } from './brand/bappIcons';
 import { STORE_BUILD } from './storeBuild';
 import { EXCHANGE_BAPPS } from './exchangeAppsX';
+import type { FamilyGroup } from './bappGroups';
 /**
  * The bApps store (Apps › bApps): The Bitcoin Corporation's own apps. Edit here.
  * status: 'live' = the site answered 200 with a real page when checked
@@ -14,6 +15,8 @@ export type BApp = {
   url: string;
   verb: string; // one line: what you do there
   group: BAppGroup;
+  /** Its section on the bApps page (bappGroups.ts); from `group` when unset (familyOf). */
+  family?: FamilyGroup;
   status: 'live' | 'demo';
   icon?: string;
   /** GitHub repo URL when open source; omit for closed source. */
@@ -41,6 +44,12 @@ export type BApp = {
    */
   webFrame?: boolean;
 };
+
+const coming = (name: string, verb: string, color: string, slug = '') => ({
+  name,
+  verb,
+  icon: bappIconUrl(slug || name.toLowerCase(), 64, { label: name, color }),
+});
 
 const suite = (repo: string) => `https://github.com/bitcoin-apps-suite/${repo}`;
 
@@ -82,6 +91,7 @@ export const BAPPS: BApp[] = [
           url: 'https://www.bmoviesx.com',
           verb: 'Watch and back tokenised films',
           group: 'featured' as const,
+          family: 'watch' as const,
           status: 'live' as const,
           icon: bappIconUrl('bmovies'),
         },
@@ -101,6 +111,7 @@ export const BAPPS: BApp[] = [
           noFrame: true,
           verb: 'Tokenise your music; fans who hold it make the video with you',
           group: 'featured' as const,
+          family: 'watch' as const,
           status: 'live' as const,
           icon: bappIconUrl('bmusic'),
         },
@@ -118,6 +129,7 @@ export const BAPPS: BApp[] = [
         ? 'Mint tokens and media on-chain'
         : 'Design, stamp and mint tokens, currency and media on-chain',
     group: 'featured',
+    family: 'money',
     status: 'live',
     icon: bappIconUrl('bmint'),
   },
@@ -134,6 +146,7 @@ export const BAPPS: BApp[] = [
           url: '/m/btrust',
           verb: 'Recovery slices and passing your coins on to your heirs',
           group: 'featured' as const,
+          family: 'money' as const,
           status: 'live' as const,
           icon: bappIconUrl('btrust'),
         },
@@ -154,6 +167,7 @@ export const BAPPS: BApp[] = [
           url: '/m/bshares',
           verb: 'Share registers for any company',
           group: 'featured' as const,
+          family: 'money' as const,
           status: 'live' as const,
           icon: bappIconUrl('bshares'),
           privateOnly: true,
@@ -168,21 +182,23 @@ export const BAPPS: BApp[] = [
   )
     ? [
         {
-          name: 'bPositive',
+          name: 'bPositiveX',
           url: '/m/bpositive',
           verb: 'One day at a time, with three friends who have your back',
           group: 'featured' as const,
+          family: 'people' as const,
           status: 'live' as const,
           icon: bappIconUrl('bpositive'),
         },
       ]
     : []),
   {
-    name: 'Names',
+    name: 'bNamesX',
     // The Name Store (names/store/NameStorePage.tsx): get your name on Bitcoin.
     url: '/m/names',
     verb: 'Get your name on Bitcoin. Yours forever',
     group: 'featured',
+    family: 'people',
     status: 'live',
     icon: bappIconUrl('names'),
   },
@@ -191,6 +207,7 @@ export const BAPPS: BApp[] = [
     url: 'https://bwriterx.com',
     verb: 'Write and save documents on-chain',
     group: 'featured',
+    family: 'watch',
     status: 'live',
     icon: bappIconUrl('bwriter'),
   },
@@ -210,6 +227,7 @@ export const BAPPS: BApp[] = [
     url: '/m/bmail',
     verb: 'Send email that pays and gets paid',
     group: 'work',
+    family: 'people',
     status: 'live',
     icon: bappIconUrl('bmail'),
   },
@@ -234,6 +252,7 @@ export const BAPPS: BApp[] = [
       : 'https://bcalx.com',
     verb: 'Keep a calendar on Bitcoin',
     group: 'work',
+    family: 'people',
     status: 'live',
     icon: bappIconUrl('bcal'),
   },
@@ -249,30 +268,24 @@ export const BAPPS: BApp[] = [
   {
     name: 'bJobsX',
     url: 'https://bjobsx.com',
+    // X-Frame-Options DENY (26 Dec 2026).
+    noFrame: true,
     verb: 'Find work and hire, paid in BSV',
     group: 'work',
     status: 'live',
     icon: bappIconUrl('bjobs'),
   },
   {
-    name: 'bID',
-    url: 'https://bitcoin-identity.vercel.app',
-    verb: 'Manage your on-chain identity',
-    group: 'work',
+    // bIdentityX: prove your age without your name. The in-wallet card (bidx/BidxPage.tsx); bidentityx.com is its site.
+    name: 'bIDX',
+    url: '/m/bidx',
+    verb: 'Prove your age, keep your name',
+    group: 'featured',
+    family: 'start',
     status: 'live',
-    icon: bappIconUrl('bid'),
-    source: suite('bitcoin-identity'),
+    icon: bappIconUrl('bidx'),
   },
-  {
-    name: 'bSearch',
-    url: 'https://bitcoin-search.vercel.app',
-    verb: 'Search what lives on-chain',
-    group: 'work',
-    status: 'live',
-    icon: bappIconUrl('bsearch'),
-    source: suite('bitcoin-search'),
-  },
-  // Names are traded there. bWalletX only: not in a store bundle even as data (literal env check).
+  // Its results are chat rooms and tokens. bWalletX only: not in a store bundle even as data (literal env check).
   ...(!(
     import.meta.env.VITE_STORE_BUILD === '1' ||
     import.meta.env.VITE_CHANNEL === 'ios-store' ||
@@ -280,13 +293,34 @@ export const BAPPS: BApp[] = [
   )
     ? [
         {
-          name: 'bDNS',
-          url: 'https://bitcoin-dns.vercel.app',
-          verb: 'Register and trade names on Bitcoin',
+          name: 'bSearchX',
+          url: 'https://bsearchx.com',
+          // X-Frame-Options DENY (26 Dec 2026).
+          noFrame: true,
+          verb: 'Search rooms, tokens and Spaces',
           group: 'work' as const,
           status: 'live' as const,
-          icon: bappIconUrl('bdns'),
-          source: suite('bitcoin_dns'),
+          icon: bappIconUrl('bsearch'),
+        },
+      ]
+    : []),
+  // Things are bought and sold there. bWalletX only: not in a store bundle even as data (literal env check).
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          name: 'bMarketX',
+          url: 'https://bmarketx.com',
+          // frame-ancestors lists the wallet, web and Desktop included (26 Dec 2026).
+          webFrame: true,
+          verb: 'Buy and sell things, paid in Bitcoin',
+          group: 'social' as const,
+          family: 'money' as const,
+          status: 'live' as const,
+          icon: glyphIconUrl('shopfront', { label: 'bMarketX', color: '#D4A017' }),
         },
       ]
     : []),
@@ -312,21 +346,25 @@ export const BAPPS: BApp[] = [
     status: 'live',
     icon: bappIconUrl('bradio'),
   },
-  {
-    name: 'bPhotos',
-    url: 'https://bitcoin-photos.vercel.app',
-    // Store wording names no trading, stakes, backing or tokenising (storeBuild.ts STORE_BANNED_WORDS).
-    verb:
-      import.meta.env.VITE_STORE_BUILD === '1' ||
-      import.meta.env.VITE_CHANNEL === 'ios-store' ||
-      import.meta.env.VITE_CHANNEL === 'android-play'
-        ? 'Turn photos into NFTs'
-        : 'Turn photos into tradable NFTs',
-    group: 'media',
-    status: 'live',
-    icon: bappIconUrl('bphotos'),
-    source: suite('bitcoin-photos'),
-  },
+  // Photographers sell and license there. bWalletX only: not in a store bundle even as data (literal env check).
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          name: 'bPhotosX',
+          url: 'https://bphotosx.com',
+          // frame-ancestors lists the wallet, web and Desktop included (26 Dec 2026).
+          webFrame: true,
+          verb: 'Your photos, private to your wallet',
+          group: 'media' as const,
+          status: 'live' as const,
+          icon: bappIconUrl('bphotos'),
+        },
+      ]
+    : []),
   {
     name: 'bArt',
     url: 'https://bitcoin-art.vercel.app',
@@ -345,15 +383,25 @@ export const BAPPS: BApp[] = [
     icon: bappIconUrl('bpaint'),
     source: suite('bitcoin-paint'),
   },
-  {
-    name: 'b3D',
-    url: 'https://bitcoin-3d.vercel.app',
-    verb: 'Model and own 3D designs',
-    group: 'media',
-    status: 'live',
-    icon: bappIconUrl('b3d'),
-    source: suite('bitcoin-3d'),
-  },
+  // bModelX never appears in a store build, not even as code (docs/STORE-AUDIT.md). Literal env check.
+  ...(!(
+    import.meta.env.VITE_STORE_BUILD === '1' ||
+    import.meta.env.VITE_CHANNEL === 'ios-store' ||
+    import.meta.env.VITE_CHANNEL === 'android-play'
+  )
+    ? [
+        {
+          name: 'bModelX',
+          url: 'https://bmodelx.com',
+          // X-Frame-Options DENY (26 Dec 2026).
+          noFrame: true,
+          verb: 'See your 3D models and mint them',
+          group: 'media' as const,
+          status: 'live' as const,
+          icon: bappIconUrl('b3d'),
+        },
+      ]
+    : []),
   {
     name: 'bBooks',
     url: 'https://bitcoin-books-bay.vercel.app',
@@ -371,6 +419,7 @@ export const BAPPS: BApp[] = [
     url: 'https://agents.bwalletx.com',
     verb: 'Run your AI agents and their budgets',
     group: 'featured',
+    family: 'work',
     status: 'live',
     icon: bappIconUrl('bagents'),
     privateOnly: true,
@@ -383,7 +432,7 @@ export const BAPPS: BApp[] = [
     status: 'live',
     icon: bappIconUrl('bsocial'),
   },
-  // Games with real stakes (and a store build has no Games at all: GAMES_ENABLED). bWalletX only: not in a store bundle even as data (literal env check).
+  // Games, some with real stakes (and a store build has no Games at all: GAMES_ENABLED). bWalletX only: not in a store bundle even as data (literal env check).
   ...(!(
     import.meta.env.VITE_STORE_BUILD === '1' ||
     import.meta.env.VITE_CHANNEL === 'ios-store' ||
@@ -391,13 +440,13 @@ export const BAPPS: BApp[] = [
   )
     ? [
         {
-          name: 'bGames',
-          url: 'https://bitcoin-gaming.vercel.app',
-          verb: 'Play games with real stakes',
+          name: 'bGamesX',
+          url: 'https://bgamesx.com',
+          verb: 'Pick a game and play',
           group: 'social' as const,
+          family: 'games' as const,
           status: 'live' as const,
           icon: bappIconUrl('bgames'),
-          source: suite('bitcoin-gaming'),
         },
       ]
     : []),
@@ -415,11 +464,56 @@ export const BAPPS: BApp[] = [
 ];
 
 /**
- * Not ready (checked 24 Oct 2026: the site answered 404): shown as a non-tappable "Coming" chip with gold
- * bApp art, never as a tile. Move an entry back into BAPPS once its site answers 200 with a real page.
+ * Not open yet (checked 26 Dec 2026: each site is a holding page or says nothing is live): a chip marked "Coming" that
+ * can't be tapped (BrowserPage.tsx). Move an entry into BAPPS or BX_APPS once its site does something. bWalletX only:
+ * several are about credits, tickets, gold and property, and a store build shouldn't list what doesn't work yet.
  */
-export const COMING_BAPPS: { name: string; verb: string; icon: string }[] = [
-  { name: 'bEdu', verb: 'Learn and teach courses', icon: bappIconUrl('bedu') },
-];
+export const COMING_BAPPS: { name: string; verb: string; icon: string }[] = !(
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+)
+  ? [
+      coming('bStoreX', 'Choose who stores your files', '#FF6F61', 'bstore'),
+      coming('bDNSX', 'Prove you own a domain with your wallet', '#60A5FA', 'bdns'),
+      coming('bVaultX', 'Storage that pays for itself', '#7A8494'),
+      coming('bCreditsX', 'Sell credits for your business', '#FDA4AF'),
+      coming('bGoldX', 'For gold dealers who want to issue gold tokens', '#F5B800'),
+      coming('bTicketsX', 'Tickets you actually own', '#C8F03C'),
+      coming('bSchoolX', 'Learn to build businesses on Bitcoin', '#A3C1AD', 'bedu'),
+      coming('bMarketingX', 'People who run your campaign', '#E879F9'),
+      coming('bPropertyX', 'Private deal rooms for property', '#D4806A'),
+      coming('bGalleryX', 'A private room for an artwork’s record', '#D94E64'),
+      coming('bDatabaseX', 'A database with payments built in', '#818CF8'),
+      coming('bTerminalX', 'Your wallet and agents from the command line', '#A3A3A3'),
+      coming('bEnergyX', 'Pay for energy as you use it', '#FDE047'),
+    ]
+  : [];
+
+/**
+ * Tiles whose address changed on 26 Dec 2026 (a demo site gave way to its b*X app), old address → new: a tile someone
+ * put on Home, on a screen or in the dock becomes the new one where it stands (BrowserPage.tsx). bWalletX only.
+ */
+export const MOVED_BAPPS: Readonly<Record<string, string>> = !(
+  import.meta.env.VITE_STORE_BUILD === '1' ||
+  import.meta.env.VITE_CHANNEL === 'ios-store' ||
+  import.meta.env.VITE_CHANNEL === 'android-play'
+)
+  ? {
+      'https://bitcoin-identity.vercel.app': '/m/bidx',
+      'https://bitcoin-search.vercel.app': 'https://bsearchx.com',
+      'https://bitcoin-photos.vercel.app': 'https://bphotosx.com',
+      'https://bitcoin-3d.vercel.app': 'https://bmodelx.com',
+      'https://bitcoin-gaming.vercel.app': 'https://bgamesx.com',
+    }
+  : { 'https://bitcoin-identity.vercel.app': '/m/bidx' };
+
+const FAMILY_OF: Record<BAppGroup, FamilyGroup> = {
+  featured: 'start',
+  work: 'work',
+  media: 'watch',
+  social: 'people',
+};
+export const familyOf = (a: Pick<BApp, 'group' | 'family'>): FamilyGroup => a.family ?? FAMILY_OF[a.group];
 
 export const bappsIn = (group: BAppGroup) => BAPPS.filter((a) => a.group === group && !(STORE_BUILD && a.privateOnly));

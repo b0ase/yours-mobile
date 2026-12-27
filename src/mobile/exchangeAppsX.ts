@@ -31,6 +31,7 @@ export const EXCHANGE_BAPPS: BApp[] = MARKET_ENABLED
         url: 'https://bitcoin-exchange-iota.vercel.app',
         verb: 'Trade tokens across exchanges',
         group: 'social',
+        family: 'money',
         status: 'live',
         icon: bappIconUrl('bexchange'),
         source: 'https://github.com/bitcoin-apps-suite/bitcoin-exchange',

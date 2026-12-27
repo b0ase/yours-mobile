@@ -1,4 +1,3 @@
-import { Hash, Utils } from '@bsv/sdk';
 import { BCHAT_ORIGIN } from '../chat/api';
 
 /**
@@ -18,8 +17,7 @@ export const KYC_PAGE_URL = `${BITSIGN_ORIGIN}/kyc`;
 /** Publishes bit-sign's certifier key(s); an imported cert must be signed by one of them. */
 export const ROOT_KEYS_URL = `${BITSIGN_ORIGIN}/.well-known/bit-sign-root-keys.json`;
 
-export const KYC_CERT_TYPE_NAME = 'bit-sign.online/kyc/wallet-v1';
-export const KYC_CERT_TYPE = Utils.toBase64(Hash.sha256(KYC_CERT_TYPE_NAME, 'utf8'));
+export { KYC_CERT_TYPE, KYC_CERT_TYPE_NAME } from './certType';
 
 export const KYC_REQUEST_PROTOCOL: [2, string] = [2, 'bitsign kyc certificate'];
 export const SELF_CERT_PROTOCOL: [2, string] = [2, 'bitsign investor self cert'];

@@ -96,6 +96,8 @@ import { chromeConsentStore, guardSiteTokens } from './services/siteTokens';
 import { guardReservedProtocols, revokeReservedProtocolGrants } from './services/reservedProtocols';
 import { guardSharedKeySigning, revokeSharedKeyGrantsOnce } from './services/sharedKeySigning';
 import { recordDisclosure, updateConnectionLog } from './mobile/wallet/connectionLog';
+import { recordProofs } from './mobile/bidx/proofLog';
+import { emptyListMeansAny, guardProveCertificate } from './services/certificateLookup';
 import { revokeLegacyPinnedMintGrantsOnce } from './services/pinnedMint';
 import { guardAllowance } from './services/allowanceGuard';
 import { ALLOWANCES_ENABLED } from './services/allowanceFlag';
@@ -1597,6 +1599,14 @@ export const initWallet = async (
   // A site's own key (services/siteKeys.ts, docs/SITE-IDENTITY.md): keyID must be the caller's own host, counterparty
   // 'self', no linkage reveal. Refused before any sheet. Never a substitute for the identity key.
   guardSiteKeys(siteWallet, ADMIN_ORIGINATOR);
+  // A certificate kept on this device can be shown at all (services/certificateLookup.ts).
+  emptyListMeansAny(storage);
+  // bIDX › "Who you've shown it to": every certificate a site was shown, kept on this device for this account
+  // (mobile/bidx/proofLog.ts). The one place all of them pass: extension, in-app browser, framed bApps, paired sites.
+  recordProofs(siteWallet, { adminOriginator: ADMIN_ORIGINATOR, account: keys.identityAddress });
+  // Outside both: a site names its certificate in full before any sheet, and the permission check, the lookup and the
+  // record all get those checked values (services/certificateLookup.ts).
+  guardProveCertificate(siteWallet, { adminOriginator: ADMIN_ORIGINATOR });
   // Store edition, outermost of all: a site's purchase, listing or cancelled listing (as @1sat/permission-module
   // classifies it), any OrdLock action, and any 1Sat-asset action the module can't classify are refused with "Not
   // available in this edition" before any sheet or signature (services/storeMarketGate.ts, CTO + CEO A9), and so are a

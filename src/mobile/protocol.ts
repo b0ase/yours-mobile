@@ -17,6 +17,7 @@ export type HostOp =
   | 'windows.create'
   | 'windows.remove'
   | 'windows.update'
+  | 'windows.get'
   | 'windows.getAll'
   | 'tabs.create'
   | 'tabs.update'

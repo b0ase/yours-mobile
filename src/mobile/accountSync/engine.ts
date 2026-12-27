@@ -20,6 +20,7 @@ import {
   unmarkAgentAccount,
 } from '../agents/agentAccounts';
 import { forgetAccountAuthority } from '../agents/forgetAccount';
+import { forgetProofs } from '../bidx/proofLog';
 import { addSyncedPot, renamePot } from '../pots/pots';
 import { addSyncedAccount, localMeta, openKeys, openStorage, type Open } from './accounts';
 import { cleanMeta, emptyBundle, packKeys, type Bundle, type Meta } from './bundle';
@@ -508,6 +509,8 @@ export const removeAccountHere = (store: ChromeStorageService, id: string): Prom
     await store.removeNested('accounts', id);
     // Its keys are gone: so is everything that let an agent, a standing order or a paired computer act for it.
     forgetAccountAuthority(id);
+    // And its own records: bIDX's list of who saw its ID card.
+    await forgetProofs(id).catch((e: unknown) => console.warn('[accountSync] could not clear the share list:', e));
   });
 };
 

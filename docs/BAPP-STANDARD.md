@@ -9,6 +9,12 @@ wallet, and it runs in the wallet with no separate sign-in. The bApps screen lis
 3. **Community bApps.** Apps from other developers, listed **only when they meet all four parts of the standard**.
    Apps that don't yet meet it go in a collapsed "Not yet bApp-ready" section at the bottom.
 
+The bApps page puts them in the family page's groups (bwalletx.com/b-family: Start here, Money, Watch listen read,
+People, Work and business, Games, Our other brands), with a "Find an app" box on top. The group is `family` on each
+entry (`src/mobile/bappGroups.ts`). Sites that aren't open yet are `COMING_BAPPS` in `bapps.ts`: a chip marked Coming that
+can't be tapped. When a tile's address changes, add the old one to `MOVED_BAPPS` so it keeps its place on people's
+screens.
+
 Each tile shows four badges, one for each part of the standard.
 
 ## The four requirements

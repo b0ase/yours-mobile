@@ -6,7 +6,7 @@
  * (24% of the tile at 64px, ~32% at 28px), the glyph's single thin stroke thickens slightly, and the glyph shrinks and shifts down-left. Every def id is
  * unique per icon, size and render, so many icons can share one document. 64-unit viewBox.
  */
-import { GLYPHS, type GlyphSlug } from './glyphs';
+import { ACCENT_STROKE, GLYPHS, type GlyphSlug } from './glyphs';
 
 export const ICON_SIZES = [64, 40, 28, 20] as const;
 
@@ -103,7 +103,7 @@ export const iconSvg = (content: IconContent, size = 64, label = '', look: IconL
   const color = esc(look ? look.ink : content.color);
   const art =
     'glyph' in content
-      ? `<g transform="translate(${r(x)} ${r(y)}) scale(${r(g.scale)})" color="${color}" fill="none" stroke="currentColor" stroke-width="${r(g.stroke)}" stroke-linecap="round" stroke-linejoin="round">${GLYPHS[content.glyph]}</g>`
+      ? `<g transform="translate(${r(x)} ${r(y)}) scale(${r(g.scale)})" color="${color}" fill="none" stroke="currentColor" stroke-width="${r(g.stroke)}" stroke-linecap="round" stroke-linejoin="round">${look ? GLYPHS[content.glyph].replaceAll(ACCENT_STROKE, '') : GLYPHS[content.glyph]}</g>`
       : `<text x="${r(32 - g.shift)}" y="${r(32 + g.shift)}" dy=".35em" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" font-size="${r(30 * (g.scale / 1.25))}" font-weight="800" fill="${color}">${esc(content.letter.slice(0, 1))}</text>`;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="${size}" height="${size}" role="img"${label ? ` aria-label="${esc(label)}"` : ''}>` +

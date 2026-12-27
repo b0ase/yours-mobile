@@ -10,6 +10,7 @@ import { importKycCertificate, signedInClient, signInvestorStatement } from './k
 import { useKyc } from './useKyc';
 import { PayoutProofButton } from './PayoutProofButton';
 import { BPulse } from '../../components/BPulse';
+import { useNavigate } from 'react-router-dom';
 
 const day = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
@@ -23,6 +24,7 @@ export const IdentityVerification = () => {
   const { theme } = useTheme();
   const { apiContext } = useServiceContext();
   const { query } = useBottomMenu();
+  const navigate = useNavigate();
   const { identityKey, kyc, investor, loading } = useKyc();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
@@ -143,6 +145,15 @@ export const IdentityVerification = () => {
           </div>
         </>
       )}
+
+      <button
+        type="button"
+        className={`${btn} self-start`}
+        style={{ background: '#9BE7FF', color: '#010101' }}
+        onClick={() => navigate('/m/bidx')}
+      >
+        Open bIDX: your ID card and who has seen it
+      </button>
 
       {INVESTOR_SELF_CERT_ENABLED && verified && (
         <div className="flex flex-col gap-2 pt-2" style={{ borderTop: '1px solid #2b2f36' }}>

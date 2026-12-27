@@ -16,5 +16,5 @@ export {
   type IconLook,
 } from './render';
 export { iconLookFor, useIconLook, useThemedIcon } from './theme';
-export { ALL_BAPP_ICON_SLUGS, bappIconContent, bappIconSvg, bappIconUrl } from './api';
+export { ALL_BAPP_ICON_SLUGS, bappIconContent, bappIconSvg, bappIconUrl, glyphIconUrl } from './api';
 export { BappIcon } from './BappIcon';

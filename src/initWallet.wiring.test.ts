@@ -8,7 +8,17 @@
 import 'fake-indexeddb/auto';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { KeyDeriver, MerklePath, P2PKH, PrivateKey, Random, Transaction, Utils } from '@bsv/sdk';
+import {
+  CompletedProtoWallet,
+  KeyDeriver,
+  MasterCertificate,
+  MerklePath,
+  P2PKH,
+  PrivateKey,
+  Random,
+  Transaction,
+  Utils,
+} from '@bsv/sdk';
 import { StorageIdb } from '@bsv/wallet-toolbox-client';
 import { stubGlobals } from './testing/stubGlobals';
 import { getKeys } from './utils/keys';
@@ -23,6 +33,7 @@ import {
   _uninstallInboundSyncGuard,
   admissionListFor,
 } from './services/inboundSync';
+import { KYC_CERT_TYPE } from './mobile/kyc/certType';
 import { outpointStates } from './services/heldOutpoints';
 import { OUR_BACKUP_REBUILDING_REFUSAL } from './services/spendableFirstWiring';
 
@@ -469,6 +480,95 @@ describe('the real initWallet wiring', () => {
       /setActiveStorage: \(target\) =>\s*asRestore\(async \(\) => \{[\s\S]*?await ourControls\.guardSetActive\(\(t\) => ctx\.setActiveStorage\(t\)\)\(target\);/,
     );
     expect(bg).toMatch(/asRestore\(\(\) => ctx\.storage\.syncFromReader\(identityKey, store as never\)\)/);
+  });
+
+  test('a site can be shown the ID certificate from the device store, and bIDX lists it (26 Dec 2026)', async () => {
+    const { ADMIN_ORIGINATOR } = await import('./initWallet');
+    const { PROOF_LOG_KEY } = await import('./mobile/bidx/proofLog');
+    const certifier = PrivateKey.fromRandom();
+    const issued = await MasterCertificate.issueCertificateForSubject(
+      new CompletedProtoWallet(certifier),
+      identityKey,
+      { over18: 'true', country: 'NZ' },
+      KYC_CERT_TYPE,
+      async () => `${'0'.repeat(64)}.0`,
+    );
+    const w = ctx.wallet as unknown as {
+      acquireCertificate(a: object, o: string): Promise<unknown>;
+      listCertificates(a: object, o: string): Promise<{ certificates: Record<string, unknown>[] }>;
+      proveCertificate(a: object, o: string): Promise<{ keyringForVerifier: Record<string, string> }>;
+      bindCallback(n: string, fn: (r: { requestID: string }) => Promise<void>): number;
+      grantPermission(a: object): Promise<void>;
+      denyPermission(id: string): Promise<void>;
+    };
+    await w.acquireCertificate(
+      {
+        type: issued.type,
+        certifier: issued.certifier,
+        acquisitionProtocol: 'direct',
+        fields: issued.fields,
+        serialNumber: issued.serialNumber,
+        revocationOutpoint: issued.revocationOutpoint,
+        signature: issued.signature,
+        keyringRevealer: 'certifier',
+        keyringForSubject: issued.masterKeyring,
+      },
+      ADMIN_ORIGINATOR,
+    );
+    const { certificates } = await w.listCertificates(
+      { certifiers: [issued.certifier], types: [KYC_CERT_TYPE] },
+      ADMIN_ORIGINATOR,
+    );
+    expect(certificates).toHaveLength(1);
+    const { type, serialNumber, certifier: by, subject, revocationOutpoint, signature, fields } = certificates[0];
+    const ask = (fieldsToReveal: string[]) =>
+      w.proveCertificate(
+        {
+          certificate: { type, serialNumber, certifier: by, subject, revocationOutpoint, signature, fields },
+          fieldsToReveal,
+          verifier: PrivateKey.fromRandom().toPublicKey().toString(),
+        },
+        'shop.example',
+      );
+    let allow = true;
+    let sheets = 0;
+    w.bindCallback('onCertificateAccessRequested', async (r) => {
+      sheets++;
+      return allow ? w.grantPermission({ requestID: r.requestID, ephemeral: true }) : w.denyPermission(r.requestID);
+    });
+    // One certificate in the wallet, so a request that names it loosely would match it: refused before any sheet.
+    for (const field of ['type', 'serialNumber', 'certifier', 'signature'])
+      for (const value of ['', ' ', undefined, null, ['x'], ` ${String(certificates[0][field])}`]) {
+        const loose = {
+          type,
+          serialNumber,
+          certifier: by,
+          subject,
+          revocationOutpoint,
+          signature,
+          fields,
+          [field]: value,
+        };
+        await expect(
+          w.proveCertificate(
+            {
+              certificate: loose,
+              fieldsToReveal: ['over18'],
+              verifier: PrivateKey.fromRandom().toPublicKey().toString(),
+            },
+            'loose.example',
+          ),
+        ).rejects.toThrow('needs its type, serial number, certifier and signature');
+      }
+    expect(sheets).toBe(0);
+    expect(local[PROOF_LOG_KEY]).toBeUndefined();
+    expect(Object.keys((await ask(['over18'])).keyringForVerifier)).toEqual(['over18']);
+    allow = false;
+    await expect(ask(['country'])).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 20));
+    expect((local[PROOF_LOG_KEY] as Record<string, unknown>)[root.toAddress()]).toEqual([
+      { at: expect.any(Number), site: 'shop.example', fields: ['Over 18'] },
+    ]);
   });
 
   test("this device's store is kept active (P0, 5 Nov 2026), under the coin check, which wraps over it", async () => {

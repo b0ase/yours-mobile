@@ -10,6 +10,7 @@ import { sendMessage } from '../../utils/chromeHelpers';
 import { knownProtocol, protocolLabel, securityLevelLabel } from '../../utils/protocols';
 import type { PermissionRequest as PermissionRequestType } from '@bsv/wallet-toolbox-client';
 import { useServiceContext } from '../../hooks/useServiceContext';
+import { certFieldList, certTypeName, siteReason, CERTIFICATE_ALSO_SHARES } from '../../services/certificateWords';
 import { confirmUsbForApproval } from '../../services/usbPresence';
 import { DollarAmount, useSheetPrice } from '../../components/DollarAmount';
 import { dollarsFirst } from '../../utils/dollarsFirst';
@@ -44,7 +45,7 @@ const getPermissionDescription = (request: PermissionRequestType): string => {
     case 'basket':
       return `An application is requesting access to basket "${request.basket || 'unknown'}".`;
     case 'certificate':
-      return `An application is requesting access to certificate data.`;
+      return 'This site asks to see details from a certificate in your wallet.';
     case 'spending':
       return `An application is requesting authorization to spend ${request.spending?.satoshis || 0} satoshis.`;
     default:
@@ -201,20 +202,38 @@ export const PermissionRequestPage = (props: PermissionRequestProps) => {
         <Show when={request.type === 'certificate' && !!request.certificate}>
           <div className="flex flex-row py-2" style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
             <span className="text-xs font-semibold w-20 flex-shrink-0" style={{ color: theme.color.global.gray }}>
-              Cert Type
+              Certificate
             </span>
             <span className="text-xs break-all" style={{ color: theme.color.global.contrast }}>
-              {request.certificate?.certType}
+              {certTypeName(request.certificate?.certType)}
             </span>
           </div>
           <div className="flex flex-row py-2">
             <span className="text-xs font-semibold w-20 flex-shrink-0" style={{ color: theme.color.global.gray }}>
-              Fields
+              Details
             </span>
-            <span className="text-xs break-all" style={{ color: theme.color.global.contrast }}>
-              {request.certificate?.fields.join(', ')}
+            <span className="text-xs break-words min-w-0" style={{ color: theme.color.global.contrast }}>
+              {certFieldList(request.certificate?.certType, request.certificate?.fields ?? [])}
             </span>
           </div>
+          <p className="text-xs m-0 py-2" style={{ color: theme.color.global.contrast }}>
+            {CERTIFICATE_ALSO_SHARES}
+          </p>
+          {siteReason(request.reason) && (
+            <p className="text-xs m-0 py-2 break-words" style={{ color: theme.color.global.contrast }}>
+              The site says: “<bdi>{siteReason(request.reason)}</bdi>”
+            </p>
+          )}
+          <details className="text-xs py-2" style={{ color: theme.color.global.gray }}>
+            <summary className="cursor-pointer">More details</summary>
+            <span className="block break-all pt-1">
+              {[
+                `certificate ${request.certificate?.certType ?? ''}`,
+                `verifier ${request.certificate?.verifier ?? ''}`,
+                ...(request.reason ? [`reason: ${request.reason}`] : []),
+              ].join(' · ')}
+            </span>
+          </details>
         </Show>
 
         {/* Spending fields */}
@@ -258,7 +277,7 @@ export const PermissionRequestPage = (props: PermissionRequestProps) => {
         </Show>
 
         {/* Reason */}
-        <Show when={!!request.reason}>
+        <Show when={!!request.reason && request.type !== 'certificate'}>
           <div className="flex flex-row py-2" style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}>
             <span className="text-xs font-semibold w-20 flex-shrink-0" style={{ color: theme.color.global.gray }}>
               Reason

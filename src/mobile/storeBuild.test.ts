@@ -228,7 +228,7 @@ describe('BPOSITIVE_ENABLED: bPositive is bWalletX only', () => {
     expect(r).not.toMatch(/^import [^;]*bpositive\//m);
     expect(r).toMatch(/BPOSITIVE_ENABLED \? lazy\(\(\) => import\('\.\.\/bpositive\/BPositivePage'\)\)/);
     const b = src('./bapps.ts');
-    const at = b.indexOf("name: 'bPositive'");
+    const at = b.indexOf("name: 'bPositiveX'");
     expect(at).toBeGreaterThan(0);
     expect(b.lastIndexOf("import.meta.env.VITE_CHANNEL === 'android-play'", at)).toBeGreaterThan(
       b.lastIndexOf("name: '", at - 1),
@@ -963,8 +963,30 @@ describe('gate (a): no market, exchange or token-sale target in a store build', 
     'Ninja Punk Girls',
   ];
   const X_ONLY_RADAR = ['ZedVibe', 'ToDo', 'DXS'];
-  const X_ONLY_BAPPS = ['bMoviesX', 'bMusicX', 'bDNS', 'bGames', 'bExchange'];
-  const X_ONLY_STD = ['bMoviesX', 'bMusicX', 'bDojoX', 'bStoreX', 'Ninja Punk Girls'];
+  const X_ONLY_BAPPS = [
+    'bMoviesX',
+    'bMusicX',
+    'bGamesX',
+    'bExchange',
+    'bSearchX',
+    'bMarketX',
+    'bPhotosX',
+    'bModelX',
+    'bPositiveX',
+  ];
+  const X_ONLY_STD = [
+    'bMoviesX',
+    'bMusicX',
+    'bDojoX',
+    'Ninja Punk Girls',
+    'bSignX',
+    'bMessageX',
+    'bComputeX',
+    'bVoucherX',
+    'bAdvertisingX',
+    'bWebX',
+    'bGitX',
+  ];
   test('store build: the token sites, trading platforms and exchange-like bApps are not in the data', () => {
     for (const env of STORE_ENVS) {
       const c = catalogues(env);
@@ -974,8 +996,14 @@ describe('gate (a): no market, exchange or token-sale target in a store build', 
       for (const n of X_ONLY_BAPPS) expect(c.bapps.map((a) => a[0])).not.toContain(n);
       for (const n of X_ONLY_STD) expect(c.std.map((a) => a[0])).not.toContain(n);
       // What stays.
-      for (const n of ['bChatX', 'bMintX', 'bWriterX', 'bMailX', 'bSheets', 'bDriveX', 'bPhotos', 'bMaps'])
+      for (const n of ['bChatX', 'bMintX', 'bWriterX', 'bMailX', 'bSheets', 'bDriveX', 'bIDX', 'bMaps'])
         expect(c.bapps.map((a) => a[0])).toContain(n);
+      expect(c.std.map((a) => a[0])).toContain('bRecordX');
+      // Not open yet: a store build lists none, and the names aren't anywhere in what it can show.
+      expect(c.coming).toEqual([]);
+      expect(JSON.stringify(c)).not.toMatch(
+        /bCreditsX|bGoldX|bTicketsX|bStoreX|bDNSX|bitcoin-(gaming|photos|3d|search)/,
+      );
       for (const n of ['HandCash', 'WhatsOnChain', 'Tempo']) expect(c.allRadar).toContain(n);
     }
   });
@@ -1027,9 +1055,7 @@ describe('gate (b): store catalogue wording names no trading, stakes, backing or
     ['bMoviesX', 'Watch and back tokenised films'],
     ['bMusicX', 'Tokenise your music; fans who hold it make the video with you'],
     ['bMintX', 'Design, stamp and mint tokens, currency and media on-chain'],
-    ['bDNS', 'Register and trade names on Bitcoin'],
-    ['bPhotos', 'Turn photos into tradable NFTs'],
-    ['bGames', 'Play games with real stakes'],
+    ['bMarketX', 'Buy and sell things, paid in Bitcoin'],
   ];
   test('the word list catches the wording it is for, and leaves ordinary wording alone', async () => {
     const { storeBannedWord } = await import('./storeBuild');
@@ -1078,7 +1104,8 @@ describe('gate (b): store catalogue wording names no trading, stakes, backing or
         ...Object.entries(c.about).map(([k, v]) => `${k}: ${v}`),
       ];
       for (const a of c.bapps) expect(c.about[a[0]]?.length ?? 0).toBeGreaterThan(10);
-      for (const n of ['bMoviesX', 'bMusicX', 'bDNS', 'bGames', 'bExchange']) expect(c.about[n]).toBeUndefined();
+      for (const n of ['bMoviesX', 'bMusicX', 'bGamesX', 'bExchange', 'bMarketX', 'bPhotosX', 'bModelX', 'bSearchX'])
+        expect(c.about[n]).toBeUndefined();
       expect(c.about.bChatX).toBe('Group chats, open rooms and feeds.');
       expect(strings.length).toBeGreaterThan(120);
       const bad = strings.map((t) => [t, storeBannedWord(t)]).filter((x) => x[1]);
@@ -1090,7 +1117,7 @@ describe('gate (b): store catalogue wording names no trading, stakes, backing or
       const verbs = Object.fromEntries(c.bapps.map((a) => [a[0], a[1]]));
       expect(verbs.bChatX).toBe('Chat with friends, groups and open rooms');
       expect(verbs.bMintX).toBe('Mint tokens and media on-chain');
-      expect(verbs.bPhotos).toBe('Turn photos into NFTs');
+      expect(verbs.bIDX).toBe('Prove your age, keep your name');
       const std = Object.fromEntries(c.std.map((a) => [a[0], `${a[1]} [${a[2]}]`]));
       expect(std.bChatX).toBe('Chat with friends, groups and open rooms [Talk]');
       expect(std.bMintX).toBe('Mint your art, media and archives on-chain [Make & own]');
@@ -1112,9 +1139,6 @@ describe('gate (b): store catalogue wording names no trading, stakes, backing or
     expect(c.about.bChatX).toBe('Group chats, live audio Spaces and feeds.');
     expect(c.about.bMoviesX).toBe('A feed of films and trailers you can watch, and back by buying their tokens.');
     expect(c.about.bMintX).toBe('Design and mint your own tokens, notes and media on Bitcoin.');
-    expect(c.about.bDNS).toBe('Register names on Bitcoin and trade them.');
-    expect(c.about.bPhotos).toBe('Turn your photos into NFTs that can be traded.');
-    expect(c.about.bGames).toBe('Play games where you can stake BSV.');
     expect(Object.keys(c.about)).toHaveLength(30);
   });
   test('the store wording and the gated entries are behind literal env checks, so a store bundle has neither', () => {
@@ -1124,7 +1148,7 @@ describe('gate (b): store catalogue wording names no trading, stakes, backing or
       expect(t).toMatch(/import\.meta\.env\.VITE_STORE_BUILD === '1'/);
     }
     expect(srcOf('./bapps.ts')).toMatch(
-      /android-play'\s*\? 'Turn photos into NFTs'\s*: 'Turn photos into tradable NFTs'/,
+      /android-play'\s*\? 'Mint tokens and media on-chain'\s*: 'Design, stamp and mint tokens, currency and media on-chain'/,
     );
   });
 });
@@ -1170,7 +1194,7 @@ describe('gate (d): no games in a store build (third-party games out entirely; n
       expect(c.games).toEqual([]);
       expect(c.shownGames).toEqual([]);
       expect(c.groups).not.toContain('Games');
-      expect(c.bapps.map((a) => a[0])).not.toContain('bGames');
+      expect(c.bapps.map((a) => a[0])).not.toContain('bGamesX');
       expect(JSON.stringify(c)).not.toMatch(/real stakes|Paiybit arcade|PixelWar|Midnight Pass/);
     }
     expect(STORE_HIDDEN_SCREENS).toContain('games');
@@ -1209,7 +1233,7 @@ describe('gate (d): no games in a store build (third-party games out entirely; n
     expect(c.games.filter((a) => a[3] === 'tokenblaster')).toHaveLength(18);
     expect(c.groups).toContain('Games');
     expect(c.gameSources).toEqual(['bGames', 'TokenBlaster arcade', 'More BSV games']);
-    expect(c.bapps.find((a) => a[0] === 'bGames')?.[1]).toBe('Play games with real stakes');
+    expect(c.bapps.find((a) => a[0] === 'bGamesX')?.[1]).toBe('Pick a game and play');
     expect(screenShown('games', false)).toBe(true);
     expect(radarGroupShown('games', false)).toBe(true);
   });

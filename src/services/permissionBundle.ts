@@ -37,6 +37,7 @@ import {
   certificateLineText,
   type CertificateCallInfo,
 } from './certificateCalls';
+import { certFieldList, certTypeName, isKnownCertType, siteReason, CERTIFICATE_ALSO_SHARES } from './certificateWords';
 import { isSiteKeyProtocol, newSiteIdentityLine, siteKeyLine } from './siteIdentity';
 
 export { BLOCK_SITE_BASKET };
@@ -493,6 +494,12 @@ export interface SheetLine {
   text: string;
   /** Protocol IDs, baskets, counterparties, raw sats: shown under Details. */
   detail: string;
+  /** More plain sentences, always shown: what else the site gets, and the real name of a type we have no words for. */
+  notes?: string[];
+  /** The site's own reason, shown in plain view and quoted as its words. */
+  siteReason?: string;
+  /** `detail` is keys and internal names only: drawn under a closed "Details" row. */
+  detailClosed?: boolean;
   /** Risky lines are never pre-ticked and are drawn in red. */
   risky: boolean;
   /** Initial tick. */
@@ -901,7 +908,11 @@ const lineText = (r: BundleRequest): string => {
       return 'Keep its tickets and tokens in your wallet';
     case 'certificate': {
       const fields = r.certificate?.fields ?? [];
-      return fields.length ? `See your certificate details (${fields.join(', ')})` : 'See your certificates';
+      const type = r.certificate?.certType;
+      if (!isKnownCertType(type))
+        return fields.length ? `See your certificate details (${fields.join(', ')})` : 'See your certificates';
+      const name = 'See your ID check (bChatX)';
+      return fields.length ? `${name}: ${certFieldList(type, fields)}` : name;
     }
     default:
       return 'Spend from your wallet';
@@ -948,7 +959,12 @@ const lineDetail = (r: BundleRequest): string => {
       parts.push(basketDisplayName(r.basket) === 'Unknown basket' ? 'Unknown basket' : `basket "${r.basket}"`);
       break;
     case 'certificate':
-      parts.push(`certificate ${r.certificate?.certType ?? ''}`, `verifier ${r.certificate?.verifier ?? ''}`);
+      parts.push(
+        isKnownCertType(r.certificate?.certType)
+          ? certTypeName(r.certificate?.certType)
+          : `certificate ${r.certificate?.certType ?? ''}`,
+        `verifier ${r.certificate?.verifier ?? ''}`,
+      );
       break;
     case 'spending':
       parts.push(`${r.spending?.satoshis ?? 0} sats${prefundsSendAll(r) ? ' plus everything left' : ''}`);
@@ -980,6 +996,17 @@ export const allowanceGranted = (
   if (!offersAllowance(model) || granted.length === 0) return false;
   if (model.payment) return granted.some((r) => r.requestID === model.payment!.requestID);
   return true;
+};
+
+/** What a certificate line says beside its text: nothing a person should weigh is only under Details. */
+const certificateLineExtras = (r: BundleRequest): Pick<SheetLine, 'notes' | 'siteReason' | 'detailClosed'> => {
+  const type = r.certificate?.certType;
+  const reason = siteReason(r.reason);
+  return {
+    notes: [...(isKnownCertType(type) || !type ? [] : [`Certificate type: ${type}`]), CERTIFICATE_ALSO_SHARES],
+    ...(reason ? { siteReason: reason } : {}),
+    detailClosed: true,
+  };
 };
 
 /** Build the one sheet for a bundle. Spending requests become the "Pay now" section. */
@@ -1069,6 +1096,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       ...(boundSignIn ? { boundSignIn: true } : {}),
       ...(r.addedLive ? { isNew: true } : {}),
       detail: lineDetail(r),
+      ...(r.type === 'certificate' ? certificateLineExtras(r) : {}),
       risky,
       checked,
       // A site-only key is a sign-in to that site alone (its SIGN IN card).
