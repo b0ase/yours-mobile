@@ -10,7 +10,12 @@ import type { PlacementQuote } from './api';
 import { ChatApiError } from '../chat/api';
 import {
   DEAD_PAYMENT,
+  PAY_NOT_CHECKED,
+  investorKeySeen,
   payAndClaim,
+  payChecks,
+  payChecksKey,
+  rememberInvestorKey,
   RETRYABLE_CLAIM,
   TREASURY_CHANGED,
   UNCLEAR_PAYMENT,
@@ -59,6 +64,13 @@ function memStore(broken: () => boolean = () => false): ClaimStore & { map: Map<
     removeItem: (k) => void map.delete(k),
   };
 }
+
+/** What Pay passes once the person ticked everything on the card. The offer's price matches the market. */
+const MARKET = 1_000_000;
+const ticked = (s: ClaimStore, c: Company, o: PlacementOffer) => ({
+  marketPence: MARKET,
+  agreed: payChecksKey(c, payChecks(s, c, o, MARKET)),
+});
 
 function rig(
   o: {
@@ -115,8 +127,9 @@ function rig(
     },
     chain: async () => 'unclear',
   };
+  // The person ticked what they were shown (its own tests are at the end).
   const run = (s: ClaimStore = store, dd: PayDeps = deps) =>
-    payAndClaim({ ctx, api, company, offer, excessChoice: 'refund', store: s, deps: dd });
+    payAndClaim({ ctx, api, company, offer, excessChoice: 'refund', store: s, deps: dd, ...ticked(s, company, offer) });
   return { offer, paid, sends, aborted, claims, store, run, ctx, api };
 }
 
@@ -242,7 +255,15 @@ describe('bShares quote → pay → claim', () => {
       },
     } as unknown as OneSatContext;
     await expect(
-      payAndClaim({ ctx, api: r.api, company, offer: r.offer, excessChoice: 'refund', store: r.store }),
+      payAndClaim({
+        ctx,
+        api: r.api,
+        company,
+        offer: r.offer,
+        excessChoice: 'refund',
+        store: r.store,
+        ...ticked(r.store, company, r.offer),
+      }),
     ).rejects.toThrow('declined');
     expect(claimsKept(r.store)).toBe(0);
     await r.run();
@@ -406,7 +427,7 @@ describe('who is paid is held to what this device knows', () => {
     const moved = { ...company, treasury: { lockingScriptHex: lock, m: 2, n: 3 } } as unknown as Company;
     expect(treasuryChanged(r.store, moved)).toBe(true);
     const next = rig({ q: { outputs: [{ lockingScript: lock, satoshis: 1000 }] } });
-    const pay = (treasuryChecked?: boolean) =>
+    const pay = (agree?: boolean) =>
       payAndClaim({
         ctx: next.ctx,
         api: next.api,
@@ -414,13 +435,70 @@ describe('who is paid is held to what this device knows', () => {
         offer: next.offer,
         excessChoice: 'refund',
         store: r.store,
-        treasuryChecked,
+        ...(agree ? ticked(r.store, moved, next.offer) : { marketPence: MARKET }),
       });
     await expect(pay()).rejects.toThrow(TREASURY_CHANGED);
     expect(next.paid).toHaveLength(0);
     await pay(true);
     expect(next.paid).toHaveLength(1);
     expect(treasuryChanged(r.store, moved)).toBe(false);
+  });
+
+  test('the first payment to a company, and an offer that prices BSV well below the market, need a tick', async () => {
+    const r = rig();
+    const pay = (marketPence: number | null, agreed?: string) =>
+      payAndClaim({
+        ctx: r.ctx,
+        api: r.api,
+        company,
+        offer: r.offer,
+        excessChoice: 'refund',
+        store: r.store,
+        marketPence,
+        agreed,
+      });
+    const first = payChecks(r.store, company, r.offer, MARKET);
+    expect(first.join(' ')).toContain('haven’t paid this company from this device before');
+    await expect(pay(MARKET)).rejects.toThrow(PAY_NOT_CHECKED);
+    expect(r.paid).toHaveLength(0);
+    await pay(MARKET, payChecksKey(company, first));
+    expect(r.paid).toHaveLength(1);
+
+    // Known treasury, fair price (or one that favours the buyer): nothing to tick.
+    expect(payChecks(r.store, company, r.offer, MARKET)).toEqual([]);
+    expect(payChecks(r.store, company, r.offer, MARKET * 1.1)).toEqual([]);
+    expect(payChecks(r.store, company, r.offer, MARKET / 2)).toEqual([]);
+    // BSV worth twice what the offer says: twice the BSV would be paid.
+    const dear = payChecks(r.store, company, r.offer, MARKET * 2);
+    expect(dear.join(' ')).toContain('about 100% too much');
+    expect(payChecks(r.store, company, r.offer, null).join(' ')).toContain('couldn’t get today’s BSV price');
+
+    const next = rig();
+    const again = (agreed?: string) =>
+      payAndClaim({
+        ctx: next.ctx,
+        api: next.api,
+        company,
+        offer: next.offer,
+        excessChoice: 'refund',
+        store: r.store,
+        marketPence: MARKET * 2,
+        agreed,
+      });
+    await expect(again()).rejects.toThrow(PAY_NOT_CHECKED);
+    // A tick for something else (the first payment) does not count.
+    await expect(again(payChecksKey(company, first))).rejects.toThrow(PAY_NOT_CHECKED);
+    expect(next.paid).toHaveLength(0);
+    await again(payChecksKey(company, dear));
+    expect(next.paid).toHaveLength(1);
+  });
+
+  test('the investor key shown at approval is kept for issuing', () => {
+    const s = memStore();
+    expect(investorKeySeen(s, 'o1')).toBeNull();
+    rememberInvestorKey(s, { id: 'o1', investorPubKey: '02AB' });
+    expect(investorKeySeen(s, 'o1')).toBe('02ab');
+    expect(investorKeySeen(s, 'o2')).toBeNull();
   });
 
   test("an offer naming a share key that isn't this wallet's is not paid", async () => {

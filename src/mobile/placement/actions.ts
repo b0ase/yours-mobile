@@ -117,11 +117,16 @@ export async function sendTreasuryPayment(ctx: OneSatContext, txid: string): Pro
   return mine && mine.status !== 'failed' ? 'sent' : 'failed';
 }
 
+export const INVESTOR_KEY_NOT_CHECKED =
+  'Nothing was issued. Check the investor’s share key with them, tick the box, then issue.';
+
 /** Director issues the locked $403 token for exactly the allotted shares into the investor's control. */
 export async function issueShareToken(
   ctx: OneSatContext,
   offer: PlacementOffer,
   cert: ShareCertificate,
+  /** The investor key the director checked: the one seen when approving, or the one they ticked just now. */
+  checkedInvestorKey: string | null,
 ): Promise<{ outpoint: string; lockingScriptHex: string }> {
   if (offer.status !== 'approved') throw new Error('Approve the allotment first');
   if (!offer.investorPubKey || !offer.directorPubKey || !offer.unlockHeight)
@@ -131,6 +136,8 @@ export async function issueShareToken(
     throw new Error(
       "These shares would be locked with a director key that isn't this wallet's. The director who approved the allotment issues them.",
     );
+  if (offer.investorPubKey.toLowerCase() !== checkedInvestorKey?.toLowerCase())
+    throw new Error(INVESTOR_KEY_NOT_CHECKED);
   const script = shareTokenScript(cert, {
     directorPubKey: offer.directorPubKey,
     investorPubKey: offer.investorPubKey,

@@ -16,7 +16,7 @@ import { actionStatusOf } from '../themeOrder/api';
 import { chainVerdict, type Sighting } from '../../services/unsentGuard';
 import type { BsharesApi } from './api';
 import type { ExcessChoice } from './minute';
-import type { Company, PlacementOffer } from './placement';
+import { pounds, type Company, type PlacementOffer } from './placement';
 
 export type ClaimStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -109,6 +109,64 @@ export const treasuryChanged = (store: ClaimStore, c: Company): boolean => {
     return false;
   }
 };
+/** Has this device paid this company's treasury, as it is now, before? */
+const treasuryKnown = (store: ClaimStore, c: Company): boolean => {
+  try {
+    return !!c.treasury && store.getItem(treasuryKey(c)) === c.treasury.lockingScriptHex.toLowerCase();
+  } catch {
+    return false;
+  }
+};
+
+/** How far the offer's BSV price may be below the market before the person must agree to it. */
+export const RATE_TOLERANCE = 0.1;
+
+/**
+ * What only the person can check before they pay, in plain words; empty when there is nothing. The treasury and the
+ * offer's BSV price both come from the company's server. `marketPence`: £ per BSV in pence from the wallet's own price
+ * sources, null when it couldn't be had.
+ */
+export function payChecks(
+  store: ClaimStore,
+  company: Company,
+  offer: Pick<PlacementOffer, 'gbpPerBsvPence'>,
+  marketPence: number | null,
+): string[] {
+  const lines: string[] = [];
+  if (treasuryChanged(store, company)) lines.push('These keys are not the ones you paid last time.');
+  else if (!treasuryKnown(store, company))
+    lines.push('You haven’t paid this company from this device before, and we can’t check these keys for you.');
+  if (lines.length) lines.push('Ask a director, by phone or in person, to read you the keys. They must match.');
+  const offered = pounds(offer.gbpPerBsvPence);
+  if (!marketPence)
+    lines.push(`We couldn’t get today’s BSV price. This offer counts 1 BSV as ${offered}: check that’s about right.`);
+  else if (offer.gbpPerBsvPence < marketPence * (1 - RATE_TOLERANCE))
+    lines.push(
+      `This offer counts 1 BSV as ${offered}, but it is worth about ${pounds(Math.round(marketPence))} today. You would pay about ${Math.round((marketPence / offer.gbpPerBsvPence - 1) * 100)}% too much.`,
+    );
+  return lines;
+}
+/** What a tick stands for: these lines, for this treasury. Anything else shown later needs a new tick. */
+export const payChecksKey = (company: Company, lines: string[]): string =>
+  [company.treasury?.lockingScriptHex.toLowerCase() ?? '', ...lines].join('\n');
+export const PAY_NOT_CHECKED = 'Nothing was paid. Read “Check first”, tick the box, then pay again.';
+
+const investorKeyOf = (offerId: string) => `bshares-investor-key:${offerId}`;
+/** The investor's share key the director was shown when approving; issuing later must use the same one. */
+export function rememberInvestorKey(store: ClaimStore, offer: Pick<PlacementOffer, 'id' | 'investorPubKey'>) {
+  try {
+    if (offer.investorPubKey) store.setItem(investorKeyOf(offer.id), offer.investorPubKey.toLowerCase());
+  } catch {
+    /* then the director is asked again when issuing */
+  }
+}
+export const investorKeySeen = (store: ClaimStore, offerId: string): string | null => {
+  try {
+    return store.getItem(investorKeyOf(offerId));
+  } catch {
+    return null;
+  }
+};
 
 /** Throws before any money moves if a payment record couldn't be kept. */
 function assertWritable(store: ClaimStore) {
@@ -128,8 +186,10 @@ export async function payAndClaim(d: {
   offer: PlacementOffer;
   excessChoice: ExcessChoice;
   store: ClaimStore;
-  /** The person has checked a changed treasury (treasuryChanged) with a director. */
-  treasuryChecked?: boolean;
+  /** £ per BSV today, in pence, from the wallet's own price sources; null when unknown. */
+  marketPence?: number | null;
+  /** payChecksKey of what the person was shown and ticked. */
+  agreed?: string | null;
   deps?: PayDeps;
 }): Promise<void> {
   const { ctx, api, company, offer, excessChoice, store } = d;
@@ -171,7 +231,9 @@ export async function payAndClaim(d: {
         save(store, key, pending);
       } else {
         assertWritable(store);
-        if (treasuryChanged(store, company) && !d.treasuryChecked) throw new Error(TREASURY_CHANGED);
+        const checks = payChecks(store, company, offer, d.marketPence ?? null);
+        if (checks.length && d.agreed !== payChecksKey(company, checks))
+          throw new Error(treasuryChanged(store, company) ? TREASURY_CHANGED : PAY_NOT_CHECKED);
         const q = await api.quote(offer.id, await shareLockKey(ctx, offer.id));
         const txid = await buildTreasuryPayment(ctx, company, offer, q);
         const rec: PayIntent = {
