@@ -428,7 +428,6 @@ import {
 } from './services/oneSatPrompt';
 import type { PromptKind, UsbCheckRequest } from './promptProtocol';
 import {
-  buildSheetModel,
   allowanceGranted,
   allowanceSats,
   DEFAULT_ALLOWANCE_USD,

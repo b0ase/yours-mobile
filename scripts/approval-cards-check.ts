@@ -4,7 +4,8 @@
  * 10 such lines, at the smallest windows the wallet opens in and at 200% text, walks each "Choices 1 of 2" step, and
  * measures with getBoundingClientRect and elementFromPoint. Exits 1 when anything is out of view.
  *
- *   bun scripts/approval-cards-check.ts            # CI runs this (.github/actions/build-extension)
+ *   bun scripts/approval-cards-check.ts            # everything
+ *   PART=taps bun scripts/approval-cards-check.ts  # or PART=100, PART=200: one part, as CI does
  *   SHOTS=/some/folder bun scripts/approval-cards-check.ts
  *   ONLY='careful.*320x568' bun scripts/approval-cards-check.ts    # some of them
  *
@@ -28,7 +29,9 @@ const SIZES = [
   { name: '320x568 phone', w: 320, h: 568, inPage: false },
   { name: '375x667 phone', w: 375, h: 667, inPage: false },
 ];
-const TEXT = [100, 200];
+/** One part at a time keeps each run inside its limit: PART=taps, PART=100 or PART=200 (text size). All, without it. */
+const PART = process.env.PART ?? '';
+const TEXT = [100, 200].filter((t) => !PART || PART === String(t));
 const CHROME = [
   process.env.CHROME_PATH,
   '/usr/bin/google-chrome',
@@ -480,7 +483,7 @@ const main = async () => {
     });
     const page = await browser.newPage();
     page.on('pageerror', (e) => failures.push(`page error: ${String(e)}`));
-    if (!process.env.ONLY || process.env.ONLY === 'taps') await tapChecks(page, server.url);
+    if (PART ? PART === 'taps' : !process.env.ONLY) await tapChecks(page, server.url);
     for (const text of TEXT)
       for (const s of SIZES) {
         await page.setViewport({ width: s.w, height: s.h, deviceScaleFactor: shots ? 2 : 1, isMobile: true });

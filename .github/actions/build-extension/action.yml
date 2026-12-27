@@ -42,7 +42,10 @@ runs:
 
     - name: Approval cards fit (every unticked line on screen)
       shell: bash
-      run: bun scripts/approval-cards-check.ts
+      run: |
+        PART=taps bun scripts/approval-cards-check.ts
+        PART=100 bun scripts/approval-cards-check.ts
+        PART=200 bun scripts/approval-cards-check.ts
 
     - name: Build
       shell: bash

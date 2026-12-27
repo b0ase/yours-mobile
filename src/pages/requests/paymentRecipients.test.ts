@@ -28,6 +28,18 @@ describe('0xrard #2: no paying output is hidden', () => {
     expect(rows).toHaveLength(13);
   });
 
+  test('outputs that read alike without being an address each keep their own row', () => {
+    for (const to of ['a custom script', 'data (OP_RETURN)', `${REAL.to} (token or ordinal)`]) {
+      const rows = drawn([
+        { to, satoshis: 700 },
+        { to, satoshis: 300 },
+      ]).split('\n');
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toContain('700 sats');
+      expect(rows[1]).toContain('300 sats');
+    }
+  });
+
   test('outputs to the same address are one row with their sum, and say so', () => {
     const split = Array.from({ length: 40 }, () => ({ to: REAL.to, satoshis: 1000 }));
     expect(drawn([...split, DUST[0]]).split('\n')).toEqual([
