@@ -63,14 +63,50 @@ export const copyWithAutoClear = async (
   clipboard: ClipboardLike,
   ms = CLIPBOARD_CLEAR_MS,
   timers: { set: typeof setTimeout; clear: typeof clearTimeout } = { set: setTimeout, clear: clearTimeout },
+  onNextFocus: (fn: () => void) => () => void = nextFocus,
 ): Promise<() => void> => {
   await clipboard.writeText(text);
-  const id = timers.set(async () => {
+  let stopWaiting = () => {};
+  const wipe = async () => {
     try {
       await clipboard.writeText('');
     } catch {
-      /* the page lost focus or permission: nothing more we can do */
+      // A browser refuses while another window has the focus (pasting the words somewhere): wipe on the way back.
+      stopWaiting = onNextFocus(() => void wipe());
     }
-  }, ms);
-  return () => timers.clear(id);
+  };
+  const id = timers.set(wipe, ms);
+  return () => {
+    timers.clear(id);
+    stopWaiting();
+  };
+};
+
+/** Runs `fn` once when this window next gets the focus. Returns a cancel function. */
+const nextFocus = (fn: () => void): (() => void) => {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener('focus', fn, { once: true });
+  return () => window.removeEventListener('focus', fn);
+};
+
+/**
+ * What the copy button promises. An iPhone removes the copy itself after a minute, even if the app is closed. Android,
+ * a browser page and the extension can only wipe while the wallet stays open, so there it says so.
+ */
+export const seedCopyText = (systemExpires: boolean) =>
+  systemExpires
+    ? { button: 'Copy (cleared after 60 s)', done: 'Copied. The clipboard is cleared in 60 seconds.' }
+    : {
+        button: 'Copy (keep this open 60 s to clear it)',
+        done: 'Copied. Keep this open for 60 seconds so we can clear it. If you close it sooner, copy something else.',
+      };
+
+/** Copy the 12 words: the phone apps' private, short-lived copy; elsewhere the plain clipboard, wiped after a minute. */
+export const copySeedWords = async (
+  text: string,
+  deps: { native: boolean; copySecret: (text: string) => Promise<void>; clipboard: () => ClipboardLike },
+): Promise<(() => void) | undefined> => {
+  if (!deps.native) return copyWithAutoClear(text, deps.clipboard());
+  await deps.copySecret(text);
+  return undefined; // copySecret replaces its own pending wipe
 };

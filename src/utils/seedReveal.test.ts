@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'bun:test';
-import { copyWithAutoClear, revealSeed, SeedRevealError, seedWords } from './seedReveal';
+import { copySeedWords, copyWithAutoClear, revealSeed, seedCopyText, SeedRevealError, seedWords } from './seedReveal';
 
 const PHRASE = 'abandon ability able about above absent absorb abstract absurd abuse access accident';
 
@@ -103,5 +104,51 @@ describe('copyWithAutoClear', () => {
     cancel();
     expect(fire).toBeUndefined();
     expect(writes).toEqual(['x']);
+  });
+});
+
+describe('copying the 12 words from Settings', () => {
+  test('the phone apps use the private copy that expires, not the plain clipboard', async () => {
+    const secret: string[] = [];
+    await copySeedWords('w1 w2', {
+      native: true,
+      copySecret: async (t) => void secret.push(t),
+      clipboard: () => {
+        throw new Error('plain clipboard used');
+      },
+    });
+    expect(secret).toEqual(['w1 w2']);
+  });
+  test('a wipe refused because another window has the focus is done when this one gets it back', async () => {
+    let board = '';
+    let focused = true;
+    const waiting: { fn?: () => void } = {};
+    let fire: (() => unknown) | undefined;
+    const clipboard = {
+      writeText: async (t: string) => {
+        if (!focused) throw new Error('not focused');
+        board = t;
+      },
+    };
+    const timers = { set: ((fn: () => void) => ((fire = fn), 1)) as never, clear: (() => {}) as never };
+    await copyWithAutoClear('w1 w2', clipboard, undefined, timers, (fn) => {
+      waiting.fn = fn;
+      return () => delete waiting.fn;
+    });
+    focused = false;
+    await fire?.();
+    expect(board).toBe('w1 w2');
+    focused = true;
+    waiting.fn?.();
+    await Promise.resolve();
+    expect(board).toBe('');
+  });
+  test('only an iPhone promises the 60 seconds; elsewhere the button says to keep the wallet open', () => {
+    expect(seedCopyText(true).button).toContain('cleared after 60 s');
+    expect(seedCopyText(false).button).toContain('keep this open');
+    expect(seedCopyText(false).done).toContain('copy something else');
+    const page = readFileSync('src/components/ShowSeedWords.tsx', 'utf8');
+    expect(page).toContain("seedCopyText(Capacitor.getPlatform() === 'ios')");
+    expect(page).not.toContain('cleared after 60 s');
   });
 });
