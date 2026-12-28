@@ -3,6 +3,7 @@ import { AuthRequestHost } from '../auth/AuthSheet';
 import { BrowseLinkHost } from '../browse/BrowseLinkHost';
 import { OldSwapLinkHost } from '../swap/OldSwapLinkHost';
 import { BitsignHost } from '../pair/BitsignHost';
+import { SignAsHost } from '../chat/SignAsHost';
 import { TwetchHost } from '../twetch/TwetchHost';
 import { PairLoginHost } from '../pair/PairLoginHost';
 import { useReducedMotion } from 'framer-motion';
@@ -636,6 +637,7 @@ const Shell = () => {
       <BrowseLinkHost />
       <OldSwapLinkHost />
       <BitsignHost />
+      <SignAsHost />
       {TWETCH_POST_ENABLED && <TwetchHost />}
       <PairLoginHost />
     </>

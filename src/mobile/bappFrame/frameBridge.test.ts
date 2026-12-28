@@ -51,6 +51,7 @@ describe('XDM request validation', () => {
       drawSignature: false,
       oneApprovalSeal: true,
       frameSession: true,
+      signAs: true,
       privateOffers: true,
     });
     // Only the capabilities probe: the native pad itself is not offered in the frame.

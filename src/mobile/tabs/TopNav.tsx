@@ -51,6 +51,7 @@ import { AuthRequestHost } from '../auth/AuthSheet';
 import { BrowseLinkHost } from '../browse/BrowseLinkHost';
 import { OldSwapLinkHost } from '../swap/OldSwapLinkHost';
 import { BitsignHost } from '../pair/BitsignHost';
+import { SignAsHost } from '../chat/SignAsHost';
 import { TwetchHost } from '../twetch/TwetchHost';
 import { PairLoginHost } from '../pair/PairLoginHost';
 
@@ -758,6 +759,7 @@ const TopNavBar = () => {
       {!phoneLayoutOn() && <BrowseLinkHost />}
       {!phoneLayoutOn() && <OldSwapLinkHost />}
       {!phoneLayoutOn() && <BitsignHost />}
+      {!phoneLayoutOn() && <SignAsHost />}
       {!phoneLayoutOn() && TWETCH_POST_ENABLED && <TwetchHost />}
       {!phoneLayoutOn() && <PairLoginHost />}
       {pairOpen && (
