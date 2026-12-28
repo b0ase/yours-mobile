@@ -499,6 +499,14 @@ const tapChecks = async (page: Page, url: string) => {
   await page.keyboard.press('Enter');
   await press();
   if ((await presses()) !== 1) failures.push('taps: the next request screen took the second press');
+  await page.evaluate(() =>
+    (window as unknown as { cards: { shield(id: string, over: boolean): void } }).cards.shield('three', true),
+  );
+  await press();
+  if ((await presses()) !== 1) failures.push('taps: a sheet over the page took a press at once');
+  await wait(800);
+  await press();
+  if ((await presses()) !== 2) failures.push('taps: a sheet over the page stayed off');
   done++;
   // Not stuck: the same cards answer a proper tap, with what they drew and no more.
   const expectAnswer = async (what: string, want: Record<string, unknown>) => {

@@ -1,6 +1,7 @@
 import { useContext, useEffect, useSyncExternalStore } from 'react';
 import { BottomMenuContext } from '../../contexts/BottomMenuContext';
 import { startPotCreate } from '../agents/agentCreate';
+import { AppearShield } from '../../pages/requests/AppearShield';
 import { sheetOverBrowser } from '../dappBrowser';
 import { AppSubscribeSheet } from './AppSubscribeSheet';
 import { installExtensionSubscribe } from './siteSubscribe';
@@ -22,14 +23,16 @@ export const AppSubscribeHost = () => {
   }, [req]);
   if (!req) return null;
   return (
-    <AppSubscribeSheet
-      req={req}
-      onAnswer={answerSubscribeAsk}
-      onCreatePot={(name) => {
-        answerSubscribeAsk(null);
-        startPotCreate(name);
-        handleSelect('settings', 'create-account');
-      }}
-    />
+    <AppearShield id={req}>
+      <AppSubscribeSheet
+        req={req}
+        onAnswer={answerSubscribeAsk}
+        onCreatePot={(name) => {
+          answerSubscribeAsk(null);
+          startPotCreate(name);
+          handleSelect('settings', 'create-account');
+        }}
+      />
+    </AppearShield>
   );
 };

@@ -68,11 +68,13 @@ export const rowSeen = (
 /**
  * How much the card has given up so that its tallest line fits: 0 nothing; 1 the heading and buttons stop growing with
  * the phone's text size; 2 the lines stop growing at 130% too; 3 a site's own long
- * words are shortened (whole under the line's ⓘ). Only as far as a line needs, or a long card in large text: more than
+ * words are shortened (whole under the line's ⓘ); 4 the lines are their design size. Only as far as a line needs, or a long card in large text: more than
  * four steps give up 1, more than eight give up 2.
  */
-export type Squeeze = 0 | 1 | 2 | 3;
-const MOST: Squeeze = 3;
+export type Squeeze = 0 | 1 | 2 | 3 | 4;
+const MOST: Squeeze = 4;
+/** How many times their design size the lines may be, from squeeze 2 on. */
+const LINES_GROW_TO: Record<Squeeze, number> = { 0: Infinity, 1: Infinity, 2: 1.3, 3: 1.15, 4: 1 };
 
 /** A text size that stops growing at `most` times its design size, whatever the phone's text setting. */
 export const cappedPx = (px: number, textScale: number, most: number): number =>
@@ -244,6 +246,6 @@ export function useChoiceSteps(o: {
     /** Heading and buttons. */
     chromePx: (px: number) => (squeeze >= 1 ? cappedPx(px, textScale, 1.15) : px),
     /** The lines. */
-    linePx: (px: number) => (squeeze >= 2 ? cappedPx(px, textScale, squeeze >= 3 ? 1.15 : 1.3) : px),
+    linePx: (px: number) => (squeeze >= 2 ? cappedPx(px, textScale, LINES_GROW_TO[squeeze]) : px),
   };
 }

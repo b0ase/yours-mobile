@@ -22,3 +22,10 @@ describe('every new sheet holds Allow as it appears (review of #558, L7)', () =>
     expect(sheet).toContain('seenIDs: seenItems(choice).map((r) => r.requestID),');
   });
 });
+
+test('every other screen or sheet that can approve for a site is behind the shield', () => {
+  const src = (p: string) => readFileSync(resolve(import.meta.dir, '../..', p), 'utf8').replace(/\s+/g, ' ');
+  expect(src('prompt-tab.tsx')).toContain("off={screen.kind === 'bundle'}");
+  expect(src('mobile/pots/AppSubscribeHost.tsx')).toContain('<AppearShield id={req}> <AppSubscribeSheet');
+  expect(src('mobile/twetch/TwetchHost.tsx')).toContain('<AppearShield id={ask}> <Sheet');
+});

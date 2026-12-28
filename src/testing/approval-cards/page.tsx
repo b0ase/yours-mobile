@@ -1,7 +1,7 @@
 /** One approval card, drawn as prompt.html draws it, for scripts/approval-cards-check.ts. Never part of a build. */
 import { type ComponentType, type ReactNode, createElement as h } from 'react';
 import { MotionConfig } from 'framer-motion';
-import { flushSync } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import '../../index.css';
@@ -122,22 +122,21 @@ w.cards = {
     sent.length = 0;
     draw(c, inPage, caseRequest(c) as BundlePayload, ++n);
   },
-  /** Any other request screen, behind the shield the prompt window puts round them all. */
-  shield(id: string) {
+  /** Any other request screen, behind the shield the prompt window puts round them all; `over`: as a sheet over the page. */
+  shield(id: string, over = false) {
+    const sheet = (
+      <div data-approval-scroll>
+        <button
+          autoFocus
+          onClick={() => (document.querySelector('[data-presses]')!.textContent = `${++presses.count}`)}
+        >
+          Accept
+        </button>
+        <span data-presses>{presses.count}</span>
+      </div>
+    );
     flushSync(() =>
-      root.render(
-        <AppearShield id={id}>
-          <div data-approval-scroll>
-            <button
-              autoFocus
-              onClick={() => (document.querySelector('[data-presses]')!.textContent = `${++presses.count}`)}
-            >
-              Accept
-            </button>
-            <span data-presses>{presses.count}</span>
-          </div>
-        </AppearShield>,
-      ),
+      root.render(<AppearShield id={id}>{over ? createPortal(sheet, document.body) : sheet}</AppearShield>),
     );
   },
   /** The same card with lines that joined while it was open. */
