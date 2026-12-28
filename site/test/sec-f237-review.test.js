@@ -21,11 +21,6 @@ const memStore = () => {
       [...aliases.values()].find((r) => r.identity_key === k && (r.kind ?? 'plain') === 'plain') ??
       [...aliases.values()].find((r) => r.identity_key === k) ??
       null,
-    countUncollected: async (a) => [...pays.values()].filter((p) => p.alias === a && p.status === 'received').length,
-    deleteAlias: async (a) => {
-      for (const [r, p] of pays) if (p.alias === a) pays.delete(r);
-      aliases.delete(a);
-    },
     appsStore: new Map(),
     getApps: async function (k) {
       return this.appsStore.get(k) ?? [];
@@ -56,27 +51,12 @@ const memStore = () => {
     retargetForwards: async function (from, to) {
       for (const r of this.forwards.values()) if (r.to_alias === from) r.to_alias = to;
     },
-    insertPayment: async (r) => void pays.set(r.reference, { ...r }),
+    insertPayment: async (r) => void pays.set(r.reference, { created_at: new Date().toISOString(), ...r }),
     getPayment: async (ref) => pays.get(ref) ?? null,
     updatePayment: async (ref, patch) => void Object.assign(pays.get(ref), patch),
     listInbox: async (k) => [...pays.values()].filter((p) => p.identity_key === k && p.status === 'received'),
     listHistory: async (k) => [...pays.values()].filter((p) => p.identity_key === k),
     countRecentPayments: async () => 0,
-    deleteByKey: async (k) => {
-      let a = 0;
-      let p = 0;
-      for (const [key, r] of aliases)
-        if (r.identity_key === k) {
-          aliases.delete(key);
-          a++;
-        }
-      for (const [ref, r] of pays)
-        if (r.identity_key === k) {
-          pays.delete(ref);
-          p++;
-        }
-      return { aliases: a, payments: p };
-    },
   };
 };
 
@@ -224,10 +204,10 @@ describe('#F-237 review: unlink, ord proof and store filters are by key', () => 
     const a = user();
     const b = user();
     expect((await h.register({}, await a.sign('register', { alias: 'leaving' })))[0]).toBe(200);
-    const del = store.deleteAlias;
-    store.deleteAlias = async (alias, key) => {
-      store.aliases.get(alias).identity_key = b.identityKey; // handed over between the read and the delete
-      return del(alias, key);
+    const del = store.deleteNames;
+    store.deleteNames = async (key, o) => {
+      store.aliases.get(o.alias).identity_key = b.identityKey; // handed over between the read and the delete
+      return del(key, o);
     };
     const [s, r] = await h.unlink({}, await a.sign('unlink', { alias: 'leaving' }));
     expect(s).toBe(409);
@@ -252,45 +232,7 @@ describe('#F-237 review: unlink, ord proof and store filters are by key', () => 
   };
   const KEY = '02' + 'a'.repeat(64);
 
-  // A fake PostgREST for deleteAlias: `owned` = the row is KEY's; `foreign` = another key's payment records exist.
-  const unlinkDb = ({ owned = true, foreign = false, rowDelete = [200, [{ alias: 'n1' }]] } = {}) =>
-    fake((c) => {
-      if (c.method === 'GET' && c.url.includes('bwallet_paymail_aliases')) return [200, owned ? [{ alias: 'n1' }] : []];
-      if (c.method === 'GET' && c.url.includes('bwallet_paymail_payments'))
-        return [200, foreign ? [{ reference: 'r1' }] : []];
-      if (c.method === 'DELETE' && c.url.includes('bwallet_paymail_aliases')) return rowDelete;
-      return [204, undefined];
-    });
-  const writes = (calls) => calls.filter((c) => c.method !== 'GET').map((c) => c.url.replace(/^.*\/rest\/v1\//, ''));
-
-  test("store.deleteAlias: checks first; only then this key's payments and row, both filtered by key", async () => {
-    const ok = unlinkDb();
-    expect(await storeLib.supabaseStore(DB_ENV, ok.f).deleteAlias('n1', KEY)).toBe('ok');
-    expect(ok.calls.filter((c) => c.method === 'GET').map((c) => c.url)).toEqual([
-      expect.stringContaining(`bwallet_paymail_aliases?alias=eq.n1&identity_key=eq.${KEY}`),
-      expect.stringContaining(`bwallet_paymail_payments?alias=eq.n1&identity_key=neq.${KEY}`),
-    ]);
-    expect(writes(ok.calls)).toEqual([
-      `bwallet_paymail_payments?alias=eq.n1&identity_key=eq.${KEY}`,
-      `bwallet_paymail_aliases?alias=eq.n1&identity_key=eq.${KEY}`,
-    ]);
-    await expect(storeLib.supabaseStore(DB_ENV, ok.f).deleteAlias('n1')).rejects.toThrow();
-  });
-
-  test("#F-237 re-review M1: store.deleteAlias deletes NOTHING when the row isn't ours or a previous owner's payments exist", async () => {
-    const gone = unlinkDb({ owned: false });
-    expect(await storeLib.supabaseStore(DB_ENV, gone.f).deleteAlias('n1', KEY)).toBe('gone');
-    expect(writes(gone.calls)).toEqual([]);
-    const blocked = unlinkDb({ foreign: true });
-    expect(await storeLib.supabaseStore(DB_ENV, blocked.f).deleteAlias('n1', KEY)).toBe('blocked');
-    expect(writes(blocked.calls)).toEqual([]);
-    // A row that moved between the checks and the delete: 'gone'; an FK clash on the row delete: 'blocked'.
-    const raced = unlinkDb({ rowDelete: [200, []] });
-    expect(await storeLib.supabaseStore(DB_ENV, raced.f).deleteAlias('n1', KEY)).toBe('gone');
-    const fk = unlinkDb({ rowDelete: [409, { code: '23503' }] });
-    expect(await storeLib.supabaseStore(DB_ENV, fk.f).deleteAlias('n1', KEY)).toBe('blocked');
-  });
-
+  // Unlinking is one database step, filtered by key there: store.deleteNames, deletePaymailSql.test.js.
   test('store.deleteBinding and store.setOrdProof are filtered by key', async () => {
     const { f, calls } = fake(() => [204, undefined]);
     const s = storeLib.supabaseStore(DB_ENV, f);

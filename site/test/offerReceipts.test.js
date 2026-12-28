@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { P2PKH, PrivateKey, ProtoWallet, Script, Transaction, Utils } from '@bsv/sdk';
 import pm from '../lib/paymail.js';
 import offers from '../lib/offerReceipts.js';
+import { aliasWrites } from './fixtures/aliasWrites.js';
 
 // Test data only: random keys, made-up company and reference.
 const company = PrivateKey.fromRandom();
@@ -372,6 +373,37 @@ describe('receipt on payment', () => {
     const [s] = await h.receive({ handle: 'acme@pay.test' }, { hex: tx.toHex(), reference: dest.reference });
     expect(s).toBe(200);
     expect(st.receipts.size).toBe(0);
+  });
+
+  test('a delivery the network had late, found when the name is being unlinked, still gets its receipt', async () => {
+    const { st, notes } = await setup();
+    const pays = new Map();
+    st.insertPayment = async (r) => void pays.set(r.reference, { ...r });
+    st.getPayment = async (r) => pays.get(r) ?? null;
+    st.updatePayment = async (r, p) => void Object.assign(pays.get(r), p);
+    Object.assign(
+      st,
+      aliasWrites(new Map([['acme', { alias: 'acme', identity_key: key(company) }]]), { pays, forwards: new Map() }),
+    );
+    let net = 'missing';
+    const h = pm.makeHandlers({
+      store: st,
+      env: ENV,
+      now: () => CLOCK,
+      offerRate: async () => 50,
+      notifyOffer: async (handle, r) => (notes.push([handle, r]), true),
+      notifyPaid: async () => undefined,
+      broadcast: async () => ({ accepted: false }),
+      network: async () => net,
+    });
+    await h['offer-register']({}, await signed(company, 'offer-register', fields()));
+    expect((await pay(h, 200_000_000, await meta()))[0]).toBe(202);
+    expect(st.receipts.size).toBe(0);
+    net = 'seen';
+    expect((await h.unlink({}, await signed(company, 'unlink', { alias: 'acme' })))[0]).toBe(409);
+    expect([...pays.values()][0].status).toBe('received');
+    expect([...st.receipts.values()].map((r) => [r.ref, r.record.payment.satoshis])).toEqual([[REF, 200_000_000]]);
+    expect(notes.length).toBe(1);
   });
 
   test('receipts: directors and the company only', async () => {

@@ -6,9 +6,12 @@
 //  - repointOwnForward(from, key, to, { expiresAt, onlyIfTo }): only key's own forward (and only while → onlyIfTo);
 //  - deleteOwnForward(from, key, { to, expiresAt }): only key's own forward (and only while it has exactly those);
 //  - deleteForeignForwards(from, key): only OTHER keys' forwards from the name;
-//  - deleteAlias(alias, key): 'gone' unless the row is key's; 'blocked' (nothing deleted) while another key's payment
-//    records reference the name (the FK is ON DELETE RESTRICT); else key's own payments + the row; 'ok'.
+//  - deleteNames(key, { alias, accept }): one name or all of them with key's payments, or nothing, as
+//    migrations/20261228_paymail_delete_waiting.sql decides it (deletePaymailSql.test.js runs the real thing);
+//  - listHeld / updateHeld: 'pending' payments with a txid.
 // `aliases` is the fake's Map; `pays` (optional) its payments Map; `forwards` (optional) a Map or a getter.
+const isHeld = (p) => p.status === 'pending' && !!p.txid;
+
 export const aliasWrites = (aliases, { pays, forwards } = {}) => ({
   insertAlias: async (r) => {
     if (aliases.has(r.alias)) return null;
@@ -57,13 +60,41 @@ export const aliasWrites = (aliases, { pays, forwards } = {}) => ({
     const fw = m.get(from);
     if (fw && fw.identity_key !== key) m.delete(from);
   },
-  deleteAlias: async (alias, key) => {
-    if (!key) throw new Error('deleteAlias needs the owner key');
-    const r = aliases.get(alias);
-    if (!r || r.identity_key !== key) return 'gone';
-    if (pays && [...pays.values()].some((p) => p.alias === alias && p.identity_key !== key)) return 'blocked';
-    if (pays) for (const [ref, p] of pays) if (p.alias === alias && p.identity_key === key) pays.delete(ref);
-    aliases.delete(alias);
-    return 'ok';
+  deleteNames: async (key, { alias, accept } = {}) => {
+    if (!key) throw new Error('deleteNames needs the owner key');
+    const names = [...aliases.values()].filter((r) => r.identity_key === key && (!alias || r.alias === alias));
+    if (alias && !names.length) return { deleted: false, reason: 'gone' };
+    const within = (iso, minutes) => !!iso && Date.now() - Date.parse(iso) < minutes * 60_000;
+    const all = pays ? [...pays.entries()] : [];
+    const mine = all.filter(([, p]) => p.identity_key === key && (!alias || p.alias === alias));
+    const due = mine
+      .map(([, p]) => p)
+      .filter((p) => p.status === 'received' || (isHeld(p) && p.missing_txid !== p.txid));
+    const counts = {
+      waiting: due.length,
+      unconfirmed: due.filter(isHeld).length,
+      satoshis: due.reduce((n, p) => n + (p.satoshis || 0), 0),
+      arriving: mine.filter(([, p]) => p.status === 'pending' && !p.txid && within(p.created_at, 15)).length,
+    };
+    if (counts.waiting + counts.arriving > (accept ?? 0)) {
+      if ((counts.unconfirmed || counts.arriving) && !names.some((r) => within(r.closing_at, 30)))
+        for (const r of names) r.closing_at = new Date().toISOString();
+      return { deleted: false, reason: 'waiting', ...counts };
+    }
+    const named = new Set(names.map((r) => r.alias));
+    if (all.some(([, p]) => named.has(p.alias) && p.identity_key !== key)) return { deleted: false, reason: 'blocked' };
+    for (const [ref] of mine) pays.delete(ref);
+    for (const a of named) aliases.delete(a);
+    return { deleted: true, aliases: named.size, payments: mine.length, ...counts };
   },
+  ...(pays && {
+    listHeld: async (key, alias) =>
+      [...pays.values()].filter((p) => p.identity_key === key && (!alias || p.alias === alias) && isHeld(p)),
+    updateHeld: async (ref, txid, patch) => {
+      const p = pays.get(ref);
+      if (!p || !isHeld(p) || p.txid !== txid) return false;
+      Object.assign(p, patch);
+      return true;
+    },
+  }),
 });

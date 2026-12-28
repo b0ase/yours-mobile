@@ -607,19 +607,12 @@ function supabaseStore(env = process.env, f = fetch) {
         body: JSON.stringify(row),
       }),
     getPayment: (ref) => one(`bwallet_paymail_payments?reference=eq.${q(ref)}&limit=1`),
-    // `onlyIf`: change the row only while it has this status. Resolves false when no row was changed (deleted, or it
-    // moved on meanwhile).
-    updatePayment: async (ref, patch, onlyIf) =>
-      !!(
-        await req(
-          `bwallet_paymail_payments?reference=eq.${q(ref)}${onlyIf ? `&status=eq.${q(onlyIf)}` : ''}&select=reference`,
-          {
-            method: 'PATCH',
-            headers: { Prefer: 'return=representation' },
-            body: JSON.stringify(patch),
-          },
-        )
-      )?.length,
+    updatePayment: (ref, patch) =>
+      req(`bwallet_paymail_payments?reference=eq.${q(ref)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify(patch),
+      }),
     listInbox: async (k) =>
       (await req(
         `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=eq.received&order=received_at.asc&limit=50`,
@@ -630,6 +623,19 @@ function supabaseStore(env = process.env, f = fetch) {
       (await req(
         `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=eq.pending&txid=not.is.null&created_at=gte.${q(new Date(Date.now() - 2 * 86_400_000).toISOString())}&order=created_at.desc&limit=5`,
       )) ?? [],
+    // Every delivery the network hasn't confirmed, oldest first, however old: checked when its owner deletes a name.
+    listHeld: async (k, alias) =>
+      (await req(
+        `bwallet_paymail_payments?identity_key=eq.${q(k)}${alias ? `&alias=eq.${q(alias)}` : ''}&status=eq.pending&txid=not.is.null&select=reference,txid,missing_txid,created_at&order=created_at.asc&limit=1000`,
+      )) ?? [],
+    // A change to one of those, only while it is still pending and about that transaction. Resolves false otherwise.
+    updateHeld: async (ref, txid, patch) =>
+      !!(
+        await req(
+          `bwallet_paymail_payments?reference=eq.${q(ref)}&status=eq.pending&txid=eq.${q(txid)}&select=reference`,
+          { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(patch) },
+        )
+      )?.length,
     // Restore from seed: received and collected payments (newest 500), for re-internalizing on a new device.
     listHistory: async (k) =>
       (await req(
@@ -684,14 +690,6 @@ function supabaseStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(patch),
       }),
-    // Unlink one name: its payment records go too (FK on alias). Callers refuse while any is uncollected, or delivered
-    // and not confirmed by the network yet (pending with a txid).
-    countUncollected: async (alias) =>
-      (
-        (await req(
-          `bwallet_paymail_payments?alias=eq.${q(alias)}&or=(status.eq.received,and(status.eq.pending,txid.not.is.null))&select=reference`,
-        )) ?? []
-      ).length,
     // One display name per wallet: every paymail on this identity key shows the same name.
     setDisplayNameByKey: (k, name) =>
       req(`bwallet_paymail_aliases?identity_key=eq.${q(k)}`, {
@@ -699,47 +697,18 @@ function supabaseStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify({ display_name: name, updated_at: new Date().toISOString() }),
       }),
-    // Unlink one of `key`'s names. Nothing is deleted until both checks pass: the row still points at `key`, and no
-    // payment record of ANOTHER key (a previous owner's, on a handed-over name) references it (FK ON DELETE RESTRICT
-    // would refuse the row anyway, after this key's own records were already gone). Then only `key`'s own payment
-    // records and the row (still filtered by `key`) are deleted.
-    // 'ok'; 'gone' (not, or no longer, this wallet's); 'blocked' (another key's payment records reference it).
-    deleteAlias: async (alias, key) => {
-      if (!key) throw new Error('deleteAlias needs the owner key');
-      const mine = await one(
-        `bwallet_paymail_aliases?alias=eq.${q(alias)}&identity_key=eq.${q(key)}&select=alias&limit=1`,
-      );
-      if (!mine) return 'gone';
-      const foreign = await one(
-        `bwallet_paymail_payments?alias=eq.${q(alias)}&identity_key=neq.${q(key)}&select=reference&limit=1`,
-      );
-      if (foreign) return 'blocked';
-      await req(`bwallet_paymail_payments?alias=eq.${q(alias)}&identity_key=eq.${q(key)}`, {
-        method: 'DELETE',
-        headers: { Prefer: 'return=minimal' },
-      });
-      try {
-        const rows = await req(`bwallet_paymail_aliases?alias=eq.${q(alias)}&identity_key=eq.${q(key)}`, {
-          method: 'DELETE',
-          headers: { Prefer: 'return=representation' },
-        });
-        return rows && rows.length ? 'ok' : 'gone';
-      } catch (e) {
-        if (e && e.status === 409) return 'blocked';
-        throw e;
-      }
-    },
     /**
-     * Every name, forward and payment record of one wallet, deleted in one database step
-     * (migrations/20261228_paymail_delete_waiting.sql), or nothing when payments are waiting for it. `accept`: how many
-     * waiting payments the owner agreed to give up. There is no second way to delete: before the migration runs the
-     * answer is 'unavailable' and nothing is deleted.
+     * Delete one of a wallet's names (`alias`), or all of them, with their payment records: one database step
+     * (migrations/20261228_paymail_delete_waiting.sql), or nothing when payments are waiting. `accept`: how many
+     * payments the owner was shown and agreed to give up. There is no second way to delete: before the migration runs
+     * the answer is 'unavailable' and nothing is deleted.
      */
-    deleteByKey: async (k, { accept } = {}) => {
+    deleteNames: async (k, { alias, accept } = {}) => {
+      if (!k) throw new Error('deleteNames needs the owner key');
       try {
         return await req('rpc/bwallet_delete_paymail', {
           method: 'POST',
-          body: JSON.stringify({ p_key: String(k).toLowerCase(), p_accept: accept ?? null }),
+          body: JSON.stringify({ p_key: String(k).toLowerCase(), p_alias: alias ?? null, p_accept: accept ?? null }),
         });
       } catch (e) {
         // PGRST202: PostgREST has no such function.

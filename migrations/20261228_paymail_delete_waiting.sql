@@ -1,94 +1,135 @@
--- Deleting a wallet's paymail, in one step (28 Dec 2026). NOT RUN YET: the owner runs it. Additive and idempotent:
--- safe to run twice. site/lib/paymailStore.js deleteByKey, site/lib/paymail.js `delete`.
+-- Deleting a wallet's paymail, or one of its names, in one step (28 Dec 2026). NOT RUN YET: the owner runs it.
+-- Additive and idempotent: safe to run twice. site/lib/paymailStore.js deleteNames, site/lib/paymail.js `delete` and
+-- `unlink`.
 --   ssh hetzner "docker exec -i supabase-db psql -U postgres -d postgres -v ON_ERROR_STOP=1" < migrations/20261228_paymail_delete_waiting.sql
 --
--- bwallet_delete_paymail(p_key, p_accept) deletes every name, forward and payment record of one identity key, or
--- nothing. It answers jsonb:
---   { deleted: false, reason: 'waiting', waiting, satoshis, arriving }  payments are waiting: nothing changed
---   { deleted: false, reason: 'blocked' }   another wallet's payment records use one of these names: nothing changed
---   { deleted: true, aliases, payments, waiting, satoshis }
--- waiting   payments not collected yet: received ones, and delivered ones the network hasn't confirmed (pending with a
---           txid). Every one counts; the inbox lists only the oldest 50.
--- arriving  payment addresses given out in the last 5 minutes and not paid yet: the payer may be paying now (half of
---           all payments arrive within 3 seconds of that, 95% within 40).
--- p_accept  the number of waiting payments the owner was shown and agreed to give up; null = none. More than that
---           waiting refuses. With a number, `arriving` doesn't refuse.
+-- bwallet_delete_paymail(p_key, p_alias, p_accept) deletes one name of an identity key with its payment records, or,
+-- with p_alias null, every name, forward and payment record of that key. Or nothing. It answers jsonb:
+--   { deleted: false, reason: 'waiting', waiting, unconfirmed, satoshis, arriving }   payments are waiting
+--   { deleted: false, reason: 'blocked' }   another wallet's payment records use one of these names
+--   { deleted: false, reason: 'gone' }      p_alias is not this wallet's
+--   { deleted: true, aliases, payments, waiting, satoshis, arriving }
+-- waiting   payments not collected yet, every one of them: received, and delivered but not confirmed by the network
+--           (`unconfirmed`: pending with a txid), except those the server found the network doesn't have (missing_txid = txid).
+-- arriving  payment addresses given out in the last 15 minutes and not used yet: a payment may be on its way.
+-- p_accept  how many payments (waiting + arriving) the owner was shown and agreed to give up; null or 0 = none.
 --
--- Races: the wallet's name rows are locked first (a new payment row needs a share lock on its name, so it waits, then
--- fails: the payer gets an error before paying), then its payment rows (a delivery being written is seen, or waits
--- and finds the row gone, which the server answers with an error). Everything is one transaction.
+-- bwallet_paymail_aliases.closing_at: a refusal for something not settled yet (unconfirmed or arriving) sets it on
+-- those names. For 30 minutes the server gives out no new payment address for them, so new requests can't hold a delete
+-- up beyond one 15 minute window, and nobody pays a name about to go. If the owner leaves it, the name receives again
+-- by itself.
+-- bwallet_paymail_payments.missing_txid: the transaction delivered for this payment that the network doesn't have, as
+-- checked when the owner asked to delete. Only a note: the payment keeps its record and can still be received.
 --
--- Order: run this BEFORE the site deploys (a merge to bwallet deploys it). Until it exists, account deletion answers
--- 503 delete-unavailable and deletes nothing; everything else works.
+-- Locks, in this order everywhere: names (by alias), then payments. A rename updates its name row and then, through
+-- the foreign key, that name's payments; so the names of every payment touched here are locked first too, also one that
+-- has moved to another wallet. A new payment row needs a share lock on its name: it waits, then fails, and the payer
+-- gets an error before paying. A write to a payment row waits, then finds no row. Everything is one transaction.
 --
--- Rollback (deletion then answers 503 until it is put back):
+-- Order: run this BEFORE the site deploys (a merge to bwallet deploys it). Until then deletion and unlinking answer
+-- 503 delete_unavailable and delete nothing; paying and receiving work as before.
+--
+-- Rollback (deletion and unlinking then answer 503; the two columns can stay):
 --   begin;
---   drop function if exists public.bwallet_delete_paymail(text, integer);
+--   drop function if exists public.bwallet_delete_paymail(text, text, integer);
 --   commit;
 --   notify pgrst, 'reload schema';
 begin;
 
-create or replace function public.bwallet_delete_paymail(p_key text, p_accept integer default null) returns jsonb
+alter table public.bwallet_paymail_aliases add column if not exists closing_at timestamptz;
+alter table public.bwallet_paymail_payments add column if not exists missing_txid text;
+
+create or replace function public.bwallet_delete_paymail(p_key text, p_alias text default null, p_accept integer default null)
+returns jsonb
 language plpgsql
 security invoker
 set search_path = public, extensions, pg_temp
 as $$
 declare
+  v_names text[];
+  v_closing timestamptz;
   n_waiting integer;
+  n_unconfirmed integer;
   n_sats bigint;
   n_arriving integer;
   n_payments integer;
   n_aliases integer;
 begin
   p_key := lower(p_key);
+  p_alias := lower(p_alias);
   if p_key is null or p_key !~ '^0[23][0-9a-f]{64}$' then
     raise exception 'bwallet_delete_paymail: bad key' using errcode = '22023';
   end if;
   if p_accept < 0 then
     raise exception 'bwallet_delete_paymail: bad count' using errcode = '22023';
   end if;
-  perform 1 from public.bwallet_paymail_aliases where identity_key = p_key order by alias for update;
-  perform 1 from public.bwallet_paymail_payments where identity_key = p_key order by reference for update;
 
-  select count(*) filter (where status = 'received' or txid is not null),
-         coalesce(sum(satoshis) filter (where status = 'received' or txid is not null), 0),
-         count(*) filter (where status = 'pending' and txid is null and created_at > now() - interval '5 minutes')
-    into n_waiting, n_sats, n_arriving
-    from public.bwallet_paymail_payments
-   where identity_key = p_key and status in ('pending', 'received');
+  perform 1 from public.bwallet_paymail_aliases a
+    where (a.identity_key = p_key and (p_alias is null or a.alias::text = p_alias))
+       or (p_alias is null
+           and a.alias in (select p.alias from public.bwallet_paymail_payments p where p.identity_key = p_key))
+    order by a.alias for update;
+  select coalesce(array_agg(a.alias::text), '{}'), max(a.closing_at)
+    into v_names, v_closing
+    from public.bwallet_paymail_aliases a
+   where a.identity_key = p_key and (p_alias is null or a.alias::text = p_alias);
+  if p_alias is not null and v_names = '{}' then
+    return jsonb_build_object('deleted', false, 'reason', 'gone');
+  end if;
 
-  if n_waiting > coalesce(p_accept, 0) or (p_accept is null and n_arriving > 0) then
-    return jsonb_build_object('deleted', false, 'reason', 'waiting', 'waiting', n_waiting, 'satoshis', n_sats,
-                              'arriving', n_arriving);
+  perform 1 from public.bwallet_paymail_payments p
+    where p.identity_key = p_key and (p_alias is null or p.alias::text = p_alias) order by p.reference for update;
+  select count(*) filter (where p.status = 'received' or p.txid is distinct from p.missing_txid),
+         count(*) filter (where p.status = 'pending' and p.txid is distinct from p.missing_txid),
+         coalesce(sum(p.satoshis) filter (where p.status = 'received' or p.txid is distinct from p.missing_txid), 0)
+    into n_waiting, n_unconfirmed, n_sats
+    from public.bwallet_paymail_payments p
+   where p.identity_key = p_key and (p_alias is null or p.alias::text = p_alias)
+     and (p.status = 'received' or (p.status = 'pending' and p.txid is not null));
+  select count(*) into n_arriving
+    from public.bwallet_paymail_payments p
+   where p.identity_key = p_key and (p_alias is null or p.alias::text = p_alias)
+     and p.status = 'pending' and p.txid is null and p.created_at > now() - interval '15 minutes';
+
+  if n_waiting + n_arriving > coalesce(p_accept, 0) then
+    if (n_unconfirmed > 0 or n_arriving > 0) and (v_closing is null or v_closing < now() - interval '30 minutes') then
+      update public.bwallet_paymail_aliases set closing_at = now()
+       where identity_key = p_key and alias::text = any(v_names);
+    end if;
+    return jsonb_build_object('deleted', false, 'reason', 'waiting', 'waiting', n_waiting,
+                              'unconfirmed', n_unconfirmed, 'satoshis', n_sats, 'arriving', n_arriving);
   end if;
 
   if exists (
     select 1 from public.bwallet_paymail_payments p
       join public.bwallet_paymail_aliases a on a.alias = p.alias
-     where a.identity_key = p_key and p.identity_key <> p_key
+     where a.identity_key = p_key and a.alias::text = any(v_names) and p.identity_key <> p_key
   ) then
     return jsonb_build_object('deleted', false, 'reason', 'blocked');
   end if;
 
   -- Reservations this wallet claimed are released, so a service never resolves them to a name that may later go to
   -- someone else (migrations/20261219_paymail_reservations.sql, which may not have run yet).
-  if to_regclass('public.bwallet_paymail_reservations') is not null then
+  if p_alias is null and to_regclass('public.bwallet_paymail_reservations') is not null then
     update public.bwallet_paymail_reservations
        set released_at = now(), updated_at = now()
      where claimed_key = p_key and released_at is null;
   end if;
 
-  delete from public.bwallet_paymail_payments where identity_key = p_key;
+  delete from public.bwallet_paymail_payments
+   where identity_key = p_key and (p_alias is null or alias::text = p_alias);
   get diagnostics n_payments = row_count;
-  delete from public.bwallet_paymail_aliases where identity_key = p_key;
+  delete from public.bwallet_paymail_aliases where identity_key = p_key and alias::text = any(v_names);
   get diagnostics n_aliases = row_count;
-  delete from public.bwallet_paymail_forwards where identity_key = p_key;
+  if p_alias is null then
+    delete from public.bwallet_paymail_forwards where identity_key = p_key;
+  end if;
   return jsonb_build_object('deleted', true, 'aliases', n_aliases, 'payments', n_payments, 'waiting', n_waiting,
-                            'satoshis', n_sats);
+                            'satoshis', n_sats, 'arriving', n_arriving);
 end $$;
 
-revoke all on function public.bwallet_delete_paymail(text, integer) from public, anon, authenticated;
-grant execute on function public.bwallet_delete_paymail(text, integer) to service_role;
+revoke all on function public.bwallet_delete_paymail(text, text, integer) from public, anon, authenticated;
+grant execute on function public.bwallet_delete_paymail(text, text, integer) to service_role;
 
 commit;
 notify pgrst, 'reload schema';

@@ -35,7 +35,7 @@ const memStore = () => {
     getBooking: async (id) => bookings.get(id) ?? null,
     listBookings: async (k) => [...bookings.values()].filter((b) => b.callee_key === k || b.caller_key === k),
     updateBooking: async (id, patch) => void Object.assign(bookings.get(id), patch),
-    deleteByKey: async () => ({ aliases: 0, payments: 0 }),
+    deleteNames: async () => ({ deleted: true, aliases: 0, payments: 0 }),
   };
 };
 
