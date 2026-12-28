@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
   SIGN_AS_TTL_MS,
+  addressHoldsLink,
   answerSignAs,
+  forAnotherLine,
   cleanSignLink,
   saveSignLinkForSwitch,
   signAsDecision,
@@ -72,6 +74,16 @@ describe('which account a link is for', () => {
   test('the account signed in to bChatX as that handle beats one that only owns a name like it', () => {
     const two: SignAccount[] = [{ id: '1A', session: 'zed', names: ['alice'], label: '$zed' }, accounts[0]];
     expect(signAsDecision('alice', '1A', two)).toEqual({ kind: 'other', id: '1Main', me: '$zed' });
+  });
+  test('the active account has no known name yet: say nothing, it may be the right one', () => {
+    const blank: SignAccount[] = [{ id: '1X', session: null, names: [], label: 'Account 1' }];
+    expect(signAsDecision('alice', '1X', blank)).toEqual({ kind: 'here' });
+    // Another account is known to have it: that is still worth asking.
+    expect(signAsDecision('alice', '1X', [...blank, accounts[0]])).toMatchObject({ kind: 'other', id: '1Main' });
+  });
+  test('the line claims only what is known', () => {
+    expect(forAnotherLine('alice')).toBe("This link is for $alice. If that's another account, switch to it first.");
+    expect(forAnotherLine('alice')).not.toContain("isn't in this wallet");
   });
   test('no hint, or no active account yet: open as today', () => {
     expect(signAsDecision(null, '1Bot', accounts)).toEqual({ kind: 'here' });
@@ -143,25 +155,43 @@ describe('the link survives one reload, for one account, for a few minutes', () 
 
 describe('bChatX asks from inside the frame', () => {
   const link = `bwalletx://sign/DEALROOM?sign=${ID}&h=${H}`;
-  const run = (origin: string, args: unknown, current = '1Bot') => {
+  const SAME = { success: true as const, data: { received: true } };
+  const run = (origin: string, args: unknown, current = '1Bot', tapped = true, visible = true) => {
     const asked: unknown[] = [];
-    const reply = answerSignAs(origin, args, { current, accounts, ask: (a) => void asked.push(a) });
+    const reply = answerSignAs(origin, args, {
+      current,
+      accounts,
+      tapped,
+      visible,
+      ask: (a) => void asked.push(a),
+    });
     return { reply, asked };
   };
   test('one of the signers is an account here: the wallet shows its own screen', () => {
     const { reply, asked } = run('https://www.bchatx.com', { link, handles: ['bob', 'alice'] });
-    expect(reply).toEqual({ success: true, data: { shown: true } });
+    expect(reply).toEqual(SAME);
     expect(asked).toEqual([{ as: 'alice', me: '$helper1', target: '1Main', link: `https://www.bchatx.com${ROOM}` }]);
   });
   test('nobody here, already on it, or a bad request: nothing is shown', () => {
-    expect(run('https://www.bchatx.com', { link, handles: ['bob'] })).toEqual({
-      reply: { success: true, data: { shown: false } },
-      asked: [],
-    });
+    expect(run('https://www.bchatx.com', { link, handles: ['bob'] })).toEqual({ reply: SAME, asked: [] });
     expect(run('https://www.bchatx.com', { link, handles: ['alice'] }, '1Main').asked).toEqual([]);
     expect(run('https://www.bchatx.com', { link: 'https://evil.example', handles: ['alice'] }).asked).toEqual([]);
     expect(run('https://www.bchatx.com', { link, handles: 'alice' }).asked).toEqual([]);
     expect(run('https://www.bchatx.com', null).asked).toEqual([]);
+  });
+  test('only while the page is on screen and just after a real tap', () => {
+    const args = { link, handles: ['alice'] };
+    expect(run('https://www.bchatx.com', args, '1Bot', false, true)).toEqual({ reply: SAME, asked: [] });
+    expect(run('https://www.bchatx.com', args, '1Bot', true, false)).toEqual({ reply: SAME, asked: [] });
+    const host = readFileSync(new URL('../bappFrame/BappFrameHost.tsx', import.meta.url), 'utf8');
+    expect(host).toContain('tapped: realTap()');
+    expect(host).toMatch(/visible: getBappFrameState\(\)\.visible/);
+  });
+  test('the reply never says whether an account is here', () => {
+    const replies = [['alice'], ['bob'], ['helper1'], [], 'junk'].map((handles) =>
+      JSON.stringify(run('https://www.bchatx.com', { link, handles }).reply),
+    );
+    expect(new Set(replies).size).toBe(1);
   });
   test('no other site may ask', () => {
     const { reply, asked } = run('https://evil.example', { link, handles: ['alice'] });
@@ -185,8 +215,23 @@ describe('wiring', () => {
     expect(at('beforeReload?.()')).toBeLessThan(at('await closeAndReload(wallet)'));
   });
   test('the web wallet keeps the link in its address bar, so it is not stored too (never opened twice)', () => {
-    expect(src('../bappFrame/BappLinkPage.tsx')).toContain('keptInUrl: isWebApp() && !WIDE_ON');
-    expect(src('./SignAsHost.tsx')).toMatch(/if \(!req\.keptInUrl\) saveSignLinkForSwitch\(req\.link, req\.target\)/);
+    // Whoever asked, the link's own page or bChatX inside the frame: decided once, from the address bar itself.
+    const at = (path: string) => `https://web.bwalletx.com/bapp/bchatx?to=${encodeURIComponent(path)}`;
+    const roomLink = `https://www.bchatx.com${ROOM}`;
+    expect(addressHoldsLink(roomLink, at(`${ROOM}&as=alice`))).toBe(true);
+    expect(addressHoldsLink(web(VAULT), at(VAULT))).toBe(true);
+    expect(addressHoldsLink(web(VAULT), at(ROOM))).toBe(false);
+    expect(addressHoldsLink(roomLink, 'https://web.bwalletx.com/apps')).toBe(false);
+    expect(addressHoldsLink(roomLink, 'not a url')).toBe(false);
+    expect(src('./SignAsHost.tsx')).toContain(
+      'isWebApp() && !WIDE_ON && addressHoldsLink(req.link, window.location.href)',
+    );
+  });
+  test("the tap only switches, and the screen repeats the claim as the link's", () => {
+    const s = src('./SignAsHost.tsx');
+    expect(s).toContain('`Switch to $${as} and open it`');
+    expect(s).toContain('This link is for <span');
+    expect(s).not.toContain('and sign`');
   });
   test('the screen is mounted once in each layout, and nothing switches without it', () => {
     expect(src('../phone/PhoneShell.tsx')).toContain('<SignAsHost />');

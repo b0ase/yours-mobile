@@ -95,7 +95,12 @@ export type SignAccount = {
 
 export type SignAsDecision = { kind: 'here' } | { kind: 'none' } | { kind: 'other'; id: string; me: string };
 
-/** Open it here, ask to switch, or say no account here has that handle. The bChatX sign-in wins over a name. */
+/**
+ * Open it here, ask to switch, or ('none') open it here with one line. The bChatX sign-in wins over a name.
+ *
+ * ⚠ The names are caches: an account's may not have loaded, and a link may use an older handle. So 'none' never means
+ * the account isn't in this wallet, and an active account with no known name may be the right one: nothing is said.
+ */
 export const signAsDecision = (
   as: string | null,
   current: string | null | undefined,
@@ -107,10 +112,11 @@ export const signAsDecision = (
   const signedIn = accounts.find((a) => other(a) && a.session === as);
   if (!signedIn && me.names.includes(as)) return { kind: 'here' };
   const found = signedIn ?? accounts.find((a) => other(a) && a.names.includes(as));
-  return found ? { kind: 'other', id: found.id, me: me.label } : { kind: 'none' };
+  if (found) return { kind: 'other', id: found.id, me: me.label };
+  return me.session || me.names.length ? { kind: 'none' } : { kind: 'here' };
 };
 
-export const notHereLine = (as: string) => `This is for $${as}. That account isn't in this wallet.`;
+export const forAnotherLine = (as: string) => `This link is for $${as}. If that's another account, switch to it first.`;
 
 // ─── The link, over the one reload ─────────────────────────────────────────────────────────────────────────────────
 
@@ -134,6 +140,20 @@ export const saveSignLinkForSwitch = (link: string, account: string, now = Date.
   try {
     store.setItem(KEY, JSON.stringify({ link: clean, account, at: now } satisfies Next));
     return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The web wallet: does the address bar already hold this very link? It then opens again by itself after the reload, so
+ * it must not be kept as well.
+ */
+export const addressHoldsLink = (link: string, address: string): boolean => {
+  try {
+    const u = new URL(address);
+    const to = /^\/bapp\/bchatx\/?$/i.test(u.pathname) ? u.searchParams.get('to') : null;
+    return !!to && cleanSignLink(frameLink(to)) === link;
   } catch {
     return false;
   }
@@ -178,8 +198,6 @@ export type SignAsAsk = {
   link: string;
   /** "Stay": carry on as today. Absent when the page that asked is already open. */
   stay?: () => void;
-  /** The web wallet: the address bar still holds the link and opens it after the reload, so it isn't kept as well. */
-  keptInUrl?: boolean;
 };
 
 let ask: SignAsAsk | null = null;
@@ -195,25 +213,38 @@ type Reply = { success: true; data: unknown } | { success: false; error: string 
 
 /**
  * bChatX, open in the frame on the wrong account, pressed "Switch account": `{ link, handles }`, the people who may
- * sign. When one of them is another account here, the wallet shows the same screen. It only ever shows that screen; the
- * page learns whether it did, never which accounts are here.
+ * sign. When one of them is another account here, the wallet shows the same screen. Only while the page is on screen and
+ * just after a real tap, so a page can't raise it by itself. The reply is always the same: it doesn't say whether the
+ * screen came up, which would say whether one of those accounts is here.
  */
 export const answerSignAs = (
   origin: string,
   args: unknown,
-  deps: { current?: string; accounts: readonly SignAccount[]; ask: (a: SignAsAsk) => void },
+  deps: {
+    current?: string;
+    accounts: readonly SignAccount[];
+    /** The person tapped a moment ago (realTap). */
+    tapped: boolean;
+    /** The frame is on screen. */
+    visible: boolean;
+    ask: (a: SignAsAsk) => void;
+  },
 ): Reply => {
   if (!isBchatFrameOrigin(origin)) return { success: false, error: 'Not available for this app.' };
   const a = args as { link?: unknown; handles?: unknown } | null;
   const link = cleanSignLink(typeof a?.link === 'string' ? a.link : null);
   const handles = (Array.isArray(a?.handles) ? a.handles.slice(0, 20) : []).map(signHandle);
-  if (link)
+  if (link && deps.tapped && deps.visible)
     for (const as of handles) {
       const d = signAsDecision(as, deps.current, deps.accounts);
       if (as && d.kind === 'other') {
         deps.ask({ as, me: d.me, target: d.id, link });
-        return { success: true, data: { shown: true } };
+        break;
       }
     }
-  return { success: true, data: { shown: false } };
+  return { success: true, data: { received: true } };
 };
+
+/** A tap in the last moments, in the wallet or in a frame it holds (the browser tells the outer page too). */
+export const realTap = (): boolean =>
+  (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive === true;

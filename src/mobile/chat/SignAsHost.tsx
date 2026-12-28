@@ -3,10 +3,12 @@ import { createPortal } from 'react-dom';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useAccountSwitch } from '../account/accountSwitch';
 import { useBackClose } from '../backStack';
-import { currentSignAsk, onSignAsk, saveSignLinkForSwitch, setSignAsk } from './signAs';
+import { isWebApp } from '../webApp';
+import { WIDE_ON } from '../wide/flag';
+import { addressHoldsLink, currentSignAsk, onSignAsk, saveSignLinkForSwitch, setSignAsk } from './signAs';
 
 /**
- * "This is for $alice. You're on $helper1." (signAs.ts): one screen, before a signing link opens on the wrong account.
+ * "This link is for $alice. You're on $helper1." (signAs.ts): one screen, before a signing link opens on the wrong account.
  * The main button switches and opens the link there; "Stay" (or Back) carries on as today. Mounted once per layout.
  */
 export const SignAsHost = () => {
@@ -26,7 +28,8 @@ export const SignAsHost = () => {
     if (!req || !tapped || !isReady || switchingTo) return;
     setTapped(false);
     void switchAccount(req.target, () => {
-      if (!req.keptInUrl) saveSignLinkForSwitch(req.link, req.target);
+      const inAddressBar = isWebApp() && !WIDE_ON && addressHoldsLink(req.link, window.location.href);
+      if (!inAddressBar) saveSignLinkForSwitch(req.link, req.target);
     });
     // switchAccount is new on every render; the tap is what starts it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -76,7 +79,7 @@ export const SignAsScreen = ({
         className="m-0 text-[26px] font-extrabold leading-tight text-[#F2F2F0]"
         style={{ overflowWrap: 'anywhere' }}
       >
-        This is for <span style={{ color: '#FFC107' }}>${as}</span>.
+        This link is for <span style={{ color: '#FFC107' }}>${as}</span>.
       </h1>
       <p className="mt-3 text-[17px] leading-snug text-[#D0D5DD]" style={{ overflowWrap: 'anywhere' }}>
         You&apos;re on {me}.
@@ -90,7 +93,7 @@ export const SignAsScreen = ({
         className="min-h-[54px] w-full rounded-2xl border-0 px-4 py-3 text-[17px] font-bold leading-snug text-black"
         style={{ background: '#FFC107', opacity: busy ? 0.7 : 1, overflowWrap: 'anywhere' }}
       >
-        {busy ? 'Switching…' : `Switch to $${as} and sign`}
+        {busy ? 'Switching…' : `Switch to $${as} and open it`}
       </button>
       <button
         type="button"

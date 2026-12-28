@@ -75,7 +75,7 @@ import {
   type FrameSessionDeps,
 } from '../chat/frameSession';
 import { getChatAccount } from '../chat/chatAccount';
-import { FRAME_SIGN_AS_CALL, answerSignAs, setSignAsk } from '../chat/signAs';
+import { FRAME_SIGN_AS_CALL, answerSignAs, realTap, setSignAsk } from '../chat/signAs';
 import { signAccounts } from '../chat/signAccounts';
 import { Hash, Utils } from '@bsv/sdk';
 import { isNative } from '../native';
@@ -179,6 +179,8 @@ export const BappFrameHost = () => {
           answerSignAs(e.origin, req.args, {
             current: bwxDeps.current.currentId(),
             accounts: signAccounts(chromeStorageService),
+            tapped: realTap(),
+            visible: getBappFrameState().visible && document.visibilityState === 'visible',
             ask: setSignAsk,
           }),
         );

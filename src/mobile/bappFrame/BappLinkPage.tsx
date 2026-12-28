@@ -7,10 +7,8 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import { reportVaultSign } from '../chat/useRoomSign';
 import { isVaultSignUrl } from '../chat/vaultSign';
 import { useSnackbar } from '../../hooks/useSnackbar';
-import { cleanSignLink, notHereLine, setSignAsk, signAsDecision, splitSignHint } from '../chat/signAs';
+import { cleanSignLink, forAnotherLine, setSignAsk, signAsDecision, splitSignHint } from '../chat/signAs';
 import { signAccounts } from '../chat/signAccounts';
-import { isWebApp } from '../webApp';
-import { WIDE_ON } from '../wide/flag';
 import { TopNav } from '../../components/TopNav';
 
 /**
@@ -44,11 +42,10 @@ const BappLinkPage = () => {
           target: d.id,
           link: signing,
           stay: () => setStayed(link.url),
-          keptInUrl: isWebApp() && !WIDE_ON,
         });
         return () => setSignAsk(null);
       }
-      if (d.kind === 'none') addSnackbar(notHereLine(as), 'info', 6000);
+      if (d.kind === 'none') addSnackbar(forAnotherLine(as), 'info', 6000);
     }
     setBappFrameVisible(true);
     openBapp(link.name, link.url).catch((e: unknown) => {

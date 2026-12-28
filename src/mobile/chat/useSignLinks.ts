@@ -20,7 +20,7 @@ import { heldHere, reportVaultSign, roomRequester } from './useRoomSign';
 import { nativeSealPath, resolveQrForVault, vaultSignRoute, vaultSignUrl } from './vaultSign';
 import { launchUrlOnce } from '../launchUrl';
 import { useSnackbar } from '../../hooks/useSnackbar';
-import { cleanSignLink, notHereLine, setSignAsk, signAsDecision, signHintOf, signLinkAfterSwitch } from './signAs';
+import { cleanSignLink, forAnotherLine, setSignAsk, signAsDecision, signHintOf, signLinkAfterSwitch } from './signAs';
 import { signAccounts } from './signAccounts';
 
 /**
@@ -118,7 +118,7 @@ export const useSignLinks = (enabled = true) => {
         // Another account here: ask first (SignAsHost). "Stay" hands the same link back without its hint.
         if (d.kind === 'other')
           return setSignAsk({ ...hint, me: d.me, target: d.id, stay: () => offerSignOrBappLink(hint.link) });
-        if (d.kind === 'none') say.current(notHereLine(hint.as), 'info', 6000);
+        if (d.kind === 'none') say.current(forAnotherLine(hint.as), 'info', 6000);
       }
       // bWalletX: the vault (above). A seal held on this device, or new native seals switched back on
       // (NATIVE_SEAL_NEW_ENABLED), still opens the wallet's own screen (chat/NativeSealPage.tsx). Not in a store build
