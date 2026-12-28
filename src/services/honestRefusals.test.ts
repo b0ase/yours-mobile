@@ -21,6 +21,7 @@ import {
   internalRefusal,
   pairingEndedError,
   promptStaleError,
+  sealApprovalEndedError,
   sealNotCoveredError,
   sheetBuildRefusal,
   siteBlockedError,
@@ -49,6 +50,7 @@ describe('each wallet refusal has its own code (bit-sign #774 list), never the d
     ['pairing ended', pairingEndedError(), PAIRING_ENDED_CODE],
     ['password / check failed', walletLockedError(), WALLET_LOCKED_CODE],
     ['seal pass busy', sealNotCoveredError(), SEAL_NOT_COVERED_CODE],
+    ['seal approval ended', sealApprovalEndedError(), SEAL_NOT_COVERED_CODE],
     ['payees unreadable', spendNotCoveredError(), SPEND_NOT_COVERED_CODE],
     ['internal', internalRefusal('reserved basket'), INTERNAL_REFUSAL_CODE],
   ];

@@ -46,9 +46,13 @@ describe('native seal: not in a store build', () => {
       return bg.slice(Math.max(0, i - back), i + needle.length);
     };
     expect(at('new SealPasses(Date.now')).toMatch(LITERAL);
-    // Its readiness check comes first inside the same branch (services/sealSign.ts), so the condition is further up.
-    expect(at('askSealSheet(site, sealSheetFor(', 1900)).toMatch(LITERAL);
-    expect(at('sealFirst.hold(sealSite),', 1500)).toMatch(LITERAL);
+    // The branch that asks and signs: the switch is the condition right in front of it, nothing further up counts.
+    const branch = bg.indexOf('const site = message.originator;\n        const ctx = accountContext;');
+    expect(branch).toBeGreaterThan(-1);
+    const condition = bg.slice(bg.lastIndexOf('\n      if (', branch), branch);
+    expect(condition).toMatch(LITERAL);
+    expect(bg.indexOf('askSealSheet(site, sealSheetFor(')).toBeGreaterThan(branch);
+    expect(bg.indexOf('sealFirst.hold(sealSite)')).toBeGreaterThan(branch);
     expect(at('? readSealSign(')).toMatch(LITERAL);
     expect(at('sealPasses.coversProtocol(')).toMatch(LITERAL);
     expect(src('mobile/bappFrame/frameBridge.ts')).toMatch(/\[ONE_APPROVAL_SEAL\]: NATIVE_SEAL_ENABLED/);

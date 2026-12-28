@@ -11,7 +11,7 @@ const setup = () => {
   const timers = new Map<number, { at: number; fn: () => void }>();
   const s = createSealFirst(
     gate,
-    { maxMs: 150, askMs: 25, restMs: 60 },
+    { maxMs: 150, askMs: 25, asks: 4, windowMs: 180 },
     {
       now: () => t,
       set: (fn, ms) => (timers.set(++n, { at: t + ms, fn }), n),
@@ -43,15 +43,41 @@ describe('a seal goes ahead of the device sync', () => {
     expect(timers.size).toBe(0);
   });
 
-  test('a site that keeps asking without an approval holds the sync 25 in every 60, never longer', () => {
+  test('each of four quick asks holds: the first and three retries while the wallet is busy', () => {
+    const { gate, s, pass } = setup();
+    for (let i = 0; i < 4; i++) {
+      const letGo = s.hold('a');
+      expect(gate.waiting()).toBe(true);
+      pass(20); // the readiness check gave up
+      letGo();
+      pass(3);
+    }
+    s.hold('a');
+    expect(gate.waiting()).toBe(false);
+  });
+
+  test('a site that keeps asking without an approval holds the sync 100 in every 180, never longer', () => {
     const { gate, s, pass } = setup();
     let waited = 0;
-    for (let i = 0; i < 240; i++) {
+    for (let i = 0; i < 720; i++) {
       s.hold('a');
       if (gate.waiting()) waited++;
       pass(1);
     }
-    expect(waited).toBe(100);
+    expect(waited).toBe(400);
+  });
+
+  test('a waiting sync never slips in as an approved seal takes over from an ask', async () => {
+    const { gate, s } = setup();
+    s.hold('a');
+    let woke = false;
+    void gate.idle().then(() => (woke = true));
+    s.hold('a', true);
+    await Promise.resolve();
+    expect(woke).toBe(false);
+    s.release('a');
+    await Promise.resolve();
+    expect(woke).toBe(true);
   });
 
   test('an approved seal whose site goes away lets go by itself', () => {

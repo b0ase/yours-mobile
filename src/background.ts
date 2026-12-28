@@ -309,6 +309,7 @@ import {
   pairingEndedError,
   leftUntickedError,
   promptStaleError,
+  sealApprovalEndedError,
   sealNotCoveredError,
   sheetBuildRefusal,
   SITE_BLOCKED_CODE,
@@ -8656,7 +8657,7 @@ if (!(
             if (!pairedGrantAllowed(site)) throw pairingEndedError();
           },
           stillApproved: () => {
-            if (!sealPasses?.approvedFor(sealSite, seal.recordHash)) throw sealNotCoveredError();
+            if (!sealPasses?.approvedFor(sealSite, seal.recordHash)) throw sealApprovalEndedError();
             if (accountContext !== ctx) throw walletNotReadyError();
           },
           failed: () => {

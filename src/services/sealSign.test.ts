@@ -184,6 +184,19 @@ describe('what changes while the person finds their USB key stops it', () => {
   });
 });
 
+test('nothing is awaited between the last check and the signing call', async () => {
+  const { wallet, signed } = account(key);
+  const w = world();
+  const check = w.steps.stillApproved;
+  w.steps.stillApproved = () => {
+    check();
+    // The first thing that can run after this check, if anything were awaited before signing.
+    queueMicrotask(() => void w.log.push(signed.length === 1 ? 'signed first' : 'something was awaited'));
+  };
+  await runSeal(wallet, seal, data, w.steps);
+  expect(w.log.at(-1)).toBe('signed first');
+});
+
 describe('another account can never sign it', () => {
   test('the open wallet is not the account the record names: refused before the sheet', async () => {
     const { wallet, signed } = account(PrivateKey.fromRandom());
@@ -237,12 +250,22 @@ describe('background.ts gives it the real steps', () => {
       "ensureUsbSeen('sign with your keys', site)",
       'if (await siteBlocked(site)) throw siteBlockedError()',
       'if (!pairedGrantAllowed(site)) throw pairingEndedError()',
-      'if (!sealPasses?.approvedFor(sealSite, seal.recordHash)) throw sealNotCoveredError()',
+      'if (!sealPasses?.approvedFor(sealSite, seal.recordHash)) throw sealApprovalEndedError()',
       'if (accountContext !== ctx) throw',
       'sealPasses.drop(sealSite)',
     ])
       expect(call).toContain(s);
-    expect(fn.indexOf('crossSiteSignRefusal(site, message.params)')).toBeLessThan(fn.indexOf('await runSeal('));
+    // A record naming another site: worked out AND refused, before the sheet.
+    const other = fn.indexOf('const otherSite = crossSiteSignRefusal(site, message.params);');
+    const refused = fn.indexOf('if (otherSite) throw new Error(otherSite);');
+    expect(other).toBeGreaterThan(0);
+    expect(refused).toBeGreaterThan(other);
+    expect(refused).toBeLessThan(fn.indexOf('await runSeal('));
+    // It failed: this call's own pass and hold, never another tab's.
+    const failed = call.slice(call.indexOf('failed: () => {'));
+    expect(failed).toContain('if (sealPasses?.approvedFor(sealSite, seal.recordHash)) sealPasses.drop(sealSite)');
+    expect(failed).toContain('letGo?.()');
+    expect(call).toContain('letGo = sealFirst.hold(sealSite, true)');
   });
   test('it answers once, with the marker the phone keeps its Face ID pass by, and goes no further', () => {
     const after = fn.slice(fn.indexOf('sealPasses?.signed('), fn.indexOf('await w.createSignature('));
