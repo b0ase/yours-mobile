@@ -36,7 +36,7 @@ const paymentOut = (r) => ({
 });
 const SIG_WINDOW_MS = 5 * 60 * 1000;
 const MAX_SATS = 21e14;
-/** The most an inbox read waits on the network for deliveries it wasn't sure of (promoteSeen). */
+/** The most an inbox read, or a delete, waits on the network for deliveries it wasn't sure of (promoteSeen, lookAtHeld). */
 const PROMOTE_BUDGET_MS = 3000;
 /** ARC answers that refuse a received payment outright (as paymailStore.js ARC_REFUSED). Anything else unclear is held. */
 const PAYMENT_REFUSED = /REJECTED|DOUBLE_SPEND/i;
@@ -682,26 +682,20 @@ function matchOutputs(tx, expected) {
   return vouts;
 }
 
-const MINUTE = 60_000;
-/** How long a refused delete keeps those names closed to new payment addresses (closing_at; the SQL has the same). */
-const CLOSING_MS = 30 * MINUTE;
-
 /** The most payments one "delete anyway" can name; with more waiting there is nothing to agree to yet (the SQL too). */
 const MAX_AGREED = 500;
 /**
- * "Delete anyway": exactly what the owner was shown (a payments_waiting answer) and gives up, only from the signed
- * fields, as `<satoshis>;<references>;<arrivingReferences>`, each list comma-separated. The database deletes only what
- * is within it. Resolves null for anything else.
+ * "Delete anyway": exactly the payments the owner was shown (a payments_waiting answer) and gives up, only from the signed
+ * fields, as `<satoshis>;<references>` (comma-separated). The database deletes only what is within it. Resolves null for
+ * anything else.
  */
 const agreedLoss = (fields) => {
   const s = fields && fields.deleteAnyway;
   if (s === undefined || s === null || s === '') return {};
-  const m = /^(0|[1-9]\d{0,15});([0-9a-f,]*);([0-9a-f,]*)$/.exec(String(s));
-  if (!m) return null;
-  const [references, arriving] = [m[2], m[3]].map((l) => (l ? l.split(',') : []));
-  const all = [...references, ...arriving];
-  if (all.length > MAX_AGREED || !all.every((r) => /^[0-9a-f]{32}$/.test(r))) return null;
-  return { agreed: { satoshis: Number(m[1]), references, arriving } };
+  const m = /^(0|[1-9]\d{0,15});([0-9a-f,]+)$/.exec(String(s));
+  const references = m ? m[2].split(',') : [];
+  if (!m || references.length > MAX_AGREED || !references.every((r) => /^[0-9a-f]{32}$/.test(r))) return null;
+  return { agreed: { satoshis: Number(m[1]), references } };
 };
 const BAD_AGREED_LOSS = [400, { error: 'deleteAnyway must name the payments shown and their total' }];
 
@@ -709,32 +703,11 @@ const BAD_AGREED_LOSS = [400, { error: 'deleteAnyway must name the payments show
  * The answer when a delete changed nothing (store.deleteNames). `what`: 'this wallet' or 'this name'. Wallets already
  * installed show `error` as it is and then stop, so it says what to do next.
  */
-const deleteRefused = (refusal, what) => {
-  const { reason, waiting = 0, unconfirmed = 0, satoshis = 0, arriving = 0 } = refusal;
+const deleteRefused = ({ reason, waiting = 0, satoshis = 0, references = null }, what) => {
   if (reason === 'waiting') {
-    const who =
-      waiting > 1
-        ? `${waiting} payments are still waiting for ${what}`
-        : waiting === 1
-          ? `1 payment is still waiting for ${what}`
-          : `A payment to ${what} may be on its way`;
-    const them = waiting > 1 ? 'them' : 'it';
-    // Unconfirmed: it arrives, or stops counting a day after it was first found missing (settleHeld).
-    const wait = unconfirmed
-      ? `Keep the wallet open to receive ${them}. If ${waiting > 1 ? 'they don’t' : 'it doesn’t'} arrive, try again tomorrow, at this time or later.`
-      : `Keep the wallet open to receive ${them}, and try again in ${arriving ? '15' : 'a few'} minutes.`;
-    // These names are closed to new payments meanwhile (CLOSING_MS).
-    const closed = what === 'this name' ? 'This name' : 'Your paymail';
-    const note = unconfirmed || arriving ? ` ${closed} takes no new payments for 30 minutes.` : '';
-    const error = `${who}, so nothing was deleted here. ${wait}${note}`;
-    const { references = null, arriving_references: arrivingReferences = null } = refusal;
-    return [
-      409,
-      {
-        ...{ error, code: 'payments_waiting', waiting, unconfirmed, satoshis: Number(satoshis), arriving },
-        ...{ references, arrivingReferences },
-      },
-    ];
+    const [who, them] = waiting > 1 ? [`${waiting} payments are`, 'them'] : ['1 payment is', 'it'];
+    const error = `${who} still waiting for ${what}, so nothing was deleted here. Keep the wallet open for a few minutes to receive ${them}, then try again.`;
+    return [409, { error, code: 'payments_waiting', waiting, satoshis: Number(satoshis), references }];
   }
   if (reason === 'blocked')
     return [
@@ -755,13 +728,14 @@ const deleteRefused = (refusal, what) => {
  *   renameAlias(from, to, key) → 'ok'|'taken'|'gone'
  *   (never an upsert on names: b-Aware #F-237)
  *   insertPayment(row)                    getPayment(reference) → row|null
- *   updatePayment(reference, patch)       listInbox(identityKey) → rows (status 'received')
+ *   updatePayment(reference, patch) (throws when the payment is gone)
+ *   listInbox(identityKey) → rows (status 'received')
  *   listUnseen(identityKey) → rows (optional: 'pending' with a txid the network didn't have yet; receive)
  *   countRecentPayments(alias, sinceIso) → number
- *   listHeld(identityKey, alias?) → every 'pending' payment with a txid; updateHeld(reference, txid, patch) → false when
- *     it is no longer pending with that txid
- *   deleteNames(identityKey, { alias, agreed: { satoshis, references, arriving } }) → { deleted: true, aliases, payments } (counts), or { deleted: false,
- *     reason: 'waiting' (+ the figures and lists) | 'blocked' | 'gone' | 'unavailable' }
+ *   listHeld(identityKey, alias?) → newest 'pending' payments with a txid; receiveHeld(reference, txid, iso) → true when
+ *     this call made it received
+ *   deleteNames(identityKey, { alias, agreed: { satoshis, references } }) → { deleted: true, aliases, payments } (counts),
+ *     or { deleted: false, reason: 'waiting' (+ waiting, satoshis, references) | 'blocked' | 'gone' | 'unavailable' }
  *   deleteBinding(alias, key), deleteBindingsByKey(identityKey) (signed name bindings of released names)
  * `broadcast(tx, beefHex)` is optional: lib/paymailStore.js arcSubmit, resolving { txStatus, accepted, refused, … }.
  * Only `accepted: true` (or networkStatus 'seen') counts a payment or a name fee as on the network.
@@ -862,10 +836,6 @@ function makeHandlers({
   network = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
     ? async () => 'unclear'
     : require('./paymailStore').networkStatus(env),
-  // Does the explorer clearly not have it? (lib/paymailStore.js explorerMissing.) Off under tests unless injected.
-  offChain = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
-    ? async () => false
-    : require('./paymailStore').explorerMissing(),
 }) {
   const verifySignedOnce = makeReplayGuard();
   // Company paymails (PAYMAIL_COMPANIES): the alias row (identity key) is provisioned in the DB by the owner;
@@ -1089,67 +1059,39 @@ function makeHandlers({
     clearTimeout(timer);
   };
 
-  /** A held delivery the network has: received, once, with the receipt and the notice an ordinary delivery gets. */
-  const receiveHeld = async (key, { reference, txid }) => {
-    const pay = await store.getPayment(reference);
-    if (!pay || pay.txid !== txid) return;
-    const received = { status: 'received', received_at: new Date(now()).toISOString() };
-    if (!(await store.updateHeld(reference, txid, received))) return;
-    const main = store.getAliasByKey ? await store.getAliasByKey(key).catch(() => null) : null;
-    const sender = String(pay.sender_handle || '');
-    await paymailNotify.inBackground(
-      notifyPaid({
-        identityKey: key,
-        aliases: [pay.alias, main && main.alias].filter(Boolean),
-        satoshis: pay.satoshis,
-        sender,
-      }),
-    );
-    const co = companyOf(pay.alias);
-    if (!co) return;
-    const { tx } = parseIncoming(pay.beef || pay.raw_tx);
-    await recordOfferReceipt(
-      co,
-      { alias: pay.alias },
-      tx,
-      txid,
-      pay.outputs.map((o) => o.vout),
-      {},
-    );
-  };
-
   /**
-   * The owner is deleting a name: ask the network about every delivery to it that wasn't confirmed, however old. One it
-   * has is received, and waits to be collected. One it hasn't (or ARC only holds) is noted, with the time of this first
-   * look; the database stops counting it a full day after that, if it is still clearly not found then. The time an
-   * address was given out says nothing about when it was paid, so it plays no part. Anything unclear counts.
+   * The owner is deleting a name: one quick look at the deliveries to it that weren't confirmed. One the network has now
+   * is received, with the receipt and the notice an ordinary delivery gets, and so waits to be collected. Anything else,
+   * a failure or no time left included, changes nothing: the database sets those aside.
    */
-  const settleHeld = async (key, alias) => {
+  const lookAtHeld = async (key, alias) => {
     if (!store.listHeld) return;
-    // The ones looked at longest ago first, so with very many each try gets further.
-    const looked = (p) => Date.parse(p.missing_checked_at || '') || 0;
-    const rows = (await store.listHeld(key, alias).catch(() => [])).sort((a, b) => looked(a) - looked(b));
-    const until = Date.now() + 10_000;
-    const next = async () => {
-      for (let p = rows.shift(); p && Date.now() < until; p = rows.shift()) {
-        try {
-          const st = await network(p.txid);
-          if (st === 'seen') await receiveHeld(key, p);
-          if (st !== 'missing' && st !== 'out') continue;
-          const clear = st === 'missing' || (await offChain(p.txid));
-          const at = new Date(now()).toISOString();
-          const known = p.missing_txid === p.txid && p.missing_since;
-          const note = {
-            ...(known ? {} : { missing_txid: p.txid, missing_since: at }),
-            ...(clear ? { missing_checked_at: at } : {}),
-          };
-          if (Object.keys(note).length) await store.updateHeld(p.reference, p.txid, note);
-        } catch (e) {
-          console.error('paymail held check failed', p.txid, String(e && e.message ? e.message : e).slice(0, 200));
-        }
-      }
+    const look = async ({ reference, txid }) => {
+      if ((await network(txid)) !== 'seen') return;
+      const pay = await store.getPayment(reference);
+      if (!pay || !(await store.receiveHeld(reference, txid, new Date(now()).toISOString()))) return;
+      const main = store.getAliasByKey ? await store.getAliasByKey(key).catch(() => null) : null;
+      await paymailNotify.inBackground(
+        notifyPaid({
+          identityKey: key,
+          aliases: [pay.alias, main && main.alias].filter(Boolean),
+          satoshis: pay.satoshis,
+          sender: String(pay.sender_handle || ''),
+        }),
+      );
+      const co = companyOf(pay.alias);
+      if (!co) return;
+      const { tx } = parseIncoming(pay.beef || pay.raw_tx);
+      const vouts = pay.outputs.map((o) => o.vout);
+      await recordOfferReceipt(co, { alias: pay.alias }, tx, txid, vouts, {});
     };
-    await Promise.all(Array.from({ length: 10 }, next));
+    const failed = (e) =>
+      console.error('paymail held look failed', String(e && e.message ? e.message : e).slice(0, 200));
+    const rows = await store.listHeld(key, alias).catch((e) => (failed(e), []));
+    const all = Promise.all(rows.map((p) => look(p).catch(failed)));
+    let timer;
+    await Promise.race([all, new Promise((r) => (timer = setTimeout(r, PROMOTE_BUDGET_MS)))]);
+    clearTimeout(timer);
   };
 
   /**
@@ -1747,9 +1689,6 @@ function makeHandlers({
       const satoshis = Math.floor(Number(body && body.satoshis));
       if (!Number.isFinite(satoshis) || satoshis < 1 || satoshis > MAX_SATS)
         return [400, { error: 'invalid-satoshis' }];
-      // Its owner is deleting it: no new address, so nobody pays a name that is about to go.
-      if (row.closing_at && now() - Date.parse(row.closing_at) < CLOSING_MS)
-        return [503, { error: 'not-receiving-now' }];
       const since = new Date(now() - 60 * 60 * 1000).toISOString();
       if ((await store.countRecentPayments(row.alias, since)) > p2pHourlyLimit(row.alias))
         return [429, { error: 'rate-limited' }];
@@ -2328,8 +2267,8 @@ function makeHandlers({
     },
 
     // Account deletion (Apple 5.1.1(v), Google Play): removes the alias and every inbox row for
-    // this identity key. The wallet collects the inbox first, so no uncollected payment's
-    // derivation data is lost. On-chain payments themselves are unaffected.
+    // this identity key (`delete` below). The wallet collects the inbox first, and what isn't settled is set
+    // aside (migrations/20261228_paymail_delete_waiting.sql). On-chain payments themselves are unaffected.
     // Apps › Add app (owner, 5 Oct 2026): the wallet's own list, so a 12-word restore brings it back.
     // Signed by the identity key both ways; the list is private to that wallet.
     appsGet: async (_q, body) => {
@@ -2373,7 +2312,7 @@ function makeHandlers({
         return [404, { error: 'That name is not on this wallet' }];
       const agreed = agreedLoss(body.fields);
       if (!agreed) return BAD_AGREED_LOSS;
-      await settleHeld(key, alias);
+      await lookAtHeld(key, alias);
       // While the row is ours, any OTHER key's forward from this name is stale (a leftover from before a handover):
       // dropped first, so the name really is free for anyone afterwards.
       await store.deleteForeignForwards?.(alias, key);
@@ -2535,7 +2474,7 @@ function makeHandlers({
       if (!agreed) return BAD_AGREED_LOSS;
       const key = String(body.identityKey).toLowerCase();
       const row = await store.getAliasByKey(key);
-      await settleHeld(key);
+      await lookAtHeld(key);
       const removed = await store.deleteNames(key, agreed);
       if (removed.deleted !== true) return deleteRefused(removed, 'this wallet');
       // Its names are free now: drop the bindings this key signed (b-Aware 25 Oct 2026, darkasep112).

@@ -607,12 +607,15 @@ function supabaseStore(env = process.env, f = fetch) {
         body: JSON.stringify(row),
       }),
     getPayment: (ref) => one(`bwallet_paymail_payments?reference=eq.${q(ref)}&limit=1`),
-    updatePayment: (ref, patch) =>
-      req(`bwallet_paymail_payments?reference=eq.${q(ref)}`, {
+    // Throws when the payment is gone (its name was deleted meanwhile), so nobody is told it was received.
+    updatePayment: async (ref, patch) => {
+      const rows = await req(`bwallet_paymail_payments?reference=eq.${q(ref)}&select=reference`, {
         method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
+        headers: { Prefer: 'return=representation' },
         body: JSON.stringify(patch),
-      }),
+      });
+      if (!rows?.length) throw new Error('payment is gone');
+    },
     listInbox: async (k) =>
       (await req(
         `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=eq.received&order=received_at.asc&limit=50`,
@@ -623,17 +626,21 @@ function supabaseStore(env = process.env, f = fetch) {
       (await req(
         `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=eq.pending&txid=not.is.null&created_at=gte.${q(new Date(Date.now() - 2 * 86_400_000).toISOString())}&order=created_at.desc&limit=5`,
       )) ?? [],
-    // Every delivery the network hasn't confirmed, oldest first, however old: checked when its owner deletes a name.
+    // Deliveries the network hadn't confirmed, newest first: a quick look when their owner deletes a name.
     listHeld: async (k, alias) =>
       (await req(
-        `bwallet_paymail_payments?identity_key=eq.${q(k)}${alias ? `&alias=eq.${q(alias)}` : ''}&status=eq.pending&txid=not.is.null&select=reference,txid,missing_txid,missing_since,missing_checked_at&order=created_at.asc&limit=1000`,
+        `bwallet_paymail_payments?identity_key=eq.${q(k)}${alias ? `&alias=eq.${q(alias)}` : ''}&status=eq.pending&txid=not.is.null&select=reference,txid&order=created_at.desc&limit=30`,
       )) ?? [],
-    // A change to one of those, only while it is still pending and about that transaction. Resolves false otherwise.
-    updateHeld: async (ref, txid, patch) =>
+    // One of those is received, only while it is still pending and about that transaction. Resolves false otherwise.
+    receiveHeld: async (ref, txid, at) =>
       !!(
         await req(
           `bwallet_paymail_payments?reference=eq.${q(ref)}&status=eq.pending&txid=eq.${q(txid)}&select=reference`,
-          { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(patch) },
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({ status: 'received', received_at: at }),
+          },
         )
       )?.length,
     // Restore from seed: received and collected payments (newest 500), for re-internalizing on a new device.
@@ -699,9 +706,9 @@ function supabaseStore(env = process.env, f = fetch) {
       }),
     /**
      * Delete one of a wallet's names (`alias`), or all of them, with their payment records: one database step
-     * (migrations/20261228_paymail_delete_waiting.sql), or nothing when payments are waiting. `agreed`: exactly what the
-     * owner was shown and agreed to give up ({ satoshis, references, arriving }); anything beyond it refuses. There is
-     * no second way to delete: before the migration runs the answer is 'unavailable' and nothing is deleted.
+     * (migrations/20261228_paymail_delete_waiting.sql), or nothing while payments wait to be collected. `agreed`: exactly
+     * those the owner was shown and agreed to give up ({ satoshis, references }). What isn't settled yet is set aside
+     * there, never lost. There is no second way to delete: before the migration runs the answer is 'unavailable'.
      */
     deleteNames: async (k, { alias, agreed } = {}) => {
       if (!k) throw new Error('deleteNames needs the owner key');
@@ -712,7 +719,6 @@ function supabaseStore(env = process.env, f = fetch) {
             p_key: String(k).toLowerCase(),
             p_alias: alias ?? null,
             p_agreed: agreed?.references ?? null,
-            p_agreed_arriving: agreed?.arriving ?? null,
             p_agreed_satoshis: agreed?.satoshis ?? null,
           }),
         });
@@ -920,21 +926,6 @@ function wocTx(f = fetch) {
   };
 }
 
-/**
- * True only when WhatsOnChain clearly answers that it has no such transaction. Any failure is false. For a delivery ARC
- * holds without the network having taken it (networkStatus 'out').
- */
-const explorerMissing =
-  (f = fetch) =>
-  async (txid) => {
-    try {
-      const r = await timed(f, 6_000)(`https://api.whatsonchain.com/v1/bsv/main/tx/hash/${txid}`);
-      return r.status === 404;
-    } catch {
-      return false;
-    }
-  };
-
 /** True only when the network has the txid (networkStatus 'seen'). Fails closed. */
 const networkSeen =
   (env = process.env, f = fetch) =>
@@ -945,7 +936,6 @@ module.exports = {
   supabaseStore,
   arcSubmit,
   networkStatus,
-  explorerMissing,
   networkSeen,
   wocTx,
   unminedAncestors,

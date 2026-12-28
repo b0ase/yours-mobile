@@ -10,7 +10,7 @@ const read = (name) => fs.readFileSync(path.join(import.meta.dir, '..', '..', 'm
 const NAME = '20261228_paymail_delete_waiting.sql';
 const sql = read(NAME);
 
-test(`${NAME}: not run yet, one transaction, only our server may call it`, () => {
+test(`${NAME}: not run yet, one transaction, only our server may call it, and no existing table is changed`, () => {
   const code = sql
     .split('\n')
     .filter((l) => !/^\s*--/.test(l))
@@ -19,18 +19,20 @@ test(`${NAME}: not run yet, one transaction, only our server may call it`, () =>
   expect(code.match(/^begin;$/gm)?.length).toBe(1);
   expect(code.match(/^commit;$/gm)?.length).toBe(1);
   expect(sql.trimEnd().endsWith("commit;\nnotify pgrst, 'reload schema';")).toBe(true);
-  const fn = 'public.bwallet_delete_paymail(text, text, text[], text[], bigint)';
+  const fn = 'public.bwallet_delete_paymail(text, text, text[], bigint)';
   expect(code).toContain(`revoke all on function ${fn} from public, anon, authenticated;`);
   expect(code).toContain(`grant execute on function ${fn} to service_role;`);
-  expect(code).toContain('security invoker');
-  // Before the first statement that locks a table: live payments are not to queue behind it.
-  expect(code).toMatch(/begin;\nset local lock_timeout = '3s';\n\nalter table/);
+  expect(code).not.toContain('security definer');
+  expect(code.match(/^alter table .*$/gm)).toEqual([
+    'alter table public.bwallet_paymail_set_aside enable row level security;',
+  ]);
+  expect(code).not.toContain('cron.schedule'); // written down, not switched on
 });
 
 const ANN = '02' + 'aa'.repeat(32);
 const BOB = '03' + 'bb'.repeat(32);
 const TX = 'cc'.repeat(32);
-const TX2 = 'dd'.repeat(32);
+const OUTPUTS = JSON.stringify([{ script: '76a9', satoshis: 1000, derivationPrefix: 'p', derivationSuffix: 's' }]);
 const bin = findPostgres();
 if (!bin && !process.env.CI) console.log(`${NAME}: no Postgres on this machine, so the SQL itself was not run`);
 test.skipIf(!process.env.CI)(`${NAME}: CI has a Postgres to run it on`, () => expect(bin).not.toBeNull());
@@ -55,31 +57,25 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
   }, 60_000);
   afterAll(() => pg?.stop());
 
-  const pay = async (
-    key,
-    alias,
-    status,
-    { txid = null, age = '1 day', sats = 1000, missing = null, since = '2 days', looked = '1 minute' } = {},
-  ) => {
+  const pay = async (key, alias, status, { txid = null, sats = 1000 } = {}) => {
     const ref = (++n).toString(16).padStart(32, '0');
     await a.unsafe(
       `insert into bwallet_paymail_payments
-         (reference, alias, identity_key, satoshis, outputs, status, txid, created_at,
-          missing_txid, missing_since, missing_checked_at)
-       values ($1, $2, $3, $4, '[]', $5, $6, now() - $7::interval, $8, now() - $9::interval, now() - $10::interval)`,
-      [ref, alias, key, sats, status, txid, age, missing, missing && since, missing && looked],
+         (reference, alias, identity_key, satoshis, outputs, status, txid, beef, raw_tx, sender_handle, note, created_at)
+       values ($1, $2, $3, $4, $5::text::jsonb, $6, $7, $8, $9, 'bob@x', 'hi', now() - interval '9 days')`,
+      [ref, alias, key, sats, OUTPUTS, status, txid, txid && 'beef', txid && 'raw'],
     );
     return ref;
   };
   /** As the server calls it. `agreed`: an earlier refusal, or parts of one. */
-  const del = async (key, { alias = null, agreed = null, on = a } = {}) => {
-    const list = (l) => (l ? `{${l.join(',')}}` : null);
-    return (
-      await on.unsafe('select bwallet_delete_paymail($1, $2, $3::text[], $4::text[], $5::bigint) as r', [
-        ...[key, alias, list(agreed?.references), list(agreed?.arriving_references), agreed?.satoshis ?? null],
+  const del = async (key, { alias = null, agreed = null, on = a } = {}) =>
+    (
+      await on.unsafe('select bwallet_delete_paymail($1, $2, $3::text[], $4::bigint) as r', [
+        ...[key, alias, agreed?.references ? `{${agreed.references.join(',')}}` : null, agreed?.satoshis ?? null],
       ])
     )[0].r;
-  };
+  const aside = async (key = ANN) =>
+    a.unsafe('select * from bwallet_paymail_set_aside where identity_key = $1 order by reference', [key]);
   const left = async (key) => {
     const count = async (t) =>
       (await a.unsafe(`select count(*)::int as n from ${t} where identity_key = $1`, [key]))[0].n;
@@ -89,12 +85,9 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
       await count('bwallet_paymail_forwards'),
     ];
   };
-  const closing = async (alias) =>
-    (await a.unsafe('select closing_at from bwallet_paymail_aliases where alias = $1', [alias]))[0].closing_at;
-
   beforeEach(async () => {
     await a.unsafe('delete from bwallet_paymail_payments; delete from bwallet_paymail_aliases;');
-    await a.unsafe('delete from bwallet_paymail_forwards;');
+    await a.unsafe('delete from bwallet_paymail_forwards; delete from bwallet_paymail_set_aside;');
     for (const [alias, k] of [
       ['ann', ANN],
       ['ann-2', ANN],
@@ -107,147 +100,80 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
 
   test('nothing waiting: every name, record and forward of this wallet goes, nobody else’s', async () => {
     await pay(ANN, 'ann', 'collected', { txid: TX });
-    await pay(ANN, 'ann', 'pending');
-    await pay(ANN, 'ann-2', 'expired');
-    expect(await del(ANN.toUpperCase())).toMatchObject({ deleted: true, aliases: 2, payments: 3 });
+    expect(await del(ANN.toUpperCase())).toEqual({ deleted: true, aliases: 2, payments: 1, set_aside: 0 });
     expect(await left(ANN)).toEqual([0, 0, 0]);
     expect(await left(BOB)).toEqual([1, 1, 0]);
+    expect((await aside()).length).toBe(0);
+  });
+
+  test('what isn’t settled doesn’t stop it, and is set aside with only what is needed to claim it', async () => {
+    const open = await pay(ANN, 'ann', 'pending');
+    const held = await pay(ANN, 'ann-2', 'pending', { txid: TX });
+    const old = await pay(ANN, 'ann-2', 'expired', { txid: TX });
+    await pay(ANN, 'ann', 'collected', { txid: TX });
+    expect(await del(ANN)).toEqual({ deleted: true, aliases: 2, payments: 4, set_aside: 3 });
+    const rows = await aside();
+    expect(rows.map((r) => [r.reference, r.txid, r.beef, r.raw_tx])).toEqual([
+      [open, null, null, null],
+      [held, TX, 'beef', 'raw'],
+      [old, TX, 'beef', 'raw'],
+    ]);
+    expect(rows[0].outputs).toEqual(JSON.parse(OUTPUTS));
+    expect(Date.now() - rows[0].created_at.getTime()).toBeGreaterThan(8 * 86_400_000);
+    expect(Date.now() - rows[0].set_aside_at.getTime()).toBeLessThan(60_000);
+    expect(Object.keys(rows[0]).sort()).toEqual(
+      ['beef', 'created_at', 'identity_key', 'outputs', 'raw_tx', 'reference', 'set_aside_at', 'txid'].sort(),
+    );
   });
 
   test('unlinking one name takes that name and its records only', async () => {
-    await pay(ANN, 'ann', 'received', { txid: TX });
-    await pay(ANN, 'ann-2', 'collected', { txid: TX });
-    expect(await del(ANN, { alias: 'Ann-2' })).toMatchObject({ deleted: true, aliases: 1, payments: 1 });
-    expect(await left(ANN)).toEqual([1, 1, 1]);
+    const waiting = await pay(ANN, 'ann', 'received', { txid: TX });
+    const held = await pay(ANN, 'ann-2', 'pending', { txid: TX });
+    await pay(ANN, 'ann', 'pending');
+    expect(await del(ANN, { alias: 'Ann-2' })).toEqual({ deleted: true, aliases: 1, payments: 1, set_aside: 1 });
+    expect((await aside()).map((r) => r.reference)).toEqual([held]);
+    expect(await left(ANN)).toEqual([1, 2, 1]);
     const agreed = await del(ANN, { alias: 'ann' });
-    expect(agreed).toMatchObject({ deleted: false, reason: 'waiting', waiting: 1 });
+    expect(agreed).toEqual({
+      ...{ deleted: false, reason: 'waiting', waiting: 1, satoshis: 1000, references: [waiting] },
+    });
     expect(await del(ANN, { alias: 'bob' })).toEqual({ deleted: false, reason: 'gone' });
-    expect(await del(ANN, { alias: 'ann', agreed })).toMatchObject({ deleted: true });
+    expect(await del(ANN, { alias: 'ann', agreed })).toMatchObject({ deleted: true, set_aside: 2 });
     expect(await left(BOB)).toEqual([1, 1, 0]);
   });
 
-  test('received or unconfirmed payments refuse, all of them counted, on every name', async () => {
-    await Promise.all(Array.from({ length: 60 }, () => pay(ANN, 'ann', 'received', { txid: TX, missing: TX })));
-    await pay(ANN, 'ann-2', 'pending', { txid: TX, sats: 5, age: '60 days' });
+  test('payments that wait to be collected refuse, all of them counted, on every name; nothing moves', async () => {
+    await Promise.all(Array.from({ length: 60 }, () => pay(ANN, 'ann', 'received', { txid: TX })));
+    await pay(ANN, 'ann-2', 'received', { txid: TX, sats: 5 });
+    await pay(ANN, 'ann', 'pending');
     const before = await left(ANN);
-    const counts = { waiting: 61, unconfirmed: 1, satoshis: 60005, arriving: 0 };
     const r = await del(ANN);
-    expect(r).toMatchObject({ deleted: false, reason: 'waiting', ...counts, arriving_references: [] });
+    expect(r).toMatchObject({ deleted: false, reason: 'waiting', waiting: 61, satoshis: 60005 });
     expect(r.references.length).toBe(61);
     expect(await left(ANN)).toEqual(before);
+    expect((await aside()).length).toBe(0);
   });
 
-  test('a delivery stops counting a full day after it was first found missing, while it still is', async () => {
-    const held = (o) => pay(ANN, 'ann', 'pending', { txid: TX, age: '60 days', missing: TX, ...o });
-    const counts = async (o) => {
-      const ref = await held(o);
-      const r = await del(ANN, { alias: 'ann' });
-      if (r.deleted)
-        await a.unsafe("insert into bwallet_paymail_aliases (alias, identity_key) values ('ann', $1)", [ANN]);
-      else await a.unsafe('delete from bwallet_paymail_payments where reference = $1', [ref]);
-      return !r.deleted;
-    };
-    expect(await counts({ since: '1 day' })).toBe(false);
-    expect(await counts({ since: '23 hours 59 minutes' })).toBe(true);
-    expect(await counts({ since: null })).toBe(true);
-    expect(await counts({ looked: '6 minutes' })).toBe(true);
-    expect(await counts({ looked: null })).toBe(true);
-    expect(await counts({ missing: null })).toBe(true);
-    expect(await counts({ missing: TX2, age: '1 minute' })).toBe(true); // another transaction took its place
-    // Beside one that counts, it is in none of the figures; a received one always counts.
-    await held({ since: '1 day' });
-    const ref = await pay(ANN, 'ann', 'received', { txid: TX, sats: 7, missing: TX });
-    const rest = { waiting: 1, unconfirmed: 0, satoshis: 7, arriving: 0, references: [ref] };
-    expect(await del(ANN)).toMatchObject({ deleted: false, ...rest });
-  });
-
-  test('an address given out in the last 15 minutes refuses; an older one does not', async () => {
-    await pay(ANN, 'ann', 'pending', { age: '16 minutes' });
-    const ref = await pay(ANN, 'ann', 'pending', { age: '14 minutes' });
-    expect(await del(ANN)).toMatchObject({ reason: 'waiting', waiting: 0, arriving: 1 });
-    await a.unsafe(
-      "update bwallet_paymail_payments set created_at = now() - interval '15 minutes' where reference = $1",
-      [ref],
-    );
-    expect((await del(ANN)).deleted).toBe(true);
-  });
-
-  test('only something unsettled closes the names, once per half hour, and only the names asked about', async () => {
-    const ref = await pay(ANN, 'ann', 'received', { txid: TX });
-    await del(ANN);
-    expect(await closing('ann')).toBeNull();
-    await a.unsafe("update bwallet_paymail_payments set status = 'pending' where reference = $1", [ref]);
-    await del(ANN, { alias: 'ann' });
-    const first = await closing('ann');
-    expect(first).not.toBeNull();
-    expect(await closing('ann-2')).toBeNull();
-    await a.unsafe("update bwallet_paymail_aliases set closing_at = now() - interval '10 minutes' where alias = 'ann'");
-    const kept = await closing('ann');
-    await del(ANN);
-    expect(await closing('ann')).toEqual(kept);
-    await a.unsafe("update bwallet_paymail_aliases set closing_at = now() - interval '31 minutes'");
-    await del(ANN);
-    expect(Date.now() - (await closing('ann')).getTime()).toBeLessThan(60_000);
-    expect(await closing('ann-2')).toEqual(await closing('ann'));
-    expect(Date.now() - (await closing('bob')).getTime()).toBeGreaterThan(30 * 60_000);
-  });
-
-  test('delete anyway covers exactly what was shown: those payments, up to that total', async () => {
+  test('delete anyway covers exactly what was shown, up to that total; those are set aside too', async () => {
     const one = await pay(ANN, 'ann', 'received', { txid: TX, sats: 10 });
-    const two = await pay(ANN, 'ann', 'pending', { txid: TX, sats: 20 });
-    const three = await pay(ANN, 'ann', 'pending', { age: '1 minute', sats: 5000 });
+    const two = await pay(ANN, 'ann', 'received', { txid: TX, sats: 20 });
     const shown = await del(ANN);
-    expect(shown).toMatchObject({ satoshis: 30, references: [one, two], arriving_references: [three] });
-    for (const part of [
-      { references: [one] },
-      { references: [one, three] },
-      { arriving_references: [] },
-      { satoshis: 29 },
-      { satoshis: null },
-      { references: null },
-    ])
+    expect(shown).toMatchObject({ satoshis: 30, references: [one, two] });
+    for (const part of [{ references: [one] }, { satoshis: 29 }, { satoshis: null }, { references: null }])
       expect((await del(ANN, { agreed: { ...shown, ...part } })).deleted).toBe(false);
-    expect(await left(ANN)).toEqual([2, 3, 1]);
-    expect(await del(ANN, { agreed: shown })).toMatchObject({ deleted: true, waiting: 2, arriving: 1, payments: 3 });
+    expect(await left(ANN)).toEqual([2, 2, 1]);
+    expect(await del(ANN, { agreed: shown })).toMatchObject({ deleted: true, set_aside: 2 });
+    expect((await aside()).map((r) => r.reference)).toEqual([one, two]);
   });
 
   test('a new payment in the place of an agreed one is a fresh question; fewer than agreed is not', async () => {
     const small = await pay(ANN, 'ann', 'received', { txid: TX, sats: 10 });
     const agreed = await del(ANN);
     await a.unsafe("update bwallet_paymail_payments set status = 'collected' where reference = $1", [small]);
-    const big = await pay(ANN, 'ann', 'received', { txid: TX, sats: 9 });
-    expect(await del(ANN, { agreed })).toMatchObject({ deleted: false, waiting: 1, satoshis: 9, references: [big] });
-    await a.unsafe("update bwallet_paymail_payments set status = 'collected' where reference = $1", [big]);
+    const next = await pay(ANN, 'ann', 'received', { txid: TX, sats: 9 });
+    expect(await del(ANN, { agreed })).toMatchObject({ deleted: false, waiting: 1, satoshis: 9, references: [next] });
+    await a.unsafe("update bwallet_paymail_payments set status = 'collected' where reference = $1", [next]);
     expect((await del(ANN, { agreed })).deleted).toBe(true);
-  });
-
-  test('an agreed address that has been paid since is not covered; an agreed payment that was let go is', async () => {
-    const ref = await pay(ANN, 'ann', 'pending', { age: '1 minute' });
-    const agreed = await del(ANN, { alias: 'ann' });
-    for (const status of ['pending', 'received']) {
-      await a.unsafe('update bwallet_paymail_payments set txid = $2, status = $3 where reference = $1', [
-        ref,
-        TX,
-        status,
-      ]);
-      expect((await del(ANN, { alias: 'ann', agreed })).deleted).toBe(false);
-      expect((await del(ANN, { agreed })).deleted).toBe(false);
-    }
-    const paid = await del(ANN);
-    await a.unsafe("update bwallet_paymail_payments set txid = null, status = 'pending' where reference = $1", [ref]);
-    expect((await del(ANN, { agreed: paid })).deleted).toBe(true);
-  });
-
-  test('not even when the total is the same', async () => {
-    const seen = await pay(ANN, 'ann', 'received', { txid: TX });
-    const ref = await pay(ANN, 'ann', 'pending', { age: '1 minute' });
-    const agreed = await del(ANN);
-    await a.unsafe("update bwallet_paymail_payments set status = 'collected' where reference = $1", [seen]);
-    await a.unsafe("update bwallet_paymail_payments set status = 'received', txid = $2 where reference = $1", [
-      ref,
-      TX,
-    ]);
-    expect(await del(ANN, { agreed })).toMatchObject({ deleted: false, waiting: 1, satoshis: agreed.satoshis });
   });
 
   test('with more than 500 there is no list, so nothing to agree to', async () => {
@@ -257,8 +183,27 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
       [ANN, TX],
     );
     expect((await del(ANN)).references.length).toBe(500);
-    await pay(ANN, 'ann', 'pending', { age: '1 minute' });
-    expect(await del(ANN)).toMatchObject({ waiting: 500, arriving: 1, references: null, arriving_references: null });
+    await pay(ANN, 'ann', 'received', { txid: TX });
+    expect(await del(ANN)).toMatchObject({ waiting: 501, references: null });
+  });
+
+  test('the clean-up removes them after 12 months, or 90 days with no transaction; our server can’t run it', async () => {
+    const put = (ref, txid, age) =>
+      a.unsafe(
+        `insert into bwallet_paymail_set_aside (reference, identity_key, outputs, txid, created_at, set_aside_at)
+         values ($1, $2, '[]', $3, now(), now() - $4::interval)`,
+        [ref, ANN, txid, age],
+      );
+    await put('a', TX, '13 months');
+    await put('b', TX, '11 months');
+    await put('c', null, '91 days');
+    await put('d', null, '89 days');
+    await a.unsafe('set role service_role');
+    await expect(a.unsafe('select bwallet_set_aside_cleanup()').finally(() => a.unsafe('reset role'))).rejects.toThrow(
+      'permission denied',
+    );
+    expect((await a.unsafe('select bwallet_set_aside_cleanup() as n'))[0].n).toBe(2);
+    expect((await aside()).map((r) => r.reference)).toEqual(['b', 'd']);
   });
 
   test('another wallet’s records on one of these names: refused, nothing deleted', async () => {
@@ -290,13 +235,23 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
     }
   });
 
-  test('a bad key is an error; the server role may call it, others may not', async () => {
+  test('a bad key is an error; only the server role may delete, and only it can read what was set aside', async () => {
     await expect(del('nope')).rejects.toThrow('bad key');
-    await a.unsafe('set role service_role');
-    const mine = await del(ANN).finally(() => a.unsafe('reset role'));
-    expect(mine.deleted).toBe(true);
-    await a.unsafe('set role anon');
-    await expect(del(BOB).finally(() => a.unsafe('reset role'))).rejects.toThrow('permission denied');
+    await pay(ANN, 'ann', 'pending');
+    const as = async (role, run) => {
+      await a.unsafe(`set role ${role}`);
+      return run().finally(() => a.unsafe('reset role'));
+    };
+    const read = () => a.unsafe('select count(*)::int as n from bwallet_paymail_set_aside');
+    // The test database's service_role has no bypassrls, which Supabase's has.
+    await a.unsafe('alter role service_role bypassrls');
+    expect(await as('service_role', () => del(ANN))).toMatchObject({ deleted: true, set_aside: 1 });
+    expect((await as('service_role', read))[0].n).toBe(1);
+    await expect(as('service_role', () => a.unsafe('delete from bwallet_paymail_set_aside'))).rejects.toThrow('denied');
+    for (const role of ['anon', 'authenticated']) {
+      await expect(as(role, () => del(BOB))).rejects.toThrow('permission denied');
+      await expect(as(role, read)).rejects.toThrow('permission denied');
+    }
   });
 
   // ---- two connections at once ----
@@ -345,30 +300,41 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
     ['unlinking', 'ann'],
   ]) {
     const go = (on) => del(ANN, { alias, on });
-    for (const status of ['received', 'pending']) {
-      test(`a delivery being written (${status}), then ${what}: it is seen, and nothing goes`, async () => {
-        const ref = await pay(ANN, 'ann', 'pending');
-        const [, r] = await race(delivery(ref, status), go);
-        expect(r).toMatchObject({ deleted: false, waiting: 1 });
-      });
-      test(`${what}, then a delivery being written (${status}): it finds no payment to write to`, async () => {
+    test(`a delivery being received, then ${what}: it is seen, and nothing goes`, async () => {
+      const ref = await pay(ANN, 'ann', 'pending');
+      const [, r] = await race(delivery(ref, 'received'), go);
+      expect(r).toMatchObject({ deleted: false, waiting: 1, references: [ref] });
+      expect((await aside()).length).toBe(0);
+    });
+    test(`a delivery being held, then ${what}: it is set aside with its transaction`, async () => {
+      const ref = await pay(ANN, 'ann', 'pending');
+      const [, r] = await race(delivery(ref, 'pending'), go);
+      expect(r).toMatchObject({ deleted: true, set_aside: 1 });
+      expect((await aside()).map((x) => [x.reference, x.txid])).toEqual([[ref, TX]]);
+    });
+    for (const status of ['received', 'pending'])
+      test(`${what}, then a delivery being written (${status}): no row to write to, and what claims it is kept`, async () => {
         const ref = await pay(ANN, 'ann', 'pending');
         const [r, rows] = await race(go, delivery(ref, status));
         expect([r.deleted, rows]).toEqual([true, 0]);
+        expect((await aside()).map((x) => [x.reference, x.outputs])).toEqual([[ref, JSON.parse(OUTPUTS)]]);
       });
-    }
-    test(`${what} anyway while an agreed address is being paid: that payment is not covered`, async () => {
-      const ref = await pay(ANN, 'ann', 'pending', { age: '1 minute' });
-      const agreed = await go(a);
-      const [, r] = await race(delivery(ref, 'received'), (on) => del(ANN, { alias, on, agreed }));
-      expect(r).toMatchObject({ deleted: false, waiting: 1, references: [ref] });
-    });
-    test(`an address being given out, then ${what}: it is seen, and nothing goes`, async () => {
+    test(`an address being given out, then ${what}: it is set aside`, async () => {
       const [, r] = await race(address(ANN, 'ann'), go);
-      expect(r).toMatchObject({ deleted: false, arriving: 1 });
+      expect(r).toMatchObject({ deleted: true, set_aside: 1 });
+      expect((await aside()).length).toBe(1);
     });
     test(`${what}, then an address being given out: the payer gets an error, not an address`, async () => {
       await expect(race(go, address(ANN, 'ann'))).rejects.toThrow('foreign key');
+    });
+    test(`${what} twice at once: the second finds nothing, and nothing is set aside twice`, async () => {
+      await pay(ANN, 'ann', 'pending');
+      const [one, two] = await race(go, go);
+      expect(one).toMatchObject({ deleted: true, set_aside: 1 });
+      expect(two).toEqual(
+        alias ? { deleted: false, reason: 'gone' } : { deleted: true, aliases: 0, payments: 0, set_aside: 0 },
+      );
+      expect((await aside()).length).toBe(1);
     });
     test(`a rename, then ${what}`, async () => {
       await pay(ANN, 'ann', 'collected', { txid: TX });
@@ -385,18 +351,21 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
     });
   }
 
-  test('a note that a delivery is missing never lands on the one that replaced it', async () => {
-    const ref = await pay(ANN, 'ann', 'pending', { txid: TX2 });
-    const note = async (on) =>
+  test('a held delivery found on the network, against the delete: received and kept, or set aside, never neither', async () => {
+    const found = (ref) => async (on) =>
       (
         await on.unsafe(
-          `update bwallet_paymail_payments set missing_txid = $2
+          `update bwallet_paymail_payments set status = 'received'
             where reference = $1 and status = 'pending' and txid = $2 returning reference`,
-          [ref, TX2],
+          [ref, TX],
         )
       ).length;
-    const [, rows] = await race(delivery(ref, 'pending'), note);
-    expect(rows).toBe(0);
+    const one = await pay(ANN, 'ann', 'pending', { txid: TX });
+    const [, r] = await race(found(one), (on) => del(ANN, { on }));
+    expect(r).toMatchObject({ deleted: false, waiting: 1 });
+    await a.unsafe("update bwallet_paymail_payments set status = 'pending' where reference = $1", [one]);
+    const [gone, rows] = await race((on) => del(ANN, { on }), found(one));
+    expect([gone.set_aside, rows]).toEqual([1, 0]);
   });
 
   test('a delete waits for a rename of every name its payments are on, before it locks a payment', async () => {

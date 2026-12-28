@@ -684,7 +684,7 @@ describe('paymailStore: reservations', () => {
     const { f, calls } = fakeFetch(() => [200, done]);
     const s = storeLib.supabaseStore(SENV, f);
     expect(await s.deleteNames(key)).toEqual(done);
-    await s.deleteNames(key, { alias: 'ann', agreed: { satoshis: 5, references: ['a'], arriving: ['b'] } });
+    await s.deleteNames(key, { alias: 'ann', agreed: { satoshis: 5, references: ['a'] } });
     expect(calls.map((c) => [c.method, c.url])).toEqual(
       Array(2).fill(['POST', 'https://db.test/rest/v1/rpc/bwallet_delete_paymail']),
     );
@@ -693,14 +693,12 @@ describe('paymailStore: reservations', () => {
         p_key: key.toLowerCase(),
         p_alias: null,
         p_agreed: null,
-        p_agreed_arriving: null,
         p_agreed_satoshis: null,
       },
       {
         p_key: key.toLowerCase(),
         p_alias: 'ann',
         p_agreed: ['a'],
-        p_agreed_arriving: ['b'],
         p_agreed_satoshis: 5,
       },
     ]);
@@ -716,21 +714,34 @@ describe('paymailStore: reservations', () => {
     expect(down.calls.length).toBe(1);
   });
 
-  test('held deliveries: all of them, and a change only to one still pending with that transaction', async () => {
+  test('held deliveries: a few, and one is received only while it is still pending with that transaction', async () => {
     const hit = fakeFetch(() => [200, [{ reference: 'r' }]]);
     const s = storeLib.supabaseStore(SENV, hit.f);
     await s.listHeld('k');
     await s.listHeld('k', 'ann');
-    expect(await s.updateHeld('r', 'aa', { missing_txid: 'aa' })).toBe(true);
+    expect(await s.receiveHeld('r', 'aa', 'T')).toBe(true);
     const at = 'https://db.test/rest/v1/bwallet_paymail_payments?';
-    const rest =
-      'status=eq.pending&txid=not.is.null&select=reference,txid,missing_txid,missing_since,missing_checked_at&order=created_at.asc&limit=1000';
+    const rest = 'status=eq.pending&txid=not.is.null&select=reference,txid&order=created_at.desc&limit=30';
     expect(hit.calls.map((c) => [c.method ?? 'GET', c.url])).toEqual([
       ['GET', `${at}identity_key=eq.k&${rest}`],
       ['GET', `${at}identity_key=eq.k&alias=eq.ann&${rest}`],
       ['PATCH', `${at}reference=eq.r&status=eq.pending&txid=eq.aa&select=reference`],
     ]);
-    expect(await storeLib.supabaseStore(SENV, fakeFetch(() => [200, []]).f).updateHeld('r', 'aa', {})).toBe(false);
+    expect(JSON.parse(hit.calls[2].body)).toEqual({ status: 'received', received_at: 'T' });
+    expect(await storeLib.supabaseStore(SENV, fakeFetch(() => [200, []]).f).receiveHeld('r', 'aa', 'T')).toBe(false);
+  });
+
+  test('a write to a payment that is gone fails, so a delivery to it is never answered as received', async () => {
+    const hit = fakeFetch(() => [200, [{ reference: 'r' }]]);
+    await storeLib.supabaseStore(SENV, hit.f).updatePayment('r', { status: 'collected' });
+    expect([hit.calls[0].method, hit.calls[0].url, hit.calls[0].body]).toEqual([
+      'PATCH',
+      'https://db.test/rest/v1/bwallet_paymail_payments?reference=eq.r&select=reference',
+      '{"status":"collected"}',
+    ]);
+    await expect(storeLib.supabaseStore(SENV, fakeFetch(() => [200, []]).f).updatePayment('r', {})).rejects.toThrow(
+      'gone',
+    );
   });
 
   test('the name read is null before the migration; touch and release are filtered PATCHes', async () => {

@@ -7,8 +7,9 @@
 //  - deleteOwnForward(from, key, { to, expiresAt }): only key's own forward (and only while it has exactly those);
 //  - deleteForeignForwards(from, key): only OTHER keys' forwards from the name;
 //  - deleteNames(key, { alias, agreed }): one name or all of them with key's payments, or nothing, as
-//    migrations/20261228_paymail_delete_waiting.sql decides it (deletePaymailSql.test.js runs the real thing);
-//  - listHeld / updateHeld: 'pending' payments with a txid.
+//    migrations/20261228_paymail_delete_waiting.sql decides it (deletePaymailSql.test.js runs the real thing); what isn't
+//    collected is set aside in `setAside`;
+//  - listHeld / receiveHeld: 'pending' payments with a txid.
 // `aliases` is the fake's Map; `pays` (optional) its payments Map; `forwards` (optional) a Map or a getter.
 const isHeld = (p) => p.status === 'pending' && !!p.txid;
 
@@ -60,54 +61,34 @@ export const aliasWrites = (aliases, { pays, forwards } = {}) => ({
     const fw = m.get(from);
     if (fw && fw.identity_key !== key) m.delete(from);
   },
-  deleteNames: async (key, { alias, agreed } = {}) => {
+  setAside: new Map(),
+  deleteNames: async function (key, { alias, agreed } = {}) {
     if (!key) throw new Error('deleteNames needs the owner key');
     const names = [...aliases.values()].filter((r) => r.identity_key === key && (!alias || r.alias === alias));
     if (alias && !names.length) return { deleted: false, reason: 'gone' };
-    const within = (iso, minutes) => !!iso && Date.now() - Date.parse(iso) < minutes * 60_000;
-    const longMissing = (p) =>
-      p.missing_txid === p.txid &&
-      !!p.missing_since &&
-      !within(p.missing_since, 1440) &&
-      within(p.missing_checked_at, 5);
     const all = pays ? [...pays.entries()] : [];
     const mine = all.filter(([, p]) => p.identity_key === key && (!alias || p.alias === alias));
-    const due = mine.map(([, p]) => p).filter((p) => p.status === 'received' || (isHeld(p) && !longMissing(p)));
-    const counts = {
-      waiting: due.length,
-      unconfirmed: due.filter(isHeld).length,
-      satoshis: due.reduce((n, p) => n + (p.satoshis || 0), 0),
-      arriving: mine.filter(([, p]) => p.status === 'pending' && !p.txid && within(p.created_at, 15)).length,
-    };
+    const due = mine.map(([, p]) => p).filter((p) => p.status === 'received');
+    const satoshis = due.reduce((n, p) => n + (p.satoshis || 0), 0);
     const references = due.map((p) => p.reference).sort();
-    const arriving_references = mine
-      .map(([, p]) => p)
-      .filter((p) => p.status === 'pending' && !p.txid && within(p.created_at, 15))
-      .map((p) => p.reference)
-      .sort();
-    const ok = { satoshis: 0, references: [], arriving: [], ...agreed };
-    if (
-      counts.satoshis > ok.satoshis ||
-      !references.every((r) => ok.references.includes(r)) ||
-      !arriving_references.every((r) => ok.arriving.includes(r) || ok.references.includes(r))
-    ) {
-      if ((counts.unconfirmed || counts.arriving) && !names.some((r) => within(r.closing_at, 30)))
-        for (const r of names) r.closing_at = new Date().toISOString();
-      return { deleted: false, reason: 'waiting', ...counts, references, arriving_references };
-    }
+    if (satoshis > (agreed?.satoshis ?? 0) || !references.every((r) => agreed?.references.includes(r)))
+      return { deleted: false, reason: 'waiting', waiting: due.length, satoshis, references };
     const named = new Set(names.map((r) => r.alias));
     if (all.some(([, p]) => named.has(p.alias) && p.identity_key !== key)) return { deleted: false, reason: 'blocked' };
-    for (const [ref] of mine) pays.delete(ref);
+    for (const [ref, p] of mine) {
+      if (p.status !== 'collected') this.setAside.set(ref, p);
+      pays.delete(ref);
+    }
     for (const a of named) aliases.delete(a);
-    return { deleted: true, aliases: named.size, payments: mine.length, ...counts };
+    return { deleted: true, aliases: named.size, payments: mine.length };
   },
   ...(pays && {
     listHeld: async (key, alias) =>
       [...pays.values()].filter((p) => p.identity_key === key && (!alias || p.alias === alias) && isHeld(p)),
-    updateHeld: async (ref, txid, patch) => {
+    receiveHeld: async (ref, txid, at) => {
       const p = pays.get(ref);
       if (!p || !isHeld(p) || p.txid !== txid) return false;
-      Object.assign(p, patch);
+      Object.assign(p, { status: 'received', received_at: at });
       return true;
     },
   }),
