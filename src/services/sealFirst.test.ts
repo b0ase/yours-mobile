@@ -6,37 +6,77 @@ import { createSealFirst } from './sealFirst';
 
 const setup = () => {
   const gate = createOwnPaymentGate();
-  const timers = new Map<number, () => void>();
+  let t = 0;
   let n = 0;
-  const s = createSealFirst(gate, 100, {
-    set: (fn) => (timers.set(++n, fn), n),
-    clear: (h) => void timers.delete(h as number),
-  });
-  return { gate, s, timers };
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  const s = createSealFirst(
+    gate,
+    { maxMs: 150, askMs: 25, restMs: 60 },
+    {
+      now: () => t,
+      set: (fn, ms) => (timers.set(++n, { at: t + ms, fn }), n),
+      clear: (h) => void timers.delete(h as number),
+    },
+  );
+  const pass = (ms: number) => {
+    t += ms;
+    for (const [id, x] of [...timers]) {
+      if (x.at > t) continue;
+      timers.delete(id);
+      x.fn();
+    }
+  };
+  return { gate, s, timers, pass };
 };
 
 describe('a seal goes ahead of the device sync', () => {
-  test('the sync steps aside from the first check to the end of the payment', () => {
+  test('while the wallet checks it is ready, and from the approval to the end of the payment', () => {
     const { gate, s, timers } = setup();
     s.hold('a');
     expect(gate.waiting()).toBe(true);
-    s.hold('a'); // signed: the payment comes next
-    expect(timers.size).toBe(1);
+    s.release('a'); // the sheet is up
+    expect(gate.waiting()).toBe(false);
+    s.hold('a', true);
+    expect(gate.waiting()).toBe(true);
     s.release('a');
     expect(gate.waiting()).toBe(false);
     expect(timers.size).toBe(0);
   });
-  test('a site that goes away lets go by itself', () => {
-    const { gate, s, timers } = setup();
-    s.hold('a');
-    s.hold('a');
-    for (const f of [...timers.values()]) f();
+
+  test('a site that keeps asking without an approval holds the sync 25 in every 60, never longer', () => {
+    const { gate, s, pass } = setup();
+    let waited = 0;
+    for (let i = 0; i < 240; i++) {
+      s.hold('a');
+      if (gate.waiting()) waited++;
+      pass(1);
+    }
+    expect(waited).toBe(100);
+  });
+
+  test('an approved seal whose site goes away lets go by itself', () => {
+    const { gate, s, pass } = setup();
+    s.hold('a', true);
+    pass(149);
+    expect(gate.waiting()).toBe(true);
+    pass(1);
     expect(gate.waiting()).toBe(false);
   });
-  test("one site's end is not another's, and letting go twice is once", () => {
+
+  test('a second seal right after an approved one is not made to wait', () => {
     const { gate, s } = setup();
     s.hold('a');
-    s.hold('b');
+    s.release('a');
+    s.hold('a', true);
+    s.release('a');
+    s.hold('a');
+    expect(gate.waiting()).toBe(true);
+  });
+
+  test("one site's end is not another's, and letting go twice is once", () => {
+    const { gate, s } = setup();
+    s.hold('a', true);
+    s.hold('b', true);
     s.release('a');
     s.release('a');
     s.release('never held');
@@ -46,17 +86,34 @@ describe('a seal goes ahead of the device sync', () => {
   });
 });
 
+describe('each hold lets go of itself only', () => {
+  test("another tab's failed call never ends an approved seal's hold", () => {
+    const { gate, s } = setup();
+    const second = s.hold('a'); // a second tab, still being checked
+    s.hold('a', true); // the first tab's seal is approved
+    second();
+    expect(gate.waiting()).toBe(true);
+    s.hold('a')();
+    expect(gate.waiting()).toBe(true);
+    s.release('a');
+    expect(gate.waiting()).toBe(false);
+  });
+  test('locking the wallet, or another account, lets go of everything', () => {
+    const { gate, s, timers } = setup();
+    s.hold('a', true);
+    s.hold('b', true);
+    s.clear();
+    expect(gate.waiting()).toBe(false);
+    expect(timers.size).toBe(0);
+  });
+});
+
 describe('background.ts', () => {
   const bg = readFileSync(join(import.meta.dir, '..', 'background.ts'), 'utf8');
-  test('held before the readiness check, kept after the signature, let go when the sign fails or the payment ends', () => {
-    const fn = bg.slice(bg.indexOf('const processCWICreateSignature'), bg.indexOf('const processCWIEncrypt'));
-    const first = fn.indexOf('sealFirst.hold(sealSite)');
-    expect(first).toBeGreaterThan(0);
-    expect(first).toBeLessThan(fn.indexOf('await sealStorageReady('));
-    expect(fn.lastIndexOf('sealFirst.hold(sealSite)')).toBeGreaterThan(fn.indexOf('await signApprovedSeal('));
-    expect(fn.slice(fn.indexOf('} catch (error) {'))).toContain('sealFirst.release(sealSite)');
+  test("let go when the approved seal's payment ends, and only then; and when the wallet closes", () => {
     const at = bg.indexOf('const donePay = () => {');
-    const pay = bg.slice(at, bg.indexOf('.finally(donePay)', at));
-    expect(pay).toContain('sealFirst.release(sealSiteKey)');
+    expect(bg.slice(at, bg.indexOf('.finally(donePay)', at))).toContain('if (isSeal) sealFirst.release(sealSiteKey)');
+    const close = bg.slice(bg.indexOf('const dropWalletContextAndClose ='), bg.indexOf('const dropWalletContext ='));
+    expect(close).toContain('sealFirst.clear()');
   });
 });

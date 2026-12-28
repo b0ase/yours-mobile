@@ -47,8 +47,8 @@ describe('native seal: not in a store build', () => {
     };
     expect(at('new SealPasses(Date.now')).toMatch(LITERAL);
     // Its readiness check comes first inside the same branch (services/sealSign.ts), so the condition is further up.
-    expect(at('askSealSheet(message.originator, sealSheetFor(', 1300)).toMatch(LITERAL);
-    expect(at('sealFirst.hold(sealSite);', 700)).toMatch(LITERAL);
+    expect(at('askSealSheet(site, sealSheetFor(', 1900)).toMatch(LITERAL);
+    expect(at('sealFirst.hold(sealSite),', 1500)).toMatch(LITERAL);
     expect(at('? readSealSign(')).toMatch(LITERAL);
     expect(at('sealPasses.coversProtocol(')).toMatch(LITERAL);
     expect(src('mobile/bappFrame/frameBridge.ts')).toMatch(/\[ONE_APPROVAL_SEAL\]: NATIVE_SEAL_ENABLED/);

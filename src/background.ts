@@ -501,7 +501,8 @@ import {
 } from './services/sealPass';
 import { oneOpening } from './services/oneOpening';
 import { sealFirst } from './services/sealFirst';
-import { sealStorageReady, signApprovedSeal, type SealSigner } from './services/sealSign';
+import { crossSiteSignRefusal } from './services/crossSiteSignGuard';
+import { runSeal, type SealSigner } from './services/sealSign';
 import {
   isReservedProtocol,
   refusalCode,
@@ -847,6 +848,7 @@ const dropWalletContextAndClose = (reason: string): Promise<void> => {
   accountContext = null;
   // Running site actions stop holding their sites (services/spendRecipients.ts); none of them is ever shown again.
   releaseSpendRuns();
+  sealFirst.clear();
   if (!ctx) return Promise.resolve();
   console.log(`[background] dropWalletContext (${reason}): gone immediately`);
   return ctx.close().catch((err) => console.error(`[background] close after ${reason}:`, err));
@@ -4615,7 +4617,11 @@ if (!(
           sendResponse({
             type: 'GET_NEXT_PROMPT',
             success: true,
-            data: { prompt: getNextPendingPrompt(), busy: inFlightDappRequests > 0 },
+            // Locked: the calls wait for the password, so the window asks to close at once and is handed the unlock screen.
+            data: {
+              prompt: getNextPendingPrompt(),
+              busy: inFlightDappRequests > 0 && !(pendingWalletWaiters.length > 0 && !walletSetupActive),
+            },
           });
           return true;
         }
@@ -5438,11 +5444,12 @@ if (!(
               sealPasses !== null && typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR
                 ? permissionSite(message.originator)
                 : '';
-            if (sealSiteKey && sealPasses?.beginAction(sealSiteKey, message.params))
+            const isSeal = !!sealSiteKey && !!sealPasses?.beginAction(sealSiteKey, message.params);
+            if (isSeal)
               console.log(`[createAction] seal pass: this is the approved seal of ${siteHost(sealSiteKey)}`);
             const donePay = () => {
               if (sealSiteKey) sealPasses?.endAction(sealSiteKey);
-              if (sealSiteKey) sealFirst.release(sealSiteKey);
+              if (isSeal) sealFirst.release(sealSiteKey);
               donePayCall();
             };
             runDappRequest(processCWICreateAction(message, respond).finally(donePay));
@@ -8575,7 +8582,6 @@ if (!(
     sendResponse: CallbackResponse,
   ) => {
     let sealSite = '';
-    let sealRecord = '';
     try {
       console.log('[background] processCWICreateSignature: entering, originator:', message.originator);
       const w = await ensureWallet();
@@ -8623,32 +8629,42 @@ if (!(
         message.originator &&
         !(await siteBlocked(message.originator))
       ) {
-        // The seal's payment needs the wallet's database: a wallet busy syncing says so now, before anyone approves.
+        const site = message.originator;
         const ctx = accountContext;
         if (!ctx) throw walletNotReadyError();
-        // A running sync steps aside for it, as for the wallet's own payments (services/sealFirst.ts).
-        sealFirst.hold(sealSite);
-        // Its payment would be refused while the wallet is still loading (createAction's own hold): not after a yes.
-        await paymentHoldNow().catch((e: unknown) => {
-          console.warn('[bwx-seal] not ready to pay for a seal yet:', e);
-          throw walletNotReadyError();
+        // A seal whose record names another site is refused before its sheet, as any other message to sign.
+        const otherSite = crossSiteSignRefusal(site, message.params);
+        if (otherSite) throw new Error(otherSite);
+        let letGo: (() => void) | undefined;
+        // One approval, then signed at once on this account's own key (services/sealSign.ts runSeal): the permissions
+        // manager would first queue behind a running account sync and fetch the site's manifest.
+        const sealed = await runSeal(ctx.baseWallet as unknown as SealSigner, seal, message.params.data, {
+          hold: () => sealFirst.hold(sealSite),
+          canPay: () =>
+            paymentHoldNow().catch((e: unknown) => {
+              console.warn('[bwx-seal] not ready to pay for a seal yet:', e);
+              throw walletNotReadyError();
+            }),
+          ask: () => askSealSheet(site, sealSheetFor(seal, sealSite)),
+          approved: () => {
+            sealPasses?.approve(sealSite, seal);
+            letGo = sealFirst.hold(sealSite, true); // until its one payment ends (CREATE_ACTION below)
+          },
+          usb: () => ensureUsbSeen('sign with your keys', site),
+          stillAllowed: async () => {
+            if (await siteBlocked(site)) throw siteBlockedError();
+            if (!pairedGrantAllowed(site)) throw pairingEndedError();
+          },
+          stillApproved: () => {
+            if (!sealPasses?.approvedFor(sealSite, seal.recordHash)) throw sealNotCoveredError();
+            if (accountContext !== ctx) throw walletNotReadyError();
+          },
+          failed: () => {
+            if (sealPasses?.approvedFor(sealSite, seal.recordHash)) sealPasses.drop(sealSite);
+            letGo?.();
+          },
         });
-        await sealStorageReady(ctx.baseWallet as unknown as SealSigner);
-        console.log('[bwx-seal] createSignature: asking the one Seal sheet', sealSite);
-        await askSealSheet(message.originator, sealSheetFor(seal, sealSite));
-        // While the sheet was up: another account opened, the site was blocked, or its pairing ended.
-        if (accountContext !== ctx) throw walletNotReadyError();
-        if (await siteBlocked(message.originator)) throw siteBlockedError();
-        if (!pairedGrantAllowed(message.originator)) throw pairingEndedError();
-        sealPasses?.approve(sealSite, seal);
-        sealRecord = seal.recordHash;
-        console.log('[bwx-seal] createSignature: Seal sheet approved, pass open', sealSite);
-        await ensureUsbSeen('sign with your keys', message.originator);
-        // Signed at once on this account's own key (services/sealSign.ts): the permissions manager would first queue
-        // behind a running account sync and fetch the site's manifest, long after the person said yes.
-        const sealed = await signApprovedSeal(ctx.baseWallet as unknown as SealSigner, seal, message.params.data);
-        sealPasses?.signed(sealSite, sealRecord);
-        sealFirst.hold(sealSite); // its payment comes next
+        sealPasses?.signed(sealSite, seal.recordHash);
         console.log('[bwx-seal] createSignature: seal signed', sealSite);
         sendResponse({
           type: CWIEventName.CREATE_SIGNATURE,
@@ -8673,8 +8689,6 @@ if (!(
       });
     } catch (error) {
       console.error('[background] processCWICreateSignature: error:', error);
-      if (sealRecord) sealPasses?.drop(sealSite);
-      if (sealSite) sealFirst.release(sealSite);
       sendResponse(cwiFailure(CWIEventName.CREATE_SIGNATURE, error, message.originator));
     }
     return true;

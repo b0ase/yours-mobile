@@ -24,6 +24,7 @@ export const SEAL_READY_MS = 20_000;
 type SignArgs = { protocolID: [2, string]; keyID: string; counterparty: 'anyone'; data: number[] };
 export type SealSigner = {
   createSignature: (args: SignArgs) => Promise<{ signature: number[] }>;
+  getPublicKey: (args: { identityKey: true }) => Promise<{ publicKey: string }>;
   listOutputs: (args: { basket: string; limit: number }) => Promise<unknown>;
 };
 
@@ -49,19 +50,73 @@ export const sealStorageReady = async (
   }
 };
 
-/** The approved seal's signature. Throws when `data` is not the record the person approved. */
-export const signApprovedSeal = async (
-  wallet: Pick<SealSigner, 'createSignature'>,
-  seal: Pick<SealSign, 'nonce' | 'recordHash'>,
-  data: unknown,
+/** Throws unless this wallet is the account the record names. A key derivation, no database. */
+export const assertSealAccount = async (
+  wallet: Pick<SealSigner, 'getPublicKey'>,
+  seal: Pick<SealSign, 'key'>,
+): Promise<void> => {
+  const { publicKey } = await wallet.getPublicKey({ identityKey: true });
+  if (publicKey.toLowerCase() !== seal.key.toLowerCase())
+    throw new Error('This document is for another account in this wallet. Nothing was signed.');
+};
+
+export type SealSteps = {
+  /** A running sync steps aside until the returned function is called (services/sealFirst.ts). */
+  hold: () => () => void;
+  /** Rejects while the wallet couldn't pay for the seal (its payment hold). */
+  canPay: () => Promise<void>;
+  /** The Seal sheet: resolves only when the person approves it. */
+  ask: () => Promise<void>;
+  /** Approved: opens the pass for this signature and its one payment. */
+  approved: () => void;
+  /** The USB key, when the person set one up. May wait for minutes. */
+  usb: () => Promise<void>;
+  /** Throws when the site is blocked or its pairing has ended. */
+  stillAllowed: () => Promise<void>;
+  /** Throws when this approval was revoked or ran out, or another account was opened. Never waits: it is checked last. */
+  stillApproved: () => void;
+  /** It failed after the approval: closes the pass. */
+  failed: () => void;
+};
+
+/**
+ * Ready → sheet → approved → every check again → signed. What is signed is the record as it was read before the sheet
+ * (`data` is copied, the rest comes from `seal`); nothing the site changes meanwhile is used. Nothing is awaited between
+ * the last check and the signing call.
+ */
+export const runSeal = async (
+  wallet: SealSigner,
+  seal: Pick<SealSign, 'nonce' | 'recordHash' | 'key'>,
+  siteData: unknown,
+  steps: SealSteps,
+  readyMs = SEAL_READY_MS,
 ): Promise<{ signature: number[] }> => {
-  const bytes = Array.from((data ?? []) as ArrayLike<number>);
-  if (Utils.toHex(Hash.sha256(bytes)) !== seal.recordHash)
-    throw new Error('The document record changed after it was approved. Nothing was signed.');
-  return wallet.createSignature({
-    protocolID: [SEAL_PROTOCOL[0] as 2, SEAL_PROTOCOL[1]],
-    keyID: seal.nonce,
-    counterparty: 'anyone',
-    data: bytes,
-  });
+  const data = Array.from((siteData ?? []) as ArrayLike<number>);
+  if (Utils.toHex(Hash.sha256(data)) !== seal.recordHash)
+    throw new Error('The document record is not the one that was read. Nothing was signed.');
+  await assertSealAccount(wallet, seal);
+  const letGo = steps.hold();
+  try {
+    await steps.canPay();
+    await sealStorageReady(wallet, readyMs);
+  } finally {
+    letGo(); // not while a person reads the sheet
+  }
+  await steps.ask();
+  steps.approved();
+  try {
+    await steps.usb();
+    await assertSealAccount(wallet, seal);
+    await steps.stillAllowed();
+    steps.stillApproved();
+    return await wallet.createSignature({
+      protocolID: [SEAL_PROTOCOL[0] as 2, SEAL_PROTOCOL[1]],
+      keyID: seal.nonce,
+      counterparty: 'anyone',
+      data,
+    });
+  } catch (error) {
+    steps.failed();
+    throw error;
+  }
 };
