@@ -253,6 +253,7 @@ import {
   STEP_TIMEOUT_MS,
   walletWithDeadline,
   withStepTimeout,
+  walletNotReadyError,
 } from './services/preApprovalTimeout';
 import { setupHost, waitForWalletSetup, walletSetupClosedError } from './services/walletSetupWait';
 import { insufficientFundsMessage, isInsufficientFunds, prepareFunding, type FundingSnapshot } from './services/fundingPrep';
@@ -308,6 +309,7 @@ import {
   pairingEndedError,
   leftUntickedError,
   promptStaleError,
+  sealApprovalEndedError,
   sealNotCoveredError,
   sheetBuildRefusal,
   SITE_BLOCKED_CODE,
@@ -498,6 +500,10 @@ import {
   sealSheetFor,
   type SealSheet,
 } from './services/sealPass';
+import { oneOpening } from './services/oneOpening';
+import { sealFirst } from './services/sealFirst';
+import { crossSiteSignRefusal } from './services/crossSiteSignGuard';
+import { runSeal, type SealSigner } from './services/sealSign';
 import {
   isReservedProtocol,
   refusalCode,
@@ -843,6 +849,7 @@ const dropWalletContextAndClose = (reason: string): Promise<void> => {
   accountContext = null;
   // Running site actions stop holding their sites (services/spendRecipients.ts); none of them is ever shown again.
   releaseSpendRuns();
+  sealFirst.clear();
   if (!ctx) return Promise.resolve();
   console.log(`[background] dropWalletContext (${reason}): gone immediately`);
   return ctx.close().catch((err) => console.error(`[background] close after ${reason}:`, err));
@@ -3501,7 +3508,9 @@ if (isInServiceWorker) {
     await reinitPromise;
   };
 
+  const popupOpening = oneOpening();
   const createNewPopup = (kind?: PromptKind, requestID?: string) => {
+    if (!popupOpening.begin()) return; // the window already opening takes this prompt too (services/oneOpening.ts)
     console.log('[background] createNewPopup called', kind, requestID);
     const params = new URLSearchParams();
     if (kind) params.set('kind', kind);
@@ -3515,6 +3524,7 @@ if (isInServiceWorker) {
         height: 567,
       },
       (window) => {
+        popupOpening.end();
         popupWindowId = window?.id;
         if (popupWindowId) {
           chrome.storage.local.set({
@@ -4608,7 +4618,11 @@ if (!(
           sendResponse({
             type: 'GET_NEXT_PROMPT',
             success: true,
-            data: { prompt: getNextPendingPrompt(), busy: inFlightDappRequests > 0 },
+            // Locked: the calls wait for the password, so the window asks to close at once and is handed the unlock screen.
+            data: {
+              prompt: getNextPendingPrompt(),
+              busy: inFlightDappRequests > 0 && !(pendingWalletWaiters.length > 0 && !walletSetupActive),
+            },
           });
           return true;
         }
@@ -5431,10 +5445,12 @@ if (!(
               sealPasses !== null && typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR
                 ? permissionSite(message.originator)
                 : '';
-            if (sealSiteKey && sealPasses?.beginAction(sealSiteKey, message.params))
+            const isSeal = !!sealSiteKey && !!sealPasses?.beginAction(sealSiteKey, message.params);
+            if (isSeal)
               console.log(`[createAction] seal pass: this is the approved seal of ${siteHost(sealSiteKey)}`);
             const donePay = () => {
               if (sealSiteKey) sealPasses?.endAction(sealSiteKey);
+              if (isSeal) sealFirst.release(sealSiteKey);
               donePayCall();
             };
             runDappRequest(processCWICreateAction(message, respond).finally(donePay));
@@ -8567,7 +8583,6 @@ if (!(
     sendResponse: CallbackResponse,
   ) => {
     let sealSite = '';
-    let sealRecord = '';
     try {
       console.log('[background] processCWICreateSignature: entering, originator:', message.originator);
       const w = await ensureWallet();
@@ -8615,11 +8630,51 @@ if (!(
         message.originator &&
         !(await siteBlocked(message.originator))
       ) {
-        console.log('[bwx-seal] createSignature: asking the one Seal sheet', sealSite);
-        await askSealSheet(message.originator, sealSheetFor(seal, sealSite));
-        sealPasses?.approve(sealSite, seal);
-        sealRecord = seal.recordHash;
-        console.log('[bwx-seal] createSignature: Seal sheet approved, pass open', sealSite);
+        const site = message.originator;
+        const ctx = accountContext;
+        if (!ctx) throw walletNotReadyError();
+        // A seal whose record names another site is refused before its sheet, as any other message to sign.
+        const otherSite = crossSiteSignRefusal(site, message.params);
+        if (otherSite) throw new Error(otherSite);
+        let letGo: (() => void) | undefined;
+        // One approval, then signed at once on this account's own key (services/sealSign.ts runSeal): the permissions
+        // manager would first queue behind a running account sync and fetch the site's manifest.
+        const sealed = await runSeal(ctx.baseWallet as unknown as SealSigner, seal, message.params.data, {
+          hold: () => sealFirst.hold(sealSite),
+          canPay: () =>
+            paymentHoldNow().catch((e: unknown) => {
+              console.warn('[bwx-seal] not ready to pay for a seal yet:', e);
+              throw walletNotReadyError();
+            }),
+          ask: () => askSealSheet(site, sealSheetFor(seal, sealSite)),
+          approved: () => {
+            sealPasses?.approve(sealSite, seal);
+            letGo = sealFirst.hold(sealSite, true); // until its one payment ends (CREATE_ACTION below)
+          },
+          usb: () => ensureUsbSeen('sign with your keys', site),
+          stillAllowed: async () => {
+            if (await siteBlocked(site)) throw siteBlockedError();
+            if (!pairedGrantAllowed(site)) throw pairingEndedError();
+          },
+          stillApproved: () => {
+            if (!sealPasses?.approvedFor(sealSite, seal.recordHash)) throw sealApprovalEndedError();
+            if (accountContext !== ctx) throw walletNotReadyError();
+          },
+          failed: () => {
+            if (sealPasses?.approvedFor(sealSite, seal.recordHash)) sealPasses.drop(sealSite);
+            letGo?.();
+          },
+        });
+        sealPasses?.signed(sealSite, seal.recordHash);
+        console.log('[bwx-seal] createSignature: seal signed', sealSite);
+        sendResponse({
+          type: CWIEventName.CREATE_SIGNATURE,
+          success: true,
+          data: sealed,
+          // For the phone bridge only (mobile/dappBrowser.ts): keep the Face ID pass for the seal payment. Not sent on.
+          sealApproved: true,
+        } as Parameters<CallbackResponse>[0]);
+        return true;
       } else {
         console.log('[bwx-seal] createSignature: not a seal sign (or site blocked)', sealSite || '(extension)', !!seal);
       }
@@ -8628,17 +8683,13 @@ if (!(
       console.log('[background] processCWICreateSignature: ensureWallet resolved, calling w.createSignature...');
       const result = await w.createSignature(message.params, message.originator);
       console.log('[background] processCWICreateSignature: success');
-      if (sealRecord) sealPasses?.signed(sealSite, sealRecord);
       sendResponse({
         type: CWIEventName.CREATE_SIGNATURE,
         success: true,
         data: result,
-        // For the phone bridge only (mobile/dappBrowser.ts): keep the Face ID pass for the seal payment. Not sent on.
-        ...(sealRecord ? { sealApproved: true } : {}),
       });
     } catch (error) {
       console.error('[background] processCWICreateSignature: error:', error);
-      if (sealRecord) sealPasses?.drop(sealSite);
       sendResponse(cwiFailure(CWIEventName.CREATE_SIGNATURE, error, message.originator));
     }
     return true;

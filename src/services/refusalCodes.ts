@@ -58,6 +58,9 @@ export const leftUntickedError = () => refusalError(LEFT_UNTICKED_CODE, LEFT_UNT
 export const pairingEndedError = () => refusalError(PAIRING_ENDED_CODE, PAIRING_ENDED_MESSAGE);
 export const walletLockedError = () => refusalError(WALLET_LOCKED_CODE, WALLET_LOCKED_MESSAGE, 401);
 export const sealNotCoveredError = (message = SEAL_BUSY_REFUSAL) => refusalError(SEAL_NOT_COVERED_CODE, message, 409);
+/** Approved, then revoked, or the USB key took longer than the approval lasts. */
+export const SEAL_ENDED_REFUSAL = 'That approval ran out or was withdrawn. Nothing was signed. Try again.';
+export const sealApprovalEndedError = () => sealNotCoveredError(SEAL_ENDED_REFUSAL);
 export const spendNotCoveredError = (message = NO_PAYEES_REFUSAL) => refusalError(SPEND_NOT_COVERED_CODE, message);
 /** A policy or internal refusal, with its reason. A reason that already reads as a sentence is kept whole. */
 export const internalRefusal = (reason: string) =>
@@ -83,6 +86,7 @@ const CODED: [string, string, number][] = [
   [PAIRING_ENDED_MESSAGE, PAIRING_ENDED_CODE, 403],
   [WALLET_LOCKED_MESSAGE, WALLET_LOCKED_CODE, 401],
   [SEAL_BUSY_REFUSAL, SEAL_NOT_COVERED_CODE, 409],
+  [SEAL_ENDED_REFUSAL, SEAL_NOT_COVERED_CODE, 409],
   [NO_PAYEES_REFUSAL, SPEND_NOT_COVERED_CODE, 403],
   [RECIPIENTS_REFUSAL, SPEND_NOT_COVERED_CODE, 403],
 ];
