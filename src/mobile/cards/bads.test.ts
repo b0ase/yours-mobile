@@ -155,6 +155,14 @@ describe('price and quote', () => {
     });
     expect(() => badQuoteBody({ ...brief, headline: ' ' })).toThrow('headline');
   });
+  test('a run of spaces is one space, as the service reads it', () => {
+    expect(badQuoteBody({ ...brief, headline: 'a      x', business: 'Rosa \n Bakery' })).toMatchObject({
+      headline: 'a x',
+      business: 'Rosa Bakery',
+    });
+    expect(changeFrom(order(), 'Hot   bread', ' ')).toBeNull();
+    expect(changeFrom(order(), 'New   words', 'a  b')).toEqual({ headline: 'New words', change: 'a b' });
+  });
   test('a quote far from the price shown, or to another address, is never payable', async () => {
     const l = badLimits(offer, ADDR);
     expect((await getBadQuote(fake([200, quote()]).f, SECRET, brief, l)).sats).toBe(100_004_321);
@@ -245,6 +253,24 @@ describe('paying', () => {
     }
     expect(await handIn(fake(unpaid).f, SECRET, wallet().wallet, note(), noWait, none)).toBeNull();
     expect(loadNote(ME)).toBeNull();
+  });
+  test('the chain can’t be read here, but the service read it all well after the attempt and found nothing: the note goes', async () => {
+    const MIN = 60_000;
+    const ask = (ms: number | null, w = wallet()) => {
+      saveNote(ME, note());
+      const says = fake([200, { ...order({ state: 'unpaid' }), nothingFoundMsAgo: ms }]).f;
+      return handIn(says, SECRET, w.wallet, note(), noWait, unknown).catch((e: Error) => e.message);
+    };
+    // The attempt was an hour ago.
+    expect(await ask(20 * MIN)).toBeNull();
+    expect(loadNote(ME)).toBeNull();
+    for (const ms of [null, 55 * MIN, 90 * MIN]) {
+      expect(await ask(ms)).toBe(CHECKING);
+      expect(loadNote(ME)?.quoteId).toBe('q1');
+    }
+    // Never against the wallet's own word.
+    expect(await ask(20 * MIN, wallet({ actions: [{ txid: TXID, status: 'unprocessed' }] }))).toBe(CHECKING);
+    expect(loadNote(ME)?.quoteId).toBe('q1');
   });
   test('each account has its own note', async () => {
     const other = 'cd'.repeat(32);

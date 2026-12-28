@@ -54,6 +54,8 @@ export type BadOrder = {
   waiting: boolean;
   /** Nothing can be made at the moment. The order waits, still paid; support has been told. */
   paused?: boolean;
+  /** Unpaid only: how long ago the service began a full reading of the chain that showed no payment for this order. */
+  nothingFoundMsAgo?: number | null;
   refunded: boolean;
   keepUntil: string | null;
 };
@@ -109,10 +111,13 @@ const call = async (f: Fetch, secret: string, path: string, body?: unknown): Pro
 };
 const json = async <T>(r: Response) => (await r.json()) as T;
 
+/** Typed text on one line, as the service reads it: a run of spaces or line breaks is one space. */
+const tidy = (s: string) => s.replace(/\s+/g, ' ').trim();
+
 /** Trimmed and capped, optional lines left out. Throws when something needed is missing. */
 export const badQuoteBody = (b: BadBrief) => {
   const t = (k: 'business' | 'headline' | 'offer' | 'audience' | 'style' | 'colours') =>
-    (b[k] ?? '').trim().slice(0, BAD_LIMITS[k]);
+    tidy(b[k] ?? '').slice(0, BAD_LIMITS[k]);
   if (!t('business')) throw new CardError("Say your business's name.", 'bad_quote');
   if (!t('headline')) throw new CardError('Write the headline.', 'bad_quote');
   if (!t('offer')) throw new CardError('Say what the ad is for.', 'bad_quote');
@@ -228,8 +233,8 @@ export const changeFrom = (
   headline: string,
   change: string,
 ): { headline?: string; change?: string } | null => {
-  const h = headline.trim(),
-    c = change.trim();
+  const h = tidy(headline),
+    c = tidy(change);
   const out = { ...(h && h !== o.headline ? { headline: h } : {}), ...(c ? { change: c } : {}) };
   return out.headline || out.change ? out : null;
 };
@@ -329,6 +334,9 @@ export const payBad = async (
   }
 };
 
+/** How long after the attempt a reading must have begun: time for a payment to leave the wallet and show on chain. */
+const SURE_AFTER_MS = 10 * 60_000;
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /**
  * Hand a payment to the service and get the order. Safe to repeat. A note without a txid (the app closed while paying)
@@ -357,8 +365,12 @@ export const handIn = async (
     const r = await resolvePending(key, wallet, { landed: landed(note, look) });
     if (r.state === 'pending') throw new CardError(CHECKING, 'payment_pending');
     const seen = r.state === 'sent' && r.txid ? { txid: r.txid } : await look(note.payTo, note.sats, note.at);
-    if (seen === 'unknown') throw new CardError(CHECKING, 'payment_pending');
-    if (seen === 'none') {
+    // We couldn't read the chain, but the service may have, in full, from well after the attempt. Both ages are measured
+    // by one clock each, so the two needn't agree. The wallet has already said it holds no such payment.
+    const ago = there?.nothingFoundMsAgo;
+    const serviceSaysNone = typeof ago === 'number' && Date.now() - note.at - ago > SURE_AFTER_MS;
+    if (seen === 'unknown' && !serviceSaysNone) throw new CardError(CHECKING, 'payment_pending');
+    if (seen === 'unknown' || seen === 'none') {
       clearNote(who);
       return null;
     }
