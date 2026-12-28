@@ -20,7 +20,6 @@ const memStore = () => {
       [...aliases.values()].find((r) => r.identity_key === k && (r.kind ?? 'plain') === 'plain') ??
       [...aliases.values()].find((r) => r.identity_key === k) ??
       null,
-    countUncollected: async (a) => [...pays.values()].filter((p) => p.alias === a && p.status === 'received').length,
     appsStore: new Map(),
     getApps: async function (k) {
       return this.appsStore.get(k) ?? [];
@@ -51,27 +50,12 @@ const memStore = () => {
     retargetForwards: async function (from, to) {
       for (const r of this.forwards.values()) if (r.to_alias === from) r.to_alias = to;
     },
-    insertPayment: async (r) => void pays.set(r.reference, { ...r }),
+    insertPayment: async (r) => void pays.set(r.reference, { created_at: new Date().toISOString(), ...r }),
     getPayment: async (ref) => pays.get(ref) ?? null,
     updatePayment: async (ref, patch) => void Object.assign(pays.get(ref), patch),
     listInbox: async (k) => [...pays.values()].filter((p) => p.identity_key === k && p.status === 'received'),
     listHistory: async (k) => [...pays.values()].filter((p) => p.identity_key === k),
     countRecentPayments: async () => 0,
-    deleteByKey: async (k) => {
-      let a = 0;
-      let p = 0;
-      for (const [key, r] of aliases)
-        if (r.identity_key === k) {
-          aliases.delete(key);
-          a++;
-        }
-      for (const [ref, r] of pays)
-        if (r.identity_key === k) {
-          pays.delete(ref);
-          p++;
-        }
-      return { aliases: a, payments: p };
-    },
   };
 };
 

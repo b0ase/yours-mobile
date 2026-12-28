@@ -18,7 +18,6 @@ const memStore = () => {
       [...aliases.values()].find((r) => r.identity_key === k && (r.kind ?? 'plain') === 'plain') ??
       [...aliases.values()].find((r) => r.identity_key === k) ??
       null,
-    countUncollected: async (a) => [...pays.values()].filter((p) => p.alias === a && p.status === 'received').length,
     appsStore: new Map(),
     getApps: async function (k) {
       return this.appsStore.get(k) ?? [];
@@ -49,28 +48,17 @@ const memStore = () => {
     retargetForwards: async function (from, to) {
       for (const r of this.forwards.values()) if (r.to_alias === from) r.to_alias = to;
     },
-    insertPayment: async (r) => void pays.set(r.reference, { ...r }),
+    insertPayment: async (r) => void pays.set(r.reference, { created_at: new Date().toISOString(), ...r }),
     getPayment: async (ref) => pays.get(ref) ?? null,
     updatePayment: async (ref, patch) => void Object.assign(pays.get(ref), patch),
     listInbox: async (k) => [...pays.values()].filter((p) => p.identity_key === k && p.status === 'received'),
     listUnseen: async (k) => [...pays.values()].filter((p) => p.identity_key === k && p.status === 'pending' && p.txid),
-    listHistory: async (k) => [...pays.values()].filter((p) => p.identity_key === k),
-    countRecentPayments: async () => 0,
-    deleteByKey: async (k) => {
-      let a = 0;
-      let p = 0;
-      for (const [key, r] of aliases)
-        if (r.identity_key === k) {
-          aliases.delete(key);
-          a++;
-        }
-      for (const [ref, r] of pays)
-        if (r.identity_key === k) {
-          pays.delete(ref);
-          p++;
-        }
-      return { aliases: a, payments: p };
+    listHistory: async function (k) {
+      return [...pays.values(), ...this.setAside.values()].filter(
+        (p) => p.identity_key === k && ['received', 'collected'].includes(p.status),
+      );
     },
+    countRecentPayments: async () => 0,
   };
 };
 
@@ -661,6 +649,193 @@ describe('delete (account deletion)', () => {
     expect(store.aliases.has('gone')).toBe(false);
     expect(store.aliases.has('stays')).toBe(true);
     expect((await h.pki({ handle: 'gone@pay.test' }))[0]).toBe(404);
+  });
+
+  const ref = (i) => i.toString(16).padStart(32, '0');
+  /** What the wallet sends for "delete anyway", from a payments_waiting answer. */
+  const agree = (r) => `${r.satoshis};${r.references.join(',')}`;
+  /** A wallet named `ann` with these payment records. `net`: what the network says about a txid. */
+  const withPayments = async (rows, net = 'unclear') => {
+    const store = memStore();
+    const told = [];
+    const asked = [];
+    const h = pm.makeHandlers({
+      store,
+      env: ENV,
+      network: async (txid) => (asked.push(txid), typeof net === 'function' ? net(txid) : net),
+      notifyPaid: async (p) => void told.push(p),
+    });
+    const u = user();
+    await h.register({}, await u.sign('register', { alias: 'ann' }));
+    rows.forEach((r, i) => {
+      const base = { reference: ref(i), identity_key: u.identityKey, alias: 'ann', satoshis: 1000, outputs: [] };
+      store.pays.set(ref(i), { ...base, ...r });
+    });
+    const del = async (extra = {}) => h.delete({}, await u.sign('delete', { confirm: 'DELETE', ...extra }));
+    const unlink = async (extra = {}) => h.unlink({}, await u.sign('unlink', { alias: 'ann', ...extra }));
+    return { store, h, u, del, unlink, told, asked, row: (i = 0) => store.pays.get(ref(i)) };
+  };
+  const RECEIVED = { status: 'received', txid: 'aa'.repeat(32) };
+  const HELD = { status: 'pending', txid: 'bb'.repeat(32) };
+  const OPEN = { status: 'pending', txid: null };
+
+  test('deleting or unlinking stops while a payment waits to be collected: a code, the count, the total, the list', async () => {
+    const t = await withPayments([RECEIVED, { ...RECEIVED, satoshis: 500 }, { status: 'collected' }, HELD, OPEN]);
+    for (const [go, what] of [
+      [t.del, 'this wallet'],
+      [t.unlink, 'this name'],
+    ]) {
+      const [s, r] = await go();
+      expect(s).toBe(409);
+      expect(r).toEqual({
+        code: 'payments_waiting',
+        waiting: 2,
+        satoshis: 1500,
+        references: [ref(0), ref(1)],
+        error: `2 payments are still waiting for ${what}, so nothing was deleted here. Keep the wallet open for a few minutes to receive them, then try again.`,
+      });
+    }
+    expect(t.store.aliases.has('ann')).toBe(true);
+    expect(t.store.pays.size).toBe(5);
+    expect(t.store.setAside.size).toBe(0);
+    const one = await withPayments([RECEIVED]);
+    expect((await one.del())[1].error).toStartWith('1 payment is still waiting for this wallet, so');
+  });
+
+  test('nothing else of the wallet goes when the delete is refused', async () => {
+    const t = await withPayments([RECEIVED]);
+    const gone = [];
+    t.store.deleteBindingsByKey = async () => gone.push('bindings');
+    t.store.deleteBphone = async () => gone.push('bphone');
+    t.store.deleteBinding = async () => gone.push('binding');
+    expect([(await t.del())[0], (await t.unlink())[0]]).toEqual([409, 409]);
+    expect(gone).toEqual([]);
+  });
+
+  test('what isn’t settled never stops it, and is set aside', async () => {
+    for (const net of ['missing', 'out', 'unclear']) {
+      for (const go of ['del', 'unlink']) {
+        const t = await withPayments([HELD, OPEN, { status: 'collected' }], net);
+        expect((await t[go]())[0]).toBe(200);
+        expect([...t.store.setAside.keys()]).toEqual([ref(0), ref(1), ref(2)]);
+        expect(t.told).toEqual([]);
+      }
+    }
+  });
+
+  test('what was collected is still in the history after the name, or the whole paymail, is gone: only for its owner', async () => {
+    for (const go of ['del', 'unlink']) {
+      const t = await withPayments([{ status: 'collected', txid: 'cc'.repeat(32) }, OPEN], 'missing');
+      const history = async (u) => (await t.h.history({}, await u.sign('history', {})))[1].payments;
+      const before = await history(t.u);
+      expect(before).toHaveLength(1);
+      expect((await t[go]())[0]).toBe(200);
+      expect(await history(t.u)).toEqual(before);
+      expect(await history(user())).toEqual([]);
+      expect((await t.h.inbox({}, await t.u.sign('inbox', {})))[1].payments).toEqual([]); // nothing to collect again
+    }
+  });
+
+  test('a held delivery the network has by now is received first, with its notice, and so stops it', async () => {
+    const t = await withPayments([{ ...HELD, sender_handle: 'bob@pay.test' }, OPEN], 'seen');
+    const [s, r] = await t.del();
+    expect([s, r.waiting, r.references]).toEqual([409, 1, [ref(0)]]);
+    expect(t.row()).toMatchObject({ status: 'received', received_at: expect.any(String) });
+    expect(t.told).toEqual([
+      { identityKey: t.u.identityKey, aliases: ['ann', 'ann'], satoshis: 1000, sender: 'bob@pay.test' },
+    ]);
+    expect((await t.h.inbox({}, await t.u.sign('inbox', {})))[1].payments).toHaveLength(1);
+    await t.unlink();
+    expect(t.told).toHaveLength(1);
+  });
+
+  test('if an ordinary delivery receives it first, there is no second notice', async () => {
+    const t = await withPayments([HELD], 'seen');
+    const receive = t.store.receiveHeld;
+    t.store.receiveHeld = async (...args) => {
+      t.row().status = 'received';
+      return receive(...args);
+    };
+    expect((await t.del())[0]).toBe(409);
+    expect(t.told).toEqual([]);
+  });
+
+  test('that look is quick, only at the name in question, and a failure in it changes nothing', async () => {
+    const down = await withPayments([HELD], () => {
+      throw new Error('offline');
+    });
+    expect((await down.del())[0]).toBe(200);
+    const unlisted = await withPayments([HELD]);
+    unlisted.store.listHeld = async () => {
+      throw new Error('offline');
+    };
+    expect((await unlisted.del())[0]).toBe(200);
+    const slow = await withPayments([HELD], () => new Promise(() => undefined));
+    const before = Date.now();
+    expect((await slow.del())[0]).toBe(200);
+    expect(Date.now() - before).toBeLessThan(4000);
+    const other = await withPayments([HELD, { ...HELD, txid: 'cc'.repeat(32), alias: 'ann-2' }]);
+    await other.unlink();
+    expect(other.asked).toEqual([HELD.txid]);
+  }, 10_000);
+
+  test('delete anyway must name what was shown, inside the signed request', async () => {
+    const t = await withPayments([RECEIVED, RECEIVED, HELD]);
+    const [, shown] = await t.del();
+    const [a, b] = [ref(0), ref(1)];
+    const many = Array.from({ length: 501 }, (_, i) => ref(i)).join(',');
+    for (const deleteAnyway of [
+      'yes',
+      '2',
+      '2000',
+      '2000;',
+      `-1;${a},${b}`,
+      `02;${a}`,
+      '1;x',
+      `1;${a},`,
+      `9;${many}`,
+      `2000|${a},${b}`,
+      `1;${a};${b}`,
+    ])
+      expect([(await t.del({ deleteAnyway }))[0], (await t.unlink({ deleteAnyway }))[0]]).toEqual([400, 400]);
+    for (const deleteAnyway of ['', `2000;${a}`, `1999;${a},${b}`, `2000;${a},${ref(2)}`])
+      expect([(await t.del({ deleteAnyway }))[0], (await t.unlink({ deleteAnyway }))[0]]).toEqual([409, 409]);
+    const signed = await t.u.sign('delete', { confirm: 'DELETE' });
+    expect((await t.h.delete({}, { ...signed, deleteAnyway: agree(shown) }))[0]).toBe(409);
+    const tampered = await t.u.sign('delete', { confirm: 'DELETE' });
+    tampered.fields = { ...tampered.fields, deleteAnyway: agree(shown) };
+    expect((await t.h.delete({}, tampered))[0]).toBe(401);
+    expect(t.store.pays.size).toBe(3);
+    const [s, r] = await t.del({ deleteAnyway: agree(shown) });
+    expect([s, r.deleted, r.alias, r.payments]).toEqual([200, true, 'ann', 3]);
+    expect(t.store.setAside.size).toBe(3);
+    const t2 = await withPayments([RECEIVED]);
+    expect((await t2.unlink({ deleteAnyway: agree((await t2.unlink())[1]) }))[0]).toBe(200);
+  });
+
+  test('a different payment in its place is asked about again, with the new figures; fewer are fine', async () => {
+    const t = await withPayments([RECEIVED, RECEIVED]);
+    const [, shown] = await t.del();
+    t.row(0).status = 'collected';
+    t.store.pays.set(ref(9), { ...t.row(1), reference: ref(9), satoshis: 900_000 });
+    const [s, again] = await t.del({ deleteAnyway: agree(shown) });
+    expect([s, again.waiting, again.satoshis, again.references]).toEqual([409, 2, 901_000, [ref(1), ref(9)]]);
+    t.store.pays.delete(ref(9));
+    expect((await t.del({ deleteAnyway: agree(shown) }))[0]).toBe(200);
+  });
+
+  test('names with another wallet’s records, and a database without the function, answer clearly', async () => {
+    const t = await withPayments([]);
+    for (const [reason, status, code] of [
+      ['blocked', 409, 'name_blocked'],
+      ['unavailable', 503, 'delete_unavailable'],
+    ]) {
+      t.store.deleteNames = async () => ({ deleted: false, reason });
+      for (const go of [t.del, t.unlink]) {
+        const [s, r] = await go();
+        expect([s, r.code]).toEqual([status, code]);
+      }
+    }
   });
 
   test('refuses a delete signed by another key', async () => {

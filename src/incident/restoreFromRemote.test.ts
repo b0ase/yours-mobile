@@ -318,7 +318,7 @@ describe('paymail history restore brings receipts back from the server record (s
       txid: r.txid,
       beef: r.beefHex,
       rawTx: null,
-      sender: 'alice@bwalletx.com',
+      sender: i ? 'alice@bwalletx.com' : undefined, // none on one set aside when its name went
       status: 'collected',
       outputs: r.outputs,
     }));

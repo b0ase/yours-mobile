@@ -30,21 +30,12 @@ const store = (rows) => {
     aliases,
     bindings,
     getAlias: async (a) => aliases.get(a) ?? null,
-    countUncollected: async () => 0,
-    deleteAlias: async (a, k) => {
-      if (!k) throw new Error('deleteAlias needs the owner key');
-      if (aliases.get(a)?.identity_key !== k) return 'gone';
-      aliases.delete(a);
-      return 'ok';
-    },
-    deleteByKey: async (k) => {
-      let n = 0;
-      for (const [a, r] of aliases)
-        if (r.identity_key === k) {
-          aliases.delete(a);
-          n++;
-        }
-      return { aliases: n, payments: 0 };
+    deleteNames: async (k, { alias } = {}) => {
+      if (!k) throw new Error('deleteNames needs the owner key');
+      const mine = [...aliases.values()].filter((r) => r.identity_key === k && (!alias || r.alias === alias));
+      if (alias && !mine.length) return { deleted: false, reason: 'gone' };
+      for (const r of mine) aliases.delete(r.alias);
+      return { deleted: true, aliases: mine.length, payments: 0 };
     },
     deleteBinding: async (a, k) => {
       if (!k) throw new Error('deleteBinding needs the owner key');

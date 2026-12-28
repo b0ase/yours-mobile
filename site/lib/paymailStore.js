@@ -34,8 +34,8 @@ function supabaseStore(env = process.env, f = fetch) {
   const aliasTaken = (e) =>
     e && e.status === 409 && /bwallet_paymail_aliases_pkey|Key \(alias\)/i.test(String(e.body || ''));
   const one = async (path) => (await req(path))?.[0] ?? null;
-  // PostgREST's answer for a table it doesn't have (the x-holds migration not run yet), by its error code only.
-  const holdsTableMissing = (e) => !!e && /"code"\s*:\s*"(PGRST205|42P01)"/.test(String(e.body || ''));
+  // PostgREST's answer for a table it doesn't have (its migration not run yet), by its error code only.
+  const tableMissing = (e) => !!e && /"code"\s*:\s*"(PGRST205|42P01)"/.test(String(e.body || ''));
   return {
     getAlias: (alias) => one(`bwallet_paymail_aliases?alias=eq.${q(alias)}&limit=1`),
     // A wallet's plain name first; a verified social name (kind x / gmail) only if it has no plain one.
@@ -222,7 +222,7 @@ function supabaseStore(env = process.env, f = fetch) {
       try {
         return await one(`bwallet_paymail_x_holds?alias=eq.${q(alias)}&limit=1`);
       } catch (e) {
-        if (holdsTableMissing(e)) return null;
+        if (tableMissing(e)) return null;
         throw e;
       }
     },
@@ -231,7 +231,7 @@ function supabaseStore(env = process.env, f = fetch) {
       try {
         return (await req('bwallet_paymail_x_holds?released_at=is.null&select=*&limit=1000')) ?? [];
       } catch (e) {
-        if (holdsTableMissing(e)) return [];
+        if (tableMissing(e)) return [];
         throw e;
       }
     },
@@ -242,7 +242,7 @@ function supabaseStore(env = process.env, f = fetch) {
       try {
         return await one(`bwallet_x_links?x_id=eq.${q(xId)}&select=x_id,identity_key&limit=1`);
       } catch (e) {
-        if (holdsTableMissing(e)) return null;
+        if (tableMissing(e)) return null;
         throw e;
       }
     },
@@ -279,7 +279,7 @@ function supabaseStore(env = process.env, f = fetch) {
           `bwallet_paymail_reservations?name=eq.${q(name)}&claimed_at=is.null&released_at=is.null&select=${RES_COLS}&limit=1`,
         );
       } catch (e) {
-        if (holdsTableMissing(e)) return null;
+        if (tableMissing(e)) return null;
         throw e;
       }
     },
@@ -607,12 +607,15 @@ function supabaseStore(env = process.env, f = fetch) {
         body: JSON.stringify(row),
       }),
     getPayment: (ref) => one(`bwallet_paymail_payments?reference=eq.${q(ref)}&limit=1`),
-    updatePayment: (ref, patch) =>
-      req(`bwallet_paymail_payments?reference=eq.${q(ref)}`, {
+    // Throws when the payment is gone (its name was deleted meanwhile), so nobody is told it was received.
+    updatePayment: async (ref, patch) => {
+      const rows = await req(`bwallet_paymail_payments?reference=eq.${q(ref)}&select=reference`, {
         method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
+        headers: { Prefer: 'return=representation' },
         body: JSON.stringify(patch),
-      }),
+      });
+      if (!rows?.length) throw new Error('payment is gone');
+    },
     listInbox: async (k) =>
       (await req(
         `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=eq.received&order=received_at.asc&limit=50`,
@@ -623,11 +626,41 @@ function supabaseStore(env = process.env, f = fetch) {
       (await req(
         `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=eq.pending&txid=not.is.null&created_at=gte.${q(new Date(Date.now() - 2 * 86_400_000).toISOString())}&order=created_at.desc&limit=5`,
       )) ?? [],
-    // Restore from seed: received and collected payments (newest 500), for re-internalizing on a new device.
-    listHistory: async (k) =>
+    // Deliveries the network hadn't confirmed, newest first: a quick look when their owner deletes a name.
+    listHeld: async (k, alias) =>
       (await req(
-        `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=in.(received,collected)&order=received_at.asc&limit=500`,
+        `bwallet_paymail_payments?identity_key=eq.${q(k)}${alias ? `&alias=eq.${q(alias)}` : ''}&status=eq.pending&txid=not.is.null&select=reference,txid&order=created_at.desc&limit=30`,
       )) ?? [],
+    // One of those is received, only while it is still pending and about that transaction. Resolves false otherwise.
+    receiveHeld: async (ref, txid, at) =>
+      !!(
+        await req(
+          `bwallet_paymail_payments?reference=eq.${q(ref)}&status=eq.pending&txid=eq.${q(txid)}&select=reference`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify({ status: 'received', received_at: at }),
+          },
+        )
+      )?.length,
+    // Restore from seed: received and collected payments, for re-internalizing on a new device. Also those set aside when
+    // their name went (migrations/20261228_paymail_delete_waiting.sql). ⚠ Those are read second: a payment moved between
+    // the two looks is then seen twice, and counted once.
+    listHistory: async (k) => {
+      const from = async (table) =>
+        (await req(
+          `${table}?identity_key=eq.${q(k)}&status=in.(received,collected)&order=received_at.asc&limit=500`,
+        )) ?? [];
+      const own = await from('bwallet_paymail_payments');
+      const aside = await from('bwallet_paymail_set_aside').catch((e) => {
+        if (tableMissing(e)) return [];
+        throw e;
+      });
+      const seen = new Set(own.map((p) => p.reference));
+      return [...own, ...aside.filter((p) => !seen.has(p.reference))].sort(
+        (x, y) => Date.parse(x.received_at) - Date.parse(y.received_at),
+      );
+    },
     // Apps › Add app: the wallet's own app list (one row per identity key).
     getApps: async (k) => (await one(`bwallet_user_apps?identity_key=eq.${q(k)}&select=apps&limit=1`))?.apps ?? [],
     setApps: async (k, apps) =>
@@ -677,9 +710,6 @@ function supabaseStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(patch),
       }),
-    // Unlink one name: its payment records go too (FK on alias). Callers refuse while any is uncollected.
-    countUncollected: async (alias) =>
-      ((await req(`bwallet_paymail_payments?alias=eq.${q(alias)}&status=eq.received&select=reference`)) ?? []).length,
     // One display name per wallet: every paymail on this identity key shows the same name.
     setDisplayNameByKey: (k, name) =>
       req(`bwallet_paymail_aliases?identity_key=eq.${q(k)}`, {
@@ -687,57 +717,29 @@ function supabaseStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify({ display_name: name, updated_at: new Date().toISOString() }),
       }),
-    // Unlink one of `key`'s names. Nothing is deleted until both checks pass: the row still points at `key`, and no
-    // payment record of ANOTHER key (a previous owner's, on a handed-over name) references it (FK ON DELETE RESTRICT
-    // would refuse the row anyway, after this key's own records were already gone). Then only `key`'s own payment
-    // records and the row (still filtered by `key`) are deleted.
-    // 'ok'; 'gone' (not, or no longer, this wallet's); 'blocked' (another key's payment records reference it).
-    deleteAlias: async (alias, key) => {
-      if (!key) throw new Error('deleteAlias needs the owner key');
-      const mine = await one(
-        `bwallet_paymail_aliases?alias=eq.${q(alias)}&identity_key=eq.${q(key)}&select=alias&limit=1`,
-      );
-      if (!mine) return 'gone';
-      const foreign = await one(
-        `bwallet_paymail_payments?alias=eq.${q(alias)}&identity_key=neq.${q(key)}&select=reference&limit=1`,
-      );
-      if (foreign) return 'blocked';
-      await req(`bwallet_paymail_payments?alias=eq.${q(alias)}&identity_key=eq.${q(key)}`, {
-        method: 'DELETE',
-        headers: { Prefer: 'return=minimal' },
-      });
+    /**
+     * Delete one of a wallet's names (`alias`), or all of them, with their payment records: one database step
+     * (migrations/20261228_paymail_delete_waiting.sql), or nothing while payments wait to be collected. `agreed`: exactly
+     * those the owner was shown and agreed to give up ({ satoshis, references }). The records are set aside there, never
+     * lost. There is no second way to delete: before the migration runs the answer is 'unavailable'.
+     */
+    deleteNames: async (k, { alias, agreed } = {}) => {
+      if (!k) throw new Error('deleteNames needs the owner key');
       try {
-        const rows = await req(`bwallet_paymail_aliases?alias=eq.${q(alias)}&identity_key=eq.${q(key)}`, {
-          method: 'DELETE',
-          headers: { Prefer: 'return=representation' },
+        return await req('rpc/bwallet_delete_paymail', {
+          method: 'POST',
+          body: JSON.stringify({
+            p_key: String(k).toLowerCase(),
+            p_alias: alias ?? null,
+            p_agreed: agreed?.references ?? null,
+            p_agreed_satoshis: agreed?.satoshis ?? null,
+          }),
         });
-        return rows && rows.length ? 'ok' : 'gone';
       } catch (e) {
-        if (e && e.status === 409) return 'blocked';
+        // PGRST202: PostgREST has no such function.
+        if (e && /"code"\s*:\s*"PGRST202"/.test(String(e.body || ''))) return { deleted: false, reason: 'unavailable' };
         throw e;
       }
-    },
-    deleteByKey: async (k) => {
-      const del = async (table) =>
-        (await req(`${table}?identity_key=eq.${q(k)}`, {
-          method: 'DELETE',
-          headers: { Prefer: 'return=representation' },
-        })) ?? [];
-      // Reservations this wallet claimed (lib/paymailReserve.js) are released first, so a service never resolves
-      // them to a name that may later go to someone else. Before the reservations migration there are none.
-      try {
-        await req(`bwallet_paymail_reservations?claimed_key=eq.${q(k)}&released_at=is.null`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
-          body: JSON.stringify({ released_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
-        });
-      } catch (e) {
-        if (!holdsTableMissing(e)) throw e;
-      }
-      const payments = (await del('bwallet_paymail_payments')).length;
-      const aliases = (await del('bwallet_paymail_aliases')).length;
-      await del('bwallet_paymail_forwards');
-      return { aliases, payments };
     },
     countRecentPayments: async (alias, since) => {
       const r = await f(

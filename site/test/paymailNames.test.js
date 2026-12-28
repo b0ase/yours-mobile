@@ -191,7 +191,7 @@ const memStore = () => {
       aliases.set(to, { ...r, alias: to });
       return 'ok';
     },
-    deleteAlias: async () => {
+    deleteNames: async () => {
       throw new Error('remove must never delete an alias');
     },
     getForward: async (a) => forwards.get(a) ?? null,
