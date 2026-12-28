@@ -1,5 +1,5 @@
 // Branded wallet deposits (bwalletx.com/themes/custom/orderform): a brand sends its brief and pays a deposit
-// for a Branded edition (from $999) or a Native app (by quote). Same quote → one approval → claim flow and the
+// for a Branded edition (Setup $999, then Starter $99 a month) or a Native app (by quote). Same quote → one approval → claim flow and the
 // same pay address as theme orders (themeOrders.js): the site signs with the visitor's BRC-100 wallet (Sign in
 // with bWalletX), the claim checks the outputs + memo, then broadcasts. Nothing is recorded as paid unless the
 // network has the tx: until then the claim answers 202 pending (storeClaim.js, P0 3 Nov 2026).
