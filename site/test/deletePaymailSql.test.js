@@ -29,11 +29,17 @@ test(`${NAME}: not run yet, one transaction, only our server may call it, and no
   expect(code).not.toContain('cron.schedule'); // a step of its own
 });
 
-test('the clean-up is switched on by a file of its own, every night, and can be run again', () => {
-  const on = read('20261228_paymail_set_aside_cleanup_on.sql');
-  expect(on.split('\n')[0]).toContain('NOT RUN YET');
-  expect(on).toContain('create extension if not exists pg_cron;');
-  expect(on).toContain("'bwallet-set-aside-cleanup', '41 3 * * *', 'select public.bwallet_set_aside_cleanup()'");
+const CLOCK = '20261229_paymail_set_aside_clock.sql';
+test(`${CLOCK}: not run yet, one transaction, one function that only the owner may run, and no job in the database`, () => {
+  const file = read(CLOCK);
+  const code = file.replace(/^--.*$/gm, '');
+  expect(file.split('\n').slice(0, 3).join()).toContain('NOT RUN YET');
+  expect(code.trim().startsWith('begin;')).toBe(true);
+  expect(code.match(/^create .*$/gm)).toEqual([
+    'create or replace function public.bwallet_set_aside_cleanup() returns integer',
+  ]);
+  expect(code).toContain('cleanup() from public, anon, authenticated, service_role;');
+  expect(code).not.toMatch(/cron|alter |security definer/);
 });
 
 const ANN = '02' + 'aa'.repeat(32);
@@ -61,6 +67,7 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
       grant select, insert, update, delete on bwallet_paymail_forwards to service_role;`);
     await a.unsafe(sql);
     await a.unsafe(sql); // safe to run twice
+    for (let i = 0; i < 2; i++) await a.unsafe(read(CLOCK));
   }, 60_000);
   afterAll(() => pg?.stop());
 
@@ -241,6 +248,25 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
     );
     expect((await a.unsafe('select bwallet_set_aside_cleanup() as n'))[0].n).toBe(2);
     expect((await aside()).map((r) => r.reference)).toEqual(['b', 'd']);
+  });
+
+  test('a wallet’s last name handed to another wallet: its 12 months start then', async () => {
+    const put = (ref, txid) =>
+      a.unsafe(
+        `insert into bwallet_paymail_set_aside (reference, identity_key, outputs, status, txid, created_at, set_aside_at)
+         values ($1, $2, '[]', 'collected', $3, now(), now() - interval '13 months')`,
+        [ref, ANN, txid],
+      );
+    const clean = async () => (await a.unsafe('select bwallet_set_aside_cleanup() as n'))[0].n;
+    await put('paid', TX);
+    await put('open', null);
+    expect(await clean()).toBe(1); // the address nobody paid; the other one's clock starts again
+    await a.unsafe('update bwallet_paymail_aliases set identity_key = $1 where identity_key = $2', [BOB, ANN]);
+    expect(await clean()).toBe(0);
+    await a.unsafe("update bwallet_paymail_set_aside set set_aside_at = set_aside_at - interval '11 months'");
+    expect(await clean()).toBe(0);
+    await a.unsafe("update bwallet_paymail_set_aside set set_aside_at = set_aside_at - interval '40 days'");
+    expect(await clean()).toBe(1);
   });
 
   test('another wallet’s records on one of these names: refused, nothing deleted', async () => {
