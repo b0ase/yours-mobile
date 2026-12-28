@@ -85,7 +85,7 @@ function listProducts(env = process.env) {
         deposit_usd: deposit || null,
         open: !!(open && deposit),
         term: 'by quote',
-        note: 'Buying pays the deposit and sends your brief; we reply with the full quote. It is Setup $999, then Starter at $99 a month or $990 a year.',
+        note: 'Buying pays the deposit, which counts towards the price, and sends your brief; we reply with the full quote. It is Setup $999, then Starter at $99 a month or $990 a year.',
         quote_fields: { product: 'branded', tier: 'branded', brand: '<brand>', contact: '<email or handle>' },
       },
     ],
