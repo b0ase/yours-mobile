@@ -465,6 +465,41 @@ const tapChecks = async (page: Page, url: string) => {
         failures.push(`taps: ${kind} answered ${gap} ms after the card before`);
       done++;
     }
+  // Not now, twice: on a red card Block this site can be where it was.
+  for (const height of [540, 667, 800])
+    for (const gap of [0, 120, 250, 500]) {
+      await page.setViewport({ width: 392, height, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+      await open('connect', 0);
+      const at = await tap(/^Not now$/, 'not now before a red card');
+      await show(page, { kind: 'careful', n: 1, long: false }, true);
+      const block = await spot(/^Block/);
+      await wait(gap);
+      const before = (await answers(page)).length;
+      if (at) await page.mouse.click(at.x, at.y);
+      if (block) await page.mouse.click(block.x, block.y);
+      await wait(120);
+      if ((await answers(page)).slice(before).some((a) => a.block))
+        failures.push(`taps: blocked ${gap} ms after Not now`);
+      done++;
+    }
+  await page.setViewport({ width: 392, height: 540, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+  // The other request screens share one shield (AppearShield.tsx).
+  await page.evaluate(() => (window as unknown as { cards: { shield(id: string): void } }).cards.shield('one'));
+  const presses = () => page.evaluate(() => Number(document.querySelector('[data-presses]')?.textContent));
+  const press = async () => {
+    const b = await spot(/^Accept$/);
+    if (b) await page.mouse.click(b.x, b.y);
+  };
+  await press();
+  if ((await presses()) !== 0) failures.push('taps: a new request screen took a press at once');
+  await wait(800);
+  await press();
+  if ((await presses()) !== 1) failures.push('taps: a request screen stayed off');
+  await page.evaluate(() => (window as unknown as { cards: { shield(id: string): void } }).cards.shield('two'));
+  await page.keyboard.press('Enter');
+  await press();
+  if ((await presses()) !== 1) failures.push('taps: the next request screen took the second press');
+  done++;
   // Not stuck: the same cards answer a proper tap, with what they drew and no more.
   const expectAnswer = async (what: string, want: Record<string, unknown>) => {
     await wait(100);
@@ -478,7 +513,7 @@ const tapChecks = async (page: Page, url: string) => {
   await open('pay', 0);
   await tap(MAIN, 'pay');
   await expectAnswer('a payment alone', { approved: true, remember: false, trustSite: false, envelopeUsd: 0 });
-  // Two payments: either can be paid alone, and the button says exactly what it pays.
+  // Two payments: the first can be paid without the second, and the button says exactly what it pays.
   const main = () => page.evaluate(() => document.querySelector('[data-testid="approval-choices"]')!.textContent ?? '');
   const phone = { width: 392, height: 540, deviceScaleFactor: 1, isMobile: true, hasTouch: true };
   await page.setViewport({ ...phone, height: 900 }); // room for all of it on one step

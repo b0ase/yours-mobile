@@ -23,7 +23,9 @@ test('a card that came back is recorded however it ended', () => {
 test('every way out of a read-only line ends its card', () => {
   const read = part('const askSiteReadLine = async (', 'const askBalanceRead =');
   expect(read.match(/cardSettled\(\);/g)).toHaveLength(3);
-  expect(read).toContain('catch { cardSettled();');
+  expect(read).toContain('catch (error) { cardSettled();');
+  // A full queue is not the person's No.
+  expect(read).toContain('resolve({ failed: { message, code: String(code) } });');
 });
 
 test('Allow records what was left out and what was allowed', () => {

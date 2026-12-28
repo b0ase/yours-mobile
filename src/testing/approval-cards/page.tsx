@@ -9,6 +9,7 @@ import { BottomMenuContext } from '../../contexts/BottomMenuContext';
 import { ServiceContext } from '../../contexts/ServiceContext';
 import { SnackbarContext } from '../../contexts/SnackbarContext';
 import { SiteThemeFrame } from '../../mobile/theme/SiteThemeFrame';
+import { AppearShield } from '../../pages/requests/AppearShield';
 import { BundleSheet, type BundlePayload } from '../../pages/requests/BundleSheet';
 import { payeeRows } from '../../pages/requests/payeeRows';
 import { buildSheetModel } from '../../services/permissionBundle';
@@ -99,6 +100,7 @@ const draw = (c: CardCase, inPage: boolean, request: BundlePayload, key: number)
     ),
   );
 
+const presses = { count: 0 };
 w.cards = {
   sent,
   /** Every payee and note the card has to draw. */
@@ -119,6 +121,24 @@ w.cards = {
   show(c: CardCase, inPage: boolean) {
     sent.length = 0;
     draw(c, inPage, caseRequest(c) as BundlePayload, ++n);
+  },
+  /** Any other request screen, behind the shield the prompt window puts round them all. */
+  shield(id: string) {
+    flushSync(() =>
+      root.render(
+        <AppearShield id={id}>
+          <div data-approval-scroll>
+            <button
+              autoFocus
+              onClick={() => (document.querySelector('[data-presses]')!.textContent = `${++presses.count}`)}
+            >
+              Accept
+            </button>
+            <span data-presses>{presses.count}</span>
+          </div>
+        </AppearShield>,
+      ),
+    );
   },
   /** The same card with lines that joined while it was open. */
   join(c: CardCase, inPage: boolean, more: number) {

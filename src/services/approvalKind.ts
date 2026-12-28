@@ -1,4 +1,5 @@
 import type { SheetModel } from './permissionBundle';
+import { cutTo } from './plainText';
 
 /**
  * Which approval card a request gets (owner-approved designs, 11 Oct 2026). Users don't read, so each
@@ -119,10 +120,11 @@ const NAME_ON_BUTTON = 32;
 /** What one line is called on the button: "your balance", "your Ask b chats", or the key name the line quotes. */
 const leftOutName = (l: { text: string; privateLabel?: string }): string => {
   if (l.privateLabel) return `your ${l.privateLabel}`;
-  const name = keysName(l.text) || (/^See your ([a-z ]+)/.exec(l.text)?.[1] ?? '').trim();
-  if (!name) return '';
-  const said = keysName(l.text) ? name : `your ${name}`;
-  return said.length > NAME_ON_BUTTON ? `${said.slice(0, NAME_ON_BUTTON - 1)}…` : said;
+  const chosen = keysName(l.text);
+  // The site's own name for its keys stays in quotes, so it never reads as the wallet's words.
+  if (chosen) return `"${cutTo(chosen, NAME_ON_BUTTON - 2)}"`;
+  const name = (/^See your ([a-z ]+)/.exec(l.text)?.[1] ?? '').trim();
+  return name && cutTo(`your ${name}`, NAME_ON_BUTTON);
 };
 
 /**

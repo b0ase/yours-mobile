@@ -580,7 +580,11 @@ export const BundleSheet = (props: {
     unanswered,
   });
   const deny = { label: 'Not now', onClick: () => void send('notNow'), disabled: denyDisabled };
-  const block = { label: blockSiteLabel(subs), onClick: () => void send('block'), disabled: denyDisabled || settling };
+  const block = {
+    label: blockSiteLabel(subs),
+    onClick: () => void send('block'),
+    disabled: denyDisabled || held || settling,
+  };
   const allow = inPane
     ? { label: 'Back', onClick: () => setPane(null) }
     : !lastStep

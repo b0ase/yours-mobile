@@ -2049,10 +2049,12 @@ const askSiteReadLine = async (
     expireUnanswered(requestID, false);
     try {
       permissionBundler.add(request);
-    } catch {
+    } catch (error) {
       cardSettled();
       pendingPermissionRequests.delete(requestID);
-      resolve(false);
+      // No card was shown, so nobody said no: its own code, and nothing is remembered.
+      const { message, code } = sheetBuildRefusal(error);
+      resolve({ failed: { message, code: String(code) } });
     }
   });
 };
