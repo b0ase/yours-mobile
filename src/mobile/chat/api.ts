@@ -1399,6 +1399,8 @@ export class BchatClient {
     timestamp: string;
     signature: string;
     confirm: 'DELETE';
+    /** They hold more than half of a company's shares and agreed after the server said what that means. */
+    majority_ok?: true;
   }): Promise<{ status?: string; retained?: string[]; note?: string }> {
     return this.call('POST', '/api/bitsign/account/delete', body);
   }

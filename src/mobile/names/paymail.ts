@@ -344,8 +344,13 @@ export const collectPaymailInbox = async (
   f: Fetch,
   wallet: Pick<WalletInterface, 'getPublicKey' | 'createSignature' | 'internalizeAction'>,
   fetchBeef?: (txid: string) => Promise<number[] | undefined>,
-): Promise<{ collected: number; satoshis: number }> => {
-  if (!paymailEnabled()) return { collected: 0, satoshis: 0 };
+): Promise<{
+  collected: number;
+  satoshis: number;
+  /** Still waiting there: it couldn't be taken in this time. */
+  left: number;
+}> => {
+  if (!paymailEnabled()) return { collected: 0, satoshis: 0, left: 0 };
   const inbox = await postJson(f, api('inbox'), await signRequest(wallet, 'inbox', {}));
   const done: string[] = [];
   let satoshis = 0;
@@ -375,7 +380,7 @@ export const collectPaymailInbox = async (
     }
   }
   if (done.length) await postJson(f, api('ack'), await signRequest(wallet, 'ack', { references: done.join(',') }));
-  return { collected: done.length, satoshis };
+  return { collected: done.length, satoshis, left: (inbox.payments ?? []).length - done.length };
 };
 
 export type PaymailRestoreDeps = {

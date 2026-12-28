@@ -14,7 +14,15 @@ import { openDappBrowser } from '../dappBrowser';
 import { DELETE_ACCOUNT_URL, SUPPORT_EMAIL } from '../ugc/ugc';
 import { deleteSavedCopyIfAny, removeAccountHere } from '../accountSync/engine';
 import { errorText } from '../accountSync/status';
-import { confirmMatches, deleteAccount, removeFromDevice, type DeleteStep, type RemoveTarget } from './deleteAccount';
+import {
+  confirmMatches,
+  deleteAccount,
+  DeleteStopped,
+  MajorityHolderAsk,
+  removeFromDevice,
+  type DeleteStep,
+  type RemoveTarget,
+} from './deleteAccount';
 import { CLOSE_FOR_RELOAD_ACTION } from './closeForReload';
 import { IS_EXTENSION } from '../extension';
 import { closeAndReload, releaseGraphics } from './accountSwitch';
@@ -39,8 +47,9 @@ const KEPT = [
   'Records the law requires us to keep (identity verification, signed agreements, company registers).',
 ];
 const STEP_TEXT: Record<DeleteStep, string> = {
-  paymail: 'Deleting your paymail…',
   bchat: 'Deleting your bChat account…',
+  copy: 'Deleting the saved copy of your accounts…',
+  paymail: 'Deleting your paymail…',
   local: 'Removing it from this phone…',
 };
 
@@ -56,6 +65,10 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
   const [step, setStep] = useState<DeleteStep | null>(null);
   const [error, setError] = useState('');
   const [notes, setNotes] = useState<string[] | null>(null);
+  /** What the server says it means to go on, when it wants a plain yes first. */
+  const [ask, setAsk] = useState('');
+  /** An earlier try may have deleted the bChat account without saying so. */
+  const unsure = useRef(false);
 
   // The $handle to type, only if the saved bChat session is THIS account's.
   useEffect(() => {
@@ -118,24 +131,33 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
     }
   };
 
-  const run = async () => {
+  const run = async (majorityOk = false) => {
     if (!apiContext) return setError('Unlock the wallet first.');
     setBusy(true);
     setError('');
+    setAsk('');
     try {
       const deleted = current; // the account apiContext signs for, read before anything switches
       const next = others[0]?.addresses.identityAddress;
-      // The main account's saved copy of the user's accounts goes with it (accountSync/engine.ts).
-      if (deleted)
-        await deleteSavedCopyIfAny({ store: chromeStorageService }, deleted).catch((e) => {
-          throw new Error(`The saved copy of your accounts couldn't be deleted. ${errorText(e)}`);
-        });
-      const r = await deleteAccount(apiContext, { onStep: setStep });
+      const r = await deleteAccount(apiContext, {
+        onStep: setStep,
+        majorityOk,
+        unsureBefore: unsure.current,
+        // The main account's saved copy of the user's accounts goes with it (accountSync/engine.ts), once the server agreed.
+        savedCopy: deleted
+          ? () =>
+              deleteSavedCopyIfAny({ store: chromeStorageService }, deleted).catch((e) => {
+                throw new Error(errorText(e));
+              })
+          : undefined,
+      });
       target.current ??= { deleted, next };
       setNotes(r.notes);
       setStep(null);
     } catch (e) {
       setStep(null);
+      if (e instanceof MajorityHolderAsk) return setAsk(e.message);
+      if (e instanceof DeleteStopped && e.unsure) unsure.current = true;
       setError(
         `${e instanceof Error ? e.message : String(e)} Nothing was removed from this phone. Try again, or email ${SUPPORT_EMAIL}.`,
       );
@@ -249,9 +271,33 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
                 <ErrorActions message={String(error)} />
               </div>
             )}
+            {ask && (
+              <div
+                role="alertdialog"
+                aria-label="Before you delete this account"
+                className="rounded-2xl p-4 flex flex-col gap-3"
+                style={{ background: PANEL, border: `1px solid ${RED}` }}
+              >
+                <p className="text-[13px] leading-snug text-white">{ask}</p>
+                <button
+                  onClick={() => setAsk('')}
+                  className="rounded-full py-3 text-sm font-bold"
+                  style={{ background: GOLD, color: '#1a1300' }}
+                >
+                  Keep my account
+                </button>
+                <button
+                  onClick={() => void run(true)}
+                  className="rounded-full py-3 text-sm font-bold"
+                  style={{ border: `1px solid ${RED}`, color: RED }}
+                >
+                  I understand. Delete it anyway
+                </button>
+              </div>
+            )}
             <button
               onClick={() => void run()}
-              disabled={!ok || busy}
+              disabled={!ok || busy || !!ask}
               className="rounded-full py-3 text-sm font-bold disabled:opacity-40 flex items-center justify-center gap-2"
               style={{ background: RED, color: '#1a0000' }}
             >
