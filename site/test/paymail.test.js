@@ -53,7 +53,11 @@ const memStore = () => {
     updatePayment: async (ref, patch) => void Object.assign(pays.get(ref), patch),
     listInbox: async (k) => [...pays.values()].filter((p) => p.identity_key === k && p.status === 'received'),
     listUnseen: async (k) => [...pays.values()].filter((p) => p.identity_key === k && p.status === 'pending' && p.txid),
-    listHistory: async (k) => [...pays.values()].filter((p) => p.identity_key === k),
+    listHistory: async function (k) {
+      return [...pays.values(), ...this.setAside.values()].filter(
+        (p) => p.identity_key === k && ['received', 'collected'].includes(p.status),
+      );
+    },
     countRecentPayments: async () => 0,
   };
 };
@@ -713,9 +717,22 @@ describe('delete (account deletion)', () => {
       for (const go of ['del', 'unlink']) {
         const t = await withPayments([HELD, OPEN, { status: 'collected' }], net);
         expect((await t[go]())[0]).toBe(200);
-        expect([...t.store.setAside.keys()]).toEqual([ref(0), ref(1)]);
+        expect([...t.store.setAside.keys()]).toEqual([ref(0), ref(1), ref(2)]);
         expect(t.told).toEqual([]);
       }
+    }
+  });
+
+  test('what was collected is still in the history after the name, or the whole paymail, is gone: only for its owner', async () => {
+    for (const go of ['del', 'unlink']) {
+      const t = await withPayments([{ status: 'collected', txid: 'cc'.repeat(32) }, OPEN], 'missing');
+      const history = async (u) => (await t.h.history({}, await u.sign('history', {})))[1].payments;
+      const before = await history(t.u);
+      expect(before).toHaveLength(1);
+      expect((await t[go]())[0]).toBe(200);
+      expect(await history(t.u)).toEqual(before);
+      expect(await history(user())).toEqual([]);
+      expect((await t.h.inbox({}, await t.u.sign('inbox', {})))[1].payments).toEqual([]); // nothing to collect again
     }
   });
 

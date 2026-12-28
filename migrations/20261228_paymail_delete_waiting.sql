@@ -13,12 +13,13 @@
 -- p_agreed, p_agreed_satoshis   the list and the total an earlier refusal gave, which the owner was shown and agreed to
 --           give up. It deletes only if every payment waiting is in that list and their total is no higher. Fewer is fine.
 --
--- bwallet_paymail_set_aside: every record that isn't collected when its name goes (a payment address nobody has paid yet,
--- a delivery the network hasn't confirmed, a payment the owner agreed to give up) is moved here in the same step, with only
--- what is needed to claim the money later: no name, note or sender. Only our server (service_role) can read it.
--- bwallet_set_aside_cleanup() removes them after 12 months, and after 90 days when no transaction ever came. It is NOT
--- switched on. When it is wanted, if pg_cron is installed (not run here):
---   select cron.schedule('bwallet-set-aside-cleanup', '41 3 * * *', $$select public.bwallet_set_aside_cleanup()$$);
+-- bwallet_paymail_set_aside: every payment record is moved here when its name goes, in the same step, with only what is
+-- needed to find the money again: no name, note or sender. A wallet restored from its 12 words alone needs these records
+-- for payments it has collected too, and somebody who deletes their account may keep their words. Those received or
+-- collected are part of the wallet's history (paymailStore.js listHistory). Only our server (service_role) can read it.
+-- bwallet_set_aside_cleanup() removes them after 12 months, and after 90 days when no transaction ever came. A wallet that
+-- still has a name keeps the first kind, as it keeps the rest of its history; its 12 months start when the last name goes.
+-- 20261228_paymail_set_aside_cleanup_on.sql switches the clean-up on, every night.
 --
 -- Locks, in this order everywhere: names (by alias), then payments. A rename updates its name row and then, through
 -- the foreign key, that name's payments; so the names of every payment touched here are locked first too, also one that
@@ -29,7 +30,7 @@
 -- Order: run this BEFORE the site deploys (a merge to bwallet deploys it). Until then deletion and unlinking answer
 -- 503 delete_unavailable and delete nothing; paying and receiving work as before.
 --
--- Rollback (deletion and unlinking then answer 503; keep the table, it may hold what somebody needs to claim a payment):
+-- Rollback (first, if the clean-up is on: select cron.unschedule('bwallet-set-aside-cleanup'); deletion and unlinking then answer 503; keep the table, it may hold what somebody needs to claim a payment):
 --   begin;
 --   drop function if exists public.bwallet_delete_paymail(text, text, text[], bigint);
 --   drop function if exists public.bwallet_set_aside_cleanup();
@@ -42,16 +43,19 @@ create table if not exists public.bwallet_paymail_set_aside (
   identity_key text not null,
   -- [{script, satoshis, derivationPrefix, derivationSuffix, vout?}], as in bwallet_paymail_payments
   outputs jsonb not null,
+  status text not null,  -- as it was
   txid text,
   beef text,
   raw_tx text,
   created_at timestamptz not null,
+  received_at timestamptz,
   set_aside_at timestamptz not null default now()
 );
 create index if not exists bwallet_paymail_set_aside_key on public.bwallet_paymail_set_aside (identity_key);
 alter table public.bwallet_paymail_set_aside enable row level security;
 revoke all on public.bwallet_paymail_set_aside from public, anon, authenticated, service_role;
 grant select, insert on public.bwallet_paymail_set_aside to service_role;
+grant update (set_aside_at) on public.bwallet_paymail_set_aside to service_role;
 
 create or replace function public.bwallet_delete_paymail(
   p_key text,
@@ -117,10 +121,13 @@ begin
      where claimed_key = p_key and released_at is null;
   end if;
 
-  insert into public.bwallet_paymail_set_aside (reference, identity_key, outputs, txid, beef, raw_tx, created_at)
-    select p.reference, p.identity_key, p.outputs, p.txid, p.beef, p.raw_tx, p.created_at
+  -- What an earlier unlink set aside: its 12 months count from the last name to go.
+  update public.bwallet_paymail_set_aside set set_aside_at = now() where identity_key = p_key and txid is not null;
+  insert into public.bwallet_paymail_set_aside
+      (reference, identity_key, outputs, status, txid, beef, raw_tx, created_at, received_at)
+    select p.reference, p.identity_key, p.outputs, p.status, p.txid, p.beef, p.raw_tx, p.created_at, p.received_at
       from public.bwallet_paymail_payments p
-     where p.identity_key = p_key and (p_alias is null or p.alias::text = p_alias) and p.status <> 'collected';
+     where p.identity_key = p_key and (p_alias is null or p.alias::text = p_alias);
   get diagnostics n_aside = row_count;
   delete from public.bwallet_paymail_payments
    where identity_key = p_key and (p_alias is null or alias::text = p_alias);
@@ -144,9 +151,10 @@ as $$
 declare
   n integer;
 begin
-  delete from public.bwallet_paymail_set_aside
-   where set_aside_at < now() - interval '12 months'
-      or (txid is null and set_aside_at < now() - interval '90 days');
+  delete from public.bwallet_paymail_set_aside s
+   where (s.set_aside_at < now() - interval '12 months'
+          and not exists (select 1 from public.bwallet_paymail_aliases a where a.identity_key = s.identity_key))
+      or (s.txid is null and s.set_aside_at < now() - interval '90 days');
   get diagnostics n = row_count;
   return n;
 end $$;

@@ -7,8 +7,8 @@
 //  - deleteOwnForward(from, key, { to, expiresAt }): only key's own forward (and only while it has exactly those);
 //  - deleteForeignForwards(from, key): only OTHER keys' forwards from the name;
 //  - deleteNames(key, { alias, agreed }): one name or all of them with key's payments, or nothing, as
-//    migrations/20261228_paymail_delete_waiting.sql decides it (deletePaymailSql.test.js runs the real thing); what isn't
-//    collected is set aside in `setAside`;
+//    migrations/20261228_paymail_delete_waiting.sql decides it (deletePaymailSql.test.js runs the real thing); what they
+//    had is set aside in `setAside`;
 //  - listHeld / receiveHeld: 'pending' payments with a txid.
 // `aliases` is the fake's Map; `pays` (optional) its payments Map; `forwards` (optional) a Map or a getter.
 const isHeld = (p) => p.status === 'pending' && !!p.txid;
@@ -76,7 +76,7 @@ export const aliasWrites = (aliases, { pays, forwards } = {}) => ({
     const named = new Set(names.map((r) => r.alias));
     if (all.some(([, p]) => named.has(p.alias) && p.identity_key !== key)) return { deleted: false, reason: 'blocked' };
     for (const [ref, p] of mine) {
-      if (p.status !== 'collected') this.setAside.set(ref, p);
+      this.setAside.set(ref, p);
       pays.delete(ref);
     }
     for (const a of named) aliases.delete(a);

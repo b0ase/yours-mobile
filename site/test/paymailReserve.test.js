@@ -714,6 +714,28 @@ describe('paymailStore: reservations', () => {
     expect(down.calls.length).toBe(1);
   });
 
+  test('history is what a wallet has and what was set aside when its names went: the same rows, each once', async () => {
+    const row = (n, more) => ({ reference: `r${n}`, txid: `t${n}`, received_at: `2026-12-0${n}T00:00:00Z`, ...more });
+    const own = [row(2), row(4)];
+    let kept = [200, [row(1), row(4), row(5)]]; // r4 was moved between the two looks
+    const { f, calls } = fakeFetch((c) => (c.url.includes('/bwallet_paymail_set_aside?') ? kept : [200, own]));
+    const s = storeLib.supabaseStore(SENV, f);
+    expect((await s.listHistory('k')).map((r) => r.reference)).toEqual(['r1', 'r2', 'r4', 'r5']);
+    // What a wallet has is read first, so a payment moved meanwhile is seen twice, never not at all.
+    expect(calls.map((c) => c.url.split('?')[0].split('/').pop())).toEqual([
+      'bwallet_paymail_payments',
+      'bwallet_paymail_set_aside',
+    ]);
+    for (const c of calls) {
+      expect(c.url).toContain('identity_key=eq.k&status=in.(received,collected)');
+      expect(c.url).toContain('limit=500');
+    }
+    kept = [404, { code: 'PGRST205' }]; // before the migration
+    expect(await s.listHistory('k')).toEqual(own);
+    kept = [500, { code: 'XX000' }]; // never "that is all" when it can't tell
+    await expect(s.listHistory('k')).rejects.toThrow();
+  });
+
   test('held deliveries: a few, and one is received only while it is still pending with that transaction', async () => {
     const hit = fakeFetch(() => [200, [{ reference: 'r' }]]);
     const s = storeLib.supabaseStore(SENV, hit.f);

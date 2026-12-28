@@ -34,8 +34,8 @@ function supabaseStore(env = process.env, f = fetch) {
   const aliasTaken = (e) =>
     e && e.status === 409 && /bwallet_paymail_aliases_pkey|Key \(alias\)/i.test(String(e.body || ''));
   const one = async (path) => (await req(path))?.[0] ?? null;
-  // PostgREST's answer for a table it doesn't have (the x-holds migration not run yet), by its error code only.
-  const holdsTableMissing = (e) => !!e && /"code"\s*:\s*"(PGRST205|42P01)"/.test(String(e.body || ''));
+  // PostgREST's answer for a table it doesn't have (its migration not run yet), by its error code only.
+  const tableMissing = (e) => !!e && /"code"\s*:\s*"(PGRST205|42P01)"/.test(String(e.body || ''));
   return {
     getAlias: (alias) => one(`bwallet_paymail_aliases?alias=eq.${q(alias)}&limit=1`),
     // A wallet's plain name first; a verified social name (kind x / gmail) only if it has no plain one.
@@ -222,7 +222,7 @@ function supabaseStore(env = process.env, f = fetch) {
       try {
         return await one(`bwallet_paymail_x_holds?alias=eq.${q(alias)}&limit=1`);
       } catch (e) {
-        if (holdsTableMissing(e)) return null;
+        if (tableMissing(e)) return null;
         throw e;
       }
     },
@@ -231,7 +231,7 @@ function supabaseStore(env = process.env, f = fetch) {
       try {
         return (await req('bwallet_paymail_x_holds?released_at=is.null&select=*&limit=1000')) ?? [];
       } catch (e) {
-        if (holdsTableMissing(e)) return [];
+        if (tableMissing(e)) return [];
         throw e;
       }
     },
@@ -242,7 +242,7 @@ function supabaseStore(env = process.env, f = fetch) {
       try {
         return await one(`bwallet_x_links?x_id=eq.${q(xId)}&select=x_id,identity_key&limit=1`);
       } catch (e) {
-        if (holdsTableMissing(e)) return null;
+        if (tableMissing(e)) return null;
         throw e;
       }
     },
@@ -279,7 +279,7 @@ function supabaseStore(env = process.env, f = fetch) {
           `bwallet_paymail_reservations?name=eq.${q(name)}&claimed_at=is.null&released_at=is.null&select=${RES_COLS}&limit=1`,
         );
       } catch (e) {
-        if (holdsTableMissing(e)) return null;
+        if (tableMissing(e)) return null;
         throw e;
       }
     },
@@ -643,11 +643,24 @@ function supabaseStore(env = process.env, f = fetch) {
           },
         )
       )?.length,
-    // Restore from seed: received and collected payments (newest 500), for re-internalizing on a new device.
-    listHistory: async (k) =>
-      (await req(
-        `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=in.(received,collected)&order=received_at.asc&limit=500`,
-      )) ?? [],
+    // Restore from seed: received and collected payments, for re-internalizing on a new device. Also those set aside when
+    // their name went (migrations/20261228_paymail_delete_waiting.sql). ⚠ Those are read second: a payment moved between
+    // the two looks is then seen twice, and counted once.
+    listHistory: async (k) => {
+      const from = async (table) =>
+        (await req(
+          `${table}?identity_key=eq.${q(k)}&status=in.(received,collected)&order=received_at.asc&limit=500`,
+        )) ?? [];
+      const own = await from('bwallet_paymail_payments');
+      const aside = await from('bwallet_paymail_set_aside').catch((e) => {
+        if (tableMissing(e)) return [];
+        throw e;
+      });
+      const seen = new Set(own.map((p) => p.reference));
+      return [...own, ...aside.filter((p) => !seen.has(p.reference))].sort(
+        (x, y) => Date.parse(x.received_at) - Date.parse(y.received_at),
+      );
+    },
     // Apps › Add app: the wallet's own app list (one row per identity key).
     getApps: async (k) => (await one(`bwallet_user_apps?identity_key=eq.${q(k)}&select=apps&limit=1`))?.apps ?? [],
     setApps: async (k, apps) =>
@@ -707,8 +720,8 @@ function supabaseStore(env = process.env, f = fetch) {
     /**
      * Delete one of a wallet's names (`alias`), or all of them, with their payment records: one database step
      * (migrations/20261228_paymail_delete_waiting.sql), or nothing while payments wait to be collected. `agreed`: exactly
-     * those the owner was shown and agreed to give up ({ satoshis, references }). What isn't settled yet is set aside
-     * there, never lost. There is no second way to delete: before the migration runs the answer is 'unavailable'.
+     * those the owner was shown and agreed to give up ({ satoshis, references }). The records are set aside there, never
+     * lost. There is no second way to delete: before the migration runs the answer is 'unavailable'.
      */
     deleteNames: async (k, { alias, agreed } = {}) => {
       if (!k) throw new Error('deleteNames needs the owner key');

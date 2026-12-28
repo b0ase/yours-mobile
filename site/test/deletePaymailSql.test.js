@@ -26,7 +26,14 @@ test(`${NAME}: not run yet, one transaction, only our server may call it, and no
   expect(code.match(/^alter table .*$/gm)).toEqual([
     'alter table public.bwallet_paymail_set_aside enable row level security;',
   ]);
-  expect(code).not.toContain('cron.schedule'); // written down, not switched on
+  expect(code).not.toContain('cron.schedule'); // a step of its own
+});
+
+test('the clean-up is switched on by a file of its own, every night, and can be run again', () => {
+  const on = read('20261228_paymail_set_aside_cleanup_on.sql');
+  expect(on.split('\n')[0]).toContain('NOT RUN YET');
+  expect(on).toContain('create extension if not exists pg_cron;');
+  expect(on).toContain("'bwallet-set-aside-cleanup', '41 3 * * *', 'select public.bwallet_set_aside_cleanup()'");
 });
 
 const ANN = '02' + 'aa'.repeat(32);
@@ -46,7 +53,7 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
   beforeAll(async () => {
     pg = startPostgres(bin);
     [a, b, look] = [pg.connect(), pg.connect(), pg.connect()];
-    await a.unsafe('create role anon; create role authenticated; create role service_role;');
+    await a.unsafe('create role anon; create role authenticated; create role service_role bypassrls;'); // as Supabase's
     await a.unsafe(read('20261001_bwallet_paymail.sql'));
     // As on live: a wallet may have several names, and a forward per old one.
     await a.unsafe(`alter table bwallet_paymail_aliases drop constraint bwallet_paymail_aliases_identity_key_key;
@@ -61,8 +68,9 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
     const ref = (++n).toString(16).padStart(32, '0');
     await a.unsafe(
       `insert into bwallet_paymail_payments
-         (reference, alias, identity_key, satoshis, outputs, status, txid, beef, raw_tx, sender_handle, note, created_at)
-       values ($1, $2, $3, $4, $5::text::jsonb, $6, $7, $8, $9, 'bob@x', 'hi', now() - interval '9 days')`,
+         (reference, alias, identity_key, satoshis, outputs, status, txid, beef, raw_tx, sender_handle, note, created_at, received_at)
+       values ($1, $2, $3, $4, $5::text::jsonb, $6, $7, $8, $9, 'bob@x', 'hi', now() - interval '9 days',
+         case when $6 in ('received', 'collected') then now() - interval '8 days' end)`,
       [ref, alias, key, sats, OUTPUTS, status, txid, txid && 'beef', txid && 'raw'],
     );
     return ref;
@@ -74,6 +82,10 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
         ...[key, alias, agreed?.references ? `{${agreed.references.join(',')}}` : null, agreed?.satoshis ?? null],
       ])
     )[0].r;
+  const as = async (role, run) => {
+    await a.unsafe(`set role ${role}`);
+    return run().finally(() => a.unsafe('reset role'));
+  };
   const aside = async (key = ANN) =>
     a.unsafe('select * from bwallet_paymail_set_aside where identity_key = $1 order by reference', [key]);
   const left = async (key) => {
@@ -100,29 +112,46 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
 
   test('nothing waiting: every name, record and forward of this wallet goes, nobody else’s', async () => {
     await pay(ANN, 'ann', 'collected', { txid: TX });
-    expect(await del(ANN.toUpperCase())).toEqual({ deleted: true, aliases: 2, payments: 1, set_aside: 0 });
+    expect(await del(ANN.toUpperCase())).toEqual({ deleted: true, aliases: 2, payments: 1, set_aside: 1 });
     expect(await left(ANN)).toEqual([0, 0, 0]);
     expect(await left(BOB)).toEqual([1, 1, 0]);
-    expect((await aside()).length).toBe(0);
+  });
+
+  test('the record of every payment collected is kept, with the whole wallet or one name: it finds the money again', async () => {
+    for (const alias of ['ann', null]) {
+      const ref = await pay(ANN, 'ann-2', 'collected', { txid: TX });
+      if (alias) await a.unsafe("update bwallet_paymail_payments set alias = 'ann' where reference = $1", [ref]);
+      const [before] = await a.unsafe('select * from bwallet_paymail_payments where reference = $1', [ref]);
+      expect(await del(ANN, { alias })).toMatchObject({ deleted: true, set_aside: 1 });
+      const row = (await aside()).find((r) => r.reference === ref);
+      for (const k of ['txid', 'beef', 'raw_tx', 'outputs', 'status', 'created_at', 'received_at'])
+        expect(row[k]).toEqual(before[k]);
+      expect([row.status, row.received_at]).toEqual(['collected', expect.any(Date)]);
+    }
   });
 
   test('what isn’t settled doesn’t stop it, and is set aside with only what is needed to claim it', async () => {
     const open = await pay(ANN, 'ann', 'pending');
     const held = await pay(ANN, 'ann-2', 'pending', { txid: TX });
     const old = await pay(ANN, 'ann-2', 'expired', { txid: TX });
-    await pay(ANN, 'ann', 'collected', { txid: TX });
-    expect(await del(ANN)).toEqual({ deleted: true, aliases: 2, payments: 4, set_aside: 3 });
+    const taken = await pay(ANN, 'ann', 'collected', { txid: TX });
+    expect(await del(ANN)).toEqual({ deleted: true, aliases: 2, payments: 4, set_aside: 4 });
     const rows = await aside();
     expect(rows.map((r) => [r.reference, r.txid, r.beef, r.raw_tx])).toEqual([
       [open, null, null, null],
       [held, TX, 'beef', 'raw'],
       [old, TX, 'beef', 'raw'],
+      [taken, TX, 'beef', 'raw'],
     ]);
+    expect(rows.map((r) => r.status)).toEqual(['pending', 'pending', 'expired', 'collected']);
     expect(rows[0].outputs).toEqual(JSON.parse(OUTPUTS));
     expect(Date.now() - rows[0].created_at.getTime()).toBeGreaterThan(8 * 86_400_000);
     expect(Date.now() - rows[0].set_aside_at.getTime()).toBeLessThan(60_000);
     expect(Object.keys(rows[0]).sort()).toEqual(
-      ['beef', 'created_at', 'identity_key', 'outputs', 'raw_tx', 'reference', 'set_aside_at', 'txid'].sort(),
+      [
+        ...['beef', 'created_at', 'identity_key', 'outputs', 'raw_tx', 'received_at', 'reference', 'set_aside_at'],
+        ...['status', 'txid'],
+      ].sort(),
     );
   });
 
@@ -190,10 +219,18 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
   test('the clean-up removes them after 12 months, or 90 days with no transaction; our server can’t run it', async () => {
     const put = (ref, txid, age) =>
       a.unsafe(
-        `insert into bwallet_paymail_set_aside (reference, identity_key, outputs, txid, created_at, set_aside_at)
-         values ($1, $2, '[]', $3, now(), now() - $4::interval)`,
+        `insert into bwallet_paymail_set_aside (reference, identity_key, outputs, status, txid, created_at, set_aside_at)
+         values ($1, $2, '[]', 'collected', $3, now(), now() - $4::interval)`,
         [ref, ANN, txid, age],
       );
+    // A wallet that still has a name keeps its history, as it keeps the rest of it.
+    await put('z', TX, '13 months');
+    expect((await a.unsafe('select bwallet_set_aside_cleanup() as n'))[0].n).toBe(0);
+    // Its 12 months start when the last name goes, also for what an earlier unlink set aside.
+    expect((await as('service_role', () => del(ANN))).deleted).toBe(true);
+    expect((await a.unsafe('select bwallet_set_aside_cleanup() as n'))[0].n).toBe(0);
+    expect((await aside()).map((r) => r.reference)).toEqual(['z']);
+    await a.unsafe('delete from bwallet_paymail_set_aside');
     await put('a', TX, '13 months');
     await put('b', TX, '11 months');
     await put('c', null, '91 days');
@@ -238,16 +275,11 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
   test('a bad key is an error; only the server role may delete, and only it can read what was set aside', async () => {
     await expect(del('nope')).rejects.toThrow('bad key');
     await pay(ANN, 'ann', 'pending');
-    const as = async (role, run) => {
-      await a.unsafe(`set role ${role}`);
-      return run().finally(() => a.unsafe('reset role'));
-    };
     const read = () => a.unsafe('select count(*)::int as n from bwallet_paymail_set_aside');
-    // The test database's service_role has no bypassrls, which Supabase's has.
-    await a.unsafe('alter role service_role bypassrls');
     expect(await as('service_role', () => del(ANN))).toMatchObject({ deleted: true, set_aside: 1 });
     expect((await as('service_role', read))[0].n).toBe(1);
-    await expect(as('service_role', () => a.unsafe('delete from bwallet_paymail_set_aside'))).rejects.toThrow('denied');
+    for (const change of ['delete from bwallet_paymail_set_aside', "update bwallet_paymail_set_aside set txid = 'x'"])
+      await expect(as('service_role', () => a.unsafe(change))).rejects.toThrow('denied');
     for (const role of ['anon', 'authenticated']) {
       await expect(as(role, () => del(BOB))).rejects.toThrow('permission denied');
       await expect(as(role, read)).rejects.toThrow('permission denied');
@@ -386,6 +418,7 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
   test('renames and deletes at full speed never deadlock, also over a name that moved to another wallet', async () => {
     for (let round = 0; round < 40; round++) {
       await a.unsafe('delete from bwallet_paymail_payments; delete from bwallet_paymail_aliases;');
+      await a.unsafe('delete from bwallet_paymail_set_aside');
       for (const [alias, k] of [
         ['ann', ANN],
         ['zed', ANN],
