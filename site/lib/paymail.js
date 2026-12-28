@@ -683,16 +683,47 @@ function matchOutputs(tx, expected) {
 }
 
 /**
+ * The answer when an account delete changed nothing (store.deleteByKey). Wallets already installed show `error` as it
+ * is and then stop, so it says what to do next.
+ */
+const deleteRefused = ({ reason, waiting = 0, satoshis = 0, arriving = 0 }) => {
+  if (reason === 'waiting') {
+    const [what, them] =
+      waiting > 1
+        ? [`${waiting} payments are still waiting for this wallet`, 'them']
+        : waiting === 1
+          ? ['1 payment is still waiting for this wallet', 'it']
+          : ['A payment to this wallet may be on its way', 'it'];
+    const error = `${what}, so nothing was deleted here. Keep the wallet open for a few minutes to receive ${them}, then try again.`;
+    return [409, { error, code: 'payments_waiting', waiting, satoshis: Number(satoshis), arriving }];
+  }
+  if (reason === 'blocked')
+    return [
+      409,
+      {
+        error: 'One of your names still has payment records from a previous owner. Ask support to release it.',
+        code: 'name_blocked',
+      },
+    ];
+  return [
+    503,
+    { error: "Deleting an account isn't available right now. Please try again later.", code: 'delete_unavailable' },
+  ];
+};
+
+/**
  * Request handlers. `store` implements:
  *   getAlias(alias) → row|null            getAliasByKey(identityKey) → row|null
  *   insertAlias(row) → row|null (taken)   updateOwnAlias(alias, key, patch) → row|null (not theirs)
  *   renameAlias(from, to, key) → 'ok'|'taken'|'gone'
  *   (never an upsert on names: b-Aware #F-237)
  *   insertPayment(row)                    getPayment(reference) → row|null
- *   updatePayment(reference, patch)       listInbox(identityKey) → rows (status 'received')
+ *   updatePayment(reference, patch, onlyIfStatus?) → false when no row changed
+ *   listInbox(identityKey) → rows (status 'received')
  *   listUnseen(identityKey) → rows (optional: 'pending' with a txid the network didn't have yet; receive)
  *   countRecentPayments(alias, sinceIso) → number
- *   deleteByKey(identityKey) → { aliases, payments } (counts)
+ *   deleteByKey(identityKey, { accept }) → { deleted: true, aliases, payments } (counts), or { deleted: false, reason:
+ *     'waiting' (+ waiting, satoshis, arriving) | 'blocked' | 'unavailable' } with nothing changed
  *   deleteAlias(alias, key) → 'ok'|'gone'|'blocked'
  *   deleteBinding(alias, key), deleteBindingsByKey(identityKey) (signed name bindings of released names)
  * `broadcast(tx, beefHex)` is optional: lib/paymailStore.js arcSubmit, resolving { txStatus, accepted, refused, … }.
@@ -1009,7 +1040,11 @@ function makeHandlers({
     const work = Promise.all(
       rows.map(async (p) => {
         if (!p.txid || (await Promise.resolve(network(p.txid)).catch(() => 'unclear')) !== 'seen') return;
-        await store.updatePayment(p.reference, { status: 'received', received_at: new Date(now()).toISOString() });
+        await store.updatePayment(
+          p.reference,
+          { status: 'received', received_at: new Date(now()).toISOString() },
+          'pending',
+        );
       }),
     ).catch(() => undefined);
     let timer;
@@ -1657,8 +1692,27 @@ function makeHandlers({
       }
       // A delivery the network didn't have yet keeps its txid (below): only that same transaction may come again.
       if (pay.txid && pay.txid !== txid) return [409, { error: 'reference-already-used' }];
+      // The row changed while we worked: this payment is in already (another delivery, or the inbox), or it is gone.
+      const deliveredAlready = async () => {
+        const cur = await store.getPayment(reference);
+        return cur && cur.txid === txid && cur.status !== 'pending'
+          ? [200, { txid, note: 'already received' }]
+          : [404, { error: 'unknown-reference' }];
+      };
       const vouts = matchOutputs(parsed.tx, pay.outputs);
       if (!vouts) return [400, { error: 'outputs-do-not-match-reference' }];
+      const outputs = pay.outputs.map((o, i) => ({ ...o, vout: vouts[i] }));
+      const delivered = {
+        txid,
+        beef: parsed.beefHex,
+        raw_tx: parsed.beefHex ? null : parsed.tx.toHex(),
+        outputs,
+        sender_handle: String((body.metadata && body.metadata.sender) || '').slice(0, 128) || null,
+        note: String((body.metadata && body.metadata.note) || '').slice(0, 256) || null,
+      };
+      // Written down (still 'pending') before the network is asked, which takes seconds: an account delete in that time
+      // sees a payment waiting and refuses. No row left to write to: this wallet is gone, so nothing is broadcast.
+      if ((await store.updatePayment(reference, delivered, 'pending')) === false) return deliveredAlready();
       // 'received' (the inbox, the push, an offer receipt) only once the network has the transaction, as Store claims
       // check (lib/storeClaim.js): ARC answered our post with a status that means the network has it (arcSubmit's
       // `accepted`: SEEN_ON_NETWORK, MINED…), or else ARC or WhatsOnChain already have it (networkStatus 'seen'). The
@@ -1679,33 +1733,20 @@ function makeHandlers({
           const status = String((sent && sent.txStatus) || '');
           console.error('paymail delivery not on the network', txid, status || (sent && sent.error) || '', st);
           if (sent && sent.refused === true && PAYMENT_REFUSED.test(status)) {
-            // ARC refused this transaction and nobody has it: no payment. A txid held from an earlier delivery is
-            // let go, so the payer can send a good transaction for the same reference.
-            if (pay.txid) await store.updatePayment(reference, { txid: null, beef: null, raw_tx: null });
+            // ARC refused this transaction and nobody has it: no payment. Its txid is let go, so the payer can send a
+            // good transaction for the same reference.
+            await store.updatePayment(reference, { txid: null, beef: null, raw_tx: null }, 'pending');
             return [400, { error: 'transaction-refused', status }];
           }
         }
       }
-      const outputs = pay.outputs.map((o, i) => ({ ...o, vout: vouts[i] }));
-      const delivered = {
-        txid,
-        beef: parsed.beefHex,
-        raw_tx: parsed.beefHex ? null : parsed.tx.toHex(),
-        outputs,
-        sender_handle: String((body.metadata && body.metadata.sender) || '').slice(0, 128) || null,
-        note: String((body.metadata && body.metadata.note) || '').slice(0, 256) || null,
-      };
       if (!onNetwork) {
-        // Kept 'pending' with its txid (the table has no other state for it; no migration) and nobody is told. The
+        // Stays 'pending' with its txid (the table has no other state for it; no migration) and nobody is told. The
         // inbox moves it to 'received' once the network has it (promoteSeen), and so does a repeat delivery.
-        await store.updatePayment(reference, delivered);
         return [202, { txid, note: 'Not seen on the network yet: it will be received once the network has it' }];
       }
-      await store.updatePayment(reference, {
-        ...delivered,
-        status: 'received',
-        received_at: new Date(now()).toISOString(),
-      });
+      const received = { status: 'received', received_at: new Date(now()).toISOString() };
+      if ((await store.updatePayment(reference, received, 'pending')) === false) return deliveredAlready();
       // Tell the recipient's open wallets (they collect at once) and phones. Only after the payment is stored, never
       // for a repeat delivery (answered above), and it can't fail or hold up the receive (Vercel waitUntil, else ≤0.8 s).
       const sender = String((body.metadata && body.metadata.sender) || '').slice(0, 128);
@@ -2400,13 +2441,19 @@ function makeHandlers({
       const sigErr = await verifySignedOnce(body || {}, 'delete', now());
       if (sigErr) return [401, { error: sigErr }];
       if (!body.fields || body.fields.confirm !== 'DELETE') return [400, { error: 'confirm must be DELETE' }];
+      // "Delete anyway": how many waiting payments the owner was shown and agreed to give up. Only from the signed
+      // fields, and only a plain count; more than that waiting still refuses.
+      const anyway = body.fields.deleteAnyway;
+      if (anyway && !/^[1-9]\d{0,5}$|^0$/.test(String(anyway)))
+        return [400, { error: 'deleteAnyway must be the number of waiting payments' }];
       const key = String(body.identityKey).toLowerCase();
       const row = await store.getAliasByKey(key);
-      const removed = await store.deleteByKey(key);
+      const removed = await store.deleteByKey(key, anyway ? { accept: Number(anyway) } : {});
+      if (removed.deleted === false) return deleteRefused(removed);
       // Its names are free now: drop the bindings this key signed (b-Aware 25 Oct 2026, darkasep112).
       await store.deleteBindingsByKey?.(key);
       await store.deleteBphone?.(key);
-      return [200, { deleted: true, alias: row ? row.alias : null, ...removed }];
+      return [200, { ...removed, deleted: true, alias: row ? row.alias : null }];
     },
 
     // ---- bPhone: charge to receive calls (docs/BPHONE-PLAN.md) --------------------------------

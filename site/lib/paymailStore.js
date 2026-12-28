@@ -607,12 +607,19 @@ function supabaseStore(env = process.env, f = fetch) {
         body: JSON.stringify(row),
       }),
     getPayment: (ref) => one(`bwallet_paymail_payments?reference=eq.${q(ref)}&limit=1`),
-    updatePayment: (ref, patch) =>
-      req(`bwallet_paymail_payments?reference=eq.${q(ref)}`, {
-        method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify(patch),
-      }),
+    // `onlyIf`: change the row only while it has this status. Resolves false when no row was changed (deleted, or it
+    // moved on meanwhile).
+    updatePayment: async (ref, patch, onlyIf) =>
+      !!(
+        await req(
+          `bwallet_paymail_payments?reference=eq.${q(ref)}${onlyIf ? `&status=eq.${q(onlyIf)}` : ''}&select=reference`,
+          {
+            method: 'PATCH',
+            headers: { Prefer: 'return=representation' },
+            body: JSON.stringify(patch),
+          },
+        )
+      )?.length,
     listInbox: async (k) =>
       (await req(
         `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=eq.received&order=received_at.asc&limit=50`,
@@ -677,9 +684,14 @@ function supabaseStore(env = process.env, f = fetch) {
         headers: { Prefer: 'return=minimal' },
         body: JSON.stringify(patch),
       }),
-    // Unlink one name: its payment records go too (FK on alias). Callers refuse while any is uncollected.
+    // Unlink one name: its payment records go too (FK on alias). Callers refuse while any is uncollected, or delivered
+    // and not confirmed by the network yet (pending with a txid).
     countUncollected: async (alias) =>
-      ((await req(`bwallet_paymail_payments?alias=eq.${q(alias)}&status=eq.received&select=reference`)) ?? []).length,
+      (
+        (await req(
+          `bwallet_paymail_payments?alias=eq.${q(alias)}&or=(status.eq.received,and(status.eq.pending,txid.not.is.null))&select=reference`,
+        )) ?? []
+      ).length,
     // One display name per wallet: every paymail on this identity key shows the same name.
     setDisplayNameByKey: (k, name) =>
       req(`bwallet_paymail_aliases?identity_key=eq.${q(k)}`, {
@@ -717,27 +729,23 @@ function supabaseStore(env = process.env, f = fetch) {
         throw e;
       }
     },
-    deleteByKey: async (k) => {
-      const del = async (table) =>
-        (await req(`${table}?identity_key=eq.${q(k)}`, {
-          method: 'DELETE',
-          headers: { Prefer: 'return=representation' },
-        })) ?? [];
-      // Reservations this wallet claimed (lib/paymailReserve.js) are released first, so a service never resolves
-      // them to a name that may later go to someone else. Before the reservations migration there are none.
+    /**
+     * Every name, forward and payment record of one wallet, deleted in one database step
+     * (migrations/20261228_paymail_delete_waiting.sql), or nothing when payments are waiting for it. `accept`: how many
+     * waiting payments the owner agreed to give up. There is no second way to delete: before the migration runs the
+     * answer is 'unavailable' and nothing is deleted.
+     */
+    deleteByKey: async (k, { accept } = {}) => {
       try {
-        await req(`bwallet_paymail_reservations?claimed_key=eq.${q(k)}&released_at=is.null`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
-          body: JSON.stringify({ released_at: new Date().toISOString(), updated_at: new Date().toISOString() }),
+        return await req('rpc/bwallet_delete_paymail', {
+          method: 'POST',
+          body: JSON.stringify({ p_key: String(k).toLowerCase(), p_accept: accept ?? null }),
         });
       } catch (e) {
-        if (!holdsTableMissing(e)) throw e;
+        // PGRST202: PostgREST has no such function.
+        if (e && /"code"\s*:\s*"PGRST202"/.test(String(e.body || ''))) return { deleted: false, reason: 'unavailable' };
+        throw e;
       }
-      const payments = (await del('bwallet_paymail_payments')).length;
-      const aliases = (await del('bwallet_paymail_aliases')).length;
-      await del('bwallet_paymail_forwards');
-      return { aliases, payments };
     },
     countRecentPayments: async (alias, since) => {
       const r = await f(
