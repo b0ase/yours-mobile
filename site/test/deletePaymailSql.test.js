@@ -10,12 +10,12 @@ const read = (name) => fs.readFileSync(path.join(import.meta.dir, '..', '..', 'm
 const NAME = '20261228_paymail_delete_waiting.sql';
 const sql = read(NAME);
 
-test(`${NAME}: not run yet, one transaction, only our server may call it, and no existing table is changed`, () => {
+test(`${NAME}: run on live, one transaction, only our server may call it, and no existing table is changed`, () => {
   const code = sql
     .split('\n')
     .filter((l) => !/^\s*--/.test(l))
     .join('\n');
-  expect(sql.split('\n')[0]).toContain('NOT RUN YET');
+  expect(sql.split('\n')[0]).toContain('RUN on live 28 Dec 2026');
   expect(code.match(/^begin;$/gm)?.length).toBe(1);
   expect(code.match(/^commit;$/gm)?.length).toBe(1);
   expect(sql.trimEnd().endsWith("commit;\nnotify pgrst, 'reload schema';")).toBe(true);

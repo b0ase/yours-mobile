@@ -1,4 +1,4 @@
--- Deleting a wallet's paymail, or one of its names, in one step (28 Dec 2026). NOT RUN YET: the owner runs it.
+-- Deleting a wallet's paymail, or one of its names, in one step (28 Dec 2026). RUN on live 28 Dec 2026.
 -- Additive and idempotent: safe to run twice. It creates one table and two functions and touches no existing table.
 -- site/lib/paymailStore.js deleteNames, site/lib/paymail.js `delete` and `unlink`.
 --   ssh hetzner "docker exec -i supabase-db psql -U postgres -d postgres -v ON_ERROR_STOP=1" < migrations/20261228_paymail_delete_waiting.sql
