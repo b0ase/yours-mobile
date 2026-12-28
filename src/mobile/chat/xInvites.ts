@@ -25,12 +25,11 @@ import {
   executeTrackedAction,
   prepareP1SatArgs,
   sweepBsv,
-  sweepBsv21,
   type OneSatContext,
 } from '@1sat/actions';
 import { buildInputAssetLabel, buildTokenLabel, readAssetIdTag } from '@1sat/types';
 import { YoursNative } from '../native';
-import { withTokenKeyCheck } from '../../services/tokenSpendGuard';
+import { guardedSweepBsv21, withTokenKeyCheck } from '../../services/tokenSpendGuard';
 import { cappedOverlayFee } from '../wallet/send/tokenFee';
 
 /** The first room (owner, 15 Oct 2026). */
@@ -428,7 +427,7 @@ export async function sweepInvite(ctx: OneSatContext, wif: string, fundingTxid: 
     out.satsTxid = r.txid;
   }
   for (const t of plan.tokens) {
-    const r = await sweepBsv21.execute(ctx, { inputs: [t], keys: [key] });
+    const r = await guardedSweepBsv21.execute(ctx, { inputs: [t], keys: [key] });
     if (r.error) {
       if (r.error === 'unvalidated-inputs') throw new Error('Already collected, or the token is not indexed yet');
       throw new Error(r.error);

@@ -397,8 +397,8 @@ describe('A9.1 one gate, outermost, store build only', () => {
   });
   test('every phone site call reaches that wallet: handleSiteCall → background → walletForSiteRequest', () => {
     const browser = srcOf('./dappBrowser.ts');
-    expect(browser).toContain(
-      'chrome.runtime.sendMessage({ action: type, params: params ?? {}, originator: key.originator })',
+    expect(browser).toMatch(
+      /chrome\.runtime\.sendMessage\(\{\s*action: type,\s*params: params \?\? \{\},\s*originator: key\.originator,/,
     );
     const bg = srcOf('../background.ts');
     expect(bg).toContain(

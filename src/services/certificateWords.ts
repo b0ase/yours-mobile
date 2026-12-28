@@ -6,6 +6,7 @@
  * field it doesn't know keep their real names, so nothing a site asks for is ever hidden. An unknown field on the known
  * certificate is quoted, so a field named "Over 18" can't pass for the real one.
  */
+import { cutTo, plainText } from './plainText';
 import { KYC_CERT_TYPE } from '../mobile/kyc/certType';
 
 const KYC_FIELD_WORDS: Readonly<Record<string, string>> = {
@@ -45,8 +46,12 @@ export const certFieldList = (type: string | undefined | null, fields: readonly 
 /** What the toolbox puts as the reason when a site gave none. */
 const NO_REASON = 'proveCertificate';
 /** The reason a site gave in its own words, or null. Shown in plain view, quoted: never only under Details. */
-export const siteReason = (reason: string | undefined | null): string | null =>
-  reason && reason.trim() && reason !== NO_REASON ? reason : null;
+export const siteReason = (reason: string | undefined | null): string | null => {
+  if (!reason || !reason.trim() || reason === NO_REASON) return null;
+  return cutTo(plainText(reason), SITE_REASON_MAX) || null;
+};
+/** A site's reason is its own words, as long as it likes: more than this would push the wallet's words off the card. */
+export const SITE_REASON_MAX = 160;
 
 /** Every certificate a site is shown carries these too, whatever fields are ticked. */
 export const CERTIFICATE_ALSO_SHARES = 'The site also gets this certificate’s number and your wallet’s public key.';

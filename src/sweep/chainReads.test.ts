@@ -144,6 +144,17 @@ describe('chain reader', () => {
     expect((await r.getTx(id)).id('hex')).toBe(id);
   });
 
+  test('a transaction that is not the one asked for is never used, whoever sends it', async () => {
+    const asked = tx(3).id('hex');
+    const other = tx(4);
+    const f = (async (url: string) =>
+      url.includes('whatsonchain')
+        ? new Response(JSON.stringify([{ txid: asked, hex: other.toHex() }]))
+        : new Response(new Uint8Array(other.toAtomicBEEF(true)))) as unknown as typeof fetch;
+    const r = createChainReader({ fetch: f, sleep: noSleep, perSecond: 1e9, batchMs: 0, tries: 1 });
+    await expect(r.getTx(asked)).rejects.toThrow("couldn't read");
+  });
+
   test('pages unspent/all and reads holdings in bulk', async () => {
     const f = (async (url: string, init?: RequestInit) => {
       if (url.endsWith('/addresses/unspent')) {

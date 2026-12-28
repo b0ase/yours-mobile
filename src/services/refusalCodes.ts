@@ -20,6 +20,8 @@ export const PROMPT_STALE_CODE = 'ERR_PROMPT_STALE';
 export const SEAL_NOT_COVERED_CODE = 'ERR_SEAL_NOT_COVERED';
 export const SPEND_NOT_COVERED_CODE = 'ERR_SPEND_NOT_COVERED';
 export const SITE_BLOCKED_CODE = 'ERR_SITE_BLOCKED';
+/** The person left this unticked on an earlier card, and the site asked again (services/leftOut.ts). */
+export const LEFT_UNTICKED_CODE = 'ERR_LEFT_UNTICKED';
 export const PAIRING_ENDED_CODE = 'ERR_PAIRING_ENDED';
 export const WALLET_LOCKED_CODE = 'ERR_WALLET_LOCKED';
 /** Not in bit-sign's release list on purpose: an internal refusal keeps the site's hold (safe side). */
@@ -28,6 +30,7 @@ export const INTERNAL_REFUSAL_CODE = 'ERR_INTERNAL';
 export const PROMPT_STALE_MESSAGE = 'The request changed while it was open. Try again.';
 export const PAIRING_ENDED_MESSAGE = 'This pairing has ended';
 export const WALLET_LOCKED_MESSAGE = `${APP_NAME} couldn't confirm it's you (wrong password, or the check could not run), so nothing was signed or paid. Try again.`;
+export const LEFT_UNTICKED_MESSAGE = `This was left unticked in ${APP_NAME}. To change it: Settings › Permissions › Left unticked.`;
 /** Every ERR_INTERNAL refusal's message starts with this, then says why. */
 export const INTERNAL_REFUSAL_PREFIX = `${APP_NAME} refused this request: `;
 
@@ -37,6 +40,7 @@ export const REFUSAL_CODES: readonly string[] = [
   SEAL_NOT_COVERED_CODE,
   SPEND_NOT_COVERED_CODE,
   SITE_BLOCKED_CODE,
+  LEFT_UNTICKED_CODE,
   PAIRING_ENDED_CODE,
   WALLET_LOCKED_CODE,
   INTERNAL_REFUSAL_CODE,
@@ -50,6 +54,7 @@ export const refusalError = (code: string, message: string, status = 403): Refus
 
 export const promptStaleError = () => refusalError(PROMPT_STALE_CODE, PROMPT_STALE_MESSAGE, 409);
 export const siteBlockedError = () => refusalError(SITE_BLOCKED_CODE, BLOCKED_SITE_REFUSAL);
+export const leftUntickedError = () => refusalError(LEFT_UNTICKED_CODE, LEFT_UNTICKED_MESSAGE);
 export const pairingEndedError = () => refusalError(PAIRING_ENDED_CODE, PAIRING_ENDED_MESSAGE);
 export const walletLockedError = () => refusalError(WALLET_LOCKED_CODE, WALLET_LOCKED_MESSAGE, 401);
 export const sealNotCoveredError = (message = SEAL_BUSY_REFUSAL) => refusalError(SEAL_NOT_COVERED_CODE, message, 409);
@@ -74,6 +79,7 @@ export const sheetBuildRefusal = (error: unknown): RefusalError => {
 const CODED: [string, string, number][] = [
   [PROMPT_STALE_MESSAGE, PROMPT_STALE_CODE, 409],
   [BLOCKED_SITE_REFUSAL, SITE_BLOCKED_CODE, 403],
+  [LEFT_UNTICKED_MESSAGE, LEFT_UNTICKED_CODE, 403],
   [PAIRING_ENDED_MESSAGE, PAIRING_ENDED_CODE, 403],
   [WALLET_LOCKED_MESSAGE, WALLET_LOCKED_CODE, 401],
   [SEAL_BUSY_REFUSAL, SEAL_NOT_COVERED_CODE, 409],

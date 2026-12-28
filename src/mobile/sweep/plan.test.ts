@@ -119,6 +119,10 @@ describe('token fee note', () => {
   test('with BSV ticked too: the BSV arriving first covers it', () => {
     expect(tokenFeeNote(p, new Set(['bsv', 'token:scam']))).toContain('including the BSV this sweep brings in');
   });
+  test("the most the token's own fee can be is said before the sweep", () => {
+    for (const s of [['token:scam'], ['bsv', 'token:scam']])
+      expect(tokenFeeNote(p, new Set(s))).toContain('never more than 10,000 sats');
+  });
 });
 
 describe('result lines', () => {

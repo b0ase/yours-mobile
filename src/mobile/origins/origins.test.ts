@@ -23,6 +23,7 @@ const none = (): ScannedAssets => ({
   bsv20Tokens: [],
   locked: [],
   runJigs: [],
+  inscribed: [],
   totalBsv: 0,
 });
 

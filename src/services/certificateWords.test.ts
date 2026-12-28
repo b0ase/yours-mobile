@@ -6,11 +6,9 @@ import {
   certTypeName,
   joinFieldNames,
   siteReason,
+  SITE_REASON_MAX,
   CERTIFICATE_ALSO_SHARES,
 } from './certificateWords';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { LineDetails } from '../pages/requests/BundleSheet';
 import { buildSheetModel, type BundleRequest } from './permissionBundle';
 
 describe('plain words for the ID certificate', () => {
@@ -63,11 +61,12 @@ describe('the approval sheet', () => {
     expect(none.detail).toContain('reason: proveCertificate');
     expect(siteReason('  ')).toBeNull();
   });
-  test('Details is closed, and holds everything the grey line had', () => {
-    const h = renderToStaticMarkup(createElement(LineDetails, { detail: 'verifier v · reason: x' }));
-    expect(h).toContain('<details');
-    expect(h).not.toContain('open=""');
-    expect(h).toContain('verifier v · reason: x');
+  test('a very long reason is cut, so it cannot push the wallet’s own words off the card', () => {
+    const said = siteReason('word '.repeat(500))!;
+    expect(said.length).toBe(SITE_REASON_MAX);
+    expect(said.endsWith('…')).toBe(true);
+    // A site cannot stretch it with blank lines either.
+    expect(siteReason('a\n\n\n\n\nb')).toBe('a b');
   });
   test('another certificate reads as before, with the same extra line', () => {
     const l = line(ask('t', ['email', 'over18']));

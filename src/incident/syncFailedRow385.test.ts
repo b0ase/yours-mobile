@@ -14,7 +14,7 @@
  */
 import 'fake-indexeddb/auto';
 import { describe, expect, test } from 'bun:test';
-import { Beef, KeyDeriver, LockingScript, MerklePath, P2PKH, PrivateKey, Transaction } from '@bsv/sdk';
+import { Beef, KeyDeriver, LockingScript, MerklePath, P2PKH, PrivateKey, Spend, Transaction } from '@bsv/sdk';
 import { Monitor, StorageIdb, StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import { internalizeBeef } from '@1sat/actions';
 import { brc29Script } from '../services/recoverByTxid';
@@ -23,10 +23,10 @@ import { fixUtxoStatus } from '../services/utxoStatus';
 import { guardIntake } from '../services/guardIntake';
 import { createInternalizeBackoff } from '../services/internalizeBackoff';
 import { accountedVia, type HeldStore } from '../services/heldOutpoints';
-import { restoreMissingCoins, type MissingCoin } from '../services/findMissingCoins';
+import { restoreMissingCoins, scanMissingCoins, type MissingCoin } from '../services/findMissingCoins';
 import { makeMissingCoinsDeps } from '../services/findMissingCoinsWiring';
 import { recoverPaymentByTxid } from '../services/recoverByTxid';
-import { makeTxidRecoverDeps } from '../services/recoverByTxidWiring';
+import { makePostageReconcileWiring, makeTxidRecoverDeps } from '../services/recoverByTxidWiring';
 import { makeRecoverDeps } from '../services/recoverFailedWiring';
 import * as repairModule from '../services/failedRowRepair';
 import { HeldAsFailedError, isHeldAsFailed, makeUnfailRepair, withFailedRowRepair } from '../services/failedRowRepair';
@@ -937,5 +937,299 @@ describe('#385 fifth review', () => {
     await sp.unfailTransactionsForProof(req, 0, { status: 'unmined', attempts: 0 });
     expect(await statusOf(dv, dv.txid)).toBe('failed');
     expect(await statusOf(dv, dv.bTxid!)).toBe('unproven');
+  }, 30000);
+});
+
+describe('the wallet’s own money set aside from a backup page', () => {
+  test('is found by the search, proven, and counted again', async () => {
+    const dv = await device({ mined: false });
+    expect(await balanceOf(dv)).toBe(FUND);
+    const fund = async () =>
+      dv.w.storage.runAsStorageProvider(
+        async (sp) => (await sp.findOutputs({ partial: { txid: dv.fundTxid, vout: 0 } }))[0],
+      );
+    const before = await fund();
+    // How inboundSync's quarantine leaves a row it can't check: not spendable, no link, no basket, not change.
+    await dv.w.storage.runAsStorageProvider((sp) =>
+      sp.updateOutput(before.outputId, { spendable: false, spentBy: undefined, basketId: undefined, change: false }),
+    );
+    expect(await balanceOf(dv)).toBe(0);
+
+    const deps = makeMissingCoinsDeps({
+      storage: dv.w.storage as never,
+      identityKey: dv.w.kd.identityKey,
+      services: dv.services as never,
+      recoverTxid: (txid) =>
+        recoverPaymentByTxid(
+          txid,
+          makeTxidRecoverDeps({
+            storage: dv.w.storage as never,
+            wallet: dv.w.wallet as never,
+            services: dv.services as never,
+            log: () => undefined,
+          } as never),
+        ),
+      log: () => undefined,
+    });
+    const search = () => scanMissingCoins({ ...deps.scan, onlyActive: true });
+    const report = await search();
+    expect(report.found.map((c) => [c.txid, c.sats])).toEqual([[dv.fundTxid, FUND]]);
+    const restored = await restoreMissingCoins(report.found, deps.restore);
+    expect(restored).toEqual({ restored: [{ txid: dv.fundTxid, sats: FUND }], notRestored: [] });
+    expect(await balanceOf(dv)).toBe(FUND);
+    expect(await fund()).toMatchObject({ basketId: before.basketId, change: true, spendable: true });
+    expect((await search()).found).toEqual([]);
+
+    // Spent on chain meanwhile: it stays where it is.
+    await dv.w.storage.runAsStorageProvider((sp) =>
+      sp.updateOutput(before.outputId, { spendable: false, spentBy: undefined, basketId: undefined, change: false }),
+    );
+    dv.chain.spent.set(`${dv.fundTxid}.0`, 'cd'.repeat(32));
+    const again = await search();
+    expect(again.found).toEqual([]);
+    expect(again.spent).toEqual([`${dv.fundTxid}.0`]);
+    expect(await balanceOf(dv)).toBe(0);
+  }, 30000);
+});
+
+describe('a restored row says what its transaction says', () => {
+  const other = () => new P2PKH().lock(PrivateKey.fromRandom().toAddress()).toBinary();
+  type Patch = Record<string, unknown>;
+  const recoverDeps = (dv: Dev, over: Patch = {}) => ({
+    ...makeTxidRecoverDeps({
+      storage: dv.w.storage as never,
+      wallet: dv.w.wallet as never,
+      services: dv.services as never,
+      log: () => undefined,
+    } as never),
+    ...over,
+  });
+  const patchFund = async (dv: Dev, patch: Patch) => {
+    const row = await outputOf(dv, dv.fundTxid, 0);
+    await dv.w.storage.runAsStorageProvider((sp) => sp.updateOutput(row.outputId, patch as never));
+    return row;
+  };
+  const SET_ASIDE = { spendable: false, spentBy: undefined, basketId: undefined, change: false };
+
+  /** The next payment spends the coin, with a signature its real output takes. */
+  const validPayment = async (dv: Dev) => {
+    const real = Transaction.fromBinary(dv.raws.get(dv.fundTxid)!).outputs[0];
+    const paid = await payOut(dv.w, 100_000);
+    const raw = await dv.w.storage.runAsStorageProvider((sp) => sp.getProvenOrRawTx(paid));
+    const tx = Transaction.fromBinary(Array.from(raw.rawTx ?? raw.proven!.rawTx));
+    expect(tx.inputs.map((i) => i.sourceTXID)).toEqual([dv.fundTxid]);
+    const [input] = tx.inputs;
+    const spend = new Spend({
+      sourceTXID: input.sourceTXID!,
+      sourceOutputIndex: input.sourceOutputIndex,
+      sourceSatoshis: real.satoshis!,
+      lockingScript: real.lockingScript,
+      transactionVersion: tx.version,
+      otherInputs: [],
+      outputs: tx.outputs,
+      unlockingScript: input.unlockingScript!,
+      inputSequence: input.sequence!,
+      inputIndex: 0,
+      lockTime: tx.lockTime,
+    });
+    expect(spend.validate()).toBe(true);
+  };
+
+  const wrong: [string, () => Patch][] = [
+    ['another amount', () => ({ satoshis: 900 * FUND })],
+    ['another script', () => ({ lockingScript: other() })],
+    ['no script', () => ({ lockingScript: undefined, scriptLength: undefined, scriptOffset: undefined })],
+    ['nothing wrong', () => ({})],
+  ];
+  const states: [string, Patch][] = [
+    ['set aside', SET_ASIDE],
+    ['hidden in the funding basket', { spendable: false, spentBy: undefined }],
+    ['already counted', {}],
+  ];
+  for (const [state, base] of states)
+    for (const [what, patch] of wrong)
+      test(`${state}, ${what}: the right amount and script, and the next payment is valid`, async () => {
+        const dv = await device({ mined: false });
+        const before = await patchFund(dv, { ...base, ...patch() });
+        const r = await recoverPaymentByTxid(dv.fundTxid, recoverDeps(dv) as never);
+        expect(r.result).toBe(state === 'already counted' && what === 'nothing wrong' ? 'already' : 'restored');
+        const row = await outputOf(dv, dv.fundTxid, 0);
+        const real = Transaction.fromBinary(dv.raws.get(dv.fundTxid)!).outputs[0];
+        expect(row.satoshis).toBe(FUND);
+        expect(toHex(Array.from(row.lockingScript!))).toBe(real.lockingScript.toHex());
+        expect(row).toMatchObject({ basketId: before.basketId, change: true, spendable: true });
+        expect(await balanceOf(dv)).toBe(FUND);
+
+        await validPayment(dv);
+      }, 30000);
+
+  test('a coin the chain gives no clear answer about, or calls spent, is left as it is', async () => {
+    const dv = await device({ mined: false });
+    await patchFund(dv, SET_ASIDE);
+    const before = await snapshot(dv);
+    for (const [answer, state] of [
+      [undefined, 'unknown-spend'],
+      [false, 'spent'],
+    ] as const) {
+      const r = await recoverPaymentByTxid(dv.fundTxid, recoverDeps(dv, { isUnspent: async () => answer }) as never);
+      expect(r.outputs.map((o) => o.state)).toEqual([state]);
+      expect(await snapshot(dv)).toEqual(before);
+    }
+  }, 30000);
+
+  test('a coin a payment of this device still on its way spends is left as it is', async () => {
+    const dv = await device({ mined: false });
+    await patchFund(dv, SET_ASIDE);
+    const before = await snapshot(dv);
+    const r = await recoverPaymentByTxid(
+      dv.fundTxid,
+      recoverDeps(dv, { inFlightSpends: async () => new Set([0]) }) as never,
+    );
+    expect(r.outputs).toEqual([expect.objectContaining({ state: 'unknown-spend' })]);
+    expect(await snapshot(dv)).toEqual(before);
+  }, 30000);
+
+  test('a set-aside row marked spendable is not "already in your wallet": it is counted again', async () => {
+    const dv = await device({ mined: false });
+    await patchFund(dv, { ...SET_ASIDE, spendable: true });
+    expect(await balanceOf(dv)).toBe(0);
+    const deps = recoverDeps(dv);
+    expect((await deps.localRecord!(dv.fundTxid))?.hiddenOutputs).toBe(1);
+    // With the records' own answer left out, the rows themselves say the same.
+    const r = await recoverPaymentByTxid(dv.fundTxid, recoverDeps(dv, { localRecord: undefined }) as never);
+    expect(r.result).toBe('restored');
+    expect(await balanceOf(dv)).toBe(FUND);
+  }, 30000);
+
+  test('the device’s own records alone say a set-aside row isn’t in the wallet yet', async () => {
+    const dv = await device({ mined: false });
+    await patchFund(dv, SET_ASIDE);
+    expect((await recoverDeps(dv).localRecord!(dv.fundTxid))?.hiddenOutputs).toBe(1);
+  }, 30000);
+
+  test('settling held postage frees only rows that say what the transaction says', async () => {
+    const dv = await device({ mined: false });
+    const postage = makePostageReconcileWiring({
+      storage: dv.w.storage as never,
+      wallet: dv.w.wallet as never,
+      services: dv.services as never,
+      log: () => undefined,
+    } as never);
+    const row = await patchFund(dv, { spendable: false, spentBy: undefined, satoshis: 900 * FUND });
+    const settle = () => postage.settle({ transactionId: row.transactionId, txid: dv.fundTxid });
+    expect(await settle()).toEqual({ outputs: 0 });
+    expect(await balanceOf(dv)).toBe(0);
+    await patchFund(dv, { satoshis: FUND });
+    expect(await settle()).toEqual({ outputs: 1 });
+    expect(await balanceOf(dv)).toBe(FUND);
+  }, 30000);
+
+  for (const [what, script] of [
+    ['a small item', '51'],
+    ['an item with a 3,000-byte script', `4db80b${'ab'.repeat(3000)}7551`],
+  ])
+    test(`settling a payment still "unprocessed" brings back its change and ${what}`, async () => {
+      const dv = await device({ mined: false });
+      const { txid } = await dv.w.wallet.createAction({
+        description: 'keep an item',
+        outputs: [{ lockingScript: script, satoshis: 500, outputDescription: 'the item', basket: 'kept items' }],
+        options: { acceptDelayedBroadcast: false },
+      });
+      const raw = await dv.w.storage.runAsStorageProvider((sp) => sp.getProvenOrRawTx(txid!));
+      const tx = Transaction.fromBinary(Array.from(raw.rawTx!));
+      const total = tx.outputs.reduce((n, o) => n + o.satoshis!, 0);
+      const { transactionId } = (await outputsOf(dv, txid!))[0];
+      await dv.w.storage.runAsStorageProvider(async (sp) => {
+        const [req] = await sp.findProvenTxReqs({ partial: { txid } });
+        await sp.updateProvenTxReq(req.provenTxReqId, { status: 'unprocessed' });
+        await sp.updateTransaction(transactionId, { status: 'unprocessed' });
+        for (const o of await sp.findOutputs({ partial: { txid } }))
+          await sp.updateOutput(o.outputId, { spendable: false });
+      });
+      dv.raws.set(txid!, tx.toBinary());
+      dv.chain.mined.add(txid!);
+      expect((await outputsOf(dv, txid!)).some((o) => !o.lockingScript?.length)).toBe(true);
+
+      const postage = makePostageReconcileWiring({
+        storage: dv.w.storage as never,
+        wallet: dv.w.wallet as never,
+        services: dv.services as never,
+        log: () => undefined,
+      } as never);
+      expect(await postage.settle({ transactionId, txid: txid! })).toEqual({ outputs: tx.outputs.length });
+      expect(await balanceOf(dv)).toBe(total);
+      for (const o of await outputsOf(dv, txid!))
+        expect(toHex(Array.from(o.lockingScript!))).toBe(tx.outputs[o.vout].lockingScript.toHex());
+      // A long script is not kept on the row: the store reads it back from the transaction.
+      const kept = await dv.w.storage.runAsStorageProvider((sp) =>
+        sp.findOutputs({ partial: { txid, satoshis: 500 }, noScript: true }),
+      );
+      expect(kept[0].scriptLength).toBe(script.length / 2);
+    }, 30000);
+
+  for (const [state, base] of states)
+    test(`${state}, with a key pair that isn’t this coin’s: the true one, from the backup, signs the next payment`, async () => {
+      const dv = await device({ mined: false });
+      const row = await outputOf(dv, dv.fundTxid, 0);
+      const truth = {
+        derivationPrefix: row.derivationPrefix!,
+        derivationSuffix: row.derivationSuffix!,
+        senderIdentityKey: row.senderIdentityKey,
+        store: 'backup',
+      };
+      await patchFund(dv, { ...base, derivationPrefix: 'b3RoZXI=', derivationSuffix: 'cGFpcg==' });
+      const r = await recoverPaymentByTxid(
+        dv.fundTxid,
+        recoverDeps(dv, { localRecord: undefined, findDerivations: async () => [truth] }) as never,
+      );
+      expect(r.result).toBe('restored');
+      const fixed = await outputOf(dv, dv.fundTxid, 0);
+      expect([fixed.derivationPrefix, fixed.derivationSuffix]).toEqual([
+        truth.derivationPrefix,
+        truth.derivationSuffix,
+      ]);
+      await validPayment(dv);
+    }, 30000);
+
+  test('where the script sits in the transaction is written too', async () => {
+    const dv = await device({ mined: false });
+    await patchFund(dv, { ...SET_ASIDE, scriptOffset: 3, scriptLength: 4 });
+    await recoverPaymentByTxid(dv.fundTxid, recoverDeps(dv) as never);
+    const raw = dv.raws.get(dv.fundTxid)!;
+    const at = Transaction.parseScriptOffsets(raw).outputs[0];
+    const row = await outputOf(dv, dv.fundTxid, 0);
+    expect([row.scriptOffset, row.scriptLength]).toEqual([at.offset, at.length]);
+    // The store reads a script it doesn't hold from exactly there.
+    await patchFund(dv, { lockingScript: undefined });
+    const real = Transaction.fromBinary(raw).outputs[0].lockingScript.toHex();
+    expect(toHex(Array.from((await outputOf(dv, dv.fundTxid, 0)).lockingScript!))).toBe(real);
+  }, 30000);
+
+  test('money kept in another basket stays there: only a set-aside row is moved to the funding basket', async () => {
+    const dv = await device({ mined: false });
+    const { userId } = await outputOf(dv, dv.fundTxid, 0);
+    const { basketId } = await dv.w.storage.runAsStorageProvider((sp) =>
+      sp.findOrInsertOutputBasket(userId, 'savings'),
+    );
+    await patchFund(dv, { spendable: false, spentBy: undefined, basketId, change: false });
+    await recoverPaymentByTxid(dv.fundTxid, recoverDeps(dv) as never);
+    expect(await outputOf(dv, dv.fundTxid, 0)).toMatchObject({ basketId, change: false, spendable: true });
+  }, 30000);
+
+  test('the search lists a set-aside row even when it is marked spendable, and never counts it as back', async () => {
+    const dv = await device({ mined: false });
+    await patchFund(dv, { ...SET_ASIDE, spendable: true });
+    const deps = makeMissingCoinsDeps({
+      storage: dv.w.storage as never,
+      identityKey: dv.w.kd.identityKey,
+      services: dv.services as never,
+      recoverTxid: (txid) => recoverPaymentByTxid(txid, recoverDeps(dv) as never),
+      log: () => undefined,
+    });
+    const { found } = await scanMissingCoins({ ...deps.scan, onlyActive: true });
+    expect(found.map((c) => c.txid)).toEqual([dv.fundTxid]);
+    expect(await deps.restore.spendableSats(found[0])).toBe(0);
+    expect((await restoreMissingCoins(found, deps.restore)).restored).toHaveLength(1);
+    expect(await balanceOf(dv)).toBe(FUND);
   }, 30000);
 });

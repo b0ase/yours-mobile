@@ -109,6 +109,16 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
       'bChatX wants you to sign, as the room’s owner, to turn on encryption or to delete readable history from its server.',
   },
   {
+    // bChatX / Bit-Sign documents: the key that opens the user's private documents is kept wrapped with this key
+    // (bit-sign src/lib/e2e-key-envelopes.ts: keyID 'e2e-private-key-v1', counterparty self). The same app and the
+    // same stored copy are served on both sites, so both are home; every other site is refused.
+    protocolID: [2, 'bchat documents'],
+    origins: ['www.bchatx.com', 'bchatx.com', 'chat.bwalletx.com', 'www.bit-sign.online', 'bit-sign.online'],
+    label: 'Your private documents (bChatX)',
+    description:
+      'bChatX wants to open the key to your private documents with your wallet, so you can read them on any device. Only your 12 words can open it.',
+  },
+  {
     // scammerscartel.com Battle for BSV (CTO review of scammerscartel PR 244, 25 Nov 2026): each player's stake is locked to a 2-of-3
     // under a fresh key of this protocol (keyID = battle id), and the page signs payouts and refunds with it through
     // hashToDirectlySign (the site is on BLIND_HASH_SITES, so no sheet shows those digests). Unpinned, any site the
@@ -159,11 +169,11 @@ export const pinnedProtocol = (protocolID: unknown): PinnedProtocol | undefined 
  * added: 1 = bmintx archive (bmintx.com checks >= 1), 2 = + bvideox records (bvideox.com checks >= 2),
  * 3 = + bjobsx, bdrivex, bcalx records (those sites check >= 3), 4 = + bchatx chat key, 5 = + scammers battle
  * (scammerscartel.com's battle page checks >= 5 before a stake), 6 = + scam city dm (scammerscartel.com checks >= 6
- * before it keeps a conversation), 7 = + bwalletx id sign in, origin-bound sign-in on every transport, 8 = + bchatx room
- * sig and bchatx room owner (encrypted rooms; bChatX checks >= 8 before offering them)
- * (id.bwalletx.com checks >= 7).
+ * before it keeps a conversation), 7 = + bwalletx id sign in, origin-bound sign-in on every transport
+ * (id.bwalletx.com checks >= 7), 8 = + bchatx room sig and bchatx room owner (encrypted rooms; bChatX checks >= 8
+ * before offering them), 9 = + bchat documents.
  */
-export const PINNED_PROTOCOLS_VERSION = 8;
+export const PINNED_PROTOCOLS_VERSION = 9;
 
 /** BRC-205 `base`: vendor "-" major.minor.patch, no leading zeroes, 7–30 ASCII bytes. */
 const BRC205_BASE = /^[A-Za-z0-9][A-Za-z0-9._-]*-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;

@@ -7,17 +7,32 @@
  */
 import { Beef, PublicKey, Transaction, UnlockingScript, Utils, type WalletInterface } from '@bsv/sdk';
 import { keyCheckFor } from '../../../services/tokenSpendGuard';
+import { beefSources, tokenBacking, type Backing, type BackingArgs } from '../../../services/tokenBacking';
 import { ONESAT, bsv21, noteFor, tokenCoins, tokenOutputTags, tokenSpends } from './tokens';
 import { LEGACY_HOUSE_BPS, exactBsv, exactTokens } from './curve';
 import { matchesPlan, type TradePlan } from './shape';
 import { BLASTPAD } from './api';
 import { logInWalletApp } from '../../wallet/connectionLog';
-import { PlanError, checkSellPayout, minimums, payoutOutput, validatePlan, type CheckedPlan } from './validate';
+import {
+  PlanError,
+  checkSellPayout,
+  minimums,
+  payoutOutput,
+  validatePlan,
+  type CheckedPlan,
+  type PlanContext,
+} from './validate';
 import { assertNotDirectoryOnly } from '../../exchange/directoryOnly';
 import { assertExchangeAllowed } from '../../region/region';
 
 /** The trader: the active account's in-app BRC-100 wallet, its BSV address and identity key. */
-export type Wallet = { client: WalletInterface; address: string; publicKey: string };
+export type Wallet = {
+  client: WalletInterface;
+  address: string;
+  publicKey: string;
+  /** The wallet's own token index (not the trade server) on coins of a token: "txid.vout" → 'valid', 'spent', … */
+  tokenStates?: BackingArgs['states'];
+};
 
 async function post<T>(url: string, body: unknown): Promise<T> {
   const r = await fetch(`${BLASTPAD}${url}`, {
@@ -52,7 +67,45 @@ export type PreparedTrade = {
   buyKey: { keyID: string; address: string } | null;
   sellCoins: { outpoint: string; amt: bigint; protocolID: [0 | 1 | 2, string]; keyID: string }[];
   walletBeef?: number[];
+  /**
+   * The checked plan the person was shown when they agreed that the pool's address can't be checked (poolUnchecked). An
+   * agreement to one quote never counts for another.
+   */
+  poolAgreed?: CheckedPlan | null;
 };
+
+export const FIRST_BUY_UNCONFIRMED =
+  'This is the first buy of this coin, so its pool address can’t be checked. Nothing was paid.';
+
+/** The index gave no answer, or doesn't know the coin: said the same way for both. */
+export const POOL_NOT_CONFIRMED = 'The token index can’t confirm this coin’s pool.';
+export const POOL_UNCONFIRMED = `${POOL_NOT_CONFIRMED} Nothing was paid.`;
+
+const INDEX_MS = 6_000;
+/** Is the pool's token coin in this plan really the token? Its own history first, then the token index. */
+async function poolBacking(plan: TradePlan, tokenId: string, states: BackingArgs['states']): Promise<Backing> {
+  const [txid, vout] = plan.inputs[0].outpoint.split('_');
+  const sourceTx = beefSources(Utils.toArray(plan.beef, 'hex'));
+  const script = sourceTx(txid)?.outputs[Number(vout)]?.lockingScript.toHex();
+  if (!script) return 'unknown';
+  const backing = await tokenBacking({
+    tokenId,
+    inputs: [{ txid, vout: Number(vout) }],
+    outputs: [script],
+    sourceTx,
+    states,
+  });
+  if (backing !== 'unknown' || !states) return backing;
+  // The history sent may stop short: the index can still know this very coin.
+  const op = `${txid}.${vout}`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const said = await Promise.race([
+    states(tokenId, [op]).catch(() => undefined),
+    new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), INDEX_MS))),
+  ]);
+  clearTimeout(timer);
+  return ['valid', 'spent'].includes(String(said?.get(op)).toLowerCase()) ? 'real' : 'unknown';
+}
 
 /** BlastPad's firewall rate-limits quotes by this query (it can't read the body), so the server refuses a prepare
  *  without it (tokenblaster #156, 28 Oct 2026). */
@@ -133,7 +186,7 @@ export async function prepareTrade(
     }
   }
   try {
-    const checked = validatePlan(plan, {
+    const ctx: PlanContext = {
       side,
       coinId: coin.id,
       amount,
@@ -142,7 +195,14 @@ export async function prepareTrade(
       buyAddress: buyKey?.address,
       routeAddress: coin.routeAddress ?? null,
       mine: [w.address],
-    });
+    };
+    let checked = validatePlan(plan, ctx);
+    if (side === 'buy' && !checked.firstBuy) {
+      onStatus?.('Checking the pool…');
+      const backing = await poolBacking(plan, coin.id, w.tokenStates);
+      if (backing === 'fake') throw new PlanError('Refusing to sign: the pool’s tokens are not real.');
+      if (backing === 'real') checked = validatePlan(plan, { ...ctx, poolProven: true });
+    }
     return { w, coin, side, amount, plan, checked, minSats: checked.minSats, buyKey, sellCoins, walletBeef };
   } catch (e) {
     await cancel(plan.lease);
@@ -157,6 +217,8 @@ export const cancelTrade = (p: PreparedTrade) => cancel(p.plan.lease);
 export async function executeTrade(p: PreparedTrade, onStatus?: (s: string) => void): Promise<TradeResult> {
   const { w, coin, side, amount, plan, checked, buyKey, sellCoins, walletBeef } = p;
   try {
+    if (checked.poolUnchecked && p.poolAgreed !== checked)
+      throw new PlanError(checked.firstBuy ? FIRST_BUY_UNCONFIRMED : POOL_UNCONFIRMED);
     if (plan.expires && plan.expires - 5_000 < Date.now()) throw new Error('This quote expired. Quote again.');
     const q = checked.quote;
     const beef = Beef.fromString(plan.beef, 'hex');

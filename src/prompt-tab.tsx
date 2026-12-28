@@ -36,6 +36,7 @@ import type {
   ProveHoldingsPrompt,
   UsbCheckRequest,
 } from './promptProtocol';
+import { AppearShield } from './pages/requests/AppearShield';
 import { SwapRequestPage } from './pages/requests/SwapRequest';
 import { ThemeOfferRequestPage } from './pages/requests/ThemeOfferRequest';
 import { TwetchRequestPage } from './pages/requests/TwetchRequest';
@@ -409,67 +410,88 @@ const PromptApp = () => {
         {screen.kind === 'unlock' && <UnlockWallet onUnlock={() => void advance()} />}
         {/* Wallet strip (true origin) + the connected site's theme banner (docs/SITE-THEME.md); the sheet is untouched. */}
         <SiteThemeFrame originator={screenOriginator(screen)} embeddedIn={screenEmbeddedIn(screen)}>
-          {screen.kind === 'permission' && (
-            <PermissionRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-          )}
-          {screen.kind === 'bundle' && (
-            <BundleSheet key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-          )}
-          {screen.kind === 'groupedPermission' && (
-            <GroupedPermissionRequestPage
-              key={screen.requestID}
-              request={screen.payload}
-              onResponse={() => void advance()}
-            />
-          )}
-          {screen.kind === 'counterpartyPermission' && (
-            <CounterpartyPermissionRequestPage
-              key={screen.requestID}
-              request={screen.payload}
-              onResponse={() => void advance()}
-            />
-          )}
-          {screen.kind === 'oneSatPermission' && (
-            <OneSatPermissionRequestPage
-              key={screen.requestID}
-              request={screen.payload}
-              onResponse={() => void advance()}
-            />
-          )}
-          {screen.kind === 'streamGrant' &&
-            // Envelopes (services/envelopes.ts): same request and answer, "Put $X in <site>'s envelope" words.
-            // Store builds never ask for an envelope (storeBuild.ts ENVELOPES_ENABLED).
-            (ENVELOPES_ENABLED && screen.payload.envelope ? (
-              <EnvelopeRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-            ) : (
-              <StreamGrantRequestPage
+          <AppearShield
+            id={`${screen.kind} ${'requestID' in screen ? screen.requestID : ''}`}
+            off={screen.kind === 'bundle'}
+          >
+            {screen.kind === 'permission' && (
+              <PermissionRequestPage
                 key={screen.requestID}
                 request={screen.payload}
                 onResponse={() => void advance()}
               />
-            ))}
-          {screen.kind === 'mintPrivate' && (
-            <MintPrivateRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-          )}
-          {screen.kind === 'swap' && (
-            <SwapRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-          )}
-          {screen.kind === 'themeOffer' && (
-            <ThemeOfferRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-          )}
-          {screen.kind === 'proveHoldings' && (
-            <ProveHoldingsRequestPage
-              key={screen.requestID}
-              request={screen.payload}
-              onResponse={() => void advance()}
-            />
-          )}
-          {screen.kind === 'twetch' && (
-            <TwetchRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-          )}
-          {screen.kind === 'usbCheck' && (
-            <UsbCheckRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
-          )}
+            )}
+            {screen.kind === 'bundle' && (
+              <BundleSheet key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+            )}
+            {screen.kind === 'groupedPermission' && (
+              <GroupedPermissionRequestPage
+                key={screen.requestID}
+                request={screen.payload}
+                onResponse={() => void advance()}
+              />
+            )}
+            {screen.kind === 'counterpartyPermission' && (
+              <CounterpartyPermissionRequestPage
+                key={screen.requestID}
+                request={screen.payload}
+                onResponse={() => void advance()}
+              />
+            )}
+            {screen.kind === 'oneSatPermission' && (
+              <OneSatPermissionRequestPage
+                key={screen.requestID}
+                request={screen.payload}
+                onResponse={() => void advance()}
+              />
+            )}
+            {screen.kind === 'streamGrant' &&
+              // Envelopes (services/envelopes.ts): same request and answer, "Put $X in <site>'s envelope" words.
+              // Store builds never ask for an envelope (storeBuild.ts ENVELOPES_ENABLED).
+              (ENVELOPES_ENABLED && screen.payload.envelope ? (
+                <EnvelopeRequestPage
+                  key={screen.requestID}
+                  request={screen.payload}
+                  onResponse={() => void advance()}
+                />
+              ) : (
+                <StreamGrantRequestPage
+                  key={screen.requestID}
+                  request={screen.payload}
+                  onResponse={() => void advance()}
+                />
+              ))}
+            {screen.kind === 'mintPrivate' && (
+              <MintPrivateRequestPage
+                key={screen.requestID}
+                request={screen.payload}
+                onResponse={() => void advance()}
+              />
+            )}
+            {screen.kind === 'swap' && (
+              <SwapRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+            )}
+            {screen.kind === 'themeOffer' && (
+              <ThemeOfferRequestPage
+                key={screen.requestID}
+                request={screen.payload}
+                onResponse={() => void advance()}
+              />
+            )}
+            {screen.kind === 'proveHoldings' && (
+              <ProveHoldingsRequestPage
+                key={screen.requestID}
+                request={screen.payload}
+                onResponse={() => void advance()}
+              />
+            )}
+            {screen.kind === 'twetch' && (
+              <TwetchRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+            )}
+            {screen.kind === 'usbCheck' && (
+              <UsbCheckRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+            )}
+          </AppearShield>
         </SiteThemeFrame>
       </div>
     </MemoryRouter>

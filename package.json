@@ -99,6 +99,7 @@
     "desktop:build": "bash scripts/channel-build.sh desktop-mac",
     "tauri": "tauri",
     "preview:web": "vite preview -c vite.config.web.ts --port 4781 --strictPort",
+    "test:approval-cards": "PART=taps bun scripts/approval-cards-check.ts && PART=100 bun scripts/approval-cards-check.ts && PART=200 bun scripts/approval-cards-check.ts",
     "test:overflow": "bun scripts/overflow-audit.ts",
     "preview:mobile": "vite preview -c vite.config.mobile.ts --port 4780 --strictPort",
     "test:mobile-smoke": "tsx scripts/mobile-smoke.ts",

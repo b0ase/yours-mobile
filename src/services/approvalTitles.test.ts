@@ -17,7 +17,8 @@ describe('sheet titles say what is granted (owner, 26 Oct 2026)', () => {
 
 describe('button says what is left out', () => {
   test('all ticked: nothing added', () => expect(withoutSuffix([docs], () => true)).toBe(''));
-  test('one unticked: named', () => expect(withoutSuffix([docs], () => false)).toBe(' without bchat documents'));
+  test("one unticked: named, the site's own name in quotes", () =>
+    expect(withoutSuffix([docs], () => false)).toBe(' without "bchat documents"'));
   test('several unticked', () =>
     expect(withoutSuffix([docs, { text: 'Keep items' }], () => false)).toBe(' without 2 permissions'));
 });

@@ -1,13 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ApprovalCard } from '../components/approval/ApprovalCard';
-import { choiceLines, withoutSuffix } from './approvalKind';
-
-const root = join(import.meta.dir, '..');
-const sheet = readFileSync(join(root, 'pages', 'requests', 'BundleSheet.tsx'), 'utf8');
+import { choiceLines, lineParts, withoutSuffix } from './approvalKind';
 
 // Owner, 20 Dec 2026: the connect sheet said "Connect without bwallet service link" with no tick box in sight.
 describe('a line that starts unticked is drawn under the title', () => {
@@ -27,12 +22,23 @@ describe('a line that starts unticked is drawn under the title', () => {
     expect(withoutSuffix(choiceLines(lines), () => true)).toBe('');
   });
 
-  test('a row is drawn once: up front or in the details, and before the tiles', () => {
-    expect(sheet).toContain('const inDetails = (l: (typeof model.lines)[number]) => !l.isNew && !upFront.includes(l);');
-    expect(sheet.match(/inDetails\(l\)/g)?.length).toBe(3);
-    // Above every card's own body (tiles, amount, chips); untickedLinesDrawn.test.ts draws the sheet to prove it.
-    expect(sheet.match(/data-testid="choice-lines"/g)?.length).toBe(1);
-    expect(sheet.indexOf('data-testid="choice-lines"')).toBeLessThan(sheet.indexOf('\n        {body}\n'));
+  test('the button names the one line left out, and a long name is cut to fit', () => {
+    const off = (l: { text: string; privateLabel?: string }) => withoutSuffix([l], () => false);
+    expect(off({ text: 'See your balance (read-only)' })).toBe(' without your balance');
+    expect(off({ text: 'Use keys from your wallet for your Ask b chats', privateLabel: 'Ask b chats' })).toBe(
+      ' without your Ask b chats',
+    );
+    expect(off({ text: `Sign with your "${'x'.repeat(200)}" keys` }).length).toBeLessThan(45);
+    expect(off({ text: 'Keep its tickets and tokens in your wallet' })).toBe(' without one permission');
+  });
+
+  test('a line in two parts keeps every word but the name that heads the card', () => {
+    const site = 'shop.example.com';
+    expect(lineParts(`Sign as you for ${site} ("orders"), a signature anyone can check`, site)).toEqual([
+      'Sign as you ("orders")',
+      'A signature anyone can check',
+    ]);
+    expect(lineParts('See your balance (read-only)', site)).toEqual(['See your balance (read-only)', '']);
   });
 
   test('a long button label is smaller and can wrap, and a long site name wraps', () => {

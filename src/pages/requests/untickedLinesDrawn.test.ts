@@ -1,7 +1,7 @@
 /**
  * Owner rule, 19 Dec 2026: "A checkbox must never be hidden and unchecked." This draws the real sheet for each card
- * kind and reads where each line's tick box lands: a line that starts unticked is in the block under the title, above
- * the card's own body, and every line is drawn exactly once.
+ * kind and reads where each line's tick box lands: a line that starts unticked comes first, above the buttons, and every line
+ * is drawn exactly once. scripts/approval-cards-check.ts measures the same cards in a browser: all of it on screen.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createElement as h, type ComponentType, type ReactNode } from 'react';
@@ -73,20 +73,50 @@ describe('an unticked line is drawn once, under the title', () => {
       expect(unticked.length).toBeGreaterThan(0);
       const html = draw(requests);
       const top = html.indexOf('data-testid="choice-lines"');
-      const rest = html.indexOf('data-testid="approval-lines"');
+      const buttons = html.indexOf('data-testid="approval-choices"');
       expect(top).toBeGreaterThan(-1);
-      expect(rest).toBeGreaterThan(top);
-      for (const l of model.lines) expect([l.requestID, count(html, l.requestID)]).toEqual([l.requestID, 1]);
+      const at = (id: string) => html.indexOf(`data-line-id="${id}"`);
       for (const l of model.lines) {
-        const at = html.indexOf(`data-line-id="${l.requestID}"`);
-        if (l.checked) expect(at).toBeGreaterThan(rest);
-        else expect(at > top && at < rest).toBe(true);
+        expect([l.requestID, count(html, l.requestID)]).toEqual([l.requestID, 1]);
+        expect(at(l.requestID) > top && at(l.requestID) < buttons).toBe(true);
       }
+      // Unticked first. The hero, tiles and long body are not drawn at all: nothing pushes a line down.
+      const lastOff = Math.max(...unticked.map((l) => at(l.requestID)));
+      for (const l of model.lines.filter((x) => x.checked)) expect(at(l.requestID)).toBeGreaterThan(lastOff);
+      expect(html).not.toContain('data-testid="approval-lines"');
+      // Nothing is measured here (no browser), so nothing counts as read: Allow is off, Not now is not.
+      const main = html.slice(buttons).match(/<button[^>]*>/g)!;
+      expect(main[0]).toContain('disabled=""');
+      expect(main[1]).not.toContain('disabled=""');
     });
   }
 
   test('nothing unticked: no "Tick what you want" block', () => {
-    expect(draw([name, items])).not.toContain('data-testid="choice-lines"');
+    expect(draw([name, items])).not.toContain('Tick what you want to allow');
+  });
+
+  // Reviewed 27 Dec 2026: what Allow grants, or pays, is on the card itself, never only in its Details.
+  test('Remember and "Don\'t ask again" are drawn with their ticks, and a payment names every payee and amount', () => {
+    const to = ['1Aaaa', '1Bbbb', '1Cccc'];
+    const paying = { ...pay, recipients: to.map((t, i) => ({ to: t, satoshis: 1000 * (i + 1) })), recipientsHash: 'h' };
+    const html = draw([paying, items, balance]);
+    for (const id of ['remember', 'trust']) expect(html).toContain(`data-step-block="${id}"`);
+    for (const t of to) expect(html).toContain(` to ${t}`);
+    expect(html).not.toContain('addresses');
+    // Nothing to remember on a payment alone, so nothing is said to be.
+    expect(draw([paying])).not.toContain('data-step-block="remember"');
+  });
+
+  test("a certificate's own notes are on its row", () => {
+    const cert = req('cert', {
+      type: 'certificate',
+      certificate: { verifier: 'v', certType: 't', fields: ['email'] },
+      reason: 'x '.repeat(400),
+    });
+    const html = draw([cert]);
+    expect(html).toContain('Certificate type: t');
+    expect(html).toContain('The site also gets this certificate');
+    expect(html).not.toContain('in Details');
   });
 
   test('the careful card draws its own ticks, once each, with no second block', () => {
@@ -95,5 +125,46 @@ describe('an unticked line is drawn once, under the title', () => {
     expect(html).toContain('data-approval-kind="careful"');
     expect(html).not.toContain('data-testid="choice-lines"');
     expect([count(html, 'second'), count(html, 'balance')]).toEqual([1, 1]);
+  });
+
+  // Two payments on one card: it is always plain which of them a payee belongs to.
+  test("each payment's payees follow that payment's own heading or tick, the first payment first", () => {
+    const second = req('pay2', {
+      type: 'spending',
+      spending: { satoshis: 500 },
+      recipients: [
+        { to: '1Dddd', satoshis: 300 },
+        { to: '1Eeee', satoshis: 200 },
+      ],
+      recipientsHash: 'h2',
+    });
+    const first = {
+      ...pay,
+      recipients: [
+        { to: '1Aaaa', satoshis: 4000 },
+        { to: '1Bbbb', satoshis: 1000 },
+      ],
+      recipientsHash: 'h',
+    };
+    for (const requests of [
+      [first, second],
+      [first, name, second, balance],
+    ]) {
+      const html = draw(requests);
+      const places = [
+        'data-testid="step-payment"',
+        'data-step-block="to:0:pay"',
+        'data-step-block="to:1:pay"',
+        'data-step-block="pay2"',
+        'data-step-block="to:0:pay2"',
+        'data-step-block="to:1:pay2"',
+      ].map((t) => html.indexOf(t));
+      expect(places).not.toContain(-1);
+      expect(places).toEqual([...places].sort((a, b) => a - b));
+      // Nothing between a payment and who it pays, not even the card's warning.
+      const between = (a: number, b: number) => html.slice(places[a], places[b]).match(/data-step-block/g)?.length;
+      expect([between(0, 1), between(1, 2), between(3, 4), between(4, 5)]).toEqual([undefined, 1, 1, 1]);
+      expect(html.indexOf('data-testid="careful-warning"')).toBeLessThan(places[0]);
+    }
   });
 });

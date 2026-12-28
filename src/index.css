@@ -30,6 +30,16 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* An approval card with ticks to make needs the room: the site's own banner gives way (its strip stays). */
+[data-testid='bwx-site-banner']:has(~ [data-testid='bwx-sheet-body'] [data-card-steps]) {
+  display: none;
+}
+/* And with large text, the strip keeps to the lock and the site's name. */
+[data-testid='bwx-origin-strip']:has(~ [data-testid='bwx-sheet-body'] [data-card-steps]:not([data-card-steps='0']))
+  [data-strip-words] {
+  display: none;
+}
+
 /* Hide scrollbar but keep scrolling functional */
 * {
   scrollbar-width: none; /* Firefox */

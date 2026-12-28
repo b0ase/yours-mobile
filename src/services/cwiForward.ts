@@ -19,6 +19,15 @@ export interface ForwardRuntime {
   sendMessage: (message: unknown, callback: (response: unknown) => void) => unknown;
 }
 
+/**
+ * The message for one page call. `tap`: whether it followed a tap on the page (services/leftUnticked.ts), read here in
+ * the isolated world; left out where the browser can't say.
+ */
+export const cwiMessage = (action: string, params: unknown, originator: string, nav: Navigator) => {
+  const tap = (nav as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive;
+  return { action, params, originator, ...(tap === undefined ? {} : { tap }) };
+};
+
 export const forwardCwiCall = (
   runtime: ForwardRuntime | undefined,
   message: unknown,

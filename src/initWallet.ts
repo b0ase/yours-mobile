@@ -192,7 +192,7 @@ import {
 } from '@1sat/actions';
 import { BSV21_BASKET, DEPOSIT_BASKET, FUNDING_BASKET, ONESAT_BASKET, ONESAT_PROTOCOL } from '@1sat/types';
 import { createAssetPermissionModules } from '@1sat/permission-module';
-import { Beef, Hash, Transaction, Utils, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
+import { Beef, Transaction, type WalletInterface, type WalletProtocol } from '@bsv/sdk';
 import { rescueStuckOutputs, type DepositDerivation } from './services/receiveRescue';
 import { ChromeStorageService } from './services/ChromeStorage.service';
 import { MESSAGEBOX_URL } from './utils/constants';
@@ -205,6 +205,7 @@ import { installLegacySigner, legacyOrdKey, legacyPayKey, syncLegacyOrd } from '
 import { readReconcileRecord, reconcileStorage } from './services/storageReconcileBackground';
 import { shouldResumeReconcile } from './services/storageReconcile';
 import { showOneSatPrompt } from './services/oneSatPrompt';
+import { purchaseTracker } from './services/boughtItem';
 import {
   runSpendPass,
   runStaleFix,
@@ -242,7 +243,8 @@ import { fixUtxoStatus, utxoStatusFromTxo } from './services/utxoStatus';
 import { restorePaymailHistory, type PaymailRestoreReport } from './mobile/names/paymail';
 import { makeRecoverDeps, runRecoverOnce } from './services/recoverFailedWiring';
 import { makeMissingCoinsDeps } from './services/findMissingCoinsWiring';
-import { parseWocScriptUnspent, type BrokenRow, type WalletHealDeps } from './services/walletHeal';
+import type { WalletHealDeps } from './services/walletHeal';
+import { makeHealDeps } from './services/walletHealWiring';
 import {
   restoreMissingCoins,
   scanMissingCoins,
@@ -1495,15 +1497,19 @@ export const initWallet = async (
   // 4. Build per-asset permission modules (1sat / opns / bsv21 / lock).
   //    Shared toolkit; separate BRC-99 scheme ids. Base wallet is used for
   //    internal apply crypto so createSignature does not re-prompt.
-  const assetModules = createAssetPermissionModules({
-    wallet: baseWallet,
-    promptHandler: showOneSatPrompt,
-    adminOriginator: ADMIN_ORIGINATOR,
-    // Reuse the same permission store the LocalWalletPermissionsManager
-    // uses, so basket grants persisted via the grouped-permission popup
-    // are picked up by the module's basket-access checks (and vice versa).
-    permissionStore,
-  });
+  //    A purchase sheet is told which outpoints it really buys (services/boughtItem.ts).
+  const purchases = purchaseTracker();
+  const assetModules = purchases.wrap(
+    createAssetPermissionModules({
+      wallet: baseWallet,
+      promptHandler: (request) => showOneSatPrompt(purchases.attach(request)),
+      adminOriginator: ADMIN_ORIGINATOR,
+      // Reuse the same permission store the LocalWalletPermissionsManager
+      // uses, so basket grants persisted via the grouped-permission popup
+      // are picked up by the module's basket-access checks (and vice versa).
+      permissionStore,
+    }),
+  );
   // The one permissions manager every site call goes through. A "p <scheme>" label or basket hands a site's action to
   // the asset modules above, which finish it on the base wallet; the action now passes the wallet's spend gate first,
   // and a site can't name the wallet's own assets for a module to sign (services/pModuleSpendGate.ts, b-Aware D-L).
@@ -3018,65 +3024,18 @@ export const initWallet = async (
         log: (m, d) => console.warn(m, d ?? ''),
       });
     },
-    healDeps: () => {
-      const mc = missingCoins();
-      return {
-        isLocal: () => storage.isActiveStorageProvider(),
-        scan: (o) => scanMissingCoins({ ...mc.scan, onlyActive: true, skipTxid: o.skipTxid, maxTxids: o.maxTxids }),
-        restore: {
-          recoverTxid: async (txid) => {
-            const r = await recoverTxidImpl(txid);
-            if (r.result === 'restored') internalizeBackoff.clear(txid);
-            return r;
-          },
-          markInputsSpent: mc.restore.markInputsSpent,
-          spendableSats: mc.restore.spendableSats,
-          log: mc.restore.log,
+    healDeps: () =>
+      makeHealDeps({
+        storage,
+        keyDeriver: baseWallet.keyDeriver,
+        missing: missingCoins(),
+        recoverTxid: async (txid) => {
+          const r = await recoverTxidImpl(txid);
+          if (r.result === 'restored') internalizeBackoff.clear(txid);
+          return r;
         },
-        // Change records with no txid on this device's store (set aside or not): rule 4b looks their script up.
-        brokenRows: async () => {
-          if (!storage.isActiveStorageProvider()) return [];
-          const { userId } = await storage.getAuth();
-          return storage.runAsStorageProvider(async (sp) => {
-            const ids: number[] = [];
-            for (let offset = 0; offset < 200_000; offset += 1000) {
-              const page = await sp.findOutputs({
-                partial: { userId, change: true },
-                noScript: true,
-                paged: { limit: 1000, offset },
-              });
-              for (const o of page) if (!o.txid && o.satoshis > 0 && o.spentBy == null) ids.push(o.outputId);
-              if (page.length < 1000) break;
-            }
-            const rows: BrokenRow[] = [];
-            for (const outputId of ids.slice(0, 50)) {
-              const [o] = await sp.findOutputs({ partial: { userId, outputId } });
-              // The change of a payment that was never signed (failed or unsigned, no txid) never existed on chain:
-              // nothing to look up. Only records whose transaction says it went out (or is gone) are.
-              const [t] = o
-                ? await sp.findTransactions({ partial: { transactionId: o.transactionId }, noRawTx: true })
-                : [];
-              if (t && !t.txid && ['failed', 'unsigned', 'unprocessed', 'nosend'].includes(t.status)) continue;
-              if (o?.lockingScript?.length)
-                rows.push({
-                  outputId,
-                  vout: o.vout,
-                  satoshis: o.satoshis,
-                  lockingScript: Utils.toHex(o.lockingScript),
-                });
-            }
-            return rows;
-          });
-        },
-        // WhatsOnChain's unspent outputs of one script (goes through the shared WoC rate limiter).
-        scriptUtxos: async (hex) => {
-          const hash = Utils.toHex(Hash.sha256(Utils.toArray(hex, 'hex')).reverse());
-          const res = await fetch(`https://api.whatsonchain.com/v1/bsv/${chain}/script/${hash}/unspent/all`);
-          if (!res.ok) return undefined;
-          return parseWocScriptUnspent(await res.json());
-        },
-      };
-    },
+        chain,
+      }),
     sendWaitingNow: async () => (walletMonitor ? await walletMonitor.runTask('SendWaiting') : ''),
     referenceBytes: (reference) =>
       storage.runAsStorageProvider(async (sp) => {

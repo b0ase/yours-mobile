@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { LogIn, Send } from 'lucide-react';
+import { AppearShield } from '../../pages/requests/AppearShield';
 import { useBackClose } from '../backStack';
 import { answerTwetch, currentTwetchAsk, onTwetchAsk, sheetText, type TwetchAsk } from './twetchCalls';
 
@@ -82,7 +83,11 @@ export function TwetchHost() {
     f();
     return onTwetchAsk(f);
   }, []);
-  return ask ? <Sheet ask={ask} /> : null;
+  return ask ? (
+    <AppearShield id={ask}>
+      <Sheet ask={ask} />
+    </AppearShield>
+  ) : null;
 }
 
 export default TwetchHost;

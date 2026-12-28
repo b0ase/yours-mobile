@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { PrivateKey } from '@bsv/sdk';
-import { checkQuote, issueShareToken, offerProblem } from './actions';
+import { INVESTOR_KEY_NOT_CHECKED, checkQuote, issueShareToken, offerProblem } from './actions';
 import { parseTreasury, treasuryLock } from './scripts';
 import type { PlacementQuote } from './api';
 import type { Company, PlacementOffer } from './placement';
@@ -74,8 +74,44 @@ describe('what an investor pays is checked before the quote', () => {
     } as never;
     const approved = { ...offer, status: 'approved', unlockHeight: 900_000, investorPubKey: KEYS[1] };
     const issue = (directorPubKey: string) =>
-      issueShareToken(ctx, { ...approved, directorPubKey } as never, { shares: 10 } as never);
+      issueShareToken(ctx, { ...approved, directorPubKey } as never, { shares: 10 } as never, KEYS[1]);
     await expect(issue(KEYS[2])).rejects.toThrow("isn't this wallet's");
     expect(made).toEqual([]);
+  });
+
+  test('shares are issued only to the investor key the director checked', async () => {
+    const made: unknown[] = [];
+    const ctx = {
+      wallet: {
+        getPublicKey: async () => ({ publicKey: KEYS[0] }),
+        createAction: async (a: unknown) => {
+          made.push(a);
+          return { txid: 'ab'.repeat(32) };
+        },
+      },
+    } as never;
+    const o = {
+      ...offer,
+      status: 'approved',
+      unlockHeight: 900_000,
+      directorPubKey: KEYS[0],
+      investorPubKey: KEYS[1],
+    } as never;
+    const cert = {
+      p: '403',
+      op: 'allot',
+      ticker: 'CO',
+      company: 'Co',
+      shareClass: 'Ordinary',
+      shares: 10,
+      holder: 'them',
+      offerId: 'o1',
+      allottedAt: '2026-12-01',
+      register: 'r',
+    } as never;
+    for (const seen of [null, KEYS[2]])
+      await expect(issueShareToken(ctx, o, cert, seen)).rejects.toThrow(INVESTOR_KEY_NOT_CHECKED);
+    expect(made).toEqual([]);
+    expect((await issueShareToken(ctx, o, cert, KEYS[1])).outpoint).toBe(`${'ab'.repeat(32)}.0`);
   });
 });

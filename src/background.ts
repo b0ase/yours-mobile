@@ -28,6 +28,9 @@ import {
   SESSION_DENIALS_KEY,
   wantsManifestSheet,
 } from './services/sessionDenials';
+import { LEFT_UNTICKED_KEY, leftKey } from './services/leftUnticked';
+import { DISMISSED, LeftOut, earlierAnswer, leftNotice, personRefused } from './services/leftOut';
+import { SheetExpiry } from './services/sheetExpiry';
 import { takeLabelsForSheet } from './services/labelsOnSpend';
 import {
   NO_PAYEES_REFUSAL,
@@ -303,6 +306,7 @@ import { RECONNECT_DENIED_MESSAGE, USER_DENIED_CODE, USER_DENIED_FIELDS, userDen
 import {
   internalRefusal,
   pairingEndedError,
+  leftUntickedError,
   promptStaleError,
   sealNotCoveredError,
   sheetBuildRefusal,
@@ -435,6 +439,7 @@ import {
   trustedBasketsFrom,
   sheetCanTrust,
   POST_BASKET,
+  POST_REASONS,
   POST_PROTOCOL,
   postPackCompanions,
   isIdentityKeyRequest,
@@ -1915,6 +1920,22 @@ const basketDenials = new SessionBasketDenials({
   },
 });
 const manifestOnce = new ManifestOnce();
+// Lines left unticked on a sheet the person allowed (services/leftOut.ts): the site's repeat of the same request waits
+// for a tap on the page, then gets one card for that one thing. Listed in Settings › Permissions.
+const leftOut = new LeftOut({
+  load: async () => ((await chrome.storage.local.get(LEFT_UNTICKED_KEY)) as Record<string, unknown>)[LEFT_UNTICKED_KEY],
+  save: async (all) => chrome.storage.local.set({ [LEFT_UNTICKED_KEY]: all }),
+  account: () => unlockedIdentityKey(),
+  notify: (site, line) =>
+    void chrome.notifications?.create('bwx-left-unticked', {
+      type: 'basic',
+      iconUrl: 'icons/icon128.png',
+      ...leftNotice(siteHost(site), line),
+    }),
+});
+/** When each read-only line that had been left unticked was asked for again (account, site and key). */
+const leftAskedAt = new Map<string, number>();
+const leftAskKey = (originator: string, key: string) => [unlockedIdentityKey(), permissionSite(originator), key].join('\n');
 // A "Not now" to a one-signature request stands for that site for 10 minutes (services/sessionDenials.ts OnceDenials):
 // a site can't wear the user down with SIGN ONCE sheets one after another.
 const onceDenials = new OnceDenials({
@@ -1936,6 +1957,13 @@ const noteOnceDenial = (r: { requestID?: string; originator?: string }) => {
 const noteBasketDenial = (r: { type?: string; basket?: unknown; usageType?: unknown; originator?: string }) => {
   if (r.originator && r.originator !== ADMIN_ORIGINATOR && isBasketRead(r))
     void basketDenials.add(normalizeOriginator(r.originator), r.basket);
+};
+
+/** The read-only lines' keys in the left-unticked record, by the basket their grant is stored under. */
+const SITE_READ_LEFT_KEYS: Record<string, string> = {
+  [BALANCE_READ_BASKET]: 'read:balance',
+  [COLLECTIBLES_READ_BASKET]: 'read:collectibles',
+  [COLLECTIBLE_PROOF_BASKET]: 'read:proof',
 };
 
 /** One reconnect sheet per site: identity calls that arrive while it is open share its answer. */
@@ -1984,6 +2012,9 @@ const askSiteReadLine = async (
   flag: { balanceRead?: true; collectiblesRead?: true; collectibleProof?: true },
 ): Promise<BalanceAnswer> => {
   if (await siteBlocked(originator)) return false;
+  const key = leftKey({ requestID: '', type: 'protocol', originator, ...flag });
+  const leftBefore = (await leftOut.status(originator, key)) === 'ask';
+  const askedAt = Date.now();
   return new Promise<BalanceAnswer>((resolve) => {
     const requestID = `${prefix}${Date.now().toString(36)}-${(siteReadCounter++).toString(36)}`;
     const request = {
@@ -1994,22 +2025,36 @@ const askSiteReadLine = async (
       protocolID: [1, protocolName],
       counterparty: 'self',
       ...flag,
+      ...(leftBefore ? { leftBefore } : {}),
       reason,
     } as unknown as BundledRequest & BundleRequest;
+    const cardSettled = leftOut.taps.cardOpen(originator);
     pendingPermissionRequests.set(requestID, {
       request,
-      resolve: ((expiry?: number) => resolve({ expiry })) as () => void,
-      reject: () => resolve(false),
+      resolve: ((expiry?: number) => {
+        cardSettled();
+        resolve({ expiry });
+      }) as () => void,
+      reject: (error?: unknown) => {
+        cardSettled();
+        const e = error as { message?: string; code?: unknown } | undefined;
+        // Only the person's own No is remembered (noteDenied); a card that expired or never showed says so.
+        const onScreen = sheetOnScreen(requestID);
+        if (!e || personRefused(e, onScreen) || typeof e.code !== 'string') return resolve(false);
+        if (leftBefore && key) void leftOut.cameBack(originator, key, askedAt, e, onScreen);
+        resolve({ failed: { message: e.message ?? '', code: e.code } });
+      },
     });
     // Unanswered, it expires like every other sheet (nothing was read).
-    setTimeout(() => {
-      if (pendingPermissionRequests.has(requestID)) expireSpendRequest(requestID);
-    }, PROMPT_EXPIRY_MS);
+    expireUnanswered(requestID, false);
     try {
       permissionBundler.add(request);
-    } catch {
+    } catch (error) {
+      cardSettled();
       pendingPermissionRequests.delete(requestID);
-      resolve(false);
+      // No card was shown, so nobody said no: its own code, and nothing is remembered.
+      const { message, code } = sheetBuildRefusal(error);
+      resolve({ failed: { message, code: String(code) } });
     }
   });
 };
@@ -2890,6 +2935,16 @@ let showUnlockUi: () => void = () => {
 };
 // Prompt watchdog (services/promptWatchdog.ts): set up with the prompt UI in the service worker.
 let watchPrompt: (p: WatchedPrompt) => void = () => undefined;
+/** The request is on the card the person has in front of them (not queued behind it, not still being put together). */
+const sheetOnScreen = (requestID: string): boolean => {
+  const bundle = permissionBundler.findByRequest(requestID);
+  return !!bundle && shownPrompt?.kind === 'bundle' && shownPrompt.requestID === bundle.id;
+};
+/** Permission sheets expire unanswered, but not while the person is going through one (services/sheetExpiry.ts). */
+const sheetExpiry = new SheetExpiry((id) => {
+  if (pendingPermissionRequests.has(id)) expireSpendRequest(id);
+});
+const expireUnanswered = (requestID: string, paying: boolean) => sheetExpiry.watch(requestID, paying);
 // A payment sheet not answered within PROMPT_EXPIRY_MS expires (services/promptWatchdog.ts). Set in the worker.
 let expireSpendRequest: (requestID: string, kind?: 'permission' | 'groupedPermission' | 'counterpartyPermission') => void =
   () => undefined;
@@ -3060,18 +3115,40 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
     siteTrustedFor(request),
     deniedThisSession,
     identityStatusFor(request),
+    leftOut.status(
+      request.originator === ADMIN_ORIGINATOR ? undefined : request.originator,
+      leftKey(request as BundleRequest),
+    ),
   ]).then(
-    ([blocked, trusted, deniedBefore, identity]) =>
-      new Promise<void>((resolve, reject) => {
-        // The person's own earlier No, answered without another sheet:
-        // - refused earlier this browser session (deniedBefore);
-        // - or they unticked "Share your identity" for this site: the normal BRC-100 denial, never another key, until
-        //   Revoke all for the site clears it (services/siteIdentity.ts). A blocked site keeps the block's own code.
-        const identityDeclined = identity === 'declined' && !blocked;
-        const denied = deniedBefore || identityDeclined;
-        if (identityDeclined) console.log(`[bwx-req] identity declined before host=${siteHost(request.originator)}`);
-        if (denied) {
-          // Refused earlier: the No stands, without another sheet. Never becomes a Yes.
+    ([blocked, trusted, refusedBefore, identity, left]) =>
+      new Promise<void>((settleYes, settleNo) => {
+        const askedAt = Date.now();
+        const site = request.originator ?? '';
+        const key = leftKey(request as BundleRequest);
+        // Reading our card never makes the tap that led to it stale.
+        let cardSettled = () => {};
+        const resolve = () => {
+          cardSettled();
+          settleYes();
+        };
+        const reject = (error: unknown) => {
+          cardSettled();
+          if (left === 'ask' && key)
+            void leftOut.cameBack(site, key, askedAt, error, sheetOnScreen(request.requestID));
+          settleNo(error);
+        };
+        // The person's own earlier answer, given again without a card (services/leftOut.ts earlierAnswer):
+        // - left unticked on a card they allowed, and nothing they did since needs it: its own code and sentence;
+        // - refused earlier this browser session, or "Share your identity" unticked for this site: the normal BRC-100
+        //   denial, never another key, until Revoke all clears it (services/siteIdentity.ts).
+        const earlier = earlierAnswer({ blocked, left, refusedBefore, identityDeclined: identity === 'declined' });
+        if (earlier) {
+          console.log(`[bwx-req] answered as before (${earlier}) host=${siteHost(site)}`);
+          if (earlier === 'left') {
+            if (key) void leftOut.refusedQuietly(site, key);
+            refuseRequest(request, leftUntickedError()).catch(reject);
+            return;
+          }
           accountContext?.wallet.denyPermission(request.requestID).catch(() => undefined);
           reject(userDeniedError());
           return;
@@ -3127,6 +3204,7 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
           // A third-party site new on this device asks for the identity key: its line says what sharing means
           // (services/siteIdentity.ts newSiteIdentityLine). Display only; the answer is the usual grant or denial.
           if (identity === 'new') (request as BundleRequest).newSiteIdentity = true;
+          if (left === 'ask') (request as BundleRequest).leftBefore = true;
           // Too many sheets already waiting for this site (services/promptQueue.ts): refused, no sheet.
           const full = sheetRoomError(request.originator);
           if (full) throw full;
@@ -3137,16 +3215,12 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
           return;
         }
         pendingPermissionRequests.set(request.requestID, { request, resolve, reject });
+        cardSettled = leftOut.taps.cardOpen(site);
         // Unanswered sheets expire: a retried call (TokenBlaster #105) never meets an old sheet still open, and a
         // site's sign never waits for ever on a sheet (bChatX "Sealing…", 29 Oct 2026: protocol, basket and
         // certificate sheets too, not only payments). This rejects the permission request only; nothing has been
         // built or signed yet.
-        {
-          const id = request.requestID;
-          setTimeout(() => {
-            if (pendingPermissionRequests.has(id)) expireSpendRequest(id);
-          }, PROMPT_EXPIRY_MS);
-        }
+        expireUnanswered(request.requestID, request.type === 'spending');
         if (!bundle) {
           // Queued behind this site's open sheet: companions are asked when its sheet opens (askCompanionsFor).
           // That sheet must really be on screen, or this request would wait forever (TokenBlaster, 26 Oct 2026):
@@ -3220,14 +3294,14 @@ const askPostCompanions = (originator: string, items: BundleRequest[]) => {
   for (const kind of postPackCompanions(items)) {
     const ask =
       kind === 'basket'
-        ? wallet.ensureBasketAccess({ originator, basket: POST_BASKET, usageType: 'listing', reason: 'Post as you' })
+        ? wallet.ensureBasketAccess({ originator, basket: POST_BASKET, usageType: 'listing', reason: POST_REASONS.basket })
         : wallet.ensureProtocolPermission({
             originator,
             privileged: false,
             protocolID: POST_PROTOCOL,
             counterparty: 'self',
             usageType: 'signing',
-            reason: 'Sign your posts',
+            reason: POST_REASONS.signature,
           });
     ask.catch(() => undefined);
   }
@@ -3796,6 +3870,9 @@ if (isInServiceWorker) {
     );
     // A site's wallet call: the wallet's background syncs hold off until its sheet is up (services/sheetFirst.ts).
     if (message?.originator && !isExtensionSender(sender, chrome.runtime.id)) sheetFirst.noteSiteRequest();
+    // Whether a site's call followed a tap (never the wallet's own pages asking about a site).
+    if (typeof message?.originator === 'string' && !isExtensionSender(sender, chrome.runtime.id))
+      leftOut.taps.note(message.originator, message.tap);
 
     // Passkey hand-off from web.bwalletx.com, forwarded by content.ts (VITE_SEEDLESS=1 only). sender.origin is Chrome's
     // own value for the tab; handleExternalHandoff accepts exactly https://web.bwalletx.com plus the one-time nonce.
@@ -4321,6 +4398,7 @@ if (!(
       'PERMISSION_RESPONSE',
       'BUNDLE_PERMISSION_RESPONSE',
       'BUNDLE_SHEET_FREEZE',
+      'BUNDLE_SHEET_ACTIVE',
       'GET_BUNDLE_ALLOWANCE',
       'GROUPED_PERMISSION_RESPONSE',
       'COUNTERPARTY_PERMISSION_RESPONSE',
@@ -4395,6 +4473,8 @@ if (!(
       'PERMISSIONS_QUERY_SPENT',
       'PERMISSIONS_REVOKE_ONE',
       'PERMISSIONS_REVOKE_ALL',
+      'PERMISSIONS_LEFT_LIST',
+      'PERMISSIONS_LEFT_FORGET',
       'SITE_TOKEN_CONSENT_LIST',
       'SITE_TOKEN_CONSENT_REVOKE',
       // Settings (popup internal)
@@ -4475,6 +4555,12 @@ if (!(
           // The user touched the sheet: anything arriving now gets its own sheet.
           permissionBundler.freeze((message as { bundleID: string }).bundleID);
           sendResponse({ type: 'BUNDLE_SHEET_FREEZE', success: true });
+          return true;
+        case 'BUNDLE_SHEET_ACTIVE':
+          // The person is going through the card's steps: it does not expire under them (services/sheetExpiry.ts).
+          for (const i of permissionBundler.get((message as { bundleID: string }).bundleID)?.items ?? [])
+            sheetExpiry.active(i.requestID);
+          sendResponse({ type: 'BUNDLE_SHEET_ACTIVE', success: true });
           return true;
         case 'GET_BUNDLE_ALLOWANCE':
           getBundleAllowance((message as { originator: string }).originator)
@@ -4993,7 +5079,7 @@ if (!(
           processStorageSetActiveStorage(message.target, sendResponse);
           return true;
         case 'STORAGE_ADD_REMOTE':
-          processStorageAddRemote(message.url, sendResponse);
+          processStorageAddRemote(message.url, message.plainOk, sendResponse);
           return true;
         case 'STORAGE_REMOVE_REMOTE':
           processStorageRemoveRemote(message.url, sendResponse);
@@ -5033,6 +5119,24 @@ if (!(
         case 'PERMISSIONS_REVOKE_ALL':
           processPermissionsRevokeAll(message, sendResponse);
           return true;
+        // What was left unticked, and "Let it ask again" (services/leftUnticked.ts).
+        case 'PERMISSIONS_LEFT_LIST':
+          void leftOut
+            .list()
+            .then((data) => sendResponse({ type: message.action, success: true, data } as never))
+            .catch((error) => sendResponse({ type: message.action, success: false, error: String(error) } as never));
+          return true;
+        case 'PERMISSIONS_LEFT_FORGET': {
+          const site = String(message.originator ?? '');
+          void Promise.all([
+            leftOut.letAskAgain(site, String(message.key ?? '')),
+            // Its session No's too, or a basket would stay refused until the browser closes.
+            basketDenials.forget(site),
+          ])
+            .then(() => sendResponse({ type: message.action, success: true } as never))
+            .catch((error) => sendResponse({ type: message.action, success: false, error: String(error) } as never));
+          return true;
+        }
         // Connections: which sites may see which token balances (services/siteTokens.ts), and revoking that alone.
         case 'SITE_TOKEN_CONSENT_LIST':
           // The active account's answers only (the same id initWallet files them under).
@@ -6027,9 +6131,10 @@ if (!(
     }
   };
 
-  const processStorageAddRemote = async (url: string, sendResponse: CallbackResponse) => {
+  const processStorageAddRemote = async (url: string, plainOk: unknown, sendResponse: CallbackResponse) => {
     // Our server joins only through its fill and hold-out (spendableFirstWiring), never by hand (review of f42df01f, 3).
-    const refused = addRemoteRefusal(url);
+    // Nor an unencrypted one, unless the person read the warning and chose it (ProviderPicker).
+    const refused = addRemoteRefusal(url, plainOk);
     if (refused) {
       sendResponse({ type: 'STORAGE_ADD_REMOTE', success: false, error: refused });
       return;
@@ -6315,6 +6420,8 @@ if (!(
           // Session memory too: its basket-read No's and its manifest sheet (services/sessionDenials.ts).
           ['basket answers', () => basketDenials.forget(site)],
           ['one-signature answers', () => onceDenials.forget(site)],
+          // What was left unticked for it (services/leftUnticked.ts): this account's, or every account's on an unpair.
+          ['unticked lines', () => leftOut.forget(message.originator, !!message.allAccounts)],
           ['manifest sheet', () => manifestOnce.forget(site)],
           // Its "allow inside <parent>" answers (services/frameAccess.ts): framed again, it asks the pair question afresh
           // (b-Aware, 8 Dec 2026: they outlived Revoke All and Forget site). Device-wide, like the pairs themselves.
@@ -6652,8 +6759,24 @@ if (!(
         () => undefined,
       );
     },
-    denied: (o: string) => basketDenials.has(normalizeOriginator(o), basket),
-    noteDenied: (o: string) => basketDenials.add(normalizeOriginator(o), basket),
+    // Left unticked on an Allow: it waits for a tap, then may ask again (services/leftUnticked.ts).
+    denied: async (o: string) => {
+      const key = SITE_READ_LEFT_KEYS[basket];
+      const left = await leftOut.status(o, key);
+      if (left === 'ask') leftAskedAt.set(leftAskKey(o, key), Date.now());
+      if (left === 'none') return basketDenials.has(normalizeOriginator(o), basket);
+      if (left === 'ask') return false;
+      void leftOut.refusedQuietly(o, key);
+      return leftUntickedError();
+    },
+    noteDenied: (o: string) => {
+      const asked = leftAskKey(o, SITE_READ_LEFT_KEYS[basket]);
+      const askedAt = leftAskedAt.get(asked);
+      leftAskedAt.delete(asked);
+      if (askedAt !== undefined)
+        void leftOut.cameBack(o, SITE_READ_LEFT_KEYS[basket], askedAt, userDeniedError(), true);
+      return basketDenials.add(normalizeOriginator(o), basket);
+    },
     ask,
   });
   /** The open wallet, every call made as the wallet itself (never as a site): the readers' own view of it. */
@@ -7260,6 +7383,8 @@ if (!(
       seenIDs?: string[];
       /** The person tapped Allow (not "Not now"): an unticked line on it is a choice, kept for the identity line. */
       approved?: boolean;
+      /** Not now, on a card whose every line started unticked and still was (services/leftUnticked.ts). */
+      leftUnticked?: boolean;
     },
     sendResponse: CallbackResponse,
   ) => {
@@ -7429,6 +7554,14 @@ if (!(
         } as Parameters<typeof accountContext.permissionStore.putGrant>[0]);
       }
       settling = true;
+      // Allow with a line unticked, or Not now to a card that came back for one: kept, so the site's next page load
+      // doesn't bring it straight back (services/leftUnticked.ts). Any other Not now keeps nothing.
+      void leftOut.answered(
+        bundle.originator,
+        { approved: response.approved, leftUnticked: response.leftUnticked, block: response.block, stale: result.stale },
+        result.denied as BundleRequest[],
+        result.granted as BundleRequest[],
+      );
       await Promise.all([
         ...result.granted.map(async (r) => {
           const pending = pendingPermissionRequests.get(r.requestID);
@@ -7473,7 +7606,8 @@ if (!(
           // A blocked sheet is handled by the block itself; a plain No to a basket read stands for the session, and
           // to a one-signature request for 10 minutes.
           if (!response.block) {
-            noteBasketDenial(r as BundleRequest);
+            // Left unticked on an Allow: noted above, and it may be asked for again after a tap.
+            if (response.approved !== true && response.leftUnticked !== true) noteBasketDenial(r as BundleRequest);
             noteOnceDenial(r as BundleRequest);
             // The identity line unticked on an Allow: kept, so the site's later identity requests get the same
             // denial without a sheet until Revoke all clears it. "Not now" keeps nothing (services/siteIdentity.ts).
@@ -9351,7 +9485,7 @@ if (!(
   };
 
   denyAllPendingPrompts = () => {
-      denyPermissionSheets('User dismissed the request');
+      denyPermissionSheets(DISMISSED);
 
       failPendingUsbChecks(USB_KEY_ABSENT_MESSAGE);
       failPendingStreamGrants();

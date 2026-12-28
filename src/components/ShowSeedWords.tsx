@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Copy, Eye, Fingerprint, Lock } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
 import { PasskeyUnlockButton } from '../mobile/passkey/PasskeyCreate';
 import { SEEDLESS_ENABLED } from '../mobile/passkey/prf';
 import { getPlatform } from '../platform';
-import { copyWithAutoClear, revealSeed, SeedRevealError } from '../utils/seedReveal';
+import { copySeedWords, quietClipboard, revealSeed, seedCopyText, SeedRevealError } from '../utils/seedReveal';
+import { copySecret } from '../mobile/secretClipboard';
+import { isNative } from '../mobile/native';
 import { DeviceDataNote } from './DeviceDataNote';
 import { APP_NAME } from '../mobile/storeBuild';
 
@@ -28,6 +31,8 @@ export type ShowSeedWordsProps = {
    */
   showDeviceData?: boolean;
 };
+
+const COPY_TEXT = seedCopyText(Capacitor.getPlatform() === 'ios');
 
 type Step = 'warn' | 'confirm' | 'show';
 
@@ -100,8 +105,12 @@ export const ShowSeedWords = ({
   const copy = async () => {
     try {
       cancelClear.current?.();
-      cancelClear.current = await copyWithAutoClear(words.join(' '), navigator.clipboard);
-      onCopied?.('Copied. The clipboard is cleared in 60 seconds.');
+      cancelClear.current = await copySeedWords(words.join(' '), {
+        native: isNative,
+        copySecret,
+        clipboard: () => quietClipboard(),
+      });
+      onCopied?.(COPY_TEXT.done);
     } catch {
       onCopied?.('Copy failed. Write the words down instead.');
     }
@@ -272,7 +281,7 @@ export const ShowSeedWords = ({
         onClick={() => void copy()}
         disabled={!revealed}
       >
-        <Copy size={14} /> Copy (cleared after 60 s)
+        <Copy size={14} /> {COPY_TEXT.button}
       </button>
       <button className={`${primary} mt-2`} style={primaryStyle} onClick={close}>
         I&apos;ve written them down

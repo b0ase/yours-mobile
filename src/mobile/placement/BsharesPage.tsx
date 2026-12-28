@@ -11,7 +11,7 @@ import { TopNav } from '../../components/TopNav';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { issueShareToken, offerProblem, shareLockKey } from './actions';
-import { payAndClaim, treasuryChanged } from './payClaim';
+import { investorKeySeen, payAndClaim, payChecks, payChecksKey, rememberInvestorKey } from './payClaim';
 import { OVERPAYMENT_TERM, allotmentMinute, excessRefundDue, type ExcessChoice } from './minute';
 import {
   STATUS_LABEL,
@@ -24,6 +24,8 @@ import {
   type BsharesMe,
   type PlacementOffer,
 } from './placement';
+import { marketPencePerBsv } from './marketRate';
+import type { ShareCertificate } from './token';
 import { DEFAULT_LOCK_MONTHS, parseTreasury, shareLabel } from './scripts';
 import { useBshares, useCompanies } from './useBshares';
 import { CompanySetup, CreateCompany } from './CompanySetup';
@@ -142,13 +144,14 @@ const NewTranche = ({ api, onDone }: { api: BsharesApi; onDone: () => void }) =>
 const PayTo = ({
   company,
   offer,
-  changed,
+  checks,
   checked,
   onChecked,
 }: {
   company: BsharesMe['company'];
   offer: PlacementOffer;
-  changed: boolean;
+  /** What only the person can check (payChecks). */
+  checks: string[];
   checked: boolean;
   onChecked: (v: boolean) => void;
 }) => {
@@ -165,11 +168,17 @@ const PayTo = ({
           {k}
         </span>
       ))}
-      {changed && (
-        <label className="flex items-start gap-2 text-[#F5C542]">
-          <input type="checkbox" checked={checked} onChange={(e) => onChecked(e.target.checked)} />
-          These keys are not the ones you paid last time. I’ve checked them with a director.
-        </label>
+      {checks.length > 0 && (
+        <div className="flex flex-col gap-1 mt-1 text-[#F5C542]">
+          <span className="font-bold">Check first</span>
+          {checks.map((c) => (
+            <span key={c}>{c}</span>
+          ))}
+          <label className="flex items-start gap-2">
+            <input type="checkbox" checked={checked} onChange={(e) => onChecked(e.target.checked)} />
+            I’ve checked this and want to pay.
+          </label>
+        </div>
       )}
     </div>
   );
@@ -191,9 +200,36 @@ const OfferCard = ({
   const [busy, setBusy] = useState(false);
   const [minuteNo, setMinuteNo] = useState('');
   const [excessChoice, setExcessChoice] = useState<ExcessChoice>('refund');
-  const [treasuryChecked, setTreasuryChecked] = useState(false);
+  const [agreed, setAgreed] = useState<string | null>(null);
+  const [investorKeyTicked, setInvestorKeyTicked] = useState<string | null>(null);
+  const [marketPence, setMarketPence] = useState<number | null>(null);
+  const [myKey, setMyKey] = useState('');
   const role = me.role === 'director' ? 'director' : 'investor';
   const step = nextStep(offer, role);
+  const paying = step === 'Pay';
+  useEffect(() => {
+    if (!paying) return;
+    let live = true;
+    void marketPencePerBsv().then((p) => live && setMarketPence(p));
+    return () => {
+      live = false;
+    };
+  }, [paying]);
+  // The investor reads their share key to the director, who sees the server's copy before issuing.
+  const showsMyKey = role === 'investor' && ['accepted', 'paid', 'approved'].includes(offer.status);
+  useEffect(() => {
+    if (!showsMyKey) return;
+    let live = true;
+    void shareLockKey(apiContext, offer.id)
+      .then((k) => live && setMyKey(k))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [showsMyKey, apiContext, offer.id]);
+  const checks = paying ? payChecks(window.localStorage, me.company, offer, marketPence) : [];
+  const checksKey = payChecksKey(me.company, checks);
+  const seenKey = investorKeySeen(window.localStorage, offer.id);
   const run = async () => {
     setBusy(true);
     try {
@@ -206,18 +242,20 @@ const OfferCard = ({
           offer,
           excessChoice,
           store: window.localStorage,
-          treasuryChecked,
+          marketPence,
+          agreed,
         });
       } else if (step === 'Approve allotment') {
         const no = Number(minuteNo);
         if (!Number.isInteger(no) || no < 1) throw new Error('Enter the next board minute number');
         await api.approve(offer.id, await shareLockKey(apiContext, offer.id), no);
+        rememberInvestorKey(window.localStorage, offer);
       } else if (step === 'Refund excess') {
         const txid = window.prompt('Refund transaction id (two treasury keys signed it)')?.trim();
         if (!txid) return;
         await api.refundExcess(offer.id, txid);
       } else if (step === 'Issue share token') {
-        const t = await issueShareToken(apiContext, offer, {
+        const cert: ShareCertificate = {
           p: '403',
           op: 'allot',
           ticker: me.company.ticker,
@@ -228,7 +266,8 @@ const OfferCard = ({
           offerId: offer.id,
           allottedAt: (offer.events.find((e) => e.kind === 'approved')?.at ?? new Date().toISOString()).slice(0, 10),
           register: `bit-sign register of members · ${me.company.ticker}`,
-        });
+        };
+        const t = await issueShareToken(apiContext, offer, cert, investorKeyTicked ?? seenKey);
         await api.token(offer.id, t.outpoint, t.lockingScriptHex);
       } else if (step === 'Withdraw') await api.decline(offer.id, 'Withdrawn by the director');
       else if (step === 'Record refund') {
@@ -298,10 +337,42 @@ const OfferCard = ({
         <PayTo
           company={me.company}
           offer={offer}
-          changed={treasuryChanged(window.localStorage, me.company)}
-          checked={treasuryChecked}
-          onChecked={setTreasuryChecked}
+          checks={checks}
+          checked={agreed === checksKey}
+          onChecked={(v) => setAgreed(v ? checksKey : null)}
         />
+      )}
+      {showsMyKey && myKey && (
+        <p className="m-0 text-xs" style={{ color: MUTED }}>
+          Your share key. Read it to the director before they issue your shares:{' '}
+          <span className="break-all text-white">{myKey}</span>
+          {offer.investorPubKey && offer.investorPubKey.toLowerCase() !== myKey.toLowerCase() && (
+            <span className="block text-[#F97066]">
+              The offer names a different key. Tell the director not to issue these shares.
+            </span>
+          )}
+        </p>
+      )}
+      {(step === 'Approve allotment' || step === 'Issue share token') && offer.investorPubKey && (
+        <div className="flex flex-col gap-1 text-xs" style={{ color: MUTED }}>
+          <span>
+            The shares will be locked to this investor key. We can’t check it for you: ask {offer.investorHandle} to
+            read theirs to you.
+          </span>
+          <span className="break-all text-[11px] text-white">{offer.investorPubKey}</span>
+          {step === 'Issue share token' && seenKey !== offer.investorPubKey.toLowerCase() && (
+            <label className="flex items-start gap-2 text-[#F5C542]">
+              <input
+                type="checkbox"
+                checked={investorKeyTicked === offer.investorPubKey}
+                onChange={(e) => setInvestorKeyTicked(e.target.checked ? offer.investorPubKey! : null)}
+              />
+              {seenKey
+                ? 'This is not the key you saw when you approved. I’ve checked it with the investor.'
+                : 'You didn’t approve this on this device. I’ve checked the key with the investor.'}
+            </label>
+          )}
+        </div>
       )}
       {step === 'Pay' && (
         <fieldset className="m-0 p-0 border-0 flex flex-col gap-1 text-xs" style={{ color: MUTED }}>

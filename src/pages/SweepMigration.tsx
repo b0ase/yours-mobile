@@ -1,9 +1,10 @@
 import { useCallback, useContext, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PrivateKey } from '@bsv/sdk';
-import { prepareSweepInputs, sweepBsv, sweepOrdinals, sweepBsv21 } from '@1sat/actions';
+import { prepareSweepInputs, sweepBsv, sweepOrdinals } from '@1sat/actions';
 import { cancelOwnedOrdLockListings } from '../utils/cancelOrdLockListings';
 import { bsv21SweepInputs, mergeTokenBalances, scanAddress, type ScannedAssets } from '../sweep/scanner';
+import { guardedSweepBsv21 } from '../services/tokenSpendGuard';
 import { tokenFeeText } from '../mobile/sweep/plan';
 import { heldOrdinals, normOutpoint } from '../services/legacyOrd';
 import { fundingOwners, sweepKeyWifs } from '../sweep/sweepKeys';
@@ -71,6 +72,7 @@ export const SweepMigration = () => {
     bsv20Tokens: [],
     locked: [],
     runJigs: [],
+    inscribed: [],
     totalBsv: 0,
   });
 
@@ -182,6 +184,7 @@ export const SweepMigration = () => {
       bsv20Tokens: [],
       locked: [],
       runJigs: [],
+      inscribed: [],
       totalBsv: 0,
     };
     for (const r of results) {
@@ -193,6 +196,7 @@ export const SweepMigration = () => {
       merged.bsv20Tokens.push(...r.bsv20Tokens);
       merged.locked.push(...r.locked);
       merged.runJigs.push(...r.runJigs);
+      merged.inscribed.push(...r.inscribed);
       merged.totalBsv += r.totalBsv;
     }
     merged.bsv21Tokens = mergeTokenBalances(merged.bsv21Tokens);
@@ -242,7 +246,8 @@ export const SweepMigration = () => {
     assets.opnsNames.length > 0 ||
     assets.bsv21Tokens.length > 0 ||
     assets.bsv20Tokens.length > 0 ||
-    assets.locked.length > 0;
+    assets.locked.length > 0 ||
+    assets.inscribed.length > 0;
 
   // Convert IndexedOutput to the shape prepareSweepInputs expects.
   // `score` is required by IndexedOutput but unused for sweep preparation, so 0 is fine.
@@ -316,7 +321,7 @@ export const SweepMigration = () => {
         const tokenKey = PrivateKey.fromWif(legacyKeys.ordWif);
         // Each input carries its own amount; sweepBsv21 adds them up.
         const inputs = bsv21SweepInputs(token, prepared);
-        const resp = await sweepBsv21.execute(apiContext, { inputs, keys: inputs.map(() => tokenKey) });
+        const resp = await guardedSweepBsv21.execute(apiContext, { inputs, keys: inputs.map(() => tokenKey) });
         results.push({ type: 'bsv21', label: `${label} (${token.totalAmount})`, txid: resp.txid, error: resp.error });
       } catch (err) {
         results.push({ type: 'bsv21', label, error: String(err) });
@@ -995,6 +1000,25 @@ export const SweepMigration = () => {
                     <p className="text-xs leading-relaxed px-1" style={{ color: gray }}>
                       Run NFTs (for example a RelayX collection) are never swept: moving them as BSV would destroy them.
                       They stay at your legacy address until Recover your RelayX collection is ready.
+                    </p>
+                  </div>
+                </Show>
+
+                {/* Never swept as BSV: coins above 1 sat with something inscribed on them (sweep/scanner.ts). */}
+                <Show when={assets.inscribed.length > 0}>
+                  <div className="rounded-2xl p-4" style={{ background: rowBg, border: `1px solid ${errorColor}20` }}>
+                    <div className="flex items-center gap-2 mb-2">
+                      <Lock size={14} style={{ color: errorColor }} />
+                      <span className="text-sm font-semibold" style={{ color: contrast }}>
+                        Coins with art on them: kept safe
+                      </span>
+                      <span className="ml-auto text-xs font-semibold" style={{ color: errorColor }}>
+                        {assets.inscribed.length}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed px-1" style={{ color: gray }}>
+                      Moving one of these as BSV would lose what is on it, so they stay at your old address (
+                      {assets.inscribed.reduce((n, o) => n + (o.satoshis ?? 0), 0).toLocaleString()} sats).
                     </p>
                   </div>
                 </Show>

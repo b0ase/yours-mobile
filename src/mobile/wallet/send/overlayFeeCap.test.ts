@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { deriveFeeAddress } from '../../tokens/indexFund';
-import { P2PKH } from '@bsv/sdk';
+import { Beef, P2PKH, PrivateKey } from '@bsv/sdk';
+import { guardedSweepBsv21 } from '../../../services/tokenSpendGuard';
 import * as tokenFee from './tokenFee';
 
 /** b-Aware 28 Oct 2026 (hilmiadi677, H-5): token unlock and other token paths paid the indexer's fee uncapped. */
@@ -135,6 +136,50 @@ describe('every token send goes through a fee check', () => {
     const src = readFileSync(new URL('../../locks/tokenLockApi.ts', import.meta.url), 'utf8');
     expect(src).toContain('await guardedSendBsv21.execute(');
     expect(src).not.toMatch(/[^d]sendBsv21\.execute\(/);
+  });
+
+  test('a token brought in from another wallet: a fee over the limit, or to another address, is refused unsigned', async () => {
+    const key = PrivateKey.fromRandom();
+    const txid = 'cd'.repeat(32);
+    let created = 0;
+    const run = (fee_address: string | null, fee_per_output: number) =>
+      guardedSweepBsv21.execute(
+        {
+          wallet: {
+            getPublicKey: async () => ({ publicKey: key.toPublicKey().toString() }),
+            createAction: async () => {
+              created++;
+              throw new Error('reached the wallet');
+            },
+          },
+          services: {
+            bsv21: {
+              getTokenDetails: async () => ({ status: { fee_address, fee_per_output }, token: { sym: 'T' } }),
+              getOutputStatus: async (_id: string, ops: string[]) =>
+                ops.map((outpoint) => ({ outpoint, state: 'valid' })),
+            },
+            getBeefForTxid: async () => new Beef(),
+          },
+        } as never,
+        {
+          inputs: [{ outpoint: `${txid}_0`, satoshis: 1, lockingScript: own, tokenId: ID, amount: '5' }],
+          keys: [key],
+        },
+      );
+    const mine = deriveFeeAddress(ID) as string;
+    expect((await run(mine, 10_001)).error).toContain('fee looks wrong');
+    expect((await run('1BoatSLRHtKNngkdXEeobR76b53LETtpyT', 1_000)).error).toContain("isn't this token's fee address");
+    expect(created).toBe(0);
+    expect((await run(mine, 1_000)).error).toContain('reached the wallet');
+    expect(created).toBe(1);
+  });
+
+  test('no other code calls upstream sweepBsv21.execute', () => {
+    const root = join(import.meta.dir, '../../..');
+    const hits = (readdirSync(root, { recursive: true }) as string[])
+      .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))
+      .filter((f) => /\bsweepBsv21\.execute\(/.test(readFileSync(join(root, f), 'utf8')));
+    expect(hits).toEqual(['services/tokenSpendGuard.ts']);
   });
 
   test('no other code calls upstream sendBsv21.execute (Send wraps its wallet in withTokenSendGuard)', () => {

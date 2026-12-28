@@ -36,6 +36,8 @@ export interface ScannedAssets {
   locked: IndexedOutput[];
   /** Run NFTs (jigs, e.g. a RelayX collection): never swept or spent as sats (runGuard.ts). */
   runJigs: IndexedOutput[];
+  /** Coins above 1 sat with something inscribed on them: spending one as BSV loses it, so never swept. */
+  inscribed: IndexedOutput[];
   totalBsv: number;
 }
 
@@ -52,6 +54,10 @@ function getEvent(events: string[], prefix: string): string | undefined {
 function getEvents(events: string[], prefix: string): string[] {
   return events.filter((e) => e.startsWith(prefix)).map((e) => e.slice(prefix.length));
 }
+
+/** The indexer says something is inscribed on this output (now or where it came from). Plain coins have none of these. */
+export const hasInscription = (events: readonly string[]): boolean =>
+  events.some((e) => e === 'insc' || e.startsWith('origin:') || /^type:[^/]+\/./.test(e));
 
 function enrichOrdinal(out: IndexedOutput): EnrichedOrdinal {
   const events = out.events ?? [];
@@ -197,6 +203,7 @@ function categorizeOutputs(
   const bsv20Tokens: IndexedOutput[] = [];
   const locked: IndexedOutput[] = [];
   const runJigs: IndexedOutput[] = [];
+  const inscribed: IndexedOutput[] = [];
 
   for (const out of outputs) {
     const events = out.events ?? [];
@@ -232,9 +239,7 @@ function categorizeOutputs(
       continue;
     }
 
-    if (sats > 1) {
-      funding.push(out);
-    }
+    if (sats > 1) (hasInscription(events) ? inscribed : funding).push(out);
   }
 
   // Run jigs of other sizes (1 or 546 sats): check each source tx for the Run marker; hold back unreadable ones.
@@ -258,6 +263,7 @@ function categorizeOutputs(
     bsv20Tokens,
     locked,
     runJigs,
+    inscribed,
     totalBsv: funding.reduce((sum, o) => sum + (o.satoshis ?? 0), 0),
   }));
 
@@ -320,6 +326,7 @@ export async function scanAddresses(
     bsv20Tokens: allResults.flatMap((r) => r.bsv20Tokens),
     locked: allResults.flatMap((r) => r.locked),
     runJigs: allResults.flatMap((r) => r.runJigs),
+    inscribed: allResults.flatMap((r) => r.inscribed),
     totalBsv: allResults.reduce((sum, r) => sum + r.totalBsv, 0),
   };
 }

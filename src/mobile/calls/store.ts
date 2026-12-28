@@ -1,8 +1,9 @@
-import { sendMnee, type OneSatContext } from '@1sat/actions';
+import { type OneSatContext } from '@1sat/actions';
 import { sendBsv, type PaymailRequest } from '../../utils/guardedSendBsv';
 import { isNative } from '../native';
 import { isPermissionDenied, type MediaKind } from '../permissions/mediaPermission';
 import { defaultHttp } from '../chat/api';
+import { guardedSendMnee } from '../../utils/mneeGuard';
 import { mneeKeyDerivations } from '../../utils/mneeDerivations';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
 import { provenNotSent, watchSend } from '../../services/notSent';
@@ -420,10 +421,14 @@ async function pay(ctx: OneSatContext, card: RateCard, payTo: PayTo, units: numb
   }
   if (!('address' in payTo)) throw new Error('No address to pay');
   if (asset.kind === 'mnee') {
-    const res = await sendMnee.execute(ctx, {
-      recipients: [{ address: payTo.address, amount: units }],
-      derivations: mneeKeyDerivations(0, mneeKeyCount),
-    });
+    const res = await guardedSendMnee.execute(
+      ctx,
+      {
+        recipients: [{ address: payTo.address, amount: units }],
+        derivations: mneeKeyDerivations(0, mneeKeyCount),
+      },
+      null,
+    );
     if (res.error) throw new Error(res.error);
     return res.txid ?? null;
   }

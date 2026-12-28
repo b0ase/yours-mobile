@@ -3,7 +3,7 @@
  * findOutputsAuth (works for the device's StorageProvider and the remote StorageClient alike; read only).
  */
 import { Transaction } from '@bsv/sdk';
-import { REMOTE_READ_MS, timedStep } from './recoverByTxid';
+import { REMOTE_READ_MS, isSetAsideMoney, timedStep } from './recoverByTxid';
 import { managedStores, withRepairStore, type TxidWiring } from './recoverByTxidWiring';
 import type {
   ChainState,
@@ -23,6 +23,9 @@ type OutRow = {
   satoshis: number;
   spendable: boolean;
   spentBy?: number | null;
+  basketId?: number | null;
+  derivationPrefix?: string | null;
+  derivationSuffix?: string | null;
   change: boolean;
   outputDescription?: string;
   created_at?: Date | string;
@@ -125,8 +128,9 @@ const toStoreOutput = (o: OutRow): StoreOutput | null =>
         txid: o.txid,
         vout: o.vout,
         satoshis: o.satoshis,
-        change: !!o.change,
-        spendable: !!o.spendable,
+        // Money set aside from a backup page lost its change flag and its basket: looked for like any other.
+        change: !!o.change || isSetAsideMoney(o),
+        spendable: !!o.spendable && !isSetAsideMoney(o),
         spentBy: o.spentBy ?? null,
         createdAt: o.created_at ? new Date(o.created_at).getTime() : undefined,
         description: o.outputDescription,
@@ -245,7 +249,9 @@ export function makeMissingCoinsDeps(w: MissingCoinsWiring): { scan: ScanDeps; r
     spendableSats: async (coin: MissingCoin) => {
       const want = new Set(coin.outputs.map((o) => o.vout));
       const outs = await activeOutputs(coin.txid);
-      return outs.filter((o) => want.has(o.vout) && o.spendable).reduce((n, o) => n + o.satoshis, 0);
+      return outs
+        .filter((o) => want.has(o.vout) && o.spendable && !isSetAsideMoney(o))
+        .reduce((n, o) => n + o.satoshis, 0);
     },
     // The mined tx really spent its inputs: any of them the active store still offers as spendable is marked spent
     // (a failed action released them). Only when the chain says that input is spent.

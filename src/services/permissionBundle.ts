@@ -14,6 +14,7 @@
  * Pure (no chrome APIs, timers injected) so it can be unit tested.
  */
 
+import { cutTo, plainName, plainText } from './plainText';
 import { BLOCK_SITE_BASKET, basketDisplayName, isIdentityBasket, isReservedBasket } from './reservedBaskets';
 import { isSealRequestId, type SealSheet } from './sealPass';
 import {
@@ -123,6 +124,8 @@ export interface BundleRequest {
    * normal denial; nothing else is ever returned in its place.
    */
   newSiteIdentity?: boolean;
+  /** The person left this unticked before and has now done something that asks for it again (leftUnticked.ts). */
+  leftBefore?: boolean;
 }
 
 /** Most lines that may join one open sheet. More queue for their own sheet. */
@@ -496,6 +499,8 @@ export interface SheetLine {
   detail: string;
   /** More plain sentences, always shown: what else the site gets, and the real name of a type we have no words for. */
   notes?: string[];
+  /** What tells this line from another with the same words: a basket's name, the other party's key. Always shown. */
+  tag?: string;
   /** The site's own reason, shown in plain view and quoted as its words. */
   siteReason?: string;
   /** `detail` is keys and internal names only: drawn under a closed "Details" row. */
@@ -514,6 +519,8 @@ export interface SheetLine {
   privateLabel?: string;
   /** Part of a first post (identity basket or post signature): what the POST card's face describes. */
   post?: boolean;
+  /** On a first-post sheet: something posting does not need. Unticked, and the sheet's face says there is more. */
+  extra?: boolean;
   /**
    * The sign-on hub's sign-in (services/signInBinding.ts): its text was already checked to be the hub's own
    * challenge, so the line (and a SIGN IN card's title) reads "Sign in to <host>".
@@ -550,6 +557,8 @@ export interface SheetModel {
 }
 
 const protoName = (r: BundleRequest) => String(r.protocolID?.[1] ?? 'unknown');
+/** The protocol's name as a card says it, inside quotes. */
+const saidName = (r: BundleRequest) => plainName(protoName(r)) || 'unknown';
 /** The host an originator names ("https://id.bwalletx.com" or "id.bwalletx.com" → "id.bwalletx.com"). Display only. */
 export const originHost = (originator: string): string =>
   originator.replace(/^[a-z][a-z\d+.-]*:\/\//i, '').split(/[/?#]/)[0];
@@ -752,16 +761,7 @@ export const actionLabelOf = (r: BundleRequest): string | undefined => {
  */
 export const LABEL_SHOWN_MAX = 40;
 export const shownLabel = (label: string): string => {
-  const clean = [...label]
-    .map((c) => {
-      const code = c.charCodeAt(0);
-      if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return code === 0x09 || code === 0x0a ? ' ' : '';
-      return /["'`\u2018\u2019\u201c\u201d\u00ab\u00bb]/.test(c) ? '' : c;
-    })
-    .join('')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return clean.length > LABEL_SHOWN_MAX ? `${clean.slice(0, LABEL_SHOWN_MAX - 1)}…` : clean;
+  return cutTo(plainName(label), LABEL_SHOWN_MAX);
 };
 
 /**
@@ -831,7 +831,7 @@ const hostOf = (r: BundleRequest) => r.originator;
  * (each of those asks on its own, sharedKeySigning.ts).
  */
 const sharedLineText = (r: BundleRequest): string => {
-  const name = protoName(r);
+  const name = saidName(r);
   const site = hostOf(r);
   if (isOneUseRequest(r)) {
     // A level-0 decrypt or code check (sharedKeySigning.ts isLevel0KeyUse, b-Aware 870): what it reveals, not a token.
@@ -878,7 +878,7 @@ const lineText = (r: BundleRequest): string => {
       if (label) return labelLineText(label);
       if (isSharedKeyRequest(r)) return sharedLineText(r);
       const op = grantOperation(r);
-      const name = protoName(r);
+      const name = saidName(r);
       const named = op !== 'sign' && op !== 'generic' && op !== 'other' ? OPERATION_WORDS[op] : '';
       // A level-1 key (keys every app shares): plain words, the site named. Its signatures to anyone but 'self' ask
       // one at a time (sharedKeySigning.ts), so "sign with" here means as yourself.
@@ -910,7 +910,9 @@ const lineText = (r: BundleRequest): string => {
       const fields = r.certificate?.fields ?? [];
       const type = r.certificate?.certType;
       if (!isKnownCertType(type))
-        return fields.length ? `See your certificate details (${fields.join(', ')})` : 'See your certificates';
+        return fields.length
+          ? `See your certificate details (${fields.map(plainName).join(', ')})`
+          : 'See your certificates';
       const name = 'See your ID check (bChatX)';
       return fields.length ? `${name}: ${certFieldList(type, fields)}` : name;
     }
@@ -1003,16 +1005,72 @@ const certificateLineExtras = (r: BundleRequest): Pick<SheetLine, 'notes' | 'sit
   const type = r.certificate?.certType;
   const reason = siteReason(r.reason);
   return {
-    notes: [...(isKnownCertType(type) || !type ? [] : [`Certificate type: ${type}`]), CERTIFICATE_ALSO_SHARES],
+    notes: [
+      ...(isKnownCertType(type) || !type ? [] : [`Certificate type: ${cutTo(plainText(type), 64)}`]),
+      CERTIFICATE_ALSO_SHARES,
+    ],
     ...(reason ? { siteReason: reason } : {}),
     detailClosed: true,
   };
+};
+
+/** A key short enough for a row: both ends, so a person can compare it. */
+const shortKey = (key: string): string => (key.length > 14 ? `${key.slice(0, 8)}…${key.slice(-4)}` : key);
+const NAME_ON_ROW = 40;
+/** Longest reason on an ordinary row; a certificate's has room for more (certificateWords.ts). */
+const REASON_ON_ROW = 80;
+/** Reasons that are the name of a wallet call, or the wallet's own words for what it asks alongside a post. */
+const CALL_NAME = /^[a-z]+(?:[A-Z][a-z]*)+$/;
+export const POST_REASONS = { basket: 'Post as you', signature: 'Sign your posts' } as const;
+
+/** What an ordinary row adds to its words, so two rows for different things never read the same. */
+const rowExtras = (r: BundleRequest): Pick<SheetLine, 'tag' | 'siteReason'> => {
+  // The wallet's own questions: their words are whole, and their reason is the wallet's.
+  if (r.balanceRead || r.collectiblesRead || r.collectibleProof || r.reconnect || r.framePair || r.seal) return {};
+  const tags: string[] = [];
+  if (r.type === 'basket' && r.basket && !isPostBasket(r))
+    tags.push(`Kept as "${cutTo(plainName(r.basket) || 'no name', NAME_ON_ROW)}"`);
+  const other = r.counterparty;
+  if (r.type === 'protocol' && other && other !== 'self' && !forAnyone(r) && !r.linkage)
+    tags.push(`With ${shortKey(plainText(other))}`);
+  if (r.privileged) tags.push('With full control of these keys');
+  const said = plainText(r.reason ?? '');
+  const own = CALL_NAME.test(said) || said === POST_REASONS.basket || said === POST_REASONS.signature;
+  const reason = r.type === 'certificate' || own ? '' : cutTo(said, REASON_ON_ROW);
+  return { ...(tags.length ? { tag: tags.join('. ') } : {}), ...(reason ? { siteReason: reason } : {}) };
+};
+
+const rowReads = (l: SheetLine): string =>
+  [l.text.replace(/^New: /, ''), l.tag ?? '', l.siteReason ?? '', ...(l.notes ?? [])].join('\n');
+
+/**
+ * Rows that ask for different things never look the same: any that would get their whole technical detail, and a number
+ * when even that reads alike (names that differ only in characters nobody can see).
+ */
+const tellApart = (lines: SheetLine[]): void => {
+  const alike = () => {
+    const by = new Map<string, SheetLine[]>();
+    for (const l of lines) by.set(rowReads(l), [...(by.get(rowReads(l)) ?? []), l]);
+    return [...by.values()].filter((g) => g.length > 1);
+  };
+  const add = (l: SheetLine, more: string) => (l.tag = l.tag ? `${l.tag}. ${more}` : more);
+  for (const g of alike()) for (const l of g) add(l, plainText(l.detail));
+  for (const g of alike()) g.forEach((l, i) => add(l, `Request ${i + 1} of ${g.length} that read the same`));
 };
 
 /** Build the one sheet for a bundle. Spending requests become the "Pay now" section. */
 export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'items'>): SheetModel => {
   const lines: SheetLine[] = [];
   let payment: SheetPayment | undefined;
+  // A first-post sheet's one button says "post": only what posting and signing in need rides on it. Anything else the
+  // site asked for in the same breath is on the sheet unticked, and granted only when the person ticks it.
+  const post = bundle.items.some(isPostPackRequest);
+  const partOfPosting = (r: BundleRequest) =>
+    isPostPackRequest(r) ||
+    (r.type === 'basket' && isIdentityBasket(r.basket)) ||
+    isIdentityKeyRequest(r) ||
+    isSignInRequest(r) ||
+    isSiteKeySignIn(r);
   for (const r of bundle.items) {
     if (r.type === 'spending') {
       const sats = r.spending?.satoshis ?? 0;
@@ -1020,9 +1078,11 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
         payment = {
           requestID: r.requestID,
           satoshis: sats,
-          description: r.spending?.lineItems?.find((l) => l.description)?.description ?? r.reason,
+          description:
+            cutTo(plainText(r.spending?.lineItems?.find((l) => l.description)?.description ?? r.reason ?? ''), 160) ||
+            undefined,
           detail: lineDetail(r),
-          ...(r.labels?.length ? { labels: [...r.labels] } : {}),
+          ...(r.labels?.length ? { labels: r.labels.map(shownLabel) } : {}),
           // Bound (recipientsHash) even when empty: an action with no outputs pays only the network fee.
           ...(r.recipients?.length || r.recipientsHash !== undefined
             ? { recipients: (r.recipients ?? []).map((x) => ({ ...x })) }
@@ -1085,10 +1145,11 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       !r.balanceRead &&
       !r.collectiblesRead &&
       !r.collectibleProof &&
+      (!post || partOfPosting(r)) &&
       (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
     // The hub's sign-in reads "Sign in to <host>" (signInBinding.ts).
     const boundSignIn = isHubSignInSignature(r);
-    const text = boundSignIn ? `Sign in to ${originHost(bundle.originator)}` : lineText(r);
+    const text = boundSignIn ? `Sign in to ${originHost(bundle.originator)}` : plainText(lineText(r));
     lines.push({
       requestID: r.requestID,
       ...(once ? { once: true } : {}),
@@ -1096,6 +1157,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       ...(boundSignIn ? { boundSignIn: true } : {}),
       ...(r.addedLive ? { isNew: true } : {}),
       detail: lineDetail(r),
+      ...rowExtras(r),
       ...(r.type === 'certificate' ? certificateLineExtras(r) : {}),
       risky,
       checked,
@@ -1104,11 +1166,12 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       privateLabel: privateLabelFor(r),
       ...(r.newSiteIdentity && isIdentityKeyRequest(r) ? { identityShare: true } : {}),
       ...(isPostSignature(r) || isPostBasket(r) ? { post: true } : {}),
+      ...(post && !partOfPosting(r) ? { extra: true } : {}),
       ...(actionLabelOf(r) ? { historyLabel: shownLabel(actionLabelOf(r)!) } : {}),
     });
   }
+  tellApart(lines);
   const mode: SheetModel['mode'] = payment ? (lines.length ? 'connectAndPay' : 'pay') : 'connect';
-  const post = bundle.items.some(isPostSignature) || bundle.items.some(isPostBasket);
   return { originator: bundle.originator, lines, payment, mode, ...(post ? { purpose: 'post' as const } : {}) };
 };
 

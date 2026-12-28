@@ -137,7 +137,15 @@ const refused = (message: string, code: string) => Object.assign(new Error(messa
  * WebView's frame info, or a postMessage from our own bApp iframe). Returns the wallet's
  * { success, data, error } reply. Shared by the full-screen browser and in-frame bApps.
  */
-export const handleSiteCall = async (origin: string, url: string, type: string, params: unknown, paired = false) => {
+export const handleSiteCall = async (
+  origin: string,
+  url: string,
+  type: string,
+  params: unknown,
+  paired = false,
+  /** The page's word that the call followed a tap (services/leftUnticked.ts); undefined when it said nothing. */
+  tap?: boolean,
+) => {
   if (!contextFactory) throw refused('Wallet not ready', NOT_READY);
   const o = new URL(origin);
   // Phone-paired sessions have their own permission key (originKey.ts pairedOrigin); only they may use it.
@@ -197,7 +205,12 @@ export const handleSiteCall = async (origin: string, url: string, type: string, 
   // originator is derived from the verified origin, as content.ts derives it from window.location.host.
   // Every call settles: a step that never answers (bChatX's endless "Sealing…", 29 Oct 2026) becomes a timeout.
   const work = Promise.resolve(
-    chrome.runtime.sendMessage({ action: type, params: params ?? {}, originator: key.originator }),
+    chrome.runtime.sendMessage({
+      action: type,
+      params: params ?? {},
+      originator: key.originator,
+      ...(typeof tap === 'boolean' ? { tap } : {}),
+    }),
   );
   const first = await withSiteCeiling(work, ceilingFor(type));
   // The person approved this site's one Seal sheet (services/sealPass.ts): its seal payment, next, rides the same
@@ -267,7 +280,7 @@ export const answerBrowserRequest = async (req: { origin: string; url?: string; 
   let response: unknown;
   let call = '';
   try {
-    const { type, params } = JSON.parse(req.payload) as { type: string; params?: unknown };
+    const { type, params, tap } = JSON.parse(req.payload) as { type: string; params?: unknown; tap?: boolean };
     call = type;
     // Subscribe with bWalletX (docs/SUBSCRIBE-API.md): origin from the native WebView, never the page.
     // SUBSCRIPTIONS_ENABLED written out (literal env) so the minifier drops it from a store bundle.
@@ -284,7 +297,7 @@ export const answerBrowserRequest = async (req: { origin: string; url?: string; 
     else
       response =
         (await answerDappBitsign(req.origin, type, params, { cover: sheetOverBrowser })) ??
-        (await handleSiteCall(req.origin, req.url ?? '', type, params));
+        (await handleSiteCall(req.origin, req.url ?? '', type, params, false, tap));
   } catch (error) {
     response = siteFailure(call, error);
   }

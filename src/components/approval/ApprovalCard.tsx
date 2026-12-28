@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import { CARD, CARD_FONT } from './cardTheme';
+import { SaidText } from './SaidText';
 
 /**
  * The approval card shell (owner-approved designs, 11 Oct 2026): site row, a hero art panel that looks
@@ -37,6 +38,22 @@ export const Cross = ({ size = 20 }: { size?: number }) => (
     strokeLinecap="round"
   >
     <path d="M6 6l12 12M18 6 6 18" />
+  </svg>
+);
+
+export const Info = () => (
+  <svg
+    aria-hidden="true"
+    width={20}
+    height={20}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.8"
+    strokeLinecap="round"
+  >
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 11v5M12 7.6v.1" />
   </svg>
 );
 
@@ -87,6 +104,8 @@ export const SiteTile = (props: { site: string; size?: number; tone?: CardTone; 
 
 export interface CardButton {
   label: string;
+  /** A site's own name in the label: kept in its own direction (SaidText.tsx). */
+  name?: string;
   onClick: () => void;
   disabled?: boolean;
   busy?: boolean;
@@ -109,6 +128,13 @@ export interface ApprovalCardProps {
   titleSize?: number;
   /** Short, visual body: chips, tiles, a recipient row. */
   children?: ReactNode;
+  /** A card with ticks to make (BundleSheet): tighter all round, so the lines and both buttons are on screen. */
+  compact?: boolean;
+  /** Compact cards: Details (an ⓘ beside the close button), and Back on a later step. */
+  onDetails?: () => void;
+  back?: CardButton;
+  /** Compact cards: the size of the heading's and buttons' text (pages/requests/choiceSteps.ts caps it). */
+  px?: (px: number) => number;
   primary?: CardButton;
   /** "Not now" (gold tone) or "I trust it, allow" (red tone). */
   secondary?: CardButton;
@@ -128,6 +154,8 @@ const btnBase: CSSProperties = { fontFamily: CARD_FONT, border: 0, cursor: 'poin
 export const ApprovalCard = (p: ApprovalCardProps) => {
   const red = p.tone === 'red';
   const ink = red ? CARD.redInk : CARD.ink;
+  const tight = !!p.compact;
+  const px = p.px ?? ((n: number) => n);
   return (
     <div
       data-testid={p.testId}
@@ -141,9 +169,24 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
         minHeight: '100%',
       }}
     >
-      <div className="flex items-center" style={{ gap: 10, padding: '14px 16px 10px 20px' }}>
-        <SiteTile site={p.site} tone={p.tone} ours={p.ours} />
-        <div className="flex flex-col min-w-0" style={{ lineHeight: 1.2 }}>
+      <div
+        className="flex items-center flex-shrink-0"
+        style={{ gap: tight ? 2 : 10, padding: tight ? '6px 8px 2px 16px' : '14px 16px 10px 20px' }}
+      >
+        {!tight && <SiteTile site={p.site} tone={p.tone} ours={p.ours} />}
+        {tight && (
+          // One heading: what is asked, then the whole site name (it wraps, never cut).
+          <div className="flex flex-col flex-1 min-w-0" style={{ lineHeight: 1.2, overflowWrap: 'anywhere' }}>
+            <h1 className="m-0" style={{ fontSize: px(18), lineHeight: 1.15, fontWeight: 800, letterSpacing: -0.3 }}>
+              {p.title}
+            </h1>
+            <span style={{ fontSize: px(12), color: red ? CARD.redSoft : CARD.muted }}>
+              {p.site}
+              {p.siteSub && ` · ${p.siteSub}`}
+            </span>
+          </div>
+        )}
+        <div className="flex flex-col min-w-0" style={{ lineHeight: 1.2, display: tight ? 'none' : undefined }}>
           <span className="truncate" style={{ fontSize: 15, fontWeight: 600 }}>
             {p.site}
           </span>
@@ -153,6 +196,23 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
             </span>
           )}
         </div>
+        {tight && p.onDetails && (
+          <button
+            type="button"
+            aria-label="Details"
+            onClick={p.onDetails}
+            className="flex items-center justify-center flex-shrink-0"
+            style={{
+              ...btnBase,
+              width: 44,
+              height: 44,
+              background: 'transparent',
+              color: CARD.gold,
+            }}
+          >
+            <Info />
+          </button>
+        )}
         {p.onClose && (
           <button
             type="button"
@@ -178,39 +238,44 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
 
       {p.hero}
 
-      <div className="flex flex-col" style={{ padding: '20px 22px 0', gap: 12 }}>
-        <h1
-          className="m-0"
-          style={{
-            fontSize: p.titleSize ?? (red ? 34 : 36),
-            lineHeight: 1.05,
-            fontWeight: 800,
-            letterSpacing: -1,
-            overflowWrap: 'anywhere', // a long site name wraps; it was cut off at the window's edge
-          }}
-        >
-          {p.title}
-        </h1>
+      <div
+        className="flex flex-col flex-shrink-0"
+        style={{ padding: tight ? '2px 16px 0' : '20px 22px 0', gap: tight ? 4 : 12 }}
+      >
+        {!tight && (
+          <h1
+            className="m-0"
+            style={{
+              fontSize: p.titleSize ?? (red ? 34 : 36),
+              lineHeight: 1.05,
+              fontWeight: 800,
+              letterSpacing: -1,
+              overflowWrap: 'anywhere', // a long site name wraps; it was cut off at the window's edge
+            }}
+          >
+            {p.title}
+          </h1>
+        )}
         {p.children}
       </div>
 
       {/* The choices stick to the bottom: on a short window (392×540) the user sees them without scrolling. */}
       <div
-        className="flex flex-col"
+        className="flex flex-col flex-shrink-0"
         data-testid="approval-choices"
         style={{
           position: 'sticky',
           bottom: 0,
           zIndex: 1,
           margin: red ? 'auto 2px 0' : 'auto 0 0',
-          padding: '14px 20px 16px',
-          gap: 10,
+          padding: tight ? '8px 16px 6px' : '14px 20px 16px',
+          gap: tight ? 4 : 10,
           background: red ? CARD.redBg : CARD.bg,
-          boxShadow: `0 -12px 24px ${red ? CARD.redBg : CARD.bg}`,
+          boxShadow: tight ? undefined : `0 -12px 24px ${red ? CARD.redBg : CARD.bg}`,
         }}
       >
         {p.error && (
-          <p className="m-0 text-center" role="alert" style={{ fontSize: 13, color: CARD.redSoft }}>
+          <p className="m-0 text-center" role="alert" style={{ fontSize: px(13), color: CARD.redSoft }}>
             {p.error}
           </p>
         )}
@@ -223,10 +288,12 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
             className="flex items-center justify-center gap-2 w-full"
             style={{
               ...btnBase,
-              minHeight: 64,
+              minHeight: tight ? 48 : 64,
               padding: '8px 16px',
-              borderRadius: 20,
-              fontSize: p.primary.label.length > 22 ? 17 : 22,
+              borderRadius: tight ? 16 : 20,
+              fontSize: tight ? px(p.primary.label.length > 22 ? 16 : 19) : p.primary.label.length > 22 ? 17 : 22,
+              lineHeight: 1.2,
+              overflowWrap: 'anywhere',
               fontWeight: 800,
               background: red ? CARD.redInk : 'linear-gradient(180deg, var(--bw-accent-hi), var(--bw-accent))',
               color: red ? CARD.redBg : CARD.bg,
@@ -235,10 +302,12 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
             }}
           >
             {p.primary.busy && <Loader2 size={20} className="animate-spin" />}
-            {p.primary.label}
+            <span>
+              <SaidText text={p.primary.label} name={p.primary.name} />
+            </span>
           </button>
         )}
-        <div className="flex justify-between items-center">
+        <div className="flex flex-wrap justify-between items-center" style={{ gap: tight ? 4 : 0 }}>
           {p.secondary ? (
             <button
               type="button"
@@ -248,21 +317,43 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
               className="flex items-center gap-2"
               style={{
                 ...btnBase,
-                height: 44,
+                minHeight: 44,
+                maxWidth: '100%',
+                textAlign: 'left',
+                overflowWrap: 'anywhere',
                 padding: red ? '0 12px' : '0 8px',
                 borderRadius: 12,
                 background: 'transparent',
                 border: red ? `1px solid ${CARD.redLine}` : 0,
                 color: red ? CARD.redSoft : CARD.muted,
-                fontSize: red ? 14 : 15,
+                fontSize: px(red ? 14 : 15),
                 opacity: p.secondary.disabled ? 0.6 : 1,
               }}
             >
               {p.secondary.busy && <Loader2 size={14} className="animate-spin" />}
-              {p.secondary.label}
+              <span>
+                <SaidText text={p.secondary.label} name={p.secondary.name} />
+              </span>
             </button>
           ) : (
             <span />
+          )}
+          {p.back && (
+            <button
+              type="button"
+              disabled={p.back.disabled}
+              onClick={p.back.onClick}
+              style={{
+                ...btnBase,
+                minHeight: 44,
+                padding: '0 10px',
+                background: 'transparent',
+                color: red ? CARD.redSoft : CARD.gold,
+                fontSize: px(15),
+              }}
+            >
+              {p.back.label}
+            </button>
           )}
           {p.tertiary && (
             <button
@@ -273,13 +364,15 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
               className="flex items-center gap-2"
               style={{
                 ...btnBase,
-                height: 44,
+                minHeight: 44,
+                maxWidth: '100%',
+                overflowWrap: 'anywhere',
                 padding: '0 12px',
                 borderRadius: 12,
                 background: 'transparent',
                 border: `1px solid ${red ? CARD.redLine : CARD.muted}`,
                 color: red ? CARD.redSoft : CARD.muted,
-                fontSize: 14,
+                fontSize: px(14),
                 opacity: p.tertiary.disabled ? 0.6 : 1,
               }}
             >

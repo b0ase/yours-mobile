@@ -24,13 +24,26 @@
  * Idempotent: an output already spendable is reported and left alone. Nothing that isn't provably ours is added.
  * Coins on a legacy address of this wallet (not BRC-29) are reported, not imported: Sweep moves those.
  */
-import { Beef, MerklePath, P2PKH, Transaction, type TransactionOutput } from '@bsv/sdk';
+import { Beef, MerklePath, P2PKH, Transaction, Utils, type TransactionOutput } from '@bsv/sdk';
 import { Lock } from '@1sat/templates';
 import { P1SAT_PROTOCOL } from '@1sat/types';
 import type { KeyDeriver } from '@bsv/sdk';
 
 export const BRC29_PROTOCOL: [2, string] = [2, '3241645161d8'];
 const TXID = /^[0-9a-f]{64}$/i;
+
+/**
+ * A row for the wallet's own money that nothing counts: it has the BRC-29 pair only such money has, no recorded
+ * spender, and no basket. A row from a backup page the device couldn't check is set aside this way (inboundSync's
+ * quarantine: "not change", no basket), so a search by the change flag never sees it and the balance never adds it.
+ * This says it is worth checking; whether the coin is ours and unspent is still proven as for any other.
+ */
+export const isSetAsideMoney = (o: {
+  basketId?: number | null;
+  spentBy?: number | null;
+  derivationPrefix?: string | null;
+  derivationSuffix?: string | null;
+}): boolean => o.basketId == null && o.spentBy == null && !!o.derivationPrefix && !!o.derivationSuffix;
 
 /** A derivation pair some store holds for one of this wallet's outputs. */
 export type Derivation = {
@@ -50,14 +63,35 @@ export type ActiveRows = {
   outputs: {
     outputId: number;
     vout: number;
+    satoshis?: number;
+    lockingScript?: ArrayLike<number> | null;
     spendable: boolean;
     spentBy?: number;
+    basketId?: number | null;
     change: boolean;
     derivationPrefix?: string;
     derivationSuffix?: string;
     senderIdentityKey?: string;
   }[];
 };
+
+/**
+ * Does a stored row say something else than the transaction's own output? A row with no script says nothing about it:
+ * the toolbox leaves the script off its own change and off long scripts, and reads it back from the transaction.
+ */
+export const rowContradicts = (
+  row: { satoshis?: number; lockingScript?: ArrayLike<number> | null },
+  out: Pick<TransactionOutput, 'lockingScript' | 'satoshis'> | undefined,
+): boolean =>
+  !out ||
+  row.satoshis !== out.satoshis ||
+  (!!row.lockingScript?.length && Utils.toHex(Array.from(row.lockingScript)) !== out.lockingScript.toHex());
+
+/** Does a stored row say, in full, what the transaction's own output says: the same amount and the same locking script? */
+export const rowMatchesOutput = (
+  row: { satoshis?: number; lockingScript?: ArrayLike<number> | null },
+  out: Pick<TransactionOutput, 'lockingScript' | 'satoshis'> | undefined,
+): boolean => !!row.lockingScript?.length && !rowContradicts(row, out);
 
 export type TxidRecoverDeps = {
   keyDeriver: Pick<KeyDeriver, 'derivePrivateKey'> & { identityKey: string };
@@ -103,13 +137,18 @@ export type TxidRecoverDeps = {
     description: string;
     labels?: string[];
   }) => Promise<unknown>;
-  /** Repair existing rows on the active store: attach proof, status completed, the given outputs spendable. */
+  /**
+   * Repair existing rows on the active store: attach proof, status completed, the given outputs spendable. Their amount
+   * and script are written from the transaction itself, whatever the row said.
+   */
   repairRows: (args: {
     txid: string;
     rawTx: number[];
     merklePath: MerklePath;
     transactionId: number;
     outputIds: number[];
+    /** Rows proven to be the wallet's own money by this pair: one that was set aside is counted as money again. */
+    money?: { outputId: number; derivation: Derivation }[];
   }) => Promise<void>;
   /** Push the repair to the other stores afterwards (backups; or the active remote when it is remote). */
   pushBackups?: () => Promise<unknown>;
@@ -167,6 +206,21 @@ export function brc29Script(
   const counterparty = d.senderIdentityKey || kd.identityKey;
   const priv = kd.derivePrivateKey(BRC29_PROTOCOL, `${d.derivationPrefix} ${d.derivationSuffix}`, counterparty);
   return new P2PKH().lock(priv.toAddress()).toHex();
+}
+
+/** Whether a row's own derivation pair (when it has one) gives the same key as the pair proven for its output. */
+function pairGives(
+  kd: TxidRecoverDeps['keyDeriver'],
+  row: Partial<Pick<Derivation, 'derivationPrefix' | 'derivationSuffix' | 'senderIdentityKey'>>,
+  proven: Derivation | undefined,
+): boolean {
+  const { derivationPrefix, derivationSuffix, senderIdentityKey } = row;
+  if (!proven || !derivationPrefix || !derivationSuffix) return true;
+  try {
+    return brc29Script(kd, { derivationPrefix, derivationSuffix, senderIdentityKey }) === brc29Script(kd, proven);
+  } catch {
+    return false;
+  }
 }
 
 const p2pkhOf = (address: string) => {
@@ -348,7 +402,7 @@ async function recoverInner(rawTxid: string, deps: TxidRecoverDeps): Promise<Txi
         )
       : new Set<number>();
     const toInternalize: { vout: number; d: Derivation }[] = [];
-    const toRepair: { vout: number; outputId: number }[] = [];
+    const toRepair: { vout: number; outputId: number; d?: Derivation }[] = [];
     for (let vout = 0; vout < tx.outputs.length; vout++) {
       const satoshis = tx.outputs[vout].satoshis ?? 0;
       const d = owned.get(vout);
@@ -359,7 +413,10 @@ async function recoverInner(rawTxid: string, deps: TxidRecoverDeps): Promise<Txi
         continue;
       }
       const row = rows?.outputs.find((o) => o.vout === vout);
-      if (row?.spendable && rows?.tx && SETTLED_FOR_INTERNALIZE.includes(rows.tx.status)) {
+      const setAside = !!d && !!row && isSetAsideMoney(row);
+      // A row that says something else than the transaction (or whose pair gives another key) isn't "already there".
+      const accurate = !!row && rowMatchesOutput(row, tx.outputs[vout]) && pairGives(deps.keyDeriver, row, d);
+      if (row?.spendable && accurate && !setAside && rows?.tx && SETTLED_FOR_INTERNALIZE.includes(rows.tx.status)) {
         report.outputs.push({ vout, satoshis, state: 'already' });
         continue;
       }
@@ -400,7 +457,7 @@ async function recoverInner(rawTxid: string, deps: TxidRecoverDeps): Promise<Txi
         report.outputs.push({ vout, satoshis, state: 'legacy', detail: legacyLabel });
         continue;
       }
-      if (row && rows?.tx) toRepair.push({ vout, outputId: row.outputId });
+      if (row && rows?.tx) toRepair.push({ vout, outputId: row.outputId, d });
       else toInternalize.push({ vout, d });
     }
 
@@ -415,6 +472,7 @@ async function recoverInner(rawTxid: string, deps: TxidRecoverDeps): Promise<Txi
           merklePath,
           transactionId: rows.tx.transactionId,
           outputIds: toRepair.map((r) => r.outputId),
+          money: toRepair.flatMap((r) => (r.d ? [{ outputId: r.outputId, derivation: r.d }] : [])),
         });
         for (const r of toRepair) {
           const satoshis = tx.outputs[r.vout].satoshis ?? 0;

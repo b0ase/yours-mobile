@@ -13,6 +13,8 @@
  * Pure apart from the injected store, so it can be unit tested.
  */
 
+import { sameHost } from './permissionSite';
+
 export const SESSION_DENIALS_KEY = 'bwx.basketReadDenials';
 const MAX_KEYS = 500;
 
@@ -69,8 +71,8 @@ export class SessionBasketDenials {
   /** "Forget site" or a grant in Settings: the site may ask again. */
   async forget(originator: string): Promise<void> {
     await this.ready();
-    const prefix = `${site(originator)}\n`;
-    for (const k of [...this.keys]) if (k.startsWith(prefix)) this.keys.delete(k);
+    // The whole host, whatever port each No was given on: Settings names a site without one.
+    for (const k of [...this.keys]) if (sameHost(k.slice(0, k.indexOf('\n')), originator)) this.keys.delete(k);
     await this.store?.save([...this.keys]).catch(() => undefined);
   }
 }

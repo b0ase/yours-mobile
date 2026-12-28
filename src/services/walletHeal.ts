@@ -19,7 +19,8 @@
  *     same proof as rule 1).
  *
  * Chain lookups are capped per run (HEAL_MAX_LOOKUPS) and a txid or record that led nowhere is not asked about again
- * for LOOKED_TTL_MS. Pure apart from the injected deps; tested in walletHeal.test.ts.
+ * for LOOKED_TTL_MS. One the chain gave no clear answer about is asked again, after the others have had their turn. A
+ * coin that isn't settled, or isn't provably ours, is kept in the saved state and said on every pass until it is. Pure apart from the injected deps; tested in walletHeal.test.ts.
  */
 import type { MissingCoin, RestoreDeps, ScanReport } from './findMissingCoins';
 import { restoreMissingCoins } from './findMissingCoins';
@@ -37,6 +38,8 @@ export const HEAL_FULL_GAP_MS = 30 * 60_000;
 export const HEAL_UNLOCK_FLOOR_MS = 90_000;
 /** Chain lookups (scan candidates + script lookups) in one run. */
 export const HEAL_MAX_LOOKUPS = 8;
+/** Of those, kept for records with no txid when both kinds are waiting, so neither uses up every run. */
+export const HEAL_ROW_LOOKUPS = 2;
 /** A txid or record that led nowhere is looked at again only after this. */
 export const LOOKED_TTL_MS = 6 * 60 * 60_000;
 /** A txid the chain has never seen (a payment that was never broadcast) is looked at again only after this. */
@@ -59,6 +62,11 @@ export type WalletHealResult = {
   setAside: number;
   /** Coins on chain whose ownership couldn't be proven: never added; the one thing worth saying out loud. */
   unproven: Unproven[];
+  /**
+   * Coins that may be missing from the balance and aren't settled yet: no clear answer from the chain, not looked at
+   * yet, or found but not added back (now or in an earlier pass). While there are any, nothing says everything matches.
+   */
+  unsettled?: number;
   /** Why the check couldn't run in full this time (moving to this device, a step failed). Quiet. */
   notChecked?: string;
 };
@@ -68,6 +76,12 @@ export type HealState = {
   lastFullAt: number;
   /** txid or `row:<outputId>` → until when it isn't looked up again (it led nowhere, or it's done). */
   looked: Record<string, number>;
+  /** The same keys → when they were last asked about without a clear answer (rotation). */
+  asked?: Record<string, number>;
+  /** The same keys → a coin not settled yet, or (`unproven`) on chain but not provably ours. Kept until it is settled. */
+  pending?: Record<string, { unproven?: Unproven }>;
+  /** Why the last full pass wasn't complete: said until the next full pass. */
+  fullNote?: string;
   result?: WalletHealResult;
 };
 
@@ -75,6 +89,12 @@ export const emptyHealState = (): HealState => ({ lastAt: 0, lastFullAt: 0, look
 
 /** A coin record with no txid anywhere (rule 4b). */
 export type BrokenRow = { outputId: number; vout: number; satoshis: number; lockingScript: string };
+export type BrokenRows = {
+  /** The next ones to look up. */
+  rows: BrokenRow[];
+  /** Every such record (outputId), looked up in this pass or not. */
+  open: number[];
+};
 /** One unspent output a chain index lists for a script. */
 export type ScriptUtxo = { txid: string; vout: number; satoshis: number };
 
@@ -93,11 +113,18 @@ export interface WalletHealDeps {
   /** Rule 2 (the coin check): what it marked spent (and any coins it put back). null = didn't run. */
   coins: (o: HealRunOptions) => Promise<{ markedSpent: HealAmount; restored: HealAmount } | null>;
   /** Rule 1: the read-only scan, active store only. */
-  scan: (o: { skipTxid: (txid: string) => boolean; maxTxids: number }) => Promise<ScanReport>;
+  scan: (o: {
+    skipTxid: (txid: string) => boolean;
+    lastAsked: (txid: string) => number;
+    maxTxids: number;
+  }) => Promise<ScanReport>;
   /** Rule 1: restoreMissingCoins' deps (without UnFail: only the derivation-proof path adds a coin). */
   restore: Omit<RestoreDeps, 'unfail'>;
-  /** Rule 4b. */
-  brokenRows: () => Promise<BrokenRow[]>;
+  /** Rule 4b. `skip`: records not to look up again yet (or done for good); the others, the longest unasked first. */
+  brokenRows: (o: {
+    skip: (outputId: number) => boolean;
+    lastAsked: (outputId: number) => number;
+  }) => Promise<BrokenRows>;
   scriptUtxos: (lockingScriptHex: string) => Promise<ScriptUtxo[] | undefined>;
   log?: (m: string, d?: unknown) => void;
 }
@@ -150,6 +177,10 @@ export async function runWalletHeal(d: WalletHealDeps, o: HealRunOptions = {}): 
   const looked: Record<string, number> = {};
   for (const [k, until] of Object.entries(state.looked ?? {})) if (until > now) looked[k] = until;
   const recent = (k: string) => k in looked;
+  const asked: Record<string, number> = {};
+  for (const [k, at] of Object.entries(state.asked ?? {})) if (now - at < NEVER_SEEN_TTL_MS) asked[k] = at;
+  const pending = new Map(Object.entries(state.pending ?? {}));
+  let fullNote = state.fullNote;
   const r: WalletHealResult = {
     checkedAt: now,
     full,
@@ -195,39 +226,93 @@ export async function runWalletHeal(d: WalletHealDeps, o: HealRunOptions = {}): 
   }
 
   if (full && local) {
+    const fullNotes: string[] = [];
+    let rows: BrokenRow[] = [];
+    try {
+      const found = await d.brokenRows({
+        skip: (id) => recent(`row:${id}`),
+        lastAsked: (id) => asked[`row:${id}`] ?? 0,
+      });
+      rows = found.rows
+        .filter((row) => !recent(`row:${row.outputId}`))
+        .sort((a, b) => (asked[`row:${a.outputId}`] ?? 0) - (asked[`row:${b.outputId}`] ?? 0));
+      // A record that is no longer broken was settled some other way; one not looked up yet isn't settled.
+      const open = new Set(found.open.map((id) => `row:${id}`));
+      for (const k of pending.keys()) if (k.startsWith('row:') && !open.has(k)) pending.delete(k);
+      for (const k of open) if (!recent(k) && !pending.has(k)) pending.set(k, {});
+    } catch (e) {
+      fullNotes.push(`broken records: ${errText(e)}`);
+    }
     // Rule 1: coins of ours on chain that the records set aside or lost.
     try {
-      const scan = await d.scan({ skipTxid: recent, maxTxids: HEAL_MAX_LOOKUPS });
+      const scan = await d.scan({
+        skipTxid: recent,
+        lastAsked: (t) => asked[t] ?? 0,
+        maxTxids: HEAL_MAX_LOOKUPS - Math.min(rows.length, HEAL_ROW_LOOKUPS),
+      });
       lookups += scan.checked;
-      for (const t of scan.missing ?? []) looked[t] = now + NEVER_SEEN_TTL_MS;
-      for (const t of [...scan.spent.map((op) => op.split('.')[0]), ...scan.unconfirmed])
+      const waiting = new Set(scan.waiting ?? []);
+      const unread = [...scan.unreachable, ...scan.incomplete];
+      // Every hidden coin was listed: one that isn't hidden any more was settled some other way.
+      if (scan.waiting && !unread.length)
+        for (const k of pending.keys()) if (!k.startsWith('row:') && !waiting.has(k)) pending.delete(k);
+      if (unread.length) fullNotes.push(`missing coins: couldn’t read ${unread.join(', ')} in full`);
+      for (const t of waiting) if (!recent(t) && !pending.has(t)) pending.set(t, {});
+      for (const t of scan.missing ?? []) {
+        looked[t] = now + NEVER_SEEN_TTL_MS;
+        pending.delete(t);
+      }
+      for (const t of scan.spent.map((op) => op.split('.')[0])) {
         looked[t] = now + LOOKED_TTL_MS;
+        pending.delete(t);
+      }
+      for (const t of scan.unconfirmed) {
+        looked[t] = now + LOOKED_TTL_MS;
+        pending.set(t, {});
+      }
+      for (const t of scan.unclear) {
+        asked[t] = now;
+        pending.set(t, {});
+      }
       if (scan.found.length) {
+        for (const { txid } of scan.found) pending.set(txid, {});
         const ran = await restoreProven(scan.found, d.restore);
         for (const x of ran.report.restored) {
           r.addedBack.count++;
           r.addedBack.sats += x.sats;
         }
-        r.unproven.push(...ran.notOurs);
-        for (const c of scan.found)
-          if (!ran.report.restored.some((x) => x.txid === c.txid)) looked[c.txid] = now + LOOKED_TTL_MS;
+        for (const { txid } of scan.found) {
+          if (ran.report.restored.some((x) => x.txid === txid)) {
+            if (!scan.unclear.includes(txid)) pending.delete(txid);
+            continue;
+          }
+          looked[txid] = now + LOOKED_TTL_MS;
+          const unproven = ran.notOurs.find((u) => u.txid === txid);
+          pending.set(txid, unproven ? { unproven } : {});
+        }
       }
     } catch (e) {
-      notes.push(`missing coins: ${errText(e)}`);
+      fullNotes.push(`missing coins: ${errText(e)}`);
     }
 
     // Rule 4b: records with no txid anywhere, rebuilt from the chain by their script.
     try {
-      for (const row of await d.brokenRows()) {
+      for (const row of rows) {
         const k = `row:${row.outputId}`;
-        if (recent(k)) continue;
-        if (lookups >= HEAL_MAX_LOOKUPS) break;
+        if (lookups >= HEAL_MAX_LOOKUPS) break; // the rest are pending already
         lookups++;
         const utxos = await d.scriptUtxos(row.lockingScript).catch(() => undefined);
-        if (!utxos) continue; // no answer: try again next run
+        if (!utxos) {
+          asked[k] = now; // no answer: try again, after the others
+          continue;
+        }
         looked[k] = now + LOOKED_TTL_MS;
         const txid = matchScriptUtxo(row, utxos);
-        if (!txid) continue;
+        if (!txid) {
+          // Nothing unspent there: no coin is missing. Something there that this record can't be matched to: not settled.
+          if (!utxos.length) pending.delete(k);
+          continue;
+        }
         const rec = await d.restore
           .recoverTxid(txid)
           .catch(
@@ -238,27 +323,44 @@ export async function runWalletHeal(d: WalletHealDeps, o: HealRunOptions = {}): 
           r.rebuilt++;
           r.addedBack.count++;
           r.addedBack.sats += rec.restoredSats;
+        }
+        if (rec.result === 'restored' || rec.result === 'already') {
           looked[k] = Number.MAX_SAFE_INTEGER; // done for good
-        } else if (rec.result === 'already') looked[k] = Number.MAX_SAFE_INTEGER;
-        else if (rec.result === 'not-ours')
-          r.unproven.push({ outpoint: `${txid}.${row.vout}`, sats: row.satoshis, why: 'not provably this wallet’s' });
+          pending.delete(k);
+        } else if (provenNotOurs(rec))
+          pending.set(k, {
+            unproven: { outpoint: `${txid}.${row.vout}`, sats: row.satoshis, why: NOT_PROVEN },
+          });
       }
     } catch (e) {
-      notes.push(`broken records: ${errText(e)}`);
+      fullNotes.push(`broken records: ${errText(e)}`);
     }
+    fullNote = fullNotes.join('; ') || undefined;
   }
 
+  for (const p of pending.values()) if (p.unproven) r.unproven.push(p.unproven);
+  const unsettled = pending.size - r.unproven.length;
+  if (unsettled) r.unsettled = unsettled;
+  if (fullNote) notes.push(fullNote);
   if (notes.length) r.notChecked = notes.join('; ');
   const next: HealState = {
     lastAt: now,
     lastFullAt: full && local ? now : state.lastFullAt,
     looked,
+    asked,
+    pending: Object.fromEntries(pending),
+    ...(fullNote ? { fullNote } : {}),
     result: r,
   };
   await d.save(next).catch((e) => log('[wallet-heal] could not save state', errText(e)));
   if (healChanged(r) || r.unproven.length) log('[wallet-heal] healed', r);
   return r;
 }
+
+const NOT_PROVEN = 'not provably this wallet’s';
+/** "Not ours" about the coin itself. A coin found spent, or one the chain gave no clear answer about, says nothing. */
+const provenNotOurs = (x: TxidRecoverReport): boolean =>
+  x.result === 'not-ours' && !x.outputs.some((o) => o.state === 'spent' || o.state === 'unknown-spend');
 
 /**
  * Rule 1's restore: restoreMissingCoins (reused as is) without UnFail, so the only way a coin is added is
@@ -268,21 +370,26 @@ export async function restoreProven(
   coins: MissingCoin[],
   deps: Omit<RestoreDeps, 'unfail'>,
 ): Promise<{ report: Awaited<ReturnType<typeof restoreMissingCoins>>; notOurs: Unproven[] }> {
-  const answers = new Map<string, TxidRecoverReport['result']>();
+  const answers = new Map<string, TxidRecoverReport>();
   const report = await restoreMissingCoins(coins, {
     ...deps,
     unfail: undefined,
     recoverTxid: async (txid) => {
       const x = await deps.recoverTxid(txid);
-      answers.set(txid, x.result);
+      answers.set(txid, x);
       return x;
     },
   });
   const notOurs = coins
-    .filter((c) => answers.get(c.txid) === 'not-ours')
-    .map((c) => ({ txid: c.txid, sats: c.sats, why: 'not provably this wallet’s' }));
+    .filter((c) => {
+      const x = answers.get(c.txid);
+      return !!x && provenNotOurs(x);
+    })
+    .map((c) => ({ txid: c.txid, sats: c.sats, why: NOT_PROVEN }));
   return { report, notOurs };
 }
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 const ago = (ms: number) => {
   const min = Math.floor(ms / 60_000);
@@ -298,7 +405,8 @@ const ago = (ms: number) => {
  */
 export function healLine(r: WalletHealResult | null | undefined, now: number): { text: string; alert?: string } | null {
   if (!r) return null;
-  const line = { text: `Wallet checked · ${ago(Math.max(0, now - r.checkedAt))}` };
+  const still = r.unsettled ? ` · ${plural(r.unsettled, 'coin', 'coins')} still to check` : '';
+  const line = { text: `Wallet checked · ${ago(Math.max(0, now - r.checkedAt))}${still}` };
   if (!r.unproven.length) return line;
   const sats = r.unproven.reduce((n, u) => n + u.sats, 0);
   const n = r.unproven.length;
@@ -312,7 +420,6 @@ export function healLine(r: WalletHealResult | null | undefined, now: number): {
 export const healKey = (identityKey: string) => `${HEAL_KEY}.${identityKey.slice(0, 16)}`;
 
 const bsv = (sats: number) => (sats / 1e8).toFixed(8).replace(/\.?0+$/, '');
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** The Check my wallet row: what this pass did, in plain words. ok = nothing on chain left unproven. */
 export function healSummary(r: WalletHealResult): { ok: boolean; text: string } {
@@ -326,10 +433,22 @@ export function healSummary(r: WalletHealResult): { ok: boolean; text: string } 
       `released the coins of ${r.released === 1 ? '1 payment that was' : `${r.released} payments that were`} never sent`,
     );
   if (r.rebuilt) parts.push(`fixed ${plural(r.rebuilt, 'record', 'records')}`);
-  let text = parts.length ? `${parts.join(', ')}.` : 'Everything matches the chain.';
+  const waiting = r.unsettled
+    ? `${plural(r.unsettled, 'coin', 'coins')} couldn’t be checked yet; ${r.unsettled === 1 ? 'it' : 'they'} may be missing from your balance. We’ll keep trying.`
+    : '';
+  // "Everything matches" only when everything was looked at and answered.
+  const all = !waiting && !r.unproven.length && !r.notChecked;
+  let text = parts.length
+    ? `${parts.join(', ')}.`
+    : all
+      ? 'Everything matches the chain.'
+      : waiting
+        ? ''
+        : 'Nothing to fix so far.';
   text = text.charAt(0).toUpperCase() + text.slice(1);
   const alert = healLine(r, r.checkedAt)?.alert;
   if (alert) text += ` ${alert.replace(/ Check my wallet has the details\.$/, '')}`;
+  if (waiting) text = `${text} ${waiting}`.trim();
   if (r.notChecked) text += ` Not checked in full: ${r.notChecked}.`;
-  return { ok: !r.unproven.length, text };
+  return { ok: !r.unproven.length && !r.unsettled, text };
 }
