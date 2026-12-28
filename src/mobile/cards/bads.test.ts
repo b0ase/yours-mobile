@@ -204,6 +204,17 @@ describe('paying', () => {
     expect(calls[0].init!.body).toBe(JSON.stringify({ txid: TXID }));
     expect(loadNote(ME)).toBeNull();
   });
+  test('a quote with an unreadable expiry still runs out', async () => {
+    const real = Date.now;
+    try {
+      const q = await getBadQuote(fake([200, quote({ expiresAt: 'soon' })]).f, SECRET, brief, l);
+      const t = real();
+      Date.now = () => t + 700_000;
+      await expect(payBad(wallet(), ME, q, l, none)).rejects.toThrow('ran out');
+    } finally {
+      Date.now = real;
+    }
+  });
   test('an expired quote pays nothing', async () => {
     const w = wallet();
     await expect(payBad(w, ME, quote({ expiresAt: new Date(0).toISOString() }), l, none)).rejects.toThrow('ran out');
@@ -254,23 +265,48 @@ describe('paying', () => {
     expect(await handIn(fake(unpaid).f, SECRET, wallet().wallet, note(), noWait, none)).toBeNull();
     expect(loadNote(ME)).toBeNull();
   });
-  test('the chain can’t be read here, but the service read it all well after the attempt and found nothing: the note goes', async () => {
-    const MIN = 60_000;
-    const ask = (ms: number | null, w = wallet()) => {
-      saveNote(ME, note());
-      const says = fake([200, { ...order({ state: 'unpaid' }), nothingFoundMsAgo: ms }]).f;
-      return handIn(says, SECRET, w.wallet, note(), noWait, unknown).catch((e: Error) => e.message);
+  test('the chain can’t be read here: the service’s own "nothing found" clears the note, whatever this clock says', async () => {
+    const ask = (says: object, n = note(), w = wallet()) => {
+      saveNote(ME, n);
+      return handIn(
+        fake([200, { ...order({ state: 'unpaid' }), ...says }]).f,
+        SECRET,
+        w.wallet,
+        n,
+        noWait,
+        unknown,
+      ).catch((e: Error) => e.message);
     };
-    // The attempt was an hour ago.
-    expect(await ask(20 * MIN)).toBeNull();
-    expect(loadNote(ME)).toBeNull();
-    for (const ms of [null, 55 * MIN, 90 * MIN]) {
-      expect(await ask(ms)).toBe(CHECKING);
+    for (const at of [Date.now() - 6 * 60_000, Date.now() - 100 * HOUR]) {
+      expect(await ask({ nothingFound: true }, note({ at }))).toBeNull();
+      expect(loadNote(ME)).toBeNull();
+    }
+    for (const says of [{ nothingFound: false }, {}, { nothingFoundMsAgo: 60_000 }]) {
+      expect(await ask(says)).toBe(CHECKING);
       expect(loadNote(ME)?.quoteId).toBe('q1');
     }
     // Never against the wallet's own word.
-    expect(await ask(20 * MIN, wallet({ actions: [{ txid: TXID, status: 'unprocessed' }] }))).toBe(CHECKING);
+    const held = wallet({ actions: [{ txid: TXID, status: 'unprocessed' }] });
+    expect(await ask({ nothingFound: true }, note(), held)).toBe(CHECKING);
     expect(loadNote(ME)?.quoteId).toBe('q1');
+  });
+  test('an expired quote can’t be paid from a sheet left open, even on a device whose clock is slow', async () => {
+    const real = Date.now;
+    const t = real();
+    try {
+      // The service's clock is an hour ahead of this device's.
+      const says = quote({ expiresAt: new Date(t + HOUR + 600_000).toISOString(), expiresInMs: 600_000 });
+      const q = await getBadQuote(fake([200, says]).f, SECRET, brief, l);
+      const w = wallet();
+      Date.now = () => t + 601_000;
+      await expect(payBad(w, ME, q, l, none)).rejects.toThrow('ran out');
+      expect(w.made).toHaveLength(0);
+      Date.now = () => t + 590_000;
+      await payBad(w, ME, q, l, none);
+      expect(w.made).toHaveLength(1);
+    } finally {
+      Date.now = real;
+    }
   });
   test('each account has its own note', async () => {
     const other = 'cd'.repeat(32);

@@ -54,8 +54,8 @@ export type BadOrder = {
   waiting: boolean;
   /** Nothing can be made at the moment. The order waits, still paid; support has been told. */
   paused?: boolean;
-  /** Unpaid only: how long ago the service began a full reading of the chain that showed no payment for this order. */
-  nothingFoundMsAgo?: number | null;
+  /** Unpaid only: the service is sure no payment was made. The quote ran out, and it has read the whole chain twice since. */
+  nothingFound?: boolean;
   refunded: boolean;
   keepUntil: string | null;
 };
@@ -144,7 +144,13 @@ export const getBadQuote = async (
   b: BadBrief,
   limits: QuoteLimits,
 ): Promise<CardQuote & { usd: number }> => {
-  const q = await json<CardQuote & { usd: number }>(await call(f, secret, 'quote', badQuoteBody(b)));
+  const asked = Date.now();
+  const q = await json<CardQuote & { usd: number; expiresInMs?: number }>(
+    await call(f, secret, 'quote', badQuoteBody(b)),
+  );
+  // Runs out by this device's own count too, so a slow clock can't stretch it. checkQuote reads it at the moment of paying.
+  const mine = asked + (q.expiresInMs ?? 10 * 60_000);
+  q.expiresAt = new Date(Math.min(Date.parse(q.expiresAt) || mine, mine)).toISOString();
   checkQuote(q, limits);
   return q;
 };
@@ -334,9 +340,6 @@ export const payBad = async (
   }
 };
 
-/** How long after the attempt a reading must have begun: time for a payment to leave the wallet and show on chain. */
-const SURE_AFTER_MS = 10 * 60_000;
-
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /**
  * Hand a payment to the service and get the order. Safe to repeat. A note without a txid (the app closed while paying)
@@ -365,11 +368,9 @@ export const handIn = async (
     const r = await resolvePending(key, wallet, { landed: landed(note, look) });
     if (r.state === 'pending') throw new CardError(CHECKING, 'payment_pending');
     const seen = r.state === 'sent' && r.txid ? { txid: r.txid } : await look(note.payTo, note.sats, note.at);
-    // We couldn't read the chain, but the service may have, in full, from well after the attempt. Both ages are measured
-    // by one clock each, so the two needn't agree. The wallet has already said it holds no such payment.
-    const ago = there?.nothingFoundMsAgo;
-    const serviceSaysNone = typeof ago === 'number' && Date.now() - note.at - ago > SURE_AFTER_MS;
-    if (seen === 'unknown' && !serviceSaysNone) throw new CardError(CHECKING, 'payment_pending');
+    // We couldn't read the chain, but the service may be sure (its clock only, no sums here). The wallet has already said
+    // it holds no such payment, and it never pays a quote that has run out.
+    if (seen === 'unknown' && there?.nothingFound !== true) throw new CardError(CHECKING, 'payment_pending');
     if (seen === 'unknown' || seen === 'none') {
       clearNote(who);
       return null;
