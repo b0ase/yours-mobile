@@ -13,6 +13,7 @@
  */
 import { parseHistorySetting, type HistorySetting, type HistoryVisibility } from './history';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { signInPaused } from './signInPause';
 import { getChatAccount, getChatReceiveAddress, LEGACY_SESSION_KEY, setChatAccount } from './chatAccount';
 import { REPORTED_STORAGE_PREFIX, refusedMark, refusedRecently, reportedKey } from './walletAddress';
 import type { ChatMessage, ChatRoom } from './messages';
@@ -389,8 +390,14 @@ export class BchatClient {
     return this.call(method, path, body, auth);
   }
 
+  /** Refuses while this account is being deleted (chat/signInPause.ts). */
+  private stopIfDeleting() {
+    if (signInPaused(getChatAccount())) throw new ChatApiError('This account is being deleted.', 403);
+  }
+
   /** Challenge → wallet BSM signature → verify. Returns (and keeps) the session. */
   async signIn(signer: ChatSigner): Promise<ChatSession> {
+    this.stopIfDeleting();
     this.signer = signer;
     let address = await signer.address();
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -408,6 +415,7 @@ export class BchatClient {
         address = signed.address;
         continue;
       }
+      this.stopIfDeleting();
       const v = await this.call<{
         token?: string;
         handle?: string;
@@ -453,10 +461,62 @@ export class BchatClient {
   }
 
   /**
+   * Sign in to the account this wallet already has, for deleting it: never makes one or takes a name. Null only when
+   * the server says there is none. The identity key's proof goes only to a server that knows `existing_only` (its
+   * challenge says so); any other would act on the proof. Without that, an unknown wallet can't be told from one the
+   * server knows by its key alone, so it throws.
+   */
+  async signInExisting(
+    signer: Required<Pick<ChatSigner, 'address' | 'sign' | 'identityProof'>>,
+  ): Promise<ChatSession | null> {
+    let address = await signer.address();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const ch = await this.call<{ nonce: string; message: string; existing_only?: boolean }>(
+        'POST',
+        '/api/bitsign/auth/wallet/challenge',
+        { address, kind: 'yours' },
+        false,
+      );
+      const signed = await signer.sign(ch.message);
+      if (signed.address !== address) {
+        address = signed.address;
+        continue;
+      }
+      const knows = ch.existing_only === true;
+      const proof = knows ? await signer.identityProof(ch.nonce) : null;
+      if (knows && !proof) throw new ChatApiError('The wallet couldn’t sign with its identity key.', 401);
+      const v = await this.call<{ token?: string; handle?: string; existing_only?: boolean; no_account?: boolean }>(
+        'POST',
+        '/api/bitsign/auth/wallet/verify',
+        {
+          address,
+          kind: 'yours',
+          nonce: ch.nonce,
+          pubkey_hex: signed.pubKey,
+          signature: signed.sig,
+          intent: 'sign-in',
+          client: signInClient(),
+          ...(proof ? { ...proof, existing_only: true } : {}),
+        },
+        false,
+      );
+      if (v.token && v.handle) {
+        const account = getChatAccount();
+        this.session = { token: v.token, handle: v.handle, address, ...(account ? { account } : {}) };
+        return this.session;
+      }
+      if (v.existing_only === true && v.no_account === true) return null;
+      throw new ChatApiError('bChat can’t tell right now whether this wallet has an account there.', 503);
+    }
+    throw new ChatApiError('The wallet signed with an unexpected key', 401);
+  }
+
+  /**
    * Make the account for a proven-but-new wallet under the handle its owner chose
    * (bit-sign POST /api/bitsign/auth/wallet/handle; the address comes from the claim token).
    */
   async claimHandle(claimToken: string, handle: string, address: string): Promise<ChatSession> {
+    this.stopIfDeleting();
     const r = await this.call<{ token?: string; handle?: string }>(
       'POST',
       '/api/bitsign/auth/wallet/handle',
