@@ -11,7 +11,9 @@
 --   { deleted: false, reason: 'gone' }      p_alias is not this wallet's
 --   { deleted: true, aliases, payments, waiting, satoshis, arriving }
 -- waiting   payments not collected yet, every one of them: received, and delivered but not confirmed by the network
---           (`unconfirmed`: pending with a txid), except those the server found the network doesn't have (missing_txid = txid).
+--           (`unconfirmed`: pending with a txid). One of those stops counting only when the network was first found not to
+--           have it a full day ago (missing_since), for the same transaction (missing_txid = txid), and it was clearly
+--           not there just now either (missing_checked_at, in the last 5 minutes).
 -- arriving  payment addresses given out in the last 15 minutes and not used yet: a payment may be on its way.
 -- p_agreed, p_agreed_arriving, p_agreed_satoshis   the lists and the total an earlier refusal gave, which the owner was
 --           shown and agreed to give up. It deletes only what is within that: every waiting payment is in p_agreed and
@@ -22,8 +24,9 @@
 -- those names. For 30 minutes the server gives out no new payment address for them, so new requests can't hold a delete
 -- up beyond one 15 minute window, and nobody pays a name about to go. If the owner leaves it, the name receives again
 -- by itself.
--- bwallet_paymail_payments.missing_txid: the transaction delivered for this payment that the network doesn't have, as
--- checked when the owner asked to delete. Only a note: the payment keeps its record and can still be received.
+-- bwallet_paymail_payments.missing_*: what the server found when the owner asked to delete: the transaction the network
+-- doesn't have, when that was first seen, and when it was last seen clearly. Only a note: the payment keeps its record and
+-- can still be received. For another transaction the clock starts again.
 --
 -- Locks, in this order everywhere: names (by alias), then payments. A rename updates its name row and then, through
 -- the foreign key, that name's payments; so the names of every payment touched here are locked first too, also one that
@@ -45,7 +48,10 @@ begin;
 set local lock_timeout = '3s';
 
 alter table public.bwallet_paymail_aliases add column if not exists closing_at timestamptz;
-alter table public.bwallet_paymail_payments add column if not exists missing_txid text;
+alter table public.bwallet_paymail_payments
+  add column if not exists missing_txid text,
+  add column if not exists missing_since timestamptz,
+  add column if not exists missing_checked_at timestamptz;
 
 create or replace function public.bwallet_delete_paymail(
   p_key text,
@@ -91,15 +97,16 @@ begin
 
   perform 1 from public.bwallet_paymail_payments p
     where p.identity_key = p_key and (p_alias is null or p.alias::text = p_alias) order by p.reference for update;
-  select count(*) filter (where p.status = 'received' or p.txid is distinct from p.missing_txid),
-         count(*) filter (where p.status = 'pending' and p.txid is distinct from p.missing_txid),
-         coalesce(sum(p.satoshis) filter (where p.status = 'received' or p.txid is distinct from p.missing_txid), 0),
-         coalesce(array_agg(p.reference order by p.reference)
-                    filter (where p.status = 'received' or p.txid is distinct from p.missing_txid), '{}')
+  select count(*), count(*) filter (where w.status = 'pending'), coalesce(sum(w.satoshis), 0),
+         coalesce(array_agg(w.reference order by w.reference), '{}')
     into n_waiting, n_unconfirmed, n_sats, v_waiting
-    from public.bwallet_paymail_payments p
-   where p.identity_key = p_key and (p_alias is null or p.alias::text = p_alias)
-     and (p.status = 'received' or (p.status = 'pending' and p.txid is not null));
+    from public.bwallet_paymail_payments w
+   where w.identity_key = p_key and (p_alias is null or w.alias::text = p_alias)
+     and (w.status = 'received'
+          or (w.status = 'pending' and w.txid is not null
+              and not coalesce(w.missing_txid = w.txid
+                               and w.missing_since <= now() - interval '1 day'
+                               and w.missing_checked_at > now() - interval '5 minutes', false)));
   select count(*), coalesce(array_agg(p.reference order by p.reference), '{}') into n_arriving, v_arriving
     from public.bwallet_paymail_payments p
    where p.identity_key = p_key and (p_alias is null or p.alias::text = p_alias)

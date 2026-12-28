@@ -626,7 +626,7 @@ function supabaseStore(env = process.env, f = fetch) {
     // Every delivery the network hasn't confirmed, oldest first, however old: checked when its owner deletes a name.
     listHeld: async (k, alias) =>
       (await req(
-        `bwallet_paymail_payments?identity_key=eq.${q(k)}${alias ? `&alias=eq.${q(alias)}` : ''}&status=eq.pending&txid=not.is.null&select=reference,txid,missing_txid,created_at&order=created_at.asc&limit=1000`,
+        `bwallet_paymail_payments?identity_key=eq.${q(k)}${alias ? `&alias=eq.${q(alias)}` : ''}&status=eq.pending&txid=not.is.null&select=reference,txid,missing_txid,missing_since,missing_checked_at&order=created_at.asc&limit=1000`,
       )) ?? [],
     // A change to one of those, only while it is still pending and about that transaction. Resolves false otherwise.
     updateHeld: async (ref, txid, patch) =>
@@ -922,7 +922,7 @@ function wocTx(f = fetch) {
 
 /**
  * True only when WhatsOnChain clearly answers that it has no such transaction. Any failure is false. For a delivery ARC
- * has held for a day without the network taking it (networkStatus 'out').
+ * holds without the network having taken it (networkStatus 'out').
  */
 const explorerMissing =
   (f = fetch) =>

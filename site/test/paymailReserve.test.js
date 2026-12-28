@@ -724,7 +724,7 @@ describe('paymailStore: reservations', () => {
     expect(await s.updateHeld('r', 'aa', { missing_txid: 'aa' })).toBe(true);
     const at = 'https://db.test/rest/v1/bwallet_paymail_payments?';
     const rest =
-      'status=eq.pending&txid=not.is.null&select=reference,txid,missing_txid,created_at&order=created_at.asc&limit=1000';
+      'status=eq.pending&txid=not.is.null&select=reference,txid,missing_txid,missing_since,missing_checked_at&order=created_at.asc&limit=1000';
     expect(hit.calls.map((c) => [c.method ?? 'GET', c.url])).toEqual([
       ['GET', `${at}identity_key=eq.k&${rest}`],
       ['GET', `${at}identity_key=eq.k&alias=eq.ann&${rest}`],

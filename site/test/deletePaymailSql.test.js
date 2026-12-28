@@ -55,13 +55,19 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
   }, 60_000);
   afterAll(() => pg?.stop());
 
-  const pay = async (key, alias, status, { txid = null, age = '1 day', sats = 1000, missing = null } = {}) => {
+  const pay = async (
+    key,
+    alias,
+    status,
+    { txid = null, age = '1 day', sats = 1000, missing = null, since = '2 days', looked = '1 minute' } = {},
+  ) => {
     const ref = (++n).toString(16).padStart(32, '0');
     await a.unsafe(
       `insert into bwallet_paymail_payments
-         (reference, alias, identity_key, satoshis, outputs, status, txid, missing_txid, created_at)
-       values ($1, $2, $3, $4, '[]', $5, $6, $7, now() - $8::interval)`,
-      [ref, alias, key, sats, status, txid, missing, age],
+         (reference, alias, identity_key, satoshis, outputs, status, txid, created_at,
+          missing_txid, missing_since, missing_checked_at)
+       values ($1, $2, $3, $4, '[]', $5, $6, now() - $7::interval, $8, now() - $9::interval, now() - $10::interval)`,
+      [ref, alias, key, sats, status, txid, age, missing, missing && since, missing && looked],
     );
     return ref;
   };
@@ -131,15 +137,28 @@ describe.skipIf(!bin)(`${NAME}: run`, () => {
     expect(await left(ANN)).toEqual(before);
   });
 
-  test('a delivery noted as missing doesn’t count, unless another one has taken its place', async () => {
-    await pay(ANN, 'ann', 'pending', { txid: TX, missing: TX2, age: '1 minute' });
-    expect(await del(ANN)).toMatchObject({ waiting: 1, unconfirmed: 1, arriving: 0 });
-    await a.unsafe('update bwallet_paymail_payments set missing_txid = txid where identity_key = $1', [ANN]);
-    const ref = await pay(ANN, 'ann', 'received', { txid: TX, sats: 7 });
-    const rest = { waiting: 1, unconfirmed: 0, satoshis: 7, references: [ref] };
+  test('a delivery stops counting a full day after it was first found missing, while it still is', async () => {
+    const held = (o) => pay(ANN, 'ann', 'pending', { txid: TX, age: '60 days', missing: TX, ...o });
+    const counts = async (o) => {
+      const ref = await held(o);
+      const r = await del(ANN, { alias: 'ann' });
+      if (r.deleted)
+        await a.unsafe("insert into bwallet_paymail_aliases (alias, identity_key) values ('ann', $1)", [ANN]);
+      else await a.unsafe('delete from bwallet_paymail_payments where reference = $1', [ref]);
+      return !r.deleted;
+    };
+    expect(await counts({ since: '1 day' })).toBe(false);
+    expect(await counts({ since: '23 hours 59 minutes' })).toBe(true);
+    expect(await counts({ since: null })).toBe(true);
+    expect(await counts({ looked: '6 minutes' })).toBe(true);
+    expect(await counts({ looked: null })).toBe(true);
+    expect(await counts({ missing: null })).toBe(true);
+    expect(await counts({ missing: TX2, age: '1 minute' })).toBe(true); // another transaction took its place
+    // Beside one that counts, it is in none of the figures; a received one always counts.
+    await held({ since: '1 day' });
+    const ref = await pay(ANN, 'ann', 'received', { txid: TX, sats: 7, missing: TX });
+    const rest = { waiting: 1, unconfirmed: 0, satoshis: 7, arriving: 0, references: [ref] };
     expect(await del(ANN)).toMatchObject({ deleted: false, ...rest });
-    await a.unsafe("update bwallet_paymail_payments set status = 'collected' where reference = $1", [ref]);
-    expect((await del(ANN)).deleted).toBe(true);
   });
 
   test('an address given out in the last 15 minutes refuses; an older one does not', async () => {

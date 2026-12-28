@@ -65,11 +65,14 @@ export const aliasWrites = (aliases, { pays, forwards } = {}) => ({
     const names = [...aliases.values()].filter((r) => r.identity_key === key && (!alias || r.alias === alias));
     if (alias && !names.length) return { deleted: false, reason: 'gone' };
     const within = (iso, minutes) => !!iso && Date.now() - Date.parse(iso) < minutes * 60_000;
+    const longMissing = (p) =>
+      p.missing_txid === p.txid &&
+      !!p.missing_since &&
+      !within(p.missing_since, 1440) &&
+      within(p.missing_checked_at, 5);
     const all = pays ? [...pays.entries()] : [];
     const mine = all.filter(([, p]) => p.identity_key === key && (!alias || p.alias === alias));
-    const due = mine
-      .map(([, p]) => p)
-      .filter((p) => p.status === 'received' || (isHeld(p) && p.missing_txid !== p.txid));
+    const due = mine.map(([, p]) => p).filter((p) => p.status === 'received' || (isHeld(p) && !longMissing(p)));
     const counts = {
       waiting: due.length,
       unconfirmed: due.filter(isHeld).length,

@@ -759,29 +759,52 @@ describe('delete (account deletion)', () => {
     expect(t.told).toEqual([]);
   });
 
-  test('one the network definitely doesn’t have stops counting after a day, and stays receivable', async () => {
-    const t = await withPayments([{ ...HELD, created_at: ago(1441) }], 'missing', { env: ENV });
-    const refused = { ...t.row() };
-    expect((await t.unlink())[0]).toBe(200);
-    const t2 = await withPayments([{ ...HELD, created_at: ago(1441) }, RECEIVED], 'missing');
-    expect((await t2.del())[1]).toMatchObject({ waiting: 1, unconfirmed: 0 });
-    expect(t2.row()).toMatchObject({ status: 'pending', txid: refused.txid, missing_txid: refused.txid });
-  });
+  const DAY = 1440;
+  /** First found missing this long ago. */
+  const since = (minutes, txid = HELD.txid) => ({ missing_txid: txid, missing_since: ago(minutes) });
 
-  test('a newer one stops counting once the owner has been kept waiting 15 minutes', async () => {
-    const t = await withPayments([HELD], 'missing');
+  test('one the network doesn’t have stops counting a full day after that was first seen, not before', async () => {
+    const t = await withPayments([{ ...HELD, created_at: ago(60 * DAY) }], 'missing');
     const [s, r] = await t.del();
     expect([s, r.unconfirmed]).toEqual([409, 1]);
-    expect(r.error).toEndWith('try again in 15 minutes. Your paymail takes no new payments for 30 minutes.');
-    expect((await t.unlink())[1].error).toEndWith('This name takes no new payments for 30 minutes.');
-    expect(t.row().missing_txid).toBeUndefined();
-    t.store.aliases.get('ann').closing_at = ago(14);
-    expect((await t.del())[0]).toBe(409);
+    expect(r.error).toBe(
+      '1 payment is still waiting for this wallet, so nothing was deleted here. Keep the wallet open to receive it. If it doesn’t arrive, try again tomorrow, at this time or later. Your paymail takes no new payments for 30 minutes.',
+    );
+    expect(t.row()).toMatchObject({ status: 'pending', txid: HELD.txid, missing_txid: HELD.txid });
+    const first = t.row().missing_since;
+    expect(Date.now() - Date.parse(first)).toBeLessThan(5000);
+    // Waiting out the 15 minutes makes no difference, and a second look doesn't start the clock again.
     t.store.aliases.get('ann').closing_at = ago(16);
-    t.row().created_at = ago(5);
+    await Bun.sleep(2);
+    expect((await t.unlink())[0]).toBe(409);
+    expect(t.row().missing_since).toBe(first);
+    Object.assign(t.row(), since(DAY - 1));
     expect((await t.del())[0]).toBe(409);
-    t.row().created_at = ago(16);
-    expect((await t.del())[0]).toBe(200);
+    Object.assign(t.row(), since(DAY));
+    expect((await t.unlink())[0]).toBe(200);
+  });
+
+  test('a new payment to an old address is as new as any: its clock starts when it is first looked at', async () => {
+    const old = { created_at: ago(60 * DAY) };
+    const fresh = await withPayments([{ ...HELD, ...old }], 'missing');
+    expect((await fresh.del())[0]).toBe(409);
+    // Another transaction was found missing there long ago; this one takes its place.
+    const replaced = await withPayments([{ ...HELD, ...old, ...since(9 * DAY, 'ee'.repeat(32)) }], 'missing');
+    expect((await replaced.del())[0]).toBe(409);
+    expect(replaced.row().missing_txid).toBe(HELD.txid);
+    expect(Date.now() - Date.parse(replaced.row().missing_since)).toBeLessThan(5000);
+    // No time on record: it starts now.
+    const unknown = await withPayments([{ ...HELD, ...old, missing_txid: HELD.txid }], 'missing');
+    expect((await unknown.del())[0]).toBe(409);
+    expect(unknown.row().missing_since).toBeTruthy();
+  });
+
+  test('a day later it must still be clearly missing', async () => {
+    for (const net of ['unclear', 'out']) {
+      const t = await withPayments([{ ...HELD, ...since(2 * DAY), missing_checked_at: ago(2 * DAY) }], net);
+      expect((await t.del())[0]).toBe(409);
+      expect(t.row().missing_since).toBeTruthy();
+    }
   });
 
   test('a look-up that fails or isn’t clear is never "missing"', async () => {
@@ -793,41 +816,55 @@ describe('delete (account deletion)', () => {
       const t = await withPayments([{ ...HELD, created_at: ago(60 * 24 * 60) }], net, { offChain });
       t.store.aliases.get('ann').closing_at = ago(16);
       expect([(await t.del())[0], (await t.unlink())[0]]).toEqual([409, 409]);
-      expect(t.row().missing_txid).toBeUndefined();
+      expect(t.row().missing_checked_at ?? null).toBeNull();
     }
   });
 
-  test('one ARC has held for a day that the explorer clearly doesn’t have stops counting; a failed look-up doesn’t', async () => {
-    const asked = [];
-    const go = async (minutes, offChain) => {
-      const t = await withPayments([{ ...HELD, created_at: ago(minutes) }], 'out', {
-        offChain: async (txid) => (asked.push(txid), offChain()),
-      });
-      return [(await t.del())[0], t.row()?.missing_txid];
+  test('one ARC only holds is noted from the first look, and needs the explorer’s clear "not found" a day later', async () => {
+    const go = async (row, offChain) => {
+      const t = await withPayments([{ ...HELD, ...row }], 'out', { offChain: async () => offChain() });
+      return [(await t.del())[0], !!t.row()?.missing_since];
     };
-    expect(await go(60 * 24 * 60, () => true)).toEqual([200, undefined]);
-    expect(await go(1441, () => false)).toEqual([409, undefined]);
-    expect(asked).toEqual([HELD.txid, HELD.txid]);
-    expect(await go(1439, () => true)).toEqual([409, undefined]);
     const down = () => {
       throw new Error('offline');
     };
-    expect(await go(1441, down)).toEqual([409, undefined]);
-    expect(asked.length).toBe(3);
+    expect(await go({}, () => false)).toEqual([409, true]);
+    expect(await go({}, () => true)).toEqual([409, true]);
+    expect(await go(since(DAY), () => false)).toEqual([409, true]);
+    expect(await go(since(DAY), down)).toEqual([409, true]);
+    expect(await go(since(DAY), () => true)).toEqual([200, false]);
   });
 
   test('one that was missing and has turned up since is received, not deleted', async () => {
-    const t = await withPayments([{ ...HELD, missing_txid: HELD.txid, created_at: ago(5000) }], 'seen');
+    const t = await withPayments([{ ...HELD, ...since(3 * DAY) }], 'seen');
     expect((await t.del())[0]).toBe(409);
     expect(t.row().status).toBe('received');
   });
 
-  test('hundreds of dead deliveries can’t keep anyone from deleting', async () => {
+  test('hundreds of dead deliveries can’t keep anyone from deleting a day later', async () => {
     const t = await withPayments(
-      Array.from({ length: 700 }, () => ({ ...HELD, created_at: ago(5000) })),
+      Array.from({ length: 700 }, () => ({ ...HELD })),
       'missing',
     );
+    expect((await t.del())[1]).toMatchObject({ waiting: 700, references: expect.anything() });
+    for (const p of t.store.pays.values()) Object.assign(p, since(DAY));
     expect((await t.del())[0]).toBe(200);
+  });
+
+  test('with very many, the ones looked at longest ago are asked about first, and only the name in question', async () => {
+    const [x, y, z] = ['1a', '2b', '3c'].map((b) => b.repeat(32));
+    const asked = [];
+    const t = await withPayments(
+      [
+        { ...HELD, txid: x, missing_checked_at: ago(1) },
+        { ...HELD, txid: y, missing_checked_at: ago(9) },
+        { ...HELD, txid: z },
+        { ...HELD, alias: 'ann-2' },
+      ],
+      (txid) => (asked.push(txid), 'missing'),
+    );
+    await t.unlink();
+    expect(asked).toEqual([z, y, x]);
   });
 
   test('delete anyway must name what was shown, inside the signed request', async () => {

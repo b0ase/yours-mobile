@@ -718,14 +718,15 @@ const deleteRefused = (refusal, what) => {
         : waiting === 1
           ? `1 payment is still waiting for ${what}`
           : `A payment to ${what} may be on its way`;
-    // Anything not settled yet is, one way or the other, within 15 minutes; these names are closed meanwhile (CLOSING_MS).
-    const unsettled = unconfirmed || arriving;
-    const when = unsettled ? 'try again in 15 minutes' : 'try again in a few minutes';
+    const them = waiting > 1 ? 'them' : 'it';
+    // Unconfirmed: it arrives, or stops counting a day after it was first found missing (settleHeld).
+    const wait = unconfirmed
+      ? `Keep the wallet open to receive ${them}. If ${waiting > 1 ? 'they don’t' : 'it doesn’t'} arrive, try again tomorrow, at this time or later.`
+      : `Keep the wallet open to receive ${them}, and try again in ${arriving ? '15' : 'a few'} minutes.`;
+    // These names are closed to new payments meanwhile (CLOSING_MS).
     const closed = what === 'this name' ? 'This name' : 'Your paymail';
-    const wait =
-      `Keep the wallet open to receive ${waiting > 1 ? 'them' : 'it'}, and ${when}.` +
-      (unsettled ? ` ${closed} takes no new payments for 30 minutes.` : '');
-    const error = `${who}, so nothing was deleted here. ${wait}`;
+    const note = unconfirmed || arriving ? ` ${closed} takes no new payments for 30 minutes.` : '';
+    const error = `${who}, so nothing was deleted here. ${wait}${note}`;
     const { references = null, arriving_references: arrivingReferences = null } = refusal;
     return [
       409,
@@ -1118,31 +1119,31 @@ function makeHandlers({
   };
 
   /**
-   * The owner is deleting a name: ask the network about every delivery to it that wasn't confirmed, however old. One
-   * it has is received, and waits to be collected. One it definitely doesn't have is noted as missing, and stops
-   * counting, once it is a day old or the owner has already been kept waiting 15 minutes; so is one ARC still holds
-   * after a day that the explorer doesn't have. Anything unclear counts.
+   * The owner is deleting a name: ask the network about every delivery to it that wasn't confirmed, however old. One it
+   * has is received, and waits to be collected. One it hasn't (or ARC only holds) is noted, with the time of this first
+   * look; the database stops counting it a full day after that, if it is still clearly not found then. The time an
+   * address was given out says nothing about when it was paid, so it plays no part. Anything unclear counts.
    */
-  const settleHeld = async (key, { alias, closingAt } = {}) => {
+  const settleHeld = async (key, alias) => {
     if (!store.listHeld) return;
-    // Those already noted as missing are asked about again last, in case they have turned up since.
-    const noted = (p) => (p.missing_txid === p.txid ? 1 : 0);
-    const rows = (await store.listHeld(key, alias).catch(() => [])).sort((a, b) => noted(a) - noted(b));
-    const closing = now() - Date.parse(closingAt || '');
-    const keptWaiting = closing >= 15 * MINUTE && closing < CLOSING_MS;
+    // The ones looked at longest ago first, so with very many each try gets further.
+    const looked = (p) => Date.parse(p.missing_checked_at || '') || 0;
+    const rows = (await store.listHeld(key, alias).catch(() => [])).sort((a, b) => looked(a) - looked(b));
     const until = Date.now() + 10_000;
     const next = async () => {
       for (let p = rows.shift(); p && Date.now() < until; p = rows.shift()) {
         try {
           const st = await network(p.txid);
-          const age = now() - Date.parse(p.created_at || '');
-          const old = age > 1440 * MINUTE;
           if (st === 'seen') await receiveHeld(key, p);
-          else if (
-            (st === 'missing' && (old || (keptWaiting && age > 15 * MINUTE))) ||
-            (st === 'out' && old && (await offChain(p.txid)))
-          )
-            await store.updateHeld(p.reference, p.txid, { missing_txid: p.txid });
+          if (st !== 'missing' && st !== 'out') continue;
+          const clear = st === 'missing' || (await offChain(p.txid));
+          const at = new Date(now()).toISOString();
+          const known = p.missing_txid === p.txid && p.missing_since;
+          const note = {
+            ...(known ? {} : { missing_txid: p.txid, missing_since: at }),
+            ...(clear ? { missing_checked_at: at } : {}),
+          };
+          if (Object.keys(note).length) await store.updateHeld(p.reference, p.txid, note);
         } catch (e) {
           console.error('paymail held check failed', p.txid, String(e && e.message ? e.message : e).slice(0, 200));
         }
@@ -2372,7 +2373,7 @@ function makeHandlers({
         return [404, { error: 'That name is not on this wallet' }];
       const agreed = agreedLoss(body.fields);
       if (!agreed) return BAD_AGREED_LOSS;
-      await settleHeld(key, { alias, closingAt: row.closing_at });
+      await settleHeld(key, alias);
       // While the row is ours, any OTHER key's forward from this name is stale (a leftover from before a handover):
       // dropped first, so the name really is free for anyone afterwards.
       await store.deleteForeignForwards?.(alias, key);
@@ -2534,7 +2535,7 @@ function makeHandlers({
       if (!agreed) return BAD_AGREED_LOSS;
       const key = String(body.identityKey).toLowerCase();
       const row = await store.getAliasByKey(key);
-      await settleHeld(key, { closingAt: row && row.closing_at });
+      await settleHeld(key);
       const removed = await store.deleteNames(key, agreed);
       if (removed.deleted !== true) return deleteRefused(removed, 'this wallet');
       // Its names are free now: drop the bindings this key signed (b-Aware 25 Oct 2026, darkasep112).
