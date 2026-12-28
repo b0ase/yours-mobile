@@ -99,8 +99,9 @@ describe('background.ts', () => {
     expect(i).toBeGreaterThan(0);
     return i;
   };
-  test('ready, then the sheet, then the checks again, then signed on the account that was asked', () => {
+  test('ready to pay and to answer, then the sheet, then the checks again, then signed on the account that was asked', () => {
     const order = [
+      'await paymentHoldNow()',
       'await sealStorageReady(ctx.baseWallet',
       'await askSealSheet(',
       'if (accountContext !== ctx) throw',

@@ -8628,6 +8628,11 @@ if (!(
         if (!ctx) throw walletNotReadyError();
         // A running sync steps aside for it, as for the wallet's own payments (services/sealFirst.ts).
         sealFirst.hold(sealSite);
+        // Its payment would be refused while the wallet is still loading (createAction's own hold): not after a yes.
+        await paymentHoldNow().catch((e: unknown) => {
+          console.warn('[bwx-seal] not ready to pay for a seal yet:', e);
+          throw walletNotReadyError();
+        });
         await sealStorageReady(ctx.baseWallet as unknown as SealSigner);
         console.log('[bwx-seal] createSignature: asking the one Seal sheet', sealSite);
         await askSealSheet(message.originator, sealSheetFor(seal, sealSite));
