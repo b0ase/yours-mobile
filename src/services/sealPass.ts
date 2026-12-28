@@ -336,6 +336,12 @@ export class SealPasses {
     return this.live(site)?.state === 'approved';
   }
 
+  /** True while exactly this record is approved and its signature is still to be made. */
+  approvedFor(site: string, recordHash: string): boolean {
+    const p = this.live(site);
+    return p?.state === 'approved' && p.seal.recordHash === recordHash;
+  }
+
   coversProtocol(req: SealPermissionRequest, callsOnProtocol: number): boolean {
     const p = req.originator ? this.live(req.originator) : undefined;
     const covered =
