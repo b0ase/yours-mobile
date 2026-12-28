@@ -184,6 +184,10 @@ describe('networkStatus / networkSeen', () => {
     expect(await ps.networkSeen({}, net('ANNOUNCED_TO_NETWORK', 404))(T)).toBe(false);
     expect(await ps.networkSeen({}, net('MINED', 200))('not-a-txid')).toBe(false);
   });
+  test('the explorer not having it is only ever a clear 404', async () => {
+    expect(await ps.explorerMissing(net('QUEUED', 404))(T)).toBe(true);
+    for (const w of [200, 500, 429, 'throw']) expect(await ps.explorerMissing(net('QUEUED', w))(T)).toBe(false);
+  });
   test('ARC holding it is "out"; "missing" needs ARC 404/REJECTED AND WhatsOnChain 404; errors are "unclear"', async () => {
     expect(await ps.networkStatus({}, net('ANNOUNCED_TO_NETWORK', 404))(T)).toBe('out');
     expect(await ps.networkStatus({}, net('QUEUED', 'throw'))(T)).toBe('out');

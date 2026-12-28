@@ -6,7 +6,7 @@
 //  - repointOwnForward(from, key, to, { expiresAt, onlyIfTo }): only key's own forward (and only while → onlyIfTo);
 //  - deleteOwnForward(from, key, { to, expiresAt }): only key's own forward (and only while it has exactly those);
 //  - deleteForeignForwards(from, key): only OTHER keys' forwards from the name;
-//  - deleteNames(key, { alias, accept }): one name or all of them with key's payments, or nothing, as
+//  - deleteNames(key, { alias, agreed }): one name or all of them with key's payments, or nothing, as
 //    migrations/20261228_paymail_delete_waiting.sql decides it (deletePaymailSql.test.js runs the real thing);
 //  - listHeld / updateHeld: 'pending' payments with a txid.
 // `aliases` is the fake's Map; `pays` (optional) its payments Map; `forwards` (optional) a Map or a getter.
@@ -60,7 +60,7 @@ export const aliasWrites = (aliases, { pays, forwards } = {}) => ({
     const fw = m.get(from);
     if (fw && fw.identity_key !== key) m.delete(from);
   },
-  deleteNames: async (key, { alias, accept } = {}) => {
+  deleteNames: async (key, { alias, agreed } = {}) => {
     if (!key) throw new Error('deleteNames needs the owner key');
     const names = [...aliases.values()].filter((r) => r.identity_key === key && (!alias || r.alias === alias));
     if (alias && !names.length) return { deleted: false, reason: 'gone' };
@@ -76,10 +76,21 @@ export const aliasWrites = (aliases, { pays, forwards } = {}) => ({
       satoshis: due.reduce((n, p) => n + (p.satoshis || 0), 0),
       arriving: mine.filter(([, p]) => p.status === 'pending' && !p.txid && within(p.created_at, 15)).length,
     };
-    if (counts.waiting + counts.arriving > (accept ?? 0)) {
+    const references = due.map((p) => p.reference).sort();
+    const arriving_references = mine
+      .map(([, p]) => p)
+      .filter((p) => p.status === 'pending' && !p.txid && within(p.created_at, 15))
+      .map((p) => p.reference)
+      .sort();
+    const ok = { satoshis: 0, references: [], arriving: [], ...agreed };
+    if (
+      counts.satoshis > ok.satoshis ||
+      !references.every((r) => ok.references.includes(r)) ||
+      !arriving_references.every((r) => ok.arriving.includes(r) || ok.references.includes(r))
+    ) {
       if ((counts.unconfirmed || counts.arriving) && !names.some((r) => within(r.closing_at, 30)))
         for (const r of names) r.closing_at = new Date().toISOString();
-      return { deleted: false, reason: 'waiting', ...counts };
+      return { deleted: false, reason: 'waiting', ...counts, references, arriving_references };
     }
     const named = new Set(names.map((r) => r.alias));
     if (all.some(([, p]) => named.has(p.alias) && p.identity_key !== key)) return { deleted: false, reason: 'blocked' };

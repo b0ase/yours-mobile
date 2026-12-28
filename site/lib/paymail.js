@@ -686,22 +686,31 @@ const MINUTE = 60_000;
 /** How long a refused delete keeps those names closed to new payment addresses (closing_at; the SQL has the same). */
 const CLOSING_MS = 30 * MINUTE;
 
+/** The most payments one "delete anyway" can name; with more waiting there is nothing to agree to yet (the SQL too). */
+const MAX_AGREED = 500;
 /**
- * "Delete anyway": how many payments (waiting + arriving) the owner was shown and gives up. Only from the signed
- * fields, and only a plain count; the database still refuses if there are more. Resolves null for anything else.
+ * "Delete anyway": exactly what the owner was shown (a payments_waiting answer) and gives up, only from the signed
+ * fields, as `<satoshis>;<references>;<arrivingReferences>`, each list comma-separated. The database deletes only what
+ * is within it. Resolves null for anything else.
  */
 const agreedLoss = (fields) => {
-  const n = fields && fields.deleteAnyway;
-  if (n === undefined || n === null || n === '') return {};
-  return /^(0|[1-9]\d{0,5})$/.test(String(n)) ? { accept: Number(n) } : null;
+  const s = fields && fields.deleteAnyway;
+  if (s === undefined || s === null || s === '') return {};
+  const m = /^(0|[1-9]\d{0,15});([0-9a-f,]*);([0-9a-f,]*)$/.exec(String(s));
+  if (!m) return null;
+  const [references, arriving] = [m[2], m[3]].map((l) => (l ? l.split(',') : []));
+  const all = [...references, ...arriving];
+  if (all.length > MAX_AGREED || !all.every((r) => /^[0-9a-f]{32}$/.test(r))) return null;
+  return { agreed: { satoshis: Number(m[1]), references, arriving } };
 };
-const BAD_AGREED_LOSS = [400, { error: 'deleteAnyway must be the number of payments' }];
+const BAD_AGREED_LOSS = [400, { error: 'deleteAnyway must name the payments shown and their total' }];
 
 /**
  * The answer when a delete changed nothing (store.deleteNames). `what`: 'this wallet' or 'this name'. Wallets already
  * installed show `error` as it is and then stop, so it says what to do next.
  */
-const deleteRefused = ({ reason, waiting = 0, unconfirmed = 0, satoshis = 0, arriving = 0 }, what) => {
+const deleteRefused = (refusal, what) => {
+  const { reason, waiting = 0, unconfirmed = 0, satoshis = 0, arriving = 0 } = refusal;
   if (reason === 'waiting') {
     const who =
       waiting > 1
@@ -709,11 +718,22 @@ const deleteRefused = ({ reason, waiting = 0, unconfirmed = 0, satoshis = 0, arr
         : waiting === 1
           ? `1 payment is still waiting for ${what}`
           : `A payment to ${what} may be on its way`;
-    // Anything not settled yet is, one way or the other, within 15 minutes.
-    const when = unconfirmed || arriving ? 'try again in 15 minutes' : 'try again in a few minutes';
-    const wait = `Keep the wallet open to receive ${waiting > 1 ? 'them' : 'it'}, and ${when}.`;
+    // Anything not settled yet is, one way or the other, within 15 minutes; these names are closed meanwhile (CLOSING_MS).
+    const unsettled = unconfirmed || arriving;
+    const when = unsettled ? 'try again in 15 minutes' : 'try again in a few minutes';
+    const closed = what === 'this name' ? 'This name' : 'Your paymail';
+    const wait =
+      `Keep the wallet open to receive ${waiting > 1 ? 'them' : 'it'}, and ${when}.` +
+      (unsettled ? ` ${closed} takes no new payments for 30 minutes.` : '');
     const error = `${who}, so nothing was deleted here. ${wait}`;
-    return [409, { error, code: 'payments_waiting', waiting, unconfirmed, satoshis: Number(satoshis), arriving }];
+    const { references = null, arriving_references: arrivingReferences = null } = refusal;
+    return [
+      409,
+      {
+        ...{ error, code: 'payments_waiting', waiting, unconfirmed, satoshis: Number(satoshis), arriving },
+        ...{ references, arrivingReferences },
+      },
+    ];
   }
   if (reason === 'blocked')
     return [
@@ -739,8 +759,8 @@ const deleteRefused = ({ reason, waiting = 0, unconfirmed = 0, satoshis = 0, arr
  *   countRecentPayments(alias, sinceIso) → number
  *   listHeld(identityKey, alias?) → every 'pending' payment with a txid; updateHeld(reference, txid, patch) → false when
  *     it is no longer pending with that txid
- *   deleteNames(identityKey, { alias, accept }) → { deleted: true, aliases, payments } (counts), or { deleted: false,
- *     reason: 'waiting' (+ waiting, unconfirmed, satoshis, arriving) | 'blocked' | 'gone' | 'unavailable' }
+ *   deleteNames(identityKey, { alias, agreed: { satoshis, references, arriving } }) → { deleted: true, aliases, payments } (counts), or { deleted: false,
+ *     reason: 'waiting' (+ the figures and lists) | 'blocked' | 'gone' | 'unavailable' }
  *   deleteBinding(alias, key), deleteBindingsByKey(identityKey) (signed name bindings of released names)
  * `broadcast(tx, beefHex)` is optional: lib/paymailStore.js arcSubmit, resolving { txStatus, accepted, refused, … }.
  * Only `accepted: true` (or networkStatus 'seen') counts a payment or a name fee as on the network.
@@ -841,6 +861,10 @@ function makeHandlers({
   network = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
     ? async () => 'unclear'
     : require('./paymailStore').networkStatus(env),
+  // Does the explorer clearly not have it? (lib/paymailStore.js explorerMissing.) Off under tests unless injected.
+  offChain = env.NODE_ENV === 'test' || process.env.NODE_ENV === 'test'
+    ? async () => false
+    : require('./paymailStore').explorerMissing(),
 }) {
   const verifySignedOnce = makeReplayGuard();
   // Company paymails (PAYMAIL_COMPANIES): the alias row (identity key) is provisioned in the DB by the owner;
@@ -1096,7 +1120,8 @@ function makeHandlers({
   /**
    * The owner is deleting a name: ask the network about every delivery to it that wasn't confirmed, however old. One
    * it has is received, and waits to be collected. One it definitely doesn't have is noted as missing, and stops
-   * counting, once it is a day old or the owner has already been kept waiting 15 minutes. Anything unclear counts.
+   * counting, once it is a day old or the owner has already been kept waiting 15 minutes; so is one ARC still holds
+   * after a day that the explorer doesn't have. Anything unclear counts.
    */
   const settleHeld = async (key, { alias, closingAt } = {}) => {
     if (!store.listHeld) return;
@@ -1111,8 +1136,12 @@ function makeHandlers({
         try {
           const st = await network(p.txid);
           const age = now() - Date.parse(p.created_at || '');
+          const old = age > 1440 * MINUTE;
           if (st === 'seen') await receiveHeld(key, p);
-          else if (st === 'missing' && (age > 1440 * MINUTE || (keptWaiting && age > 15 * MINUTE)))
+          else if (
+            (st === 'missing' && (old || (keptWaiting && age > 15 * MINUTE))) ||
+            (st === 'out' && old && (await offChain(p.txid)))
+          )
             await store.updateHeld(p.reference, p.txid, { missing_txid: p.txid });
         } catch (e) {
           console.error('paymail held check failed', p.txid, String(e && e.message ? e.message : e).slice(0, 200));

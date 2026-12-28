@@ -678,19 +678,31 @@ describe('paymailStore: reservations', () => {
     );
     expect(await clash.claimReservation({ identityKey: key })).toBe('taken');
   });
-  test('deleting one name or all of them is one RPC, with the count agreed to; no function yet deletes nothing', async () => {
+  test('deleting one name or all of them is one RPC, with what was agreed to; no function yet deletes nothing', async () => {
     const key = '02' + 'AB'.repeat(32);
     const done = { deleted: true, aliases: 1, payments: 2 };
     const { f, calls } = fakeFetch(() => [200, done]);
     const s = storeLib.supabaseStore(SENV, f);
     expect(await s.deleteNames(key)).toEqual(done);
-    await s.deleteNames(key, { alias: 'ann', accept: 3 });
+    await s.deleteNames(key, { alias: 'ann', agreed: { satoshis: 5, references: ['a'], arriving: ['b'] } });
     expect(calls.map((c) => [c.method, c.url])).toEqual(
       Array(2).fill(['POST', 'https://db.test/rest/v1/rpc/bwallet_delete_paymail']),
     );
     expect(calls.map((c) => JSON.parse(c.body))).toEqual([
-      { p_key: key.toLowerCase(), p_alias: null, p_accept: null },
-      { p_key: key.toLowerCase(), p_alias: 'ann', p_accept: 3 },
+      {
+        p_key: key.toLowerCase(),
+        p_alias: null,
+        p_agreed: null,
+        p_agreed_arriving: null,
+        p_agreed_satoshis: null,
+      },
+      {
+        p_key: key.toLowerCase(),
+        p_alias: 'ann',
+        p_agreed: ['a'],
+        p_agreed_arriving: ['b'],
+        p_agreed_satoshis: 5,
+      },
     ]);
     await expect(s.deleteNames('')).rejects.toThrow();
     const pre = fakeFetch(() => [404, { code: 'PGRST202' }]);

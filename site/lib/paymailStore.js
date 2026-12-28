@@ -699,16 +699,22 @@ function supabaseStore(env = process.env, f = fetch) {
       }),
     /**
      * Delete one of a wallet's names (`alias`), or all of them, with their payment records: one database step
-     * (migrations/20261228_paymail_delete_waiting.sql), or nothing when payments are waiting. `accept`: how many
-     * payments the owner was shown and agreed to give up. There is no second way to delete: before the migration runs
-     * the answer is 'unavailable' and nothing is deleted.
+     * (migrations/20261228_paymail_delete_waiting.sql), or nothing when payments are waiting. `agreed`: exactly what the
+     * owner was shown and agreed to give up ({ satoshis, references, arriving }); anything beyond it refuses. There is
+     * no second way to delete: before the migration runs the answer is 'unavailable' and nothing is deleted.
      */
-    deleteNames: async (k, { alias, accept } = {}) => {
+    deleteNames: async (k, { alias, agreed } = {}) => {
       if (!k) throw new Error('deleteNames needs the owner key');
       try {
         return await req('rpc/bwallet_delete_paymail', {
           method: 'POST',
-          body: JSON.stringify({ p_key: String(k).toLowerCase(), p_alias: alias ?? null, p_accept: accept ?? null }),
+          body: JSON.stringify({
+            p_key: String(k).toLowerCase(),
+            p_alias: alias ?? null,
+            p_agreed: agreed?.references ?? null,
+            p_agreed_arriving: agreed?.arriving ?? null,
+            p_agreed_satoshis: agreed?.satoshis ?? null,
+          }),
         });
       } catch (e) {
         // PGRST202: PostgREST has no such function.
@@ -914,6 +920,21 @@ function wocTx(f = fetch) {
   };
 }
 
+/**
+ * True only when WhatsOnChain clearly answers that it has no such transaction. Any failure is false. For a delivery ARC
+ * has held for a day without the network taking it (networkStatus 'out').
+ */
+const explorerMissing =
+  (f = fetch) =>
+  async (txid) => {
+    try {
+      const r = await timed(f, 6_000)(`https://api.whatsonchain.com/v1/bsv/main/tx/hash/${txid}`);
+      return r.status === 404;
+    } catch {
+      return false;
+    }
+  };
+
 /** True only when the network has the txid (networkStatus 'seen'). Fails closed. */
 const networkSeen =
   (env = process.env, f = fetch) =>
@@ -924,6 +945,7 @@ module.exports = {
   supabaseStore,
   arcSubmit,
   networkStatus,
+  explorerMissing,
   networkSeen,
   wocTx,
   unminedAncestors,
