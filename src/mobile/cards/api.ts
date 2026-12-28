@@ -30,11 +30,20 @@ export type CardModel = { id: string; label: string; sats: number; spicy?: boole
 export type AdFormatId = 'square' | 'story' | 'banner';
 export type AdFormatPrice = { id: AdFormatId; label: string; aspect: string; sats: number; usd: number };
 export type AdPrices = { model?: string; formats: AdFormatPrice[] };
+/** The finished bAd (bads.ts): 3 drafts, 1 change, a picture and a loop. Absent / null until the service sells it. */
+export type BadOffer = {
+  sats: number;
+  usd: number;
+  formats: { id: AdFormatId; label: string; aspect: string }[];
+  loopSeconds: number;
+  keepDays: number;
+};
 export type CardPrice = {
   kinds: CardKind[];
   models?: CardModel[];
   /** Absent / null until the card service offers adverts. */
   ads?: AdPrices | null;
+  bad?: BadOffer | null;
   payTo: string;
   expiresAt: string;
 };
@@ -142,7 +151,8 @@ export const getPrice = async (f: Fetch): Promise<CardPrice> => {
   const formats = Array.isArray(p?.ads?.formats)
     ? p.ads.formats.filter((x) => x && (x.id === 'square' || x.id === 'story' || x.id === 'banner') && isSats(x.sats))
     : [];
-  return { ...p, kinds, models, ads: formats.length ? { ...p.ads, formats } : null };
+  const bad = p?.bad && isSats(p.bad.sats) && Array.isArray(p.bad.formats) && p.bad.formats.length ? p.bad : null;
+  return { ...p, kinds, models, ads: formats.length ? { ...p.ads, formats } : null, bad };
 };
 
 /** The advert brief (bAds). business + offer are required; the rest is optional. */
@@ -257,8 +267,8 @@ export function checkQuote(q: CardQuote, limits: QuoteLimits = {}, now = Date.no
 }
 
 /** The one output that pays for the card: exactly quote.sats to quote.payTo. Pure. */
-export const cardPaymentOutputs = (q: CardQuote) => [
-  { lockingScript: new P2PKH().lock(q.payTo).toHex(), satoshis: q.sats, outputDescription: 'Greeting card' },
+export const cardPaymentOutputs = (q: CardQuote, what = 'Greeting card') => [
+  { lockingScript: new P2PKH().lock(q.payTo).toHex(), satoshis: q.sats, outputDescription: what },
 ];
 
 /** What /generate gets: the quote and the txid only. The wallet has broadcast the payment itself. */
@@ -275,11 +285,13 @@ export const payCardQuote = async (
   ctx: Pick<OneSatContext, 'wallet'>,
   q: CardQuote,
   limits: QuoteLimits = {},
+  as: { what: string; labels?: string[] } = { what: 'Greeting card' },
 ): Promise<CardPayment> => {
   checkQuote(q, limits);
   const r = await ctx.wallet.createAction({
-    description: 'Greeting card',
-    outputs: cardPaymentOutputs(q),
+    description: as.what,
+    ...(as.labels ? { labels: as.labels } : {}),
+    outputs: cardPaymentOutputs(q, as.what),
     options: { acceptDelayedBroadcast: false },
   });
   if (!r.txid) throw new Error('The wallet did not return the payment');

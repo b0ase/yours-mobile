@@ -30,6 +30,8 @@ export const RESERVED_PROTOCOLS: readonly Protocol[] = [
   [2, 'bwalletx x link'],
   [2, 'bwalletx business agent'],
   [2, 'bwallet calls'],
+  // The secret that opens this wallet's bAd orders (src/mobile/cards/bads.ts). A site that had it could see and choose them.
+  [2, 'bwallet bads'],
   // dns-dex.com domain token requests (src/mobile/domains/dnsdex.ts): an app must not sign these as the user.
   [2, 'dnsdex domain'],
   // bDNSx domain link record (src/mobile/domains/bdnsx.ts): the signature in _bdnsx.<domain> that links it to the user.

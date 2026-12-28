@@ -235,6 +235,7 @@ describe('store gating', () => {
     const m = src('../mint/MintButton.tsx');
     expect(m).toContain("GREETING_CARDS_ENABLED ? lazy(() => import('../cards/CardMaker')) : null");
     expect(m).toContain("GREETING_CARDS_ENABLED ? lazy(() => import('../cards/CardSend')) : null");
+    expect(m).toContain("GREETING_CARDS_ENABLED ? lazy(() => import('../cards/BadMaker')) : null");
     expect(m).not.toMatch(/^import .*cards\//m);
     expect(m).toContain('...(GREETING_CARDS_ENABLED');
   });

@@ -59,6 +59,7 @@ import { mintChoicesFor } from '../storeBuild';
 
 /** Greeting cards (bWalletX only): lazy chunks, absent from a store build. */
 const CardMaker = GREETING_CARDS_ENABLED ? lazy(() => import('../cards/CardMaker')) : null;
+const BadMaker = GREETING_CARDS_ENABLED ? lazy(() => import('../cards/BadMaker')) : null;
 const CardSend = GREETING_CARDS_ENABLED ? lazy(() => import('../cards/CardSend')) : null;
 
 /** Store build: media (NFT) only (storeBuild.ts). */
@@ -481,6 +482,18 @@ export const MintSheet = ({
     titleTouched.current = true;
   };
 
+  // A finished bAd → the normal mint: the picture as a Picture, the loop as a Video with the picture as its cover.
+  const mintBad = async (f: File, adTitle: string, cover: File | null) => {
+    const video = f.type.startsWith('video/');
+    setKindSel(video ? 'video' : 'picture');
+    setMedia(video ? { accept: 'video/*', label: 'a video' } : { accept: 'image/*', label: 'an image' });
+    setStep('media');
+    await pick(f);
+    if (video && cover) await pickCover(cover);
+    setTitle(adTitle);
+    titleTouched.current = true;
+  };
+
   const takeFrame = async () => {
     const el = videoRef.current;
     if (!el) return;
@@ -715,7 +728,11 @@ export const MintSheet = ({
           >
             {step === 'card' && CardMaker && (
               <Suspense fallback={null}>
-                <CardMaker onBack={() => setStep('choose')} onMint={(f, t, to) => void mintCard(f, t, to)} />
+                <CardMaker
+                  onBack={() => setStep('choose')}
+                  onMint={(f, t, to) => void mintCard(f, t, to)}
+                  onBad={() => setStep('ad')}
+                />
               </Suspense>
             )}
             {step === 'picture' && CardMaker && (
@@ -724,15 +741,17 @@ export const MintSheet = ({
                   initialKind="image"
                   onBack={() => setStep('choose')}
                   onMint={(f, t, to) => void mintCard(f, t, to)}
+                  onBad={() => setStep('ad')}
                 />
               </Suspense>
             )}
-            {step === 'ad' && CardMaker && (
+            {step === 'ad' && BadMaker && (
               <Suspense fallback={null}>
-                <CardMaker
-                  initialKind="ad"
+                <BadMaker
                   onBack={() => setStep('choose')}
+                  onPicture={() => setStep('picture')}
                   onMint={(f, t, to) => void mintCard(f, t, to)}
+                  onMintBad={(f, t, cover) => void mintBad(f, t, cover)}
                 />
               </Suspense>
             )}

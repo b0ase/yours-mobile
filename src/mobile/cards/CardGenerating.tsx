@@ -103,6 +103,8 @@ export default function CardGenerating({
   startedAt,
   children,
   blurred,
+  line: ownLine,
+  note,
 }: {
   /** Set when the card has arrived: the ring completes and the image comes in. */
   imageUrl?: string;
@@ -112,6 +114,9 @@ export default function CardGenerating({
   children?: ReactNode;
   /** 18+ before reveal: the image comes in blurred. */
   blurred?: boolean;
+  /** The words shown while it is made, when they aren't a card's (bAds). */
+  line?: string;
+  note?: string;
 }) {
   const [t0] = useState(() => startedAt ?? Date.now());
   const [now, setNow] = useState(() => Date.now());
@@ -136,7 +141,7 @@ export default function CardGenerating({
 
   const s = (now - t0) / 1000;
   const prog = ringProgress(s, done);
-  const line = statusLine(s);
+  const line = ownLine ?? statusLine(s);
   const R = 26;
   const C = 2 * Math.PI * R;
 
@@ -245,10 +250,14 @@ export default function CardGenerating({
               style={{ color: 'var(--bw-text)' }}
               data-testid="card-generating-line"
             >
-              {still ? 'Making your card…' : line}
+              {ownLine ?? (still ? 'Making your card…' : line)}
             </div>
             <div className="text-xs" style={{ color: 'var(--bw-muted)' }}>
-              Paid. This takes up to a minute · <span data-testid="card-generating-secs">{Math.floor(s)}s</span>
+              {note ?? (
+                <>
+                  Paid. This takes up to a minute · <span data-testid="card-generating-secs">{Math.floor(s)}s</span>
+                </>
+              )}
             </div>
           </div>
         </>

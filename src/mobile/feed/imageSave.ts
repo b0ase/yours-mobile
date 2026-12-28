@@ -96,7 +96,11 @@ export const saveImage = async (
     return 'opened';
   }
   const mime = blob.type.startsWith('image/') ? blob.type : m.mime;
-  const file = new File([blob], imageFileName(m.src, mime, m.ref), { type: mime });
+  return saveFile(new File([blob], imageFileName(m.src, mime, m.ref), { type: mime }), native);
+};
+
+/** The same routes for a file already in hand (a bAd's picture or loop). Call from a tap. */
+export const saveFile = async (file: File, native: boolean): Promise<SaveResult> => {
   const route: SaveRoute = saveRoute(file, native);
   if (route === 'native') return (await shareNative(file)) ? 'saved' : 'cancelled';
   if (route === 'share') {
