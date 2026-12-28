@@ -360,7 +360,7 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
                 >
                   Try again
                 </button>
-                {waiting.agree && (
+                {waiting.agree ? (
                   <button
                     onClick={() => void run(waiting.agree ?? undefined)}
                     className="rounded-full py-3 text-sm font-bold"
@@ -370,6 +370,10 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
                       ? `Delete anyway. I may lose these ${waiting.count} payments`
                       : 'Delete anyway. I may lose this payment'}
                   </button>
+                ) : (
+                  <p className="text-[13px] leading-snug" style={{ color: MUTED }}>
+                    If they never arrive, email {SUPPORT_EMAIL}.
+                  </p>
                 )}
               </div>
             )}

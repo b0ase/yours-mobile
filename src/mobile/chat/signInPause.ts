@@ -4,8 +4,8 @@
  *
  * 'running'   a delete is under way on this page, or finished and the account is still on this device. localStorage tells
  *             other tabs of the web wallet too; there it runs out by itself, in case the app was closed half way.
- * 'half-done' the bChat account is deleted and the paymail isn't. Kept until the delete is finished, also when the owner
- *             leaves the screen or closes the app.
+ * 'half-done' the bChat account is deleted and the paymail isn't. Saved the moment bChat's part is done and kept until the
+ *             delete is finished, also when the owner leaves the screen or closes the app.
  */
 const keyFor = (account: string) => `bwallet.delete.signInPaused.${account}`;
 export const PAUSE_MS = 15 * 60_000;
@@ -22,9 +22,9 @@ const save = (account: string, s: Saved | null) => {
   }
 };
 
-export const pauseSignIn = (account: string, now = Date.now()) => {
+export const pauseSignIn = (account: string, halfDone = false, now = Date.now()) => {
   running = account;
-  save(account, { at: now, why: 'running' });
+  save(account, { at: now, why: halfDone ? 'half-done' : 'running' });
 };
 
 /** The owner left the delete screen. `halfDone`: bChat's part is done and the paymail's isn't. */

@@ -346,8 +346,9 @@ export const deleteAccount = async (
 ): Promise<DeleteResult> => {
   const f: Fetch = opts.f ?? ((u, i) => fetch(u, i));
   const identityKey = await identityKeyOf(ctx);
-  pauseSignIn(addressOf(identityKey));
+  const address = addressOf(identityKey);
   const progress = deleteProgress(identityKey);
+  pauseSignIn(address, progress === 'done');
   const paymailDeps: PaymailDeps = {
     lookup: async () => (paymailEnabled() ? lookupPaymailState(f, identityKey) : { state: 'none' }),
     collect: () =>
@@ -368,7 +369,10 @@ export const deleteAccount = async (
           // Saved before it is sent, so closing the app at that moment doesn't lose it.
           beforeAsking: () => saveProgress(identityKey, 'unsure'),
         });
-        if (r) saveProgress(identityKey, 'done');
+        if (r) {
+          pauseSignIn(address, true); // now, not when the screen is left: the app may be closed before that
+          saveProgress(identityKey, 'done');
+        }
         return r;
       } catch (e) {
         // Only a clear refusal takes it back.
@@ -388,6 +392,7 @@ export const deleteAccount = async (
       `An earlier try got no clear answer from bChat. If anything of yours is still there, email ${SUPPORT_EMAIL}.`,
     );
   saveProgress(identityKey, null);
+  pauseSignIn(address);
 
   // This account's local data.
   opts.onStep?.('local');

@@ -627,6 +627,34 @@ describe('no sign-in to bChat meanwhile', () => {
     expect(signInPause(address)).toBeNull();
   });
 
+  test('the app closed half way: it is off from the moment bChat’s part is done, not only once the screen is left', async () => {
+    setChatAccount(address);
+    const seen: (string | null)[] = [];
+    // What is saved at each step is all that is left if the app is closed there.
+    const saved = () => {
+      const s = localStorage.getItem(`bwallet.delete.signInPaused.${address}`);
+      seen.push(s && (JSON.parse(s).why as string));
+    };
+    await deleteAccount(ctx, {
+      f: paymailServer({ name: true }).f,
+      http: bitsign([DONE]).http,
+      savedCopy: async () => saved(),
+      onStep: saved,
+    });
+    //                    payments, bchat, copy, the copy itself, paymail, local
+    expect(seen).toEqual(['running', 'running', 'half-done', 'half-done', 'half-done', 'running']);
+
+    // The next try, in an app opened afresh, begins and ends the same way.
+    await caught(
+      deleteAccount(ctx, { f: paymailServer({ name: true, del: [[409, WAITING]] }).f, http: bitsign([DONE]).http }),
+    );
+    leaveSignInPause(null, false); // closed
+    expect(signInPause(address, Date.now() + 100 * PAUSE_MS)).toContain('your paymail isn’t yet');
+    seen.length = 0;
+    await deleteAccount(ctx, { f: paymailServer({ name: true }).f, http: bitsign([]).http, onStep: saved });
+    expect(seen).toEqual(['half-done', 'half-done', 'half-done', 'running']);
+  });
+
   test('leaving after an unclear answer lets it sign in again: that is how to find out', async () => {
     await caught(deleteAccount(ctx, { f: paymailServer().f, http: bitsign(['no answer']).http }));
     expect(deleteProgress(KEY)).toBe('unsure');
@@ -635,7 +663,7 @@ describe('no sign-in to bChat meanwhile', () => {
   });
 
   test('another account is not held up; another tab is, for a while, without saying it is being deleted', () => {
-    pauseSignIn('1Ann', 1000);
+    pauseSignIn('1Ann', false, 1000);
     expect([signInPause('1Ann'), signInPause('1Bob'), signInPause(null)]).toEqual([
       'This account is being deleted.',
       null,
@@ -658,6 +686,9 @@ describe('the screen', () => {
     expect(screen.split('run(waiting.agree').length).toBe(2);
     expect(screen).toContain('if (!target.current) leaveDelete(identityKey.current);');
     expect(screen).toContain('Delete anyway. I may lose this payment');
+    // Too many to agree to: somebody to write to instead.
+    expect(screen).toContain('{waiting.agree ? (');
+    expect(screen).toContain('If they never arrive, email {SUPPORT_EMAIL}.');
   });
   test('says what is kept of a payment on its way', () => {
     expect(screen).toContain(
