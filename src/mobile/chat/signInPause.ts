@@ -1,38 +1,50 @@
 /**
  * No sign-in to bChat while this account is being deleted (account/deleteAccount.ts): a sign-in in the background would
- * make a new account under the wallet's name. Kept in memory, and in localStorage for other tabs of the web wallet, where
- * it runs out by itself in case the app was closed half way.
+ * make a new account under the wallet's name.
+ *
+ * 'running'   a delete is under way on this page, or finished and the account is still on this device. localStorage tells
+ *             other tabs of the web wallet too; there it runs out by itself, in case the app was closed half way.
+ * 'half-done' the bChat account is deleted and the paymail isn't. Kept until the delete is finished, also when the owner
+ *             leaves the screen or closes the app.
  */
-const KEY = 'bwallet.delete.signInPaused';
+const keyFor = (account: string) => `bwallet.delete.signInPaused.${account}`;
 export const PAUSE_MS = 15 * 60_000;
+type Saved = { at: number; why: 'running' | 'half-done' };
 
-let paused: string | null = null;
+let running: string | null = null;
+
+const save = (account: string, s: Saved | null) => {
+  try {
+    if (s) localStorage.setItem(keyFor(account), JSON.stringify(s));
+    else localStorage.removeItem(keyFor(account));
+  } catch {
+    /* storage unavailable: this page is paused all the same */
+  }
+};
 
 export const pauseSignIn = (account: string, now = Date.now()) => {
-  paused = account;
-  try {
-    localStorage.setItem(KEY, JSON.stringify({ account, at: now }));
-  } catch {
-    /* storage unavailable: this tab is paused all the same */
-  }
+  running = account;
+  save(account, { at: now, why: 'running' });
 };
 
-export const resumeSignIn = () => {
-  paused = null;
-  try {
-    localStorage.removeItem(KEY);
-  } catch {
-    /* storage unavailable */
-  }
+/** The owner left the delete screen. `halfDone`: bChat's part is done and the paymail's isn't. */
+export const leaveSignInPause = (account: string | null, halfDone: boolean, now = Date.now()) => {
+  running = null;
+  if (account) save(account, halfDone ? { at: now, why: 'half-done' } : null);
 };
 
-export const signInPaused = (account: string | null | undefined, now = Date.now()): boolean => {
-  if (!account) return false;
-  if (paused === account) return true;
+/** Why this account can't sign in to bChat now, in words to show, or null when it can. */
+export const signInPause = (account: string | null | undefined, now = Date.now()): string | null => {
+  if (!account) return null;
+  if (running === account) return 'This account is being deleted.';
+  let s: Partial<Saved> | null = null;
   try {
-    const p = JSON.parse(localStorage.getItem(KEY) || 'null') as { account?: string; at?: number } | null;
-    return p?.account === account && now - Number(p.at) < PAUSE_MS;
+    s = JSON.parse(localStorage.getItem(keyFor(account)) || 'null') as Partial<Saved> | null;
   } catch {
-    return false;
+    /* storage unavailable, or not ours */
   }
+  if (!s) return null;
+  if (s.why === 'half-done')
+    return 'Your bChat account is deleted, but your paymail isn’t yet. To finish, go to Settings › Delete account.';
+  return now - Number(s.at) < PAUSE_MS ? 'bChat sign-in is paused for this account. Try again in a few minutes.' : null;
 };

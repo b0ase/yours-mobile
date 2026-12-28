@@ -100,49 +100,61 @@ export const claimPaymail = async (
   return String(j.paymail);
 };
 
-/** The paymail server deleted nothing: payments are waiting for this wallet, or may be on their way. */
+/** Payments the owner was shown and says to give up: exactly these, and no more than this total. */
+export type AgreedLoss = {
+  satoshis: number;
+  references: string[];
+};
+
+/** The paymail server deleted nothing: payments are waiting to be collected. */
 export class PaymailWaiting extends Error {
   constructor(
     message: string,
-    /** Not collected yet. */
     readonly waiting: number,
-    /** Payment addresses given out just now, not paid yet. */
-    readonly arriving: number,
     readonly satoshis: number,
-    /** Of those waiting, delivered but not confirmed by the network. */
-    readonly unconfirmed: number,
+    /** What "delete anyway" would have to agree to; null when there are too many to list. */
+    readonly agree: AgreedLoss | null,
   ) {
     super(message);
   }
 }
+/** No clear answer: the paymail may be deleted, or not. */
+export class PaymailUnsure extends Error {}
 
 /**
  * Account deletion: remove this identity's paymail names and its inbox from the paymail server
- * (site/lib/paymail.js `delete`). Collect the inbox first. Throws PaymailWaiting while payments are waiting there.
- * `deleteAnyway`: how many of them the owner was shown and agreed to give up; only ever sent after that yes.
+ * (site/lib/paymail.js `delete`). Collect the inbox first. Throws PaymailWaiting while payments are waiting there, and
+ * PaymailUnsure when it can't tell what happened. `agreed`: what the owner was shown and said to give up; only ever sent
+ * after that yes.
  */
 export const deletePaymail = async (
   f: Fetch,
   wallet: Pick<WalletInterface, 'getPublicKey' | 'createSignature'>,
-  deleteAnyway?: number,
+  agreed?: AgreedLoss,
 ): Promise<{ alias: string | null }> => {
   if (!paymailEnabled()) return { alias: null };
-  const fields = { confirm: 'DELETE', ...(deleteAnyway ? { deleteAnyway: String(deleteAnyway) } : {}) };
-  const r = await f(api('delete'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(await signRequest(wallet, 'delete', fields)),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (j?.code === 'payments_waiting')
-    throw new PaymailWaiting(
-      String(j.error),
-      Number(j.waiting) || 0,
-      Number(j.arriving) || 0,
-      Number(j.satoshis) || 0,
-      Number(j.unconfirmed) || 0,
-    );
-  if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+  const deleteAnyway = agreed && `${agreed.satoshis};${agreed.references.join(',')}`;
+  const body = await signRequest(wallet, 'delete', { confirm: 'DELETE', ...(deleteAnyway ? { deleteAnyway } : {}) });
+  let r: Response;
+  try {
+    r = await f(api('delete'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new PaymailUnsure(e instanceof Error ? e.message : String(e));
+  }
+  const j = await r.json().catch(() => null);
+  if (j?.code === 'payments_waiting') {
+    const satoshis = Number(j.satoshis) || 0;
+    const references = Array.isArray(j.references) ? j.references.map(String) : null;
+    throw new PaymailWaiting(String(j.error), Number(j.waiting) || 0, satoshis, references && { satoshis, references });
+  }
+  const said = typeof j?.error === 'string' ? j.error : `HTTP ${r.status}`;
+  // A refusal says so (4xx, or a code). A crash or an answer that can't be read may have come after it was deleted.
+  if (r.ok ? j?.deleted !== true : r.status >= 500 && !j?.code) throw new PaymailUnsure(said);
+  if (!r.ok) throw new Error(said);
   return { alias: typeof j.alias === 'string' ? j.alias : null };
 };
 
@@ -379,15 +391,15 @@ export const collectPaymailInbox = async (
 ): Promise<{
   collected: number;
   satoshis: number;
-  /** Still waiting there: it couldn't be taken in this time. */
-  left: number;
+  /** References of those still waiting there: they couldn't be taken in this time. */
+  left: string[];
   leftSatoshis: number;
 }> => {
-  if (!paymailEnabled()) return { collected: 0, satoshis: 0, left: 0, leftSatoshis: 0 };
+  if (!paymailEnabled()) return { collected: 0, satoshis: 0, left: [], leftSatoshis: 0 };
   const inbox = await postJson(f, api('inbox'), await signRequest(wallet, 'inbox', {}));
   const done: string[] = [];
   let satoshis = 0;
-  let left = 0;
+  const left: string[] = [];
   let leftSatoshis = 0;
   for (const p of (inbox.payments ?? []) as InboxPayment[]) {
     try {
@@ -412,7 +424,7 @@ export const collectPaymailInbox = async (
       // Already internalized (e.g. a previous ack failed) → ack it; anything else stays queued for next time.
       if (/already|duplicate|exists/i.test(String(e))) done.push(p.reference);
       else {
-        left++;
+        left.push(p.reference);
         leftSatoshis += p.outputs.reduce((s, o) => s + Number(o.satoshis), 0);
         console.warn('[paymail] could not internalize', p.txid, e);
       }

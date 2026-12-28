@@ -5,9 +5,9 @@ import { ArrowLeft, Loader2 } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { loadSession } from '../chat/api';
-import { resumeSignIn } from '../chat/signInPause';
 import { walletSigner } from '../chat/signer';
 import { identityKeyOf } from '../kyc/kycWallet';
+import type { AgreedLoss } from '../names/paymail';
 import { YoursNative } from '../native';
 import { WIPE_FAILED_HINT, wipeLocalWallet } from '../forgot/wipe';
 import { deleteKey } from '../agent/keyStore';
@@ -20,6 +20,7 @@ import {
   confirmMatches,
   deleteAccount,
   deleteProgress,
+  leaveDelete,
   MajorityHolderAsk,
   PaymentsWaiting,
   removeFromDevice,
@@ -49,6 +50,7 @@ const DELETED = [
 const KEPT = [
   'Anything on the blockchain: transactions, tokens, NFTs, inscriptions and on-chain posts are public and permanent. Nobody, including us, can delete them.',
   'Records the law requires us to keep (identity verification, signed agreements, company registers).',
+  'Details needed to recover a payment sent to your paymail. They are kept for up to 12 months.',
 ];
 const STEP_TEXT: Record<DeleteStep, string> = {
   payments: 'Collecting payments waiting for you…',
@@ -80,10 +82,11 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
   const [notes, setNotes] = useState<string[] | null>(null);
   /** What the server says it means to go on, when it wants a plain yes first. */
   const [ask, setAsk] = useState('');
-  /** Payments that haven't reached this wallet, and how many, when going on would lose them. */
-  const [waiting, setWaiting] = useState<{ text: string; count: number } | null>(null);
+  /** Payments that haven't reached this wallet, when going on would lose them: exactly what is shown now. */
+  const [waiting, setWaiting] = useState<PaymentsWaiting | null>(null);
   /** What an earlier try did, also from before the app was closed. */
   const [earlier, setEarlier] = useState<DeleteProgress>(null);
+  const identityKey = useRef<string | null>(null);
   /** They were told what holding most of a company means, and agreed. */
   const majorityOk = useRef(false);
 
@@ -91,7 +94,11 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
     let live = true;
     if (apiContext)
       void identityKeyOf(apiContext)
-        .then((k) => live && setEarlier(deleteProgress(k)))
+        .then((k) => {
+          if (!live) return;
+          identityKey.current = k;
+          setEarlier(deleteProgress(k));
+        })
         .catch(() => undefined);
     return () => {
       live = false;
@@ -121,10 +128,10 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
    */
   const target = useRef<RemoveTarget | null>(null);
 
-  // Leaving without finishing: this account can sign in to bChat again. Once it is deleted, it can't.
+  // Leaving without finishing. Once everything is deleted, sign-in stays off until the account leaves this device.
   useEffect(
     () => () => {
-      if (!target.current) resumeSignIn();
+      if (!target.current) leaveDelete(identityKey.current);
     },
     [],
   );
@@ -167,8 +174,8 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
     }
   };
 
-  /** `lose`: how many waiting payments they were just shown and said to delete anyway. */
-  const run = async (lose?: number) => {
+  /** `lose`: the waiting payments they were just shown and said to delete anyway. Never kept for another try. */
+  const run = async (lose?: AgreedLoss) => {
     if (!apiContext) return setError('Unlock the wallet first.');
     setBusy(true);
     setError('');
@@ -195,7 +202,7 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
     } catch (e) {
       setStep(null);
       if (e instanceof MajorityHolderAsk) return setAsk(e.message);
-      if (e instanceof PaymentsWaiting) return setWaiting({ text: e.message, count: e.count });
+      if (e instanceof PaymentsWaiting) return setWaiting(e);
       setError(
         `${e instanceof Error ? e.message : String(e)} Nothing was removed from this phone. Try again, or email ${SUPPORT_EMAIL}.`,
       );
@@ -272,7 +279,7 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
               {list(DELETED, RED)}
             </div>
             <div className="rounded-2xl p-4 flex flex-col gap-2" style={{ background: PANEL }}>
-              <div className="text-sm font-bold text-white">What can’t be deleted</div>
+              <div className="text-sm font-bold text-white">What is kept</div>
               {list(KEPT, MUTED)}
             </div>
             <div
@@ -345,7 +352,7 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
                 className="rounded-2xl p-4 flex flex-col gap-3"
                 style={{ background: PANEL, border: `1px solid ${RED}` }}
               >
-                <p className="text-[13px] leading-snug text-white">{waiting.text}</p>
+                <p className="text-[13px] leading-snug text-white">{waiting.message}</p>
                 <button
                   onClick={() => void run()}
                   className="rounded-full py-3 text-sm font-bold"
@@ -353,15 +360,17 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
                 >
                   Try again
                 </button>
-                <button
-                  onClick={() => void run(waiting.count)}
-                  className="rounded-full py-3 text-sm font-bold"
-                  style={{ border: `1px solid ${RED}`, color: RED }}
-                >
-                  {waiting.count > 1
-                    ? `Delete anyway. I may lose these ${waiting.count} payments`
-                    : 'Delete anyway. I may lose this payment'}
-                </button>
+                {waiting.agree && (
+                  <button
+                    onClick={() => void run(waiting.agree ?? undefined)}
+                    className="rounded-full py-3 text-sm font-bold"
+                    style={{ border: `1px solid ${RED}`, color: RED }}
+                  >
+                    {waiting.count > 1
+                      ? `Delete anyway. I may lose these ${waiting.count} payments`
+                      : 'Delete anyway. I may lose this payment'}
+                  </button>
+                )}
               </div>
             )}
             <button

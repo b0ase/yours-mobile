@@ -3,9 +3,9 @@ import { readFileSync } from 'fs';
 import { PrivateKey, ProtoWallet, Utils } from '@bsv/sdk';
 import type { OneSatContext } from '@1sat/actions';
 import { BchatClient, setChatAccount, type HttpResponse } from '../chat/api';
-import { PAUSE_MS, pauseSignIn, resumeSignIn, signInPaused } from '../chat/signInPause';
+import { leaveSignInPause, PAUSE_MS, pauseSignIn, signInPause } from '../chat/signInPause';
 import { walletSigner } from '../chat/signer';
-import { PaymailWaiting } from '../names/paymail';
+import { deletePaymail, PaymailUnsure, PaymailWaiting, type AgreedLoss } from '../names/paymail';
 import { keepGlobals } from '../../testing/stubGlobals';
 import {
   ACCOUNT_DELETE_KEY_ID,
@@ -15,6 +15,7 @@ import {
   deleteAccount,
   deleteOnServer,
   deleteProgress,
+  leaveDelete,
   removePaymail,
   DeleteStopped,
   MajorityHolderAsk,
@@ -39,7 +40,7 @@ beforeEach(() => {
 const key = PrivateKey.fromRandom();
 const KEY = key.toPublicKey().toString();
 const ctx = { wallet: new ProtoWallet(key) } as unknown as OneSatContext;
-afterEach(resumeSignIn);
+afterEach(() => leaveSignInPause(null, false));
 const caught = async (p: Promise<unknown>) => {
   try {
     await p;
@@ -251,9 +252,11 @@ describe('the order', () => {
   });
 
   test('payments that can’t be collected stop it before the server is asked', async () => {
-    const w = world('payments', new PaymentsWaiting('One is waiting.', 1));
+    const agree = { satoshis: 1, references: ['r'] };
+    const w = world('payments', new PaymentsWaiting('One is waiting.', 1, agree));
     const e = (await caught(w.run())) as PaymentsWaiting;
     expect([e.constructor, e.message, e.count]).toEqual([PaymentsWaiting, 'One is waiting. Nothing was deleted.', 1]);
+    expect(e.agree).toBe(agree);
     expect(w.steps).toEqual(['payments']);
     expect(w.there.size).toBe(3);
     for (const p of ['done', 'unsure'] as const)
@@ -279,7 +282,11 @@ describe('the order', () => {
   });
 
   test('payments that turn up by then are asked about too, saying what is gone already', async () => {
-    const e = (await caught(world('paymail', new PaymentsWaiting('One is waiting.', 2)).run())) as PaymentsWaiting;
+    const agree = { satoshis: 1, references: ['r'] };
+    const e = (await caught(
+      world('paymail', new PaymentsWaiting('One is waiting.', 2, agree)).run(),
+    )) as PaymentsWaiting;
+    expect(e.agree).toBe(agree);
     expect(e).toBeInstanceOf(PaymentsWaiting);
     expect([e.count, e.message]).toEqual([
       2,
@@ -320,7 +327,8 @@ describe('the paymail', () => {
     const did: string[] = [];
     const stuck = o.stuck ?? 0;
     let good = (o.n ?? 0) - stuck;
-    const run = (lose?: number) =>
+    const refs = Array.from({ length: stuck }, (_, i) => `r${i}`);
+    const run = (lose?: AgreedLoss) =>
       removePaymail(
         {
           lookup: async () =>
@@ -332,10 +340,10 @@ describe('the paymail', () => {
             if (o.inbox) throw o.inbox;
             const listed = Math.min(50 - stuck, good);
             good -= listed;
-            return { collected: listed, left: stuck, leftSatoshis: stuck * 1500 };
+            return { collected: listed, left: refs, leftSatoshis: stuck * 1500 };
           },
-          remove: async (deleteAnyway) => {
-            did.push(deleteAnyway === undefined ? 'delete' : `delete anyway ${deleteAnyway}`);
+          remove: async (agreed) => {
+            did.push(agreed ? `delete anyway ${agreed.references}` : 'delete');
             if (o.refuse) throw o.refuse;
             return { alias: o.gone ? null : 'alice' };
           },
@@ -349,7 +357,7 @@ describe('the paymail', () => {
     const p = paymail({ n: 120 });
     expect(await p.run()).toBe('alice@example.test');
     expect(p.did).toEqual(['collect', 'collect', 'collect', 'collect', 'delete']);
-    await expect(collectAll(async () => ({ collected: 1, left: 0, leftSatoshis: 0 }))).rejects.toThrow(
+    await expect(collectAll(async () => ({ collected: 1, left: [], leftSatoshis: 0 }))).rejects.toThrow(
       'still coming in',
     );
   });
@@ -384,32 +392,74 @@ describe('the paymail', () => {
     expect([down.did, one.did]).toEqual([['collect'], ['collect', 'collect']]);
   });
 
-  test('"delete anyway" is sent only after a yes, for the number they were shown, and no more', async () => {
+  test('"delete anyway" is sent only after a yes, for the very payments shown', async () => {
     const p = paymail({ n: 2, stuck: 2 });
-    expect(await caught(p.run(1))).toBeInstanceOf(PaymentsWaiting);
-    expect(await p.run(2)).toBe('alice@example.test');
-    expect(p.did).toEqual(['collect', 'collect', 'delete anyway 2']);
+    const e = (await caught(p.run())) as PaymentsWaiting;
+    expect(e.agree).toEqual({ satoshis: 3000, references: ['r0', 'r1'] });
+    // Another one has taken a place among them.
+    expect(await caught(p.run({ ...e.agree!, references: ['r0', 'r9'] }))).toBeInstanceOf(PaymentsWaiting);
+    expect(await p.run({ ...e.agree!, references: ['r0', 'r1', 'r9'] })).toBe('alice@example.test');
+    expect(p.did).toEqual(['collect', 'collect', 'collect', 'delete anyway r0,r1,r9']);
   });
 
   test('what the paymail server still holds is asked about in the same way', async () => {
-    const ask = async (...a: [number, number, number, number]) =>
-      (await caught(paymail({ refuse: new PaymailWaiting('x', ...a) }).run())) as PaymentsWaiting;
-    const both = await ask(1, 1, 100_000_000, 1);
-    expect([both.count, both.message]).toEqual([
-      2,
-      'A payment of 1 BSV hasn’t reached this wallet yet. Another may be on its way. Try again in 15 minutes.',
+    const agree = { satoshis: 5, references: ['a'] };
+    const ask = async (waiting: number, satoshis: number, a: AgreedLoss | null = agree) =>
+      (await caught(paymail({ refuse: new PaymailWaiting('x', waiting, satoshis, a) }).run())) as PaymentsWaiting;
+    const one = await ask(1, 100_000_000);
+    expect([one.count, one.message, one.agree]).toEqual([
+      1,
+      'A payment of 1 BSV hasn’t reached this wallet yet. Try again in a few minutes.',
+      agree,
     ]);
-    const coming = await ask(0, 1, 0, 0);
-    expect([coming.count, coming.message]).toEqual([1, 'A payment to you may be on its way. Try again in 15 minutes.']);
-    expect((await ask(1, 0, 5, 1)).message).toEndWith('Try again in 15 minutes.');
-    expect((await ask(1, 0, 5, 0)).message).toEndWith('Try again in a few minutes.');
+    expect((await ask(600, 5, null)).agree).toBeNull();
     const other = paymail({ refuse: new Error('This name still has payment records.') });
     expect((await caught(other.run())).message).toBe('This name still has payment records.');
+  });
+
+  test('the request names what was agreed, and the answer is read for what it is', async () => {
+    const wallet = new ProtoWallet(key);
+    const go = async (status: number | 'lost', body: unknown, agreed?: AgreedLoss) => {
+      let sent: Record<string, string> = {};
+      const f = async (_u: string, i?: RequestInit) => {
+        sent = JSON.parse(String(i?.body)).fields;
+        if (status === 'lost') throw new Error('Load failed');
+        return new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+      };
+      const out = await deletePaymail(f, wallet, agreed).catch((e) => e as Error);
+      return { out, sent };
+    };
+    const plain = await go(200, { deleted: true, alias: 'ann' });
+    expect(plain.out).toEqual({ alias: 'ann' });
+    expect('deleteAnyway' in plain.sent).toBe(false);
+    const agreed = { satoshis: 12, references: ['a', 'b'] };
+    expect((await go(200, { deleted: true }, agreed)).sent.deleteAnyway).toBe('12;a,b');
+    const waiting = { error: 'x', code: 'payments_waiting', waiting: 2, satoshis: 12 };
+    const listed = await go(409, { ...waiting, references: ['a', 'b'] });
+    expect(listed.out).toBeInstanceOf(PaymailWaiting);
+    expect(listed.out).toMatchObject({ waiting: 2, satoshis: 12, agree: agreed });
+    expect((await go(409, { ...waiting, references: null })).out).toMatchObject({ agree: null });
+    for (const [status, body] of [
+      ['lost', null],
+      [500, { error: 'server-error' }],
+      [504, 'gateway'],
+      [200, 'not json'],
+    ] as const)
+      expect((await go(status, body)).out).toBeInstanceOf(PaymailUnsure);
+    for (const [status, body] of [
+      [503, { error: 'Not now.', code: 'delete_unavailable' }],
+      [401, { error: 'Signature expired' }],
+      [429, 'slow down'],
+    ] as const) {
+      const { out } = await go(status, body);
+      expect(out).toBeInstanceOf(Error);
+      expect(out).not.toBeInstanceOf(PaymailUnsure);
+    }
   });
 });
 
 /** The paymail server: `ann` with `inbox` payments that can't be read, and what `delete` answers. */
-const paymailServer = (o: { name?: boolean; inbox?: number; del?: [number, unknown][] } = {}) => {
+const paymailServer = (o: { name?: boolean; inbox?: number; del?: [number | 'lost', unknown][] } = {}) => {
   const asked: { op: string; fields?: Record<string, string> }[] = [];
   const f = async (u: string, i?: RequestInit) => {
     const op = new URL(u).pathname.split('/').at(-1)!;
@@ -426,11 +476,12 @@ const paymailServer = (o: { name?: boolean; inbox?: number; del?: [number, unkno
         })),
       });
     const [status, body] = o.del?.shift() ?? [200, { deleted: true, alias: 'ann' }];
+    if (status === 'lost') throw new Error('Load failed');
     return out(status, body);
   };
   return { f, asked, ops: () => asked.map((a) => a.op) };
 };
-const WAITING = { error: 'x', code: 'payments_waiting', waiting: 1, unconfirmed: 1, satoshis: 900, arriving: 0 };
+const WAITING = { error: 'x', code: 'payments_waiting', waiting: 1, satoshis: 900, references: ['held'] };
 const NOTE = `bwallet.kyc.summary.${KEY}`;
 
 describe('the whole of it', () => {
@@ -460,8 +511,8 @@ describe('the whole of it', () => {
       'A payment of 0.000007 BSV hasn’t reached this wallet yet. Try again in a few minutes. Nothing was deleted.',
     );
     expect([s.asked.length, e.count, localStorage.getItem(NOTE)]).toEqual([0, 1, 'x']);
-    await deleteAccount(ctx, { f: p.f, http: s.http, lose: 1 });
-    expect(p.asked.at(-1)).toMatchObject({ op: 'delete', fields: { confirm: 'DELETE', deleteAnyway: '1' } });
+    await deleteAccount(ctx, { f: p.f, http: s.http, lose: e.agree! });
+    expect(p.asked.at(-1)).toMatchObject({ op: 'delete', fields: { confirm: 'DELETE', deleteAnyway: '700;r0' } });
   });
 
   test('the paymail server stops it: the phone keeps everything, and closing the app forgets nothing', async () => {
@@ -470,7 +521,7 @@ describe('the whole of it', () => {
       name: true,
       del: [
         [409, WAITING],
-        [503, { error: 'Not now.' }],
+        [503, { error: 'Not now.', code: 'x' }],
       ],
     });
     const e = (await caught(deleteAccount(ctx, { f: p.f, http: s.http }))) as PaymentsWaiting;
@@ -496,6 +547,38 @@ describe('the whole of it', () => {
     expect([deleteProgress(KEY), localStorage.getItem(NOTE)]).toEqual([null, null]);
   });
 
+  test('closing the app while bChat is being asked is remembered; a clear refusal is not held against it', async () => {
+    let during: unknown;
+    const s = bitsign([majority, DONE]);
+    const http: typeof s.http = (r) => {
+      if (r.url.endsWith('/account/delete')) during = deleteProgress(KEY);
+      return s.http(r);
+    };
+    await caught(deleteAccount(ctx, { f: paymailServer().f, http }));
+    expect([during, deleteProgress(KEY)]).toEqual(['unsure', null]);
+    // The app closed at that moment, and next time the paymail server is down.
+    localStorage.setItem(`bwallet.delete.progress.${KEY}`, 'unsure');
+    const down = async () => new Response('', { status: 503 });
+    expect((await caught(deleteAccount(ctx, { f: down, http }))).message).toEndWith('Nothing more was deleted.');
+    // A refusal after an unclear try leaves it unclear.
+    await caught(deleteAccount(ctx, { f: paymailServer().f, http: bitsign([majority]).http }));
+    expect(deleteProgress(KEY)).toBe('unsure');
+  });
+
+  test('when the paymail’s answer is lost, it may be deleted or not, and Try again finds out', async () => {
+    const s = bitsign([DONE]);
+    const p = paymailServer({ name: true, del: [['lost', null]] });
+    expect((await caught(deleteAccount(ctx, { f: p.f, http: s.http }))).message).toBe(
+      'Your bChat account is deleted, but your paymail may not be. Load failed.',
+    );
+    expect((await deleteAccount(ctx, { f: paymailServer().f, http: s.http })).notes).toEqual([]);
+  });
+
+  test('a wallet bChat has no account for is told so', async () => {
+    const r = await deleteAccount(ctx, { f: paymailServer().f, http: bitsign([], { none: true }).http });
+    expect(r.notes).toEqual(['bChat has no account this wallet can open, so there was nothing to delete there.']);
+  });
+
   test('an unclear answer followed by a clear one needs no note', async () => {
     const s = bitsign([PART_WAY, DONE]);
     await caught(deleteAccount(ctx, { f: paymailServer().f, http: s.http }));
@@ -515,7 +598,7 @@ describe('no sign-in to bChat meanwhile', () => {
     await expect(signIn(s.http)).rejects.toThrow('being deleted');
     await expect(new BchatClient(s.http, null).claimHandle('CT', 'ann', address)).rejects.toThrow('being deleted');
     expect(s.asked.length).toBe(before);
-    resumeSignIn();
+    leaveDelete(KEY);
     const half = bitsign([]);
     const http: typeof half.http = async (r) => {
       const out = await half.http(r);
@@ -524,18 +607,45 @@ describe('no sign-in to bChat meanwhile', () => {
     };
     await expect(signIn(http)).rejects.toThrow('being deleted');
     expect(half.verified()).toEqual([]);
-    resumeSignIn();
+    leaveDelete(KEY);
     expect((await signIn(bitsign([]).http)).handle).toBe('$Alice');
   });
 
-  test('another account is not held up; another tab is, for a while', () => {
+  test('with bChat’s part done and the paymail still there, it stays off after leaving, and says what to do', async () => {
+    setChatAccount(address);
+    const s = bitsign([DONE]);
+    await caught(deleteAccount(ctx, { f: paymailServer({ name: true, del: [[409, WAITING]] }).f, http: s.http }));
+    leaveDelete(KEY);
+    for (const later of [0, 100 * PAUSE_MS])
+      expect(signInPause(address, Date.now() + later)).toBe(
+        'Your bChat account is deleted, but your paymail isn’t yet. To finish, go to Settings › Delete account.',
+      );
+    leaveDelete(null); // left again before the screen knew whose it was
+    await expect(signIn(s.http)).rejects.toThrow('To finish');
+    await deleteAccount(ctx, { f: paymailServer({ name: true }).f, http: s.http });
+    leaveDelete(KEY);
+    expect(signInPause(address)).toBeNull();
+  });
+
+  test('leaving after an unclear answer lets it sign in again: that is how to find out', async () => {
+    await caught(deleteAccount(ctx, { f: paymailServer().f, http: bitsign(['no answer']).http }));
+    expect(deleteProgress(KEY)).toBe('unsure');
+    leaveDelete(KEY);
+    expect(signInPause(address)).toBeNull();
+  });
+
+  test('another account is not held up; another tab is, for a while, without saying it is being deleted', () => {
     pauseSignIn('1Ann', 1000);
-    expect([signInPaused('1Ann'), signInPaused('1Bob'), signInPaused(null)]).toEqual([true, false, false]);
-    const saved = localStorage.getItem('bwallet.delete.signInPaused')!;
-    resumeSignIn();
-    expect(signInPaused('1Ann', 1001)).toBe(false);
-    localStorage.setItem('bwallet.delete.signInPaused', saved);
-    expect([signInPaused('1Ann', 1001), signInPaused('1Ann', 1000 + PAUSE_MS)]).toEqual([true, false]);
+    expect([signInPause('1Ann'), signInPause('1Bob'), signInPause(null)]).toEqual([
+      'This account is being deleted.',
+      null,
+      null,
+    ]);
+    leaveSignInPause(null, false); // the app was closed: only what was saved is left
+    expect(signInPause('1Ann', 1001)).toBe('bChat sign-in is paused for this account. Try again in a few minutes.');
+    expect(signInPause('1Ann', 1000 + PAUSE_MS)).toBeNull();
+    leaveSignInPause('1Ann', false);
+    expect(signInPause('1Ann', 1001)).toBeNull();
   });
 });
 
@@ -545,8 +655,14 @@ describe('the screen', () => {
     expect(screen).toContain('if (e instanceof MajorityHolderAsk) return setAsk(e.message);');
     expect(screen.split('majorityOk.current = true').length).toBe(2);
     expect(screen).toContain('Keep my account');
-    expect(screen.split('run(waiting.count)').length).toBe(2);
+    expect(screen.split('run(waiting.agree').length).toBe(2);
+    expect(screen).toContain('if (!target.current) leaveDelete(identityKey.current);');
     expect(screen).toContain('Delete anyway. I may lose this payment');
+  });
+  test('says what is kept of a payment on its way', () => {
+    expect(screen).toContain(
+      'Details needed to recover a payment sent to your paymail. They are kept for up to 12 months.',
+    );
   });
   test('says at the start that both the recovery phrase and the backup are needed, as it does at the end', () => {
     expect(screen.split('BACK_UP}').length).toBe(3);

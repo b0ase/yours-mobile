@@ -1,7 +1,7 @@
 import { PublicKey, Utils } from '@bsv/sdk';
 import type { OneSatContext } from '@1sat/actions';
 import { BchatClient, ChatApiError, defaultHttp, saveSession, type ChatSession, type Http } from '../chat/api';
-import { pauseSignIn } from '../chat/signInPause';
+import { leaveSignInPause, pauseSignIn } from '../chat/signInPause';
 import { isNative } from '../native';
 import { identityKeyOf } from '../kyc/kycWallet';
 import { walletSigner } from '../chat/signer';
@@ -10,7 +10,9 @@ import {
   deletePaymail,
   lookupPaymailState,
   paymailEnabled,
+  PaymailUnsure,
   PaymailWaiting,
+  type AgreedLoss,
   type PaymailLookup,
 } from '../names/paymail';
 import type { Fetch } from '../names/names';
@@ -31,11 +33,12 @@ import { CLOSE_FOR_RELOAD_CAP_MS } from './closeForReload';
  *   2. bChat / bit-sign: POST /api/bitsign/account/delete with a BRC-3 signature over accountDeleteMessage (must match
  *      bit-sign src/lib/store-safety.ts). It can refuse, so nothing is deleted before it is asked;
  *   3. the saved copy of the user's accounts, if this is the main account (accountSync/engine.ts);
- *   4. the paymail (pay.bwallet.space): collected once more, then its names and inbox deleted.
+ *   4. the paymail (pay.bwallet.space): collected once more, then its names and inbox deleted. ⚠ Always after bChat: an
+ *      account bChat knows only through this paymail can't be found once the paymail is gone.
  * Every step can be run again: one that is done already has nothing left to do. Then this account's local data. Removing
  * the account (or the whole wallet) from the device is the caller's last step (DeleteAccountScreen).
  *
- * bChat sign-in is paused from the start (chat/signInPause.ts); the caller resumes it if the owner leaves.
+ * bChat sign-in is paused from the start (chat/signInPause.ts); the caller says when the owner leaves (leaveDelete).
  *
  * On-chain data (transactions, tokens, inscriptions, posts) cannot be deleted by anyone.
  */
@@ -99,28 +102,29 @@ export class DeleteStopped extends Error {
  */
 export class MajorityHolderAsk extends Error {}
 /**
- * Payments sent to this wallet haven't reached it. Try again later, or call again with `lose: count` only if the owner
- * says to delete anyway: they may lose what the message shows them.
+ * Payments sent to this wallet haven't reached it. Try again later, or call again with `lose: agree` only if the owner
+ * says to delete anyway: they may lose what the message shows them, and nothing else.
  */
 export class PaymentsWaiting extends Error {
   constructor(
     message: string,
     readonly count: number,
+    /** Null: too many to agree to; there is only trying again. */
+    readonly agree: AgreedLoss | null,
   ) {
     super(message);
   }
 }
+/** A step that can't tell whether it was done. */
+class StepUnsure extends Error {}
 
 const bsv = (satoshis: number) => `${(satoshis / 1e8).toFixed(8).replace(/\.?0+$/, '')} BSV`;
-/** Something not settled yet (unconfirmed, or on its way) is, one way or the other, within 15 minutes. */
-const waitingText = (waiting: number, satoshis: number, arriving = 0, unconfirmed = 0) => {
-  if (!waiting) return 'A payment to you may be on its way. Try again in 15 minutes.';
-  const what =
+const waitingText = (waiting: number, satoshis: number) =>
+  `${
     waiting === 1
       ? `A payment of ${bsv(satoshis)} hasn’t reached this wallet yet.`
-      : `${waiting} payments, ${bsv(satoshis)} in all, haven’t reached this wallet yet.`;
-  return `${what}${arriving ? ' Another may be on its way.' : ''} Try again in ${arriving || unconfirmed ? '15' : 'a few'} minutes.`;
-};
+      : `${waiting} payments, ${bsv(satoshis)} in all, haven’t reached this wallet yet.`
+  } Try again in a few minutes.`;
 
 const sentence = (e: unknown) => {
   const m = (e instanceof Error ? e.message : String(e)).trim();
@@ -131,13 +135,19 @@ const sentence = (e: unknown) => {
 const kept = new Map<string, ChatSession>();
 
 /**
- * Ask bChat / bit-sign to delete this wallet's account there. Null: it has none. Throws MajorityHolderAsk, or
+ * Ask bChat / bit-sign to delete this wallet's account there. Null: there is none this wallet can open. Throws MajorityHolderAsk, or
  * DeleteStopped with the server's own words.
  */
 export const deleteOnServer = async (
   ctx: OneSatContext,
   identityKey: string,
-  o: { majorityOk?: boolean; progress?: DeleteProgress; http?: Http } = {},
+  o: {
+    majorityOk?: boolean;
+    progress?: DeleteProgress;
+    http?: Http;
+    /** Called right before the request goes: from then on, only a clear answer says what happened. */
+    beforeAsking?: () => void;
+  } = {},
 ): Promise<{ handle: string; note?: string } | null> => {
   const http = o.http ?? defaultHttp(isNative);
   const ask = async (session: ChatSession) => {
@@ -150,6 +160,7 @@ export const deleteOnServer = async (
       keyID: ACCOUNT_DELETE_KEY_ID,
       counterparty: 'anyone',
     });
+    o.beforeAsking?.();
     const r = await client.deleteAccount({
       identity_key: identityKey,
       timestamp,
@@ -206,13 +217,15 @@ export const deleteOnServer = async (
   }
 };
 
-type Collected = { collected: number; left: number; leftSatoshis: number };
+type Collected = { collected: number; left: string[]; leftSatoshis: number };
 
 /** Collect until the inbox is empty (it lists 50 at a time). What is left is what couldn't be taken in. */
-export const collectAll = async (collect: () => Promise<Collected>): Promise<{ left: number; satoshis: number }> => {
+export const collectAll = async (
+  collect: () => Promise<Collected>,
+): Promise<{ references: string[]; satoshis: number }> => {
   for (let round = 0; round < 100; round++) {
     const r = await collect();
-    if (!r.collected) return { left: r.left, satoshis: r.leftSatoshis };
+    if (!r.collected) return { references: r.left, satoshis: r.leftSatoshis };
   }
   throw new Error('Payments are still coming in.');
 };
@@ -221,36 +234,40 @@ export const collectAll = async (collect: () => Promise<Collected>): Promise<{ l
 export type PaymailDeps = {
   lookup: () => Promise<PaymailLookup>;
   collect: () => Promise<Collected>;
-  remove: (deleteAnyway?: number) => Promise<{ alias: string | null }>;
+  remove: (agreed?: AgreedLoss) => Promise<{ alias: string | null }>;
 };
 
 /**
- * Bring in everything waiting at the paymail. Throws PaymentsWaiting for what can't be, unless it is no more than the
- * owner agreed to lose. Resolves what the look-up said; only a definite "none" is skipped.
+ * Bring in everything waiting at the paymail. Throws PaymentsWaiting for what can't be, unless every one of those is a
+ * payment the owner agreed to give up. Resolves what the look-up said; only a definite "none" is skipped.
  */
-export const collectPayments = async (d: PaymailDeps, lose = 0): Promise<PaymailLookup> => {
+export const collectPayments = async (d: PaymailDeps, lose?: AgreedLoss): Promise<PaymailLookup> => {
   const has = await d.lookup();
   if (has.state === 'none') return has;
-  const { left, satoshis } = await collectAll(d.collect).catch((e) => {
+  const { references, satoshis } = await collectAll(d.collect).catch((e) => {
     throw new Error(`Payments waiting for you couldn’t be collected. ${sentence(e)}`);
   });
-  if (left > lose) throw new PaymentsWaiting(waitingText(left, satoshis), left);
+  if (references.some((r) => !lose?.references.includes(r))) {
+    const text = waitingText(references.length, satoshis);
+    throw new PaymentsWaiting(text, references.length, { satoshis, references });
+  }
   return has;
 };
 
 /**
  * Delete this wallet's paymail: the name of it, or null when it had none. Safe to run again. Throws when it wasn't
- * deleted: PaymentsWaiting when it is because of payments.
+ * deleted: PaymentsWaiting when it is because of payments, StepUnsure when nobody can tell.
  */
-export const removePaymail = async (d: PaymailDeps, lose = 0): Promise<string | null> => {
+export const removePaymail = async (d: PaymailDeps, lose?: AgreedLoss): Promise<string | null> => {
   const has = await collectPayments(d, lose);
   if (has.state === 'none') return null;
   try {
-    const { alias } = await d.remove(lose || undefined);
+    const { alias } = await d.remove(lose);
     return has.state === 'name' ? has.paymail : alias;
   } catch (e) {
+    if (e instanceof PaymailUnsure) throw new StepUnsure(e.message);
     if (!(e instanceof PaymailWaiting)) throw e;
-    throw new PaymentsWaiting(waitingText(e.waiting, e.satoshis, e.arriving, e.unconfirmed), e.waiting + e.arriving);
+    throw new PaymentsWaiting(waitingText(e.waiting, e.satoshis), e.waiting, e.agree);
   }
 };
 
@@ -269,19 +286,20 @@ export const runDeleteSteps = async (d: {
     await d.payments();
   } catch (e) {
     const text = `${sentence(e)} ${nothing(d.progress ?? null)}`;
-    throw e instanceof PaymentsWaiting ? new PaymentsWaiting(text, e.count) : new DeleteStopped(text);
+    throw e instanceof PaymentsWaiting ? new PaymentsWaiting(text, e.count, e.agree) : new DeleteStopped(text);
   }
   d.onStep?.('bchat');
   const server = await d.server();
   const gone = !!server || d.progress === 'done';
-  const then = async <T>(step: DeleteStep, what: string, run: () => Promise<T>): Promise<T> => {
+  const then = async <T>(step: DeleteStep, isnt: string, run: () => Promise<T>): Promise<T> => {
     d.onStep?.(step);
     try {
       return await run();
     } catch (e) {
+      const what = e instanceof StepUnsure ? 'your paymail may not be.' : isnt;
       const text = `${gone ? 'Your bChat account is deleted, but ' : ''}${what} ${sentence(e)}`;
       const full = text[0].toUpperCase() + text.slice(1);
-      throw e instanceof PaymentsWaiting ? new PaymentsWaiting(full, e.count) : new DeleteStopped(full);
+      throw e instanceof PaymentsWaiting ? new PaymentsWaiting(full, e.count, e.agree) : new DeleteStopped(full);
     }
   };
   if (d.savedCopy) await then('copy', 'the saved copy of your accounts and your paymail aren’t yet.', d.savedCopy);
@@ -322,8 +340,8 @@ export const deleteAccount = async (
     savedCopy?: () => Promise<unknown>;
     /** They were asked (MajorityHolderAsk) and agreed. */
     majorityOk?: boolean;
-    /** They were shown this many payments (PaymentsWaiting) and said to delete anyway. */
-    lose?: number;
+    /** They were shown these payments (PaymentsWaiting.agree) and said to delete anyway. */
+    lose?: AgreedLoss;
   } = {},
 ): Promise<DeleteResult> => {
   const f: Fetch = opts.f ?? ((u, i) => fetch(u, i));
@@ -336,18 +354,25 @@ export const deleteAccount = async (
       collectPaymailInbox(f, ctx.wallet, async (txid) =>
         ctx.services ? (await ctx.services.getBeefForTxid(txid)).toBinary() : undefined,
       ),
-    remove: (deleteAnyway) => deletePaymail(f, ctx.wallet, deleteAnyway),
+    remove: (agreed) => deletePaymail(f, ctx.wallet, agreed),
   };
   const { paymail, bchatHandle, note } = await runDeleteSteps({
     progress,
     payments: () => collectPayments(paymailDeps, opts.lose),
     server: async () => {
       try {
-        const r = await deleteOnServer(ctx, identityKey, { majorityOk: opts.majorityOk, progress, http: opts.http });
+        const r = await deleteOnServer(ctx, identityKey, {
+          majorityOk: opts.majorityOk,
+          progress,
+          http: opts.http,
+          // Saved before it is sent, so closing the app at that moment doesn't lose it.
+          beforeAsking: () => saveProgress(identityKey, 'unsure'),
+        });
         if (r) saveProgress(identityKey, 'done');
         return r;
       } catch (e) {
-        if (e instanceof DeleteStopped && e.unsure) saveProgress(identityKey, 'unsure');
+        // Only a clear refusal takes it back.
+        if (!(e instanceof DeleteStopped && e.unsure)) saveProgress(identityKey, progress);
         throw e;
       }
     },
@@ -356,6 +381,8 @@ export const deleteAccount = async (
     onStep: opts.onStep,
   });
   const notes = note ? [note] : [];
+  if (!bchatHandle && !progress)
+    notes.push('bChat has no account this wallet can open, so there was nothing to delete there.');
   if (deleteProgress(identityKey) === 'unsure')
     notes.push(
       `An earlier try got no clear answer from bChat. If anything of yours is still there, email ${SUPPORT_EMAIL}.`,
@@ -377,6 +404,13 @@ export const deleteAccount = async (
   }
   return { paymail, bchatHandle, notes };
 };
+
+/**
+ * The owner left the delete screen. bChat sign-in works again, unless the bChat account is gone and the paymail isn't: a
+ * sign-in then would make a new account under its name.
+ */
+export const leaveDelete = (identityKey: string | null) =>
+  leaveSignInPause(identityKey && addressOf(identityKey), !!identityKey && deleteProgress(identityKey) === 'done');
 
 /** Longest each step of "Remove it from this phone" may take before the screen shows an error and Try again. */
 export const REMOVE_STEP_CAP_MS = 15_000;

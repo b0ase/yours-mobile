@@ -13,7 +13,7 @@
  */
 import { parseHistorySetting, type HistorySetting, type HistoryVisibility } from './history';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import { signInPaused } from './signInPause';
+import { signInPause } from './signInPause';
 import { getChatAccount, getChatReceiveAddress, LEGACY_SESSION_KEY, setChatAccount } from './chatAccount';
 import { REPORTED_STORAGE_PREFIX, refusedMark, refusedRecently, reportedKey } from './walletAddress';
 import type { ChatMessage, ChatRoom } from './messages';
@@ -392,7 +392,8 @@ export class BchatClient {
 
   /** Refuses while this account is being deleted (chat/signInPause.ts). */
   private stopIfDeleting() {
-    if (signInPaused(getChatAccount())) throw new ChatApiError('This account is being deleted.', 403);
+    const why = signInPause(getChatAccount());
+    if (why) throw new ChatApiError(why, 403);
   }
 
   /** Challenge → wallet BSM signature → verify. Returns (and keeps) the session. */
@@ -462,7 +463,7 @@ export class BchatClient {
 
   /**
    * Sign in to the account this wallet already has, for deleting it: never makes one or takes a name. Null only when
-   * the server says there is none. The identity key's proof goes only to a server that knows `existing_only` (its
+   * the server says there is no account this wallet can open. The identity key's proof goes only to a server that knows `existing_only` (its
    * challenge says so); any other would act on the proof. Without that, an unknown wallet can't be told from one the
    * server knows by its key alone, so it throws.
    */
