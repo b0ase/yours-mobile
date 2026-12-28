@@ -50,7 +50,7 @@ const DELETED = [
 const KEPT = [
   'Anything on the blockchain: transactions, tokens, NFTs, inscriptions and on-chain posts are public and permanent. Nobody, including us, can delete them.',
   'Records the law requires us to keep (identity verification, signed agreements, company registers).',
-  'Details needed to recover a payment sent to your paymail. They are kept for up to 12 months.',
+  'Details needed to recover payments sent to your paymail are kept for up to 12 months after your last paymail is deleted.',
 ];
 const STEP_TEXT: Record<DeleteStep, string> = {
   payments: 'Collecting payments waiting for you…',

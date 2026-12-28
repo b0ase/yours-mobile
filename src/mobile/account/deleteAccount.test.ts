@@ -692,7 +692,7 @@ describe('the screen', () => {
   });
   test('says what is kept of a payment on its way', () => {
     expect(screen).toContain(
-      'Details needed to recover a payment sent to your paymail. They are kept for up to 12 months.',
+      'Details needed to recover payments sent to your paymail are kept for up to 12 months after your last paymail is deleted.',
     );
   });
   test('says at the start that both the recovery phrase and the backup are needed, as it does at the end', () => {
