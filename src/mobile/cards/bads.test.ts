@@ -10,6 +10,8 @@ import {
   badQuoteBody,
   badSecret,
   changeFrom,
+  CHECKING,
+  clearNote,
   finishBad,
   getBadQuote,
   handIn,
@@ -21,6 +23,7 @@ import {
   payBad,
   saveNote,
   stepOf,
+  whoOf,
   type BadOrder,
 } from './bads';
 
@@ -171,49 +174,124 @@ describe('price and quote', () => {
 
 describe('paying', () => {
   const l = badLimits(offer, ADDR);
+  const ME = whoOf(SECRET);
+  const none = async () => 'none' as const;
+  const unknown = async () => 'unknown' as const;
+  const HOUR = 3600_000;
+  const note = (o = {}) => ({ quoteId: 'q1', sats: 5, payTo: ADDR, at: Date.now() - HOUR, label: 'lbl', ...o });
+  const unpaid: [number, unknown] = [200, order({ state: 'unpaid' })];
+
   test('one payment of exactly the quote; the note is kept until the service has it', async () => {
     const w = wallet();
-    const n = await payBad(w, quote(), l);
+    const n = await payBad(w, ME, quote(), l, none);
     expect(w.made).toHaveLength(1);
     expect(w.made[0].outputs!.map((o) => o.satoshis)).toEqual([100_004_321]);
-    expect(n.txid).toBe(TXID);
-    expect(loadNote()?.txid).toBe(TXID);
+    expect(w.made[0].labels).toEqual([n.label]);
+    expect(loadNote(ME)?.txid).toBe(TXID);
+    await expect(payBad(w, ME, quote({ quoteId: 'q2' }), l, none)).rejects.toThrow(CHECKING);
+    expect(w.made).toHaveLength(1);
     const { f, calls } = fake([200, order()]);
-    expect((await handIn(f, SECRET, w.wallet, n, noWait))?.state).toBe('drafts');
+    expect((await handIn(f, SECRET, w.wallet, n, noWait, none))?.state).toBe('drafts');
     expect(calls[0].url).toBe(`${CARDS_API}/v1/cards/bads/q1/pay`);
     expect(calls[0].init!.body).toBe(JSON.stringify({ txid: TXID }));
-    expect(loadNote()).toBeNull();
+    expect(loadNote(ME)).toBeNull();
   });
   test('an expired quote pays nothing', async () => {
     const w = wallet();
-    await expect(payBad(w, quote({ expiresAt: new Date(0).toISOString() }), l)).rejects.toThrow('ran out');
+    await expect(payBad(w, ME, quote({ expiresAt: new Date(0).toISOString() }), l, none)).rejects.toThrow('ran out');
     expect(w.made).toHaveLength(0);
+    expect(loadNote(ME)).toBeNull();
   });
-  test('a refused payment leaves nothing to resume', async () => {
-    await expect(payBad(wallet({ fail: new Error('Not enough BSV. Nothing was sent.') }), quote(), l)).rejects.toThrow(
-      'Not enough',
-    );
-    expect(loadNote()).toBeNull();
+  test('an error while paying: Pay comes back only when the wallet and the chain both say nothing went', async () => {
+    const pay = (o: Parameters<typeof wallet>[0], look: typeof none | typeof unknown) =>
+      payBad(wallet(o), ME, quote(), l, look).catch((e: Error) => e.message);
+    const boom = new Error('storage went away');
+    expect(await pay({ fail: new Error('Not enough BSV. Nothing was sent.') }, unknown)).toContain('Not enough');
+    expect(loadNote(ME)).toBeNull();
+    expect(await pay({ fail: boom }, none)).toBe('storage went away');
+    expect(loadNote(ME)).toBeNull();
+    expect(await pay({ fail: boom }, unknown)).toBe(CHECKING);
+    expect(loadNote(ME)?.quoteId).toBe('q1');
+    clearNote(ME);
+    expect(await pay({ fail: boom, actions: [{ txid: TXID, status: 'nosend' }] }, none)).toBe(CHECKING);
+    expect(loadNote(ME)?.quoteId).toBe('q1');
   });
   test('the app closed while paying: the wallet is asked, and the payment is handed in, not made again', async () => {
-    saveNote({ quoteId: 'q1', sats: 5, payTo: ADDR, at: Date.now() });
-    localStorage.setItem('bwallet.payPending.bad.q1', JSON.stringify({ label: 'x', sats: 5, at: Date.now() }));
+    saveNote(ME, note());
     const w = wallet({ actions: [{ txid: TXID, status: 'unproven' }] });
-    const { f, calls } = fake([200, order()]);
-    expect((await handIn(f, SECRET, w.wallet, loadNote()!, noWait))?.id).toBe('q1');
-    expect(calls[0].init!.body).toBe(JSON.stringify({ txid: TXID }));
+    const { f, calls } = fake(unpaid, [200, order()]);
+    expect((await handIn(f, SECRET, w.wallet, loadNote(ME)!, noWait, unknown))?.id).toBe('q1');
+    expect(calls[1].init!.body).toBe(JSON.stringify({ txid: TXID }));
     expect(w.made).toHaveLength(0);
   });
+  test('found on the chain when the wallet has lost it; or by the service itself', async () => {
+    saveNote(ME, note());
+    const { f, calls } = fake(unpaid, [200, order()]);
+    expect((await handIn(f, SECRET, wallet().wallet, loadNote(ME)!, noWait, async () => ({ txid: TXID })))?.id).toBe(
+      'q1',
+    );
+    expect(calls[1].init!.body).toBe(JSON.stringify({ txid: TXID }));
+    saveNote(ME, note());
+    expect(
+      (await handIn(fake([200, order({ state: 'pick' })]).f, SECRET, wallet().wallet, note(), noWait, unknown))?.state,
+    ).toBe('pick');
+    expect(loadNote(ME)).toBeNull();
+  });
+  test('the chain can’t be reached: the note stays, every time it is asked, and goes only on a definite no', async () => {
+    saveNote(ME, note());
+    for (let i = 0; i < 2; i++) {
+      await expect(handIn(fake(unpaid).f, SECRET, wallet().wallet, note(), noWait, unknown)).rejects.toThrow(CHECKING);
+      expect(loadNote(ME)?.quoteId).toBe('q1');
+    }
+    expect(await handIn(fake(unpaid).f, SECRET, wallet().wallet, note(), noWait, none)).toBeNull();
+    expect(loadNote(ME)).toBeNull();
+  });
+  test('each account has its own note', async () => {
+    const other = 'cd'.repeat(32);
+    saveNote(ME, note());
+    expect(loadNote(whoOf(other))).toBeNull();
+    saveNote(whoOf(other), note({ quoteId: 'q9' }));
+    await handIn(fake(unpaid).f, other, wallet().wallet, note({ quoteId: 'q9' }), noWait, none);
+    expect(loadNote(whoOf(other))).toBeNull();
+    expect(loadNote(ME)?.quoteId).toBe('q1');
+    expect([...kept.keys()].some((k) => k.includes(SECRET))).toBe(false);
+  });
   test('waits while the service has not seen it, re-sends the same payment once, and keeps the note if it still fails', async () => {
-    const n = { quoteId: 'q1', sats: 5, payTo: ADDR, at: Date.now(), txid: TXID };
-    saveNote(n);
+    const n = note({ txid: TXID });
+    saveNote(ME, n);
     const w = wallet();
     const { f } = fake([402, { error: 'Payment not found yet.' }]);
-    await expect(handIn(f, SECRET, w.wallet, n, noWait)).rejects.toThrow('not found');
+    await expect(handIn(f, SECRET, w.wallet, n, noWait, none)).rejects.toThrow('not found');
     expect(w.made).toHaveLength(1);
     expect(w.made[0].options?.sendWith).toEqual([TXID]);
     expect(w.made[0].outputs).toBeUndefined();
-    expect(loadNote()?.txid).toBe(TXID);
+    expect(loadNote(ME)?.txid).toBe(TXID);
+  });
+  test('a final no from the service: says who to ask, with the order and the payment, and lets go', async () => {
+    const n = note({ txid: TXID });
+    for (const [status, body] of [
+      [404, { error: 'Order not found.' }],
+      [410, { error: 'Too late. Email support@bwalletx.com: q1', noted: true }],
+    ] as [number, unknown][]) {
+      saveNote(ME, n);
+      const e = await handIn(fake([status, body]).f, SECRET, wallet().wallet, n, noWait, none).catch(
+        (x: Error) => x.message,
+      );
+      expect(e).toContain('support@bwalletx.com');
+      expect(e).toContain('q1');
+      expect(e).toContain(TXID);
+      expect(loadNote(ME)).toBeNull();
+    }
+    saveNote(ME, n);
+    await handIn(
+      fake([503, { error: 'busy', message: 'b can’t look' }]).f,
+      SECRET,
+      wallet().wallet,
+      n,
+      noWait,
+      none,
+    ).catch(() => null);
+    expect(loadNote(ME)?.txid).toBe(TXID);
   });
 });
 
@@ -242,6 +320,7 @@ describe('the screens', () => {
     expect(isUnfinished(order({ state: 'refund', refunded: true }))).toBe(false);
     for (const state of states) expect(orderLine(order({ state }))).toBeTruthy();
     expect(makingText(order({ waiting: true })).note).toContain('tomorrow');
+    expect(makingText(order({ paused: true })).note).toContain('stays paid');
     expect(makingText(order({ retrying: true })).note).toContain('free');
   });
   test('a file must match the hash the order gave', async () => {

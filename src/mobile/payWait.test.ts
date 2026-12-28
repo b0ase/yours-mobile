@@ -7,6 +7,7 @@ import {
   getPending,
   isStillSending,
   onSettled,
+  lookForPayment,
   paidOnChain,
   payWithin,
   resolvePending,
@@ -348,5 +349,40 @@ describe('it went out but the answer stalled (RB\'s dba9333f…): the chain or 1
     const p = { to: FEE, sats: 1_000_000, since: Date.now(), before };
     expect(await indexLanded(at(5000), tokenId(23), p, async () => null)).toBeNull();
     expect(await indexLanded(at(1_005_000), tokenId(23), p, async () => null)).toBe(true);
+  });
+});
+
+describe('lookForPayment: "couldn\'t look" is never "not there"', () => {
+  const A = '1Pay';
+  const S = 1_800_000_000;
+  const world = (o: { fail?: string; token?: boolean } = {}) => {
+    const txs: Record<string, unknown> = {
+      a: { blocktime: S, vout: [{ value: 0.00000007, scriptPubKey: { addresses: [A] } }] },
+      old: { blocktime: S - 9 * 86_400, vout: [{ value: 0.00000009, scriptPubKey: { addresses: [A] } }] },
+      new: { vout: [{ value: 0.00000008, scriptPubKey: { addresses: [A] } }] },
+    };
+    return (async (u: string) => {
+      if (o.fail && u.includes(o.fail)) return new Response('no', { status: 429 });
+      if (u.includes('/unconfirmed/')) return Response.json({ result: [{ tx_hash: 'new' }] });
+      if (u.includes('/confirmed/'))
+        return Response.json({
+          result: [
+            { tx_hash: 'old', height: 1 },
+            { tx_hash: 'a', height: 9 },
+          ],
+          ...(o.token ? { nextPageToken: 'x' } : {}),
+        });
+      return Response.json(txs[u.split('/').pop()!]);
+    }) as unknown as typeof fetch;
+  };
+  const look = (sats: number, o = {}) => lookForPayment(world(o))(A, sats, (S - 86_400) * 1000);
+  test('finds it, or says none after reading back past the start', async () => {
+    expect(await look(7)).toEqual({ txid: 'a' });
+    expect(await look(8)).toEqual({ txid: 'new' });
+    expect(await look(9)).toBe('none');
+  });
+  test('any part it could not read is "unknown"', async () => {
+    for (const fail of ['/unconfirmed/', '/confirmed/', '/tx/hash/']) expect(await look(9, { fail })).toBe('unknown');
+    expect(await look(9, { token: true })).toBe('unknown');
   });
 });

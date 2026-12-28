@@ -25,12 +25,14 @@ import {
   isMaking,
   isUnfinished,
   listBads,
+  CHECKING,
   loadNote,
   makingText,
   orderLine,
   payBad,
   STEPS,
   stepOf,
+  whoOf,
   type BadNote,
   type BadOrder,
   type BadPart,
@@ -134,7 +136,7 @@ export default function BadMaker({
   const [secret, setSecret] = useState('');
   const [orders, setOrders] = useState<BadOrder[] | null>(null);
   const [order, setOrder] = useState<BadOrder | null>(null);
-  const [note, setNote] = useState<BadNote | null>(() => loadNote());
+  const [note, setNote] = useState<BadNote | null>(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
 
@@ -167,6 +169,7 @@ export default function BadMaker({
         const list = await listBads(f, s).catch(() => []);
         if (!live) return;
         setSecret(s);
+        setNote(loadNote(whoOf(s)));
         setOrders(list);
       })
       .catch(() => live && setOrders([]));
@@ -193,13 +196,14 @@ export default function BadMaker({
       try {
         const o = await handIn(f, secret, apiContext.wallet, n);
         setNote(null);
-        if (o) {
+        if (!o) setErr('That payment never went out. Nothing was charged, and you can order again.');
+        else {
           setQuote(null);
           setNewHead(o.headline);
           setOrder(o);
         }
       } catch (e) {
-        setNote(loadNote());
+        setNote(loadNote(whoOf(secret)));
         setErr(said(e, 'b has not seen your payment yet.'));
       } finally {
         setBusy('');
@@ -277,15 +281,17 @@ export default function BadMaker({
     setBusy('pay');
     let n: BadNote;
     try {
-      n = await payBad(apiContext, quote, badLimits(offerNow, price.payTo));
+      n = await payBad(apiContext, whoOf(secret), quote, badLimits(offerNow, price.payTo));
     } catch (e) {
       setBusy('');
-      if (isStillSending(e)) {
+      // It may have gone out: this account can't pay again until that is known.
+      const kept = loadNote(whoOf(secret));
+      if (kept || isStillSending(e)) {
         setQuote(null);
         resumed.current = true;
-        setNote(loadNote());
+        setNote(kept);
       }
-      return setErr(said(e, 'The payment failed.'));
+      return setErr(isStillSending(e) ? CHECKING : said(e, 'The payment failed.'));
     }
     resumed.current = true;
     setNote(n);
@@ -372,8 +378,8 @@ export default function BadMaker({
               {quote.sats.toLocaleString()} sats to {quote.payTo}. The price holds until{' '}
               {new Date(quote.expiresAt).toLocaleTimeString()}. If a piece fails, b tries again for free. If b still
               can&apos;t finish, you&apos;re owed your money back and keep the best picture made. Your bAd is kept for{' '}
-              {offerNow?.keepDays ?? 90} days from today, finished or not, so save it before then. Minting it is extra:
-              the normal network fee.
+              {offerNow?.keepDays ?? 90} days from today, finished or not, so save it before then. Minting is extra, and
+              you see the cost first.
             </span>
           }
           detailsOpen={details}
@@ -636,7 +642,7 @@ export default function BadMaker({
             {actions(showing)}
             <p className="m-0 text-xs" style={muted}>
               {showing === 'loop' ? 'An MP4 with no sound' : 'A JPEG picture'}, {formatBytes(size)}. Minting puts it on
-              chain as yours, for the normal network fee, which you see first.
+              chain as yours. It costs extra, and you see how much first.
               {order.keepUntil
                 ? ` b keeps a copy until ${new Date(order.keepUntil).toLocaleDateString()}: save yours before then.`
                 : ''}
@@ -720,7 +726,13 @@ export default function BadMaker({
       {back(onBack)}
       {note && (
         <div className="rounded-xl border p-3 flex flex-col gap-2" style={{ borderColor: GOLD }}>
-          <b>{busy === 'paid' ? 'Paid. Telling b…' : 'You paid for a bAd that b hasn’t started yet.'}</b>
+          <b>
+            {busy === 'paid'
+              ? note.txid
+                ? 'Paid. Telling b…'
+                : 'Checking your payment…'
+              : 'b is checking a payment for a bAd.'}
+          </b>
           {busy !== 'paid' && (
             <button
               type="button"
