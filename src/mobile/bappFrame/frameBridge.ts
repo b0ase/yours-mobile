@@ -77,6 +77,8 @@ export type XdmRequest = { id: string; call: string; args: Record<string, unknow
 export const FRAME_BITSIGN_CAPABILITIES_CALL = 'bitsign.capabilities';
 /** bChatX asks the wallet for its session (chat/frameSession.ts). Must match bit-sign src/lib/frame-session-rules.ts. */
 export const FRAME_SESSION_CALL = 'bchatx.frameSession';
+/** bChatX says a signing link is for somebody else (chat/signAs.ts). Must match bit-sign src/lib/sign-account.ts. */
+export const FRAME_SIGN_AS_CALL = 'bchatx.signAs';
 /**
  * `frameSession`: this wallet answers `bchatx.frameSession` (chat/frameSession.ts), so bChatX in the frame signs in
  * as the wallet's account by itself. A wallet without it says nothing, and bChatX stops waiting at once.
@@ -86,6 +88,8 @@ export const FRAME_BITSIGN_CAPABILITIES = Object.freeze({
   // One Seal sheet: bWalletX only; a store build has none, so bit-sign keeps its own two prompts (review 24, S1).
   [ONE_APPROVAL_SEAL]: NATIVE_SEAL_ENABLED,
   frameSession: true,
+  // This wallet can offer to switch account for a signing link (chat/signAs.ts).
+  signAs: true,
   // Private offers (window.CWI.swap over XDM: bwxSwapOffer / bwxSwapAccept / bwxSwapRelease): bWalletX only.
   privateOffers: PRIVATE_OFFERS_ENABLED,
 });
@@ -110,6 +114,7 @@ export const parseXdmRequest = (data: unknown): XdmRequest | null => {
       d.call === CONFIRM_USER_CALL ||
       d.call === FRAME_BITSIGN_CAPABILITIES_CALL ||
       d.call === FRAME_SESSION_CALL ||
+      d.call === FRAME_SIGN_AS_CALL ||
       // Private offers: handleSiteCall admits them from bChatX in bWalletX and refuses them in a store build.
       isSwapAction(d.call)
     )

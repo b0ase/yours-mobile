@@ -61,7 +61,8 @@ export const useAccountSwitch = (onSame?: () => void) => {
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
   const current = chromeStorageService.getCurrentAccountObject().account?.addresses.identityAddress;
 
-  const switchAccount = async (identityAddress: string) => {
+  /** `beforeReload`: runs once the switch has worked, right before the app reloads (chat/SignAsHost.tsx keeps its link). */
+  const switchAccount = async (identityAddress: string, beforeReload?: () => void) => {
     if (switchingTo || !isReady) return;
     if (identityAddress === current) return onSame?.();
     // One switch at a time across all switchers; a second tap while one is closing is ignored.
@@ -83,6 +84,7 @@ export const useAccountSwitch = (onSame?: () => void) => {
       addSnackbar('Failed to switch account. Please try again.', 'error');
       return;
     }
+    beforeReload?.();
     await closeAndReload(wallet);
   };
   return { current, switchingTo, switchAccount };

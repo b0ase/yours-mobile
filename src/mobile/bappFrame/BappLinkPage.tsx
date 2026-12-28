@@ -6,6 +6,11 @@ import { openDappBrowser } from '../dappBrowser';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { reportVaultSign } from '../chat/useRoomSign';
 import { isVaultSignUrl } from '../chat/vaultSign';
+import { useSnackbar } from '../../hooks/useSnackbar';
+import { cleanSignLink, notHereLine, setSignAsk, signAsDecision, splitSignHint } from '../chat/signAs';
+import { signAccounts } from '../chat/signAccounts';
+import { isWebApp } from '../webApp';
+import { WIDE_ON } from '../wide/flag';
 import { TopNav } from '../../components/TopNav';
 
 /**
@@ -18,12 +23,33 @@ import { TopNav } from '../../components/TopNav';
 const BappLinkPage = () => {
   const { slug } = useParams();
   const [params] = useSearchParams();
-  const link = resolveBappLink(slug, params.get('to'));
+  // A signing link for another account in this wallet (`as=`, chat/signAs.ts): ask before the page opens.
+  const { to, as } = splitSignHint(params.get('to'));
+  const link = resolveBappLink(slug, to);
   const [error, setError] = useState('');
   const { apiContext, chromeStorageService } = useServiceContext();
+  const { addSnackbar } = useSnackbar();
+  const [stayed, setStayed] = useState('');
 
   useEffect(() => {
     if (!link) return;
+    if (as && stayed !== link.url) {
+      const current = chromeStorageService.getCurrentAccountObject().account?.addresses.identityAddress;
+      const d = signAsDecision(as, current, signAccounts(chromeStorageService));
+      const signing = cleanSignLink(`https://web.bwalletx.com/bapp/bchatx?to=${encodeURIComponent(to ?? '')}`);
+      if (d.kind === 'other' && signing) {
+        setSignAsk({
+          as,
+          me: d.me,
+          target: d.id,
+          link: signing,
+          stay: () => setStayed(link.url),
+          keptInUrl: isWebApp() && !WIDE_ON,
+        });
+        return () => setSignAsk(null);
+      }
+      if (d.kind === 'none') addSnackbar(notHereLine(as), 'info', 6000);
+    }
     setBappFrameVisible(true);
     openBapp(link.name, link.url).catch((e: unknown) => {
       setError(e instanceof Error ? e.message : String(e));
@@ -33,7 +59,7 @@ const BappLinkPage = () => {
     });
     return () => setBappFrameVisible(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [link?.url]);
+  }, [link?.url, stayed]);
 
   return (
     <div className="relative w-full h-full" style={{ paddingTop: '3.5rem' }}>

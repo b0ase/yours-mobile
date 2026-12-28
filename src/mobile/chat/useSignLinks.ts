@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
@@ -7,6 +7,7 @@ import { useServiceContext } from '../../hooks/useServiceContext';
 import { NATIVE_SEAL_ENABLED, NATIVE_SEAL_NEW_ENABLED } from '../storeBuild';
 import { requestRoomByTicker } from './segmentNav';
 import {
+  isSignLink,
   offerSignLink,
   onSignLink,
   parseWebBappLink,
@@ -18,6 +19,9 @@ import {
 import { heldHere, reportVaultSign, roomRequester } from './useRoomSign';
 import { nativeSealPath, resolveQrForVault, vaultSignRoute, vaultSignUrl } from './vaultSign';
 import { launchUrlOnce } from '../launchUrl';
+import { useSnackbar } from '../../hooks/useSnackbar';
+import { cleanSignLink, notHereLine, setSignAsk, signAsDecision, signHintOf, signLinkAfterSwitch } from './signAs';
+import { signAccounts } from './signAccounts';
 
 /**
  * A "Sign on your phone" QR opened the app (chat/signLink.ts): open the room, then (bWalletX) the bChatX vault on
@@ -28,11 +32,17 @@ import { launchUrlOnce } from '../launchUrl';
 // Any other web.bwalletx.com/bapp/<slug>?to=… link opens that bApp's frame screen in the app (/m/bapp/<slug>).
 let bappRoute: string | null = null;
 const bappListeners = new Set<() => void>();
+// Whose account the held sign link is for (`as=`, signAs.ts). A vault link's is read by its own page (BappLinkPage).
+let signFor: { as: string; link: string } | null = null;
 /** Hand a link (camera, or the in-app scanner) to the sign / bApp routing below. */
 export const offerSignOrBappLink = (url?: string | null) => {
-  if (offerSignLink(url)) return;
+  const as = signHintOf(url);
+  const link = as ? cleanSignLink(url) : null;
+  signFor = as && link ? { as, link } : null;
   const b = parseWebBappLink(url);
-  if (!b) return;
+  // A newer link takes the place of one still being asked about.
+  if (b || isSignLink(url)) setSignAsk(null);
+  if (offerSignLink(url) || !b) return;
   bappRoute = b.route;
   bappListeners.forEach((l) => l());
 };
@@ -46,9 +56,13 @@ if (Capacitor.isNativePlatform()) {
 export const useSignLinks = (enabled = true) => {
   const navigate = useNavigate();
   const { apiContext, chromeStorageService } = useServiceContext();
+  const { addSnackbar } = useSnackbar();
+  const say = useRef(addSnackbar);
+  say.current = addSnackbar;
   useEffect(() => {
     if (!enabled) return;
     const services = { apiContext, chromeStorageService };
+    const active = () => chromeStorageService.getCurrentAccountObject().account?.addresses.identityAddress;
     /** bChatX's room page for the QR (it re-hashes and refuses on a mismatch itself), in the frame. */
     const roomPage = (s: SignLink) => {
       requestRoomByTicker(s.ticker, false, s.docId);
@@ -97,6 +111,15 @@ export const useSignLinks = (enabled = true) => {
     const go = () => {
       const s = takeSignLink();
       if (!s) return;
+      const hint = signFor;
+      signFor = null;
+      if (hint) {
+        const d = signAsDecision(hint.as, active(), signAccounts(chromeStorageService));
+        // Another account here: ask first (SignAsHost). "Stay" hands the same link back without its hint.
+        if (d.kind === 'other')
+          return setSignAsk({ ...hint, me: d.me, target: d.id, stay: () => offerSignOrBappLink(hint.link) });
+        if (d.kind === 'none') say.current(notHereLine(hint.as), 'info', 6000);
+      }
       // bWalletX: the vault (above). A seal held on this device, or new native seals switched back on
       // (NATIVE_SEAL_NEW_ENABLED), still opens the wallet's own screen (chat/NativeSealPage.tsx). Not in a store build
       // (NATIVE_SEAL_ENABLED): there the link opens bChatX's page in the frame, as before.
@@ -114,8 +137,11 @@ export const useSignLinks = (enabled = true) => {
     };
     go();
     goBapp();
+    // The app has just reloaded into the account a signing link was for: open that link, once.
+    const afterSwitch = signLinkAfterSwitch(active());
     bappListeners.add(goBapp);
     const off = onSignLink(go);
+    if (afterSwitch) offerSignOrBappLink(afterSwitch);
     return () => {
       off();
       bappListeners.delete(goBapp);

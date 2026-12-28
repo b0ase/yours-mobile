@@ -1533,6 +1533,16 @@ export const loadSession = (address?: string): ChatSession | null => {
   }
 };
 
+/** The handle an account is signed in to bChatX as, active or not (never its token). */
+export const sessionHandleOf = (account: string): string | null => {
+  try {
+    const s = JSON.parse(localStorage.getItem(keyFor(account)) || 'null') as ChatSession | null;
+    return s?.token && s.handle && (!s.account || s.account === account) ? s.handle : null;
+  } catch {
+    return null;
+  }
+};
+
 /** Fired on every sign-in / sign-out, so push registration (src/mobile/push) follows the bChat login. */
 export const SESSION_EVENT = 'bwallet:bchat-session';
 

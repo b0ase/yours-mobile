@@ -75,6 +75,8 @@ import {
   type FrameSessionDeps,
 } from '../chat/frameSession';
 import { getChatAccount } from '../chat/chatAccount';
+import { FRAME_SIGN_AS_CALL, answerSignAs, setSignAsk } from '../chat/signAs';
+import { signAccounts } from '../chat/signAccounts';
 import { Hash, Utils } from '@bsv/sdk';
 import { isNative } from '../native';
 import { BottomMenuContext } from '../../contexts/BottomMenuContext';
@@ -88,6 +90,7 @@ export const BappFrameHost = () => {
   const { session, visible, opening } = useSyncExternalStore(subscribeBappFrame, getBappFrameState);
   const frame = useRef<HTMLIFrameElement>(null);
 
+  const { chromeStorageService } = useServiceContext();
   const bwxDeps = useBwxDeps();
   const frameSessionDeps = useFrameSessionDeps();
   const [ask, setAsk] = useState<{ text: string; resolve: (ok: boolean) => void } | null>(null);
@@ -167,6 +170,18 @@ export const BappFrameHost = () => {
       // bChatX signs in as this wallet's account (chat/frameSession.ts): bChatX origins only, checked inside.
       if (req.call === FRAME_SESSION_CALL) {
         void answerFrameSession(e.origin, req.args, frameSessionDeps.current).then((reply) => answer(req.id, reply));
+        return;
+      }
+      // A signing link open on the wrong account: bChatX asks for the wallet's own switch screen (chat/signAs.ts).
+      if (req.call === FRAME_SIGN_AS_CALL) {
+        answer(
+          req.id,
+          answerSignAs(e.origin, req.args, {
+            current: bwxDeps.current.currentId(),
+            accounts: signAccounts(chromeStorageService),
+            ask: setSignAsk,
+          }),
+        );
         return;
       }
       const pageUrl = lastUrlFor(e.origin) ?? session.url;
