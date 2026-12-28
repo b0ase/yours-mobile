@@ -40,13 +40,15 @@ describe('native seal: not in a store build', () => {
 
   test('the background seal pass and the oneApprovalSeal capability are off in a store build', () => {
     const bg = src('background.ts');
-    const at = (needle: string) => {
+    const at = (needle: string, back = 400) => {
       const i = bg.indexOf(needle);
       expect(i).toBeGreaterThan(-1);
-      return bg.slice(Math.max(0, i - 400), i + needle.length);
+      return bg.slice(Math.max(0, i - back), i + needle.length);
     };
     expect(at('new SealPasses(Date.now')).toMatch(LITERAL);
-    expect(at('askSealSheet(message.originator, sealSheetFor(')).toMatch(LITERAL);
+    // Its readiness check comes first inside the same branch (services/sealSign.ts), so the condition is further up.
+    expect(at('askSealSheet(message.originator, sealSheetFor(', 900)).toMatch(LITERAL);
+    expect(at('sealFirst.hold(sealSite);', 700)).toMatch(LITERAL);
     expect(at('? readSealSign(')).toMatch(LITERAL);
     expect(at('sealPasses.coversProtocol(')).toMatch(LITERAL);
     expect(src('mobile/bappFrame/frameBridge.ts')).toMatch(/\[ONE_APPROVAL_SEAL\]: NATIVE_SEAL_ENABLED/);

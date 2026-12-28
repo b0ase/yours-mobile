@@ -253,6 +253,7 @@ import {
   STEP_TIMEOUT_MS,
   walletWithDeadline,
   withStepTimeout,
+  walletNotReadyError,
 } from './services/preApprovalTimeout';
 import { setupHost, waitForWalletSetup, walletSetupClosedError } from './services/walletSetupWait';
 import { insufficientFundsMessage, isInsufficientFunds, prepareFunding, type FundingSnapshot } from './services/fundingPrep';
@@ -498,6 +499,9 @@ import {
   sealSheetFor,
   type SealSheet,
 } from './services/sealPass';
+import { oneOpening } from './services/oneOpening';
+import { sealFirst } from './services/sealFirst';
+import { sealStorageReady, signApprovedSeal, type SealSigner } from './services/sealSign';
 import {
   isReservedProtocol,
   refusalCode,
@@ -3501,7 +3505,9 @@ if (isInServiceWorker) {
     await reinitPromise;
   };
 
+  const popupOpening = oneOpening();
   const createNewPopup = (kind?: PromptKind, requestID?: string) => {
+    if (!popupOpening.begin()) return; // the window already opening takes this prompt too (services/oneOpening.ts)
     console.log('[background] createNewPopup called', kind, requestID);
     const params = new URLSearchParams();
     if (kind) params.set('kind', kind);
@@ -3515,6 +3521,7 @@ if (isInServiceWorker) {
         height: 567,
       },
       (window) => {
+        popupOpening.end();
         popupWindowId = window?.id;
         if (popupWindowId) {
           chrome.storage.local.set({
@@ -5435,6 +5442,7 @@ if (!(
               console.log(`[createAction] seal pass: this is the approved seal of ${siteHost(sealSiteKey)}`);
             const donePay = () => {
               if (sealSiteKey) sealPasses?.endAction(sealSiteKey);
+              if (sealSiteKey) sealFirst.release(sealSiteKey);
               donePayCall();
             };
             runDappRequest(processCWICreateAction(message, respond).finally(donePay));
@@ -8615,11 +8623,36 @@ if (!(
         message.originator &&
         !(await siteBlocked(message.originator))
       ) {
+        // The seal's payment needs the wallet's database: a wallet busy syncing says so now, before anyone approves.
+        const ctx = accountContext;
+        if (!ctx) throw walletNotReadyError();
+        // A running sync steps aside for it, as for the wallet's own payments (services/sealFirst.ts).
+        sealFirst.hold(sealSite);
+        await sealStorageReady(ctx.baseWallet as unknown as SealSigner);
         console.log('[bwx-seal] createSignature: asking the one Seal sheet', sealSite);
         await askSealSheet(message.originator, sealSheetFor(seal, sealSite));
+        // While the sheet was up: another account opened, the site was blocked, or its pairing ended.
+        if (accountContext !== ctx) throw walletNotReadyError();
+        if (await siteBlocked(message.originator)) throw siteBlockedError();
+        if (!pairedGrantAllowed(message.originator)) throw pairingEndedError();
         sealPasses?.approve(sealSite, seal);
         sealRecord = seal.recordHash;
         console.log('[bwx-seal] createSignature: Seal sheet approved, pass open', sealSite);
+        await ensureUsbSeen('sign with your keys', message.originator);
+        // Signed at once on this account's own key (services/sealSign.ts): the permissions manager would first queue
+        // behind a running account sync and fetch the site's manifest, long after the person said yes.
+        const sealed = await signApprovedSeal(ctx.baseWallet as unknown as SealSigner, seal, message.params.data);
+        sealPasses?.signed(sealSite, sealRecord);
+        sealFirst.hold(sealSite); // its payment comes next
+        console.log('[bwx-seal] createSignature: seal signed', sealSite);
+        sendResponse({
+          type: CWIEventName.CREATE_SIGNATURE,
+          success: true,
+          data: sealed,
+          // For the phone bridge only (mobile/dappBrowser.ts): keep the Face ID pass for the seal payment. Not sent on.
+          sealApproved: true,
+        } as Parameters<CallbackResponse>[0]);
+        return true;
       } else {
         console.log('[bwx-seal] createSignature: not a seal sign (or site blocked)', sealSite || '(extension)', !!seal);
       }
@@ -8628,17 +8661,15 @@ if (!(
       console.log('[background] processCWICreateSignature: ensureWallet resolved, calling w.createSignature...');
       const result = await w.createSignature(message.params, message.originator);
       console.log('[background] processCWICreateSignature: success');
-      if (sealRecord) sealPasses?.signed(sealSite, sealRecord);
       sendResponse({
         type: CWIEventName.CREATE_SIGNATURE,
         success: true,
         data: result,
-        // For the phone bridge only (mobile/dappBrowser.ts): keep the Face ID pass for the seal payment. Not sent on.
-        ...(sealRecord ? { sealApproved: true } : {}),
       });
     } catch (error) {
       console.error('[background] processCWICreateSignature: error:', error);
       if (sealRecord) sealPasses?.drop(sealSite);
+      if (sealSite) sealFirst.release(sealSite);
       sendResponse(cwiFailure(CWIEventName.CREATE_SIGNATURE, error, message.originator));
     }
     return true;
