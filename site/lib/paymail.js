@@ -474,6 +474,8 @@ const RESERVED_OWNERS = Object.freeze({
   ...Object.fromEntries(PREMIUM_BCORP.map((n) => [n, BCORP_KEY])),
   // bCorp's function agents (owner, 28 Oct 2026): each will get its own capped agent key; held by bCorp until then.
   ...Object.fromEntries(AGENT_HANDLES.map((n) => [n, BCORP_KEY])),
+  // bSignX's own account (owner, 28 Dec 2026): the wallet that registered bsign@.
+  bsignx: '03be136a26c9bc5a408c16535c10f4dab8d7a50c142b604ba10a34446091bd5e57',
   // Touman, our first Play beta tester (owner, 27 Oct 2026).
   touman: '030f8d4f47ae853abf8adc939520d360213193709fc846989a436add16d0b946e7',
 });

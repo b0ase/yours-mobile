@@ -1467,8 +1467,22 @@ describe('reserved alias held for a designated key', () => {
       agents: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
       swarm: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
       ideas: '03c96b37e69377c8af33b583067f56444c83a656b05014e8f15003e67250943880',
+      bsignx: '03be136a26c9bc5a408c16535c10f4dab8d7a50c142b604ba10a34446091bd5e57',
       touman: '030f8d4f47ae853abf8adc939520d360213193709fc846989a436add16d0b946e7',
     });
+  });
+  test('bsignx is free for the bSignX wallet and Reserved for everyone else', async () => {
+    const h = pm.makeHandlers({ store: memStore(), env: ENV });
+    expect(
+      (
+        await h.available({
+          alias: 'bsignx',
+          key: '03be136a26c9bc5a408c16535c10f4dab8d7a50c142b604ba10a34446091bd5e57',
+        })
+      )[1].status,
+    ).toBe('free');
+    expect((await h.available({ alias: 'bsignx', key: user().identityKey }))[1].status).not.toBe('free');
+    expect((await h.available({ alias: 'bsignx' }))[1].status).not.toBe('free');
   });
   test('availability shows Reserved for everyone else, and for no key at all', async () => {
     const { h } = setup();
