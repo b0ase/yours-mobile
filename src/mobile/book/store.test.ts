@@ -136,6 +136,16 @@ describe('three accounts, one person', () => {
     expect(names()).toEqual(['Ann', 'Bo', 'Cy', 'Mira', 'Tobias']);
   });
 
+  test('the account that is open is never called one that hasn’t been opened, also with no connection', async () => {
+    net.down = true;
+    B.openBook([boase], null);
+    account = boase.key;
+    client = new CallsClient(http, { identityKey: async () => account, sign: async () => '00' }, 'https://x');
+    await settled();
+    expect(names()).toEqual(['Ann', 'Mira', 'Tobias']);
+    expect(B.unopened()).toBe(0);
+  });
+
   test('added in one account: seen from every one, and written only to that one', async () => {
     B.openBook(three, null);
     await open(b0asey);

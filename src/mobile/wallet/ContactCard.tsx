@@ -211,7 +211,7 @@ export const ContactCard = ({ c, onBack }: { c: Contact; onBack: () => void }) =
               <label className="flex items-center gap-2 text-xs text-white">
                 <input
                   type="checkbox"
-                  style={{ width: 'auto', flex: 'none' }}
+                  style={{ width: 'auto', flex: 'none', accentColor: 'var(--bw-accent)' }}
                   checked={free}
                   onChange={(e) => {
                     setFree(e.target.checked);

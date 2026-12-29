@@ -307,10 +307,11 @@ export const startBook = async (store: ChromeStorageService) => {
   const sync = stateOf(s?.accountSync);
   openBook(accounts, sync.on ? (sync.main?.address ?? null) : null);
 };
-/** Accounts whose own server list hasn't been read on this device: their other contacts come when they are opened. */
+/** Accounts, other than the open one, whose own server list hasn't been read on this device: their other contacts come when they are opened. */
 export const unopened = (): number => {
   const b = book();
-  return b ? mine.filter((a) => !b.lists[a.key]).length : 0;
+  const open = shownAccount()?.me;
+  return b ? mine.filter((a) => a.key !== open && !b.lists[a.key]).length : 0;
 };
 
 /* ── Taking in what changes elsewhere ────────────────────────────────────────────────── */

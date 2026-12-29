@@ -95,21 +95,23 @@ export const FriendsNotice = () => {
           className="flex flex-wrap items-center gap-2 rounded-xl border border-[#3a3220] bg-[var(--bw-surface)] px-3 py-2 text-sm text-white"
         >
           <span className="flex-1 min-w-[12rem] break-words">{l.text}</span>
-          {l.does?.map((d) => (
-            <button
-              key={d.label}
-              type="button"
-              className="text-xs font-semibold bg-transparent border-0 p-1"
-              style={{ color: 'var(--bw-accent)' }}
-              onClick={() => {
-                if (d.sure && sure !== d.label) return setSure(d.label);
-                setSure('');
-                d.run();
-              }}
-            >
-              {d.sure && sure === d.label ? d.sure : d.label}
-            </button>
-          ))}
+          <span className="ml-auto flex flex-wrap justify-end gap-2">
+            {l.does?.map((d) => (
+              <button
+                key={d.label}
+                type="button"
+                className="text-xs font-semibold bg-transparent border-0 p-1"
+                style={{ color: 'var(--bw-accent)' }}
+                onClick={() => {
+                  if (d.sure && sure !== d.label) return setSure(d.label);
+                  setSure('');
+                  d.run();
+                }}
+              >
+                {d.sure && sure === d.label ? d.sure : d.label}
+              </button>
+            ))}
+          </span>
         </div>
       ))}
     </>
