@@ -274,7 +274,7 @@ export const BappFrameHost = () => {
     <>
       {opening && visible && !session && (
         <div
-          className="absolute left-0 right-0 z-[90] flex items-center justify-center text-[12px] text-[#98A2B3]"
+          className="absolute left-0 right-0 z-[90] flex items-center justify-center text-[12px] text-[rgb(152,162,179)]"
           style={{
             top: 'calc(var(--wallet-inset-top, 0px) + 3.5rem)',
             height: '2.25rem',

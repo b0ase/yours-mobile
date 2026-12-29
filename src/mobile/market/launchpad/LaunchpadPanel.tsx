@@ -631,7 +631,7 @@ const CoinSheet = ({
                   index fee and a few hundred sats network fee. Trades are final. The quote holds for about a minute.
                 </p>
                 {prepared.checked.poolUnchecked && (
-                  <label className="flex items-start gap-2 text-xs text-[#F5C542]">
+                  <label className="flex items-start gap-2 text-xs text-[var(--bw-lt-text,#F5C542)]">
                     <input
                       type="checkbox"
                       checked={poolOk}
