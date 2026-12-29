@@ -18,8 +18,19 @@ import { freeDisposableCaches } from '../storageCaches';
  */
 export type { Friend };
 
-/** One change: a friend to save, or null to remove. `was`: what was removed, as the server had it when that is known. */
-type Edit = { id: string; f: Friend | null; at: number; was?: Friend; refused?: string };
+/**
+ * One change: a friend to save, or null to remove. `was`: what was removed, as the server had it when that is known.
+ * Without it nothing of ours can be on the server, so what is there was saved on another device.
+ */
+type Edit = {
+  id: string;
+  f: Friend | null;
+  at: number;
+  /** On its way at least once, so the server may have it although it never said so. */
+  sent?: true;
+  was?: Friend;
+  refused?: string;
+};
 interface State {
   unsaved: Record<string, Edit>;
   /** Contacts the server has confirmed holding, as it holds them. */
@@ -246,6 +257,7 @@ const removable = (now: Friend, e: Edit) =>
 async function sendAll(c: Client, me: string, tried = new Set<string>()): Promise<unknown> {
   let full = false;
   let problem: unknown = null;
+  let looked = false;
   for (;;) {
     const next = Object.entries(load(me).unsaved).find(([, e]) => !tried.has(e.id));
     if (!next) return problem;
@@ -254,8 +266,18 @@ async function sendAll(c: Client, me: string, tried = new Set<string>()): Promis
     if (full && e.f && !load(me).seen[key]) continue;
     let keepTheirs: Friend | undefined;
     try {
-      if (e.f) await inTime(c.saveFriend(e.f, me));
-      else {
+      if (e.f) {
+        if (!looked && !load(me).seen[key]) {
+          // Look before writing something new: what another device saved is known before ours goes over it.
+          looked = true;
+          const there = await inTime(c.friends(me));
+          change(me, (b) => there.forEach((f) => b.unsaved[f.key] && (b.seen[f.key] ??= f)));
+        }
+        // Changed again meanwhile: only the later edit counts, and it has its own turn.
+        if (load(me).unsaved[key]?.id !== e.id) continue;
+        change(me, (b) => void (b.unsaved[key].sent = true));
+        await inTime(c.saveFriend(e.f, me));
+      } else {
         const now = (await inTime(c.friends(me))).find((f) => f.key === key);
         if (now && !removable(now, e)) keepTheirs = now;
         else if (now) await inTime(c.removeFriend(key, me));
@@ -417,7 +439,8 @@ export async function removeFriend(rawKey: string): Promise<Kept> {
   const key = rawKey.trim().toLowerCase();
   const me = await mine(c);
   const kept = change(me, (b) => {
-    const was = b.seen[key] ?? b.list.find((x) => x.key === key);
+    const last = b.unsaved[key];
+    const was = b.seen[key] ?? (last && !last.sent ? undefined : b.list.find((x) => x.key === key));
     b.unsaved[key] = { id: newId(), f: null, at: Date.now(), ...(was && { was }) };
     b.list = b.list.filter((x) => x.key !== key);
     b.missing = b.missing.filter((x) => x !== key);

@@ -260,6 +260,41 @@ describe('the server’s list', () => {
     expect(friendsNews().stayed).toEqual([]);
   });
 
+  test('added and removed at once, and saved on another device after that: that one stays', async () => {
+    // Nothing is waited for: the first save is still on its way when the other two happen.
+    await addFriend(mira);
+    net.down = true;
+    await removeFriend(K('a'));
+    net.down = false;
+    put({ ...mira, name: 'Mira (from the other phone)' });
+    await refreshFriends();
+    expect(names()).toEqual(['Mira (from the other phone)']);
+    expect(server()).toEqual(['Mira (from the other phone)']);
+  });
+
+  test('added and removed at once: gone, here and on the server, however slow the first save is', async () => {
+    for (const slow of [0, 30]) {
+      net.slow = (m) => (m === 'POST' ? slow : 0);
+      await addFriend(mira);
+      await wait(slow / 2);
+      await removeFriend(K('a'));
+      await refreshFriends();
+      expect(names()).toEqual([]);
+      expect(server()).toEqual([]);
+      expect(friendsNews().stayed).toEqual([]);
+    }
+  });
+
+  test('removed and added again at once, over and over: the last edit wins', async () => {
+    for (let i = 0; i < 5; i++) {
+      await removeFriend(K('a'));
+      await addFriend({ ...mira, name: `Mira ${i}` });
+    }
+    await refreshFriends();
+    expect(names()).toEqual(['Mira 4']);
+    expect(server()).toEqual(['Mira 4']);
+  });
+
   test('an empty list changes nothing here until the person says so', async () => {
     for (const c of ['a', 'b', 'c']) await addFriend({ key: K(c), name: c });
     await refreshFriends();
