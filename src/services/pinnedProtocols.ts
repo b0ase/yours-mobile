@@ -44,7 +44,7 @@ export interface PinnedProtocol {
    * another address must be able to open them if ours ever goes away (29 Dec 2026). Without this, every other site is
    * refused outright.
    */
-  outsiders?: { app: string; can: string; covers: readonly Protocol[] };
+  outsiders?: { app: string; can: string; covers: readonly Protocol[]; yours: string };
 }
 
 const SHEETS_KEYS: Protocol = [1, 'bsheetsx'];
@@ -54,6 +54,7 @@ const OFFICE_TITLES: Protocol = [1, 'boffice titles'];
 const OPEN_DOCUMENTS = {
   app: 'bWriterX',
   can: 'open every document you’ve saved, and add to their history as you',
+  yours: 'your documents',
   covers: [WRITER_KEYS, WRITER_CHAIN, OFFICE_TITLES],
 };
 
@@ -184,6 +185,7 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     outsiders: {
       app: 'bSheetsX',
       can: 'open every spreadsheet you’ve saved',
+      yours: 'your spreadsheets',
       covers: [SHEETS_KEYS, OFFICE_TITLES],
     },
     label: 'Your spreadsheets (bSheetsX)',
@@ -221,6 +223,7 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     outsiders: {
       app: 'one of our bOffice apps',
       can: 'read the names of every document and spreadsheet you’ve saved',
+      yours: 'your document names',
       covers: [OFFICE_TITLES],
     },
     label: 'The names of your documents and spreadsheets (bOffice)',

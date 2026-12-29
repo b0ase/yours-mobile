@@ -160,7 +160,7 @@ export interface BundleRequest {
    * claimedApp). Its line says so and is ticked by hand or not at all; the wallet refuses any other yes
    * (outsiderWarning.ts), so a request that lost this gets nothing.
    */
-  claims?: { app: string; can: string };
+  claims?: { app: string; can: string; yours: string };
   /** The person left this unticked before and has now done something that asks for it again (leftUnticked.ts). */
   leftBefore?: boolean;
 }
@@ -557,6 +557,8 @@ export interface SheetLine {
   signIn?: boolean;
   /** Counts only when the person ticked it on this very card. */
   byHand?: true;
+  /** What the button calls this line when it is left out ("your documents"). */
+  yours?: string;
   /** Other requests this one line speaks for: the rest of the same app's keys (`claims`). They get its answer. */
   alsoFor?: string[];
   /** Joined while the sheet was open: shown as "New: …" with its own tick, never covered by Allow alone. */
@@ -1257,7 +1259,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       ...(r.addedLive ? { isNew: true } : {}),
       detail: lineDetail(r),
       ...rowExtras(r),
-      ...(r.claims ? { byHand: true as const, notes: [claimNote(r.claims.app)] } : {}),
+      ...(r.claims ? { byHand: true as const, yours: r.claims.yours, notes: [claimNote(r.claims.app)] } : {}),
       ...(r.contactSave ? { notes: r.contactSave.notes } : r.callSession ? { notes: [CALL_SESSION_NOTE] } : {}),
       ...(r.type === 'certificate' ? certificateLineExtras(r) : {}),
       risky,

@@ -15,6 +15,7 @@ import { typedSite } from '../pages/requests/typedSite';
 import { guardKeyOnlyGrants } from './keyOnlyGrants';
 import { originatorForOrigin, pairedOrigin } from './originKey';
 import { HAND_KEY } from './allowedByHand';
+import { withoutSuffix } from './approvalKind';
 import {
   byHand,
   CLAIMED_DAYS,
@@ -475,6 +476,8 @@ describe('the line on the card', () => {
     ]);
     // The site's own words are not next to it.
     expect(line.siteReason).toBeUndefined();
+    // Left out, the button says what is left out.
+    expect(withoutSuffix(model.lines, (i) => model.lines[i].checked)).toBe(' without your documents');
     // Drawn at the top of the card, with its own tick.
     expect(sheetView(model, false, undefined, 'connect').faceTicks.has('t')).toBe(true);
   });

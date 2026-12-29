@@ -46,6 +46,8 @@ import { EnvelopePresets } from '../../components/approval/EnvelopePresets';
 import { cutTo, plainText } from '../../services/plainText';
 import { envelopeUsdText } from '../../services/envelopes';
 import { payeeRows, type Payee } from './payeeRows';
+import { isPairedHost } from '../../services/originKey';
+import { siteName as pairedName } from '../../services/outsiderWarning';
 import { mainLabel, notNowLeavesUnticked, standingAnswers } from './cardAnswer';
 import { useFaceHold } from './faceHold';
 import { SaidText } from '../../components/approval/SaidText';
@@ -1103,7 +1105,8 @@ export const BundleSheet = (props: {
     >
       <ApprovalCard
         tone={careful || kind === 'signonce' ? 'red' : 'gold'}
-        site={request.originator}
+        // A pairing's own key is long and means nothing to a person: the name, as what it is, a claim.
+        site={isPairedHost(request.originator) ? `Says it is ${pairedName(request.originator)}` : request.originator}
         siteSub={underHeading || undefined}
         onClose={() => void send('notNow')}
         closeLabel="Deny and close"
