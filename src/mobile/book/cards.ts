@@ -139,8 +139,26 @@ export const editCard = (now: Card, change: Partial<Card>, was: Partial<Card> = 
 /** Their name, unless the card has none and is called after its key or address. */
 export const ownName = (c: Card): string | undefined =>
   c.name && c.name !== (c.identityKey ?? c.address ?? '').slice(0, 10) ? c.name : undefined;
+/** Every field this version knows. */
+const KNOWN: ReadonlySet<string> = new Set(Object.keys(blankCard({})));
+/** Most characters of fields this version doesn't know, on one card. */
+export const UNKNOWN_MAX = 20_000;
+/**
+ * What a newer wallet put on a card and this one doesn't know: kept as it is, so an older phone never strips it for
+ * everyone. Never shown, shared or acted on. Over the limit the shortest stay: the same ones on every device.
+ */
+export const unknownFields = (v: object): Record<string, unknown> => {
+  let left = UNKNOWN_MAX;
+  const fields = Object.entries(v).flatMap(([k, x]) => {
+    const size = KNOWN.has(k) || k === '__proto__' ? undefined : JSON.stringify(x)?.length;
+    return size === undefined ? [] : [{ k, x, size: size + k.length }];
+  });
+  fields.sort((a, b) => a.size - b.size || (a.k < b.k ? -1 : 1));
+  return Object.fromEntries(fields.filter((f) => (left -= f.size) >= 0).map((f) => [f.k, f.x]));
+};
 /** Two cards of one person as one: nothing either of them says is dropped. `a` wins where only one can stand. */
 export const joinCards = (a: Card, b: Card): Card => ({
+  ...unknownFields({ ...b, ...a }),
   // A card without a name of its own is called after its key or handle.
   name: !a.name || a.name === blankCard(a).name ? b.name || a.name : a.name,
   nick: a.nick || b.nick,
@@ -201,6 +219,7 @@ export const cleanRec = (id: string, r: unknown): Rec | null => {
     at: x.at,
     dev: text(x.dev, 40),
     v: v && {
+      ...unknownFields(v),
       ...cleanIdent(v),
       name: text(v.name, 200),
       nick: text(v.nick, 80),
