@@ -13,6 +13,7 @@ import { isContactsAction } from './services/contactsAction';
 import { isGetMailAction } from './services/mailReadAction';
 import { isThemeOfferAction } from './services/themeOfferAction';
 import { isOpenWalletAction } from './services/openWalletAction';
+import { pressSense } from './services/pressSense';
 import { CustomListenerName, RequestEventDetail, RequestParams } from './inject';
 import { originatorForOrigin } from './services/originKey';
 import {
@@ -76,6 +77,9 @@ const originRefused = (error: string | undefined) => ({ success: false, error, c
 /** Is this page in an installed app's window (services/appWindow.ts)? */
 const inApp = appWindowSense(window.matchMedia?.bind(window));
 
+/** Presses on this page, each good for one toggle of the wallet (services/pressSense.ts). */
+const press = IS_TOP_FRAME ? pressSense(window) : undefined;
+
 // Forward CWI requests from page to background service worker
 self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   const { type, messageId, params: originalParams = {} } = (e as CustomEvent<RequestEventDetail>).detail;
@@ -88,9 +92,11 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
     return;
   }
   // Opening the wallet must come from a tap on the page too, and from the page itself (services/openWalletSite.ts).
+  // One that may close it again needs a press of its own: a tap stays "active" for seconds.
   if (
     isOpenWalletAction(type) &&
-    (!IS_TOP_FRAME || !(navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive)
+    (!IS_TOP_FRAME || !(navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive ||
+      (!press?.take() && (originalParams as { toggle?: unknown } | null)?.toggle === true))
   ) {
     self.dispatchEvent(
       new CustomEvent(messageId, { detail: { success: false, error: 'Open the wallet from a tap on the page' } }),

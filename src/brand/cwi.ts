@@ -71,7 +71,7 @@ attachProveCollectible(CWI as unknown as Record<string, unknown>, transport);
 attachGetMail(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.getContacts() and saveContact() (services/contactsRead.ts): our own apps only; saving asks every time.
 attachContacts(CWI as unknown as Record<string, unknown>, transport);
-// window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
+// window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet, and with { toggle: true } closes it again; no sheet.
 attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 
 // In a sub-frame, nothing is exposed until the content script says the background allowed this frame (an https

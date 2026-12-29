@@ -1,3 +1,5 @@
+import { ARE_YOU_BUSY, BUSY_ANSWER, CLOSE_YOURSELF } from './walletPages';
+
 type Prompt = { kind: string; requestID?: string };
 
 /**
@@ -34,6 +36,8 @@ export const keepPanelPort = (
   schedule: (f: () => void, ms: number) => unknown = (f, ms) => setTimeout(f, ms),
   /** The browser window this panel is in: it gets only what was asked from there (services/promptPlace.ts). */
   inWindow: () => Promise<number | undefined> = async () => undefined,
+  /** For a site's button that closes the wallet again (services/walletToggle.ts). */
+  self: { busy: () => boolean; close: () => void; born?: number } = { busy: () => true, close: () => undefined },
 ): (() => void) => {
   let windowId: number | undefined;
   let stopped = false;
@@ -47,8 +51,19 @@ export const keepPanelPort = (
       schedule(open, retryMs(attempt++)); // extension reloading
       return;
     }
+    const from = port;
     port.onMessage?.addListener((m) => {
       attempt = 0;
+      const { action, id } = (m ?? {}) as { action?: unknown; id?: unknown };
+      if (action === ARE_YOU_BUSY) {
+        try {
+          from?.postMessage({ action: BUSY_ANSWER, id, busy: self.busy() });
+        } catch {
+          /* the worker went away: it asks nobody any more */
+        }
+        return;
+      }
+      if (action === CLOSE_YOURSELF) return void (self.busy() || self.close());
       onMessage(m);
     });
     port.onDisconnect?.addListener(() => {
@@ -58,7 +73,7 @@ export const keepPanelPort = (
     });
     const ready = (to: PortLike | undefined) => {
       try {
-        to?.postMessage({ action: 'PANEL_READY', ...(windowId === undefined ? {} : { windowId }) });
+        to?.postMessage({ action: 'PANEL_READY', ...(windowId === undefined ? {} : { windowId, ...(self.born === undefined ? {} : { born: self.born }) }) });
       } catch {
         /* disconnected already: onDisconnect retries */
       }

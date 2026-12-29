@@ -13,13 +13,15 @@
  *
  * Why there is no sheet: it reveals nothing to the site (the answer is only how it opened) and moves nothing. What
  * keeps it from being a nuisance:
- *   - the page can't choose what opens: no URL, route or params are read from the message;
+ *   - the page can't choose what opens: no URL or route is read from the message, only whether the same press may close
+ *     it again (`toggle`, services/walletToggle.ts);
  *   - the call must come from a tap on the page (content.ts reads navigator.userActivation, which the page can't
  *     fake) and from the top frame;
  *   - at most one open every OPEN_WALLET_MIN_GAP_MS and OPEN_WALLET_MAX_PER_MINUTE a minute, across all sites.
  * The phone and web wallet have no side panel or windows: the call fails there ("UNAVAILABLE") and the site falls
  * back to its own link.
  */
+import type { ToggleWalletDeps } from './walletToggle';
 import { placesBeside, type Bounds, type Place } from './appWindow';
 
 export { isOpenWalletAction, OPEN_WALLET_ACTION } from './openWalletAction';
@@ -30,6 +32,9 @@ export const OPEN_WALLET_MAX_PER_MINUTE = 6;
 export const OPEN_WALLET_PAGE = 'index.html';
 /** The wallet window: phone-shaped, like the side panel (and the Calls window, mobile/calls/popout.ts). */
 export const OPEN_WALLET_WINDOW = { width: 420, height: 760 } as const;
+
+/** chrome.storage.session: wallet window id → the window it was opened for. */
+const OPENERS_KEY = 'openWalletFor';
 
 export type OpenedAs = 'panel' | 'popup' | 'window';
 
@@ -52,7 +57,7 @@ export type OpenWalletDeps = {
   findWalletWindow?: () => Promise<number | undefined>;
   focusWindow?: (id: number) => Promise<unknown>;
   /** Opens a new wallet window, beside the given window if it can; its id, or undefined when none opened. */
-  createWalletWindow?: (beside?: number) => Promise<number | undefined>;
+  createWalletWindow?: (beside?: number, opener?: number) => Promise<number | undefined>;
 };
 
 /** One limiter for every site: a page (or several) can't open a stream of windows. */
@@ -63,14 +68,23 @@ export class OpenWalletLimiter {
     private readonly perMinute = OPEN_WALLET_MAX_PER_MINUTE,
   ) {}
 
-  /** True, and counted, when an open is allowed at `now`. */
-  take(now: number): boolean {
+  /**
+   * True, and counted, when an open is allowed at `now`. `ownPress`: this call has a press of its own (a toggle), so the
+   * pause between two opens isn't needed.
+   */
+  take(now: number, ownPress = false): boolean {
     this.times = this.times.filter((t) => now - t < 60_000 && t <= now);
     const last = this.times[this.times.length - 1];
-    if (last !== undefined && now - last < this.gapMs) return false;
+    if (!ownPress && last !== undefined && now - last < this.gapMs) return false;
     if (this.times.length >= this.perMinute) return false;
     this.times.push(now);
     return true;
+  }
+
+  /** That press closed the wallet: nothing was opened. */
+  giveBack(at: number) {
+    const i = this.times.lastIndexOf(at);
+    if (i >= 0) this.times.splice(i, 1);
   }
 }
 
@@ -85,46 +99,56 @@ export function runOpenWallet(
   limiter: OpenWalletLimiter,
   deps: OpenWalletDeps,
 ): Promise<OpenWalletResult> {
-  if (!req.topFrame)
-    return Promise.resolve({
-      success: false,
-      code: 'FRAME',
-      error: 'Only the page itself can open the wallet, not a frame in it',
-    });
-  if (!limiter.take(deps.now()))
-    return Promise.resolve({
-      success: false,
-      code: 'RATE_LIMITED',
-      error: 'The wallet was just opened. Try again in a moment.',
-    });
-  let panel: Promise<unknown> | undefined;
-  if (!req.app && deps.openSidePanel && req.tabId !== undefined && req.windowId !== undefined) {
-    try {
-      panel = deps.openSidePanel({ tabId: req.tabId, windowId: req.windowId });
-    } catch (e) {
-      panel = Promise.reject(e);
-    }
-  }
-  return settle(panel, deps, req);
+  if (!req.topFrame) return Promise.resolve(FRAME_REFUSED);
+  if (!limiter.take(deps.now())) return Promise.resolve(RATE_LIMITED);
+  const panel = startPanel(req, deps);
+  return (async () => {
+    const got = panel && (await openedPanel(panel, deps, req));
+    return got === 'panel' ? ok('panel') : openElsewhere(deps, got === 'behind' ? { ...req, app: true } : req);
+  })();
 }
 
-async function settle(
-  panel: Promise<unknown> | undefined,
+type Refusal = Extract<OpenWalletResult, { success: false }>;
+export const FRAME_REFUSED: Refusal = {
+  success: false,
+  code: 'FRAME',
+  error: 'Only the page itself can open the wallet, not a frame in it',
+};
+export const RATE_LIMITED: Refusal = {
+  success: false,
+  code: 'RATE_LIMITED',
+  error: 'The wallet was just opened. Try again in a moment.',
+};
+
+/** Asks Chrome for the side panel, at once (it needs the tap). Undefined where there is none to ask for. */
+export function startPanel(req: OpenWalletRequest, deps: OpenWalletDeps): Promise<unknown> | undefined {
+  if (req.app || !deps.openSidePanel || req.tabId === undefined || req.windowId === undefined) return undefined;
+  try {
+    return deps.openSidePanel({ tabId: req.tabId, windowId: req.windowId });
+  } catch (e) {
+    return Promise.reject(e);
+  }
+}
+
+/** Did it open where the person can see it? 'behind': no, this is an installed app's window. */
+export async function openedPanel(
+  panel: Promise<unknown>,
   deps: OpenWalletDeps,
   req: OpenWalletRequest,
-): Promise<OpenWalletResult> {
-  let beside = req.app ? req.windowId : undefined;
-  if (panel) {
-    try {
-      await panel;
-      // An app the page couldn't tell us about (it started in fullscreen): the panel opened in a window behind it.
-      const behind = req.windowId !== undefined && !!(await deps.isAppWindow?.(req.windowId).catch(() => false));
-      if (!behind) return ok('panel');
-      beside = req.windowId;
-    } catch {
-      /* no tap Chrome would accept, or no tab: try the next way */
-    }
+): Promise<'panel' | 'behind' | 'refused'> {
+  try {
+    await panel;
+  } catch {
+    return 'refused'; // no tap Chrome would accept, or no tab: try the next way
   }
+  // An app the page couldn't tell us about (it started in fullscreen): the panel opened in a window behind it.
+  const behind = req.windowId !== undefined && (await deps.isAppWindow?.(req.windowId).catch(() => false));
+  return behind ? 'behind' : 'panel';
+}
+
+/** The toolbar popup, else the wallet's own window: beside an installed app, else where Chrome puts it. */
+export async function openElsewhere(deps: OpenWalletDeps, req: OpenWalletRequest): Promise<OpenWalletResult> {
+  const beside = req.app ? req.windowId : undefined;
   if (deps.openActionPopup && beside === undefined) {
     try {
       await deps.openActionPopup();
@@ -145,22 +169,33 @@ async function settle(
         /* closed in the meantime: open a new one */
       }
     }
-    if ((await deps.createWalletWindow(beside)) !== undefined) return ok('window');
+    if ((await deps.createWalletWindow(beside, req.windowId)) !== undefined) return ok('window');
   } catch {
     /* fall through */
   }
   return { success: false, code: 'ERROR', error: "Couldn't open the wallet window" };
 }
 
-type WindowLike = { id?: number; type?: string; tabs?: { url?: string }[] };
+type WindowLike = { id?: number; type?: string; tabs?: { url?: string; pendingUrl?: string }[] };
 /** The parts of `chrome` this uses (typed loosely: the phone and web shims have only some of them). */
 export type OpenWalletChrome = {
-  runtime: { getURL: (path: string) => string; getManifest?: () => { action?: { default_popup?: string } } };
-  sidePanel?: { open?: (o: { tabId: number; windowId: number }) => Promise<unknown> };
+  runtime: {
+    getURL: (path: string) => string;
+    getManifest?: () => { action?: { default_popup?: string } };
+    getContexts?: (q: { contextTypes: string[] }) => Promise<{ documentUrl?: string }[]>;
+  };
+  sidePanel?: {
+    open?: (o: { tabId: number; windowId: number }) => Promise<unknown>;
+    close?: (o: { windowId: number }) => Promise<unknown>;
+  };
+  storage?: {
+    session?: { get: (k: string) => Promise<Record<string, unknown>>; set: (o: Record<string, unknown>) => Promise<unknown> };
+  };
   action?: { openPopup?: () => Promise<unknown> };
   windows?: {
     getAll?: (q: { populate: boolean }) => Promise<WindowLike[]>;
-    get?: (id: number) => Promise<Bounds & { type?: string }>;
+    get?: (id: number, q?: { populate: boolean }) => Promise<Bounds & WindowLike>;
+    remove?: (id: number) => Promise<unknown>;
     update?: (id: number, o: { focused: boolean; drawAttention?: boolean }) => Promise<unknown>;
     create?: (o: {
       url: string;
@@ -181,11 +216,19 @@ export const isWalletWindowUrl = (url: string | undefined, walletUrl: string): b
   !!url && (url === walletUrl || url.startsWith(`${walletUrl}#`));
 
 /** OpenWalletDeps from the real `chrome`. Each way is offered only where this build has it. */
-export function chromeOpenWalletDeps(c: OpenWalletChrome, now: () => number = Date.now): OpenWalletDeps {
+export function chromeOpenWalletDeps(c: OpenWalletChrome, now: () => number = Date.now) {
   const url = walletWindowUrl(c);
   const sidePanel = c.sidePanel;
   const action = c.action;
   const windows = c.windows;
+  const isWalletWindow = (w: WindowLike | undefined) =>
+    w?.type === 'popup' && !!w.tabs?.some((t) => isWalletWindowUrl(t.url || t.pendingUrl, url));
+  // Which window each wallet window was opened for. Kept for the browser session: the worker comes and goes.
+  const openers = async () => ((await c.storage?.session?.get(OPENERS_KEY))?.[OPENERS_KEY] ?? {}) as Record<string, number>;
+  const noteOpener = async (id: number, opener: number | undefined) => {
+    if (opener === undefined || !c.storage?.session) return;
+    await c.storage.session.set({ [OPENERS_KEY]: { ...(await openers()), [id]: opener } });
+  };
   const hasPopup = !!c.runtime.getManifest?.().action?.default_popup;
   return {
     now,
@@ -195,12 +238,12 @@ export function chromeOpenWalletDeps(c: OpenWalletChrome, now: () => number = Da
     findWalletWindow: windows?.getAll
       ? async () => {
           const all = await windows.getAll!({ populate: true });
-          return all.find((w) => w.type === 'popup' && w.tabs?.some((t) => isWalletWindowUrl(t.url, url)))?.id;
+          return all.find(isWalletWindow)?.id;
         }
       : undefined,
     focusWindow: windows?.update ? (id) => windows.update!(id, { focused: true, drawAttention: true }) : undefined,
     createWalletWindow: windows?.create
-      ? async (beside) => {
+      ? async (beside?: number, opener?: number) => {
           const app = beside === undefined ? undefined : await windows.get?.(beside).catch(() => undefined);
           const { width, height } = OPEN_WALLET_WINDOW;
           const tries: (Place | typeof OPEN_WALLET_WINDOW)[] = [
@@ -209,10 +252,29 @@ export function chromeOpenWalletDeps(c: OpenWalletChrome, now: () => number = Da
           ];
           for (const at of tries) {
             const id = (await windows.create!({ url, type: 'popup', ...at, focused: true }).catch(() => undefined))?.id;
-            if (id !== undefined) return id;
+            if (id === undefined) continue;
+            await noteOpener(id, opener).catch(() => undefined);
+            return id;
           }
           return undefined;
         }
       : undefined,
-  };
+    countPanels: c.runtime.getContexts
+      ? async () =>
+          // An approval shown in a panel is a page of its own in this list: it isn't a panel.
+          (await c.runtime.getContexts!({ contextTypes: ['SIDE_PANEL'] })).filter((x) =>
+            isWalletWindowUrl(x.documentUrl, url),
+          ).length
+      : undefined,
+    closeSidePanel: sidePanel?.close ? (windowId: number) => sidePanel.close!({ windowId }) : undefined,
+    ownWalletWindow: windows?.get
+      ? async (opener: number) => {
+          const mine = Object.entries(await openers()).filter(([, o]) => o === opener);
+          for (const [id] of mine.reverse())
+            if (isWalletWindow(await windows.get!(+id, { populate: true }).catch(() => undefined))) return +id;
+          return undefined;
+        }
+      : undefined,
+    closeWindow: windows?.remove ? (id: number) => windows.remove!(id) : undefined,
+  } satisfies ToggleWalletDeps;
 }

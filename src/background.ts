@@ -59,6 +59,8 @@ import {
 } from './services/promptPlace';
 import { couldAsk } from './services/lineCalls';
 import { SHEET_THERE_ACTION, SheetPage } from './services/sheetPage';
+import { WalletPages } from './services/walletPages';
+import { WalletToggle } from './services/walletToggle';
 import { isFullscreenWindow, openPromptWindowId, promptForNewPanel } from './services/panelPrompt';
 import { SHEET_TAMPERED_ACTION, tamperedSheetTab } from './services/inPageTamper';
 import { isSessionExpired } from './utils/lockTimeout';
@@ -820,6 +822,9 @@ let reinitPromise: Promise<WalletInterface | null> | null = null;
 // When the browser-action popup opens, it connects with name 'extension-popup'.
 // When it closes, the port disconnects automatically. No timers needed.
 const activePopupPorts = new Set<chrome.runtime.Port>();
+/** The same pages, with their window: for a site's button that closes the wallet again (services/walletToggle.ts). */
+const walletPages = new WalletPages<chrome.runtime.Port>();
+const walletToggle = new WalletToggle(walletPages);
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === 'extension-popup') {
     activePopupPorts.add(port);
@@ -830,8 +835,10 @@ chrome.runtime.onConnect.addListener((port) => {
     // queued one from its browser window. It announces PANEL_READY, with its window, once its listener is attached
     // (App.tsx keepPanelPort). Never waits on a click in the page.
     port.onMessage.addListener((m: unknown) => {
-      if ((m as { action?: string })?.action !== 'PANEL_READY') return;
-      const { windowId } = m as { windowId?: unknown };
+      if (walletPages.answered(m) || (m as { action?: string })?.action !== 'PANEL_READY') return;
+      const { windowId, born } = m as { windowId?: unknown; born?: unknown };
+      if (typeof windowId === 'number')
+        walletPages.add(port, { windowId, panel: isPanel, born: typeof born === 'number' ? born : 0 });
       if (isPanel && typeof windowId === 'number') {
         panelWindows.set(port, windowId);
         const on = panelSurface(windowId);
@@ -847,6 +854,7 @@ chrome.runtime.onConnect.addListener((port) => {
     setTimeout(() => void pushSiteTheme(true), 300);
     port.onDisconnect.addListener(() => {
       activePopupPorts.delete(port);
+      walletPages.remove(port);
       const windowId = panelWindows.get(port);
       panelWindows.delete(port);
       if (windowId === undefined || [...panelWindows.values()].includes(windowId)) return;
@@ -2540,6 +2548,20 @@ const isAppWindow = (windowId: number): Promise<boolean> => {
 };
 /** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
 const openWalletLimiter = new OpenWalletLimiter();
+// Chrome 142 and later says so itself; before that the panel's port going is what tells.
+(chrome as unknown as { sidePanel?: { onClosed?: { addListener: (f: (i: { windowId: number }) => void) => void } } }).sidePanel?.onClosed?.addListener(
+  ({ windowId }) => walletToggle.panelClosed(windowId),
+);
+/** Something in that window's panel waits for the person: a site's button may not close it. */
+const waitsInPanel = (windowId: number): boolean => {
+  const on = panelSurface(windowId);
+  return (
+    panelPromptOnConnect?.on === on ||
+    promptIn((at) => at === on) ||
+    unlockWaitsIn(on) ||
+    pendingPrompts().some((p) => mayShowOn(on, p))
+  );
+};
 let inPageSheet: { tabId: number; token: string; page?: string; doc?: string } | undefined;
 /**
  * A tab's page closed or loaded again (`left`: closed, or another site; `now`: the new page, when it is what told us):
@@ -4408,22 +4430,24 @@ if (!(
     }
 
     // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the person's own wallet.
-    // Before the framed-site check, so a frame is refused here instead of getting a pair sheet. Nothing is read from
-    // the message: the frame, tab and window are Chrome's. The side panel is opened before any await (it needs the tap).
+    // Before the framed-site check, so a frame is refused here instead of getting a pair sheet. Only `toggle` is
+    // read from the message (may this press close it again?): the frame, tab and window are Chrome's. The side panel is opened before any await (it needs the tap).
     if (isOpenWalletAction(message?.action)) {
       if (isFromExtension) {
         sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
         return true;
       }
-      void runOpenWallet(
-        {
-          topFrame: sender.frameId === 0,
-          tabId: sender.tab?.id,
-          windowId: sender.tab?.windowId,
-          app: message.app === true, // our content script's word, never the page's (services/appWindow.ts)
-        },
-        openWalletLimiter,
-        chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome),
+      const from = {
+        topFrame: sender.frameId === 0,
+        tabId: sender.tab?.id,
+        windowId: sender.tab?.windowId,
+        app: message.app === true, // our content script's word, never the page's (services/appWindow.ts)
+      };
+      const deps = { ...chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome), waitsInPanel };
+      void (
+        message.params?.toggle === true
+          ? walletToggle.press(from, openWalletLimiter, deps)
+          : runOpenWallet(from, openWalletLimiter, deps)
       ).then((r) => sendResponse({ type: message.action, ...r }));
       return true;
     }
