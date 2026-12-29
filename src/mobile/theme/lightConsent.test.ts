@@ -33,3 +33,13 @@ test('--bw-lt-* is set on light themes only, and every use keeps its own colour 
   }
   expect(uses).toBeGreaterThan(20);
 });
+
+test('a red button keeps white words, and dark art keeps a bright accent, on light themes only', async () => {
+  const body = (sel: string) => rules.find(([s]) => s === `:root[data-bw-pack='light'] ${sel}`)?.[1] ?? '';
+  expect(body('[data-on-danger]')).toContain('color: var(--bw-lt-on-danger, #fff) !important');
+  expect(body('[data-dark-art]')).toContain('--bw-accent: #e6d08a');
+  // The burn button and the NFT's own art are what they are for.
+  const src = (f: string) => Bun.file(`${root}/src/mobile/media/${f}`).text();
+  expect(await src('NftDetail.tsx')).toMatch(/data-on-danger\s+className=\{`\$\{btn\} w-full text-white/);
+  expect(await src('NftHero.tsx')).toMatch(/GoldArt = [\s\S]{0,160}data-dark-art/);
+});

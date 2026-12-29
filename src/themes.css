@@ -1510,8 +1510,16 @@
 }
 
 /* A grey button filled with the hairline colour: on the coloured papers that is near-black, under dark words. */
-:root[data-bw-pack='light'] button[style*='background: var(--bw-line'] {
+:root[data-bw-pack='light'] button:is([style*='background: var(--bw-line'], .bg-\[\#2b2f36\]) {
   background: var(--bw-card2) !important;
+}
+/* White words on a red that stays red. */
+:root[data-bw-pack='light'] [data-on-danger] {
+  color: var(--bw-lt-on-danger, #fff) !important;
+}
+/* Art that stays dark on every theme: its accent words and marks can't take a light theme's dark accent. */
+:root[data-bw-pack='light'] [data-dark-art] {
+  --bw-accent: #e6d08a;
 }
 /* A panel on a scrim that turns light but isn't itself the dialog: its words and fields take the ink. */
 :root[data-bw-pack='light'] [data-lt-panel] :is(.text-white, input, select) {

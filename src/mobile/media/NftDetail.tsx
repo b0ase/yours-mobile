@@ -348,7 +348,10 @@ export const NftDetail = ({
         )}
         {/* Only while it is still ours: not after a send or burn, nor while the mint is still going out. */}
         {canUseAsAvatar(item.kind, { sent: !!sent, burned: !!burned, pending }) && (
-          <button onClick={() => void setAvatar()} className={`${btn} bg-[#A1FF8B] text-[#010101]`}>
+          <button
+            onClick={() => void setAvatar()}
+            className={`${btn} bg-[#A1FF8B] text-[var(--bw-lt-on-accent,#010101)]`}
+          >
             <UserCircle size={16} /> Use as my bAvatar
           </button>
         )}
@@ -367,7 +370,9 @@ export const NftDetail = ({
         ) : pending ? (
           <>
             <PendingCard />
-            <p className="text-xs text-[#e6d08a] m-0">{isCard ? PENDING_CARD_TEXT : PENDING_SEND_TEXT}</p>
+            <p className="text-xs text-[var(--bw-lt-text,#e6d08a)] m-0">
+              {isCard ? PENDING_CARD_TEXT : PENDING_SEND_TEXT}
+            </p>
           </>
         ) : onChain === false ? (
           <div className="rounded-xl bg-[var(--bw-surface)] p-3 text-xs text-[color:var(--bw-accent)]">
@@ -512,6 +517,7 @@ export const NftDetail = ({
               onPointerUp={endHold}
               onPointerLeave={endHold}
               onPointerCancel={endHold}
+              data-on-danger
               className={`${btn} w-full text-white disabled:opacity-40`}
               style={{ background: canBurn ? '#D92D20' : '#5c1a14' }}
             >
@@ -558,7 +564,7 @@ const KeySendPanel = ({
     <label className="flex items-start gap-2 text-xs cursor-pointer">
       <input type="radio" name="bw-key-mode" checked={mode === m} onChange={() => setMode(m)} className="mt-0.5" />
       <span>
-        <span className="font-semibold text-[color:var(--bw-fg,#fff)]">{title}</span>
+        <span className="font-semibold text-[color:var(--bw-lt-text,var(--bw-fg,#fff))]">{title}</span>
         <span className="block text-[#98A2B3]">{sub}</span>
       </span>
     </label>
@@ -581,7 +587,7 @@ const KeySendPanel = ({
         onChange={(e) => setNote(e.target.value)}
         placeholder="Add a note (optional). Only the key's holder can read it."
         rows={3}
-        className="w-full rounded-lg bg-black/40 text-sm text-white p-2 border border-white/10"
+        className="w-full rounded-lg bg-[var(--bw-lt-card,rgba(0,0,0,0.4))] text-sm text-[var(--bw-lt-text,#fff)] p-2 border border-white/10"
       />
       {note.trim() && (
         <div className="text-[11px] text-[#A1FF8B]">
