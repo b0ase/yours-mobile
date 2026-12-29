@@ -4,9 +4,10 @@
  */
 import { useEffect, useState } from 'react';
 import { useInPeek } from '../phone/pageEl';
-import { markNoticed } from './engine';
+import { listSubs, onPotsChange, saveSub } from '../pots/pots';
+import { markNoticed, toldDeleted } from './engine';
 import { walletBackupAvailable } from './flag';
-import { homeWarning, NOTICE } from './status';
+import { deletedWarning, homeWarning, movedWarning, NOTICE, whichWarning } from './status';
 import { useWalletBackup } from './useWalletBackup';
 import { WalletBackupSheet } from './WalletBackup';
 
@@ -40,40 +41,85 @@ const Note = () => {
     };
   }, [due, offScreen, store]);
 
-  const warning = homeWarning(state, Date.now(), usbOn);
-  const words = closed || !state.on ? null : first ? NOTICE : warning;
+  const [, redraw] = useState(0);
+  useEffect(() => onPotsChange(() => redraw((x) => x + 1)), []);
+  const subs = listSubs().filter((s) => s.status !== 'cancelled' && s.status !== 'ended');
+
+  const deleted = deletedWarning(state);
+  const moved = movedWarning(subs);
+  const which = whichWarning(subs.filter((s) => s.status !== 'paused'));
+  const words = closed || !state.on ? null : first ? NOTICE : homeWarning(state, Date.now(), usbOn);
   return (
     <>
+      {deleted && (
+        <Row
+          words={deleted}
+          action={{ label: 'Settings', run: () => setOpen(true) }}
+          onClose={() => void toldDeleted(store)}
+        />
+      )}
+      {which && <Row words={which} />}
+      {moved && (
+        <Row
+          words={moved}
+          onClose={() =>
+            listSubs().forEach((s) => s.movedTo && saveSub({ ...s, movedTo: { ...s.movedTo, seen: true } }))
+          }
+        />
+      )}
       {words && (
-        <div
-          role={first ? 'status' : 'alert'}
-          data-testid="wallet-backup-note"
-          className="mt-2 flex items-center gap-2 rounded-xl px-3 py-2"
-          style={{ background: '#17191E', border: `1px solid ${first ? '#2b2f36' : '#FDB022'}` }}
-        >
-          <span className="min-w-0 flex-1 text-xs text-white">{words}</span>
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            className="shrink-0 border-0 bg-transparent p-1 text-xs font-bold"
-            style={{ color: 'var(--bw-accent)' }}
-          >
-            {first ? 'Settings' : 'See why'}
-          </button>
-          <button
-            type="button"
-            aria-label="Close"
-            onClick={() => setClosed(true)}
-            className="shrink-0 border-0 bg-transparent p-1 text-xs font-bold"
-            style={{ color: '#98A2B3' }}
-          >
-            ✕
-          </button>
-        </div>
+        <Row
+          words={words}
+          calm={first}
+          action={{ label: first ? 'Settings' : 'See why', run: () => setOpen(true) }}
+          onClose={() => setClosed(true)}
+        />
       )}
       {open && <WalletBackupSheet onClose={() => setOpen(false)} />}
     </>
   );
 };
+
+const Row = ({
+  words,
+  calm,
+  action,
+  onClose,
+}: {
+  words: string;
+  calm?: boolean;
+  action?: { label: string; run: () => void };
+  onClose?: () => void;
+}) => (
+  <div
+    role={calm ? 'status' : 'alert'}
+    data-testid="wallet-backup-note"
+    className="mt-2 flex items-center gap-2 rounded-xl px-3 py-2"
+    style={{ background: '#17191E', border: `1px solid ${calm ? '#2b2f36' : '#FDB022'}` }}
+  >
+    <span className="min-w-0 flex-1 text-xs text-white">{words}</span>
+    {action && (
+      <button
+        type="button"
+        onClick={action.run}
+        className="shrink-0 border-0 bg-transparent p-1 text-xs font-bold"
+        style={{ color: 'var(--bw-accent)' }}
+      >
+        {action.label}
+      </button>
+    )}
+    {onClose && (
+      <button
+        type="button"
+        aria-label="Close"
+        onClick={onClose}
+        className="shrink-0 border-0 bg-transparent p-1 text-xs font-bold"
+        style={{ color: '#98A2B3' }}
+      >
+        ✕
+      </button>
+    )}
+  </div>
+);
 
 export const WalletBackupNote = () => (walletBackupAvailable() ? <Note /> : null);

@@ -44,7 +44,7 @@ export const problemText = (code: BackupProblem): string => {
     case 'damaged':
       return "The newest backup couldn't be opened, so nothing was saved over it. Start from an older one below.";
     case 'older':
-      return "The server gave an old backup, so it wasn't used. If this stays, turn the backup off and on again.";
+      return "The server gave an old backup, so it wasn't used. Everything on this device is still here. It will try again.";
     case 'unreadable':
       return "That backup can't be opened either. Pick another one.";
     case 'later':
@@ -111,6 +111,29 @@ export const homeWarning = (s: WalletBackupState, now: number, usbOn: boolean): 
   return s.lastSavedAt
     ? `Last backup: ${ago(now - s.lastSavedAt)}.`
     : 'Your contacts and settings are not backed up yet.';
+};
+
+/** Home: the backup went off by itself. null: it didn't, or they have closed this. */
+export const deletedWarning = (s: WalletBackupState): string | null =>
+  !s.on && s.deletedElsewhere === 'new'
+    ? 'Backup is off: the server says your backup was deleted. If that wasn’t you, turn it on again.'
+    : null;
+
+/** On the device that stopped: if the other one is never opened again, nobody pays. */
+export const movedText = (name: string): string =>
+  `Paid from ${name} now, not from this device. If you no longer use that one, start it again here in Pots.`;
+/** The same on Home, for what the person hasn't closed yet, and for what waits for their answer. null: nothing. */
+export const movedWarning = (subs: { payee: { name: string }; movedTo?: { name: string; seen?: true } }[]) => {
+  const news = subs.filter((s) => s.movedTo && !s.movedTo.seen);
+  if (!news.length) return null;
+  const who = news.length === 1 ? news[0].payee.name : `${news.length} subscriptions`;
+  return `${who}: ${movedText(news[0].movedTo!.name).replace(/^P/, 'p')}`;
+};
+export const whichWarning = (subs: { payee: { name: string }; which?: string }[]): string | null => {
+  const open = subs.filter((s) => s.which);
+  if (!open.length) return null;
+  const who = open.length === 1 ? open[0].payee.name : `${open.length} subscriptions`;
+  return `${who}: waiting. Another of your devices pays too. Open Pots to choose which one should.`;
 };
 
 /** Resume, when another device has it running or nobody can say. */

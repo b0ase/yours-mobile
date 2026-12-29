@@ -23,6 +23,7 @@ const {
   isLowFunds,
   makePot,
   nextDue,
+  markMoved,
   pauseSub,
   potCovers,
   resumeSub,
@@ -1071,7 +1072,7 @@ describe('payDue respects a Pause or Cancel tapped mid-run (b-Aware, 23 Oct 2026
 
 describe('another device has taken it over', () => {
   const due = T('2026-02-10T09:00:00Z');
-  const run = (takenOver: () => Promise<'no' | 'yes' | 'unknown'>, more = {}, at = due) => {
+  const run = (takenOver: () => Promise<'no' | 'yes' | 'unknown' | { ask: string }>, more = {}, at = due) => {
     const paid: string[] = [];
     const said: string[] = [];
     const go = () =>
@@ -1138,6 +1139,29 @@ describe('another device has taken it over', () => {
     expect(getSub(id)!.unchecked).toBeUndefined();
     const back = run(async () => 'no');
     expect(await back.go()).toMatchObject([{ ok: true }]);
+  });
+
+  test('both devices pay it: nothing is paid, the person is asked once, and an answer ends it', async () => {
+    const ask = () => run(async () => ({ ask: 'an Android phone' }));
+    const [first, again] = [ask(), ask()];
+    expect(await first.go()).toMatchObject([{ ok: false }]);
+    await again.go();
+    expect(first.said).toEqual(['Which device pays Alice?']);
+    expect([...again.said, ...first.paid, ...again.paid]).toEqual([]);
+    expect(getSub(id)!.which).toBe('an Android phone');
+    // No answer from the server meanwhile doesn't take the question away.
+    await run(async () => 'unknown').go();
+    expect(getSub(id)!.which).toBe('an Android phone');
+    expect(await run(async () => 'no').go()).toMatchObject([{ ok: true }]);
+    expect(getSub(id)!.which).toBeUndefined();
+  });
+
+  test('taken over: marked with where it went, once, until it runs here again', () => {
+    expect(markMoved([getSub(id)!], 'an Android phone').map((s) => s.id)).toEqual([id]);
+    expect(markMoved([getSub(id)!], 'an Android phone')).toEqual([]);
+    pauseSub(id);
+    resumeSub(id);
+    expect(getSub(id)!.movedTo).toBeUndefined();
   });
 
   test('a payment signed earlier and still waiting isn’t sent either, and is kept', async () => {

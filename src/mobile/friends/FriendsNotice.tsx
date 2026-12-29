@@ -3,6 +3,7 @@ import { friendsNews, onFriends, settleStayed, type Friend, type FriendsNews } f
 import {
   answerAway,
   answerMissing,
+  awayContacts,
   bookUnwritten,
   leaveBchat,
   leftBchat,
@@ -40,7 +41,11 @@ type Line = { id: string; text: string; does?: { label: string; run: () => void;
 /** Everything that happened to the contacts that the person didn't do on this device, in plain words. */
 // eslint-disable-next-line react-refresh/only-export-components -- exported for its test
 export const newsLines = (
-  n: FriendsNews & { bookUnwritten?: boolean; unopened?: number; leftBchat?: LeftBchat },
+  n: Omit<FriendsNews, 'away'> & { away: Pick<Friend, 'name'>[] } & {
+    bookUnwritten?: boolean;
+    unopened?: number;
+    leftBchat?: LeftBchat;
+  },
 ): Line[] => {
   const out: Line[] = [];
   const one = (list: unknown[], a: string, b: string) => (list.length === 1 ? a : b);
@@ -116,6 +121,7 @@ export const newsLines = (
 
 const allNews = () => ({
   ...friendsNews(),
+  away: awayContacts(),
   bookUnwritten: bookUnwritten(),
   unopened: unopened(),
   leftBchat: leftBchat(),

@@ -15,8 +15,12 @@ export type WalletBackupState = {
   mine?: Record<string, true>;
   /** Main accounts this device backed up for before. Their copies are still on the server. */
   olds?: Owner[];
-  /** Pots and subscriptions another device has ever said it runs (records.ts RUN ids). */
-  others?: Record<string, true>;
+  /** This backup has held something from another device: without an answer from it, no payment is made by itself. */
+  shared?: true;
+  /** The highest copy number ever seen. A server that gives a lower one is giving an old copy. */
+  top?: number;
+  /** After a delete elsewhere: pots and subscriptions (RUN ids) the person said this device runs. */
+  here?: Record<string, true>;
   /** The new main account's copy was saved and read back: only then may an old one's copies be deleted. */
   readBack?: boolean;
   /** On for everyone until they turn it off. */
@@ -32,6 +36,8 @@ export type WalletBackupState = {
   problem?: BackupProblem | null;
   /** Turned off because the backup was deleted, here or on another device. */
   offBecause?: 'deleted' | null;
+  /** …and it wasn't this device that deleted it. 'told': the person has closed the message about it on Home. */
+  deletedElsewhere?: 'new' | 'told' | null;
   /** The person turned it on again after a delete: the next copy may be saved over it. */
   startAgain?: boolean;
   counts?: Counts;

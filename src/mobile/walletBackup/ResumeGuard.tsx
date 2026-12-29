@@ -6,7 +6,7 @@ import { useContext, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ServiceContext } from '../../contexts/ServiceContext';
 import { Heading, Line, Main, Plain } from '../accountSync/AccountSync';
-import { backUpNow, runningElsewhere, type Elsewhere, type Payment } from './engine';
+import { backUpNow, runHere, runningElsewhere, type Elsewhere, type Payment } from './engine';
 import { walletBackupAvailable } from './flag';
 import { resumeText } from './status';
 
@@ -31,7 +31,9 @@ export const useResumeGuard = () => {
     // Saved at once, so the device it was taken from hears of it as soon as it looks.
     const goNow = () => {
       go();
-      void backUpNow({ store }).catch(() => undefined);
+      void backUpNow({ store })
+        .then((r) => (r.on ? undefined : runHere({ store }, payments)))
+        .catch(() => undefined);
     };
     if (found.state === 'no') goNow();
     else setAsking({ found, go: goNow });

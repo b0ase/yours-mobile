@@ -26,6 +26,8 @@ import {
 } from './client';
 import { WALLET_BACKUP_ORIGIN, walletBackupAvailable } from './flag';
 import {
+  chatHandle,
+  claimHere,
   countsOf,
   forget,
   hasNews,
@@ -171,6 +173,18 @@ const saveMeta = async (d: Deps, owner: string, was: Meta, now: Meta): Promise<v
 /** The accounts here that are left out, for the screen. */
 export const leftOut = (o: Pick<Open, 'storage' | 'accounts'>, s: WalletBackupState): string[] =>
   Object.keys(o.accounts).filter((id) => !isIn(o, s, s.owner?.address, id));
+/** The same accounts as the address book names them: by identity key, and by the bChat name used there and nowhere else. */
+const outOf = (o: Open, s: WalletBackupState, owner: string): Set<string> => {
+  const out = leftOut(o, { ...s, owner: { address: owner, key: '' } });
+  const names = new Set(Object.keys(o.accounts).flatMap((id) => (out.includes(id) ? [] : (chatHandle(id) ?? []))));
+  return new Set(
+    out.flatMap((id) => {
+      const key = o.accounts[id].pubKeys?.identityPubKey?.toLowerCase();
+      const name = chatHandle(id);
+      return [...(key ? [key] : []), ...(name && !names.has(name) ? [`bchat:${name}`] : [])];
+    }),
+  );
+};
 
 type Ready = { state: WalletBackupState; device: Device; line: Line };
 
@@ -198,7 +212,9 @@ const ready = async (d: Deps): Promise<Ready | null> => {
           shrunk: null,
           cards: undefined,
           mine: undefined,
-          others: undefined,
+          shared: undefined,
+          top: undefined,
+          here: undefined,
           readBack: false,
           olds: [...(state.olds ?? []).filter((x) => x.key !== key && x.key !== was.key), was],
         }
@@ -212,6 +228,7 @@ const ready = async (d: Deps): Promise<Ready | null> => {
       dev: state.dev as string,
       device: d.device,
       accounts: accountsOf(o, state, address),
+      out: outOf(o, state, address),
       meta: metaOf(o),
       now: d.now(),
     },
@@ -233,12 +250,15 @@ const off = (s: WalletBackupState): WalletBackupState => ({
 });
 
 /** The address book's cards as records, keys-free like everything else. null: no address book yet. */
-const readCards = async (owner: string): Promise<{ all: Records; held: Set<string> } | null> => {
+const readCards = async (d: Device): Promise<{ all: Records; held: Set<string> } | null> => {
   const book = addressBook();
   if (!book) return null;
   const all: Records = new Map();
   const held = new Set<string>();
-  for (const c of await book.read(owner)) {
+  for (const card of await book.read(d.owner)) {
+    // The screen says these accounts are left out, so their people are too.
+    const c = d.out.size ? book.without(card, d.out) : card;
+    if (!c) continue;
     const id = CONTACT + c.id;
     if (looksLikeKeys(c.v)) held.add(id);
     else all.set(id, { ...c, id });
@@ -276,18 +296,16 @@ const revive =
   (old: Records, d: Device) =>
   (merged: Records): Records => {
     const book = addressBook();
-    const cards: Records = new Map();
     const out = new Map(merged);
     for (const r of old.values()) {
       const m = out.get(r.id);
       // Who runs a pot is about now, not then.
       if (!isLive(r) || r.id.endsWith(RUN) || (isLive(m) && (isPayment(r.id) || hashOf(m.v) === hashOf(r.v)))) continue;
-      const again = { ...r, at: Math.max(d.now, (m?.at ?? 0) + 1), dev: d.dev };
-      if (!isCard(r.id)) out.set(r.id, again);
-      else if (book) cards.set(r.id, again);
-      else if (!isLive(m)) out.set(r.id, again); // nobody here to merge two cards: the newer one stays
+      if (!isCard(r.id)) out.set(r.id, { ...r, at: Math.max(d.now, (m?.at ?? 0) + 1), dev: d.dev });
+      // By the book's own rules. With no book on this device contacts stay as they are.
+      else if (book) out.set(r.id, { ...book.restore(m && bare(m), bare(r), { now: d.now, dev: d.dev }), id: r.id });
     }
-    return book && cards.size ? mergeCards(book, out, cards) : out;
+    return out;
   };
 
 /** What a run is for. `older`: bring that copy's things back. `from`: the newest can't be opened, start from that one. */
@@ -318,10 +336,10 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
       !!state.n &&
       !hasNews(device) &&
       !(state.olds?.length && !state.readBack);
-    if (quiet && (!book || cardsMark((await readCards(device.owner))?.all ?? new Map()) === state.cards)) {
+    if (quiet && (!book || cardsMark((await readCards(device))?.all ?? new Map()) === state.cards)) {
       const mark = markOf(device);
       const head = await getHead(line);
-      if (head.n === state.n && !head.deleted) {
+      if (head.n === state.n && head.n >= (state.top ?? 0) && !head.deleted) {
         await updateState(d.store, (s) => ({ ...s, problem: null, lastSavedAt: d.now(), lastTriedAt: d.now() }));
         return { on: true, arrived, mark };
       }
@@ -332,10 +350,15 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
     const copy = await getCopy(line);
     if (copy.deleted && !state.startAgain) {
       // Deleted, here or on another device: stop too, or this one would put it straight back.
-      await updateState(d.store, (s) => ({ ...off(s), offBecause: 'deleted' }));
+      await updateState(d.store, (s) => ({
+        ...off(s),
+        offBecause: 'deleted',
+        deletedElsewhere: 'new',
+        top: Math.max(s.top ?? 0, copy.n),
+      }));
       return { on: false, arrived };
     }
-    if (state.n !== null && copy.n < state.n) throw new BackupError('older');
+    if (copy.n < Math.max(state.n ?? 0, state.top ?? 0)) throw new BackupError('older');
     let damaged = false;
     const saved: Records = copy.bundle
       ? await openRecords(copy.bundle, line.owner, copy.n).catch((e: unknown) => {
@@ -346,7 +369,7 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
       : new Map();
 
     // Contacts first: they are read and written through the address book, which may take its time.
-    const cards = await readCards(device.owner);
+    const cards = await readCards(device);
     const now = d.now();
     const at: Device = { ...device, now };
     const withCards = book && cards ? mergeCards(book, saved, cards.all) : saved;
@@ -362,7 +385,7 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
     const s = settle(at, withCards, change);
     arrived += s.arrived;
     await saveMeta(d, device.owner, names, at.meta);
-    await noteOthers(d, saved);
+    await noteCopy(d, device.owner, copy.n, saved);
     // What the address book should say now. If it says anything else next time, that is news.
     const known = new Map(cards?.all);
     if (book && cards) {
@@ -375,10 +398,15 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
         await book.write(device.owner, news.map(bare));
         // The book may keep less of a card than it was given (a field only a newer wallet has): what it says then is no
         // edit. One edited since is.
-        const since = (await readCards(device.owner))?.all;
+        const since = (await readCards(device))?.all;
         for (const c of news) {
           const has = since?.get(c.id);
           const was = known.get(c.id);
+          // Here it belongs only to an account that is left out: it stays in the backup, and is no news from here.
+          if (!has && !book.without(bare(c), device.out)) {
+            known.delete(c.id);
+            continue;
+          }
           const kept = has && has.at === c.at && has.dev === c.dev ? has : c;
           if (!was || cardHash(was) !== cardHash(kept)) arrived++;
           known.set(c.id, kept);
@@ -416,6 +444,7 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
         ...x,
         ...done,
         n: copy.n + 1,
+        top: copy.n + 1,
         readBack,
         ...(shrunk ? { shrunk: { good: damaged ? (ask.from as number) : copy.n, before, after } } : {}),
       }));
@@ -478,7 +507,15 @@ export const look = async (deps: BackupDeps): Promise<{ mark: string; unsent: bo
     const address = ownerOf(o, s);
     if (address !== s.owner.address) return { mark: '', unsent: true };
     const accounts = accountsOf(o, s, address);
-    const device = { owner: s.owner.key, dev: s.dev, device: d.device, accounts, meta: metaOf(o), now: d.now() };
+    const device = {
+      owner: s.owner.key,
+      dev: s.dev,
+      device: d.device,
+      accounts,
+      out: new Set<string>(),
+      meta: metaOf(o),
+      now: d.now(),
+    };
     const mark = markOf(device);
     // Reading every item takes a moment: only when something is different.
     const who = s.owner.key + s.dev;
@@ -551,15 +588,39 @@ export const keepOldCopies = async (store: ChromeStorageService, address: string
 };
 
 const runId = (p: Payment): string => `${p.subId ? SUBS : POTS}|${p.potId}|${p.subId ?? ''}${RUN}`;
-/** Remember what another device has said it runs, now or before. */
-const othersIn = (all: Records, s: WalletBackupState): Record<string, true> | undefined => {
-  const more = [...all.values()].filter((r) => r.id.endsWith(RUN) && r.dev !== s.dev && !s.others?.[r.id]);
-  return more.length ? { ...s.others, ...Object.fromEntries(more.map((r) => [r.id, true as const])) } : s.others;
-};
-const noteOthers = async (d: Deps, all: Records): Promise<void> => {
+/** Written by another device, as far as the record says. */
+const isForeign = (r: BackupRecord, s: WalletBackupState): boolean =>
+  isCard(r.id) ? !['', '?', addressBook()?.device() ?? r.dev].includes(r.dev.split('~')[0]) : r.dev !== s.dev;
+/** Remember the number of a copy, and whether anything in it is from another device. */
+const noteCopy = async (d: Deps, owner: string, n: number, all: Records): Promise<WalletBackupState> => {
   const s = await readState(d.store);
-  if (othersIn(all, s) !== s.others) await updateState(d.store, (x) => ({ ...x, others: othersIn(all, x) }));
+  // A slow answer about the main account before this one: its numbers say nothing about this one's.
+  const about = (x: WalletBackupState) => !x.owner || x.owner.key === owner;
+  if (!about(s)) return s;
+  const shared = s.shared || [...all.values()].some((r) => isForeign(r, s)) || undefined;
+  if (n <= (s.top ?? 0) && shared === s.shared) return s;
+  return updateState(d.store, (x) =>
+    about(x) ? { ...x, top: Math.max(x.top ?? 0, n), shared: x.shared || shared } : x,
+  );
 };
+/** The newest copy, for a question about payments. Null: there is none. Throws when what came is no answer. */
+const askCopy = async (d: Deps): Promise<{ all: Records; s: WalletBackupState; owner: string } | null> => {
+  const { top = 0 } = await readState(d.store);
+  const line = await lineFor(d);
+  const c = await getCopy(line);
+  if (c.n < top) throw new BackupError('older');
+  if (!c.bundle) return null;
+  const all = await openRecords(c.bundle, line.owner, c.n);
+  const owner = line.owner.toPublicKey().toString();
+  return { all, s: await noteCopy(d, owner, c.n, all), owner };
+};
+/** What a claim says: which device, in the person's words. Null: nobody's, or this device's own. */
+const claimOf = (r: BackupRecord | undefined, s: WalletBackupState): string | null =>
+  isLive(r) && isObject(r.v) && r.v.dev !== s.dev
+    ? typeof r.v.name === 'string'
+      ? r.v.name.slice(0, 40)
+      : 'another device'
+    : null;
 
 export type Payment = { potId: string; subId?: string };
 export type Elsewhere = { state: 'no' } | { state: 'unknown' } | { state: 'yes'; device: string };
@@ -567,18 +628,16 @@ export type Elsewhere = { state: 'no' } | { state: 'unknown' } | { state: 'yes';
 export const runningElsewhere = async (deps: BackupDeps, payments: readonly Payment[]): Promise<Elsewhere> => {
   const d = full(deps);
   if (!d.enabled) return { state: 'no' };
-  const s = await readState(d.store);
-  if (!s.on || s.n === null) return { state: 'no' }; // no backup, so nothing here came from one
+  const before = await readState(d.store);
+  // No backup, so nothing here came from one; or it was deleted elsewhere, and nobody can say any more.
+  if (!before.on) return { state: before.shared && before.deletedElsewhere ? 'unknown' : 'no' };
+  if (!before.noticedAt) return { state: 'no' };
   try {
-    const line = await lineFor(d);
-    const c = await getCopy(line);
-    if (!c.bundle) return { state: 'no' };
-    const all = await openRecords(c.bundle, line.owner, c.n);
-    await noteOthers(d, all);
+    const found = await askCopy(d);
+    if (!found) return { state: before.shared ? 'unknown' : 'no' };
     for (const p of payments) {
-      const r = all.get(runId(p));
-      if (isLive(r) && isObject(r.v) && r.v.dev !== s.dev)
-        return { state: 'yes', device: typeof r.v.name === 'string' ? r.v.name.slice(0, 40) : 'another device' };
+      const device = claimOf(found.all.get(runId(p)), found.s);
+      if (device) return { state: 'yes', device };
     }
     return { state: 'no' };
   } catch {
@@ -588,8 +647,11 @@ export const runningElsewhere = async (deps: BackupDeps, payments: readonly Paym
 
 /** A payment isn't kept waiting longer than this for one answer. */
 const CHECK_MS = 8_000;
-/** 'unknown' only when another device is known to have run it: then paying without an answer could be paying twice. */
-export type Taken = 'no' | 'yes' | 'unknown';
+/**
+ * 'unknown': no answer, and another device may be paying it. `ask`: that device says it runs this and nothing says this
+ * one took it over since, though it runs here too. Only the person can say which one should.
+ */
+export type Taken = 'no' | 'yes' | 'unknown' | { ask: string };
 /**
  * Before a payment this device makes by itself: whether another device took it over since. The later claim counts, not
  * just the name in the copy: this device may have taken it over itself and not have saved that yet.
@@ -604,27 +666,59 @@ export const takenElsewhere = async (deps: BackupDeps, p: Required<Payment>, wai
   } catch {
     return 'unknown';
   }
-  if (!before.on) return 'no'; // the person has no backup here: nothing to ask
+  const noAnswer: Taken = before.shared ? 'unknown' : 'no';
+  if (!before.on) {
+    // The person turned it off here: nothing to ask. Deleted elsewhere: who runs what was never heard, so they say it once.
+    const lost = before.shared && before.deletedElsewhere && before.owner && !before.here?.[ids[1]];
+    try {
+      return lost && saidHere(before.owner!.key, ids[1]) ? { ask: 'another device' } : 'no';
+    } catch {
+      return 'unknown';
+    }
+  }
+  if (!before.noticedAt) return 'no';
   const check = async (): Promise<Taken> => {
     await look(deps); // dates a Resume tapped just now
-    const s = await readState(d.store);
-    if (!s.owner || !s.dev || s.n === null) return 'no';
-    const line = await lineFor(d);
-    const c = await getCopy(line);
-    if (!c.bundle) return 'no';
-    const all = await openRecords(c.bundle, line.owner, c.n);
-    await noteOthers(d, all);
-    const taken = ids.some((id) => {
+    const found = await askCopy(d);
+    if (!found) return noAnswer;
+    const { all, s, owner } = found;
+    let ask: string | null = null;
+    for (const id of ids) {
       const r = all.get(id);
-      const here = saidHere(s.owner!.key, id);
-      return isLive(r) && isObject(r.v) && r.v.dev !== s.dev && !!here && isNewer(r, { ...r, ...here });
-    });
-    return taken ? 'yes' : 'no';
+      const device = claimOf(r, s);
+      if (!r || !device) continue;
+      const here = saidHere(owner, id);
+      if (!here || here.dev !== s.dev) ask = device;
+      else if (isNewer(r, { ...r, ...here })) return 'yes';
+    }
+    return ask ? { ask } : 'no';
   };
-  const noAnswer: Taken = ids.some((id) => before.others?.[id]) ? 'unknown' : 'no';
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<Taken>((r) => (timer = setTimeout(() => r(noAnswer), waitMs)));
   return Promise.race([check().catch(() => noAnswer), late]).finally(() => clearTimeout(timer));
+};
+
+/** The person's word that this device runs these. The others hear of it from the next copy, and before they pay. */
+export const runHere = async (deps: BackupDeps, payments: readonly Payment[]): Promise<void> => {
+  const d = full(deps);
+  if (!d.enabled) return;
+  const ids = payments.map(runId);
+  const s = await readState(d.store);
+  if (!s.on) {
+    await updateState(d.store, (x) => ({
+      ...x,
+      here: { ...x.here, ...Object.fromEntries(ids.map((id) => [id, true as const])) },
+    }));
+    return;
+  }
+  // The first time here there is nothing yet to set this device's word against.
+  if (!s.owner || ids.some((id) => !saidHere(s.owner!.key, id))) await backUpNow(deps);
+  const { owner } = await readState(d.store);
+  if (!owner) throw new BackupError('storage');
+  claimHere(owner.key, ids);
+  looked = null;
+  await look(deps);
+  await backUpNow(deps).catch(() => undefined); // tried again by itself
 };
 
 /** The switch, on. After a delete this is the person's word that a new backup may start. */
@@ -643,6 +737,8 @@ export const turnOn = async (deps: BackupDeps): Promise<Outcome> => {
       n: null,
       problem: null,
       offBecause: null,
+      deletedElsewhere: null,
+      here: undefined,
       startAgain: true,
     }));
     return run(d);
@@ -663,7 +759,13 @@ export const turnOff = async (deps: BackupDeps, o: { deleteSaved: boolean }): Pr
       } catch (e) {
         throw new BackupError(codeOf(e));
       }
-    await updateState(d.store, (s) => ({ ...off(s), offBecause: o.deleteSaved ? 'deleted' : null }));
+    await updateState(d.store, (s) => ({
+      ...off(s),
+      offBecause: o.deleteSaved ? 'deleted' : null,
+      deletedElsewhere: null,
+      // Nothing is left there that a lower number could be older than.
+      ...(o.deleteSaved ? { top: undefined } : {}),
+    }));
   });
 };
 
@@ -695,6 +797,11 @@ export const bringBack = async (deps: BackupDeps, n: number): Promise<Outcome> =
     if (r.on) await updateState(d.store, (s) => ({ ...s, shrunk: null }));
     return r;
   });
+};
+
+/** The message on Home that the backup was deleted was closed. */
+export const toldDeleted = async (store: ChromeStorageService): Promise<void> => {
+  await updateState(store, (s) => ({ ...s, deletedElsewhere: s.deletedElsewhere && 'told' }));
 };
 
 /** "That's right": the smaller backup is what the person meant. */

@@ -9,12 +9,14 @@ import {
   saveSub,
   listSubs,
   onPotsChange,
+  pauseSub,
   potCovers,
   potCoversPnee,
   type Subscription,
 } from './pots';
 import { payDue, UNCHECKED } from './payDue';
-import { takenElsewhere } from '../walletBackup/engine';
+import { runHere, takenElsewhere } from '../walletBackup/engine';
+import { setAgentStopped } from '../agents/agentAccounts';
 import { applyStoppedSites, noteSubscribedSites } from './stopSiteSubs';
 import { siteKey } from '../../services/siteBlockGate';
 import {
@@ -152,6 +154,23 @@ export function payAnyway(id: string) {
   if (!s?.unchecked) return;
   saveSub({ ...s, unchecked: { ...s.unchecked, byHandAt: Date.now() } });
   chargeSoon();
+}
+
+/**
+ * Two devices pay from this pot and the person said which one should. Here: the other stops when it next looks. The
+ * other: this one stops. Throws when this device's word couldn't be kept: nothing is paid here then.
+ */
+export async function choosePayer(potId: string, here: boolean) {
+  const live = () => listSubs(potId).filter((s) => s.status === 'active' || s.status === 'lowFunds');
+  if (here) {
+    if (!env) return;
+    await runHere({ store: env.store }, [{ potId }, ...live().map((s) => ({ potId, subId: s.id }))]);
+  } else {
+    for (const s of live()) pauseSub(s.id);
+    setAgentStopped(potId, true);
+  }
+  for (const s of listSubs(potId)) if (s.which) saveSub({ ...s, which: undefined });
+  if (here) chargeSoon();
 }
 
 export function stopPots() {

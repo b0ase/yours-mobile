@@ -48,6 +48,8 @@ export type Device = {
   /** What the person would call this device. */
   device: string;
   accounts: readonly Account[];
+  /** Accounts the person was told are left out, as the address book names them. */
+  out: ReadonlySet<string>;
   meta: Meta;
   now: number;
 };
@@ -84,7 +86,7 @@ const saveSeen = (s: Seen) => {
 };
 
 /** The chat handle an account is signed in with. Only the handle is looked at. */
-const chatHandle = (id: string): string | null => {
+export const chatHandle = (id: string): string | null => {
   try {
     const h: unknown = JSON.parse(getItem(`${LEGACY_SESSION_KEY}:${id}`) ?? 'null')?.handle;
     return typeof h === 'string' ? h.trim().replace(/^\$/, '').toLowerCase() || null : null;
@@ -180,6 +182,8 @@ const gather = (d: Device, places: Place[], seen: Seen, saved: Records) => {
     }
     for (const [id, [hash, at, dev]] of Object.entries(seen.items)) {
       if (!id.startsWith(p.prefix) || items.has(id.slice(p.prefix.length))) continue;
+      // Another device's word that it runs this isn't this one's to end.
+      if (hash !== null && dev !== d.dev && p.source.claims?.(id)) continue;
       if (hash === null) add({ id, v: null, at, dev });
       else if (!stays(p.source, id.slice(p.prefix.length)))
         add({ id, v: null, at: Math.max(d.now, at + 1), dev: d.dev });
@@ -295,6 +299,13 @@ export const markSent = (owner: string, rev: number): void => {
 export const saidHere = (owner: string, id: string): Pick<BackupRecord, 'at' | 'dev'> | null => {
   const was = loadSeen(owner).items[id];
   return was?.[0] ? { at: was[1], dev: was[2] } : null;
+};
+
+/** The person says this device runs it: dated now by the next look, over whatever another device said. */
+export const claimHere = (owner: string, ids: string[]): void => {
+  const seen = loadSeen(owner);
+  for (const id of ids) if (seen.items[id]?.[0]) seen.items[id] = ['', seen.items[id][1], seen.items[id][2]];
+  saveSeen(seen);
 };
 
 export const isUnsent = (owner: string): boolean => {

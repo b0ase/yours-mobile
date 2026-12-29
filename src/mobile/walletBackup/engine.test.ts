@@ -20,6 +20,7 @@ import {
   look,
   markNoticed,
   olderCopies,
+  runHere,
   runningElsewhere,
   startFrom,
   takenElsewhere,
@@ -115,6 +116,10 @@ const standIn = () => {
   const book: AddressBook = {
     read: async () => [...cards.values()],
     mergeRecs,
+    restore: (now, old, how) =>
+      mergeRecs(now ? [now] : [], [{ ...old, at: Math.max(how.now, (now?.at ?? 0) + 1), dev: how.dev }])[0],
+    without: (c) => c,
+    device: () => 'aa',
     write: async (_owner, news) => {
       for (const c of mergeRecs([...cards.values()], news)) cards.set(c.id, c);
     },
@@ -443,6 +448,144 @@ describe('which device runs it', () => {
       throw new TypeError('no network');
     };
     expect(await runningElsewhere(deps(phone), what)).toEqual({ state: 'unknown' });
+  });
+});
+
+describe('who pays, when it isn’t plain', () => {
+  const pay = { potId: '', subId: 's' };
+  const noNet = () => {
+    throw new TypeError('no network');
+  };
+  const sub = (potId: string) =>
+    saveSub({
+      id: 's',
+      potId,
+      payee: { kind: 'address', address: '1abc', name: 'Rent Co' } as any,
+      amount: { value: 5, currency: 'USD' } as any,
+      period: 'month' as any,
+      start: 1_800_000_000_000,
+      maxCount: null,
+      paidCount: 7,
+      periodIndex: 7,
+      nextDue: 1_890_000_000_000,
+      status: 'active',
+      mode: 'onOpen',
+    });
+  /** The same pot with the same order, running on these devices before either has a backup. */
+  const runsOn = async (...devices: Device[]) => {
+    await phone.use();
+    const pot = await phone.create('Pot');
+    pay.potId = pot.identityAddress;
+    for (const d of [phone, laptop]) {
+      await d.use();
+      if (d === laptop) await d.importKeys(pot, 'Pot');
+      await updateSync(d.store, (s) => ({ ...s, made: { ...s.made, [pay.potId]: true } }));
+      if (!devices.includes(d)) continue;
+      makePot(pay.potId, 'Rent');
+      sub(pay.potId);
+    }
+  };
+  const taken = async (d: Device) => {
+    await d.use();
+    return takenElsewhere(deps(d), pay, 500);
+  };
+
+  test('one device only: no answer changes nothing, however often', async () => {
+    await runsOn(phone);
+    await backUp(phone);
+    await backUp(phone);
+    world.net.before = noNet;
+    expect(await taken(phone)).toBe('no');
+  });
+
+  test('anything at all from another device, and no answer means wait, also for a pot only this one ever ran', async () => {
+    await runsOn(phone);
+    await backUp(phone);
+    setBookmarks(laptop, 'x');
+    await backUp(laptop);
+    await backUp(phone);
+    world.net.before = noNet;
+    expect(await taken(phone)).toBe('unknown');
+    world.net.before = null;
+    expect(await taken(phone)).toBe('no');
+  });
+
+  test('an old copy is no answer, and never lowers the highest number seen', async () => {
+    await runsOn(phone);
+    await backUp(phone);
+    setBookmarks(laptop, 'x');
+    await backUp(laptop);
+    expect(await taken(phone)).toBe('no'); // it has seen the newest one now, without backing up
+    const now = world.server.of(pub());
+    world.server.copies.set(pub(), now.slice(1));
+    world.server.heads.set(pub(), 1);
+    expect(await taken(phone)).toBe('unknown');
+    expect(await runningElsewhere(deps(phone), [pay])).toEqual({ state: 'unknown' });
+    expect(await code(backUp(phone))).toBe('older');
+    // Off and on again doesn't accept it either.
+    await turnOff(deps(phone), { deleteSaved: false });
+    expect(await code(turnOn(deps(phone)))).toBe('older');
+  });
+
+  for (const here of [true, false])
+    test(`both ran it before there was a backup: one pays, the other asks (${here ? 'this one' : 'the other'})`, async () => {
+      await runsOn(phone, laptop);
+      await backUp(phone);
+      // Also before its first backup.
+      expect(await taken(laptop)).toEqual({ ask: 'the phone' });
+      await backUp(laptop);
+      expect(await taken(laptop)).toEqual({ ask: 'the phone' });
+      expect(await taken(phone)).toBe('no');
+      await laptop.use();
+      later();
+      if (here) await runHere(deps(laptop), [{ potId: pay.potId }, pay]);
+      else {
+        saveSub({ ...getSub('s')!, status: 'paused' });
+        setAgentStopped(pay.potId, true);
+        await backUp(laptop);
+      }
+      expect(await taken(phone)).toBe(here ? 'yes' : 'no');
+      await backUp(phone);
+      expect(getSub('s')?.status).toBe(here ? 'paused' : 'active');
+      expect(getAgentAccount(pay.potId)?.stopped).toBe(here);
+      expect(getSub('s')?.movedTo).toEqual(here ? { name: 'the laptop' } : undefined);
+      await backUp(laptop);
+      if (here) expect(await taken(laptop)).toBe('no');
+      expect(getSub('s')?.status).toBe(here ? 'active' : 'paused');
+    });
+
+  test('this device lost its own word while another has the pot: not paid, asked', async () => {
+    await runsOn(phone, laptop);
+    await backUp(phone);
+    await laptop.use();
+    await backUp(laptop);
+    later();
+    await runHere(deps(laptop), [{ potId: pay.potId }, pay]);
+    expect(await taken(laptop)).toBe('no');
+    laptop.ls.delete('bwallet.backup.seen');
+    // Its own claim is still in the copy, so that is not another's.
+    expect(await taken(laptop)).toBe('no');
+    await phone.use();
+    phone.ls.delete('bwallet.backup.seen');
+    expect(await taken(phone)).toEqual({ ask: 'the laptop' });
+    await backUp(phone);
+    expect(await taken(phone)).toEqual({ ask: 'the laptop' });
+  });
+
+  test('deleted elsewhere: who runs it was never heard, so it is asked once', async () => {
+    await runsOn(phone);
+    await backUp(phone);
+    setBookmarks(laptop, 'x');
+    await backUp(laptop);
+    await backUp(phone);
+    await laptop.use();
+    await turnOff(deps(laptop), { deleteSaved: true });
+    await backUp(phone);
+    expect(stateOn(phone)).toMatchObject({ on: false, deletedElsewhere: 'new' });
+    expect(stateOn(laptop).deletedElsewhere).toBeFalsy();
+    expect(await taken(phone)).toEqual({ ask: 'another device' });
+    await runHere(deps(phone), [pay]);
+    expect(await taken(phone)).toBe('no');
   });
 });
 

@@ -53,7 +53,8 @@ const B = await import('./store');
 const mail = await import('../bmail/store');
 const { split } = await import('../bmail/route');
 const D = await import('./draft');
-const { blankCard, cleanRec, sameValue, UNKNOWN_MAX } = await import('./cards');
+const { blankCard, sameValue, UNKNOWN_MAX } = await import('./cards');
+const { cleanRec } = await import('./edits');
 const { newsLines } = await import('../friends/FriendsNotice');
 const { canMessage, contactLine, mergeContacts, payTarget, proveLabels, provenLabel, sameContact } =
   await import('../chat/contacts');
@@ -641,13 +642,15 @@ describe('whose book it is', () => {
 
 describe('two devices', () => {
   const rec = (v: Partial<Card> | null, at: number, dev = 'a'): Rec => ({ id: 'k:x', v: v as Card | null, at, dev });
-  test('the later edit wins, a removal too, and two at the same moment end the same on both', async () => {
-    const { laterRec, mergeRecs, dropOldRemovals, REMOVED_KEPT_MS } = await import('./cards');
-    const [old, removed, newer] = [rec({ name: 'Old' }, 1), rec(null, 2), rec({ name: 'New' }, 3)];
-    expect(laterRec(removed, newer)).toBe(newer);
-    expect(laterRec(newer, removed)).toBe(newer);
-    expect(laterRec(old, removed)).toBe(removed);
-    const [x, y] = [rec({ name: 'X' }, 5, 'a'), rec({ name: 'Y' }, 5, 'b')];
+  test('the later of removing and editing wins, and two at the same moment end the same on both', async () => {
+    const { dropOldRemovals, REMOVED_KEPT_MS } = await import('./cards');
+    const { mergeRec, mergeRecs } = await import('./edits');
+    const say = (notes: string, at: number) => rec({ ...blankCard({}), notes }, at);
+    const [old, removed, newer] = [say('Old', 1), rec(null, 2), say('New', 3)];
+    expect(mergeRec(removed, newer).v?.notes).toBe('New');
+    expect(mergeRec(newer, removed).v?.notes).toBe('New');
+    expect(mergeRec(old, removed).v).toBeNull();
+    const [x, y] = [rec(blankCard({}, 'X'), 5, 'a'), rec(blankCard({}, 'Y'), 5, 'b')];
     expect(mergeRecs({ 'k:x': x }, { 'k:x': y })).toEqual(mergeRecs({ 'k:x': y }, { 'k:x': x }));
     expect(Object.keys(dropOldRemovals({ 'k:x': removed }, REMOVED_KEPT_MS + 3))).toEqual([]);
     expect(Object.keys(dropOldRemovals({ 'k:x': old }, REMOVED_KEPT_MS + 3))).toEqual(['k:x']);

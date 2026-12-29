@@ -111,7 +111,7 @@ export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
       <Line>
         {damaged
           ? 'That backup and what is on this device become the newest backup. The later change wins. No backup is deleted.'
-          : 'What was in that backup comes back, as it was then. Things you added since stay.'}{' '}
+          : 'What was in that backup comes back, as it was then. Things you added since stay. Where a contact has changed since, both notes are kept, and whoever you blocked stays blocked.'}{' '}
         {STOPPED_LINE}
       </Line>
       <Main
@@ -180,7 +180,9 @@ export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
       {others.length > 0 && (
         <>
           <Heading>Accounts left out</Heading>
-          <Line>They were restored or imported here, so they may be someone else's.</Line>
+          <Line>
+            They were restored or imported here, so they may be someone else's. Their contacts are left out too.
+          </Line>
           {others.map((id) => (
             <Item
               key={id}

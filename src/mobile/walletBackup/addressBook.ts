@@ -9,7 +9,7 @@ import type { BackupRecord } from './records';
 
 /**
  * `v` is the whole card, or null when deleted. The backup hands it on exactly as it got it: a field it has never heard of
- * (a birthday) stays, and a list stays a list. `blocked`, `trusted` and `writesFree` are lists of account keys, '*' for
+ * (a birthday) stays, `f` (when each field was changed) goes with it, and a list stays a list. `blocked`, `trusted` and `writesFree` are lists of account keys, '*' for
  * every account; they are never yes or no.
  */
 export interface AddressBook {
@@ -24,6 +24,12 @@ export interface AddressBook {
    * comes first, and merging the answer again changes nothing.
    */
   mergeRecs(a: BackupRecord[], b: BackupRecord[]): BackupRecord[];
+  /** An older copy's card brought back over `now`: nothing written since is lost, and nobody is unblocked. Pure. */
+  restore(now: BackupRecord | undefined, old: BackupRecord, how: { now: number; dev: string }): BackupRecord;
+  /** The card without what belongs to these accounts (identity keys, `bchat:<name>`) alone. Null: all of it does. Pure. */
+  without(card: BackupRecord, accounts: ReadonlySet<string>): BackupRecord | null;
+  /** What this device is called in the cards' `dev`. */
+  device(): string;
   /** Store these merged cards. One edited since `read` is merged with, not written over. */
   write(owner: string, cards: BackupRecord[]): Promise<void>;
   /** Tell the backup something changed. Returns how to stop listening. */

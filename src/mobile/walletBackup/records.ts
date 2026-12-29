@@ -15,6 +15,8 @@ export type BackupRecord = {
   at: number;
   /** The device it was changed on: a random id, made for this and used for nothing else. */
   dev: string;
+  /** Contacts only: when each field was changed (book/edits.ts). Carried along, never read here. */
+  f?: unknown;
 };
 export type Records = Map<string, BackupRecord>;
 
@@ -43,7 +45,8 @@ export const tidy = (all: Records, now: number): Records => {
   const out: Records = new Map();
   for (const [id, r] of all) {
     if (r.v === null && r.at < now - DELETE_KEEP_MS) continue;
-    out.set(id, r.at > now ? { ...r, at: now } : r);
+    // A contact's dates are its fields' own: its merge doesn't depend on them alone.
+    out.set(id, r.at > now && r.f === undefined ? { ...r, at: now } : r);
   }
   return out;
 };
@@ -51,7 +54,9 @@ export const tidy = (all: Records, now: number): Records => {
 /** One text for one set of records, whatever order they were gathered in. */
 export const recordsText = (all: Records): string =>
   JSON.stringify(
-    [...all.values()].sort((a, b) => (a.id < b.id ? -1 : 1)).map(({ id, v, at, dev }) => ({ id, v, at, dev })),
+    [...all.values()]
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .map(({ id, v, at, dev, f }) => ({ id, v, at, dev, ...(f === undefined ? {} : { f }) })),
   );
 
 export const CONTENT_VERSION = 1;
@@ -85,7 +90,7 @@ export const parseBundle = (text: string): Records | 'newer' | null => {
   const out: Records = new Map();
   for (const r of j.records) {
     if (!isRecord(r) || out.has(r.id)) return null;
-    out.set(r.id, { id: r.id, v: r.v, at: r.at, dev: r.dev });
+    out.set(r.id, { id: r.id, v: r.v, at: r.at, dev: r.dev, ...(r.f === undefined ? {} : { f: r.f }) });
   }
   return out;
 };

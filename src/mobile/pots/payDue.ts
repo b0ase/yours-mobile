@@ -73,10 +73,11 @@ export type PayDeps = {
   endStopped?: () => Promise<boolean>;
   /**
    * Has another device taken this order or its pot over (walletBackup/engine.ts takenElsewhere)? Asked right before each
-   * payment is signed or sent again. 'yes': not paid here. 'unknown': another device has run it before and there is no
-   * answer now, so it stays due rather than maybe being paid twice.
+   * payment is signed or sent again. 'yes': not paid here. 'unknown': the backup has another device in it and there is no
+   * answer now, so it stays due rather than maybe being paid twice. `ask`: that device pays it too, and the person has to
+   * say which one should.
    */
-  takenOver?: (potId: string, subId: string) => Promise<'no' | 'yes' | 'unknown'>;
+  takenOver?: (potId: string, subId: string) => Promise<'no' | 'yes' | 'unknown' | { ask: string }>;
   /** Dollars per BSV now (0 = unknown: USD orders wait). */
   bsvUsd: number;
   /**
@@ -150,6 +151,7 @@ const STOPS_UNREAD = 'Couldn’t check which sites you stopped; will try again';
 const stopsRead = (deps: PayDeps) => (deps.endStopped ? deps.endStopped().catch(() => false) : Promise.resolve(true));
 
 const ON_OTHER_DEVICE = 'Running on another device now';
+const WHICH = 'Another device pays this too; choose which one should';
 export const UNCHECKED = 'Couldn’t check your other devices; will try again';
 /** The person is told after this long without an answer, and may pay by hand. */
 export const UNCHECKED_TELL_MS = 86_400_000;
@@ -160,7 +162,18 @@ const isOffline = () => (globalThis as { navigator?: { onLine?: boolean } }).nav
 const heldBack = async (deps: PayDeps, potId: string, id: string, now: number): Promise<string | null> => {
   if (!deps.takenOver) return null;
   const answer = await deps.takenOver(potId, id).catch(() => 'unknown' as const);
-  const was = getSub(id)?.unchecked;
+  const sub = getSub(id);
+  if (typeof answer === 'object') {
+    if (sub?.which !== answer.ask) patch(id, () => ({ which: answer.ask, unchecked: undefined }));
+    if (!sub?.which)
+      deps.notify?.(
+        `Which device pays ${sub?.payee.name}?`,
+        'Another of your devices pays it too. Open Pots to choose.',
+      );
+    return WHICH;
+  }
+  if (sub?.which && answer !== 'unknown') patch(id, () => ({ which: undefined }));
+  const was = sub?.unchecked;
   if (answer !== 'unknown') {
     if (was) patch(id, () => ({ unchecked: undefined }));
     return answer === 'yes' ? ON_OTHER_DEVICE : null;

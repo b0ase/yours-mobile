@@ -24,6 +24,7 @@ import {
   resumeAllSubs,
   setPotUnit,
   type Subscription,
+  clearMoved,
 } from './pots';
 import { potBalanceSats, potPneeUnits } from './potSend';
 import { SubscriptionCard } from './SubscriptionCard';
@@ -420,7 +421,10 @@ const PotScreen = ({
                           .filter((s) => s.status === 'active' || s.status === 'lowFunds')
                           .map((s) => ({ potId: id, subId: s.id })),
                       ],
-                      () => setAgentStopped(id, false),
+                      () => {
+                        setAgentStopped(id, false);
+                        clearMoved(id);
+                      },
                     )
                   : setAgentStopped(id, true)
               }

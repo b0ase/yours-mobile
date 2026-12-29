@@ -223,6 +223,9 @@ export const settleAway = (bringBack: boolean) => {
   });
   if (bringBack) kick();
 };
+/** They were told about these another way (book/store.ts). */
+export const forgetAway = (keys: string[]) =>
+  shown && change(shown.me, (b) => void (b.away = b.away.filter((f) => !keys.includes(f.key))));
 /** Send again what is waiting for the account on screen. */
 export const sendNow = () => kick();
 /** They have read that these stayed. */
@@ -462,8 +465,22 @@ export const removeIn = (me: string, key: string): boolean =>
     b.missing = b.missing.filter((x) => x !== key);
     b.stayed = b.stayed.filter((x) => x !== key);
   });
+/** When the server last saved this one, by its own clock, as this device last heard. */
+export const savedAt = (me: string, key: string): string | undefined => {
+  const b = load(me);
+  return b.seen[key]?.at ?? b.list.find((f) => f.key === key)?.at;
+};
 /** One account's list as this device has it, opened or not. */
 export const listOf = (me: string): Friend[] => load(me).list;
 /** Whose list is on screen; `synced`: the server's was taken in since the app started. */
 export const shownAccount = () =>
   shown && { me: shown.me, list: shown.list, away: shown.away, synced: synced.has(shown.me) };
+/** Test hook: as when the app starts. */
+export const _closeFriends = () => {
+  shown = null;
+  friends = [];
+  for (const x of [memory, passes, confirmed, unreached, synced]) x.clear();
+  if (timer) clearTimeout(timer);
+  timer = null;
+  waitMs = 0;
+};

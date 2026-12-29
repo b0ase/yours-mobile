@@ -96,6 +96,34 @@ describe('the words', () => {
     expect(words.homeWarning(bad, now, true)).toBeNull();
   });
 
+  test('Home says it when the server says the backup was deleted, until they close it, and not when they did it here', () => {
+    const gone = { ...s, on: false, offBecause: 'deleted' as const, deletedElsewhere: 'new' as const };
+    expect(words.deletedWarning(gone)).toMatch(/Backup is off.*deleted/);
+    for (const fine of [
+      { ...gone, deletedElsewhere: 'told' as const },
+      { ...gone, deletedElsewhere: null },
+      { ...gone, on: true },
+      s,
+    ])
+      expect(words.deletedWarning(fine)).toBeNull();
+  });
+
+  test('an old copy from the server: never told to turn the backup off and on', () => {
+    expect(words.problemText('older')).not.toMatch(/off/);
+  });
+
+  test('Home says when payments moved to another device, once, and when one waits for an answer', () => {
+    const sub = { payee: { name: 'Rent Co' } };
+    const moved = { ...sub, movedTo: { name: 'an Android phone' } };
+    expect(words.movedWarning([sub, moved])).toBe(
+      'Rent Co: paid from an Android phone now, not from this device. If you no longer use that one, start it again here in Pots.',
+    );
+    expect(words.movedWarning([moved, moved])).toStartWith('2 subscriptions: ');
+    expect(words.movedWarning([sub, { ...moved, movedTo: { name: 'x', seen: true } }])).toBeNull();
+    expect(words.whichWarning([sub])).toBeNull();
+    expect(words.whichWarning([{ ...sub, which: 'an Android phone' }])).toContain('Rent Co: waiting');
+  });
+
   test('Resume asks only when it is running elsewhere, or nobody can say', () => {
     expect(words.resumeText({ state: 'no' })).toBeNull();
     expect(words.resumeText({ state: 'yes', device: 'an Android phone' })?.title).toContain('an Android phone');

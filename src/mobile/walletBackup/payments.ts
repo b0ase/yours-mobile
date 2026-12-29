@@ -21,12 +21,16 @@ import {
   getPot,
   getSub,
   isPayingPot,
+  listSubs,
+  markMoved,
   pauseSub,
   saveSub,
   type Pot,
   type Subscription,
 } from '../pots/pots';
+import { notifyPot } from '../pots/notifyPots';
 import { RUN } from './records';
+import { movedText } from './status';
 import { isObject, type Ctx, type Items, type Source } from './sources';
 
 const all = (raw: string | null): Record<string, unknown> | null => {
@@ -49,6 +53,14 @@ const me = (ctx: Ctx) => ({ dev: ctx.dev, name: ctx.device });
 /** Another device took it over: this one had it running, and the backup now says someone else does. */
 const takenOver = (item: string, v: unknown, ctx: Ctx) => isObject(v) && v.dev !== ctx.dev && ctx.news(item);
 
+/** Stopped here because another device pays now. If that one is never opened again nobody would, so the person is told. */
+const tellMoved = (subs: Subscription[], v: unknown) => {
+  const name = (isObject(v) && typeof v.name === 'string' && v.name.slice(0, 40)) || 'another device';
+  const news = markMoved(subs, name);
+  if (!news.length) return;
+  const who = news.length === 1 ? news[0].payee.name : `${news.length} payees`;
+  void notifyPot(`Payments to ${who} moved`, movedText(name));
+};
 export const POTS = 'bwallet.pots';
 export const SUBS = 'bwallet.subs';
 
@@ -74,7 +86,13 @@ export const potSource: Source = {
     ]);
   },
   apply: (changes, a, ctx) => {
-    if (takenOver(RUN, changes.get(RUN), ctx)) setAgentStopped(a.id, true);
+    if (takenOver(RUN, changes.get(RUN), ctx)) {
+      setAgentStopped(a.id, true);
+      tellMoved(
+        listSubs(a.id).filter((s) => s.status === 'active' || s.status === 'lowFunds'),
+        changes.get(RUN),
+      );
+    }
     const v = changes.get('');
     if (!isObject(v) || getPot(a.id)) return;
     const agent = getAgentAccount(a.id);
@@ -138,7 +156,11 @@ export const subscriptionSource: Source = {
   apply: (changes, a, ctx) => {
     for (const [id, v] of changes) {
       if (isRun(id)) {
-        if (takenOver(id, v, ctx)) pauseSub(id.slice(0, -RUN.length));
+        const s = takenOver(id, v, ctx) ? getSub(id.slice(0, -RUN.length)) : null;
+        if (s && (s.status === 'active' || s.status === 'lowFunds')) {
+          pauseSub(s.id);
+          tellMoved([getSub(s.id)!], v);
+        }
         continue;
       }
       if (!isObject(v)) continue;

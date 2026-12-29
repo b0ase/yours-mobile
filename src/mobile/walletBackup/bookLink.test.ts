@@ -113,7 +113,7 @@ describe('two devices', () => {
     expect(world.server.of(pubOf(main))[0].n).toBe(n);
   });
 
-  test('one offline for days: its older edit loses, its other cards are kept, and a removal stays one', async () => {
+  test('one offline for days: both notes are kept, its other cards too, and a removal stays one', async () => {
     await on(phone);
     for (const [k, n] of [
       [ann, 'Ann'],
@@ -137,7 +137,7 @@ describe('two devices', () => {
     for (const d of [phone, laptop]) {
       const c = await seen(d);
       expect(Object.keys(c).sort()).toEqual(['Ann', 'Cy']);
-      expect(c.Ann.notes).toBe('laptop, Tuesday');
+      expect(c.Ann.notes).toBe('laptop, Tuesday\nphone, Monday');
     }
   });
 

@@ -36,9 +36,24 @@ An account that was restored or imported may be someone else's, so it is left ou
 `{ id, v, at, dev }`, id `<storage key>|<account address or empty>|<item>`, or `contact||<id>` for the address book.
 `bookLink.ts` hands over the person's own book (`book/store.ts` `personRecs`, `takeRecs`), also while an agent account or
 a pot is open, whose contacts are never in it. Blocked and trusted senders are on their cards.
-Cards are merged by the address book's own `mergeRecs`, never here, and handed on whole: lists stay lists and unknown
-fields stay. For everything else the newest `at` wins, ties by `dev`; `v: null` is a delete, kept 180 days; a time in the future becomes now. Records this
+Cards are merged by the address book's own rules (below), never here, and handed on whole: lists stay lists and unknown
+fields stay. A card's record also has `f`: when each field was changed, and by which device.
+For everything else the newest `at` wins, ties by `dev`; `v: null` is a delete, kept 180 days; a time in the future becomes now. Records this
 version doesn't know, or for an account that isn't here, are carried along untouched and never written to the device.
+
+### Contacts (`book/edits.ts`)
+
+- Every field has its own dates. A person's edit replaces what that device had seen. Two edits made apart are both kept:
+  of a note or number both texts are shown (the later where it was typed, the other in the notes), and a block stays.
+- What the wallet does by itself (a name from the friends list, a picture, a proven key) has no date. It never beats a
+  person's edit, clears a text or lifts a block.
+- Removing hides a card. What it said stays in its record for the 180 days a removal is remembered, so an edit made
+  elsewhere, or "Bring back", brings back all of it. Somebody removed on another device is told about once, whichever of
+  the backup and the friends list says so first.
+- Still in the friends list after a removal: when the server's own time of saving is the one that was removed, the removal
+  is finished there; when it is another, they were added again and are back; when nothing says, the person is asked.
+- An older copy brought back adds to a card: today's text stays, the older one goes to the notes, blocks stay as they are.
+- A card that is only in accounts that are left out isn't in the copy, and of other cards their part isn't.
 
 The wallet's stores don't keep edit times. The device remembers a hash of each item under `bwallet.backup.seen`: a
 different hash is an edit, dated when the wallet notices: within ten seconds while it is open, and on open for anything
@@ -50,9 +65,14 @@ there is never changed, except that cancelled elsewhere becomes cancelled here.
 Which device runs a pot or subscription is a record of its own (`#run`). Resume reads the newest copy and asks when that is
 another device; going on moves it here, and the other one stops when it next reads the backup
 or when it is about to pay: before each automatic payment it reads the newest copy, and doesn't pay if another device's
-claim is the later one. When it can't check (over 8 seconds, no server) it pays as before if no other device is known ever to have run it.
-Otherwise the payment stays due and is tried again every five minutes while the wallet is open; after a day the person is
-told and can pay it by hand.
+claim is the later one. When it can't check (over 8 seconds, no server, or a copy with a lower number than one seen before) it pays as before if
+the backup never held anything from another device. Otherwise the payment stays due and is tried again every five minutes
+while the wallet is open; after a day the person is told and can pay it by hand.
+
+Another device's claim, and no claim of this device's own (both ran it before there was a backup, or this one's was lost):
+nothing is paid here and the person is asked once which device should (`potsEngine.ts` `choosePayer`), for the whole pot.
+The same after the backup was deleted elsewhere. When another device takes over, the one that stopped says so: a
+notification, Home until it is closed, and the subscription itself.
 
 Anything new that looks like recovery words or a private key is left out of the copy and stays on the device.
 
@@ -74,7 +94,9 @@ Signed with keyID `request 1`, counterparty `anyone`, over
 Ops: `head`, `get { n? }`, `list`, `put { expect, bundle, shrunk? }` (409 when another device saved first), `delete`.
 Tests use `testServer.ts`, a pretend one in memory.
 
-`deleted: true` means the person deleted the backup: the wallet turns it off until they turn it on. A newest copy that
+`deleted: true` means the person deleted the backup: the wallet turns it off until they turn it on, and Home says so
+unless it was deleted on this device. The highest number seen is remembered: a lower one is an old copy and is never used,
+also after off and on. Only deleting every backup from this device starts the count again. A newest copy that
 can't be opened is never written over by itself: the person can pick an older one to start from, which is merged with the
 device and saved as the newest. Every copy stays. Any 503 is "try later" and never shown as something wrong. `shrunk: true` goes with a copy that has under half the contacts or records of
 the one before; the person is told and can bring that one back.
