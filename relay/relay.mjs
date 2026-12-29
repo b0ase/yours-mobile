@@ -82,6 +82,24 @@ export function clientIp(req, trusted = DEFAULT_TRUSTED_PROXIES) {
   if (real && trusted.includes(peer)) return String(Array.isArray(real) ? real[0] : real).trim();
   return peer;
 }
+/**
+ * What the limits count by: an IPv4 address (also when written as ::ffff:a.b.c.d), or the /64 an IPv6 address is in, as
+ * one connection usually owns the whole /64 and can use any address inside it.
+ */
+export function quotaKey(ip) {
+  const v4 = /^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (v4) return v4[1];
+  if (!ip.includes(':')) return ip;
+  const [head, tail] = ip.split('%')[0].toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups =
+    tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups
+    .slice(0, 4)
+    .map((g) => g.replace(/^0+(?=.)/, ''))
+    .join(':')}::/64`;
+}
 const other = (role) => (role === 'site' ? 'wallet' : 'site');
 
 /** True for an https origin, or http on localhost (local development). */
@@ -377,7 +395,7 @@ export function createRelay({
     if (nc !== null && (role !== 'wallet' || !CLAIM_DIGEST.test(nc)))
       return { ok: false, code: 400, reason: 'bad request' };
     const id = m[1];
-    const ip = clientIp(req, trustedProxies);
+    const ip = quotaKey(clientIp(req, trustedProxies));
     let ch = channels.get(id);
     const t = now();
 
@@ -387,7 +405,7 @@ export function createRelay({
       if (ch) {
         if (ch.origin !== origin) return { ok: false, code: 403, reason: 'origin mismatch' };
         if (!claimOk(ch, role, claim)) return { ok: false, code: 403, reason: 'role claimed' };
-        return { ok: true, id, role, ch, claim, wc };
+        return { ok: true, id, role, ch, claim, wc, ip };
       }
       const e = Number(url.searchParams.get('e'));
       if (!Number.isFinite(e) || e * 1000 < t || e * 1000 > t + LIMITS.maxQrLifetimeS * 1000)
@@ -428,7 +446,7 @@ export function createRelay({
     return { ok: true, id, role, ch, claim, nc };
   }
 
-  function attach(ws, { role, ch, claim, wc = null, nc = null }) {
+  function attach(ws, { role, ch, claim, wc = null, nc = null, ip = null }) {
     // b-Aware 1 Dec 2026: ws emits 'error' on an oversize or malformed frame, and with no listener Node throws and the
     // whole relay exits (every pairing drops). Drop just that socket; its 'close' handler below tidies the role.
     ws.on('error', () => ws.terminate());
@@ -438,6 +456,11 @@ export function createRelay({
     // only the one that opened the channel (a claim pinned later on a channel opened without one never may).
     const siteProven =
       role === 'site' && ch.siteBinds && !!claim && !!ch.claims.site && ch.claims.site === claimHash(claim);
+    // A channel restored from the file has no address (none is saved): it counts again from here, once its site is back.
+    if (siteProven && ch.ip === null && ip !== null) {
+      ch.ip = ip;
+      count(ch, 1);
+    }
     // Nobody bound or holds the wallet role and this wallet takes it: first come, which only the window lets through.
     if (role === 'wallet' && !ch.walletBinding && !ch.claims.wallet) ch.legacyWallet = true;
     let bound = false;

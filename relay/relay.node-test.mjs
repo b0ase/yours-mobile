@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRelay, acceptableOrigin, clientIp, LIMITS } from './relay.mjs';
+import { createRelay, acceptableOrigin, clientIp, LIMITS, quotaKey } from './relay.mjs';
 
 const C = 'AAAAAAAAAAAAAAAAAAAAAA'; // 22 chars
 const exp = () => Math.floor(Date.now() / 1000) + 120;
@@ -922,6 +922,48 @@ test('a full state file: one address with many pairings does not push out anothe
   } finally {
     Object.assign(LIMITS, was);
     for (const ws of all) ws.close();
+    await done();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limits count an IPv6 connection by its /64, and an IPv4 address the same however it is written', () => {
+  assert.equal(quotaKey('::ffff:10.0.0.1'), '10.0.0.1');
+  assert.equal(quotaKey('10.0.0.1'), '10.0.0.1');
+  const home = quotaKey('2a02:c7c:1:2::1');
+  assert.equal(home, quotaKey('2a02:0c7c:0001:0002:aaaa:bbbb:cccc:dddd'));
+  assert.notEqual(home, quotaKey('2a02:c7c:1:3::1'));
+  assert.equal(quotaKey('::1'), '0:0:0:0::/64');
+  assert.equal(quotaKey('fe80::1%en0'), 'fe80:0:0:0::/64');
+});
+
+test('after a restart a pairing counts against its address again once its site is back', async () => {
+  const was = { ...LIMITS };
+  const dir = mkdtempSync(join(tmpdir(), 'relay-'));
+  const stateFile = join(dir, 'state.json');
+  const id = (n) => String(n).padStart(22, 'e');
+  const digest = (x) => createHash('sha256').update(x).digest('hex');
+  const [sc, wallet] = ['s'.repeat(32), 'w'.repeat(32)];
+  const first = await boot({ stateFile, stateWriteMs: 5 });
+  const a = await open(
+    `${first.base}/v1/c/${id(1)}?role=site&e=${exp()}&claim=${sc}&wc=${digest(wallet)}`,
+    'https://a.lol',
+  );
+  const b = await open(`${first.base}/v1/c/${id(1)}?role=wallet&claim=${wallet}`);
+  first.relay.flush();
+  a.ws.close();
+  b.ws.close();
+  await first.done();
+  Object.assign(LIMITS, { pairedPerIp: 1 });
+  const { base, done } = await boot({ stateFile, stateWriteMs: 5 });
+  const all = [];
+  try {
+    all.push(await open(`${base}/v1/c/${id(2)}?role=site&e=${exp()}`, 'https://a.lol')); // not counted yet
+    all.push(await open(`${base}/v1/c/${id(1)}?role=site&claim=${sc}`, 'https://a.lol'));
+    await assert.rejects(open(`${base}/v1/c/${id(3)}?role=site&e=${exp()}`, 'https://a.lol'), /429/);
+  } finally {
+    Object.assign(LIMITS, was);
+    for (const x of all) x.ws.close();
     await done();
     rmSync(dir, { recursive: true, force: true });
   }
