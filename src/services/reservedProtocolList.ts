@@ -111,6 +111,11 @@ export const EXTERNAL_OK: readonly (readonly [number, string, string])[] = [
   // Level 0: apps may verify it; a site's level-0 signature asks every time, naming the site (sharedKeySigning.ts,
   // 30 Nov 2026). The Fwetch post proof is exactly that, so a site can sign one only on its own sheet.
   [0, 'fwetch identity', 'Fwetch feed signatures (one sheet per signature for apps)'],
+  // Our office apps, each under its own asked-for right. The wallet itself reads only the titles (mobile/minted/).
+  [1, 'boffice titles', 'Names of bWriterX documents and bSheetsX spreadsheets, for lists: opens nothing else'],
+  [1, 'bsheetsx', 'bSheetsX spreadsheets saved on chain'],
+  [1, 'bitcoin writer', 'bWriterX documents saved on chain'],
+  [2, 'bitcoin writer chain', 'bWriterX: marks and signs the link from one save to the next'],
   [2, '3241645161d8', 'BRC-29 payments: every BRC-100 payer derives these keys'],
   [2, 'bmintx archive', 'bMintX private archive: pinned to bmintx.com only (pinnedProtocols.ts)'],
   [2, 'bvideox records', 'bVideoX private video records: pinned to bvideox.com only (pinnedProtocols.ts)'],

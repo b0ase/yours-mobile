@@ -1,4 +1,5 @@
 import { wocTxUrl } from '../mint/mint';
+import { STORE_BUILD } from '../storeBuild';
 import type { MintedItem } from './types';
 
 /**
@@ -7,7 +8,7 @@ import type { MintedItem } from './types';
  * never a name, a key or an account. A published edition opens its public record.
  */
 export function appLink(item: MintedItem): { name: string; url: string } | null {
-  if (item.source === 'sheets') return { name: 'bSheetsX', url: 'https://bsheetsx.com/app' };
+  if (!STORE_BUILD && item.source === 'sheets') return { name: 'bSheetsX', url: 'https://bsheetsx.com/app' };
   if (item.source !== 'documents' || !/^[0-9a-f]{64}$/.test(item.txid)) return null;
   if (item.ref?.edition) return { name: 'its record on chain', url: wocTxUrl(item.txid) };
   return { name: 'bWriterX', url: `https://app.bwriterx.com/#open=${item.txid}` };
