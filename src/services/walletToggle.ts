@@ -119,10 +119,10 @@ export class WalletToggle<P extends PagePort = PagePort> {
     const before = w === undefined ? undefined : this.last.get(w);
     const run = (async (): Promise<Outcome> => {
       const was = await before?.catch(() => undefined);
-      // Pressed again while it was on its way out: that press is answered with it.
-      if (was?.closedAt !== undefined && was.closedAt >= at) return was;
       const spare = () => void (allowed && limiter.giveBack(at));
       const mayClose = await connected;
+      // Pressed again while it was on its way out: that press is answered with it.
+      if (mayClose && was?.closedAt !== undefined && was.closedAt >= at) return was;
       const site = req.site ?? '';
       if (w !== undefined && !req.app && deps.openSidePanel) {
         const before = await count;
