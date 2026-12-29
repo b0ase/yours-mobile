@@ -730,6 +730,7 @@ const deleteRefused = ({ reason, waiting = 0, satoshis = 0, references = null },
  *   insertPayment(row)                    getPayment(reference) → row|null
  *   updatePayment(reference, patch) (throws when the payment is gone)
  *   listInbox(identityKey) → rows (status 'received')
+ *   firstReceived(identityKey, txids) → Map(txid → ISO), the earliest over all their rows (optional; throws when unsure)
  *   listUnseen(identityKey) → rows (optional: 'pending' with a txid the network didn't have yet; receive)
  *   countRecentPayments(alias, sinceIso) → number
  *   listHeld(identityKey, alias?) → newest 'pending' payments with a txid; receiveHeld(reference, txid, iso) → true when
@@ -2233,8 +2234,24 @@ function makeHandlers({
       const sigErr = await verifySignedOnce(body || {}, 'inbox', now());
       if (sigErr) return [401, { error: sigErr }];
       await promoteSeen(String(body.identityKey).toLowerCase());
-      const rows = await store.listInbox(String(body.identityKey).toLowerCase());
-      return [200, { senderIdentityKey: ANYONE_PUB, payments: rows.map(paymentOut) }];
+      const key = String(body.identityKey).toLowerCase();
+      const rows = await store.listInbox(key);
+      // One transaction may pay two references, or be sent in again under a new one: `receivedAt` is the first time this
+      // person's inbox had it, over every row. The wallet tells an old payment from a new one by it, so when that can't be
+      // looked up nothing is said, never this row's own later time.
+      const txids = [...new Set(rows.map((r) => r.txid).filter(Boolean))];
+      const first =
+        txids.length && store.firstReceived
+          ? await store.firstReceived(key, txids).catch((e) => {
+              console.error('paymail inbox: first received', e && e.status);
+              return new Map();
+            })
+          : new Map();
+      const payments = rows.map((r) => ({
+        ...paymentOut(r),
+        ...(first.get(r.txid) ? { receivedAt: first.get(r.txid) } : {}),
+      }));
+      return [200, { senderIdentityKey: ANYONE_PUB, payments }];
     },
 
     // Restore from seed (incident 14 Oct 2026): every payment ever received for this key, collected ones too,
@@ -2244,7 +2261,18 @@ function makeHandlers({
       if (sigErr) return [401, { error: sigErr }];
       if (!store.listHistory) return [501, { error: 'history not available' }];
       const rows = await store.listHistory(String(body.identityKey).toLowerCase());
-      return [200, { senderIdentityKey: ANYONE_PUB, payments: rows.map(paymentOut) }];
+      // As the inbox says it: the first time for each transaction. The oldest are read first, so it is among these.
+      const first = new Map();
+      for (const r of rows) {
+        const known = first.get(r.txid);
+        if (r.received_at && (!known || Date.parse(r.received_at) < Date.parse(known)))
+          first.set(r.txid, r.received_at);
+      }
+      const payments = rows.map((r) => ({
+        ...paymentOut(r),
+        ...(first.get(r.txid) ? { receivedAt: first.get(r.txid) } : {}),
+      }));
+      return [200, { senderIdentityKey: ANYONE_PUB, payments }];
     },
 
     ack: async (_q, body) => {
