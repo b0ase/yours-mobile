@@ -8,6 +8,7 @@ import { mentionNames } from './notify';
 import { startNotify, stopNotify } from './engine';
 import { startPots, stopPots } from '../pots/potsEngine';
 import { startAccountSync, stopAccountSync } from '../accountSync/start';
+import { startWalletBackup, stopWalletBackup } from '../walletBackup/start';
 import { PAY_STREAM_ENABLED, SCAMCITY_DROPS_ENABLED } from '../storeBuild';
 import { linkAuthorAtUnlock } from '../feed/authorBinding';
 
@@ -67,6 +68,12 @@ const NotifyEngine = () => {
     startAccountSync(chromeStorageService);
   }, [isLocked, chromeStorageService]);
   useEffect(() => stopAccountSync, []);
+  // The automatic backup (walletBackup/engine.ts). Nothing in a build that has it off.
+  useEffect(() => {
+    if (isLocked || !chromeStorageService) return stopWalletBackup();
+    startWalletBackup(chromeStorageService);
+  }, [isLocked, chromeStorageService]);
+  useEffect(() => stopWalletBackup, []);
   // Pay-per-second streaming: sweep any session key a closed page left funded (media/stream/session.ts).
   useEffect(() => {
     const wallet = apiContext?.wallet;

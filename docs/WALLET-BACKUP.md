@@ -1,0 +1,76 @@
+# Automatic backup
+
+The wallet keeps a locked copy of what the 12 words don't bring back: contacts, marks on bMail and sent letters, saved
+posts, pots and subscriptions (stopped), card designs, names, layout, notes and display settings. It is **not** a backup
+of money, keys or words, and is never called one. The settings row is **Settings › Backup**.
+
+Off unless the build sets `VITE_WALLET_BACKUP=1` (`src/mobile/walletBackup/flag.ts`). With it off nothing is shown, read
+or sent.
+
+## The files (`src/mobile/walletBackup/`)
+
+- `keys.ts`: everything that is saved. `keys.test.ts`: every other storage key, with why. It scans the
+  source (`scanKeys.ts`) and fails until a new key is on one of the two lists.
+- `sources.ts`, `mail.ts`, `payments.ts`: how a stored value becomes records and back.
+- `records.ts`: merging. `local.ts`: this device as records, and records written back. `seal.ts`, `client.ts`,
+  `protocol.ts`: the lock and the requests. `engine.ts`: one backup. `runner.ts`, `start.ts`: when.
+- `addressBook.ts`: the only thing the address book and the backup share. The address book calls `setAddressBook` before
+  the wallet is unlocked.
+
+## Whose, and what is in it
+
+The key is the main account's: the one picked in account syncing while that is on, otherwise the first account on the
+device that isn't an agent account or a pot. It is remembered. If it leaves the device the backup stops and says so; it
+never moves by itself to another account. Picking another main account starts a new backup with that account's key and
+leaves the old copies where they are.
+
+Only that account's data and the accounts account syncing would include (made here, or picked by the person) are in it.
+An account that was restored or imported may be someone else's, so it is left out and the screen says how many are.
+
+## Records
+
+`{ id, v, at, dev }`, id `<storage key>|<account address or empty>|<item>`, or `contact||<id>` for the address book.
+Newest `at` wins, ties by `dev`; `v: null` is a delete, kept 180 days; a time in the future becomes now. Records this
+version doesn't know, or for an account that isn't here, are carried along untouched and never written to the device.
+
+The wallet's stores don't keep edit times. The device remembers a hash of each item under `bwallet.backup.seen`: a
+different hash is an edit made now. A list that is missing or can't be read is a loss, not a delete, and comes back.
+
+Pots and subscriptions come back stopped / paused, without progress, and only to an account on the device. One already
+there is never changed, except that cancelled elsewhere becomes cancelled here.
+
+Anything new that looks like recovery words or a private key is left out of the copy and stays on the device.
+
+## The sealed copy
+
+JSON `{ kind: 'bwallet-backup', v: 1, key, n, salt, iv, ct }`:
+
+- key: BRC-42/43 symmetric key, protocol `[2, 'bwallet backup']` (reserved for the wallet), keyID `seal 1`, counterparty
+  `self`, then HKDF-SHA256 (salt; info `bwallet backup v1 aes-256-gcm`) to an AES-256-GCM key
+- additional data: `JSON.stringify([kind, v, key, n, salt])`
+- plaintext: `{ "v": 1, "records": [...] }` padded with spaces to a multiple of 16 KB
+- `n`: the number the server gives it, `expect + 1`
+
+## The server
+
+`POST https://files.bdrivex.com/v1/wallet-backup` with `{ op, identityKey, timestamp, nonce, payload, signature }`.
+Signed with keyID `request 1`, counterparty `anyone`, over
+`bwallet-backup|v1|POST|<origin>|<path>|<op>|<key>|<timestamp>|<nonce>|<sha256 of payload>`.
+Ops: `head`, `get { n? }`, `list`, `put { expect, bundle, shrunk? }` (409 when another device saved first), `delete`.
+Tests use `testServer.ts`, a pretend one in memory.
+
+`deleted: true` means the person deleted the backup: the wallet turns it off until they turn it on. A newest copy that
+can't be opened is never written over. `shrunk: true` goes with a copy that has under half the contacts or records of
+the one before; the person is told and can bring that one back.
+
+## Not in this version
+
+- Card pictures (`bw-card-img`, `bw-card-lib`): each can be bigger than everything else together; a copy is at most 4 MB.
+- What went with a sent letter (NFT, agreement, offer, signed note).
+- Account names and icons: account syncing carries them.
+- Chat list order, pins and archive: kept by chat handle, which can't be tied to one of the accounts here.
+- The saved signature drawing: it signs documents.
+- Agent chats and cards: they can hold anything a person pasted.
+- Hidden stories, pictures and listings, archived bureau items, own strategies, notes on keys paid, name offers denied,
+  notifications, worn site themes, bAvatar variant: candidates for later.
+- The notice the first time, and the warning on Home after three days without a backup.

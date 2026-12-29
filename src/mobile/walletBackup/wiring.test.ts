@@ -1,0 +1,88 @@
+/** Where the backup is plugged in, the words it shows, and that no site can use its keys. */
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { RESERVED_PROTOCOLS } from '../../services/reservedProtocolList';
+import { isReservedProtocol, reservedProtocolRefusal } from '../../services/reservedProtocols';
+import { searchSettings, WALLET_BACKUP_ENTRY } from '../../utils/settingsSearch';
+import { WALLET_BACKUP_ENABLED, walletBackupAvailable } from './flag';
+import { BACKUP_PROTOCOL, type BackupProblem } from './protocol';
+import { emptyState } from './state';
+import * as words from './status';
+
+const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
+
+test('no site or paired app can sign, derive or open with its protocol', () => {
+  expect(RESERVED_PROTOCOLS).toContainEqual(BACKUP_PROTOCOL);
+  expect(isReservedProtocol(BACKUP_PROTOCOL)).toBe(true);
+  for (const method of [
+    'getPublicKey',
+    'createSignature',
+    'encrypt',
+    'decrypt',
+    'createHmac',
+    'revealSpecificKeyLinkage',
+  ])
+    for (const name of [BACKUP_PROTOCOL[1], ` ${BACKUP_PROTOCOL[1].toUpperCase()} `])
+      expect(reservedProtocolRefusal(method, { protocolID: [2, name], keyID: 'seal 1', counterparty: 'self' })).toMatch(
+        /reserved/,
+      );
+});
+
+describe('off until a release turns it on', () => {
+  test('this build has it off, and the row, the search entry and the background run all ask', () => {
+    expect(WALLET_BACKUP_ENABLED).toBe(false);
+    expect(walletBackupAvailable()).toBe(false);
+    expect(read('./start.ts')).toContain('if (!walletBackupAvailable()) return;');
+    expect(read('./WalletBackup.tsx')).toContain('if (!walletBackupAvailable()) return null;');
+    expect(read('../../pages/Settings.tsx')).toContain('if (walletBackupAvailable()) registerSettingsEntries(');
+    expect(searchSettings('backup').map((e) => e.id)).not.toContain('wallet-backup');
+    expect(searchSettings('older backup', [WALLET_BACKUP_ENTRY]).length).toBe(1);
+  });
+
+  test('Delete account deletes the backup before anything else goes', () => {
+    const del = read('../account/DeleteAccountScreen.tsx');
+    expect(del.indexOf('await deleteBackupOf(')).toBeGreaterThan(0);
+    expect(del.indexOf('await deleteBackupOf(')).toBeLessThan(del.indexOf('await deleteAccount(apiContext'));
+  });
+});
+
+describe('the words', () => {
+  const s = emptyState();
+  test('say when it last worked and what is wrong now', () => {
+    expect(words.statusLine(s, 0)).toBe('Not backed up yet.');
+    expect(words.statusLine({ ...s, lastSavedAt: 1 }, 1 + 3 * 60_000)).toBe('Last backed up 3 minutes ago.');
+    expect(words.statusLine({ ...s, lastSavedAt: 1, problem: 'offline' }, 1 + 86_400_000)).toBe(
+      "Last backed up 1 day ago. Couldn't reach the server. It will try again.",
+    );
+    expect(words.statusLine({ ...s, on: false, offBecause: 'deleted' }, 0)).toBe('Off. The backup was deleted.');
+    expect(words.statusLine(s, 0, true)).toBe(words.USB_LINE);
+  });
+
+  test('count what is in it, and say when it got much smaller', () => {
+    expect(words.countLines({ contacts: 1, sent: 2, posts: 0, payments: 0, notes: 0, settings: 9 })).toEqual([
+      '1 contact',
+      '2 sent letters',
+      '9 settings',
+    ]);
+    const shrunk = { good: 3, before: { contacts: 9, records: 20 }, after: { contacts: 2, records: 13 } };
+    expect(words.shrunkText({ ...s, shrunk })).toContain('2 of 9 contacts');
+    expect(words.shrunkText(s)).toBeNull();
+  });
+
+  test('are the agreed ones, and never call it a full backup of the wallet', () => {
+    expect(words.LOCKED_LINE).toBe(
+      "Locked on your device before it leaves. Your main account's 12 words open it. We can't read it.",
+    );
+    const codes =
+      'offline clock refused server full busy locked usb owner-missing newer damaged older gone too-big storage';
+    const all = [
+      ...codes.split(' ').map((c) => words.problemText(c as BackupProblem)),
+      ...Object.values(words).filter((w): w is string => typeof w === 'string'),
+      WALLET_BACKUP_ENTRY.description,
+    ].join('\n');
+    expect(all + read('./WalletBackup.tsx')).not.toMatch(
+      /full backup|whole wallet|entire wallet|everything in your wallet|wallet backup['".]/i,
+    );
+    expect(all).not.toContain('undefined');
+  });
+});

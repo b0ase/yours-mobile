@@ -84,6 +84,7 @@ import { ShowSeedWords } from '../components/ShowSeedWords';
 import { saveBackupFile, saveRoute } from '../mobile/backup/backupFile';
 import {
   ACCOUNT_SYNC_ENTRY,
+  WALLET_BACKUP_ENTRY,
   registerSettingsEntries,
   requestSettingsScreen,
   searchSettings,
@@ -103,6 +104,8 @@ import ProgressBar from '@ramonak/react-progress-bar';
 
 import { derivePasswordKey } from '../services/passKey';
 import { AccountSyncRow } from '../mobile/accountSync/AccountSync';
+import { walletBackupAvailable } from '../mobile/walletBackup/flag';
+import { WalletBackupRow } from '../mobile/walletBackup/WalletBackup';
 import { accountSyncAvailable, deleteSavedCopyIfAny, removeAccountHere } from '../mobile/accountSync/engine';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { MAX_LOCK_TIMEOUT_MINUTES, lockTimeoutMinutes } from '../utils/lockTimeout';
@@ -126,6 +129,7 @@ import {
 } from '../services/usbBackup';
 
 if (accountSyncAvailable()) registerSettingsEntries([ACCOUNT_SYNC_ENTRY]);
+if (walletBackupAvailable()) registerSettingsEntries([WALLET_BACKUP_ENTRY]);
 
 export type SettingsPage =
   | 'main'
@@ -1130,6 +1134,8 @@ export const Settings = () => {
           />
         )}
       </Section>
+
+      <WalletBackupRow />
 
       {/* Recovery phrase (owner, 19 Oct 2026): there was no way to SEE the 12 words. */}
       <Section title="Recovery phrase">

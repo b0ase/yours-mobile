@@ -12,6 +12,7 @@ import {
 import { Theme } from '../../theme.types';
 import { StoredUtxo } from './bsv.types';
 import type { AccountSyncState } from '../../mobile/accountSync/state';
+import type { WalletBackupState } from '../../mobile/walletBackup/state';
 
 export type Settings = {
   socialProfile: SocialProfile;
@@ -212,6 +213,11 @@ export interface ChromeStorageObject {
    * and which accounts it covers. Names and labels only, never keys. Kept with `accounts`, so a wipe takes both.
    */
   accountSync?: AccountSyncState | null;
+  /**
+   * The automatic backup on this device (mobile/walletBackup/state.ts): whether it is on, when it last worked and what
+   * went wrong. Never keys or anything from inside a copy. Kept with `accounts`, so a wipe takes both.
+   */
+  walletBackup?: WalletBackupState | null;
   /** identityAddress → last USB backup. Written by the popup's sync loop. */
   usbBackupStatus?: Record<string, UsbBackupAccountStatus>;
 }

@@ -187,6 +187,15 @@ export const ACCOUNT_SYNC_ENTRY: SettingsEntry = {
   target: page('manage-accounts'),
 };
 
+/** Added by pages/Settings.tsx where the automatic backup exists. Its row is on the main page. */
+export const WALLET_BACKUP_ENTRY: SettingsEntry = {
+  id: 'wallet-backup',
+  label: 'Backup',
+  description: 'Automatic: contacts, sent letters, saved posts and settings',
+  keywords: ['backup', 'back up', 'automatic', 'restore', 'bring back', 'contacts', 'lost', 'cloud', 'older'],
+  target: page('main'),
+};
+
 /** Settings rows that exist only in some builds (the phone / web settings) add themselves here when loaded. */
 const extra: SettingsEntry[] = [];
 export const registerSettingsEntries = (entries: SettingsEntry[]) => {

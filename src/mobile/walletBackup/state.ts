@@ -1,0 +1,54 @@
+/**
+ * What this device remembers about the backup: root key `walletBackup` of storage.local, beside `accounts`, so a wiped or
+ * restored wallet never keeps one without the other. No keys and nothing from inside a copy is in it.
+ */
+import type { ChromeStorageService } from '../../services/ChromeStorage.service';
+import type { BackupProblem } from './protocol';
+import type { Counts, Tally } from './records';
+
+export type WalletBackupState = {
+  v: 1;
+  /** On for everyone until they turn it off. */
+  on: boolean;
+  /** The account whose key locks the copies. Picked once, then kept (engine.ts ownerOf). */
+  owner?: { address: string; key: string };
+  /** This device's random id in records. */
+  dev?: string;
+  /** Number of the last copy this device read or saved. null = none yet since it was turned on. */
+  n: number | null;
+  lastSavedAt?: number;
+  lastTriedAt?: number;
+  problem?: BackupProblem | null;
+  /** Turned off because the backup was deleted, here or on another device. */
+  offBecause?: 'deleted' | null;
+  /** The person turned it on again after a delete: the next copy may be saved over it. */
+  startAgain?: boolean;
+  counts?: Counts;
+  /** The address book as it was when it was last backed up (engine.ts cardsMark). */
+  cards?: string;
+  /** A copy with under half of what the one before (`good`) had. Until the person answers. */
+  shrunk?: { good: number; before: Tally; after: Tally } | null;
+};
+
+export const emptyState = (): WalletBackupState => ({ v: 1, on: true, n: null });
+export const stateOf = (stored: WalletBackupState | null | undefined): WalletBackupState => ({
+  ...emptyState(),
+  ...(stored?.v === 1 ? stored : {}),
+});
+
+export const BACKUP_EVENT = 'bwallet:wallet-backup';
+
+/** Re-read, change, write the whole record. */
+export const updateState = async (
+  store: ChromeStorageService,
+  change: (s: WalletBackupState) => WalletBackupState,
+): Promise<WalletBackupState> => {
+  const next = change(stateOf((await store.getAndSetStorage())?.walletBackup));
+  await store.replaceTopLevel({ walletBackup: next });
+  try {
+    window.dispatchEvent(new Event(BACKUP_EVENT));
+  } catch {
+    /* no window */
+  }
+  return next;
+};

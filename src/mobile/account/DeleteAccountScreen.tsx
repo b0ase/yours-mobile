@@ -14,6 +14,8 @@ import { openDappBrowser } from '../dappBrowser';
 import { DELETE_ACCOUNT_URL, SUPPORT_EMAIL } from '../ugc/ugc';
 import { deleteSavedCopyIfAny, removeAccountHere } from '../accountSync/engine';
 import { errorText } from '../accountSync/status';
+import { deleteBackupOf } from '../walletBackup/engine';
+import { errorText as backupErrorText } from '../walletBackup/status';
 import { confirmMatches, deleteAccount, removeFromDevice, type DeleteStep, type RemoveTarget } from './deleteAccount';
 import { CLOSE_FOR_RELOAD_ACTION } from './closeForReload';
 import { IS_EXTENSION } from '../extension';
@@ -129,6 +131,11 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
       if (deleted)
         await deleteSavedCopyIfAny({ store: chromeStorageService }, deleted).catch((e) => {
           throw new Error(`The saved copy of your accounts couldn't be deleted. ${errorText(e)}`);
+        });
+      // So does the backup its key opens (walletBackup/engine.ts).
+      if (deleted)
+        await deleteBackupOf({ store: chromeStorageService }, deleted).catch((e) => {
+          throw new Error(`Your backup couldn't be deleted. ${backupErrorText(e)}`);
         });
       const r = await deleteAccount(apiContext, { onStep: setStep });
       target.current ??= { deleted, next };

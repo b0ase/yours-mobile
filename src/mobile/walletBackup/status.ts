@@ -1,0 +1,101 @@
+/** The words the backup shows. Pure, so the wording is tested. */
+import { APP_NAME } from '../storeBuild';
+import { BackupError, type BackupProblem } from './protocol';
+import type { Counts } from './records';
+import type { WalletBackupState } from './state';
+
+export const BACKUP_TITLE = 'Backup';
+export const LOCKED_LINE =
+  "Locked on your device before it leaves. Your main account's 12 words open it. We can't read it.";
+export const NOT_IN_IT =
+  'Your money, your 12 words and your passwords are not in this backup. Keep your 12 words written down.';
+export const STOPPED_LINE =
+  'Pots and subscriptions come back stopped, to accounts that are on this device. Resume a subscription on one device only, or both will pay.';
+export const USB_LINE = 'Off while your USB security key is on.';
+
+export const problemText = (code: BackupProblem): string => {
+  switch (code) {
+    case 'offline':
+      return "Couldn't reach the server. It will try again.";
+    case 'clock':
+      return "This device's date or time is wrong. Set it to automatic, then try again.";
+    case 'locked':
+      return 'Unlock the wallet, then try again.';
+    case 'usb':
+      return USB_LINE;
+    case 'owner-missing':
+      return "The account this backup belongs to isn't on this device. Add it back with its 12 words, or turn the backup off and on to start one for the account that is here.";
+    case 'newer':
+      return `Another device has a newer ${APP_NAME}. Update it here to back up.`;
+    case 'damaged':
+      return "The newest backup couldn't be opened, so nothing was saved over it.";
+    case 'older':
+      return "The server gave an old backup, so it wasn't used. If this stays, turn the backup off and on again.";
+    case 'gone':
+      return 'That backup is no longer kept. Pick another one.';
+    case 'too-big':
+      return 'There is too much to save in one backup. The last one is still kept.';
+    case 'full':
+      return 'The server has no room right now. The last backup is still kept.';
+    case 'busy':
+      return 'Busy right now. It will try again soon.';
+    case 'storage':
+      return "Couldn't read or save on this device. Nothing was removed from the backup.";
+    default:
+      return "The server couldn't do that right now. The last backup is still kept.";
+  }
+};
+export const errorText = (e: unknown): string => problemText(e instanceof BackupError ? e.code : 'storage');
+
+const ago = (ms: number): string => {
+  const min = Math.floor(Math.max(0, ms) / 60_000);
+  if (min < 1) return 'just now';
+  const say = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+  if (min < 60) return say(min, 'minute');
+  if (min < 24 * 60) return say(Math.floor(min / 60), 'hour');
+  return say(Math.floor(min / 60 / 24), 'day');
+};
+
+/** One truthful line: when it last worked, and what is wrong now if anything is. */
+export const statusLine = (s: WalletBackupState, now: number, usbOn = false): string => {
+  if (usbOn) return USB_LINE;
+  if (!s.on) return s.offBecause === 'deleted' ? 'Off. The backup was deleted.' : 'Off.';
+  const last = s.lastSavedAt ? `Last backed up ${ago(now - s.lastSavedAt)}.` : 'Not backed up yet.';
+  return s.problem ? `${last} ${problemText(s.problem)}` : last;
+};
+
+const LABELS: readonly [keyof Counts, string, string][] = [
+  ['contacts', 'contact', 'contacts'],
+  ['sent', 'sent letter', 'sent letters'],
+  ['posts', 'saved post', 'saved posts'],
+  ['payments', 'pot or subscription', 'pots and subscriptions'],
+  ['notes', 'album or note', 'albums and notes'],
+  ['settings', 'setting', 'settings'],
+];
+export const countLines = (c: Counts): string[] =>
+  LABELS.filter(([k]) => c[k] > 0).map(([k, one, many]) => `${c[k]} ${c[k] === 1 ? one : many}`);
+
+/** What a backup brought to this device. null: nothing. */
+export const arrivedText = (n: number): string | null => (n ? `Brought back ${n} thing${n === 1 ? '' : 's'}.` : null);
+export const leftOutText = (n: number): string =>
+  `${n} other account${n === 1 ? '' : 's'} on this device ${n === 1 ? "isn't" : "aren't"} in it.`;
+
+/** null: nothing to tell. */
+export const shrunkText = (s: WalletBackupState): string | null => {
+  if (!s.shrunk) return null;
+  const { before, after } = s.shrunk;
+  const what =
+    after.contacts * 2 < before.contacts
+      ? `${after.contacts} of ${before.contacts} contacts`
+      : `${after.records} of ${before.records} things`;
+  return `Your last backup has only ${what} that were in the one before. The one before is kept.`;
+};
+
+export const dateText = (at: number): string =>
+  new Date(at).toLocaleString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
