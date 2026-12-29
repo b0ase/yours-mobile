@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { CallsClient } from '../calls/api';
 import type { Http } from '../chat/api';
 import type { Acct, Card, Rec } from './cards';
@@ -106,6 +106,9 @@ beforeEach(async () => {
   for (const k in db) delete db[k];
   writes = [];
 });
+
+// Every test file runs in one process: a book left open would answer for the next one's friends.
+afterAll(() => B._closeBook());
 
 describe('three accounts, one person', () => {
   beforeEach(() => {
