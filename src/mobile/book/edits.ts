@@ -13,8 +13,8 @@
  *    blocked where the removal wasn't known stays blocked, as a sender only.
  *
  * Merging gives the same answer in any order, however often: an edit is kept while no other side has seen and replaced it.
- * (With a removal in between, a text only one device had can be missing elsewhere until that device adds what it kept:
- * store.ts Gone.)
+ * (After a removal, a text only one device had is on that device alone until its person answers: store.ts Gone. What was
+ * written on a card while another device joined it into another one waits in its record: sweepMoved.)
  */
 import {
   blankCard,
@@ -67,6 +67,10 @@ const isText = (k: string) => k === 'notes' || (TEXTS as readonly string[]).incl
 const isTheirs = (k: string) => isText(k) || k === 'favourite' || k === 'blocked' || k === 'trusted' || !KNOWN.has(k);
 /** Dates below this only count what a device brought in from its older lists. */
 const UNDATED = 1_000_000;
+/** What the device that removed them had seen by then: the last edit of each device. */
+const SEEN = WAS;
+/** Joined into another card: which one. */
+const MOVED = `${WAS}>`;
 const inside = (k: string) => k === LIFE || k.startsWith(WAS);
 /** What a removed card is still known by, for as long as it is blocked. */
 const isWho = (k: string) => k === 'name' || (FOUND.includes(k) && k !== 'avatar');
@@ -153,6 +157,8 @@ const cardOf = (st: State): Card => {
 };
 /** LIFE says true, or when it was removed. */
 const isThere = (st: State) => st[LIFE]?.s[0]?.[3] === true;
+/** It went into another card, and nobody has said anything about it since. */
+const isMoved = (st: State) => !isThere(st) && (st[MOVED]?.s[0]?.[0] ?? -1) > st[LIFE].s[0][0];
 export const isHere = (r: Rec | undefined): boolean => !!r && isThere(unpack(r));
 /**
  * Whether what is erased in `a` says anything about `b`. Erased by a person: about what is older than that. By the wallet,
@@ -187,6 +193,8 @@ export const saidNotFriend = (r: Rec, acct: string): { dev: string; was?: string
 const isDate = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 const cleanValue = (k: string, v: unknown): unknown => {
   if (k === LIFE) return v === true || isDate(v) ? v : 0;
+  if (k === SEEN) return text(v, 1_000);
+  if (k === MOVED) return text(v, 300);
   if (k.startsWith(WAS)) return text(v, 60);
   if (k === 'favourite' || k.startsWith(FROM)) return v === true;
   if (LISTS.includes(k)) return where(v);
@@ -244,13 +252,17 @@ const pack = (id: string, st: State): Rec => {
     const blocked = (st.blocked?.s ?? []).some((x) => where(x[3]).length);
     // Only a person's removal says that what it saw is to stay gone; the wallet's follows a list, and says nothing.
     const byPerson = st[LIFE].s[0][2] % 2 === 0;
+    // Went into another card: what was written here apart from that, which the join hadn't seen, waits to go too (sweepMoved).
+    const moved = isMoved(st);
     st = Object.fromEntries(
       Object.entries(st).flatMap(([k, x]): [string, State[string]][] =>
         !isErased(k) || (blocked && (isWho(k) || k === 'trusted'))
           ? [[k, x]]
-          : byPerson
-            ? [[k, { s: [], c: x.c }]]
-            : [],
+          : moved && isTheirs(k)
+            ? [[k, { s: x.s.filter((v) => v[1] && has(v[3])), c: x.c }]]
+            : byPerson || moved
+              ? [[k, { s: [], c: x.c }]]
+              : [],
       ),
     );
   }
@@ -424,28 +436,97 @@ export const changeRec = (id: string, r: Rec | undefined, next: Card, how: Stamp
   live(st, true, how, at);
   return pack(id, st);
 };
-/** `moved`: into another card (joinRecs), its marks too. */
-export const removeRec = (r: Rec, how: Stamp, moved = false): Rec => {
+const lastSeen = (st: State): Record<string, number> => {
+  const out: Record<string, number> = {};
+  for (const [k, f] of Object.entries(st))
+    if (isTheirs(k) && !inside(k) && !k.startsWith(FROM))
+      for (const [dev, at] of Object.entries(f.c)) out[dev] = Math.max(out[dev] ?? 0, at);
+  return out;
+};
+/**
+ * They were removed since `had` and are there again (`now`), and a text of `had` that whoever removed them had never seen
+ * went with it. One that was seen is meant to be gone.
+ */
+export const lostUnseen = (had: Rec, now: Rec): boolean => {
+  const [a, b] = [unpack(had), unpack(now)];
+  const knew = (a[SEEN]?.s ?? []).map((v) => v[0] + v[1]);
+  const seen = (b[SEEN]?.s ?? []).flatMap(([at, dev, , v]) => {
+    if (knew.includes(at + dev)) return [];
+    try {
+      return [JSON.parse(v as string) as Record<string, number>];
+    } catch {
+      return [{}]; // not known: then nothing was seen
+    }
+  });
+  if (!seen.length) return false;
+  const card = cardOf(b) as unknown as Record<string, unknown>;
+  const shown = (k: string, v: unknown) =>
+    sameValue(card[k], v) || (typeof v === 'string' && (card.notes as string).includes(v));
+  return Object.entries(a).some(
+    ([k, f]) =>
+      (isText(k) || !KNOWN.has(k)) &&
+      !inside(k) &&
+      !k.startsWith(FROM) &&
+      f.s.some(([at, dev, , v]) => dev && has(v) && !shown(k, v) && seen.every((s) => !((s[dev] ?? -1) >= at))),
+  );
+};
+/** `moved`: into this other card (joinRecs), its marks too. */
+export const removeRec = (r: Rec, how: Stamp, moved = ''): Rec => {
   const st = unpack(r);
   const at = nextDate(st, how.now);
-  if (moved)
-    for (const k of ['blocked', 'trusted'])
-      if (st[k]) st[k] = { ...st[k], s: st[k].s.map((x): Version => [x[0], x[1], x[2] + 1, []]) };
+  if (moved) {
+    for (const k of Object.keys(st))
+      if (k === 'blocked' || k === 'trusted')
+        st[k] = { ...st[k], s: st[k].s.map((x): Version => [x[0], x[1], x[2] + 1, []]) };
+      else if (isErased(k)) st[k] = { s: [], c: st[k].c };
+    st[MOVED] = { s: [[at, how.dev, 0, moved]], c: { ...st[MOVED]?.c, [how.dev]: at } };
+  }
+  if (how.by === 'person' && !moved) set(st, SEEN, JSON.stringify(lastSeen(st)), how, at);
   for (const [acct, t] of Object.entries(how.was ?? {})) set(st, WAS + acct, t, how, at);
-  live(st, false, moved ? { ...how, by: 'wallet' } : how, at);
+  if (!moved || isThere(st)) live(st, false, moved ? { ...how, by: 'wallet' } : how, at);
   return pack(r.id, st);
 };
 /** Two cards of one person: what a person wrote on `other` goes into `keep` with its own date. By the wallet: a key was proven. */
-export const joinRecs = (keep: Rec, other: Rec, how: Stamp): Rec => {
+export const joinRecs = (keep: Rec, other: Rec, how: Stamp, card = other.v!): Rec => {
   const st = unpack(keep);
   for (const [k, f] of Object.entries(unpack(other))) {
     if (!isTheirs(k) || inside(k) || k.startsWith(FROM)) continue;
     // Another card's edits: having seen this device's here says nothing about them, so they go by a name of their own.
-    const s = f.s.filter((x) => x[1]).map((x): Version => [x[0], `${x[1]}~${other.id.slice(0, 14)}`, x[2], x[3]]);
+    // A mark the wallet emptied went into another card with an earlier join. It wasn't lifted, so that isn't passed on.
+    const s = f.s
+      .filter((x) => x[1] && !(x[2] && LISTS.includes(k) && !has(x[3])))
+      .map((x): Version => [x[0], `${x[1]}~${other.id.slice(0, 14)}`, x[2], x[3]]);
     if (s.length) st[k] = mergeField(st[k], { s, c: seenIn(s) });
   }
   const both = pack(keep.id, st);
-  return changeRec(keep.id, both, joinCards(both.v!, other.v!), { ...how, by: 'wallet' }) ?? both;
+  return changeRec(keep.id, both, joinCards(both.v!, card), { ...how, by: 'wallet' }) ?? both;
+};
+/**
+ * What was written on a card while another device joined it into the one it is in now, goes there too. Any device does it;
+ * until one has, it waits in the record (pack). If that card was removed by the person, only a block stays.
+ */
+export const sweepMoved = (recs: Recs, how: Stamp): Recs => {
+  const out = { ...recs };
+  for (const id of Object.keys(recs).sort()) {
+    const st = unpack(out[id]);
+    if (!isMoved(st)) continue;
+    const waits = (k: string) => isTheirs(k) && !inside(k) && !k.startsWith(FROM) && st[k].s.some((v) => has(v[3]));
+    if (!Object.keys(st).some(waits)) continue;
+    const goesTo = (x: string) => unpack(out[x])[MOVED].s[0][3] as string;
+    let to = goesTo(id);
+    for (const been = [id]; out[to] && isMoved(unpack(out[to])) && !been.includes(to); to = goesTo(to)) been.push(to);
+    if (to !== id && isHere(out[to])) {
+      out[to] = joinRecs(out[to], out[id], how, { ...cardOf(st), from: [] });
+      out[id] = removeRec(out[id], how, to);
+    } else if (Object.keys(st).some((k) => waits(k) && isErased(k) && k !== 'trusted'))
+      out[id] = pack(
+        id,
+        Object.fromEntries(
+          Object.entries(st).map(([k, f]) => [k, isErased(k) && !isWho(k) && k !== 'trusted' ? { s: [], c: f.c } : f]),
+        ),
+      );
+  }
+  return out;
 };
 /**
  * An older copy's card, brought back by the person. Nothing written since goes: where both say something, today's stays

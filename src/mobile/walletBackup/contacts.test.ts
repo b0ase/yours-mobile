@@ -7,7 +7,7 @@ import { PrivateKey } from '@bsv/sdk';
 import { keepGlobals } from '../../testing/stubGlobals';
 import type { Keys } from '../../utils/keys';
 import { Device } from '../accountSync/testDevices';
-import type { Card } from '../book/cards';
+import { findCard, type Card } from '../book/cards';
 import {
   _book,
   _closeBook,
@@ -26,6 +26,8 @@ import { setAddressBook } from './addressBook';
 import { bookLink } from './bookLink';
 import { backUpNow, bringBack, includeInBackup, markNoticed, olderCopies } from './engine';
 import { openRecords } from './seal';
+import { stateOf } from './state';
+import { keptWarning, statusLine } from './status';
 import { makeWorld, ORIGIN, type World } from './testServer';
 
 keepGlobals('chrome', 'localStorage');
@@ -560,6 +562,335 @@ describe('removed on another device', () => {
       if (back) expect(card(ann)).toMatchObject({ identityKey: ann, name: 'Ann', notes: '' });
     }
   });
+});
+
+describe('a text on this device that whoever removed them elsewhere had never seen', () => {
+  for (const order of ORDERS)
+    for (const answer of [true, false])
+      test(`removed and added again there: told here, and what was written is kept until the answer (${order}, ${answer ? 'put back' : 'OK'})`, async () => {
+        await on(phone);
+        await addContact({ key: ann, name: 'Ann' });
+        edit(ann, { phone: '1' });
+        await sync(phone);
+        await on(laptop);
+        await sync(laptop, order);
+        edit(ann, { notes: 'the red door' });
+        await sync(laptop, order); // backed up; the phone never read it
+        await on(phone);
+        await removeContact([`k:${ann}`]);
+        await backup(phone);
+        await addContact({ key: ann, name: 'Ann' });
+        edit(ann, { nick: 'Annie' });
+        await sync(phone, order);
+        expect(awayContacts()).toEqual([]);
+        for (let i = 0; i < 2; i++) {
+          await on(laptop);
+          await sync(laptop, order);
+          expect(card(ann)).toMatchObject({ nick: 'Annie', notes: '' });
+          expect(awayContacts()).toEqual([{ key: ann, name: 'Ann', back: true }]);
+        }
+        await addContact({ key: ann, name: 'Anna' }); // a new name is no answer
+        expect(awayContacts()).toHaveLength(1);
+        answerAway(false); // about others
+        expect(awayContacts()).toHaveLength(1);
+        answerAway(answer, true);
+        expect(rowsOf().has(ann)).toBe(true);
+        for (const d of [laptop, phone, laptop]) {
+          await on(d);
+          await sync(d, order);
+          expect(names()).toEqual(['Anna']);
+          expect(card(ann)).toMatchObject({
+            nick: 'Annie',
+            notes: answer ? expect.stringContaining('the red door') : '',
+          });
+          expect(awayContacts()).toEqual([]);
+        }
+      });
+
+  test('blocked too: editing the card before the answer keeps the notice and what was kept', async () => {
+    for (const answer of [true, false]) {
+      await on(phone);
+      await addContact({ key: ann, name: 'Ann' });
+      edit(ann, { notes: 'met in May' });
+      await sync(phone);
+      await on(laptop);
+      await sync(laptop);
+      setSender(pubOf(main), ann, { blocked: true });
+      await on(phone);
+      later(1000);
+      await removeContact([`k:${ann}`]);
+      await sync(phone);
+      await on(laptop);
+      await sync(laptop);
+      expect(awayContacts()).toHaveLength(1);
+      edit(ann, { notes: 'rang twice' });
+      for (let i = 0; i < 2; i++) {
+        expect(awayContacts()).toHaveLength(1);
+        await on(laptop);
+        await sync(laptop);
+      }
+      answerAway(answer);
+      await sync(laptop);
+      expect(awayContacts()).toEqual([]);
+      const { notes } = card(ann)!;
+      expect(notes).toContain('rang twice');
+      expect(notes.includes('met in May')).toBe(answer);
+      expect(card(ann)!.blocked).toEqual(['*']);
+      await removeContact([`k:${ann}`]);
+      setSender(pubOf(main), ann, { blocked: false });
+      await sync(laptop);
+    }
+  });
+});
+
+describe('a private key in a note', () => {
+  const stateHere = (d: Device) => stateOf(d.local.walletBackup);
+
+  test('stays here, and the person is told which card was not saved', async () => {
+    await on(phone);
+    await addContact({ key: ann, name: 'Ann' });
+    await addContact({ key: bo, name: 'Bo' });
+    await sync(phone);
+    edit(ann, { notes: `her key ${main.identityWif}` });
+    for (let i = 0; i < 2; i++) {
+      await sync(phone);
+      expect(JSON.stringify([...(await saved()).values()])).not.toContain(main.identityWif);
+      expect(statusLine(stateHere(phone), world.clock.t)).toContain('Not in the backup: Ann. It holds');
+      expect(keptWarning(stateHere(phone))).toContain('Ann');
+    }
+    edit(ann, { notes: 'her key is on paper' });
+    await sync(phone);
+    expect((await saved()).get(`contact||k:${ann}`)?.v).toMatchObject({ notes: 'her key is on paper' });
+    expect(statusLine(stateHere(phone), world.clock.t)).toBe('Last backed up just now.');
+  });
+
+  test('a public key with the look of one, as a contact and as the owner: everybody is saved', async () => {
+    const like = '028e90df605bbe45d96e81836c55b5ca494a314c48f35e435a769c693514ea078c';
+    const me = new PrivateKey(373);
+    const pub = me.toPublicKey().toString();
+    expect(pub.slice(2)).toMatch(/5[1-9a-f]{50}/);
+    main = {
+      ...main,
+      mnemonic: undefined,
+      identityWif: me.toWif(),
+      identityAddress: me.toPublicKey().toAddress(),
+      identityPubKey: pub,
+    } as unknown as Keys;
+    accounts = [main];
+    phone = new Device('phone', world as never);
+    await phone.use();
+    await phone.importKeys(main, 'Main');
+    await markNoticed(deps(phone));
+    await on(phone);
+    await addContact({ key: like, name: 'Like' });
+    await addContact({ key: bo, name: 'Bo' });
+    edit(like, { notes: 'tx 7e90df605bbe45d96e81836c55b5ca494a314c48f35e435a769c693514ea078c' });
+    await sync(phone);
+    const all = await saved();
+    expect(all.get(`contact||k:${like}`)?.v).toMatchObject({ name: 'Like' });
+    expect(all.get(`contact||k:${bo}`)?.v).toMatchObject({ name: 'Bo' });
+    expect(stateHere(phone).kept).toBeUndefined();
+  });
+});
+
+describe('cards of one person joined on one device while another goes on with them apart', () => {
+  const WHO = [
+    { identityKey: ann, name: 'Ann' },
+    { paymail: 'ann@x.test', name: 'Ann P' },
+    { handle: 'annx', name: 'Ann H' },
+  ];
+  const [K, P, H] = [`k:${ann}`, 'p:ann@x.test', 'h:annx'];
+  const IDS = [K, P, H];
+  const recs = () => _book()!.recs;
+  const live = () => IDS.filter((id) => recs()[id]?.v);
+  const write = (id: string, text: string, field: 'notes' | 'nick' | 'phone' = 'notes') => {
+    later(1000);
+    const who = WHO[IDS.indexOf(id)];
+    const at = findCard(recs(), who);
+    const was = field === 'notes' && at ? recs()[at].v!.notes : '';
+    editContact(at ? [at] : [], who, { [field]: [was, text].filter(Boolean).join('\n') });
+  };
+  const join = (ids: string[]) => (later(1000), joinPeople([ids]));
+  const shown = () => JSON.stringify(live().map((id) => recs()[id].v));
+  const asked = () => JSON.stringify(_book()!.away.map((id) => _book()!.gone[id]?.card));
+  const isBlocked = () => Object.values(recs()).some((r) => r.v?.identityKey === ann && r.v.blocked.length > 0);
+  const three = async () => {
+    const all = ['one', 'two', 'three'].map((n) => new Device(n, world as never));
+    for (const d of all) {
+      await d.use();
+      await d.importKeys(main, 'Main');
+      await markNoticed(deps(d));
+    }
+    return all;
+  };
+  /** Everybody hears of everything, and cards still apart are joined, as the wallet does when it shows them. */
+  const settleAll = async (all: Device[]) => {
+    for (let i = 0; i < 2; i++)
+      for (const d of all) {
+        await on(d);
+        await friends();
+        await backup(d);
+        if (live().length > 1) {
+          join(live());
+          await backup(d);
+        }
+      }
+    for (const d of all.slice(0, -1)) {
+      await on(d);
+      await backup(d);
+    }
+  };
+
+  test('what was written on the card that went into another goes there too, on every device', async () => {
+    const all = await three();
+    const [a, b] = all;
+    await on(a);
+    write(K, 'one');
+    write(P, 'two');
+    await sync(a);
+    await on(b);
+    await sync(b);
+    write(P, 'three');
+    write(P, '0123', 'phone');
+    await on(a);
+    join([K, P]);
+    await sync(a);
+    await settleAll(all);
+    for (const d of all) {
+      await on(d);
+      expect(live()).toEqual([K]);
+      for (const x of ['one', 'two', 'three', '0123']) expect(shown()).toContain(x);
+      expect(_book()!.away).toEqual([]);
+    }
+  });
+
+  test('a block goes along when its card, back by an edit made elsewhere, is joined a second time', async () => {
+    const all = await three();
+    const [a, b, c] = all;
+    await on(b);
+    write(H, 'one');
+    editContact([H], WHO[0], { identityKey: ann });
+    setSender(pubOf(main), ann, { blocked: true });
+    write(P, 'two');
+    await sync(b);
+    await on(b);
+    join([P, H]);
+    await sync(b);
+    await on(c);
+    write(H, 'three'); // it doesn't know of any of that yet
+    await sync(c);
+    await on(b);
+    await sync(b);
+    expect(live().sort()).toEqual([H, P]);
+    join([P, H]);
+    await sync(b);
+    await on(a);
+    write(K, 'four');
+    await settleAll(all);
+    for (const d of all) {
+      await on(d);
+      expect(live()).toEqual([K]);
+      expect(isBlocked()).toBe(true);
+      for (const x of ['one', 'two', 'three', 'four']) expect(shown()).toContain(x);
+    }
+  });
+
+  test('removed elsewhere after a card was joined into it: what they never saw is kept, and the person asked', async () => {
+    const [a, b] = await three();
+    await on(a);
+    write(K, 'one');
+    await sync(a);
+    await on(b);
+    await sync(b);
+    write(H, 'only here');
+    expect(live()).toEqual([K, H]);
+    join([K, H]);
+    await on(a);
+    later(1000);
+    await removeContact([K]);
+    write(H, 'other', 'nick'); // a card of its own there
+    await sync(a);
+    await on(b);
+    await sync(b);
+    expect(live()).toEqual([H]);
+    expect(shown()).not.toContain('only here');
+    expect(asked()).toContain('only here');
+  });
+
+  test('never joined into what is left of somebody removed on one device and blocked on another', async () => {
+    await on(phone);
+    write(K, 'one');
+    await sync(phone);
+    await on(laptop);
+    await sync(laptop);
+    setSender(pubOf(main), ann, { blocked: true });
+    await on(phone);
+    later(1000);
+    await removeContact([K]);
+    await sync(phone);
+    await on(laptop);
+    await sync(laptop);
+    write(P, 'two');
+    join([K, P]);
+    expect(shown()).toContain('two');
+    expect(isBlocked()).toBe(true);
+  });
+
+  for (const [what, seeds] of [
+    ['joins and blocks', [1, 2, 3, 5, 8]],
+    ['and removals', [9035, 11, 12, 13, 14]],
+  ] as const)
+    for (const seed of seeds)
+      test(`any order of edits, ${what}: nothing written is lost without a word (${seed})`, async () => {
+        let x = seed;
+        const rnd = (n: number) => {
+          x = (x + 0x6d2b79f5) | 0;
+          let t = Math.imul(x ^ (x >>> 15), 1 | x);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) % n;
+        };
+        world = makeWorld();
+        lists = {};
+        const all = await three();
+        const owed = new Set<string>();
+        let block = false;
+        for (let i = 0; i < 14; i++) {
+          const d = all[rnd(3)];
+          await on(d);
+          const what2 = rnd(20);
+          if (what2 < 8) {
+            write(IDS[rnd(3)], `<${i}>`);
+            owed.add(`<${i}>`);
+          } else if (what2 < 10) {
+            later(1000);
+            if (findCard(recs(), { identityKey: ann })) {
+              setSender(pubOf(main), ann, { blocked: true });
+              block = true;
+            }
+          } else if (what2 < 13) {
+            if (live().length > 1) join(live());
+          } else if (what2 < 14 && what === 'and removals') {
+            const id = live()[0];
+            if (!id) continue;
+            later(1000);
+            for (const t of owed) if (JSON.stringify(recs()[id].v).includes(t)) owed.delete(t);
+            await removeContact([id]);
+          } else await sync(d);
+        }
+        await settleAll(all);
+        const [cards, questions, blocked]: [string[], string[], boolean[]] = [[], [], []];
+        for (const d of all) {
+          await on(d);
+          cards.push(shown());
+          questions.push(asked());
+          blocked.push(isBlocked());
+        }
+        const lost = [...owed].filter(
+          (t) => !cards.every((c) => c.includes(t)) && !questions.some((q) => q.includes(t)),
+        );
+        expect({ seed, lost, blocked }).toEqual({ seed, lost: [], blocked: [block, block, block] });
+        expect(new Set(cards).size).toBe(1);
+      });
 });
 
 test('two cards of one person joined on one device while the other edits: one card, both notes, nobody "removed"', async () => {

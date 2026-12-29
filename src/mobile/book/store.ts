@@ -48,6 +48,7 @@ import {
   isListed,
   isMarked,
   isPersonal,
+  joinCards,
   keeperOf,
   movesFrom,
   sameValue,
@@ -67,11 +68,13 @@ import {
   cleanRec,
   isHere,
   joinRecs,
+  lostUnseen,
   mergeRec,
   removedByPerson,
   mergeRecs,
   removeRec,
   saidNotFriend,
+  sweepMoved,
   type By,
   type Stamp,
 } from './edits';
@@ -240,7 +243,7 @@ const edit = (fn: (b: Book, put: PutCard, remove: Remove) => void, by: By, more:
       const rec = by !== 'person' && !isHere(r) && isHere(b.recs[id]) ? b.gone[id]?.rec : undefined;
       if (rec) {
         b.recs[id] = mergeRec(rec, b.recs[id]);
-        forgetGone(b, id);
+        settleGone(b, id);
       }
     },
     (id, how) => {
@@ -317,6 +320,12 @@ const goneId = (b: Book, key: string) =>
 const forgetGone = (b: Book, id: string) => {
   delete b.gone[id];
   b.away = b.away.filter((x) => x !== id);
+};
+/** They are back by themselves. What this device wrote that whoever removed them never saw is still owed to the person. */
+const settleGone = (b: Book, id: string) => {
+  const rec = b.gone[id]?.rec;
+  if (rec && b.recs[id] && lostUnseen(rec, b.recs[id])) b.away = [...new Set([...b.away, id])];
+  else forgetGone(b, id);
 };
 /* ── Whose it is ─────────────────────────────────────────────────────────────────────── */
 
@@ -515,7 +524,7 @@ const takeOnce = (): boolean => {
           },
           what === 'again' ? { again: true } : {},
         );
-        forgetGone(b, id);
+        settleGone(b, id);
       }
       for (const f of left) leaveList(b, put, remove, s.me, f.key);
       if (stale) b.lists[s.me] = list;
@@ -525,33 +534,39 @@ const takeOnce = (): boolean => {
   for (const key of removals) removeIn(s.me, key);
   return unsent.length + removals.length > 0;
 };
+/** In the contacts again, without all this device had of them. */
+const isBack = (b: Book, id: string) => !!b.recs[id]?.v && isListed(b.recs[id].v!);
 /** Contacts removed on another device, that the person still has to be told about. */
-export const awayContacts = (): { key: string; name: string }[] => {
+export const awayContacts = (): { key: string; name: string; back?: true }[] => {
   const listed = friendsNews().away;
   const b = book();
-  const more = (b?.away ?? []).flatMap((id) => (b!.gone[id] ? [b!.gone[id].card] : []));
+  const more = (b?.away ?? []).flatMap((id) => (b!.gone[id] ? [{ ...b!.gone[id].card, back: isBack(b!, id) }] : []));
   return [
     ...listed,
     ...more
       .filter((c) => !listed.some((f) => f.key === c.identityKey))
-      .map((c) => ({ key: c.identityKey ?? '', name: c.name })),
+      .map((c) => ({ key: c.identityKey ?? '', name: c.name, ...(c.back && { back: true as const }) })),
   ];
 };
-/** What the person says about them, or about those missing from the server's list (calls/friends.ts). */
-export const answerAway = (bringBack: boolean) => {
-  const { away } = friendsNews();
+/** `back`: about those who are in the contacts again. What the person says about them, or about those missing from the server's list (calls/friends.ts). */
+export const answerAway = (bringBack: boolean, back = false) => {
   const b0 = load();
+  const away = back ? [] : friendsNews().away;
   const from = { src: 'friend' as const, acct: shownAccount()?.me ?? '' };
   const names = new Map(away.map((f) => [b0 ? goneId(b0, f.key) : f.key, f]));
-  const ids = b0 ? [...new Set([...b0.away, ...names.keys()])] : [];
+  const ids = b0 ? [...new Set([...b0.away.filter((id) => isBack(b0, id) === back), ...names.keys()])] : [];
   const gone = ids.flatMap((id) => {
     const now = b0!.recs[id]?.v;
-    if (now && isListed(now)) return [];
+    // There by the person's own doing: nothing to take away, and nothing to put back unless something was kept.
+    if (now && isListed(now) && (!b0!.gone[id] || (!back && !bringBack))) return [];
     const f = names.get(id);
     // Kept too long ago: they come back by name only.
     const card = b0!.gone[id]?.card ?? (f && withFrom(blankCard({ identityKey: f.key }, f.name), from));
     // Still blocked, or trusted, here: that isn't what was asked.
-    return card ? [{ id, card: now ? { ...card, blocked: now.blocked, trusted: now.trusted } : card }] : [];
+    if (!card || !now) return card ? [{ id, card }] : [];
+    // Written since: both.
+    const whole = isListed(now) || isPersonal(now) ? joinCards(now, card) : card;
+    return [{ id, card: { ...whole, blocked: now.blocked, trusted: now.trusted } }];
   });
   if (ids.length)
     edit((b, put) => {
@@ -564,10 +579,10 @@ export const answerAway = (bringBack: boolean) => {
     for (const { key: me } of mine) {
       const there = listOf(me).some((f) => f.key === key);
       if (bringBack && !there && hasFrom(card, 'friend', me)) saveIn(me, { key, name, avatar });
-      if (!bringBack && there) removeIn(me, key);
+      if (!bringBack && !back && there) removeIn(me, key);
     }
   }
-  settleAway(bringBack);
+  if (!back) settleAway(bringBack);
   if (gone.length) sendNow();
 };
 export const answerMissing = (keep: boolean) => {
@@ -799,6 +814,7 @@ export const addContact = async (f: NewContact): Promise<Kept> => {
       ? true
       : edit((b, put) => {
           const id = findCard(b.recs, { identityKey: f.key }) ?? cardId({ identityKey: f.key });
+          const renamed = !!b.recs[id]?.v && isListed(b.recs[id].v!);
           put(id, (c) => {
             // Removed by the person, here or on another device, and added again: new. Only gone from a list: as they were.
             const kept = removedByPerson(b.recs[id]) ? null : b.gone[id]?.card;
@@ -816,7 +832,8 @@ export const addContact = async (f: NewContact): Promise<Kept> => {
               { src: 'friend', acct: me },
             );
           });
-          forgetGone(b, id);
+          if (renamed) settleGone(b, id);
+          else forgetGone(b, id);
         }, 'person');
   return kept === 'device' && written ? 'device' : 'memory';
 };
@@ -872,7 +889,7 @@ export const editContact = (
       (c) => editCard(c ?? withFrom(blankCard(who, who.name), { src: 'note', acct: '' }), change, c ? was : {}),
       change.name === undefined ? { named: false } : {},
     );
-    forgetGone(b, id);
+    // What was kept of them stays until the person has answered (answerAway).
   }, 'person');
 
 /** Contacts one of our apps asked to save, and the person said yes to (appBook.ts). */
@@ -939,10 +956,13 @@ export const splitNames = (moved: ReadonlySet<string>) => {
   );
 };
 
-/** One person's cards became one: a key, paymail or $name they share was proven. */
+/**
+ * One person's cards became one: a key, paymail or $name they share was proven. Only cards that are there: what is left
+ * of somebody removed, but still blocked, holds no text.
+ */
 export const joinPeople = (groups: string[][]) => {
   const b0 = load();
-  const todo = groups.map((g) => g.filter((id) => b0?.recs[id]?.v)).filter((g) => g.length > 1);
+  const todo = groups.map((g) => g.filter((id) => isHere(b0?.recs[id]))).filter((g) => g.length > 1);
   if (!todo.length) return;
   edit((b) => {
     const how: Stamp = { by: 'wallet', now: Date.now(), dev: thisDevice() };
@@ -951,7 +971,7 @@ export const joinPeople = (groups: string[][]) => {
       for (const id of g)
         if (id !== keep) {
           b.recs[keep] = joinRecs(b.recs[keep], b.recs[id], how);
-          b.recs[id] = removeRec(b.recs[id], how, true);
+          b.recs[id] = removeRec(b.recs[id], how, keep);
         }
     }
   }, 'wallet');
@@ -989,7 +1009,7 @@ export const takeRecs = (key: string, recs: Recs): void => {
   const came = recsOf(recs);
   changePerson((b) => {
     const was = b.recs;
-    b.recs = mergeRecs(was, came);
+    b.recs = sweepMoved(mergeRecs(was, came), { by: 'wallet', now: Date.now(), dev: thisDevice() });
     const inLists = (id: string | null) => !!id && !!b.recs[id].v && isListed(b.recs[id].v!);
     for (const { id } of Object.values(came)) {
       const before = was[id]?.v;
@@ -997,11 +1017,17 @@ export const takeRecs = (key: string, recs: Recs): void => {
         // There after all. What only this device had is still an edit nobody replaced.
         const rec = before ? undefined : b.gone[id]?.rec;
         if (rec) b.recs[id] = mergeRec(rec, b.recs[id]);
-        forgetGone(b, id);
+        // Removed and added again there, without a text of this device's that they had never seen.
+        if (before && lostUnseen(was[id], b.recs[id])) {
+          const more = b.gone[id]?.card;
+          b.gone[id] = { card: more ? joinCards(before, more) : before, rec: was[id], at: Date.now() };
+          b.away = [...new Set([...b.away, id])];
+        } else settleGone(b, id);
       } else if (
         before &&
         (hasFrom(before, 'friend') || hasFrom(before, 'note') || (isListed(before) && isPersonal(before))) &&
-        !inLists(findCard(b.recs, before)) // joined into another card of theirs: nobody went
+        // Joined into another card of theirs by the wallet: nobody went. Removed by the person: another card doesn't have this.
+        (removedByPerson(b.recs[id]) || !inLists(findCard(b.recs, before)))
       ) {
         b.gone[id] = { card: before, rec: was[id], at: Date.now() };
         b.away = [...new Set([...b.away, id])];

@@ -41,7 +41,7 @@ type Line = { id: string; text: string; does?: { label: string; run: () => void;
 /** Everything that happened to the contacts that the person didn't do on this device, in plain words. */
 // eslint-disable-next-line react-refresh/only-export-components -- exported for its test
 export const newsLines = (
-  n: Omit<FriendsNews, 'away'> & { away: Pick<Friend, 'name'>[] } & {
+  n: Omit<FriendsNews, 'away'> & { away: (Pick<Friend, 'name'> & { back?: true })[] } & {
     bookUnwritten?: boolean;
     unopened?: number;
     leftBchat?: LeftBchat;
@@ -72,10 +72,21 @@ export const newsLines = (
         },
       ],
     });
-  if (n.away.length)
+  const gone = n.away.filter((x) => !x.back);
+  const again = n.away.filter((x) => x.back);
+  if (again.length)
+    out.push({
+      id: 'away-back',
+      text: `Removed and added again on another of your devices: ${someNames(again)}. What you wrote here is not on the new ${one(again, 'contact', 'contacts')}.`,
+      does: [
+        { label: 'Put it back', run: () => answerAway(true, true) },
+        { label: 'OK', run: () => answerAway(false, true) },
+      ],
+    });
+  if (gone.length)
     out.push({
       id: 'away',
-      text: `Removed on another of your devices: ${someNames(n.away)}.`,
+      text: `Removed on another of your devices: ${someNames(gone)}.`,
       does: [
         { label: 'Bring back', run: () => answerAway(true) },
         { label: 'OK', run: () => answerAway(false) },

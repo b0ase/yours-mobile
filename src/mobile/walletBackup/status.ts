@@ -76,8 +76,35 @@ const ago = (ms: number): string => {
   return say(Math.floor(min / 60 / 24), 'day');
 };
 
+/** What to call something that was left out, by kind. A contact goes by name. */
+export const KEPT: Record<keyof Counts, string> = {
+  contacts: 'a contact',
+  sent: 'a letter',
+  posts: 'a saved post',
+  payments: 'a pot or subscription',
+  notes: 'an album, note or signature',
+  chats: 'a chat',
+  settings: 'a setting',
+};
+/** What the backup left out. null: nothing. */
+export const keptText = (s: Pick<WalletBackupState, 'kept'>): string | null => {
+  const all = Object.values(s.kept ?? {});
+  if (!all.length) return null;
+  const what = [...new Set(all)];
+  const more = what.length > 3 ? ` and ${what.length - 2} more` : '';
+  const names = more ? what.slice(0, 2).join(', ') + more : what.join(', ').replace(/, ([^,]*)$/, ' and $1');
+  return `Not in the backup: ${names}. ${all.length === 1 ? 'It holds' : 'They hold'} what looks like a private key or recovery words. Take that out and it is backed up.`;
+};
+/** Home: the same, until it is closed. */
+export const keptWarning = (s: WalletBackupState): string | null =>
+  s.on && Object.keys(s.kept ?? {}).some((id) => !s.keptTold?.includes(id)) ? keptText(s) : null;
+
 /** One truthful line: when it last worked, and what is wrong now if anything is. */
 export const statusLine = (s: WalletBackupState, now: number, usbOn = false): string => {
+  const kept = s.on && !usbOn ? keptText(s) : null;
+  return kept ? `${lastLine(s, now, usbOn)} ${kept}` : lastLine(s, now, usbOn);
+};
+const lastLine = (s: WalletBackupState, now: number, usbOn: boolean): string => {
   if (usbOn) return USB_LINE;
   if (!s.on) return s.offBecause === 'deleted' ? 'Off. The backup was deleted.' : 'Off.';
   const last = s.lastSavedAt ? `Last backed up ${ago(now - s.lastSavedAt)}.` : 'Not backed up yet.';

@@ -48,6 +48,12 @@ export type WalletBackupState = {
   /** The person turned it on again after a delete: the next copy may be saved over it. */
   startAgain?: boolean;
   counts?: Counts;
+  /**
+   * Left out of the backup, because it holds what looks like a private key or recovery words: what to call each, by record.
+   */
+  kept?: Record<string, string>;
+  /** …and those the person has closed the message about on Home. */
+  keptTold?: string[];
   /** The address book as it was when it was last backed up (engine.ts cardsMark). */
   cards?: string;
   /** A copy with under half of what the one before (`good`) had. Until the person answers. */

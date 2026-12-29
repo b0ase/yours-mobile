@@ -52,9 +52,15 @@ version doesn't know, or for an account that isn't here, are carried along untou
 - A device that hears of a removal made elsewhere tells the person once, whichever of the backup and the friends list says
   so first, and keeps its own full card until they answer, or for 30 days. "Bring back" uses that. A device that never
   had the card, or answers later, brings back the name only. The kept card is never in the backup.
-- Removed and then added again is somebody new: the old notes don't come back.
-- With a removal in between, merging the same copies in another order can leave out text that only one device had, until
-  that device backs up again and adds what it kept.
+- Removed and then added again is somebody new: the old notes don't come back. A removal also records the last edit it had
+  seen of each device (`was|`). A device that wrote something later than that, or never seen there, says so ("Removed and
+  added again on another of your devices"), backed up or not, and keeps its own card for "Put it back" or "OK".
+- What was kept stays until that answer, or for 30 days. Editing or blocking the person meanwhile doesn't end it.
+- Two cards of one person are joined by the wallet once a shared key, paymail or $name is proven. The emptied card's record
+  says which one it went into (`was|>`). What another device wrote on it meanwhile waits in that record and is added to
+  that card by the first device that sees both. A card the person removed is not one of these: its text isn't passed on,
+  and the device that wrote it asks.
+- So after a removal, a text only one device had is on that device alone until its person answers.
 - Copies saved before the removal still hold what was erased, until they go. The question before a removal says so.
 - Still in the friends list after a removal: when the server's own time of saving is the one that was removed, the removal
   is finished there; when it is another, they were added again and are back; when nothing says, the person is asked.
@@ -88,7 +94,10 @@ nothing is paid here and the person is asked once which device should (`potsEngi
 The same after the backup was deleted elsewhere. When another device takes over, the one that stopped says so: a
 notification, Home until it is closed, and the subscription itself.
 
-Anything new that looks like recovery words or a private key is left out of the copy and stays on the device.
+Anything new that looks like recovery words or holds a private key is left out of the copy and stays on the device: that
+card or item, not the rest. A private key counts only when its checksum is right, because one public key in about 2,000
+has the look of one. What was left out is named under "Last backed up" for as long as it is, and on Home until that is
+closed. An earlier version that was saved without it stays saved.
 
 ## The sealed copy
 
@@ -115,7 +124,7 @@ Backup, two taps) merges what it has with this device and goes on from its numbe
 saw the lost ones needs the same two taps, until the number has passed theirs. Deleting every backup from this device also
 starts the count again. A newest copy that
 can't be opened is never written over by itself: the person can pick an older one to start from, which is merged with the
-device and saved as the newest. Every copy stays. Any 503 is "try later" and never shown as something wrong. `shrunk: true` goes with a copy that has under half the contacts or records of
+device and saved as the newest, also when the server's newest number is lower than one seen before. Every copy stays. Any 503 is "try later" and never shown as something wrong. `shrunk: true` goes with a copy that has under half the contacts or records of
 the one before; the person is told and can bring that one back.
 
 ## Not in this version

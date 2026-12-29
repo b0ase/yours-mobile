@@ -26,6 +26,7 @@ import {
   startAgainHere,
   startFrom,
   takenElsewhere,
+  toldKept,
   turnOff,
   turnOn,
 } from './engine';
@@ -33,6 +34,7 @@ import { BackupError } from './protocol';
 import { DELETE_KEEP_MS, isNewer, type BackupRecord, type Records } from './records';
 import { openRecords, sealRecords } from './seal';
 import { stateOf, updateState } from './state';
+import { keptWarning, statusLine } from './status';
 import { makeWorld, ORIGIN, type World } from './testServer';
 
 setDefaultTimeout(60_000);
@@ -263,6 +265,27 @@ describe('what goes in', () => {
     await backUp(phone);
     expect((await inside()).get(`${MARKS}||a`)?.v).toEqual(post('a'));
     expect(JSON.parse(phone.ls.get(MARKS)!)[0].text).toBe(words);
+    // Said each time, and never sent later as if it had been.
+    expect(stateOn(phone).kept).toEqual({ [`${MARKS}||a`]: 'a saved post' });
+    for (let i = 0; i < 3; i++) {
+      if (i === 2) setBookmarks(laptop, 'b');
+      await backUp(i === 2 ? laptop : phone);
+      await backUp(phone);
+      expect(JSON.stringify([...(await inside()).values()])).not.toContain(words);
+      expect(stateOn(phone).kept).toEqual({ [`${MARKS}||a`]: 'a saved post' });
+      expect(statusLine(stateOn(phone), world.clock.t)).toContain('Not in the backup: a saved post.');
+    }
+    expect(keptWarning(stateOn(phone))).toContain('a saved post');
+    await phone.use();
+    await toldKept(phone.store);
+    await backUp(phone);
+    expect(keptWarning(stateOn(phone))).toBeNull();
+    // Taken out: backed up, and nothing more is said.
+    setBookmarks(phone, 'a', 'c');
+    await backUp(phone);
+    expect((await inside()).get(`${MARKS}||c`)?.v).toEqual(post('c'));
+    expect(stateOn(phone).kept).toBeUndefined();
+    expect(statusLine(stateOn(phone), world.clock.t)).toBe('Last backed up just now.');
   });
 
   test("another person's account on this device is left out", async () => {
@@ -786,6 +809,26 @@ describe('stops when it must', () => {
     await backUp(phone);
     expect(bookmarks(laptop).sort()).toEqual(['a', 'c']);
     expect(bookmarks(phone).sort()).toEqual(['a', 'c']);
+  });
+
+  test('the server lost its newest copies and what it still has cannot be opened: an older one can be started from', async () => {
+    setBookmarks(phone, 'a', 'b');
+    await backUp(phone);
+    const [good] = world.server.of(pub());
+    world.server.copies.set(pub(), [{ ...good, n: good.n + 1, bundle: 'not json' }, good]);
+    world.server.heads.set(pub(), good.n + 1);
+    await updateState(phone.store, (s) => ({ ...s, top: 9, n: 9 }));
+    setBookmarks(phone, 'b', 'c');
+    expect(await code(backUp(phone))).toBe('older');
+    await phone.use();
+    expect(await code(startAgainHere(deps(phone)))).toBe('damaged');
+    expect(await startFrom(deps(phone), good.n)).toMatchObject({ on: true });
+    expect(newest().n).toBe(good.n + 2);
+    expect(stateOn(phone)).toMatchObject({ problem: null, n: good.n + 2, top: good.n + 2 });
+    setBookmarks(phone, 'b', 'c', 'd');
+    await backUp(phone);
+    expect(newest().n).toBe(good.n + 3);
+    expect(world.server.of(pub())).toHaveLength(4);
   });
 
   test('"Start again" when nothing is left, when nothing is new, and never over a delete', async () => {

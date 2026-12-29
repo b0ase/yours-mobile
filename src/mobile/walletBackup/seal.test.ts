@@ -1,6 +1,6 @@
 /** The sealed copy, the signed request and the merge rules, on their own. */
 import { describe, expect, test } from 'bun:test';
-import { PrivateKey } from '@bsv/sdk';
+import { PrivateKey, Utils } from '@bsv/sdk';
 import { getCopy, putCopy, signedRequest, type Line } from './client';
 import { BackupError, MAX_BUNDLE } from './protocol';
 import {
@@ -126,6 +126,22 @@ test('keys and recovery words are recognised anywhere in a value', () => {
   expect(
     looksLikeKeys({ txid: 'ab'.repeat(32), body: 'See you at the market on Friday, bring the apples and the red box' }),
   ).toBe(false);
+});
+
+test('a public key or transaction id with the look of a private key is not one; a real one is found wherever it stands', () => {
+  // About 1 public key in 2,000 has the shape: 51 letters in a row that a private key could have.
+  const key = '028e90df605bbe45d96e81836c55b5ca494a314c48f35e435a769c693514ea078c';
+  const tx = `7${key.slice(3)}`.slice(0, 64);
+  for (const s of [key, key.slice(2), tx, `${tx}_0`]) {
+    expect(s).toMatch(/[5KL][1-9A-HJ-NP-Za-km-z]{50}/);
+    expect(looksLikeKeys({ from: [{ acct: s }] })).toBe(false);
+  }
+  const wif = owner.toWif();
+  const old = Utils.toBase58Check(owner.toArray('be', 32), [0x80]); // as wallets wrote them at first
+  expect(old).toMatch(/^5/);
+  for (const w of [wif, old])
+    for (const s of [w, `key:${w}`, `key${w}`, `${w}9`, `${key} ${w}`, `L${w}`])
+      expect(looksLikeKeys({ notes: s })).toBe(true);
 });
 
 describe('requests', () => {

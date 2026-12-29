@@ -208,7 +208,8 @@ const dropped = (all: Records, now: number): Records => {
   return out;
 };
 
-export type Settled = { merged: Records; arrived: number; mark: string; rev: number };
+/** `held`: left out of the copy (secrets.ts), by record. */
+export type Settled = { merged: Records; arrived: number; mark: string; rev: number; held: Set<string> };
 
 /**
  * Merge `saved` (the newest copy) with this device and bring this device up to date. `change`: a last edit to the merged
@@ -263,8 +264,14 @@ export const settle = (d: Device, saved: Records, change?: (merged: Records) => 
     const now = readPlace(p, d, { ...seen, waits: had });
     if (!now) continue;
     for (const [item, v] of now) {
-      const r = whole.get(p.prefix + item);
-      if (r) items[p.prefix + item] = [hashOf(v), r.at, r.dev];
+      const id = p.prefix + item;
+      if (held.has(id)) {
+        // Never as if it had been sent: what is remembered is what was.
+        if (seen.items[id]) items[id] = seen.items[id];
+        continue;
+      }
+      const r = whole.get(id);
+      if (r) items[id] = [hashOf(v), r.at, r.dev];
     }
     for (const r of merged.values()) {
       if (!r.id.startsWith(p.prefix) || items[r.id]) continue;
@@ -286,7 +293,7 @@ export const settle = (d: Device, saved: Records, change?: (merged: Records) => 
   // Not sent until the server has it (markSent): a save that fails half-way is still news the next time.
   const rev = seen.rev + 1;
   saveSeen({ v: 1, owner: d.owner, scopes, items, waits, rev, sent: seen.sent });
-  return { merged, arrived, mark: markOf(d), rev };
+  return { merged, arrived, mark: markOf(d), rev, held };
 };
 
 /** The server has everything up to `rev`. What was edited since is still to go. */
@@ -366,6 +373,12 @@ export const hasNews = (d: Device): boolean => {
   return false;
 };
 
+/** What is stored here and left out of every copy, by record. */
+export const heldHere = (d: Device): Set<string> => {
+  const seen = loadSeen(d.owner);
+  return gather(d, placesOf(d.accounts), seen, new Map()).held;
+};
+
 const KIND_OF = new Map(SAVED.map((s) => [s.key, s.kind]));
 /** What a copy holds, for the person. Marks on letters and the order of lists aren't things they would count. */
 export const countsOf = (all: Records): Counts => {
@@ -379,6 +392,11 @@ export const countsOf = (all: Records): Counts => {
     else if (kind) n[kind]++;
   }
   return n;
+};
+/** What the person would call a record, for "not in your backup". */
+export const kindOf = (id: string): keyof Counts => {
+  const kind = KIND_OF.get(id.split('|')[0]) ?? 'settings';
+  return kind === 'letters' ? 'sent' : kind;
 };
 /** Records this version may not bring back over what is here: payments are only ever added. */
 export const isPayment = (id: string): boolean => KIND_OF.get(id.split('|')[0]) === 'payments';

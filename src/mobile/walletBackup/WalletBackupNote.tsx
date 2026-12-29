@@ -5,9 +5,18 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { useInPeek } from '../phone/pageEl';
 import { listSubs, onPotsChange, saveSub } from '../pots/pots';
-import { answerOnly, markNoticed, toldDeleted } from './engine';
+import { answerOnly, markNoticed, toldDeleted, toldKept } from './engine';
 import { walletBackupAvailable } from './flag';
-import { deletedWarning, errorText, homeWarning, movedWarning, NOTICE, ONLY_ASK, whichWarning } from './status';
+import {
+  deletedWarning,
+  errorText,
+  homeWarning,
+  keptWarning,
+  movedWarning,
+  NOTICE,
+  ONLY_ASK,
+  whichWarning,
+} from './status';
 import { useWalletBackup } from './useWalletBackup';
 import { WalletBackupSheet } from './WalletBackup';
 
@@ -59,6 +68,7 @@ const Note = () => {
       .finally(() => setAnswering(false));
   };
   const deleted = deletedWarning(state);
+  const kept = usbOn ? null : keptWarning(state);
   const moved = movedWarning(subs);
   const which = whichWarning(subs.filter((s) => s.status !== 'paused'));
   // One question at a time: which device pays comes first, and "the other one" answers this too.
@@ -73,6 +83,7 @@ const Note = () => {
           onClose={() => void toldDeleted(store)}
         />
       )}
+      {kept && <Row words={kept} onClose={() => void toldKept(store)} />}
       {only && (
         <Row
           words={onlyBad ? `${ONLY_ASK} ${onlyBad}` : ONLY_ASK}

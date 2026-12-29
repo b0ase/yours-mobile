@@ -31,6 +31,8 @@ import {
   countsOf,
   forget,
   hasNews,
+  heldHere,
+  kindOf,
   isPayment,
   markOf,
   markSent,
@@ -60,6 +62,7 @@ import {
 import { openRecords, sealRecords } from './seal';
 import { looksLikeKeys } from './secrets';
 import { isObject, type Account } from './sources';
+import { KEPT } from './status';
 import { oneAtATime, stateOf, updateState, type Owner, type WalletBackupState } from './state';
 
 export type BackupDeps = {
@@ -180,6 +183,8 @@ const outOf = (o: Open, s: WalletBackupState, owner: string): Set<string> => {
 const NEW_OWNER = {
   n: null,
   counts: undefined,
+  kept: undefined,
+  keptTold: undefined,
   shrunk: null,
   cards: undefined,
   mine: undefined,
@@ -246,18 +251,31 @@ const off = (s: WalletBackupState): WalletBackupState => ({
   shrunk: null,
 });
 
+const nameOf = (c: BackupRecord): string => {
+  const { nick, name } = (isObject(c.v) ? c.v : {}) as { nick?: unknown; name?: unknown };
+  const said = [nick, name].find((n): n is string => typeof n === 'string' && !!n.trim());
+  return said && !looksLikeKeys(said) ? said.trim().slice(0, 40) : KEPT.contacts;
+};
+/** What the status line says was left out. Nobody is told twice about the same one. */
+const keptOf = (s: WalletBackupState, cards: Map<string, string> | undefined, items: Set<string>) => {
+  const kept = Object.fromEntries([...(cards ?? []), ...[...items].map((id) => [id, KEPT[kindOf(id)]] as const)]);
+  const told = s.keptTold?.filter((id) => kept[id]);
+  return { kept: Object.keys(kept).length ? kept : undefined, keptTold: told?.length ? told : undefined };
+};
+
 /** The address book's cards as records, keys-free like everything else. null: no address book yet. */
-const readCards = async (d: Device): Promise<{ all: Records; held: Set<string> } | null> => {
+const readCards = async (d: Device): Promise<{ all: Records; held: Map<string, string> } | null> => {
   const book = addressBook();
   if (!book) return null;
   const all: Records = new Map();
-  const held = new Set<string>();
+  const held = new Map<string, string>();
   for (const card of await book.read(d.owner)) {
     // The screen says these accounts are left out, so their people are too.
     const c = d.out.size ? book.without(card, d.out) : card;
     if (!c) continue;
     const id = CONTACT + c.id;
-    if (looksLikeKeys(c.v)) held.add(id);
+    // Its dates too: they carry what was typed apart.
+    if (looksLikeKeys([c.v, c.f])) held.set(id, nameOf(c));
     else all.set(id, { ...c, id });
   }
   return { all, held };
@@ -337,11 +355,19 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
       !!state.n &&
       !hasNews(device) &&
       !(state.olds?.length && !state.readBack);
-    if (quiet && (!book || cardsMark((await readCards(device))?.all ?? new Map()) === state.cards)) {
+    const quietCards = quiet && book ? await readCards(device) : null;
+    if (quiet && (!book || cardsMark(quietCards?.all ?? new Map()) === state.cards)) {
       const mark = markOf(device);
       const head = await getHead(line);
       if (head.n === state.n && head.n >= (state.top ?? 0) && !head.deleted) {
-        await updateState(d.store, (s) => ({ ...s, problem: null, lastSavedAt: d.now(), lastTriedAt: d.now() }));
+        const items = heldHere(device);
+        await updateState(d.store, (s) => ({
+          ...s,
+          ...keptOf(s, quietCards?.held, items),
+          problem: null,
+          lastSavedAt: d.now(),
+          lastTriedAt: d.now(),
+        }));
         return { on: true, arrived, mark };
       }
     }
@@ -359,7 +385,9 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
       }));
       return { on: false, arrived };
     }
-    if (!ask.lower && copy.n < Math.max(state.n ?? 0, state.top ?? 0)) throw new BackupError('older');
+    // A copy the person picked to start from: they know the newest is gone or can't be opened.
+    const goOn = ask.lower || ask.from !== undefined;
+    if (!goOn && copy.n < Math.max(state.n ?? 0, state.top ?? 0)) throw new BackupError('older');
     let damaged = false;
     const saved: Records = copy.bundle
       ? await openRecords(copy.bundle, line.owner, copy.n).catch((e: unknown) => {
@@ -433,7 +461,8 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
         ...done,
         n: copy.n,
         readBack: true,
-        ...(ask.lower ? { top: copy.n } : {}),
+        ...keptOf(x, cards?.held, s.held),
+        ...(goOn ? { top: copy.n } : {}),
       }));
       return { on: true, arrived, mark: s.mark };
     }
@@ -452,6 +481,7 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
       await updateState(d.store, (x) => ({
         ...x,
         ...done,
+        ...keptOf(x, cards?.held, s.held),
         n: copy.n + 1,
         top: copy.n + 1,
         readBack,
@@ -853,6 +883,11 @@ export const bringBack = async (deps: BackupDeps, n: number): Promise<Outcome> =
     if (r.on) await updateState(d.store, (s) => ({ ...s, shrunk: null }));
     return r;
   });
+};
+
+/** The message on Home about what was left out was closed. */
+export const toldKept = async (store: ChromeStorageService): Promise<void> => {
+  await updateState(store, (s) => ({ ...s, keptTold: Object.keys(s.kept ?? {}) }));
 };
 
 /** The message on Home that the backup was deleted was closed. */

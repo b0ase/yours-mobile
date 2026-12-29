@@ -1,15 +1,34 @@
 /**
  * The last check before something new goes into a copy. Nothing on the saved list holds a key, but a person can type
- * their recovery words into a letter or a label. Such an item stays on the device and is left out of the backup.
+ * their recovery words into a letter or a label. Such an item stays on the device and is left out of the backup, and the
+ * person is told (state.ts `kept`).
+ *
+ * Public keys and transaction ids often have the look of a private key by chance, so its built-in checksum has to be
+ * right too.
  */
+import { Utils } from '@bsv/sdk';
 import { containsPhrase } from '../errors/phraseGuard';
 
 const B58 = '[1-9A-HJ-NP-Za-km-z]';
-const WIF = new RegExp(`(?<!${B58})[5KL]${B58}{50,51}(?!${B58})`);
+/** Every place one could start, also right after other letters ("key:K…" and "keyK…" alike). */
+const WIF = new RegExp(`(?=([5KL]${B58}{50,51}))`, 'g');
 const XPRV = new RegExp(`(?<!${B58})[xt]prv${B58}{100,}`);
 
 const strings = (v: unknown): string[] =>
   typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : [];
 
+const isWif = (s: string): boolean => {
+  try {
+    const { prefix, data } = Utils.fromBase58Check(s);
+    return prefix[0] === 0x80 && (data.length === 32 || (data.length === 33 && data[32] === 1));
+  } catch {
+    return false; // the checksum is wrong
+  }
+};
+const hasWif = (s: string): boolean => {
+  for (const [, w] of s.matchAll(WIF)) if (isWif(w) || isWif(w.slice(0, 51))) return true;
+  return false;
+};
+
 export const looksLikeKeys = (v: unknown): boolean =>
-  strings(v).some((s) => s.length >= 30 && (WIF.test(s) || XPRV.test(s) || containsPhrase(s)));
+  strings(v).some((s) => s.length >= 30 && (hasWif(s) || XPRV.test(s) || containsPhrase(s)));
