@@ -530,7 +530,7 @@ describe('wiring', () => {
     const bg = src('background.ts');
     const call = bg.slice(bg.indexOf('const processCWIContacts'), bg.indexOf('const processCWIBalanceSummary'));
     expect(call).toContain('origin: sender.origin, topFrame: sender.frameId === 0 }');
-    expect(bg).toContain('MAIL_READ_BASKET, CONTACTS_READ_BASKET])');
+    expect(bg).toContain('MAIL_READ_BASKET, CONTACTS_READ_BASKET, CALL_SESSION_BASKET])');
     expect(bg).toContain('contactsMemory.forget(normalizeOriginator(originator));');
     expect(bg).toContain('mailReadMemory.forget(site);\n              contactsMemory.forget(site);');
     expect(src('content.ts')).toContain('isContactsAction(type)');

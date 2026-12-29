@@ -42,6 +42,7 @@ import {
   toggleSpeaker,
 } from './store';
 import { useCalls } from './useCalls';
+import { keepCallName } from '../../services/callName';
 import { MediaPermissionNote } from '../permissions/MediaPermissionNote';
 import { keptText } from './friends';
 import { addContact, inBook } from '../book/store';
@@ -164,6 +165,8 @@ export const CallScreen = () => {
   }, [inCall]);
 
   useEffect(() => setCallLabel(myName || undefined), [myName]);
+  // The background gives an app that calls as this account the same name (services/callSession.ts).
+  useEffect(() => void keepCallName(identityAddress, myName), [identityAddress, myName]);
   // bPhone MNEE payments scan the account's deposit keys (the same count BsvWallet uses).
   const maxKeyIndex = chromeStorageService?.getCurrentAccountObject?.()?.account?.settings?.maxKeyIndex;
   useEffect(() => setMneeKeyCount((maxKeyIndex ?? 4) + 1), [maxKeyIndex]);

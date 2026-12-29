@@ -5,6 +5,7 @@ import type { YoursNativePlugin } from '../native';
 import { IS_EXTENSION } from '../extension';
 import { CLOSE_FOR_RELOAD_ACTION, CLOSE_FOR_RELOAD_CAP_MS } from '../account/closeForReload';
 import { settleWithin, within } from '../../utils/settleWithin';
+import { endCallsHere } from '../../services/callSessionAction';
 
 /**
  * "Forgot password": remove the wallet stored on this device so it can be
@@ -51,6 +52,8 @@ type Deps = {
    * `blocked`) until they close. Default: the account switch's close (closeForReload.ts); none in the extension.
    */
   closeWallet?: () => unknown;
+  /** End what an app has open to call as this wallet (services/callSession.ts). */
+  endCalls?: () => Promise<void>;
   wait?: (ms: number) => Promise<void>;
   /** Open the restore screen after the reload (Forgot password). Account deletion passes false. */
   restore?: boolean;
@@ -95,6 +98,7 @@ export const wipeLocalWallet = async ({
   local = globalThis.localStorage,
   closePairings = async () => (await import('../pair/sessions')).closeAllPairings(),
   closeWallet = IS_EXTENSION ? undefined : closeInPageWallet(chrome),
+  endCalls = endCallsHere,
   wait = (ms) => new Promise((r) => setTimeout(r, ms)),
   restore = true,
   everySecureItem = !restore,
@@ -116,6 +120,8 @@ export const wipeLocalWallet = async ({
 
   // Paired sites: close the sockets now, so nothing keeps relaying until the reload.
   await step(closePairings);
+  // Our phone app stops calling as this wallet, while the codes that end it are still here.
+  await step(endCalls);
   try {
     local?.clear();
   } catch {

@@ -20,6 +20,7 @@ import { APP_NAME } from '../mobile/storeBuild';
 import { sameHost } from './permissionSite';
 import { isContactsAction } from './contactsAction';
 import { isGetMailAction } from './mailReadAction';
+import { isCallSessionAction } from './callSessionAction';
 
 const bareHost = (h: string): string =>
   h
@@ -108,7 +109,8 @@ export const needsPairApproval = (action: unknown): boolean =>
   typeof action !== 'string' || !PAIR_FREE_ACTIONS.has(action);
 
 /** Calls only an app's own page may make: in a frame they are refused, and no sheet about the frame is shown. */
-export const isTopPageOnly = (action: unknown): boolean => isContactsAction(action) || isGetMailAction(action);
+export const isTopPageOnly = (action: unknown): boolean =>
+  isContactsAction(action) || isGetMailAction(action) || isCallSessionAction(action);
 
 export const pairKey = (frameHost: string, topHost: string): string =>
   `${frameHost.toLowerCase()}|${topHost.toLowerCase()}`;
