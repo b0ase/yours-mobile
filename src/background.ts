@@ -48,6 +48,7 @@ import {
   AskingTabs,
   mayShow,
   panelFor,
+  pageOrigin,
   panelSurface,
   promptKey,
   surfaceOf,
@@ -2468,7 +2469,7 @@ const isAppWindow = (windowId: number): Promise<boolean> => {
 };
 /** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
 const openWalletLimiter = new OpenWalletLimiter();
-let inPageSheet: { tabId: number; token: string } | undefined;
+let inPageSheet: { tabId: number; token: string; page?: string } | undefined;
 /** Tabs whose page hid an in-page sheet (services/inPageTamper.ts): their prompts use the wallet's window from now on. */
 const inPageTamperedTabs = new Set<number>();
 const hideInPageSheet = () => {
@@ -2520,6 +2521,7 @@ chrome.tabs?.onRemoved?.addListener((tabId) => {
   if (siteOriginTabs.delete(tabId) || a) void pushSiteTheme();
 });
 chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
+  if (info.url || info.status === 'loading') askingTabs.navigated(tabId, pageOrigin(info.url ?? tab?.url));
   if (info.status !== 'loading') return;
   // A same-origin navigation (bmarketx.com → /my right after sign-in) keeps the site's look and moves to the new
   // path (mobile/theme/tabSiteNav.ts); another origin forgets it, and that page declares again once it connects.
@@ -2603,11 +2605,32 @@ const belongsIn = (kind: string, requestID?: string): Surface | undefined => {
   const askers = askersFor(kind, requestID);
   const panel = panelFor(askers, [...panelWindows.values()], focusedWindowId);
   if (panel) return panel;
-  // Never a security key check: the page over the site can't reach the key.
-  return kind !== 'usbCheck' && askers.length === 1 && inPageSheet?.tabId === askers[0].tabId ? 'sheet' : undefined;
+  return inPageSheet && sheetTab(kind, requestID)?.tabId === inPageSheet.tabId ? 'sheet' : undefined;
+};
+/**
+ * The tab whose page may have this prompt as a sheet over it, or undefined: then it goes to the wallet's own window. The
+ * one rule for every place a sheet is chosen, opened, reused or answered from. Not for
+ *  - a prompt asked from two tabs, or by nobody known; or a security key check (a page can't reach the key),
+ *  - a site framed by a parent outside the family: the sheet would lie in the parent's page, which could cover it
+ *    (services/frameAccess.ts); a prompt that names no site can't be told apart from one,
+ *  - a tab whose page hid a sheet once (services/inPageTamper.ts),
+ *  - a tab that has gone to another site since it asked.
+ */
+const sheetTab = (kind: string, requestID?: string): Asker | undefined => {
+  const askers = askersFor(kind, requestID);
+  const site = requestID ? promptRequest(kind, requestID)?.originator : undefined;
+  if (kind === 'usbCheck' || askers.length !== 1 || !site) return undefined;
+  if (framedContext.framedByStranger(site, Date.now())) return undefined;
+  if (inPageTamperedTabs.has(askers[0].tabId) || !askingTabs.stillThere(askers[0])) return undefined;
+  return askers[0];
 };
 const mayShowOn = (on: Surface, p: PlacedPrompt): boolean =>
-  mayShow(on, placed.get(promptKey(p)), surfaceLive, () => belongsIn(p.kind, p.requestID));
+  mayShow(
+    on,
+    placed.get(promptKey(p)),
+    (s) => surfaceLive(s) && (s !== 'sheet' || sheetTab(p.kind, p.requestID)?.tabId === inPageSheet?.tabId),
+    () => belongsIn(p.kind, p.requestID),
+  );
 
 /** Where the password must be asked for: the panels of the windows that are waiting, and the wallet's own window. */
 const unlockPlaces = (): { panels: Surface[]; window: boolean; tabs: number[] } => {
@@ -2720,8 +2743,8 @@ const closeDappPopupIfIdle = (): void => {
 const getPendingPromptPayload = (kind: string, requestID?: string): unknown => {
   const payload = getPendingPromptPayloadRaw(kind, requestID);
   // A site seen inside another site's frame: its sheets name the parent(s) too (services/frameAccess.ts).
-  if (payload && typeof payload === 'object') {
-    const tops = framedContext.topsFor((payload as { originator?: string }).originator, Date.now());
+  if (payload && typeof payload === 'object' && requestID) {
+    const tops = framedContext.topsFor(promptRequest(kind, requestID)?.originator, Date.now());
     if (tops.length) return { ...(payload as object), embeddedIn: tops };
   }
   return payload;
@@ -3696,7 +3719,7 @@ if (isInServiceWorker) {
     const askers = allAskers([askersFor(kind, requestID), also]);
     const stays =
       at === 'sheet'
-        ? askers.length === 1
+        ? askers.length === 1 && !!sheetTab(kind, requestID)
         : at !== 'window' && panelFor(askers, [...panelWindows.values()], focusedWindowId) === at;
     if (stays || (at === 'window' && !also.length)) return false;
     moveToWindow(kind, requestID);
@@ -3757,7 +3780,7 @@ if (isInServiceWorker) {
     }
 
     // A sheet is already over the page that asked: it loads the next prompt in place.
-    if (tab && inPageSheet?.tabId === tab.tabId) {
+    if (inPageSheet && sheetTab(kind, requestID)?.tabId === inPageSheet.tabId) {
       placed.set(promptKey({ kind, requestID }), 'sheet');
       notifyPromptWindow(kind, requestID, 'sheet');
       return;
@@ -3841,28 +3864,25 @@ if (isInServiceWorker) {
     }
     // Another prompt's sheet went up meanwhile: over this page it takes this one too, over another page it can't.
     if (inPageSheet) {
-      if (inPageSheet.tabId !== tab.tabId) return false;
+      if (sheetTab(kind, requestID)?.tabId !== inPageSheet.tabId) return false;
       placed.set(promptKey({ kind, requestID }), 'sheet');
       notifyPromptWindow(kind, requestID, 'sheet');
       return true;
     }
-    // A site framed by a parent outside the family never gets the in-page sheet: that sheet lives in the parent's
-    // page, which could cover it. Its prompts use the wallet's own window instead (services/frameAccess.ts).
-    const promptOrigin = requestID
-      ? (getPendingPromptPayloadRaw(kind, requestID) as { originator?: string } | undefined)?.originator
-      : undefined;
-    if (framedContext.framedByStranger(promptOrigin, Date.now())) return false;
-    // This tab's page already hid a sheet once: no second chance in its page.
-    if (inPageTamperedTabs.has(tab.tabId)) return false;
+    if (!sheetTab(kind, requestID)) return false;
+    // Chrome's word for the page in that tab at this moment; the content script compares once more before it shows.
+    const there = await chrome.tabs.get(tab.tabId).then((t) => pageOrigin(t.url), () => '');
+    if (there !== tab.page || !sheetTab(kind, requestID) || inPageSheet) return false;
     const token = crypto.randomUUID();
     const params = new URLSearchParams({ kind, inpage: token });
     if (requestID) params.set('requestID', requestID);
-    inPageSheet = { tabId: tab.tabId, token }; // before the frame loads: it checks the token on boot
+    inPageSheet = { tabId: tab.tabId, token, page: tab.page }; // before the frame loads: it checks the token on boot
     placed.set(promptKey({ kind, requestID }), 'sheet');
     try {
       const res = (await chrome.tabs.sendMessage(tab.tabId, {
         action: 'BWX_INPAGE_SHEET_SHOW',
         query: params.toString(),
+        page: tab.page,
       })) as { ok?: boolean } | undefined;
       if (res?.ok) return true;
     } catch {
@@ -4234,16 +4254,21 @@ if (!(
 
     // Remember which tab each waiting call came from, so its sheet opens where the person is. Before every gate, as a
     // gate can ask too (a framed site), and until its answer goes back. Chrome's sender, never the page's word; `app`
-    // is our content script's. Session-spend and theme notes (bwx…) get no answer, so they are not calls.
+    // is our content script's. A session-spend note gets no answer, so it is not a call.
     if (
       !isFromExtension &&
       message &&
       typeof message === 'object' &&
       message.originator &&
       sender.tab?.id !== undefined &&
-      !String(message.action).startsWith('bwx')
+      message.action !== 'bwxSessionSpend'
     ) {
-      const asker: Asker = { tabId: sender.tab.id, windowId: sender.tab.windowId, app: message.app === true };
+      const asker: Asker = {
+        tabId: sender.tab.id,
+        windowId: sender.tab.windowId,
+        app: message.app === true,
+        page: sender.frameId === 0 ? sender.origin : pageOrigin(sender.tab.url),
+      };
       if (!askingTabs.isWaiting(message) && hasSidePanel())
         setTimeout(() => bringSharedForward(message, message.originator, asker), SAME_QUESTION_MS);
       askingTabs.begin(message, message.originator, asker);

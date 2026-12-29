@@ -5,6 +5,7 @@ import {
   allAskers,
   AskingTabs,
   mayShow,
+  pageOrigin,
   panelFor,
   promptKey,
   surfaceOf,
@@ -70,6 +71,35 @@ describe('who asked', () => {
   });
   test('the tabs of a sheet with several requests, once each', () => {
     expect(allAskers([[TAB], [TAB, APP], []])).toEqual([TAB, APP]);
+  });
+});
+
+describe('the page that asked is still there', () => {
+  const at = (page?: string): Asker => ({ tabId: 1, windowId: 10, page });
+  test('another site in the same tab: not there, and nothing is remembered from before', () => {
+    const t = new AskingTabs();
+    const r = {};
+    t.begin({}, 'x.com', at('https://x.com'));
+    const [asker] = t.askersOf(r, 'x.com');
+    expect(t.stillThere(asker)).toBe(true);
+    t.navigated(1, 'https://x.com'); // a reload, or its own next page
+    expect(t.stillThere(asker)).toBe(true);
+    t.navigated(1, 'https://evil.example');
+    expect(t.stillThere(asker)).toBe(false);
+    expect(t.waiting()).toEqual([]);
+    expect(t.askersOf({}, 'x.com')).toEqual([]);
+    t.begin({}, 'evil.example', at('https://evil.example')); // the new site's own calls don't bring the old one back
+    expect(t.stillThere(asker)).toBe(false);
+  });
+  test('a page nobody can name is never "still there"', () => {
+    const t = new AskingTabs();
+    t.begin({}, 'x.com', at(undefined));
+    expect(t.stillThere(at(undefined))).toBe(false);
+    t.begin({}, 'x.com', at('https://x.com'));
+    t.navigated(1, '');
+    expect(t.stillThere(at('https://x.com'))).toBe(false);
+    for (const u of [undefined, '', 'about:blank', 'data:text/html,x', 'nonsense']) expect(pageOrigin(u)).toBe('');
+    expect(pageOrigin('https://x.com/a?b#c')).toBe('https://x.com');
   });
 });
 
@@ -148,5 +178,30 @@ describe('background wiring', () => {
     ).toBeLessThan(show.indexOf('const panel = panelFor('));
     const unlock = bg.slice(bg.indexOf('  showUnlockUi = (more = false) => {'));
     expect(unlock.indexOf('if (hasSidePanel()) {')).toBeLessThan(unlock.indexOf('if (activePopupPorts.size > 0) {'));
+  });
+  test('one rule decides whether a prompt may be a sheet over a page, wherever a sheet is chosen', () => {
+    const rule = bg.slice(bg.indexOf('const sheetTab = ('), bg.indexOf('const mayShowOn = '));
+    // The site as the tab choice reads it: a 1Sat prompt keeps it one level down. No site named: no sheet.
+    expect(rule).toContain('promptRequest(kind, requestID)?.originator');
+    expect(rule).toContain('!site) return undefined;');
+    expect(rule).toContain('framedByStranger(site');
+    expect(rule).toContain('inPageTamperedTabs.has(');
+    expect(rule).toContain('stillThere(');
+    for (const check of ['framedByStranger(', 'inPageTamperedTabs.has(']) expect(bg.split(check)).toHaveLength(2);
+    // Every "put it on the sheet" follows the rule.
+    for (const [i, part] of bg.split("placed.set(promptKey({ kind, requestID }), 'sheet');").slice(0, -1).entries())
+      expect([i, part.slice(-1200).includes('sheetTab(kind, requestID)')]).toEqual([i, true]);
+    const payload = bg.slice(
+      bg.indexOf('const getPendingPromptPayload = '),
+      bg.indexOf('const getPendingPromptPayloadRaw'),
+    );
+    expect(payload).toContain('topsFor(promptRequest(kind, requestID)?.originator');
+  });
+  test('the content script shows a sheet only on the site that asked', () => {
+    const cs = readFileSync(resolve(__dirname, '..', 'content.ts'), 'utf8');
+    expect(cs).toContain('if (msg.page !== location.origin) return false;');
+  });
+  test('read-only calls (bwxGetMail, bwxBalance…) are calls too: their tab is remembered', () => {
+    expect(bg).toContain("message.action !== 'bwxSessionSpend'");
   });
 });

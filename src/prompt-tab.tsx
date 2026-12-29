@@ -75,8 +75,12 @@ type PromptScreen =
   | { kind: 'themeOffer'; requestID: string; payload: ThemeOfferPrompt };
 
 /** The site a request screen is for (from the request the background checked), for the frame's origin strip. */
-const screenOriginator = (s: PromptScreen): string | undefined =>
-  'payload' in s ? (s.payload as { originator?: string }).originator || undefined : undefined;
+const screenOriginator = (s: PromptScreen): string | undefined => {
+  if (!('payload' in s)) return undefined;
+  const p = s.payload as { originator?: string; request?: { originator?: string } };
+  // A 1Sat request keeps its site inside; named here when it was framed, so its parent is named too.
+  return p.originator || (screenEmbeddedIn(s)?.length ? p.request?.originator : undefined) || undefined;
+};
 
 /** Top-level host(s) the asking site was framed by: set by the background only (services/frameAccess.ts). */
 const screenEmbeddedIn = (s: PromptScreen): string[] | undefined => {

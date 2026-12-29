@@ -198,7 +198,8 @@ describe('the wiring', () => {
   });
 
   test('a tab that hid a sheet gets no in-page sheet again', () => {
-    expect(bg).toContain('if (inPageTamperedTabs.has(tab.tabId)) return false;');
+    // One rule for every place a sheet is chosen (promptPlace.test.ts).
+    expect(bg).toContain('if (inPageTamperedTabs.has(askers[0].tabId) || ');
   });
 });
 

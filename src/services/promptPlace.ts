@@ -12,7 +12,8 @@
  *
  * The phone and web wallet have no side panel: everything there is on 'window', as it always was.
  */
-export type Asker = { tabId: number; windowId: number; app?: boolean };
+/** `page`: the origin of the tab's own page when it asked, from Chrome. A tab can go to another site and keep its id. */
+export type Asker = { tabId: number; windowId: number; app?: boolean; page?: string };
 export type Surface = 'window' | 'sheet' | `panel ${number}`;
 export type PlacedPrompt = { kind: string; requestID?: string };
 
@@ -31,18 +32,30 @@ export class AskingTabs {
   private calls = new Map<object, { site: string; asker: Asker }>();
   private last = new Map<string, Asker>();
   private requests = new WeakMap<object, Asker[]>();
+  private pages = new Map<number, string>();
   constructor(private readonly norm: (site: string) => string = (s) => s) {}
 
   begin(call: object, site: string, asker: Asker): void {
     const s = this.norm(site);
     this.calls.set(call, { site: s, asker });
     this.last.set(s, asker);
+    this.pages.set(asker.tabId, asker.page ?? '');
   }
   end(call: object): void {
     this.calls.delete(call);
   }
-  /** The tab closed or went to another page: nothing waits there any more. */
+  /** The tab's page is loading: another site's, or one Chrome can't name, forgets who asked from there. */
+  navigated(tabId: number, page: string | undefined): void {
+    const was = this.pages.get(tabId);
+    if (was !== undefined && (!page || page !== was)) this.forgetTab(tabId);
+  }
+  /** Is the page that asked still the one in its tab? Unknown is no. */
+  stillThere(asker: Asker): boolean {
+    return !!asker.page && this.pages.get(asker.tabId) === asker.page;
+  }
+  /** The tab closed or went to another site: nothing waits there any more. */
   forgetTab(tabId: number): void {
+    this.pages.delete(tabId);
     for (const [call, { asker }] of this.calls) if (asker.tabId === tabId) this.calls.delete(call);
     for (const [site, asker] of this.last) if (asker.tabId === tabId) this.last.delete(site);
   }
@@ -100,6 +113,16 @@ export const panelFor = (
       ? [focused]
       : panels;
   return windows.length === 1 && panels.includes(windows[0]) ? panelSurface(windows[0]) : undefined;
+};
+
+/** The origin of an address, or '' for one with none (about:blank, a file, nothing). */
+export const pageOrigin = (url: string | undefined): string => {
+  try {
+    const { origin } = new URL(url ?? '');
+    return origin === 'null' ? '' : origin;
+  } catch {
+    return '';
+  }
 };
 
 /** Whether the surface may show the prompt now: it was put there, or it has no place yet and belongs there. */

@@ -400,10 +400,11 @@ const showSheet = (src: string) => {
   });
 };
 try {
-  chrome.runtime.onMessage.addListener((msg: { action?: string; query?: string }, sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((msg: { action?: string; query?: string; page?: string }, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return false;
     if (msg?.action === 'BWX_INPAGE_SHEET_SHOW' && typeof msg.query === 'string') {
       if (window.top !== window) return false; // only the top frame shows the sheet (and answers)
+      if (msg.page !== location.origin) return false; // asked by the site that was here before this one
       // Always the wallet's own prompt page, never an address from the message.
       showSheet(`${chrome.runtime.getURL('prompt.html')}?${msg.query}`);
       sendResponse({ ok: true });
