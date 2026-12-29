@@ -11,6 +11,7 @@ import { PullToRefresh } from '../ui/PullToRefresh';
 import { SegmentRow, SegmentTitle } from '../feed/ChatSegments';
 import { loadFollows } from '../feed/store';
 import { getFriends, onFriends, refreshFriends } from '../calls/friends';
+import { FriendsNotice } from '../friends/FriendsNotice';
 import { onDmRequest, onRoomTicker, takeDmRequest, takeRoomTicker } from './segmentNav';
 import { BchatClient, ChatApiError } from './api';
 import { ChatSessionPlaceholder } from './ChatSessionViews';
@@ -576,6 +577,7 @@ export const DmsPage = ({
             />
           </div>
           {problem && <p className="text-xs mt-2 text-[#F97066]">{problem}</p>}
+          <FriendsNotice />
           {contacts.length === 0 && (
             <p className="text-xs mt-4 text-center" style={{ color: MUTED }}>
               No contacts yet. People you follow in Feed, your Calls friends and bChat contacts appear here.

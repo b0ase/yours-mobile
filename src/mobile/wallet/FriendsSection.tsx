@@ -14,7 +14,8 @@ import { handleOf } from './joinMatch';
 import { ContactRow } from '../chat/ContactViews';
 import { filterContacts } from '../chat/contacts';
 import { resolveCallee } from '../calls/peer';
-import { addFriend } from '../calls/friends';
+import { addFriend, keptText } from '../calls/friends';
+import { FriendsNotice } from '../friends/FriendsNotice';
 import { getPersonalLink, normId } from '../names/personalToken';
 import { requestChatRoom } from '../chat/nav';
 import { tokenKey } from '../chat/tokenRooms';
@@ -62,9 +63,9 @@ export const FriendsSection = () => {
     setMsg('');
     try {
       const peer = await resolveCallee(f, raw);
-      await addFriend({ key: peer.key, name: peer.label });
+      const kept = await addFriend({ key: peer.key, name: peer.label });
       setAdding('');
-      setMsg(`${peer.label} added.`);
+      setMsg(keptText(kept, `${peer.label} added.`));
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Could not add that name');
     } finally {
@@ -150,6 +151,7 @@ export const FriendsSection = () => {
           {msg}
         </p>
       )}
+      <FriendsNotice />
       {joined.notices.map((n) => (
         <div
           key={n.name}

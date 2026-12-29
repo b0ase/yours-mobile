@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import type { Contact } from '../chat/contacts';
 import { identityKeyOf, resolvePaymail } from '../names/names';
-import { addFriend } from '../calls/friends';
+import { addFriend, keptText } from '../calls/friends';
 import { isEmptyNotes, loadNotes, saveNotes } from './contactNotes';
 import {
   HANDLE_DOMAINS,
@@ -151,25 +151,29 @@ export const AddressBookImport = ({
   const save = async () => {
     setSaving(true);
     setMsg('');
-    let done = 0;
+    const saved = new Set<string>();
+    let notesLeft = 0;
+    let memoryOnly = false;
+    let why = '';
     for (const r of toSave) {
       if (r.lookup.state !== 'found') continue;
       try {
-        await addFriend({ key: r.lookup.key, name: r.paymail });
+        memoryOnly = (await addFriend({ key: r.lookup.key, name: r.paymail })) === 'memory' || memoryOnly;
         const noteKey = r.paymail;
         const text = [r.name && r.name !== r.lookup.display ? r.name : '', r.notes].filter(Boolean).join('\n');
         if (text && isEmptyNotes(loadNotes(account, noteKey))) {
-          saveNotes(account, noteKey, { email: '', phone: '', text });
+          if (!saveNotes(account, noteKey, { email: '', phone: '', text })) notesLeft++;
         }
-        done++;
+        saved.add(r.paymail);
       } catch (e) {
-        setMsg(e instanceof Error ? e.message : 'Could not save');
-        break;
+        why ||= e instanceof Error ? e.message : 'Could not save'; // and on with the rest
       }
     }
     setSaving(false);
-    setMsg(`${done} added to your address book.`);
-    if (done === toSave.length) setRows((rs) => rs.filter((r) => !toSave.includes(r)));
+    const left = toSave.length - saved.size;
+    const done = `${saved.size} added to your address book.${left ? ` ${left} not added: ${why}` : ''}${notesLeft ? ` ${notesLeft} without their note: no room on this device.` : ''}`;
+    setMsg(keptText(memoryOnly ? 'memory' : 'device', done));
+    setRows((rs) => rs.filter((r) => !saved.has(r.paymail)));
   };
 
   const setAll = (on: boolean) =>
