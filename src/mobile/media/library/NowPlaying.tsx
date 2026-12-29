@@ -23,6 +23,7 @@ export const NowPlaying = ({ onClose, theme, cover }: { onClose: () => void; the
     <div
       role="dialog"
       aria-label="Now playing"
+      data-look-only=""
       className="fixed inset-0 z-[120] flex flex-col overflow-y-auto overflow-x-hidden"
       style={theme ? albumStyle(theme) : { background: 'var(--bw-bg)', color: 'var(--bw-text)' }}
     >

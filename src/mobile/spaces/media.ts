@@ -1,3 +1,4 @@
+import { keepOpen } from '../../services/keepOpen';
 import {
   ConnectionState,
   LocalVideoTrack,
@@ -60,6 +61,7 @@ export { ownerOfIdentity } from './stageTiles';
  * receives the layers its tiles need, and a publisher stops sending layers nobody watches.
  */
 export class SpaceMedia {
+  private held?: () => void;
   private room: Room | null = null;
   private audio = new Map<string, HTMLMediaElement>();
   private videos = new Map<string, VideoTrack>();
@@ -198,6 +200,7 @@ export class SpaceMedia {
       .on(RoomEvent.Reconnected, () => this.room === room && this.cb?.onReconnected?.())
       .on(RoomEvent.Disconnected, () => this.room === room && this.cb?.onDisconnected());
     await room.connect(url, token, { autoSubscribe: true });
+    this.held ??= keepOpen(); // in a Space: a site's button leaves the wallet open (services/keepOpen.ts)
     this.me = this.keyOf(room.localParticipant.identity);
     await room.startAudio().catch(() => undefined);
     if (isNative) await YoursNative.audioSetSpeaker({ on: true }).catch(() => undefined);
@@ -407,6 +410,8 @@ export class SpaceMedia {
   }
 
   async close() {
+    this.held?.();
+    this.held = undefined;
     const room = this.room;
     this.room = null;
     this.cb = null;
