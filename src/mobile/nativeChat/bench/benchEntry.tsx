@@ -211,6 +211,7 @@ const Harness = () => {
       onAuthLost={noop}
       entry={null}
       onLocked={noop}
+      onPassNeeded={noop}
       onInvite={null}
       onBans={null}
       onBounties={null}

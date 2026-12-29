@@ -1495,6 +1495,19 @@ export class BchatClient {
     return r.gate ?? null;
   }
 
+  /** A room's pass: what it asks for, where I stand and, for its owner, what may be set (chat/roomPass.ts). */
+  async roomPass(ticker: string, code?: string): Promise<unknown> {
+    return this.call('GET', `${BchatClient.path(ticker)}/pass${code ? `?code=${encodeURIComponent(code)}` : ''}`);
+  }
+
+  /** `quote`, `claim` or (the room's owner) `set`: bit-sign rooms/[ticker]/pass. */
+  async roomPassAction(
+    ticker: string,
+    body: { action: 'quote' | 'claim' | 'set' } & Record<string, unknown>,
+  ): Promise<unknown> {
+    return this.call('POST', `${BchatClient.path(ticker)}/pass`, body);
+  }
+
   async openRoomAction(
     ticker: string,
     action: 'leave' | 'remove' | 'add' | 'delete_message' | 'close' | 'mod' | 'unmod' | 'rotate_code',

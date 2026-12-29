@@ -3,6 +3,7 @@
  * the "+ New room" sheet (create, or join with an invite code), the room info / moderation
  * sheet, and the message menu (report, block, delete). Every build, store build included.
  */
+import { passNeededOf, type PassNeeded } from './roomPass';
 import { HistoryToggle } from './HistoryToggle';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -67,9 +68,12 @@ const goldBtn = 'w-full rounded-xl py-2 text-sm font-bold disabled:opacity-50';
 export const NewRoomSheet = ({
   client,
   onDone,
+  onPassNeeded,
   onClose,
 }: {
   client: BchatClient;
+  /** The code is good, but the room charges for entry (chat/roomPass.ts). */
+  onPassNeeded: (door: PassNeeded & { code: string }) => void;
   /** Created or joined: open it. */
   onDone: (room: { ticker: string; name: string }) => void;
   onClose: () => void;
@@ -110,6 +114,8 @@ export const NewRoomSheet = ({
       const r = await client.joinOpenRoom({ code: c });
       onDone({ ticker: r.ticker, name: r.name });
     } catch (e) {
+      const door = passNeededOf(e);
+      if (door) return onPassNeeded({ ...door, code: c });
       setError(errText(e));
     } finally {
       setBusy(false);
@@ -233,7 +239,13 @@ export const OpenRoomSheet = ({
   onLeft,
   onClose,
   whoCanEnter = null,
+  paid = false,
+  onBans,
 }: {
+  /** A room that charges (chat/roomPass.ts): removing somebody bars them, whatever is left on their pass. */
+  paid?: boolean;
+  /** The list of people barred from it. */
+  onBans?: () => void;
   client: BchatClient;
   card: OpenRoomCard;
   me: string;
@@ -368,9 +380,19 @@ export const OpenRoomSheet = ({
         </div>
       )}
 
-      <div className="text-[11px] mb-1" style={{ color: MUTED }}>
+      <div className="text-[11px] mb-1 flex items-center justify-between" style={{ color: MUTED }}>
         Members
+        {paid && owner && onBans && (
+          <button onClick={onBans} className="min-h-11 px-2 text-[13px] underline" style={{ color: GOLD }}>
+            Removed people
+          </button>
+        )}
       </div>
+      {paid && staff && (
+        <p className="text-[13px] mt-0 mb-1" style={{ color: MUTED }}>
+          Removing somebody keeps them out, even with time left on their pass. Any refund is up to the room’s owner.
+        </p>
+      )}
       <ul className="mb-3 max-h-56 overflow-y-auto">
         {card.members.map((h) => {
           const r = memberRole(card, h);
@@ -379,6 +401,14 @@ export const OpenRoomSheet = ({
             <li key={h} className="flex items-center gap-2 py-[6px]" style={{ borderBottom: `1px solid ${LINE}` }}>
               <span className="flex-1 text-sm text-white">
                 ${h}
+                {card.agents[h] && (
+                  <span
+                    className="ml-2 text-[11px] font-bold rounded-full px-2 py-[1px]"
+                    style={{ border: `1px solid ${LINE}` }}
+                  >
+                    agent · ${card.agents[h]}
+                  </span>
+                )}
                 {roleTag(h) && (
                   <span
                     className="ml-2 text-[10px] font-bold rounded-full px-2 py-[1px]"
@@ -403,7 +433,7 @@ export const OpenRoomSheet = ({
                   onClick={() => void act(`rm:${h}`, 'remove', { handle: h })}
                   disabled={!!busy}
                   aria-label={`Remove $${h}`}
-                  className="p-1"
+                  className="min-h-11 min-w-11 inline-flex items-center justify-center"
                 >
                   <UserMinus size={15} color={RED} />
                 </button>
@@ -445,7 +475,7 @@ export const OpenRoomSheet = ({
             <p className="text-xs text-white mb-2">
               {confirm === 'leave'
                 ? 'Leave this room? You can rejoin a public room any time; an invite-only room needs a new invite.'
-                : 'Close this room for everyone? It becomes read-only and leaves the public list. This can’t be undone.'}
+                : `Close this room for everyone? It becomes read-only and leaves the public list. This can’t be undone.${paid ? ' People with a pass can read until it ends, and may ask you for their money back.' : ''}`}
             </p>
             <div className="flex gap-2">
               <button

@@ -39,6 +39,8 @@ export interface OpenRoomCard {
   role: OpenRole;
   members: string[];
   inviteCode: string | null;
+  /** Agent accounts among the members → who runs them (rooms that charge). */
+  agents: Record<string, string>;
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -104,6 +106,9 @@ export const parseRoomCard = (data: unknown): OpenRoomCard | null => {
     role: roles.find((r) => r === d.role) ?? 'none',
     members: Array.isArray(d.members) ? d.members.map((h) => norm(String(h))).filter(Boolean) : [],
     inviteCode: str(d.invite_code) || null,
+    agents: Object.fromEntries(
+      Object.entries((d.agents ?? {}) as Record<string, unknown>).map(([h, o]) => [norm(h), norm(str(o))]),
+    ),
   };
 };
 

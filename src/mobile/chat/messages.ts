@@ -42,6 +42,8 @@ export interface ChatRoom {
   updated_at?: string | null;
   created_at?: string | null;
   access_note?: string | null;
+  /** A room that charges, and I have no running pass (chat/roomPass.ts): it lists, with no preview. */
+  pass_locked?: boolean;
   list_kind?: string | null;
   /** Handle that opened the room (its admin, with owner-role members). */
   created_by_handle?: string | null;
