@@ -15,6 +15,8 @@ import { bindPayee } from './payee';
 // Type only: the class (and livekit-client, ~0.55 MB) loads when a call joins (joinMedia), not at app start.
 import type { CallMedia } from './media';
 import { verifyCaller } from './peer';
+import { whoCharges } from './callLook';
+import { looksLikeName } from '../chat/contacts';
 import { NOT_RECORDED, RECORD_TOPIC, RecordAsk, type RecordView } from './recordAsk';
 import { isShareCancelled } from './screenShare';
 import {
@@ -34,7 +36,7 @@ import {
 import { LOOK_AT_ONCE, SentReceipts, verdict } from './receipts';
 import { ReceiptLookup } from './receiptLookup';
 import { receiptDeps } from './receiptSources';
-import { busy, IDLE, reduce, type CallEvent, type CallState, type Peer, type ServerCall } from './machine';
+import { busy, IDLE, reduce, shortKey, type CallEvent, type CallState, type Peer, type ServerCall } from './machine';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 
 /**
@@ -49,6 +51,7 @@ import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 
 const POLL_IDLE_MS = 4000;
 const POLL_CALL_MS = 1500;
+const NAME_WAIT_MS = 4000;
 const f = (u: string, i?: RequestInit) => fetch(u, i);
 /** Smallest BSV payment the meter sends (above common dust limits); a tiny rate rounds up to it. */
 const MIN_PAY_SATS = 546;
@@ -341,7 +344,16 @@ export async function dial(peer: Peer, opts: { video?: boolean } = {}) {
         set({ error: `${peer.label} ${bound.error}` });
         return;
       }
-      dispatch({ type: 'QUOTE', peer, card, payTo: bound.payTo, video: !!opts.video });
+      // Named as elsewhere: a checked name or the person's own word for them (callLook.ts). Asked for only so long.
+      // Loaded here: the address book itself reads from this file's lists (calls/friends.ts).
+      const { nameInBook } = await import('../book/store');
+      const named = whoCharges(peer, [bp?.paymail, looksLikeName(peer.label) ? peer.label : null], nameInBook, (k, l) =>
+        verifyCaller(f, k, l),
+      );
+      const plain: Peer = peer.verified ? peer : { key: peer.key, label: shortKey(peer.key), verified: false };
+      const who = await Promise.race([named, new Promise<Peer>((go) => setTimeout(() => go(plain), NAME_WAIT_MS))]);
+      if (busy(snap.call)) return; // somebody rang meanwhile
+      dispatch({ type: 'QUOTE', peer: who, card, payTo: bound.payTo, video: !!opts.video });
       return;
     }
   }

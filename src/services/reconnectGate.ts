@@ -76,17 +76,42 @@ export const needsReconnect = (s: ReconnectState, originator: string, now: numbe
 };
 
 /**
+ * When the site stopped being connected (ms), or null while it is. A read-only leave given since then answers for itself,
+ * and is no reconnect: the next identity-key request still asks.
+ */
+export const disconnectedAt = (s: ReconnectState, originator: string, now: number): number | null => {
+  if (!needsReconnect(s, originator, now)) return null;
+  const h = reconnectHost(originator);
+  const lapsed = s.seen[h] !== undefined && now - s.seen[h] > RECONNECT_GAP_MS ? s.seen[h] + RECONNECT_GAP_MS : 0;
+  return Math.max(s.off[h] ?? 0, lapsed);
+};
+
+/** Does a read-only leave given at `grantedAt` still stand? Only one given after the site was last disconnected. */
+export const leaveStands = (
+  s: ReconnectState,
+  originator: string,
+  grantedAt: number | undefined,
+  now: number,
+): boolean => {
+  const off = disconnectedAt(s, originator, now);
+  return off === null || (grantedAt ?? 0) > off;
+};
+
+/**
  * Any call from the site (checked after needsReconnect, so the gap is measured to the previous call). A call that ends
  * a gap of more than RECONNECT_GAP_MS also records the lapse in `off`, so the gap still asks when the first call back is
  * a liveness check (sites call isAuthenticated on load, before getPublicKey): refreshing `seen` alone would hide it
- * (b-Aware 934). Only the reconnect sheet (noteReconnected) clears it.
+ * (b-Aware 934). It is noted at the moment the day was over, so what is allowed after it is later. Only the reconnect sheet (noteReconnected) clears it.
  */
 export const noteCall = (s: ReconnectState, originator: string, now: number): ReconnectState => {
   const h = reconnectHost(originator);
   if (!h) return s;
   const last = s.seen[h];
-  const lapsed = last !== undefined && now - last > RECONNECT_GAP_MS && s.off[h] === undefined;
-  return { off: lapsed ? trim({ ...s.off, [h]: now }) : s.off, seen: trim({ ...s.seen, [h]: now }) };
+  const lapsed = last !== undefined && now - last > RECONNECT_GAP_MS;
+  return {
+    off: lapsed ? trim({ ...s.off, [h]: Math.max(s.off[h] ?? 0, last + RECONNECT_GAP_MS) }) : s.off,
+    seen: trim({ ...s.seen, [h]: now }),
+  };
 };
 
 /** The user approved the reconnect sheet: connected again. */

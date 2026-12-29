@@ -146,7 +146,7 @@ describe('token cards: decimals come from the caller wallet, not the card', () =
       src.indexOf('export async function acceptQuote('),
     );
     expect(dial).toContain('checkCardToken(offered, await lookupToken(offered.asset.id))');
-    expect(dial).toContain("dispatch({ type: 'QUOTE', peer, card, payTo");
+    expect(dial).toContain("dispatch({ type: 'QUOTE', peer: who, card, payTo");
     const pay = src.slice(src.indexOf('async function pay('), src.indexOf('export const currentMeter'));
     expect(pay.indexOf('checkedTokenDec.get(asset.id) !== asset.dec')).toBeGreaterThan(-1);
     expect(pay.indexOf('checkedTokenDec.get(asset.id) !== asset.dec')).toBeLessThan(pay.indexOf('guardedSendBsv21'));

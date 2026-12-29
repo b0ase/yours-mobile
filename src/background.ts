@@ -11,6 +11,7 @@ import {
   isReconnectRequestId,
   gatesConnect,
   needsReconnect,
+  leaveStands,
   ReconnectAsks,
   noteCall,
   noteDisconnect,
@@ -7204,12 +7205,15 @@ if (!(
       const store = accountContext?.permissionStore;
       if (!store) return false;
       const now = Date.now();
-      if (await updateReconnectState((s) => ({ result: needsReconnect(s, o, now) })).catch(() => true)) return false;
       const grant = await store.findGrant({
         type: 'basket',
         originator: normalizeOriginator(o),
         basket,
       });
+      // Disconnected: only what was allowed after that counts.
+      const grantedAt = (grant as { grantedAt?: number } | null)?.grantedAt;
+      if (!(await updateReconnectState((s) => ({ result: leaveStands(s, o, grantedAt, now) })).catch(() => false)))
+        return false;
       return blockActive(grant as { expiry: number } | null) && current(grant);
     },
     grant: async (o: string, expiry: number | undefined, account: string) => {
@@ -7225,10 +7229,7 @@ if (!(
         grantedAt: Date.now(),
         reason,
       } as Parameters<typeof store.putGrant>[0]);
-      // The person just answered this site's connect sheet: it is connected again.
-      await updateReconnectState((s) => ({ state: noteReconnected(s, o, Date.now()), result: null })).catch(
-        () => undefined,
-      );
+      // Not a reconnect: only a yes to "who you are" is (askReconnect).
     },
     // Left unticked on an Allow: it waits for a tap, then may ask again (services/leftUnticked.ts).
     denied: async (o: string) => {

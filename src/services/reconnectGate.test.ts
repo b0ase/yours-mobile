@@ -1,8 +1,12 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { runSiteRead, SiteReadMemory } from './siteRead';
 import {
   RECONNECT_GAP_MS,
   ReconnectAsks,
+  disconnectedAt,
   gatesConnect,
+  leaveStands,
   emptyReconnectState,
   isReconnectRequestId,
   needsReconnect,
@@ -82,9 +86,11 @@ describe('reconnectGate', () => {
     s = noteCall(s, site, RECONNECT_GAP_MS);
     expect(s.off[site]).toBeUndefined();
     s = noteCall(s, site, 3 * RECONNECT_GAP_MS);
-    expect(s.off[site]).toBe(3 * RECONNECT_GAP_MS);
+    // The moment the day was over, so that what is allowed on the next sheet is later.
+    expect(s.off[site]).toBe(2 * RECONNECT_GAP_MS);
     s = noteCall(s, site, 5 * RECONNECT_GAP_MS);
-    expect(s.off[site]).toBe(3 * RECONNECT_GAP_MS);
+    // The moment the day was over, so that what is allowed on the next sheet is later.
+    expect(s.off[site]).toBe(2 * RECONNECT_GAP_MS);
     const d = noteDisconnect(noteCall(emptyReconnectState(), site, 0), site, 10);
     expect(noteCall(d, site, 2 * RECONNECT_GAP_MS).off[site]).toBe(10);
   });
@@ -111,5 +117,94 @@ describe('reconnectGate', () => {
     // Answered: a later disconnect would get a fresh sheet.
     void asks.ask(site, show);
     expect(shown).toBe(2);
+  });
+});
+
+describe('a read-only leave is no reconnect', () => {
+  /** The wallet's side of getContacts() and getPublicKey(), over the gate's own record. */
+  const wallet = (start: number) => {
+    const w = {
+      state: noteCall(emptyReconnectState(), site, start),
+      now: start,
+      grantedAt: undefined as number | undefined,
+      asked: [] as string[],
+    };
+    const contacts = () =>
+      runSiteRead(
+        site,
+        {
+          locked: async () => false,
+          account: () => 'one',
+          blocked: async () => false,
+          granted: async () => w.grantedAt !== undefined && leaveStands(w.state, site, w.grantedAt, w.now),
+          denied: async () => false,
+          noteDenied: async () => undefined,
+          grant: async () => void (w.grantedAt = w.now),
+          ask: async () => {
+            w.asked.push('contacts');
+            w.now += 10;
+            return {};
+          },
+          read: async () => {
+            w.now += 10;
+            return 'the contacts';
+          },
+        },
+        'bWalletX',
+        new SiteReadMemory<string>(0),
+        (v) => v,
+      ).then((r) => {
+        if (r.success) w.state = noteCall(w.state, site, w.now); // reconnectSeen
+        return r.success;
+      });
+    const key = () => {
+      const ask = needsReconnect(w.state, site, w.now);
+      w.state = noteCall(w.state, site, w.now);
+      if (ask) w.asked.push('who you are');
+      return !ask;
+    };
+    return { w, contacts, key };
+  };
+
+  test('Disconnect, contacts allowed, "who you are" refused: the contacts work, and the key is still asked for', async () => {
+    const { w, contacts, key } = wallet(1000);
+    await contacts();
+    w.now = 2000;
+    w.state = noteDisconnect(w.state, site, w.now);
+    w.now = 3000;
+    expect(await contacts()).toBe(true);
+    expect(await contacts()).toBe(true);
+    expect(w.asked).toEqual(['contacts', 'contacts']); // the leave from before the Disconnect counted for nothing
+    expect([key(), key()]).toEqual([false, false]);
+    w.state = noteReconnected(w.state, site, w.now);
+    expect([key(), await contacts(), w.asked.filter((x) => x === 'contacts').length]).toEqual([true, true, 2]);
+  });
+  test('the same after a day of silence, each time', async () => {
+    const { w, contacts, key } = wallet(1000);
+    await contacts();
+    for (const times of [2, 3]) {
+      w.now += RECONNECT_GAP_MS + 1000;
+      expect(await contacts()).toBe(true);
+      expect(await contacts()).toBe(true);
+      expect(w.asked.filter((x) => x === 'contacts').length).toBe(times);
+      expect(key()).toBe(false);
+    }
+  });
+  test('never disconnected: nothing is different', async () => {
+    const { w, contacts, key } = wallet(1000);
+    await contacts();
+    w.now += 1000;
+    expect([await contacts(), key(), disconnectedAt(w.state, site, w.now)]).toEqual([true, true, null]);
+    expect(w.asked).toEqual(['contacts']);
+  });
+  test('background: storing such a leave records no reconnect', () => {
+    const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    const deps = bg.slice(
+      bg.indexOf('const siteReadGrantDeps = ('),
+      bg.indexOf('Left unticked on an Allow: it waits for a tap'),
+    );
+    expect(deps).toContain('leaveStands(s, o, grantedAt, now)');
+    expect(deps).not.toContain('noteReconnected');
+    expect(bg.match(/state: noteReconnected\(/g)).toHaveLength(1);
   });
 });

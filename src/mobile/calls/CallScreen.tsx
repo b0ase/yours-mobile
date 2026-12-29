@@ -15,6 +15,9 @@ import {
   VideoOff,
   Volume2,
 } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
+import { useTermsAccepted } from '../ugc/useTermsAccepted';
+import { BUTTON_WORDS, callLayer, termsBeforeAnswer } from './callLook';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { walletReady } from '../../utils/walletReady';
 import { useAccountNames } from '../names/accountNames';
@@ -110,7 +113,9 @@ const Round = ({
     >
       {children}
     </span>
-    <span className="text-xs text-[#c9ccd1]">{label}</span>
+    <span className="text-xs rounded-full px-2 py-0.5" style={BUTTON_WORDS}>
+      {label}
+    </span>
   </button>
 );
 
@@ -183,6 +188,24 @@ export const CallScreen = () => {
 
   useEffect(() => setNote(''), [call.phase]);
 
+  // Accept before the terms were ever agreed: they are shown first, and Continue there answers.
+  const { pathname } = useLocation();
+  const termsAgreed = useTermsAccepted();
+  const [answering, setAnswering] = useState<{ callId: string; video?: boolean } | null>(null);
+  const ringing = call.phase === 'incoming' ? call.callId : null;
+  const waits = !!answering && answering.callId === ringing;
+  const answer = (opts: { video?: boolean } = {}) => {
+    if (ringing && termsBeforeAnswer(termsAgreed, pathname)) setAnswering({ callId: ringing, ...opts });
+    else void accept(opts);
+  };
+  useEffect(() => {
+    if (!answering) return;
+    if (!waits) return setAnswering(null); // they gave up, or it was declined
+    if (!termsAgreed) return;
+    setAnswering(null);
+    void accept({ video: answering.video });
+  }, [answering, waits, termsAgreed]);
+
   if (call.phase === 'idle') return null;
   const peer = call.peer;
   const camLayout = videoLayout(call);
@@ -201,8 +224,9 @@ export const CallScreen = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[200] flex flex-col items-center justify-between text-white"
+      className="fixed inset-0 flex flex-col items-center justify-between text-white"
       style={{
+        zIndex: callLayer(call.phase, waits),
         background: 'linear-gradient(180deg,#141518 0%,#050506 100%)',
         paddingTop: 'calc(var(--wallet-inset-top, 0px) + 72px)',
         paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 48px)',
@@ -302,10 +326,10 @@ export const CallScreen = () => {
             <Round label="Decline" bg="#e5484d" onClick={() => void decline()}>
               <PhoneOff size={26} color="#fff" />
             </Round>
-            <Round label="Video" bg="#2ecc71" onClick={() => void accept({ video: true })}>
+            <Round label="Video" bg="#2ecc71" onClick={() => answer({ video: true })}>
               <Video size={26} color="#fff" />
             </Round>
-            <Round label="Accept" bg="#2ecc71" onClick={() => void accept()}>
+            <Round label="Accept" bg="#2ecc71" onClick={() => answer()}>
               <Phone size={26} color="#fff" />
             </Round>
           </div>
