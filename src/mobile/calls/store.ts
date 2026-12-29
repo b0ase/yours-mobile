@@ -707,7 +707,8 @@ export async function blockCaller(peer: Peer) {
   if (!client) throw new Error('Calls are not ready');
   await client.block(peer.key, labelToSend(peer));
   const s = snap.call;
-  if (s.phase === 'incoming' && s.peer.key === peer.key) dispatch({ type: 'DECLINE' });
+  // The server hears it too: while their call rings on there, nobody else can call.
+  if (s.phase === 'incoming' && s.peer.key === peer.key) await decline();
 }
 
 export async function unblockCaller(key: string) {
