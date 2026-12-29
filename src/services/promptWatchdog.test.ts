@@ -176,7 +176,10 @@ describe('the hang it fixes: a payment queued behind a dead sheet', () => {
     expect(bg).toContain('if (requestID) promptWatchdog.confirm({ kind, requestID });');
     expect(bg).toContain("if (blocking) watchPrompt({ kind: 'bundle', requestID: blocking.id });");
     expect(bg).toContain('withPromptNotShownCode(withRefusalCode(withDenialCode(response)))');
-    expect(bg).toContain('promptWatchdog.watch({ kind, requestID });\n    notifyPromptWindow(kind, requestID);');
+    const joined = bg.slice(bg.indexOf('  notifyPromptUpdated = (kind, requestID) => {'));
+    const body = joined.slice(0, joined.indexOf('\n  };'));
+    expect(body).toContain('promptWatchdog.watch({ kind, requestID });');
+    expect(body).toContain('notifyPromptWindow(kind, requestID, placed.get(promptKey({ kind, requestID })));');
   });
 });
 
