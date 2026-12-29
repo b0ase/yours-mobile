@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import { useState } from 'react';
 import { Fingerprint } from 'lucide-react';
 import { useTheme } from '../../hooks/useTheme';
@@ -39,6 +40,7 @@ const toExtension = (msg: unknown): Promise<'ok' | 'refused' | 'silent'> =>
 export const ExtHandoffSend = ({ nonce }: { nonce: string }) => {
   const { theme } = useTheme();
   const [stage, setStage] = useState<Stage>('ask');
+  useKeepOpen(true);
   const [code, setCode] = useState('');
   const contrast = theme.color.global.contrast;
   const gray = theme.color.global.gray;

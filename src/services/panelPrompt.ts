@@ -1,4 +1,7 @@
-import { ARE_YOU_BUSY, BUSY_ANSWER, CLOSE_YOURSELF } from './walletPages';
+import { LEAVE, LEAVE_ANSWER, type Leaving } from './walletPages';
+
+/** A page that is still running this long after it closed itself couldn't. */
+const STILL_HERE_MS = 900;
 
 type Prompt = { kind: string; requestID?: string };
 
@@ -62,16 +65,24 @@ export const keepPanelPort = (
     const from = port;
     port.onMessage?.addListener((m) => {
       attempt = 0;
-      const { action, id } = (m ?? {}) as { action?: unknown; id?: unknown };
-      if (action === ARE_YOU_BUSY) {
-        try {
-          from?.postMessage({ action: BUSY_ANSWER, id, busy: busy() });
-        } catch {
-          /* the worker went away: it asks nobody any more */
-        }
+      const ask = (m ?? {}) as { action?: unknown; id?: unknown; until?: unknown };
+      if (ask.action === LEAVE) {
+        const say = (is: Leaving) => {
+          try {
+            from?.postMessage({ action: LEAVE_ANSWER, id: ask.id, is });
+          } catch {
+            /* the worker went away: it waits for no answer any more */
+          }
+        };
+        // Late: whoever asked has taken it for busy, and told the site so.
+        if (typeof ask.until === 'number' && Date.now() > ask.until) return;
+        if (busy()) return say('busy');
+        say('going');
+        self.close();
+        // Chrome slides a panel out in a third of a second, with its page still running.
+        schedule(() => say(busy() ? 'busy' : 'cant'), STILL_HERE_MS);
         return;
       }
-      if (action === CLOSE_YOURSELF) return void (busy() || self.close());
       onMessage(m);
     });
     port.onDisconnect?.addListener(() => {

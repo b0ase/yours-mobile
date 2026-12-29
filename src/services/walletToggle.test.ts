@@ -11,7 +11,8 @@ import {
 import { keepPanelPort, panelWindowId } from './panelPrompt';
 import { pressSense } from './pressSense';
 import { WalletPages } from './walletPages';
-import { WalletToggle, type ToggleWalletDeps } from './walletToggle';
+import { CONNECTED_SITES_KEY, ConnectedSites, isIdentityGrant } from './connectedSites';
+import { CLOSINGS_PER_MINUTE, STAYS_ANSWER_MS, WalletToggle, type ToggleWalletDeps } from './walletToggle';
 
 const nap = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const URL_ = 'chrome-extension://abc/index.html';
@@ -21,11 +22,11 @@ const URL_ = 'chrome-extension://abc/index.html';
  * after it was opened; opening an open one does nothing; closed, its page is gone a third of a second later; opened
  * again meanwhile, it stays. Opening needs the press: it fails once anything was awaited.
  */
-const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: number } = {}) => {
+const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: number; pace?: number } = {}) => {
   type Port = { postMessage: (m: unknown) => void };
   type Shown = { born: number; port?: Port; sliding?: ReturnType<typeof setTimeout>; stop?: () => void };
   const pages = new WalletPages<Port>();
-  const toggle = new WalletToggle(pages);
+  const toggle = new WalletToggle(pages, o.pace ?? 0);
   const limiter = new OpenWalletLimiter();
   const panels = new Map<number, Shown>();
   const windows = new Map<number, { type: string; shown?: Shown }>([
@@ -35,6 +36,9 @@ const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: num
     [9, { type: 'app' }],
   ]);
   const w = {
+    connected: true,
+    cannotClose: false,
+    onLeave: () => undefined as unknown,
     answering: () => undefined as unknown,
     throws: false,
     waitsInWindow: false,
@@ -76,7 +80,10 @@ const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: num
           w.answering();
           return w.busy;
         },
-        close: leave,
+        close: () => {
+          w.onLeave();
+          if (!w.cannotClose) leave();
+        },
         born: s.born,
       },
     );
@@ -150,7 +157,7 @@ const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: num
         const id = w.nextId++;
         const shown: Shown = { born: now() };
         windows.set(id, { type: 'popup', shown });
-        setTimeout(() => windows.has(id) && load(shown, id, false, () => undefined), o.load ?? 30);
+        setTimeout(() => windows.has(id) && load(shown, id, false, () => void chrome.windows.remove(id)), o.load ?? 30);
         return { id };
       },
       remove: async (id: number) => {
@@ -163,10 +170,18 @@ const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: num
     ...chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome, now),
     waitsInPanel: (id) => w.waits === id,
     waitsInWindow: () => w.waitsInWindow,
+    mayClose: async () => w.connected,
   });
   const press = (windowId = 1, more: object = {}, run: 'toggle' | 'open' = 'toggle') => {
     w.pressing = true;
-    const req = { topFrame: true, tabId: windowId * 10, windowId, ...(windowId > 7 ? { app: true } : {}), ...more };
+    const req = {
+      topFrame: true,
+      tabId: windowId * 10,
+      windowId,
+      site: 'app.com',
+      ...(windowId > 7 ? { app: true } : {}),
+      ...more,
+    };
     const r = run === 'toggle' ? toggle.press(req, limiter, deps()) : runOpenWallet(req, limiter, deps());
     w.pressing = false;
     return r.then((x) => (x.success ? x.data : x.code));
@@ -186,12 +201,12 @@ const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: num
       const again = new WalletPages<Port>();
       for (const [id, s] of panels)
         setTimeout(() => s.port && again.add(s.port, { windowId: id, panel: true, born: s.born }), after);
-      const fresh = new WalletToggle(again);
+      const fresh = new WalletToggle(again, 0);
       const real = pages.answered.bind(pages);
       pages.answered = (m) => again.answered(m) || real(m);
       return (windowId = 1) => {
         w.pressing = true;
-        const r = fresh.press({ topFrame: true, tabId: windowId * 10, windowId }, limiter, deps());
+        const r = fresh.press({ topFrame: true, tabId: windowId * 10, windowId, site: 'app.com' }, limiter, deps());
         w.pressing = false;
         return r.then((x) => (x.success ? x.data : x.code));
       };
@@ -409,11 +424,13 @@ describe('only a clear “nothing is going on” closes it', () => {
       w.throws = false;
       expect(await w.press(id)).toEqual(CLOSED);
     });
-    test(`${what}: an approval comes in between the page’s answer and the close`, async () => {
+    test(`${what}: an approval comes in while the page is being looked for`, async () => {
       const w = world();
       await w.press(id);
       await nap(80);
-      w.answering = () => Object.assign(w, id === 1 ? { waits: 1 } : { waitsInWindow: true });
+      const real = w.pages.until.bind(w.pages);
+      w.pages.until = (...a) =>
+        real(...a).finally(() => Object.assign(w, id === 1 ? { waits: 1 } : { waitsInWindow: true }));
       expect(await w.press(id)).toEqual(OPEN);
       await nap(100);
       expect(still(w)).toBe(true);
@@ -441,15 +458,84 @@ describe('only a clear “nothing is going on” closes it', () => {
     await w.press(8);
     expect(await w.press(8)).toEqual(CLOSED);
   });
-  test('a panel whose page never says it is there: only the press just after ours closes it', async () => {
+  test('a panel whose page never says it is there stays, also for the press just after ours', async () => {
     const w = world({ load: 1e6 });
-    await w.press();
-    expect(await w.press()).toEqual(CLOSED); // it was opened a moment ago by this button
-    await nap(100);
-    await w.press();
-    await nap(1_050);
-    expect(await w.press()).toEqual(PANEL);
+    const first = w.press();
+    expect([await first, await w.press()]).toEqual([PANEL, PANEL]);
     expect(w.panelOpen()).toBe(true);
+  });
+  test('the page looks and closes in one step: a call that rings after we asked keeps it open', async () => {
+    for (const id of [1, 8]) {
+      const w = world();
+      await w.press(id);
+      await nap(80);
+      const real = w.pages.leave.bind(w.pages);
+      w.pages.leave = (...a) => {
+        const r = real(...a);
+        w.busy = true;
+        return r;
+      };
+      expect(await w.press(id)).toEqual(id === 1 ? PANEL : WINDOW);
+      await nap(150);
+      expect(id === 1 ? w.panelOpen() : w.walletWindows().length === 1).toBe(true);
+    }
+  });
+  test('a page that can’t close itself: Chrome does it, unless something came up in it by then', async () => {
+    for (const [id, late, open] of [
+      [1, false, false],
+      [1, true, true],
+      [8, false, false],
+      [8, true, true],
+    ] as const) {
+      const w = world();
+      await w.press(id);
+      await nap(80);
+      w.cannotClose = true;
+      w.onLeave = () => setTimeout(() => (w.busy = late), 300);
+      expect(await w.press(id)).toEqual(CLOSED);
+      await nap(1_100);
+      expect([id, late, id === 1 ? w.panelOpen() : w.walletWindows().length === 1]).toEqual([id, late, open]);
+    }
+  }, 20_000);
+  test('the person’s own panel with a payment on it, the worker just restarted, its page back after 2.5 s: two presses 200 ms apart leave it open', async () => {
+    const w = world();
+    w.showPanel(1);
+    await nap(80);
+    w.busy = true;
+    const press = w.restart(2_500);
+    const first = press(1);
+    await nap(200);
+    expect([await first, await press(1)]).toEqual([PANEL, PANEL]);
+    await nap(150);
+    expect(w.panelOpen()).toBe(true);
+    // Two that don't overlap: the first has been answered.
+    const again = w.restart(2_500);
+    await again(1);
+    await nap(200);
+    expect(await again(1)).toEqual(PANEL);
+    await nap(150);
+    expect(w.panelOpen()).toBe(true);
+  }, 20_000);
+  test('an approval that comes in after the page has begun to go: known as such, so it is shown somewhere else', async () => {
+    const w = world();
+    await w.press();
+    await nap(80);
+    const real = w.pages.remove.bind(w.pages);
+    let leaving: boolean | undefined;
+    w.pages.remove = (p) => {
+      real(p);
+      leaving = w.toggle.leaving(1); // as background.ts asks it when the panel's port goes
+    };
+    expect(await w.press()).toEqual(CLOSED);
+    await nap(120);
+    expect(leaving).toBe(true);
+    expect(w.toggle.leaving(1)).toBe(false);
+    // The person's own ✕ is a No.
+    await w.press();
+    await nap(80);
+    w.byX(1);
+    await nap(120);
+    expect(leaving).toBe(false);
   });
   test('a browser with no side panel: its window opens and closes, and knows where it is', async () => {
     const w = world({ panel: false });
@@ -472,6 +558,90 @@ describe('only a clear “nothing is going on” closes it', () => {
     } finally {
       g.chrome = was;
     }
+  });
+});
+
+describe('who may close it', () => {
+  test('a site that isn’t connected: toggle only opens, and says the same whether the wallet was open or not', async () => {
+    for (const id of [1, 8]) {
+      const w = world({ pace: 400 });
+      w.connected = false;
+      const took: number[] = [];
+      for (let n = 0; n < 2; n++) {
+        const at = performance.now();
+        expect(await w.press(id)).toEqual(id === 1 ? PANEL : WINDOW);
+        took.push(performance.now() - at);
+      }
+      expect(id === 1 ? w.panelOpen() : w.walletWindows().length === 1).toBe(true);
+      expect(Math.abs(took[0] - took[1])).toBeLessThan(150);
+      w.connected = true;
+      expect(await w.press(id)).toEqual(CLOSED);
+    }
+  });
+  test('it stays: the same answer after the same time, busy, silent, with an approval, or not connected', async () => {
+    const all = await Promise.all(
+      [{ busy: true }, { silent: true }, { waits: 1 }, { connected: false }].map(async (set) => {
+        const w = world({ pace: STAYS_ANSWER_MS });
+        await w.press();
+        await nap(80);
+        Object.assign(w, set);
+        const at = performance.now();
+        expect(await w.press()).toEqual(PANEL);
+        return performance.now() - at;
+      }),
+    );
+    expect(Math.max(...all) - Math.min(...all)).toBeLessThan(150);
+  }, 20_000);
+  test('ten tries a minute for each site, the refused ones too; another site has its own', async () => {
+    const w = world();
+    const t = performance.timeOrigin + performance.now();
+    w.clock = t;
+    w.showPanel(1);
+    await nap(80);
+    w.waits = 1;
+    for (let n = 0; n < CLOSINGS_PER_MINUTE; n++) {
+      w.clock = t + 1 + n;
+      expect(await w.press()).toEqual(PANEL);
+    }
+    w.waits = 0;
+    w.clock = t + 2_000;
+    expect(await w.press()).toEqual(PANEL);
+    expect(w.panelOpen()).toBe(true);
+    expect(await w.press(1, { site: 'other.com' })).toEqual(CLOSED);
+    await nap(100);
+    w.showPanel(1);
+    await nap(80);
+    w.clock = t + 70_000;
+    expect(await w.press()).toEqual(CLOSED);
+  });
+  test('connected: this account gave it the identity key; Forget, or another account, ends that', async () => {
+    const kept: Record<string, unknown> = { [CONNECTED_SITES_KEY]: ['junk'] };
+    const c = new ConnectedSites(() => ({
+      get: async (k) => ({ [k]: kept[k] }),
+      set: async (x) => void Object.assign(kept, x),
+    }));
+    expect(await c.has('a.com', 'me')).toBe(false);
+    void c.note('a.com', 'me');
+    void c.note('b.com', 'me');
+    const ask = [
+      ['a.com', 'me'],
+      ['a.com', 'other'],
+      ['', 'me'],
+      ['a.com', ''],
+    ];
+    expect(await Promise.all(ask.map(([s, a]) => c.has(s, a)))).toEqual([true, false, false, false]);
+    await c.forget('a.com');
+    expect([await c.has('a.com', 'me'), await c.has('b.com', 'me')]).toEqual([false, true]);
+    await c.note('b.com', 'other');
+    expect(await c.has('b.com', 'me')).toBe(false);
+    for (let n = 0; n < 600; n++) await c.note(`s${n}.com`, 'me');
+    expect(Object.keys(kept[CONNECTED_SITES_KEY] as object).length).toBe(500);
+
+    const now = 1_000_000;
+    const key = { type: 'protocol', originator: 'a.com', protocolID: [1, 'identity key retrieval'] };
+    const live = [0, now / 1000 + 5, now / 1000 - 5].map((expiry) => isIdentityGrant({ key, expiry }, now));
+    expect(live).toEqual([true, true, false]);
+    expect(isIdentityGrant({ key: { type: 'basket', basket: 'x' }, expiry: 0 }, now)).toBe(false);
   });
 });
 

@@ -6,16 +6,18 @@
 export type PagePort = { postMessage: (m: unknown) => void };
 export type Page = { windowId: number; panel: boolean; born: number };
 
-export const ARE_YOU_BUSY = 'ARE_YOU_BUSY';
-export const BUSY_ANSWER = 'BUSY_ANSWER';
-export const CLOSE_YOURSELF = 'CLOSE_YOURSELF';
-/** A page that doesn't answer in this time may be in the middle of something: it counts as busy. */
-export const BUSY_WAIT_MS = 800;
+/** To a page: close yourself, unless something is going on in you. It is one step there, so nothing can start between. */
+export const LEAVE = 'LEAVE';
+export const LEAVE_ANSWER = 'LEAVE_ANSWER';
+/** 'busy': it stays. 'going': it is closing itself. 'cant': it tried and is still here, with nothing going on. */
+export type Leaving = 'busy' | 'going' | 'cant';
+/** A page that hasn't answered by then may be in the middle of something. It does nothing with the question later. */
+export const LEAVE_WAIT_MS = 800;
 
 export class WalletPages<P extends PagePort = PagePort> {
   private readonly pages = new Map<P, Page>();
   private readonly watchers = new Set<() => void>();
-  private readonly asked = new Map<number, (busy: boolean) => void>();
+  private readonly asked = new Map<number, (a: Leaving) => void>();
   private lastAsk = 0;
   /** A page has said it is there. */
   onAdd?: (page: Page) => void;
@@ -51,30 +53,40 @@ export class WalletPages<P extends PagePort = PagePort> {
   }
 
   /**
-   * May any of these be in the middle of a payment, an approval or a call? False only when there is a page and every one
-   * answered that it isn't. No page, no answer, or a page that went away while we asked: it may be.
+   * Asks the page behind this port to close itself. 'busy' also when it can't be asked, doesn't answer in time, or went
+   * away while we asked. `then`: what it says after 'going', if it finds it is still there.
    */
-  async busy(ports: P[]): Promise<boolean> {
-    if (!ports.length) return true;
-    const each = ports.map(async (port) => {
-      const id = ++this.lastAsk;
-      const answer = new Promise<boolean>((done) => this.asked.set(id, done));
-      try {
-        port.postMessage({ action: ARE_YOU_BUSY, id });
-      } catch {
+  leave(port: P, then: (a: Leaving) => void, now: () => number = Date.now): Promise<Leaving> {
+    const id = ++this.lastAsk;
+    return new Promise<Leaving>((done) => {
+      let answered = false;
+      const first = (a: Leaving) => {
+        if (answered) return a === 'going' ? undefined : (this.asked.delete(id), then(a));
+        answered = true;
+        if (a !== 'going') this.asked.delete(id);
+        done(a);
+      };
+      this.asked.set(id, first);
+      const none = () => {
+        if (answered) return;
         this.asked.delete(id);
-        return true;
+        answered = true;
+        done('busy');
+      };
+      try {
+        port.postMessage({ action: LEAVE, id, until: now() + LEAVE_WAIT_MS });
+      } catch {
+        return none();
       }
-      const none = this.until(() => !this.pages.has(port), BUSY_WAIT_MS).then(() => true);
-      return Promise.race([answer, none]).finally(() => this.asked.delete(id));
+      void this.until(() => !this.pages.has(port), LEAVE_WAIT_MS).then(none);
+      void this.until(() => !this.pages.has(port), LEAVE_WAIT_MS * 3).then(() => this.asked.delete(id));
     });
-    return (await Promise.all(each)).some(Boolean);
   }
   /** A page's answer; true when the message was one. */
   answered(m: unknown): boolean {
-    const { action, id, busy } = (m ?? {}) as { action?: unknown; id?: unknown; busy?: unknown };
-    if (action !== BUSY_ANSWER) return false;
-    if (typeof id === 'number') this.asked.get(id)?.(busy !== false);
+    const { action, id, is } = (m ?? {}) as { action?: unknown; id?: unknown; is?: unknown };
+    if (action !== LEAVE_ANSWER) return false;
+    if (typeof id === 'number') this.asked.get(id)?.(is === 'going' || is === 'cant' ? is : 'busy');
     return true;
   }
 

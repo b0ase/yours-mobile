@@ -1,9 +1,11 @@
 import { useEffect } from 'react';
+import { sheetOpen, typedSense } from './openSheets';
 
 /**
  * Is something going on in this wallet page that closing it would end or hide: an approval or a payment to answer, one
  * being made, a call, a Space, a wallet being set up? A site's button that closes the wallet (services/walletToggle.ts)
- * then leaves it open. The person's own ✕ is theirs to press and asks nothing.
+ * then leaves it open. Any open sheet and any half-filled field count by themselves (services/openSheets.ts); what else
+ * does says so with useKeepOpen. The person's own ✕ is theirs to press and asks nothing.
  */
 const holds = new Set<object>();
 /** A send can be several payments with a moment in between. */
@@ -50,5 +52,10 @@ export function trackPayments<T extends object>(wallet: T, now: () => number = D
   return wallet;
 }
 
+const typed = typeof document === 'undefined' ? undefined : typedSense(document);
+
 export const pageBusy = (now = Date.now()): boolean =>
-  holds.size > 0 || paying > 0 || Math.abs(now - lastPaying) < AFTER_PAYMENT_MS;
+  holds.size > 0 ||
+  paying > 0 ||
+  Math.abs(now - lastPaying) < AFTER_PAYMENT_MS ||
+  (typeof document !== 'undefined' && (sheetOpen() || !!typed?.unsaved()));

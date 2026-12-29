@@ -304,6 +304,7 @@ const NativeChatHost = () => {
       <div
         ref={probe}
         className="bw-between-bars"
+        data-look-only=""
         style={{ visibility: 'hidden', pointerEvents: 'none' }}
         aria-hidden
       />

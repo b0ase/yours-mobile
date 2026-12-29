@@ -43,7 +43,7 @@ export type OpenWalletResult =
   | { success: false; error: string; code: 'RATE_LIMITED' | 'FRAME' | 'UNAVAILABLE' | 'ERROR' };
 
 /** From Chrome's sender, and `app` from our own content script: never from the page. */
-export type OpenWalletRequest = { topFrame: boolean; tabId?: number; windowId?: number; app?: boolean };
+export type OpenWalletRequest = { topFrame: boolean; tabId?: number; windowId?: number; app?: boolean; site?: string };
 
 export type OpenWalletDeps = {
   now: () => number;
