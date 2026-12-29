@@ -172,10 +172,13 @@ export const CallScreen = () => {
   const ready = walletReady(chromeStorageService, isLocked);
   useEffect(() => {
     if (!ready || !apiContext?.wallet) return stopCalls();
-    startCalls(apiContext);
+    startCalls(apiContext, () => {
+      const key = chromeStorageService?.getCurrentAccountObject?.()?.account?.pubKeys?.identityPubKey?.toLowerCase();
+      return key && /^0[23][0-9a-f]{64}$/.test(key) ? key : null;
+    });
     // Locking the wallet unmounts this (App renders it only when unlocked): stop polling.
     return stopCalls;
-  }, [apiContext, ready]);
+  }, [apiContext, ready, chromeStorageService]);
 
   useEffect(() => setNote(''), [call.phase]);
 

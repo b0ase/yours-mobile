@@ -10,7 +10,7 @@
 import type { ChromeStorageService } from '../../services/ChromeStorage.service';
 import { stateOf } from '../accountSync/state';
 import { listAgentAccounts } from '../agents/agentAccounts';
-import { setSendersFrom } from '../bmail/store';
+import { mirrorBlocked, setSendersFrom } from '../bmail/store';
 import {
   addFriend,
   friendsNews,
@@ -196,8 +196,15 @@ const edit = (fn: (b: Book, put: Put) => void): boolean => {
   });
   b.recs = dropOldRemovals(b.recs, now);
   const kept = write(b);
+  mirror(b);
   emit();
   return kept;
+};
+const marked = (b: Book, what: 'blocked' | 'trusted', me: string) =>
+  Object.values(b.recs).flatMap((r) => (r.v?.identityKey && holds(r.v[what], me) ? [r.v.identityKey] : []));
+/** A block holds in every account, so the background hears of it for every account at once (services/mailRead.ts). */
+const mirror = (b: Book) => {
+  for (const a of mine) if (b.brought.includes(a.key)) mirrorBlocked(a.key, marked(b, 'blocked', a.key));
 };
 /** A list this card came from doesn't have it any more. What the person wrote about somebody keeps the card. */
 const settle = (b: Book, put: Put, id: string, rest: Card) => {
@@ -271,9 +278,7 @@ export const openBook = (accounts: Acct[], syncMain: string | null) => {
   setSendersFrom((me) => {
     const b = book();
     if (!b?.brought.includes(me)) return null;
-    const keys = (what: 'blocked' | 'trusted') =>
-      Object.values(b.recs).flatMap((r) => (r.v?.identityKey && holds(r.v[what], me) ? [r.v.identityKey] : []));
-    return { blocked: keys('blocked'), trusted: keys('trusted') };
+    return { blocked: marked(b, 'blocked', me), trusted: marked(b, 'trusted', me) };
   });
   takeList();
   emit();

@@ -492,6 +492,27 @@ describe('the mailbox', () => {
     expect(card(cy)).toMatchObject({ writesFree: [], handle: 'cy' });
   });
 
+  test('a block reaches what the background reads for every account at once, not only the open one', async () => {
+    const data: Record<string, unknown> = {};
+    const g = globalThis as { chrome?: unknown };
+    const real = g.chrome;
+    g.chrome = {
+      storage: {
+        local: {
+          get: async (k: string) => ({ [k]: data[k] }),
+          set: async (v: Record<string, unknown>) => void Object.assign(data, v),
+        },
+      },
+    };
+    try {
+      B.openBook(three, null);
+      B.setSender(boase.key, bo, { blocked: true });
+      for (const a of three) expect(await mail.readBlockedMirror(a.key)).toEqual(new Set([bo]));
+    } finally {
+      g.chrome = real;
+    }
+  });
+
   test('blocked before the book has opened: kept, also over a restart, and in the book once it opens', () => {
     list(boase, [mira, 'Mira'], [tobias, 'Tobias']);
     B.openBook(three, null);
