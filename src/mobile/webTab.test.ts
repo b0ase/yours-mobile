@@ -5,7 +5,7 @@
  * localStorage, Web Locks with query(), BroadcastChannel and storage events) and check only one of them ever runs the
  * wallet, including when localStorage is full and when a woken tab reads a stale copy of localStorage.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, jest, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hub, type LocalBackend } from './hub';
@@ -454,9 +454,13 @@ describe('web wallet: one active tab', () => {
     a.out.webTab.onRelease(async () => undefined);
     (a.out.webTab as unknown as { letGo?: () => void }).letGo?.();
     await tick(5);
-    const t0 = Date.now();
-    expect(await b.takeOver()).toBe(true);
-    expect(Date.now() - t0).toBeLessThan(50);
+    // The clock stands still: a takeover that waits for anybody's answer doesn't end.
+    jest.useFakeTimers();
+    let ok: boolean | undefined;
+    void b.takeOver().then((v) => (ok = v));
+    for (let i = 0; i < 200; i++) await Promise.resolve();
+    jest.useRealTimers();
+    expect(ok).toBe(true);
   });
 
   test('the old tab never lets go and the new tab vanishes: the old tab reloads (and becomes active again)', async () => {

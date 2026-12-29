@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../services/keepOpen';
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 
@@ -13,6 +14,7 @@ export const PANEL_PROMPT_EVENT = 'bwx-panel-prompt';
 
 export const PanelPrompt = () => {
   const [show, setShow] = useState<Show | null>(null);
+  useKeepOpen(!!show);
 
   useEffect(() => {
     const on = (e: Event) => {

@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import { useEffect, useRef, useState } from 'react';
 import { enterWalletNow } from './enterWallet';
 import { DeviceDataNote } from '../../components/DeviceDataNote';
@@ -74,6 +75,7 @@ const stepVariants = {
 };
 
 const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }: RestoreAccountProps) => {
+  useKeepOpen(true);
   const { theme } = useTheme();
   const navigate = useNavigate();
   const passkeyStart = new URLSearchParams(useLocation().search).get('passkey') === 'start';

@@ -4,7 +4,7 @@
  * so it only reads the manager's first queue (readerLocks) and never joins it.
  */
 import 'fake-indexeddb/auto';
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, jest, test } from 'bun:test';
 import { PrivateKey } from '@bsv/sdk';
 import { StorageIdb, StorageProvider, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import { waitForStorage } from './localFirst';
@@ -44,6 +44,20 @@ function holdWriter(sm: WalletStorageManager) {
   return { inside, end: () => end(), done };
 }
 
+afterEach(() => void jest.useRealTimers());
+/** What `p` has answered so far, every step that is ready done and no time passed (the clock is moved by hand). */
+const watch = <T>(p: Promise<T>) => {
+  const seen: { value?: T } = {};
+  void p.then((v) => void (seen.value = v));
+  return async (ms = 0) => {
+    for (let i = 0; i <= ms; i++) {
+      if (i) jest.advanceTimersByTime(1);
+      for (let n = 0; n < 10; n++) await Promise.resolve();
+    }
+    return seen.value;
+  };
+};
+
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
 describe('waitForStorage on the real WalletStorageManager', () => {
@@ -54,9 +68,11 @@ describe('waitForStorage on the real WalletStorageManager', () => {
     const before = snapshot(sm);
     expect(before.readerLocks.length).toBe(1);
     expect(before.writerLocks.length).toBe(1);
-    const t0 = Date.now();
-    expect(await waitForStorage(sm, 60, 5)).toBe(false);
-    expect(Date.now() - t0).toBeLessThan(1_000);
+    jest.useFakeTimers();
+    const after = watch(waitForStorage(sm, 60, 5));
+    expect(await after(59)).toBeUndefined();
+    expect(await after(1)).toBe(false);
+    jest.useRealTimers();
     expect(snapshot(sm)).toEqual(before);
     // The same entries, not merely the same lengths.
     queues(sm).readerLocks.forEach((e, i) => expect(e).toBe(before.readerLocks[i]));
@@ -67,9 +83,9 @@ describe('waitForStorage on the real WalletStorageManager', () => {
 
   test('(b) the queue is free: true at once, and the queue left empty', async () => {
     const sm = await manager();
-    const t0 = Date.now();
-    expect(await waitForStorage(sm, 1_000, 5)).toBe(true);
-    expect(Date.now() - t0).toBeLessThan(50);
+    jest.useFakeTimers();
+    expect(await watch(waitForStorage(sm, 1_000, 5))()).toBe(true); // no time has passed
+    jest.useRealTimers();
     expect(snapshot(sm)).toEqual({ readerLocks: [], writerLocks: [], syncLocks: [] });
   });
 

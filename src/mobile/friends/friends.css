@@ -57,7 +57,7 @@
   color: var(--bw-text, #f2f2f0);
 }
 .fr-err {
-  color: var(--fr-red, #f97066);
+  color: var(--bw-lt-danger, var(--fr-red, #f97066));
   font-size: 12px;
   margin-top: 6px;
 }

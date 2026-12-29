@@ -98,7 +98,7 @@ const memStore = (clock) => {
     deleteNames: async (k) => {
       for (const r of reservations.values()) if (r.claimed_key === k && !r.released_at) r.released_at = iso();
       let n = 0;
-      for (const [a, r] of aliases) if (r.identity_key === k) aliases.delete(a) && n++;
+      for (const [a, r] of aliases) if (r.identity_key === k && aliases.delete(a)) n++;
       return { deleted: true, aliases: n, payments: 0 };
     },
     countRecentPayments: async () => 0,

@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import { useEffect, useMemo, useState } from 'react';
 import { drawNote } from './claimedHost';
 import { SignaturePad } from '../signature/SignaturePad';
@@ -23,6 +24,7 @@ import {
  */
 export function BitsignHost() {
   const [req, setReq] = useState(currentDrawRequest);
+  useKeepOpen(!!req);
   useEffect(() => {
     const f = () => setReq(currentDrawRequest());
     f();
