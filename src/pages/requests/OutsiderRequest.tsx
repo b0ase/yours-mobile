@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { siteName } from '../../services/outsiderWarning';
 import { isPairedHost } from '../../services/originKey';
@@ -19,6 +19,9 @@ export const OutsiderRequestPage = ({ request, onResponse }: OutsiderRequestProp
   const id = useId();
   const site = siteName(request.originator);
   const ready = typedSite(typed, site);
+
+  // The day's one warning counts from here, not from when the site asked.
+  useEffect(() => sendMessage({ action: 'OUTSIDER_SHOWN', requestID: request.requestID }), [request.requestID]);
 
   const respond = (allow: boolean) => {
     if (busy || (allow && !ready)) return;

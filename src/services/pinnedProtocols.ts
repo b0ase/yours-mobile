@@ -370,7 +370,9 @@ export const pinnedProtocolRefusal = (method: string, args: unknown, originator:
   if (!pin) return null;
   if (mayUse(pin, originator) === 'proven') return null;
   // Asked about by the permissions manager: on a page of its own, or on a line ticked by hand (outsiderWarning.ts).
-  if (pin.outsiders && originator && !otherPort(pin, originator)) return null;
+  // Showing somebody else which key belongs to a document is the app's own business: the manager asks about it under
+  // another name, on an ordinary card, so it is refused here.
+  if (pin.outsiders && originator && !otherPort(pin, originator) && method !== 'revealSpecificKeyLinkage') return null;
   return `${PINNED_REFUSAL}: "${pin.protocolID[1]}" (${pin.origins[0]})`;
 };
 

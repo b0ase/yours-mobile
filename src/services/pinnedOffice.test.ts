@@ -4,7 +4,7 @@
  * says it is ours gets a line on the card that counts only when the person ticked it (outsiderWarning.ts).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -12,6 +12,9 @@ import { KeyDeriver, PrivateKey, ProtoWallet, Utils } from '@bsv/sdk';
 import { InMemoryPermissionStore, LocalWalletPermissionsManager } from '@1sat/wallet';
 import { OutsiderRequestPage } from '../pages/requests/OutsiderRequest';
 import { typedSite } from '../pages/requests/typedSite';
+import { startOpenedNotices } from '../mobile/notify/openedNotices';
+import { clearItems, getItems } from '../mobile/notify/store';
+import { noteOpened } from './openedNotice';
 import { guardKeyOnlyGrants } from './keyOnlyGrants';
 import { originatorForOrigin, pairedOrigin } from './originKey';
 import { HAND_KEY } from './allowedByHand';
@@ -178,8 +181,12 @@ const setup = (o: { say?: boolean; manifest?: object; tick?: boolean; expiry?: n
     now: () => clock.now,
   });
   guardKeyOnlyGrants(mgr, { adminOriginator: ADMIN });
-  setOutsiderAsk(async (s) => {
+  /** The page can't come up: too many cards are waiting. */
+  const full = { on: false };
+  setOutsiderAsk(async (s, shown) => {
+    if (full.on) throw new Error('Too many requests are waiting');
     warnings.push(s);
+    shown();
     return o.say === true;
   });
   const sealed = async (p: P) => ({
@@ -189,10 +196,12 @@ const setup = (o: { say?: boolean; manifest?: object; tick?: boolean; expiry?: n
   const grants = async () => store.listGrants({ type: 'protocol' });
   return {
     wallet: guardReservedProtocols(mgr, ADMIN),
+    mgr,
     store,
     cards,
     groups,
     warnings,
+    full,
     notices,
     kept,
     broken,
@@ -234,6 +243,50 @@ describe('the warning', () => {
     expect(mine).toHaveLength(3);
     for (const g of mine) await t.store.deleteGrant(g.key);
     await expect(t.wallet.decrypt(await t.sealed(WRITER), EVIL)).rejects.toThrow('Permission denied');
+  });
+
+  test('a warning that could not be shown is not the day’s one, and the site is told why', async () => {
+    const t = setup({ say: true });
+    t.full.on = true;
+    await expect(t.wallet.decrypt(await t.sealed(WRITER), EVIL)).rejects.toThrow('Too many requests are waiting');
+    t.full.on = false;
+    expect(text(await t.wallet.decrypt(await t.sealed(WRITER), EVIL))).toBe('Rent');
+    // Shown and never answered counts, though: the page says it is up, whatever happens next.
+    const page = readFileSync(join(import.meta.dir, '../pages/requests/OutsiderRequest.tsx'), 'utf8');
+    expect(page).toContain("sendMessage({ action: 'OUTSIDER_SHOWN', requestID: request.requestID })");
+    const u = setup();
+    setOutsiderAsk(async (s, shown) => (u.warnings.push(s), shown(), false));
+    for (let i = 0; i < 2; i++) await expect(u.wallet.decrypt(await u.sealed(WRITER), EVIL)).rejects.toThrow();
+    expect(u.warnings).toHaveLength(1);
+  });
+
+  test('which key belongs to a document is shown to nobody but the app itself', () => {
+    for (const p of ALL)
+      for (const o of [EVIL, paired('https://app.bwriterx.com'), paired('https://desktop.bsheetsx.com')])
+        expect(pinnedProtocolRefusal('revealSpecificKeyLinkage', as(p), o)).toContain(PINNED_REFUSAL);
+    expect(pinnedProtocolRefusal('revealSpecificKeyLinkage', as(WRITER), 'app.bwriterx.com')).toBeNull();
+  });
+
+  test('a site allowed through the warning can be allowed on a card that asks every time, and nothing is kept', async () => {
+    const t = setup({ say: true });
+    const raise = (originator: string) =>
+      (t.mgr as unknown as { enqueueAndFireEvent: (r: object, k: string) => Promise<boolean> }).enqueueAndFireEvent(
+        { type: 'protocol', originator, protocolID: WRITER, privileged: false, counterparty: 'self', usageType: 'signing' },
+        `each-time-${originator}`,
+      ); // prettier-ignore
+    await t.wallet.decrypt(await t.sealed(WRITER), EVIL);
+    const before = await t.grants();
+    expect(await raise(EVIL)).toBe(true);
+    expect([t.cards, await t.grants()]).toEqual([[EVIL], before]);
+    // One the person said no to gets no card at all.
+    const no = setup();
+    await expect(
+      (no.mgr as unknown as { enqueueAndFireEvent: (r: object, k: string) => Promise<boolean> }).enqueueAndFireEvent(
+        { type: 'protocol', originator: EVIL, protocolID: WRITER, privileged: false, counterparty: 'self' },
+        'k',
+      ),
+    ).rejects.toThrow('Permission denied');
+    expect(no.cards).toEqual([]);
   });
 
   test('a yes to names only opens nothing', async () => {
@@ -301,6 +354,27 @@ describe('the warning', () => {
     // The other app's keys, which it doesn't even say are its own, are behind the warning.
     await expect(t.wallet.decrypt(await t.sealed(SHEETS), mac)).rejects.toThrow('Permission denied');
     expect(t.warnings).toMatchObject([{ app: 'bSheetsX' }]);
+  });
+
+  test('a tick is good for one permission, though request ids are used again', async () => {
+    const t = setup();
+    const mac = paired('https://desktop.bwriterx.com');
+    const pending = (t.mgr as unknown as { pendingSingle: Map<string, unknown> }).pendingSingle;
+    const r = { type: 'protocol', originator: mac, protocolID: WRITER, privileged: false, counterparty: 'self' };
+    const grant = () => (
+      pending.set('same-id', r),
+      t.mgr.grantPermission({ requestID: 'same-id', expiry: 0 } as never)
+    );
+    const no = 'Permission denied';
+    await byHand(['same-id'], async () => {
+      // The manager itself has no such request open, so its own last step fails; what counts is what is kept.
+      await grant().catch((e: Error) => expect(e.message).not.toContain(no));
+      expect(await t.grants()).toHaveLength(3);
+      for (const g of await t.grants()) await t.store.deleteGrant(g.key);
+      await expect(grant()).rejects.toThrow(no);
+    });
+    await expect(grant()).rejects.toThrow(no);
+    expect(await t.grants()).toEqual([]);
   });
 
   test('it lasts 7 days at most, an hour when that is what was asked, and ends with the pairing', async () => {
@@ -520,6 +594,82 @@ describe('the page', () => {
       expect(typedSite(no, 'docs.example')).toBe(false);
     expect(typedSite('', '')).toBe(false);
   });
+});
+
+describe('the note about a first document, on the phone and the web wallet', () => {
+  const phone = () => {
+    const kept: Record<string, unknown> = {};
+    const heard = new Set<(c: Record<string, unknown>) => void>();
+    return {
+      local: {
+        get: async (k: string) => ({ [k]: structuredClone(kept[k]) }),
+        set: async (i: Record<string, unknown>) => {
+          Object.assign(kept, structuredClone(i));
+          for (const f of [...heard]) f(i);
+        },
+      },
+      onChanged: { addListener: heard.add.bind(heard), removeListener: heard.delete.bind(heard) } as never,
+    };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  test('from the guard to the list and the screen, once for a pairing', async () => {
+    clearItems();
+    const t = setup({ tick: true });
+    const storage = phone();
+    setOpenedNotice((o) => void noteOpened(storage.local, { ...o, at: 5 }));
+    const shown: string[] = [];
+    const stop = startOpenedNotices(storage, (text) => shown.push(text));
+    const mac = paired('https://desktop.bwriterx.com');
+    for (let i = 0; i < 2; i++) await t.wallet.decrypt(await t.sealed(WRITER), mac);
+    await settle();
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toContain('bWriterX on a new connection opened a document.');
+    expect(getItems()).toMatchObject([{ kind: 'connection', read: false, at: 5, target: { type: 'connections' } }]);
+    stop();
+  });
+
+  test('with no screen open it waits, and is shown at the next start', async () => {
+    clearItems();
+    const storage = phone();
+    await noteOpened(storage.local, { originator: 'x', app: 'bSheetsX', what: 'a spreadsheet', at: 1 });
+    const shown: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      startOpenedNotices(storage, (text) => shown.push(text))();
+      await settle();
+    }
+    expect(shown).toHaveLength(1);
+    expect(getItems()).toHaveLength(1);
+  });
+
+  test('both wallets run it: the background that writes it, and the screen that shows it', () => {
+    const src = (f: string) => readFileSync(join(import.meta.dir, '..', f), 'utf8');
+    expect(src('mobile/background.worker.ts')).toContain("import('../background')");
+    expect(src('background.ts')).toMatch(/setOpenedNotice\(\(o\) => \{\s+void noteOpened\(chrome\.storage\.local/);
+    expect(src('mobile/notify/NotifyEngine.tsx')).toContain('startOpenedNotices(chrome.storage');
+    expect(readFileSync(join(import.meta.dir, '../../vite.config.mobile.ts'), 'utf8')).toContain('<NotifyEngine />');
+  });
+});
+
+test('every permission manager the wallet makes has the guard', () => {
+  const root = join(import.meta.dir, '..');
+  const made = readdirSync(root, { recursive: true, encoding: 'utf8' })
+    .filter((f) => /\.tsx?$/.test(f) && !/\.test\.|testing\//.test(f))
+    .flatMap((f) => {
+      const text = readFileSync(join(root, f), 'utf8');
+      return [...text.matchAll(/new \w*PermissionsManager\(|extends \w*PermissionsManager/g)].map(() => f);
+    });
+  // One place, for every account: agent accounts and pots have no manager of their own. A second place needs
+  // guardOutsiders too (document keys rest on it: pinnedProtocolRefusal lets those names through to it), and a look here.
+  expect(made).toEqual(['initWallet.ts']);
+  const text = readFileSync(join(root, 'initWallet.ts'), 'utf8');
+  const from = text.indexOf('const sitePermissions = ');
+  const guard = text.indexOf('guardOutsiders(sitePermissions', from);
+  expect(from).toBeLessThan(text.indexOf('new LocalWalletPermissionsManager('));
+  expect(guard).toBeGreaterThan(from);
+  // Always, not behind a setting: at the function's own level, with no way out between the two.
+  expect(text.slice(text.lastIndexOf('\n', guard) + 1, guard)).toBe('  ');
+  expect(text.slice(from, guard)).not.toMatch(/\breturn\b|\bif \(/);
 });
 
 test('the wallet really installs it, innermost, before old permissions can be used', () => {

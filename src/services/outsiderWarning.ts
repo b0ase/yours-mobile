@@ -12,7 +12,7 @@ import { claimedApp, pinnedProtocol, pinStanding, type PinnedProtocol } from './
  *   - Yes needs the person to type the site's address (pages/requests/OutsiderRequest.tsx). It is kept as an ordinary
  *     permission for that site and account, so it shows in Permissions, runs out as the others do and goes with
  *     Disconnect.
- *   - One warning per site per day. After it, whatever the answer was, the site is told no without asking.
+ *   - One warning per site per day, counted once its page is really on screen. After it, whatever the answer was, the site is told no without asking.
  *   - A request that said not to ask (seekPermission: false) never gets here: the manager refuses it.
  *   - Until the wallet has a page to ask on, the answer is no.
  *
@@ -29,7 +29,11 @@ import { claimedApp, pinnedProtocol, pinStanding, type PinnedProtocol } from './
 export const WARN_EVERY_MS = 24 * 60 * 60_000;
 export const CLAIMED_DAYS = 7;
 
-export type OutsiderAsk = (site: { originator: string; app: string; can: string }) => Promise<boolean>;
+/** Calls `shown` once the page is in front of the person. Throws when it can't be shown. */
+export type OutsiderAsk = (
+  site: { originator: string; app: string; can: string },
+  shown: () => void,
+) => Promise<boolean>;
 let ask: OutsiderAsk = async () => false;
 export const setOutsiderAsk = (fn: OutsiderAsk) => void (ask = fn);
 
@@ -38,18 +42,25 @@ export type OpenedNotice = (o: { originator: string; app: string; what: string }
 let opened: OpenedNotice = () => undefined;
 export const setOpenedNotice = (fn: OpenedNotice) => void (opened = fn);
 
-/** Requests whose line the person ticked, while their answer is being given. The ids are used again, so never kept. */
-const ticked = new Map<string, number>();
+/**
+ * Requests whose line the person ticked, while their answer is being given. The manager uses its request ids again, so
+ * a tick is good for one permission and is gone when the answer is done.
+ */
+const ticked = new Map<string, Set<symbol>>();
+const untick = (id: string, mark?: symbol): boolean => {
+  const marks = ticked.get(id);
+  const one = mark ?? marks?.values().next().value;
+  const had = !!one && !!marks?.delete(one);
+  if (marks && !marks.size) ticked.delete(id);
+  return had;
+};
 export async function byHand<T>(requestIDs: readonly string[], answer: () => Promise<T>): Promise<T> {
-  for (const id of requestIDs) ticked.set(id, (ticked.get(id) ?? 0) + 1);
+  const mark = Symbol('ticked');
+  for (const id of requestIDs) ticked.set(id, (ticked.get(id) ?? new Set()).add(mark));
   try {
     return await answer();
   } finally {
-    for (const id of requestIDs) {
-      const n = (ticked.get(id) ?? 1) - 1;
-      if (n > 0) ticked.set(id, n);
-      else ticked.delete(id);
-    }
+    for (const id of requestIDs) untick(id, mark);
   }
 }
 
@@ -210,15 +221,28 @@ export function guardOutsiders<T extends object>(
     if (open) return open;
     const run = (async () => {
       const at = WARNED(deps.account);
-      const seen = { ...((await deps.area().get(at))[at] as Record<string, number> | undefined) };
+      const had = await deps
+        .area()
+        .get(at)
+        .catch(() => null);
+      if (!had) return false;
+      const seen = { ...(had[at] as Record<string, number> | undefined) };
       if (now() - (seen[site] ?? 0) < WARN_EVERY_MS) return false;
       for (const [k, t] of Object.entries(seen)) if (now() - t >= WARN_EVERY_MS) delete seen[k];
-      // Noted before it is shown: closing the wallet instead of answering doesn't earn another one.
-      await deps.area().set({ [at]: { ...seen, [site]: now() } });
+      // Counted when it is on screen, before any answer: closing the wallet instead doesn't earn another one, and a
+      // page that never came up doesn't use up the day.
+      let counted: Promise<void> | undefined;
+      const count = () => (counted ??= deps.area().set({ [at]: { ...seen, [site]: now() } }));
       const { app, can, covers } = pin.outsiders!;
-      if ((await ask({ originator, app, can })) !== true) return false;
-      await keep(originator, [...covers], deps.expiry(), `Allowed after a warning: this site isn’t ${app}`);
-      return true;
+      const yes = await ask({ originator, app, can }, () => void count().catch(() => undefined));
+      if (yes !== true) return false;
+      try {
+        await count();
+        await keep(originator, [...covers], deps.expiry(), `Allowed after a warning: this site isn’t ${app}`);
+        return true;
+      } catch {
+        return false; // it couldn't be written down
+      }
     })().finally(() => asking.delete(site));
     asking.set(site, run);
     return run;
@@ -233,7 +257,7 @@ export function guardOutsiders<T extends object>(
     const pin = pinnedProtocol(r.protocolID)!;
     if (await holds(site, pin.protocolID)) return true;
     if (standing === 'claimed') return null;
-    await askOnce(site, pin).catch(() => false);
+    await askOnce(site, pin);
     // What the warning covered is what counts, not that there was a yes: it may have been about names only.
     if (await holds(site, pin.protocolID)) return true;
     throw denied();
@@ -261,9 +285,15 @@ export function guardOutsiders<T extends object>(
     const r = m.pendingSingle!.get(p?.requestID);
     const site = r?.type === 'protocol' ? siteOf(r) : '';
     if (!r || !site || !watched(r.protocolID, site)) return grant.call(manager, p);
+    // Allowed before, by the warning or by hand, and asked again because this call always asks: this once, nothing kept.
+    if (forSelf(r) && (await holds(site, pinnedProtocol(r.protocolID)!.protocolID))) {
+      m.pendingSingle!.delete(p.requestID);
+      return grant.call(manager, { ...p, ephemeral: true });
+    }
     const app = claimedApp(r.protocolID, site);
-    if (!app || !ticked.has(p.requestID) || !forSelf(r)) {
-      await deny.call(manager, p.requestID);
+    const byThem = untick(p.requestID);
+    if (!app || !byThem || !forSelf(r)) {
+      await deny.call(manager, p.requestID).catch(() => undefined);
       throw denied();
     }
     if (p.ephemeral !== true) {

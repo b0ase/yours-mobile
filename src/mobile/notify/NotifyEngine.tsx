@@ -8,6 +8,8 @@ import { mentionNames } from './notify';
 import { startBook } from '../book/store';
 import { SYNC_EVENT } from '../accountSync/state';
 import { startNotify, stopNotify } from './engine';
+import { startOpenedNotices } from './openedNotices';
+import { useSnackbar } from '../../hooks/useSnackbar';
 import { startPots, stopPots } from '../pots/potsEngine';
 import { startAccountSync, stopAccountSync } from '../accountSync/start';
 import { PAY_STREAM_ENABLED, SCAMCITY_DROPS_ENABLED } from '../storeBuild';
@@ -50,6 +52,11 @@ const NotifyEngine = () => {
     });
   }, [apiContext, isLocked, addresses, identity.bapId, names, prefs.twetchUserId]);
   useEffect(() => stopNotify, []);
+  const { addSnackbar } = useSnackbar();
+  useEffect(() => {
+    if (isLocked) return;
+    return startOpenedNotices(chrome.storage as never, (text) => addSnackbar(text, 'info'));
+  }, [isLocked, addSnackbar]);
   // Feed-author binding (feed/authorBinding.ts): once the wallet is unlocked, and again when the account changes,
   // link an account that has posted to its $name. Never while locked; fire-and-forget, so unlock never waits on it.
   const identityAddress = a?.identityAddress;

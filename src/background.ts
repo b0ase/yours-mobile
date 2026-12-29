@@ -108,6 +108,7 @@ import type {
   ThemeOfferPrompt,
   TwetchPrompt,
 } from './promptProtocol';
+import { noteOpened, openedWords } from './services/openedNotice';
 import { byHand, setOpenedNotice, setOutsiderAsk } from './services/outsiderWarning';
 import { isProveHoldingsAction, runSiteProveHoldings } from './services/proveHoldingsSite';
 import {
@@ -2501,7 +2502,7 @@ const pendingTwetchRequests = new Map<string, { request: TwetchPrompt; resolve: 
 /** bChatX / bit-sign waiting on the link-addresses sheet (services/proveHoldingsSite.ts). True only on Allow. */
 const pendingProveHoldings = new Map<string, { request: ProveHoldingsPrompt; resolve: (allow: boolean) => void }>();
 /** Another site waiting on the document-keys warning (services/outsiderWarning.ts). True only on a typed Allow. */
-const pendingOutsiders = new Map<string, { request: OutsiderPrompt; resolve: (allow: boolean) => void }>();
+const pendingOutsiders = new Map<string, { request: OutsiderPrompt; shown: () => void; resolve: (allow: boolean) => void }>();
 /** bChatX waiting on the swap sheet (services/swapSite.ts). Resolves true only on Approve. */
 const pendingSwapRequests = new Map<string, { request: SwapPrompt; resolve: (allow: boolean) => void }>();
 /** A family site waiting on the theme offer sheet (services/themeOfferSite.ts). Resolves with the user's answer. */
@@ -4816,6 +4817,12 @@ if (!(
       pending?.resolve((message as { allow?: unknown }).allow === true && !!pending);
       sendResponse({ type: message.action, success: !!pending });
       closeDappPopupIfNoUi();
+      return true;
+    }
+    // The document-keys warning is on screen: from here it counts as the site's one for the day.
+    if (message?.action === 'OUTSIDER_SHOWN') {
+      if (isFromExtension) pendingOutsiders.get(String((message as { requestID?: unknown }).requestID ?? ''))?.shown();
+      sendResponse({ type: message.action, success: isFromExtension });
       return true;
     }
     // The document-keys warning's answer. Extension pages only: a site can never answer its own.
@@ -7741,15 +7748,16 @@ if (!(
     return list();
   };
 
-  setOpenedNotice(({ originator, app, what }) =>
-    void chrome.notifications?.create(`bwx-opened-${originator}`, {
+  // On the phone and the web wallet the screen shows it (mobile/notify/openedNotices.ts); a system notice as well.
+  setOpenedNotice((o) => {
+    void noteOpened(chrome.storage.local as never, { ...o, at: Date.now() }).catch((e) => console.warn('[background] opened notice not kept:', e));
+    void chrome.notifications?.create(`bwx-opened-${o.originator}`, {
       type: 'basic',
       iconUrl: 'icons/icon128.png',
-      title: `New connection: ${app}`,
-      message: `${app} on a new connection opened ${what}. If that wasn’t you, turn it off in Settings › Paired websites.`,
-    }),
-  );
-  setOutsiderAsk((site) =>
+      ...openedWords(o),
+    });
+  });
+  setOutsiderAsk((site, shown) =>
     openSiteSheet(site.originator, () => new Promise<boolean>((resolve) => {
       const requestID = `outsider-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const timer = setTimeout(() => {
@@ -7757,6 +7765,7 @@ if (!(
       }, STREAM_GRANT_TIMEOUT_MS);
       pendingOutsiders.set(requestID, {
         request: { requestID, ...site },
+        shown,
         resolve: (v) => {
           clearTimeout(timer);
           resolve(v);
