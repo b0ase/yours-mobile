@@ -187,7 +187,7 @@ describe('v1 sessions upgrade through the site (review 13 Nov 2026)', () => {
     await settle();
     expect(stored(c)).toMatchObject({ claim: walletClaimFor(c, k) });
     const session = sessionWalletClaim(S, hello.k, c);
-    const want = { t: 'ready', wcv: 2, nc: claimDigestSync(session) };
+    const want = { t: 'ready', wcv: 2, nc: claimDigestSync(session), forAccount: 1 };
     const reader = await siteSealer(S, hello.k, c);
     expect(await siteReads(sock(c), reader)).toContainEqual(want); // the first ready
     sock(c).close();
