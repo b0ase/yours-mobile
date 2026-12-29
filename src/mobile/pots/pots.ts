@@ -79,7 +79,8 @@ export type Subscription = {
   lastError?: string;
   /**
    * 'latest' (app subscriptions, appSubscribe.ts): missed periods never stack up. A missed payment is paid once on
-   * the next open and the older periods are skipped. Absent = the standing-order catch-up (up to MAX_CATCH_UP).
+   * the next open and the older periods are skipped. Absent = with more than one due the person says which are paid
+   * (billsDue.ts).
    */
   catchUp?: 'latest';
   /** What the app said it is for (app subscriptions). */
@@ -108,7 +109,7 @@ const POTS = 'bwallet.pots';
 const SUBS = 'bwallet.subs';
 const PENDING = 'bwallet.pots.pending';
 const EVENT = 'bwallet:pots';
-/** Missed payments caught up on open without asking; more needs a confirm. */
+/** The daily limit a pot gets by itself leaves room for this many of its largest payment (defaultDailyCap). */
 export const MAX_CATCH_UP = 3;
 
 /**
@@ -187,17 +188,14 @@ export const nextDue = (s: Pick<Subscription, 'start' | 'period' | 'maxCount' | 
   finished(s) ? null : dueAt(s.start, s.period, s.periodIndex);
 
 export type DuePlan = {
-  /** Due times to pay now, oldest first (at most `cap`). */
+  /** Due times not paid yet, oldest first. */
   due: number[];
-  /** How many are due in all. */
   missed: number;
-  /** More than `cap` are due: ask before paying the rest. */
-  needsConfirm: boolean;
 };
 
-/** What an active subscription owes at `now`: each due time not yet paid, capped at `cap` (default 3). */
-export const dueItems = (s: Subscription, now: number, cap = MAX_CATCH_UP): DuePlan => {
-  if (s.status !== 'active' && s.status !== 'lowFunds') return { due: [], missed: 0, needsConfirm: false };
+/** What an active subscription owes at `now`: each due time not yet paid. */
+export const dueItems = (s: Subscription, now: number): DuePlan => {
+  if (s.status !== 'active' && s.status !== 'lowFunds') return { due: [], missed: 0 };
   const all: number[] = [];
   for (let k = s.periodIndex; !finished(s, k); k++) {
     const t = dueAt(s.start, s.period, k);
@@ -205,7 +203,7 @@ export const dueItems = (s: Subscription, now: number, cap = MAX_CATCH_UP): DueP
     all.push(t);
     if (all.length > 1000) break; // a bad record can't loop forever
   }
-  return { due: all.slice(0, Math.max(0, cap)), missed: all.length, needsConfirm: all.length > cap };
+  return { due: all, missed: all.length };
 };
 
 // ── Amounts and funds ──────────────────────────────────────────────────────────────────────────────────────
@@ -547,6 +545,28 @@ export const pauseSub = (id: string, now = Date.now()) => {
   saveSub({ ...s, status: 'paused' });
   appendAgentLog(s.potId, { at: now, action: 'sub-pause', detail: `Paused ${s.payee.name}`, usd: 0 });
 };
+
+/** More than one payment due: the person has to say which are paid. An app subscription only ever owes the latest. */
+export const billsToAsk = (s: Subscription, now: number): number[] => {
+  const { due } = s.catchUp === 'latest' ? { due: [] } : dueItems(s, now);
+  return due.length > 1 ? due : [];
+};
+
+/** The person's word: of the `count` payments due from period `from`, only the latest is paid. False: it has moved on. */
+export const keepLatest = (id: string, from: number, count: number, now = Date.now()): boolean => {
+  const s = getSub(id);
+  if (!s || s.periodIndex !== from || (s.status !== 'active' && s.status !== 'lowFunds')) return false;
+  saveSub({ ...s, periodIndex: from + count - 1 });
+  logSkipped(s, count - 1, now);
+  return true;
+};
+export const logSkipped = (s: Subscription, n: number, now: number) =>
+  appendAgentLog(s.potId, {
+    at: now,
+    action: 'sub-skip',
+    detail: `Skipped ${n} missed payment${n === 1 ? '' : 's'} to ${s.payee.name}`,
+    usd: 0,
+  });
 
 /** The period index to resume at: the first period due after `now` (periods while paused are skipped). */
 export const resumeIndex = (s: Subscription, now: number) => {
