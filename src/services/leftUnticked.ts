@@ -59,6 +59,7 @@ export const leftKey = (r: BundleRequest): string | undefined => {
   if (r.collectibleProof) return 'read:proof';
   if (r.mailRead) return 'read:mail';
   if (r.contactsRead) return 'read:contacts';
+  if (r.callSession) return 'read:calls';
   if (r.type === 'spending' || r.reconnect || r.framePair || r.seal || r.contactSave) return undefined;
   if (isOneUseRequest(r) || isKeyLinkRequest(r) || isCertificateCallRequest(r)) return undefined;
   if (isIdentityKeyRequest(r) || isSignInRequest(r)) return undefined;

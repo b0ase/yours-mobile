@@ -1,6 +1,7 @@
 import type { HistoryRow } from './txHistory';
 import { BALANCE_READ_BASKET } from '../../services/balanceSummary';
 import {
+  CALL_SESSION_BASKET,
   COLLECTIBLES_READ_BASKET,
   COLLECTIBLE_PROOF_BASKET,
   CONTACTS_READ_BASKET,
@@ -19,6 +20,8 @@ export const COLLECTIBLE_PROOF_GRANT_KEY = 'collectible-proof';
 export const MAIL_GRANT_KEY = 'mail-read';
 /** The key our own apps' contacts grant counts under (services/contactsRead.ts). */
 export const CONTACTS_GRANT_KEY = 'contacts-read';
+/** The key bPhoneX's calls grant counts under (services/callSession.ts). */
+export const CALLS_GRANT_KEY = 'call-session';
 
 /**
  * Connections log (docs/HISTORY-V2-PLAN.md §3): which sites and apps used this wallet over BRC-100 / CWI (the
@@ -239,7 +242,9 @@ export const mergeConnections = (
                 ? MAIL_GRANT_KEY
                 : p.type === 'basket' && p.basketName === CONTACTS_READ_BASKET
                   ? CONTACTS_GRANT_KEY
-                  : (p.type ?? 'other');
+                  : p.type === 'basket' && p.basketName === CALL_SESSION_BASKET
+                    ? CALLS_GRANT_KEY
+                    : (p.type ?? 'other');
       r.grants[t] = (r.grants[t] ?? 0) + 1;
       if (t === 'spending' && typeof p.authorizedAmount === 'number')
         r.spendLimitSats = (r.spendLimitSats ?? 0) + p.authorizedAmount;

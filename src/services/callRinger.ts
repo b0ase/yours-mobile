@@ -87,19 +87,35 @@ async function ringSession(f: FetchFn, s: RingSigner, origin: string, force = fa
   return d.token;
 }
 
-/** The calls ringing this wallet now. One re-sign on 401. */
-export async function fetchIncoming(f: FetchFn, s: RingSigner, origin = RING_ORIGIN): Promise<RingCandidate[]> {
-  for (const force of [false, true]) {
+/** One request to the calls server as the wallet itself. One re-sign on 401. */
+export async function callsRequest(
+  f: FetchFn,
+  s: RingSigner,
+  path: string,
+  body?: unknown,
+  origin = RING_ORIGIN,
+): Promise<{ status: number; data: unknown }> {
+  for (let force = false; ; force = true) {
     const token = await ringSession(f, s, origin, force);
-    const r = await f(`${origin}/api/bitsign/wallet-calls`, {
-      headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+    const r = await f(`${origin}${path}`, {
+      ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      },
     });
     if (r.status === 401 && !force) continue;
-    if (r.status !== 200) throw new Error(`calls list ${r.status}`);
-    const d = (await r.json().catch(() => ({}))) as { incoming?: RingCandidate[] };
-    return Array.isArray(d.incoming) ? d.incoming : [];
+    return { status: r.status, data: await r.json().catch(() => ({})) };
   }
-  return [];
+}
+
+/** The calls ringing this wallet now. */
+export async function fetchIncoming(f: FetchFn, s: RingSigner, origin = RING_ORIGIN): Promise<RingCandidate[]> {
+  const r = await callsRequest(f, s, '/api/bitsign/wallet-calls', undefined, origin);
+  if (r.status !== 200) throw new Error(`calls list ${r.status}`);
+  const d = (r.data ?? {}) as { incoming?: RingCandidate[] };
+  return Array.isArray(d.incoming) ? d.incoming : [];
 }
 
 /** Tests only. */
