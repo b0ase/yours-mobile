@@ -64,6 +64,7 @@ export class SiteReadMemory<T> {
   private cache = new Map<string, { at: number; value: T }>();
   private readonly reads = new Map<string, Promise<T>>();
   private readonly forgotten = new Map<string, number>();
+  private readonly gates = new Map<string, () => Promise<SiteReadFailure | null>>();
   private seq = 0;
   /** `sheets`: another memory's open sheets, for two calls behind one grant (one sheet answers both). */
   constructor(
@@ -80,10 +81,22 @@ export class SiteReadMemory<T> {
   ask(key: string, open: () => Promise<SiteReadAnswer>): Promise<SiteReadAnswer> {
     let p = this.asks.get(key);
     if (!p) {
-      p = open().finally(() => this.asks.delete(key));
+      p = open()
+        .then(async (answer) => (await this.gates.get(key)?.()) ?? answer)
+        .finally(() => this.asks.delete(key));
       this.asks.set(key, p);
     }
     return p;
+  }
+  /**
+   * While something else has to be allowed first (connectWith.ts): `check` answers for everybody who waits for this
+   * sheet line, whichever call opened it. Returns what takes the gate away again.
+   */
+  gate(key: string, check: () => Promise<SiteReadFailure | null>): () => void {
+    this.gates.set(key, check);
+    return () => {
+      if (this.gates.get(key) === check) this.gates.delete(key);
+    };
   }
   fresh(key: string, now: number): T | undefined {
     const c = this.cache.get(key);
@@ -131,6 +144,45 @@ export class SiteReadMemory<T> {
 export type SiteReadResult<T> = { success: true; data: T } | { success: false; error: string; code: string };
 
 /**
+ * The leave itself, without a read: refused before any sheet, given already, or asked for. Also behind one card that asks
+ * for several things at once (connectWith.ts). Answers the account it was given for, or the refusal.
+ */
+export async function allowSiteRead<T>(
+  origin: string,
+  deps: Omit<SiteReadDeps<T>, 'read'>,
+  walletName: string,
+  memory: SiteReadMemory<T>,
+): Promise<{ account: string; key: string } | { success: false; error: string; code: string }> {
+  if (await deps.locked()) return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
+  if (await deps.blocked(origin))
+    return { success: false, error: 'This site is blocked', code: 'ERR_PERMISSION_DENIED' };
+  const account = deps.account();
+  const key = `${account}\n${origin}`;
+  if (!(await deps.granted(origin))) {
+    const denied = await deps.denied(origin);
+    if (denied)
+      return denied === true
+        ? { success: false, error: 'Declined', code: 'ERR_PERMISSION_DENIED' }
+        : { success: false, error: denied.message, code: denied.code };
+    const answer = await memory.ask(key, () => deps.ask(origin));
+    if (!answer) {
+      await deps.noteDenied(origin);
+      return { success: false, error: 'Declined', code: 'ERR_PERMISSION_DENIED' };
+    }
+    if ('failed' in answer) return { success: false, error: answer.failed.message, code: answer.failed.code };
+    // Switched account while the sheet was open: it was about the other one, so it grants nothing here.
+    if (deps.account() !== account)
+      return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
+    if (await deps.locked()) return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
+    // ...and again after that await: the grant is written for the account the sheet was about, or not at all.
+    if (deps.account() !== account)
+      return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
+    await deps.grant(origin, answer.expiry, account);
+  }
+  return { account, key };
+}
+
+/**
  * `finish`: what this one call answers, made from the shared value (getMail's page of letters). It may take time too, so
  * everything is asked again after it.
  */
@@ -144,32 +196,9 @@ export async function runSiteRead<T, A = T>(
 ): Promise<SiteReadResult<A>> {
   if (!origin) return { success: false, error: 'This call needs a connected app', code: 'ORIGIN' };
   try {
-    if (await deps.locked()) return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
-    if (await deps.blocked(origin))
-      return { success: false, error: 'This site is blocked', code: 'ERR_PERMISSION_DENIED' };
-    const account = deps.account();
-    const key = `${account}\n${origin}`;
-    if (!(await deps.granted(origin))) {
-      const denied = await deps.denied(origin);
-      if (denied)
-        return denied === true
-          ? { success: false, error: 'Declined', code: 'ERR_PERMISSION_DENIED' }
-          : { success: false, error: denied.message, code: denied.code };
-      const answer = await memory.ask(key, () => deps.ask(origin));
-      if (!answer) {
-        await deps.noteDenied(origin);
-        return { success: false, error: 'Declined', code: 'ERR_PERMISSION_DENIED' };
-      }
-      if ('failed' in answer) return { success: false, error: answer.failed.message, code: answer.failed.code };
-      // Switched account while the sheet was open: it was about the other one, so it grants nothing here.
-      if (deps.account() !== account)
-        return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
-      if (await deps.locked()) return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
-      // ...and again after that await: the grant is written for the account the sheet was about, or not at all.
-      if (deps.account() !== account)
-        return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
-      await deps.grant(origin, answer.expiry, account);
-    }
+    const allowed = await allowSiteRead(origin, deps, walletName, memory);
+    if ('success' in allowed) return allowed;
+    const { account, key } = allowed;
     const mark = memory.mark();
     const session = deps.session?.();
     // What was read before a lock or a switch is not served after it.

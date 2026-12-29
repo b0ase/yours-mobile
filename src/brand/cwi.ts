@@ -29,6 +29,7 @@ import { attachOpenWallet } from '../openWalletPage';
 import { attachContacts } from '../contactsPage';
 import { attachGetMail } from '../mailReadPage';
 import { attachCallSession } from '../callSessionPage';
+import { attachConnectWith } from '../connectWithPage';
 
 export { CWIEventName };
 
@@ -74,6 +75,8 @@ attachGetMail(CWI as unknown as Record<string, unknown>, transport);
 attachContacts(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.getCallSession() (services/callSession.ts): bPhoneX only, behind its own grant.
 attachCallSession(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.connectWith() (services/connectWith.ts): bPhoneX only; who you are, calls and contacts on one card.
+attachConnectWith(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
 attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 

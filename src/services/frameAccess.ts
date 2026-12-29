@@ -21,6 +21,7 @@ import { sameHost } from './permissionSite';
 import { isContactsAction } from './contactsAction';
 import { isGetMailAction } from './mailReadAction';
 import { isCallSessionAction } from './callSessionAction';
+import { isConnectWithAction } from './connectWithAction';
 
 const bareHost = (h: string): string =>
   h
@@ -110,7 +111,7 @@ export const needsPairApproval = (action: unknown): boolean =>
 
 /** Calls only an app's own page may make: in a frame they are refused, and no sheet about the frame is shown. */
 export const isTopPageOnly = (action: unknown): boolean =>
-  isContactsAction(action) || isGetMailAction(action) || isCallSessionAction(action);
+  isContactsAction(action) || isGetMailAction(action) || isCallSessionAction(action) || isConnectWithAction(action);
 
 export const pairKey = (frameHost: string, topHost: string): string =>
   `${frameHost.toLowerCase()}|${topHost.toLowerCase()}`;

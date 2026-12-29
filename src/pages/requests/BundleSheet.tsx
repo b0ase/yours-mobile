@@ -12,6 +12,7 @@ import { confirmUsbForApproval } from '../../services/usbPresence';
 import {
   buildSheetModel,
   originHost,
+  isIdentityKeyRequest,
   isKeyLinkRequest,
   isCertificateCallRequest,
   isCertificateDelete,
@@ -35,6 +36,7 @@ import {
   siteName,
   withoutSuffix,
 } from '../../services/approvalKind';
+import { connectWithButton } from '../../services/connectWithAction';
 import { ApprovalCard, Check, Chip, Cross, Info } from '../../components/approval/ApprovalCard';
 import { CARD } from '../../components/approval/cardTheme';
 import { ConnectHero, PayHero, SignInHero } from '../../components/approval/ApprovalHeroes';
@@ -580,11 +582,28 @@ export const BundleSheet = (props: {
   const inPane = pane !== null;
   // A line that joined live and was left unticked is asked about next, on its own sheet (permissionBundle.ts).
   const unanswered = model.lines.filter((l) => l.isNew && checked[l.requestID] === undefined).length;
+  // bPhoneX's connect card (services/connectWith.ts): the button says whether it can make calls.
+  const on = (test: (r: (typeof request.items)[number]) => boolean) => {
+    const i = model.lines.findIndex(
+      (l) => !l.isNew && request.items.some((r) => r.requestID === l.requestID && test(r)),
+    );
+    return i < 0 ? undefined : lineTicked(i);
+  };
+  const who =
+    request.items.some((r) => r.connectWith) && !careful && !model.payment ? on(isIdentityKeyRequest) : undefined;
+  const calls = on((r) => !!r.callSession && !!r.connectWith);
+  // Without "who you are" nothing on that card is allowed: the button says so, and refuses every line.
+  const dontConnect = who === false;
+  const callsCard = dontConnect || (who === true && calls !== undefined);
   const said = mainLabel({
-    verb: verb === 'Allow all' && (leftOut || unanswered) ? 'Allow' : verb,
+    verb: callsCard
+      ? connectWithButton(!dontConnect, !!calls)
+      : verb === 'Allow all' && (leftOut || unanswered)
+        ? 'Allow'
+        : verb,
     pays,
     mint: !!mint && !careful,
-    leftOut: seal ? '' : leftOut,
+    leftOut: seal || callsCard ? '' : leftOut,
     unanswered,
   });
   const deny = { label: 'Not now', onClick: () => void send('notNow'), disabled: denyDisabled };
@@ -598,10 +617,10 @@ export const BundleSheet = (props: {
     : !lastStep
       ? { label: 'Next', onClick: () => goStep(steps.step + 1), disabled: busy || settling }
       : {
-          label: noneTicked ? 'Tick a line to allow' : said,
-          name: leftOut.replace(/^ without /, ''),
-          onClick: () => void send('allow'),
-          disabled: allowDisabled || noneTicked,
+          label: noneTicked && !dontConnect ? 'Tick a line to allow' : said,
+          name: callsCard ? '' : leftOut.replace(/^ without /, ''),
+          onClick: () => void send(dontConnect ? 'notNow' : 'allow'),
+          disabled: allowDisabled || (noneTicked && !dontConnect),
           busy,
         };
 
