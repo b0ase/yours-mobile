@@ -9,8 +9,8 @@
  *   - A BSV-21 token (their own or anyone's): whole tokens, paid every 60 s.
  *   - "per call": one flat payment when the callee answers.
  * The caller's phone runs the meter (`decideMeterPayment`); the callee's phone enforces it: a call
- * whose next payment is overdue past the grace period is ended (`calleeShouldHangUp`). Receipts
- * travel over the call's own data channel (`PayNotice`); the money arrives through paymail.
+ * whose next payment is overdue past the grace period is ended (receipts.ts `unpaid`). Receipts
+ * travel over the call's own data channel (`PayNotice`) and are only claims: receipts.ts counts the money itself.
  */
 import { isNotSentProof, type NotSentProof } from '../../services/notSent';
 
@@ -448,13 +448,6 @@ export const capReachedAtS = (m: Meter): number => {
 /** Seconds of call left under the cap at `elapsedS` (Infinity for a flat price). */
 export const secondsLeftUnderCap = (m: Meter, elapsedS: number): number =>
   m.card.per === 'call' ? Infinity : Math.max(0, capReachedAtS(m) - elapsedS);
-
-/**
- * Callee side: end the call when the caller has not paid for the time being used. The first
- * payment must arrive within FIRST_PAYMENT_S of the answer; after that, GRACE_S past paid-through.
- */
-export const calleeShouldHangUp = (elapsedS: number, paidThroughS: number): boolean =>
-  paidThroughS <= 0 ? elapsedS > FIRST_PAYMENT_S : elapsedS > paidThroughS + GRACE_S;
 
 /** Receipt sent over the call's data channel after each payment. */
 export interface PayNotice {

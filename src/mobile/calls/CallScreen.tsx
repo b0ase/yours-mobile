@@ -283,12 +283,7 @@ export const CallScreen = () => {
           <SpendLine meter={call.paying.meter} since={call.since} />
         )}
         {PAID_CALLS_ENABLED && call.phase === 'active' && call.charging && (
-          <PaidThroughLine
-            card={call.charging.card}
-            paidThroughS={call.charging.paidThroughS}
-            paidUnits={call.charging.paidUnits}
-            since={call.since}
-          />
+          <PaidThroughLine charging={call.charging} since={call.since} />
         )}
         {PAID_CALLS_ENABLED && call.phase === 'active' && error && /payment/i.test(error) && (
           <div className="text-xs text-[#ff6b6b]">{error}</div>

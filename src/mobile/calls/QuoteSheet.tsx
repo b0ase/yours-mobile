@@ -3,7 +3,8 @@ import { Clock, Phone } from 'lucide-react';
 import { bareName } from '../names/names';
 import { fmtSats, useBsvUsd, usdToSats } from '../money/money';
 import { payeeLabel } from './payee';
-import { acceptQuote, declineQuote } from './store';
+import { acceptQuote, declineQuote, goOnForFree, hangUp } from './store';
+import { ASK_S, type Charging } from './receipts';
 import {
   amountLabel,
   costForMinutes,
@@ -13,7 +14,6 @@ import {
   secondsLeftUnderCap,
   WARN_BEFORE_S,
   type Meter,
-  type RateCard,
 } from './rateCard';
 import { formatDuration, type CallState } from './machine';
 
@@ -136,17 +136,8 @@ export const SpendLine = ({ meter, since }: { meter: Meter; since: number }) => 
 };
 
 /** Callee side, in the call: how far the caller has paid. */
-export const PaidThroughLine = ({
-  card,
-  paidThroughS,
-  paidUnits,
-  since,
-}: {
-  card: RateCard;
-  paidThroughS: number;
-  paidUnits: number;
-  since: number;
-}) => {
+export const PaidThroughLine = ({ charging, since }: { charging: Charging; since: number }) => {
+  const { card, paidThroughS, paidUnits, askedAtS, free } = charging;
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -155,6 +146,43 @@ export const PaidThroughLine = ({
   const elapsedS = (now - since) / 1000;
   const ahead = paidThroughS - elapsedS;
   const flat = card.per === 'call';
+  // Our side couldn't look, so it isn't the caller's No: the person chooses.
+  if (askedAtS !== null)
+    return (
+      <div
+        role="alert"
+        className="w-full max-w-[320px] rounded-2xl p-4 flex flex-col gap-3 text-left"
+        style={{ background: '#1d1e23', color: '#fff', textShadow: 'none' }}
+      >
+        <div>
+          <div className="text-base font-semibold">We couldn’t confirm their payment</div>
+          <div className="text-sm text-[#98A2B3]">
+            They may have paid. The call ends in {Math.max(0, Math.ceil(askedAtS + ASK_S - elapsedS))} s
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <button
+            className="flex-1 rounded-xl py-3 text-sm font-semibold"
+            style={{ background: GOLD, color: '#1a1300' }}
+            onClick={goOnForFree}
+          >
+            Go on for free
+          </button>
+          <button
+            className="flex-1 rounded-xl py-3 text-sm font-semibold border border-[#2b2f36]"
+            onClick={() => void hangUp('unpaid')}
+          >
+            End call
+          </button>
+        </div>
+      </div>
+    );
+  if (free)
+    return (
+      <div className="text-xs text-[#98A2B3]" aria-live="polite">
+        Free from here{paidUnits > 0 ? ` · received ${amountLabel(card.asset, paidUnits)}` : ''}
+      </div>
+    );
   return (
     <div className="text-xs" aria-live="polite">
       <span className="text-[color:var(--bw-accent)] font-semibold">Received {amountLabel(card.asset, paidUnits)}</span>
