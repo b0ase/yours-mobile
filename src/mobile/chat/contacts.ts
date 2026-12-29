@@ -248,6 +248,12 @@ export const mergeContacts = (
   return out.sort((a, b) => a.name.localeCompare(b.name));
 };
 
+/** The same person in a newer list, also when their cards were joined or a name of theirs was proven; else as they were. */
+export const sameContact = (list: Contact[], c: Contact): Contact =>
+  list.find((x) => x.cards?.some((id) => c.cards?.includes(id))) ??
+  list.find((x) => (c.identityKey && x.identityKey ? x.identityKey === c.identityKey : x.id === c.id)) ??
+  c;
+
 export const contactLine = (c: Contact) =>
   c.handle
     ? `$${c.handle}`

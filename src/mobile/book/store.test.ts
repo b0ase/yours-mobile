@@ -52,7 +52,9 @@ F._useClient(() => client);
 const B = await import('./store');
 const mail = await import('../bmail/store');
 const { split } = await import('../bmail/route');
-const { canMessage, contactLine, mergeContacts, payTarget, proveLabels, provenLabel } =
+const D = await import('./draft');
+const { newsLines } = await import('../friends/FriendsNotice');
+const { canMessage, contactLine, mergeContacts, payTarget, proveLabels, provenLabel, sameContact } =
   await import('../chat/contacts');
 
 /** Three accounts of one person, and the people in them. */
@@ -645,5 +647,118 @@ describe('two devices', () => {
     expect(mergeRecs({ 'k:x': x }, { 'k:x': y })).toEqual(mergeRecs({ 'k:x': y }, { 'k:x': x }));
     expect(Object.keys(dropOldRemovals({ 'k:x': removed }, REMOVED_KEPT_MS + 3))).toEqual([]);
     expect(Object.keys(dropOldRemovals({ 'k:x': old }, REMOVED_KEPT_MS + 3))).toEqual(['k:x']);
+  });
+});
+
+describe('review of 658d17c2', () => {
+  beforeEach(() => list(boase, [mira, 'Mira']));
+
+  test('somebody only trusted or blocked in the mailbox has no name of their own, so the real one is looked up', () => {
+    B.openBook(three, null);
+    B.setSender(boase.key, tobias, { trusted: true });
+    B.setSender(boase.key, ann, { blocked: true });
+    expect([B.nameInBook(tobias), B.nameInBook(ann)]).toEqual([undefined, undefined]);
+    expect(B.nameInBook(mira)).toBe('Mira');
+  });
+
+  test('an old text on an open screen never takes a newer one away', () => {
+    B.openBook(three, null);
+    const who = { identityKey: mira, name: 'Mira' };
+    const edit = (change: Partial<Card>, was?: Partial<Card>) => B.editContact([`k:${mira}`], who, change, was);
+    edit({ notes: 'Met in Oslo', phone: '1' });
+    // Another tab adds a line; then this one saves only the phone it changed.
+    edit({ notes: 'Met in Oslo\nLikes tea' });
+    edit({ phone: '2' }, { phone: '1' });
+    expect(card(mira)).toMatchObject({ phone: '2', notes: 'Met in Oslo\nLikes tea' });
+    // The same note changed in both places: both stay, and what they share is there once.
+    edit({ notes: 'Met in Bergen' }, { notes: 'Met in Oslo' });
+    expect(card(mira).notes).toBe('Met in Bergen\nLikes tea');
+    edit({ notes: 'New words' }, { notes: 'Something else' });
+    expect(card(mira).notes).toBe('New words\nMet in Bergen\nLikes tea');
+    // Two phone numbers: the one typed here, the other in the notes.
+    edit({ phone: '4' }, { phone: '3' });
+    expect(card(mira)).toMatchObject({ phone: '4', notes: 'New words\nMet in Bergen\nLikes tea\n2' });
+    // Emptied on purpose, with nothing changed elsewhere.
+    edit({ notes: '' }, { notes: card(mira).notes });
+    expect(card(mira).notes).toBe('');
+  });
+
+  test('a field follows the card until it is typed in; touching it writes nothing', () => {
+    let d = {};
+    expect(D.shownIn(d, 'notes', 'a')).toBe('a');
+    expect(D.shownIn(d, 'notes', 'a, b')).toBe('a, b');
+    expect(D.changedIn(d, ['notes'])).toBeNull();
+    d = D.typing(d, 'notes', 'a', 'a!');
+    d = D.typing(d, 'notes', 'a, b', 'a!!');
+    expect(D.shownIn(d, 'notes', 'a, b')).toBe('a!!');
+    expect(D.changedIn(d, ['notes', 'phone'])).toEqual({ change: { notes: 'a!!' }, was: { notes: 'a' } });
+    expect(D.changedIn(D.typing(d, 'notes', 'x', 'a '), ['notes'])).toBeNull();
+  });
+
+  test('an open card follows the person when their cards are joined or a name is proven', () => {
+    const c = (id: string, over: object = {}) => ({ id, name: '', identityKey: null, ...over }) as never;
+    const was = c('h:sam', { cards: ['h:sam'] });
+    const now = c('k:1', { cards: [`k:${mira}`, 'h:sam'] });
+    expect(sameContact([c('h:x'), now], was)).toBe(now);
+    const keyed = c('k:2', { identityKey: mira });
+    const named = c('h:mira', { identityKey: mira });
+    expect(sameContact([named], keyed)).toBe(named);
+    expect(sameContact([c('h:x')], keyed)).toBe(keyed);
+  });
+
+  test('a bChat contact removed on another device: still here, asked about, and gone or back as they say', () => {
+    B.openBook(three, null);
+    const ola = { handle: 'ola', name: 'Ola' };
+    const pia = { handle: 'pia', name: 'Pia' };
+    B.takeBchat('$me', [ola, pia]);
+    expect(B.leftBchat()).toEqual([]);
+    B.takeBchat('$me', [pia]);
+    expect(B.leftBchat()).toEqual([{ me: 'me', handle: 'ola', name: 'Ola' }]);
+    expect(names()).toEqual(['Mira', 'Ola', 'Pia']);
+    const [line] = newsLines({ ...F.friendsNews(), leftBchat: B.leftBchat() });
+    expect(line.text).toBe('Removed from bChat on another of your devices: Ola. They are still here.');
+    expect(line.does?.map((x) => x.label)).toEqual(['Bring back', 'Remove here too']);
+    // Still asked after a restart, and only under that bChat name.
+    restart();
+    B.takeBchat('$other', []);
+    expect(B.leftBchat()).toEqual([]);
+    B.takeBchat('$me', [pia]);
+    expect(B.leftBchat()).toHaveLength(1);
+    // Brought back: in the server's list again.
+    B.takeBchat('$me', [ola, pia]);
+    expect(B.leftBchat()).toEqual([]);
+    B.takeBchat('$me', []);
+    expect(B.leftBchat()).toHaveLength(2);
+    B.leaveBchat('me', 'ola');
+    B.leaveBchat('me', 'pia');
+    expect(names()).toEqual(['Mira']);
+    // Removed by hand here: nothing to ask.
+    B.takeBchat('$me', [ola]);
+    B.leaveBchat('$me', 'ola');
+    B.takeBchat('$me', []);
+    expect(B.leftBchat()).toEqual([]);
+  });
+
+  test('an agent’s contacts stay in a book of its own', async () => {
+    const agent: Acct = { key: K('8'), address: '1Agent' };
+    list(agent, [cy, 'Customer']);
+    save('bwallet.feed.follows', [{ bapId: null, address: '1Aaa', name: 'Fay' }]);
+    B.openBook(three, null);
+    const mine = names();
+    // The agent's account comes on screen before its book is open…
+    await open(agent);
+    expect(names()).toEqual(mine);
+    await B.addContact({ key: bo, name: 'Bo' });
+    expect(names()).toEqual(mine);
+    // …and then with it.
+    B.openBook(three, null, agent);
+    expect(names()).toEqual(['Bo', 'Customer']);
+    expect(B.editContact([`k:${cy}`], { identityKey: cy, name: 'Customer' }, { notes: 'Pays late' })).toBe(true);
+    expect(B.writesFree(bo, agent.key)).toBe(true);
+    B.openBook(three, null);
+    expect(names()).toEqual(mine);
+    expect(B.writesFree(cy, boase.key)).toBe(false);
+    B.openBook(three, null, agent);
+    expect(card(cy).notes).toBe('Pays late');
   });
 });

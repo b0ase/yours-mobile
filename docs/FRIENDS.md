@@ -7,6 +7,7 @@ in the older lists) and `book/store.ts` (keeping, reading and changing it). Ever
 
 - **Whose:** the main account of account syncing when that is on, otherwise the first account on the device. Never an
   agent account or a pot. When that changes the book moves; another person's wallet on the same device never gets it.
+  An agent account or a pot has a small book of its own, shown while it is open.
 - **Taking in:** once per account, everything this device has: its friends list, nicknames, both kinds of notes,
   favourites, people paid by name, and the mailbox's trusted and blocked senders. Follows and bChat contacts are linked
   cards. The old places keep what they have. An account's own server list is read when that account is opened, because
@@ -19,6 +20,8 @@ in the older lists) and `book/store.ts` (keeping, reading and changing it). Ever
   does not. Blocking or trusting somebody holds everywhere.
 - **Never lost in silence:** an edit is kept here first. No room on the device, a removal on another device and a server
   list that comes back short are each told at the top of the lists (`friends/FriendsNotice.tsx`).
+  A bChat contact removed on another device stays until the person says. A text that was changed on two screens keeps
+  both: the one being saved where it was typed, the other in the notes (`cards.ts` `editCard`).
 
 The audit below is from 12 Oct 2026, before the book.
 

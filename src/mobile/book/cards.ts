@@ -111,6 +111,25 @@ export const isMarked = (c: Card) => c.blocked.length + c.trusted.length > 0;
 export const isListed = (c: Card) => c.from.some((f) => f.src !== 'mail' && f.src !== 'recent');
 
 const joinText = (a: string, b: string) => (!b || a.includes(b) ? a : a ? `${a}\n${b}` : b);
+/**
+ * What the person changed on a card, put on the card as it is now. `was`: what those fields said when they began. A
+ * field that was changed elsewhere meanwhile keeps both texts: theirs where they typed it, the other in the notes.
+ */
+export const editCard = (now: Card, change: Partial<Card>, was: Partial<Card> = {}): Card => {
+  const out = { ...now, ...change };
+  const texts = ['nick', 'phone', 'email', 'notes'] as const;
+  const other = texts.filter((k) => change[k] !== undefined && was[k] !== undefined && now[k] !== was[k]);
+  for (const k of other) {
+    if (!now[k] || now[k] === out[k]) continue;
+    // Something added at the end elsewhere: only that part is new.
+    const added = k === 'notes' && was.notes && now.notes.startsWith(was.notes);
+    out.notes = joinText(out.notes, added ? now.notes.slice(was.notes!.length).trim() : now[k]);
+  }
+  return out;
+};
+/** Their name, unless the card has none and is called after its key or address. */
+export const ownName = (c: Card): string | undefined =>
+  c.name && c.name !== (c.identityKey ?? c.address ?? '').slice(0, 10) ? c.name : undefined;
 /** Two cards of one person as one: nothing either of them says is dropped. `a` wins where only one can stand. */
 export const joinCards = (a: Card, b: Card): Card => ({
   // A card without a name of its own is called after its key or handle.
