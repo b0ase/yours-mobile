@@ -7,7 +7,7 @@ import { bareName } from '../names/names';
 import { Sheet } from '../phone/Sheet';
 import { requestBooking, type PeerBPhone } from './bphone';
 import { SERVICE_CHIPS, servicesIn, type ServiceChip } from './phone';
-import { busy, type Peer } from './machine';
+import { busy, shortKey, type Peer } from './machine';
 import { BOOKING_MINUTES, bookingSlots, categoryLabel, DAYS, isOpenAt, nextOpening, rateShort } from './rateCard';
 import { dial } from './store';
 import { useCalls } from './useCalls';
@@ -21,8 +21,9 @@ const f = (u: string, i?: RequestInit) => fetch(u, i);
 
 const peerOf = (p: PeerBPhone): Peer => ({
   key: p.key,
-  label: p.paymail ?? p.name ?? p.key.slice(0, 10),
-  verified: !!p.paymail,
+  // Checked when it is dialled (store.ts): the list's word for it isn't a check.
+  label: p.paymail ?? shortKey(p.key),
+  verified: false,
 });
 
 const serviceName = (p: PeerBPhone) => bareName(p.name ?? p.paymail ?? '') || p.key.slice(0, 10);

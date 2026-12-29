@@ -22,7 +22,7 @@ import { approvalKindForSheet } from './approvalKind';
 import { buildSheetModel, sheetAnswer, sheetView, type BundleRequest } from './permissionBundle';
 import { revokeBasketGrantsForOriginator, revokeReservedBasketGrants, isReservedBasket } from './reservedBaskets';
 import { SessionBasketDenials } from './sessionDenials';
-import { needsReconnect, noteDisconnect, noteReconnected, parseReconnectState } from './reconnectGate';
+import { disconnectedAt, needsReconnect, noteDisconnect, noteReconnected, parseReconnectState } from './reconnectGate';
 import { heldBsv21BalancesWithout } from '../mobile/airdrops/heldBalances';
 import {
   QUARANTINE_MIRROR_PREFIX,
@@ -279,10 +279,10 @@ describe('getBalanceSummary: the grant is per origin and per account', () => {
     let state = parseReconnectState(undefined);
     expect(needsReconnect(state, 'game.example', t0)).toBe(false);
     state = noteDisconnect(state, 'game.example', t0);
-    // This is what balanceSummaryDeps.granted checks first: true means "not granted".
-    expect(needsReconnect(state, 'game.example', t0 + 1000)).toBe(true);
+    // This is what balanceSummaryDeps.granted checks first: a leave from before then is not granted.
+    expect(disconnectedAt(state, 'game.example', t0 + 1000)).toBe(t0);
     state = noteReconnected(state, 'game.example', t0 + 2000);
-    expect(needsReconnect(state, 'game.example', t0 + 3000)).toBe(false);
+    expect(disconnectedAt(state, 'game.example', t0 + 3000)).toBe(null);
   });
 });
 

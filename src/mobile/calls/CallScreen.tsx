@@ -1,5 +1,6 @@
 import { useKeepOpen } from '../../services/keepOpen';
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Ban,
   BadgeCheck,
@@ -16,6 +17,18 @@ import {
   VideoOff,
   Volume2,
 } from 'lucide-react';
+import { useTermsAccepted } from '../ugc/useTermsAccepted';
+import { GROUND_TOP, guardGround } from '../../pages/requests/ground';
+import {
+  BUTTON_WORDS,
+  callLayer,
+  callScene,
+  nameToSave,
+  RINGING_LAYER,
+  termsBeforeAnswer,
+  termsSheetUp,
+} from './callLook';
+import { useScene } from './useScene';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { walletReady } from '../../utils/walletReady';
 import { useAccountNames } from '../names/accountNames';
@@ -43,6 +56,7 @@ import {
   toggleSpeaker,
 } from './store';
 import { useCalls } from './useCalls';
+import { NameThem } from './NameThem';
 import { RecordAskBar } from './RecordAskBar';
 import { keepCallName } from '../../services/callName';
 import { MediaPermissionNote } from '../permissions/MediaPermissionNote';
@@ -91,6 +105,7 @@ import { PaidThroughLine, QuoteSheet, SpendLine } from './QuoteSheet';
  * the push when it inserts the `wallet_calls` row.
  */
 const GOLD = 'var(--bw-accent)';
+guardGround();
 
 const Round = ({
   label,
@@ -112,7 +127,9 @@ const Round = ({
     >
       {children}
     </span>
-    <span className="text-xs text-[#c9ccd1]">{label}</span>
+    <span className="text-xs rounded-full px-2 py-0.5" style={BUTTON_WORDS}>
+      {label}
+    </span>
   </button>
 );
 
@@ -155,6 +172,7 @@ export const CallScreen = () => {
   const { call, error, denied, sharing, remoteShare, record, recordStopFailed } = useCalls();
   useKeepOpen(busy(call));
   const [note, setNote] = useState('');
+  const [naming, setNaming] = useState('');
   const localRef = useRef<HTMLVideoElement>(null);
   const remoteRef = useRef<HTMLVideoElement>(null);
   const screenRef = useRef<HTMLVideoElement>(null);
@@ -188,7 +206,33 @@ export const CallScreen = () => {
 
   useEffect(() => setNote(''), [call.phase]);
 
-  if (call.phase === 'idle') return null;
+  // Accept before the terms were ever agreed: they are shown first, and Continue there answers.
+  const termsAgreed = useTermsAccepted();
+  const [answering, setAnswering] = useState<{ callId: string; video?: boolean } | null>(null);
+  const ringing = call.phase === 'incoming' ? call.callId : null;
+  const waits = !!answering && answering.callId === ringing;
+  const answer = (opts: { video?: boolean } = {}) => {
+    if (ringing && termsBeforeAnswer(termsAgreed, termsSheetUp())) setAnswering({ callId: ringing, ...opts });
+    else void accept(opts);
+  };
+  useEffect(() => {
+    if (!answering) return;
+    if (!waits) return setAnswering(null); // they gave up, or it was declined
+    if (!termsAgreed) return;
+    setAnswering(null);
+    void accept({ video: answering.video });
+  }, [answering, waits, termsAgreed]);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  // Over everything for the moment in which no press counts: a frame of another site can't be told (ground.ts).
+  const shield =
+    useScene(callScene(call.phase, waits), rootRef) &&
+    createPortal(
+      <div className="fixed inset-0" style={{ zIndex: RINGING_LAYER + 1 }} data-testid="call-shift" />,
+      document.body,
+    );
+
+  if (call.phase === 'idle') return shield || null;
   const peer = call.peer;
   const camLayout = videoLayout(call);
   const cam = 'camera' in call ? call : null;
@@ -204,10 +248,15 @@ export const CallScreen = () => {
     display: v === 'none' ? 'none' : 'block',
   });
 
-  return (
+  // On <body>: the web wallet's own column (#root, web.css) keeps everything inside it under what is put on <body>.
+  return createPortal(
     <div
-      className="fixed inset-0 z-[200] flex flex-col items-center justify-between text-white"
+      ref={rootRef}
+      tabIndex={-1}
+      {...{ [GROUND_TOP]: '' }}
+      className="fixed inset-0 flex flex-col items-center justify-between text-white outline-none"
       style={{
+        zIndex: callLayer(call.phase, waits),
         background: 'linear-gradient(180deg,#141518 0%,#050506 100%)',
         paddingTop: 'calc(var(--wallet-inset-top, 0px) + 72px)',
         paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 48px)',
@@ -257,11 +306,21 @@ export const CallScreen = () => {
             {bareName(peer.label).replace(/^\$/, '').slice(0, 1).toUpperCase()}
           </div>
         )}
-        <div className="flex items-center gap-1.5 max-w-[300px]">
+        <div
+          className="flex items-center gap-1.5 max-w-[300px] rounded-full px-3"
+          style={videoOn ? BUTTON_WORDS : undefined}
+        >
           <span className="text-2xl font-semibold truncate">{bareName(peer.label)}</span>
           {peer.verified && <BadgeCheck size={18} color="#2ecc71" aria-label="Name verified" />}
         </div>
-        <div className="text-sm text-[#98A2B3]">{status(call)}</div>
+        {peer.mine && (
+          <div className="text-xs text-[#c9ccd1] rounded-full px-2" style={videoOn ? BUTTON_WORDS : undefined}>
+            From your contacts
+          </div>
+        )}
+        <div className="text-sm text-[#98A2B3] rounded-full px-2" style={videoOn ? BUTTON_WORDS : undefined}>
+          {status(call)}
+        </div>
         {IS_EXTENSION && !isCallsWindow() && call.phase !== 'incoming' && (
           <div className="text-xs text-[#98A2B3]">
             Closing this panel ends the call.{' '}
@@ -307,16 +366,16 @@ export const CallScreen = () => {
             <Round label="Decline" bg="#e5484d" onClick={() => void decline()}>
               <PhoneOff size={26} color="#fff" />
             </Round>
-            <Round label="Video" bg="#2ecc71" onClick={() => void accept({ video: true })}>
+            <Round label="Video" bg="#2ecc71" onClick={() => answer({ video: true })}>
               <Video size={26} color="#fff" />
             </Round>
-            <Round label="Accept" bg="#2ecc71" onClick={() => void accept()}>
+            <Round label="Accept" bg="#2ecc71" onClick={() => answer()}>
               <Phone size={26} color="#fff" />
             </Round>
           </div>
           <button
             className="flex items-center gap-1.5 text-xs text-[#98A2B3]"
-            onClick={() => void blockCaller(peer.key, peer.label).catch(() => undefined)}
+            onClick={() => void blockCaller(peer).catch(() => undefined)}
           >
             <Ban size={14} /> Block this caller
           </button>
@@ -384,13 +443,25 @@ export const CallScreen = () => {
               {call.spent.card.asset.kind === 'bsv' ? 'in BSV' : ''} · bPhone
             </div>
           )}
+          {naming === peer.key && (
+            <NameThem
+              of={peer.key}
+              onDone={(problem) => {
+                setNaming('');
+                setNote(problem ?? '');
+              }}
+            />
+          )}
           {!inBook(peer.key) && (
             <button
               className="w-full rounded-xl py-3 flex items-center justify-center gap-2 font-semibold"
               style={{ background: GOLD, color: '#1a1300' }}
               onClick={() =>
-                void addContact({ key: peer.key, name: peer.label })
-                  .then((kept) => setNote(keptText(kept, 'Added to friends')))
+                void nameToSave(peer.key, peer.verified ? peer.label : null, async () => peer)
+                  .then(async ({ name, checked }) => {
+                    setNote(keptText(await addContact({ key: peer.key, name }), 'Added to friends'));
+                    if (!checked) setNaming(peer.key);
+                  })
                   .catch((e) => setNote(e instanceof Error ? e.message : String(e)))
               }
             >
@@ -402,7 +473,9 @@ export const CallScreen = () => {
           </button>
         </div>
       )}
-    </div>
+      {shield}
+    </div>,
+    document.body,
   );
 };
 

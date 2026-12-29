@@ -13,6 +13,7 @@ import type {
 import { UnlockWallet } from './components/UnlockWallet';
 import { PageLoader } from './components/PageLoader';
 import { BottomMenuProvider } from './contexts/providers/BottomMenuProvider';
+import { guardGround } from './pages/requests/ground';
 import { ServiceProvider } from './contexts/providers/ServiceProvider';
 import { SnackbarProvider } from './contexts/providers/SnackbarProvider';
 import { ThemeProvider } from './contexts/providers/ThemeProvider';
@@ -518,6 +519,7 @@ const PromptApp = () => {
   );
 };
 
+guardGround();
 const root = document.getElementById('root');
 if (!root) throw new Error('Root element');
 ReactDOM.createRoot(root).render(

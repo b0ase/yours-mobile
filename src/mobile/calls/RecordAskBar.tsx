@@ -10,8 +10,8 @@ const ARM_MS = 600;
 
 /** "Alex wants to record this call", and the red dot while it is recorded, over the top of the call screen. */
 export const RecordAskBar = ({ peer, record, stopFailed }: { peer: Peer; record: RecordView; stopFailed: boolean }) => {
-  // The name this wallet looked up itself: a name the caller gave could be anybody's.
-  const who = peer.verified ? bareName(peer.label) : 'The other person';
+  // The name this wallet looked up itself, or the person's own for them: a name the caller gave could be anybody's.
+  const who = peer.verified || peer.mine ? bareName(peer.label) : 'The other person';
   const ask = record.ask;
   // Of this very card: the other side picks the id, and could send one that was armed before.
   const card = ask?.card ?? 0;

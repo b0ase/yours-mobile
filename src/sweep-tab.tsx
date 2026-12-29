@@ -11,6 +11,7 @@ import { decrypt } from './utils/crypto';
 import { cancelOwnedOrdLockListings } from './utils/cancelOrdLockListings';
 import { BetaGate } from './mobile/sweep/BetaGate';
 import './sweep-tab.css';
+import { guardGround } from './pages/requests/ground';
 import { BPulse } from './components/BPulse';
 
 // WhatsOnChain requests share the app's one ~3/s budget (services/wocLimiter.ts).
@@ -151,6 +152,7 @@ function SweepTab() {
   );
 }
 
+guardGround();
 const root = document.getElementById('root');
 if (!root) throw new Error('Root element not found');
 ReactDOM.createRoot(root).render(<SweepTab />);
