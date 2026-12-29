@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useBackClose } from '../backStack';
 import { APPEAR_HOLD_MS } from '../../pages/requests/sheetControls';
 import { firstChoice, type DocCard } from './docCard';
+import { secondTapGuard } from './secondTap';
 import {
   SIG_H,
   SIG_VIEWBOX,
@@ -111,7 +112,7 @@ const CardChoice = (p: {
             Review document
           </button>
         )}
-        <button type="button" className="bw-sigpad-turn-text" onClick={p.onCancel}>
+        <button type="button" className="bw-sigpad-turn-text" data-cancel onClick={p.onCancel}>
           Cancel
         </button>
       </div>
@@ -119,13 +120,13 @@ const CardChoice = (p: {
   );
 };
 
-/** The page under the sheet must not scroll, bounce or zoom while the pad is up. The screens with no pad scroll themselves. */
+/** The page under the sheet must not scroll, bounce or zoom while the pad is up. Screens with no pad, and the words beside one, scroll themselves. */
 const useFixedWhileOpen = (sheet: RefObject<HTMLDivElement | null>) => {
   useEffect(() => {
     const el = sheet.current;
     const stop = (e: Event) => e.preventDefault();
     const move = (e: Event) => {
-      if (!(e.target as Element | null)?.closest?.('.bw-sigpad-turn')) e.preventDefault();
+      if (!(e.target as Element | null)?.closest?.('.bw-sigpad-turn, .bw-sigpad-words')) e.preventDefault();
     };
     el?.focus({ preventScroll: true });
     el?.addEventListener('touchmove', move, { passive: false });
@@ -172,6 +173,11 @@ export const SignaturePad = ({
   const [error, setError] = useState('');
   const [choice, setChoice] = useState(() => firstChoice(card, initialStrokes));
   const [keep, setKeep] = useState(false);
+  const [taps] = useState(() => secondTapGuard());
+  const turnTo = (to: 'card' | 'draw') => {
+    taps.turned();
+    setChoice(to);
+  };
   const live = useRef<SigStroke | null>(null);
   const [, redraw] = useState(0);
   const mode = padMode({ sideways, portraitPhone: usePortraitPhone() });
@@ -248,6 +254,9 @@ export const SignaturePad = ({
     <p className="bw-sigpad-note">{error || note || 'Stays on this device. Nothing is sent or put on-chain.'}</p>
   );
 
+  // They came here from the card screen, which shows the document and the note. Without a card signature there is none.
+  const chose = !!card?.path;
+
   // Unticked: a signature is kept only by somebody who asked for it.
   const keepRow = card && (
     <label className="bw-sigpad-keep">
@@ -260,6 +269,8 @@ export const SignaturePad = ({
     <div
       ref={root}
       tabIndex={-1}
+      onPointerDownCapture={taps.hear}
+      onClickCapture={taps.hear}
       className={`bw-sigpad${rotated ? ' is-rotated' : ''}${sideways ? ' is-sideways' : ''}`}
       role="dialog"
       aria-modal="true"
@@ -271,7 +282,7 @@ export const SignaturePad = ({
           details={details}
           note={note}
           onUse={() => onSave(card.path, [])}
-          onFresh={() => setChoice('draw')}
+          onFresh={() => turnTo('draw')}
           onReview={onReview && (() => onReview([]))}
           onCancel={onCancel}
         />
@@ -299,11 +310,11 @@ export const SignaturePad = ({
               </button>
             )}
             {card?.path && (
-              <button type="button" className="bw-sigpad-turn-text" onClick={() => setChoice('card')}>
+              <button type="button" className="bw-sigpad-turn-text" onClick={() => turnTo('card')}>
                 Use my card signature instead
               </button>
             )}
-            <button type="button" className="bw-sigpad-turn-text" onClick={onCancel}>
+            <button type="button" className="bw-sigpad-turn-text" data-cancel onClick={onCancel}>
               Cancel
             </button>
           </div>
@@ -335,22 +346,27 @@ export const SignaturePad = ({
               </button>
             </div>
             {card?.path && (
-              <button type="button" className="bw-sigpad-side-cancel" onClick={() => setChoice('card')}>
+              <button type="button" className="bw-sigpad-side-cancel" onClick={() => turnTo('card')}>
                 Use my card
               </button>
             )}
-            <button type="button" className="bw-sigpad-side-cancel" onClick={onCancel}>
+            <button type="button" className="bw-sigpad-side-cancel" data-cancel onClick={onCancel}>
               Cancel
             </button>
           </div>
         </div>
       ) : (
         <div className="bw-sigpad-sheet">
-          <div className="bw-sigpad-title">{rotated ? 'Sign along the phone' : 'Sign with your finger'}</div>
-          {details}
+          {(chose || !details) && (
+            <div className="bw-sigpad-title">{rotated ? 'Sign along the phone' : 'Sign with your finger'}</div>
+          )}
           {box}
-          {shownNote}
-          {keepRow}
+          {/* What is being signed, unless the card screen has just said it. It gives way before Save does. */}
+          <div className="bw-sigpad-words">
+            {!chose && details}
+            {(!chose || error) && shownNote}
+            {keepRow}
+          </div>
           <div className="bw-sigpad-btns">
             <button type="button" onClick={() => setStrokes([])} disabled={!strokes.length}>
               Clear
@@ -358,8 +374,13 @@ export const SignaturePad = ({
             <button type="button" onClick={() => setStrokes((s) => s.slice(0, -1))} disabled={!strokes.length}>
               Undo
             </button>
+            {card?.path && (
+              <button type="button" onClick={() => turnTo('card')}>
+                Use my card
+              </button>
+            )}
             <span />
-            <button type="button" onClick={onCancel}>
+            <button type="button" data-cancel onClick={onCancel}>
               Cancel
             </button>
             <button type="button" className="is-primary" onClick={save} disabled={!strokes.length}>

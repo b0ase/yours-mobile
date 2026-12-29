@@ -992,6 +992,7 @@ body,
 }
 .bw-sigpad-sheet {
   width: min(100%, 760px);
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1055,6 +1056,7 @@ body,
   width: calc(100vh - 40px);
   width: calc(100dvh - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   max-width: none;
+  max-height: calc(100vw - 8px);
   transform: translate(-50%, -50%) rotate(90deg);
 }
 .bw-sigpad.is-rotated .bw-sigpad-box {
@@ -1134,7 +1136,7 @@ body,
 .bw-sigpad-side .bw-sigpad-side-cancel {
   background: transparent;
   border-color: transparent;
-  color: var(--bw-wcard-muted, #8e8e89);
+  color: var(--bw-text, #f2f2f0);
 }
 /* Portrait prompt: full screen, centred, calm; two plain stacked buttons at the bottom. */
 .bw-sigpad-turn {
@@ -1288,6 +1290,7 @@ body,
 }
 .bw-sigpad-box {
   position: relative;
+  flex: none;
   width: 100%;
   aspect-ratio: 4 / 1;
   max-height: 60vh;
@@ -1324,9 +1327,29 @@ body,
   color: var(--bw-wcard-muted, var(--bw-muted, #8e8e89));
 }
 .bw-sigpad-btns {
-  display: grid;
-  grid-template-columns: auto auto 1fr auto auto;
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
   gap: 8px;
+}
+.bw-sigpad-btns > span {
+  flex: 1;
+}
+/* What is being signed, beside the pad: with large text it scrolls, so Save stays on the screen. */
+.bw-sigpad-words {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+  touch-action: pan-x pan-y;
+}
+.bw-sigpad-words > * {
+  flex: none;
+}
+.bw-sigpad-words:empty {
+  display: none;
 }
 .bw-sigpad-btns button,
 .bw-sigpad-menu button {
