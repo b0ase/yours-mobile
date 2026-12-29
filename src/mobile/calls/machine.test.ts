@@ -265,16 +265,24 @@ describe('bPhone: priced calls', () => {
       { type: 'ACCEPT', charging: card },
       { type: 'MEDIA_UP', at: 0 },
     );
-    expect(s).toMatchObject({ phase: 'active', charging: { card, paidThroughS: 0, seq: 0, paidUnits: 0 } });
-    const notice = { t: 'bphone.pay' as const, seq: 1, units: 0.34, throughS: 10, txid: null };
-    s = reduce(s, { type: 'RECEIPT', notice });
-    expect(s).toMatchObject({ charging: { paidThroughS: 10, seq: 1, paidUnits: 0.34 } });
-    expect(reduce(s, { type: 'RECEIPT', notice })).toBe(s); // a repeat
-    expect(reduce(s, { type: 'RECEIPT', notice: { ...notice, seq: 0, throughS: 99 } })).toBe(s); // out of order
-    s = reduce(s, { type: 'RECEIPT', notice: { ...notice, seq: 2, units: 0.33, throughS: 20 } });
-    expect(s).toMatchObject({ charging: { paidThroughS: 20, paidUnits: 0.67 } });
+    expect(s).toMatchObject({ phase: 'active', charging: { card, paidThroughS: 0, paidUnits: 0 } });
+    const [a, b] = ['a'.repeat(64), 'b'.repeat(64)];
+    const notice = { t: 'bphone.pay' as const, seq: 1, units: 999, throughS: 1e9, txid: a };
+    const callId = (s as { callId: string }).callId;
+    const at = 5000;
+    s = reduce(s, { type: 'RECEIPT', notice, at });
+    // What the receipt says is only a claim: nothing is paid until this wallet has seen it.
+    expect(s).toMatchObject({ charging: { paidThroughS: 0, paidUnits: 0, pending: [{ txid: a }] } });
+    expect(reduce(s, { type: 'RECEIPT', notice, at })).toBe(s); // a repeat
+    expect(reduce(s, { type: 'RECEIVED', callId: 'another call', txid: a, units: 0.34, at })).toBe(s);
+    expect(reduce(s, { type: 'RECEIVED', callId, txid: b, units: 0.34, at })).toBe(s); // never named
+    s = reduce(s, { type: 'RECEIVED', callId, txid: a, units: 0.34, at });
+    expect(s).toMatchObject({ charging: { paidUnits: 0.34, pending: [] } });
+    s = reduce(s, { type: 'RECEIPT', notice: { ...notice, seq: 0, txid: b }, at });
+    s = reduce(s, { type: 'RECEIVED', callId, txid: b, units: 0.33, at });
+    expect((s as { charging: { paidUnits: number } }).charging.paidUnits).toBeCloseTo(0.67);
     s = reduce(s, { type: 'HANGUP', at: 31_000, reason: 'unpaid' });
-    expect(s).toMatchObject({ phase: 'ended', reason: 'unpaid', spent: { card, units: 0.67 } });
+    expect(s).toMatchObject({ phase: 'ended', reason: 'unpaid', spent: { card } });
   });
 
   test('a free call carries no meter and no spent line', () => {
@@ -291,6 +299,7 @@ describe('bPhone: priced calls', () => {
       reduce(run(IDLE, { type: 'DIAL', peer }), {
         type: 'RECEIPT',
         notice: { t: 'bphone.pay', seq: 1, units: 1, throughS: 1, txid: null },
+        at: 1,
       }).phase,
     ).toBe('dialing');
   });

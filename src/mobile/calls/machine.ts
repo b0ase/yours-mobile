@@ -13,6 +13,7 @@
  */
 
 import { startMeter, type Meter, type PayNotice, type PayTo, type RateCard } from './rateCard';
+import { asking, claimed, goFree, settled, startCharging, type Charging } from './receipts';
 
 export type ServerStatus = 'ringing' | 'active' | 'declined' | 'cancelled' | 'missed' | 'ended';
 
@@ -71,7 +72,7 @@ export interface VideoState {
  */
 export interface PaidState {
   paying?: { meter: Meter; payTo: PayTo };
-  charging?: { card: RateCard; paidThroughS: number; seq: number; paidUnits: number };
+  charging?: Charging;
 }
 
 export type CallState =
@@ -113,8 +114,13 @@ export type CallEvent =
   | { type: 'METER'; meter: Meter }
   /** Caller side: a payment ended. Applied only to the call and the payment it belongs to, while still in flight. */
   | { type: 'PAID'; callId: string; payment: number; settle: (m: Meter) => Meter }
-  /** Callee side: a receipt arrived over the data channel. Out-of-order / repeated seqs are ignored. */
-  | { type: 'RECEIPT'; notice: PayNotice }
+  /** Callee side: the caller named a payment. Only a claim: it counts when this wallet has seen it (receipts.ts). */
+  | { type: 'RECEIPT'; notice: PayNotice; at: number }
+  /** Callee side: that payment was looked up, and this is what it brought. */
+  | { type: 'RECEIVED'; callId: string; txid: string; units: number; at: number }
+  /** Callee side: a payment was named, and isn't there. Ask whether to go on for free; and they said yes. */
+  | { type: 'ASK_FREE'; at: number }
+  | { type: 'GO_FREE' }
   | { type: 'HANGUP'; at: number; reason?: 'unpaid' | 'cap' | 'unclear' }
   | { type: 'FAIL'; message: string; reason?: EndReason }
   | { type: 'TOGGLE_MUTE' }
@@ -209,7 +215,7 @@ export function reduce(s: CallState, e: CallEvent): CallState {
             callId: s.callId,
             ...NO_VIDEO,
             camera: !!e.video,
-            ...(e.charging ? { charging: { card: e.charging, paidThroughS: 0, seq: 0, paidUnits: 0 } } : {}),
+            ...(e.charging ? { charging: startCharging(e.charging) } : {}),
           }
         : s;
     case 'DECLINE':
@@ -236,19 +242,23 @@ export function reduce(s: CallState, e: CallEvent): CallState {
       return { ...s, paying: { ...s.paying, meter: e.settle(meter) } };
     }
     case 'RECEIPT': {
-      if (s.phase !== 'active' || !s.charging) return s;
-      const n = e.notice;
-      if (n.seq <= s.charging.seq) return s; // a repeat or an old receipt
-      return {
-        ...s,
-        charging: {
-          ...s.charging,
-          seq: n.seq,
-          paidThroughS: Math.max(s.charging.paidThroughS, n.throughS),
-          paidUnits: s.charging.paidUnits + n.units,
-        },
-      };
+      // It may come while this side is still joining: kept, and looked up once the call is on.
+      if ((s.phase !== 'active' && s.phase !== 'connecting') || !s.charging) return s;
+      const charging = claimed(s.charging, e.notice.txid, s.phase === 'active' ? (e.at - s.since) / 1000 : 0);
+      return charging === s.charging ? s : { ...s, charging };
     }
+    case 'RECEIVED': {
+      if (s.phase !== 'active' || s.callId !== e.callId || !s.charging) return s;
+      const charging = settled(s.charging, e.txid, e.units, (e.at - s.since) / 1000);
+      return charging === s.charging ? s : { ...s, charging };
+    }
+    case 'ASK_FREE': {
+      if (s.phase !== 'active' || !s.charging) return s;
+      const charging = asking(s.charging, (e.at - s.since) / 1000);
+      return charging === s.charging ? s : { ...s, charging };
+    }
+    case 'GO_FREE':
+      return s.phase === 'active' && s.charging ? { ...s, charging: goFree(s.charging) } : s;
     case 'REMOTE': {
       if (s.phase === 'idle' || s.phase === 'ended' || callIdOf(s) !== e.callId) return s;
       if (e.status === 'active') {

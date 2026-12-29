@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
   bookingSlots,
-  calleeShouldHangUp,
   capEndReason,
   capReachedAtS,
   checkCardToken,
@@ -10,9 +9,7 @@ import {
   decideMeterPayment,
   failPayment,
   holdPayment,
-  FIRST_PAYMENT_S,
   FOREVER_S,
-  GRACE_S,
   hoursLabel,
   isOpenAt,
   localClock,
@@ -239,13 +236,6 @@ describe('meter (caller side)', () => {
 });
 
 describe('callee enforcement and receipts', () => {
-  test('first payment within FIRST_PAYMENT_S, then GRACE_S past paid-through', () => {
-    expect(calleeShouldHangUp(FIRST_PAYMENT_S, 0)).toBe(false);
-    expect(calleeShouldHangUp(FIRST_PAYMENT_S + 1, 0)).toBe(true);
-    expect(calleeShouldHangUp(29, 20)).toBe(false);
-    expect(calleeShouldHangUp(20 + GRACE_S + 1, 20)).toBe(true);
-    expect(calleeShouldHangUp(1e8, FOREVER_S)).toBe(false);
-  });
   test('receipts round-trip and reject junk', () => {
     const n = payNotice(3, 0.34, 30, 'B'.repeat(64));
     expect(parsePayNotice(JSON.parse(JSON.stringify(n)))).toEqual({ ...n, txid: 'b'.repeat(64) });
