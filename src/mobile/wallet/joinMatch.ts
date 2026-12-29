@@ -2,7 +2,7 @@ import type { Contact } from '../chat/contacts';
 
 /**
  * Contacts auto-match (roadmap: "Contacts auto-match to paymails as friends join", /invite). An address-book
- * contact that carries an X handle (@mike), a HandCash/bChat handle ($mike) or an email-like name
+ * contact that carries an X handle (@mike: only mike.x@bwalletx.com, which takes an X sign-in to claim), a HandCash/bChat handle ($mike) or an email-like name
  * (mike@gmail.com) but no paymail is checked against bWalletX paymail resolution: mike@bwalletx.com.
  *
  * Private by design: one lookup per name, never a bulk upload of the list; each contact at most once a day;
@@ -40,8 +40,10 @@ export const candidateName = (c: Contact): string | null => {
   };
   if (c.handle) return pick(c.handle);
   const n = (c.name || '').trim().toLowerCase();
-  const x = n.match(/^[@$]([a-z0-9_.-]{1,50})$/); // @x handle or $handcash handle
-  if (x) return pick(x[1]);
+  const x = n.match(/^@([a-z0-9_]{1,15})$/); // on X: whoever has the plain name here may be somebody else
+  if (x) return `${x[1]}.x`;
+  const d = n.match(/^\$([a-z0-9_.-]{1,50})$/); // $handcash handle
+  if (d) return pick(d[1]);
   const e = n.match(/^([a-z0-9._+-]{1,64})@[a-z0-9-]+(\.[a-z0-9-]+)+$/); // email-like
   if (e) return pick(e[1].split('+')[0]);
   return null;

@@ -20,7 +20,7 @@ import { FriendsNotice } from '../friends/FriendsNotice';
 import { getPersonalLink, normId } from '../names/personalToken';
 import { requestChatRoom } from '../chat/nav';
 import { tokenKey } from '../chat/tokenRooms';
-import type { Contact } from '../chat/contacts';
+import { sameContact, type Contact } from '../chat/contacts';
 import { ContactCard } from './ContactCard';
 
 const f = (u: string, i?: RequestInit) => fetch(u, i);
@@ -75,7 +75,8 @@ export const FriendsSection = () => {
   };
 
   const shown = filterContacts(contacts, query);
-  if (open) return <ContactCard c={open} onBack={() => setOpen(null)} />;
+  // As they are in the address book now, not when the card was opened.
+  if (open) return <ContactCard c={sameContact(contacts, open)} onBack={() => setOpen(null)} />;
   return (
     <div className="w-[92%] mx-auto flex flex-col gap-3 pb-6">
       {me && (

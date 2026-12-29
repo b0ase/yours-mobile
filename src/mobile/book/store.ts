@@ -38,6 +38,7 @@ import {
   cleanIdent,
   cleanRec,
   dropOldRemovals,
+  editCard,
   EVERYWHERE,
   findCard,
   hasFrom,
@@ -49,6 +50,7 @@ import {
   keeperOf,
   mergeRecs,
   movesFrom,
+  ownName,
   ownerOf,
   withFrom,
   withoutFrom,
@@ -258,9 +260,20 @@ const remove = (b: Book, id: string) => {
 /** The person's accounts on this device. Agent accounts and pots are not among them. */
 let mine: Acct[] = [];
 
-/** Open the book for the accounts on this device, and take in every account that isn't in it yet. */
-export const openBook = (accounts: Acct[], syncMain: string | null) => {
-  mine = accounts;
+/** An agent account or a pot is open: it has a book of its own, apart from the person's. */
+let apart = false;
+/**
+ * Open the book for the accounts on this device, and take in every account that isn't in it yet. `agent`: the open
+ * account is an agent's or a pot, so this is its own book, and the person's stays closed.
+ */
+export const openBook = (accounts: Acct[], syncMain: string | null, agent?: Acct) => {
+  mine = agent ? [agent] : accounts;
+  apart = !!agent;
+  if (agent) {
+    owner = agent.key;
+    takeAccounts();
+    return;
+  }
   const last = json(OWNER) as LastOwner | null;
   const next = ownerOf(accounts, syncMain, last?.key ? { key: last.key, accounts: strings(last.accounts) } : null);
   if (!next) {
@@ -283,7 +296,10 @@ export const openBook = (accounts: Acct[], syncMain: string | null) => {
     if (moved) localStorage.removeItem(bookKey(from));
     noteOwner(moved ? next : from);
   } else noteOwner(next);
-  const todo = accounts.filter((a) => !load()!.brought.includes(a.key));
+  takeAccounts();
+};
+const takeAccounts = () => {
+  const todo = mine.filter((a) => !load()!.brought.includes(a.key));
   if (todo.length)
     edit((b, put) => {
       for (const a of todo) {
@@ -319,13 +335,18 @@ const noteOwner = (key: string) => {
 export const startBook = async (store: ChromeStorageService) => {
   const s = await store.getAndSetStorage();
   const agents = new Set(listAgentAccounts().map((a) => a.identityAddress));
-  const accounts = store.getAllAccounts().flatMap((a) => {
+  const all = store.getAllAccounts().flatMap((a) => {
     const address = a.addresses?.identityAddress;
     const key = a.pubKeys?.identityPubKey?.toLowerCase();
-    return address && key && !agents.has(address) ? [{ key, address }] : [];
+    return address && key ? [{ key, address }] : [];
   });
+  const open = store.getCurrentAccountObject().account?.addresses?.identityAddress;
   const sync = stateOf(s?.accountSync);
-  openBook(accounts, sync.on ? (sync.main?.address ?? null) : null);
+  openBook(
+    all.filter((a) => !agents.has(a.address)),
+    sync.on ? (sync.main?.address ?? null) : null,
+    all.find((a) => a.address === open && agents.has(a.address)),
+  );
 };
 /** Accounts, other than the open one, whose own server list hasn't been read on this device: their other contacts come when they are opened. */
 export const unopened = (): number => {
@@ -354,8 +375,8 @@ const takeList = () => {
 const takeOnce = (): boolean => {
   const s = shownAccount();
   const now = load();
-  if (!s || !now) return false;
-  const person = mine.some((a) => a.key === s.me);
+  // An account that isn't in this book: an agent's, or one whose book is about to open.
+  if (!s || !now || !mine.some((a) => a.key === s.me)) return false;
   const was = now.lists[s.me] ?? {};
   const inList = new Map(s.list.map((f) => [f.key, f]));
   const from = { src: 'friend' as const, acct: s.me };
@@ -376,7 +397,7 @@ const takeOnce = (): boolean => {
       )
     : [];
   const list = Object.fromEntries(s.list.map((f) => [f.key, f.name]));
-  const stale = person && s.synced && JSON.stringify(now.lists[s.me]) !== JSON.stringify(list);
+  const stale = s.synced && JSON.stringify(now.lists[s.me]) !== JSON.stringify(list);
   const removals: string[] = [];
   if (came.length || left.length || stale) {
     edit((b, put) => {
@@ -433,7 +454,7 @@ export const answerMissing = (keep: boolean) => {
 /** The Feed's follows, as linked cards. One unfollowed here goes, unless the person wrote something about them. */
 const takeFollows = () => {
   const b0 = load();
-  if (!b0) return;
+  if (!b0 || apart) return;
   const now = loadFollows();
   // Nothing stored at all is a list that was lost, not everyone unfollowed.
   if (!now.length && b0.follows.length && localStorage.getItem(FOLLOWS) === null) return;
@@ -454,23 +475,53 @@ const takeFollows = () => {
 export const takeBchat = (me: string, list: { handle: string | null; name: string | null }[]) => {
   const b = load();
   if (!b) return;
-  const acct = `bchat:${cleanIdent({ handle: me }).handle}`;
+  const acct = bchatAcct(me);
+  bchatOpen = acct;
   const fresh = list.filter((x) => {
     const id = x.handle && findCard(b.recs, { handle: x.handle });
     const own = `bchat:${cleanIdent({ handle: x.handle }).handle}` === acct;
     return x.handle && !own && !(id && hasFrom(b.recs[id].v!, 'bchat', acct));
   });
-  if (fresh.length)
+  const now = Object.fromEntries(
+    list.flatMap((x) => {
+      const handle = cleanIdent({ handle: x.handle }).handle;
+      return handle ? [[handle, x.name?.trim() || `$${handle}`]] : [];
+    }),
+  );
+  // Not in the list any more, and not removed here: kept until the person says (leftBchat).
+  const left = { ...b.lists[leftOf(acct)], ...b.lists[acct] };
+  for (const h of Object.keys(left)) {
+    const id = findCard(b.recs, { handle: h });
+    if (now[h] || !id || !hasFrom(b.recs[id].v!, 'bchat', acct)) delete left[h];
+  }
+  const news = JSON.stringify([now, left]) !== JSON.stringify([b.lists[acct] ?? {}, b.lists[leftOf(acct)] ?? {}]);
+  if (fresh.length || news)
     edit((bk, put) => {
+      bk.lists[acct] = now;
+      bk.lists[leftOf(acct)] = left;
       for (const x of fresh)
         meet(bk.recs, put, { handle: x.handle }, { src: 'bchat', acct }, { name: x.name?.trim() || `$${x.handle}` });
     });
 };
+const bchatAcct = (me: string) => `bchat:${cleanIdent({ handle: me }).handle}`;
+const leftOf = (acct: string) => `left:${acct}`;
+let bchatOpen = '';
+/** bChat contacts of the open bChat name that were removed on another device: still here, until the person says. */
+export const leftBchat = (): { me: string; handle: string; name: string }[] =>
+  Object.entries(book()?.lists[leftOf(bchatOpen)] ?? {}).map(([handle, name]) => ({
+    me: bchatOpen.slice('bchat:'.length),
+    handle,
+    name,
+  }));
 /** Removed from bChat's list by the person. */
 export const leaveBchat = (me: string, handle: string) =>
   void edit((b, put) => {
     const id = findCard(b.recs, { handle });
-    const acct = `bchat:${cleanIdent({ handle: me }).handle}`;
+    const acct = bchatAcct(me);
+    for (const k of [acct, leftOf(acct)]) {
+      const { [cleanIdent({ handle }).handle ?? '']: _left, ...rest } = b.lists[k] ?? {};
+      b.lists[k] = rest;
+    }
     if (id) settle(b, put, id, withoutFrom(b.recs[id].v!, 'bchat', acct));
   });
 
@@ -504,9 +555,10 @@ export const inBook = (key: string): boolean => {
   const c = byKey(key);
   return !!c && isListed(c);
 };
+/** Nothing for somebody only trusted or blocked in the mailbox: their name is looked up where it is shown. */
 export const nameInBook = (key: string): string | undefined => {
   const c = book() ? byKey(key) : getFriends().find((f) => f.key === key);
-  return c?.name;
+  return c ? ('from' in c ? ownName(c) : c.name) : undefined;
 };
 /** May this sender write to `me` without a stamp? */
 export const writesFree = (key: string, me: string): boolean => {
@@ -595,27 +647,30 @@ export const addContact = async (f: NewContact): Promise<Kept> => {
   const was = load() && byKey(f.key);
   const wrote = was ? was.writesFree : [];
   const kept = await addFriend({ key: f.key, name: f.name, avatar: f.avatar ?? was?.avatar ?? null });
-  const written = !book()
-    ? true
-    : edit((b, put) => {
-        const me = shownAccount()?.me ?? '';
-        const id = findCard(b.recs, { identityKey: f.key }) ?? cardId({ identityKey: f.key });
-        put(id, (c) => {
-          const card = c ?? b.gone[id] ?? blankCard({ identityKey: f.key });
-          return withFrom(
-            {
-              ...card,
-              name: f.name.trim().slice(0, 80) || card.name,
-              avatar: f.avatar ?? card.avatar,
-              paymail: f.paymail?.toLowerCase() ?? card.paymail,
-              notes: card.notes || (f.notes ?? ''),
-              writesFree: f.imported ? wrote : EVERYWHERE,
-            },
-            { src: 'friend', acct: me },
-          );
+  const me = shownAccount()?.me ?? '';
+  // The account that is open isn't in this book (yet): its own list has them, and its book takes them from there.
+  const elsewhere = !!me && !mine.some((a) => a.key === me);
+  const written =
+    !book() || elsewhere
+      ? true
+      : edit((b, put) => {
+          const id = findCard(b.recs, { identityKey: f.key }) ?? cardId({ identityKey: f.key });
+          put(id, (c) => {
+            const card = c ?? b.gone[id] ?? blankCard({ identityKey: f.key });
+            return withFrom(
+              {
+                ...card,
+                name: f.name.trim().slice(0, 80) || card.name,
+                avatar: f.avatar ?? card.avatar,
+                paymail: f.paymail?.toLowerCase() ?? card.paymail,
+                notes: card.notes || (f.notes ?? ''),
+                writesFree: f.imported ? wrote : EVERYWHERE,
+              },
+              { src: 'friend', acct: me },
+            );
+          });
+          delete b.gone[id];
         });
-        delete b.gone[id];
-      });
   return kept === 'device' && written ? 'device' : 'memory';
 };
 
@@ -650,12 +705,18 @@ export const removeContact = async (ids: string[]): Promise<void> => {
 };
 /**
  * What the person writes about somebody: nickname, notes, favourite, who may write free. `ids`: their cards; none yet:
- * one is made from what is known of them. False: no room on this device, so it is in memory only.
+ * one is made from what is known of them. `was`: what the changed texts said when the person began (cards.ts editCard).
+ * False: no room on this device, so it is in memory only.
  */
-export const editContact = (ids: string[], who: Ident & { name: string }, change: Partial<Card>): boolean =>
+export const editContact = (
+  ids: string[],
+  who: Ident & { name: string },
+  change: Partial<Card>,
+  was?: Partial<Card>,
+): boolean =>
   edit((b, put) => {
     const id = ids.find((x) => b.recs[x]?.v) ?? findCard(b.recs, who) ?? cardId(who);
-    put(id, (c) => ({ ...(c ?? withFrom(blankCard(who, who.name), { src: 'note', acct: '' })), ...change }));
+    put(id, (c) => editCard(c ?? withFrom(blankCard(who, who.name), { src: 'note', acct: '' }), change, c ? was : {}));
   });
 
 /** Contacts one of our apps asked to save, and the person said yes to (appBook.ts). */
@@ -742,6 +803,8 @@ export const _closeBook = () => {
   held = null;
   unwritten = false;
   mine = [];
+  apart = false;
+  bchatOpen = '';
   waiting = null;
   if (timer) clearTimeout(timer);
   timer = null;

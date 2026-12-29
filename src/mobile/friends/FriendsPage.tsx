@@ -27,6 +27,7 @@ import { dmRooms, payTarget, type Contact } from '../chat/contacts';
 import { previewText, roomActivity, roomTitle } from '../chat/messages';
 import { requestDm } from '../chat/segmentNav';
 import { addContact, editContact, removeContact } from '../book/store';
+import { useDraft } from '../book/draft';
 import { FriendsNotice } from './FriendsNotice';
 import { loadRecents } from '../wallet/send/sendLogic';
 import { requestPay } from '../wallet/payNav';
@@ -493,12 +494,9 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
   const [panel, setPanel] = useState<'none' | 'request' | 'invite' | 'nft'>('none');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
-  const [nick, setNick] = useState(c.mine?.nick ?? '');
-  const [notes, setNotes] = useState(c.mine?.notes ?? '');
-  const write = (change: { nick?: string; notes?: string }) => {
-    const [k, v] = Object.entries(change)[0] as ['nick' | 'notes', string];
-    if ((c.mine?.[k] ?? '') !== v) editContact(c.cards ?? [], c, change);
-  };
+  const mine = useDraft({ nick: c.mine?.nick ?? '', notes: c.mine?.notes ?? '' }, (change, was) =>
+    editContact(c.cards ?? [], c, change, was),
+  );
   const [loadingHist, setLoadingHist] = useState(false);
   const [histErr, setHistErr] = useState('');
   const [removing, setRemoving] = useState(false);
@@ -759,10 +757,10 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
           </label>
           <input
             id="fr-nick"
-            value={nick}
+            value={mine.text('nick')}
             maxLength={40}
-            onChange={(e) => setNick(e.target.value)}
-            onBlur={() => write({ nick: nick.trim() })}
+            onChange={(e) => mine.type('nick', e.target.value)}
+            onBlur={() => mine.keep('nick')}
             placeholder={safeText(c.name)}
           />
           <label className="fr-small fr-muted" htmlFor="fr-note">
@@ -770,11 +768,11 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
           </label>
           <textarea
             id="fr-note"
-            value={notes}
+            value={mine.text('notes')}
             maxLength={4000}
             rows={4}
-            onChange={(e) => setNotes(e.target.value)}
-            onBlur={() => write({ notes: notes.trim() })}
+            onChange={(e) => mine.type('notes', e.target.value)}
+            onBlur={() => mine.keep('notes')}
             placeholder="Private notes. Never shared."
           />
           {c.sources.includes('friend') && c.cards && (

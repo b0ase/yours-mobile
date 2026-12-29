@@ -1,6 +1,17 @@
 import { useEffect, useState } from 'react';
 import { friendsNews, onFriends, settleStayed, type Friend, type FriendsNews } from '../calls/friends';
-import { answerAway, answerMissing, bookUnwritten, onBook, unopened } from '../book/store';
+import {
+  answerAway,
+  answerMissing,
+  bookUnwritten,
+  leaveBchat,
+  leftBchat,
+  onBook,
+  takeBchat,
+  unopened,
+} from '../book/store';
+import { BchatClient, defaultHttp, loadSession } from '../chat/api';
+import { isNative } from '../native';
 import { safeText } from './model';
 
 /** "Mira", "Mira and Tobias", "Mira, Tobias and 3 more". */
@@ -12,10 +23,25 @@ export const someNames = (list: Pick<Friend, 'name'>[]): string => {
 };
 const count = (n: number) => `${n} contact${n === 1 ? '' : 's'}`;
 
+type LeftBchat = ReturnType<typeof leftBchat>;
+const bringBack = async (left: LeftBchat) => {
+  const session = loadSession();
+  if (!session) return;
+  const client = new BchatClient(defaultHttp(isNative), session);
+  for (const x of left) await client.addContact(x.handle).catch(() => undefined);
+  // Those it has again leave the notice; the others are still asked about.
+  await client
+    .contacts()
+    .then((list) => takeBchat(session.handle, list))
+    .catch(() => undefined);
+};
+
 type Line = { id: string; text: string; does?: { label: string; run: () => void; sure?: string }[] };
 /** Everything that happened to the contacts that the person didn't do on this device, in plain words. */
 // eslint-disable-next-line react-refresh/only-export-components -- exported for its test
-export const newsLines = (n: FriendsNews & { bookUnwritten?: boolean; unopened?: number }): Line[] => {
+export const newsLines = (
+  n: FriendsNews & { bookUnwritten?: boolean; unopened?: number; leftBchat?: LeftBchat },
+): Line[] => {
   const out: Line[] = [];
   const one = (list: unknown[], a: string, b: string) => (list.length === 1 ? a : b);
   if (n.unstored)
@@ -50,6 +76,20 @@ export const newsLines = (n: FriendsNews & { bookUnwritten?: boolean; unopened?:
         { label: 'OK', run: () => answerAway(false) },
       ],
     });
+  const left = n.leftBchat ?? [];
+  if (left.length)
+    out.push({
+      id: 'left-bchat',
+      text: `Removed from bChat on another of your devices: ${someNames(left)}. ${one(left, 'They are', 'They are all')} still here.`,
+      does: [
+        { label: 'Bring back', run: () => void bringBack(left) },
+        {
+          label: 'Remove here too',
+          sure: `Remove ${count(left.length)}? Tap again`,
+          run: () => left.forEach((x) => leaveBchat(x.me, x.handle)),
+        },
+      ],
+    });
   if (n.stayed.length)
     out.push({
       id: 'stayed',
@@ -74,12 +114,17 @@ export const newsLines = (n: FriendsNews & { bookUnwritten?: boolean; unopened?:
   return out;
 };
 
-const allNews = () => ({ ...friendsNews(), bookUnwritten: bookUnwritten(), unopened: unopened() });
+const allNews = () => ({
+  ...friendsNews(),
+  bookUnwritten: bookUnwritten(),
+  unopened: unopened(),
+  leftBchat: leftBchat(),
+});
 
 /** At the top of every contact list: nothing a person saved changes without them being told. Empty when all is well. */
 export const FriendsNotice = () => {
   const [news, setNews] = useState(allNews);
-  const [sure, setSure] = useState('');
+  const [sure, setSure] = useState(''); // line and label
   useEffect(() => {
     const read = () => setNews(allNews());
     read();
@@ -103,12 +148,12 @@ export const FriendsNotice = () => {
                 className="text-xs font-semibold bg-transparent border-0 p-1"
                 style={{ color: 'var(--bw-accent)' }}
                 onClick={() => {
-                  if (d.sure && sure !== d.label) return setSure(d.label);
+                  if (d.sure && sure !== `${l.id} ${d.label}`) return setSure(`${l.id} ${d.label}`);
                   setSure('');
                   d.run();
                 }}
               >
-                {d.sure && sure === d.label ? d.sure : d.label}
+                {d.sure && sure === `${l.id} ${d.label}` ? d.sure : d.label}
               </button>
             ))}
           </span>

@@ -11,6 +11,7 @@ import { defaultHttp } from '../chat/api';
 import { buildCard, loadCardInputs, type CardInputs } from './contactCardData';
 import { editContact, writesFreeHere } from '../book/store';
 import { EVERYWHERE } from '../book/cards';
+import { useDraft } from '../book/draft';
 
 const f = (u: string, i?: RequestInit) => fetch(u, i);
 const http = defaultHttp(Capacitor.isNativePlatform());
@@ -21,7 +22,6 @@ const getJson = async (url: string) => {
 };
 
 const MUTED = '#98A2B3';
-type ContactNotes = { email: string; phone: string; text: string };
 const NAMES_SHOWN = 3;
 
 const Line = ({ label, children }: { label: string; children: React.ReactNode }) => (
@@ -41,13 +41,16 @@ export const ContactCard = ({ c, onBack }: { c: Contact; onBack: () => void }) =
   const [inputs, setInputs] = useState<CardInputs>({ contact: c });
   const [pic, setPic] = useState(0);
   const [allNames, setAllNames] = useState(false);
-  const [notes, setNotes] = useState<ContactNotes>(() => ({
-    email: c.mine?.email ?? '',
-    phone: c.mine?.phone ?? '',
-    text: c.mine?.notes ?? '',
-  }));
-  const [free, setFree] = useState(() => !!c.identityKey && writesFreeHere(c.identityKey));
   const [saved, setSaved] = useState('');
+  const keep = (...edit: [Parameters<typeof editContact>[2], Parameters<typeof editContact>[3]?]) =>
+    setSaved(
+      editContact(c.cards ?? [], c, ...edit)
+        ? 'Saved on this device.'
+        : 'No room on this device: only kept while the app is open.',
+    );
+  const mine = useDraft({ email: c.mine?.email ?? '', phone: c.mine?.phone ?? '', notes: c.mine?.notes ?? '' }, keep);
+  // `c` is new whenever the address book changes, so this follows it.
+  const free = !!c.identityKey && writesFreeHere(c.identityKey);
 
   useEffect(() => {
     let live = true;
@@ -72,17 +75,14 @@ export const ContactCard = ({ c, onBack }: { c: Contact; onBack: () => void }) =
     requestPay(pay);
     handleSelect(asMenuItem('bsv'));
   };
-  const edit = (k: keyof ContactNotes) => (e: { target: { value: string } }) => {
+  const edit = (k: 'email' | 'phone' | 'notes') => (e: { target: { value: string } }) => {
     setSaved('');
-    setNotes((n) => ({ ...n, [k]: e.target.value }));
+    mine.type(k, e.target.value);
   };
-  const keep = (change: Parameters<typeof editContact>[2]) =>
-    setSaved(
-      editContact(c.cards ?? [], c, change)
-        ? 'Saved on this device.'
-        : 'No room on this device: only kept while the app is open.',
-    );
-  const save = () => keep({ email: notes.email.trim(), phone: notes.phone.trim(), notes: notes.text });
+  const save = () => {
+    setSaved('Saved on this device.');
+    mine.keep('email', 'phone', 'notes');
+  };
 
   return (
     <div className="bw-abook-card">
@@ -200,23 +200,26 @@ export const ContactCard = ({ c, onBack }: { c: Contact; onBack: () => void }) =
             <input
               type="email"
               placeholder="Email"
-              value={notes.email}
+              value={mine.text('email')}
               onChange={edit('email')}
               autoCapitalize="none"
               autoComplete="off"
             />
-            <input type="tel" placeholder="Phone" value={notes.phone} onChange={edit('phone')} autoComplete="off" />
-            <textarea placeholder="Notes" rows={3} value={notes.text} onChange={edit('text')} />
+            <input
+              type="tel"
+              placeholder="Phone"
+              value={mine.text('phone')}
+              onChange={edit('phone')}
+              autoComplete="off"
+            />
+            <textarea placeholder="Notes" rows={3} value={mine.text('notes')} onChange={edit('notes')} />
             {c.identityKey && (
               <label className="flex items-center gap-2 text-xs text-white">
                 <input
                   type="checkbox"
                   style={{ width: 'auto', flex: 'none', accentColor: 'var(--bw-accent)' }}
                   checked={free}
-                  onChange={(e) => {
-                    setFree(e.target.checked);
-                    keep({ writesFree: e.target.checked ? EVERYWHERE : [] });
-                  }}
+                  onChange={(e) => keep({ writesFree: e.target.checked ? EVERYWHERE : [] })}
                 />
                 Their mail to you needs no stamp
               </label>

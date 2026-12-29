@@ -18,7 +18,7 @@ const c = (p: Partial<Contact>): Contact => ({
 describe('contacts auto-match', () => {
   it('picks the name to try from handle, @x, $handcash or email', () => {
     expect(candidateName(c({ name: 'Mike', handle: 'mike' }))).toBe('mike');
-    expect(candidateName(c({ name: '@Mike_X' }))).toBe('mike_x');
+    expect(candidateName(c({ name: '@Mike_X' }))).toBe('mike_x.x');
     expect(candidateName(c({ name: '$mike' }))).toBe('mike');
     expect(candidateName(c({ name: 'mike+news@gmail.com' }))).toBe('mike');
     expect(candidateName(c({ name: 'Mike Smith' }))).toBeNull();
@@ -32,17 +32,26 @@ describe('contacts auto-match', () => {
     expect(candidateName(c({ name: 'Mike', handle: 'mike', identityKey: key }))).toBe('mike');
   });
 
+  it('an @name is somebody on X: only the name that takes an X sign-in, never whoever has the plain one', () => {
+    const at = c({ name: '@mike' });
+    const plain = { mike: { checkedAt: 1, paymail: 'mike@bwalletx.com' } };
+    expect(withJoined([at], plain)[0].paymail).toBeNull();
+    expect(joinNotices([at], plain)).toEqual([]);
+    const theirs = { 'mike.x': { checkedAt: 1, paymail: 'mike.x@bwalletx.com' } };
+    expect(withJoined([at], theirs)[0].paymail).toBe('mike.x@bwalletx.com');
+  });
+
   it('checks each name at most once a day and in small batches', () => {
     const list = Array.from({ length: 8 }, (_, i) => c({ name: `@u${i}` }));
-    expect(dueNames(list, {}, 1000, 5)).toEqual(['u0', 'u1', 'u2', 'u3', 'u4']);
-    const st = { u0: { checkedAt: 1000 }, u1: { checkedAt: 1000 - DAY_MS } };
-    expect(dueNames(list, st, 1000 + 10, 2)).toEqual(['u1', 'u2']);
-    expect(dueNames([c({ name: '@a', id: '1' }), c({ name: '$a', id: '2' })], {}, 0)).toEqual(['a']);
+    expect(dueNames(list, {}, 1000, 5)).toEqual(['u0.x', 'u1.x', 'u2.x', 'u3.x', 'u4.x']);
+    const st = { 'u0.x': { checkedAt: 1000 }, 'u1.x': { checkedAt: 1000 - DAY_MS } };
+    expect(dueNames(list, st, 1000 + 10, 2)).toEqual(['u1.x', 'u2.x']);
+    expect(dueNames([c({ name: '@a', id: '1' }), c({ name: '$a', id: '2' })], {}, 0)).toEqual(['a.x', 'a']);
   });
 
   it('looks names up one at a time and records matches', async () => {
     const asked: string[] = [];
-    const list = [c({ name: '@mike' }), c({ name: 'ann@gmail.com' }), c({ name: 'Bob' })];
+    const list = [c({ name: '$mike' }), c({ name: 'ann@gmail.com' }), c({ name: 'Bob' })];
     const st = await runJoinChecks(
       list,
       {},

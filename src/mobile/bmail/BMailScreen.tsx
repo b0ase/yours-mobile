@@ -675,7 +675,10 @@ const Reader = ({
           <JoinMeeting body={mail.body} />
           {!trusted && mailSegments(mail.body, false).some((x) => x.link) && (
             <div className="flex items-center gap-2 text-[11px]" style={{ color: MUTED }}>
-              <span className="flex-1">Links from senders you haven&apos;t trusted are shown as text only.</span>
+              <span className="flex-1">
+                Links from senders you haven&apos;t trusted are shown as text only. Trusting them counts in all your
+                accounts.
+              </span>
               <button
                 type="button"
                 onClick={onTrust}
@@ -1318,7 +1321,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
         icon: <Ban size={14} />,
         color: '#7A271A',
         removes: true,
-        onPress: () => undoable(`Blocked ${nameOf(r.from)}`, m.block(r.from)),
+        onPress: () => undoable(`Blocked ${nameOf(r.from)} in all your accounts`, m.block(r.from)),
       },
       {
         id: 'report',
@@ -1999,7 +2002,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
                           m.trust(r.from);
                         }}
                       >
-                        Not spam: trust {nameOf(r.from)}
+                        Not spam: trust {nameOf(r.from)} in all your accounts
                       </button>
                       <button
                         type="button"
