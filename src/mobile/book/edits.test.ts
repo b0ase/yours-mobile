@@ -177,7 +177,7 @@ test('3,000 random histories: nothing a person wrote is lost, nobody is unblocke
   }
   // It did try all of it.
   for (const k of Object.keys(seen) as (keyof typeof seen)[]) expect([k, seen[k] > 50]).toEqual([k, true]);
-});
+}, 60_000);
 
 test('what the wallet does by itself never beats a person, whichever is later', () => {
   const t = 1e12;

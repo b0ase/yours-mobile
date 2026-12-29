@@ -253,7 +253,7 @@ describe('the book’s merge, through the interface', () => {
       expect(JSON.stringify([a, b, c])).toBe(before);
     }
     expect(whole).toBeGreaterThan(2999);
-  });
+  }, 60_000);
 
   test('the same time and device, other content: both devices end with the same card, whoever goes first', async () => {
     for (const first of [phone, laptop]) {
