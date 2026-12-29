@@ -580,6 +580,20 @@ describe('who may close it', () => {
       expect(await w.press(id)).toEqual(CLOSED);
     }
   });
+  test('a site that isn’t connected, pressed just as a connected one closes the wallet: never told it was closed', async () => {
+    for (const [id, OPEN] of [
+      [1, PANEL],
+      [8, WINDOW],
+    ] as const) {
+      const w = world();
+      await w.press(id);
+      await nap(80);
+      const closing = w.press(id);
+      w.connected = false; // the next press comes from another site
+      const other = w.press(id, { site: 'other.com' });
+      expect([id, await closing, await other]).toEqual([id, CLOSED, OPEN]);
+    }
+  });
   test('it stays: the same answer after the same time, busy, silent, with an approval, or not connected', async () => {
     const all = await Promise.all(
       [{ busy: true }, { silent: true }, { waits: 1 }, { connected: false }].map(async (set) => {
