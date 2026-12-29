@@ -105,6 +105,50 @@
   font-weight: 700 !important;
   text-decoration: underline;
 }
+.mt-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  margin-bottom: 10px;
+  padding: 0 0 0 12px;
+  border: 1px solid var(--mt-line);
+  border-radius: 12px;
+  color: var(--mt-muted);
+}
+.mt-search:focus-within {
+  border-color: var(--mt-gold-ink);
+}
+.mt .mt-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--bw-text, #fff);
+  /* 16px: a smaller box makes iPhones zoom the page. */
+  font-size: 16px;
+}
+.mt-search input::placeholder {
+  color: var(--mt-muted);
+}
+.mt-search button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 38px;
+  border: 0;
+  background: transparent;
+}
+.mt-unopened {
+  margin: 0 0 8px;
+  color: var(--mt-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
 .mt-filters {
   display: flex;
   flex-wrap: wrap;
@@ -186,6 +230,32 @@
   background: var(--mt-card);
   color: var(--mt-gold-ink);
 }
+.mt-tile,
+.mt-thumb {
+  display: block;
+  width: 40px;
+  height: 40px;
+}
+.mt-icon:has(.mt-tile) {
+  background: none;
+}
+.mt-icon:has(.mt-thumb) {
+  position: relative;
+}
+.mt-thumb {
+  border-radius: 10px;
+}
+.mt-icon .mt-is-video {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 18px;
+  height: 18px;
+  padding: 3px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 0.7);
+  color: #fff;
+}
 .mt-name {
   grid-area: name;
   display: flex;
@@ -220,8 +290,7 @@
   align-items: center;
   gap: 4px;
 }
-.mt-public,
-.mt-encrypted {
+.mt-public {
   color: var(--bw-text, #fff);
 }
 .mt-go {
@@ -373,6 +442,21 @@
 .mt-sheet p + p {
   padding-top: 8px;
   border-top: 0 !important;
+}
+.mt-means {
+  margin: 0;
+  padding: 0 0 12px;
+  list-style: none;
+}
+.mt-means li {
+  display: flex;
+  gap: 10px;
+  padding: 3px 0;
+}
+.mt-means svg {
+  flex-shrink: 0;
+  margin-top: 4px;
+  color: var(--mt-muted);
 }
 .mt-sheet dl {
   display: grid;

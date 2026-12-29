@@ -50,13 +50,18 @@ export type MintedItem = {
 
 /** What is only read for a row on screen. Held in memory while the page is open, and nowhere else. */
 export type Detail = { title?: string; bytes?: number };
+/** A picture small enough to draw on a row, or the cover of a video. In memory, and dropped once it is drawn. */
+export type Small = { bytes: Uint8Array; type: string };
 
 export type Reader = {
   id: SourceId;
   /** As in "Couldn't load your …". */
   label: string;
   list: (wallet: ReadWallet, log: ActionLog) => Promise<MintedItem[]>;
-  detail?: (wallet: ReadWallet, item: MintedItem, log: ActionLog) => Promise<Detail>;
+  /** `small`, when the same reading already showed whether there is a picture to draw (null: there is none). */
+  detail?: (wallet: ReadWallet, item: MintedItem, log: ActionLog) => Promise<Detail & { small?: Small | null }>;
+  /** For pictures and videos on screen, once every name there is open. */
+  small?: (wallet: ReadWallet, item: MintedItem, log: ActionLog, detail?: Detail) => Promise<Small | null>;
 };
 
 export type LoggedAction = { index: number; at: number; status: string; made: boolean };

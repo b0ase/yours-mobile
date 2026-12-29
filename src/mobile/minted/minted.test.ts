@@ -14,15 +14,19 @@ import { READERS } from './readers';
 import { documentsReader, sheetsReader } from './readers/office';
 import { openPrivate, privateReader } from './readers/private';
 import { publicReader } from './readers/public';
-import { detailKey, MintedStore } from './store';
+import { KEEP_THUMBS, MintedStore } from './store';
+import { drawable } from './thumb';
 import type { MintedItem, Reader } from './types';
-import { failedText, nounFor, PUBLIC_VIEW, seenLabel } from './words';
+import { detailKey, failedText, nounFor, PUBLIC_VIEW, search, seenLabel, SEEN_MEANS, unopenedText } from './words';
 
 const DAY = 86_400_000;
 const T = Date.UTC(2026, 11, 20);
 const list = (r: Reader, w: ReturnType<typeof fixtureWallet>) => r.list(w.wallet, createActionLog(w.wallet));
-const read = async (r: Reader, w: ReturnType<typeof fixtureWallet>, i: MintedItem) =>
-  (await r.detail!(w.wallet, i, createActionLog(w.wallet))) ?? {};
+const read = async (r: Reader, w: ReturnType<typeof fixtureWallet>, i: MintedItem) => {
+  const { small, ...detail } = await r.detail!(w.wallet, i, createActionLog(w.wallet));
+  void small; // the picture has tests of its own
+  return detail;
+};
 const yes = async () => true;
 const storeFor = (readers: readonly Reader[] = READERS, is: (a: string) => Promise<boolean> = yes) =>
   new MintedStore(readers, is, 0);
@@ -350,6 +354,118 @@ describe('the list', () => {
     s.want(items.slice(100, 112));
     await until(() => items.slice(100, 112).every((i) => s.snapshot('me').details.has(detailKey(i))));
     expect(opened()).toBeLessThanOrEqual(16);
+  }, 60_000);
+});
+
+/** A picture as this test can tell it apart: what it was drawn from, and whether it was let go. */
+type Fake = ImageBitmap & { from: number[]; closed: boolean };
+const pen = () => {
+  const drawn: Fake[] = [];
+  const draw = async (s: { bytes: Uint8Array }) => {
+    const f = { from: [...s.bytes], closed: false, close: () => void (f.closed = true) } as Fake;
+    drawn.push(f);
+    return f as ImageBitmap;
+  };
+  return { drawn, draw };
+};
+const jpeg = (n: number, first = 1) => [0xff, 0xd8, 0xff, first, ...Array.from({ length: n - 4 }, (_, i) => i & 255)];
+
+describe('small pictures', () => {
+  test('a private picture is drawn from its own bytes, whole, also when it is in several parts', async () => {
+    const w = fixtureWallet();
+    const files = [jpeg(900), jpeg(700_000, 2)];
+    for (const [i, file] of files.entries())
+      await w.privateMedia({ name: `P${i}`, mime: 'image/jpeg', kind: 'picture', at: T + i, file });
+    const pub = jpeg(500, 3);
+    w.publicMint({ name: 'Print', mime: 'image/jpeg', at: T - 1, body: pub });
+    const p = pen();
+    const s = new MintedStore(READERS, yes, 0, p.draw);
+    await s.load(w.wallet, 'me');
+    s.want(s.snapshot('me').items);
+    await until(() => s.snapshot('me').thumbs.size === 3);
+    expect(p.drawn.map((d) => d.from.length)).toEqual([700_000, 900, 500]);
+    expect(p.drawn.map((d) => d.from[3])).toEqual([2, 1, 3]);
+    s.clear();
+    expect(p.drawn.every((d) => d.closed)).toBe(true);
+  }, 60_000);
+
+  test('names come first, one picture at a time, only for rows on screen, and few are kept', async () => {
+    const w = fixtureWallet();
+    const n = KEEP_THUMBS + 20;
+    for (let i = 0; i < n; i++)
+      await w.privateMedia({ name: `P${i}`, mime: 'image/png', kind: 'picture', at: T + i, file: jpeg(50) });
+    let open = 0;
+    const p = pen();
+    const s = new MintedStore(READERS, yes, 0, async (x) => {
+      expect([++open, s.snapshot('me').details.size >= 5]).toEqual([1, true]);
+      await new Promise((r) => setTimeout(r, 1));
+      open--;
+      return p.draw(x);
+    });
+    await s.load(w.wallet, 'me');
+    const { items } = s.snapshot('me');
+    s.want(items.slice(0, 5));
+    await until(() => s.snapshot('me').thumbs.size === 5);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(p.drawn).toHaveLength(5);
+    for (let i = 5; i < n; i += 5) {
+      s.want(items.slice(i, i + 5));
+      await until(() => items.slice(i, i + 5).every((x) => s.snapshot('me').thumbs.has(x.key)));
+    }
+    expect(s.snapshot('me').thumbs.size).toBe(KEEP_THUMBS);
+    expect(p.drawn.filter((d) => d.closed)).toHaveLength(20);
+  }, 60_000);
+
+  test('one drawn for the last account never lands in the next', async () => {
+    const w = fixtureWallet();
+    await w.privateMedia({ name: 'P', mime: 'image/png', kind: 'picture', at: T, file: jpeg(50) });
+    const p = pen();
+    let go = () => {};
+    const s = new MintedStore(READERS, yes, 0, async (x) => {
+      await new Promise<void>((r) => (go = r));
+      return p.draw(x);
+    });
+    await s.load(w.wallet, 'A');
+    s.want(s.snapshot('A').items);
+    await until(() => s.snapshot('A').details.size === 1);
+    await new Promise((r) => setTimeout(r, 20));
+    await s.load(fixtureWallet().wallet, 'B');
+    go();
+    await until(() => p.drawn.length === 1);
+    await new Promise((r) => setTimeout(r, 5));
+    expect([s.snapshot('B').thumbs.size, p.drawn[0].closed]).toEqual([0, true]);
+  });
+
+  test('what is never drawn: SVG, a file that isn’t a picture, a video with no cover', () => {
+    const pic = { kind: 'picture' } as MintedItem;
+    expect(drawable(pic, [1], 'image/svg+xml; charset=utf-8')).toBeNull();
+    expect(drawable(pic, [1], 'text/html')).toBeNull();
+    expect(drawable({ kind: 'video' } as MintedItem, jpeg(100), 'video/mp4')).toBeNull();
+    expect(drawable({ kind: 'document' } as MintedItem, jpeg(100), 'image/png')).toBeNull();
+  });
+});
+
+describe('search', () => {
+  const row = (key: string, title?: string) => ({ key, txid: 'a', title }) as MintedItem;
+  test('finds opened titles by any words, whatever the case or accents, and says how many it couldn’t look at', () => {
+    const items = [row('1', 'Café rent 2027'), row('2'), row('3'), row('4')];
+    const details = new Map([
+      [detailKey(items[1]), { title: 'RENT, cafe' }],
+      [detailKey(items[2]), {}],
+    ]);
+    const r = search(items, details, ' cafe  Rent ');
+    expect([r.found.map((i) => i.key), r.unopened]).toEqual([['1', '2'], 1]);
+    expect(search(items, details, '  ')).toEqual({ found: items, unopened: 0 });
+    expect(unopenedText(1)).toContain("isn't open yet");
+  });
+  test('looking for a title opens nothing', async () => {
+    const w = fixtureWallet();
+    await w.sheet({ id: newId(), n: 1, at: T, title: 'Rent' });
+    const s = storeFor();
+    await s.load(w.wallet, 'me');
+    const { items, details } = s.snapshot('me');
+    expect(search(items, details, 'rent')).toEqual({ found: [], unopened: 1 });
+    expect(w.calls.some((c) => c.method === 'decrypt')).toBe(false);
   });
 });
 
@@ -402,7 +518,10 @@ describe('private stays private', () => {
     const doc = { source: 'documents', txid: 'a'.repeat(64), ref: {} } as MintedItem;
     expect(appLink(doc)?.url).toBe(`https://app.bwriterx.com/#open=${'a'.repeat(64)}`);
     expect(appLink({ ...doc, txid: 'a&title=x' })).toBeNull();
-    expect(appLink({ ...doc, source: 'sheets' })?.url).toBe('https://bsheetsx.com/app');
+    const sheet = { ...doc, source: 'sheets' as const };
+    expect(appLink(sheet)?.url).toBe(`https://bsheetsx.com/app#open=${'a'.repeat(64)}`);
+    for (const txid of ['', 'A'.repeat(64), 'a'.repeat(63), `${'a'.repeat(64)}&x=1`])
+      expect(appLink({ ...sheet, txid })).toBeNull();
   });
 });
 
@@ -417,7 +536,9 @@ describe('words', () => {
   });
   test('a document is never called private: its record names the wallet', () => {
     const doc = { seen: 'encrypted', kind: 'document' } as MintedItem;
-    expect(seenLabel(doc)).toBe('Encrypted, your ID shows');
+    expect(seenLabel(doc)).toBe('Encrypted');
+    expect(SEEN_MEANS.find((s) => s.seen === 'encrypted')?.means).toContain("your wallet's public ID shows");
+    expect(renderToStaticMarkup(createElement(PublicView))).toContain('public ID shows next to it');
     expect(PUBLIC_VIEW.find((v) => v.id === 'documents')?.shows).toContain("wallet's public ID");
   });
 });

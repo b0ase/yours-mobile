@@ -199,7 +199,12 @@ export async function listPrivateMedia(wallet: WalletInterface, limit = 50, offs
 type MediaAction = Awaited<ReturnType<WalletInterface['listActions']>>['actions'][number];
 
 /** The private media of one mint (an action listed with its locking scripts), opened and checked, in memory only. */
-export async function readMediaAction(wallet: WalletInterface, a: MediaAction): Promise<PrivateItem[]> {
+export async function readMediaAction(
+  wallet: WalletInterface,
+  a: Pick<MediaAction, 'txid'> & {
+    outputs?: Pick<NonNullable<MediaAction['outputs']>[number], 'outputIndex' | 'lockingScript'>[];
+  },
+): Promise<PrivateItem[]> {
   const out: PrivateItem[] = [];
   const parsed = (a.outputs ?? [])
     .map((o) => ({
@@ -232,13 +237,16 @@ export async function readMediaAction(wallet: WalletInterface, a: MediaAction): 
   return out;
 }
 
-/** Just the name, type and size of one private item, from its first record. Null when it isn't this wallet's. */
-export async function readMediaHeader(wallet: WalletInterface, head: Script): Promise<MediaHeader | null> {
+/** One private item's first record: its name, type and size, and the start of the file. Null when it isn't ours. */
+export async function readMediaHead(
+  wallet: WalletInterface,
+  head: Script,
+): Promise<{ header: MediaHeader; body: number[] } | null> {
   const rec = parseMediaScript(head);
   if (rec?.map.type !== 'media') return null;
   try {
     const { plaintext } = await wallet.decrypt({ ...self, keyID: rec.map.kid, ciphertext: rec.ciphertext });
-    return parseMediaHead(plaintext)?.header ?? null;
+    return parseMediaHead(plaintext);
   } catch {
     return null;
   }

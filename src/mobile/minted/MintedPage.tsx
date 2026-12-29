@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Info, RefreshCw } from 'lucide-react';
+import { Info, RefreshCw, Search, X } from 'lucide-react';
 import { TopNav } from '../../components/TopNav';
 import { BPulse } from '../../components/BPulse';
 import { useServiceContext } from '../../hooks/useServiceContext';
@@ -16,9 +16,8 @@ import { appLink } from './openItem';
 import { Empty, PublicViewSheet, Row } from './MintedParts';
 import { openPrivate } from './readers/private';
 import type { MintedItem, ReadWallet } from './types';
-import { detailKey } from './store';
 import { useMinted } from './useMinted';
-import { failedText, FILTERS, nounFor, SUB, type Filter } from './words';
+import { detailKey, failedText, FILTERS, nounFor, search, SUB, unopenedText, type Filter } from './words';
 import './minted.css';
 
 const NftDetail = lazy(() => import('../media/NftDetail').then((m) => ({ default: m.NftDetail })));
@@ -53,6 +52,7 @@ function useWindow(count: number) {
 }
 
 type Viewing = {
+  account: string;
   item: MediaItem;
   /** Public already: the wallet's usual collectible sheet. Otherwise a file opened here, in memory. */ shared: boolean;
 };
@@ -61,38 +61,48 @@ const MintedPage = () => {
   const { apiContext } = useServiceContext();
   const navigate = useNavigate();
   const { addSnackbar } = useSnackbar();
-  const { phase, items, failed, waiting, details, locked, gaveUp, reload, want } = useMinted();
+  const { phase, items, failed, waiting, details, thumbs, account, locked, gaveUp, reload, want } = useMinted();
   const [filter, setFilter] = useState<Filter>('all');
   const [info, setInfo] = useState(false);
   const [opening, setOpening] = useState('');
-  const [viewing, setViewing] = useState<Viewing | null>(null);
+  const [seeing, setViewing] = useState<Viewing | null>(null);
+  const [typed, setTyped] = useState({ account: '', text: '' });
+  // What was typed or opened belongs to one account: with another one it isn't there, from the first frame.
+  const query = account && typed.account === account ? typed.text : '';
+  const viewing = account && seeing?.account === account ? seeing : null;
+  const current = useRef(account);
+  useLayoutEffect(() => void (current.current = account), [account]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: items.length };
     for (const i of items) c[i.kind] = (c[i.kind] ?? 0) + 1;
     return c;
   }, [items]);
-  const shown = useMemo(() => (filter === 'all' ? items : items.filter((i) => i.kind === filter)), [items, filter]);
+  const listed = useMemo(() => (filter === 'all' ? items : items.filter((i) => i.kind === filter)), [items, filter]);
+  const { found: shown, unopened } = useMemo(() => search(listed, details, query), [listed, details, query]);
   const { page, list, range } = useWindow(shown.length);
   const first = Math.min(range.first, shown.length);
   const rows = useMemo(() => shown.slice(first, range.last), [shown, first, range.last]);
   useEffect(() => want(rows), [rows, want]);
 
   // A private file is only in memory while it is open; a lock or another account closes it.
-  const url = viewing && !viewing.shared ? viewing.item.url : '';
+  const url = seeing && !seeing.shared ? seeing.item.url : '';
   useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
   useEffect(() => {
-    if (locked) setViewing(null);
-  }, [locked]);
+    setViewing(null);
+    setTyped({ account: '', text: '' });
+  }, [account]);
 
   const openFile = async (item: MintedItem) => {
     if (opening) return;
     setOpening(item.key);
     try {
       const f = await openPrivate(apiContext.wallet as ReadWallet, item);
+      if (current.current !== account) return;
       if (!f) return addSnackbar("This couldn't be opened. It is still on chain; try again in a moment.", 'error');
       pauseAudio();
       setViewing({
+        account,
         shared: false,
         item: {
           output: { outpoint: item.outpoint, satoshis: 1, spendable: true },
@@ -134,7 +144,7 @@ const MintedPage = () => {
     };
     if (media.kind === 'music') return playMusic([media], media);
     if (media.kind === 'video') pauseAudio();
-    setViewing({ shared: true, item: media });
+    setViewing({ account, shared: true, item: media });
   };
 
   const body = () => {
@@ -157,7 +167,9 @@ const MintedPage = () => {
     if (!items.length && !failed.length && !waiting) return <Empty onMint={() => navigate('/m/bmint')} />;
     return (
       <>
-        {!shown.length && !waiting && items.length > 0 && <p className="mt-note">Nothing here yet.</p>}
+        {!shown.length && !waiting && items.length > 0 && (
+          <p className="mt-note">{query.trim() && listed.length ? 'No title matches.' : 'Nothing here yet.'}</p>
+        )}
         <ul
           className="mt-list"
           ref={list}
@@ -169,6 +181,7 @@ const MintedPage = () => {
               key={i.key}
               item={i}
               detail={details.get(detailKey(i))}
+              thumb={thumbs.get(i.key)}
               onOpen={() => open(i)}
               position={first + n + 1}
               total={shown.length}
@@ -204,6 +217,29 @@ const MintedPage = () => {
           </button>
         </header>
         {items.length > 0 && (
+          <div className="mt-search">
+            <Search size={16} aria-hidden />
+            {/* No spelling help or suggestions: some browsers send what is typed away for them. */}
+            <input
+              type="text"
+              enterKeyHint="search"
+              aria-label="Search by title"
+              placeholder="Search by title"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={query}
+              onChange={(e) => setTyped({ account, text: e.target.value })}
+            />
+            {query && (
+              <button type="button" aria-label="Clear" onClick={() => setTyped({ account, text: '' })}>
+                <X size={16} />
+              </button>
+            )}
+          </div>
+        )}
+        {items.length > 0 && (
           <div className="mt-filters" role="group" aria-label="Show">
             {FILTERS.map((f) => (
               <button key={f.id} type="button" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
@@ -219,6 +255,11 @@ const MintedPage = () => {
             <button type="button" className="mt-btn" onClick={reload}>
               Try again
             </button>
+          </p>
+        )}
+        {unopened > 0 && (
+          <p className="mt-unopened" role="status">
+            {unopenedText(unopened)}
           </p>
         )}
         {body()}

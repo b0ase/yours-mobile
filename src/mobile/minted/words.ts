@@ -1,5 +1,5 @@
 import { STORE_BUILD } from '../storeBuild';
-import type { MintedItem, MintedKind } from './types';
+import type { Detail, MintedItem, MintedKind, Seen } from './types';
 
 /** Every word on the Minted page. */
 export type Filter = 'all' | 'picture' | 'music' | 'video' | 'document' | 'sheet' | 'other';
@@ -25,7 +25,46 @@ const NOUN: Record<MintedKind, string> = {
 export const nounFor = (i: MintedItem) => (i.ref?.edition ? 'Published edition' : NOUN[i.kind]);
 
 export const seenLabel = (i: MintedItem): string =>
-  i.seen === 'private' ? 'Private' : i.seen === 'public' ? 'Public' : 'Encrypted, your ID shows';
+  i.seen === 'private' ? 'Private' : i.seen === 'public' ? 'Public' : 'Encrypted';
+
+/** A list has no room to say it all: what each word means is behind the info button. */
+export const SEEN_MEANS: { seen: Seen; label: string; means: string }[] = [
+  {
+    seen: 'private',
+    label: 'Private',
+    means: 'On chain, encrypted. Only you can open it, and nothing says whose it is.',
+  },
+  {
+    seen: 'encrypted',
+    label: 'Encrypted',
+    means: "On chain, encrypted. Only you can open it, but your wallet's public ID shows next to it.",
+  },
+  { seen: 'public', label: 'Public', means: 'On chain, and anyone can read it.' },
+];
+
+/** A new version of a document is a new thing to read. */
+export const detailKey = (i: MintedItem) => `${i.key}@${i.txid}`;
+/** Undefined until it is open, and when there is none. */
+export const titleOf = (i: MintedItem, d: Detail | undefined) => i.title ?? d?.title;
+
+const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim();
+/** Finds titles on this device, among those already opened. `unopened` is how many it couldn't look at. */
+export function search(items: MintedItem[], details: ReadonlyMap<string, Detail>, query: string) {
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return { found: items, unopened: 0 };
+  let unopened = 0;
+  const found = items.filter((i) => {
+    const d = details.get(detailKey(i));
+    if (!i.title && !d) unopened++;
+    const t = fold(titleOf(i, d) ?? '');
+    return words.every((w) => t.includes(w));
+  });
+  return { found, unopened };
+}
+export const unopenedText = (n: number) =>
+  n === 1
+    ? "1 title isn't open yet, so it wasn't searched. Clear the search and scroll the list to open it."
+    : `${n} titles aren't open yet, so they weren't searched. Clear the search and scroll the list to open them.`;
 
 export const countLabel = (i: MintedItem): string =>
   i.versions > 1 ? `${i.versions} versions` : i.copies > 1 ? `${i.copies} copies` : '';
@@ -91,10 +130,6 @@ export const PUBLIC_VIEW: { id: string; title: string; hidden: string; shows: st
     shows: "The title, author, number of pages, date and the finished file's fingerprint.",
   },
 ];
-export const MEANING = {
-  minted: 'On chain, encrypted. Only you can open it.',
-  published: 'On chain, and anyone can read it.',
-};
 export const PAYMENT_NOTE =
   "The payment for each one is on chain too. Someone who already knows this wallet's coins could follow them here.";
 export const RULE =

@@ -64,7 +64,7 @@ export function useMinted() {
 
   const want = useCallback((items: MintedItem[]) => store.want(items), [store]);
   return useMemo(
-    () => ({ ...snap, locked: isLocked, gaveUp: snap.phase === 'wrong' && tries >= TRIES, reload, want }),
-    [snap, isLocked, tries, reload, want],
+    () => ({ ...snap, account, locked: isLocked, gaveUp: snap.phase === 'wrong' && tries >= TRIES, reload, want }),
+    [snap, account, isLocked, tries, reload, want],
   );
 }

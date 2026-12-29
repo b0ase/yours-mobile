@@ -4,7 +4,8 @@ import { documentLabel, isMediaOutput, kindOf } from '../../media/media';
 import { extractInscription } from '../../media/nftViewer';
 import { Script } from '@bsv/sdk';
 import { offChain, stillGoing } from '../actionLog';
-import type { MintedItem, MintedKind, Reader } from '../types';
+import type { ActionLog, MintedItem, MintedKind, Reader } from '../types';
+import { drawable, THUMB_MAX_BYTES } from '../thumb';
 import { plain, scriptBytes, txidOf } from './text';
 
 /**
@@ -25,6 +26,12 @@ const kindFor = (mime: string | undefined): MintedKind => {
 
 /** Where it was minted: its origin when the wallet knows one, else where it is now (it never moved). */
 const originOf = (o: WalletOutput) => getTagValue(o.tags, 'origin') || o.outpoint;
+
+/** The script it was minted in, from the wallet's own copy. */
+const mintScript = async (item: MintedItem, log: ActionLog) => {
+  const vout = Number((item.ref?.id ?? '').split(/[._]/)[1]) || 0;
+  return (await log.scripts(item.txid))?.find((s) => s.vout === vout)?.hex;
+};
 
 export const publicReader: Reader = {
   id: 'public',
@@ -80,8 +87,15 @@ export const publicReader: Reader = {
     return [...rows.values()];
   },
   detail: async (_wallet, item, log) => {
-    const vout = Number((item.ref?.id ?? '').split(/[._]/)[1]) || 0;
-    const hex = (await log.scripts(item.txid))?.find((s) => s.vout === vout)?.hex;
+    const hex = await mintScript(item, log);
     return hex ? { bytes: extractInscription(Script.fromHex(hex))?.data.length || scriptBytes(hex) } : {};
+  },
+  // Drawn from the wallet's own copy, so nobody is asked for it.
+  small: async (_wallet, item, log) => {
+    if (item.kind !== 'picture' && item.kind !== 'video') return null;
+    const hex = await mintScript(item, log);
+    if (!hex || hex.length > 2 * THUMB_MAX_BYTES) return null;
+    const data = extractInscription(Script.fromHex(hex))?.data;
+    return data ? drawable(item, data, item.mime) : null;
   },
 };

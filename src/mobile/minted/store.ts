@@ -1,5 +1,7 @@
 import { createActionLog, withStatus } from './actionLog';
-import type { ActionLog, Detail, LoggedAction, MintedItem, Reader, ReadWallet, SourceId } from './types';
+import { drawSmall } from './thumb';
+import type { ActionLog, Detail, LoggedAction, MintedItem, Reader, ReadWallet, Small, SourceId } from './types';
+import { detailKey } from './words';
 
 /**
  * What the Minted page shows, for one account at a time. Everything lives in this object while the page is open:
@@ -16,13 +18,24 @@ export type Snapshot = {
   /** Sources still being read. */
   waiting: boolean;
   details: ReadonlyMap<string, Detail>;
+  /** Small pictures for rows that are, or just were, on screen. Null: there is none to show. */
+  thumbs: ReadonlyMap<string, ImageBitmap | null>;
 };
-export const EMPTY: Snapshot = { phase: 'loading', items: [], failed: [], waiting: true, details: new Map() };
+export const EMPTY: Snapshot = {
+  phase: 'loading',
+  items: [],
+  failed: [],
+  waiting: true,
+  details: new Map(),
+  thumbs: new Map(),
+};
 
 /** Rows are held back this long so the sources arrive as one list, not one after another under the finger. */
 export const SETTLE_MS = 500;
 /** Rows opened at the same time. Only rows on screen are ever asked for. */
 const AT_ONCE = 4;
+/** Small pictures kept while the page is open (about 60 KB each), so a short scroll back doesn't draw them again. */
+export const KEEP_THUMBS = 60;
 
 export const newestFirst = (items: MintedItem[]) =>
   [...items].sort((a, b) => b.at - a.at || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -39,6 +52,10 @@ export class MintedStore {
   private wallet: ReadWallet | undefined;
   private queue: MintedItem[] = [];
   private busy = new Set<string>();
+  private pictures: MintedItem[] = [];
+  private drawing = false;
+  /** Read along with a name, waiting to be drawn. Only for rows still on screen. */
+  private read = new Map<string, Small | null>();
   private listeners = new Set<() => void>();
 
   constructor(
@@ -46,6 +63,7 @@ export class MintedStore {
     /** True when the wallet is on this account. Right after a switch it can still be on the one before. */
     private isAccount: (account: string) => Promise<boolean>,
     private settleMs = SETTLE_MS,
+    private draw: (s: Small) => Promise<ImageBitmap | null> = drawSmall,
   ) {}
 
   subscribe = (fn: () => void) => {
@@ -67,8 +85,12 @@ export class MintedStore {
     this.log = undefined;
     this.queue = [];
     this.busy.clear();
+    this.pictures = [];
+    this.read.clear();
+    const drawn = this.snap.thumbs;
     this.snap = EMPTY;
     this.listeners.forEach((l) => l());
+    for (const t of drawn.values()) t?.close();
   }
 
   /** Reads every source. Called again for the same account it refreshes in place: names already opened stay. */
@@ -124,16 +146,55 @@ export class MintedStore {
     if (!live()) return;
     if (same) publish(false);
     else this.set({ ...EMPTY, phase: 'wrong', waiting: false });
+    this.pump();
   }
 
   /** The rows on screen now. Anything asked for before and no longer on screen is dropped from the queue. */
   want(items: MintedItem[]) {
     this.queue = items.filter((i) => !this.snap.details.has(detailKey(i)) && !this.busy.has(detailKey(i)));
+    this.pictures = items.filter((i) => i.kind === 'picture' || i.kind === 'video');
+    const onScreen = new Set(this.pictures.map((i) => i.key));
+    for (const k of this.read.keys()) if (!onScreen.has(k)) this.read.delete(k);
     this.pump();
   }
 
   private pump() {
     while (this.busy.size < AT_ONCE && this.queue.length) void this.open(this.queue.shift()!);
+    // Pictures wait for the list and for every name on screen, and are drawn one at a time.
+    if (!this.drawing && !this.busy.size && !this.snap.waiting) void this.drawNext();
+  }
+
+  private async drawNext() {
+    const { wallet, log, account } = this;
+    const item = this.pictures.find((i) => !this.snap.thumbs.has(i.key));
+    const reader = item && this.readers.find((r) => r.id === item.source);
+    if (!wallet || !log || !item) return;
+    this.drawing = true;
+    let t: ImageBitmap | null = null;
+    try {
+      // Lets a tap or a scroll in between two pictures.
+      await new Promise((r) => setTimeout(r, 0));
+      const read = this.read.get(item.key);
+      this.read.delete(item.key);
+      const more = () => reader?.small?.(wallet, item, log, this.snap.details.get(detailKey(item)));
+      const small = account !== this.account ? null : read !== undefined ? read : await more();
+      t = small ? await this.draw(small) : null;
+    } catch {
+      // The row keeps its icon.
+    }
+    this.drawing = false;
+    if (account !== this.account || wallet !== this.wallet) {
+      t?.close();
+      return this.pump();
+    }
+    const thumbs = new Map(this.snap.thumbs).set(item.key, t);
+    const onScreen = new Set(this.pictures.map((p) => p.key));
+    const drawn = [...thumbs].filter(([, v]) => v);
+    const gone = drawn.filter(([k]) => !onScreen.has(k)).slice(0, Math.max(0, drawn.length - KEEP_THUMBS));
+    for (const [k] of gone) thumbs.delete(k);
+    this.set({ thumbs });
+    for (const [, v] of gone) v?.close();
+    this.pump();
   }
 
   private async open(item: MintedItem) {
@@ -142,7 +203,7 @@ export class MintedStore {
     if (!wallet || !log || !reader) return;
     const key = detailKey(item);
     this.busy.add(key);
-    let d: Detail = {};
+    let d: Awaited<ReturnType<NonNullable<Reader['detail']>>> = {};
     try {
       d = (await reader.detail?.(wallet, item, log)) ?? {};
     } catch (e) {
@@ -150,10 +211,9 @@ export class MintedStore {
     }
     if (account !== this.account || wallet !== this.wallet) return;
     this.busy.delete(key);
-    this.set({ details: new Map(this.snap.details).set(key, d) });
+    const { small, ...detail } = d;
+    if (small !== undefined && this.pictures.some((p) => p.key === item.key)) this.read.set(item.key, small);
+    this.set({ details: new Map(this.snap.details).set(key, detail) });
     this.pump();
   }
 }
-
-/** A new version of a document is a new thing to read. */
-export const detailKey = (i: MintedItem) => `${i.key}@${i.txid}`;

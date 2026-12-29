@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Box,
@@ -14,18 +15,23 @@ import {
 } from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { formatBytes } from '../nfts/nftLibrary';
+import { STORE_BUILD } from '../storeBuild';
+import documentsTile from './tiles/documents.svg';
+import spreadsheetsTile from './tiles/spreadsheets.svg';
+import { THUMB_PX } from './thumb';
 import type { Detail, MintedItem, MintedKind, Seen } from './types';
 import {
   countLabel,
   dateLabel,
   EMPTY_TEXT,
   EMPTY_TITLE,
-  MEANING,
   nounFor,
   PAYMENT_NOTE,
   PUBLIC_VIEW,
   RULE,
+  SEEN_MEANS,
   seenLabel,
+  titleOf,
 } from './words';
 
 const ICON: Record<MintedKind, typeof Lock> = {
@@ -38,30 +44,61 @@ const ICON: Record<MintedKind, typeof Lock> = {
 };
 const SEEN: Record<Seen, typeof Lock> = { private: Lock, encrypted: KeyRound, public: Globe };
 
+/** The app a document or a spreadsheet belongs to, by its own tile. */
+const tileFor = (i: MintedItem): string | undefined =>
+  i.source === 'documents' ? documentsTile : !STORE_BUILD && i.source === 'sheets' ? spreadsheetsTile : undefined;
+
+/** Painted from memory: it has no address that could be copied, cached or opened. */
+const Thumb = ({ picture }: { picture: ImageBitmap }) => {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    try {
+      ref.current?.getContext('2d')?.drawImage(picture, 0, 0);
+    } catch {
+      // Closed already: the row is on its way out.
+    }
+  }, [picture]);
+  return <canvas ref={ref} className="mt-thumb" width={THUMB_PX} height={THUMB_PX} />;
+};
+
+const Mark = ({ item, thumb }: { item: MintedItem; thumb: ImageBitmap | null | undefined }) => {
+  const Icon = ICON[item.kind];
+  const tile = tileFor(item);
+  if (tile) return <img className="mt-tile" src={tile} alt="" width={40} height={40} />;
+  if (!thumb) return <Icon size={18} />;
+  return (
+    <>
+      <Thumb picture={thumb} />
+      {item.kind === 'video' && <Icon className="mt-is-video" size={12} />}
+    </>
+  );
+};
+
 export const Row = ({
   item,
   detail,
+  thumb,
   onOpen,
   position,
   total,
 }: {
   item: MintedItem;
   detail: Detail | undefined;
+  thumb?: ImageBitmap | null;
   onOpen: () => void;
   position: number;
   total: number;
 }) => {
-  const Icon = ICON[item.kind];
   const Eye = SEEN[item.seen];
   // Until a private name is opened (or when it can't be), the row says what it is, never a guess at its name.
-  const title = item.title ?? detail?.title ?? nounFor(item);
+  const title = titleOf(item, detail) ?? nounFor(item);
   const size = formatBytes(detail?.bytes);
   const count = countLabel(item);
   return (
     <li className="mt-item" aria-posinset={position} aria-setsize={total}>
       <button type="button" className="mt-row" onClick={onOpen} data-kind={item.kind}>
         <span className="mt-icon" aria-hidden>
-          <Icon size={18} />
+          <Mark item={item} thumb={thumb} />
         </span>
         <span className="mt-name">
           <span className="mt-title" dir="auto">
@@ -124,11 +161,19 @@ export const PublicViewSheet = ({ onClose }: { onClose: () => void }) => {
 
 export const PublicView = () => (
   <div className="mt-sheet-body">
-    <p>
-      <b>Minted.</b> {MEANING.minted}
-      <br />
-      <b>Published.</b> {MEANING.published}
-    </p>
+    <ul className="mt-means">
+      {SEEN_MEANS.map(({ seen, label, means }) => {
+        const Eye = SEEN[seen];
+        return (
+          <li key={seen}>
+            <Eye size={14} aria-hidden />
+            <span>
+              <b>{label}.</b> {means}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
     {PUBLIC_VIEW.map((v) => (
       <section key={v.id}>
         <h3>{v.title}</h3>

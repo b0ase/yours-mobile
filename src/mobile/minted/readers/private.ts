@@ -2,7 +2,7 @@ import { Script, type WalletInterface } from '@bsv/sdk';
 import {
   MEDIA_LABEL,
   PRIVATE_BASKET,
-  readMediaHeader,
+  readMediaHead,
   readMediaAction,
   REVEAL_LABEL,
   type PrivateItem,
@@ -10,6 +10,7 @@ import {
 import { isKid, type MediaKind } from '../../private/records';
 import { getTagValue } from '../../../utils/format';
 import { listAll, offChain, stillGoing, timeOf } from '../actionLog';
+import { drawable, THUMB_MAX_BYTES } from '../thumb';
 import type { MintedItem, MintedKind, Reader, ReadWallet } from '../types';
 import { plain, txidOf } from './text';
 
@@ -35,6 +36,19 @@ async function revealedRecords(wallet: ReadWallet): Promise<Set<string>> {
     for (const o of a.outputs ?? [])
       for (const t of o.tags ?? []) if (t.startsWith('reveal:')) out.add(t.slice(7).replace(':', '.'));
   return out;
+}
+
+/** The first record of an item, opened. Null when the wallet's list has moved on, or it isn't this wallet's. */
+async function openHead(wallet: ReadWallet, item: MintedItem) {
+  const { outputs } = await wallet.listOutputs({
+    basket: PRIVATE_BASKET,
+    include: 'locking scripts',
+    limit: 1,
+    offset: item.ref?.index ?? 0,
+  });
+  const o = outputs[0];
+  if (!o?.lockingScript || o.outpoint !== item.outpoint) return null;
+  return readMediaHead(wallet as WalletInterface, Script.fromHex(o.lockingScript));
 }
 
 export const privateReader: Reader = {
@@ -85,16 +99,20 @@ export const privateReader: Reader = {
     });
   },
   detail: async (wallet, item) => {
-    const { outputs } = await wallet.listOutputs({
-      basket: PRIVATE_BASKET,
-      include: 'locking scripts',
-      limit: 1,
-      offset: item.ref?.index ?? 0,
-    });
-    const o = outputs[0];
-    if (!o?.lockingScript || o.outpoint !== item.outpoint) return {};
-    const header = await readMediaHeader(wallet as WalletInterface, Script.fromHex(o.lockingScript));
-    return header ? { title: plain(header.name) || undefined, bytes: header.bytes } : {};
+    const head = await openHead(wallet, item);
+    if (!head) return {};
+    const { header, body } = head;
+    // A video's cover sits near its start, and a small picture is all in the first record: read once for both.
+    const small = item.kind === 'video' || header.chunks === 1 ? drawable(item, body, header.mime) : undefined;
+    return { title: plain(header.name) || undefined, bytes: header.bytes, small };
+  },
+  /** A picture in several parts. */
+  small: async (wallet, item, log, detail) => {
+    if (item.kind !== 'picture' || !detail?.bytes || detail.bytes > THUMB_MAX_BYTES) return null;
+    const outputs = ((await log.scripts(item.txid)) ?? []).map((s) => ({ outputIndex: s.vout, lockingScript: s.hex }));
+    const files = await readMediaAction(wallet as WalletInterface, { txid: item.txid, outputs });
+    const found = files.find((f) => f.kid === item.ref?.id);
+    return found ? drawable(item, found.file, found.header.mime) : null;
   },
 };
 
