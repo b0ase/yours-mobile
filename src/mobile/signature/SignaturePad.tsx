@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useBackClose } from '../backStack';
+import { APPEAR_HOLD_MS } from '../../pages/requests/sheetControls';
+import { firstChoice, type DocCard } from './docCard';
 import {
   SIG_H,
   SIG_VIEWBOX,
@@ -50,6 +52,11 @@ type Props = {
   initialStrokes?: SigStroke[];
   /** The portrait prompt's quiet lines: the document, its short code (the desktop's #first 8) and the signer. */
   turnInfo?: { title: string; code: string; signer?: string };
+  /**
+   * Signing a document (docCard.ts): offers the card signature first, and offers to keep a fresh one as the card's. Never
+   * given to the card's own pad. Using the card signature hands back its path and no strokes.
+   */
+  card?: DocCard;
 };
 
 /** A phone outline that turns 90° once (the prompt's only motion; none with reduced motion, mobile.css). */
@@ -60,19 +67,75 @@ const TurnPhone = () => (
   </svg>
 );
 
-/** The page under the sheet must not scroll, bounce or zoom while the pad is up. */
+/**
+ * The card signature, or a fresh one. Either way up: nothing is drawn, so there is no need to turn the phone.
+ *
+ * ⚠ USING IT IS OFF FOR A MOMENT EACH TIME THIS APPEARS (APPEAR_HOLD_MS, as on every approval sheet): one request queued
+ * behind another opens in the same place, so a double tap on the first would sign the second too. Refusing never waits.
+ */
+const CardChoice = (p: {
+  path: string;
+  details?: ReactNode;
+  note?: string;
+  onUse: () => void;
+  onFresh: () => void;
+  onReview?: () => void;
+  onCancel: () => void;
+}) => {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setArmed(true), APPEAR_HOLD_MS);
+    return () => clearTimeout(t);
+  }, []);
+  return (
+    <div className="bw-sigpad-turn" data-testid="sigpad-card">
+      <div className="bw-sigpad-turn-main">
+        <h2 className="bw-sigpad-turn-title">Sign this document</h2>
+        {p.details}
+        <div className="bw-sigpad-card">
+          <svg viewBox={SIG_VIEWBOX} role="img" aria-label="Your card signature">
+            <path d={p.path} fill="#1b2a5a" />
+          </svg>
+        </div>
+        {p.note && <p className="bw-sigpad-note">{p.note}</p>}
+      </div>
+      <div className="bw-sigpad-turn-btns">
+        <button type="button" className="bw-sigpad-turn-primary" disabled={!armed} onClick={p.onUse}>
+          Use my card signature
+        </button>
+        <button type="button" className="bw-sigpad-turn-secondary" onClick={p.onFresh}>
+          Sign fresh
+        </button>
+        {p.onReview && (
+          <button type="button" className="bw-sigpad-turn-text" onClick={p.onReview}>
+            Review document
+          </button>
+        )}
+        <button type="button" className="bw-sigpad-turn-text" onClick={p.onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+};
+
+/** The page under the sheet must not scroll, bounce or zoom while the pad is up. The screens with no pad scroll themselves. */
 const useFixedWhileOpen = (sheet: RefObject<HTMLDivElement | null>) => {
   useEffect(() => {
     const el = sheet.current;
     const stop = (e: Event) => e.preventDefault();
-    el?.addEventListener('touchmove', stop, { passive: false });
+    const move = (e: Event) => {
+      if (!(e.target as Element | null)?.closest?.('.bw-sigpad-turn')) e.preventDefault();
+    };
+    el?.focus({ preventScroll: true });
+    el?.addEventListener('touchmove', move, { passive: false });
     el?.addEventListener('gesturestart', stop);
     const body = document.body.style;
     const was = { overflow: body.overflow, overscroll: body.overscrollBehavior };
     body.overflow = 'hidden';
     body.overscrollBehavior = 'none';
     return () => {
-      el?.removeEventListener('touchmove', stop);
+      el?.removeEventListener('touchmove', move);
       el?.removeEventListener('gesturestart', stop);
       body.overflow = was.overflow;
       body.overscrollBehavior = was.overscroll;
@@ -98,12 +161,17 @@ export const SignaturePad = ({
   onReview,
   initialStrokes,
   turnInfo,
+  card: offered,
 }: Props) => {
+  // Fixed when the pad opens: a change of account while it is up can't change what the button hands over.
+  const [card] = useState(offered);
   useBackClose(true, onCancel);
   const pad = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const [strokes, setStrokes] = useState<SigStroke[]>(() => initialStrokes ?? []);
   const [error, setError] = useState('');
+  const [choice, setChoice] = useState(() => firstChoice(card, initialStrokes));
+  const [keep, setKeep] = useState(false);
   const live = useRef<SigStroke | null>(null);
   const [, redraw] = useState(0);
   const mode = padMode({ sideways, portraitPhone: usePortraitPhone() });
@@ -154,6 +222,7 @@ export const SignaturePad = ({
       setError(strokes.length ? 'Too detailed to store. Clear and sign again.' : 'Sign in the box first.');
       return;
     }
+    if (keep) card?.keep(path);
     onSave(path, strokes);
   };
 
@@ -179,15 +248,34 @@ export const SignaturePad = ({
     <p className="bw-sigpad-note">{error || note || 'Stays on this device. Nothing is sent or put on-chain.'}</p>
   );
 
+  // Unticked: a signature is kept only by somebody who asked for it.
+  const keepRow = card && (
+    <label className="bw-sigpad-keep">
+      <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+      {card.path ? 'Make this my card signature' : 'Keep this as my card signature'}
+    </label>
+  );
+
   return createPortal(
     <div
       ref={root}
+      tabIndex={-1}
       className={`bw-sigpad${rotated ? ' is-rotated' : ''}${sideways ? ' is-sideways' : ''}`}
       role="dialog"
       aria-modal="true"
-      aria-label="Draw your signature"
+      aria-label={choice === 'card' ? 'Sign this document' : 'Draw your signature'}
     >
-      {mode === 'turn' ? (
+      {choice === 'card' && card ? (
+        <CardChoice
+          path={card.path}
+          details={details}
+          note={note}
+          onUse={() => onSave(card.path, [])}
+          onFresh={() => setChoice('draw')}
+          onReview={onReview && (() => onReview([]))}
+          onCancel={onCancel}
+        />
+      ) : mode === 'turn' ? (
         // Portrait (owner's iPhone review, 7 Nov 2026): full screen and calm, never the strip squeezed in. Turning to
         // landscape shows the pad with the drawing kept; rotation lock on is not a trap (Review document / Cancel).
         <div className="bw-sigpad-turn" data-testid="sigpad-turn">
@@ -210,6 +298,11 @@ export const SignaturePad = ({
                 Review document
               </button>
             )}
+            {card?.path && (
+              <button type="button" className="bw-sigpad-turn-text" onClick={() => setChoice('card')}>
+                Use my card signature instead
+              </button>
+            )}
             <button type="button" className="bw-sigpad-turn-text" onClick={onCancel}>
               Cancel
             </button>
@@ -222,6 +315,7 @@ export const SignaturePad = ({
             {details}
             {box}
             {shownNote}
+            {keepRow}
           </div>
           <div className="bw-sigpad-side">
             {onReview && (
@@ -240,6 +334,11 @@ export const SignaturePad = ({
                 Undo
               </button>
             </div>
+            {card?.path && (
+              <button type="button" className="bw-sigpad-side-cancel" onClick={() => setChoice('card')}>
+                Use my card
+              </button>
+            )}
             <button type="button" className="bw-sigpad-side-cancel" onClick={onCancel}>
               Cancel
             </button>
@@ -251,6 +350,7 @@ export const SignaturePad = ({
           {details}
           {box}
           {shownNote}
+          {keepRow}
           <div className="bw-sigpad-btns">
             <button type="button" onClick={() => setStrokes([])} disabled={!strokes.length}>
               Clear

@@ -89,6 +89,7 @@ import { sealScreenRedirect, vaultSignRoute } from './vaultSign';
 import { docHashFor } from './signLink';
 import { sealRef } from './sealCheck';
 import { SignaturePad } from '../signature/SignaturePad';
+import { docCard } from '../signature/docCard';
 import type { SigStroke } from '../signature/signature';
 import { checkStrictSvg, signatureSvg } from '../pair/bitsign';
 
@@ -1080,6 +1081,7 @@ const NativeSealScreen = () => {
             key={reload}
             sideways
             initialStrokes={kept.current}
+            card={docCard()}
             saveLabel={sealButtonLabel(namedFee ?? estFee)}
             onCancel={() => navigate(-1)}
             onReview={(strokes) => {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { drawNote } from './claimedHost';
 import { SignaturePad } from '../signature/SignaturePad';
+import { docCard } from '../signature/docCard';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import {
   DRAW_REVIEW,
@@ -33,6 +34,7 @@ export function BitsignHost() {
   const account = chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey ?? '';
   const seq = drawRequestSeq();
   const kept = useMemo(() => (req ? takeKeptDrawing(req, account) : undefined), [req, seq]); // eslint-disable-line react-hooks/exhaustive-deps
+  const card = useMemo(() => (req ? docCard() : undefined), [req, seq]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!req) return null;
   const who = req.signerHandle ? (req.signerHandle.startsWith('$') ? req.signerHandle : `$${req.signerHandle}`) : '';
   return (
@@ -40,6 +42,7 @@ export function BitsignHost() {
       key={seq}
       sideways
       initialStrokes={kept}
+      card={card}
       onCancel={() => answerDrawRequest(null)}
       onSave={(path) => answerDrawRequest(path)}
       onReview={

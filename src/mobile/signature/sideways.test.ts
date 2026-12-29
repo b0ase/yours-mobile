@@ -87,7 +87,7 @@ describe('SignaturePad wiring', () => {
     expect(src).toMatch(/useState<SigStroke\[\]>\(\(\) => initialStrokes \?\? \[\]\)/);
   });
   test('fixed while drawing: no scroll, bounce or pinch-zoom', () => {
-    expect(src).toContain("addEventListener('touchmove', stop, { passive: false })");
+    expect(src).toContain("addEventListener('touchmove', move, { passive: false })");
     expect(src).toContain("addEventListener('gesturestart', stop)");
     expect(css).toMatch(/\.bw-sigpad \{[^}]*overscroll-behavior: none/);
     expect(css).toMatch(/\.bw-sigpad \{[^}]*touch-action: none/);

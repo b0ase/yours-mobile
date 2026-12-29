@@ -7,6 +7,7 @@ import { useBackClose } from '../backStack';
 import { TopNav } from '../../components/TopNav';
 import { resolveCallee } from '../calls/peer';
 import { SignaturePad } from '../signature/SignaturePad';
+import { docCard } from '../signature/docCard';
 import { SIG_H, SIG_W } from '../signature/signature';
 import { receiptLine } from './company';
 import {
@@ -363,6 +364,13 @@ const OfferView = ({ rec, o, onBack }: { rec: OfferRecord; o: Offers; onBack: ()
       <VerifyLinks rec={rec} />
       {drawing && (
         <SignaturePad
+          card={docCard()}
+          note="Goes on the document. You see the price and approve it on the next screen."
+          details={
+            <div className="bw-sigpad-doc">
+              <strong>{m.documentTitle}</strong>
+            </div>
+          }
           onCancel={() => setDrawing(false)}
           onSave={(p) => {
             setDrawing(false);
@@ -493,6 +501,14 @@ const Compose = ({ o, onDone }: { o: Offers; onDone: () => void }) => {
       )}
       {drawing && (
         <SignaturePad
+          card={docCard()}
+          note="Signs as director with your identity key, and sends it to the company account at once."
+          details={
+            <div className="bw-sigpad-doc">
+              <strong>{m?.documentTitle ?? 'Offer'}</strong>
+              <span>To {to.trim()}</span>
+            </div>
+          }
           onCancel={() => setDrawing(false)}
           onSave={(p) => {
             setDrawing(false);

@@ -356,6 +356,8 @@
     .bw-idwarn-go,
     .bw-mixer-base button.on,
     .bw-sigpad-btns .is-primary,
+    .bw-sigpad-side .is-primary,
+    .bw-sigpad-turn-primary,
     .bw-bc-logo,
     .bw-wcard-unit button.is-on
   ) {
@@ -593,6 +595,8 @@
     .bw-idwarn-go,
     .bw-mixer-base button.on,
     .bw-sigpad-btns .is-primary,
+    .bw-sigpad-side .is-primary,
+    .bw-sigpad-turn-primary,
     .bw-bc-logo,
     .bw-wcard-unit button.is-on
   ) {
@@ -1918,6 +1922,8 @@ input:-webkit-autofill {
     .bw-idwarn-go,
     .bw-mixer-base button.on,
     .bw-sigpad-btns .is-primary,
+    .bw-sigpad-side .is-primary,
+    .bw-sigpad-turn-primary,
     .bw-wcard-unit button.is-on,
     .bw-theme-pv-toggle
   ) {
