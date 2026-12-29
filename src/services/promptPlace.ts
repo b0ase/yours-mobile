@@ -15,9 +15,9 @@
 /**
  * `page`: the origin of the tab's own page when it asked, from Chrome. A tab can go to another site and keep its id.
  * `doc`: Chrome's id for that very page, when the page itself asked (not a frame in it). A page that loads again has
- * a new one.
+ * a new one. `at`: the same of whatever asked, a frame too.
  */
-export type Asker = { tabId: number; windowId: number; app?: boolean; page?: string; doc?: string };
+export type Asker = { tabId: number; windowId: number; app?: boolean; page?: string; doc?: string; at?: string };
 export type Surface = 'window' | 'sheet' | `panel ${number}`;
 export type PlacedPrompt = { kind: string; requestID?: string };
 
@@ -61,7 +61,7 @@ export class AskingTabs {
     const at = this.order.get(a);
     return (
       (at !== undefined && at <= (this.goneTabs.get(a.tabId) ?? 0)) ||
-      (a.doc !== undefined && this.gonePages.has(a.doc))
+      [a.doc, a.at].some((d) => d !== undefined && this.gonePages.has(d))
     );
   }
   /** Is this tab's page, now loading, another site's than the one that asked, or one Chrome can't name? */
@@ -108,6 +108,15 @@ export class AskingTabs {
       this.gone.set(call, site);
     }
   }
+  /** That very page or frame has gone (Asker.at). */
+  forgetDocument(at: string): void {
+    this.gonePages.add(at);
+    for (const [call, { site, asker }] of this.calls) {
+      if (asker.at !== at) continue;
+      this.calls.delete(call);
+      this.gone.set(call, site);
+    }
+  }
   /** The tab closed or went to another site: nothing waits there any more. */
   forgetTab(tabId: number): void {
     this.goneTabs.set(tabId, this.asked);
@@ -142,13 +151,16 @@ export class AskingTabs {
     const known = request && this.requests.get(request);
     if (known) return known.filter((a) => !this.hasGone(a));
     if (!site) return [];
-    // A payment can only have come from a call that pays, and so on (lineCalls.ts), when one is waiting.
-    const could = by ? this.waiting(site, by) : [];
-    const now = could.length ? could : this.waiting(site);
+    const now = this.whoCanAsk(site, by);
     const last = this.last.get(this.norm(site));
     const askers = now.length ? now : last ? [last] : [];
     if (request) this.requests.set(request, askers);
     return askers;
+  }
+  /** The tabs with a call waiting that can have asked: a payment only comes from a call that pays (lineCalls.ts). */
+  whoCanAsk(site: string, by?: (call: object) => boolean): Asker[] {
+    const could = by ? this.waiting(site, by) : [];
+    return could.length ? could : this.waiting(site);
   }
   /**
    * Is this tab's call the very question one of these tabs asks? Then the wallet answers both with one sheet. Something
@@ -232,6 +244,7 @@ const wentBefore = (a: Asker, now: string | undefined): boolean => !!now && !!a.
 /**
  * Does this request end with a tab's page? `went.left`: it closed, or shows another site. Otherwise the same site has
  * loaded again; `went.now` is its new page when that one has asked something, and then we know who the old one was.
+ * `went.at`: only that page or frame, and the sheet over it is another matter.
  *
  *  - What the sheet over that page shows: always.
  *  - Something with a lasting effect (`lasting`: a payment, a signature, a swap…): whenever that page may have asked it.
@@ -248,11 +261,12 @@ const wentBefore = (a: Asker, now: string | undefined): boolean => !!now && !!a.
  */
 export const endsWithPage = (
   tabId: number,
-  went: { left: boolean; now?: string },
+  went: { left: boolean; now?: string; at?: string },
   p: { placed: Surface | undefined; lasting: boolean; askers: readonly Asker[] },
   sheetTab: number | undefined,
 ): boolean => {
-  if (p.placed === 'sheet' && sheetTab === tabId) return true;
-  const gone = (a: Asker) => a.tabId === tabId && (went.left || wentBefore(a, went.now));
+  if (p.placed === 'sheet' && sheetTab === tabId && !went.at) return true;
+  const gone = (a: Asker) =>
+    a.tabId === tabId && (went.left || wentBefore(a, went.now) || (!!went.at && a.at === went.at));
   return p.lasting ? p.askers.some(gone) : p.askers.length > 0 && p.askers.every(gone);
 };

@@ -36,6 +36,8 @@ import {
   type ContactSaveSheet,
 } from './contactsAction';
 import { MAIL_READ_DETAIL, MAIL_READ_LINE } from './mailReadAction';
+import { CALL_SESSION_DETAIL, CALL_SESSION_LINE, CALL_SESSION_NOTE } from './callSessionAction';
+import { CONNECT_EXTRAS_TICKED } from './connectWithAction';
 import { approvalKindForSheet } from './approvalKind';
 import { isSendAll, recipientAmountText } from './spendRecipients';
 import { keyLinkDetail, keyLinkInfoFromProtocol, keyLinkLineText, type KeyLinkInfo } from './keyLinkage';
@@ -125,6 +127,13 @@ export interface BundleRequest {
    * never sent to the permissions manager; Allow stores that site's contacts grant.
    */
   contactsRead?: boolean;
+  /**
+   * The wallet's own "Make and answer calls as you" line (services/callSession.ts), for bPhoneX only. Answered by the
+   * wallet, never sent to the permissions manager; Allow stores that site's grant.
+   */
+  callSession?: boolean;
+  /** One of the two lines above, asked for by connectWith() to stand on bPhoneX's connect card (connectWith.ts). */
+  connectWith?: boolean;
   /**
    * One contact an app asks to save (services/contactsRead.ts): the words to show, every field that will be written. On a
    * sheet of its own; nothing about the site is stored when it is allowed.
@@ -251,6 +260,8 @@ export interface PermissionBundle<R extends BundleRequest = BundleRequest> {
 }
 
 export interface BundlerOptions<R extends BundleRequest> {
+  /** May this request join the card that is on screen, going by who asked? Undefined: yes. No: it waits for its own. */
+  mayJoin?: (open: PermissionBundle<R>, request: R) => boolean;
   /** A request waits behind the site's open sheet (services/promptPlace.ts: it may come from another window). */
   onQueue?: (open: PermissionBundle<R>, request: R) => void;
   /** Merge window in ms, counted from the first request of a bundle. */
@@ -321,6 +332,7 @@ export class PermissionBundler<R extends BundleRequest = BundleRequest> {
       existing &&
       !existing.frozen &&
       joinsLive(existing.items, request) &&
+      (this.opts.mayJoin?.(existing, request) ?? true) &&
       (existing.liveChanges ?? 0) < MAX_LIVE_CHANGES
     ) {
       existing.items.push({ ...request, addedLive: true });
@@ -898,6 +910,7 @@ const lineText = (r: BundleRequest): string => {
       if (r.collectibleProof) return COLLECTIBLE_PROOF_LINE;
       if (r.mailRead) return MAIL_READ_LINE;
       if (r.contactsRead) return CONTACTS_READ_LINE;
+      if (r.callSession) return CALL_SESSION_LINE;
       if (r.contactSave) return r.contactSave.text;
       // A key linkage reveal says its scope, who gets it and that it can't be taken back (keyLinkage.ts).
       if (isKeyLinkRequest(r)) {
@@ -990,6 +1003,7 @@ const lineDetail = (r: BundleRequest): string => {
       if (r.collectibleProof) return COLLECTIBLE_PROOF_DETAIL;
       if (r.mailRead) return MAIL_READ_DETAIL;
       if (r.contactsRead) return CONTACTS_READ_DETAIL;
+      if (r.callSession) return CALL_SESSION_DETAIL;
       if (r.contactSave) return [r.contactSave.text, ...r.contactSave.notes].join(' · ');
       if (r.linkage) {
         parts.push(keyLinkDetail(r.linkage));
@@ -1072,7 +1086,7 @@ export const POST_REASONS = { basket: 'Post as you', signature: 'Sign your posts
 const rowExtras = (r: BundleRequest): Pick<SheetLine, 'tag' | 'siteReason'> => {
   // The wallet's own questions: their words are whole, and their reason is the wallet's.
   if (r.balanceRead || r.collectiblesRead || r.collectibleProof || r.mailRead || r.contactsRead) return {};
-  if (r.contactSave || r.reconnect || r.framePair || r.seal) return {};
+  if (r.callSession || r.contactSave || r.reconnect || r.framePair || r.seal) return {};
   const tags: string[] = [];
   if (r.type === 'basket' && r.basket && !isPostBasket(r))
     tags.push(`Kept as "${cutTo(plainName(r.basket) || 'no name', NAME_ON_ROW)}"`);
@@ -1111,6 +1125,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
   // A first-post sheet's one button says "post": only what posting and signing in need rides on it. Anything else the
   // site asked for in the same breath is on the sheet unticked, and granted only when the person ticks it.
   const post = bundle.items.some(isPostPackRequest);
+  const connecting = bundle.items.some((r) => isIdentityKeyRequest(r) && !r.addedLive);
   const partOfPosting = (r: BundleRequest) =>
     isPostPackRequest(r) ||
     (r.type === 'basket' && isIdentityBasket(r.basket)) ||
@@ -1186,7 +1201,8 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // The balance line is never pre-ticked (privacy decision, 4 Dec 2026): how much someone holds is shared only
     // when they tick it. It is drawn only for a site that asked (getBalanceSummary makes the line, nothing else does).
     // The collectibles line likewise (getCollectiblesSummary makes it), the proof line (proveCollectible) and
-    // the mail line (getMail) and the contacts line (getContacts): never pre-ticked.
+    // the mail line (getMail) and the contacts line (getContacts): never pre-ticked. Nor
+    // the calls line (getCallSession). On bPhoneX's connect card (connectWith) the last two start as one constant says.
     // A contact to save (saveContact) is the whole of its own sheet, whose button says Save; beside anything else it is
     // not ticked.
     const saveAlone = isContactSaveRequestId(r.requestID) && !r.addedLive && bundle.items.length === 1;
@@ -1195,7 +1211,8 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       !r.collectiblesRead &&
       !r.collectibleProof &&
       !r.mailRead &&
-      !r.contactsRead &&
+      ((!r.contactsRead && !r.callSession) ||
+        (CONNECT_EXTRAS_TICKED && connecting && !!r.connectWith && !r.addedLive)) &&
       (!r.contactSave || saveAlone) &&
       (!post || partOfPosting(r)) &&
       (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
@@ -1210,7 +1227,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       ...(r.addedLive ? { isNew: true } : {}),
       detail: lineDetail(r),
       ...rowExtras(r),
-      ...(r.contactSave ? { notes: r.contactSave.notes } : {}),
+      ...(r.contactSave ? { notes: r.contactSave.notes } : r.callSession ? { notes: [CALL_SESSION_NOTE] } : {}),
       ...(r.type === 'certificate' ? certificateLineExtras(r) : {}),
       risky,
       checked,

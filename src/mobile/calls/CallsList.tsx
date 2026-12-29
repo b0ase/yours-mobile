@@ -71,6 +71,7 @@ import {
   type RecentsFilter,
 } from './phone';
 import { BPulse } from '../../components/BPulse';
+import { CallApps } from './CallApps';
 
 const GOLD = 'var(--bw-accent)';
 const GREEN = '#22c55e';
@@ -537,6 +538,8 @@ export const CallsList = ({
   return (
     <div ref={fill.ref} className="w-full px-4 flex flex-col gap-3 min-h-0" style={fill.style}>
       {PAID_CALLS_ENABLED && <BPhoneCard profile={wallet ? mine : EMPTY_CARD} onOpen={() => setSettings(true)} />}
+
+      <CallApps />
 
       <label className="bw-mail-seg flex items-center gap-2 rounded-xl px-3 py-2.5 min-h-[44px]">
         <Search size={16} color="#6b7079" className="shrink-0" />

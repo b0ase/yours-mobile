@@ -312,7 +312,7 @@ describe('wiring', () => {
   test('background: the origin is Chrome’s, and Disconnect takes the grant and the kept letters away', () => {
     const bg = src('background.ts');
     expect(bg).toContain('origin: sender.origin, topFrame: sender.frameId === 0 }');
-    expect(bg).toContain('COLLECTIBLE_PROOF_BASKET, MAIL_READ_BASKET, CONTACTS_READ_BASKET])');
+    expect(bg).toContain('COLLECTIBLE_PROOF_BASKET, MAIL_READ_BASKET, CONTACTS_READ_BASKET, CALL_SESSION_BASKET])');
     expect(bg).toContain('mailReadMemory.forget(normalizeOriginator(originator));');
     // Remove all access, too.
     expect(bg).toContain('ordinalsBasketMemory.forget(site);\n              mailReadMemory.forget(site);');

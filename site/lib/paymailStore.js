@@ -620,6 +620,27 @@ function supabaseStore(env = process.env, f = fetch) {
       (await req(
         `bwallet_paymail_payments?identity_key=eq.${q(k)}&status=eq.received&order=received_at.asc&limit=50`,
       )) ?? [],
+    // When this person's inbox first had each of these transactions: over every reference, collected ones too, and those set
+    // aside when their name went. Read oldest first, so an answer cut short only lacks later ones.
+    firstReceived: async (k, txids) => {
+      const from = async (table) =>
+        (await req(
+          `${table}?identity_key=eq.${q(k)}&txid=in.(${txids.map(q).join(',')})&received_at=not.is.null&select=txid,received_at&order=received_at.asc&limit=1000`,
+        )) ?? [];
+      const [own, aside] = await Promise.all([
+        from('bwallet_paymail_payments'),
+        from('bwallet_paymail_set_aside').catch((e) => {
+          if (tableMissing(e)) return [];
+          throw e;
+        }),
+      ]);
+      const first = new Map();
+      for (const r of [...own, ...aside]) {
+        const known = first.get(r.txid);
+        if (!known || Date.parse(r.received_at) < Date.parse(known)) first.set(r.txid, r.received_at);
+      }
+      return first;
+    },
     // Deliveries kept 'pending' with a txid until the network has them (paymail.js receive, promoteSeen): the newest
     // few from the last two days.
     listUnseen: async (k) =>

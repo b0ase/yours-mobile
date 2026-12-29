@@ -43,6 +43,8 @@ import {
   toggleSpeaker,
 } from './store';
 import { useCalls } from './useCalls';
+import { RecordAskBar } from './RecordAskBar';
+import { keepCallName } from '../../services/callName';
 import { MediaPermissionNote } from '../permissions/MediaPermissionNote';
 import { keptText } from './friends';
 import { addContact, inBook } from '../book/store';
@@ -150,7 +152,7 @@ export const CallScreen = () => {
   // The label callees verify: our full paymail (unambiguous), else the OpNS name. Shown bare.
   const { paymail, handle } = useAccountNames(identityAddress, '', '', false);
   const myName = paymail || handle;
-  const { call, error, denied, sharing, remoteShare } = useCalls();
+  const { call, error, denied, sharing, remoteShare, record, recordStopFailed } = useCalls();
   useKeepOpen(busy(call));
   const [note, setNote] = useState('');
   const localRef = useRef<HTMLVideoElement>(null);
@@ -166,6 +168,8 @@ export const CallScreen = () => {
   }, [inCall]);
 
   useEffect(() => setCallLabel(myName || undefined), [myName]);
+  // The background gives an app that calls as this account the same name (services/callSession.ts).
+  useEffect(() => void keepCallName(identityAddress, myName), [identityAddress, myName]);
   // bPhone MNEE payments scan the account's deposit keys (the same count BsvWallet uses).
   const maxKeyIndex = chromeStorageService?.getCurrentAccountObject?.()?.account?.settings?.maxKeyIndex;
   useEffect(() => setMneeKeyCount((maxKeyIndex ?? 4) + 1), [maxKeyIndex]);
@@ -238,6 +242,9 @@ export const CallScreen = () => {
           transform: cam?.facing === 'user' ? 'scaleX(-1)' : undefined,
         }}
       />
+      {(call.phase === 'active' || call.phase === 'connecting') && (
+        <RecordAskBar peer={peer} record={record} stopFailed={recordStopFailed} />
+      )}
       <div
         className="relative z-[1] flex flex-col items-center gap-3 px-6 text-center"
         style={videoOn ? { textShadow: '0 1px 4px rgba(0,0,0,0.8)' } : undefined}
@@ -282,15 +289,10 @@ export const CallScreen = () => {
           />
         )}
         {PAID_CALLS_ENABLED && call.phase === 'active' && call.paying && (
-          <SpendLine meter={call.paying.meter} since={call.since} />
+          <SpendLine meter={call.paying.meter} since={call.since} clock={call.clock} />
         )}
         {PAID_CALLS_ENABLED && call.phase === 'active' && call.charging && (
-          <PaidThroughLine
-            card={call.charging.card}
-            paidThroughS={call.charging.paidThroughS}
-            paidUnits={call.charging.paidUnits}
-            since={call.since}
-          />
+          <PaidThroughLine charging={call.charging} since={call.since} clock={call.clock} />
         )}
         {PAID_CALLS_ENABLED && call.phase === 'active' && error && /payment/i.test(error) && (
           <div className="text-xs text-[#ff6b6b]">{error}</div>

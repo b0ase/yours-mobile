@@ -9,6 +9,7 @@ import { Show } from './components/Show';
 import { UnlockWallet } from './components/UnlockWallet';
 import { UsbGate } from './components/UsbGate';
 import { UsbBackupPill } from './components/UsbBackupPill';
+import { CallStillRunning } from './mobile/calls/CallApps';
 import { useUsbBackupRunner } from './hooks/useUsbBackupRunner';
 import { BottomMenuContext } from './contexts/BottomMenuContext';
 import { useActivityDetector } from './hooks/useActivityDetector';
@@ -293,6 +294,8 @@ export const App = () => {
                     <GuestMusic route={guest} onWallet={() => setGuest(null)} />
                   </Suspense>
                 )}
+                {/* Locked too: a call an app was in goes on, and this is where it is hung up. */}
+                {IS_EXTENSION && <CallStillRunning />}
                 <Show when={!isLocked} whenFalseContent={<UnlockWallet onUnlock={handleUnlock} />}>
                   <UsbGate>
                     <UsbBackupRunner />

@@ -1104,3 +1104,28 @@ describe('history reads by action label (RB on scammerscartel.com, 23 Nov 2026)'
     expect(three.bundler.resolve(b3.id, { pay: true }, sheetHash(only), ['pay'])!.stale).toBe(true);
   });
 });
+
+describe('who asked decides too (mayJoin)', () => {
+  const card = (mayJoin?: () => boolean) => {
+    const queued: string[] = [];
+    const updated: string[] = [];
+    const bundler = new PermissionBundler({
+      windowMs: 0,
+      onReady: () => undefined,
+      onUpdate: (b) => updated.push(b.id),
+      onQueue: (_, r) => queued.push(r.requestID),
+      setTimer: (fn) => fn(),
+      ...(mayJoin ? { mayJoin } : {}),
+    });
+    bundler.add(spend('pay', 1000));
+    const joined = bundler.add(proto('small'));
+    return { joined: !!joined, queued, updated: updated.length };
+  };
+  test('a line another tab may have asked for waits, and the card on screen is left as it is', () => {
+    expect(card(() => false)).toEqual({ joined: false, queued: ['small'], updated: 0 });
+  });
+  test('otherwise it joins as it always did', () => {
+    expect(card(() => true)).toEqual(card());
+    expect(card().joined).toBe(true);
+  });
+});

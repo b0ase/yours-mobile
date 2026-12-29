@@ -58,6 +58,7 @@ import {
   type Surface,
 } from './services/promptPlace';
 import { couldAsk } from './services/lineCalls';
+import { allowedPrompt, PAGE_GONE_SAID_MS, PAGE_THERE_ACTION, pageThere } from './services/pageThere';
 import { SHEET_THERE_ACTION, SheetPage } from './services/sheetPage';
 import { WalletPages } from './services/walletPages';
 import { WalletToggle } from './services/walletToggle';
@@ -171,6 +172,43 @@ import {
   type ContactSaveSheet,
 } from './services/contactsRead';
 import { WalletClosedError } from './services/siteRead';
+import {
+  CALL_APPS_ACTIONS,
+  CALL_APPS_END,
+  CALL_APPS_END_HERE,
+  CALL_APPS_HANG_UP,
+  CALL_APPS_LIST,
+  CALL_APPS_PATH,
+  CALL_APPS_RUNNING,
+  CALL_APP_SIGN_KEY_ID,
+  CALL_APP_SIGN_PROTOCOL,
+  CALL_SESSION_BASKET,
+  CALL_SESSION_PROTOCOL_NAME,
+  CALL_SESSION_REASON,
+  CALL_SESSION_REQUEST_PREFIX,
+  CallSessionMemory,
+  CallSessions,
+  GET_CALL_SESSION_ACTION,
+  callAppRows,
+  isCallSessionAction,
+  isCallSessionRequestId,
+  randomHex,
+  runCallSession,
+  thisDeviceName,
+  type CallAppRow,
+} from './services/callSession';
+import {
+  CONNECT_REFUSED,
+  CONNECT_WITH_ACTION,
+  isConnectWithAction,
+  mayAskFor,
+  keyForConnect,
+  runConnectWith,
+  SiteSignal,
+  type ConnectExtra,
+  type ConnectLine,
+} from './services/connectWith';
+import { CALL_NAMES_KEY, callNameIn } from './services/callName';
 import { resolveCallee } from './mobile/calls/peer';
 import { myKey, openMail, peekMail, stampClaim } from './mobile/bmail/client';
 import { readBlockedMirror } from './mobile/bmail/store';
@@ -599,7 +637,7 @@ import {
   signActionBytes,
   withDelayedBroadcast,
 } from './services/bigDelayed';
-import { CALL_NOTIFICATION_PREFIX, CALL_RING_ALARM, callNotification, callsToAnnounce, fetchIncoming } from './services/callRinger';
+import { CALL_NOTIFICATION_PREFIX, CALL_RING_ALARM, RING_ORIGIN, callNotification, callsRequest, callsToAnnounce, fetchIncoming } from './services/callRinger';
 import { openCallsWindow } from './mobile/calls/popout';
 import {
   isUsbRecoverySession,
@@ -903,6 +941,22 @@ const notifyBalanceUpdate = () => {
  */
 let lockGeneration = 0;
 
+/** The sessions our phone app has to call as the person (services/callSession.ts), kept over a restart of the worker. */
+const CALL_SESSIONS_KEY = 'bwxCallSessions';
+const callSessions = new CallSessions({
+  load: async () => (await chrome.storage.local.get(CALL_SESSIONS_KEY))[CALL_SESSIONS_KEY],
+  save: (all) => chrome.storage.local.set({ [CALL_SESSIONS_KEY]: all }),
+  post: async (path, body) => {
+    const r = await fetch(await routeBchatUrl(`${RING_ORIGIN}${path}`), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(CALLS_WAIT_MS),
+    });
+    return { status: r.status, data: await r.json().catch(() => null) };
+  },
+});
+
 /** Drops the live context at once and returns its close, for the one caller that waits on it (close for reload). */
 const dropWalletContextAndClose = (reason: string): Promise<void> => {
   lockGeneration++;
@@ -912,6 +966,8 @@ const dropWalletContextAndClose = (reason: string): Promise<void> => {
   // Running site actions stop holding their sites (services/spendRecipients.ts); none of them is ever shown again.
   releaseSpendRuns();
   sealFirst.clear();
+  // An app's page may not call as an account that is no longer open. A call that is on goes on (services/callSession.ts).
+  void callSessions.end((s) => !s.ending, reason === 'switchAccount' ? 'switched' : 'locked');
   if (!ctx) return Promise.resolve();
   console.log(`[background] dropWalletContext (${reason}): gone immediately`);
   return ctx.close().catch((err) => console.error(`[background] close after ${reason}:`, err));
@@ -1937,7 +1993,15 @@ const permissionBundler = new PermissionBundler<BundledRequest & BundleRequest>(
   // Requests that waited behind the site's last sheet get their own sheet now, with their companions.
   onPromote: (bundle) => askCompanionsFor(bundle),
   // Live sheet: a line joined the open sheet; it reloads, marks it "New" and holds its button for a moment.
-  onUpdate: (bundle) => notifyPromptUpdated('bundle', bundle.id),
+  // Once the line is noted down as waiting (right after add): where the card belongs goes by who asked for each line.
+  onUpdate: (bundle) => queueMicrotask(() => notifyPromptUpdated('bundle', bundle.id)),
+  // A card with money on it stays where it is: what another tab may have asked would make it nobody's page's
+  // (services/promptPlace.ts), and it would have to move.
+  mayJoin: (bundle, request) => {
+    if (!bundle.items.some((i) => i.type === 'spending')) return true;
+    const on = new Set(askersFor('bundle', bundle.id).map((a) => a.tabId));
+    return !on.size || askingTabs.whoCanAsk(bundle.originator, couldAsk(request)).every((a) => on.has(a.tabId));
+  },
   // A request that waits behind the site's open sheet, perhaps from another window: the sheet comes to the front.
   onQueue: (bundle, request) => bringSheetForward(bundle.id, request.requestID),
 });
@@ -2044,6 +2108,7 @@ const SITE_READ_LEFT_KEYS: Record<string, string> = {
   [COLLECTIBLE_PROOF_BASKET]: 'read:proof',
   [MAIL_READ_BASKET]: 'read:mail',
   [CONTACTS_READ_BASKET]: 'read:contacts',
+  [CALL_SESSION_BASKET]: 'read:calls',
 };
 
 /** One reconnect sheet per site: identity calls that arrive while it is open share its answer. */
@@ -2073,7 +2138,15 @@ const askReconnect = (originator: string): Promise<void> =>
       reject,
     });
     permissionBundler.add(request);
+    identityLineShown(originator);
   });
+/** Site → who waits for its "who you are" line to go on a card, to join it (services/connectWith.ts). */
+const identityLineWaits = new Map<string, Set<() => void>>();
+const identityLineShown = (originator: string) => {
+  for (const join of identityLineWaits.get(normalizeOriginator(originator)) ?? []) join();
+};
+/** The person allowed a site's own "who you are" permission. Being shown is not that, nor is a reconnect line. */
+const identityGrants = new SiteSignal();
 
 let siteReadCounter = 0;
 /**
@@ -2095,7 +2168,9 @@ const askSiteReadLine = async (
     collectibleProof?: true;
     mailRead?: true;
     contactsRead?: true;
+    callSession?: true;
     contactSave?: ContactSaveSheet;
+    connectWith?: true;
   },
 ): Promise<BalanceAnswer> => {
   if (await siteBlocked(originator)) return false;
@@ -2172,9 +2247,16 @@ const askCollectibleProof = (originator: string) =>
 const askMailRead = (originator: string) =>
   askSiteReadLine(originator, MAIL_READ_REQUEST_PREFIX, MAIL_READ_PROTOCOL_NAME, MAIL_READ_REASON, { mailRead: true });
 /** "Use your contacts", for our own apps (services/contactsRead.ts). */
-const askContactsRead = (originator: string) =>
+const askContactsRead = (originator: string, connectWith?: true) =>
   askSiteReadLine(originator, CONTACTS_READ_REQUEST_PREFIX, CONTACTS_READ_PROTOCOL_NAME, CONTACTS_READ_REASON, {
     contactsRead: true,
+    ...(connectWith ? { connectWith } : {}),
+  });
+/** "Make and answer calls as you", for bPhoneX (services/callSession.ts). */
+const askCallSession = (originator: string, connectWith?: true) =>
+  askSiteReadLine(originator, CALL_SESSION_REQUEST_PREFIX, CALL_SESSION_PROTOCOL_NAME, CALL_SESSION_REASON, {
+    callSession: true,
+    ...(connectWith ? { connectWith } : {}),
   });
 /** One contact an app asks to save: its own sheet each time, and nothing is stored about the site. */
 const askContactSave = (originator: string, contactSave: ContactSaveSheet) =>
@@ -2567,7 +2649,7 @@ let inPageSheet: { tabId: number; token: string; page?: string; doc?: string } |
  * A tab's page closed or loaded again (`left`: closed, or another site; `now`: the new page, when it is what told us):
  * what waited for it ends. Set in the worker.
  */
-let pageGone: (tabId: number, left: boolean, now?: string) => void = () => undefined;
+let pageGone: (tabId: number, left: boolean, now?: string, at?: string) => void = () => undefined;
 const sheetPage = new SheetPage({
   sheet: () => inPageSheet,
   ask: (tabId, token) => chrome.tabs.sendMessage(tabId, { action: SHEET_THERE_ACTION, token }, { frameId: 0 }),
@@ -2718,6 +2800,26 @@ const isLasting = (kind: string, requestID: string): boolean => {
   const r = pendingPermissionRequests.get(requestID)?.request;
   return !!r && hasLastingAnswer(r as BundledRequest & BundleRequest);
 };
+/** Who asked for the lasting part of a prompt, when it has one. */
+const lastingAskers = (kind: string, requestID: string): Asker[] => {
+  if (kind !== 'bundle') return isLasting(kind, requestID) ? askersFor(kind, requestID) : [];
+  const bundle = permissionBundler.get(requestID);
+  const lines = bundle?.items.filter(hasLastingAnswer) ?? [];
+  return allAskers(lines.map((i) => lineAskers(i.requestID, bundle?.originator)));
+};
+/** Those of them whose page or frame is no longer there. */
+const goneAskers = async (askers: Asker[]): Promise<Asker[]> => {
+  const there = await Promise.all(
+    askers.map(({ tabId, at }) =>
+      at
+        ? pageThere(() => chrome.tabs.sendMessage(tabId, { action: PAGE_THERE_ACTION }, { documentId: at } as object))
+        : true,
+    ),
+  );
+  return askers.filter((_, i) => !there[i]);
+};
+/** Allows already checked against their page (services/pageThere.ts). */
+const pageChecked = new WeakSet<object>();
 /** The waiting request itself, the same object each time (a 1Sat prompt is wrapped anew). */
 const promptRequest = (kind: string, requestID: string): { originator?: string } | undefined => {
   const payload = getPendingPromptPayloadRaw(kind, requestID) as { originator?: string; request?: object } | undefined;
@@ -3169,22 +3271,44 @@ const maybeHeal = (o: HealRunOptions = {}): Promise<WalletHealResult | null> => 
 // Ring when the side panel is closed (services/callRinger.ts): every 30 s while unlocked and no
 // panel or calls window is open, a notification per new incoming call; clicking opens the Calls window.
 chrome.alarms.create(CALL_RING_ALARM, { periodInMinutes: 0.5 });
+type OpenWallet = AccountContext['baseWallet'];
+const signAsMe = async (base: OpenWallet, protocolID: [2, string], keyID: string, message: string): Promise<string> => {
+  const data = Array.from(new TextEncoder().encode(message));
+  const { signature } = await base.createSignature({ data, protocolID, keyID, counterparty: 'anyone' });
+  return signature.map((b) => b.toString(16).padStart(2, '0')).join('');
+};
+/** The calls server, asked as the open account. */
+const callsSigner = (base: OpenWallet) => ({
+  identityKey: async () => (await base.getPublicKey({ identityKey: true })).publicKey,
+  sign: (message: string) => signAsMe(base, [2, 'bwallet calls'], '1', message),
+});
+/** A calls server that doesn't answer in this long is treated as not reached: what matters is kept and sent again. */
+const CALLS_WAIT_MS = 10_000;
+const callsFetch = async (u: string, i?: RequestInit) =>
+  fetch(await routeBchatUrl(u), { signal: AbortSignal.timeout(CALLS_WAIT_MS), ...i });
+/** Is the site's leave to call as the open account still there? One that has only run out is: its session does too. */
+const mayCallAs = async (app: string): Promise<boolean> => {
+  const store = accountContext?.permissionStore;
+  if (!store) return true; // not open yet: asked again
+  const key = { type: 'basket', originator: normalizeOriginator(app), basket: CALL_SESSION_BASKET };
+  return !!(await store.findGrant(key as never));
+};
+// Sessions of an account that isn't open are ended, and what couldn't be sent is sent again (services/callSession.ts).
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== CALL_RING_ALARM || !(await callSessions.all()).length) return;
+  try {
+    await chromeStorageService.getAndSetStorage();
+    const { isLocked } = chromeStorageService.getCurrentAccountObject();
+    await callSessions.tick(isLocked ? null : unlockedIdentityKey().toLowerCase() || null, mayCallAs);
+  } catch (e) {
+    console.warn('[background] call sessions not checked:', e instanceof Error ? e.message : e);
+  }
+});
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== CALL_RING_ALARM || !accountContext) return;
   const base = accountContext.baseWallet;
   try {
-    const incoming = await fetchIncoming(async (u, i) => fetch(await routeBchatUrl(u), i), {
-      identityKey: async () => (await base.getPublicKey({ identityKey: true })).publicKey,
-      sign: async (message) => {
-        const { signature } = await base.createSignature({
-          data: Array.from(new TextEncoder().encode(message)),
-          protocolID: [2, 'bwallet calls'],
-          keyID: '1',
-          counterparty: 'anyone',
-        });
-        return signature.map((b) => b.toString(16).padStart(2, '0')).join('');
-      },
-    });
+    const incoming = await fetchIncoming(callsFetch, callsSigner(base));
     const stored = await chrome.storage.session.get('bwxRungCalls').catch(() => ({}) as Record<string, unknown>);
     const seen = new Set<string>(Array.isArray(stored.bwxRungCalls) ? (stored.bwxRungCalls as string[]) : []);
     const fresh = callsToAnnounce(incoming, seen, activePopupPorts.size > 0);
@@ -3497,7 +3621,17 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
           return;
         }
         pendingPermissionRequests.set(request.requestID, { request, resolve, reject });
+        // On a card with money: who asked is settled now, before another tab asks the same (mayJoin above).
+        if (bundle?.items.some((i) => i.type === 'spending')) lineAskers(request.requestID, request.originator);
         cardSettled = leftOut.taps.cardOpen(site);
+        if (site && isIdentityKeyRequest(request as BundleRequest)) {
+          identityLineShown(site);
+          const pending = pendingPermissionRequests.get(request.requestID)!;
+          pending.resolve = () => {
+            identityGrants.happened(normalizeOriginator(site));
+            resolve();
+          };
+        }
         // Unanswered sheets expire: a retried call (TokenBlaster #105) never meets an old sheet still open, and a
         // site's sign never waits for ever on a sheet (bChatX "Sealing…", 29 Oct 2026: protocol, basket and
         // certificate sheets too, not only payments). This rejects the permission request only; nothing has been
@@ -3739,15 +3873,19 @@ if (isInServiceWorker) {
     console.log('All IndexedDB databases deleted.');
   };
 
-  const signOut = async () =>
+  const signOut = async () => {
+    // Before the end codes are deleted with everything else. Not waited for longer than this.
+    const ended = callSessions.end(() => true, 'ended');
+    await Promise.race([ended, new Promise((go) => setTimeout(go, 3000))]);
     // The stores are deleted: so are the install's key and the repair records made for them (review of 6888544a, 3).
-    signOutStores({
+    return signOutStores({
       dropWallet: () => dropWalletContext('signOut'),
       clearPassKey: () => chromeStorageService.clearPassKey(),
       deleteDatabases: deleteAllIDBDatabases,
       area: chrome.storage.local as never,
       cache: () => chromeStorageService.storage,
     });
+  };
 
   const switchAccount = async () => {
     console.log('[background] switchAccount: starting');
@@ -3862,9 +4000,33 @@ if (isInServiceWorker) {
     return true;
   };
   bringSheetForward = (bundleID, requestID) => {
-    const site = permissionBundler.get(bundleID)?.originator;
-    void movedForward('bundle', bundleID, lineAskers(requestID, site));
+    const bundle = permissionBundler.get(bundleID);
+    const askers = lineAskers(requestID, bundle?.originator);
+    const forward = () => void movedForward('bundle', bundleID, askers);
+    if (!bundle?.items.some((i) => i.type === 'spending')) return forward();
+    void moneyInView(bundleID, askers).then((stays) => {
+      if (!stays) return forward();
+      behindMoney.set(requestID, { bundleID, tabs: askers.map((a) => a.tabId) });
+    });
   };
+  /** Is this card with money on it over the page the person is looking at, and does nobody they can see wait behind it? */
+  const moneyInView = async (bundleID: string, behind: Asker[]): Promise<boolean> => {
+    const on = placed.get(promptKey({ kind: 'bundle', requestID: bundleID })) === 'sheet' ? inPageSheet?.tabId : undefined;
+    if (on === undefined) return false;
+    const inFront = (id: number) => chrome.tabs.get(id).then((t) => !!t.active, () => false);
+    const others = behind.filter((a) => a.tabId !== on);
+    return (await inFront(on)) && !(await Promise.all(others.map((a) => inFront(a.tabId)))).some(Boolean);
+  };
+  /** What waits behind a card with money on it that stayed where it is: that card comes to them when they look. */
+  const behindMoney = new Map<string, { bundleID: string; tabs: number[] }>();
+  chrome.tabs?.onActivated?.addListener(({ tabId }) => {
+    for (const [requestID, { bundleID, tabs }] of behindMoney) {
+      const waits = pendingPermissionRequests.has(requestID) && !!permissionBundler.get(bundleID);
+      if (waits && !tabs.includes(tabId)) continue;
+      behindMoney.delete(requestID);
+      if (waits) bringSheetForward(bundleID, requestID);
+    }
+  });
   // The same question asked from a second window (Connect in a tab, then in the app) makes no new request: the wallet
   // answers both calls with the one sheet, which this person can't see. Once for each window.
   bringSharedForward = (call, site, asker) => {
@@ -4016,6 +4178,9 @@ if (isInServiceWorker) {
     // Chrome's word for the page in that tab at this moment; the content script compares once more before it shows.
     const there = await chrome.tabs.get(tab.tabId).then((t) => pageOrigin(t.url), () => '');
     if (there !== tab.page || !sheetTab(kind, requestID) || inPageSheet) return false;
+    // The wallet's window was open and has taken it meanwhile: no empty frame over the page.
+    const inWindow = shownOn.get('window');
+    if (inWindow && promptKey(inWindow) === promptKey({ kind, requestID })) return false;
     const token = crypto.randomUUID();
     const params = new URLSearchParams({ kind, inpage: token });
     if (requestID) params.set('requestID', requestID);
@@ -4027,7 +4192,11 @@ if (isInServiceWorker) {
         query: params.toString(),
         page: tab.page,
       })) as { ok?: boolean } | undefined;
-      if (res?.ok) return true;
+      if (res?.ok) {
+        // It went to the window while the frame was opening.
+        if (inPageSheet?.token === token && placed.get(promptKey({ kind, requestID })) === 'window') hideInPageSheet();
+        return true;
+      }
     } catch {
       /* no content script here (chrome://, Web Store, tab gone) */
     }
@@ -4347,6 +4516,7 @@ if (isInServiceWorker) {
           // Disconnect revokes the site's balance read too: its grant is deleted, and until it reconnects the grant
           // reads as absent (needsReconnect) even where the store was not open to delete it.
           void revokeBalanceGrant(originator);
+          void endCallApp(originator, 'disconnected');
         }
         // Disconnected: the panel drops the site's look, its bundled pack and its path sub-theme too (the pack was
         // left on before 27 Nov). content.ts stops re-announcing the page until it talks to the wallet again.
@@ -4370,6 +4540,24 @@ if (!(
     // Check if message is from our own extension pages. Admin status follows from THIS, never from an
     // originator string a page supplies (security review H1).
     const isFromExtension = isExtensionSender(sender, chrome.runtime.id);
+
+    // Just before something with a lasting effect is done: is the page that asked still there to hear of it
+    // (services/pageThere.ts)? Gone: nothing is done, its call ends with ERR_PAGE_GONE, and another page's is asked again.
+    const yes = isFromExtension && hasSidePanel() && !pageChecked.has(message) ? allowedPrompt(message) : undefined;
+    const askers = yes ? lastingAskers(yes.kind, yes.requestID) : [];
+    if (askers.length) {
+      void goneAskers(askers).then((gone) => {
+        pageChecked.add(message);
+        if (!gone.length) return void onRuntimeMessage(message, sender, answer);
+        const { message: error, code } = pageGoneError();
+        sendResponse({ type: message.action, success: false, error, code });
+        const end = () => gone.forEach((a) => pageGone(a.tabId, false, undefined, a.at));
+        // A site's card says so first (BundleSheet.tsx holds it on screen); ending it closes the window.
+        if (yes?.kind === 'bundle') setTimeout(end, PAGE_GONE_SAID_MS);
+        else end();
+      });
+      return true;
+    }
 
     // A web page whose host is the bare extension id (http://<extid>/) would pass the host cross-check below
     // and become the wallet itself. Refuse the admin originator from anything but our own pages.
@@ -4418,6 +4606,7 @@ if (!(
         app: message.app === true,
         page: sender.frameId === 0 ? sender.origin : pageOrigin(sender.tab.url),
         doc: sender.frameId === 0 ? sender.documentId : undefined,
+        at: sender.documentId,
       };
       // The page loaded again and already asks: the sheet over the old one, and what that one asked, went with it.
       const newer = inPageSheet?.tabId === asker.tabId && !!inPageSheet.doc && inPageSheet.doc !== asker.doc;
@@ -4895,6 +5084,8 @@ if (!(
       'PERMISSIONS_LEFT_FORGET',
       'SITE_TOKEN_CONSENT_LIST',
       'SITE_TOKEN_CONSENT_REVOKE',
+      // Apps that can call as the person, and calls that went on after a lock (services/callSession.ts).
+      ...CALL_APPS_ACTIONS,
       // Settings (popup internal)
       'UPDATE_FEE_RATE',
       // Address management (popup internal)
@@ -5020,6 +5211,13 @@ if (!(
             if (hasSidePanel()) placed.set(promptKey({ kind, requestID }), on);
             shownOn.set(on, { kind, requestID });
             if (requestID) promptWatchdog.confirm({ kind, requestID });
+          }
+          // A frame over a page with nothing to show dims it for nothing: the card is in the window, or is answered.
+          // What was in the frame and still waits goes to the window at once.
+          else if (on === 'sheet' && !pendingPrompts().some((p) => mayShowOn('sheet', p))) {
+            const left = pendingPrompts().find((p) => placed.get(promptKey(p)) === 'sheet');
+            hideInPageSheet();
+            if (left) showPromptWindow(left.kind, left.requestID);
           }
           console.log('[background] GET_PROMPT_PAYLOAD', kind, requestID, 'found:', !!payload);
           sendResponse({ type: 'GET_PROMPT_PAYLOAD', success: !!payload, data: payload });
@@ -5572,6 +5770,16 @@ if (!(
           return true;
         }
         // Connections: which sites may see which token balances (services/siteTokens.ts), and revoking that alone.
+        case CALL_APPS_LIST:
+        case CALL_APPS_END:
+        case CALL_APPS_RUNNING:
+        case CALL_APPS_HANG_UP:
+        case CALL_APPS_END_HERE:
+          answerCallApps(message).then(
+            (data) => sendResponse({ type: message.action, success: true, data }),
+            (e: unknown) => sendResponse({ type: message.action, success: false, error: errorText(e) }),
+          );
+          return true;
         case 'SITE_TOKEN_CONSENT_LIST':
           // The active account's answers only (the same id initWallet files them under).
           chromeConsentStore(
@@ -5762,6 +5970,26 @@ if (!(
       return true;
     }
 
+    // Calls as the person (services/callSession.ts): bPhoneX only, LOCKED at once when locked.
+    if (!isFromExtension && isCallSessionAction(message?.action)) {
+      if (typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR) {
+        const origin = message.originator;
+        void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
+      }
+      runDappRequest(processCWICallSession(message, sender, sendResponse));
+      return true;
+    }
+    // Connect with calls and contacts on the one card (services/connectWith.ts): bPhoneX only. A connect, so a locked
+    // wallet shows its unlock, as for getPublicKey.
+    if (!isFromExtension && isConnectWithAction(message?.action)) {
+      if (typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR) {
+        const origin = message.originator;
+        void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
+      }
+      runDappRequest(processCWIConnectWith(message, sender, sendResponse));
+      return true;
+    }
+
     let gateAsk: Promise<boolean> | undefined;
     // A site's call never waits silently on the wallet: settling is capped at 5 s, a locked wallet shows its unlock
     // UI at once and the person has 60 s to unlock (services/preApprovalTimeout.ts). Our own pages wait as before.
@@ -5824,6 +6052,13 @@ if (!(
           case SAVE_CONTACT_ACTION:
             // Our own apps only (answered above); the wallet's own pages have the address book itself.
             sendResponse({ type: message.action, success: false, error: 'Unauthorized', code: 'ORIGIN' });
+            return true;
+          case GET_CALL_SESSION_ACTION:
+            // bPhoneX only (answered above); the wallet's own pages have their own calls.
+            sendResponse({ type: GET_CALL_SESSION_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
+            return true;
+          case CONNECT_WITH_ACTION:
+            sendResponse({ type: CONNECT_WITH_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
             return true;
           case CWIEventName.GET_HEIGHT:
             runDappRequest(processCWIGetHeight(message, sendResponse));
@@ -6767,6 +7002,8 @@ if (!(
       if (!(await revokeGrantByToken(accountContext?.permissionStore as never, message.token)))
         await wpm.revokePermission(message.token);
       (wpm as unknown as { clearPermissionCache?: () => void }).clearPermissionCache?.();
+      // It may have been the leave to call as the person: what was open under it ends now.
+      await callSessions.endWithoutLeave(unlockedIdentityKey().toLowerCase(), mayCallAs).catch(() => undefined);
       sendResponse({ type: 'PERMISSIONS_REVOKE_ONE', success: true });
     } catch (error) {
       console.error('[PERMISSIONS_REVOKE_ONE] Error:', error);
@@ -6956,8 +7193,11 @@ if (!(
               ordinalsBasketMemory.forget(site);
               mailReadMemory.forget(site);
               contactsMemory.forget(site);
+              callMemory.forget(site);
             },
           ],
+          // Its session to call as the person, and a call it is in (services/callSession.ts).
+          ['calls', () => endCallApp(message.originator, 'disconnected', !!message.allAccounts)],
           // Grants are per account; a device-wide pairing is withdrawn from the other accounts' stores too.
           ...(message.allAccounts ? ([['other accounts', () => revokeOriginatorInAccounts(ids, site)]] as const) : []),
           // Envelopes last: no grant waits on them.
@@ -7205,6 +7445,7 @@ if (!(
   const collectibleProofMemory = new CollectibleProofMemory();
   const mailReadMemory = new MailReadMemory();
   const contactsMemory = new ContactsReadMemory();
+  const callMemory = new CallSessionMemory();
   const contactNames = new NameChecks(async (label) => (await resolveCallee((u, i) => fetch(u, i), label)).key);
   const contactSaves = new SaveLimit({
     load: async () => (await chrome.storage.session.get('bwxContactSaves')).bwxContactSaves,
@@ -7409,12 +7650,90 @@ if (!(
     ordinalsBasketMemory.forget(normalizeOriginator(originator));
     mailReadMemory.forget(normalizeOriginator(originator));
     contactsMemory.forget(normalizeOriginator(originator));
+    callMemory.forget(normalizeOriginator(originator));
     const store = accountContext?.permissionStore;
     if (!store) return;
-    for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET, MAIL_READ_BASKET, CONTACTS_READ_BASKET])
+    for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET, MAIL_READ_BASKET, CONTACTS_READ_BASKET, CALL_SESSION_BASKET])
       await store
         .deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket } as never)
         .catch(() => undefined);
+  };
+  /** This browser's own id for the calls server's list: made once, kept, and nothing else is known by it. */
+  const callDevice = async (): Promise<string> => {
+    const { bwxCallDevice } = await chrome.storage.local.get('bwxCallDevice');
+    if (typeof bwxCallDevice === 'string') return bwxCallDevice;
+    const made = randomHex(16);
+    await chrome.storage.local.set({ bwxCallDevice: made });
+    return made;
+  };
+  /** What window.CWI.getCallSession needs (services/callSession.ts). */
+  const callSessionDeps = () => ({
+    ...siteReadGrantDeps(CALL_SESSION_BASKET, CALL_SESSION_REASON, (o) => askCallSession(o)),
+    sessions: callSessions,
+    owner: unlockedIdentityKey,
+    revoke: revokeCallGrant,
+    who: async () => {
+      const base = accountContext?.baseWallet;
+      if (!base) throw new WalletClosedError();
+      const [me, names] = [unlockedIdentityKey(), await chrome.storage.local.get(CALL_NAMES_KEY)];
+      return {
+        me: me.toLowerCase(),
+        name: callNameIn(names[CALL_NAMES_KEY], balanceAccountId()),
+        device: await callDevice(),
+        deviceName: thisDeviceName(),
+        sign: (message: string) => signAsMe(base, CALL_APP_SIGN_PROTOCOL, CALL_APP_SIGN_KEY_ID, message),
+      };
+    },
+  });
+  /** The site's leave to call as this account is taken away: next time it asks. */
+  const revokeCallGrant = async (originator: string): Promise<void> => {
+    callMemory.forget(normalizeOriginator(originator));
+    await accountContext?.permissionStore
+      ?.deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket: CALL_SESSION_BASKET } as never)
+      .catch(() => undefined);
+  };
+  /** Ends what a site has open to call as the person: this account's, or every account's. */
+  const endCallApp = (originator: string, reason: 'ended' | 'disconnected', everyAccount = false): Promise<void> => {
+    const me = unlockedIdentityKey().toLowerCase();
+    return callSessions.end((s) => sameSite(s.app, originator) && (everyAccount || s.me === me), reason);
+  };
+  /** The wallet's own pages: "Apps that can call as you", and calls that went on after a lock or a switch. */
+  let callsLookedAt = 0;
+  const answerCallApps = async (message: { action: string; id?: unknown; me?: unknown }): Promise<unknown> => {
+    if (message.action === CALL_APPS_END_HERE) {
+      const me = typeof message.me === 'string' ? message.me.toLowerCase() : undefined;
+      return callSessions.end((s) => me === undefined || s.me === me, 'disconnected');
+    }
+    if (message.action === CALL_APPS_RUNNING) {
+      if ((await callSessions.running()).length && Date.now() - callsLookedAt > 8000) {
+        callsLookedAt = Date.now();
+        await callSessions.look();
+      }
+      return callSessions.running();
+    }
+    if (message.action === CALL_APPS_HANG_UP) return callSessions.hangUp(String(message.id ?? ''));
+    const base = accountContext?.baseWallet;
+    if (!base) throw new WalletClosedError();
+    const device = await callDevice();
+    const list = async (): Promise<CallAppRow[]> => {
+      const r = await callsRequest(callsFetch, callsSigner(base), CALL_APPS_PATH);
+      // An older server has no list: nothing can be open there.
+      if (r.status === 404 || r.status === 503) return [];
+      if (r.status !== 200) throw new Error('Could not load the apps that can call as you.');
+      return callAppRows(r.data, device);
+    };
+    if (message.action === CALL_APPS_LIST) return list();
+    // End: one, or all of them. What this browser opened loses its leave too, or its page would start again by itself.
+    const rows = await list();
+    const which = typeof message.id === 'string' ? rows.filter((x) => x.id === message.id) : rows;
+    for (const x of which) if (x.here) await revokeCallGrant(x.app);
+    const r = await callsRequest(callsFetch, callsSigner(base), `${CALL_APPS_PATH}/end`, {
+      ...(typeof message.id === 'string' ? { session: message.id } : { all: true }),
+      reason: 'ended',
+    });
+    if (r.status !== 200) throw new Error('Could not end it. Try again.');
+    await callSessions.end((s) => which.some((x) => x.id === s.session), 'ended');
+    return list();
   };
 
   const proveHoldingsDeps = (call: object) => ({
@@ -8104,7 +8423,8 @@ if (!(
             isCollectiblesReadRequestId(r.requestID) ||
             isCollectibleProofRequestId(r.requestID) ||
             isMailReadRequestId(r.requestID) ||
-            isContactsReadRequestId(r.requestID)
+            isContactsReadRequestId(r.requestID) ||
+            isCallSessionRequestId(r.requestID)
           )
             return (pending.resolve as (e?: number) => void)(expiry);
           if (isReconnectRequestId(r.requestID) || isSealRequestId(r.requestID)) return pending.resolve();
@@ -8702,6 +9022,8 @@ if (!(
         // profile are meaningless for restored, password-only keys. Cleared only
         // once the restore is known to go ahead, so a refused restore leaves them.
         async () => {
+          // Other accounts and other grants come in over these: what our phone app has open ends first.
+          await Promise.race([callSessions.end(() => true, 'disconnected'), new Promise((go) => setTimeout(go, 3000))]);
           await chromeStorageService.remove(['usbSecurity', 'keyEpoch', 'keyRecovery', 'keyRekey']);
           await new Promise<void>((resolve) => {
             const req = indexedDB.deleteDatabase(USB_HANDLE_DB_NAME);
@@ -8907,6 +9229,98 @@ if (!(
     sendResponse({ type: message.action, ...r });
     // A saved contact says nothing about the site being connected.
     if (originator && r.success && message.action === GET_CONTACTS_ACTION) reconnectSeen(originator);
+    return true;
+  };
+
+  /** window.CWI.getCallSession(): bPhoneX makes and answers calls as the person (services/callSession.ts). */
+  const processCWICallSession = async (
+    message: { originator?: string; params?: unknown },
+    sender: chrome.runtime.MessageSender,
+    sendResponse: CallbackResponse,
+  ) => {
+    const originator = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
+    const from = { originator, origin: sender.origin, topFrame: sender.frameId === 0 };
+    const r = await runCallSession(from, message.params, callSessionDeps(), APP_NAME, callMemory);
+    sendResponse({ type: GET_CALL_SESSION_ACTION, ...r });
+    if (originator && r.success) reconnectSeen(originator);
+    return true;
+  };
+
+  /** window.CWI.connectWith(): bPhoneX connects with calls and contacts on the one card (services/connectWith.ts). */
+  const processCWIConnectWith = async (
+    message: { originator?: string; params?: unknown },
+    sender: chrome.runtime.MessageSender,
+    sendResponse: CallbackResponse,
+  ) => {
+    const originator = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
+    const from = { originator, origin: sender.origin, topFrame: sender.frameId === 0 };
+    /** The connect itself, by the rules of getPublicKey({ identityKey: true }), and never on two cards. */
+    const identity = async (site: string, shown: () => void) => {
+      const key = normalizeOriginator(site);
+      const waits = identityLineWaits.get(key) ?? new Set();
+      identityLineWaits.set(key, waits.add(shown));
+      const granted = identityGrants.listen(key);
+      try {
+        const args = { identityKey: true } as const;
+        const disconnected = await reconnectGate(site, CWIEventName.GET_PUBLIC_KEY, args);
+        // Its line is up already, from another call: ours join that card.
+        if (disconnected && reconnectAsks.isOpen(site)) shown();
+        return await keyForConnect({
+          disconnected,
+          still: () =>
+            updateReconnectState((s) => ({ result: needsReconnect(s, site, Date.now()) })).catch(() => true),
+          read: async () => (await (await ensureWallet()).getPublicKey(args, site)).publicKey,
+          approved: granted.happened,
+          sheetOpen: () => reconnectAsks.isOpen(site),
+          ask: () => reconnectAsks.ask(site, () => askReconnect(site)),
+          reconnected: () =>
+            updateReconnectState((s) => ({ state: noteReconnected(s, site, Date.now()), result: null })),
+        });
+      } finally {
+        granted.stop();
+        waits.delete(shown);
+        if (!waits.size) identityLineWaits.delete(key);
+      }
+    };
+    try {
+      // Another page learns nothing and opens nothing.
+      if (originator && from.topFrame && mayAskFor('calls', from.origin)) await walletForSiteRequest(originator);
+      // The open account's own store: a leave is taken back from the account it was given for.
+      const store = accountContext?.permissionStore;
+      const drop = (basket: string, memory: { forget: (o: string) => void }) => async (o: string) => {
+        memory.forget(normalizeOriginator(o));
+        await store
+          ?.deleteGrant({ type: 'basket', originator: normalizeOriginator(o), basket } as never)
+          .catch(() => undefined);
+      };
+      const line = (extra: ConnectExtra): ConnectLine =>
+        extra === 'calls'
+          ? {
+              deps: { ...callSessionDeps(), ask: (o) => askCallSession(o, true) },
+              memory: callMemory as unknown as ConnectLine['memory'],
+              drop: drop(CALL_SESSION_BASKET, callMemory),
+              pressed: (account, session) => callMemory.press(originator!, account, session),
+            }
+          : {
+              deps: { ...contactsReadDeps(), ask: (o) => askContactsRead(o, true) },
+              memory: contactsMemory as unknown as ConnectLine['memory'],
+              drop: drop(CONTACTS_READ_BASKET, contactsMemory),
+            };
+      const r = await runConnectWith(
+        from,
+        message.params,
+        { account: balanceAccountId, session: () => lockGeneration, identity, line },
+        APP_NAME,
+      );
+      sendResponse({ type: CONNECT_WITH_ACTION, ...r });
+      if (originator && r.success) reconnectSeen(originator);
+    } catch (error) {
+      sendResponse(
+        isUserDenied(error)
+          ? { type: CONNECT_WITH_ACTION, success: false, error: CONNECT_REFUSED, ...USER_DENIED_FIELDS }
+          : cwiFailure(CONNECT_WITH_ACTION, error, message.originator, 'before'),
+      );
+    }
     return true;
   };
 
@@ -10193,7 +10607,7 @@ if (!(
   // The page that asked has gone (services/promptPlace.ts endsWithPage): end what was for it. A request still queued
   // behind its site's open sheet is not among pendingPrompts yet: taken here too, and first, or it would get a sheet of
   // its own next.
-  pageGone = (tabId, left, now) => {
+  pageGone = (tabId, left, now, at) => {
     if (!hasSidePanel()) return;
     type Ending = { kind: PromptKind; requestID: string };
     const queued = [...pendingPermissionRequests.keys()]
@@ -10205,7 +10619,7 @@ if (!(
     const ends = (p: Ending, key: string) =>
       endsWithPage(
         tabId,
-        { left, now },
+        { left, now, at },
         {
           placed: placed.get(key),
           lasting: isLasting(p.kind, p.requestID),
@@ -10231,13 +10645,14 @@ if (!(
         shorter.push(p.requestID);
       }
     }
-    if (sheet === tabId) {
+    if (sheet === tabId && !at) {
       inPageSheet = undefined;
       shownOn.delete('sheet');
       // The same site has loaded again: what its old page asked has nobody left to hear it.
       if (!left) askingTabs.forgetPage(tabId, doc);
     }
     if (now) askingTabs.forgetOlder(tabId, now);
+    if (at) askingTabs.forgetDocument(at);
     if (!mine.length) return;
     console.log('[background] page gone: ended', mine.length, 'request(s) it was waiting for');
     // The calls of this tab are forgotten first: only another page's call is asked again.
