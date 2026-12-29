@@ -2634,6 +2634,9 @@ const openWalletLimiter = new OpenWalletLimiter();
 (chrome as unknown as { sidePanel?: { onClosed?: { addListener: (f: (i: { windowId: number }) => void) => void } } }).sidePanel?.onClosed?.addListener(
   ({ windowId }) => walletToggle.panelClosed(windowId),
 );
+/** The same for the wallet's own windows. */
+const waitsInWindow = (): boolean =>
+  promptIn((at) => at === 'window') || (!hasSidePanel() && hasQueuedDappUi()) || (pendingWalletWaiters.length > 0 && unlockPlaces().window);
 /** Something in that window's panel waits for the person: a site's button may not close it. */
 const waitsInPanel = (windowId: number): boolean => {
   const on = panelSurface(windowId);
@@ -4632,7 +4635,7 @@ if (!(
         windowId: sender.tab?.windowId,
         app: message.app === true, // our content script's word, never the page's (services/appWindow.ts)
       };
-      const deps = { ...chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome), waitsInPanel };
+      const deps = { ...chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome), waitsInPanel, waitsInWindow };
       void (
         message.params?.toggle === true
           ? walletToggle.press(from, openWalletLimiter, deps)

@@ -50,18 +50,23 @@ export class WalletPages<P extends PagePort = PagePort> {
     });
   }
 
-  /** Is a payment, an approval or a call going on in any of these? A page that is gone isn't busy; a silent one is. */
+  /**
+   * May any of these be in the middle of a payment, an approval or a call? False only when there is a page and every one
+   * answered that it isn't. No page, no answer, or a page that went away while we asked: it may be.
+   */
   async busy(ports: P[]): Promise<boolean> {
+    if (!ports.length) return true;
     const each = ports.map(async (port) => {
       const id = ++this.lastAsk;
       const answer = new Promise<boolean>((done) => this.asked.set(id, done));
       try {
         port.postMessage({ action: ARE_YOU_BUSY, id });
       } catch {
-        /* going: it isn't in `pages` in a moment */
+        this.asked.delete(id);
+        return true;
       }
-      const gone = this.until(() => !this.pages.has(port), BUSY_WAIT_MS).then((went) => !went);
-      return Promise.race([answer, gone]).finally(() => this.asked.delete(id));
+      const none = this.until(() => !this.pages.has(port), BUSY_WAIT_MS).then(() => true);
+      return Promise.race([answer, none]).finally(() => this.asked.delete(id));
     });
     return (await Promise.all(each)).some(Boolean);
   }

@@ -9,6 +9,8 @@
  * in one breath (opening an open panel does nothing), and what was there before the press decides what happens next.
  *
  * What it won't close:
+ *   - anything whose page hasn't said, just now, that nothing is going on in it: no page, no answer or an error counts
+ *     as busy. Only a panel this same button opened a moment ago, still loading, is closed without asking;
  *   - anything while an approval, a payment or a call is waiting or going on in it: it stays, and the answer is
  *     { opened: … }, the same as for opening, so the site doesn't learn why;
  *   - another window's panel, or a wallet window that wasn't opened for the window the press came from.
@@ -37,6 +39,8 @@ export type ToggleWalletDeps = OpenWalletDeps & {
   closeSidePanel?: (windowId: number) => Promise<unknown>;
   /** An approval or an unlock waits in that window's panel. */
   waitsInPanel?: (windowId: number) => boolean;
+  /** One waits in the wallet's own windows. */
+  waitsInWindow?: () => boolean;
   /** The wallet window that was opened for this window, if it is still there. */
   ownWalletWindow?: (opener: number) => Promise<number | undefined>;
   closeWindow?: (id: number) => Promise<unknown>;
@@ -46,6 +50,8 @@ export type ToggleWalletDeps = OpenWalletDeps & {
 const LOADING_MS = 1_000;
 /** After the worker was asleep, its pages connect again at once. */
 const CONNECT_MS = 1_500;
+/** A wallet window has to load the whole wallet before it can answer. */
+const WINDOW_LOAD_MS = 3_000;
 /** Chrome slides the panel out: its page is still there a third of a second after it was closed. */
 const SLIDE_MS = 1_000;
 
@@ -131,8 +137,12 @@ export class WalletToggle<P extends PagePort = PagePort> {
   private async closePanel(w: number, deps: ToggleWalletDeps): Promise<Outcome> {
     const stays = opened('panel');
     const ports = () => this.pages.in(w, true).map(([p]) => p);
-    // Not loaded yet: only an approval it was opened for can be waiting.
-    if (deps.waitsInPanel?.(w) || (await this.pages.busy(ports())) || deps.waitsInPanel?.(w)) return stays;
+    // Opened by this button a moment ago and still loading: only an approval it was given can be waiting.
+    const since = this.opening.get(w);
+    const loading = since !== undefined && deps.now() - since < LOADING_MS && !ports().length;
+    if (!loading && (await this.pages.busy(ports()))) return stays;
+    // Asked last, with nothing awaited between this and the close: one may have come in meanwhile.
+    if (deps.waitsInPanel?.(w)) return stays;
     const at = deps.now();
     this.closing.set(w, at);
     this.opening.delete(w);
@@ -143,13 +153,19 @@ export class WalletToggle<P extends PagePort = PagePort> {
     );
     if (!byChrome) {
       await this.pages.until(() => !gone(), LOADING_MS);
+      if (deps.waitsInPanel?.(w)) {
+        this.closing.delete(w);
+        return stays;
+      }
+      const asked = ports().length > 0;
       for (const p of ports())
         try {
           p.postMessage({ action: CLOSE_YOURSELF });
         } catch {
           /* gone already */
         }
-      if (!(await this.pages.until(gone, SLIDE_MS))) {
+      // None ever said it was there, or it didn't go: it is still open.
+      if (!(await this.pages.until(gone, SLIDE_MS)) || !asked) {
         this.closing.delete(w);
         return stays;
       }
@@ -160,8 +176,9 @@ export class WalletToggle<P extends PagePort = PagePort> {
 
   private async closeWindow(id: number, deps: ToggleWalletDeps): Promise<Outcome> {
     const ports = () => this.pages.in(id, false).map(([p]) => p);
-    await this.pages.until(() => ports().length > 0, CONNECT_MS);
-    if (await this.pages.busy(ports())) {
+    await this.pages.until(() => ports().length > 0, WINDOW_LOAD_MS);
+    // It closes only when its page has just said that nothing is going on, and nothing came in since.
+    if ((await this.pages.busy(ports())) || deps.waitsInWindow?.()) {
       await deps.focusWindow?.(id).catch(() => undefined);
       return opened('window');
     }

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { attachOpenWallet } from '../openWalletPage';
 import { OPEN_WALLET_ACTION } from './openWalletAction';
 import { chromeOpenWalletDeps, OPEN_WALLET_MAX_PER_MINUTE, OpenWalletLimiter, runOpenWallet, type OpenWalletChrome } from './openWalletSite';
-import { keepPanelPort } from './panelPrompt';
+import { keepPanelPort, panelWindowId } from './panelPrompt';
 import { pressSense } from './pressSense';
 import { WalletPages } from './walletPages';
 import { WalletToggle, type ToggleWalletDeps } from './walletToggle';
@@ -15,7 +15,7 @@ const URL_ = 'chrome-extension://abc/index.html';
  * after it was opened; opening an open one does nothing; closed, its page is gone a third of a second later; opened
  * again meanwhile, it stays. Opening needs the press: it fails once anything was awaited.
  */
-const world = (o: { close?: boolean; load?: number; slide?: number } = {}) => {
+const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: number } = {}) => {
   type Port = { postMessage: (m: unknown) => void };
   type Shown = { born: number; port?: Port; sliding?: ReturnType<typeof setTimeout>; stop?: () => void };
   const pages = new WalletPages<Port>();
@@ -28,7 +28,7 @@ const world = (o: { close?: boolean; load?: number; slide?: number } = {}) => {
     [8, { type: 'app' }],
     [9, { type: 'app' }],
   ]);
-  const w = { busy: false, silent: false, waits: 0, pressing: false, opens: 0, focused: [] as number[], nextId: 100, clock: undefined as number | undefined };
+  const w = { answering: () => undefined as unknown, throws: false, waitsInWindow: false, busy: false, silent: false, waits: 0, pressing: false, opens: 0, focused: [] as number[], nextId: 100, clock: undefined as number | undefined };
   const now = () => w.clock ?? performance.timeOrigin + performance.now();
   /** The wallet's page, with the real port code. */
   const load = (s: Shown, windowId: number, panel: boolean, leave: () => void) => {
@@ -52,7 +52,15 @@ const world = (o: { close?: boolean; load?: number; slide?: number } = {}) => {
       undefined,
       undefined,
       async () => windowId,
-      { busy: () => w.busy, close: leave, born: s.born },
+      {
+        busy: () => {
+          if (w.throws) throw new Error('page trouble');
+          w.answering();
+          return w.busy;
+        },
+        close: leave,
+        born: s.born,
+      },
     );
     s.stop = stop;
   };
@@ -76,7 +84,7 @@ const world = (o: { close?: boolean; load?: number; slide?: number } = {}) => {
   };
   const chrome = {
     runtime: { getURL: (p: string) => `chrome-extension://abc/${p}`, getManifest: () => ({}), getContexts: async () => [...panels].flatMap(() => [{ documentUrl: URL_ }, { documentUrl: 'chrome-extension://abc/prompt.html?kind=bundle' }]) },
-    sidePanel: {
+    sidePanel: o.panel === false ? undefined : {
       open: async ({ windowId }: { windowId: number }) => {
         if (!w.pressing) throw new Error('sidePanel.open() may only be called in response to a user gesture');
         w.opens++;
@@ -110,6 +118,7 @@ const world = (o: { close?: boolean; load?: number; slide?: number } = {}) => {
   const deps = (): ToggleWalletDeps => ({
     ...chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome, now),
     waitsInPanel: (id) => w.waits === id,
+    waitsInWindow: () => w.waitsInWindow,
   });
   const press = (windowId = 1, more: object = {}, run: 'toggle' | 'open' = 'toggle') => {
     w.pressing = true;
@@ -334,6 +343,90 @@ describe('an installed app’s window', () => {
     w.busy = true;
     expect(await w.press(8)).toEqual(WINDOW);
     expect([w.walletWindows(), w.focused]).toEqual([[100], [100]]);
+  });
+});
+
+describe('only a clear “nothing is going on” closes it', () => {
+  /** Opened long enough ago to be loaded; then this happens to it, and it is asked again when it is all right. */
+  const both = [
+    ['the panel', 1, PANEL],
+    ['an app’s wallet window', 8, WINDOW],
+  ] as const;
+  for (const [what, id, OPEN] of both) {
+    const still = (w: ReturnType<typeof world>) => (id === 1 ? w.panelOpen() : w.walletWindows().length === 1);
+    test(`${what}: its page is in trouble`, async () => {
+      const w = world();
+      await w.press(id);
+      await nap(80);
+      w.throws = true;
+      expect(await w.press(id)).toEqual(OPEN);
+      expect(still(w)).toBe(true);
+      w.throws = false;
+      expect(await w.press(id)).toEqual(CLOSED);
+    });
+    test(`${what}: an approval comes in between the page’s answer and the close`, async () => {
+      const w = world();
+      await w.press(id);
+      await nap(80);
+      w.answering = () => Object.assign(w, id === 1 ? { waits: 1 } : { waitsInWindow: true });
+      expect(await w.press(id)).toEqual(OPEN);
+      await nap(100);
+      expect(still(w)).toBe(true);
+    });
+    test(`${what}: its page goes away while it is asked`, async () => {
+      const w = world();
+      await w.press(id);
+      await nap(80);
+      w.silent = true;
+      const p = w.press(id);
+      await nap(10);
+      for (const [port] of w.pages.in(id === 1 ? 1 : 100, id === 1)) w.pages.remove(port);
+      expect(await p).toEqual(OPEN);
+      expect(still(w)).toBe(true);
+    });
+  }
+  test('an app’s wallet window whose page never says it is there: shown, not closed', async () => {
+    const w = world({ load: 1e6 });
+    await w.press(8);
+    expect(await w.press(8)).toEqual(WINDOW);
+    expect([w.walletWindows(), w.focused]).toEqual([[100], [100]]);
+  });
+  test('…and one that is slow to load: closed once it has answered', async () => {
+    const w = world({ load: 900 });
+    await w.press(8);
+    expect(await w.press(8)).toEqual(CLOSED);
+  });
+  test('a panel whose page never says it is there: only the press just after ours closes it', async () => {
+    const w = world({ load: 1e6 });
+    await w.press();
+    expect(await w.press()).toEqual(CLOSED); // it was opened a moment ago by this button
+    await nap(100);
+    await w.press();
+    await nap(1_050);
+    expect(await w.press()).toEqual(PANEL);
+    expect(w.panelOpen()).toBe(true);
+  });
+  test('a browser with no side panel: its window opens and closes, and knows where it is', async () => {
+    const w = world({ panel: false });
+    expect(await w.press(1)).toEqual(WINDOW);
+    await nap(80);
+    w.busy = true;
+    expect(await w.press(1)).toEqual(WINDOW);
+    w.busy = false;
+    expect(await w.press(1)).toEqual(CLOSED);
+
+    const g = globalThis as { chrome?: unknown };
+    const was = g.chrome;
+    try {
+      g.chrome = { windows: { getCurrent: async () => ({ id: 12 }) } };
+      expect(await panelWindowId()).toBe(12);
+      for (const none of [{ windows: {} }, {}, undefined]) {
+        g.chrome = none;
+        expect(await panelWindowId()).toBeUndefined();
+      }
+    } finally {
+      g.chrome = was;
+    }
   });
 });
 

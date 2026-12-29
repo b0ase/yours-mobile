@@ -39,6 +39,14 @@ export const keepPanelPort = (
   /** For a site's button that closes the wallet again (services/walletToggle.ts). */
   self: { busy: () => boolean; close: () => void; born?: number } = { busy: () => true, close: () => undefined },
 ): (() => void) => {
+  /** Can't tell: then it is. */
+  const busy = () => {
+    try {
+      return self.busy();
+    } catch {
+      return true;
+    }
+  };
   let windowId: number | undefined;
   let stopped = false;
   let port: PortLike | undefined;
@@ -57,13 +65,13 @@ export const keepPanelPort = (
       const { action, id } = (m ?? {}) as { action?: unknown; id?: unknown };
       if (action === ARE_YOU_BUSY) {
         try {
-          from?.postMessage({ action: BUSY_ANSWER, id, busy: self.busy() });
+          from?.postMessage({ action: BUSY_ANSWER, id, busy: busy() });
         } catch {
           /* the worker went away: it asks nobody any more */
         }
         return;
       }
-      if (action === CLOSE_YOURSELF) return void (self.busy() || self.close());
+      if (action === CLOSE_YOURSELF) return void (busy() || self.close());
       onMessage(m);
     });
     port.onDisconnect?.addListener(() => {
@@ -96,10 +104,10 @@ export const keepPanelPort = (
   };
 };
 
-/** The browser window this page is in, as Chrome says. Only the extension needs it: undefined on the phone and web. */
+/** The browser window this page is in, as Chrome says, with a side panel or without. Undefined where it can't be asked. */
 export const panelWindowId = async (): Promise<number | undefined> => {
-  const c = chrome as unknown as { sidePanel?: unknown; windows?: { getCurrent?: () => Promise<{ id?: number }> } };
-  return c.sidePanel ? (await c.windows?.getCurrent?.())?.id : undefined;
+  const c = (globalThis as { chrome?: { windows?: { getCurrent?: () => Promise<{ id?: number } | undefined> } } }).chrome;
+  return (await c?.windows?.getCurrent?.())?.id;
 };
 
 /** A browser window in fullscreen (a game) hides the wallet's prompt surfaces until the user interacts. */
