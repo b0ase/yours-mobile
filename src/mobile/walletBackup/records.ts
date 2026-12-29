@@ -6,6 +6,7 @@
  * carried along untouched, so an older wallet never drops what a newer one saved.
  */
 import { Hash, Utils } from '@bsv/sdk';
+import { JOINED } from '../book/cards';
 
 export type BackupRecord = {
   id: string;
@@ -15,7 +16,7 @@ export type BackupRecord = {
   at: number;
   /** The device it was changed on: a random id, made for this and used for nothing else. */
   dev: string;
-  /** Contacts only: when each field was changed (book/edits.ts). Carried along, never read here. */
+  /** Contacts only: when each field was changed (book/edits.ts). Carried along; only `joined` looks in it. */
   f?: unknown;
 };
 export type Records = Map<string, BackupRecord>;
@@ -37,14 +38,17 @@ export const mergeRecords = (saved: Records, local: Records): Records => {
   return out;
 };
 
+/** A card that went into another one. Its date is needed for as long as that card can be made and joined again. */
+const joined = (r: BackupRecord): boolean => !!r.f && typeof r.f === 'object' && JOINED in r.f;
+
 /**
  * The same result on every device that has the same records: a time in the future becomes now (a device whose clock was
- * ahead must not win for ever), and deletes older than DELETE_KEEP_MS go.
+ * ahead must not win for ever), and deletes older than DELETE_KEEP_MS go, but for cards that were joined.
  */
 export const tidy = (all: Records, now: number): Records => {
   const out: Records = new Map();
   for (const [id, r] of all) {
-    if (r.v === null && r.at < now - DELETE_KEEP_MS) continue;
+    if (r.v === null && r.at < now - DELETE_KEEP_MS && !joined(r)) continue;
     // A contact's dates are its fields' own: its merge doesn't depend on them alone.
     out.set(id, r.at > now && r.f === undefined ? { ...r, at: now } : r);
   }

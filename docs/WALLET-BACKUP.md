@@ -55,11 +55,15 @@ version doesn't know, or for an account that isn't here, are carried along untou
 - Removed and then added again is somebody new: the old notes don't come back. A removal also records the last edit it had
   seen of each device (`was|`). A device that wrote something later than that, or never seen there, says so ("Removed and
   added again on another of your devices"), backed up or not, and keeps its own card for "Put it back" or "OK".
-- What was kept stays until that answer, or for 30 days. Editing or blocking the person meanwhile doesn't end it.
+- What was kept stays until that answer, or for 30 days. Editing, blocking or adding the person meanwhile doesn't end it,
+  and if they go once more what this device had then is joined to it.
 - Two cards of one person are joined by the wallet once a shared key, paymail or $name is proven. The emptied card's record
   says which one it went into (`was|>`). What another device wrote on it meanwhile waits in that record and is added to
   that card by the first device that sees both. A card the person removed is not one of these: its text isn't passed on,
   and the device that wrote it asks.
+- That record is kept for good, unlike other removals (180 days). Its date tells the edits of one join from those of the
+  next, when the same card is made and joined again: without it a later note would replace one it had never seen.
+- A note changed on one device while another joined its card can come out with the older text beside it. Nothing is lost.
 - So after a removal, a text only one device had is on that device alone until its person answers.
 - Copies saved before the removal still hold what was erased, until they go. The question before a removal says so.
 - Still in the friends list after a removal: when the server's own time of saving is the one that was removed, the removal
@@ -96,7 +100,8 @@ notification, Home until it is closed, and the subscription itself.
 
 Anything new that looks like recovery words or holds a private key is left out of the copy and stays on the device: that
 card or item, not the rest. A private key counts only when its checksum is right, because one public key in about 2,000
-has the look of one. What was left out is named under "Last backed up" for as long as it is, and on Home until that is
+has the look of one. As plain hex it has no checksum and can't be told from a transaction id: it is left out only when a
+word like key, private, secret, seed or wif is within 40 characters. **One without such a word goes into the sealed copy.** What was left out is named under "Last backed up" for as long as it is, and on Home until that is
 closed. An earlier version that was saved without it stays saved.
 
 ## The sealed copy

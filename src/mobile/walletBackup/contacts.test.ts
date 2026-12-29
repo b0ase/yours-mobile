@@ -609,6 +609,82 @@ describe('a text on this device that whoever removed them elsewhere had never se
         }
       });
 
+  /** The laptop wrote 'the red door', which the phone didn't know when it removed her. */
+  const kept = async () => {
+    await on(phone);
+    await addContact({ key: ann, name: 'Ann' });
+    await sync(phone);
+    await on(laptop);
+    await sync(laptop);
+    edit(ann, { notes: 'the red door' });
+    await on(phone);
+    later(DAY);
+    await removeContact([`k:${ann}`]);
+    await sync(phone);
+    await on(laptop);
+    await sync(laptop);
+    expect(awayContacts()).toHaveLength(1);
+  };
+  const phoneDoes = async (what: () => Promise<unknown>) => {
+    await on(phone);
+    await sync(phone);
+    await what();
+    await sync(phone);
+    await on(laptop);
+    await sync(laptop);
+  };
+  const again = (nick: string) => async () => {
+    await addContact({ key: ann, name: 'Ann' });
+    edit(ann, { nick });
+  };
+  const putBack = async (back: boolean) => {
+    expect(awayContacts()).toEqual([{ key: ann, name: 'Ann', ...(back && { back: true as const }) }]);
+    answerAway(true, back);
+    expect(card(ann)!.notes).toContain('the red door');
+    expect(awayContacts()).toEqual([]);
+    for (const d of [laptop, phone]) {
+      await on(d);
+      await sync(d);
+      expect(card(ann)!.notes).toContain('the red door');
+      expect(awayContacts()).toEqual([]);
+    }
+  };
+
+  test('added again there and removed again, before the answer: still kept', async () => {
+    await kept();
+    await phoneDoes(again('Annie'));
+    await phoneDoes(() => removeContact([`k:${ann}`]));
+    expect(card(ann)).toBeNull();
+    await putBack(false);
+  });
+
+  test('…and added once more after that: still kept', async () => {
+    await kept();
+    await phoneDoes(again('Annie'));
+    await phoneDoes(() => removeContact([`k:${ann}`]));
+    await phoneDoes(again('Nan'));
+    expect(card(ann)).toMatchObject({ nick: 'Nan', notes: '' });
+    await putBack(true);
+  });
+
+  test('added again there, then gone from the friends list by an older wallet: still kept', async () => {
+    await kept();
+    await addContact({ key: bo, name: 'Bo' }); // a list that is empty takes nobody away
+    await phoneDoes(again('Annie'));
+    rowsOf().delete(ann);
+    await friends();
+    expect(card(ann)).toBeNull();
+    answerAway(true);
+    expect(card(ann)).toMatchObject({ nick: 'Annie', notes: 'the red door' });
+  });
+
+  test('added by hand here before the answer: the person is still asked', async () => {
+    await kept();
+    await addContact({ key: ann, name: 'Ann' });
+    expect(card(ann)!.notes).toBe('');
+    await putBack(true);
+  });
+
   test('blocked too: editing the card before the answer keeps the notice and what was kept', async () => {
     for (const answer of [true, false]) {
       await on(phone);
@@ -764,6 +840,24 @@ describe('cards of one person joined on one device while another goes on with th
       for (const x of ['one', 'two', 'three', '0123']) expect(shown()).toContain(x);
       expect(_book()!.away).toEqual([]);
     }
+  });
+
+  test('a new device, long after a join: the same card made and joined again there loses nothing', async () => {
+    const [a, b] = await three();
+    await on(a);
+    write(K, 'one');
+    write(P, 'two');
+    join([K, P]);
+    await sync(a);
+    later(365 * DAY);
+    write(K, 'later', 'nick');
+    await sync(a);
+    await on(b);
+    await sync(b);
+    editContact([K], WHO[0], { paymail: 'ann@new.test' });
+    write(P, 'three');
+    join([K, P]);
+    for (const x of ['one', 'two', 'three']) expect(shown()).toContain(x);
   });
 
   test('a block goes along when its card, back by an edit made elsewhere, is joined a second time', async () => {

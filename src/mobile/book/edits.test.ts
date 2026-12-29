@@ -1,15 +1,27 @@
 import { expect, test } from 'bun:test';
-import { blankCard, withFrom, type Card, type Rec, type Recs } from './cards';
+import {
+  blankCard,
+  cardId,
+  dropOldRemovals,
+  keeperOf,
+  withFrom,
+  type Card,
+  type Ident,
+  type Rec,
+  type Recs,
+} from './cards';
 import {
   changeRec,
   cleanRec,
   hiddenCard,
   isHere,
+  joinRecs,
   mergeRec,
   mergeRecs,
   removedByPerson,
   removeRec,
   restoreRec,
+  sweepMoved,
   type Stamp,
 } from './edits';
 
@@ -211,3 +223,138 @@ test('a card from before fields had dates: its notes are kept beside another dev
   const r = mergeRecs(was({ notes: 'one', phone: '1' }, 5, 'a'), was({ notes: 'two' }, 9, 'b'))[ID];
   expect(r.v).toMatchObject({ notes: 'two\none', phone: '1' });
 });
+
+/** As store.ts does it: what a person writes on a card, and cards of one person becoming one. */
+const book = (dev: string) => {
+  let now = 1e12;
+  const b = {
+    recs: {} as Recs,
+    later: (ms: number) => void (now += ms),
+    write: (i: Ident, change: Partial<Card>) => {
+      const id = cardId(i);
+      const c = b.recs[id]?.v ?? withFrom(blankCard(i), { src: 'note', acct: '' });
+      const how: Stamp = { by: 'person', now: (now += 1000), dev };
+      b.recs = dropOldRemovals(
+        { ...b.recs, [id]: changeRec(id, b.recs[id], { ...c, ...change }, how) ?? b.recs[id] },
+        now,
+      );
+    },
+    join: () => {
+      const ids = Object.keys(b.recs).filter((id) => isHere(b.recs[id]));
+      const how: Stamp = { by: 'wallet', now: (now += 1000), dev };
+      const keep = keeperOf(ids);
+      for (const id of ids)
+        if (id !== keep) {
+          b.recs[keep] = joinRecs(b.recs[keep], b.recs[id], how);
+          b.recs[id] = removeRec(b.recs[id], how, keep);
+        }
+      b.recs = dropOldRemovals(b.recs, now);
+    },
+    take: (from: Recs) => {
+      b.recs = dropOldRemovals(sweepMoved(mergeRecs(b.recs, from), { by: 'wallet', now: (now += 1000), dev }), now);
+    },
+    said: () =>
+      JSON.stringify(
+        Object.keys(b.recs)
+          .sort()
+          .flatMap((id) => b.recs[id].v ?? []),
+      ),
+  };
+  return b;
+};
+const LONG = ['alexandersmith@x.test', 'alexandersmith@y.test'];
+
+test('the same long name at two paymail servers, joined into one card: every note is there', () => {
+  const b = book('a');
+  b.write({ identityKey: KEY }, { notes: 'uno' });
+  b.write({ paymail: LONG[0] }, { notes: 'dos' });
+  b.write({ paymail: LONG[1] }, { notes: 'tres' });
+  b.join();
+  expect(b.recs[ID].v!.notes.split('\n').sort()).toEqual(['dos', 'tres', 'uno']);
+});
+
+for (const [when, ms] of [
+  ['soon', 0],
+  ['a year later, its removal long forgotten', 365 * 86_400_000],
+] as const)
+  test(`a card made again and joined a second time, ${when}: every note is there`, () => {
+    const b = book('a');
+    b.write({ identityKey: KEY }, { notes: 'one' });
+    b.write({ paymail: 'ann@x.test' }, { notes: 'two' });
+    b.join();
+    b.write({ identityKey: KEY }, { paymail: 'ann@new.test' });
+    b.later(ms);
+    b.write({ paymail: 'ann@x.test' }, { notes: 'three' });
+    b.join();
+    expect(b.recs[ID].v!.notes.split('\n').sort()).toEqual(['one', 'three', 'two']);
+  });
+
+test('a note changed elsewhere while its card was joined here: what it says now is there', () => {
+  const [a, b] = [book('a'), book('b')];
+  a.write({ identityKey: KEY }, { notes: 'one' });
+  a.write({ paymail: LONG[0] }, { notes: 'before' });
+  b.take(a.recs);
+  a.join();
+  b.write({ paymail: LONG[0] }, { notes: 'after' });
+  b.take(a.recs);
+  a.take(b.recs);
+  for (const x of [a, b]) {
+    x.join();
+    // The older text may stay beside it: from here it can't be told whether the one who wrote the new one had seen it.
+    for (const t of ['one', 'after']) expect(x.recs[ID].v!.notes).toContain(t);
+  }
+});
+
+/** Long names, cards joined again and again, paymails that change: on one device, and on three that sync now and then. */
+for (const [count, runs] of [
+  [1, 1000],
+  [3, 300],
+])
+  test(`${runs} random histories of joined cards on ${count} device(s): no note is lost`, () => {
+    let seed = 7;
+    const dice = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const WHO: Ident[] = [{ identityKey: KEY }, { handle: 'alexandersmith' }, ...LONG.map((paymail) => ({ paymail }))];
+    const lost: string[] = [];
+    let joins = 0;
+    for (let run = 0; run < runs; run++) {
+      const devs = ['a', 'b', 'c'].slice(0, count).map(book);
+      const written: string[] = [];
+      const check = (b: (typeof devs)[number], what: string) =>
+        written.forEach((t) => !b.said().includes(t) && lost.push(`${run} ${what} ${t}`));
+      for (let i = 0; i < 14; i++) {
+        const b = devs[dice(count)];
+        const what = dice(10);
+        const who = WHO[dice(WHO.length)];
+        const has = b.recs[cardId(who)]?.v;
+        if (what < 5) {
+          const t = `<${i}>`;
+          written.push(t);
+          const field = (['notes', 'notes', 'nick', 'phone'] as const)[dice(4)];
+          // Typed after what is there, as a person who takes nothing away.
+          b.write(
+            who,
+            field === 'notes' || has?.[field] ? { notes: `${has?.notes ?? ''}\n${t}`.trim() } : { [field]: t },
+          );
+        } else if (what < 8) {
+          b.join();
+          joins++;
+        } else if (what < 9) b.write({ identityKey: KEY }, { paymail: dice(2) ? `new${i}@x.test` : LONG[dice(2)] });
+        else if (count > 1) b.take(devs[dice(count)].recs);
+        else b.later(dice(2) * 200 * 86_400_000);
+        if (count === 1) check(b, 'at once');
+      }
+      for (let round = 0; round < 3; round++)
+        for (const b of devs) {
+          for (const x of devs) b.take(x.recs);
+          b.join();
+        }
+      for (const b of devs) for (const x of devs) b.take(x.recs);
+      for (const b of devs) check(b, 'in the end');
+      expect(new Set(devs.map((b) => b.said())).size).toBe(1);
+    }
+    expect(joins).toBeGreaterThan(2 * runs);
+    expect({ runs: new Set(lost.map((l) => l.split(' ')[0])).size, first: lost[0] }).toEqual({
+      runs: 0,
+      first: undefined,
+    });
+  });

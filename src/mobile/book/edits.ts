@@ -22,6 +22,7 @@ import {
   cleanIdent,
   holds,
   joinCards,
+  JOINED,
   KNOWN,
   sameValue,
   text,
@@ -70,7 +71,7 @@ const UNDATED = 1_000_000;
 /** What the device that removed them had seen by then: the last edit of each device. */
 const SEEN = WAS;
 /** Joined into another card: which one. */
-const MOVED = `${WAS}>`;
+const MOVED = JOINED;
 const inside = (k: string) => k === LIFE || k.startsWith(WAS);
 /** What a removed card is still known by, for as long as it is blocked. */
 const isWho = (k: string) => k === 'name' || (FOUND.includes(k) && k !== 'avatar');
@@ -489,13 +490,16 @@ export const removeRec = (r: Rec, how: Stamp, moved = ''): Rec => {
 /** Two cards of one person: what a person wrote on `other` goes into `keep` with its own date. By the wallet: a key was proven. */
 export const joinRecs = (keep: Rec, other: Rec, how: Stamp, card = other.v!): Rec => {
   const st = unpack(keep);
-  for (const [k, f] of Object.entries(unpack(other))) {
+  const from = unpack(other);
+  // Another card's edits: having seen this device's here says nothing about them, so they go by a name of their own: that
+  // card's, and which time it is joined. Made again after a join it starts empty, and has replaced nothing that went then.
+  const name = `~${other.id}~${from[MOVED]?.s[0]?.[0] ?? ''}`;
+  for (const [k, f] of Object.entries(from)) {
     if (!isTheirs(k) || inside(k) || k.startsWith(FROM)) continue;
-    // Another card's edits: having seen this device's here says nothing about them, so they go by a name of their own.
     // A mark the wallet emptied went into another card with an earlier join. It wasn't lifted, so that isn't passed on.
     const s = f.s
       .filter((x) => x[1] && !(x[2] && LISTS.includes(k) && !has(x[3])))
-      .map((x): Version => [x[0], `${x[1]}~${other.id.slice(0, 14)}`, x[2], x[3]]);
+      .map((x): Version => [x[0], x[1] + name, x[2], x[3]]);
     if (s.length) st[k] = mergeField(st[k], { s, c: seenIn(s) });
   }
   const both = pack(keep.id, st);

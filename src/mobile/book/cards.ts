@@ -194,10 +194,12 @@ export const keeperOf = (ids: string[]): string => {
   return [...ids].sort((x, y) => rank(x) - rank(y) || (x < y ? -1 : 1))[0];
 };
 
+/** In a record's `f`: the card it was joined into, and when. Kept for good: a later join of the same card needs the date. */
+export const JOINED = 'was|>';
 /** A removal is remembered this long, so an older copy of the card doesn't bring it back. */
 export const REMOVED_KEPT_MS = 180 * 24 * 60 * 60 * 1000;
 export const dropOldRemovals = (recs: Recs, now: number): Recs =>
-  Object.fromEntries(Object.entries(recs).filter(([, r]) => r.v || now - r.at < REMOVED_KEPT_MS));
+  Object.fromEntries(Object.entries(recs).filter(([, r]) => r.v || r.f?.[JOINED] || now - r.at < REMOVED_KEPT_MS));
 
 export const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
 export const where = (v: unknown): Where =>
