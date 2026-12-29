@@ -41,7 +41,7 @@ export type ConnectWithResult =
   | Failure;
 const CHANGED: Failure = {
   success: false,
-  error: 'The wallet was locked or changed. Ask again.',
+  error: 'Your wallet was locked or changed account while you were connecting. Connect again.',
   code: 'ACCOUNT_CHANGED',
 };
 
