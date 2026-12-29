@@ -291,6 +291,12 @@ export const markSent = (owner: string, rev: number): void => {
   saveSeen({ ...seen, sent: Math.max(seen.sent, rev) });
 };
 
+/** This device's own word on a record, as last dated here. */
+export const saidHere = (owner: string, id: string): Pick<BackupRecord, 'at' | 'dev'> | null => {
+  const was = loadSeen(owner).items[id];
+  return was?.[0] ? { at: was[1], dev: was[2] } : null;
+};
+
 export const isUnsent = (owner: string): boolean => {
   const s = loadSeen(owner);
   return s.rev > s.sent;

@@ -46,7 +46,9 @@ Pots and subscriptions come back stopped / paused, without progress, and only to
 there is never changed, except that cancelled elsewhere becomes cancelled here.
 
 Which device runs a pot or subscription is a record of its own (`#run`). Resume reads the newest copy and asks when that is
-another device; going on moves it here, and the other one stops when it next reads the backup.
+another device; going on moves it here, and the other one stops when it next reads the backup
+or when it is about to pay: before each automatic payment it reads the newest copy, and doesn't pay if another device's
+claim is the later one. When it can't check (offline, over 8 seconds) it pays as before.
 
 Anything new that looks like recovery words or a private key is left out of the copy and stays on the device.
 

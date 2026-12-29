@@ -35,6 +35,7 @@ import {
   metaKey,
   isUnsent,
   note,
+  saidHere,
   settle,
   type Device,
   type Meta,
@@ -46,6 +47,7 @@ import {
   hashOf,
   hasShrunk,
   isLive,
+  isNewer,
   recordsText,
   tally,
   tidy,
@@ -243,7 +245,19 @@ const readCards = async (owner: string): Promise<{ all: Records; held: Set<strin
   return { all, held };
 };
 
-const cardsMark = (cards: Records): string => hashOf(recordsText(cards));
+/** The same text for the same card, whatever order its fields are in: the book may give them back in another one. */
+const sorted = (v: unknown): unknown =>
+  Array.isArray(v)
+    ? v.map(sorted)
+    : isObject(v)
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .map((k) => [k, sorted(v[k])]),
+        )
+      : v;
+const cardHash = (c: BackupRecord): string => hashOf(sorted(c));
+const cardsMark = (cards: Records): string => hashOf([...cards.values()].map(cardHash).sort());
 
 const isCard = (id: string): boolean => id.startsWith(CONTACT);
 const bare = (r: BackupRecord): BackupRecord => ({ ...r, id: r.id.slice(CONTACT.length) });
@@ -353,12 +367,20 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
       const mine = tidy(cards.all, now);
       const news = [...s.merged.values()].filter((c) => {
         const have = mine.get(c.id);
-        return isCard(c.id) && !cards.held.has(c.id) && (!have || hashOf(have) !== hashOf(c));
+        return isCard(c.id) && !cards.held.has(c.id) && (!have || cardHash(have) !== cardHash(c));
       });
       if (news.length) {
         await book.write(device.owner, news.map(bare));
-        for (const c of news) known.set(c.id, c);
-        arrived += news.length;
+        // The book may keep less of a card than it was given (a field only a newer wallet has): what it says then is no
+        // edit. One edited since is.
+        const since = (await readCards(device.owner))?.all;
+        for (const c of news) {
+          const has = since?.get(c.id);
+          const was = known.get(c.id);
+          const kept = has && has.at === c.at && has.dev === c.dev ? has : c;
+          if (!was || cardHash(was) !== cardHash(kept)) arrived++;
+          known.set(c.id, kept);
+        }
       }
     }
 
@@ -548,6 +570,36 @@ export const runningElsewhere = async (deps: BackupDeps, payments: readonly Paym
   } catch {
     return { state: 'unknown' };
   }
+};
+
+/** A payment isn't kept waiting longer than this. */
+const CHECK_MS = 8_000;
+/**
+ * Before a payment this device makes by itself: whether another device took it over since. The later claim counts, not
+ * just the name in the copy: this device may have taken it over itself and not have saved that yet. False when it can't
+ * be checked (offline, locked, no backup): it pays as before.
+ */
+export const takenElsewhere = async (deps: BackupDeps, p: Required<Payment>): Promise<boolean> => {
+  const d = full(deps);
+  if (!d.enabled) return false;
+  const check = async (): Promise<boolean> => {
+    if (!(await readState(d.store)).on) return false;
+    await look(deps); // dates a Resume tapped just now
+    const s = await readState(d.store);
+    if (!s.owner || !s.dev || s.n === null) return false;
+    const line = await lineFor(d);
+    const c = await getCopy(line);
+    if (!c.bundle) return false;
+    const all = await openRecords(c.bundle, line.owner, c.n);
+    return [`${POTS}|${p.potId}|${RUN}`, `${SUBS}|${p.potId}|${p.subId}${RUN}`].some((id) => {
+      const r = all.get(id);
+      const here = saidHere(s.owner!.key, id);
+      return isLive(r) && isObject(r.v) && r.v.dev !== s.dev && !!here && isNewer(r, { ...r, ...here });
+    });
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), CHECK_MS)));
+  return Promise.race([check().catch(() => false), late]).finally(() => clearTimeout(timer));
 };
 
 /** The switch, on. After a delete this is the person's word that a new backup may start. */

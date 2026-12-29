@@ -71,6 +71,11 @@ export type PayDeps = {
    * then this order waits. Asked right before each order is signed or sent again: a run can sit on a question for long.
    */
   endStopped?: () => Promise<boolean>;
+  /**
+   * Another device has taken this order or its pot over (walletBackup/engine.ts takenElsewhere). Asked right before each
+   * payment is signed or sent again; then it isn't paid here. False when that can't be checked: it pays as before.
+   */
+  takenOver?: (potId: string, subId: string) => Promise<boolean>;
   /** Dollars per BSV now (0 = unknown: USD orders wait). */
   bsvUsd: number;
   /**
@@ -143,6 +148,10 @@ const acrossTabs = (fn: () => Promise<PayOutcome[]>): Promise<PayOutcome[]> => {
 const STOPS_UNREAD = 'Couldn’t check which sites you stopped; will try again';
 const stopsRead = (deps: PayDeps) => (deps.endStopped ? deps.endStopped().catch(() => false) : Promise.resolve(true));
 
+const ON_OTHER_DEVICE = 'Running on another device now';
+const taken = (deps: PayDeps, potId: string, subId: string) =>
+  deps.takenOver ? deps.takenOver(potId, subId).catch(() => false) : Promise.resolve(false);
+
 const IN_OTHER_TAB = 'Being paid in another window';
 
 /** Pay everything due. Concurrent calls share one run, and tabs take turns, so a quick resume can't pay twice. */
@@ -211,6 +220,7 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
       // Re-read, cap check and broadcast-and-log as one queued step, like the fresh branch below: the log entry lands
       // only after the broadcast, so a spend running beside this one could otherwise pass the same daily cap.
       const r = await serialSpend(async (): Promise<PayOutcome> => {
+        if (await taken(deps, pending.potId, id)) return { id, ok: false, reason: ON_OTHER_DEVICE };
         if (!(await stopsRead(deps))) return { id, ok: false, reason: STOPS_UNREAD };
         const cur = live(id);
         // Gated against the pot the signed tx spends (pending.potId), not the order's current pot (moveSub). Already
@@ -258,6 +268,11 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
       continue;
     }
     if (plan.needsConfirm) {
+      // Not a question for this device.
+      if (await taken(deps, s.potId, s.id)) {
+        out.push({ id: s.id, ok: false, reason: ON_OTHER_DEVICE });
+        continue;
+      }
       const all = deps.confirm ? await deps.confirm(s, plan.missed).catch(() => false) : false;
       if (!live(s.id)) continue; // paused or cancelled while we asked
       if (all) plan = dueItems(s, now, plan.missed);
@@ -347,6 +362,7 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
         return fail(s, e instanceof Error ? e.message : String(e), deps);
       }
       // Last look before anything is signed: a Pause or Cancel tapped while resolving, or its site stopped, stops it here.
+      if (await taken(deps, s.potId, s.id)) return { id: s.id, ok: false, reason: ON_OTHER_DEVICE };
       if (!(await stopsRead(deps))) return { id: s.id, ok: false, reason: STOPS_UNREAD };
       const fresh = live(s.id);
       if (!fresh || fresh.periodIndex !== s.periodIndex) return null;

@@ -118,7 +118,7 @@ export const resumeText = (e: Elsewhere): { title: string; text: string; go: str
   e.state === 'yes'
     ? {
         title: `This is running on ${e.device}`,
-        text: 'If you resume it here, it stops there the next time that device opens and reads the backup. Until then both could pay. If you no longer have that device, go on.',
+        text: 'If you resume it here, the other device checks before it pays and stops. If it is offline then, both could pay. If you no longer have that device, go on.',
         go: 'Run it here instead',
       }
     : e.state === 'unknown'

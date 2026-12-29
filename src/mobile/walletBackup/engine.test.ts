@@ -22,6 +22,7 @@ import {
   olderCopies,
   runningElsewhere,
   startFrom,
+  takenElsewhere,
   turnOff,
   turnOn,
 } from './engine';
@@ -395,11 +396,26 @@ describe('which device runs it', () => {
     expect(getSub('s')?.status).toBe('active');
     expect(getAgentAccount(id)?.stopped).toBeFalsy();
     expect(await runningElsewhere(deps(phone), what)).toEqual({ state: 'no' });
-    // Taken over.
+    const pay = { potId: id, subId: 's' };
+    await phone.use();
+    expect(await takenElsewhere(deps(phone), pay)).toBe(false);
+    // Taken over. Not saved yet: the copy still names the phone, but this one's claim is the later one.
+    later();
     await laptop.use();
     setAgentStopped(id, false);
     saveSub({ ...getSub('s')!, status: 'active' }, { resume: true });
+    expect(await takenElsewhere(deps(laptop), pay)).toBe(false);
     await backUp(laptop);
+    expect(await takenElsewhere(deps(laptop), pay)).toBe(false);
+    // The phone hasn't backed up since: it finds out before it pays. Offline it can't, and pays as before.
+    await phone.use();
+    expect(getSub('s')?.status).toBe('active');
+    expect(await takenElsewhere(deps(phone), pay)).toBe(true);
+    world.net.before = () => {
+      throw new TypeError('no network');
+    };
+    expect(await takenElsewhere(deps(phone), pay)).toBe(false);
+    world.net.before = null;
     await backUp(phone);
     expect(getSub('s')?.status).toBe('paused');
     expect(getAgentAccount(id)?.stopped).toBe(true);

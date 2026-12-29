@@ -4,6 +4,7 @@ import type { ChromeStorageService } from '../../services/ChromeStorage.service'
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
 import { isLowFunds, listPots, listSubs, onPotsChange, potCovers, potCoversPnee, type Subscription } from './pots';
 import { payDue } from './payDue';
+import { takenElsewhere } from '../walletBackup/engine';
 import { applyStoppedSites, noteSubscribedSites } from './stopSiteSubs';
 import { siteKey } from '../../services/siteBlockGate';
 import {
@@ -68,6 +69,7 @@ const tick = async () => {
   await payDue({
     bsvUsd,
     endStopped: stopSubsOfStoppedSites,
+    takenOver: (potId, subId) => takenElsewhere({ store: e.store }, { potId, subId }),
     resolve: engineResolve,
     sign: (potId, outputs, memo) => signFromPot(e.store, potId, outputs, memo),
     broadcast: broadcastRaw,

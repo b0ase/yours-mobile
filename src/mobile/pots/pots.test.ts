@@ -1067,3 +1067,57 @@ describe('payDue respects a Pause or Cancel tapped mid-run (b-Aware, 23 Oct 2026
     expect(getSub(t.id)?.status).toBe('active');
   });
 });
+
+describe('another device has taken it over', () => {
+  const due = T('2026-02-10T09:00:00Z');
+  const run = (takenOver: () => Promise<boolean>, more = {}) => {
+    const paid: string[] = [];
+    const said: string[] = [];
+    const go = () =>
+      payDue(
+        {
+          ...P(async () => `tx${paid.push('x')}`),
+          bsvUsd: 50,
+          resolve: async (p) => p.address!,
+          notify: (t) => void said.push(t),
+          takenOver,
+          ...more,
+        },
+        due,
+      );
+    return { paid, said, go };
+  };
+  let id = '';
+  beforeEach(() => {
+    mem.clear();
+    makePot('1Pot', 'Rent', undefined, T('2026-01-01T00:00:00Z'));
+    id = addSubscription(sub(), 50, T('2026-01-31T09:00:00Z')).id;
+  });
+
+  test('not paid here, nothing said, and still due if it comes back', async () => {
+    const r = run(async () => true);
+    expect(await r.go()).toMatchObject([{ ok: false, reason: 'Running on another device now' }]);
+    expect(r.paid).toEqual([]);
+    expect(r.said).toEqual([]);
+    expect(getSub(id)).toMatchObject({ status: 'active', periodIndex: 0 });
+    const back = run(async () => false);
+    expect(await back.go()).toMatchObject([{ ok: true }]);
+  });
+
+  test('it can’t be checked: paid as before', async () => {
+    const r = run(() => Promise.reject(new Error('offline')));
+    expect(await r.go()).toMatchObject([{ ok: true }]);
+    expect(r.paid.length).toBe(1);
+  });
+
+  test('a payment signed earlier and still waiting isn’t sent either, and is kept', async () => {
+    const first = run(async () => false, { broadcast: () => Promise.reject(new Error('no answer')) });
+    await first.go();
+    expect(getPending(id)).not.toBeNull();
+    const sent: string[] = [];
+    const r = run(async () => true, { broadcast: async (raw: string) => void sent.push(raw) });
+    await r.go();
+    expect(sent).toEqual([]);
+    expect(getPending(id)).not.toBeNull();
+  });
+});
