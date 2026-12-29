@@ -196,6 +196,17 @@ import {
   thisDeviceName,
   type CallAppRow,
 } from './services/callSession';
+import {
+  CONNECT_REFUSED,
+  CONNECT_WITH_ACTION,
+  isConnectWithAction,
+  mayAskFor,
+  keyForConnect,
+  runConnectWith,
+  SiteSignal,
+  type ConnectExtra,
+  type ConnectLine,
+} from './services/connectWith';
 import { CALL_NAMES_KEY, callNameIn } from './services/callName';
 import { resolveCallee } from './mobile/calls/peer';
 import { myKey, openMail, peekMail, stampClaim } from './mobile/bmail/client';
@@ -2120,7 +2131,15 @@ const askReconnect = (originator: string): Promise<void> =>
       reject,
     });
     permissionBundler.add(request);
+    identityLineShown(originator);
   });
+/** Site → who waits for its "who you are" line to go on a card, to join it (services/connectWith.ts). */
+const identityLineWaits = new Map<string, Set<() => void>>();
+const identityLineShown = (originator: string) => {
+  for (const join of identityLineWaits.get(normalizeOriginator(originator)) ?? []) join();
+};
+/** The person allowed a site's own "who you are" permission. Being shown is not that, nor is a reconnect line. */
+const identityGrants = new SiteSignal();
 
 let siteReadCounter = 0;
 /**
@@ -2144,6 +2163,7 @@ const askSiteReadLine = async (
     contactsRead?: true;
     callSession?: true;
     contactSave?: ContactSaveSheet;
+    connectWith?: true;
   },
 ): Promise<BalanceAnswer> => {
   if (await siteBlocked(originator)) return false;
@@ -2220,14 +2240,16 @@ const askCollectibleProof = (originator: string) =>
 const askMailRead = (originator: string) =>
   askSiteReadLine(originator, MAIL_READ_REQUEST_PREFIX, MAIL_READ_PROTOCOL_NAME, MAIL_READ_REASON, { mailRead: true });
 /** "Use your contacts", for our own apps (services/contactsRead.ts). */
-const askContactsRead = (originator: string) =>
+const askContactsRead = (originator: string, connectWith?: true) =>
   askSiteReadLine(originator, CONTACTS_READ_REQUEST_PREFIX, CONTACTS_READ_PROTOCOL_NAME, CONTACTS_READ_REASON, {
     contactsRead: true,
+    ...(connectWith ? { connectWith } : {}),
   });
 /** "Make and answer calls as you", for bPhoneX (services/callSession.ts). */
-const askCallSession = (originator: string) =>
+const askCallSession = (originator: string, connectWith?: true) =>
   askSiteReadLine(originator, CALL_SESSION_REQUEST_PREFIX, CALL_SESSION_PROTOCOL_NAME, CALL_SESSION_REASON, {
     callSession: true,
+    ...(connectWith ? { connectWith } : {}),
   });
 /** One contact an app asks to save: its own sheet each time, and nothing is stored about the site. */
 const askContactSave = (originator: string, contactSave: ContactSaveSheet) =>
@@ -3581,6 +3603,14 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
         // On a card with money: who asked is settled now, before another tab asks the same (mayJoin above).
         if (bundle?.items.some((i) => i.type === 'spending')) lineAskers(request.requestID, request.originator);
         cardSettled = leftOut.taps.cardOpen(site);
+        if (site && isIdentityKeyRequest(request as BundleRequest)) {
+          identityLineShown(site);
+          const pending = pendingPermissionRequests.get(request.requestID)!;
+          pending.resolve = () => {
+            identityGrants.happened(normalizeOriginator(site));
+            resolve();
+          };
+        }
         // Unanswered sheets expire: a retried call (TokenBlaster #105) never meets an old sheet still open, and a
         // site's sign never waits for ever on a sheet (bChatX "Sealing…", 29 Oct 2026: protocol, basket and
         // certificate sheets too, not only payments). This rejects the permission request only; nothing has been
@@ -5926,6 +5956,16 @@ if (!(
       runDappRequest(processCWICallSession(message, sender, sendResponse));
       return true;
     }
+    // Connect with calls and contacts on the one card (services/connectWith.ts): bPhoneX only. A connect, so a locked
+    // wallet shows its unlock, as for getPublicKey.
+    if (!isFromExtension && isConnectWithAction(message?.action)) {
+      if (typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR) {
+        const origin = message.originator;
+        void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
+      }
+      runDappRequest(processCWIConnectWith(message, sender, sendResponse));
+      return true;
+    }
 
     let gateAsk: Promise<boolean> | undefined;
     // A site's call never waits silently on the wallet: settling is capped at 5 s, a locked wallet shows its unlock
@@ -5993,6 +6033,9 @@ if (!(
           case GET_CALL_SESSION_ACTION:
             // bPhoneX only (answered above); the wallet's own pages have their own calls.
             sendResponse({ type: GET_CALL_SESSION_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
+            return true;
+          case CONNECT_WITH_ACTION:
+            sendResponse({ type: CONNECT_WITH_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
             return true;
           case CWIEventName.GET_HEIGHT:
             runDappRequest(processCWIGetHeight(message, sendResponse));
@@ -9177,6 +9220,84 @@ if (!(
     const r = await runCallSession(from, message.params, callSessionDeps(), APP_NAME, callMemory);
     sendResponse({ type: GET_CALL_SESSION_ACTION, ...r });
     if (originator && r.success) reconnectSeen(originator);
+    return true;
+  };
+
+  /** window.CWI.connectWith(): bPhoneX connects with calls and contacts on the one card (services/connectWith.ts). */
+  const processCWIConnectWith = async (
+    message: { originator?: string; params?: unknown },
+    sender: chrome.runtime.MessageSender,
+    sendResponse: CallbackResponse,
+  ) => {
+    const originator = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
+    const from = { originator, origin: sender.origin, topFrame: sender.frameId === 0 };
+    /** The connect itself, by the rules of getPublicKey({ identityKey: true }), and never on two cards. */
+    const identity = async (site: string, shown: () => void) => {
+      const key = normalizeOriginator(site);
+      const waits = identityLineWaits.get(key) ?? new Set();
+      identityLineWaits.set(key, waits.add(shown));
+      const granted = identityGrants.listen(key);
+      try {
+        const args = { identityKey: true } as const;
+        const disconnected = await reconnectGate(site, CWIEventName.GET_PUBLIC_KEY, args);
+        // Its line is up already, from another call: ours join that card.
+        if (disconnected && reconnectAsks.isOpen(site)) shown();
+        return await keyForConnect({
+          disconnected,
+          still: () =>
+            updateReconnectState((s) => ({ result: needsReconnect(s, site, Date.now()) })).catch(() => true),
+          read: async () => (await (await ensureWallet()).getPublicKey(args, site)).publicKey,
+          approved: granted.happened,
+          sheetOpen: () => reconnectAsks.isOpen(site),
+          ask: () => reconnectAsks.ask(site, () => askReconnect(site)),
+          reconnected: () =>
+            updateReconnectState((s) => ({ state: noteReconnected(s, site, Date.now()), result: null })),
+        });
+      } finally {
+        granted.stop();
+        waits.delete(shown);
+        if (!waits.size) identityLineWaits.delete(key);
+      }
+    };
+    try {
+      // Another page learns nothing and opens nothing.
+      if (originator && from.topFrame && mayAskFor('calls', from.origin)) await walletForSiteRequest(originator);
+      // The open account's own store: a leave is taken back from the account it was given for.
+      const store = accountContext?.permissionStore;
+      const drop = (basket: string, memory: { forget: (o: string) => void }) => async (o: string) => {
+        memory.forget(normalizeOriginator(o));
+        await store
+          ?.deleteGrant({ type: 'basket', originator: normalizeOriginator(o), basket } as never)
+          .catch(() => undefined);
+      };
+      const line = (extra: ConnectExtra): ConnectLine =>
+        extra === 'calls'
+          ? {
+              deps: { ...callSessionDeps(), ask: (o) => askCallSession(o, true) },
+              memory: callMemory as unknown as ConnectLine['memory'],
+              drop: drop(CALL_SESSION_BASKET, callMemory),
+              pressed: (account, session) => callMemory.press(originator!, account, session),
+            }
+          : {
+              deps: { ...contactsReadDeps(), ask: (o) => askContactsRead(o, true) },
+              memory: contactsMemory as unknown as ConnectLine['memory'],
+              drop: drop(CONTACTS_READ_BASKET, contactsMemory),
+            };
+      const r = await runConnectWith(
+        from,
+        message.params,
+        { account: balanceAccountId, session: () => lockGeneration, identity, line },
+        APP_NAME,
+      );
+      sendResponse({ type: CONNECT_WITH_ACTION, ...r });
+      if (originator && r.success) reconnectSeen(originator);
+    } catch (error) {
+      sendResponse(
+        isUserDenied(error)
+          ? { type: CONNECT_WITH_ACTION, success: false, error: CONNECT_REFUSED, ...USER_DENIED_FIELDS }
+          : cwiFailure(CONNECT_WITH_ACTION, error, message.originator, 'before'),
+      );
+    }
     return true;
   };
 

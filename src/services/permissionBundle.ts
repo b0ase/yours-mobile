@@ -37,6 +37,7 @@ import {
 } from './contactsAction';
 import { MAIL_READ_DETAIL, MAIL_READ_LINE } from './mailReadAction';
 import { CALL_SESSION_DETAIL, CALL_SESSION_LINE, CALL_SESSION_NOTE } from './callSessionAction';
+import { CONNECT_EXTRAS_TICKED } from './connectWithAction';
 import { approvalKindForSheet } from './approvalKind';
 import { isSendAll, recipientAmountText } from './spendRecipients';
 import { keyLinkDetail, keyLinkInfoFromProtocol, keyLinkLineText, type KeyLinkInfo } from './keyLinkage';
@@ -131,6 +132,8 @@ export interface BundleRequest {
    * wallet, never sent to the permissions manager; Allow stores that site's grant.
    */
   callSession?: boolean;
+  /** One of the two lines above, asked for by connectWith() to stand on bPhoneX's connect card (connectWith.ts). */
+  connectWith?: boolean;
   /**
    * One contact an app asks to save (services/contactsRead.ts): the words to show, every field that will be written. On a
    * sheet of its own; nothing about the site is stored when it is allowed.
@@ -1122,6 +1125,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
   // A first-post sheet's one button says "post": only what posting and signing in need rides on it. Anything else the
   // site asked for in the same breath is on the sheet unticked, and granted only when the person ticks it.
   const post = bundle.items.some(isPostPackRequest);
+  const connecting = bundle.items.some((r) => isIdentityKeyRequest(r) && !r.addedLive);
   const partOfPosting = (r: BundleRequest) =>
     isPostPackRequest(r) ||
     (r.type === 'basket' && isIdentityBasket(r.basket)) ||
@@ -1198,7 +1202,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // when they tick it. It is drawn only for a site that asked (getBalanceSummary makes the line, nothing else does).
     // The collectibles line likewise (getCollectiblesSummary makes it), the proof line (proveCollectible) and
     // the mail line (getMail) and the contacts line (getContacts): never pre-ticked. Nor
-    // the calls line (getCallSession).
+    // the calls line (getCallSession). On bPhoneX's connect card (connectWith) the last two start as one constant says.
     // A contact to save (saveContact) is the whole of its own sheet, whose button says Save; beside anything else it is
     // not ticked.
     const saveAlone = isContactSaveRequestId(r.requestID) && !r.addedLive && bundle.items.length === 1;
@@ -1207,8 +1211,8 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       !r.collectiblesRead &&
       !r.collectibleProof &&
       !r.mailRead &&
-      !r.contactsRead &&
-      !r.callSession &&
+      ((!r.contactsRead && !r.callSession) ||
+        (CONNECT_EXTRAS_TICKED && connecting && !!r.connectWith && !r.addedLive)) &&
       (!r.contactSave || saveAlone) &&
       (!post || partOfPosting(r)) &&
       (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
