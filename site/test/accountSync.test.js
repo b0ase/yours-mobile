@@ -167,8 +167,17 @@ describe('account sync server', () => {
   });
 
   test('per-key limit, which lets go as time passes', async () => {
-    const { clock, handle, u } = setup();
-    for (let i = 0; i < MAX_PER_KEY; i++) expect((await handle(await u.sign('get', {}, clock.t)))[0]).toBe(200);
+    const { clock, store, handle, u } = setup();
+    // The first request is a real one; the rest up to the last allowed go straight into the store as copies of it (its
+    // key and expiry), as signing and checking all of them is most of a second's work.
+    let used;
+    const claim = store.use;
+    store.use = (...a) => ((used = a), claim(...a));
+    expect((await handle(await u.sign('get', {}, clock.t)))[0]).toBe(200);
+    const [key, , until, max] = used;
+    expect(max).toBe(MAX_PER_KEY);
+    for (let i = 0; i < MAX_PER_KEY - 2; i++) expect(await claim(key, `copy-${i}`, until, max)).toBe('ok');
+    expect((await handle(await u.sign('get', {}, clock.t)))[0]).toBe(200);
     expect((await handle(await u.sign('get', {}, clock.t)))[0]).toBe(429);
     expect((await handle(await user().sign('get', {}, clock.t)))[0]).toBe(200);
     clock.t += 3 * WINDOW_MS;
