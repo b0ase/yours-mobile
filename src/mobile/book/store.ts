@@ -213,7 +213,9 @@ const leaveList = (b: Book, put: Put, acct: string, key: string) => {
   if (!id) return;
   const card = b.recs[id].v!;
   // Not a friend of that account any more: a stamp is needed there, as before the book.
-  const rest = { ...withoutFrom(card, 'friend', acct), writesFree: card.writesFree.filter((a) => a !== acct) };
+  const left = withoutFrom(card, 'friend', acct);
+  const free = holds(card.writesFree, '*') ? mine.map((a) => a.key) : card.writesFree;
+  const rest = { ...left, writesFree: hasFrom(left, 'friend') ? free.filter((a) => a !== acct) : [] };
   if (hasFrom(rest, 'friend') || hasFrom(rest, 'bchat') || hasFrom(rest, 'follow')) return put(id, () => rest);
   b.gone[id] = { ...rest, writesFree: card.writesFree };
   if (isMarked(rest)) {
@@ -264,6 +266,7 @@ export const openBook = (accounts: Acct[], syncMain: string | null) => {
         b.brought = [...b.brought, a.key];
       }
     });
+  applyMarks();
   takeFollows();
   setSendersFrom((me) => {
     const b = book();
@@ -274,7 +277,13 @@ export const openBook = (accounts: Acct[], syncMain: string | null) => {
   });
   takeList();
   emit();
+  opened.splice(0).forEach((go) => go());
 };
+const opened: (() => void)[] = [];
+/** The book is about to open when the wallet is: wait a moment for it rather than write around it. */
+const soon = () =>
+  book() ? Promise.resolve() : new Promise<void>((go) => (opened.push(go), setTimeout(go, OPENS_WITHIN_MS)));
+const OPENS_WITHIN_MS = 3000;
 const noteOwner = (key: string) => {
   try {
     localStorage.setItem(OWNER, JSON.stringify({ key, accounts: mine.map((a) => a.key) }));
@@ -481,8 +490,38 @@ export const writesFree = (key: string, me: string): boolean => {
 };
 /** …in the account that is open. */
 export const writesFreeHere = (key: string): boolean => writesFree(key, shownAccount()?.me ?? '');
-/** Block a sender, or trust them, in every mailbox. Returns how to undo it. */
-export const setSender = (key: string, change: { blocked?: boolean; trusted?: boolean }): (() => void) => {
+/** Block or trust, chosen before the book was open: kept until it is, also over a restart. `me`: whose mailbox. */
+type Mark = { id: string; me: string; key: string; change: { blocked?: boolean; trusted?: boolean } };
+const MARKS = 'bwallet.book.marks';
+let waiting: Mark[] | null = null;
+const marks = (): Mark[] =>
+  (waiting ??= ((v) => (Array.isArray(v) ? (v as Mark[]).filter((m) => m?.key && m.me && m.change) : []))(json(MARKS)));
+const keepMarks = (next: Mark[]) => {
+  waiting = next;
+  try {
+    if (next.length) localStorage.setItem(MARKS, JSON.stringify(next));
+    else localStorage.removeItem(MARKS);
+  } catch {
+    /* no room: kept in memory, and in the mailbox's own list */
+  }
+};
+const applyMarks = () => {
+  const now = marks().filter((m) => mine.some((a) => a.key === m.me));
+  if (!now.length) return;
+  for (const m of now) mark(m.key, m.change);
+  if (!unwritten) keepMarks(marks().filter((m) => !now.includes(m)));
+};
+/** Block a sender, or trust them, in every mailbox. `me`: the mailbox it is done in. Returns how to undo it. */
+export const setSender = (me: string, key: string, change: { blocked?: boolean; trusted?: boolean }): (() => void) => {
+  if (!book()) {
+    const m: Mark = { id: `${Date.now()}.${Math.random()}`, me, key, change };
+    keepMarks([...marks(), m]);
+    return () => {
+      // Not taken in yet: it never happened. Taken in: turned back in the book.
+      if (marks().some((x) => x.id === m.id)) keepMarks(marks().filter((x) => x.id !== m.id));
+      else mark(key, { ...(change.blocked && { blocked: false }), ...(change.trusted && { trusted: false }) });
+    };
+  }
   const was = byKey(key);
   mark(key, change);
   return () =>
@@ -526,6 +565,7 @@ export type NewContact = {
  * without a stamp; an import changes nothing about that. Finished once it is kept on this device.
  */
 export const addContact = async (f: NewContact): Promise<Kept> => {
+  await soon();
   const was = load() && byKey(f.key);
   const wrote = was ? was.writesFree : [];
   const kept = await addFriend({ key: f.key, name: f.name, avatar: f.avatar ?? was?.avatar ?? null });
@@ -592,6 +632,39 @@ export const editContact = (ids: string[], who: Ident & { name: string }, change
     put(id, (c) => ({ ...(c ?? withFrom(blankCard(who, who.name), { src: 'note', acct: '' })), ...change }));
   });
 
+/**
+ * Names that now belong to another key (contacts.ts provenLabel: "label|key") leave the card they were on. A bChat
+ * contact goes on under that name, on a card of its own; otherwise the old name is kept in the notes.
+ */
+export const splitNames = (moved: ReadonlySet<string>) => {
+  const b0 = load();
+  if (!b0 || !moved.size) return;
+  const has = (c: Card, label: string | null) => !!label && moved.has(`${label.toLowerCase()}|${c.identityKey}`);
+  const hit = Object.values(b0.recs).filter(
+    (r) => r.v && (has(r.v, r.v.handle && `$${r.v.handle}`) || has(r.v, r.v.paymail)),
+  );
+  if (!hit.length) return;
+  edit((b, put) => {
+    for (const { id } of hit) {
+      const c = b.recs[id].v!;
+      const handle = has(c, c.handle && `$${c.handle}`) ? c.handle : null;
+      const paymail = has(c, c.paymail) ? c.paymail : null;
+      const theirs = handle ? c.from.filter((f) => f.src === 'bchat') : [];
+      const was = [handle && !theirs.length ? `$${handle}` : '', paymail ?? ''].filter(
+        (n) => n && !c.name.toLowerCase().includes(n) && !c.notes.includes(n),
+      );
+      put(id, () => ({
+        ...c,
+        handle: handle ? null : c.handle,
+        paymail: paymail ? null : c.paymail,
+        from: c.from.filter((f) => !theirs.includes(f)),
+        notes: [c.notes, ...was.map((n) => `Used to be ${n}`)].filter(Boolean).join('\n'),
+      }));
+      if (theirs.length) for (const f of theirs) meet(b.recs, put, { handle }, f, { name: `$${handle}` });
+    }
+  });
+};
+
 /** One person's cards became one: a key, paymail or $name they share was proven. */
 export const joinPeople = (groups: string[][]) => {
   const b0 = load();
@@ -617,6 +690,7 @@ export const _closeBook = () => {
   held = null;
   unwritten = false;
   mine = [];
+  waiting = null;
   if (timer) clearTimeout(timer);
   timer = null;
 };

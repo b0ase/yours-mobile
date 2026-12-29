@@ -96,7 +96,7 @@ export const useBMail = () => {
   );
   const block = useCallback(
     (sender: string) => {
-      const undo = setSender(sender, { blocked: true });
+      const undo = setSender(me, sender, { blocked: true });
       updateMail(me, (s) => ({ ...s, blocked: [...new Set([...(s.blocked ?? []), sender])] }));
       return () => {
         undo();
@@ -122,7 +122,7 @@ export const useBMail = () => {
   const restore = useCallback((ids: string[]) => updateMail(me, (s) => restoreFromBin(s, ids)), [me]);
   const trust = useCallback(
     (from: string) => {
-      setSender(from, { trusted: true, blocked: false });
+      setSender(me, from, { trusted: true, blocked: false });
       updateMail(me, (s) => trustSender(s, from));
     },
     [me],

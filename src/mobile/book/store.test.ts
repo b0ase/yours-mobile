@@ -52,7 +52,8 @@ F._useClient(() => client);
 const B = await import('./store');
 const mail = await import('../bmail/store');
 const { split } = await import('../bmail/route');
-const { mergeContacts } = await import('../chat/contacts');
+const { canMessage, contactLine, mergeContacts, payTarget, proveLabels, provenLabel } =
+  await import('../chat/contacts');
 
 /** Three accounts of one person, and the people in them. */
 const boase: Acct = { key: K('1'), address: '1Boase' };
@@ -80,13 +81,13 @@ const restart = () => {
 const names = () => (B.listed() ?? []).map((c) => c.name).sort();
 const card = (key: string) => (B.listed() ?? []).find((c) => c.identityKey === key)!;
 /** What the screens show: the book through mergeContacts. */
-const onScreen = () => {
+const onScreen = (proven: string[] = []) => {
   const all = B.listed()!;
   const friends = all.flatMap((e) =>
     e.identityKey ? [{ key: e.identityKey, name: e.name, avatar: e.avatar, entry: e }] : [],
   );
   const others = all.filter((e) => !e.identityKey);
-  return mergeContacts([], friends, [], null, new Set(), others);
+  return mergeContacts([], friends, [], null, new Set(proven), others);
 };
 const settled = async () => {
   for (let i = 0; i < 3; i++) await F.refreshFriends().catch(() => undefined);
@@ -322,6 +323,65 @@ describe('what was written about people', () => {
   });
 });
 
+describe('a name on a card is not proof of who has it now', () => {
+  const sam = provenLabel('$sam', mira);
+  const samMail = provenLabel('sam@example.com', mira);
+  beforeEach(async () => {
+    list(boase, [mira, 'Mira']);
+    B.openBook(three, null);
+    await open(boase);
+    B.takeBchat('me', [{ handle: 'sam', name: 'Sam S' }]);
+    B.joinPeople([[`k:${mira}`, 'h:sam']]);
+    B.editContact([`k:${mira}`], { identityKey: mira, name: 'Mira' }, { paymail: 'sam@example.com' });
+  });
+
+  test('proven now: paid and written to. Not proven, or not known: shown as not confirmed, never a target', () => {
+    expect(onScreen([sam, samMail])).toMatchObject([{ handle: 'sam', paymail: 'sam@example.com' }]);
+    const [c] = onScreen();
+    expect(c).toMatchObject({ name: 'Mira', handle: null, paymail: null, unconfirmed: '$sam' });
+    expect([payTarget(c), canMessage(c)]).toEqual([null, false]);
+    expect(contactLine(c)).toBe('$sam (not verified)');
+  });
+
+  test('it belongs to another key now: it leaves the card, and nothing written on the card is lost', async () => {
+    B.editContact([`k:${mira}`], { identityKey: mira, name: 'Mira' }, { notes: 'From chess' });
+    const all = B.listed()!;
+    const friends = all.map((e) => ({ key: e.identityKey!, name: e.name, avatar: e.avatar, entry: e }));
+    const moved = new Set<string>();
+    expect([...(await proveLabels(friends, async () => tobias, moved))]).toEqual([]);
+    expect([...moved].sort()).toEqual([sam, samMail].sort());
+    B.splitNames(moved);
+    expect(card(mira)).toMatchObject({ handle: null, paymail: null, notes: 'From chess\nUsed to be sam@example.com' });
+    // Still a bChat contact, as whoever has the name now, and not Mira.
+    const apart = onScreen().find((c) => c.handle === 'sam')!;
+    expect(apart).toMatchObject({ identityKey: null, sources: ['bchat'] });
+    expect(apart.cards).toEqual(['h:sam']);
+  });
+
+  test('the name could not be looked up: nothing is split off', async () => {
+    const e = card(mira);
+    const moved = new Set<string>();
+    const friends = [{ key: mira, name: e.name, avatar: null, entry: e }];
+    await proveLabels(friends, async () => Promise.reject(new Error('offline')), moved);
+    B.splitNames(moved);
+    expect(card(mira)).toMatchObject({ handle: 'sam', paymail: 'sam@example.com' });
+  });
+
+  test('a card with only a name, and no key: shown, not a target. A bChat contact can still be written to', () => {
+    B.editContact([], { paymail: 'zoe@example.com', name: 'zoe@example.com' }, { nick: 'Zoe' });
+    B.editContact([], { handle: 'yan', name: '$yan' }, { notes: 'x' });
+    B.takeBchat('me', [{ handle: 'ola', name: 'Ola' }]);
+    const at = (line: string) => onScreen().find((c) => contactLine(c) === line)!;
+    for (const line of ['zoe@example.com (not verified)', '$yan (not verified)']) {
+      expect([payTarget(at(line)), canMessage(at(line)), at(line).handle]).toEqual([null, false, null]);
+    }
+    expect(canMessage(at('$ola'))).toBe(true);
+    // The same name proven for somebody with a key: that person's card.
+    B.editContact([`k:${mira}`], { identityKey: mira, name: 'Mira' }, { handle: 'yan' });
+    expect(onScreen([provenLabel('$yan', mira)]).filter((c) => c.handle === 'yan')).toHaveLength(1);
+  });
+});
+
 describe('the mailbox', () => {
   const letters = (from: string[]) =>
     from.map((k, i) => ({ id: `m${i}`, from: k, at: 1000 + i, verifiedSats: 0, env: { id: `m${i}`, from: k } }));
@@ -394,14 +454,74 @@ describe('the mailbox', () => {
     save(`bw-bmail:${b0asey.key}`, { received: letters([ann]), blocked: [ann] });
     B.openBook(three, null);
     const blocked = (a: Acct) => mail.loadMail(a.key).blocked;
-    const undo = B.setSender(ann, { blocked: true });
+    const undo = B.setSender(boase.key, ann, { blocked: true });
     expect(three.map(blocked)).toEqual([[ann], [ann], [ann]]);
     undo();
     expect(three.map(blocked)).toEqual([[], [ann], []]);
-    B.setSender(bo, { trusted: true, blocked: false });
+    B.setSender(boase.key, bo, { trusted: true, blocked: false });
     expect(mail.loadMail(boase.key).trusted).toEqual([bo]);
     // A sender is not a contact for that.
     expect(names()).toEqual([]);
+  });
+
+  test('free everywhere, then no longer a friend of one account: a stamp there, free in the others', async () => {
+    list(boase, [mira, 'Mira'], [bo, 'Bo'], [cy, 'Cy']);
+    list(b0asey, [mira, 'Mira']);
+    B.openBook(three, null);
+    await open(boase);
+    B.setSender(boase.key, bo, { trusted: true });
+    B.takeBchat('me', [{ handle: 'cy', name: 'Cy' }]);
+    B.joinPeople([[`k:${cy}`, 'h:cy']]);
+    for (const [key, name] of [
+      [mira, 'Mira'],
+      [cy, 'Cy'],
+    ])
+      await B.addContact({ key, name });
+    await settled();
+    expect(card(mira).writesFree).toEqual(['*']);
+    db[boase.key].delete(mira);
+    await settled();
+    expect(three.map((a) => B.writesFree(mira, a.key))).toEqual([false, true, true]);
+    // In no friends list any more, only in bChat's: no longer free anywhere.
+    db[boase.key].delete(cy);
+    db[boase.key].set(K('f'), { key: K('f'), name: 'Dee' });
+    db[boase.key].set(ann, { key: ann, name: 'Ann' });
+    await settled();
+    await settled();
+    B.answerMissing(false);
+    expect(card(cy)).toMatchObject({ writesFree: [], handle: 'cy' });
+  });
+
+  test('blocked before the book has opened: kept, also over a restart, and in the book once it opens', () => {
+    list(boase, [mira, 'Mira'], [tobias, 'Tobias']);
+    B.openBook(three, null);
+    const blocked = () => three.map((a) => mail.loadMail(a.key).blocked);
+    expect(blocked()).toEqual([[], [], []]);
+    B._closeBook();
+    B.setSender(boase.key, mira, { blocked: true });
+    const undone = B.setSender(boase.key, tobias, { blocked: true });
+    undone();
+    B._closeBook(); // the app is closed before the book ever opened
+    B.openBook(three, null);
+    expect(blocked()).toEqual([[mira], [mira], [mira]]);
+    restart();
+    expect(blocked()).toEqual([[mira], [mira], [mira]]);
+    // Applied once: unblocking later isn't undone by the next start.
+    B.setSender(boase.key, mira, { blocked: false });
+    restart();
+    expect(blocked()).toEqual([[], [], []]);
+  });
+
+  test('…undone after it opened: not blocked; and never in another person’s book', () => {
+    B._closeBook();
+    const undo = B.setSender(boase.key, mira, { blocked: true });
+    B.openBook([{ key: K('7'), address: '1Other' }], null);
+    expect(B._book()!.recs).toEqual({});
+    B._closeBook();
+    B.openBook(three, null);
+    expect(mail.loadMail(boase.key).blocked).toEqual([mira]);
+    undo();
+    expect(mail.loadMail(boase.key).blocked).toEqual([]);
   });
 
   test('a contact who was blocked and is removed stays blocked', async () => {

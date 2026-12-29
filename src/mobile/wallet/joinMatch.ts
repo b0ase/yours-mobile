@@ -30,6 +30,10 @@ const ALIAS = /^[a-z0-9_.-]{1,50}$/;
 /** The bWalletX alias to try for a contact, or null when it has a paymail already or nothing usable. */
 export const candidateName = (c: Contact): string | null => {
   if (c.paymail) return null;
+  // Somebody whose key is known is only ever paid at a name proven for that key (chat/contacts.ts).
+  if (c.identityKey && !c.handle) return null;
+  // Somebody followed gave their address; the name is only what they call themselves.
+  if (c.address && !c.handle) return null;
   const pick = (s: string | null | undefined) => {
     const v = (s || '').trim().toLowerCase();
     return ALIAS.test(v) && !/^[.-]|[.-]$/.test(v) ? v : null;

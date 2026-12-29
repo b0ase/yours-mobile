@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { isNative } from '../native';
 import { loadFollows } from '../feed/store';
-import { takeBchat } from '../book/store';
+import { splitNames, takeBchat } from '../book/store';
 import { useJoined, usePeople } from '../book/usePeople';
 import { resolveCallee } from '../calls/peer';
 import { BchatClient, defaultHttp, loadSession } from './api';
@@ -23,9 +23,11 @@ export const useProvenLabels = (friends: readonly FriendLike[]): ReadonlySet<str
   useEffect(() => {
     let live = true;
     const todo = friends.filter((f) => proofsOf(f).some((k) => !proofCache.has(k)));
-    void proveLabels(todo, keyOf).then((ok) => {
+    const moved = new Set<string>();
+    void proveLabels(todo, keyOf, moved).then((ok) => {
       for (const k of todo.flatMap(proofsOf)) proofCache.set(k, ok.has(k));
       if (live) setProven(cached());
+      splitNames(moved);
     });
     return () => {
       live = false;

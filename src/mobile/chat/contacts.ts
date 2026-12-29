@@ -37,6 +37,8 @@ export interface Contact {
   /** bit-sign contact row id (for removal). */
   bchatId: string | null;
   sources: ContactSource[];
+  /** A $name or paymail on their card that is not known to be theirs right now: shown, never paid or written to. */
+  unconfirmed?: string;
   /** Their cards in the address book (book/store.ts), and what is on them. */
   cards?: string[];
   mine?: Card;
@@ -102,6 +104,8 @@ export const labelsOf = (f: FriendLike): string[] => [
 export const proveLabels = async (
   friends: readonly FriendLike[],
   keyOf: (label: string) => Promise<string>,
+  /** Labels that now belong to another key are added here. */
+  moved: Set<string> = new Set(),
 ): Promise<Set<string>> => {
   const out = new Set<string>();
   await Promise.all(
@@ -109,7 +113,8 @@ export const proveLabels = async (
       .flatMap((f) => [...new Set(labelsOf(f))].filter(looksLikeName).map((label) => ({ label, key: f.key })))
       .map(async ({ label, key }) => {
         try {
-          if ((await keyOf(label.trim())).toLowerCase() === key.toLowerCase()) out.add(provenLabel(label, key));
+          const now = (await keyOf(label.trim())).toLowerCase();
+          if (now) (now === key.toLowerCase() ? out : moved).add(provenLabel(label, key));
         } catch {
           /* unproven */
         }
@@ -161,12 +166,18 @@ export const mergeContacts = (
           (!!c.paymail && x.paymail === c.paymail) ||
           (!!c.address && x.address === c.address),
     );
-  const add = (from: ContactSource[], c: Partial<Contact> & { name: string }, entry?: BookEntry) => {
-    if (me && c.handle && c.handle === normHandle(me)) return;
-    let x = find(c);
+  const add = (
+    from: ContactSource[],
+    c: Partial<Contact> & { name: string },
+    entry?: BookEntry,
+    /** What to recognise them by, when that is more than may be paid or written to. */
+    by: Partial<Contact> = c,
+  ) => {
+    if (me && by.handle && by.handle === normHandle(me)) return;
+    let x = find(by);
     if (!x) {
-      const id = c.handle ? `h:${c.handle}` : c.identityKey ? `k:${c.identityKey}` : c.address ? `a:${c.address}` : '';
-      x = blank(id || `p:${c.paymail}`, c.name);
+      const id = by.handle ? `h:${by.handle}` : by.identityKey ? `k:${by.identityKey}` : '';
+      x = blank(id || (by.address ? `a:${by.address}` : `p:${by.paymail}`), c.name);
       out.push(x);
     }
     x.handle ??= c.handle ?? null;
@@ -175,6 +186,7 @@ export const mergeContacts = (
     x.address ??= c.address ?? null;
     x.avatar ??= c.avatar ?? null;
     x.bchatId ??= c.bchatId ?? null;
+    if (c.unconfirmed && !x.handle && !x.paymail) x.unconfirmed ??= c.unconfirmed;
     if (!x.name || /^\$/.test(x.name)) x.name = c.name || x.name;
     for (const s of from) if (!x.sources.includes(s)) x.sources.push(s);
     if (entry) {
@@ -199,9 +211,10 @@ export const mergeContacts = (
       e ? cardSources(e) : ['friend'],
       {
         identityKey: key,
-        // One that is in bChat's list too was joined to this key when that was proven (book/store.ts joinPeople).
-        handle: first(handleFromLabel) ?? (e && hasFrom(e, 'bchat') ? e.handle : null),
+        // ⚠ Only what is proven for this key right now. A name on the card may have moved to somebody else since.
+        handle: first(handleFromLabel),
         paymail: first(paymailOf),
+        unconfirmed: names.length ? undefined : labelsOf(f).slice(1)[0],
         address: e?.address ?? null,
         name: (ok ? f.name.trim() : unproven(f.name)) || key.slice(0, 10),
         avatar: f.avatar,
@@ -213,12 +226,14 @@ export const mergeContacts = (
     add(
       cardSources(e),
       {
-        handle: e.handle,
-        paymail: e.paymail,
+        // With no key there is nothing to prove a name against: only bChat's own list says a handle is a contact's.
+        handle: hasFrom(e, 'bchat') ? e.handle : null,
         address: e.address,
-        name: hasFrom(e, 'follow') ? unproven(e.name) : e.name,
+        name: hasFrom(e, 'bchat') ? e.name : unproven(e.name),
         avatar: e.avatar,
+        unconfirmed: e.paymail ?? (e.handle ? `$${e.handle}` : undefined),
       },
+      e,
       e,
     );
   // A Feed follow is only an address and a self-chosen name: never a handle.
@@ -238,9 +253,11 @@ export const contactLine = (c: Contact) =>
     ? `$${c.handle}`
     : c.paymail
       ? c.paymail
-      : c.identityKey
-        ? `${c.identityKey.slice(0, 10)}…`
-        : (c.address ?? '');
+      : c.unconfirmed
+        ? `${c.unconfirmed}${UNVERIFIED_SUFFIX}`
+        : c.identityKey
+          ? `${c.identityKey.slice(0, 10)}…`
+          : (c.address ?? '');
 
 export const canMessage = (c: Contact) => !!c.handle;
 export const canCall = (c: Contact) => !!c.identityKey;

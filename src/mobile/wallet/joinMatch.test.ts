@@ -25,6 +25,13 @@ describe('contacts auto-match', () => {
     expect(candidateName(c({ name: '@mike', paymail: 'mike@handcash.io' }))).toBeNull();
   });
 
+  it('never pays somebody by a name that isn’t proven when their key or address is known', () => {
+    const key = `02${'a'.repeat(64)}`;
+    expect(candidateName(c({ name: '@mike', identityKey: key }))).toBeNull();
+    expect(candidateName(c({ name: '@mike', address: '1Aaa' }))).toBeNull();
+    expect(candidateName(c({ name: 'Mike', handle: 'mike', identityKey: key }))).toBe('mike');
+  });
+
   it('checks each name at most once a day and in small batches', () => {
     const list = Array.from({ length: 8 }, (_, i) => c({ name: `@u${i}` }));
     expect(dueNames(list, {}, 1000, 5)).toEqual(['u0', 'u1', 'u2', 'u3', 'u4']);
