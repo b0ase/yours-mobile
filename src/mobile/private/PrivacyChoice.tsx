@@ -19,7 +19,7 @@ export const PrivacyChoice = ({
 }) => {
   if (!available)
     return (
-      <p className="text-xs m-0" style={{ color: '#FFB020' }}>
+      <p className="text-xs m-0" style={{ color: 'var(--bw-lt-text, #FFB020)' }}>
         This type of file can only be minted publicly for now. Anyone will be able to see it.
       </p>
     );

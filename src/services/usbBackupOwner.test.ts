@@ -122,9 +122,11 @@ beforeEach(async () => {
   };
 });
 
+// Made as the file loads: deriving their keys is the slow part, and slow on purpose.
+const [first, second] = [await wallet('A', 'salt-a'), await wallet('B', 'salt-b')];
+
 test("a second wallet's sync stops before it writes, and turning its backup off erases nothing", async () => {
-  const a = await wallet('A', 'salt-a');
-  const b = await wallet('B', 'salt-b');
+  const [a, b] = [first, second];
   expect((await sync(a)).errors).toEqual([]);
   const before = drive.dump();
   expect(Object.keys(before).some((f) => f.includes('chunk-'))).toBe(true);

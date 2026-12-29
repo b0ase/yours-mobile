@@ -24,11 +24,11 @@ const STATUS: Record<Subscription['status'], { label: string; color: string }> =
   active: { label: 'Active', color: '#6CE9A6' },
   lowFunds: { label: 'Low funds', color: '#FDB022' },
   paused: { label: 'Paused', color: MUTED },
-  cancelled: { label: 'Cancelled', color: '#FDA29B' },
+  cancelled: { label: 'Cancelled', color: 'var(--bw-lt-danger, #FDA29B)' },
   ended: { label: 'Ended', color: MUTED },
 };
 
-const NEEDS_APPROVAL = { label: 'Paused · approve', color: '#FDA29B' };
+const NEEDS_APPROVAL = { label: 'Paused · approve', color: 'var(--bw-lt-danger, #FDA29B)' };
 
 const day = (t: number) =>
   new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
@@ -128,7 +128,7 @@ export const SubscriptionCard = ({
       )}
       {sub.needsReview && !over && <ReviewPayee sub={sub} />}
       {sub.lastError && !over && !sub.needsReview && (
-        <div className="text-xs" style={{ color: '#FDA29B' }}>
+        <div className="text-xs" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
           Last try: {sub.lastError}
         </div>
       )}
@@ -146,7 +146,7 @@ export const SubscriptionCard = ({
             type="button"
             onClick={() => window.confirm(`Cancel payments to ${sub.payee.name}?`) && cancelSub(sub.id)}
             className="flex-1 rounded-lg px-3 py-2 text-sm font-bold border-0"
-            style={{ background: '#F0443822', color: '#FDA29B' }}
+            style={{ background: '#F0443822', color: 'var(--bw-lt-danger, #FDA29B)' }}
           >
             Cancel
           </button>
@@ -205,7 +205,7 @@ const ReviewPayee = ({ sub }: { sub: Subscription }) => {
           {pointsSomewhereNew(sub.payee.paymail ?? sub.payee.name)}
         </div>
       )}
-      <div className="text-xs" style={{ color: '#FDA29B' }}>
+      <div className="text-xs" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
         Not paying: {review?.reason}
       </div>
       {served && (
@@ -215,7 +215,7 @@ const ReviewPayee = ({ sub }: { sub: Subscription }) => {
         </div>
       )}
       {err && (
-        <div className="text-xs" style={{ color: '#FDA29B' }}>
+        <div className="text-xs" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
           {err}
         </div>
       )}

@@ -60,6 +60,7 @@ export const ModeratorsSheet = ({
       onClick={onClose}
     >
       <div
+        data-lt-panel
         className="w-full max-w-sm rounded-3xl p-5"
         style={{ background: '#0B0A08', border: '1px solid #F5C54240' }}
         onClick={(e) => e.stopPropagation()}
@@ -67,7 +68,7 @@ export const ModeratorsSheet = ({
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-extrabold text-white">Moderators</h2>
           <button aria-label="Close" onClick={onClose} className="p-1">
-            <X size={18} color="#fff" />
+            <X size={18} color="var(--bw-lt-text, #fff)" />
           </button>
         </div>
         <p className="mt-1 text-[13px]" style={{ color: MUTED }}>

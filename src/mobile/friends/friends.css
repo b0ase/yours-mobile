@@ -430,6 +430,22 @@
   .fr-cols {
     grid-template-columns: 1fr;
   }
+  /* Phones: the buttons go below, so the name has the row and may take two lines. */
+  .fr-hero-btns {
+    flex: 1 0 100%;
+    flex-flow: row wrap;
+    align-items: center;
+  }
+  .fr-hero-btns > * {
+    align-self: center;
+  }
+  .fr-hero-name.fr-clip {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .fr-page {
     padding-left: 16px;
     padding-right: 16px;
