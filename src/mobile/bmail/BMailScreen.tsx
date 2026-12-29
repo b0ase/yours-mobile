@@ -38,14 +38,13 @@ import { mailSegments } from './links';
 import { asksForSecrets, LOOKALIKE_TEXT, SECRETS_TEXT, senderTrust, VERIFIED_TEXT } from './senderTrust';
 import { listShortcut } from '../swipe/listKeys';
 import { useBackClose } from '../backStack';
-import { isFriend as isCallFriend } from '../calls/friends';
+import { nameInBook, writesFree } from '../book/store';
 import { AirdropsList } from '../airdrops/AirdropsInbox';
 import { quarantineIsEmpty, quarantineTotal } from './quarantineCount';
 import { airdropPointer } from '../airdrops/inbox';
 import { useAirdrops } from '../airdrops/useAirdrops';
 import { fetchPeerBPhone } from '../calls/bphone';
 import { shortKey } from '../calls/machine';
-import { getFriends } from '../calls/friends';
 import { resolveCallee } from '../calls/peer';
 import { money, parseUsdInput, satsToUsd, usdToSats } from '../money/money';
 import { BODY_MAX, SUBJECT_MAX } from './envelope';
@@ -965,7 +964,7 @@ const useNames = (keys: string[], sent: Sent[]) => {
   useEffect(() => {
     let live = true;
     for (const k of joined ? joined.split(',') : []) {
-      if (remote[k] || getFriends().some((x) => x.key === k)) continue;
+      if (remote[k] || nameInBook(k)) continue;
       fetchPeerBPhone(f, k)
         .then((p) => {
           const label = p?.paymail ? `$${p.paymail.split('@')[0]}` : p?.name;
@@ -979,7 +978,7 @@ const useNames = (keys: string[], sent: Sent[]) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [joined]);
   return (k: string) =>
-    getFriends().find((x) => x.key === k)?.name ||
+    nameInBook(k) ||
     remote[k] ||
     sent.find((s) => s.to === k && !/…/.test(s.toLabel))?.toLabel ||
     shortKey(k);
@@ -1092,7 +1091,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
     if (hit || !m.loading) setMeetingWanted(null);
   }, [meetingWanted, m.boxes, m.loading]);
   // bPhone friends only (owner, 9 Oct): people I wrote to are not pinned for that alone.
-  const isContact = (k: string) => isCallFriend(k);
+  const isContact = (k: string) => writesFree(k, m.me);
   const myPriceSats = m.priceSats;
   const sub = reading || readingSent || draft || settings || example;
   const back = () => {

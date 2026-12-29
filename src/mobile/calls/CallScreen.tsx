@@ -43,7 +43,8 @@ import {
 } from './store';
 import { useCalls } from './useCalls';
 import { MediaPermissionNote } from '../permissions/MediaPermissionNote';
-import { addFriend, isFriend, keptText } from './friends';
+import { keptText } from './friends';
+import { addContact, inBook } from '../book/store';
 import { END_TEXT, formatDuration, videoLayout, type CallState } from './machine';
 import { amountLabel } from './rateCard';
 import { canShareScreen, shareLayout } from './screenShare';
@@ -376,12 +377,12 @@ export const CallScreen = () => {
               {call.spent.card.asset.kind === 'bsv' ? 'in BSV' : ''} · bPhone
             </div>
           )}
-          {!isFriend(peer.key) && (
+          {!inBook(peer.key) && (
             <button
               className="w-full rounded-xl py-3 flex items-center justify-center gap-2 font-semibold"
               style={{ background: GOLD, color: '#1a1300' }}
               onClick={() =>
-                void addFriend({ key: peer.key, name: peer.label })
+                void addContact({ key: peer.key, name: peer.label })
                   .then((kept) => setNote(keptText(kept, 'Added to friends')))
                   .catch((e) => setNote(e instanceof Error ? e.message : String(e)))
               }

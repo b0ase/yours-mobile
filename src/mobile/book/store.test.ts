@@ -1,0 +1,498 @@
+import { beforeEach, describe, expect, test } from 'bun:test';
+import { CallsClient } from '../calls/api';
+import type { Http } from '../chat/api';
+import type { Acct, Card, Rec } from './cards';
+
+const store = new Map<string, string>();
+const net = { down: false, room: true };
+(globalThis as { localStorage?: unknown }).localStorage = {
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => {
+    if (!net.room && /book|friends/.test(k)) throw new Error('QuotaExceededError');
+    store.set(k, v);
+  },
+  removeItem: (k: string) => void store.delete(k),
+  key: (n: number) => [...store.keys()][n] ?? null,
+  get length() {
+    return store.size;
+  },
+};
+const K = (c: string) => `02${c.repeat(64)}`;
+const save = (k: string, v: unknown) => void store.set(k, JSON.stringify(v));
+
+/** The calls server: one friends list per identity key, and every write that reached it. */
+type Row = { key: string; name: string; avatar?: string | null };
+const db: Record<string, Map<string, Row>> = {};
+let writes: string[] = [];
+let account = '';
+const http: Http = async ({ method, url, headers, body }) => {
+  if (net.down) throw new Error('offline');
+  if (url.endsWith('/session')) {
+    const { identity_key } = body as { identity_key: string };
+    const expires_at = new Date(Date.now() + 1e7).toISOString();
+    return { status: 200, data: { token: `t:${identity_key}`, identity_key, expires_at } };
+  }
+  const me = headers.Authorization.slice('Bearer t:'.length);
+  const list = (db[me] ??= new Map());
+  if (method === 'GET') return { status: 200, data: { friends: [...list.values()] } };
+  if (method === 'POST') {
+    const f = body as Row;
+    list.set(f.key, f);
+    writes.push(`${nameOf(me)} + ${f.name}`);
+  } else {
+    const key = new URL(url).searchParams.get('key')!;
+    writes.push(`${nameOf(me)} - ${list.get(key)?.name}`);
+    list.delete(key);
+  }
+  return { status: 200, data: { ok: true } };
+};
+let client = null as CallsClient | null;
+const F = await import('../calls/friends');
+F._useClient(() => client);
+const B = await import('./store');
+const mail = await import('../bmail/store');
+const { split } = await import('../bmail/route');
+const { mergeContacts } = await import('../chat/contacts');
+
+/** Three accounts of one person, and the people in them. */
+const boase: Acct = { key: K('1'), address: '1Boase' };
+const b0asey: Acct = { key: K('2'), address: '1B0asey' };
+const bwalletx: Acct = { key: K('3'), address: '1Bwalletx' };
+const three = [boase, b0asey, bwalletx];
+const nameOf = (key: string) => three.find((a) => a.key === key)?.address.slice(1) ?? key.slice(0, 6);
+const [mira, tobias, ann, bo, cy] = ['a', 'b', 'c', 'd', 'e'].map(K);
+const list = (a: Acct, ...people: [string, string][]) => {
+  const rows = people.map(([key, name]) => ({ key, name, avatar: null }));
+  save(`bwallet.calls.friends.${a.key}`, rows);
+  db[a.key] = new Map(rows.map((r) => [r.key, r]));
+};
+
+const open = async (a: Acct) => {
+  account = a.key;
+  client = new CallsClient(http, { identityKey: async () => account, sign: async () => '00' }, 'https://x');
+  await F.refreshFriends();
+};
+/** The app is started again: everything in memory is gone. */
+const restart = () => {
+  B._closeBook();
+  B.openBook(three, null);
+};
+const names = () => (B.listed() ?? []).map((c) => c.name).sort();
+const card = (key: string) => (B.listed() ?? []).find((c) => c.identityKey === key)!;
+/** What the screens show: the book through mergeContacts. */
+const onScreen = () => {
+  const all = B.listed()!;
+  const friends = all.flatMap((e) =>
+    e.identityKey ? [{ key: e.identityKey, name: e.name, avatar: e.avatar, entry: e }] : [],
+  );
+  const others = all.filter((e) => !e.identityKey);
+  return mergeContacts([], friends, [], null, new Set(), others);
+};
+const settled = async () => {
+  for (let i = 0; i < 3; i++) await F.refreshFriends().catch(() => undefined);
+};
+
+beforeEach(async () => {
+  Object.assign(net, { down: false, room: true });
+  B._closeBook();
+  account = K('9');
+  client = new CallsClient(http, { identityKey: async () => account, sign: async () => '00' }, 'https://x');
+  await settled();
+  store.clear();
+  for (const k in db) delete db[k];
+  writes = [];
+});
+
+describe('three accounts, one person', () => {
+  beforeEach(() => {
+    list(boase, [mira, 'Mira'], [tobias, 'Tobias'], [ann, 'Ann']);
+    list(b0asey, [mira, 'Mira'], [bo, 'Bo']);
+    list(bwalletx, [tobias, 'Tobias'], [cy, 'Cy'], [mira, 'Mira']);
+  });
+
+  test('everyone from every account is in one list, once', () => {
+    B.openBook(three, null);
+    expect(names()).toEqual(['Ann', 'Bo', 'Cy', 'Mira', 'Tobias']);
+    expect(onScreen().map((c) => c.name)).toEqual(['Ann', 'Bo', 'Cy', 'Mira', 'Tobias']);
+    expect(card(mira).from.map((f) => f.acct)).toEqual(three.map((a) => a.key));
+  });
+
+  test('the same list whichever account is open, and no account’s server list gets the others’ people', async () => {
+    B.openBook(three, null);
+    for (const a of three) {
+      await open(a);
+      await settled();
+      expect(names()).toEqual(['Ann', 'Bo', 'Cy', 'Mira', 'Tobias']);
+    }
+    expect(writes).toEqual([]);
+    expect([...db[b0asey.key].values()].map((r) => r.name)).toEqual(['Mira', 'Bo']);
+  });
+
+  test('it is the same after the app starts again', async () => {
+    B.openBook(three, null);
+    await open(b0asey);
+    restart();
+    expect(names()).toEqual(['Ann', 'Bo', 'Cy', 'Mira', 'Tobias']);
+  });
+
+  test('added in one account: seen from every one, and written only to that one', async () => {
+    B.openBook(three, null);
+    await open(b0asey);
+    await B.addContact({ key: K('f'), name: 'Dee' });
+    await settled();
+    await open(boase);
+    expect(names()).toContain('Dee');
+    expect(writes).toEqual(['B0asey + Dee']);
+  });
+
+  test('somebody only one account’s server knows arrives when that account is opened, and it says so until then', async () => {
+    db[bwalletx.key].set(K('f'), { key: K('f'), name: 'Dee' });
+    B.openBook(three, null);
+    await open(boase);
+    expect(names()).not.toContain('Dee');
+    expect(B.unopened()).toBe(2);
+    await open(b0asey);
+    await open(bwalletx);
+    expect(names()).toEqual(['Ann', 'Bo', 'Cy', 'Dee', 'Mira', 'Tobias']);
+    expect(B.unopened()).toBe(0);
+  });
+
+  test('removed: from the book, and from each account’s list when it is next open', async () => {
+    B.openBook(three, null);
+    await open(boase);
+    await B.removeContact([card(mira).id]);
+    await settled();
+    expect(names()).toEqual(['Ann', 'Bo', 'Cy', 'Tobias']);
+    expect(writes).toEqual(['Boase - Mira']);
+    await open(b0asey);
+    await open(bwalletx);
+    await settled();
+    expect(writes).toEqual(['Boase - Mira', 'B0asey - Mira', 'Bwalletx - Mira']);
+    expect(names()).toEqual(['Ann', 'Bo', 'Cy', 'Tobias']);
+    restart();
+    expect(names()).toEqual(['Ann', 'Bo', 'Cy', 'Tobias']);
+  });
+
+  test('removed and added again, offline too: there', async () => {
+    B.openBook(three, null);
+    await open(boase);
+    for (const down of [false, true]) {
+      net.down = down;
+      await B.removeContact([card(mira).id]);
+      await B.addContact({ key: mira, name: 'Mira' });
+      expect(names()).toContain('Mira');
+      net.down = false;
+      await settled();
+      expect(names()).toContain('Mira');
+      expect(db[boase.key].has(mira)).toBe(true);
+    }
+  });
+
+  test('an older wallet removes somebody from one account: still a contact of the others', async () => {
+    B.openBook(three, null);
+    await open(boase);
+    db[boase.key].delete(mira);
+    await settled();
+    expect(names()).toContain('Mira');
+    expect(card(mira).from.map((f) => f.acct)).toEqual([b0asey.key, bwalletx.key]);
+  });
+
+  test('…and somebody only that account had goes, with a way back that brings the notes too', async () => {
+    B.openBook(three, null);
+    await open(boase);
+    B.editContact([card(ann).id], { identityKey: ann, name: 'Ann' }, { notes: 'Met in Leeds', nick: 'Annie' });
+    db[boase.key].delete(ann);
+    await settled();
+    expect(names()).not.toContain('Ann');
+    expect(F.friendsNews().away.map((f) => f.name)).toEqual(['Ann']);
+    B.answerAway(true);
+    await settled();
+    expect(card(ann)).toMatchObject({ name: 'Ann', notes: 'Met in Leeds', nick: 'Annie' });
+    expect(db[boase.key].has(ann)).toBe(true);
+  });
+
+  test('the server’s list comes back empty: nobody goes until the person says so', async () => {
+    B.openBook(three, null);
+    await open(boase);
+    db[boase.key].clear();
+    await settled();
+    expect(names()).toEqual(['Ann', 'Bo', 'Cy', 'Mira', 'Tobias']);
+    B.answerMissing(false);
+    await settled();
+    // Ann was only there. Mira and Tobias are in the other accounts.
+    expect(names()).toEqual(['Bo', 'Cy', 'Mira', 'Tobias']);
+    expect(db[boase.key].size).toBe(0);
+  });
+
+  test('renamed by an older wallet: the new name', async () => {
+    B.openBook(three, null);
+    await open(boase);
+    db[boase.key].set(ann, { key: ann, name: 'Ann Lee' });
+    await settled();
+    expect(card(ann).name).toBe('Ann Lee');
+  });
+
+  test('this device’s copy of an account’s list is lost: nobody is lost with it', async () => {
+    B.openBook(three, null);
+    await open(boase);
+    for (const k of [...store.keys()]) if (k.startsWith('bwallet.calls.friends')) store.delete(k);
+    db[boase.key].delete(ann);
+    await settled();
+    expect(names()).toEqual(['Ann', 'Bo', 'Cy', 'Mira', 'Tobias']);
+    expect(db[boase.key].has(ann)).toBe(true);
+  });
+});
+
+describe('what was written about people', () => {
+  test('nicknames, both kinds of notes and favourites come in, joined to the right person; the old places keep theirs', () => {
+    list(boase, [mira, 'Mira']);
+    list(b0asey, [mira, 'Mira'], [bo, 'Bo']);
+    save('bwallet.friends.local.1Boase', {
+      nicknames: { [`k:${mira}`]: 'Mimi' },
+      notes: { [`k:${mira}`]: 'Plays bass' },
+    });
+    save(`bwallet.abook.notes.1B0asey.${mira}`, { email: 'm@example.com', phone: '0123', text: 'Birthday in May' });
+    save('bwallet.calls.favourites.1B0asey', [
+      { id: `k:${bo}`, name: 'Bo', identityKey: bo, handle: null, avatar: null },
+    ]);
+    const before = JSON.stringify([...store]);
+    B.openBook(three, null);
+    expect(card(mira)).toMatchObject({
+      nick: 'Mimi',
+      notes: 'Plays bass\nBirthday in May',
+      email: 'm@example.com',
+      phone: '0123',
+    });
+    expect(card(bo).favourite).toBe(true);
+    for (const [k, v] of JSON.parse(before) as [string, string][]) expect(store.get(k)).toBe(v);
+  });
+
+  test('a note about somebody in no list is kept, on a card of its own', () => {
+    save('bwallet.abook.notes.1Boase.zoe@example.com', { email: '', phone: '', text: 'Owes me lunch' });
+    B.openBook(three, null);
+    expect(B.listed()).toMatchObject([{ paymail: 'zoe@example.com', notes: 'Owes me lunch' }]);
+  });
+
+  test('each account is taken in once: what is removed later doesn’t come back from the old places', async () => {
+    list(boase, [mira, 'Mira'], [tobias, 'Tobias'], [ann, 'Ann']);
+    save('bwallet.friends.local.1Boase', { nicknames: { [`k:${mira}`]: 'Mimi' } });
+    B.openBook(three, null);
+    await open(boase);
+    await B.removeContact([card(mira).id]);
+    await settled();
+    restart();
+    await settled();
+    expect(names()).toEqual(['Ann', 'Tobias']);
+  });
+
+  test('follows are linked cards: one unfollowed goes, unless something was written about them', () => {
+    save('bwallet.feed.follows', [
+      { bapId: null, address: '1Aaa', name: 'Fay' },
+      { bapId: null, address: '1Bbb', name: 'Gus' },
+      { bapId: null, address: '1Ccc', name: 'Hal' },
+    ]);
+    B.openBook(three, null);
+    expect(names()).toEqual(['Fay', 'Gus', 'Hal']);
+    B.editContact([], { address: '1Bbb', name: 'Gus' }, { notes: 'Good photos' });
+    save('bwallet.feed.follows', [{ bapId: null, address: '1Ccc', name: 'Hal' }]);
+    B.refreshFollows();
+    expect(names()).toEqual(['Gus', 'Hal']);
+    // Not there at all: lost, not unfollowed.
+    store.delete('bwallet.feed.follows');
+    B.refreshFollows();
+    expect(names()).toEqual(['Gus', 'Hal']);
+  });
+
+  test('two people of the same name stay two; one person under two proven names becomes one', () => {
+    list(boase, [mira, 'Sam'], [tobias, 'Sam']);
+    B.takeBchat('me', []);
+    B.openBook(three, null);
+    expect(names()).toEqual(['Sam', 'Sam']);
+    B.takeBchat('me', [
+      { handle: 'sam', name: 'Sam S' },
+      { handle: 'me', name: 'Myself' },
+    ]);
+    expect(names()).toEqual(['Sam', 'Sam', 'Sam S']);
+    B.editContact(['h:sam'], { handle: 'sam', name: 'Sam S' }, { notes: 'From chess' });
+    B.joinPeople([[`k:${mira}`, 'h:sam']]);
+    expect(names()).toEqual(['Sam', 'Sam']);
+    expect(card(mira)).toMatchObject({ handle: 'sam', notes: 'From chess' });
+    B.takeBchat('me', [{ handle: 'sam', name: 'Sam S' }]);
+    expect(names()).toEqual(['Sam', 'Sam']);
+  });
+});
+
+describe('the mailbox', () => {
+  const letters = (from: string[]) =>
+    from.map((k, i) => ({ id: `m${i}`, from: k, at: 1000 + i, verifiedSats: 0, env: { id: `m${i}`, from: k } }));
+  /** Every letter's folder, before the update (this account's own friends) and after it (the address book). */
+  const folders = (me: string, isFriend: (k: string) => boolean) => {
+    const s = mail.loadMail(me);
+    const live = s.received.filter((r) => mail.isLive(r, s.blocked));
+    const b = split(live, { isFriend, priceSats: 1000 });
+    return {
+      inbox: b.inbox.map((r) => r.id),
+      requests: b.requests.map((r) => r.id),
+      quarantine: s.received.filter((r) => mail.isQuarantined(r, s.blocked)).map((r) => r.id),
+      links: s.received.filter((r) => mail.isTrustedSender(s, r.from, isFriend)).map((r) => r.id),
+    };
+  };
+
+  test('a mailbox from before the update: every letter is in the same folder after it, in every account', async () => {
+    list(boase, [mira, 'Mira'], [tobias, 'Tobias']);
+    list(b0asey, [bo, 'Bo']);
+    list(bwalletx, [cy, 'Cy']);
+    const everyone = [mira, tobias, ann, bo, cy, K('f')];
+    // Trusted here, blocked there, a friend in only one of them, and somebody written to.
+    save(`bw-bmail:${boase.key}`, {
+      received: letters(everyone),
+      trusted: [ann],
+      blocked: [tobias, bo],
+      contacts: [K('f')],
+    });
+    save(`bw-bmail:${b0asey.key}`, { received: letters(everyone), trusted: [mira], blocked: [cy] });
+    save(`bw-bmail:${bwalletx.key}`, { received: letters(everyone) });
+    const before = three.map((a) => folders(a.key, (k) => F.listOf(a.key).some((f) => f.key === k)));
+    expect(before[0]).toEqual({
+      inbox: ['m0'],
+      requests: ['m5', 'm4', 'm2'],
+      quarantine: ['m1', 'm3'],
+      links: ['m0', 'm2', 'm5'],
+    });
+
+    B.openBook(three, null);
+    const after = () => three.map((a) => folders(a.key, (k) => B.writesFree(k, a.key)));
+    expect(after()).toEqual(before);
+    for (const a of three) {
+      await open(a);
+      await settled();
+    }
+    expect(after()).toEqual(before);
+    restart();
+    expect(after()).toEqual(before);
+  });
+
+  test('added by hand: writes free. Imported or followed: needs a stamp. An import doesn’t change a friend', async () => {
+    list(boase, [mira, 'Mira']);
+    save('bwallet.feed.follows', [{ bapId: null, address: '1Aaa', name: 'Fay' }]);
+    B.openBook(three, null);
+    await open(boase);
+    await B.addContact({ key: tobias, name: 'Tobias' });
+    await B.addContact({ key: ann, name: 'ann@example.com', paymail: 'ann@example.com', notes: 'x', imported: true });
+    await B.addContact({ key: mira, name: 'Mira', imported: true });
+    await settled();
+    restart();
+    await settled();
+    expect([mira, tobias, ann].map((k) => B.writesFree(k, boase.key))).toEqual([true, true, false]);
+    expect(B.writesFree(tobias, bwalletx.key)).toBe(true);
+    expect(B.writesFree(mira, bwalletx.key)).toBe(false);
+    expect(B.listed()!.find((c) => c.address === '1Aaa')?.writesFree).toEqual([]);
+    expect(card(ann)).toMatchObject({ paymail: 'ann@example.com', notes: 'x' });
+  });
+
+  test('block and trust go through the book, for every account, and undo puts back what was there', () => {
+    save(`bw-bmail:${b0asey.key}`, { received: letters([ann]), blocked: [ann] });
+    B.openBook(three, null);
+    const blocked = (a: Acct) => mail.loadMail(a.key).blocked;
+    const undo = B.setSender(ann, { blocked: true });
+    expect(three.map(blocked)).toEqual([[ann], [ann], [ann]]);
+    undo();
+    expect(three.map(blocked)).toEqual([[], [ann], []]);
+    B.setSender(bo, { trusted: true, blocked: false });
+    expect(mail.loadMail(boase.key).trusted).toEqual([bo]);
+    // A sender is not a contact for that.
+    expect(names()).toEqual([]);
+  });
+
+  test('a contact who was blocked and is removed stays blocked', async () => {
+    list(boase, [mira, 'Mira'], [bo, 'Bo'], [cy, 'Cy']);
+    save(`bw-bmail:${boase.key}`, { blocked: [mira] });
+    B.openBook(three, null);
+    await open(boase);
+    await B.removeContact([card(mira).id]);
+    expect(names()).toEqual(['Bo', 'Cy']);
+    expect(mail.loadMail(boase.key).blocked).toEqual([mira]);
+  });
+});
+
+describe('keeping it', () => {
+  test('no room: said so, kept while the app is open, and written once there is room', async () => {
+    list(boase, [mira, 'Mira']);
+    B.openBook(three, null);
+    await open(boase);
+    net.room = false;
+    expect(await B.addContact({ key: tobias, name: 'Tobias' })).toBe('memory');
+    expect(B.editContact([card(mira).id], { identityKey: mira, name: 'Mira' }, { notes: 'Hi' })).toBe(false);
+    expect(B.bookUnwritten()).toBe(true);
+    expect(names()).toEqual(['Mira', 'Tobias']);
+    net.room = true;
+    B.editContact([card(tobias).id], { identityKey: tobias, name: 'Tobias' }, { favourite: true });
+    expect(B.bookUnwritten()).toBe(false);
+    restart();
+    expect(names()).toEqual(['Mira', 'Tobias']);
+    expect(card(mira).notes).toBe('Hi');
+  });
+
+  test('before the book is open an edit is not said to be saved', () => {
+    expect(B.editContact([], { identityKey: mira, name: 'Mira' }, { notes: 'Hi' })).toBe(false);
+  });
+});
+
+describe('whose book it is', () => {
+  const stored = (key: string) => store.has(`bwallet.book.${key}`);
+
+  test('the first account; the main account once syncing has one: the book moves, whole', () => {
+    list(boase, [mira, 'Mira']);
+    B.openBook(three, null);
+    expect(stored(boase.key)).toBe(true);
+    B.openBook(three, bwalletx.address);
+    expect(names()).toEqual(['Mira']);
+    expect([stored(boase.key), stored(bwalletx.key)]).toEqual([false, true]);
+  });
+
+  test('the first account is deleted: the others still have everybody', () => {
+    list(boase, [mira, 'Mira']);
+    B.openBook(three, null);
+    B._closeBook();
+    B.openBook([b0asey, bwalletx], null);
+    expect(names()).toEqual(['Mira']);
+  });
+
+  test('another person’s wallet on this device never gets it', () => {
+    list(boase, [mira, 'Mira']);
+    B.openBook(three, null);
+    B._closeBook();
+    B.openBook([{ key: K('7'), address: '1Other' }], null);
+    expect(names()).toEqual([]);
+    expect(stored(boase.key)).toBe(true);
+  });
+
+  test('no room to move it: it stays where it was, and moves the next time', () => {
+    list(boase, [mira, 'Mira']);
+    B.openBook(three, null);
+    net.room = false;
+    B.openBook(three, bwalletx.address);
+    expect(names()).toEqual(['Mira']);
+    expect(stored(boase.key)).toBe(true);
+    B._closeBook();
+    net.room = true;
+    B.openBook(three, bwalletx.address);
+    expect(names()).toEqual(['Mira']);
+    expect(stored(boase.key)).toBe(false);
+  });
+});
+
+describe('two devices', () => {
+  const rec = (v: Partial<Card> | null, at: number, dev = 'a'): Rec => ({ id: 'k:x', v: v as Card | null, at, dev });
+  test('the later edit wins, a removal too, and two at the same moment end the same on both', async () => {
+    const { laterRec, mergeRecs, dropOldRemovals, REMOVED_KEPT_MS } = await import('./cards');
+    const [old, removed, newer] = [rec({ name: 'Old' }, 1), rec(null, 2), rec({ name: 'New' }, 3)];
+    expect(laterRec(removed, newer)).toBe(newer);
+    expect(laterRec(newer, removed)).toBe(newer);
+    expect(laterRec(old, removed)).toBe(removed);
+    const [x, y] = [rec({ name: 'X' }, 5, 'a'), rec({ name: 'Y' }, 5, 'b')];
+    expect(mergeRecs({ 'k:x': x }, { 'k:x': y })).toEqual(mergeRecs({ 'k:x': y }, { 'k:x': x }));
+    expect(Object.keys(dropOldRemovals({ 'k:x': removed }, REMOVED_KEPT_MS + 3))).toEqual([]);
+    expect(Object.keys(dropOldRemovals({ 'k:x': old }, REMOVED_KEPT_MS + 3))).toEqual(['k:x']);
+  });
+});

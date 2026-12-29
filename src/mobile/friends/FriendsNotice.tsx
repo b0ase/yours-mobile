@@ -1,13 +1,6 @@
 import { useEffect, useState } from 'react';
-import {
-  friendsNews,
-  onFriends,
-  settleAway,
-  settleMissing,
-  settleStayed,
-  type Friend,
-  type FriendsNews,
-} from '../calls/friends';
+import { friendsNews, onFriends, settleStayed, type Friend, type FriendsNews } from '../calls/friends';
+import { answerAway, answerMissing, bookUnwritten, onBook, unopened } from '../book/store';
 import { safeText } from './model';
 
 /** "Mira", "Mira and Tobias", "Mira, Tobias and 3 more". */
@@ -22,7 +15,7 @@ const count = (n: number) => `${n} contact${n === 1 ? '' : 's'}`;
 type Line = { id: string; text: string; does?: { label: string; run: () => void; sure?: string }[] };
 /** Everything that happened to the contacts that the person didn't do on this device, in plain words. */
 // eslint-disable-next-line react-refresh/only-export-components -- exported for its test
-export const newsLines = (n: FriendsNews): Line[] => {
+export const newsLines = (n: FriendsNews & { bookUnwritten?: boolean; unopened?: number }): Line[] => {
   const out: Line[] = [];
   const one = (list: unknown[], a: string, b: string) => (list.length === 1 ? a : b);
   if (n.unstored)
@@ -30,16 +23,21 @@ export const newsLines = (n: FriendsNews): Line[] => {
       id: 'room',
       text: `Your device has no room left, so ${count(n.unstored)} ${n.unstored === 1 ? 'is' : 'are'} only kept while the app is open. Free some space.`,
     });
+  else if (n.bookUnwritten)
+    out.push({
+      id: 'room',
+      text: 'Your device has no room left, so your latest changes here are only kept while the app is open. Free some space.',
+    });
   if (n.missing.length)
     out.push({
       id: 'missing',
       text: `Your saved list came back without ${someNames(n.missing)}. ${one(n.missing, 'They are', 'They are all')} still here.`,
       does: [
-        { label: 'Save again', run: () => settleMissing(true) },
+        { label: 'Save again', run: () => answerMissing(true) },
         {
           label: 'Remove here too',
           sure: `Remove ${count(n.missing.length)}? Tap again`,
-          run: () => settleMissing(false),
+          run: () => answerMissing(false),
         },
       ],
     });
@@ -48,8 +46,8 @@ export const newsLines = (n: FriendsNews): Line[] => {
       id: 'away',
       text: `Removed on another of your devices: ${someNames(n.away)}.`,
       does: [
-        { label: 'Bring back', run: () => settleAway(true) },
-        { label: 'OK', run: () => settleAway(false) },
+        { label: 'Bring back', run: () => answerAway(true) },
+        { label: 'OK', run: () => answerAway(false) },
       ],
     });
   if (n.stayed.length)
@@ -68,16 +66,25 @@ export const newsLines = (n: FriendsNews): Line[] => {
       id: 'waiting',
       text: `${count(n.waiting)} saved here, not on your other devices yet. We’ll keep trying.`,
     });
+  if (n.unopened)
+    out.push({
+      id: 'unopened',
+      text: `${n.unopened === 1 ? 'One of your accounts hasn’t' : `${n.unopened} of your accounts haven’t`} been opened here yet. Contacts saved there arrive when you open ${n.unopened === 1 ? 'it' : 'them'}.`,
+    });
   return out;
 };
 
+const allNews = () => ({ ...friendsNews(), bookUnwritten: bookUnwritten(), unopened: unopened() });
+
 /** At the top of every contact list: nothing a person saved changes without them being told. Empty when all is well. */
 export const FriendsNotice = () => {
-  const [news, setNews] = useState(friendsNews);
+  const [news, setNews] = useState(allNews);
   const [sure, setSure] = useState('');
   useEffect(() => {
-    setNews(friendsNews());
-    return onFriends(() => setNews(friendsNews()));
+    const read = () => setNews(allNews());
+    read();
+    const offs = [onFriends(read), onBook(read)];
+    return () => offs.forEach((off) => off());
   }, []);
   return (
     <>
