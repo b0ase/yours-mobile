@@ -43,6 +43,10 @@ let siteTimedOut: (originator: string) => Promise<TimeoutAnswer> = async () => u
 export const setSiteTimeoutNotifier = (fn: typeof siteTimedOut) => {
   siteTimedOut = fn;
 };
+/** Close a caller's open sheets: nothing it asked for can be approved after this. */
+export const closeSiteSheets = async (originator: string): Promise<void> => {
+  await siteTimedOut(originator).catch(() => undefined);
+};
 
 /**
  * In-app dApp browser. Each site is a hub endpoint whose sender origin is the
@@ -145,6 +149,8 @@ export const handleSiteCall = async (
   paired = false,
   /** The page's word that the call followed a tap (services/leftUnticked.ts); undefined when it said nothing. */
   tap?: boolean,
+  /** The account a paired site says a payment is for (services/forAccount.ts), already checked once by the caller. */
+  forAccount?: string,
 ) => {
   if (!contextFactory) throw refused('Wallet not ready', NOT_READY);
   const o = new URL(origin);
@@ -210,6 +216,7 @@ export const handleSiteCall = async (
       params: params ?? {},
       originator: key.originator,
       ...(typeof tap === 'boolean' ? { tap } : {}),
+      ...(forAccount !== undefined ? { forAccount } : {}),
     }),
   );
   const first = await withSiteCeiling(work, ceilingFor(type));

@@ -33,7 +33,8 @@ import {
   type ReturnPlatform,
 } from '../../pair/returnTo';
 import { returnPlatform } from './openReturn';
-import { handleSiteCall } from '../dappBrowser';
+import { closeSiteSheets, handleSiteCall } from '../dappBrowser';
+import { anotherWallet, forAccountRefusal, takesForAccount } from '../../services/forAccount';
 import { legacyPairedOrigin, pairedOrigin } from '../../services/originKey';
 import { setProvenPairingCheck } from '../../services/crossSiteSignGuard';
 import { APP_NAME } from '../storeBuild';
@@ -120,9 +121,39 @@ let agentDeps: {
 export const setAgentPairDeps = (d: typeof agentDeps) => {
   const changed = d.currentId !== agentDeps.currentId;
   agentDeps = d;
+  if (d.currentId === switchingTo) switchingTo = undefined;
   // Sessions are revived only for the account that made them, so the reconnect waits for the open account.
   if (changed && started && d.currentId) reconnectAll();
 };
+/** The account a switch has just chosen, until the page knows it (settleAccountAsks). */
+let switchingTo: string | undefined;
+/** Per channel: the calls running now that named an account (services/forAccount.ts), each settled once answered. */
+const accountAsks = new Map<string, Set<Promise<void>>>();
+const wrongAccount = (forAccount: unknown) =>
+  // Not known yet (the wallet is still starting): background.ts checks again once it is open, before any sheet.
+  forAccountRefusal(forAccount, { address: switchingTo ?? agentDeps.currentId }, true);
+
+/**
+ * The person has switched account and the app is about to reload into it. Payments that named the account they are for
+ * are closed first, so their sites hear ANOTHER_WALLET instead of nothing. Waits `capMs` at most; one that was already
+ * approved may be on its way and keeps its real answer.
+ */
+export async function settleAccountAsks(to: string, capMs = 3000): Promise<void> {
+  if (!accountAsks.size) return;
+  switchingTo = to;
+  const running = [...accountAsks.values()].flatMap((s) => [...s]);
+  const all = loadAll().filter((s) => accountAsks.has(s.c));
+  await Promise.race([
+    Promise.all([...all.map((s) => closeSheets(keyOf(s))), ...running]),
+    new Promise<void>((r) => setTimeout(r, capMs)),
+  ]);
+}
+let closeSheets: (originator: string) => Promise<void> = closeSiteSheets;
+/** Tests: what closes a site's open sheets. */
+export const setSheetCloser = (fn: typeof closeSheets) => {
+  closeSheets = fn;
+};
+
 let rateCache = { at: 0, rate: 0 };
 const bsvUsd = async () => {
   if (Date.now() - rateCache.at > 60_000 || !rateCache.rate)
@@ -431,6 +462,7 @@ const isDormant = (s: StoredSession) =>
 const park = (c: string) => {
   const l = live.get(c);
   if (!l) return;
+  if (accountAsks.has(c)) return; // it still owes the site an answer: parked right after (onSiteRequest)
   if (l.retry) clearTimeout(l.retry);
   live.delete(c);
   l.ws.onclose = null;
@@ -510,9 +542,10 @@ const claimTry = new Map<string, number>();
  * and re-binds the wallet role to that digest on its next connect, with the site claim it opened the channel with.
  * That is how a v1 session upgrades (review 13 Nov 2026): the relay never lets a v1 claim bind on its own, because
  * whoever saw the QR holds the same claim. Older sites ignore both fields.
+ * `forAccount: 1`: this wallet checks which account a payment is for (services/forAccount.ts).
  */
 const readyFor = (l: Live): Extract<PairMessage, { t: 'ready' }> =>
-  l.session ? { t: 'ready', wcv: 2, nc: claimDigestSync(l.session) } : { t: 'ready' };
+  l.session ? { t: 'ready', wcv: 2, nc: claimDigestSync(l.session), forAccount: 1 } : { t: 'ready', forAccount: 1 };
 
 /**
  * Our hello again (plaintext, as at pairing). P0 22 Nov 2026: a site tab that slept through the pairing (iOS freezes
@@ -619,11 +652,31 @@ async function onAgentRequest(l: Live, grant: AgentGrant, id: string, action: st
   }
 }
 
-async function onRequest(l: Live, id: string, action: string, params: unknown) {
+/** One request. A payment that names its account is noted while it runs, so a switch still gets it answered. */
+async function onSiteRequest(l: Live, m: Extract<PairMessage, { t: 'req' }>) {
+  const c = l.stored.c;
+  if (m.forAccount === undefined || !takesForAccount(m.action)) return onRequest(l, m.id, m.action, m.params);
+  const run = onRequest(l, m.id, m.action, m.params, m.forAccount);
+  const settled = run.catch(() => undefined);
+  const asks = accountAsks.get(c) ?? new Set<Promise<void>>();
+  accountAsks.set(c, asks.add(settled));
+  await settled;
+  asks.delete(settled);
+  if (!asks.size) accountAsks.delete(c);
+  const own = peek(c);
+  if (own && isDormant(own)) park(c); // the account changed meanwhile, and the answer has gone
+  return run;
+}
+
+async function onRequest(l: Live, id: string, action: string, params: unknown, forAccount?: string) {
   const seen = replies.begin(l.stored.c, id);
   if (seen === 'busy') return; // still running: the first run replies
   if (seen !== 'run') return send(l.stored.c, seen.replay); // answered before: re-send, never re-run
   if (l.stored.agent) return onAgentRequest(l, l.stored.agent, id, action, params);
+  const refuse = (r: ReturnType<typeof anotherWallet>) =>
+    reply(l, { t: 'res', id, error: { code: r.code, message: r.error, ...failureFieldsOf(r) } });
+  const wrong = wrongAccount(forAccount);
+  if (wrong) return refuse(wrong);
   // bit-sign phone signing (bitsign.ts): returns a drawing only, never keys or money. Checked against this session's
   // origin; ReplyBook above already makes a re-sent id show one pad and get one answer.
   if (isBitsignAction(action))
@@ -655,14 +708,22 @@ async function onRequest(l: Live, id: string, action: string, params: unknown) {
     if (login) return reply(l, { t: 'res', id, ...login });
     // The relay's origin is a claim, not proof (audit H1): run under the paired key, never the site's own grants.
     const as = keyOf(l.stored); // this pairing's own key: never shared with another channel claiming the host
-    const callArgs = [as, as + '/', action, params, true] as const;
-    const r = (await (siteCallOverride ? siteCallOverride(...callArgs) : handleSiteCall(...callArgs))) as {
+    const callSite = siteCallOverride ?? handleSiteCall;
+    const r = (await (forAccount === undefined
+      ? callSite(as, as + '/', action, params, true)
+      : callSite(as, as + '/', action, params, true, undefined, forAccount))) as {
       success?: boolean;
       data?: unknown;
       error?: string;
       code?: string;
     };
     if (r?.success) await reply(l, { t: 'res', id, result: r.data });
+    // The account changed while it was open and nothing went out: say that, not that a sheet was closed.
+    else if (
+      wrongAccount(forAccount) &&
+      failureFieldsOf(withFailureFields(action, { success: false, error: '', ...r })).class !== 'uncertain-delivery'
+    )
+      await refuse(anotherWallet());
     // Refused because the pairing ended meanwhile (the background grants nothing to a pairing without a current
     // session): REPAIR_NEEDED, so the site re-pairs instead of reading it as the user's No.
     else if (!load().some((s) => s.c === l.stored.c))
@@ -714,7 +775,11 @@ function attach(l: Live) {
     // load() drop the session, which revokes its grants and sends the close frame.
     const own = peek(stored.c);
     // Another account is open now: this pairing is parked (isDormant), so nothing runs on the wrong account.
-    if (own && isDormant(own)) return park(stored.c);
+    if (own && isDormant(own)) {
+      // …but a payment that names an account is told so before the socket closes.
+      if (msg.t === 'req' && takesForAccount(msg.action) && wrongAccount(msg.forAccount)) return onSiteRequest(l, msg);
+      return park(stored.c);
+    }
     if (!own || !isCurrent(own)) {
       if (msg.t === 'req')
         await send(
@@ -726,7 +791,7 @@ function attach(l: Live) {
       return;
     }
     update(stored.c, { ...sealer.counters, lastUsed: Date.now() });
-    if (msg.t === 'req') void onRequest(l, msg.id, msg.action, msg.params);
+    if (msg.t === 'req') void onSiteRequest(l, msg);
     else if (msg.t === 'ping') void reply(l, { t: 'ping' });
     else if (msg.t === 'close') forget(stored.c, false);
   });
@@ -1218,6 +1283,9 @@ export function __resetPairingForTests() {
   claimTry.clear();
   connecting.clear();
   sendChains.clear();
+  accountAsks.clear();
+  switchingTo = undefined;
+  closeSheets = closeSiteSheets;
   listeners.clear();
   agentDeps = { ctx: undefined, currentId: undefined };
   revoke = defaultRevoke;

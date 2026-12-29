@@ -85,14 +85,20 @@ export type PairError = {
 
 /** Plaintext messages inside encrypted frames. */
 export type PairMessage =
-  | { t: 'req'; id: string; action: string; params: unknown }
+  /**
+   * `forAccount` (createAction and signAction only): the identity key of the account the site means. A wallet that said
+   * `forAccount: 1` in its `ready` refuses with ANOTHER_WALLET when another account is open; older ones ignore it.
+   */
+  | { t: 'req'; id: string; action: string; params: unknown; forAccount?: string }
   | { t: 'res'; id: string; result?: unknown; error?: PairError }
   /**
    * `wcv: 2` + `nc` (wallet claim v2): the wallet's session claim digest. A site stores that the pairing is v2 (after
    * checking `nc` against its own derivation) and sends it as `wc` on its next connects, re-binding the wallet role to
    * it; that is also how a pairing that started as v1 upgrades. Older sites ignore both.
+   * `forAccount: 1`: this wallet checks a request's `forAccount` (above). Said in every `ready`, sealed, so the relay
+   * can neither add nor remove it. Absent: the wallet doesn't check. Older sites ignore it.
    */
-  | { t: 'ready'; wcv?: 2; nc?: string; login?: { k: string; sig: string }; ls?: 1 }
+  | { t: 'ready'; wcv?: 2; nc?: string; login?: { k: string; sig: string }; ls?: 1; forAccount?: 1 }
   | { t: 'ping' }
   | { t: 'close'; reason: string };
 

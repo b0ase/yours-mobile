@@ -88,6 +88,7 @@ import {
   guardRevokedSites,
   type RevokeGuard,
 } from './services/revokeGeneration';
+import { guardAccountAsks, type AccountAsks } from './services/forAccount';
 import { readSiteBlock } from './services/siteBlockGate';
 import { siteBlockedError } from './services/refusalCodes';
 import { guardReservedLabels, revokeReservedLabelGrants } from './services/reservedLabels';
@@ -610,6 +611,8 @@ export interface InitWalletOptions {
    * (services/localFirst.ts). Without it such a payment is refused.
    */
   ensureLocalStore?: () => Promise<boolean>;
+  /** Site calls that named the account they are for, and the account open now (services/forAccount.ts). */
+  accountAsks?: { asks: Pick<AccountAsks, 'named'>; openKey: () => string };
   /** The progress message a refused send shows (services/localFirst.ts movingMessage). */
   refusal?: () => string;
   /** Each admission run's report (inboundSync.admitPending): the move's coin-check counts (localFirst moveProgressTracker). */
@@ -847,6 +850,9 @@ export const initWallet = async (
     return createWebWallet({ ...walletConfig, backups: [] });
   });
   await keepDeviceStoreKey(chromeStorageService, storage, storageIdentityKey);
+  // First, so it runs last: after every other wrapper's wait, right before the wallet signs (services/forAccount.ts).
+  if (options?.accountAsks)
+    guardAccountAsks(baseWallet, { ...options.accountAsks, ownKey: baseWallet.keyDeriver.identityKey });
   // The factory's own storage calls (/account/status, /account/payment) never pay a 402 (storagePaymentGuard.ts).
   if (!refuseStorageAuthFetchPayments(baseWallet, storageUrls(storage, { activeRemote, backups: configuredBackups })))
     console.error('[initWallet] storage 402 payments are not refused');
