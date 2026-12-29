@@ -3,7 +3,7 @@
  * backend in order, but a refused write (the one-tab fence could not confirm ownership, a full localStorage) used to
  * leave the queue rejected, so every later write failed until a reload. The reviewer's probe, as a repo test.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, jest, test } from 'bun:test';
 import { Hub } from './hub';
 
 describe('hub: one refused write never breaks the next', () => {
@@ -88,19 +88,30 @@ describe('hub: one refused write never breaks the next', () => {
   });
 
   test('quiet() waits for running and recent storage ops, up to its cap', async () => {
-    const h = setup();
-    const t0 = Date.now();
-    await h.hub.quiet(30, 1000); // nothing has run: at once
-    expect(Date.now() - t0).toBeLessThan(25);
-    void h.op('set', { a: 1 });
-    const t1 = Date.now();
-    await h.hub.quiet(60, 1000);
-    expect(Date.now() - t1).toBeGreaterThanOrEqual(55);
-    const t2 = Date.now();
-    const busy = setInterval(() => void h.op('set', { tick: Date.now() }), 10);
-    await h.hub.quiet(60, 150); // never quiet: the cap ends the wait
-    clearInterval(busy);
-    expect(Date.now() - t2).toBeLessThan(400);
+    // The clock is moved by hand, a millisecond at a time: how long each wait took is exact on any machine.
+    jest.useFakeTimers();
+    try {
+      const h = setup();
+      const took = async (wait: Promise<void>) => {
+        let done = false;
+        void wait.then(() => (done = true));
+        for (let ms = 0; ; ms++) {
+          for (let i = 0; i < 30; i++) await Promise.resolve();
+          if (done || ms > 2000) return ms;
+          jest.advanceTimersByTime(1);
+        }
+      };
+      expect(await took(h.hub.quiet(30, 1000))).toBe(0); // nothing has run: at once
+      void h.op('set', { a: 1 });
+      // Looks every 50 ms: the first look after 60 quiet ones.
+      expect(await took(h.hub.quiet(60, 1000))).toBe(100);
+      void h.op('set', { tick: 0 });
+      const busy = setInterval(() => void h.op('set', { tick: Date.now() }), 10);
+      expect(await took(h.hub.quiet(60, 150))).toBe(150); // never quiet: the cap ends the wait
+      clearInterval(busy);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   describe('re-review R1: a rollback never undoes a later write of the same key', () => {
