@@ -1,7 +1,16 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { BUTTON_WORDS, callLayer, CALL_LAYER, RINGING_LAYER, nameToSave, termsBeforeAnswer, whoIs } from './callLook';
-import { shortKey, type Peer } from './machine';
+import {
+  atOnce,
+  BUTTON_WORDS,
+  callLayer,
+  CALL_LAYER,
+  RINGING_LAYER,
+  nameToSave,
+  termsBeforeAnswer,
+  whoIs,
+} from './callLook';
+import { IDLE, reduce, shortKey, type Peer, type ServerCall } from './machine';
 
 const KEY = `02${'a'.repeat(64)}`;
 const src = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
@@ -60,11 +69,48 @@ describe('who is called', () => {
     const peer = { key: KEY, label: '$zoe', verified: true };
     expect(await whoIs(peer, [], () => 'Zoë', owns('x'))).toBe(peer);
   });
-  test('the person’s own name for them is shown as theirs, never as a checked one', async () => {
-    const r = await whoIs(nobody, ['zoe@bwalletx.com'], () => 'Zoë', owns('zoe@bwalletx.com'));
-    expect(r).toEqual({ key: KEY, label: 'Zoë', verified: false, mine: true });
-    // Saved without a name of their own: that is no name.
+  test('a free-form name from the contacts is shown as it is, as theirs, and nothing is asked', async () => {
+    const mum = { key: KEY, label: 'Mum', verified: false, mine: true } as const;
+    let asked = 0;
+    const check = async (k: string, l: string) => (asked++, owns('zoe@bwalletx.com')(k, l));
+    expect(atOnce(nobody, () => 'Mum', '$zoe')).toEqual(mum);
+    expect(await whoIs(nobody, ['zoe@bwalletx.com'], () => 'Mum', check)).toEqual(mum);
+    expect(await whoIs({ ...mum }, [], none, check)).toEqual(mum);
+    expect(asked).toBe(0);
+    // Saved without a name: that is no name.
     expect(await whoIs(nobody, [], () => shortKey(KEY), fails)).toEqual(plain);
+  });
+  test('a $name or a paymail in the contacts: theirs is checked, anything else says it isn’t', async () => {
+    for (const name of ['$alex', 'alex@bwalletx.com', '$alex (not verified)']) {
+      const kept = name.replace(' (not verified)', '');
+      const doubtful = { key: KEY, label: `${kept} (not verified)`, verified: false, mine: true };
+      expect(atOnce(nobody, () => name)).toEqual(doubtful);
+      expect(await whoIs(nobody, [], () => name, owns(kept))).toEqual({ key: KEY, label: kept, verified: true });
+      // Also when the list handed the name over with the call.
+      const tapped: Peer = { key: KEY, label: name, verified: false, mine: true };
+      expect(await whoIs(tapped, [], none, owns(kept))).toEqual({ key: KEY, label: kept, verified: true });
+      for (const check of [owns('$somebody'), other, fails]) {
+        expect(await whoIs(nobody, ['$zoe'], () => name, check)).toEqual(doubtful);
+        expect(await whoIs(tapped, [], none, check)).toEqual(doubtful);
+      }
+    }
+  });
+  test('a call rings before anybody was asked, and is named afterwards', () => {
+    expect(atOnce(plain, none, '$zoe').label).toBe(`${shortKey(KEY)} (says $zoe)`);
+    const call = { id: 'c', peer_key: KEY, direction: 'incoming', status: 'ringing' } as ServerCall;
+    const rings = reduce(IDLE, { type: 'RING_IN', call, peer: atOnce(plain, none, '$zoe') });
+    const zoe: Peer = { key: KEY, label: '$zoe', verified: true };
+    expect(reduce(rings, { type: 'NAMED', peer: zoe })).toEqual({ ...rings, peer: zoe } as typeof rings);
+    expect(reduce(rings, { type: 'NAMED', peer: { ...zoe, key: `03${'b'.repeat(64)}` } })).toBe(rings);
+    expect(reduce(IDLE, { type: 'NAMED', peer: zoe })).toBe(IDLE);
+    const store = src('./store.ts');
+    const tick = store.slice(
+      store.indexOf('async function tick('),
+      store.indexOf("document.addEventListener('visibilitychange'"),
+    );
+    expect(tick.indexOf("type: 'RING_IN'")).toBeGreaterThan(0);
+    expect(tick.indexOf("type: 'RING_IN'")).toBeLessThan(tick.indexOf('whoIs('));
+    expect(tick).not.toContain('await whoIs(');
   });
   test('a claim that is theirs is shown; one that isn’t never is', async () => {
     expect(await whoIs(nobody, ['zoe@bwalletx.com', '$zoe'], none, owns('zoe@bwalletx.com'))).toEqual({
@@ -87,12 +133,6 @@ describe('who is called', () => {
   });
   test('wiring', () => {
     const [store, list, screen] = ['./store.ts', './CallsList.tsx', './CallScreen.tsx'].map(src);
-    const dial = store.slice(
-      store.indexOf('export async function dial('),
-      store.indexOf('export async function acceptQuote('),
-    );
-    expect(dial.indexOf('await named(')).toBeLessThan(dial.indexOf("type: 'QUOTE'"));
-    expect(dial.indexOf('await named(')).toBeLessThan(dial.indexOf("type: 'DIAL'"));
     // Only a look-up (peer.ts) says so: no list, contact or button does.
     for (const f of [list, src('./Directory.tsx'), src('../chat/ContactViews.tsx'), src('./BPhoneSettings.tsx')])
       expect(f).not.toMatch(/dial\(\{[^}]*verified: true/);
@@ -103,6 +143,6 @@ describe('who is called', () => {
     expect(list).not.toContain('name: c.peer_label');
     expect(screen).not.toContain('addContact({ key: peer.key, name: peer.label })');
     // The calls server isn't told what somebody is called in the contacts.
-    expect(store).toContain('callee: peer.mine ? shortKey(peer.key) : peer.label');
+    expect(store).toContain('callee: peer.verified ? peer.label : shortKey(peer.key)');
   });
 });

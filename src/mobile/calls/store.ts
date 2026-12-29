@@ -15,7 +15,7 @@ import { bindPayee } from './payee';
 // Type only: the class (and livekit-client, ~0.55 MB) loads when a call joins (joinMedia), not at app start.
 import type { CallMedia } from './media';
 import { verifyCaller } from './peer';
-import { whoIs } from './callLook';
+import { atOnce, whoIs } from './callLook';
 import { looksLikeName } from '../chat/contacts';
 import { NOT_RECORDED, RECORD_TOPIC, RecordAsk, type RecordView } from './recordAsk';
 import { isShareCancelled } from './screenShare';
@@ -210,8 +210,13 @@ async function tick() {
       const ring = incoming.find((x) => !seenIncoming.has(x.id));
       if (ring) {
         seenIncoming.add(ring.id);
-        const peer = await verifyCaller(f, ring.peer_key, ring.peer_label);
-        dispatch({ type: 'RING_IN', call: ring, peer });
+        // It rings at once. What their name is worth is asked meanwhile, and put right when it is known.
+        const mine = await contactNames();
+        const caller: Peer = { key: ring.peer_key, label: shortKey(ring.peer_key), verified: false };
+        dispatch({ type: 'RING_IN', call: ring, peer: atOnce(caller, mine, ring.peer_label) });
+        void whoIs(caller, [ring.peer_label], mine, check).then((peer) => {
+          if (peer.verified) dispatch({ type: 'NAMED', peer });
+        });
       }
     }
   } catch (e) {
@@ -340,28 +345,31 @@ async function teardown() {
  * ring once the caller accepts it with a max spend (acceptQuote). A store build never quotes:
  * it rings, and a callee who charges will end the unpaid call.
  */
-/** Named before anything is shown: a checked name, or the person's own word for them (callLook.ts). Asked for only so long. */
-async function named(to: Peer, theirs: string | null | undefined): Promise<Peer> {
-  if (to.verified || to.mine) return to;
-  // Loaded here: the address book itself reads from the calls lists (calls/friends.ts).
-  const { nameInBook } = await import('../book/store');
-  const claims = [looksLikeName(to.label) ? to.label : null, theirs];
+const current = (): CallState => snap.call;
+const check = (k: string, l: string) => verifyCaller(f, k, l);
+/** The address book, loaded here: it reads from the calls lists itself (calls/friends.ts). */
+const contactNames = () =>
+  import('../book/store').then(
+    (b) => b.nameInBook,
+    () => () => undefined,
+  );
+/** Looked up, but asked for only so long; then it stays as it was. */
+const lookedUp = async (to: Peer, claims: (string | null | undefined)[]): Promise<Peer> => {
+  const mine = await contactNames();
   return Promise.race([
-    whoIs(to, claims, nameInBook, (k, l) => verifyCaller(f, k, l)),
-    new Promise<Peer>((go) =>
-      setTimeout(() => go({ key: to.key, label: shortKey(to.key), verified: false }), NAME_WAIT_MS),
-    ),
+    whoIs(to, claims, mine, check),
+    new Promise<Peer>((go) => setTimeout(() => go(atOnce(to, mine)), NAME_WAIT_MS)),
   ]);
-}
+};
 
 export async function dial(to: Peer, opts: { video?: boolean } = {}) {
   if (!client || busy(snap.call)) return;
   const bp = PAID_CALLS_ENABLED ? await fetchPeerBPhone(f, to.key).catch(() => null) : null;
-  const peer = await named(to, bp?.paymail);
-  if (!client || busy(snap.call)) return; // somebody rang meanwhile
+  const said = looksLikeName(to.label) ? to.label : null;
   if (PAID_CALLS_ENABLED) {
     const offered = bp?.profile.rate ?? null;
     if (offered) {
+      const peer = await lookedUp(to, [said, bp?.paymail]);
       // A token card's decimals come from our own lookup, never from the callee (checkCardToken).
       const checked =
         offered.asset.kind === 'bsv21'
@@ -385,7 +393,13 @@ export async function dial(to: Peer, opts: { video?: boolean } = {}) {
       return;
     }
   }
-  dispatch({ type: 'DIAL', peer, video: !!opts.video });
+  const first = atOnce(to, await contactNames());
+  if (!client || busy(snap.call)) return; // somebody rang meanwhile
+  dispatch({ type: 'DIAL', peer: first, video: !!opts.video });
+  const peer = await lookedUp(to, [said]);
+  const now = current();
+  if (now.phase !== 'dialing' || now.peer !== first) return; // hung up meanwhile
+  if (peer.verified) dispatch({ type: 'NAMED', peer });
   await place(peer);
 }
 
@@ -405,7 +419,7 @@ async function place(peer: Peer) {
     const call = await client.place(peer.key, {
       caller: myLabel,
       // What you call somebody in your contacts is nobody else's business.
-      callee: peer.mine ? shortKey(peer.key) : peer.label,
+      callee: peer.verified ? peer.label : shortKey(peer.key),
     });
     dispatch({ type: 'PLACED', callId: call.id });
     await joinMedia(call.id);

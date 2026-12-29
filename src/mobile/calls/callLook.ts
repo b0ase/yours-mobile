@@ -1,4 +1,5 @@
 /** How the call screen lies over the wallet, and its words over a video. Pure, but for the names it is given to look up. */
+import { looksLikeName, UNVERIFIED_SUFFIX } from '../chat/contacts';
 import { isShortKey, shortKey, type Peer } from './machine';
 
 /** The words under a button: readable over any picture, white included. */
@@ -28,25 +29,49 @@ const checkedName = async (key: string, claim: string | null | undefined, check:
   return found?.verified && found.key.toLowerCase() === key.toLowerCase() ? found : null;
 };
 
+/** What the person has for this key in their contacts, if it is a name. */
+const ownName = (peer: Peer, mine: Mine): string | undefined => {
+  const own = (peer.mine ? peer.label : mine(peer.key))?.trim().replace(UNVERIFIED_SUFFIX, '');
+  return own && !isShortKey(own) ? own : undefined;
+};
+type Mine = (key: string) => string | undefined;
+
 /**
- * Who is being called. A name that was just checked stays. Otherwise what the person calls them in their own contacts,
- * which is theirs and not a checked name; or the first of `claims` that is that key's; with none of them the short key,
- * never a name nobody checked.
+ * Who it is, before anybody was asked: nothing here waits. A free-form name from the contacts ("Mum") is the person's own
+ * and stands as it is. One that reads like a $name or a paymail may only ever have been claimed, so it says it isn't
+ * verified. `says`: what a caller calls themselves.
+ */
+export const atOnce = (peer: Peer, mine: Mine, says?: string | null): Peer => {
+  if (peer.verified) return peer;
+  const own = ownName(peer, mine);
+  if (own)
+    return {
+      key: peer.key,
+      label: looksLikeName(own) ? `${own}${UNVERIFIED_SUFFIX}` : own,
+      verified: false,
+      mine: true,
+    };
+  return { key: peer.key, label: says ? `${shortKey(peer.key)} (says ${says})` : shortKey(peer.key), verified: false };
+};
+
+/**
+ * The same, once the names were looked up: one that is this key's now is a checked name. The contacts come first, then the
+ * first of `claims` that is theirs. Otherwise it stays as it was at once: never a name nobody checked as if it were true.
  */
 export const whoIs = async (
   peer: Peer,
   claims: readonly (string | null | undefined)[],
-  mine: (key: string) => string | undefined,
+  mine: Mine,
   check: Check,
 ): Promise<Peer> => {
-  if (peer.verified || peer.mine) return peer;
-  const own = mine(peer.key)?.trim();
-  if (own && !isShortKey(own)) return { key: peer.key, label: own, verified: false, mine: true };
+  if (peer.verified) return peer;
+  const own = ownName(peer, mine);
+  if (own) return (looksLikeName(own) && (await checkedName(peer.key, own, check))) || atOnce(peer, mine);
   for (const claim of new Set(claims)) {
     const found = await checkedName(peer.key, claim, check);
     if (found) return found;
   }
-  return { key: peer.key, label: shortKey(peer.key), verified: false };
+  return atOnce(peer, mine);
 };
 
 /** The name a caller is saved under: theirs when it was checked just now, else the short key, for the person to name. */

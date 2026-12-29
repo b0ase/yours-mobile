@@ -115,6 +115,8 @@ export type CallEvent =
   | { type: 'DECLINE_QUOTE' }
   | { type: 'PLACED'; callId: string }
   | { type: 'RING_IN'; call: ServerCall; peer: Peer }
+  /** Their name was looked up meanwhile. The same person, or it is about another call. */
+  | { type: 'NAMED'; peer: Peer }
   /** `charging`: my own rate card when I charge for calls (callee side). */
   | { type: 'ACCEPT'; video?: boolean; charging?: RateCard | null }
   | { type: 'DECLINE' }
@@ -232,6 +234,8 @@ export function reduce(s: CallState, e: CallEvent): CallState {
       if (s.phase !== 'idle' && s.phase !== 'ended') return s;
       if (e.call.status !== 'ringing' || e.call.direction !== 'incoming') return s;
       return { phase: 'incoming', peer: e.peer, callId: e.call.id };
+    case 'NAMED':
+      return s.phase !== 'idle' && s.peer.key === e.peer.key ? { ...s, peer: e.peer } : s;
     case 'ACCEPT':
       return s.phase === 'incoming'
         ? {
