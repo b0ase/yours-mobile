@@ -391,7 +391,7 @@ describe('what was asked ends with its page', () => {
     expect([old, frame, fresh].map((c) => t.isWaiting(c))).toEqual([false, false, true]);
   });
   test('nothing is handed to another tab; a call whose own page is still there is asked again from the start', () => {
-    const gone = bg.slice(bg.indexOf('  pageGone = (tabId, left, now) => {'), bg.indexOf('// HANDLE WINDOW CLOSE'));
+    const gone = bg.slice(bg.indexOf('  pageGone = (tabId, left, now, at) => {'), bg.indexOf('// HANDLE WINDOW CLOSE'));
     expect(gone).not.toMatch(/showPromptUi|askingTabs\.(join|askedBy)/);
     expect(gone.indexOf('askingTabs.forgetTab(tabId)')).toBeLessThan(gone.indexOf('endPrompts(mine)'));
     const answer = bg.slice(bg.indexOf('const sendResponse: CallbackResponse = (response) => {'));
@@ -405,7 +405,7 @@ describe('what was asked ends with its page', () => {
     expect(personRefused(e, true)).toBe(false);
     expect(siteFailure('getPublicKey', e)).toMatchObject({ code: PAGE_GONE_CODE, class: 'unavailable', retry: 'safe' });
     expect(siteFailure('getPublicKey', new Error(e.message))).toMatchObject({ code: PAGE_GONE_CODE });
-    const gone = bg.slice(bg.indexOf('  pageGone = (tabId, left, now) => {'), bg.indexOf('// HANDLE WINDOW CLOSE'));
+    const gone = bg.slice(bg.indexOf('  pageGone = (tabId, left, now, at) => {'), bg.indexOf('// HANDLE WINDOW CLOSE'));
     expect(gone).toContain('endPrompts(');
     expect(gone).not.toContain('denyPrompts(');
     const end = bg.slice(bg.indexOf('  const endPrompts = ('), bg.indexOf('  denyAllPendingPrompts = () => {'));

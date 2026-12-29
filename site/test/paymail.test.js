@@ -1945,3 +1945,91 @@ describe('available: forwards are taken except to their own key (28 Oct 2026)', 
     expect((await h.available({ alias: 'rowname', key: u.identityKey }))[1].status).toBe('mine');
   });
 });
+
+describe('when a payment was first received', () => {
+  const [T1, T2, T3] = ['2026-12-01T10:00:00.000Z', '2026-12-02T10:00:00.000Z', '2026-12-03T10:00:00.000Z'];
+  const [A, B] = ['a'.repeat(64), 'b'.repeat(64)];
+  const row = (reference, txid, received_at, status = 'received') => ({
+    reference,
+    txid,
+    received_at,
+    status,
+    outputs: [],
+  });
+  /** PostgREST's side: answers by table, and keeps what was asked. */
+  const db = (tables) => {
+    const asked = [];
+    const f = async (url) => {
+      asked.push(decodeURIComponent(String(url)));
+      const answer = tables[new URL(url).pathname.split('/').pop()];
+      return typeof answer === 'number'
+        ? new Response('{"code":"XX000"}', { status: answer })
+        : new Response(JSON.stringify(answer ?? { code: 'PGRST205' }), { status: answer ? 200 : 404 });
+    };
+    return { asked, store: ps.supabaseStore({ SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'x' }, f) };
+  };
+  test('the earliest over all their rows, whatever order they come in', async () => {
+    const { store, asked } = db({
+      bwallet_paymail_payments: [row('2', A, T3), row('1', A, T2, 'collected'), row('3', B, T3)],
+      bwallet_paymail_set_aside: [row('0', A, T1, 'collected')],
+    });
+    expect([...(await store.firstReceived('02ab', [A, B]))]).toEqual([
+      [A, T1],
+      [B, T3],
+    ]);
+    for (const url of asked) {
+      expect(url).toContain('identity_key=eq.02ab');
+      expect(url).toContain(`txid=in.(${A},${B})`);
+      expect(url).not.toContain('status='); // collected ones too
+    }
+    expect((await db({ bwallet_paymail_payments: [row('1', A, T2)] }).store.firstReceived('02ab', [A])).get(A)).toBe(
+      T2,
+    );
+    await expect(
+      db({ bwallet_paymail_payments: [], bwallet_paymail_set_aside: 500 }).store.firstReceived('02ab', [A]),
+    ).rejects.toThrow();
+  });
+  test('the inbox: sent in again under a new reference, it still shows its first time; not known, it says nothing', async () => {
+    const u = user();
+    const store = memStore();
+    store.setAside = new Map();
+    for (const r of [row('old', A, T1, 'collected'), row('again', A, T3), row('new', B, T2)])
+      store.pays.set(r.reference, { ...r, identity_key: u.identityKey });
+    store.pays.set('theirs', { ...row('theirs', B, T1), identity_key: user().identityKey });
+    const inbox = async () => {
+      const h = pm.makeHandlers({ store, env: ENV });
+      const [, r] = await h.inbox({}, await u.sign('inbox', {}));
+      return r.payments.map((p) => [p.reference, p.receivedAt]);
+    };
+    expect(await inbox()).toEqual([
+      ['again', undefined],
+      ['new', undefined],
+    ]);
+    store.firstReceived = async (k, txids) =>
+      new Map(
+        txids.map((t) => [
+          t,
+          [...store.pays.values()]
+            .filter((p) => p.identity_key === k && p.txid === t)
+            .map((p) => p.received_at)
+            .sort()[0],
+        ]),
+      );
+    expect(await inbox()).toEqual([
+      ['again', T1],
+      ['new', T2],
+    ]);
+    // The whole record says the same, for each reference.
+    const [, all] = await pm.makeHandlers({ store, env: ENV }).history({}, await u.sign('history', {}));
+    expect(all.payments.map((p) => [p.reference, p.receivedAt])).toEqual([
+      ['old', T1],
+      ['again', T1],
+      ['new', T2],
+    ]);
+    store.firstReceived = async () => Promise.reject(new Error('down'));
+    expect(await inbox()).toEqual([
+      ['again', undefined],
+      ['new', undefined],
+    ]);
+  });
+});

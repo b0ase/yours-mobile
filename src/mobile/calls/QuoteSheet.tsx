@@ -3,7 +3,8 @@ import { Clock, Phone } from 'lucide-react';
 import { bareName } from '../names/names';
 import { fmtSats, useBsvUsd, usdToSats } from '../money/money';
 import { payeeLabel } from './payee';
-import { acceptQuote, declineQuote } from './store';
+import { acceptQuote, declineQuote, goOnForFree, hangUp } from './store';
+import { ASK_S, type Charging } from './receipts';
 import {
   amountLabel,
   costForMinutes,
@@ -13,9 +14,9 @@ import {
   secondsLeftUnderCap,
   WARN_BEFORE_S,
   type Meter,
-  type RateCard,
 } from './rateCard';
-import { formatDuration, type CallState } from './machine';
+import type { MoneyClock } from './clock';
+import { formatDuration, paidClock, type CallState, type PaidState } from './machine';
 
 const GOLD = 'var(--bw-accent)';
 
@@ -106,13 +107,16 @@ export const QuoteSheet = ({ s }: { s: Extract<CallState, { phase: 'quote' }> })
 };
 
 /** Caller side, in the call: what has gone out so far, and a warning as the cap nears. */
-export const SpendLine = ({ meter, since }: { meter: Meter; since: number }) => {
+type Timed = { since: number; clock?: MoneyClock };
+const AWAY = 'Waiting for the connection';
+
+export const SpendLine = ({ meter, since, clock }: { meter: Meter } & Timed) => {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  const elapsedS = (now - since) / 1000;
+  const elapsedS = paidClock({ since, clock, paying: { meter } as PaidState['paying'] }, now);
   const left = secondsLeftUnderCap(meter, elapsedS);
   const warn = Number.isFinite(left) && left <= WARN_BEFORE_S;
   return (
@@ -126,6 +130,7 @@ export const SpendLine = ({ meter, since }: { meter: Meter; since: number }) => 
         {meter.paying && <span className="text-[#98A2B3] font-normal"> · paying…</span>}
         {meter.stopped && <span className="text-[#ff6b6b] font-normal"> · payments stopped</span>}
       </div>
+      {clock && clock.link !== 'here' && <div className="text-[#98A2B3]">{AWAY}</div>}
       {warn && (
         <div className="flex items-center gap-1 text-[#ff9f43]">
           <Clock size={12} /> Max spend in {formatDuration(left * 1000)}
@@ -136,25 +141,74 @@ export const SpendLine = ({ meter, since }: { meter: Meter; since: number }) => 
 };
 
 /** Callee side, in the call: how far the caller has paid. */
-export const PaidThroughLine = ({
-  card,
-  paidThroughS,
-  paidUnits,
-  since,
-}: {
-  card: RateCard;
-  paidThroughS: number;
-  paidUnits: number;
-  since: number;
-}) => {
+export const PaidThroughLine = ({ charging, since, clock }: { charging: Charging } & Timed) => {
+  const { card, paidThroughS, paidUnits, askedAtS, free } = charging;
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  const elapsedS = (now - since) / 1000;
+  const elapsedS = paidClock({ since, clock, charging }, now);
   const ahead = paidThroughS - elapsedS;
   const flat = card.per === 'call';
+  if (clock && clock.link !== 'here' && !free && askedAtS === null)
+    return (
+      <div className="text-xs text-[#98A2B3]" role="status">
+        {AWAY}
+      </div>
+    );
+  // It may be on its way, or our side couldn't look: not the caller's No. The person chooses, and the call goes on meanwhile.
+  if (askedAtS !== null) {
+    const end = (
+      <button
+        type="button"
+        className="rounded-xl px-4 min-h-[44px] text-sm font-semibold border border-[#4a4f58]"
+        onClick={() => void hangUp('unpaid')}
+      >
+        End call
+      </button>
+    );
+    if (elapsedS > askedAtS + ASK_S)
+      return (
+        <div
+          role="status"
+          className="flex items-center gap-3 rounded-2xl pl-4 pr-2 py-2 text-sm"
+          style={{ background: '#1d1e23', color: '#fff', textShadow: 'none' }}
+        >
+          Payment not confirmed yet
+          {end}
+        </div>
+      );
+    return (
+      <div
+        role="alert"
+        className="w-full max-w-[320px] rounded-2xl p-4 flex flex-col gap-3 text-left"
+        style={{ background: '#1d1e23', color: '#fff', textShadow: 'none' }}
+      >
+        <div>
+          <div className="text-base font-semibold">We couldn’t confirm their payment</div>
+          <div className="text-sm text-[#98A2B3]">They may have paid. We’ll keep checking while you talk.</div>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className="flex-1 rounded-xl min-h-[44px] text-sm font-semibold"
+            style={{ background: GOLD, color: '#1a1300' }}
+            onClick={goOnForFree}
+          >
+            Go on for free
+          </button>
+          {end}
+        </div>
+      </div>
+    );
+  }
+  if (free)
+    return (
+      <div className="text-xs text-[#98A2B3]" aria-live="polite">
+        Free from here{paidUnits > 0 ? ` · received ${amountLabel(card.asset, paidUnits)}` : ''}
+      </div>
+    );
   return (
     <div className="text-xs" aria-live="polite">
       <span className="text-[color:var(--bw-accent)] font-semibold">Received {amountLabel(card.asset, paidUnits)}</span>

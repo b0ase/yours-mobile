@@ -17,7 +17,6 @@ import type { CallMedia } from './media';
 import { verifyCaller } from './peer';
 import { isShareCancelled } from './screenShare';
 import {
-  calleeShouldHangUp,
   checkCardToken,
   decideMeterPayment,
   parsePayNotice,
@@ -31,7 +30,11 @@ import {
   type PayTo,
   type RateCard,
 } from './rateCard';
-import { busy, IDLE, reduce, type CallEvent, type CallState, type Peer, type ServerCall } from './machine';
+import { LOOK_AT_ONCE, SentReceipts, verdict } from './receipts';
+import { ReceiptLookup } from './receiptLookup';
+import { receiptDeps } from './receiptSources';
+import { GONE_S, goneS, START_CLOCK } from './clock';
+import { busy, IDLE, paidClock, reduce, type CallEvent, type CallState, type Peer, type ServerCall } from './machine';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 
 /**
@@ -168,6 +171,14 @@ async function tick() {
       return; // resumes on visibilitychange
     }
     if (s.phase === 'ringing-out' || s.phase === 'active' || s.phase === 'connecting' || s.phase === 'incoming') {
+      if (s.phase === 'active' && goneS(s.clock ?? START_CLOCK, s.since, Date.now()) >= GONE_S) {
+        // The room's own list has the last word: a change may have been missed.
+        const away = media?.whoIsAway() ?? 'ours';
+        if (away) {
+          await hangUp(away === 'ours' ? 'cut' : 'lost');
+          return;
+        }
+      }
       if (s.phase === 'active' && PAID_CALLS_ENABLED) await meterTick(s);
       const call = await c.get(s.callId);
       dispatch({ type: 'REMOTE', callId: call.id, status: call.status, at: Date.now() });
@@ -214,9 +225,12 @@ async function joinMedia(callId: string) {
       onRemoteVideo: (on) => dispatch({ type: 'REMOTE_VIDEO', on }),
       onRemoteShare: (on) => set({ remoteShare: on }),
       onLocalShareEnded: () => set({ sharing: false }),
+      onLink: (link) => dispatch({ type: 'LINK', link, at: Date.now() }),
       onData: (msg) => {
         const n = parsePayNotice(msg);
-        if (n) dispatch({ type: 'RECEIPT', notice: n });
+        if (!n) return;
+        dispatch({ type: 'RECEIPT', notice: n, at: Date.now() });
+        void lookUpReceipts();
       },
     },
     { camera, facing },
@@ -324,9 +338,19 @@ export async function accept(opts: { video?: boolean } = {}) {
   // If I charge for calls, this call is metered on my side: the caller's receipts must keep up.
   const me = client.identityKey;
   const charging = PAID_CALLS_ENABLED && me ? myRateCard(me) : null;
+  receipts =
+    charging && ctxRef
+      ? { callId: s.callId, lookup: new ReceiptLookup(charging, receiptDeps(ctxRef, s.peer.key)) }
+      : null;
   dispatch({ type: 'ACCEPT', video: !!opts.video, charging });
   try {
-    await client.act(s.callId, 'accept');
+    // What was there before is listed first: the caller pays as soon as they hear the answer.
+    await receipts?.lookup.ready();
+    const now = snap.call;
+    if (now.phase !== 'connecting' || now.callId !== s.callId) return; // hung up meanwhile
+    const answered = await client.act(s.callId, 'accept');
+    // The server's own time: this device's clock may be off.
+    receipts?.lookup.answered(Date.parse(answered?.answered_at ?? '') || Date.now());
     await joinMedia(s.callId);
     dispatch({ type: 'MEDIA_UP', at: Date.now() });
   } catch (e) {
@@ -342,7 +366,7 @@ export async function decline() {
   await client.act(s.callId, 'decline').catch(() => undefined);
 }
 
-export async function hangUp(reason?: 'unpaid' | 'cap' | 'unclear') {
+export async function hangUp(reason?: 'unpaid' | 'cap' | 'unclear' | 'lost' | 'cut') {
   const s = snap.call;
   const id = 'callId' in s ? s.callId : null;
   dispatch({ type: 'HANGUP', at: Date.now(), reason });
@@ -353,17 +377,28 @@ export async function hangUp(reason?: 'unpaid' | 'cap' | 'unclear') {
 
 /**
  * Once per poll while the call is active. Caller: pay the next interval when it is due, send the
- * receipt over the data channel, stop at the cap. Callee: end the call when the caller has not
- * paid for the time being used (the first payment within FIRST_PAYMENT_S, then GRACE_S past
- * paid-through). A free call has neither and does nothing here.
+ * receipt over the data channel, stop at the cap. Callee: look up the payments the caller named, and
+ * end the call when what came in doesn't cover the time being used (receipts.ts). A free call has
+ * neither and does nothing here.
  */
+/** Caller: the receipts of this call, said again until it ends. */
+let sent: SentReceipts | null = null;
 async function meterTick(s: Extract<CallState, { phase: 'active' }>) {
-  const elapsedS = (Date.now() - s.since) / 1000;
-  if (s.charging && calleeShouldHangUp(elapsedS, s.charging.paidThroughS)) {
+  const elapsedS = paidClock(s, Date.now());
+  if (s.charging) void lookUpReceipts();
+  const next = s.charging ? verdict(s.charging, elapsedS) : 'go';
+  if (next === 'end') {
     await hangUp('unpaid');
     return;
   }
-  if (!s.paying || !ctxRef) return;
+  if (next === 'ask') {
+    if (s.charging?.askedAtS === null) navigator.vibrate?.(300); // the phone may be at their ear
+    dispatch({ type: 'ASK_FREE', at: Date.now() });
+  }
+  // Nothing is paid before the other person has been seen in the call's room, nor while one of us isn't there. A bad
+  // connection doesn't stop it: the other side's clock may run on.
+  if (!s.paying || !ctxRef || (s.clock?.link ?? 'gone') === 'gone') return;
+  if (sent?.callId === s.callId) for (const n of sent.due(elapsedS)) void media?.sendData(n);
   const { meter, payTo } = s.paying;
   const d = decideMeterPayment(meter, elapsedS);
   if (!d.ok) {
@@ -387,11 +422,42 @@ async function meterTick(s: Extract<CallState, { phase: 'active' }>) {
   dispatch({ type: 'METER', meter: holdPayment(meter, d, payment) });
   try {
     const txid = await pay(w.ctx, meter.card, payTo, d.units);
-    if (settle((m) => settlePayment(m, d, txid))) await media?.sendData(payNotice(d.seq, d.units, d.throughS, txid));
+    if (settle((m) => settlePayment(m, d, txid))) {
+      if (sent?.callId !== s.callId) sent = new SentReceipts(s.callId);
+      await media?.sendData(sent.add(payNotice(d.seq, d.units, d.throughS, txid), paidClock(s, Date.now())));
+    }
   } catch (e) {
     const proof = provenNotSent({ by: 'watch', watch: w.watch });
     if (settle((m) => failPayment(m, d, proof)))
       set({ error: `Payment failed: ${e instanceof Error ? e.message : String(e)}` });
+  }
+}
+
+/** Callee: their payment couldn't be confirmed; the call goes on for free. */
+export const goOnForFree = () => dispatch({ type: 'GO_FREE' });
+
+/** The payments the caller of this call named: looked up until they are there. One round at a time. */
+let receipts: { callId: string; lookup: ReceiptLookup; looking?: boolean } | null = null;
+async function lookUpReceipts() {
+  const r = receipts;
+  const s = snap.call;
+  if (!r || r.looking || s.phase !== 'active' || s.callId !== r.callId || !s.charging?.pending.length) return;
+  r.looking = true;
+  try {
+    const { pending } = s.charging;
+    r.lookup.round();
+    for (let i = 0; i < pending.length; i += LOOK_AT_ONCE)
+      await Promise.all(
+        pending.slice(i, i + LOOK_AT_ONCE).map(async ({ txid }) => {
+          const units = await r.lookup.look(txid).catch(() => 'unsure' as const);
+          if (units === null || units === 'unsure') return; // asked again on the next round
+          const before = snap.call;
+          dispatch({ type: 'RECEIVED', callId: r.callId, txid, units, at: Date.now() });
+          if (units > 0 && snap.call !== before) r.lookup.count(txid);
+        }),
+      );
+  } finally {
+    r.looking = false;
   }
 }
 

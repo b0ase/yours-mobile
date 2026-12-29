@@ -13,6 +13,8 @@
  */
 
 import { startMeter, type Meter, type PayNotice, type PayTo, type RateCard } from './rateCard';
+import { clockS, linkChanged, START_CLOCK, type Link, type MoneyClock } from './clock';
+import { asking, claimed, goFree, settled, startCharging, type Charging } from './receipts';
 
 export type ServerStatus = 'ringing' | 'active' | 'declined' | 'cancelled' | 'missed' | 'ended';
 
@@ -42,6 +44,10 @@ export type EndReason =
   | 'cancelled'
   | 'failed'
   | 'unavailable'
+  /** The other person was out of the call's room for too long. */
+  | 'lost'
+  /** We were. */
+  | 'cut'
   /** bPhone: the callee's phone ended an unpaid call. */
   | 'unpaid'
   /** bPhone: the caller's max spend ran out. */
@@ -71,7 +77,9 @@ export interface VideoState {
  */
 export interface PaidState {
   paying?: { meter: Meter; payTo: PayTo };
-  charging?: { card: RateCard; paidThroughS: number; seq: number; paidUnits: number };
+  charging?: Charging;
+  /** Who is in the call's room, and so the time that is paid for (clock.ts). */
+  clock?: MoneyClock;
 }
 
 export type CallState =
@@ -113,9 +121,16 @@ export type CallEvent =
   | { type: 'METER'; meter: Meter }
   /** Caller side: a payment ended. Applied only to the call and the payment it belongs to, while still in flight. */
   | { type: 'PAID'; callId: string; payment: number; settle: (m: Meter) => Meter }
-  /** Callee side: a receipt arrived over the data channel. Out-of-order / repeated seqs are ignored. */
-  | { type: 'RECEIPT'; notice: PayNotice }
-  | { type: 'HANGUP'; at: number; reason?: 'unpaid' | 'cap' | 'unclear' }
+  /** Callee side: the caller named a payment. Only a claim: it counts when this wallet has seen it (receipts.ts). */
+  | { type: 'RECEIPT'; notice: PayNotice; at: number }
+  /** Callee side: that payment was looked up, and this is what it brought. */
+  | { type: 'RECEIVED'; callId: string; txid: string; units: number; at: number }
+  /** Callee side: a payment was named, and isn't there. Ask whether to go on for free; and they said yes. */
+  | { type: 'ASK_FREE'; at: number }
+  | { type: 'GO_FREE' }
+  /** Somebody's connection to the call: ours or theirs, whichever is worse. */
+  | { type: 'LINK'; link: Link; at: number }
+  | { type: 'HANGUP'; at: number; reason?: 'unpaid' | 'cap' | 'unclear' | 'lost' | 'cut' }
   | { type: 'FAIL'; message: string; reason?: EndReason }
   | { type: 'TOGGLE_MUTE' }
   | { type: 'TOGGLE_SPEAKER' }
@@ -125,6 +140,12 @@ export type CallEvent =
   | { type: 'DISMISS' };
 
 export const IDLE: CallState = { phase: 'idle' };
+
+/** Has a payment bought any time: seen by the wallet that is paid, or sent by the one that pays? Part of a flat price hasn't. */
+const hasPaid = (s: PaidState): boolean => (s.charging?.paidThroughS ?? s.paying?.meter.paidThroughS ?? 0) > 0;
+/** Seconds of this call that are to be paid for. */
+export const paidClock = (s: { since: number } & PaidState, now: number): number =>
+  clockS(s.clock ?? START_CLOCK, s.since, now, hasPaid(s));
 
 const callIdOf = (s: CallState): string | null => ('callId' in s ? s.callId : null);
 
@@ -151,9 +172,16 @@ const ended = (
   spent: spentOf(s),
 });
 
+/**
+ * Whoever pays doesn't take a bad connection off the time: the other side may not have been told of it, and would find the
+ * payments late. At most LOST_S is paid ahead that way.
+ */
+const linkFor = (s: PaidState, link: Link): Link => (s.paying && link === 'lost' ? 'here' : link);
+
 const paidOf = (s: PaidState): PaidState => ({
   ...(s.paying ? { paying: s.paying } : {}),
   ...(s.charging ? { charging: s.charging } : {}),
+  ...(s.clock ? { clock: s.clock } : {}),
 });
 
 const NO_VIDEO: VideoState = { camera: false, facing: 'user', remoteVideo: false };
@@ -209,7 +237,7 @@ export function reduce(s: CallState, e: CallEvent): CallState {
             callId: s.callId,
             ...NO_VIDEO,
             camera: !!e.video,
-            ...(e.charging ? { charging: { card: e.charging, paidThroughS: 0, seq: 0, paidUnits: 0 } } : {}),
+            ...(e.charging ? { charging: startCharging(e.charging) } : {}),
           }
         : s;
     case 'DECLINE':
@@ -236,19 +264,33 @@ export function reduce(s: CallState, e: CallEvent): CallState {
       return { ...s, paying: { ...s.paying, meter: e.settle(meter) } };
     }
     case 'RECEIPT': {
-      if (s.phase !== 'active' || !s.charging) return s;
-      const n = e.notice;
-      if (n.seq <= s.charging.seq) return s; // a repeat or an old receipt
-      return {
-        ...s,
-        charging: {
-          ...s.charging,
-          seq: n.seq,
-          paidThroughS: Math.max(s.charging.paidThroughS, n.throughS),
-          paidUnits: s.charging.paidUnits + n.units,
-        },
-      };
+      // It may come while this side is still joining: kept, and looked up once the call is on.
+      if ((s.phase !== 'active' && s.phase !== 'connecting') || !s.charging) return s;
+      const charging = claimed(s.charging, e.notice.txid, s.phase === 'active' ? paidClock(s, e.at) : 0);
+      return charging === s.charging ? s : { ...s, charging };
     }
+    case 'RECEIVED': {
+      if (s.phase !== 'active' || s.callId !== e.callId || !s.charging) return s;
+      const charging = settled(s.charging, e.txid, e.units, paidClock(s, e.at));
+      return charging === s.charging ? s : { ...s, charging };
+    }
+    case 'ASK_FREE': {
+      if (s.phase !== 'active' || !s.charging) return s;
+      const charging = asking(s.charging, paidClock(s, e.at));
+      return charging === s.charging ? s : { ...s, charging };
+    }
+    case 'LINK': {
+      // From the moment we are in the room, which is before the call is on.
+      if (s.phase !== 'active' && s.phase !== 'connecting' && s.phase !== 'ringing-out') return s;
+      const was = s.clock ?? START_CLOCK;
+      const clock = linkChanged(was, linkFor(s, e.link), s.phase === 'active' ? s.since : null, e.at, {
+        paid: hasPaid(s),
+        grace: !!s.charging,
+      });
+      return clock === was ? s : { ...s, clock };
+    }
+    case 'GO_FREE':
+      return s.phase === 'active' && s.charging ? { ...s, charging: goFree(s.charging) } : s;
     case 'REMOTE': {
       if (s.phase === 'idle' || s.phase === 'ended' || callIdOf(s) !== e.callId) return s;
       if (e.status === 'active') {
@@ -331,6 +373,8 @@ export const END_TEXT: Record<EndReason, string> = {
   cancelled: 'Cancelled',
   failed: 'Call failed',
   unavailable: 'Unavailable',
+  lost: 'They lost their connection',
+  cut: 'The connection was lost',
   unpaid: 'Ended: not paid',
   cap: 'Ended: max spend reached',
   unclear: 'Ended: payment not confirmed, check History',

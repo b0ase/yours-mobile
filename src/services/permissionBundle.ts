@@ -260,6 +260,8 @@ export interface PermissionBundle<R extends BundleRequest = BundleRequest> {
 }
 
 export interface BundlerOptions<R extends BundleRequest> {
+  /** May this request join the card that is on screen, going by who asked? Undefined: yes. No: it waits for its own. */
+  mayJoin?: (open: PermissionBundle<R>, request: R) => boolean;
   /** A request waits behind the site's open sheet (services/promptPlace.ts: it may come from another window). */
   onQueue?: (open: PermissionBundle<R>, request: R) => void;
   /** Merge window in ms, counted from the first request of a bundle. */
@@ -330,6 +332,7 @@ export class PermissionBundler<R extends BundleRequest = BundleRequest> {
       existing &&
       !existing.frozen &&
       joinsLive(existing.items, request) &&
+      (this.opts.mayJoin?.(existing, request) ?? true) &&
       (existing.liveChanges ?? 0) < MAX_LIVE_CHANGES
     ) {
       existing.items.push({ ...request, addedLive: true });
