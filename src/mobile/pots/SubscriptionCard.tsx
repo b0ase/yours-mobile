@@ -2,6 +2,8 @@ import { PNEE_POTS_ENABLED } from '../storeBuild';
 import { useState } from 'react';
 import { useResumeGuard } from '../walletBackup/ResumeGuard';
 import { resolvePayee } from './potSend';
+import { BY_HAND_MS } from './payDue';
+import { payAnyway } from './potsEngine';
 import { approveReview, keyFingerprint, pointsSomewhereNew } from './payeeBinding';
 import {
   amountSats,
@@ -129,6 +131,21 @@ export const SubscriptionCard = ({
         </div>
       )}
       {sub.needsReview && !over && <ReviewPayee sub={sub} />}
+      {sub.unchecked?.told && live && !sub.needsReview && (
+        <div className="flex flex-col gap-2 text-xs" style={{ color: '#FDB022' }} data-testid="sub-unchecked">
+          Waiting: we couldn’t check whether another of your devices already pays this. If you know it doesn’t, pay it
+          here.
+          <button
+            type="button"
+            disabled={!!sub.unchecked.byHandAt && Date.now() - sub.unchecked.byHandAt < BY_HAND_MS}
+            onClick={() => payAnyway(sub.id)}
+            className="self-start rounded-lg px-3 py-2 text-sm font-bold border-0"
+            style={{ background: LINE, color: '#fff' }}
+          >
+            Pay now
+          </button>
+        </div>
+      )}
       {sub.lastError && !over && !sub.needsReview && (
         <div className="text-xs" style={{ color: '#FDA29B' }}>
           Last try: {sub.lastError}

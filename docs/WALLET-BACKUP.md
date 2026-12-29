@@ -34,6 +34,8 @@ An account that was restored or imported may be someone else's, so it is left ou
 ## Records
 
 `{ id, v, at, dev }`, id `<storage key>|<account address or empty>|<item>`, or `contact||<id>` for the address book.
+`bookLink.ts` hands over the person's own book (`book/store.ts` `personRecs`, `takeRecs`), also while an agent account or
+a pot is open, whose contacts are never in it. Blocked and trusted senders are on their cards.
 Cards are merged by the address book's own `mergeRecs`, never here, and handed on whole: lists stay lists and unknown
 fields stay. For everything else the newest `at` wins, ties by `dev`; `v: null` is a delete, kept 180 days; a time in the future becomes now. Records this
 version doesn't know, or for an account that isn't here, are carried along untouched and never written to the device.
@@ -48,7 +50,9 @@ there is never changed, except that cancelled elsewhere becomes cancelled here.
 Which device runs a pot or subscription is a record of its own (`#run`). Resume reads the newest copy and asks when that is
 another device; going on moves it here, and the other one stops when it next reads the backup
 or when it is about to pay: before each automatic payment it reads the newest copy, and doesn't pay if another device's
-claim is the later one. When it can't check (offline, over 8 seconds) it pays as before.
+claim is the later one. When it can't check (over 8 seconds, no server) it pays as before if no other device is known ever to have run it.
+Otherwise the payment stays due and is tried again every five minutes while the wallet is open; after a day the person is
+told and can pay it by hand.
 
 Anything new that looks like recovery words or a private key is left out of the copy and stays on the device.
 

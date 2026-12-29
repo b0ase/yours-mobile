@@ -2,8 +2,18 @@ import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import type { ChromeStorageService } from '../../services/ChromeStorage.service';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
-import { isLowFunds, listPots, listSubs, onPotsChange, potCovers, potCoversPnee, type Subscription } from './pots';
-import { payDue } from './payDue';
+import {
+  getSub,
+  isLowFunds,
+  listPots,
+  saveSub,
+  listSubs,
+  onPotsChange,
+  potCovers,
+  potCoversPnee,
+  type Subscription,
+} from './pots';
+import { payDue, UNCHECKED } from './payDue';
 import { takenElsewhere } from '../walletBackup/engine';
 import { applyStoppedSites, noteSubscribedSites } from './stopSiteSubs';
 import { siteKey } from '../../services/siteBlockGate';
@@ -66,7 +76,7 @@ const tick = async () => {
   if (!e || !(await stopSubsOfStoppedSites())) return; // unreadable: nothing is paid this time
   if (!listSubs().some((s) => s.status === 'active' || s.status === 'lowFunds')) return;
   const bsvUsd = await fetchExchangeRate('main').catch(() => cachedExchangeRate());
-  await payDue({
+  const paid = await payDue({
     bsvUsd,
     endStopped: stopSubsOfStoppedSites,
     takenOver: (potId, subId) => takenElsewhere({ store: e.store }, { potId, subId }),
@@ -100,7 +110,10 @@ const tick = async () => {
     if (isLowFunds(covers)) notifyLowFunds(p.identityAddress, p.name, covers);
   }
   await reschedulePotReminders();
+  // No answer about the other devices: ask again while the wallet is open.
+  if (env && paid.some((p) => !p.ok && p.reason === UNCHECKED)) schedule(RETRY_MS);
 };
+const RETRY_MS = 5 * 60_000;
 
 const schedule = (ms: number) => {
   if (timer) clearTimeout(timer);
@@ -131,6 +144,14 @@ export const potsRunning = () => env !== null;
 /** Run the charger shortly (a new app subscription's first month is due at once). No-op while locked. */
 export function chargeSoon() {
   if (env) schedule(1_500);
+}
+
+/** The person's word that this one may be paid without an answer from their other devices. */
+export function payAnyway(id: string) {
+  const s = getSub(id);
+  if (!s?.unchecked) return;
+  saveSub({ ...s, unchecked: { ...s.unchecked, byHandAt: Date.now() } });
+  chargeSoon();
 }
 
 export function stopPots() {

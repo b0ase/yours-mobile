@@ -198,6 +198,7 @@ const ready = async (d: Deps): Promise<Ready | null> => {
           shrunk: null,
           cards: undefined,
           mine: undefined,
+          others: undefined,
           readBack: false,
           olds: [...(state.olds ?? []).filter((x) => x.key !== key && x.key !== was.key), was],
         }
@@ -361,6 +362,7 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
     const s = settle(at, withCards, change);
     arrived += s.arrived;
     await saveMeta(d, device.owner, names, at.meta);
+    await noteOthers(d, saved);
     // What the address book should say now. If it says anything else next time, that is news.
     const known = new Map(cards?.all);
     if (book && cards) {
@@ -548,6 +550,17 @@ export const keepOldCopies = async (store: ChromeStorageService, address: string
   await updateState(store, (s) => ({ ...s, olds: s.olds?.filter((x) => x.address !== address) }));
 };
 
+const runId = (p: Payment): string => `${p.subId ? SUBS : POTS}|${p.potId}|${p.subId ?? ''}${RUN}`;
+/** Remember what another device has said it runs, now or before. */
+const othersIn = (all: Records, s: WalletBackupState): Record<string, true> | undefined => {
+  const more = [...all.values()].filter((r) => r.id.endsWith(RUN) && r.dev !== s.dev && !s.others?.[r.id]);
+  return more.length ? { ...s.others, ...Object.fromEntries(more.map((r) => [r.id, true as const])) } : s.others;
+};
+const noteOthers = async (d: Deps, all: Records): Promise<void> => {
+  const s = await readState(d.store);
+  if (othersIn(all, s) !== s.others) await updateState(d.store, (x) => ({ ...x, others: othersIn(all, x) }));
+};
+
 export type Payment = { potId: string; subId?: string };
 export type Elsewhere = { state: 'no' } | { state: 'unknown' } | { state: 'yes'; device: string };
 /** Before Resume: whether the newest copy says another device has any of these running. Changes nothing. */
@@ -561,8 +574,9 @@ export const runningElsewhere = async (deps: BackupDeps, payments: readonly Paym
     const c = await getCopy(line);
     if (!c.bundle) return { state: 'no' };
     const all = await openRecords(c.bundle, line.owner, c.n);
+    await noteOthers(d, all);
     for (const p of payments) {
-      const r = all.get(`${p.subId ? SUBS : POTS}|${p.potId}|${p.subId ?? ''}${RUN}`);
+      const r = all.get(runId(p));
       if (isLive(r) && isObject(r.v) && r.v.dev !== s.dev)
         return { state: 'yes', device: typeof r.v.name === 'string' ? r.v.name.slice(0, 40) : 'another device' };
     }
@@ -572,34 +586,45 @@ export const runningElsewhere = async (deps: BackupDeps, payments: readonly Paym
   }
 };
 
-/** A payment isn't kept waiting longer than this. */
+/** A payment isn't kept waiting longer than this for one answer. */
 const CHECK_MS = 8_000;
+/** 'unknown' only when another device is known to have run it: then paying without an answer could be paying twice. */
+export type Taken = 'no' | 'yes' | 'unknown';
 /**
  * Before a payment this device makes by itself: whether another device took it over since. The later claim counts, not
- * just the name in the copy: this device may have taken it over itself and not have saved that yet. False when it can't
- * be checked (offline, locked, no backup): it pays as before.
+ * just the name in the copy: this device may have taken it over itself and not have saved that yet.
  */
-export const takenElsewhere = async (deps: BackupDeps, p: Required<Payment>): Promise<boolean> => {
+export const takenElsewhere = async (deps: BackupDeps, p: Required<Payment>, waitMs = CHECK_MS): Promise<Taken> => {
   const d = full(deps);
-  if (!d.enabled) return false;
-  const check = async (): Promise<boolean> => {
-    if (!(await readState(d.store)).on) return false;
+  if (!d.enabled) return 'no';
+  const ids = [runId({ potId: p.potId }), runId(p)];
+  let before: WalletBackupState;
+  try {
+    before = await readState(d.store);
+  } catch {
+    return 'unknown';
+  }
+  if (!before.on) return 'no'; // the person has no backup here: nothing to ask
+  const check = async (): Promise<Taken> => {
     await look(deps); // dates a Resume tapped just now
     const s = await readState(d.store);
-    if (!s.owner || !s.dev || s.n === null) return false;
+    if (!s.owner || !s.dev || s.n === null) return 'no';
     const line = await lineFor(d);
     const c = await getCopy(line);
-    if (!c.bundle) return false;
+    if (!c.bundle) return 'no';
     const all = await openRecords(c.bundle, line.owner, c.n);
-    return [`${POTS}|${p.potId}|${RUN}`, `${SUBS}|${p.potId}|${p.subId}${RUN}`].some((id) => {
+    await noteOthers(d, all);
+    const taken = ids.some((id) => {
       const r = all.get(id);
       const here = saidHere(s.owner!.key, id);
       return isLive(r) && isObject(r.v) && r.v.dev !== s.dev && !!here && isNewer(r, { ...r, ...here });
     });
+    return taken ? 'yes' : 'no';
   };
+  const noAnswer: Taken = ids.some((id) => before.others?.[id]) ? 'unknown' : 'no';
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), CHECK_MS)));
-  return Promise.race([check().catch(() => false), late]).finally(() => clearTimeout(timer));
+  const late = new Promise<Taken>((r) => (timer = setTimeout(() => r(noAnswer), waitMs)));
+  return Promise.race([check().catch(() => noAnswer), late]).finally(() => clearTimeout(timer));
 };
 
 /** The switch, on. After a delete this is the person's word that a new backup may start. */

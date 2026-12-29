@@ -26,11 +26,12 @@ const {
   pauseSub,
   potCovers,
   resumeSub,
+  saveSub,
   cancelSub,
   subProblem,
   subscriptionsUnlocked,
 } = await import('./pots');
-const { payDue } = await import('./payDue');
+const { payDue, UNCHECKED } = await import('./payDue');
 const { getPending } = await import('./pots');
 const { parseConfig, DEFAULT_CONFIG, getRemoteConfig, resetRemoteConfigFailure, CONFIG_FAIL_TTL } =
   await import('../config/remoteConfig');
@@ -1070,7 +1071,7 @@ describe('payDue respects a Pause or Cancel tapped mid-run (b-Aware, 23 Oct 2026
 
 describe('another device has taken it over', () => {
   const due = T('2026-02-10T09:00:00Z');
-  const run = (takenOver: () => Promise<boolean>, more = {}) => {
+  const run = (takenOver: () => Promise<'no' | 'yes' | 'unknown'>, more = {}, at = due) => {
     const paid: string[] = [];
     const said: string[] = [];
     const go = () =>
@@ -1083,7 +1084,7 @@ describe('another device has taken it over', () => {
           takenOver,
           ...more,
         },
-        due,
+        at,
       );
     return { paid, said, go };
   };
@@ -1095,27 +1096,56 @@ describe('another device has taken it over', () => {
   });
 
   test('not paid here, nothing said, and still due if it comes back', async () => {
-    const r = run(async () => true);
+    const r = run(async () => 'yes');
     expect(await r.go()).toMatchObject([{ ok: false, reason: 'Running on another device now' }]);
     expect(r.paid).toEqual([]);
     expect(r.said).toEqual([]);
     expect(getSub(id)).toMatchObject({ status: 'active', periodIndex: 0 });
-    const back = run(async () => false);
+    const back = run(async () => 'no');
     expect(await back.go()).toMatchObject([{ ok: true }]);
   });
 
-  test('it can’t be checked: paid as before', async () => {
-    const r = run(() => Promise.reject(new Error('offline')));
-    expect(await r.go()).toMatchObject([{ ok: true }]);
-    expect(r.paid.length).toBe(1);
+  test('no answer: left due, the person is told once after a day, and can pay it by hand', async () => {
+    const H = 3_600_000;
+    const at = (h: number, answer: 'no' | 'unknown' = 'unknown') => run(async () => answer, {}, due + h * H);
+    const first = at(0);
+    expect(await first.go()).toMatchObject([{ ok: false, reason: UNCHECKED }]);
+    const same = at(23);
+    await same.go();
+    expect([...first.said, ...same.said]).toEqual([]);
+    const day = at(24);
+    await day.go();
+    expect(day.said).toEqual(['Payment to Alice is waiting']);
+    const next = at(30);
+    await next.go();
+    expect(next.said).toEqual([]);
+    expect([first, same, day, next].flatMap((r) => r.paid)).toEqual([]);
+    // Pay now, on this device.
+    saveSub({ ...getSub(id)!, unchecked: { ...getSub(id)!.unchecked!, byHandAt: due + 31 * H } });
+    const hand = at(31);
+    expect(await hand.go()).toMatchObject([{ ok: true }]);
+    expect(getSub(id)!.unchecked).toBeUndefined();
+    // That was for this payment only.
+    const later = run(async () => 'unknown', {}, T('2026-03-01T09:00:00Z'));
+    expect(await later.go()).toMatchObject([{ ok: false, reason: UNCHECKED }]);
+  });
+
+  test('“Pay now” doesn’t pay what turns out to run elsewhere, and an answer ends the wait', async () => {
+    saveSub({ ...getSub(id)!, unchecked: { since: due - DAY, told: true, byHandAt: due } });
+    const r = run(async () => 'yes');
+    await r.go();
+    expect(r.paid).toEqual([]);
+    expect(getSub(id)!.unchecked).toBeUndefined();
+    const back = run(async () => 'no');
+    expect(await back.go()).toMatchObject([{ ok: true }]);
   });
 
   test('a payment signed earlier and still waiting isn’t sent either, and is kept', async () => {
-    const first = run(async () => false, { broadcast: () => Promise.reject(new Error('no answer')) });
+    const first = run(async () => 'no', { broadcast: () => Promise.reject(new Error('no answer')) });
     await first.go();
     expect(getPending(id)).not.toBeNull();
     const sent: string[] = [];
-    const r = run(async () => true, { broadcast: async (raw: string) => void sent.push(raw) });
+    const r = run(async () => 'yes', { broadcast: async (raw: string) => void sent.push(raw) });
     await r.go();
     expect(sent).toEqual([]);
     expect(getPending(id)).not.toBeNull();

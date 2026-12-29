@@ -15,6 +15,8 @@ export type WalletBackupState = {
   mine?: Record<string, true>;
   /** Main accounts this device backed up for before. Their copies are still on the server. */
   olds?: Owner[];
+  /** Pots and subscriptions another device has ever said it runs (records.ts RUN ids). */
+  others?: Record<string, true>;
   /** The new main account's copy was saved and read back: only then may an old one's copies be deleted. */
   readBack?: boolean;
   /** On for everyone until they turn it off. */

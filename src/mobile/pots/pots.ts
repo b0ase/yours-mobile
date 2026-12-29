@@ -78,6 +78,11 @@ export type Subscription = {
   memo?: string;
   lastError?: string;
   /**
+   * Due, but another device has run it before and couldn't be asked about (payDue.ts heldBack): since when, whether the
+   * person was told, and when they last said to pay it anyway. On this device only.
+   */
+  unchecked?: { since: number; told?: true; byHandAt?: number };
+  /**
    * 'latest' (app subscriptions, appSubscribe.ts): missed periods never stack up. A missed payment is paid once on
    * the next open and the older periods are skipped. Absent = the standing-order catch-up (up to MAX_CATCH_UP).
    */

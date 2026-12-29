@@ -399,23 +399,33 @@ describe('which device runs it', () => {
     expect(await runningElsewhere(deps(phone), what)).toEqual({ state: 'no' });
     const pay = { potId: id, subId: 's' };
     await phone.use();
-    expect(await takenElsewhere(deps(phone), pay)).toBe(false);
+    expect(await takenElsewhere(deps(phone), pay)).toBe('no');
     // Taken over. Not saved yet: the copy still names the phone, but this one's claim is the later one.
     later();
     await laptop.use();
     setAgentStopped(id, false);
     saveSub({ ...getSub('s')!, status: 'active' }, { resume: true });
-    expect(await takenElsewhere(deps(laptop), pay)).toBe(false);
+    expect(await takenElsewhere(deps(laptop), pay)).toBe('no');
     await backUp(laptop);
-    expect(await takenElsewhere(deps(laptop), pay)).toBe(false);
-    // The phone hasn't backed up since: it finds out before it pays. Offline it can't, and pays as before.
+    expect(await takenElsewhere(deps(laptop), pay)).toBe('no');
+    // The phone hasn't backed up since: it finds out before it pays. Before it has heard of another device, no answer
+    // means it pays as before; after, that it waits.
     await phone.use();
-    expect(getSub('s')?.status).toBe('active');
-    expect(await takenElsewhere(deps(phone), pay)).toBe(true);
     world.net.before = () => {
       throw new TypeError('no network');
     };
-    expect(await takenElsewhere(deps(phone), pay)).toBe(false);
+    expect(await takenElsewhere(deps(phone), pay)).toBe('no');
+    world.net.before = null;
+    expect(getSub('s')?.status).toBe('active');
+    expect(await takenElsewhere(deps(phone), pay)).toBe('yes');
+    world.net.before = () => {
+      throw new TypeError('no network');
+    };
+    expect(await takenElsewhere(deps(phone), pay)).toBe('unknown');
+    world.net.before = () => new Promise((r) => setTimeout(r, 200)); // too slow
+    expect(await takenElsewhere(deps(phone), pay, 20)).toBe('unknown');
+    await laptop.use();
+    expect(await takenElsewhere(deps(laptop), pay, 20)).toBe('unknown');
     world.net.before = null;
     await backUp(phone);
     expect(getSub('s')?.status).toBe('paused');
