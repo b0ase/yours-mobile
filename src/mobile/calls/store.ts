@@ -15,6 +15,7 @@ import { bindPayee } from './payee';
 // Type only: the class (and livekit-client, ~0.55 MB) loads when a call joins (joinMedia), not at app start.
 import type { CallMedia } from './media';
 import { verifyCaller } from './peer';
+import { NOT_RECORDED, RECORD_TOPIC, RecordAsk, type RecordView } from './recordAsk';
 import { isShareCancelled } from './screenShare';
 import {
   checkCardToken,
@@ -65,6 +66,10 @@ export interface Snapshot {
   sharing: boolean;
   /** The peer is sharing their screen to us. */
   remoteShare: boolean;
+  /** The other person asks to record, or is recording (recordAsk.ts). */
+  record: RecordView;
+  /** Our Stop could not be sent. */
+  recordStopFailed: boolean;
 }
 
 let snap: Snapshot = {
@@ -75,6 +80,8 @@ let snap: Snapshot = {
   denied: null,
   sharing: false,
   remoteShare: false,
+  record: NOT_RECORDED,
+  recordStopFailed: false,
 };
 const listeners = new Set<Listener>();
 let client: CallsClient | null = null;
@@ -207,13 +214,51 @@ if (typeof document !== 'undefined') {
   });
 }
 
+// ── Being recorded (recordAsk.ts) ─────────────────────────────────────────────
+let recordAsk: RecordAsk | null = null;
+let recordTimer: ReturnType<typeof setInterval> | null = null;
+const showRecording = () => {
+  const next = recordAsk?.view() ?? NOT_RECORDED;
+  if (JSON.stringify(next) !== JSON.stringify(snap.record))
+    set({ record: next, ...(next.on ? {} : { recordStopFailed: false }) });
+};
+function watchRecording(m: CallMedia) {
+  unwatchRecording();
+  recordAsk = new RecordAsk((msg) => {
+    void m.sendData(msg, RECORD_TOPIC).then((sent) => {
+      if (!sent && msg.t === 'off' && media === m) set({ recordStopFailed: true });
+    });
+  });
+  recordTimer = setInterval(() => {
+    recordAsk?.tick(Date.now());
+    showRecording();
+  }, 1000);
+}
+function unwatchRecording() {
+  if (recordTimer) clearInterval(recordTimer);
+  recordTimer = null;
+  recordAsk = null;
+}
+/** The person's answer to "wants to record this call". `id`: the question they saw. */
+export const answerRecording = (id: string, yes: boolean) => {
+  recordAsk?.answer(id, yes);
+  showRecording();
+};
+/** Ends the recording for both sides. */
+export const stopRecording = () => {
+  set({ recordStopFailed: false });
+  recordAsk?.stop();
+  showRecording();
+};
+
 async function joinMedia(callId: string) {
   if (!client) throw new Error('Calls are not ready');
   const [{ CallMedia }, t] = await Promise.all([import('./media'), client.token(callId)]);
   const s = snap.call;
   const camera = 'camera' in s ? s.camera : false;
   const facing = 'facing' in s ? s.facing : 'user';
-  media = new CallMedia();
+  const m = (media = new CallMedia('peer' in s ? s.peer.key.toLowerCase() : ''));
+  watchRecording(m);
   if (videoEls) media.bindVideo(videoEls.local, videoEls.remote, videoEls.screen);
   const { cameraFailed, micDenied, cameraDenied, micError } = await media.connect(
     t.url,
@@ -231,6 +276,14 @@ async function joinMedia(callId: string) {
         if (!n) return;
         dispatch({ type: 'RECEIPT', notice: n, at: Date.now() });
         void lookUpReceipts();
+      },
+      onRecord: (msg) => {
+        recordAsk?.receive(msg, Date.now());
+        showRecording();
+      },
+      onPeerChanged: () => {
+        recordAsk?.peerLeft();
+        showRecording();
       },
     },
     { camera, facing },
@@ -261,8 +314,9 @@ export function bindVideo(
 async function teardown() {
   const m = media;
   media = null;
+  unwatchRecording();
   await m?.close();
-  set({ denied: null, sharing: false, remoteShare: false });
+  set({ denied: null, sharing: false, remoteShare: false, record: NOT_RECORDED, recordStopFailed: false });
   schedule(0);
 }
 
