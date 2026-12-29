@@ -16,8 +16,8 @@ export const NameThem = ({ of, onDone }: { of: string; onDone: (problem?: string
   return (
     <form
       data-testid="name-them"
-      className="w-full rounded-xl p-3 flex flex-col gap-2 text-left"
-      style={{ background: '#1d1e23', color: '#fff' }}
+      className="w-full rounded-xl p-3 flex flex-col gap-2 text-left text-white"
+      style={{ background: 'var(--bw-surface)', border: '1px solid #2b2f36' }}
       onSubmit={(e) => {
         e.preventDefault();
         save();
@@ -31,8 +31,8 @@ export const NameThem = ({ of, onDone }: { of: string; onDone: (problem?: string
           value={name}
           maxLength={80}
           onChange={(e) => setName(e.target.value)}
-          className="flex-1 min-w-0 rounded-lg px-3 text-[15px]"
-          style={{ background: '#0c0d10', color: '#fff', border: '1px solid #2b2f36', minHeight: 44 }}
+          className="flex-1 min-w-0 rounded-lg px-3 text-[15px] text-white"
+          style={{ background: 'var(--bw-bg)', border: '1px solid #2b2f36', minHeight: 44 }}
         />
         <button
           type="submit"
