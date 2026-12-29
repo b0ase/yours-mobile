@@ -15,7 +15,8 @@ import {
   WARN_BEFORE_S,
   type Meter,
 } from './rateCard';
-import { formatDuration, type CallState } from './machine';
+import type { MoneyClock } from './clock';
+import { formatDuration, paidClock, type CallState, type PaidState } from './machine';
 
 const GOLD = 'var(--bw-accent)';
 
@@ -106,13 +107,16 @@ export const QuoteSheet = ({ s }: { s: Extract<CallState, { phase: 'quote' }> })
 };
 
 /** Caller side, in the call: what has gone out so far, and a warning as the cap nears. */
-export const SpendLine = ({ meter, since }: { meter: Meter; since: number }) => {
+type Timed = { since: number; clock?: MoneyClock };
+const AWAY = 'Waiting for the connection';
+
+export const SpendLine = ({ meter, since, clock }: { meter: Meter } & Timed) => {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  const elapsedS = (now - since) / 1000;
+  const elapsedS = paidClock({ since, clock, paying: { meter } as PaidState['paying'] }, now);
   const left = secondsLeftUnderCap(meter, elapsedS);
   const warn = Number.isFinite(left) && left <= WARN_BEFORE_S;
   return (
@@ -126,6 +130,7 @@ export const SpendLine = ({ meter, since }: { meter: Meter; since: number }) => 
         {meter.paying && <span className="text-[#98A2B3] font-normal"> · paying…</span>}
         {meter.stopped && <span className="text-[#ff6b6b] font-normal"> · payments stopped</span>}
       </div>
+      {clock && clock.link !== 'here' && <div className="text-[#98A2B3]">{AWAY}</div>}
       {warn && (
         <div className="flex items-center gap-1 text-[#ff9f43]">
           <Clock size={12} /> Max spend in {formatDuration(left * 1000)}
@@ -136,16 +141,22 @@ export const SpendLine = ({ meter, since }: { meter: Meter; since: number }) => 
 };
 
 /** Callee side, in the call: how far the caller has paid. */
-export const PaidThroughLine = ({ charging, since }: { charging: Charging; since: number }) => {
+export const PaidThroughLine = ({ charging, since, clock }: { charging: Charging } & Timed) => {
   const { card, paidThroughS, paidUnits, askedAtS, free } = charging;
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  const elapsedS = (now - since) / 1000;
+  const elapsedS = paidClock({ since, clock, charging }, now);
   const ahead = paidThroughS - elapsedS;
   const flat = card.per === 'call';
+  if (clock && clock.link !== 'here' && !free && askedAtS === null)
+    return (
+      <div className="text-xs text-[#98A2B3]" role="status">
+        {AWAY}
+      </div>
+    );
   // It may be on its way, or our side couldn't look: not the caller's No. The person chooses, and the call goes on meanwhile.
   if (askedAtS !== null) {
     const end = (
