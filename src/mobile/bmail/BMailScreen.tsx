@@ -978,10 +978,7 @@ const useNames = (keys: string[], sent: Sent[]) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [joined]);
   return (k: string) =>
-    nameInBook(k) ||
-    remote[k] ||
-    sent.find((s) => s.to === k && !/…/.test(s.toLabel))?.toLabel ||
-    shortKey(k);
+    nameInBook(k) || remote[k] || sent.find((s) => s.to === k && !/…/.test(s.toLabel))?.toLabel || shortKey(k);
 };
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;
