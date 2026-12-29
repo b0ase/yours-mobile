@@ -801,9 +801,53 @@ export const joinPeople = (groups: string[][]) => {
   });
 };
 
+/* ── For the backup (walletBackup/bookLink.ts) ───────────────────────────────────────── */
+
+/** The person's own book, also while an agent account or a pot is open. Null: not opened on this device yet. */
+const personBook = (): { b: Book; open: boolean; accounts: string[] } | null => {
+  const last = json(OWNER) as LastOwner | null;
+  if (!last?.key) return null;
+  const open = !apart && owner === last.key;
+  return { b: open ? load()! : read(last.key), open, accounts: [last.key, ...strings(last.accounts)] };
+};
+const changePerson = (fn: (b: Book) => void) => {
+  const p = personBook();
+  if (!p) return;
+  if (p.open) return void edit(fn);
+  // Closed: only stored. The book that is open is somebody else's.
+  fn(p.b);
+  const { owner: key, ...rest } = p.b;
+  localStorage.setItem(bookKey(key), JSON.stringify({ v: 1, ...rest }));
+};
+/** Every record of the person `key` is an account of, removals too. Null: that book isn't open yet, or is another's. */
+export const personRecs = (key: string): Recs | null => {
+  const p = personBook();
+  if (!p || !p.accounts.includes(key.toLowerCase())) return null;
+  // Written while the clock was ahead: it would beat every later edit until that day comes.
+  const now = Date.now();
+  if (!Object.values(p.b.recs).some((r) => r.at > now + 1000)) return p.b.recs;
+  changePerson((b) => {
+    b.recs = Object.fromEntries(Object.entries(b.recs).map(([id, r]) => [id, r.at > now ? { ...r, at: now } : r]));
+  });
+  return personBook()!.b.recs;
+};
+/** Cards from the person's other devices. The later edit of each stands, whichever side it is on. */
+export const takeRecs = (key: string, recs: Recs): void => {
+  if (!personRecs(key)) throw new Error('The address book is not open');
+  const came = recsOf(recs);
+  changePerson((b) => {
+    b.recs = dropOldRemovals(mergeRecs(b.recs, came), Date.now());
+    for (const r of Object.values(came)) if (b.recs[r.id]?.v) delete b.gone[r.id];
+  });
+  // The follows came the same way, and the open account's own list hears of its people.
+  takeFollows();
+  takeList();
+};
+
 export type { Friend };
 /** Test hook: as when the app starts. */
 export const _closeBook = () => {
+  device = '';
   owner = null;
   held = null;
   unwritten = false;

@@ -295,12 +295,13 @@ describe('what goes in', () => {
     expect(text).not.toContain('ARRIVED');
     expect(text).not.toContain('AGREEMENT');
     await laptop.use();
-    updateMail(me, (s) => ({ ...s, received: [letter('2')] }));
+    updateMail(me, (s) => ({ ...s, received: [letter('2')], blocked: ['y'] }));
     await backUp(laptop);
     let there = loadMail(me);
     expect(there.sent.map((s) => s.body)).toEqual(['mine']);
     expect(there.contacts).toEqual(['k']);
-    expect(there.blocked).toEqual(['z']);
+    // Blocked and trusted senders are on their cards, in the address book: the mailbox's own list is left alone.
+    expect(there.blocked).toEqual(['y']);
     // The letter's mark waits until the letter is here.
     updateMail(me, (s) => ({ ...s, received: [letter('1'), ...s.received] }));
     await backUp(laptop);

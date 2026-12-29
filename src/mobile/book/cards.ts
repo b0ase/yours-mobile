@@ -193,9 +193,23 @@ export const REMOVED_KEPT_MS = 180 * 24 * 60 * 60 * 1000;
 export const dropOldRemovals = (recs: Recs, now: number): Recs =>
   Object.fromEntries(Object.entries(recs).filter(([, r]) => r.v || now - r.at < REMOVED_KEPT_MS));
 
+/** One text for one card, whatever order its fields are in. */
+const textOf = (v: unknown): string =>
+  JSON.stringify(v, (_k, x: unknown) =>
+    x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : x,
+  );
+/** The same edit, but one says more (an older wallet once dropped a field): that one, and the same one on every device. */
+const fuller = (a: Rec, b: Rec): Rec => {
+  const [x, y] = [textOf(a.v), textOf(b.v)];
+  return y.length > x.length || (y.length === x.length && y > x) ? b : a;
+};
 /** The later edit of one card; at the same moment, the same one on every device. */
-export const laterRec = (a: Rec | undefined, b: Rec): Rec =>
-  !a || b.at > a.at || (b.at === a.at && b.dev > a.dev) ? b : a;
+export const laterRec = (a: Rec | undefined, b: Rec): Rec => {
+  if (!a || b.at > a.at || (b.at === a.at && b.dev > a.dev)) return b;
+  return a.at === b.at && a.dev === b.dev ? fuller(a, b) : a;
+};
 export const mergeRecs = (a: Recs, b: Recs): Recs => {
   const out = { ...a };
   for (const r of Object.values(b)) out[r.id] = laterRec(out[r.id], r);

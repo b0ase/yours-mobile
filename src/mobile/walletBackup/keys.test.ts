@@ -361,15 +361,23 @@ const NOT_SAVED: Record<string, string[]> = {
     named bwalletx.balance-read
     named bwalletx.collectible-proof
     named bwalletx.collectibles-read
+    named bwalletx.contacts-read
+    named bwalletx.mail-read
+    session bwxContactSaves
     idb bwallet-3d-thumbs
     idb bwallet-thread-cache
   `),
   'Contacts: the address book brings these in and hands them over itself (addressBook.ts)': lines(`
-    local bwallet.abook.notes.*.*
     local bwallet.calls.favourites.*
     local bwallet.friends.local.*
     local bwallet.send.recents.*
-    named bwallet.abook.notes.
+    local ?mobile/book/bring.ts: store.key(n)
+    local bwallet.book.*
+    local bwallet.book.device
+    local bwallet.book.marks
+    local bwallet.book.owner
+    named bw-bmail-blocked-mirror:
+    named bwallet.abook.notes.*.
   `),
   "The person's own, but not in this version (docs/WALLET-BACKUP.md says why for each)": lines(`
     local bw-card-img:*

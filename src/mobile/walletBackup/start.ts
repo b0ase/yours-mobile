@@ -2,7 +2,8 @@
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import type { ChromeStorageService } from '../../services/ChromeStorage.service';
-import { addressBook } from './addressBook';
+import { setAddressBook } from './addressBook';
+import { bookLink } from './bookLink';
 import { backUpNow, look, readState } from './engine';
 import { walletBackupAvailable } from './flag';
 import { LOOK_EVERY_MS, makeRunner, type Runner } from './runner';
@@ -12,6 +13,7 @@ let stop: (() => void) | null = null;
 export const startWalletBackup = (store: ChromeStorageService) => {
   if (!walletBackupAvailable()) return;
   stopWalletBackup();
+  setAddressBook(bookLink);
   const runner: Runner = makeRunner({
     now: Date.now,
     run: () => backUpNow({ store }).catch(() => ({ on: true })), // kept as `problem` for the status line
@@ -26,7 +28,7 @@ export const startWalletBackup = (store: ChromeStorageService) => {
   // After the wallet has opened: unlock never waits for this.
   const first = setTimeout(() => void runner.opened(), 6_000);
   const looks = setInterval(() => void runner.tick(), LOOK_EVERY_MS);
-  const unlisten = addressBook()?.onChange(() => runner.changed());
+  const unlisten = bookLink.onChange(() => runner.changed());
   let ended = false;
   const native: { remove: () => Promise<void> }[] = [];
   if (Capacitor.isNativePlatform())
@@ -42,7 +44,7 @@ export const startWalletBackup = (store: ChromeStorageService) => {
     document.removeEventListener('visibilitychange', onVisible);
     clearTimeout(first);
     clearInterval(looks);
-    unlisten?.();
+    unlisten();
     for (const h of native) void h.remove();
   };
 };

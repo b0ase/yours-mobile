@@ -1,6 +1,6 @@
 /**
  * bMail in the backup: the marks on letters (read, archived, pinned …), the person's own copies of what they sent, who
- * they wrote to, trust and block, and their price. Not the letters that arrived: those are sealed to the account and stay
+ * they wrote to, and their price. Whom they trust or block is on that person's card (book/store.ts), so not here. Not the letters that arrived: those are sealed to the account and stay
  * on the relay. Not what went with a sent letter either (an NFT, an agreement, an offer, a signed note), nor credits.
  */
 import { emptyMail, updateMail, type MailState, type Received, type Sent } from '../bmail/store';
@@ -21,8 +21,6 @@ const marksOf = (r: Received): Record<string, unknown> => ({
 const SENT = ['id', 'to', 'toLabel', 'at', 'subject', 'body', 'sats', 'replyPaidSats', 'txid', 'inReplyTo'] as const;
 const sentOf = (s: Sent): Record<string, unknown> =>
   Object.fromEntries(SENT.filter((f) => s[f] !== undefined).map((f) => [f, s[f]]));
-
-const PEOPLE = { c: 'contacts', b: 'blocked', t: 'trusted' } as const;
 
 const stateOf = (raw: string | null): Partial<MailState> | null => {
   try {
@@ -50,7 +48,7 @@ export const mailSource: Source = {
       if (Object.keys(marks).length || known(`m:${r.id}`)) out.set(`m:${r.id}`, marks);
     }
     for (const x of arr(s.sent)) if (typeof x?.id === 'string') out.set(`s:${x.id}`, sentOf(x));
-    for (const [p, f] of Object.entries(PEOPLE)) for (const k of arr(s[f])) out.set(`${p}:${k}`, 1);
+    for (const k of arr(s.contacts)) out.set(`c:${k}`, 1);
     if (typeof s.priceUsd === 'number') out.set('price', s.priceUsd);
     return out;
   },
@@ -59,7 +57,7 @@ export const mailSource: Source = {
     const s: MailState = { ...emptyMail(), ...was };
     const received = new Map(arr(s.received).map((r) => [r.id, r]));
     const sent = new Map(arr(s.sent).map((x) => [x.id, x]));
-    const people = { c: new Set(arr(s.contacts)), b: new Set(arr(s.blocked)), t: new Set(arr(s.trusted)) };
+    const wroteTo = new Set(arr(s.contacts));
     for (const [item, v] of changes) {
       const at = item.indexOf(':');
       const [p, id] = [item.slice(0, at), item.slice(at + 1)];
@@ -74,18 +72,16 @@ export const mailSource: Source = {
       } else if (p === 's') {
         // One already here can hold more than the backup's (what went with it): never written over.
         if (!sent.has(id) && isObject(v) && v.id === id && typeof v.at === 'number') sent.set(id, v as unknown as Sent);
-      } else if (p === 'c' || p === 'b' || p === 't') {
-        if (v === null) people[p].delete(id);
-        else people[p].add(id);
+      } else if (p === 'c') {
+        if (v === null) wroteTo.delete(id);
+        else wroteTo.add(id);
       }
     }
     return JSON.stringify({
       ...s,
       received: arr(s.received).map((r) => received.get(r.id) ?? r),
       sent: [...sent.values()].sort((a, b) => b.at - a.at).slice(0, SENT_MAX),
-      contacts: [...people.c],
-      blocked: [...people.b],
-      trusted: [...people.t],
+      contacts: [...wroteTo],
     });
   },
   changed: (a) => a && updateMail(a.pub, (s) => s),
