@@ -32,6 +32,7 @@ export const LIMITS = {
   maxQrLifetimeS: 300,
   unpairedIdleMs: 2 * 60_000,
   pairedIdleMs: 31 * 24 * 60 * 60_000, // CLI pairings last up to 30 days
+  statePerIp: 1000, // …and of these, one address comes first with at most this many
   stateChannels: 50_000, // most channels kept in the state file (the most recently active)
 };
 
@@ -160,8 +161,22 @@ export function createRelay({
   const snapshot = () => {
     const list = [...channels].filter(([, ch]) => kept(ch));
     list.sort((a, b) => b[1].lastActive - a[1].lastActive);
+    // Too many for the file: each address keeps its latest ones first, so one address never pushes out everybody else's.
+    let keep = list;
+    if (list.length > LIMITS.stateChannels) {
+      const seen = new Map();
+      const first = [];
+      const rest = [];
+      for (const entry of list) {
+        const { ip } = entry[1];
+        const n = ip === null ? 0 : (seen.get(ip) ?? 0);
+        if (ip !== null) seen.set(ip, n + 1);
+        (n < LIMITS.statePerIp ? first : rest).push(entry);
+      }
+      keep = [...first, ...rest].slice(0, LIMITS.stateChannels);
+    }
     const out = {};
-    for (const [id, ch] of list.slice(0, LIMITS.stateChannels)) {
+    for (const [id, ch] of keep) {
       out[id] = {
         o: ch.origin,
         sc: ch.claims.site,
@@ -404,6 +419,8 @@ export function createRelay({
     // user switches to bWallet on the same phone); the channel and its origin were fixed when the site
     // opened it, so the wallet may join and its frames queue for the site like any other away case.
     if (!ch.paired && t > ch.expiry) return { ok: false, code: 410, reason: 'qr expired' };
+    if (!ch.paired && ch.ip !== null && (perIp.paired.get(ch.ip) ?? 0) >= LIMITS.pairedPerIp)
+      return { ok: false, code: 429, reason: 'too many channels' };
     if (!claimOk(ch, role, claim)) return { ok: false, code: 403, reason: 'role claimed' };
     // After the cut-over a wallet taking an empty role must be a v2 wallet (the owner reconnecting holds the role).
     if (sessionClaimsRequired() && !ch.claims.wallet && !nc)

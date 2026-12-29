@@ -878,9 +878,51 @@ test('one address: paired channels do not use up the room for new pairings; each
       }
     }
     await assert.rejects(site(10), /429/); // the paired limit holds too
+    await assert.rejects(open(`${base}/v1/c/${id(8)}?role=wallet`), /429/); // …and for one that was already waiting
   } finally {
     Object.assign(LIMITS, was);
     for (const x of all) x.ws.close();
     await done();
+  }
+});
+
+test('a full state file: one address with many pairings does not push out another address', async () => {
+  const was = { ...LIMITS };
+  Object.assign(LIMITS, { stateChannels: 4, statePerIp: 2 });
+  const dir = mkdtempSync(join(tmpdir(), 'relay-'));
+  const stateFile = join(dir, 'state.json');
+  const { base, relay, done } = await boot({ stateFile, stateWriteMs: 5, trustedProxies: ['127.0.0.1'] });
+  const id = (n) => String(n).padStart(22, 'd');
+  const digest = (x) => createHash('sha256').update(x).digest('hex');
+  const from = (ip, url, origin) =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(url, { origin, headers: { 'x-real-ip': ip } });
+      ws.on('open', () => resolve(ws));
+      ws.on('unexpected-response', (_q, res) => reject(new Error(String(res.statusCode))));
+      ws.on('error', reject);
+    });
+  const all = [];
+  const pair = async (n, ip) => {
+    const sc = `s${n}`.padEnd(32, 's');
+    const wallet = `w${n}`.padEnd(32, 'w');
+    all.push(
+      await from(ip, `${base}/v1/c/${id(n)}?role=site&e=${exp()}&claim=${sc}&wc=${digest(wallet)}`, 'https://a.lol'),
+      await from(ip, `${base}/v1/c/${id(n)}?role=wallet&claim=${wallet}`),
+    );
+    await new Promise((r) => setTimeout(r, 3));
+  };
+  try {
+    await pair(0, '10.0.0.1'); // the oldest, and the only one from its address
+    for (let n = 1; n <= 6; n++) await pair(n, '10.0.0.2');
+    relay.flush();
+    const saved = Object.keys(JSON.parse(readFileSync(stateFile, 'utf8')).channels);
+    assert.equal(saved.length, 4);
+    assert.ok(saved.includes(id(0)), 'the other address keeps its pairing');
+    assert.ok(saved.includes(id(6)) && saved.includes(id(5)));
+  } finally {
+    Object.assign(LIMITS, was);
+    for (const ws of all) ws.close();
+    await done();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
