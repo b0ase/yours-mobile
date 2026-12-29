@@ -115,7 +115,7 @@ export type ContactsReadDeps = Omit<SiteReadDeps<Read>, 'read'> & {
 };
 export type ContactsReadResult = { success: true; data: AppContacts } | Failure;
 
-const NOT_READY: AppContacts = { contacts: [], removed: [], upTo: 0, total: 0, notReady: true };
+const NOT_READY: Omit<AppContacts, 'me'> = { contacts: [], removed: [], upTo: 0, total: 0, notReady: true };
 
 /** `from`: where Chrome says the call came from (its origin, and whether it is the page itself, not a frame). */
 export const runContactsRead = async (
@@ -143,13 +143,13 @@ export const runContactsRead = async (
     await Promise.race([names.run(first), new Promise((go) => setTimeout(go, NAMES_WAIT_MS))]);
     return { me, book: await book(me) };
   };
-  const answer = async ({ me, book: b }: Read): Promise<{ me: string; data: AppContacts }> => ({
-    me,
-    data: b ? { ...contactsSince(b, since), ...(names.due(b).length ? { checking: true as const } : {}) } : NOT_READY,
-  });
+  const answer = async ({ me, book: b }: Read): Promise<AppContacts> =>
+    b
+      ? { me, ...contactsSince(b, since), ...(names.due(b).length ? { checking: true as const } : {}) }
+      : { me, ...NOT_READY };
   const r = await runSiteRead(from.originator, { ...flow, read }, walletName, memory, (v) => v, answer);
-  if (!r.success) return r;
-  return r.data.me === mine ? { success: true, data: r.data.data } : SWITCHED;
+  // The contacts are those of the account that was asked about, whatever was switched while they were read.
+  return r.success && r.data.me !== mine ? SWITCHED : r;
 };
 
 /* ── saveContact ─────────────────────────────────────────────────────────────────────── */
@@ -190,7 +190,7 @@ export type ContactSaveDeps = Pick<SiteReadDeps<unknown>, 'locked' | 'account' |
   book?: (me: string) => Promise<AppBook | null>;
   queue?: (s: Saved) => Promise<void>;
 };
-export type ContactSaveResult = { success: true; data: { saved: true } } | Failure;
+export type ContactSaveResult = { success: true; data: { saved: true; me: string } } | Failure;
 
 /** `memory`: getContacts' own, which knows when the site was disconnected. */
 export const runContactSave = async (
@@ -244,7 +244,7 @@ export const runContactSave = async (
       to: plan.to?.id ?? null,
       fields: plan.fields,
     });
-    return { success: true, data: { saved: true } };
+    return { success: true, data: { saved: true, me } };
   } catch (e) {
     if (await deps.locked().catch(() => false)) return locked;
     return { success: false, error: e instanceof Error ? e.message : String(e), code: 'ERROR' };

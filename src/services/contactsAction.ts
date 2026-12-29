@@ -23,7 +23,7 @@ export const isContactsOrigin = (origin: unknown): boolean =>
 /** The sheet line, in the words the person reads. */
 export const CONTACTS_READ_LINE = 'Use your contacts';
 export const CONTACTS_READ_DETAIL =
-  "It sees the people in your contacts: name, $name, paymail, public identity, email, phone, picture and which are favourites. It can't see your notes, their birthdays or addresses, or who you blocked. It can't change or remove anyone: adding someone asks you each time.";
+  "It sees your public identity (the key that names you) and the people in your contacts: name, $name, paymail, public identity, email, phone, picture and which are favourites. It can't see your notes, their birthdays or addresses, or who you blocked. It can't change or remove anyone: adding someone asks you each time.";
 /** The reason the grant is stored with. */
 export const CONTACTS_READ_REASON = 'Use your contacts';
 /** What Connections and Settings call the grant (never the record name it is stored under). */
@@ -85,7 +85,9 @@ export const readContactToSave = (params: unknown): ContactToSave | null => {
 };
 
 /** The one line of a save's own sheet. `notes`: every field that will be written, and nothing that won't. */
-export type ContactSaveSheet = { text: string; notes: string[]; existing?: true };
+export type ContactSaveSheet = { text: string; notes: string[]; /** They have all of it already. */ nothing?: true };
+/** The answer names the account it was saved in. */
+export const SAVE_SEES = 'The app sees your public identity (the key that names you)';
 const FIELD_WORDS: Record<keyof ContactFields, (v: string) => string> = {
   handle: (v) => `$name: $${v}`,
   paymail: (v) => `Paymail: ${v}`,
@@ -95,9 +97,13 @@ const FIELD_WORDS: Record<keyof ContactFields, (v: string) => string> = {
 /** `known`: the contact it adds to, by the name the person has for them; null for a new one. */
 export const contactSaveSheet = (name: string, fields: ContactFields, known: string | null): ContactSaveSheet => {
   const said = CONTACT_FIELDS.flatMap((k) => (fields[k] ? [FIELD_WORDS[k](fields[k])] : []));
-  if (known === null) return { text: `Save "${plainName(name)}" to your contacts`, notes: said };
+  if (known === null) return { text: `Save "${plainName(name)}" to your contacts`, notes: [...said, SAVE_SEES] };
   const who = plainName(plainText(known)).slice(0, CONTACT_NAME_MAX) || 'someone';
   return said.length
-    ? { text: `Add to "${who}" in your contacts`, notes: [...said, 'Nothing else about them changes'], existing: true }
-    : { text: `"${who}" is already in your contacts`, notes: ['There is nothing new to add'], existing: true };
+    ? { text: `Add to "${who}" in your contacts`, notes: [...said, 'Nothing else about them changes', SAVE_SEES] }
+    : {
+        text: `"${who}" is already in your contacts`,
+        notes: ['There is nothing new to add', SAVE_SEES],
+        nothing: true,
+      };
 };

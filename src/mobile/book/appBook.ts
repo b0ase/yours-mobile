@@ -242,6 +242,8 @@ export type AppContact = {
   updated: number;
 };
 export type AppContacts = {
+  /** The open account's identity key: whose contacts these are. Only ever told to an app the person said yes to. */
+  me: string;
   contacts: AppContact[];
   /** Contacts that went since then. */
   removed: string[];
@@ -287,7 +289,7 @@ export const appContact = (id: string, { c, ok, updated }: Entry): AppContact =>
 };
 
 /** One answer: what changed after `since`, oldest change first; from the beginning when it can't be told from there. */
-export const contactsSince = (m: AppBook, since: number): AppContacts => {
+export const contactsSince = (m: AppBook, since: number): Omit<AppContacts, 'me'> => {
   const whole = since < m.start || since > m.last;
   const changes = [
     ...Object.entries(m.cards).map(([id, e]) => ({ id, at: e.updated, e })),

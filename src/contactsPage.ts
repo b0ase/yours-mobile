@@ -3,9 +3,11 @@
  * address book.
  *
  *   await window.CWI.getContacts({ since })
- *     → { contacts: [{ id, name, verified?: false, handle?, paymail?, identityKey?, email?, phone?, avatar?, favourite?,
+ *     → { me, contacts: [{ id, name, verified?: false, handle?, paymail?, identityKey?, email?, phone?, avatar?, favourite?,
  *         updated }], removed: [id], upTo, total, whole?, more?, checking?, notReady? }
- *   await window.CWI.saveContact({ name, handle, paymail, email, phone }) → { saved: true }
+ *   await window.CWI.saveContact({ name, handle, paymail, email, phone }) → { saved: true, me }
+ *
+ * `me`: the identity key of the account that is open. After a switch it is another one: drop what was kept.
  *
  * The first getContacts opens the wallet's own "Use your contacts" line; every saveContact shows what will be saved and
  * asks. The wallet takes the site from the browser, never from the page. A refusal rejects with a code (ORIGIN,

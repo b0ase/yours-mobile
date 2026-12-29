@@ -14,6 +14,7 @@ import {
   SAVES_PER_WINDOW,
   SAVES_WINDOW_MS,
   SAVE_CONTACT_ACTION,
+  SAVE_SEES,
   SaveLimit,
   contactSaveSheet,
   readContactToSave,
@@ -182,9 +183,59 @@ describe('getContacts', () => {
     expect(await during(() => memory.forget('app.bphonex.com'))).toMatchObject({ code: 'ERR_PERMISSION_DENIED' });
   });
 
+  test('it says whose they are; after a switch between two calls, the other account, asked about on its own', async () => {
+    const OTHER = `02${'c'.repeat(64)}`;
+    let open = ME;
+    const yes = new Set<string>();
+    const memory = new ContactsReadMemory();
+    const { d, ask } = readDeps({
+      owner: () => open,
+      account: () => open,
+      granted: async () => yes.has(open),
+      grant: async () => void yes.add(open),
+      book: async (me) => (me === ME ? BOOK : { ...BOOK, accounts: [OTHER], cards: {} }),
+    });
+    const get = () => runContactsRead(APP, {}, d, 'bWalletX', memory);
+    expect(await get()).toMatchObject({ success: true, data: { me: ME, total: 2 } });
+    open = OTHER;
+    expect(await get()).toMatchObject({ success: true, data: { me: OTHER, total: 0 } });
+    expect(ask).toHaveBeenCalledTimes(2);
+    open = ME;
+    expect(await get()).toMatchObject({ success: true, data: { me: ME, total: 2 } });
+    expect(ask).toHaveBeenCalledTimes(2);
+    // The same with saving.
+    const { d: s } = saveDeps({ owner: () => open, account: () => open });
+    expect(await save({ name: 'Dee' }, s)).toEqual({ success: true, data: { saved: true, me: ME } });
+    open = OTHER;
+    expect(await save({ name: 'Dee' }, s)).toEqual({ success: true, data: { saved: true, me: OTHER } });
+  });
+
+  test('without a yes, nothing says who is here', async () => {
+    const all = [
+      await read({ ...APP, origin: 'https://evil.example' }, {}, readDeps().d),
+      await read(APP, { since: 'x' }, readDeps().d),
+      ...(await Promise.all(
+        [
+          { locked: async () => true },
+          { blocked: async () => true },
+          { ask: async () => false as const },
+          { ask: async () => false as const, book: async () => null },
+          { denied: async () => true },
+        ].map((over) => read(APP, {}, readDeps(over).d)),
+      )),
+      await save({ name: 'Dee' }, saveDeps({ ask: async () => false }).d),
+      await save({ name: 'Dee' }, saveDeps({ book: async () => null }).d),
+    ];
+    for (const r of all) {
+      expect(r.success).toBe(false);
+      expect(Object.keys(r).sort()).toEqual(['code', 'error', 'success']);
+      expect(JSON.stringify(r)).not.toContain(ME);
+    }
+  });
+
   test('no book for this account yet is said, not passed off as an empty list', async () => {
     const r = await read(APP, {}, readDeps({ book: async () => null }).d);
-    expect(r).toMatchObject({ success: true, data: { contacts: [], notReady: true } });
+    expect(r).toMatchObject({ success: true, data: { me: ME, contacts: [], notReady: true } });
   });
 
   test('a malformed call is refused before any sheet', async () => {
@@ -238,12 +289,12 @@ describe('saveContact', () => {
   test('always asks, shows exactly what it will write, and stores no grant', async () => {
     const { d, ask, queue } = saveDeps();
     const contact = { name: ' Dee ', handle: '$Dee', email: 'Dee@Example.com', phone: '+44 (0)20' };
-    expect(await save(contact, d)).toEqual({ success: true, data: { saved: true } });
+    expect(await save(contact, d)).toEqual({ success: true, data: { saved: true, me: ME } });
     expect(ask.mock.calls[0]).toEqual([
       'app.bphonex.com',
       {
         text: 'Save "Dee" to your contacts',
-        notes: ['$name: $dee', 'Email: dee@example.com', 'Phone: +44 (0)20'],
+        notes: ['$name: $dee', 'Email: dee@example.com', 'Phone: +44 (0)20', SAVE_SEES],
       },
     ]);
     expect(queue.mock.calls[0][0]).toMatchObject({
@@ -261,14 +312,13 @@ describe('saveContact', () => {
     await save({ name: 'Robert', email: 'bo@example.com', phone: '0123' }, d);
     expect(ask.mock.calls[0][1]).toEqual({
       text: 'Add to "Bo" in your contacts',
-      notes: ['Phone: 0123', 'Nothing else about them changes'],
-      existing: true,
+      notes: ['Phone: 0123', 'Nothing else about them changes', SAVE_SEES],
     });
     expect(queue.mock.calls[0][0]).toMatchObject({ to: 'b', name: 'Bo', fields: { phone: '0123' } });
     // Nothing new still asks, and the app hears the same either way.
     expect(await save({ name: 'Robert', email: 'bo@example.com' }, d)).toEqual({
       success: true,
-      data: { saved: true },
+      data: { saved: true, me: ME },
     });
     expect(ask).toHaveBeenCalledTimes(2);
   });
@@ -382,13 +432,24 @@ describe('the sheet', () => {
     const [l] = model(reads).lines;
     expect(l).toMatchObject({ text: CONTACTS_READ_LINE, detail: CONTACTS_READ_DETAIL, checked: false });
     expect(CONTACTS_READ_LINE).toBe('Use your contacts');
-    for (const said of ['public identity', 'email', 'phone', "can't see your notes", "can't change or remove"])
+    for (const said of [
+      'It sees your public identity (the key that names you) and',
+      'public identity',
+      'email',
+      'phone',
+      "can't see your notes",
+      "can't change or remove",
+    ])
       expect(CONTACTS_READ_DETAIL).toContain(said);
   });
 
   test('a contact to save is drawn whole and is the button of its own sheet; beside anything else it is not ticked', () => {
     const m = model(saves);
-    expect(m.lines[0]).toMatchObject({ text: 'Save "Dee" to your contacts', notes: ['Phone: 0123'], checked: true });
+    expect(m.lines[0]).toMatchObject({
+      text: 'Save "Dee" to your contacts',
+      notes: ['Phone: 0123', SAVE_SEES],
+      checked: true,
+    });
     expect(sheetAnswer(m, 'allow', {}, true).decisions).toEqual({ [saves.requestID]: true });
     expect(sheetAnswer(m, 'notNow', {}, true).decisions).toEqual({ [saves.requestID]: false });
     expect(model(saves, reads).lines.map((l) => l.checked)).toEqual([false, false]);

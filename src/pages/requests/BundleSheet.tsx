@@ -267,7 +267,7 @@ export const BundleSheet = (props: {
           : seal
             ? SEAL_BUTTON
             : contact
-              ? contact.existing && contact.notes.length < 2
+              ? contact.nothing
                 ? 'OK'
                 : 'Save'
               : kind === 'post'
