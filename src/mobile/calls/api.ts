@@ -109,15 +109,19 @@ export class CallsClient {
     private readonly origin = BCHAT_ORIGIN,
     private readonly store = { load: loadCallSession, save: saveCallSession },
     private readonly now = () => Date.now(),
+    private readonly known?: () => string | null,
   ) {}
 
   get identityKey() {
     return this.session?.identityKey ?? null;
   }
 
-  /** Whose wallet this is, asked of the wallet itself: no network, no session. */
-  whoami() {
-    return this.signer.identityKey();
+  /**
+   * Whose wallet this is: no network, no session. The account that is open says so itself, because a wallet that could
+   * not start (no connection) can't be asked; what is sent is still checked against the wallet's own key (`as`).
+   */
+  async whoami() {
+    return this.known?.() ?? (await this.signer.identityKey());
   }
 
   /** Reuse a stored session for this key, else sign a fresh proof. */

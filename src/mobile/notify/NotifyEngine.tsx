@@ -5,6 +5,8 @@ import { useAccountNames } from '../names/accountNames';
 import { usePrefs } from '../settings/usePrefs';
 import { loadSession } from '../chat/api';
 import { mentionNames } from './notify';
+import { startBook } from '../book/store';
+import { SYNC_EVENT } from '../accountSync/state';
 import { startNotify, stopNotify } from './engine';
 import { startPots, stopPots } from '../pots/potsEngine';
 import { startAccountSync, stopAccountSync } from '../accountSync/start';
@@ -56,6 +58,16 @@ const NotifyEngine = () => {
     if (isLocked || !apiContext?.wallet || !identityAddress) return;
     linkAuthorAtUnlock(apiContext, identityAddress);
   }, [apiContext, isLocked, identityAddress]);
+  // The address book: one for the person, whichever account is open (book/store.ts). Again when an account is added
+  // or the main account of account syncing changes.
+  useEffect(() => {
+    if (isLocked || !chromeStorageService || !identityAddress) return;
+    const open = () =>
+      void startBook(chromeStorageService).catch((e) => console.warn('[address book] could not be opened', e));
+    open();
+    window.addEventListener(SYNC_EVENT, open);
+    return () => window.removeEventListener(SYNC_EVENT, open);
+  }, [isLocked, chromeStorageService, identityAddress]);
   // Pots: pay standing orders that are due on open / resume (pots/payDue.ts).
   useEffect(() => {
     if (isLocked || !chromeStorageService) return stopPots();

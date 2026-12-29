@@ -50,23 +50,21 @@ import { ReportSheet } from '../ugc/UgcSheets';
 import { callerReport } from '../ugc/ugc';
 import { fetchDirectory, loadMyProfile, type PeerBPhone } from './bphone';
 import { rateShort, type BPhoneProfile } from './rateCard';
-import { addFriend, isFriend, refreshFriends } from './friends';
+import { refreshFriends } from './friends';
+import { addContact, editContact, inBook } from '../book/store';
 import { FriendsNotice } from '../friends/FriendsNotice';
 import {
   asFavourite,
   dialSuggestions,
   isFavourite,
   isMissed,
-  loadFavourites,
   loadHidden,
   parseDial,
   phoneTabsFor,
   RECENTS_FILTERS,
   searchCalls,
   searchEmpty,
-  saveFavourites,
   saveHidden,
-  toggleFavourite,
   visibleRecents,
   type Favourite,
   type PhoneTab,
@@ -328,7 +326,13 @@ export const CallsList = ({
   const { handleSelect } = useBottomMenu();
   const owner = chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? 'default';
   const contacts = useContacts();
-  const [favs, setFavs] = useState<Favourite[]>(() => loadFavourites(owner));
+  // One star in every account and screen: it is on their card in the address book.
+  const favs: Favourite[] = useMemo(() => contacts.filter((c) => c.mine?.favourite).map(asFavourite), [contacts]);
+  const star = (id: string, on: boolean) => {
+    const c = contacts.find((x) => x.id === id);
+    if (c && !editContact(c.cards ?? [], c, { favourite: on }))
+      setProblem('No room on this device: this star is only kept while the app is open.');
+  };
   const [hidden, setHidden] = useState<Set<string>>(() => loadHidden(owner));
   const [tab, setTab] = useState<PhoneTab>('recents');
   const [filter, setFilter] = useState<RecentsFilter>('all');
@@ -349,7 +353,6 @@ export const CallsList = ({
   const wallet = apiContext?.wallet;
 
   useEffect(() => {
-    setFavs(loadFavourites(owner));
     setHidden(loadHidden(owner));
   }, [owner]);
   useEffect(() => {
@@ -385,10 +388,6 @@ export const CallsList = ({
     };
   }, []);
 
-  const setAndSaveFavs = (next: Favourite[]) => {
-    setFavs(next);
-    saveFavourites(owner, next);
-  };
   const hide = (id: string) => {
     const next = new Set(hidden).add(id);
     setHidden(next);
@@ -438,7 +437,7 @@ export const CallsList = ({
     const peer = await resolveInput();
     if (!peer) return;
     try {
-      await addFriend({ key: peer.key, name: peer.label });
+      await addContact({ key: peer.key, name: peer.label });
       setInput('');
     } catch (e) {
       setProblem(e instanceof Error ? e.message : 'Could not add the friend');
@@ -493,10 +492,10 @@ export const CallsList = ({
       onCall={() => callBack(c)}
       onDelete={() => hide(c.id)}
       onAdd={
-        isFriend(c.peer_key)
+        inBook(c.peer_key)
           ? null
           : () =>
-              void addFriend({ key: c.peer_key, name: c.peer_label ?? shortKey(c.peer_key) }).catch((e) =>
+              void addContact({ key: c.peer_key, name: c.peer_label ?? shortKey(c.peer_key) }).catch((e) =>
                 setProblem(e instanceof Error ? e.message : String(e)),
               )
       }
@@ -513,7 +512,7 @@ export const CallsList = ({
       onRemove={null}
       fav={{
         on: isFavourite(favs, c.id),
-        toggle: () => setAndSaveFavs(toggleFavourite(favs, asFavourite(c))),
+        toggle: () => star(c.id, !isFavourite(favs, c.id)),
       }}
       onLeave={onLeave}
     />
@@ -724,7 +723,7 @@ export const CallsList = ({
                           <button
                             aria-label={`Remove ${f.name} from favourites`}
                             className="p-2"
-                            onClick={() => setAndSaveFavs(favs.filter((x) => x.id !== f.id))}
+                            onClick={() => star(f.id, false)}
                           >
                             <Trash2 size={16} color="#ff6b6b" />
                           </button>

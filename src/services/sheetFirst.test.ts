@@ -117,7 +117,7 @@ describe('SheetFirstGate', () => {
 
   test('the unlock screen counts as on screen', () => {
     const bg = src('../background.ts');
-    expect(bg).toMatch(/showUnlockUi = \(\) => \{\s*sheetFirst\.notePromptShown\(\);/);
+    expect(bg).toMatch(/showUnlockUi = \(more = false\) => \{\s*sheetFirst\.notePromptShown\(\);/);
     expect(bg).toMatch(/showPromptUi = \(kind, requestID\) => \{[\s\S]{0,120}sheetFirst\.notePromptShown\(\);/);
   });
 

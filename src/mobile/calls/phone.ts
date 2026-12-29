@@ -118,9 +118,6 @@ export const asFavourite = (c: Contact): Favourite => ({
 
 export const isFavourite = (favs: Favourite[], id: string) => favs.some((f) => f.id === id);
 
-export const toggleFavourite = (favs: Favourite[], f: Favourite): Favourite[] =>
-  isFavourite(favs, f.id) ? favs.filter((x) => x.id !== f.id) : [...favs, f];
-
 export type DialTarget =
   | { kind: 'empty' }
   | { kind: 'number'; reason: string }
@@ -172,6 +169,5 @@ const hiddenKey = (owner: string) => `bwallet.calls.hiddenRecents.${owner}`;
 
 export const loadFavourites = (owner: string): Favourite[] =>
   read<Favourite[]>(favKey(owner), []).filter((f) => f && typeof f.id === 'string');
-export const saveFavourites = (owner: string, favs: Favourite[]) => write(favKey(owner), favs);
 export const loadHidden = (owner: string): Set<string> => new Set(read<string[]>(hiddenKey(owner), []));
 export const saveHidden = (owner: string, ids: Set<string>) => write(hiddenKey(owner), [...ids].slice(-500));

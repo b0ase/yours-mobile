@@ -516,7 +516,7 @@ describe('getCollectiblesSummary: the background', () => {
   });
   test('Allow on the sheet carries the Remember expiry to the grant, as the balance line does', () => {
     expect(bg).toMatch(
-      /if \(\s*isBalanceReadRequestId\(r\.requestID\) \|\|\s*isCollectiblesReadRequestId\(r\.requestID\) \|\|\s*isCollectibleProofRequestId\(r\.requestID\)\s*\)/,
+      /if \(\s*isBalanceReadRequestId\(r\.requestID\) \|\|\s*isCollectiblesReadRequestId\(r\.requestID\) \|\|\s*isCollectibleProofRequestId\(r\.requestID\) \|\|\s*isMailReadRequestId\(r\.requestID\) \|\|\s*isContactsReadRequestId\(r\.requestID\)\s*\)/,
     );
   });
   test('the reader lists the ordinals basket only, as the wallet itself, and reads the mirrored Quarantine', () => {

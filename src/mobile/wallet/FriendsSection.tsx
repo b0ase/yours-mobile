@@ -14,12 +14,13 @@ import { handleOf } from './joinMatch';
 import { ContactRow } from '../chat/ContactViews';
 import { filterContacts } from '../chat/contacts';
 import { resolveCallee } from '../calls/peer';
-import { addFriend, keptText } from '../calls/friends';
+import { keptText } from '../calls/friends';
+import { addContact } from '../book/store';
 import { FriendsNotice } from '../friends/FriendsNotice';
 import { getPersonalLink, normId } from '../names/personalToken';
 import { requestChatRoom } from '../chat/nav';
 import { tokenKey } from '../chat/tokenRooms';
-import type { Contact } from '../chat/contacts';
+import { sameContact, type Contact } from '../chat/contacts';
 import { ContactCard } from './ContactCard';
 
 const f = (u: string, i?: RequestInit) => fetch(u, i);
@@ -63,7 +64,7 @@ export const FriendsSection = () => {
     setMsg('');
     try {
       const peer = await resolveCallee(f, raw);
-      const kept = await addFriend({ key: peer.key, name: peer.label });
+      const kept = await addContact({ key: peer.key, name: peer.label });
       setAdding('');
       setMsg(keptText(kept, `${peer.label} added.`));
     } catch (e) {
@@ -74,7 +75,8 @@ export const FriendsSection = () => {
   };
 
   const shown = filterContacts(contacts, query);
-  if (open) return <ContactCard c={open} account={account} onBack={() => setOpen(null)} />;
+  // As they are in the address book now, not when the card was opened.
+  if (open) return <ContactCard c={sameContact(contacts, open)} onBack={() => setOpen(null)} />;
   return (
     <div className="w-[92%] mx-auto flex flex-col gap-3 pb-6">
       {me && (

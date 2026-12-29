@@ -85,6 +85,9 @@ export const useAccountSwitch = (onSame?: () => void) => {
       return;
     }
     beforeReload?.();
+    // A paired site's payment for the account just left is told so while its socket is still open (capped).
+    if (!IS_EXTENSION)
+      await import('../pair/sessions').then((m) => m.settleAccountAsks(identityAddress)).catch(() => undefined);
     await closeAndReload(wallet);
   };
   return { current, switchingTo, switchAccount };

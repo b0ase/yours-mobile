@@ -22,7 +22,7 @@ import {
 } from '../chat/xFollowsApi';
 import { lookupBwalletx } from './useJoinMatch';
 import { resolveCallee } from '../calls/peer';
-import { addFriend } from '../calls/friends';
+import { addContact } from '../book/store';
 import { MAX_INVITES_PER_BATCH } from '../chat/xInvites';
 
 const f = (u: string, i?: RequestInit) => fetch(u, i);
@@ -48,7 +48,7 @@ export const addMatch = async (
   m: XFollowMatch,
   lookup: (name: string) => Promise<string | null> = lookupBwalletx,
   resolve: (raw: string) => Promise<{ key: string; label: string }> = (raw) => resolveCallee(f, raw),
-  add: (p: { key: string; name: string }) => Promise<unknown> = addFriend,
+  add: (p: { key: string; name: string }) => Promise<unknown> = (p) => addContact({ ...p, imported: true }),
 ): Promise<string> => {
   const paymail = await lookup(m.handle);
   if (!paymail) throw new Error(`${m.handle} has no bWalletX paymail yet`);
