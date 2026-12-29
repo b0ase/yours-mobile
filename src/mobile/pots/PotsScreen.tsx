@@ -24,11 +24,11 @@ import {
   resumeAllSubs,
   setPotUnit,
   type Subscription,
-  clearMoved,
 } from './pots';
 import { potBalanceSats, potPneeUnits } from './potSend';
 import { SubscriptionCard } from './SubscriptionCard';
 import { useResumeGuard } from '../walletBackup/ResumeGuard';
+import { startPot } from './potsEngine';
 import { PNEE_POTS_ENABLED, POTS_INTRO } from '../storeBuild';
 import { AddOrderSheet, CreatePotSheet } from './CreatePotSheet';
 import { BackFundSheet } from './BackFundSheet';
@@ -412,22 +412,7 @@ const PotScreen = ({
               aria-checked={agent.stopped}
               aria-label="Stop this pot"
               disabled={guard.checking}
-              onClick={() =>
-                agent.stopped
-                  ? void guard.resume(
-                      [
-                        { potId: id },
-                        ...subs
-                          .filter((s) => s.status === 'active' || s.status === 'lowFunds')
-                          .map((s) => ({ potId: id, subId: s.id })),
-                      ],
-                      () => {
-                        setAgentStopped(id, false);
-                        clearMoved(id);
-                      },
-                    )
-                  : setAgentStopped(id, true)
-              }
+              onClick={() => (agent.stopped ? startPot(id, guard.resume) : setAgentStopped(id, true))}
               className="relative h-6 w-11 rounded-full shrink-0 border-0"
               style={{ background: agent.stopped ? '#F04438' : LINE }}
             >

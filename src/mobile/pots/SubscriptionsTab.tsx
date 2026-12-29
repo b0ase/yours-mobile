@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useBsvUsd } from '../money/money';
+import { onAgentsChange } from '../agents/agentAccounts';
 import { getPot, listPots, listSubs, monthlyUsd, onPotsChange } from './pots';
 import { SubscriptionCard } from './SubscriptionCard';
 import { subsForTab } from './subsList';
@@ -42,7 +43,10 @@ const PotArt = () => (
 const SubscriptionsTab = () => {
   const rate = useBsvUsd();
   const [, tick] = useState(0);
-  useEffect(() => onPotsChange(() => tick((n) => n + 1)), []);
+  useEffect(() => {
+    const offs = [onPotsChange, onAgentsChange].map((on) => on(() => tick((n) => n + 1)));
+    return () => offs.forEach((off) => off());
+  }, []);
   // A site blocked on its own sheet: its subscriptions show as cancelled here straight away.
   useEffect(() => void applyStoppedSites(chrome.storage.local).catch(() => undefined), []);
   const subs = subsForTab(listSubs());

@@ -586,6 +586,7 @@ export const resumeSub = (id: string, now = Date.now()) => {
       status: finished(s, periodIndex) ? 'ended' : 'active',
       lastError: undefined,
       movedTo: undefined,
+      which: undefined,
     },
     { resume: true },
   );

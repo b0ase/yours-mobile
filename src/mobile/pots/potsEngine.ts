@@ -1,8 +1,8 @@
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import type { ChromeStorageService } from '../../services/ChromeStorage.service';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
 import {
+  clearMoved,
   getSub,
   isLowFunds,
   listPots,
@@ -15,7 +15,7 @@ import {
   type Subscription,
 } from './pots';
 import { payDue, UNCHECKED } from './payDue';
-import { runHere, takenElsewhere } from '../walletBackup/engine';
+import { runHere, takenElsewhere, type BackupDeps, type Payment } from '../walletBackup/engine';
 import { setAgentStopped } from '../agents/agentAccounts';
 import { applyStoppedSites, noteSubscribedSites } from './stopSiteSubs';
 import { siteKey } from '../../services/siteBlockGate';
@@ -36,7 +36,7 @@ import { notifyLowFunds, notifyPot, reschedulePotReminders } from './notifyPots'
  * Runs pay-on-open while the wallet is unlocked: once at start and on every resume / return to the tab.
  * Started from NotifyEngine (mounted only while unlocked). Does nothing when there are no standing orders.
  */
-type Env = { store: ChromeStorageService };
+type Env = BackupDeps;
 let env: Env | null = null;
 let resumeSub: { remove: () => Promise<void> } | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -81,7 +81,7 @@ const tick = async () => {
   const paid = await payDue({
     bsvUsd,
     endStopped: stopSubsOfStoppedSites,
-    takenOver: (potId, subId) => takenElsewhere({ store: e.store }, { potId, subId }),
+    takenOver: (potId, subId) => takenElsewhere(e, { potId, subId }),
     resolve: engineResolve,
     sign: (potId, outputs, memo) => signFromPot(e.store, potId, outputs, memo),
     broadcast: broadcastRaw,
@@ -163,8 +163,8 @@ export function payAnyway(id: string) {
 export async function choosePayer(potId: string, here: boolean) {
   const live = () => listSubs(potId).filter((s) => s.status === 'active' || s.status === 'lowFunds');
   if (here) {
-    if (!env) return;
-    await runHere({ store: env.store }, [{ potId }, ...live().map((s) => ({ potId, subId: s.id }))]);
+    if (!env) throw new Error('The wallet is locked'); // said on the card, not a tap that does nothing
+    await runHere(env, [{ potId }, ...live().map((s) => ({ potId, subId: s.id }))]);
   } else {
     for (const s of live()) pauseSub(s.id);
     setAgentStopped(potId, true);
@@ -172,6 +172,15 @@ export async function choosePayer(potId: string, here: boolean) {
   for (const s of listSubs(potId)) if (s.which) saveSub({ ...s, which: undefined });
   if (here) chargeSoon();
 }
+
+/** The pot's own switch, back on: asks first (ResumeGuard.tsx) when another device has the pot or what it pays. */
+export const startPot = (potId: string, ask: (payments: Payment[], go: () => void) => Promise<void>): void => {
+  const live = listSubs(potId).filter((s) => s.status === 'active' || s.status === 'lowFunds');
+  void ask([{ potId }, ...live.map((s) => ({ potId, subId: s.id }))], () => {
+    setAgentStopped(potId, false);
+    clearMoved(potId);
+  });
+};
 
 export function stopPots() {
   env = null;

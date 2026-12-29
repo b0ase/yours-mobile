@@ -2,7 +2,7 @@
  * Home: told once that the wallet backs up (nothing leaves the device before that), and a warning after three days without
  * a good backup. Nothing while the feature is off.
  */
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useInPeek } from '../phone/pageEl';
 import { listSubs, onPotsChange, saveSub } from '../pots/pots';
 import { markNoticed, toldDeleted } from './engine';
@@ -11,6 +11,8 @@ import { deletedWarning, homeWarning, movedWarning, NOTICE, whichWarning } from 
 import { useWalletBackup } from './useWalletBackup';
 import { WalletBackupSheet } from './WalletBackup';
 
+const PotsScreen = lazy(() => import('../pots/PotsScreen'));
+
 /** On screen this long is shown. */
 const SEEN_MS = 1_500;
 
@@ -18,6 +20,7 @@ const Note = () => {
   const { store, state, usbOn } = useWalletBackup();
   const offScreen = useInPeek();
   const [open, setOpen] = useState(false);
+  const [pots, setPots] = useState(false);
   const [closed, setClosed] = useState(false);
   // Decided once: it stays up while this screen does, and is gone the next time.
   const [first, setFirst] = useState(false);
@@ -58,10 +61,11 @@ const Note = () => {
           onClose={() => void toldDeleted(store)}
         />
       )}
-      {which && <Row words={which} />}
+      {which && <Row words={which} action={{ label: 'Choose', run: () => setPots(true) }} />}
       {moved && (
         <Row
           words={moved}
+          action={{ label: 'Open', run: () => setPots(true) }}
           onClose={() =>
             listSubs().forEach((s) => s.movedTo && saveSub({ ...s, movedTo: { ...s.movedTo, seen: true } }))
           }
@@ -74,6 +78,11 @@ const Note = () => {
           action={{ label: first ? 'Settings' : 'See why', run: () => setOpen(true) }}
           onClose={() => setClosed(true)}
         />
+      )}
+      {pots && (
+        <Suspense fallback={null}>
+          <PotsScreen onClose={() => setPots(false)} />
+        </Suspense>
       )}
       {open && <WalletBackupSheet onClose={() => setOpen(false)} />}
     </>

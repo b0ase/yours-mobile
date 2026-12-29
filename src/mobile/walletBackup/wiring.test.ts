@@ -116,7 +116,7 @@ describe('the words', () => {
     const sub = { payee: { name: 'Rent Co' } };
     const moved = { ...sub, movedTo: { name: 'an Android phone' } };
     expect(words.movedWarning([sub, moved])).toBe(
-      'Rent Co: paid from an Android phone now, not from this device. If you no longer use that one, start it again here in Pots.',
+      'Rent Co: paid from an Android phone now, not from this device. If you no longer use that one, start it again here.',
     );
     expect(words.movedWarning([moved, moved])).toStartWith('2 subscriptions: ');
     expect(words.movedWarning([sub, { ...moved, movedTo: { name: 'x', seen: true } }])).toBeNull();

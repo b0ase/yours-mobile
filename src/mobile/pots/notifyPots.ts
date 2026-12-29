@@ -96,8 +96,13 @@ export const reschedulePotReminders = async (now = Date.now()) => {
   }
 };
 
+/** Test hook: hear every notice, whatever the platform. */
+let heard: ((title: string, body: string) => void) | null = null;
+export const _hearNotices = (f: typeof heard) => void (heard = f);
+
 /** Post a notice now (payment failed, pot low). */
 export const notifyPot = async (title: string, body: string) => {
+  heard?.(title, body);
   if (!(await granted())) return;
   try {
     await LocalNotifications.schedule({

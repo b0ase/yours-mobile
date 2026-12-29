@@ -164,6 +164,8 @@ const heldBack = async (deps: PayDeps, potId: string, id: string, now: number): 
   const answer = await deps.takenOver(potId, id).catch(() => 'unknown' as const);
   const sub = getSub(id);
   if (typeof answer === 'object') {
+    // Stopped while this was asked (a backup just heard the other device has it now): nothing is left to choose.
+    if (!live(id)) return ON_OTHER_DEVICE;
     if (sub?.which !== answer.ask) patch(id, () => ({ which: answer.ask, unchecked: undefined }));
     if (!sub?.which)
       deps.notify?.(

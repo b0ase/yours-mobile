@@ -121,7 +121,7 @@ export const deletedWarning = (s: WalletBackupState): string | null =>
 
 /** On the device that stopped: if the other one is never opened again, nobody pays. */
 export const movedText = (name: string): string =>
-  `Paid from ${name} now, not from this device. If you no longer use that one, start it again here in Pots.`;
+  `Paid from ${name} now, not from this device. If you no longer use that one, start it again here.`;
 /** The same on Home, for what the person hasn't closed yet, and for what waits for their answer. null: nothing. */
 export const movedWarning = (subs: { payee: { name: string }; movedTo?: { name: string; seen?: true } }[]) => {
   const news = subs.filter((s) => s.movedTo && !s.movedTo.seen);
@@ -133,7 +133,7 @@ export const whichWarning = (subs: { payee: { name: string }; which?: string }[]
   const open = subs.filter((s) => s.which);
   if (!open.length) return null;
   const who = open.length === 1 ? open[0].payee.name : `${open.length} subscriptions`;
-  return `${who}: waiting. Another of your devices pays too. Open Pots to choose which one should.`;
+  return `${who}: waiting. Another of your devices pays too. Choose which one should.`;
 };
 
 /** Resume, when another device has it running or nobody can say. */

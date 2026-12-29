@@ -3,14 +3,16 @@ import { useState } from 'react';
 import { useResumeGuard } from '../walletBackup/ResumeGuard';
 import { resolvePayee } from './potSend';
 import { BY_HAND_MS } from './payDue';
-import { choosePayer, payAnyway } from './potsEngine';
+import { choosePayer, payAnyway, startPot } from './potsEngine';
 import { movedText } from '../walletBackup/status';
 import { approveReview, keyFingerprint, pointsSomewhereNew } from './payeeBinding';
+import { getAgentAccount } from '../agents/agentAccounts';
 import {
   amountSats,
   cancelSub,
   formatAmount,
   formatPeriod,
+  getPot,
   moveSub,
   potCurrencyOk,
   nextDue,
@@ -138,6 +140,7 @@ export const SubscriptionCard = ({
           {movedText(sub.movedTo.name)}
         </div>
       )}
+      {live && !sub.which && getAgentAccount(sub.potId)?.stopped && <PotStopped potId={sub.potId} />}
       {sub.unchecked?.told && live && !sub.needsReview && (
         <div className="flex flex-col gap-2 text-xs" style={{ color: '#FDB022' }} data-testid="sub-unchecked">
           Waiting: we couldn’t check whether another of your devices already pays this. If you know it doesn’t, pay it
@@ -183,6 +186,26 @@ export const SubscriptionCard = ({
           </button>
         </div>
       )}
+      {guard.sheet}
+    </div>
+  );
+};
+
+/** Resumed, but its pot isn't (a pot stops too when another device takes over): say so, or it looks as if it pays. */
+const PotStopped = ({ potId }: { potId: string }) => {
+  const guard = useResumeGuard();
+  return (
+    <div className="flex flex-col gap-2 text-xs" style={{ color: '#FDB022' }} data-testid="sub-pot-stopped">
+      The {getPot(potId)?.name ?? 'pot'} pot is stopped on this device, so nothing is paid from here.
+      <button
+        type="button"
+        disabled={guard.checking}
+        onClick={() => startPot(potId, guard.resume)}
+        className="self-start rounded-lg px-3 py-2 text-sm font-bold border-0"
+        style={{ background: LINE, color: '#fff' }}
+      >
+        {guard.checking ? 'Checking…' : 'Start the pot'}
+      </button>
       {guard.sheet}
     </div>
   );
