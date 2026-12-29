@@ -29,6 +29,9 @@ export const readConnectWith = (params: unknown): ConnectExtra[] | null => {
   return extras.length ? extras : null;
 };
 
+/** What the page says after a No to "who you are". */
+export const CONNECT_REFUSED = "You chose not to connect. Connect again when you're ready.";
+
 /**
  * The main button of a connect card with the calls line on it: it says what pressing it does. Without "who you are"
  * nothing on the card is allowed.

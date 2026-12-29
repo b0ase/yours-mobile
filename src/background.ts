@@ -195,6 +195,7 @@ import {
   type CallAppRow,
 } from './services/callSession';
 import {
+  CONNECT_REFUSED,
   CONNECT_WITH_ACTION,
   isConnectWithAction,
   mayAskFor,
@@ -9178,7 +9179,11 @@ if (!(
       sendResponse({ type: CONNECT_WITH_ACTION, ...r });
       if (originator && r.success) reconnectSeen(originator);
     } catch (error) {
-      sendResponse(cwiFailure(CONNECT_WITH_ACTION, error, message.originator, 'before'));
+      sendResponse(
+        isUserDenied(error)
+          ? { type: CONNECT_WITH_ACTION, success: false, error: CONNECT_REFUSED, ...USER_DENIED_FIELDS }
+          : cwiFailure(CONNECT_WITH_ACTION, error, message.originator, 'before'),
+      );
     }
     return true;
   };
