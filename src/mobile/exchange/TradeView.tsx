@@ -574,7 +574,7 @@ const MarketTradeView = ({ id, rate, fav, onFav, onBack, onPick }: TradeViewProp
               </div>
               <div className="flex justify-between border-t border-[#2b2f36] pt-1.5 font-semibold">
                 <span className="text-white">Total</span>
-                <span style={{ color: GREEN }}>
+                <span style={{ color: `var(--bw-lt-success, ${GREEN})` }}>
                   <Money sats={pending.listing.priceSats + fee + (overlayFee ?? 0)} rate={rate} /> + network fee
                 </span>
               </div>

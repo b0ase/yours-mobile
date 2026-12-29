@@ -74,7 +74,17 @@ let drive: Dir;
 const handle = () => drive as unknown as FileSystemDirectoryHandle;
 
 type W = { salt: string; usb: UsbSecurity; key: CryptoKey; passKey: string; cs: any; name: string };
-const wallet = async (name: string, salt: string, master = newMaster(), password = 'aa'.repeat(32)): Promise<W> => {
+/** Each wallet's own master, and the new one the first gets with a new recovery code. */
+const masters: Record<string, string> = { A: newMaster(), B: newMaster() };
+const newCode = newMaster();
+/** A wallet's backup key, worked out once: the stretching is slow on purpose, and nothing here changes a key. */
+const keys = new Map<string, CryptoKey>();
+const keyFor = async (passKey: string) => {
+  const key = keys.get(passKey) ?? (await deriveBackupKey(passKey, stickId));
+  keys.set(passKey, key);
+  return key;
+};
+const wallet = async (name: string, salt: string, master = masters[name], password = 'aa'.repeat(32)): Promise<W> => {
   const usb = {
     enabled: true,
     version: 1,
@@ -90,7 +100,7 @@ const wallet = async (name: string, salt: string, master = newMaster(), password
     salt,
     usb,
     passKey,
-    key: await deriveBackupKey(passKey, stickId),
+    key: await keyFor(passKey),
     cs: {
       storage,
       getAndSetStorage: async () => storage,
@@ -122,9 +132,14 @@ beforeEach(async () => {
   };
 });
 
+// Every key the tests use, worked out as the file loads: inside a test it was nearly all of the test's time.
+await wallet('A', 'salt-a');
+await wallet('B', 'salt-b');
+await wallet('A', 'salt-a', newCode);
+await wallet('A', 'salt-b', masters.A, 'bb'.repeat(32));
+
 test("a second wallet's sync stops before it writes, and turning its backup off erases nothing", async () => {
-  const a = await wallet('A', 'salt-a');
-  const b = await wallet('B', 'salt-b');
+  const [a, b] = [await wallet('A', 'salt-a'), await wallet('B', 'salt-b')];
   expect((await sync(a)).errors).toEqual([]);
   const before = drive.dump();
   expect(Object.keys(before).some((f) => f.includes('chunk-'))).toBe(true);
@@ -138,13 +153,12 @@ test("a second wallet's sync stops before it writes, and turning its backup off 
 });
 
 test('the same wallet after a new recovery code, a new salt or a new password keeps its backup going', async () => {
-  const master = newMaster();
-  await sync(await wallet('A', 'salt-a', master));
-  const rotated = await wallet('A', 'salt-a'); // new master
+  await sync(await wallet('A', 'salt-a'));
+  const rotated = await wallet('A', 'salt-a', newCode);
   expect((await sync(rotated)).errors).toEqual([]);
   drive.dirs.get('.yours')!.dirs.clear();
-  await sync(await wallet('A', 'salt-a', master));
-  const resalted = await wallet('A', 'salt-b', master, 'bb'.repeat(32));
+  await sync(await wallet('A', 'salt-a'));
+  const resalted = await wallet('A', 'salt-b', masters.A, 'bb'.repeat(32));
   expect((await sync(resalted)).errors).toEqual([]);
 });
 

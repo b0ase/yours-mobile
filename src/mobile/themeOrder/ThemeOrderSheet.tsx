@@ -261,6 +261,7 @@ export default function ThemeOrderSheet({ onClose, initialTab = 'order' }: { onC
 
   return createPortal(
     <div
+      data-lt-panel
       className="fixed inset-0 z-[1100] flex flex-col bg-[#0B0B0D] text-white"
       style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}
     >

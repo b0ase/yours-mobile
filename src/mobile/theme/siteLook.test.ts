@@ -2,7 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import { contrast } from './colour';
 import { parseConnectTheme, type WornTheme } from './connectSiteTheme';
 import { siteLookAccent } from './siteLook';
-import { currentAccentId, wearSiteLook, wearingSiteLook } from './accent';
+import {
+  currentAccentId,
+  switchToAccountAccent,
+  wearConnectedSiteTheme,
+  wearSiteLook,
+  wearingConnectedSiteTheme,
+  wearingSiteLook,
+} from './accent';
 import { accentById, packVars } from './accents';
 import { DARK_CARD_GROUND, ICON_RATIO, TEXT_RATIO } from './contrastGuard';
 import { isLightPattern } from '../wallet/cardPatternsLight';
@@ -118,5 +125,23 @@ describe('siteLookAccent', () => {
     wearSiteLook(null);
     expect(wearingSiteLook()).toBe(false);
     expect(currentAccentId()).toBe(before);
+  });
+  test('a wallet card that mounts later keeps it on; another account takes it off', () => {
+    switchToAccountAccent('one');
+    const own = currentAccentId();
+    wearSiteLook(siteLookAccent(dark));
+    switchToAccountAccent('one');
+    expect([wearingSiteLook(), currentAccentId(), accentById('custom').label]).toEqual([true, 'custom', 'Ember']);
+    wearSiteLook(null); // what comes back is the account's own
+    expect([wearingSiteLook(), currentAccentId()]).toEqual([false, own]);
+    // A bundled pack a site declared, the same way.
+    wearConnectedSiteTheme('nautical');
+    switchToAccountAccent('one');
+    expect([wearingConnectedSiteTheme(), currentAccentId()]).toEqual([true, 'nautical']);
+    wearConnectedSiteTheme(null);
+    expect([wearingConnectedSiteTheme(), currentAccentId()]).toEqual([false, own]);
+    wearSiteLook(siteLookAccent(dark));
+    switchToAccountAccent('two');
+    expect([wearingSiteLook(), currentAccentId()]).toEqual([false, own]);
   });
 });

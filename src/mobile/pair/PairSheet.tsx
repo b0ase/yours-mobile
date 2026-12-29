@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import { formatPairCode } from '../../pair/protocol';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -42,6 +43,7 @@ export default function PairSheet({
   allowCli?: boolean;
 }) {
   const [stage, setStage] = useState<Stage>(initial ? { k: 'joining' } : { k: 'scan' });
+  useKeepOpen(stage.k === 'joining' || stage.k === 'confirm');
   const [paste, setPaste] = useState('');
   // Extension: a desktop can't scan its own screen, so paste comes first; the webcam is opt-in.
   const [camera, setCamera] = useState(!IS_EXTENSION);

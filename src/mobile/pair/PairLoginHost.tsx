@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { LogIn } from 'lucide-react';
@@ -12,6 +13,7 @@ const PANEL = '#17191E';
 
 function Sheet({ host, origin, handle, proven }: { host: string; origin: string; handle: string; proven: boolean }) {
   useBackClose(true, () => answerLogin(false));
+  useKeepOpen(true);
   return createPortal(
     <div
       className="fixed inset-0 z-[430] flex items-end justify-center"

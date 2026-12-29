@@ -126,12 +126,12 @@ export const RevealSheet = ({
           <img src={one.url} alt="" className="w-full max-h-48 object-contain rounded-xl" />
         )}
         {oneBlocked ? (
-          <p className="m-0" role="alert" style={{ color: '#FFB020' }}>
+          <p className="m-0" role="alert" style={{ color: 'var(--bw-lt-text, #FFB020)' }}>
             {revealBlockedMessage(oneBlocked.item.header.mime, oneBlocked.verdict)}
           </p>
         ) : (
           <>
-            <p className="m-0" style={{ color: '#FFB020' }}>
+            <p className="m-0" style={{ color: 'var(--bw-lt-text, #FFB020)' }}>
               This can't be undone. Once revealed, anyone can see it on chain, for good. Your private copy stays locked.
             </p>
             <p className="m-0 text-xs" style={{ color: '#bbb' }}>
@@ -144,7 +144,7 @@ export const RevealSheet = ({
         {!single && blocked.length > 0 && (
           <div className="flex flex-col gap-1" role="alert">
             <Thumbs label={`Can't be revealed (${blocked.length}): location data`} items={blocked.map((b) => b.item)} />
-            <p className="m-0 text-xs" style={{ color: '#FFB020' }}>
+            <p className="m-0 text-xs" style={{ color: 'var(--bw-lt-text, #FFB020)' }}>
               {blocked.length === 1 ? 'This item contains' : 'These items contain'} location data (where it was taken).
               Revealing would publish that for good. Location removal is coming soon; until then{' '}
               {blocked.length === 1

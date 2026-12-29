@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import { useEffect, useRef, useState } from 'react';
 import {
   Ban,
@@ -47,7 +48,7 @@ import { keepCallName } from '../../services/callName';
 import { MediaPermissionNote } from '../permissions/MediaPermissionNote';
 import { keptText } from './friends';
 import { addContact, inBook } from '../book/store';
-import { END_TEXT, formatDuration, videoLayout, type CallState } from './machine';
+import { busy, END_TEXT, formatDuration, videoLayout, type CallState } from './machine';
 import { amountLabel } from './rateCard';
 import { canShareScreen, shareLayout } from './screenShare';
 import { isNative } from '../native';
@@ -152,6 +153,7 @@ export const CallScreen = () => {
   const { paymail, handle } = useAccountNames(identityAddress, '', '', false);
   const myName = paymail || handle;
   const { call, error, denied, sharing, remoteShare, record, recordStopFailed } = useCalls();
+  useKeepOpen(busy(call));
   const [note, setNote] = useState('');
   const localRef = useRef<HTMLVideoElement>(null);
   const remoteRef = useRef<HTMLVideoElement>(null);

@@ -81,6 +81,7 @@ export const ScoreSheet = ({
     onClick={onClose}
   >
     <div
+      data-lt-panel
       className="w-full sm:max-w-[480px] max-h-[85vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 flex flex-col gap-3"
       style={{ background: 'var(--bw-surface)', border: `1px solid ${LINE}` }}
       onClick={(e) => e.stopPropagation()}

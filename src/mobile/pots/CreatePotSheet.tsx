@@ -268,7 +268,7 @@ export const AddOrderSheet = ({
       )}
       {error && (
         <div className="flex flex-col gap-1.5">
-          <div className="text-xs" style={{ color: '#FDA29B' }}>
+          <div className="text-xs" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
             {error}
           </div>
           <ErrorActions message={String(error)} />

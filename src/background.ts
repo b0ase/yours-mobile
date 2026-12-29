@@ -60,6 +60,9 @@ import {
 import { couldAsk } from './services/lineCalls';
 import { allowedPrompt, PAGE_GONE_SAID_MS, PAGE_THERE_ACTION, pageThere } from './services/pageThere';
 import { SHEET_THERE_ACTION, SheetPage } from './services/sheetPage';
+import { WalletPages } from './services/walletPages';
+import { WalletToggle } from './services/walletToggle';
+import { ConnectedSites, isConnectedNow, isIdentityGrant } from './services/connectedSites';
 import { isFullscreenWindow, openPromptWindowId, promptForNewPanel } from './services/panelPrompt';
 import { SHEET_TAMPERED_ACTION, tamperedSheetTab } from './services/inPageTamper';
 import { isSessionExpired } from './utils/lockTimeout';
@@ -858,6 +861,9 @@ let reinitPromise: Promise<WalletInterface | null> | null = null;
 // When the browser-action popup opens, it connects with name 'extension-popup'.
 // When it closes, the port disconnects automatically. No timers needed.
 const activePopupPorts = new Set<chrome.runtime.Port>();
+/** The same pages, with their window: for a site's button that closes the wallet again (services/walletToggle.ts). */
+const walletPages = new WalletPages<chrome.runtime.Port>();
+const walletToggle = new WalletToggle(walletPages);
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === 'extension-popup') {
     activePopupPorts.add(port);
@@ -868,8 +874,10 @@ chrome.runtime.onConnect.addListener((port) => {
     // queued one from its browser window. It announces PANEL_READY, with its window, once its listener is attached
     // (App.tsx keepPanelPort). Never waits on a click in the page.
     port.onMessage.addListener((m: unknown) => {
-      if ((m as { action?: string })?.action !== 'PANEL_READY') return;
-      const { windowId } = m as { windowId?: unknown };
+      if (walletPages.answered(m) || (m as { action?: string })?.action !== 'PANEL_READY') return;
+      const { windowId, born } = m as { windowId?: unknown; born?: unknown };
+      if (typeof windowId === 'number')
+        walletPages.add(port, { windowId, panel: isPanel, born: typeof born === 'number' ? born : 0 });
       if (isPanel && typeof windowId === 'number') {
         panelWindows.set(port, windowId);
         const on = panelSurface(windowId);
@@ -885,6 +893,7 @@ chrome.runtime.onConnect.addListener((port) => {
     setTimeout(() => void pushSiteTheme(true), 300);
     port.onDisconnect.addListener(() => {
       activePopupPorts.delete(port);
+      walletPages.remove(port);
       const windowId = panelWindows.get(port);
       panelWindows.delete(port);
       if (windowId === undefined || [...panelWindows.values()].includes(windowId)) return;
@@ -892,7 +901,10 @@ chrome.runtime.onConnect.addListener((port) => {
       const on = panelSurface(windowId);
       const had = [...placed].some(([, at]) => at === on);
       shownOn.delete(on);
-      if (had) denyPrompts((q) => placed.get(promptKey(q)) === on);
+      if (!had) return;
+      // A site's button was closing it and one came in at that moment: it is asked somewhere else, not refused.
+      if (walletToggle.leaving(windowId)) showAgain((q) => placed.get(promptKey(q)) === on);
+      else denyPrompts((q) => placed.get(promptKey(q)) === on);
     });
   }
 });
@@ -2140,6 +2152,32 @@ const identityLineShown = (originator: string) => {
 /** The person allowed a site's own "who you are" permission. Being shown is not that, nor is a reconnect line. */
 const identityGrants = new SiteSignal();
 
+/** Who may close the wallet with its own button (services/walletToggle.ts): a site this account is connected to now. */
+const connectedSites = new ConnectedSites(() => chrome.storage.local);
+const connectedNow = async (site: string): Promise<boolean> => {
+  await chromeStorageService.getAndSetStorage();
+  const now = Date.now();
+  return isConnectedNow(site, unlockedIdentityKey(), {
+    sites: connectedSites,
+    blockState: siteBlockState,
+    needsReconnect: (o) => updateReconnectState((s) => ({ result: needsReconnect(s, o, now) })),
+    holdsIdentity: async (o) => {
+      const grants = (await accountContext?.permissionStore?.listGrants()) ?? [];
+      return grants.some((g) => sameSite(g.key.originator, o) && isIdentityGrant(g, now));
+    },
+  });
+};
+/** Call it before asking for the key; what it returns, with the answer. */
+const connecting = (originator: string | undefined): (() => void) => {
+  if (!originator || originator === ADMIN_ORIGINATOR) return () => undefined;
+  const site = normalizeOriginator(originator);
+  const stamp = connectedSites.stamp(site);
+  return () => void connectedSites.note(site, unlockedIdentityKey(), stamp).catch(() => undefined);
+};
+const noLongerConnected = (originator: string | undefined) => {
+  if (originator) void connectedSites.forget(originator).catch(() => undefined);
+};
+
 let siteReadCounter = 0;
 /**
  * A read-only "See your …" line on the site's connect sheet (services/siteRead.ts): the balance
@@ -2575,6 +2613,8 @@ let popupWindowId: number | undefined;
 let denyAllPendingPrompts: () => void = () => undefined;
 let denyPrompts: (which: (p: PlacedPrompt) => boolean, from?: { kind: PromptKind; requestID: string }[]) => void = () =>
   undefined;
+/** Show these prompts again, wherever they can be shown now. Set in the worker. */
+let showAgain: (which: (p: PlacedPrompt) => boolean) => void = () => undefined;
 /** Deny every open permission sheet, leaving sites that wait for an unlock waiting (the account is changing). */
 let denyPermissionSheets: (reason: string) => void = () => undefined;
 /** Deny the open prompts of one originator (its grants were just revoked: Forget, unpair, lapse). */
@@ -2622,6 +2662,23 @@ const isAppWindow = (windowId: number): Promise<boolean> => {
 };
 /** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
 const openWalletLimiter = new OpenWalletLimiter();
+// Chrome 142 and later says so itself; before that the panel's port going is what tells.
+(chrome as unknown as { sidePanel?: { onClosed?: { addListener: (f: (i: { windowId: number }) => void) => void } } }).sidePanel?.onClosed?.addListener(
+  ({ windowId }) => walletToggle.panelClosed(windowId),
+);
+/** The same for the wallet's own windows. */
+const waitsInWindow = (): boolean =>
+  promptIn((at) => at === 'window') || (!hasSidePanel() && hasQueuedDappUi()) || (pendingWalletWaiters.length > 0 && unlockPlaces().window);
+/** Something in that window's panel waits for the person: a site's button may not close it. */
+const waitsInPanel = (windowId: number): boolean => {
+  const on = panelSurface(windowId);
+  return (
+    panelPromptOnConnect?.on === on ||
+    promptIn((at) => at === on) ||
+    unlockWaitsIn(on) ||
+    pendingPrompts().some((p) => mayShowOn(on, p))
+  );
+};
 let inPageSheet: { tabId: number; token: string; page?: string; doc?: string } | undefined;
 /**
  * A tab's page closed or loaded again (`left`: closed, or another site; `now`: the new page, when it is what told us):
@@ -4491,6 +4548,7 @@ if (isInServiceWorker) {
         const { originator } = originatorForOrigin(sender.origin);
         if (originator) {
           void updateReconnectState((s) => ({ state: noteDisconnect(s, originator, Date.now()), result: null }));
+          noLongerConnected(originator);
           // Disconnect revokes the site's balance read too: its grant is deleted, and until it reconnects the grant
           // reads as absent (needsReconnect) even where the store was not open to delete it.
           void revokeBalanceGrant(originator);
@@ -4597,22 +4655,25 @@ if (!(
     }
 
     // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the person's own wallet.
-    // Before the framed-site check, so a frame is refused here instead of getting a pair sheet. Nothing is read from
-    // the message: the frame, tab and window are Chrome's. The side panel is opened before any await (it needs the tap).
+    // Before the framed-site check, so a frame is refused here instead of getting a pair sheet. Only `toggle` is
+    // read from the message (may this press close it again?): the frame, tab and window are Chrome's. The side panel is opened before any await (it needs the tap).
     if (isOpenWalletAction(message?.action)) {
       if (isFromExtension) {
         sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
         return true;
       }
-      void runOpenWallet(
-        {
-          topFrame: sender.frameId === 0,
-          tabId: sender.tab?.id,
-          windowId: sender.tab?.windowId,
-          app: message.app === true, // our content script's word, never the page's (services/appWindow.ts)
-        },
-        openWalletLimiter,
-        chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome),
+      const from = {
+        topFrame: sender.frameId === 0,
+        tabId: sender.tab?.id,
+        windowId: sender.tab?.windowId,
+        app: message.app === true, // our content script's word, never the page's (services/appWindow.ts)
+        site: normalizeOriginator(originatorForOrigin(sender.origin).originator ?? ''),
+      };
+      const deps = { ...chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome), waitsInPanel, waitsInWindow, mayClose: () => connectedNow(from.site) };
+      void (
+        message.params?.toggle === true
+          ? walletToggle.press(from, openWalletLimiter, deps)
+          : runOpenWallet(from, openWalletLimiter, deps)
       ).then((r) => sendResponse({ type: message.action, ...r }));
       return true;
     }
@@ -6974,6 +7035,7 @@ if (!(
   const processPermissionsRevokeOne = async (message: { token: PermissionToken }, sendResponse: CallbackResponse) => {
     try {
       const wpm = (await ensureWallet(true)) as LocalWalletPermissionsManager;
+      noLongerConnected((message.token as { originator?: string }).originator);
       // By the grant itself: the manager reads the token's id back wrongly when the site has a port.
       if (!(await revokeGrantByToken(accountContext?.permissionStore as never, message.token)))
         await wpm.revokePermission(message.token);
@@ -7053,6 +7115,7 @@ if (!(
       const wpm = (await ensureWallet(true)) as LocalWalletPermissionsManager;
       // Open sheets for this originator are denied first, so approving one afterwards writes nothing.
       denyPendingPromptsFor(message.originator);
+      noLongerConnected(message.originator);
       // Envelopes and streaming grants are spend rights too: Forget site / Revoke all / unpair ends them (Coin
       // return) and revokes the site's streaming grants (b-Aware rows 53, 62, 24 Oct 2026).
       const site = normalizeOriginator(message.originator);
@@ -8300,6 +8363,7 @@ if (!(
     if (response.block) {
       // Its queued requests are refused now, before their own sheet opens.
       denyPendingPromptsFor(bundle.originator);
+      noLongerConnected(bundle.originator);
     }
     const blockSite = async () => {
       if (!response.block || !accountContext?.permissionStore) return;
@@ -9282,6 +9346,7 @@ if (!(
               memory: contactsMemory as unknown as ConnectLine['memory'],
               drop: drop(CONTACTS_READ_BASKET, contactsMemory),
             };
+      const connected = connecting(originator);
       const r = await runConnectWith(
         from,
         message.params,
@@ -9289,7 +9354,10 @@ if (!(
         APP_NAME,
       );
       sendResponse({ type: CONNECT_WITH_ACTION, ...r });
-      if (originator && r.success) reconnectSeen(originator);
+      if (originator && r.success) {
+        reconnectSeen(originator);
+        connected();
+      }
     } catch (error) {
       sendResponse(
         isUserDenied(error)
@@ -9374,7 +9442,9 @@ if (!(
       );
       const w = await ensureWallet();
       console.log('[background] processCWIGetPublicKey: ensureWallet resolved, calling w.getPublicKey...');
+      const connected = connecting(message.originator);
       const result = await w.getPublicKey(message.params, message.originator);
+      if ((message.params as { identityKey?: unknown })?.identityKey === true) connected();
       console.log('[background] processCWIGetPublicKey: getPublicKey returned successfully');
       sendResponse({
         type: CWIEventName.GET_PUBLIC_KEY,
@@ -10484,6 +10554,12 @@ if (!(
   };
 
   /** Refuse only some of the waiting prompts: the ones on the surface the person closed. */
+  showAgain = (which) => {
+    for (const p of pendingPrompts().filter(which)) {
+      placed.delete(promptKey(p));
+      showPromptUi(p.kind, p.requestID);
+    }
+  };
   denyPrompts = (which, from = pendingPrompts()) => {
     const wallet = accountContext?.wallet;
     const dismissed = () => new Error(DISMISSED);

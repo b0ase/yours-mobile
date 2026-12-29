@@ -23,8 +23,11 @@ class FakeWS {
   constructor(public url: string) {
     FakeWS.all.push(this);
   }
+  /** Somebody waiting for the next thing sent. */
+  heard: () => void = () => undefined;
   send(d: string) {
     this.sent.push(d);
+    this.heard();
   }
   close() {
     if (this.readyState === 3) return;
@@ -63,10 +66,6 @@ sessions.setAgentPairDeps({ ctx: undefined, currentId: '1AccountAAAAAAAAAAAAAAAA
 
 const HOST = 'https://scamcity.example';
 const settle = () => new Promise<void>((r) => setTimeout(r, 25));
-const until = async (cond: () => Promise<boolean> | boolean, ms = 2_000) => {
-  const end = Date.now() + ms;
-  while (!(await cond()) && Date.now() < end) await settle();
-};
 
 const pair = async (channel: string) => {
   const siteKey = PrivateKey.fromRandom();
@@ -89,20 +88,18 @@ const pair = async (channel: string) => {
   return { site: new Sealer(key, 'site'), phone: new Sealer(key, 'site'), ws };
 };
 
-/** Sends one request and waits for its answer, read with a fresh reader each time. */
+/** Sends one request and reads what is sent back until its answer is there: no clock, so a slow machine only takes longer. */
 const request = async (p: Awaited<ReturnType<typeof pair>>, id: string, action: string) => {
+  let read = p.ws.sent.length;
   p.ws.deliver(await p.site.seal({ t: 'req', id, action, params: {} }));
-  let res: PairMessage | undefined;
-  await until(async () => {
-    for (const raw of p.ws.sent) {
-      const f = JSON.parse(raw);
-      if (!('s' in f)) continue;
-      const m = await p.phone.open(f);
-      if (m && m.t === 'res' && m.id === id) res = m;
+  for (;;) {
+    while (read < p.ws.sent.length) {
+      const f = JSON.parse(p.ws.sent[read++]);
+      const m: PairMessage | null = 's' in f ? await p.phone.open(f) : null;
+      if (m && m.t === 'res' && m.id === id) return m;
     }
-    return !!res;
-  });
-  return res;
+    await new Promise<void>((r) => (p.ws.heard = r));
+  }
 };
 
 describe('a paired site gets the code of a failure', () => {

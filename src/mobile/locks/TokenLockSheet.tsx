@@ -22,7 +22,7 @@ const GOLD = 'var(--bw-accent)';
 const PANEL = '#17191E';
 const LINE = '#2b2f36';
 const MUTED = '#98A2B3';
-const RED = '#F97066';
+const RED = 'var(--bw-lt-danger, #F97066)';
 const GREEN = '#32D583';
 
 const inputCls =
@@ -184,6 +184,7 @@ export const TokenLockSheet = ({
   return createPortal(
     <div className="fixed inset-0 z-[1000] flex items-end justify-center bg-black/70" onClick={onClose}>
       <div
+        data-lt-panel
         className="w-full max-w-md max-h-[92vh] overflow-y-auto rounded-t-3xl p-5 flex flex-col gap-4"
         style={{ background: '#0b0b0c', borderTop: `1px solid ${LINE}` }}
         onClick={(e) => e.stopPropagation()}

@@ -1497,6 +1497,101 @@
 }
 /* dark-fills:end */
 
+/* Set on light themes only, so `var(--bw-lt-text, #fff)` keeps the original colour on every dark theme. For sheets where
+   a person agrees, signs or pays and whose own pale or bright words would be lost once the panel turns light. */
+:root[data-bw-pack='light'] {
+  --bw-lt-text: var(--bw-text);
+  --bw-lt-muted: var(--bw-muted);
+  --bw-lt-danger: var(--bw-danger);
+  --bw-lt-success: var(--bw-success);
+  --bw-lt-card: var(--bw-card);
+  --bw-lt-on-accent: var(--bw-on-accent);
+  --bw-lt-on-danger: #fff;
+}
+
+/* A grey button filled with the hairline colour: on the coloured papers that is near-black, under dark words. */
+:root[data-bw-pack='light'] button:is([style*='background: var(--bw-line'], .bg-\[\#2b2f36\]) {
+  background: var(--bw-card2) !important;
+}
+/* White words on a red that stays red. */
+:root[data-bw-pack='light'] [data-on-danger] {
+  color: var(--bw-lt-on-danger, #fff) !important;
+}
+/* Art that stays dark on every theme: its accent words and marks can't take a light theme's dark accent. */
+:root[data-bw-pack='light'] [data-dark-art] {
+  --bw-accent: #e6d08a;
+}
+/* A panel on a scrim that turns light but isn't itself the dialog: its words and fields take the ink. */
+:root[data-bw-pack='light'] [data-lt-panel] :is(.text-white, input, select) {
+  color: var(--bw-text) !important;
+  -webkit-text-fill-color: var(--bw-text);
+}
+
+:root[data-bw-pack='light']
+  :is(.bg-black\/50, .bg-black\/60, .bg-black\/65, .bg-black\/70, .bg-black\/80)
+  .bg-\[var\(--bw-surface\)\]
+  .text-white {
+  color: var(--bw-text);
+}
+:root[data-bw-pack='light'] [data-lt-panel] :is(.text-gray-300, .text-gray-400) {
+  color: var(--bw-muted);
+}
+:root[data-bw-pack='light'] [data-lt-panel] .text-red-300 {
+  color: var(--bw-danger);
+}
+
+/* The approval card (components/approval), which every payment, connection and signature goes through: the sweep above
+   turns its dark ground light, so its gold, cream and grey words take the theme's checked inks and its main button the
+   ink for its accent fill. The dark art panel (data-approval-art) keeps its own colours. */
+:root[data-bw-pack='light']
+  [data-approval-scroll]
+  :is(
+    [style*='color: rgb(245, 197, 66)'],
+    [style*='color: rgb(241, 234, 217)'],
+    [style*='color: rgb(244, 230, 230)']
+  ):not([data-approval-art] *) {
+  color: var(--bw-text) !important;
+}
+:root[data-bw-pack='light']
+  [data-approval-scroll]
+  :is([style*='color: rgb(163, 154, 133)'], [style*='color: rgb(207, 200, 182)']):not([data-approval-art] *) {
+  color: var(--bw-muted) !important;
+}
+:root[data-bw-pack='light']
+  [data-approval-scroll]
+  :is(
+    [style*='color: rgb(255, 138, 138)'],
+    [style*='color: rgb(255, 107, 107)'],
+    [style*='color: rgb(217, 165, 165)']
+  ):not([data-approval-art] *) {
+  color: var(--bw-danger) !important;
+}
+:root[data-bw-pack='light'] [data-approval-scroll] button[style*='var(--bw-accent-hi), var(--bw-accent))'] {
+  color: var(--bw-on-accent) !important;
+}
+:root[data-bw-pack='light'] [data-approval-scroll] [data-testid='approval-choices'] {
+  box-shadow: none !important;
+}
+/* Its glow stays by the button: in a pack's or a site's own bright accent it lit the ground behind "Not now". */
+:root[data-bw-pack] [data-approval-scroll] button[style*='var(--bw-accent-hi), var(--bw-accent))'] {
+  box-shadow: 0 4px 14px rgb(var(--bw-accent-rgb) / 0.35) !important;
+}
+/* A dark site's look: its ink is picked for the accent, and may not read on the site's own second accent. */
+:root[data-bw-theme='custom'][data-bw-pack='dark']
+  [data-approval-scroll]
+  button[style*='var(--bw-accent-hi), var(--bw-accent))'] {
+  background: var(--bw-accent) !important;
+}
+/* Can't be pressed yet: a plain grey button instead of a faded one, whose words were too pale on a light panel. */
+:root[data-bw-pack='light'] [data-approval-scroll] [data-testid='approval-choices'] button:disabled {
+  opacity: 1 !important;
+  color: var(--bw-muted) !important;
+}
+:root[data-bw-pack='light'] [data-approval-scroll] button[style*='var(--bw-accent-hi), var(--bw-accent))']:disabled {
+  background: var(--bw-card2) !important;
+  box-shadow: none !important;
+}
+
 /* White: dark gradient cards (bChat token cards, credits cards, bMovies register banner) go white with a hairline.
    Full-screen stages (Spaces, Calls, Sent) and artwork placeholders keep their dark art. Every light pack. */
 :root[data-bw-pack='light']

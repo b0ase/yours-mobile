@@ -65,11 +65,13 @@ describe('size of what the server sent', () => {
   test('small outputs count like any other: not shown, not paid', () => {
     const dust = { lockingScript: p2pkhScript(evil), satoshis: 1 };
     expect(() => checkOutputsMatchShown([pay, dust], shown)).toThrow(/Nothing was paid/);
-    const many = Array.from({ length: 20_000 }, () => ({ script: p2pkhScript(evil), satoshis: 1 }));
+    const script = p2pkhScript(evil); // the same for all of them: worked out once
+    const many = Array.from({ length: 20_000 }, () => ({ script, satoshis: 1 }));
     const q = { quote_id: 'q', outputs: many, memo_hex: '006a', usd: 1, sats: 20_000, expires_at: '' };
-    expect(quoteShown(q)).toHaveLength(20_000); // every one is on the list that is checked against our address
+    const all = quoteShown(q);
+    expect(all).toHaveLength(20_000); // every one is on the list that is checked against our address
     const outputs = many.map((o) => ({ lockingScript: o.script, satoshis: 1 }));
-    expect(() => checkOutputsMatchShown(outputs, quoteShown(q))).toThrow(/too many parts/);
+    expect(() => checkOutputsMatchShown(outputs, all)).toThrow(/too many parts/);
   });
   test('a 0-sat output must be data, and small', () => {
     expect(() => checkOutputsMatchShown([pay, { ...pay, satoshis: 0 }], shown)).toThrow(/Nothing was paid/);
