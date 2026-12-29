@@ -81,18 +81,19 @@ describe('reconnectGate', () => {
     s = noteCall(s, site, back + 60);
     expect(needsReconnect(s, site, back + 70)).toBe(false);
   });
-  test('b-Aware 934: a call exactly at the gap is still in use; the lapse keeps its first time', () => {
+  test('b-Aware 934: a call exactly at the gap is still in use; a later lapse is noted too', () => {
     let s = noteCall(emptyReconnectState(), site, 0);
     s = noteCall(s, site, RECONNECT_GAP_MS);
     expect(s.off[site]).toBeUndefined();
     s = noteCall(s, site, 3 * RECONNECT_GAP_MS);
     // The moment the day was over, so that what is allowed on the next sheet is later.
     expect(s.off[site]).toBe(2 * RECONNECT_GAP_MS);
+    // What was allowed in between (contacts, a balance) is asked again after another day of silence, as it always was.
     s = noteCall(s, site, 5 * RECONNECT_GAP_MS);
-    // The moment the day was over, so that what is allowed on the next sheet is later.
-    expect(s.off[site]).toBe(2 * RECONNECT_GAP_MS);
+    expect(s.off[site]).toBe(4 * RECONNECT_GAP_MS);
     const d = noteDisconnect(noteCall(emptyReconnectState(), site, 0), site, 10);
-    expect(noteCall(d, site, 2 * RECONNECT_GAP_MS).off[site]).toBe(10);
+    expect(noteCall(d, site, 100).off[site]).toBe(10);
+    expect(noteCall(d, site, 2 * RECONNECT_GAP_MS).off[site]).toBe(RECONNECT_GAP_MS);
   });
   test('an explicit disconnect asks exactly once on the next real connect', () => {
     let s = noteCall(emptyReconnectState(), site, 1000);
