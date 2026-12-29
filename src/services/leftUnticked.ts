@@ -57,7 +57,9 @@ export const leftKey = (r: BundleRequest): string | undefined => {
   if (r.balanceRead) return 'read:balance';
   if (r.collectiblesRead) return 'read:collectibles';
   if (r.collectibleProof) return 'read:proof';
-  if (r.type === 'spending' || r.reconnect || r.framePair || r.seal) return undefined;
+  if (r.mailRead) return 'read:mail';
+  if (r.contactsRead) return 'read:contacts';
+  if (r.type === 'spending' || r.reconnect || r.framePair || r.seal || r.contactSave) return undefined;
   if (isOneUseRequest(r) || isKeyLinkRequest(r) || isCertificateCallRequest(r)) return undefined;
   if (isIdentityKeyRequest(r) || isSignInRequest(r)) return undefined;
   const priv = r.privileged ? 'privileged:' : '';

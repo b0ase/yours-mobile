@@ -26,9 +26,9 @@ import { BchatClient, defaultHttp, loadSession } from '../chat/api';
 import { dmRooms, payTarget, type Contact } from '../chat/contacts';
 import { previewText, roomActivity, roomTitle } from '../chat/messages';
 import { requestDm } from '../chat/segmentNav';
-import { addFriend, removeFriend } from '../calls/friends';
+import { addContact, editContact, removeContact } from '../book/store';
+import { useDraft } from '../book/draft';
 import { FriendsNotice } from './FriendsNotice';
-import { asFavourite, loadFavourites, saveFavourites, toggleFavourite, type Favourite } from '../calls/phone';
 import { loadRecents } from '../wallet/send/sendLogic';
 import { requestPay } from '../wallet/payNav';
 import { setWalletKind } from '../wallet/walletKind';
@@ -67,7 +67,6 @@ import {
   sortFriends,
   spaceInviteText,
   suggestions as suggest,
-  withLocal,
   type DmInfo,
   type Friend,
   type LocalFriendData,
@@ -115,7 +114,6 @@ const useFriendData = () => {
   const names = useAccountNames(acct, '', '', false);
   const recents = useMemo(() => loadRecents(acct), [acct]);
   const [local, setLocalState] = useState<LocalFriendData>(() => loadLocal(acct));
-  const [favs, setFavs] = useState<Favourite[]>(() => loadFavourites(acct || 'default'));
   const [dms, setDms] = useState<DmInfo[]>([]);
   const addresses = useMemo(() => {
     const a = account?.addresses;
@@ -126,7 +124,6 @@ const useFriendData = () => {
 
   useEffect(() => {
     setLocalState(loadLocal(acct));
-    setFavs(loadFavourites(acct || 'default'));
   }, [acct]);
 
   const session = loadSession();
@@ -158,9 +155,7 @@ const useFriendData = () => {
     saveLocal(acct, d);
   };
   const toggleFav = (c: Contact) => {
-    const next = toggleFavourite(favs, asFavourite(c));
-    setFavs(next);
-    saveFavourites(acct || 'default', next);
+    editContact(c.cards ?? [], c, { favourite: !c.mine?.favourite });
   };
   const payments: PaymentRow[] = useMemo(
     () =>
@@ -180,10 +175,10 @@ const useFriendData = () => {
         dms,
         payments,
         domain,
-        local,
-        favourites: new Set(favs.map((x) => x.id)),
+        nicknames: Object.fromEntries(contacts.map((c) => [c.id, c.mine?.nick ?? ''])),
+        favourites: new Set(contacts.filter((c) => c.mine?.favourite).map((c) => c.id)),
       }),
-    [contacts, recents, dms, payments, domain, local, favs],
+    [contacts, recents, dms, payments, domain],
   );
   return {
     acct,
@@ -273,7 +268,7 @@ const AddFriend = ({
     setBusy(true);
     setErr('');
     try {
-      await addFriend({ key: cand.key, name: cand.label, avatar: cand.resolved?.avatar ?? null });
+      await addContact({ key: cand.key, name: cand.label, avatar: cand.resolved?.avatar ?? null });
       const handle = cand.label.startsWith('$') ? cand.label.slice(1).toLowerCase() : null;
       setText('');
       setCand(null);
@@ -499,8 +494,9 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
   const [panel, setPanel] = useState<'none' | 'request' | 'invite' | 'nft'>('none');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
-  const [nick, setNick] = useState(data.local.nicknames[c.id] ?? '');
-  const [notes, setNotes] = useState(data.local.notes[c.id] ?? '');
+  const mine = useDraft({ nick: c.mine?.nick ?? '', notes: c.mine?.notes ?? '' }, (change, was) =>
+    editContact(c.cards ?? [], c, change, was),
+  );
   const [loadingHist, setLoadingHist] = useState(false);
   const [histErr, setHistErr] = useState('');
   const [removing, setRemoving] = useState(false);
@@ -755,16 +751,16 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
         </section>
 
         <section className="fr-section">
-          <h2 className="fr-h2">Only on this device</h2>
+          <h2 className="fr-h2">Only you can see this</h2>
           <label className="fr-small fr-muted" htmlFor="fr-nick">
             Nickname
           </label>
           <input
             id="fr-nick"
-            value={nick}
+            value={mine.text('nick')}
             maxLength={40}
-            onChange={(e) => setNick(e.target.value)}
-            onBlur={() => data.setLocal(withLocal(data.local, 'nicknames', c.id, nick))}
+            onChange={(e) => mine.type('nick', e.target.value)}
+            onBlur={() => mine.keep('nick')}
             placeholder={safeText(c.name)}
           />
           <label className="fr-small fr-muted" htmlFor="fr-note">
@@ -772,20 +768,20 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
           </label>
           <textarea
             id="fr-note"
-            value={notes}
-            maxLength={500}
+            value={mine.text('notes')}
+            maxLength={4000}
             rows={4}
-            onChange={(e) => setNotes(e.target.value)}
-            onBlur={() => data.setLocal(withLocal(data.local, 'notes', c.id, notes))}
-            placeholder="Private notes. Never synced or shared."
+            onChange={(e) => mine.type('notes', e.target.value)}
+            onBlur={() => mine.keep('notes')}
+            placeholder="Private notes. Never shared."
           />
-          {c.sources.includes('friend') && c.identityKey && (
+          {c.sources.includes('friend') && c.cards && (
             <button
               className="fr-btn is-danger"
               disabled={removing}
               onClick={() => {
                 setRemoving(true);
-                void removeFriend(c.identityKey!)
+                void removeContact(c.cards!)
                   .then(() => navigate('/m/friends'))
                   .catch(() => setRemoving(false));
               }}

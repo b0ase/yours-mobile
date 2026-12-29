@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { Contact } from '../chat/contacts';
 import {
   buildCard,
@@ -11,7 +11,6 @@ import {
   parseBitsignPublic,
   parseRoles,
 } from './contactCardData';
-import { contactNoteKey, isEmptyNotes, loadNotes, saveNotes } from './contactNotes';
 import { keepGlobals } from '../../testing/stubGlobals';
 
 // bun runs every test file in one process: put back the globals this file swaps so they can't leak into the next.
@@ -118,58 +117,6 @@ describe('contact card: merging', () => {
       avatarUrl: null,
     });
     expect(parseBitsignPublic({ error: 'not-found' })).toBeNull();
-  });
-});
-
-describe('contact notes: local only', () => {
-  const mem = new Map<string, string>();
-  beforeEach(() => {
-    mem.clear();
-    (globalThis as { localStorage?: unknown }).localStorage = {
-      getItem: (k: string) => mem.get(k) ?? null,
-      setItem: (k: string, v: string) => void mem.set(k, v),
-      removeItem: (k: string) => void mem.delete(k),
-    };
-  });
-
-  test('key: paymail, then $handle, then identity key', () => {
-    expect(contactNoteKey(contact())).toBe('alice@bwalletx.com');
-    expect(contactNoteKey(contact({ paymail: null }))).toBe('$alice');
-    expect(contactNoteKey(contact({ paymail: null, handle: null }))).toBe(KEY);
-    expect(contactNoteKey(contact({ paymail: null, handle: null, identityKey: null }))).toBeNull();
-  });
-
-  test('saved per account and per contact', () => {
-    expect(saveNotes('acct1', 'alice@bwalletx.com', { email: 'a@x.com', phone: '123', text: 'met at conf' })).toBe(
-      true,
-    );
-    expect(loadNotes('acct1', 'alice@bwalletx.com')).toEqual({ email: 'a@x.com', phone: '123', text: 'met at conf' });
-    expect(isEmptyNotes(loadNotes('acct2', 'alice@bwalletx.com'))).toBe(true);
-    expect(isEmptyNotes(loadNotes('acct1', '$bob'))).toBe(true);
-  });
-
-  test('empty notes are removed; long text is capped', () => {
-    saveNotes('a', 'c', { email: '', phone: '', text: 'x' });
-    expect(mem.size).toBe(1);
-    saveNotes('a', 'c', { email: ' ', phone: '', text: '' });
-    expect(mem.size).toBe(0);
-    saveNotes('a', 'c', { email: '', phone: '', text: 'y'.repeat(9000) });
-    expect(loadNotes('a', 'c').text.length).toBe(4000);
-  });
-
-  test('storage failures never throw', () => {
-    (globalThis as { localStorage?: unknown }).localStorage = {
-      getItem: () => {
-        throw new Error('blocked');
-      },
-      setItem: () => {
-        throw new Error('blocked');
-      },
-      removeItem: () => undefined,
-    };
-    expect(isEmptyNotes(loadNotes('a', 'c'))).toBe(true);
-    expect(saveNotes('a', 'c', { email: 'e', phone: '', text: '' })).toBe(false);
-    expect(saveNotes(undefined, 'c', { email: 'e', phone: '', text: '' })).toBe(false);
   });
 });
 

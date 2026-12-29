@@ -1,5 +1,30 @@
 # Friends (Desktop /wallet/friends)
 
+## 0. The address book (29 Dec 2026)
+
+One book for the person, seen from every account: `book/cards.ts` (records, joining, whose book), `book/bring.ts` (taking
+in the older lists) and `book/store.ts` (keeping, reading and changing it). Every contact list on screen comes from it.
+
+- **Whose:** the main account of account syncing when that is on, otherwise the first account on the device. Never an
+  agent account or a pot. When that changes the book moves; another person's wallet on the same device never gets it.
+  An agent account or a pot has a small book of its own, shown while it is open.
+- **Taking in:** once per account, everything this device has: its friends list, nicknames, both kinds of notes,
+  favourites, people paid by name, and the mailbox's trusted and blocked senders. Follows and bChat contacts are linked
+  cards. The old places keep what they have. An account's own server list is read when that account is opened, because
+  that needs its signature; until then the lists say so.
+- **One person:** two cards join only when a proven key, paymail or $name is equal. Never by display name.
+- **The calls server** keeps one friends list per account, as before, for older wallets. A contact is written only to the
+  lists of the accounts it is in, so no server learns which accounts belong together.
+- **The mailbox:** `writesFree`, `trusted` and `blocked` on a card each say in which accounts' mailboxes they hold. What
+  was brought in holds exactly where it did before. Someone added by hand writes free everywhere; an import or a follow
+  does not. Blocking or trusting somebody holds everywhere.
+- **Never lost in silence:** an edit is kept here first. No room on the device, a removal on another device and a server
+  list that comes back short are each told at the top of the lists (`friends/FriendsNotice.tsx`).
+  A bChat contact removed on another device stays until the person says. A text that was changed on two screens keeps
+  both: the one being saved where it was typed, the other in the notes (`cards.ts` `editCard`).
+
+The audit below is from 12 Oct 2026, before the book.
+
 Owner, 12 Oct 2026: Friends gets the same careful treatment as the NFT library. This file is the audit of what
 exists, then the design of the screen built on it. Only actions that work today are offered.
 
@@ -54,7 +79,7 @@ one-sided, like a phone address book), Twetch/HandCash/Treechat imports (`chat/c
   payments both ways from the on-chain history (loaded on request, cached per tab), the DM's last message.
 - **Suggestions**: recent payees and DM partners who are not friends yet, from local data already on this
   device. Add or dismiss; dismissals are remembered locally.
-- **Privacy**: nicknames, notes, favourites and dismissals are local only (`bwallet.friends.local.<account>`),
-  never synced. Emails are never shown: `.gmail` handles are masked, Gmail paymails are masked, bChat contact
+- **Privacy**: nicknames, notes and favourites are in the address book on this device (`bwallet.book.<owner key>`),
+  dismissals in `bwallet.friends.local.<account>`. None of them are sent anywhere. Emails are never shown: `.gmail` handles are masked, Gmail paymails are masked, bChat contact
   emails are never read.
 - **Empty state**: gold bAvatar art with one line and the add box.

@@ -37,6 +37,21 @@ describe('forwardCwiCall', () => {
     ]);
   });
 
+  test('the extension is reloaded after it took the message: a payment is uncertain', () => {
+    const { got, answer } = collect();
+    const rt: ForwardRuntime = {
+      id: 'x',
+      sendMessage: (_m, cb) => {
+        rt.lastError = { message: 'Extension context invalidated.' };
+        cb(undefined);
+      },
+    };
+    forwardCwiCall(rt, { action: 'createAction' }, answer);
+    expect(got).toEqual([
+      { success: false, error: 'Extension context invalidated.', code: 'ERR_UNCERTAIN_DELIVERY', ...UNCERTAIN },
+    ]);
+  });
+
   test('the worker never got the message: nothing happened, whatever the call', () => {
     const { got, answer } = collect();
     const rt: ForwardRuntime = {

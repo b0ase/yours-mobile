@@ -9,6 +9,8 @@ import { isProveHoldingsAction } from './services/proveHoldingsAction';
 import { isBalanceSummaryAction } from './services/balanceSummary';
 import { isCollectiblesSummaryAction } from './services/collectiblesRead';
 import { isProveCollectibleAction } from './services/collectibleProofAction';
+import { isContactsAction } from './services/contactsAction';
+import { isGetMailAction } from './services/mailReadAction';
 import { isThemeOfferAction } from './services/themeOfferAction';
 import { isOpenWalletAction } from './services/openWalletAction';
 import { CustomListenerName, RequestEventDetail, RequestParams } from './inject';
@@ -22,7 +24,9 @@ import {
   type SheetBeat,
   type SheetPlace,
 } from './services/inPageTamper';
+import { SHEET_THERE_ACTION } from './services/sheetPage';
 import { cwiMessage, forwardCwiCall } from './services/cwiForward';
+import { appWindowSense } from './services/appWindow';
 import { ORIGIN_CODE, POLICY_BLOCKED } from './services/failureClass';
 import { chromeLocalStore, markAndDetect } from './services/duplicateExtension';
 import { APP_NAME, SUBSCRIPTIONS_ENABLED } from './mobile/storeBuild';
@@ -69,10 +73,13 @@ if (!IS_TOP_FRAME) {
 /** This page or frame may not use the wallet: the request never left the page (docs/BRC-100.md). */
 const originRefused = (error: string | undefined) => ({ success: false, error, code: ORIGIN_CODE, ...POLICY_BLOCKED });
 
+/** Is this page in an installed app's window (services/appWindow.ts)? */
+const inApp = appWindowSense(window.matchMedia?.bind(window));
+
 // Forward CWI requests from page to background service worker
 self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   const { type, messageId, params: originalParams = {} } = (e as CustomEvent<RequestEventDetail>).detail;
-  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isBalanceSummaryAction(type) || isCollectiblesSummaryAction(type) || isProveCollectibleAction(type) || isThemeOfferAction(type) || isOpenWalletAction(type))) return;
+  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isBalanceSummaryAction(type) || isCollectiblesSummaryAction(type) || isProveCollectibleAction(type) || isGetMailAction(type) || isContactsAction(type) || isThemeOfferAction(type) || isOpenWalletAction(type))) return;
   // A theme offer must come from a tap on the page (read here, in the isolated world, where the page can't fake it).
   if (isThemeOfferAction(type) && !(navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive) {
     self.dispatchEvent(
@@ -114,7 +121,7 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   }
 
   // Whether this call followed a tap: the wallet then asks again for something left unticked (services/leftUnticked.ts).
-  const message = cwiMessage(type, params, originator, navigator);
+  const message = cwiMessage(type, params, originator, navigator, inApp());
   // Always answers the page, even when the extension was reloaded under this tab (services/cwiForward.ts).
   forwardCwiCall(chrome.runtime as unknown as Parameters<typeof forwardCwiCall>[0], message, (detail) =>
     self.dispatchEvent(new CustomEvent(messageId, { detail })),
@@ -297,12 +304,14 @@ if (HANDOFF_ENABLED) {
 // one-time token); the page inside checks that token with the background and only arms its buttons once it is
 // fully visible. Answers go from that page straight to the background, never through the site.
 let sheetHost: HTMLElement | undefined;
+let sheetToken: string | undefined;
 let stopTamperWatch: (() => void) | undefined;
 const hideSheet = () => {
   stopTamperWatch?.();
   stopTamperWatch = undefined;
   sheetHost?.remove();
   sheetHost = undefined;
+  sheetToken = undefined;
 };
 /**
  * While the sheet shows, the page must not hide it in a way the visibility check can't see (services/inPageTamper.ts):
@@ -389,6 +398,7 @@ const showSheet = (src: string) => {
   // Only this frame gets the beats, with the one-time token the page never sees.
   const { origin, searchParams } = new URL(src);
   const token = searchParams.get('inpage') ?? '';
+  sheetToken = token;
   let loaded = false; // before that there is no one to tell, and Chrome logs an error on the page's console
   frame.addEventListener('load', () => (loaded = true));
   stopTamperWatch = watchSheet(host, sheet, (place) => {
@@ -396,13 +406,20 @@ const showSheet = (src: string) => {
   });
 };
 try {
-  chrome.runtime.onMessage.addListener((msg: { action?: string; query?: string }, sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((msg: { action?: string; query?: string; page?: string; token?: string }, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return false;
     if (msg?.action === 'BWX_INPAGE_SHEET_SHOW' && typeof msg.query === 'string') {
       if (window.top !== window) return false; // only the top frame shows the sheet (and answers)
+      if (msg.page !== location.origin) return false; // asked by the site that was here before this one
       // Always the wallet's own prompt page, never an address from the message.
       showSheet(`${chrome.runtime.getURL('prompt.html')}?${msg.query}`);
       sendResponse({ ok: true });
+      return false;
+    }
+    // Is that sheet still on this page (services/sheetPage.ts)? A page that loaded again says no.
+    if (msg?.action === SHEET_THERE_ACTION) {
+      if (window.top !== window) return false;
+      sendResponse({ there: !!sheetHost?.isConnected && msg.token === sheetToken });
       return false;
     }
     // The panel asks open bChatX room tabs to re-announce what they play (mobile/chat/gameRoomLive.ts).

@@ -13,6 +13,8 @@ export const USER_DENIED_CODE = 'ERR_PERMISSION_DENIED';
 export const USER_DENIED_MESSAGE = 'Permission denied.';
 /** The Reconnect sheet's own sentence for a No: sites already read it, so it stays; the code beside it is the standard one. */
 export const RECONNECT_DENIED_MESSAGE = 'User denied reconnect';
+/** The person closed the unlock window: a No to every call that waited for it, with the sentence sites already read. */
+export const UNLOCK_DISMISSED_MESSAGE = 'User dismissed the unlock request';
 export const USER_DENIED_STATUS = 403;
 
 /** The fields every refusal carries, as sent to the site. */
@@ -52,7 +54,7 @@ export function withDenialCode<R>(response: R): R {
 
 /** The sentence a refusal is answered with, whatever words it came in. */
 export const deniedMessage = (text: unknown): string =>
-  text === RECONNECT_DENIED_MESSAGE ? RECONNECT_DENIED_MESSAGE : USER_DENIED_MESSAGE;
+  text === RECONNECT_DENIED_MESSAGE || text === UNLOCK_DISMISSED_MESSAGE ? text : USER_DENIED_MESSAGE;
 
 /** The Error a page-side transport rejects with for a `{ success: false, error, code? }` reply. */
 export function replyError(detail: { error?: unknown; code?: unknown; status?: unknown }): Error {

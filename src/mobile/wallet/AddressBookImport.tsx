@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import type { Contact } from '../chat/contacts';
 import { identityKeyOf, resolvePaymail } from '../names/names';
-import { addFriend, keptText } from '../calls/friends';
-import { isEmptyNotes, loadNotes, saveNotes } from './contactNotes';
+import { keptText } from '../calls/friends';
+import { addContact } from '../book/store';
 import {
   HANDLE_DOMAINS,
   applyHandleDomain,
@@ -35,17 +35,9 @@ const primary = { background: 'var(--bw-accent)', color: 'var(--bw-on-accent)' }
 /**
  * Import (owner, 15 Oct 2026): a file or pasted text → preview (new / already in the book / invalid) → each
  * paymail looked up with the Send screen's resolver → ticked rows saved as friends. Imported names and notes go
- * into this device's private notes, only where the contact has none yet.
+ * into the private notes, only where the contact has none yet.
  */
-export const AddressBookImport = ({
-  contacts,
-  account,
-  onBack,
-}: {
-  contacts: Contact[];
-  account: string | undefined;
-  onBack: () => void;
-}) => {
+export const AddressBookImport = ({ contacts, onBack }: { contacts: Contact[]; onBack: () => void }) => {
   const [text, setText] = useState('');
   const [fileName, setFileName] = useState('');
   const [parsed, setParsed] = useState<ParseResult | null>(null);
@@ -152,18 +144,14 @@ export const AddressBookImport = ({
     setSaving(true);
     setMsg('');
     const saved = new Set<string>();
-    let notesLeft = 0;
     let memoryOnly = false;
     let why = '';
     for (const r of toSave) {
       if (r.lookup.state !== 'found') continue;
       try {
-        memoryOnly = (await addFriend({ key: r.lookup.key, name: r.paymail })) === 'memory' || memoryOnly;
-        const noteKey = r.paymail;
-        const text = [r.name && r.name !== r.lookup.display ? r.name : '', r.notes].filter(Boolean).join('\n');
-        if (text && isEmptyNotes(loadNotes(account, noteKey))) {
-          if (!saveNotes(account, noteKey, { email: '', phone: '', text })) notesLeft++;
-        }
+        const notes = [r.name && r.name !== r.lookup.display ? r.name : '', r.notes].filter(Boolean).join('\n');
+        const who = { key: r.lookup.key, name: r.paymail, paymail: r.paymail, notes, imported: true };
+        memoryOnly = (await addContact(who)) === 'memory' || memoryOnly;
         saved.add(r.paymail);
       } catch (e) {
         why ||= e instanceof Error ? e.message : 'Could not save'; // and on with the rest
@@ -171,7 +159,7 @@ export const AddressBookImport = ({
     }
     setSaving(false);
     const left = toSave.length - saved.size;
-    const done = `${saved.size} added to your address book.${left ? ` ${left} not added: ${why}` : ''}${notesLeft ? ` ${notesLeft} without their note: no room on this device.` : ''}`;
+    const done = `${saved.size} added to your address book.${left ? ` ${left} not added: ${why}` : ''}`;
     setMsg(keptText(memoryOnly ? 'memory' : 'device', done));
     setRows((rs) => rs.filter((r) => !saved.has(r.paymail)));
   };

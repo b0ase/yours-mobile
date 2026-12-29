@@ -79,7 +79,7 @@ describe('Block this site: one gate for every site call', () => {
   });
 
   test('blocked: refused with the block code; otherwise the message re-enters the listener once', () => {
-    const body = listener.slice(gate(), at('// Remember which tab each site talks from'));
+    const body = listener.slice(gate(), at('// Streaming spending grants (services/streamGrants.ts). A site'));
     expect(body).toContain('!siteBlockPassed.has(message)');
     expect(body).toContain('void siteBlockState(blockSite)');
     expect(body).toContain("if (state === 'open') return pass();");
@@ -242,7 +242,7 @@ describe('pending sheets are capped per site', () => {
   test('every site sheet checks the cap right before it is added', () => {
     // Wallet-owned sheets open through openSiteSheet.
     for (const kind of ['mintPrivate', 'themeOffer', 'proveHoldings', 'swap', 'twetch']) {
-      const show = bg.indexOf(`showPromptUi('${kind}', requestID);`);
+      const show = bg.indexOf(`showPromptUi('${kind}', requestID, call);`);
       expect(show).toBeGreaterThan(0);
       expect(bg.slice(show - 900, show)).toContain('openSiteSheet(');
     }

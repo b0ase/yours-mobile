@@ -103,6 +103,34 @@ describe('runOpenWallet', () => {
     expect(r).toMatchObject({ success: true, data: { opened: 'window' } });
   });
 
+  test('an installed app: no side panel (it would open behind the app), a window beside it', async () => {
+    const openSidePanel = mock(async () => undefined);
+    const openActionPopup = mock(async () => undefined);
+    const createWalletWindow = mock(async () => 9);
+    const r = await runOpenWallet(
+      { ...TAB, app: true },
+      new OpenWalletLimiter(),
+      deps({ openSidePanel, openActionPopup, createWalletWindow }),
+    );
+    expect(r).toEqual({ success: true, data: { opened: 'window' } });
+    expect(openSidePanel).not.toHaveBeenCalled();
+    expect(openActionPopup).not.toHaveBeenCalled();
+    expect(createWalletWindow).toHaveBeenCalledWith(3);
+  });
+
+  test('an app the page could not tell us about: the panel is asked for first (the tap), then the window opens too', async () => {
+    const order: string[] = [];
+    const openSidePanel = mock(async () => void order.push('panel'));
+    const isAppWindow = mock(async () => (order.push('asked'), true));
+    const createWalletWindow = mock(async () => (order.push('window'), 9));
+    const all = { openSidePanel, isAppWindow, createWalletWindow };
+    const p = runOpenWallet(TAB, new OpenWalletLimiter(), deps(all));
+    expect(order).toEqual(['panel']);
+    expect(await p).toEqual({ success: true, data: { opened: 'window' } });
+    expect(order).toEqual(['panel', 'asked', 'window']);
+    expect(createWalletWindow).toHaveBeenCalledWith(3);
+  });
+
   test('a frame is refused and opens nothing', async () => {
     const openSidePanel = mock(async () => undefined);
     const createWalletWindow = mock(async () => 1);
@@ -236,8 +264,13 @@ describe('wiring', () => {
     const at = b.indexOf('if (isOpenWalletAction(message?.action))');
     expect(at).toBeGreaterThan(0);
     expect(at).toBeLessThan(b.indexOf('const frame = framePolicy(sender);'));
-    expect(b.slice(at, at + 700)).toContain(
-      'topFrame: sender.frameId === 0, tabId: sender.tab?.id, windowId: sender.tab?.windowId',
-    );
+    const call = b.slice(at, at + 900);
+    for (const line of [
+      'topFrame: sender.frameId === 0,',
+      'tabId: sender.tab?.id,',
+      'windowId: sender.tab?.windowId,',
+      'app: message.app === true,',
+    ])
+      expect(call).toContain(line);
   });
 });

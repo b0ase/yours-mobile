@@ -29,6 +29,13 @@ import { APP_NAME } from '../mobile/storeBuild';
 import { BALANCE_READ_DETAIL, BALANCE_READ_LINE } from './balanceSummary';
 import { COLLECTIBLES_READ_DETAIL, COLLECTIBLES_READ_LINE } from './collectiblesRead';
 import { COLLECTIBLE_PROOF_DETAIL, COLLECTIBLE_PROOF_LINE } from './collectibleProofAction';
+import {
+  CONTACTS_READ_DETAIL,
+  CONTACTS_READ_LINE,
+  isContactSaveRequestId,
+  type ContactSaveSheet,
+} from './contactsAction';
+import { MAIL_READ_DETAIL, MAIL_READ_LINE } from './mailReadAction';
 import { approvalKindForSheet } from './approvalKind';
 import { isSendAll, recipientAmountText } from './spendRecipients';
 import { keyLinkDetail, keyLinkInfoFromProtocol, keyLinkLineText, type KeyLinkInfo } from './keyLinkage';
@@ -108,6 +115,21 @@ export interface BundleRequest {
    * sent to the permissions manager; Allow stores that site's proof grant.
    */
   collectibleProof?: boolean;
+  /**
+   * The wallet's own "Read your mail" line (services/mailRead.ts), for bMailX only. Answered by the wallet, never sent to
+   * the permissions manager; Allow stores that site's mail grant.
+   */
+  mailRead?: boolean;
+  /**
+   * The wallet's own "Use your contacts" line (services/contactsRead.ts), for our own apps only. Answered by the wallet,
+   * never sent to the permissions manager; Allow stores that site's contacts grant.
+   */
+  contactsRead?: boolean;
+  /**
+   * One contact an app asks to save (services/contactsRead.ts): the words to show, every field that will be written. On a
+   * sheet of its own; nothing about the site is stored when it is allowed.
+   */
+  contactSave?: ContactSaveSheet;
   /**
    * The wallet's own "use your wallet inside <top>?" line for a site framed by another (services/frameAccess.ts):
    * the top-level host. Never a grant, never "Don't ask again".
@@ -195,6 +217,7 @@ export const tapPredatesLiveLines = (
  */
 const joinsLive = (items: BundleRequest[], request: BundleRequest): boolean => {
   if (request.type === 'spending' || request.seal || items.some((i) => i.seal)) return false;
+  if (request.contactSave || items.some((i) => i.contactSave)) return false;
   const kindOf = (list: BundleRequest[]) =>
     approvalKindForSheet(buildSheetModel({ originator: request.originator, items: list }));
   return kindOf([...items, { ...request, addedLive: true }]) === kindOf(items);
@@ -228,6 +251,8 @@ export interface PermissionBundle<R extends BundleRequest = BundleRequest> {
 }
 
 export interface BundlerOptions<R extends BundleRequest> {
+  /** A request waits behind the site's open sheet (services/promptPlace.ts: it may come from another window). */
+  onQueue?: (open: PermissionBundle<R>, request: R) => void;
   /** Merge window in ms, counted from the first request of a bundle. */
   windowMs?: number;
   /** The bundle is ready to show (merge window over, or flushed). */
@@ -309,6 +334,7 @@ export class PermissionBundler<R extends BundleRequest = BundleRequest> {
       if (queue.length >= MAX_QUEUED_PER_SITE) throw new PermissionQueueFullError(request.originator);
       queue.push(request);
       this.queues.set(request.originator, queue);
+      this.opts.onQueue?.(existing, request);
       return undefined;
     }
     return this.open(request.originator, [request]);
@@ -698,6 +724,19 @@ export const isSharedKeyRequest = (r: BundleRequest): boolean => {
 };
 
 /** A request that answers one signature only (its sheet's Allow never stores a working grant). */
+/**
+ * Does the answer to this line do something that lasts: pay, sign, seal, prove, save? The rest are plain permission
+ * questions (connect, "see your balance"…), which can simply be asked again. Read by background.ts when a page goes.
+ */
+export const hasLastingAnswer = (r: BundleRequest): boolean =>
+  r.type === 'spending' ||
+  !!r.seal ||
+  !!r.contactSave ||
+  !!r.collectibleProof ||
+  isOneUseRequest(r) ||
+  isKeyLinkRequest(r) ||
+  isCertificateCallRequest(r);
+
 export const isOneUseRequest = (r: Pick<BundleRequest, 'requestID'>): boolean => isOneUseRequestID(r.requestID);
 
 /** The request may sign (or does not say what it is for). */
@@ -857,6 +896,9 @@ const lineText = (r: BundleRequest): string => {
       if (r.balanceRead) return BALANCE_READ_LINE;
       if (r.collectiblesRead) return COLLECTIBLES_READ_LINE;
       if (r.collectibleProof) return COLLECTIBLE_PROOF_LINE;
+      if (r.mailRead) return MAIL_READ_LINE;
+      if (r.contactsRead) return CONTACTS_READ_LINE;
+      if (r.contactSave) return r.contactSave.text;
       // A key linkage reveal says its scope, who gets it and that it can't be taken back (keyLinkage.ts).
       if (isKeyLinkRequest(r)) {
         const info = keyLinkInfo(r);
@@ -946,6 +988,9 @@ const lineDetail = (r: BundleRequest): string => {
       if (r.balanceRead) return BALANCE_READ_DETAIL;
       if (r.collectiblesRead) return COLLECTIBLES_READ_DETAIL;
       if (r.collectibleProof) return COLLECTIBLE_PROOF_DETAIL;
+      if (r.mailRead) return MAIL_READ_DETAIL;
+      if (r.contactsRead) return CONTACTS_READ_DETAIL;
+      if (r.contactSave) return [r.contactSave.text, ...r.contactSave.notes].join(' · ');
       if (r.linkage) {
         parts.push(keyLinkDetail(r.linkage));
         break;
@@ -1026,7 +1071,8 @@ export const POST_REASONS = { basket: 'Post as you', signature: 'Sign your posts
 /** What an ordinary row adds to its words, so two rows for different things never read the same. */
 const rowExtras = (r: BundleRequest): Pick<SheetLine, 'tag' | 'siteReason'> => {
   // The wallet's own questions: their words are whole, and their reason is the wallet's.
-  if (r.balanceRead || r.collectiblesRead || r.collectibleProof || r.reconnect || r.framePair || r.seal) return {};
+  if (r.balanceRead || r.collectiblesRead || r.collectibleProof || r.mailRead || r.contactsRead) return {};
+  if (r.contactSave || r.reconnect || r.framePair || r.seal) return {};
   const tags: string[] = [];
   if (r.type === 'basket' && r.basket && !isPostBasket(r))
     tags.push(`Kept as "${cutTo(plainName(r.basket) || 'no name', NAME_ON_ROW)}"`);
@@ -1139,12 +1185,18 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // any app; the user ticks it knowingly. A payment beside it still pays (its own labels ride on the payment).
     // The balance line is never pre-ticked (privacy decision, 4 Dec 2026): how much someone holds is shared only
     // when they tick it. It is drawn only for a site that asked (getBalanceSummary makes the line, nothing else does).
-    // The collectibles line likewise (getCollectiblesSummary makes it), and the proof line (proveCollectible): never
-    // pre-ticked.
+    // The collectibles line likewise (getCollectiblesSummary makes it), the proof line (proveCollectible) and
+    // the mail line (getMail) and the contacts line (getContacts): never pre-ticked.
+    // A contact to save (saveContact) is the whole of its own sheet, whose button says Save; beside anything else it is
+    // not ticked.
+    const saveAlone = isContactSaveRequestId(r.requestID) && !r.addedLive && bundle.items.length === 1;
     const checked =
       !r.balanceRead &&
       !r.collectiblesRead &&
       !r.collectibleProof &&
+      !r.mailRead &&
+      !r.contactsRead &&
+      (!r.contactSave || saveAlone) &&
       (!post || partOfPosting(r)) &&
       (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));
     // The hub's sign-in reads "Sign in to <host>" (signInBinding.ts).
@@ -1158,6 +1210,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       ...(r.addedLive ? { isNew: true } : {}),
       detail: lineDetail(r),
       ...rowExtras(r),
+      ...(r.contactSave ? { notes: r.contactSave.notes } : {}),
       ...(r.type === 'certificate' ? certificateLineExtras(r) : {}),
       risky,
       checked,

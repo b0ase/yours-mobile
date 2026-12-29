@@ -1,12 +1,3 @@
-/**
- * Whether an approval prompt should render inside the open wallet panel (PanelPrompt.tsx) rather than in its
- * own window/overlay. Only the Chrome extension draws PanelPrompt; it is the only build with chrome.sidePanel.
- * The phone and web wallet connect the same 'extension-popup' port but show prompts as overlays above
- * everything (including a framed bApp), so they must never take the panel path.
- */
-export const promptsShowInPanel = (openPanels: number, chromeApi: unknown): boolean =>
-  openPanels > 0 && !!(chromeApi as { sidePanel?: unknown } | undefined)?.sidePanel;
-
 type Prompt = { kind: string; requestID?: string };
 
 /**
@@ -41,7 +32,10 @@ export const keepPanelPort = (
   onMessage: (m: unknown) => void,
   retryMs = (attempt: number) => Math.min(250 * 2 ** attempt, 5000),
   schedule: (f: () => void, ms: number) => unknown = (f, ms) => setTimeout(f, ms),
+  /** The browser window this panel is in: it gets only what was asked from there (services/promptPlace.ts). */
+  inWindow: () => Promise<number | undefined> = async () => undefined,
 ): (() => void) => {
+  let windowId: number | undefined;
   let stopped = false;
   let port: PortLike | undefined;
   let attempt = 0;
@@ -62,17 +56,35 @@ export const keepPanelPort = (
       if (!stopped) schedule(open, attempt === 0 ? 0 : retryMs(attempt++));
       attempt = Math.max(attempt, 1);
     });
-    try {
-      port.postMessage({ action: 'PANEL_READY' });
-    } catch {
-      /* disconnected already: onDisconnect retries */
-    }
+    const ready = (to: PortLike | undefined) => {
+      try {
+        to?.postMessage({ action: 'PANEL_READY', ...(windowId === undefined ? {} : { windowId }) });
+      } catch {
+        /* disconnected already: onDisconnect retries */
+      }
+    };
+    ready(port);
+    // Known from the first connection on, so a restarted worker is told at once.
+    if (windowId === undefined)
+      inWindow().then(
+        (id) => {
+          windowId = id;
+          if (id !== undefined && !stopped) ready(port);
+        },
+        () => undefined,
+      );
   };
   open();
   return () => {
     stopped = true;
     port?.disconnect();
   };
+};
+
+/** The browser window this page is in, as Chrome says. Only the extension needs it: undefined on the phone and web. */
+export const panelWindowId = async (): Promise<number | undefined> => {
+  const c = chrome as unknown as { sidePanel?: unknown; windows?: { getCurrent?: () => Promise<{ id?: number }> } };
+  return c.sidePanel ? (await c.windows?.getCurrent?.())?.id : undefined;
 };
 
 /** A browser window in fullscreen (a game) hides the wallet's prompt surfaces until the user interacts. */

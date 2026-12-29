@@ -59,7 +59,7 @@ beforeEach(async () => {
   Object.assign(net, { down: false, full: false, expire: false, room: true, slow: () => 0 });
   for (const k in db) delete db[k];
   // Every pass from before is through, then a new device.
-  await refreshFriends();
+  await refreshFriends().catch(() => undefined);
   store.clear();
   for (const k in db) delete db[k];
   account = K('9');
@@ -85,6 +85,32 @@ describe('kept on this device first', () => {
     expect(server()).toEqual(['Mira']);
     expect(readUnsaved(K('1'))).toEqual({});
     expect(friendsNews().waiting).toBe(0);
+  });
+
+  test('the wallet could not start (no connection): kept all the same, and sent once it has', async () => {
+    const asleep = {
+      identityKey: async () => {
+        throw new Error('Wallet not available');
+      },
+      sign: async () => '00',
+    };
+    client = new CallsClient(http, asleep, 'https://x', undefined, undefined, () => account);
+    expect(await addFriend(mira)).toBe('device');
+    await refreshFriends().catch(() => undefined);
+    expect(names()).toEqual(['Mira']);
+    expect(server()).toEqual([]);
+    client = open();
+    await refreshFriends();
+    expect(server()).toEqual(['Mira']);
+  });
+
+  test('…and the wallet is still on another account: nothing is sent to that one', async () => {
+    const other = { identityKey: async () => K('2'), sign: async () => '00' };
+    client = new CallsClient(http, other, 'https://x', undefined, undefined, () => account);
+    await addFriend(mira);
+    await refreshFriends().catch(() => undefined);
+    expect(server(K('2'))).toEqual([]);
+    expect(readUnsaved(K('1'))).toMatchObject({ [K('a')]: { name: 'Mira' } });
   });
 
   test('it is on the device before anything is sent', async () => {

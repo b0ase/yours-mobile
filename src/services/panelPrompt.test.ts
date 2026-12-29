@@ -1,24 +1,5 @@
 import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'fs';
-import { promptsShowInPanel } from './panelPrompt';
-
-describe('promptsShowInPanel', () => {
-  it('extension with an open panel: prompt goes in the panel', () => {
-    expect(promptsShowInPanel(1, { sidePanel: {} })).toBe(true);
-  });
-  it('phone / web wallet (no sidePanel): never the panel, even with the main window port open', () => {
-    // The bChatX-in-frame hang (14 Oct 2026): the web shell connects 'extension-popup' but has no PanelPrompt.
-    expect(promptsShowInPanel(1, {})).toBe(false);
-    expect(promptsShowInPanel(1, undefined)).toBe(false);
-  });
-  it('no panel open: falls back to the window / overlay', () => {
-    expect(promptsShowInPanel(0, { sidePanel: {} })).toBe(false);
-  });
-  it('background uses it for the panel decision', () => {
-    const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
-    expect(bg).toMatch(/if \(promptsShowInPanel\(activePopupPorts\.size, chrome\) && kind !== 'unlock'\)/);
-  });
-});
 
 import { keepPanelPort, promptForNewPanel } from './panelPrompt';
 
@@ -82,6 +63,28 @@ describe('keepPanelPort (service worker restart)', () => {
     stop();
   });
 
+  it('says which browser window it is in, at once after the worker restarts', async () => {
+    const said: unknown[] = [];
+    let drop = () => {};
+    const connect = () => ({
+      onDisconnect: { addListener: (f: () => void) => void (drop = f) },
+      postMessage: (m: unknown) => void said.push(m),
+      disconnect: () => undefined,
+    });
+    keepPanelPort(
+      connect,
+      () => undefined,
+      undefined,
+      (f) => f(),
+      async () => 12,
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(said).toEqual([{ action: 'PANEL_READY' }, { action: 'PANEL_READY', windowId: 12 }]);
+    drop();
+    expect(said[2]).toEqual({ action: 'PANEL_READY', windowId: 12 });
+  });
+
   it('stops reconnecting once the panel closes', () => {
     const w = fakeWorker();
     const timers: (() => void)[] = [];
@@ -100,7 +103,7 @@ describe('keepPanelPort (service worker restart)', () => {
   it('background pushes pending prompts on connect and on PANEL_READY', () => {
     const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
     expect(bg).toContain("action !== 'PANEL_READY'");
-    expect(bg).toMatch(/promptForNewPanel\(panelPromptOnConnect, getNextPendingPrompt\(\)\)/);
+    expect(bg).toMatch(/promptForNewPanel\([^;]*getNextPendingPrompt\(on\)\)/);
   });
 });
 

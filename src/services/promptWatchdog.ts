@@ -59,12 +59,23 @@ export function promptExpiredError(): Error & { code: string; status: number } {
   return Object.assign(new Error(PROMPT_EXPIRED_MESSAGE), { code: PROMPT_EXPIRED_CODE, status: 408 });
 }
 
+/**
+ * The page that asked was closed, went to another site or loaded again before the person answered. Nobody said no, so
+ * this is never a refusal by the person and is never remembered as one.
+ */
+export const PAGE_GONE_CODE = 'ERR_PAGE_GONE';
+export const PAGE_GONE_MESSAGE = 'The page that asked was closed before this was answered. Nothing was approved.';
+export function pageGoneError(): Error & { code: string; status: number } {
+  return Object.assign(new Error(PAGE_GONE_MESSAGE), { code: PAGE_GONE_CODE, status: 410 });
+}
+
 const CODED: [string, string, number][] = [
   ...PRE_APPROVAL_CODED,
   ...WALLET_SETUP_CODED,
   [PROMPT_NOT_SHOWN_MESSAGE, PROMPT_NOT_SHOWN_CODE, 503],
   [PROMPT_EXPIRED_MESSAGE, PROMPT_EXPIRED_CODE, 408],
   [PROMPT_BUSY_MESSAGE, PROMPT_BUSY_CODE, 409],
+  [PAGE_GONE_MESSAGE, PAGE_GONE_CODE, 410],
 ];
 
 /** Adds the code to a `{ success: false, error }` reply whose error is a coded failure (not shown, expired, pre-approval timeout). */

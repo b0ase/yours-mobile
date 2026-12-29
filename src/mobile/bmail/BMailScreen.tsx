@@ -38,14 +38,13 @@ import { mailSegments } from './links';
 import { asksForSecrets, LOOKALIKE_TEXT, SECRETS_TEXT, senderTrust, VERIFIED_TEXT } from './senderTrust';
 import { listShortcut } from '../swipe/listKeys';
 import { useBackClose } from '../backStack';
-import { isFriend as isCallFriend } from '../calls/friends';
+import { nameInBook, writesFree } from '../book/store';
 import { AirdropsList } from '../airdrops/AirdropsInbox';
 import { quarantineIsEmpty, quarantineTotal } from './quarantineCount';
 import { airdropPointer } from '../airdrops/inbox';
 import { useAirdrops } from '../airdrops/useAirdrops';
 import { fetchPeerBPhone } from '../calls/bphone';
 import { shortKey } from '../calls/machine';
-import { getFriends } from '../calls/friends';
 import { resolveCallee } from '../calls/peer';
 import { money, parseUsdInput, satsToUsd, usdToSats } from '../money/money';
 import { BODY_MAX, SUBJECT_MAX } from './envelope';
@@ -676,7 +675,10 @@ const Reader = ({
           <JoinMeeting body={mail.body} />
           {!trusted && mailSegments(mail.body, false).some((x) => x.link) && (
             <div className="flex items-center gap-2 text-[11px]" style={{ color: MUTED }}>
-              <span className="flex-1">Links from senders you haven&apos;t trusted are shown as text only.</span>
+              <span className="flex-1">
+                Links from senders you haven&apos;t trusted are shown as text only. Trusting them counts in all your
+                accounts.
+              </span>
               <button
                 type="button"
                 onClick={onTrust}
@@ -965,7 +967,7 @@ const useNames = (keys: string[], sent: Sent[]) => {
   useEffect(() => {
     let live = true;
     for (const k of joined ? joined.split(',') : []) {
-      if (remote[k] || getFriends().some((x) => x.key === k)) continue;
+      if (remote[k] || nameInBook(k)) continue;
       fetchPeerBPhone(f, k)
         .then((p) => {
           const label = p?.paymail ? `$${p.paymail.split('@')[0]}` : p?.name;
@@ -979,10 +981,7 @@ const useNames = (keys: string[], sent: Sent[]) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [joined]);
   return (k: string) =>
-    getFriends().find((x) => x.key === k)?.name ||
-    remote[k] ||
-    sent.find((s) => s.to === k && !/…/.test(s.toLabel))?.toLabel ||
-    shortKey(k);
+    nameInBook(k) || remote[k] || sent.find((s) => s.to === k && !/…/.test(s.toLabel))?.toLabel || shortKey(k);
 };
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;
@@ -1092,7 +1091,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
     if (hit || !m.loading) setMeetingWanted(null);
   }, [meetingWanted, m.boxes, m.loading]);
   // bPhone friends only (owner, 9 Oct): people I wrote to are not pinned for that alone.
-  const isContact = (k: string) => isCallFriend(k);
+  const isContact = (k: string) => writesFree(k, m.me);
   const myPriceSats = m.priceSats;
   const sub = reading || readingSent || draft || settings || example;
   const back = () => {
@@ -1322,7 +1321,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
         icon: <Ban size={14} />,
         color: '#7A271A',
         removes: true,
-        onPress: () => undoable(`Blocked ${nameOf(r.from)}`, m.block(r.from)),
+        onPress: () => undoable(`Blocked ${nameOf(r.from)} in all your accounts`, m.block(r.from)),
       },
       {
         id: 'report',
@@ -2003,7 +2002,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
                           m.trust(r.from);
                         }}
                       >
-                        Not spam: trust {nameOf(r.from)}
+                        Not spam: trust {nameOf(r.from)} in all your accounts
                       </button>
                       <button
                         type="button"

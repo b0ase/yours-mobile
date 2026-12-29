@@ -3,6 +3,7 @@
  * params, then runs mobile/p2p/swap/swapActions.ts with the wallet's own approval sheet (`ask`). Pure over deps so
  * it is unit-tested in swapSite.test.ts.
  */
+import { USER_DENIED_CODE, isUserDenied } from './userDenied';
 import type { OneSatContext } from '@1sat/actions';
 import { SwapError, validTerms, type SwapOffer, type SwapTerms } from '../mobile/p2p/swap/swap';
 import {
@@ -81,7 +82,8 @@ async function runSwap(
       if (!d.reservations) return { success: true, data: { released: false } };
       return { success: true, data: { released: await releaseSwap(d.ctx, d.reservations, p.ref) } };
     } catch (e) {
-      return { success: false, error: e instanceof Error ? e.message : String(e), code: 'ERROR' };
+      const code = isUserDenied(e) ? USER_DENIED_CODE : 'ERROR';
+      return { success: false, error: e instanceof Error ? e.message : String(e), code };
     }
   }
   const terms = asTerms(p);
@@ -127,8 +129,14 @@ async function runSwap(
     return {
       success: false,
       error: siteFundsText(msg),
-      code:
-        e instanceof SwapError && /declined/.test(msg) ? 'USER_REFUSED' : /^Timed out/.test(msg) ? 'TIMEOUT' : 'ERROR',
+      // Denied: the unlock window was closed before the swap's own sheet.
+      code: isUserDenied(e)
+        ? USER_DENIED_CODE
+        : e instanceof SwapError && /declined/.test(msg)
+          ? 'USER_REFUSED'
+          : /^Timed out/.test(msg)
+            ? 'TIMEOUT'
+            : 'ERROR',
     };
   }
 }
