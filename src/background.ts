@@ -57,6 +57,7 @@ import {
   type PlacedPrompt,
   type Surface,
 } from './services/promptPlace';
+import { couldAsk } from './services/lineCalls';
 import { SHEET_THERE_ACTION, SheetPage } from './services/sheetPage';
 import { isFullscreenWindow, openPromptWindowId, promptForNewPanel } from './services/panelPrompt';
 import { SHEET_TAMPERED_ACTION, tamperedSheetTab } from './services/inPageTamper';
@@ -333,6 +334,7 @@ import { AccountAsks, accountAskRefusal, accountAskReply, type AccountAsk } from
 import {
   PROMPT_EXPIRY_MS,
   PromptWatchdog,
+  PAGE_GONE_CODE,
   promptBusyError,
   pageGoneError,
   promptExpiredError,
@@ -485,6 +487,7 @@ import {
   allowanceGranted,
   allowanceSats,
   DEFAULT_ALLOWANCE_USD,
+  hasLastingAnswer,
   PermissionBundler,
   TRUST_SITE_BASKET,
   BLOCK_SITE_BASKET,
@@ -2515,6 +2518,15 @@ const unlockAskedFor = new Set<number>();
 // the site, used when the side panel is closed and Chrome won't open it without a click in the wallet.
 /** Which tab each waiting call came from: one site can be open in a tab and as an app (services/promptPlace.ts). */
 const askingTabs = new AskingTabs(normalizeOriginator);
+/** A call whose own page is still there may be asked again when another page's going ended its sheet; not for ever. */
+const ASK_AGAIN_MAX = 5;
+const askedAgain = new WeakMap<object, number>();
+const askAgain = (call: unknown): boolean => {
+  if (!call || typeof call !== 'object' || !askingTabs.isWaiting(call)) return false;
+  const times = askedAgain.get(call) ?? 0;
+  askedAgain.set(call, times + 1);
+  return times < ASK_AGAIN_MAX;
+};
 /** Chrome's own word for whether a window is an installed app's: true in fullscreen too. A window never changes type. */
 const appWindows = new Map<number, Promise<boolean>>();
 const isAppWindow = (windowId: number): Promise<boolean> => {
@@ -2529,8 +2541,11 @@ const isAppWindow = (windowId: number): Promise<boolean> => {
 /** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
 const openWalletLimiter = new OpenWalletLimiter();
 let inPageSheet: { tabId: number; token: string; page?: string; doc?: string } | undefined;
-/** A tab's page closed or loaded again (`left`: closed, or another site): what waited for it ends. Set in the worker. */
-let pageGone: (tabId: number, left: boolean) => void = () => undefined;
+/**
+ * A tab's page closed or loaded again (`left`: closed, or another site; `now`: the new page, when it is what told us):
+ * what waited for it ends. Set in the worker.
+ */
+let pageGone: (tabId: number, left: boolean, now?: string) => void = () => undefined;
 const sheetPage = new SheetPage({
   sheet: () => inPageSheet,
   ask: (tabId, token) => chrome.tabs.sendMessage(tabId, { action: SHEET_THERE_ACTION, token }, { frameId: 0 }),
@@ -2661,11 +2676,25 @@ const askersFor = (kind: string, requestID?: string): Asker[] => {
   if (kind === 'bundle') {
     const bundle = permissionBundler.get(requestID);
     return bundle
-      ? allAskers(bundle.items.map((i) => askingTabs.askersOf(pendingPermissionRequests.get(i.requestID), bundle.originator)))
+      ? allAskers(bundle.items.map((i) => lineAskers(i.requestID, bundle.originator)))
       : [];
   }
+  if (kind === 'permission') return lineAskers(requestID, promptRequest(kind, requestID)?.originator);
   const asked = promptRequest(kind, requestID);
   return askingTabs.askersOf(asked, asked?.originator);
+};
+/** Who asked for one permission request: the calls that can have asked for just that (services/lineCalls.ts). */
+const lineAskers = (requestID: string, site: string | undefined): Asker[] => {
+  const pending = pendingPermissionRequests.get(requestID);
+  return askingTabs.askersOf(pending, site, pending && couldAsk(pending.request));
+};
+/** A payment, a signature, a swap…: never kept or moved for another page (services/promptPlace.ts endsWithPage). */
+const PLAIN_PROMPTS: ReadonlySet<string> = new Set(['groupedPermission', 'counterpartyPermission', 'themeOffer']);
+const isLasting = (kind: string, requestID: string): boolean => {
+  if (kind === 'bundle') return (permissionBundler.get(requestID)?.items ?? []).some(hasLastingAnswer);
+  if (kind !== 'permission') return !PLAIN_PROMPTS.has(kind);
+  const r = pendingPermissionRequests.get(requestID)?.request;
+  return !!r && hasLastingAnswer(r as BundledRequest & BundleRequest);
 };
 /** The waiting request itself, the same object each time (a 1Sat prompt is wrapped anew). */
 const promptRequest = (kind: string, requestID: string): { originator?: string } | undefined => {
@@ -2676,7 +2705,7 @@ const promptRequest = (kind: string, requestID: string): { originator?: string }
 const promptEntries = (kind: string, requestID: string): object[] =>
   (kind === 'bundle'
     ? (permissionBundler.get(requestID)?.items ?? []).map((i) => pendingPermissionRequests.get(i.requestID))
-    : [promptRequest(kind, requestID)]
+    : [kind === 'permission' ? pendingPermissionRequests.get(requestID) : promptRequest(kind, requestID)]
   ).filter((e): e is NonNullable<typeof e> => !!e);
 const siteOfPrompt = (kind: string, requestID: string): string | undefined =>
   kind === 'bundle' ? permissionBundler.get(requestID)?.originator : promptRequest(kind, requestID)?.originator;
@@ -3155,7 +3184,7 @@ chrome.notifications?.onClicked?.addListener((id) => {
 
 // Forward declarations for the prompt-window launchers (defined inside the
 // isInServiceWorker block below).
-let showPromptUi: (kind: PromptKind, requestID?: string) => void = () => {
+let showPromptUi: (kind: PromptKind, requestID?: string, call?: object) => void = () => {
   console.warn('showPromptUi called before initialization');
 };
 /** `more`: another call while the password is already being asked for. */
@@ -3812,7 +3841,7 @@ if (isInServiceWorker) {
   };
   bringSheetForward = (bundleID, requestID) => {
     const site = permissionBundler.get(bundleID)?.originator;
-    void movedForward('bundle', bundleID, askingTabs.askersOf(pendingPermissionRequests.get(requestID), site));
+    void movedForward('bundle', bundleID, lineAskers(requestID, site));
   };
   // The same question asked from a second window (Connect in a tab, then in the app) makes no new request: the wallet
   // answers both calls with the one sheet, which this person can't see. Once for each window.
@@ -3826,6 +3855,9 @@ if (isInServiceWorker) {
     const sees = (p: PlacedPrompt) => askersFor(p.kind, p.requestID).some((a) => a.tabId === asker.tabId);
     if (!theirs.length || theirs.some(sees)) return;
     const [first] = theirs;
+    // Only when the wallet really answers both with this one sheet: another question of the site waits for its own.
+    const { kind, requestID } = first;
+    if (!askingTabs.sameQuestion(call, askersFor(kind, requestID), isLasting(kind, requestID))) return;
     for (const e of promptEntries(first.kind, first.requestID)) askingTabs.join(e, asker);
     void movedForward(first.kind, first.requestID, [asker]);
   };
@@ -3837,7 +3869,9 @@ if (isInServiceWorker) {
     notifyPromptWindow(kind, requestID, placed.get(promptKey({ kind, requestID })));
   };
 
-  showPromptUi = (kind, requestID) => {
+  showPromptUi = (kind, requestID, call) => {
+    const made = call && requestID ? promptRequest(kind, requestID) : undefined;
+    if (made && call) askingTabs.askedBy(made, call);
     console.log('[background] showPromptUi called', kind, requestID);
     sheetFirst.notePromptShown();
     if (requestID && kind !== 'unlock') promptWatchdog.watch({ kind, requestID });
@@ -4177,8 +4211,14 @@ if (isInServiceWorker) {
     // A site's failure also says what kind it is (class, fault, retry: services/siteError.ts, docs/BRC-100.md).
     const toSite = !isExtensionSender(sender, chrome.runtime.id);
     const sendResponse: CallbackResponse = (response) => {
-      if (toSite && message && typeof message === 'object') askingTabs.end(message);
       const coded = withPromptNotShownCode(withRefusalCode(withDenialCode(response)));
+      // It ended with another page's sheet, and its own page is still there: nobody has answered it. It is asked again
+      // from the start, so it gets a sheet of its own (services/promptPlace.ts endsWithPage).
+      if (toSite && (coded as { code?: unknown } | undefined)?.code === PAGE_GONE_CODE && askAgain(message)) {
+        setTimeout(() => onRuntimeMessage(message, sender, answer), 0);
+        return;
+      }
+      if (toSite && message && typeof message === 'object') askingTabs.end(message);
       answer(toSite ? withFailureFields(message?.action, coded) : coded);
     };
     console.log(
@@ -4357,9 +4397,10 @@ if (!(
         page: sender.frameId === 0 ? sender.origin : pageOrigin(sender.tab.url),
         doc: sender.frameId === 0 ? sender.documentId : undefined,
       };
-      // The page loaded again and already asks: the sheet over the old one went with it.
-      if (asker.doc && inPageSheet?.tabId === asker.tabId && inPageSheet.doc && inPageSheet.doc !== asker.doc)
-        pageGone(asker.tabId, false);
+      // The page loaded again and already asks: the sheet over the old one, and what that one asked, went with it.
+      const newer = inPageSheet?.tabId === asker.tabId && !!inPageSheet.doc && inPageSheet.doc !== asker.doc;
+      if (asker.doc && (newer || askingTabs.loadedAgain(asker.tabId, asker.doc)))
+        pageGone(asker.tabId, false, asker.doc);
       if (!askingTabs.isWaiting(message) && hasSidePanel())
         setTimeout(() => bringSharedForward(message, message.originator, asker), SAME_QUESTION_MS);
       askingTabs.begin(message, message.originator, asker);
@@ -4517,7 +4558,7 @@ if (!(
         sendResponse({ type: message.action, success: false, error: derived.error });
         return true;
       }
-      void handleSpendingAuth(String(message.action), derived.originator, message.params, sendResponse);
+      void handleSpendingAuth(String(message.action), derived.originator, message.params, sendResponse, message);
       return true;
     }
     // wallet.mintPrivate (services/mintPrivateSite.ts). Same rule: the originator is the browser's sender.origin.
@@ -4532,7 +4573,7 @@ if (!(
         sendResponse({ type: message.action, success: false, error: derived.error });
         return true;
       }
-      void handleMintPrivateSite(normalizeOriginator(derived.originator), message.params).then((r) =>
+      void handleMintPrivateSite(normalizeOriginator(derived.originator), message.params, message).then((r) =>
         sendResponse({ type: message.action, ...r }),
       );
       return true;
@@ -4540,7 +4581,7 @@ if (!(
     // twetch.* (services/twetchSite.ts, window.CWI.twetch.*): same rules as the paired phone's twetchCalls.ts. The
     // origin is Chrome's sender.origin; extension pages are refused inside routeTwetchMessage.
     if (isTwetchAction(message?.action)) {
-      void routeTwetchMessage(message, { origin: sender.origin, isFromExtension }, twetchDeps).then((r) =>
+      void routeTwetchMessage(message, { origin: sender.origin, isFromExtension }, (action, origin) => twetchDeps(action, origin, message)).then((r) =>
         sendResponse({ type: message.action, ...r }),
       );
       return true;
@@ -4579,7 +4620,7 @@ if (!(
         sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
         return true;
       }
-      void runSiteProveHoldings(sender.origin, proveHoldingsDeps).then((r) =>
+      void runSiteProveHoldings(sender.origin, proveHoldingsDeps(message)).then((r) =>
         sendResponse({ type: message.action, ...r }),
       );
       return true;
@@ -4596,7 +4637,7 @@ if (!(
         sendResponse({ type: message.action, success: false, error: 'Unsupported request' });
         return true;
       }
-      void runSiteSwap(String(message.action), sender.origin, message.params, swapDeps).then((r) =>
+      void runSiteSwap(String(message.action), sender.origin, message.params, () => swapDeps(message)).then((r) =>
         sendResponse({ type: message.action, ...r }),
       );
       return true;
@@ -4607,7 +4648,7 @@ if (!(
         sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
         return true;
       }
-      void runThemeOffer(sender.origin, sender.frameId === 0, message.params, themeOfferDeps).then(
+      void runThemeOffer(sender.origin, sender.frameId === 0, message.params, themeOfferDeps(message)).then(
         (r) => sendResponse({ type: message.action, ...r }),
         // A refused sheet (blocked site, too many waiting) throws from its ask: the site still gets an answer.
         (e: unknown) =>
@@ -7027,7 +7068,7 @@ if (!(
    * itself (admin originator, so the private archive keys are the wallet's own and never granted to a site); the
    * site only ever gets ids and outpoints back. The one sheet is the wallet's own prompt page.
    */
-  const handleMintPrivateSite = async (originator: string, params: unknown) => {
+  const handleMintPrivateSite = async (originator: string, params: unknown, call: object) => {
     try {
       const wpm = (await ensureWallet()) as unknown as Record<string, (args: unknown, o?: string) => unknown>;
       const identityKey = chromeStorageService.getCurrentAccountObject().account?.pubKeys?.identityPubKey || '';
@@ -7058,7 +7099,7 @@ if (!(
                 resolve(v);
               },
             });
-            showPromptUi('mintPrivate', requestID);
+            showPromptUi('mintPrivate', requestID, call);
           })),
       });
     } catch (e) {
@@ -7079,7 +7120,7 @@ if (!(
    */
   const THEME_OFFER_SESSION_KEY = 'bwxThemeOfferShown';
   const THEME_OFFER_LOCAL_KEY = 'bwxThemeOffers';
-  const themeOfferDeps = {
+  const themeOfferDeps = (call: object) => ({
     locked: async () => !(await checkIsAuthenticated()),
     load: async (): Promise<OfferMemory> => {
       const s = await chrome.storage.session.get(THEME_OFFER_SESSION_KEY).catch(() => ({}) as Record<string, unknown>);
@@ -7109,9 +7150,9 @@ if (!(
             resolve(v);
           },
         });
-        showPromptUi('themeOffer', requestID);
+        showPromptUi('themeOffer', requestID, call);
       })),
-  };
+  });
 
   /**
    * What window.CWI.proveHoldings needs (services/proveHoldingsSite.ts). Allowed sites are remembered per account in
@@ -7352,7 +7393,7 @@ if (!(
         .catch(() => undefined);
   };
 
-  const proveHoldingsDeps = {
+  const proveHoldingsDeps = (call: object) => ({
     locked: async () => !(await checkIsAuthenticated()),
     granted: async (origin: string) => (await proveGrants()).includes(origin),
     grant: async (origin: string) => {
@@ -7372,7 +7413,7 @@ if (!(
             resolve(v);
           },
         });
-        showPromptUi('proveHoldings', requestID);
+        showPromptUi('proveHoldings', requestID, call);
       })),
     prove: async () => {
       const wpm = (await ensureWallet()) as unknown as Record<string, (args: unknown, o?: string) => unknown>;
@@ -7387,7 +7428,7 @@ if (!(
       await client.signIn(walletSigner(ctx));
       return proveHoldings(ctx, client);
     },
-  };
+  });
 
   /** The swap's BSV/USD rate: the swap worker's own cache, else the popup's, else fetched on demand. */
   const SWAP_RATE_KEY = 'bwxSwapRate';
@@ -7404,7 +7445,7 @@ if (!(
     fetch: (...a) => fetch(...a),
   });
 
-  const swapDeps = async () => {
+  const swapDeps = async (call?: object) => {
     const wpm = (await ensureWallet()) as unknown as Record<string, (args: unknown, o?: string) => unknown>;
     const admin = new Proxy(
       {},
@@ -7459,7 +7500,7 @@ if (!(
               resolve(v);
             },
           });
-          showPromptUi('swap', requestID);
+          showPromptUi('swap', requestID, call);
         })),
     };
   };
@@ -7470,7 +7511,7 @@ if (!(
    * others bring the wallet up (unlock sheet if locked) and run createAction / abortAction as the wallet itself, so
    * the Twetch sheet is the one approval; the site gets only a signature or the unsent txHex it approved.
    */
-  const twetchDeps = async (action: string, origin: string) => {
+  const twetchDeps = async (action: string, origin: string, call: object) => {
     const store = twetchStoreFor(chromeStorageService);
     const mayRead = async (): Promise<TwetchRead> => {
       if (!(await checkIsAuthenticated())) return 'locked';
@@ -7510,7 +7551,7 @@ if (!(
               resolve(v);
             },
           });
-          showPromptUi('twetch', requestID);
+          showPromptUi('twetch', requestID, call);
         })),
     };
   };
@@ -7521,6 +7562,7 @@ if (!(
     originator: string,
     params: unknown,
     sendResponse: CallbackResponse,
+    call: object,
   ): Promise<void> => {
     const reply = (r: { success: boolean; data?: unknown; error?: string; code?: string; status?: number }) =>
       sendResponse({ type: action, ...r });
@@ -7529,7 +7571,7 @@ if (!(
     // Store builds leave out envelopes and streaming payments (storeBuild.ts ENVELOPES_ENABLED): a site asking is
     // refused as unsupported, never approved, and each of its payments shows its own sheet.
     if (!ENVELOPES_ENABLED) return reply({ success: false, error: 'Not supported' });
-    if (!ALLOWANCES_ENABLED) return handleEnvelopeAuth(action, key, params, reply);
+    if (!ALLOWANCES_ENABLED) return handleEnvelopeAuth(action, key, params, reply, call);
     try {
       if (action === SPENDING_AUTH_STATUS) {
         const state = await readStreamState();
@@ -7589,7 +7631,7 @@ if (!(
             resolve(v);
           },
         });
-        showPromptUi('streamGrant', requestID);
+        showPromptUi('streamGrant', requestID, call);
       });
       if (answer === 'expired') return reply({ success: false, error: promptExpiredError().message });
       if (answer === null) return reply({ success: false, error: 'Declined', ...USER_DENIED_FIELDS });
@@ -7633,6 +7675,7 @@ if (!(
     site: string,
     params: unknown,
     reply: (r: { success: boolean; data?: unknown; error?: string; code?: string; status?: number }) => void,
+    call: object,
   ): Promise<void> => {
     try {
       const store = accountContext?.envelopes;
@@ -7691,7 +7734,7 @@ if (!(
             resolve(v);
           },
         });
-        showPromptUi('streamGrant', requestID);
+        showPromptUi('streamGrant', requestID, call);
       });
       if (answer === 'expired') return reply({ success: false, error: promptExpiredError().message });
       if (answer === null) return reply({ success: false, error: 'Declined', ...USER_DENIED_FIELDS });
@@ -10070,12 +10113,16 @@ if (!(
   /** These prompts have nobody left to answer to: ended with that reason, never as the person's No. */
   const endPrompts = (prompts: { kind: PromptKind; requestID: string }[]) => {
     for (const p of prompts) {
+      const at = placed.get(promptKey(p));
       placed.delete(promptKey(p));
       promptWatchdog.forget(p);
-      failUnshownPrompt(p, pageGoneError());
+      if (p.kind === 'oneSatPermission') denyOneSatPrompt(p.requestID, pageGoneError());
+      else failUnshownPrompt(p, pageGoneError());
+      // The sheets with only a yes or no (a swap, an envelope…) know which call made them, and its page is gone.
+      denyPrompts(isPromptPending, [p]);
+      // Wherever it was in front of the person: that surface finds it gone, so its button can't answer it any more.
+      if (at && at !== 'sheet') notifyPromptWindow(p.kind, p.requestID, at);
     }
-    // The sheets with only a yes or no (a 1Sat sheet, an envelope…) remember nothing: closed as declined.
-    denyPrompts(isPromptPending, prompts);
   };
 
   denyAllPendingPrompts = () => {
@@ -10119,44 +10166,60 @@ if (!(
     closeDappPopupIfNoUi();
   };
 
-  // The page that asked has gone (services/promptPlace.ts endsWithPage): refuse what was for it, not what waits for
-  // another page. A request still queued behind its site's open sheet is not among pendingPrompts yet: taken here too,
-  // and first, or it would get a sheet of its own next.
-  pageGone = (tabId, left) => {
+  // The page that asked has gone (services/promptPlace.ts endsWithPage): end what was for it. A request still queued
+  // behind its site's open sheet is not among pendingPrompts yet: taken here too, and first, or it would get a sheet of
+  // its own next.
+  pageGone = (tabId, left, now) => {
     if (!hasSidePanel()) return;
+    type Ending = { kind: PromptKind; requestID: string };
     const queued = [...pendingPermissionRequests.keys()]
       .filter((id) => !permissionBundler.findByRequest(id))
       .map((requestID) => ({ kind: 'permission' as const, requestID }));
-    const all = new Map([...queued, ...pendingPrompts()].map((p) => [promptKey(p), p]));
-    const inFront = new Set([...shownOn].filter(([on]) => on !== 'sheet').map(([, p]) => promptKey(p)));
+    const all = new Map<string, Ending>([...queued, ...pendingPrompts()].map((p) => [promptKey(p), p]));
     const sheet = inPageSheet?.tabId;
-    const handed: { kind: PromptKind; requestID: string }[] = [];
-    const mine = [...all].filter(([key, p]) => {
-      const askers = askersFor(p.kind, p.requestID);
-      if (!endsWithPage(tabId, left, { placed: placed.get(key), shown: inFront.has(key), askers }, sheet)) return false;
-      // Another tab of the site waits for the same answer: the question is theirs now, and nobody has refused it.
-      const others = allAskers([
-        askers.filter((a) => a.tabId !== tabId),
-        askingTabs.askingTheSame(tabId, siteOfPrompt(p.kind, p.requestID)),
-      ]);
-      if (!others.length) return true;
-      for (const e of promptEntries(p.kind, p.requestID)) askingTabs.hand(e, others);
-      if (placed.get(key) === 'sheet') {
-        placed.delete(key);
-        handed.push(p);
+    const doc = inPageSheet?.doc;
+    const ends = (p: Ending, key: string) =>
+      endsWithPage(
+        tabId,
+        { left, now },
+        {
+          placed: placed.get(key),
+          lasting: isLasting(p.kind, p.requestID),
+          askers: askersFor(p.kind, p.requestID),
+        },
+        sheet,
+      );
+    const mine: Ending[] = [];
+    const shorter: string[] = [];
+    for (const [key, p] of all) {
+      if (p.kind !== 'bundle') {
+        if (ends(p, key)) mine.push(p);
+        continue;
       }
-      return false;
-    });
+      // A site's sheet can carry lines from two of its tabs: each line goes or stays by itself.
+      const lines = permissionBundler.get(p.requestID)?.items ?? [];
+      const over = lines
+        .map((i): Ending => ({ kind: 'permission', requestID: i.requestID }))
+        .filter((line) => ends(line, key));
+      if (over.length === lines.length) mine.push(p);
+      else if (over.length) {
+        mine.push(...over);
+        shorter.push(p.requestID);
+      }
+    }
     if (sheet === tabId) {
       inPageSheet = undefined;
       shownOn.delete('sheet');
+      // The same site has loaded again: what its old page asked has nobody left to hear it.
+      if (!left) askingTabs.forgetPage(tabId, doc);
     }
-    if (mine.length) {
-      console.log('[background] page gone: ended', mine.length, 'prompt(s) it was waiting for');
-      endPrompts(mine.map(([, p]) => p));
-    }
-    const [next] = handed;
-    if (next) showPromptUi(next.kind, next.requestID);
+    if (now) askingTabs.forgetOlder(tabId, now);
+    if (!mine.length) return;
+    console.log('[background] page gone: ended', mine.length, 'request(s) it was waiting for');
+    // The calls of this tab are forgotten first: only another page's call is asked again.
+    if (left) askingTabs.forgetTab(tabId);
+    endPrompts(mine);
+    for (const id of shorter) notifyPromptUpdated('bundle', id); // the open sheet shows what is left on it
   };
 
   // HANDLE WINDOW CLOSE *****************************************

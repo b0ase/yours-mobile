@@ -39,10 +39,16 @@ export class AskingTabs {
   private pages = new Map<number, string>();
   /** Calls still running whose page has gone: nobody can hear their answer. */
   private gone = new Map<object, string>();
+  /** Which askers have gone: a tab up to a moment, and pages by Chrome's id. A request keeps naming them otherwise. */
+  private asked = 0;
+  private readonly order = new WeakMap<Asker, number>();
+  private readonly goneTabs = new Map<number, number>();
+  private readonly gonePages = new Set<string>();
   constructor(private readonly norm: (site: string) => string = (s) => s) {}
 
   begin(call: object, site: string, asker: Asker): void {
     const s = this.norm(site);
+    this.order.set(asker, ++this.asked);
     this.calls.set(call, { site: s, asker });
     this.last.set(s, asker);
     this.pages.set(asker.tabId, asker.page ?? '');
@@ -50,6 +56,13 @@ export class AskingTabs {
   end(call: object): void {
     this.calls.delete(call);
     this.gone.delete(call);
+  }
+  private hasGone(a: Asker): boolean {
+    const at = this.order.get(a);
+    return (
+      (at !== undefined && at <= (this.goneTabs.get(a.tabId) ?? 0)) ||
+      (a.doc !== undefined && this.gonePages.has(a.doc))
+    );
   }
   /** Is this tab's page, now loading, another site's than the one that asked, or one Chrome can't name? */
   leaves(tabId: number, page: string | undefined): boolean {
@@ -70,8 +83,34 @@ export class AskingTabs {
   stillThere(asker: Asker): boolean {
     return !!asker.page && this.pages.get(asker.tabId) === asker.page;
   }
+  /** Does a call wait here from a page this tab showed before the one that asks now (`doc`)? */
+  loadedAgain(tabId: number, doc: string): boolean {
+    return [...this.calls.values()].some(({ asker }) => asker.tabId === tabId && wentBefore(asker, doc));
+  }
+  /** The tab shows a newer page of the same site (`now`): what an older one asked has nobody left. */
+  forgetOlder(tabId: number, now: string): void {
+    for (const [call, { site, asker }] of this.calls) {
+      if (asker.tabId !== tabId || !wentBefore(asker, now)) continue;
+      if (asker.doc) this.gonePages.add(asker.doc);
+      this.calls.delete(call);
+      this.gone.set(call, site);
+    }
+  }
+  /**
+   * The tab's page loaded again: what the old page asked has nobody left. `doc`: the old page (Asker.doc). A call from a
+   * frame names no page, and goes with it.
+   */
+  forgetPage(tabId: number, doc: string | undefined): void {
+    if (doc) this.gonePages.add(doc);
+    for (const [call, { site, asker }] of this.calls) {
+      if (asker.tabId !== tabId || (asker.doc !== undefined && asker.doc !== doc)) continue;
+      this.calls.delete(call);
+      this.gone.set(call, site);
+    }
+  }
   /** The tab closed or went to another site: nothing waits there any more. */
   forgetTab(tabId: number): void {
+    this.goneTabs.set(tabId, this.asked);
     this.pages.delete(tabId);
     for (const [call, { site, asker }] of this.calls) {
       if (asker.tabId !== tabId) continue;
@@ -81,10 +120,11 @@ export class AskingTabs {
     for (const [site, asker] of this.last) if (asker.tabId === tabId) this.last.delete(site);
   }
   /** Every tab with a call waiting, of one site or of all. */
-  waiting(site?: string): Asker[] {
+  waiting(site?: string, by: (call: object) => boolean = () => true): Asker[] {
     const s = site === undefined ? undefined : this.norm(site);
     const tabs = new Map<number, Asker>();
-    for (const c of this.calls.values()) if (s === undefined || c.site === s) tabs.set(c.asker.tabId, c.asker);
+    for (const [call, c] of this.calls)
+      if ((s === undefined || c.site === s) && by(call)) tabs.set(c.asker.tabId, c.asker);
     return [...tabs.values()];
   }
   busy(on: Surface, sheetTab: number | undefined): boolean {
@@ -95,38 +135,40 @@ export class AskingTabs {
   }
   /**
    * Who asked for this request. Worked out once, while its call is waiting, and kept with it. `request` is the waiting
-   * entry itself, not its ID: the same question from the same site has the same ID every time it is asked.
+   * entry itself, not its ID: the same question from the same site has the same ID every time it is asked. A page that
+   * has gone since is no longer one of them.
    */
-  askersOf(request: object | undefined, site: string | undefined): Asker[] {
+  askersOf(request: object | undefined, site: string | undefined, by?: (call: object) => boolean): Asker[] {
     const known = request && this.requests.get(request);
-    if (known) return known;
+    if (known) return known.filter((a) => !this.hasGone(a));
     if (!site) return [];
-    const now = this.waiting(site);
+    // A payment can only have come from a call that pays, and so on (lineCalls.ts), when one is waiting.
+    const could = by ? this.waiting(site, by) : [];
+    const now = could.length ? could : this.waiting(site);
     const last = this.last.get(this.norm(site));
     const askers = now.length ? now : last ? [last] : [];
     if (request) this.requests.set(request, askers);
     return askers;
   }
   /**
-   * The other tabs of this site whose call asks what a call from this tab asks. The wallet answers both with one sheet,
-   * so that sheet is theirs too when this tab goes. A payment is the same only with the same details; anything else is
-   * one question for the site and the kind of call, whatever its data.
+   * Is this tab's call the very question one of these tabs asks? Then the wallet answers both with one sheet. Something
+   * with a lasting effect (`exact`) is the same only with the same details.
    */
-  askingTheSame(tabId: number, site: string | undefined): Asker[] {
-    if (!site) return [];
-    const s = this.norm(site);
-    const mine = new Set<string>();
-    const others: [string, Asker][] = [];
-    for (const [call, c] of this.calls) {
-      if (c.site !== s) continue;
-      if (c.asker.tabId === tabId) mine.add(question(call));
-      else others.push([question(call), c.asker]);
-    }
-    return allAskers([others.filter(([q]) => mine.has(q)).map(([, a]) => a)]);
+  sameQuestion(call: object, askers: readonly Asker[], exact: boolean): boolean {
+    const mine = this.calls.get(call);
+    const tabs = new Set(askers.map((a) => a.tabId));
+    return (
+      !!mine &&
+      [...this.calls].some(
+        ([c, { site, asker }]) =>
+          c !== call && site === mine.site && tabs.has(asker.tabId) && question(c, exact) === question(call, exact),
+      )
+    );
   }
-  /** Who waits for this request from now on (its page went, and these still ask the same). */
-  hand(request: object, askers: Asker[]): void {
-    this.requests.set(request, askers);
+  /** This request was made by that very call. */
+  askedBy(request: object, call: object): void {
+    const c = this.calls.get(call);
+    if (c) this.requests.set(request, [c.asker]);
   }
   /** Another tab's call waits for the same answer. */
   join(request: object, asker: Asker): void {
@@ -135,10 +177,9 @@ export class AskingTabs {
 }
 
 /** What a call asks. Compared only between calls of one site. */
-const question = (call: object): string => {
+const question = (call: object, exact: boolean): string => {
   const { action, params } = call as { action?: unknown; params?: unknown };
-  const pays = action === 'createAction' || action === 'signAction';
-  return `${String(action)} ${pays ? JSON.stringify(params) : ''}`;
+  return `${String(action)} ${exact ? JSON.stringify(params) : ''}`;
 };
 
 /** The tabs of several requests on one sheet, each tab once. */
@@ -185,21 +226,33 @@ export const mayShow = (
   return on === 'window' ? at === undefined || at === 'window' : at === on;
 };
 
+/** Asked by a page that is no longer the one in its tab (`now`). A frame's call names no page: unknown is no. */
+const wentBefore = (a: Asker, now: string | undefined): boolean => !!now && !!a.doc && a.doc !== now;
+
 /**
- * The prompts that end with a tab's page (it closed, or shows another site): the ones on the sheet over that page, and
- * the ones not shown anywhere yet that only that tab asked for. Not one the person has in front of them in the wallet's
- * window or a panel, nor one another tab also waits for. `left` false: the same site is loading again, which takes the
- * sheet with it and nothing else.
+ * Does this request end with a tab's page? `went.left`: it closed, or shows another site. Otherwise the same site has
+ * loaded again; `went.now` is its new page when that one has asked something, and then we know who the old one was.
+ *
+ *  - What the sheet over that page shows: always.
+ *  - Something with a lasting effect (`lasting`: a payment, a signature, a swap…): whenever that page may have asked it.
+ *    It is never handed to another tab.
+ *  - A plain permission question: when only that page asked it. Another tab that waits for the same answer keeps it.
+ *
+ * Wherever it is shown, also when the person is looking at it: nobody is left to hear the answer.
+ *
+ * A call from another page that ends with it is asked again from the start (background.ts `askAgain`), so it gets a sheet
+ * of its own. That is why ending one too many is safe here, and moving one never is.
  *
  * Asked before anything about the tab is forgotten, and by where each prompt was put, not by where it may show now: by
  * then the page is no longer there, and nothing would match.
  */
 export const endsWithPage = (
   tabId: number,
-  left: boolean,
-  p: { placed: Surface | undefined; shown: boolean; askers: readonly Asker[] },
+  went: { left: boolean; now?: string },
+  p: { placed: Surface | undefined; lasting: boolean; askers: readonly Asker[] },
   sheetTab: number | undefined,
 ): boolean => {
   if (p.placed === 'sheet' && sheetTab === tabId) return true;
-  return left && !p.shown && p.askers.length > 0 && p.askers.every((a) => a.tabId === tabId);
+  const gone = (a: Asker) => a.tabId === tabId && (went.left || wentBefore(a, went.now));
+  return p.lasting ? p.askers.some(gone) : p.askers.length > 0 && p.askers.every(gone);
 };

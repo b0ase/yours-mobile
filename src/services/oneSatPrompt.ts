@@ -92,11 +92,11 @@ export const getPendingOneSatPrompt = (requestID?: string): OneSatPromptStorageE
 /** The pending prompts, oldest first. */
 export const pendingOneSatPromptIDs = (): string[] => [...pending.keys()];
 
-/** Reject one pending prompt (its sheet was closed). */
-export const denyOneSatPrompt = (requestID: string): void => {
+/** Reject one pending prompt: its sheet was closed (a No), or with another reason. */
+export const denyOneSatPrompt = (requestID: string, reason: Error = userDeniedError()): void => {
   const entry = pending.get(requestID);
   pending.delete(requestID);
-  entry?.reject(userDeniedError());
+  entry?.reject(reason);
 };
 
 /** Reject every pending prompt (e.g. user dismissed the prompt window). */

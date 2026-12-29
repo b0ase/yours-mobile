@@ -1,6 +1,7 @@
 import { personRefused } from './leftOut';
 import { PAGE_GONE_CODE, pageGoneError } from './promptWatchdog';
 import { siteFailure } from './siteError';
+import { hasLastingAnswer } from './permissionBundle';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
@@ -16,6 +17,7 @@ import {
   type Asker,
   type Surface,
 } from './promptPlace';
+import { couldAsk } from './lineCalls';
 import { PermissionBundler } from './permissionBundle';
 
 const TAB: Asker = { tabId: 1, windowId: 10, app: false };
@@ -176,7 +178,7 @@ describe('background wiring', () => {
     expect(body).not.toContain('denyAllPendingPrompts');
   });
   test('the phone and web wallet: no side panel, so every prompt and the unlock go the way they did', () => {
-    const show = bg.slice(bg.indexOf('  showPromptUi = (kind, requestID) => {'));
+    const show = bg.slice(bg.indexOf('  showPromptUi = (kind, requestID, call) => {'));
     expect(
       show.indexOf("if (!hasSidePanel() || kind === 'unlock') return showPromptWindow(kind, requestID);"),
     ).toBeLessThan(show.indexOf('const panel = panelFor('));
@@ -213,24 +215,64 @@ describe('background wiring', () => {
 describe('what was asked ends with its page', () => {
   const on = (tabId: number, windowId = 10): Asker => ({ tabId, windowId, page: 'https://x.com' });
   const ends = (left: boolean, p: Partial<Parameters<typeof endsWithPage>[2]>, sheet: number | undefined = undefined) =>
-    endsWithPage(1, left, { placed: undefined, shown: false, askers: [on(1)], ...p }, sheet);
+    endsWithPage(1, { left }, { placed: undefined, lasting: false, askers: [on(1)], ...p }, sheet);
   test('the sheet over it, whoever may show it by now, also when the same site only loads again', () => {
     expect(ends(true, { placed: 'sheet' }, 1)).toBe(true);
     expect(ends(false, { placed: 'sheet' }, 1)).toBe(true);
     expect(ends(true, { placed: 'sheet', askers: [on(2)] }, 2)).toBe(false); // the sheet is over another page
   });
-  test('one not shown yet that only it asked for; not when it only loads again', () => {
+  test('one that only it asked for, wherever it is shown; not when it only loads again', () => {
     expect(ends(true, {})).toBe(true);
     expect(ends(true, { placed: 'window' })).toBe(true);
     expect(ends(true, { placed: 'panel 10' })).toBe(true);
     expect(ends(false, {})).toBe(false);
   });
-  test('never another page’s, a shared one, one nobody is known for, or one in front of the person', () => {
+  test('never another page’s, a shared one, or one nobody is known for', () => {
     expect(ends(true, { askers: [on(2)] })).toBe(false);
     expect(ends(true, { askers: [on(1), on(2)] })).toBe(false);
     expect(ends(true, { askers: [] })).toBe(false);
-    expect(ends(true, { placed: 'window', shown: true })).toBe(false);
-    expect(ends(true, { placed: 'panel 10', shown: true })).toBe(false);
+  });
+  test('two asked, and both go one after the other: with the last one it ends', () => {
+    const t = new AskingTabs();
+    const [a, b, shared] = [{}, {}, {}];
+    t.begin(a, 'x.com', on(1));
+    t.begin(b, 'x.com', on(2));
+    expect(t.askersOf(shared, 'x.com')).toEqual([on(1), on(2)]);
+    t.forgetTab(1);
+    expect(t.askersOf(shared, 'x.com')).toEqual([on(2)]);
+    const ends = endsWithPage(
+      2,
+      { left: true },
+      { placed: 'window', lasting: false, askers: t.askersOf(shared, 'x.com') },
+      undefined,
+    );
+    expect(ends).toBe(true);
+    // The tab goes on with another page: what that one asks is its own.
+    const next = {};
+    t.begin({}, 'x.com', { ...on(1), doc: 'new' });
+    t.end(b);
+    expect(t.askersOf(next, 'x.com')).toEqual([{ ...on(1), doc: 'new' }]);
+    t.forgetOlder(1, 'newer');
+    expect(t.askersOf(next, 'x.com')).toEqual([]);
+  });
+  test('its newer page asks: what the older one asked ends, what the newer one or a frame asks stays', () => {
+    const doc = (d?: string): Asker => ({ ...on(1), doc: d });
+    const now = (asker: Asker, lasting: boolean) =>
+      endsWithPage(1, { left: false, now: 'new' }, { placed: 'window', lasting, askers: [asker] }, undefined);
+    for (const lasting of [true, false]) {
+      expect(now(doc('old'), lasting)).toBe(true);
+      expect(now(doc('new'), lasting)).toBe(false);
+      expect(now(doc(), lasting)).toBe(false);
+      expect(now({ ...doc('old'), tabId: 2 }, lasting)).toBe(false);
+    }
+    const t = new AskingTabs();
+    const [old, frame] = [{}, {}];
+    t.begin(old, 'x.com', doc('old'));
+    t.begin(frame, 'x.com', doc());
+    expect(t.loadedAgain(1, 'old')).toBe(false);
+    expect(t.loadedAgain(1, 'new')).toBe(true);
+    t.forgetOlder(1, 'new');
+    expect([t.isWaiting(old), t.isWaiting(frame)]).toEqual([false, true]);
   });
   test('a call still running when its page went: its later prompt has nobody, until it ends or the site asks again', () => {
     const t = new AskingTabs();
@@ -253,29 +295,109 @@ describe('what was asked ends with its page', () => {
     t.end(call);
     expect(t.askedByGonePage('x.com')).toBe(false);
   });
-  test('two tabs asked the same thing: it goes to the one still there, at once, without waiting a second', () => {
-    const t = new AskingTabs();
-    const call = (action: string, params: unknown = {}) => ({ action, params });
-    t.begin(call('getPublicKey'), 'x.com', on(1));
-    t.begin(call('getPublicKey', { identityKey: true }), 'x.com', on(2));
-    t.begin(call('getPublicKey'), 'y.com', on(3));
-    t.begin(call('encrypt'), 'x.com', on(4));
-    expect(t.askingTheSame(1, 'x.com').map((a) => a.tabId)).toEqual([2]);
-    expect(t.askingTheSame(3, 'y.com')).toEqual([]);
-    expect(t.askingTheSame(1, undefined)).toEqual([]);
-    const request = {};
-    expect(t.askersOf(request, 'x.com')).toHaveLength(3);
-    t.hand(request, [on(2)]);
-    expect(t.askersOf(request, 'x.com')).toEqual([on(2)]);
+  test('something that lasts ends with its page, wherever it is shown and whoever else may have asked it', () => {
+    for (const p of [
+      { placed: 'window' as const },
+      { placed: 'panel 10' as const },
+      { askers: [on(1), on(2)] },
+      { placed: 'window' as const, askers: [on(1), on(2)] },
+    ])
+      expect(ends(true, { ...p, lasting: true })).toBe(true);
+    expect(ends(true, { askers: [on(2)], lasting: true })).toBe(false);
+    expect(ends(true, { askers: [], lasting: true })).toBe(false);
+    expect(ends(false, { lasting: true })).toBe(false); // only loaded again, and its sheet is not over that page
   });
-  test('a payment is the same only with the same details', () => {
-    const pay = (satoshis: number) => ({ action: 'createAction', params: { outputs: [{ satoshis }] } });
+  test('what lasts: a payment, a signature, a seal, a proof, a contact to save; not a plain question', () => {
+    const r = (more: object) => ({ requestID: 'x', type: 'protocol', originator: 'x.com', ...more }) as never;
+    for (const more of [
+      { type: 'spending' },
+      { seal: {} },
+      { contactSave: {} },
+      { collectibleProof: true },
+      { linkage: {} },
+    ])
+      expect([more, hasLastingAnswer(r(more))]).toEqual([more, true]);
+    for (const more of [{}, { balanceRead: true }, { mailRead: true }, { reconnect: true }, { type: 'basket' }])
+      expect([more, hasLastingAnswer(r(more))]).toEqual([more, false]);
+  });
+  test('a payment was asked by a call that pays: a small question from another tab has no part in it', () => {
     const t = new AskingTabs();
-    t.begin(pay(5), 'x.com', on(1));
-    t.begin(pay(6), 'x.com', on(2));
-    expect(t.askingTheSame(1, 'x.com')).toEqual([]);
-    t.begin(pay(5), 'x.com', on(3));
-    expect(t.askingTheSame(1, 'x.com').map((a) => a.tabId)).toEqual([3]);
+    t.begin({ action: 'getPublicKey' }, 'x.com', on(1));
+    t.begin({ action: 'getPublicKey' }, 'x.com', on(2));
+    t.begin({ action: 'createAction' }, 'x.com', on(1));
+    expect(t.askersOf({}, 'x.com', couldAsk({ type: 'spending' }))).toEqual([on(1)]);
+    expect(t.askersOf({}, 'x.com')).toHaveLength(2);
+    // Nobody who could: as before, everybody who waits.
+    expect(t.askersOf({}, 'x.com', () => false)).toHaveLength(2);
+  });
+  test('each line of a sheet goes with the call that asked just that', () => {
+    const t = new AskingTabs();
+    const enc = (name: string, counterparty?: string) => ({
+      action: 'encrypt',
+      params: { protocolID: [2, name], counterparty },
+    });
+    t.begin(enc('Shared line'), 'x.com', on(1));
+    t.begin(enc('only first'), 'x.com', on(1));
+    t.begin(enc('shared line'), 'x.com', on(2));
+    t.begin({ action: 'bwxBalanceSummary' }, 'x.com', on(1));
+    t.begin({ action: 'bwxGetMail' }, 'x.com', on(2));
+    t.begin({ action: 'createAction', params: { outputs: [{ basket: 'cards' }] } }, 'x.com', on(2));
+    const who = (line: object) => t.askersOf({}, 'x.com', couldAsk(line)).map((a) => a.tabId);
+    const protocol = (name: string, more = {}) => ({ type: 'protocol', protocolID: [2, name], ...more });
+    expect(who(protocol('shared line'))).toEqual([1, 2]);
+    expect(who(protocol('only first', { counterparty: 'self' }))).toEqual([1]);
+    expect(who(protocol('balance', { balanceRead: true }))).toEqual([1]);
+    expect(who(protocol('mail', { mailRead: true }))).toEqual([2]);
+    expect(who({ type: 'basket', basket: 'cards' })).toEqual([2]);
+    // None fits: it may be any of them.
+    expect(who(protocol('something else'))).toEqual([1, 2]);
+    expect(couldAsk(protocol('p', { counterparty: '02a' }))(enc('p', '02b'))).toBe(false);
+  });
+  test('a swap, a mint, an envelope… knows the very call that made it, with one in each tab', () => {
+    const t = new AskingTabs();
+    const [a, b] = [{ action: 'bwxSwapAccept' }, { action: 'bwxSwapAccept' }];
+    t.begin(a, 'x.com', on(1));
+    t.begin(b, 'x.com', on(2));
+    const [ra, rb] = [{}, {}];
+    t.askedBy(ra, a);
+    t.askedBy(rb, b);
+    expect(t.askersOf(ra, 'x.com')).toEqual([on(1)]);
+    expect(t.askersOf(rb, 'x.com')).toEqual([on(2)]);
+    for (const kind of ['mintPrivate', 'themeOffer', 'proveHoldings', 'swap', 'twetch', 'streamGrant'])
+      expect(bg.split(`showPromptUi('${kind}', requestID, call);`).length).toBeGreaterThan(1);
+  });
+  test('one sheet for two tabs only when both ask the same: a seal or a payment with the same details', () => {
+    const t = new AskingTabs();
+    const pay = (satoshis: number) => ({ action: 'createAction', params: { outputs: [{ satoshis }] } });
+    const [mine, same, other] = [pay(5), pay(5), pay(6)];
+    t.begin(mine, 'x.com', on(1));
+    t.begin(same, 'x.com', on(2));
+    t.begin(other, 'x.com', on(3));
+    expect(t.sameQuestion(same, [on(1)], true)).toBe(true);
+    expect(t.sameQuestion(other, [on(1)], true)).toBe(false);
+    expect(t.sameQuestion(other, [on(1)], false)).toBe(true);
+    const small = { action: 'getPublicKey', params: {} };
+    t.begin(small, 'x.com', on(2));
+    expect(t.sameQuestion(small, [on(1)], false)).toBe(false);
+    expect(t.sameQuestion(small, [on(2)], false)).toBe(false); // itself
+  });
+  test('the page loaded again: what the old one asked has nobody left, what the new one asks stays', () => {
+    const t = new AskingTabs();
+    const [old, frame, fresh] = [{}, {}, {}];
+    t.begin(old, 'x.com', { ...on(1), doc: 'old' });
+    t.begin(frame, 'x.com', on(1));
+    t.begin(fresh, 'x.com', { ...on(1), doc: 'new' });
+    t.forgetPage(1, 'old');
+    expect([old, frame, fresh].map((c) => t.isWaiting(c))).toEqual([false, false, true]);
+  });
+  test('nothing is handed to another tab; a call whose own page is still there is asked again from the start', () => {
+    const gone = bg.slice(bg.indexOf('  pageGone = (tabId, left, now) => {'), bg.indexOf('// HANDLE WINDOW CLOSE'));
+    expect(gone).not.toMatch(/showPromptUi|askingTabs\.(join|askedBy)/);
+    expect(gone.indexOf('askingTabs.forgetTab(tabId)')).toBeLessThan(gone.indexOf('endPrompts(mine)'));
+    const answer = bg.slice(bg.indexOf('const sendResponse: CallbackResponse = (response) => {'));
+    expect(answer.indexOf('askAgain(message)')).toBeGreaterThan(0);
+    expect(answer.indexOf('askAgain(message)')).toBeLessThan(answer.indexOf('askingTabs.end(message)'));
+    expect(bg).toContain("if (!call || typeof call !== 'object' || !askingTabs.isWaiting(call)) return false;");
   });
   test('a page that has gone is its own reason, never the person’s No, so nothing remembers it as one', () => {
     const e = pageGoneError();
@@ -283,10 +405,9 @@ describe('what was asked ends with its page', () => {
     expect(personRefused(e, true)).toBe(false);
     expect(siteFailure('getPublicKey', e)).toMatchObject({ code: PAGE_GONE_CODE, class: 'unavailable', retry: 'safe' });
     expect(siteFailure('getPublicKey', new Error(e.message))).toMatchObject({ code: PAGE_GONE_CODE });
-    const gone = bg.slice(bg.indexOf('  pageGone = (tabId, left) => {'), bg.indexOf('// HANDLE WINDOW CLOSE'));
+    const gone = bg.slice(bg.indexOf('  pageGone = (tabId, left, now) => {'), bg.indexOf('// HANDLE WINDOW CLOSE'));
     expect(gone).toContain('endPrompts(');
     expect(gone).not.toContain('denyPrompts(');
-    expect(gone).toContain('askingTabs.askingTheSame(');
     const end = bg.slice(bg.indexOf('  const endPrompts = ('), bg.indexOf('  denyAllPendingPrompts = () => {'));
     expect(end).toContain('failUnshownPrompt(p, pageGoneError())');
     // The balance, collectibles, mail and proof cards: a reason with a code of its own is passed on, not stored.

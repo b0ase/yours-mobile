@@ -16,7 +16,7 @@ import { PRE_APPROVAL_CODED } from './preApprovalTimeout';
 import { STORE_MARKET_REFUSAL } from './storeMarketGate';
 import { userDeniedError } from './userDenied';
 import { COIN_HISTORY_MESSAGE, WALLET_INTERNAL_MESSAGE, siteActionError } from './siteActionError';
-import { QUEUED_MESSAGE } from './repeatGuard';
+import { QUEUED_MESSAGE, repeatRefusal } from './repeatGuard';
 import {
   DELIVERY_UNCONFIRMED_MESSAGE,
   DEVICE_NOT_ACTIVE_MESSAGE,
@@ -289,6 +289,18 @@ describe('a payment that failed after its signed transaction reached storage', (
       'QuotaExceededError: the disk is full',
     ])
       expect(said(error).error).toBe(error);
+  });
+  test('a payment made a moment ago keeps its own sentence: it is on its way, no need to pay again', () => {
+    const error = repeatRefusal({ at: Date.now() - 60_000, txid: 'ab'.repeat(32) });
+    expect(error).toMatch(/pay again/);
+    const reply = { success: false, error, code: 'ERR_REPEAT_PAYMENT' };
+    expect(withFailureFields('createAction', reply)).toMatchObject({ error, class: 'uncertain-delivery' });
+  });
+  test('refused because the coin went to a payment already mined: proven not sent, so it says so and to try again', () => {
+    const reply = fail(REFUSED_NOT_SENT_MESSAGE, 'WERR_REVIEW_ACTIONS');
+    // background.ts passes maySent false when the refusal is proven (spentRetry.ts refusalProven).
+    const out = payFailure('createAction', reply, args, true, false);
+    expect(out).toMatchObject({ error: REFUSED_NOT_SENT_MESSAGE, class: 'unavailable', retry: 'check-first' });
   });
   test('WERR_INTERNAL and WERR_REVIEW_ACTIONS keep their own code: the class says it is uncertain', () => {
     for (const code of ['WERR_INTERNAL', 'WERR_REVIEW_ACTIONS'])

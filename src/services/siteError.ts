@@ -166,9 +166,11 @@ export const uncertainText = (text: string): string =>
   SAYS_NOT_SENT.test(text.replace(LOOK_FIRST, '')) ? REFUSED_MAYBE_SENT_MESSAGE : text;
 
 const pays = (call: unknown): boolean => call === 'createAction' || call === 'signAction';
+/** Codes whose own sentence says what became of the payment: "already on its way, you don't need to pay again". */
+const OWN_SENTENCE: ReadonlySet<unknown> = new Set([REPEAT_PAYMENT_CODE, SEND_QUEUED_CODE, 'WERR_STORAGE_MAYBE_SENT']);
 const withUncertainText = <R>(reply: R): R => {
-  const { error } = reply as { error?: unknown };
-  return typeof error === 'string' ? { ...reply, error: uncertainText(error) } : reply;
+  const { error, code } = reply as { error?: unknown; code?: unknown };
+  return typeof error === 'string' && !OWN_SENTENCE.has(code) ? { ...reply, error: uncertainText(error) } : reply;
 };
 
 /**
