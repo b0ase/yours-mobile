@@ -13,7 +13,7 @@ export const isMailReadOrigin = (origin: unknown): boolean =>
 /** The sheet line, in the words the person reads. */
 export const MAIL_READ_LINE = 'Read your mail';
 export const MAIL_READ_DETAIL =
-  "It sees the letters sent to you: who wrote, when, the subject, the words and any stamp. It can't send or delete mail, spend, or see your keys.";
+  "It sees your public identity (the key that names you) and the letters sent to you: who wrote, when, the subject, the words and any stamp. It can't send or delete mail, spend, or see your keys.";
 /** The reason the grant is stored with. */
 export const MAIL_READ_REASON = 'Read your mail';
 /** What Connections and Settings call the grant (never the record name it is stored under). */

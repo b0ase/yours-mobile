@@ -133,7 +133,8 @@ import {
   isMailReadRequestId,
   runMailRead,
 } from './services/mailRead';
-import { myKey, openMail, peekMail } from './mobile/bmail/client';
+import { myKey, openMail, peekMail, stampClaim } from './mobile/bmail/client';
+import { readBlockedMirror } from './mobile/bmail/store';
 import {
   ORDINALS_BASKET,
   OrdinalsBasketMemory,
@@ -6516,6 +6517,7 @@ if (!(
               balanceMemory.forget(site);
               collectiblesMemory.forget(site);
               ordinalsBasketMemory.forget(site);
+              mailReadMemory.forget(site);
             },
           ],
           // Grants are per account; a device-wide pairing is withdrawn from the other accounts' stores too.
@@ -6774,6 +6776,8 @@ if (!(
   ) => ({
     locked: async () => !(await checkIsAuthenticated()),
     account: balanceAccountId,
+    // Goes up on every lock and account switch: away and back again is not the same session.
+    session: () => lockGeneration,
     blocked: (o: string) => siteBlocked(o),
     granted: async (o: string) => {
       const store = accountContext?.permissionStore;
@@ -6928,13 +6932,17 @@ if (!(
   /** What window.CWI.getMail needs (services/mailRead.ts): its own grant; the wallet lists and opens the letters itself. */
   const mailReadDeps = () => ({
     ...siteReadGrantDeps(MAIL_READ_BASKET, MAIL_READ_REASON, (o) => askMailRead(o)),
+    owner: unlockedIdentityKey,
     sources: async () => {
       const { admin } = await adminReadContext();
       const wallet = admin as unknown as Parameters<typeof peekMail>[0];
       return {
         me: () => myKey(wallet),
         // Nothing is acknowledged or taken in: the wallet's own mailbox still gets every letter and its stamp.
-        list: (me: string) => peekMail(wallet, me, { checks: 1000 }),
+        list: async (me: string) => (await peekMail(wallet, me, { checks: 0 })).map((m) => m.env),
+        // The list of used stamps is the mailbox screen's (localStorage); the wallet's own record of them is not.
+        stamp: (env: Parameters<typeof openMail>[1]) => stampClaim(wallet, env),
+        blocked: readBlockedMirror,
         open: (env: Parameters<typeof openMail>[1]) => openMail(wallet, env),
       };
     },
