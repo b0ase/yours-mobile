@@ -80,7 +80,10 @@ export const AdultGate = ({
               onConfirm();
             }}
             className="flex-1 rounded-full py-2 text-[13px] font-bold border-0"
-            style={{ background: '#ff3b3b', color: '#fff' }}
+            style={{
+              background: 'var(--bw-lt-danger, #ff3b3b)',
+              color: 'var(--bw-lt-on-danger, var(--bw-text, #fff))',
+            }}
           >
             I am 18 or over
           </button>

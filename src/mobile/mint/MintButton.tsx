@@ -821,7 +821,7 @@ export const MintSheet = ({
                     : "Public: anyone can see it on chain, for good. Don't mint anything you don't own or that's illegal."}
                 </p>
                 {picked && location && location !== 'none' && (
-                  <p className="text-xs m-0" role="status" style={{ color: '#FFB020' }}>
+                  <p className="text-xs m-0" role="status" style={{ color: 'var(--bw-lt-text, #FFB020)' }}>
                     {isPrivate && privKind
                       ? privateMintLocationNote(picked.type, location)
                       : publicMintBlockedMessage(picked.type, location)}
@@ -874,7 +874,7 @@ export const MintSheet = ({
                 )}
                 {fileError && <p style={{ color: '#ff6b6b' }}>{fileError}</p>}
                 {picked && slowLandWarning(txBytes) && (
-                  <p className="text-xs m-0" style={{ color: '#FFB020' }}>
+                  <p className="text-xs m-0" style={{ color: 'var(--bw-lt-text, #FFB020)' }}>
                     {slowLandWarning(txBytes)}
                   </p>
                 )}

@@ -389,13 +389,13 @@ export default function HolderDropSheet({
             ))}
             {stuck >= 0 && !busy && (
               <div className="flex flex-col gap-2 rounded-xl p-3" style={{ background: '#2a1414' }}>
-                <p className="text-xs m-0" style={{ color: '#FDA29B' }}>
+                <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
                   Batch {stuck + 1} was interrupted and may have been sent. Check History before you send it again.
                 </p>
                 <button
                   type="button"
                   className="self-start rounded-lg px-3 py-1.5 text-xs font-bold border-0 cursor-pointer"
-                  style={{ background: '#3a1f1f', color: '#FDA29B' }}
+                  style={{ background: '#3a1f1f', color: 'var(--bw-lt-danger, #FDA29B)' }}
                   onClick={() => update(recordBatch(plan, stuck, { error: 'Interrupted' }))}
                 >
                   It was not sent, let me retry
@@ -403,7 +403,7 @@ export default function HolderDropSheet({
               </div>
             )}
             {msg && (
-              <p className="text-xs m-0" style={{ color: '#FDA29B' }}>
+              <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
                 {msg}
               </p>
             )}
@@ -423,7 +423,7 @@ export default function HolderDropSheet({
                 type="button"
                 onClick={exportCsv}
                 className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold border-0 cursor-pointer"
-                style={{ background: 'rgb(var(--bw-accent-rgb)/0.13)', color: 'var(--bw-accent)' }}
+                style={{ background: 'rgb(var(--bw-accent-rgb)/0.13)', color: 'var(--bw-lt-text, var(--bw-accent))' }}
               >
                 <Download size={14} /> Receipt (CSV)
               </button>
@@ -463,7 +463,7 @@ export default function HolderDropSheet({
                 disabled={loading}
                 onClick={() => void takeSnapshot()}
                 className="rounded-lg py-2 text-sm font-bold border-0 cursor-pointer"
-                style={{ background: 'rgb(var(--bw-accent-rgb)/0.13)', color: 'var(--bw-accent)' }}
+                style={{ background: 'rgb(var(--bw-accent-rgb)/0.13)', color: 'var(--bw-lt-text, var(--bw-accent))' }}
               >
                 {loading ? 'Loading holders…' : snap ? 'Refresh holders' : 'Load holders'}
               </button>
@@ -490,7 +490,7 @@ export default function HolderDropSheet({
                 spellCheck={false}
               />
               {!!pasted.bad.length && (
-                <p className="text-xs m-0" style={{ color: '#FDA29B' }}>
+                <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
                   Not addresses: {pasted.bad.slice(0, 3).join(', ')}
                   {pasted.bad.length > 3 ? '…' : ''}
                 </p>
@@ -554,7 +554,7 @@ export default function HolderDropSheet({
               />
               <NoteField value={note} onChange={setNote} />
               {fee && 'error' in fee && fee.id === assetKey && (
-                <p className="text-xs m-0" style={{ color: '#FDA29B' }}>
+                <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
                   This token&apos;s details could not be read ({fee.error}), so it can&apos;t be airdropped right now.
                 </p>
               )}
@@ -591,7 +591,7 @@ export default function HolderDropSheet({
                   )}
                 </div>
                 {overBalance && (
-                  <p className="text-xs m-0" style={{ color: '#FDA29B' }}>
+                  <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
                     You hold {formatUnits(assetHeld ?? 0n, assetDec)} {unit}, less than this airdrop.
                   </p>
                 )}
@@ -604,7 +604,7 @@ export default function HolderDropSheet({
               </div>
             )}
             {msg && (
-              <p className="text-xs m-0" style={{ color: '#FDA29B' }}>
+              <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
                 {msg}
               </p>
             )}

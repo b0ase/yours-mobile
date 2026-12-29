@@ -59,7 +59,7 @@ export const PasskeyCreatePanel = ({ onPassword }: { onPassword: (password: stri
         {busy ? 'Waiting for your passkey…' : 'Create my passkey'}
       </button>
       {error && (
-        <p className="text-xs text-center m-0" style={{ color: '#f87171' }}>
+        <p className="text-xs text-center m-0" style={{ color: 'var(--bw-lt-danger, #f87171)' }}>
           {error}
         </p>
       )}
@@ -94,7 +94,7 @@ export const PasskeyUnlockButton = ({
         <Fingerprint size={16} /> {label}
       </button>
       {error && (
-        <p className="text-xs m-0 mt-1 text-center" style={{ color: '#f87171' }}>
+        <p className="text-xs m-0 mt-1 text-center" style={{ color: 'var(--bw-lt-danger, #f87171)' }}>
           {error}
         </p>
       )}
@@ -118,7 +118,7 @@ export const PasskeySavedBanner = ({
   <div className="w-[87%] flex flex-col items-center gap-3 mb-4" data-testid="passkey-saved-banner">
     {state === 'failed' ? (
       <div className="w-full rounded-2xl p-4 text-center" style={{ background: 'rgba(253,162,155,0.12)' }}>
-        <p className="m-0 text-base font-bold" style={{ color: '#FDA29B' }}>
+        <p className="m-0 text-base font-bold" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
           We couldn't save your backup with your passkey.
         </p>
         <p className="m-0 mt-1 text-sm" style={{ color: '#E4E7EC' }}>

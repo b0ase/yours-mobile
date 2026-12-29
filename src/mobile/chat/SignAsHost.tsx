@@ -79,7 +79,7 @@ export const SignAsScreen = ({
         className="m-0 text-[26px] font-extrabold leading-tight text-[#F2F2F0]"
         style={{ overflowWrap: 'anywhere' }}
       >
-        This link is for <span style={{ color: '#FFC107' }}>${as}</span>.
+        This link is for <span style={{ color: 'var(--bw-lt-text, #FFC107)' }}>${as}</span>.
       </h1>
       <p className="mt-3 text-[17px] leading-snug text-[#D0D5DD]" style={{ overflowWrap: 'anywhere' }}>
         You&apos;re on {me}.

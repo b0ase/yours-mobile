@@ -36,9 +36,11 @@ export const BroadcastSheet = ({
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex items-center justify-between">
-        <h2 className="text-lg font-extrabold text-white">Broadcast</h2>
+        <h2 className="text-lg font-extrabold" style={{ color: 'var(--bw-lt-text, #fff)' }}>
+          Broadcast
+        </h2>
         <button aria-label="Close" onClick={onClose} className="p-1">
-          <X size={18} color="#fff" />
+          <X size={18} color="var(--bw-lt-text, #fff)" />
         </button>
       </div>
       <p className="mt-1 text-[13px]" style={{ color: MUTED }}>
@@ -67,8 +69,8 @@ export const BroadcastSheet = ({
           target="_blank"
           rel="noopener noreferrer"
           onClick={onClose}
-          className="mt-2 flex w-full items-center gap-3 rounded-2xl p-3 text-white"
-          style={{ border: '1px solid #ffffff2a' }}
+          className="mt-2 flex w-full items-center gap-3 rounded-2xl p-3"
+          style={{ border: '1px solid #ffffff2a', color: 'var(--bw-lt-text, #fff)' }}
         >
           <ExternalLink size={20} />
           <span>

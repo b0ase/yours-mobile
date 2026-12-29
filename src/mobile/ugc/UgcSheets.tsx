@@ -22,6 +22,10 @@ const GOLD = 'var(--bw-accent-hi)';
 const PANEL = '#17191E';
 const LINE = '#2b2f36';
 const MUTED = '#98A2B3';
+/** A light theme turns PANEL light, and white words on it can't be read (--bw-lt-*: themes.css, light themes only). */
+const INK = 'var(--bw-lt-text, #fff)';
+const GOOD = 'var(--bw-lt-success, #5ad17a)';
+const BAD = 'var(--bw-lt-danger, #ff6b6b)';
 
 /**
  * The one terms line (owner, 3 Nov 2026), set just above the last Continue of create / restore and in the sheet
@@ -76,7 +80,7 @@ export const TermsOnceSheet = ({ hasWallet, locked }: { hasWallet: boolean; lock
       >
         <div className="flex items-start gap-3">
           <ShieldCheck size={20} color={GOLD} className="shrink-0 mt-0.5" />
-          <TermsLine align="left" size={13} color="#fff" />
+          <TermsLine align="left" size={13} color={INK} />
         </div>
         <button
           type="button"
@@ -116,7 +120,7 @@ export const TermsScreen = ({ onBack }: { onBack: () => void }) => {
             <ShieldCheck size={20} color={GOLD} />
             <span className="text-base font-bold text-white">Terms of use</span>
           </div>
-          <TermsLine align="left" size={13} color="#fff" />
+          <TermsLine align="left" size={13} color={INK} />
           <button
             onClick={() => void openDappBrowser(TERMS_URL)}
             className="self-start text-xs underline"
@@ -125,7 +129,7 @@ export const TermsScreen = ({ onBack }: { onBack: () => void }) => {
             Read the full terms
           </button>
           {ok ? (
-            <p className="text-xs" style={{ color: '#5ad17a' }}>
+            <p className="text-xs" style={{ color: GOOD }}>
               You agreed to these terms on this device.
             </p>
           ) : (
@@ -183,6 +187,9 @@ export const ReportSheet = ({
   return createPortal(
     <div className="fixed inset-0 z-[210] flex items-end bg-black/60" onClick={() => !busy && onClose()}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="w-full rounded-t-2xl px-5 pt-5 flex flex-col gap-2.5"
         style={{ background: PANEL, paddingBottom: 'calc(env(safe-area-inset-bottom) + 1.25rem)' }}
         onClick={(e) => e.stopPropagation()}
@@ -190,7 +197,7 @@ export const ReportSheet = ({
         <div className="text-base font-bold text-white">{title}</div>
         {note ? (
           <>
-            <p className="text-sm" style={{ color: note.ok ? '#5ad17a' : '#ff6b6b' }}>
+            <p className="text-sm" style={{ color: note.ok ? GOOD : BAD }}>
               {note.text}
             </p>
             {extra}

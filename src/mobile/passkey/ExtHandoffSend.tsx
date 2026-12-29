@@ -117,7 +117,7 @@ export const ExtHandoffSend = ({ nonce }: { nonce: string }) => {
             {creating ? 'Waiting for your passkey…' : 'No passkey wallet yet? Create a new one'}
           </button>
           {createError && (
-            <p className="text-xs m-0" style={{ color: '#f87171' }} role="alert">
+            <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #f87171)' }} role="alert">
               {createError}
             </p>
           )}
@@ -160,13 +160,13 @@ export const ExtHandoffSend = ({ nonce }: { nonce: string }) => {
         </p>
       )}
       {stage === 'refused' && (
-        <p className="text-sm m-0" style={{ color: '#f87171' }} role="alert">
+        <p className="text-sm m-0" style={{ color: 'var(--bw-lt-danger, #f87171)' }} role="alert">
           The extension did not accept this. It may have timed out (they last 2 minutes). Go back to the extension,
           press Continue with a passkey again, and use the new tab it opens.
         </p>
       )}
       {stage === 'unsupported' && (
-        <p className="text-sm m-0" style={{ color: '#f87171' }} role="alert">
+        <p className="text-sm m-0" style={{ color: 'var(--bw-lt-danger, #f87171)' }} role="alert">
           The bWalletX extension didn't answer. Make sure it is installed in this Chrome profile and reloaded, then
           press Continue with a passkey in the extension again. Or restore with your 12 words.
         </p>
