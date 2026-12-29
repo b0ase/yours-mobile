@@ -2156,19 +2156,35 @@ describe('16c: a merge never makes a coin spendable; only the admission list doe
     } as never);
   };
 
-  for (const status of ['nosend', 'unmined', 'unknown', 'callback', 'unconfirmed', 'unsigned', 'nonfinal', 'unsent'])
-    test(`task 54 F1: a '${status}' request new to the device, with attempts / wasBroadcast / history forged, is admitted as 'nosend' with its proof state afresh`, async () => {
-      const d = await phoneWithBackup();
+  // One device and one pull for all eight: a device of its own for each was eight times the work, and one of them ran past
+  // its time limit on a busy machine.
+  test("task 54 F1: a request new to the device, whatever its status, with attempts / wasBroadcast / history forged, is admitted as 'nosend' with its proof state afresh", async () => {
+    const d = await phoneWithBackup();
+    const forged: Record<string, string> = {};
+    for (const status of [
+      'nosend',
+      'unmined',
+      'unknown',
+      'callback',
+      'unconfirmed',
+      'unsigned',
+      'nonfinal',
+      'unsent',
+    ]) {
       const X = await backupTx(d, 'completed');
       await tamperedReq(d, X.txid, status, X.bytes);
-      await d.pull();
-      expect(await proofState(d, X.txid)).toEqual({
+      forged[status] = X.txid;
+    }
+    await d.pull();
+    for (const [status, txid] of Object.entries(forged))
+      expect({ was: status, ...(await proofState(d, txid)) }).toEqual({
+        was: status,
         status: 'nosend',
         attempts: 0,
         wasBroadcast: false,
         rebroadcast: 0,
       });
-    });
+  });
 
   for (const status of ['invalid', 'unfail'])
     test(`task 54 F1: a forged '${status}' request new to the device is re-checked ('unknown') with its proof state afresh`, async () => {

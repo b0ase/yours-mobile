@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, jest, test } from 'bun:test';
 import type { OneSatContext } from '@1sat/actions';
 import {
+  PAY_WAIT_MS,
   PENDING_GIVE_UP_MS,
   STILL_SENDING_TEXT,
   StillSendingError,
@@ -25,7 +26,15 @@ import {
 // This device's storage, as the web wallet has it (bun has none): the unresolved attempt must outlive a reload.
 const g = globalThis as { localStorage?: Storage };
 const had = g.localStorage;
+// No test here may ask the real chain: one that forgot its stand-in waited on WhatsOnChain's answer.
+const realFetch = globalThis.fetch;
+const asked: string[] = [];
+afterEach(() => expect(asked.splice(0)).toEqual([]));
 beforeAll(() => {
+  globalThis.fetch = (async (u: unknown) => {
+    asked.push(String(u));
+    throw new Error('no network in this file');
+  }) as unknown as typeof fetch;
   const m = new Map<string, string>();
   g.localStorage = {
     getItem: (k: string) => m.get(k) ?? null,
@@ -40,6 +49,7 @@ beforeAll(() => {
 });
 afterAll(() => {
   g.localStorage = had;
+  globalThis.fetch = realFetch;
 });
 
 const FEE = '1HAeteL7Dk8vXQ3ctVyktyRqrAzgk4LwfU';
@@ -76,22 +86,40 @@ function slowWallet() {
   };
 }
 
+/** The chain hasn't seen the payment. */
+const unseen = { onChain: async () => false, paidOnChain: async () => null };
+
 const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
 describe('a payment never waits for ever (RB, 6 Dec 2026: "still sending" with nothing broadcast)', () => {
   test('no answer within the limit: "Still sending", never "failed"; the card holds the button', async () => {
     const w = slowWallet();
     const id = tokenId(1);
-    const t0 = Date.now();
-    const e = await fundIndexing(w.ctx, id, 'SLOW', {
-      allowDerived: false,
-      payWaitMs: 30,
-      onChain: async () => false,
-    }).then(
-      () => null,
-      (x: unknown) => x,
-    );
-    expect(Date.now() - t0).toBeLessThan(2_000);
+    // The clock is moved by hand, to the default limit exactly: how fast the machine is plays no part.
+    jest.useFakeTimers();
+    let e: unknown;
+    try {
+      let said = false;
+      const paying = fundIndexing(w.ctx, id, 'SLOW', { allowDerived: false, ...unseen }).then(
+        () => null,
+        (x: unknown) => x,
+      );
+      void paying.then(() => (said = true));
+      const settle = async () => {
+        for (let i = 0; i < 50; i++) await Promise.resolve();
+      };
+      await settle();
+      expect(w.calls.length).toBe(1); // the wallet has been asked: the wait has begun
+      jest.advanceTimersByTime(PAY_WAIT_MS - 1);
+      await settle();
+      expect(said).toBe(false);
+      jest.advanceTimersByTime(1);
+      await settle();
+      expect(said).toBe(true);
+      e = await paying;
+    } finally {
+      jest.useRealTimers();
+    }
     expect(e).toBeInstanceOf(StillSendingError);
     expect(isStillSending(e)).toBe(true);
     expect((e as Error).message).toBe(STILL_SENDING_TEXT);
@@ -105,7 +133,7 @@ describe('a payment never waits for ever (RB, 6 Dec 2026: "still sending" with n
   test('no double pay: a second tap while one is unresolved builds nothing', async () => {
     const w = slowWallet();
     const id = tokenId(2);
-    const o = { allowDerived: false, payWaitMs: 20, onChain: async () => false };
+    const o = { allowDerived: false, payWaitMs: 20, ...unseen };
     await expect(fundIndexing(w.ctx, id, 'TWICE', o)).rejects.toBeInstanceOf(StillSendingError);
     await expect(fundIndexing(w.ctx, id, 'TWICE', o)).rejects.toBeInstanceOf(StillSendingError);
     expect(w.calls.length).toBe(1);
@@ -124,7 +152,7 @@ describe('a payment never waits for ever (RB, 6 Dec 2026: "still sending" with n
     const w = slowWallet();
     const id = tokenId(3);
     await expect(
-      fundIndexing(w.ctx, id, 'LATE', { allowDerived: false, payWaitMs: 20, onChain: async () => false }),
+      fundIndexing(w.ctx, id, 'LATE', { allowDerived: false, payWaitMs: 20, ...unseen }),
     ).rejects.toBeInstanceOf(StillSendingError);
     const heard: Settled[] = [];
     const off = onSettled((s) => heard.push(s));

@@ -14,7 +14,7 @@
  * the numbers are this device's own work, which is what runs on a phone.
  */
 import 'fake-indexeddb/auto';
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { KeyDeriver, P2PKH, PrivateKey, Random, Transaction, Utils } from '@bsv/sdk';
 import { StorageIdb, StorageProvider, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import * as IS from '../services/inboundSync';
@@ -490,6 +490,10 @@ async function latePush(b: StorageIdb, identityKey: string, age: number, sats: n
 }
 
 describe('the re-pull schedule (review 23 re-check)', () => {
+  // A pull yields once its slice (3 s) is used up, and the next one then resumes instead of asking the schedule. On a
+  // busy machine that happened here. These tests are about the schedule, so no time passes on the slice clock.
+  beforeEach(() => _setFullPassClock(() => 0));
+
   test(
     'a fresh install or restore pulls from the start at once; an install from before this release waits a random 0-72 h',
     async () => {
