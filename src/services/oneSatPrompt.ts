@@ -14,6 +14,7 @@
  * re-rendered.
  */
 
+import { userDeniedError } from './userDenied';
 import type { PromptRequest } from '@1sat/permission-module';
 import { takePendingFor } from './pairedPromptGuard';
 
@@ -67,7 +68,9 @@ export const handleOneSatPermissionResponse = (requestID: string, approved: bool
   const entry = pending.get(requestID);
   if (!entry) return false;
   pending.delete(requestID);
-  entry.resolve(approved);
+  // A No is told as one: the module's own words for a plain `false` carry no code (services/userDenied.ts).
+  if (approved) entry.resolve(true);
+  else entry.reject(userDeniedError());
   return true;
 };
 
@@ -89,17 +92,17 @@ export const getPendingOneSatPrompt = (requestID?: string): OneSatPromptStorageE
 /** The pending prompts, oldest first. */
 export const pendingOneSatPromptIDs = (): string[] => [...pending.keys()];
 
-/** Reject one pending prompt (its sheet was closed). */
-export const denyOneSatPrompt = (requestID: string): void => {
+/** Reject one pending prompt: its sheet was closed (a No), or with another reason. */
+export const denyOneSatPrompt = (requestID: string, reason: Error = userDeniedError()): void => {
   const entry = pending.get(requestID);
   pending.delete(requestID);
-  entry?.reject(new Error('User dismissed the request'));
+  entry?.reject(reason);
 };
 
 /** Reject every pending prompt (e.g. user dismissed the prompt window). */
 export const denyAllOneSatPrompts = (): void => {
   for (const entry of pending.values()) {
-    entry.reject(new Error('User dismissed the request'));
+    entry.reject(userDeniedError());
   }
   pending.clear();
 };
@@ -111,7 +114,7 @@ export const denyAllOneSatPrompts = (): void => {
  */
 export const denyOneSatPromptsFor = (originator: string): string[] =>
   takePendingFor(pending, originator).map(([id, entry]) => {
-    entry.resolve(false);
+    entry.reject(userDeniedError());
     return id;
   });
 

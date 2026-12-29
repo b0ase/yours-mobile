@@ -14,7 +14,7 @@
  * extension's `{ success, data | error, code }` shape. Extension pages never use this route.
  */
 import { originatorForOrigin } from './originKey';
-import { USER_DENIED_CODE, USER_DENIED_STATUS } from './userDenied';
+import { USER_DENIED_CODE, USER_DENIED_STATUS, isUserDenied } from './userDenied';
 import { handleTwetchCall, isTwetchAction, type TwetchDeps } from '../mobile/twetch/twetchCalls';
 
 export { isTwetchAction };
@@ -42,7 +42,11 @@ export async function routeTwetchMessage(
   try {
     d = await deps(action, origin);
   } catch (e) {
-    return { success: false, error: e instanceof Error ? e.message : String(e), code: 'LOCKED' };
+    return {
+      success: false,
+      error: e instanceof Error ? e.message : String(e),
+      code: isUserDenied(e) ? USER_DENIED_CODE : 'LOCKED',
+    };
   }
   const r = await handleTwetchCall(action, stripTransport(message.params), origin, {
     ...d,

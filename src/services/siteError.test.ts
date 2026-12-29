@@ -15,7 +15,21 @@ import { REFUSAL_CODES } from './refusalCodes';
 import { PRE_APPROVAL_CODED } from './preApprovalTimeout';
 import { STORE_MARKET_REFUSAL } from './storeMarketGate';
 import { userDeniedError } from './userDenied';
-import { WALLET_INTERNAL_MESSAGE, siteActionError } from './siteActionError';
+import { COIN_HISTORY_MESSAGE, WALLET_INTERNAL_MESSAGE, siteActionError } from './siteActionError';
+import { QUEUED_MESSAGE, repeatRefusal } from './repeatGuard';
+import {
+  DELIVERY_UNCONFIRMED_MESSAGE,
+  DEVICE_NOT_ACTIVE_MESSAGE,
+  DOUBLE_SPEND_PENDING_MESSAGE,
+  MISSING_PARENT_MESSAGE,
+  NETWORK_MAYBE_SENT_MESSAGE,
+  OWN_COIN_OTHER_PAYMENT_MESSAGE,
+  REFUSED_MAYBE_SENT_MESSAGE as MAYBE,
+  REFUSED_NOT_SENT_MESSAGE,
+  SPENT_ELSEWHERE_MESSAGE,
+  SPENT_ELSEWHERE_STUCK_MESSAGE,
+  ownPaymentOutMessage,
+} from '../utils/sendErrors';
 
 const coded = (message: string, code: string, more: object = {}) =>
   Object.assign(new Error(message), { code, ...more });
@@ -187,5 +201,119 @@ describe('the background uses it', () => {
   });
   test('a declined Reconnect sheet is coded', async () => {
     expect(await src()).toMatch(/error: RECONNECT_DENIED_MESSAGE,\s*\.\.\.USER_DENIED_FIELDS/);
+  });
+});
+
+describe('a payment that failed after its signed transaction reached storage', () => {
+  const args = { description: 'a payment', outputs: [] };
+  const fail = (error: string, code?: string) => ({
+    type: 'createAction',
+    success: false,
+    error,
+    ...(code ? { code } : {}),
+  });
+  const words = [
+    'QuotaExceededError: the disk is full',
+    'Could not establish connection. Receiving end does not exist.',
+    'Wallet is locked',
+    'something else',
+    'Some of your coins were already spent from another device. Your balance is updated, so try again.',
+  ];
+  test('is uncertain whatever its words say, never unavailable', () => {
+    for (const call of ['createAction', 'signAction'] as const)
+      for (const error of words)
+        for (const code of [undefined, 'WERR_SOMETHING_NEW', 'WERR_SPENT_ELSEWHERE'])
+          expect(payFailure(call, fail(error, code), args, true, true)).toMatchObject({
+            class: 'uncertain-delivery',
+            retry: 'check-first',
+          });
+    expect(payFailure('createAction', fail(words[0]), args, true, true).code).toBe('ERR_UNCERTAIN_DELIVERY');
+  });
+  test('before that, nothing went out: the same failure is what it was', () => {
+    expect(payFailure('createAction', fail(words[0]), args, true, false)).toMatchObject({
+      code: 'ERR_WALLET_UNAVAILABLE',
+      class: 'unavailable',
+    });
+  });
+  test('a No, a refusal and missing funds stay what they are: another payment may have been stored meanwhile', () => {
+    const kept = (error: string, code?: string) => payFailure('createAction', fail(error, code), args, true, true);
+    expect(kept('Permission denied.')).toMatchObject({ class: 'permission-denied' });
+    expect(kept('Permission denied.', 'ERR_PERMISSION_DENIED')).toMatchObject({ code: 'ERR_PERMISSION_DENIED' });
+    expect(kept('Insufficient funds: need 5.', 'WERR_INSUFFICIENT_FUNDS')).toMatchObject({
+      class: 'insufficient-funds',
+    });
+    for (const code of REFUSAL_CODES) expect(kept('refused', code)).toMatchObject({ code });
+  });
+  test('missing funds is believed only with its own code; the words alone may come from after the send', () => {
+    for (const code of [undefined, 'WERR_INTERNAL'])
+      expect(
+        payFailure('createAction', fail('Insufficient funds: need 5. Nothing was sent.', code), args, true, true),
+      ).toMatchObject({ class: 'uncertain-delivery', error: MAYBE });
+    expect(payFailure('createAction', fail('insufficient funds'), args, true, false)).toMatchObject({
+      code: 'WERR_INSUFFICIENT_FUNDS',
+    });
+  });
+  test('an uncertain payment never says it was not sent, nor to try again', () => {
+    const said = (error: string, code?: string, maySent = true) =>
+      payFailure('createAction', fail(error, code), args, true, maySent);
+    const promises = [
+      COIN_HISTORY_MESSAGE,
+      SPENT_ELSEWHERE_MESSAGE,
+      SPENT_ELSEWHERE_STUCK_MESSAGE,
+      REFUSED_NOT_SENT_MESSAGE,
+      DEVICE_NOT_ACTIVE_MESSAGE,
+      'The wallet is locked. Nothing was sent. Unlock it and try again.',
+      'broadcast failed: 1 coin was already spent elsewhere (another device?); cleared — tap Send again.',
+    ];
+    for (const error of promises) expect(said(error)).toMatchObject({ class: 'uncertain-delivery', error: MAYBE });
+    // Also when the class comes from the error itself, before storage is asked about.
+    expect(said('service error: try again', undefined, false)).toMatchObject({
+      class: 'uncertain-delivery',
+      error: MAYBE,
+    });
+    expect(siteFailure('signAction', new Error('broadcast timed out, please retry'))).toMatchObject({
+      class: 'uncertain-delivery',
+      error: MAYBE,
+    });
+    // The wallet's own careful sentences stay whole.
+    for (const error of [
+      MAYBE,
+      WALLET_INTERNAL_MESSAGE,
+      NETWORK_MAYBE_SENT_MESSAGE,
+      DOUBLE_SPEND_PENDING_MESSAGE,
+      MISSING_PARENT_MESSAGE,
+      OWN_COIN_OTHER_PAYMENT_MESSAGE,
+      DELIVERY_UNCONFIRMED_MESSAGE,
+      ownPaymentOutMessage(),
+      QUEUED_MESSAGE,
+      'QuotaExceededError: the disk is full',
+    ])
+      expect(said(error).error).toBe(error);
+  });
+  test('a payment made a moment ago keeps its own sentence: it is on its way, no need to pay again', () => {
+    const error = repeatRefusal({ at: Date.now() - 60_000, txid: 'ab'.repeat(32) });
+    expect(error).toMatch(/pay again/);
+    const reply = { success: false, error, code: 'ERR_REPEAT_PAYMENT' };
+    expect(withFailureFields('createAction', reply)).toMatchObject({ error, class: 'uncertain-delivery' });
+  });
+  test('refused because the coin went to a payment already mined: proven not sent, so it says so and to try again', () => {
+    const reply = fail(REFUSED_NOT_SENT_MESSAGE, 'WERR_REVIEW_ACTIONS');
+    // background.ts passes maySent false when the refusal is proven (spentRetry.ts refusalProven).
+    const out = payFailure('createAction', reply, args, true, false);
+    expect(out).toMatchObject({ error: REFUSED_NOT_SENT_MESSAGE, class: 'unavailable', retry: 'check-first' });
+  });
+  test('WERR_INTERNAL and WERR_REVIEW_ACTIONS keep their own code: the class says it is uncertain', () => {
+    for (const code of ['WERR_INTERNAL', 'WERR_REVIEW_ACTIONS'])
+      expect(payFailure('createAction', fail(WALLET_INTERNAL_MESSAGE, code), args, true, true)).toMatchObject({
+        code,
+        class: 'uncertain-delivery',
+      });
+  });
+  test('background.ts passes what storage saw, for both calls', async () => {
+    const bg = await Bun.file(new URL('../background.ts', import.meta.url)).text();
+    expect(bg).toContain(
+      "payFailure('createAction', failed, message.params, started, sentToStorage() && !refusalProven)",
+    );
+    expect(bg).toMatch(/payFailure\('signAction', [^;]+, message\.params, started, sentToStorage\(\)\)/);
   });
 });

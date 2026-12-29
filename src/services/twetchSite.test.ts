@@ -253,7 +253,7 @@ describe('twetch.* through the extension bridge', () => {
     expect(src('../cwi.ts')).toContain('attachTwetch(CWI');
     const bg = src('../background.ts');
     expect(bg).toContain('routeTwetchMessage(message, { origin: sender.origin, isFromExtension }');
-    expect(bg).toContain("showPromptUi('twetch', requestID)");
+    expect(bg).toContain("showPromptUi('twetch', requestID, call)");
     expect(bg).toContain("message?.action === 'TWETCH_RESPONSE'");
     expect(src('../prompt-tab.tsx')).toContain("screen.kind === 'twetch'");
   });
