@@ -16,8 +16,8 @@ async function setup() {
   const ctx = createContext(w.wallet as never, { chain: 'main', services: w.services } as never);
   return {
     wallet: w.wallet,
-    put: (sats: number, scriptAt?: (address: string) => Script, ci?: Record<string, unknown>) =>
-      w.put(DEPOSIT_BASKET, sats, scriptAt, { ci }),
+    put: (sats: number, scriptAt?: (address: string) => Script, ci?: Record<string, unknown>, copies?: number) =>
+      w.put(DEPOSIT_BASKET, sats, scriptAt, { ci, copies }),
     /** The device no longer holds this coin's transaction. */
     loseTransaction: async (outpoint: string) => {
       const [txid] = outpoint.split('.');
@@ -93,7 +93,8 @@ describe('sweepPlainDeposits', () => {
 
   test('a full page of coins without a key on record does not hide a payment behind them', async () => {
     const w = await setup();
-    for (let i = 0; i < 50; i++) await w.put(100, undefined, { keyID: undefined });
+    await w.put(100, undefined, { keyID: undefined }, 50); // one transaction: fifty of them were most of this test's time
+    expect(await w.left()).toHaveLength(50);
     const coin = await w.put(50_000);
     expect(await w.sweep()).toMatchObject({ swept: 1 });
     expect(w.inputs()).toEqual([coin]);
