@@ -1,7 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { attachOpenWallet } from '../openWalletPage';
 import { OPEN_WALLET_ACTION } from './openWalletAction';
-import { chromeOpenWalletDeps, OPEN_WALLET_MAX_PER_MINUTE, OpenWalletLimiter, runOpenWallet, type OpenWalletChrome } from './openWalletSite';
+import {
+  chromeOpenWalletDeps,
+  OPEN_WALLET_MAX_PER_MINUTE,
+  OpenWalletLimiter,
+  runOpenWallet,
+  type OpenWalletChrome,
+} from './openWalletSite';
 import { keepPanelPort, panelWindowId } from './panelPrompt';
 import { pressSense } from './pressSense';
 import { WalletPages } from './walletPages';
@@ -28,7 +34,19 @@ const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: num
     [8, { type: 'app' }],
     [9, { type: 'app' }],
   ]);
-  const w = { answering: () => undefined as unknown, throws: false, waitsInWindow: false, busy: false, silent: false, waits: 0, pressing: false, opens: 0, focused: [] as number[], nextId: 100, clock: undefined as number | undefined };
+  const w = {
+    answering: () => undefined as unknown,
+    throws: false,
+    waitsInWindow: false,
+    busy: false,
+    silent: false,
+    waits: 0,
+    pressing: false,
+    opens: 0,
+    focused: [] as number[],
+    nextId: 100,
+    clock: undefined as number | undefined,
+  };
   const now = () => w.clock ?? performance.timeOrigin + performance.now();
   /** The wallet's page, with the real port code. */
   const load = (s: Shown, windowId: number, panel: boolean, leave: () => void) => {
@@ -80,23 +98,49 @@ const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: num
   const session: Record<string, unknown> = {};
   const describe_ = (id: number) => {
     const x = windows.get(id);
-    return x && { id, type: x.type, left: 0, top: 0, width: 800, height: 600, tabs: [{ url: x.type === 'popup' ? URL_ : 'https://a.com/' }] };
+    return (
+      x && {
+        id,
+        type: x.type,
+        left: 0,
+        top: 0,
+        width: 800,
+        height: 600,
+        tabs: [{ url: x.type === 'popup' ? URL_ : 'https://a.com/' }],
+      }
+    );
   };
   const chrome = {
-    runtime: { getURL: (p: string) => `chrome-extension://abc/${p}`, getManifest: () => ({}), getContexts: async () => [...panels].flatMap(() => [{ documentUrl: URL_ }, { documentUrl: 'chrome-extension://abc/prompt.html?kind=bundle' }]) },
-    sidePanel: o.panel === false ? undefined : {
-      open: async ({ windowId }: { windowId: number }) => {
-        if (!w.pressing) throw new Error('sidePanel.open() may only be called in response to a user gesture');
-        w.opens++;
-        const s = panels.get(windowId);
-        if (s?.sliding) {
-          clearTimeout(s.sliding);
-          s.sliding = undefined;
-        } else if (!s) showPanel(windowId);
-      },
-      ...(o.close === false ? {} : { close: async ({ windowId }: { windowId: number }) => slideOut(windowId) }),
+    runtime: {
+      getURL: (p: string) => `chrome-extension://abc/${p}`,
+      getManifest: () => ({}),
+      getContexts: async () =>
+        [...panels].flatMap(() => [
+          { documentUrl: URL_ },
+          { documentUrl: 'chrome-extension://abc/prompt.html?kind=bundle' },
+        ]),
     },
-    storage: { session: { get: async (k: string) => ({ [k]: session[k] }), set: async (x: object) => void Object.assign(session, x) } },
+    sidePanel:
+      o.panel === false
+        ? undefined
+        : {
+            open: async ({ windowId }: { windowId: number }) => {
+              if (!w.pressing) throw new Error('sidePanel.open() may only be called in response to a user gesture');
+              w.opens++;
+              const s = panels.get(windowId);
+              if (s?.sliding) {
+                clearTimeout(s.sliding);
+                s.sliding = undefined;
+              } else if (!s) showPanel(windowId);
+            },
+            ...(o.close === false ? {} : { close: async ({ windowId }: { windowId: number }) => slideOut(windowId) }),
+          },
+    storage: {
+      session: {
+        get: async (k: string) => ({ [k]: session[k] }),
+        set: async (x: object) => void Object.assign(session, x),
+      },
+    },
     windows: {
       get: async (id: number) => describe_(id) ?? Promise.reject(new Error('No window')),
       getAll: async () => [...windows.keys()].map(describe_),
@@ -140,7 +184,8 @@ const world = (o: { close?: boolean; panel?: boolean; load?: number; slide?: num
     /** The worker was stopped and starts again: it knows nothing, and the pages connect in a moment. */
     restart: (after = 40) => {
       const again = new WalletPages<Port>();
-      for (const [id, s] of panels) setTimeout(() => s.port && again.add(s.port, { windowId: id, panel: true, born: s.born }), after);
+      for (const [id, s] of panels)
+        setTimeout(() => s.port && again.add(s.port, { windowId: id, panel: true, born: s.born }), after);
       const fresh = new WalletToggle(again);
       const real = pages.answered.bind(pages);
       pages.answered = (m) => again.answered(m) || real(m);
@@ -459,7 +504,8 @@ describe('the page and the press', () => {
     const t: Record<string, unknown> = {};
     attachOpenWallet(t, async (a, p) => void sent.push([a, p]));
     const open = t.openWallet as (o?: unknown) => Promise<unknown>;
-    for (const o of [undefined, {}, { toggle: 1 }, { toggle: 'true' }, { toggle: true, url: 'x', windowId: 3 }]) await open(o);
+    for (const o of [undefined, {}, { toggle: 1 }, { toggle: 'true' }, { toggle: true, url: 'x', windowId: 3 }])
+      await open(o);
     expect(sent).toEqual([{}, {}, {}, {}, { toggle: true }].map((p) => [OPEN_WALLET_ACTION, p]));
   });
 
@@ -507,7 +553,10 @@ describe('what counts as going on in the wallet’s page', () => {
 
     let end = () => {};
     const slow = () => new Promise<string>((r) => (end = () => r('ok')));
-    const w = trackPayments({ createAction: slow, signAction: slow, createSignature: (_: unknown) => slow() }, () => at);
+    const w = trackPayments(
+      { createAction: slow, signAction: slow, createSignature: (_: unknown) => slow() },
+      () => at,
+    );
     const digest = { hashToDirectlySign: [1] };
     for (const [ask, busy] of [
       [() => w.createAction(), true],

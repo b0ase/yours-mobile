@@ -189,7 +189,10 @@ export type OpenWalletChrome = {
     close?: (o: { windowId: number }) => Promise<unknown>;
   };
   storage?: {
-    session?: { get: (k: string) => Promise<Record<string, unknown>>; set: (o: Record<string, unknown>) => Promise<unknown> };
+    session?: {
+      get: (k: string) => Promise<Record<string, unknown>>;
+      set: (o: Record<string, unknown>) => Promise<unknown>;
+    };
   };
   action?: { openPopup?: () => Promise<unknown> };
   windows?: {
@@ -224,7 +227,8 @@ export function chromeOpenWalletDeps(c: OpenWalletChrome, now: () => number = Da
   const isWalletWindow = (w: WindowLike | undefined) =>
     w?.type === 'popup' && !!w.tabs?.some((t) => isWalletWindowUrl(t.url || t.pendingUrl, url));
   // Which window each wallet window was opened for. Kept for the browser session: the worker comes and goes.
-  const openers = async () => ((await c.storage?.session?.get(OPENERS_KEY))?.[OPENERS_KEY] ?? {}) as Record<string, number>;
+  const openers = async () =>
+    ((await c.storage?.session?.get(OPENERS_KEY))?.[OPENERS_KEY] ?? {}) as Record<string, number>;
   const noteOpener = async (id: number, opener: number | undefined) => {
     if (opener === undefined || !c.storage?.session) return;
     await c.storage.session.set({ [OPENERS_KEY]: { ...(await openers()), [id]: opener } });

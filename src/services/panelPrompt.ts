@@ -81,7 +81,10 @@ export const keepPanelPort = (
     });
     const ready = (to: PortLike | undefined) => {
       try {
-        to?.postMessage({ action: 'PANEL_READY', ...(windowId === undefined ? {} : { windowId, ...(self.born === undefined ? {} : { born: self.born }) }) });
+        to?.postMessage({
+          action: 'PANEL_READY',
+          ...(windowId === undefined ? {} : { windowId, ...(self.born === undefined ? {} : { born: self.born }) }),
+        });
       } catch {
         /* disconnected already: onDisconnect retries */
       }
@@ -106,7 +109,8 @@ export const keepPanelPort = (
 
 /** The browser window this page is in, as Chrome says, with a side panel or without. Undefined where it can't be asked. */
 export const panelWindowId = async (): Promise<number | undefined> => {
-  const c = (globalThis as { chrome?: { windows?: { getCurrent?: () => Promise<{ id?: number } | undefined> } } }).chrome;
+  const c = (globalThis as { chrome?: { windows?: { getCurrent?: () => Promise<{ id?: number } | undefined> } } })
+    .chrome;
   return (await c?.windows?.getCurrent?.())?.id;
 };
 

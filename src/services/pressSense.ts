@@ -3,7 +3,9 @@
  * open and close the wallet many times on it. So the presses themselves are counted, in the content script's isolated
  * world and before the page's own listeners: only Chrome can make an event `isTrusted`, and each press is used once.
  */
-type PressTarget = { addEventListener: (t: string, f: (e: Event) => void, o: { capture: boolean; passive: boolean }) => void };
+type PressTarget = {
+  addEventListener: (t: string, f: (e: Event) => void, o: { capture: boolean; passive: boolean }) => void;
+};
 
 export const pressSense = (on: PressTarget): { take: () => boolean } => {
   let unused = false;
