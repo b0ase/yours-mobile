@@ -538,6 +538,21 @@ describe('window.CWI.getCallSession', () => {
     // Only the Allow just given is a person's word; the leave remembered from it is not.
     expect(srv.seen.map((s) => s.body.fresh)).toEqual([true, false]);
   });
+  test('allowed on the connect card: the first session it opens is a person’s word, and no later one', async () => {
+    for (const [session, first] of [
+      [1, true],
+      [2, false],
+    ] as const) {
+      const { d, srv, ask } = deps({ granted: async () => true });
+      const memory = new CallSessionMemory();
+      memory.press(FROM.originator, session);
+      const run = () => runCallSession(FROM, { key: KEY, me: ME }, d, 'bWalletX', memory);
+      expect(await run()).toMatchObject({ success: true });
+      expect(await run()).toMatchObject({ success: true });
+      expect(ask).not.toHaveBeenCalled();
+      expect(srv.seen.map((s) => s.body.fresh)).toEqual([first, false]);
+    }
+  });
   test('locked, or a No: nothing is sent', async () => {
     const a = deps({ locked: async () => true });
     expect(await a.run()).toMatchObject({ code: 'LOCKED' });

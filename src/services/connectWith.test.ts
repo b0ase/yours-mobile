@@ -1,0 +1,275 @@
+import { describe, expect, test } from 'bun:test';
+import { attachConnectWith } from '../connectWithPage';
+import { CallSessionMemory, PRESSED_MS } from './callSession';
+import {
+  CONNECT_EXTRAS_TICKED,
+  CONNECT_WITH_ACTION,
+  connectWithButton,
+  readConnectWith,
+  runConnectWith,
+  type ConnectExtra,
+  type ConnectWithDeps,
+} from './connectWith';
+import { isTopPageOnly } from './frameAccess';
+import { buildSheetModel, type BundleRequest, type PermissionBundle } from './permissionBundle';
+import { SiteReadMemory } from './siteRead';
+
+const APP = 'https://app.bphonex.com';
+const FROM = { originator: APP, origin: APP, topFrame: true };
+const BOTH = { calls: true, contacts: true };
+const ID = `02${'a'.repeat(64)}`;
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+/** A wallet with one card: the lines on it are answered together, as the sheet does. */
+const wallet = (
+  o: { connected?: boolean; granted?: ConnectExtra[]; denied?: Partial<Record<ConnectExtra, unknown>> } = {},
+) => {
+  const w = {
+    account: 'A',
+    session: 1,
+    connected: !!o.connected,
+    locked: false,
+    grants: new Set<string>((o.granted ?? []).map((x) => `A ${x}`)),
+    noted: [] as string[],
+    pressed: 0,
+    card: [] as { name: string; answer: (yes: boolean) => void }[],
+    cards: 0,
+  };
+  const put = (name: string) =>
+    new Promise<boolean>((answer) => {
+      if (!w.card.length) w.cards++;
+      w.card.push({ name, answer });
+    });
+  const deps: ConnectWithDeps = {
+    account: () => w.account,
+    session: () => w.session,
+    identity: async (_, shown) => {
+      if (w.connected) return ID;
+      await tick(); // the permission lookup takes its time
+      const line = put('who');
+      shown();
+      if (!(await line)) throw Object.assign(new Error('No'), { code: 'ERR_PERMISSION_DENIED' });
+      w.connected = true;
+      return ID;
+    },
+    line: (extra) => ({
+      memory: new SiteReadMemory<never>(0),
+      deps: {
+        locked: async () => w.locked,
+        account: () => w.account,
+        session: () => w.session,
+        blocked: async () => false,
+        granted: async () => w.connected && w.grants.has(`${w.account} ${extra}`),
+        denied: async () => (o.denied?.[extra] ?? false) as boolean,
+        noteDenied: async () => void w.noted.push(extra),
+        grant: async (_, __, account) => {
+          if (w.account !== account) throw new Error('changed');
+          w.grants.add(`${account} ${extra}`);
+        },
+        ask: async () => ((await put(extra)) ? {} : false),
+      },
+      drop: async () => void w.grants.delete(`${w.account} ${extra}`),
+      ...(extra === 'calls' ? { pressed: () => void w.pressed++ } : {}),
+    }),
+  };
+  const answer = (yes: string[]) => w.card.splice(0).forEach((l) => l.answer(yes.includes(l.name)));
+  const up = async () => {
+    for (let i = 0; i < 6; i++) await tick();
+    return w.card.map((l) => l.name);
+  };
+  return {
+    w,
+    answer,
+    up,
+    run: (params: unknown = BOTH, from = FROM) => runConnectWith(from, params, deps, 'bWalletX'),
+  };
+};
+
+describe('one card per connect', () => {
+  test('who you are, calls and contacts are on the same card, and each keeps its own answer', async () => {
+    const t = wallet();
+    const r = t.run();
+    expect(await t.up()).toEqual(['who', 'calls', 'contacts']);
+    t.answer(['who', 'calls', 'contacts']);
+    expect(await r).toEqual({ success: true, data: { publicKey: ID, calls: true, contacts: true } });
+    expect([...t.w.grants]).toEqual(['A calls', 'A contacts']);
+    expect([t.w.cards, t.w.pressed]).toEqual([1, 1]);
+  });
+
+  test('left unticked: still connected, nothing stored for it, and an old leave is taken away', async () => {
+    const t = wallet({ granted: ['contacts'] });
+    const r = t.run();
+    await t.up();
+    t.answer(['who', 'calls']);
+    expect(await r).toEqual({ success: true, data: { publicKey: ID, calls: true, contacts: false } });
+    expect([...t.w.grants]).toEqual(['A calls']);
+    expect(t.w.noted).toEqual(['contacts']);
+  });
+
+  test('"who you are" refused: nothing ticked beside it is stored, and nothing is remembered as a No', async () => {
+    const t = wallet();
+    const r = t.run().catch((e: { code: string }) => e.code);
+    await t.up();
+    t.answer(['calls', 'contacts']);
+    expect(await r).toBe('ERR_PERMISSION_DENIED');
+    expect([t.w.grants.size, t.w.noted.length, t.w.pressed]).toEqual([0, 0, 0]);
+  });
+
+  test('refused before any card: no card for the rest', async () => {
+    const noted: string[] = [];
+    const r = runConnectWith(
+      FROM,
+      BOTH,
+      {
+        account: () => 'A',
+        session: () => 1,
+        identity: async () => Promise.reject(new Error('blocked')),
+        line: (x) => ({
+          memory: new SiteReadMemory<never>(0),
+          drop: async () => undefined,
+          deps: {
+            locked: async () => false,
+            account: () => 'A',
+            blocked: async () => false,
+            granted: async () => false,
+            denied: async () => false,
+            noteDenied: async () => void noted.push(x),
+            grant: async () => undefined,
+            ask: async () => {
+              throw new Error('a card was shown');
+            },
+          },
+        }),
+      },
+      'bWalletX',
+    ).catch((e: Error) => e.message);
+    expect(await r).toBe('blocked');
+    expect(noted).toEqual([]);
+  });
+
+  test('already connected: the rest share one card; everything allowed: no card', async () => {
+    const t = wallet({ connected: true });
+    const r = t.run();
+    expect(await t.up()).toEqual(['calls', 'contacts']);
+    t.answer(['calls', 'contacts']);
+    expect((await r).success).toBe(true);
+    expect(await t.run()).toEqual({ success: true, data: { publicKey: ID, calls: true, contacts: true } });
+    expect(t.w.cards).toBe(1);
+  });
+
+  test('only what was asked for is on the card and in the answer', async () => {
+    const t = wallet();
+    const r = t.run({ calls: true, contacts: false });
+    expect(await t.up()).toEqual(['who', 'calls']);
+    t.answer(['who']);
+    expect(await r).toEqual({ success: true, data: { publicKey: ID, calls: false } });
+  });
+
+  test('an earlier Not now is asked again on Connect; a line left unticked a moment ago is not', async () => {
+    const t = wallet({ denied: { calls: true, contacts: { message: 'left', code: 'X' } } });
+    const r = t.run();
+    expect(await t.up()).toEqual(['who', 'calls']);
+    t.answer(['who', 'calls']);
+    expect(await r).toEqual({ success: true, data: { publicKey: ID, calls: true, contacts: false } });
+  });
+
+  for (const [what, change] of [
+    ['another account', (w: { account: string; session: number }) => ((w.account = 'B'), w.session++)],
+    ['there and back again', (w: { session: number }) => (w.session += 2)],
+  ] as const)
+    test(`${what} while the card is up: nothing is stored`, async () => {
+      const t = wallet();
+      const r = t.run();
+      await t.up();
+      change(t.w);
+      t.answer(['who', 'calls', 'contacts']);
+      expect(await r).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
+      expect([t.w.grants.size, t.w.noted.length, t.w.pressed]).toEqual([0, 0, 0]);
+    });
+
+  test('only bPhoneX itself, and only what it may ask for', async () => {
+    const t = wallet();
+    for (const from of [
+      { ...FROM, origin: 'https://app.bmailx.com', originator: 'https://app.bmailx.com' },
+      { ...FROM, origin: 'http://app.bphonex.com' },
+      { ...FROM, topFrame: false },
+      { ...FROM, originator: '' },
+    ])
+      expect(await t.run(BOTH, from)).toMatchObject({ success: false, code: 'ORIGIN' });
+    for (const params of [null, {}, [], { calls: 1 }, { calls: true, spend: true }, { calls: false }])
+      expect(await t.run(params)).toMatchObject({ success: false, code: 'INVALID_REQUEST' });
+    expect(await t.up()).toEqual([]);
+    expect(readConnectWith({ contacts: true })).toEqual(['contacts']);
+    expect(isTopPageOnly(CONNECT_WITH_ACTION)).toBe(true);
+  });
+
+  test('the page call', async () => {
+    const page: Record<string, unknown> = {};
+    attachConnectWith(page, async (...a) => a);
+    expect(await (page.connectWith as (a: unknown) => Promise<unknown>)(BOTH)).toEqual([CONNECT_WITH_ACTION, BOTH]);
+  });
+});
+
+describe('calls allowed on the connect card count as pressed', () => {
+  test('for that unlock, for a few minutes, once, and not after Disconnect', () => {
+    const m = new CallSessionMemory();
+    m.press(APP, 1, 1000);
+    expect(m.pressed(APP, 1, 2000)).toBe(true);
+    expect(m.pressed(APP, 2, 2000)).toBe(false);
+    expect(m.pressed(APP, 1, 1000 + PRESSED_MS)).toBe(false);
+    m.usedPress(APP);
+    expect(m.pressed(APP, 1, 2000)).toBe(false);
+    m.press(APP, 1, 1000);
+    m.forget(APP);
+    expect(m.pressed(APP, 1, 2000)).toBe(false);
+  });
+});
+
+describe('the card', () => {
+  const items = [
+    {
+      requestID: 'i',
+      type: 'protocol',
+      originator: APP,
+      protocolID: [1, 'identity key retrieval'],
+      counterparty: 'self',
+    },
+    {
+      requestID: 'c',
+      type: 'protocol',
+      originator: APP,
+      protocolID: [1, 'call session'],
+      counterparty: 'self',
+      callSession: true,
+    },
+    {
+      requestID: 'b',
+      type: 'protocol',
+      originator: APP,
+      protocolID: [1, 'contacts read'],
+      counterparty: 'self',
+      contactsRead: true,
+    },
+  ] as unknown as BundleRequest[];
+  const lines = (list: BundleRequest[]) =>
+    buildSheetModel({ id: 'x', originator: APP, items: list, state: 'shown' } as unknown as PermissionBundle).lines;
+
+  test('who you are starts ticked; calls and contacts start as the one constant says, and unticked on their own', () => {
+    expect(CONNECT_EXTRAS_TICKED).toBe(false);
+    expect(lines(items).map((l) => l.checked)).toEqual([true, CONNECT_EXTRAS_TICKED, CONNECT_EXTRAS_TICKED]);
+    expect(lines(items.slice(1)).map((l) => l.checked)).toEqual([false, false]);
+  });
+
+  test('the calls line says the same beside the others as on its own', () => {
+    const { text, notes, detail } = lines(items)[1];
+    expect({ text, notes, detail }).toEqual(
+      (({ text, notes, detail }) => ({ text, notes, detail }))(lines([items[1]])[0]),
+    );
+  });
+
+  test('the button says what pressing it does', () => {
+    expect(connectWithButton(true, false)).toBe('Connect without calls');
+    expect(connectWithButton(true, true)).toBe('Connect and allow calls');
+    expect(connectWithButton(false, true)).toBe("Don't connect");
+  });
+});

@@ -150,3 +150,11 @@ Tests:
 3. Should the **in-page sheet** (wallet sheet over the site) replace the separate window? It is
    the only way to stay "inside the wallet" when the side panel can't open itself.
 4. Should "Remember for this site" be the default, so later sessions skip the connect sheet?
+
+## bPhoneX: calls and contacts on the connect card
+
+`window.CWI.connectWith({ calls: true, contacts: true })` (29 Dec 2026, services/connectWith.ts) puts the wallet's own
+"Make and answer calls as you" and "Use your contacts" lines on the connect card. A site's `manifest.json` can't: it only
+names key, storage, spending and certificate permissions, and those two are the wallet's own. Each line keeps its words,
+its tick, its grant and its rules. Both start unticked (`CONNECT_EXTRAS_TICKED`), and the button says what pressing it
+does: "Connect without calls" or "Connect and allow calls". Asking later is the line's own card, after a tap.

@@ -194,6 +194,14 @@ import {
   thisDeviceName,
   type CallAppRow,
 } from './services/callSession';
+import {
+  CONNECT_WITH_ACTION,
+  isConnectWithAction,
+  mayAskFor,
+  runConnectWith,
+  type ConnectExtra,
+  type ConnectLine,
+} from './services/connectWith';
 import { CALL_NAMES_KEY, callNameIn } from './services/callName';
 import { resolveCallee } from './mobile/calls/peer';
 import { myKey, openMail, peekMail, stampClaim } from './mobile/bmail/client';
@@ -2110,7 +2118,13 @@ const askReconnect = (originator: string): Promise<void> =>
       reject,
     });
     permissionBundler.add(request);
+    identityLineShown(originator);
   });
+/** Site → who waits for its "who you are" line to go on a card, to join it (services/connectWith.ts). */
+const identityLineWaits = new Map<string, Set<() => void>>();
+const identityLineShown = (originator: string) => {
+  for (const join of identityLineWaits.get(normalizeOriginator(originator)) ?? []) join();
+};
 
 let siteReadCounter = 0;
 /**
@@ -3549,6 +3563,7 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
         }
         pendingPermissionRequests.set(request.requestID, { request, resolve, reject });
         cardSettled = leftOut.taps.cardOpen(site);
+        if (site && isIdentityKeyRequest(request as BundleRequest)) identityLineShown(site);
         // Unanswered sheets expire: a retried call (TokenBlaster #105) never meets an old sheet still open, and a
         // site's sign never waits for ever on a sheet (bChatX "Sealing…", 29 Oct 2026: protocol, basket and
         // certificate sheets too, not only payments). This rejects the permission request only; nothing has been
@@ -5837,6 +5852,16 @@ if (!(
       runDappRequest(processCWICallSession(message, sender, sendResponse));
       return true;
     }
+    // Connect with calls and contacts on the one card (services/connectWith.ts): bPhoneX only. A connect, so a locked
+    // wallet shows its unlock, as for getPublicKey.
+    if (!isFromExtension && isConnectWithAction(message?.action)) {
+      if (typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR) {
+        const origin = message.originator;
+        void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
+      }
+      runDappRequest(processCWIConnectWith(message, sender, sendResponse));
+      return true;
+    }
 
     let gateAsk: Promise<boolean> | undefined;
     // A site's call never waits silently on the wallet: settling is capped at 5 s, a locked wallet shows its unlock
@@ -5904,6 +5929,9 @@ if (!(
           case GET_CALL_SESSION_ACTION:
             // bPhoneX only (answered above); the wallet's own pages have their own calls.
             sendResponse({ type: GET_CALL_SESSION_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
+            return true;
+          case CONNECT_WITH_ACTION:
+            sendResponse({ type: CONNECT_WITH_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
             return true;
           case CWIEventName.GET_HEIGHT:
             runDappRequest(processCWIGetHeight(message, sendResponse));
@@ -7537,6 +7565,13 @@ if (!(
       ?.deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket: CALL_SESSION_BASKET } as never)
       .catch(() => undefined);
   };
+  /** The same for "Use your contacts". */
+  const revokeContactsGrant = async (originator: string): Promise<void> => {
+    contactsMemory.forget(normalizeOriginator(originator));
+    await accountContext?.permissionStore
+      ?.deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket: CONTACTS_READ_BASKET } as never)
+      .catch(() => undefined);
+  };
   /** Ends what a site has open to call as the person: this account's, or every account's. */
   const endCallApp = (originator: string, reason: 'ended' | 'disconnected', everyAccount = false): Promise<void> => {
     const me = unlockedIdentityKey().toLowerCase();
@@ -9088,6 +9123,59 @@ if (!(
     const r = await runCallSession(from, message.params, callSessionDeps(), APP_NAME, callMemory);
     sendResponse({ type: GET_CALL_SESSION_ACTION, ...r });
     if (originator && r.success) reconnectSeen(originator);
+    return true;
+  };
+
+  /** window.CWI.connectWith(): bPhoneX connects with calls and contacts on the one card (services/connectWith.ts). */
+  const processCWIConnectWith = async (
+    message: { originator?: string; params?: unknown },
+    sender: chrome.runtime.MessageSender,
+    sendResponse: CallbackResponse,
+  ) => {
+    const originator = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
+    const from = { originator, origin: sender.origin, topFrame: sender.frameId === 0 };
+    /** The connect itself, exactly as getPublicKey({ identityKey: true }) does it. */
+    const identity = async (site: string, shown: () => void) => {
+      const key = normalizeOriginator(site);
+      const waits = identityLineWaits.get(key) ?? new Set();
+      identityLineWaits.set(key, waits.add(shown));
+      try {
+        const args = { identityKey: true } as const;
+        if (await reconnectGate(site, CWIEventName.GET_PUBLIC_KEY, args))
+          await reconnectAsks.ask(site, () => askReconnect(site));
+        return (await (await ensureWallet()).getPublicKey(args, site)).publicKey;
+      } finally {
+        waits.delete(shown);
+        if (!waits.size) identityLineWaits.delete(key);
+      }
+    };
+    try {
+      // Another page learns nothing and opens nothing.
+      if (originator && from.topFrame && mayAskFor('calls', from.origin)) await walletForSiteRequest(originator);
+      const line = (extra: ConnectExtra): ConnectLine =>
+        extra === 'calls'
+          ? {
+              deps: callSessionDeps(),
+              memory: callMemory as unknown as ConnectLine['memory'],
+              drop: revokeCallGrant,
+              pressed: () => callMemory.press(originator!, lockGeneration),
+            }
+          : {
+              deps: contactsReadDeps(),
+              memory: contactsMemory as unknown as ConnectLine['memory'],
+              drop: revokeContactsGrant,
+            };
+      const r = await runConnectWith(
+        from,
+        message.params,
+        { account: balanceAccountId, session: () => lockGeneration, identity, line },
+        APP_NAME,
+      );
+      sendResponse({ type: CONNECT_WITH_ACTION, ...r });
+      if (originator && r.success) reconnectSeen(originator);
+    } catch (error) {
+      sendResponse(cwiFailure(CONNECT_WITH_ACTION, error, message.originator, 'before'));
+    }
     return true;
   };
 
