@@ -9,8 +9,9 @@
  *
  * Nothing older than this call pays for it. Before the call is answered, the wallet lists what is there already, and none
  * of that counts. No list, no payment: it is loaded again until it is there. A list that was only complete after the
- * answer may hold this call's own first payment, and old ones too, so what is on it is 'unsure': an indexer's time says
- * when it last heard of a transaction, and a block after the answer can hold one sent before it. A list cut short says
+ * answer may hold this call's own first payment, and old ones too, so what is on it is 'unsure' unless our own server took
+ * it in after the answer: an indexer's time says when it last heard of a transaction, and a block after the answer can
+ * hold one sent before it. A list cut short says
  * how far back it goes, and proves nothing about what is older. Nor does a transaction count that paid for an earlier call.
  *
  * A payment by paymail counts only with the server's own time, after the answer. One that says it came from somebody other
@@ -145,9 +146,13 @@ export class ReceiptLookup {
   private async isNew(txid: string, { at, height, received }: When): Promise<boolean | 'unsure'> {
     const { before, answeredAt } = this;
     if (!before || answeredAt === null) return 'unsure';
-    // It can only make this stricter: turn one down, or settle one that isn't on the list.
+    // It never brings back one that was there before the answer.
     if (received !== undefined && received <= answeredAt) return false;
-    if (before.txids.has(txid)) return this.onTime ? false : 'unsure';
+    if (before.txids.has(txid)) {
+      if (this.onTime) return false;
+      // A late list may hold this call's own: our server's time tells which.
+      return received !== undefined ? true : 'unsure';
+    }
     if (received !== undefined) return true;
     if (this.card.asset.kind === 'bsv') return 'unsure';
     // Not on the list: is that because it wasn't there, or because the list doesn't go back so far?

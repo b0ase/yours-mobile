@@ -9,8 +9,10 @@
  * While a payment is being looked up the call may run on, for CHECK_S in all until the caller has caught up again. So
  * receipts for nothing can't carry a call: the most that is ever owed is that long.
  *
- * When this wallet could not look (no connection, or no list of what was there before), that is not the caller's fault
- * and not a No: the callee is asked, and can go on for free. No answer for ASK_S ends the call.
+ * A payment that is still not there after that is not a No: somebody who really paid must never be cut off because it
+ * shows late, or because this wallet could not look. The callee is asked, and can go on for free. Without an answer the
+ * call goes on, says that the payment isn't confirmed, and keeps looking. Only a caller who names nothing, or only
+ * payments that turn out not to count, is one who hasn't paid.
  *
  * Pure: no wallet, no network.
  */
@@ -18,8 +20,10 @@ import { FIRST_PAYMENT_S, FOREVER_S, GRACE_S, perSeconds, type PayNotice, type R
 
 /** How long the call goes on past what is paid while a payment is looked up. */
 export const CHECK_S = 45;
-/** How long the callee has to choose, when a payment could not be checked. */
+/** How long the question fills the screen; after that it is one line, with End beside it. */
 export const ASK_S = 30;
+/** A payment that has not come after this long gives its place to another. */
+export const LOST_S = 600;
 /** Receipts looked up at once; more than that is not a caller paying as they go. */
 export const MAX_PENDING = 5;
 /** Transactions one call counts or refuses: every 10 seconds for four hours, twice over. */
@@ -44,8 +48,6 @@ export interface Charging {
   named: string[];
   /** Since when the call has run on a payment that isn't there yet; null when it is paid up. */
   waitingSinceS: number | null;
-  /** The last look could not tell whether a named payment is good. */
-  unsure: boolean;
   /** Since when the callee is asked whether to go on for free; null when they aren't. */
   askedAtS: number | null;
   /** They chose to. */
@@ -58,7 +60,6 @@ export const startCharging = (card: RateCard): Charging => ({
   pending: [],
   named: [],
   waitingSinceS: null,
-  unsure: false,
   askedAtS: null,
   free: false,
 });
@@ -75,12 +76,12 @@ const late = (c: Charging, elapsedS: number): boolean =>
   c.paidThroughS <= 0 ? elapsedS > FIRST_PAYMENT_S : elapsedS > c.paidThroughS + GRACE_S;
 
 /**
- * The caller named a transaction. The same object back when it is one already named, or one too many. One that was not
- * found for CHECK_S makes room for a new one; it stays named, so it is not asked about again.
+ * The caller named a transaction. The same object back when it is one already named, or one too many. One too
+ * many is not named yet: it is said again (SentReceipts), and taken once there is room.
  */
 export const claimed = (c: Charging, txid: string | null, elapsedS: number): Charging => {
   if (!txid || c.named.includes(txid) || c.named.length >= MAX_RECEIPTS) return c;
-  const pending = c.pending.filter((p) => elapsedS - p.atS <= CHECK_S);
+  const pending = c.pending.filter((p) => elapsedS - p.atS <= LOST_S);
   if (pending.length >= MAX_PENDING) return c;
   return {
     ...c,
@@ -102,8 +103,6 @@ export const settled = (c: Charging, txid: string, units: number, elapsedS: numb
   return { ...c, pending, paidUnits, paidThroughS, waitingSinceS, askedAtS: paidUp ? null : c.askedAtS };
 };
 
-/** What the last round of looking came to: could every payment still open be looked up? */
-export const looked = (c: Charging, unsure: boolean): Charging => (c.unsure === unsure ? c : { ...c, unsure });
 /** The callee is being asked. */
 export const asking = (c: Charging, elapsedS: number): Charging =>
   c.askedAtS === null && !c.free ? { ...c, askedAtS: elapsedS } : c;
@@ -111,13 +110,12 @@ export const asking = (c: Charging, elapsedS: number): Charging =>
 export const goFree = (c: Charging): Charging => ({ ...c, free: true, askedAtS: null });
 
 /**
- * What to do now. 'ask': it isn't paid for, but only because this wallet couldn't check. Once asked, the question stands
- * until it is answered, paid, or ASK_S have gone by.
+ * What to do now. 'ask': it isn't paid for, but the caller named a payment that hasn't come yet. The question stands
+ * until it is answered or paid.
  */
 export const verdict = (c: Charging, elapsedS: number): 'go' | 'ask' | 'end' => {
   if (c.free || !unpaid(c, elapsedS)) return 'go';
-  if (c.askedAtS !== null) return elapsedS - c.askedAtS > ASK_S ? 'end' : 'ask';
-  return c.unsure && c.pending.length ? 'ask' : 'end';
+  return c.pending.length ? 'ask' : 'end';
 };
 
 /** Is more owed than the caller may owe? */

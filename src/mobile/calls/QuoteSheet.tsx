@@ -146,8 +146,28 @@ export const PaidThroughLine = ({ charging, since }: { charging: Charging; since
   const elapsedS = (now - since) / 1000;
   const ahead = paidThroughS - elapsedS;
   const flat = card.per === 'call';
-  // Our side couldn't look, so it isn't the caller's No: the person chooses.
-  if (askedAtS !== null)
+  // It may be on its way, or our side couldn't look: not the caller's No. The person chooses, and the call goes on meanwhile.
+  if (askedAtS !== null) {
+    const end = (
+      <button
+        type="button"
+        className="rounded-xl px-4 min-h-[44px] text-sm font-semibold border border-[#4a4f58]"
+        onClick={() => void hangUp('unpaid')}
+      >
+        End call
+      </button>
+    );
+    if (elapsedS > askedAtS + ASK_S)
+      return (
+        <div
+          role="status"
+          className="flex items-center gap-3 rounded-2xl pl-4 pr-2 py-2 text-sm"
+          style={{ background: '#1d1e23', color: '#fff', textShadow: 'none' }}
+        >
+          Payment not confirmed yet
+          {end}
+        </div>
+      );
     return (
       <div
         role="alert"
@@ -156,27 +176,22 @@ export const PaidThroughLine = ({ charging, since }: { charging: Charging; since
       >
         <div>
           <div className="text-base font-semibold">We couldn’t confirm their payment</div>
-          <div className="text-sm text-[#98A2B3]">
-            They may have paid. The call ends in {Math.max(0, Math.ceil(askedAtS + ASK_S - elapsedS))} s
-          </div>
+          <div className="text-sm text-[#98A2B3]">They may have paid. We’ll keep checking while you talk.</div>
         </div>
         <div className="flex gap-2">
           <button
-            className="flex-1 rounded-xl py-3 text-sm font-semibold"
+            type="button"
+            className="flex-1 rounded-xl min-h-[44px] text-sm font-semibold"
             style={{ background: GOLD, color: '#1a1300' }}
             onClick={goOnForFree}
           >
             Go on for free
           </button>
-          <button
-            className="flex-1 rounded-xl py-3 text-sm font-semibold border border-[#2b2f36]"
-            onClick={() => void hangUp('unpaid')}
-          >
-            End call
-          </button>
+          {end}
         </div>
       </div>
     );
+  }
   if (free)
     return (
       <div className="text-xs text-[#98A2B3]" aria-live="polite">

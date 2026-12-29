@@ -9,8 +9,8 @@ import { BSV21, Lock, OrdLockV2 } from '@1sat/templates';
 import { isPlainToken } from '../../utils/plainPayment';
 import { inboxBefore, mneeBefore, receiptDeps, whenOf } from './receiptSources';
 import {
-  ASK_S,
   CHECK_S,
+  LOST_S,
   MAX_PAID_S,
   MAX_PENDING,
   REPEAT_S,
@@ -18,7 +18,6 @@ import {
   asking,
   claimed,
   goFree,
-  looked,
   secondsFor,
   settled,
   startCharging,
@@ -105,12 +104,15 @@ describe('what the callee counts', () => {
     expect(secondsFor(BSV, 0.9)).toBeLessThan(10);
     expect(secondsFor(MNEE, 0.96)).toBe(9);
   });
-  test('only so many at once, and one that never comes makes room', () => {
+  test('only so many at once; one too many can be named again, and one lost for good makes room', () => {
     let c = startCharging(MNEE);
     for (let i = 0; i < MAX_PENDING + 3; i++) c = claimed(c, tx(`${i}`), 1);
     expect(c.pending).toHaveLength(MAX_PENDING);
     expect(claimed(c, null, 2)).toBe(c);
-    expect(claimed(c, tx('e'), 1 + CHECK_S + 1).pending.map((p) => p.txid)).toEqual([tx('e')]);
+    expect(claimed(c, tx('e'), 1 + CHECK_S + 1)).toBe(c);
+    const once = settled(c, c.pending[0].txid, 6, 50);
+    expect(claimed(once, tx('e'), 51).pending).toHaveLength(MAX_PENDING);
+    expect(claimed(c, tx('e'), 1 + LOST_S + 1).pending.map((p) => p.txid)).toEqual([tx('e')]);
   });
 });
 
@@ -173,13 +175,14 @@ describe('the person called takes a while to join', () => {
   });
 });
 
-describe('when it could not be checked', () => {
-  /** Runs the clock; `unsure`: what each look comes to. Returns when the person is asked and when the call ends. */
-  const run = (unsure: (s: number) => boolean, act?: (c: Charging, s: number) => Charging) => {
-    let c = claimed(startCharging(MNEE), tx('a'), 2);
+describe('a payment that shows late, or can’t be looked up', () => {
+  /** The caller pays at 2 s and it is found at `found` (never: null), bringing `units`. When was the person asked, and what became of it? */
+  const run = (card: RateCard, found: number | null, units: number, act?: (c: Charging, s: number) => Charging) => {
+    let c = claimed(startCharging(card), tx('a'), 2);
     let asked = 0;
-    for (let s = 2; s < 1000; s++) {
-      c = act?.(looked(c, unsure(s)), s) ?? looked(c, unsure(s));
+    for (let s = 2; s < 900; s++) {
+      if (s === found) c = settled(c, tx('a'), units, s);
+      c = act?.(c, s) ?? c;
       const v = verdict(c, s);
       if (v === 'end') return { asked, ended: s };
       if (v === 'ask') {
@@ -187,30 +190,46 @@ describe('when it could not be checked', () => {
         c = asking(c, s);
       }
     }
-    return { asked, ended: 0 };
+    return { asked, ended: 0, c };
   };
-  test('the call goes on for the usual wait, then the callee is asked; no answer ends it', () => {
-    const { asked, ended } = run(() => true);
-    expect(asked).toBe(2 + CHECK_S + 1);
-    expect(ended).toBe(asked + ASK_S + 1);
+  const flat: RateCard = { ...MNEE, amount: 50, per: 'call' };
+  test('somebody who really paid is never cut off: a flat price seen after 47 s, BSV after 30, a token after 60', () => {
+    expect(run(flat, 47, 50)).toMatchObject({ asked: 0, ended: 0 });
+    expect(run({ ...BSV, amount: 6000 }, 30, 120_000)).toMatchObject({ asked: 0, ended: 0 });
+    const slow = run({ ...TOKEN, amount: 1 }, 60, 100);
+    expect(slow).toMatchObject({ asked: 2 + CHECK_S + 1, ended: 0 });
+    // Paid after all: the question goes by itself, and nobody was made to give it away.
+    expect([slow.c?.askedAtS, slow.c?.free]).toEqual([null, false]);
+  });
+  test('it never shows: the callee is asked, and with no answer the call goes on', () => {
+    const { asked, ended, c } = run(flat, null, 0);
+    expect([asked, ended]).toEqual([2 + CHECK_S + 1, 0]);
+    expect(c?.askedAtS).toBe(asked); // so the screen still says it isn't confirmed
+  });
+  test('it turns out to be nothing: that is a caller who hasn’t paid', () => {
+    expect(run(flat, 60, 0)).toEqual({ asked: 2 + CHECK_S + 1, ended: 60 });
+    expect(run(flat, 10, 0).ended).toBe(FIRST_PAYMENT_S + 1);
   });
   test('go on for free: it never ends for money again', () => {
-    expect(
-      run(
-        () => true,
-        (c, s) => (s === 60 ? goFree(c) : c),
-      ).ended,
-    ).toBe(0);
-    expect(verdict(asking(goFree(startCharging(MNEE)), 500), 9999)).toBe('go');
+    expect(run(flat, 60, 0, (c, s) => (s === 55 ? goFree(c) : c)).ended).toBe(0);
+    expect(verdict(goFree(startCharging(MNEE)), 9999)).toBe('go');
   });
-  test('the look works after all: paid, so the question goes away by itself', () => {
-    let c = asking(looked(claimed(startCharging(MNEE), tx('a'), 2), true), 50);
-    c = settled(c, tx('a'), 12, 55);
-    expect([c.askedAtS, verdict(c, 60)]).toEqual([null, 'go']);
+  test('nothing named: nobody is asked', () => {
+    expect(verdict(startCharging(MNEE), FIRST_PAYMENT_S + 1)).toBe('end');
   });
-  test('nothing named, or named and simply not there: nobody is asked', () => {
-    expect(run(() => false)).toEqual({ asked: 0, ended: 2 + CHECK_S + 1 });
-    expect(verdict(looked(startCharging(MNEE), true), FIRST_PAYMENT_S + 1)).toBe('end');
+  test('one that waits in the inbox and can’t be taken in yet is not there yet, not a No', async () => {
+    const l = await answered(BSV, deps({ collect: async () => 0 }));
+    expect(await l.look(tx('a'))).toBeNull(); // and so it stays named: asked about above
+  });
+  test('what the screen says', () => {
+    const src = readFileSync(new URL('./QuoteSheet.tsx', import.meta.url), 'utf8');
+    for (const words of [
+      'We couldn’t confirm their payment',
+      'Go on for free',
+      'Payment not confirmed yet',
+      'End call',
+    ])
+      expect(src).toContain(words);
   });
 });
 
@@ -305,7 +324,10 @@ describe('an old payment pays for nothing', () => {
         expect(Date.now() - from).toBeLessThan(1000);
         l.answered(ANSWERED);
         list({ txids: [tx('a')], coversFrom: 0 });
-        expect(await l.look(tx('a'))).toBe('unsure');
+        // Only our own server's word that it came after the answer (BSV) is proof.
+        const proof = card.asset.kind === 'bsv' && when === LATER;
+        const got = await l.look(tx('a'));
+        expect([card.asset.kind, when, got === 'unsure']).toEqual([card.asset.kind, when, !proof]);
       }
   });
   test('…and what came after that list counts: a late list costs an honest caller one payment, not the call', async () => {
@@ -354,13 +376,13 @@ describe('an old payment pays for nothing', () => {
     const paymail = async () => [{ txid: tx('a'), sats: 2e6, received: ANSWERED + 60_000 }];
     const onTime = await answered(BSV, deps({ paymail, ...before() }));
     expect(await onTime.look(tx('a'))).toBe(0);
-    // A late list: still not sure, and never counted.
+    // A late list may hold this call's own payment: the server's time, after the answer, is proof enough.
     let list = (_: Before) => undefined as void;
     const late = new ReceiptLookup(BSV, deps({ paymail, before: () => new Promise((ok) => (list = ok)) }));
     await late.ready(1);
     late.answered(ANSWERED);
     list({ txids: [tx('a')], coversFrom: 0 });
-    expect(await late.look(tx('a'))).toBe('unsure');
+    expect(await late.look(tx('a'))).toBeCloseTo(1);
   });
   test('BSV: taken in twice, the first time counts', async () => {
     const two = [ANSWERED + 60_000, ANSWERED - 1].map((received) => ({ txid: tx('a'), sats: 1e6, received }));

@@ -13,7 +13,7 @@
  */
 
 import { startMeter, type Meter, type PayNotice, type PayTo, type RateCard } from './rateCard';
-import { asking, claimed, goFree, looked, settled, startCharging, type Charging } from './receipts';
+import { asking, claimed, goFree, settled, startCharging, type Charging } from './receipts';
 
 export type ServerStatus = 'ringing' | 'active' | 'declined' | 'cancelled' | 'missed' | 'ended';
 
@@ -118,9 +118,7 @@ export type CallEvent =
   | { type: 'RECEIPT'; notice: PayNotice; at: number }
   /** Callee side: that payment was looked up, and this is what it brought. */
   | { type: 'RECEIVED'; callId: string; txid: string; units: number; at: number }
-  /** Callee side: could the payments still open be looked up? */
-  | { type: 'LOOKED'; callId: string; unsure: boolean }
-  /** Callee side: not paid for, because it could not be checked. Ask whether to go on for free; and they said yes. */
+  /** Callee side: a payment was named, and isn't there. Ask whether to go on for free; and they said yes. */
   | { type: 'ASK_FREE'; at: number }
   | { type: 'GO_FREE' }
   | { type: 'HANGUP'; at: number; reason?: 'unpaid' | 'cap' | 'unclear' }
@@ -252,11 +250,6 @@ export function reduce(s: CallState, e: CallEvent): CallState {
     case 'RECEIVED': {
       if (s.phase !== 'active' || s.callId !== e.callId || !s.charging) return s;
       const charging = settled(s.charging, e.txid, e.units, (e.at - s.since) / 1000);
-      return charging === s.charging ? s : { ...s, charging };
-    }
-    case 'LOOKED': {
-      if (s.phase !== 'active' || s.callId !== e.callId || !s.charging) return s;
-      const charging = looked(s.charging, e.unsure);
       return charging === s.charging ? s : { ...s, charging };
     }
     case 'ASK_FREE': {
