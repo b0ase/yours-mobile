@@ -127,7 +127,7 @@ export const TipSheet = ({ to, context, onClose }: { to: TipRecipient; context: 
                 {shown.detail}
               </span>
               {shown.notes.map((n) => (
-                <span key={n} style={{ color: '#FEC84B' }}>
+                <span key={n} style={{ color: 'var(--bw-lt-text, #FEC84B)' }}>
                   {n}
                 </span>
               ))}

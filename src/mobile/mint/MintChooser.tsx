@@ -136,7 +136,10 @@ export const MintChooser = ({ view, push, back, run, hasFlow, openSite }: Props)
       <>
         <div
           className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3.5 rounded-[18px] border p-4"
-          style={{ background: 'linear-gradient(150deg, #241b06, #111214 65%)', borderColor: BORDER }}
+          style={{
+            background: 'var(--bw-lt-card, linear-gradient(150deg, #241b06, #111214 65%))',
+            borderColor: BORDER,
+          }}
         >
           <span
             className="grid h-[52px] w-[52px] place-items-center rounded-[14px]"
@@ -156,7 +159,7 @@ export const MintChooser = ({ view, push, back, run, hasFlow, openSite }: Props)
               <span
                 key={p}
                 className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11.5px]"
-                style={{ background: 'rgba(255,255,255,0.06)', color: '#d9d5ca' }}
+                style={{ background: 'rgba(255,255,255,0.06)', color: 'var(--bw-lt-text, #d9d5ca)' }}
               >
                 <i className="block h-1.5 w-1.5 rounded-full" style={{ background: GOLD }} />
                 {p}

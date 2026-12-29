@@ -73,7 +73,7 @@ export const HeldPaymentsView = ({
                   disabled={!!busy || !p.recipients?.length || !p.amountSats}
                   onClick={() => onSend(p.txid)}
                   className="rounded-md px-2 py-0.5 border-0 cursor-pointer font-semibold"
-                  style={{ background: GOLD, color: '#000', fontSize: 11 }}
+                  style={{ background: GOLD, color: 'var(--bw-lt-on-accent, #000)', fontSize: 11 }}
                 >
                   {busy === p.txid ? 'Sending…' : 'Send now'}
                 </button>

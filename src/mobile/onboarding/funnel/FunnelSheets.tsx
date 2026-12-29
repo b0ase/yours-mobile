@@ -34,7 +34,7 @@ const Sheet = ({ onClose, children }: { onClose: () => void; children: React.Rea
         aria-modal="true"
         className="w-full max-w-[440px] p-5 flex flex-col gap-4 rounded-t-2xl md:rounded-2xl"
         style={{
-          background: `radial-gradient(120% 80% at 50% 0%, rgb(var(--bw-accent-hi-rgb) / 0.14), ${PANEL} 60%)`,
+          background: `var(--bw-lt-card, radial-gradient(120% 80% at 50% 0%, rgb(var(--bw-accent-hi-rgb) / 0.14), ${PANEL} 60%))`,
           border: `1px solid ${LINE}`,
           paddingBottom: 'max(env(safe-area-inset-bottom), 20px)',
         }}

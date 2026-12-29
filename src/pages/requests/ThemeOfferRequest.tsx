@@ -70,6 +70,7 @@ export const ThemeOfferRequestPage = ({ request, onResponse }: ThemeOfferRequest
             alignSelf: 'flex-start',
             background: l.accent,
             color: l.on,
+            WebkitTextFillColor: l.on, // the offered look's own ink, whatever theme is worn now
             borderRadius: 999,
             padding: '4px 12px',
             fontSize: 12,

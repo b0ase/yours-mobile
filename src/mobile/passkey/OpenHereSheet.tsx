@@ -153,7 +153,7 @@ export const OpenHereSheet = ({ scanned, onClose }: { scanned: string; onClose: 
         <p className="text-white mt-3">Connecting…</p>
       ) : null}
       {error && (
-        <p className="text-sm mt-3" style={{ color: '#f87171' }}>
+        <p className="text-sm mt-3" style={{ color: 'var(--bw-lt-danger, #f87171)' }}>
           {error}
         </p>
       )}
