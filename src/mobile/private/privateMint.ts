@@ -192,37 +192,56 @@ export async function listPrivateMedia(wallet: WalletInterface, limit = 50, offs
     offset,
   });
   const out: PrivateItem[] = [];
-  for (const a of [...actions].reverse()) {
-    const parsed = (a.outputs ?? [])
-      .map((o) => ({
-        vout: o.outputIndex,
-        rec: o.lockingScript ? parseMediaScript(Script.fromHex(o.lockingScript)) : null,
-      }))
-      .filter((p) => p.rec);
-    for (const head of parsed.filter((p) => p.rec!.map.type === 'media')) {
-      const kid = head.rec!.map.kid;
-      try {
-        const pt = (await wallet.decrypt({ ...self, keyID: kid, ciphertext: head.rec!.ciphertext })).plaintext;
-        const h = parseMediaHead(pt);
-        if (!h) continue;
-        const chunks: number[][] = [];
-        for (let i = 1; i < h.header.chunks; i++) {
-          const c = parsed.find(
-            (p) => p.rec!.map.type === 'media-chunk' && p.rec!.map.kid === kid && p.rec!.map.i === String(i),
-          );
-          if (!c) throw new Error('missing chunk');
-          chunks.push(
-            (await wallet.decrypt({ ...self, keyID: chunkKeyID(kid, i), ciphertext: c.rec!.ciphertext })).plaintext,
-          );
-        }
-        const file = assembleMedia(h.header, h.body, chunks);
-        if (file) out.push({ outpoint: `${a.txid}:${head.vout}`, kid, header: h.header, file: new Uint8Array(file) });
-      } catch {
-        // not ours, or incomplete: skip
+  for (const a of [...actions].reverse()) out.push(...(await readMediaAction(wallet, a)));
+  return out;
+}
+
+type MediaAction = Awaited<ReturnType<WalletInterface['listActions']>>['actions'][number];
+
+/** The private media of one mint (an action listed with its locking scripts), opened and checked, in memory only. */
+export async function readMediaAction(wallet: WalletInterface, a: MediaAction): Promise<PrivateItem[]> {
+  const out: PrivateItem[] = [];
+  const parsed = (a.outputs ?? [])
+    .map((o) => ({
+      vout: o.outputIndex,
+      rec: o.lockingScript ? parseMediaScript(Script.fromHex(o.lockingScript)) : null,
+    }))
+    .filter((p) => p.rec);
+  for (const head of parsed.filter((p) => p.rec!.map.type === 'media')) {
+    const kid = head.rec!.map.kid;
+    try {
+      const pt = (await wallet.decrypt({ ...self, keyID: kid, ciphertext: head.rec!.ciphertext })).plaintext;
+      const h = parseMediaHead(pt);
+      if (!h) continue;
+      const chunks: number[][] = [];
+      for (let i = 1; i < h.header.chunks; i++) {
+        const c = parsed.find(
+          (p) => p.rec!.map.type === 'media-chunk' && p.rec!.map.kid === kid && p.rec!.map.i === String(i),
+        );
+        if (!c) throw new Error('missing chunk');
+        chunks.push(
+          (await wallet.decrypt({ ...self, keyID: chunkKeyID(kid, i), ciphertext: c.rec!.ciphertext })).plaintext,
+        );
       }
+      const file = assembleMedia(h.header, h.body, chunks);
+      if (file) out.push({ outpoint: `${a.txid}:${head.vout}`, kid, header: h.header, file: new Uint8Array(file) });
+    } catch {
+      // not ours, or incomplete: skip
     }
   }
   return out;
+}
+
+/** Just the name, type and size of one private item, from its first record. Null when it isn't this wallet's. */
+export async function readMediaHeader(wallet: WalletInterface, head: Script): Promise<MediaHeader | null> {
+  const rec = parseMediaScript(head);
+  if (rec?.map.type !== 'media') return null;
+  try {
+    const { plaintext } = await wallet.decrypt({ ...self, keyID: rec.map.kid, ciphertext: rec.ciphertext });
+    return parseMediaHead(plaintext)?.header ?? null;
+  } catch {
+    return null;
+  }
 }
 
 // ── reveal (one-way) ─────────────────────────────────────────────────────────

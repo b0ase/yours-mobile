@@ -67,6 +67,7 @@ export const BAPP_BARS: readonly BappBarDef[] = [
     slots: MARKET_ENABLED ? { exchange: '/m/names' } : {},
     sections: [
       { label: 'Mint', route: '/m/bmint' },
+      { label: 'Minted', route: '/m/minted' },
       { label: 'Get a name', route: '/m/names' },
       ...(BMINT_NOTES_ENABLED ? [{ label: 'Notes', route: '/m/bmint/notes' }] : []),
     ],

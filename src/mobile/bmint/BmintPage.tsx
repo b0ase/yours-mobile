@@ -370,6 +370,7 @@ export const BmintPage = () => {
             <Tab to="/m/names">Get a name</Tab>
             {Notes && <Tab to={`${BASE}/notes`}>Notes</Tab>}
             {bulk && <Tab to={`${BASE}/opns`}>Mint names</Tab>}
+            <Tab to="/m/minted">Minted</Tab>
             <Tab to={`${BASE}/check`}>Check</Tab>
           </nav>
         </header>
