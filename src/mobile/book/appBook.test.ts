@@ -38,13 +38,15 @@ const area = {
   },
 };
 const chrome = { storage: { local: area } };
+const ours = g.localStorage;
 afterAll(() => void Object.assign(g, real));
 
 const B = await import('./store');
 const A = await import('./appBook');
 const { provenLabel } = await import('../chat/contacts');
 
-const K = (c: string) => `02${c.repeat(64)}`;
+// Keys of this file's own: CI runs every test file in one process, and the friends list remembers whose is open.
+const K = (c: string) => `03${`e${c}`.repeat(32)}`;
 const [me, mira, bo, cy] = ['1', 'a', 'b', 'c'].map(K);
 const accounts: Acct[] = [{ key: me, address: '1Me' }];
 const friends = (...people: [string, string][]) =>
@@ -74,6 +76,7 @@ const save = async (name: string, fields: import('../../services/contactsAction'
 
 beforeEach(async () => {
   g.chrome = chrome;
+  g.localStorage = ours;
   room = true;
   await settled();
   store.clear();
