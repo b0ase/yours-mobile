@@ -30,6 +30,7 @@ import {
 import { loadFollows } from '../feed/store';
 import { freeDisposableCaches } from '../storageCaches';
 import { trustedKeyFor } from '../names/binding';
+import { isNative } from '../native';
 import { APP_SAVES, appId, plainCardId, planSave, shareBook, takeSaved, type Saved } from './appBook';
 import { bringAccount, meet, type Put } from './bring';
 import {
@@ -214,7 +215,8 @@ const mirror = (b: Book) => {
 /** What our own apps may see of it, for the background (appBook.ts); never an agent's. One write for edits made together. */
 let sharing = false;
 const shareSoon = () => {
-  if (sharing) return;
+  // The phone's browser has no getContacts to answer.
+  if (sharing || isNative) return;
   sharing = true;
   queueMicrotask(() => {
     sharing = false;
