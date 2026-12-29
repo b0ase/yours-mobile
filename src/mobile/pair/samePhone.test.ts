@@ -261,6 +261,7 @@ describe('same phone: sign in with Connect, and go back', () => {
     await c.p.confirm();
     const msgs = await sealedOnce(c, 'ready');
     expect((msgs.find((m) => m?.t === 'ready') as { login?: unknown })?.login).toBeUndefined();
+    expect((msgs.find((m) => m?.t === 'ready') as { ls?: number })?.ls).toBeUndefined();
   });
 
   test('No tells the site (it stops waiting) instead of leaving it on the code', async () => {
@@ -278,12 +279,21 @@ describe('same phone: sign in with Connect, and go back', () => {
   });
 
   test('a challenge that expires while the card is up is not signed (review 22 Nov, 3)', async () => {
-    const c = await card(loginFields(300), true, true);
+    const c = await card(loginFields(30_000), true, true);
     expect(c.p.signIn).toBe(true);
-    await new Promise((r) => setTimeout(r, 400));
-    await c.p.confirm();
-    const msgs = await sealedOnce(c, 'ready');
-    expect((msgs.find((m) => m?.t === 'ready') as { login?: unknown })?.login).toBeUndefined();
+    // The clock is moved instead of waited for: a slow machine must not let it expire before the card is up.
+    const real = Date.now;
+    Date.now = () => real() + 31_000;
+    try {
+      await c.p.confirm();
+      const msgs = await sealedOnce(c, 'ready');
+      const ready = msgs.find((m) => m?.t === 'ready') as { login?: unknown; ls?: number } | undefined;
+      expect(ready).toBeDefined();
+      expect(ready?.login).toBeUndefined();
+      expect(ready?.ls).toBeUndefined(); // the signature itself is never on this frame: `ls` is what says one was made
+    } finally {
+      Date.now = real;
+    }
   });
 
   test('the card closes when its code expires, and Connect after that does nothing (review 22 Nov, 3)', async () => {
