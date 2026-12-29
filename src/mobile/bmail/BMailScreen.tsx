@@ -141,7 +141,11 @@ type Draft = {
 };
 
 const btn = 'min-h-[44px] rounded-lg px-4 py-2 text-sm font-semibold bg-[#2b2f36] text-white';
-const gold = 'min-h-[44px] rounded-lg px-4 py-2 text-sm font-bold';
+const gold = 'min-h-[44px] rounded-lg px-4 py-2 text-sm font-bold text-[#1a1300]';
+/** What went wrong. bMailX is red all over, so there it is amber, with a sign in front (review, 29 Dec 2026). */
+const ERR = BMAILX_APP ? "text-[#FDB022] before:content-['⚠_']" : 'text-[#F97066]';
+/** Money that came in: never red. */
+const MONEY = BMAILX_APP ? '#ffffff' : GOLD;
 /** Round top-bar back button (same ring style as the wallet top bar), 44px touch target. */
 const roundBtn = 'w-11 h-11 shrink-0 rounded-full flex items-center justify-center bg-transparent cursor-pointer';
 const RING_STYLE = { border: '1px solid rgba(255,255,255,0.18)' };
@@ -311,7 +315,7 @@ const Row = ({
         {amount.example && <ExampleBadge />}
         <span
           className={`text-lg font-bold leading-tight tabular-nums${amount.example ? ' line-through decoration-1' : ''}`}
-          style={{ color: amount.zero ? MUTED : GOLD }}
+          style={{ color: amount.zero ? MUTED : MONEY }}
         >
           {amount.main}
         </span>
@@ -630,7 +634,7 @@ const Reader = ({
           {r.from}
         </div>
         <Stamp r={r} rate={rate} />
-        {r.verifyNote && <div className="text-[11px] text-[#F97066]">{r.verifyNote}</div>}
+        {r.verifyNote && <div className={`text-[11px] ${ERR}`}>{r.verifyNote}</div>}
         {r.env.postage && (
           <div className="text-[10px] break-all" style={{ color: '#667085' }}>
             Postage tx {r.env.postage.txid}
@@ -692,7 +696,7 @@ const Reader = ({
       )}
       {err && (
         <div className="flex flex-col gap-1.5">
-          <p className="text-xs text-[#F97066] m-0">{err}</p>
+          <p className={`text-xs ${ERR} m-0`}>{err}</p>
           <ErrorActions message={String(err)} />
         </div>
       )}
@@ -864,7 +868,7 @@ const Compose = ({
       </div>
       {err && (
         <div className="flex flex-col gap-1.5">
-          <p className="text-xs text-[#F97066] m-0">{err}</p>
+          <p className={`text-xs ${ERR} m-0`}>{err}</p>
           <ErrorActions message={String(err)} />
         </div>
       )}
@@ -932,7 +936,7 @@ const PriceSettings = ({
       )}
       {err && (
         <div className="flex flex-col gap-1.5">
-          <p className="text-xs text-[#F97066] m-0">{err}</p>
+          <p className={`text-xs ${ERR} m-0`}>{err}</p>
           <ErrorActions message={String(err)} />
         </div>
       )}
@@ -1620,7 +1624,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
                 <span className="truncate text-[11px] uppercase leading-4 tracking-wide" style={{ color: MUTED }}>
                   {inView ? 'In view · postage this week' : 'Postage received this week'}
                 </span>
-                <span className="truncate text-2xl font-bold tabular-nums leading-8" style={{ color: GOLD }}>
+                <span className="truncate text-2xl font-bold tabular-nums leading-8" style={{ color: MONEY }}>
                   {inView ? fmtCents(Math.round(inView.usd * 100)) : money(week.sats, m.rate)}
                 </span>
                 <span className="truncate text-[11px] leading-4" style={{ color: MUTED }}>
@@ -1758,7 +1762,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
                 </div>
               </>
             )}
-            {m.error && <p className="text-xs text-[#F97066] m-0">{m.error}</p>}
+            {m.error && <p className={`text-xs ${ERR} m-0`}>{m.error}</p>}
             {tab === 'inbox' && (
               <>
                 {dropsLine && (
@@ -1928,7 +1932,7 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
                     type="button"
                     onClick={hideExamples}
                     className="mt-2 flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl text-sm font-bold text-white"
-                    style={{ background: '#D92D20' }}
+                    style={BMAILX_APP ? { border: '1px solid #3a3d45' } : { background: '#D92D20' }}
                   >
                     <Trash2 size={18} /> Delete all examples
                   </button>
@@ -2080,9 +2084,12 @@ const ReceivedNote = ({ note, from }: { note: unknown; from: string }) => {
   return (
     <div
       className="rounded-lg p-3 flex flex-col gap-2"
-      style={{ border: `1px solid ${bySender ? '#32D583' : '#F97066'}` }}
+      style={{ border: `1px solid ${bySender ? '#32D583' : BMAILX_APP ? '#FDB022' : '#F97066'}` }}
     >
-      <div className="text-xs font-semibold" style={{ color: bySender ? '#32D583' : '#F97066' }}>
+      <div
+        className="text-xs font-semibold"
+        style={{ color: bySender ? '#32D583' : BMAILX_APP ? '#FDB022' : '#F97066' }}
+      >
         {bySender
           ? '✓ Signed note: signed by the sender, unchanged'
           : ok
@@ -2132,8 +2139,7 @@ const ReceivedNft = ({ r, ordinal }: { r: Received; ordinal: SealedOrdinal }) =>
     if (valid && accepted && state === 'idle' && !err) void receive(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [valid, accepted]);
-  if (!valid)
-    return <div className="text-[11px] text-[#F97066]">This letter mentions an NFT that isn&apos;t for you.</div>;
+  if (!valid) return <div className={`text-[11px] ${ERR}`}>This letter mentions an NFT that isn&apos;t for you.</div>;
   if (state === 'hidden') return null;
   return (
     <div data-testid="received-nft" className="flex flex-col gap-2 rounded-lg border border-white/10 p-3">
@@ -2172,7 +2178,7 @@ const ReceivedNft = ({ r, ordinal }: { r: Received; ordinal: SealedOrdinal }) =>
           </div>
         </>
       )}
-      {err && <div className="text-[11px] text-[#F97066]">{err}</div>}
+      {err && <div className={`text-[11px] ${ERR}`}>{err}</div>}
     </div>
   );
 };

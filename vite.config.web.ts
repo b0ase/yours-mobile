@@ -289,7 +289,7 @@ const editionScheme = (id: string): 'light' | 'dark' => (THEME_INSTALLS[id] === 
 export const whiteEntryHtml = (html: string): string => editionEntryHtml(html, 'white');
 
 const BMAILX_WELCOME =
-  '<div id="bmx-hello" aria-hidden="true" hidden><div class="env one"></div><div class="env two"></div><div class="words"><svg viewBox="23 8 74 100" width="74" height="100"><mask id="bmx-b"><rect width="140" height="140" fill="#fff"/><circle cx="60" cy="72" r="15" fill="#000"/></mask><g fill="#f25f5c" mask="url(#bmx-b)"><path d="M45 12v64H27V30z"/><circle cx="60" cy="72" r="33"/></g></svg><p>Welcome to</p><h1>bMail<b>X</b></h1><h2>Email that pays and gets paid.</h2><small>Encrypted. Opened only by your wallet.</small></div></div>';
+  '<div id="bmx-hello" aria-hidden="true" hidden><div class="env one"></div><div class="env two"></div><div class="words"><svg viewBox="23 8 74 100" width="74" height="100"><mask id="bmx-b"><rect width="140" height="140" fill="#fff"/><circle cx="60" cy="72" r="15" fill="#000"/></mask><g fill="#f25f5c" mask="url(#bmx-b)"><path d="M45 12v64H27V30z"/><circle cx="60" cy="72" r="33"/></g></svg><p>Welcome to</p><h1>bMail<b>X</b></h1><h2>Email that pays and gets paid.</h2><small>Sealed. Only you and the sender can open it.</small></div></div>';
 
 /** /bmailx (vercel.json rewrites it to bmailx.html): the wallet's page with bMailX's name, icon and install file. */
 export const bmailxEntryHtml = (html: string): string =>

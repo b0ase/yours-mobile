@@ -105,7 +105,7 @@ export const Start = () => {
           {BMAILX_APP && (
             <p className="m-0 max-w-[320px] text-center text-sm" style={{ color: contrast }}>
               bMailX is your mailbox in {APP_NAME}. Restore your wallet to read your mail, or create one and pick your
-              $name. Beta: use small amounts. address.
+              $name. Beta: use small amounts.
             </p>
           )}
         </div>
