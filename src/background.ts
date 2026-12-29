@@ -199,7 +199,9 @@ import {
   CONNECT_WITH_ACTION,
   isConnectWithAction,
   mayAskFor,
+  keyForConnect,
   runConnectWith,
+  SiteSignal,
   type ConnectExtra,
   type ConnectLine,
 } from './services/connectWith';
@@ -2126,6 +2128,8 @@ const identityLineWaits = new Map<string, Set<() => void>>();
 const identityLineShown = (originator: string) => {
   for (const join of identityLineWaits.get(normalizeOriginator(originator)) ?? []) join();
 };
+/** The person allowed a site's own "who you are" permission. Being shown is not that, nor is a reconnect line. */
+const identityGrants = new SiteSignal();
 
 let siteReadCounter = 0;
 /**
@@ -3567,7 +3571,14 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
         }
         pendingPermissionRequests.set(request.requestID, { request, resolve, reject });
         cardSettled = leftOut.taps.cardOpen(site);
-        if (site && isIdentityKeyRequest(request as BundleRequest)) identityLineShown(site);
+        if (site && isIdentityKeyRequest(request as BundleRequest)) {
+          identityLineShown(site);
+          const pending = pendingPermissionRequests.get(request.requestID)!;
+          pending.resolve = () => {
+            identityGrants.happened(normalizeOriginator(site));
+            resolve();
+          };
+        }
         // Unanswered sheets expire: a retried call (TokenBlaster #105) never meets an old sheet still open, and a
         // site's sign never waits for ever on a sheet (bChatX "Sealing…", 29 Oct 2026: protocol, basket and
         // certificate sheets too, not only payments). This rejects the permission request only; nothing has been
@@ -9135,23 +9146,27 @@ if (!(
     const identity = async (site: string, shown: () => void) => {
       const key = normalizeOriginator(site);
       const waits = identityLineWaits.get(key) ?? new Set();
-      let asked = false;
-      const join = () => {
-        asked = true;
-        shown();
-      };
-      identityLineWaits.set(key, waits.add(join));
+      identityLineWaits.set(key, waits.add(shown));
+      const granted = identityGrants.listen(key);
       try {
         const args = { identityKey: true } as const;
-        const again = await reconnectGate(site, CWIEventName.GET_PUBLIC_KEY, args);
-        const { publicKey } = await (await ensureWallet()).getPublicKey(args, site);
-        // Disconnected before, and its leave to see the key was still there: the key goes nowhere until it is asked.
-        if (again && !asked) await reconnectAsks.ask(site, () => askReconnect(site));
-        else if (again)
-          await updateReconnectState((s) => ({ state: noteReconnected(s, site, Date.now()), result: null }));
-        return publicKey;
+        const disconnected = await reconnectGate(site, CWIEventName.GET_PUBLIC_KEY, args);
+        // Its line is up already, from another call: ours join that card.
+        if (disconnected && reconnectAsks.isOpen(site)) shown();
+        return await keyForConnect({
+          disconnected,
+          still: () =>
+            updateReconnectState((s) => ({ result: needsReconnect(s, site, Date.now()) })).catch(() => true),
+          read: async () => (await (await ensureWallet()).getPublicKey(args, site)).publicKey,
+          approved: granted.happened,
+          sheetOpen: () => reconnectAsks.isOpen(site),
+          ask: () => reconnectAsks.ask(site, () => askReconnect(site)),
+          reconnected: () =>
+            updateReconnectState((s) => ({ state: noteReconnected(s, site, Date.now()), result: null })),
+        });
       } finally {
-        waits.delete(join);
+        granted.stop();
+        waits.delete(shown);
         if (!waits.size) identityLineWaits.delete(key);
       }
     };

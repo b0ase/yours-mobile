@@ -7,13 +7,16 @@ import {
   CONNECT_EXTRAS_TICKED,
   CONNECT_WITH_ACTION,
   connectWithButton,
+  keyForConnect,
   readConnectWith,
   runConnectWith,
+  SiteSignal,
   type ConnectExtra,
   type ConnectWithDeps,
 } from './connectWith';
 import { isTopPageOnly } from './frameAccess';
 import { buildSheetModel, type BundleRequest, type PermissionBundle } from './permissionBundle';
+import { needsReconnect, noteDisconnect, noteReconnected, parseReconnectState, ReconnectAsks } from './reconnectGate';
 import { allowSiteRead, SiteReadMemory } from './siteRead';
 
 const APP = 'https://app.bphonex.com';
@@ -179,12 +182,19 @@ describe('one card per connect', () => {
     expect(await r).toEqual({ success: true, data: { publicKey: ID, calls: false } });
   });
 
-  test('an earlier Not now is asked again on Connect; a line left unticked a moment ago is not', async () => {
-    const t = wallet({ denied: { calls: true, contacts: { message: 'left', code: 'X' } } });
+  test('an earlier No is asked again on the connect card, and so is a line left unticked before', async () => {
+    const denied = { calls: true, contacts: { message: 'left', code: 'X' } };
+    const t = wallet({ denied });
     const r = t.run();
-    expect(await t.up()).toEqual(['who', 'calls']);
+    expect(await t.up()).toEqual(['who', 'calls', 'contacts']);
     t.answer(['who', 'calls']);
     expect(await r).toEqual({ success: true, data: { publicKey: ID, calls: true, contacts: false } });
+    // Connected already: what was left unticked a moment ago gets no card of its own.
+    const c = wallet({ denied, connected: true });
+    const again = c.run();
+    expect(await c.up()).toEqual(['calls']);
+    c.answer(['calls']);
+    expect(await again).toEqual({ success: true, data: { publicKey: ID, calls: true, contacts: false } });
   });
 
   for (const [what, change] of [
@@ -263,6 +273,101 @@ describe('one card per connect', () => {
     const page: Record<string, unknown> = {};
     attachConnectWith(page, async (...a) => a);
     expect(await (page.connectWith as (a: unknown) => Promise<unknown>)(BOTH)).toEqual([CONNECT_WITH_ACTION, BOTH]);
+  });
+});
+
+describe('after a Disconnect', () => {
+  /** The gate's own record, one reconnect sheet, and the wallet's own permission for the key (`stored`: it is there already). */
+  const site = (stored: boolean, off = true) => {
+    let state = off ? noteDisconnect(parseReconnectState(undefined), APP, 1) : parseReconnectState(undefined);
+    const asks = new ReconnectAsks();
+    const grants = new SiteSignal();
+    const cards: { kind: string; answer: (yes: boolean) => void }[] = [];
+    let permission: Promise<void> | undefined;
+    const card = (kind: string) =>
+      new Promise<void>((yes, no) => cards.push({ kind, answer: (ok) => (ok ? yes() : no(new Error('No'))) }));
+    const reconnected = async () => void (state = noteReconnected(state, APP, 2));
+    const connect = async () => {
+      const mine = grants.listen(APP);
+      const disconnected = needsReconnect(state, APP, 2);
+      return keyForConnect({
+        disconnected,
+        still: async () => needsReconnect(state, APP, 2),
+        read: async () => {
+          await tick();
+          // The permissions manager asks once for everybody who waits.
+          if (!stored)
+            await (permission ??= card('permission').then(() => {
+              stored = true;
+              grants.happened(APP);
+            }));
+          return ID;
+        },
+        approved: mine.happened,
+        sheetOpen: () => asks.isOpen(APP),
+        ask: () => asks.ask(APP, () => card('reconnect').then(reconnected)),
+        reconnected,
+      }).finally(mine.stop);
+    };
+    /** The usual getPublicKey: the reconnect sheet before anything else. */
+    const plain = async () => {
+      if (needsReconnect(state, APP, 2)) await asks.ask(APP, () => card('reconnect').then(reconnected));
+      return ID;
+    };
+    const wait = async () => {
+      for (let i = 0; i < 5; i++) await tick();
+    };
+    return { connect, plain, cards, wait, isOff: () => needsReconnect(state, APP, 2) };
+  };
+  const said = (p: Promise<string>) => p.catch((e: Error) => e.message);
+
+  for (const stored of [true, false])
+    for (const yes of [true, false])
+      test(`two calls at once, ${stored ? 'its old permission still there' : 'no permission left'}, the person says ${yes ? 'yes' : 'no'}`, async () => {
+        const t = site(stored);
+        const both = [said(t.connect()), said(t.connect())];
+        let early = false;
+        void Promise.race(both).then(() => (early = true));
+        await t.wait();
+        expect([early, t.cards.length, t.isOff()]).toEqual([false, 1, true]);
+        t.cards[0].answer(yes);
+        expect(await Promise.all(both)).toEqual(yes ? [ID, ID] : ['No', 'No']);
+        expect([t.cards.length, t.isOff()]).toEqual([1, !yes]);
+      });
+
+  test('a reconnect sheet that is up for another call decides, whatever else was allowed or shown', async () => {
+    for (const yes of [true, false]) {
+      const t = site(false);
+      const first = said(t.plain());
+      const second = said(t.connect());
+      await t.wait();
+      expect(t.cards.map((c) => c.kind)).toEqual(['reconnect', 'permission']);
+      t.cards[1].answer(true);
+      await t.wait();
+      expect(t.isOff()).toBe(true);
+      t.cards[0].answer(yes);
+      expect(await Promise.all([first, second])).toEqual(yes ? [ID, ID] : ['No', 'No']);
+      expect([t.cards.length, t.isOff()]).toEqual([2, !yes]);
+    }
+  });
+
+  test('a yes that another call got meanwhile is not asked for again', async () => {
+    const t = site(true);
+    const first = said(t.plain());
+    const second = said(t.connect());
+    t.cards[0].answer(true);
+    expect(await Promise.all([first, second])).toEqual([ID, ID]);
+    expect(t.cards.length).toBe(1);
+  });
+
+  test('never disconnected: the usual, with no reconnect sheet', async () => {
+    expect(await site(true, false).connect()).toBe(ID);
+    const t = site(false, false);
+    const key = t.connect();
+    await t.wait();
+    expect(t.cards.map((c) => c.kind)).toEqual(['permission']);
+    t.cards[0].answer(true);
+    expect(await key).toBe(ID);
   });
 });
 

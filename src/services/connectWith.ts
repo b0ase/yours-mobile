@@ -65,9 +65,9 @@ export const runConnectWith = async (
   // The account and the unlock this call began under: whatever it stores is for these, or it stores nothing.
   const [account, session] = [deps.account(), deps.session()];
   const same = () => deps.account() === account && deps.session() === session;
-  /** True: the "who you are" line is on a card, or was not needed. False: refused before that. */
-  let show: (yes: boolean) => void = () => {};
-  const shown = new Promise<boolean>((go) => (show = go));
+  /** Where the "who you are" line is: on a card, not needed, or refused before that. */
+  let show: (at: 'card' | 'not needed' | 'refused') => void = () => {};
+  const shown = new Promise<'card' | 'not needed' | 'refused'>((go) => (show = go));
   let answer: (yes: boolean) => void = () => {};
   const connected = new Promise<boolean>((go) => (answer = go));
   /** Nothing beside "who you are" counts without it, nor after a lock or a switch. */
@@ -83,15 +83,20 @@ export const runConnectWith = async (
       originator,
       {
         ...line,
-        // Pressing Connect is a new question: an earlier Not now in this browser session doesn't answer it. A line left
-        // unticked a moment ago does (leftUnticked.ts).
-        denied: async (o) => {
-          const no = await line.denied(o);
-          // The line is asked for next, or its open sheet is shared.
+        // Pressing Connect is a new question: an earlier Not now in this browser session doesn't answer it. The line is
+        // asked for next, or its open sheet is shared.
+        denied: async () => {
           ready();
-          return no === true ? false : no;
+          return false;
         },
-        ask: async (o) => ((await shown) ? line.ask(o) : NOT_CONNECTED),
+        // On the connect card every line that isn't allowed yet is in view, also one that was left unticked before. With no
+        // such card, one left unticked a moment ago waits its turn (leftUnticked.ts).
+        ask: async (o) => {
+          const at = await shown;
+          if (at === 'refused') return NOT_CONNECTED;
+          const left = at === 'card' ? false : await line.denied(o);
+          return left && left !== true ? { failed: left } : line.ask(o);
+        },
         noteDenied: async (o) => {
           await line.noteDenied(o);
           if (same()) await drop(o);
@@ -123,14 +128,60 @@ export const runConnectWith = async (
   await Promise.all(asked.map((x) => x.waiting));
   let publicKey: string;
   try {
-    publicKey = await deps.identity(originator, () => show(true));
+    publicKey = await deps.identity(originator, () => show('card'));
   } catch (e) {
     answer(false);
-    show(false);
+    show('refused');
     throw e;
   }
   answer(true);
-  show(true);
+  show('not needed');
   const got = await Promise.all(asked.map(async (x) => [x.extra, await x.allowed] as const));
   return same() ? { success: true, data: { publicKey, ...Object.fromEntries(got) } } : CHANGED;
+};
+
+/** Something that happened for a site while somebody was listening for it. */
+export class SiteSignal {
+  private readonly listeners = new Map<string, Set<() => void>>();
+  listen(site: string): { happened: () => boolean; stop: () => void } {
+    let yes = false;
+    const mine = () => (yes = true);
+    const all = this.listeners.get(site) ?? new Set();
+    this.listeners.set(site, all.add(mine));
+    return {
+      happened: () => yes,
+      stop: () => {
+        all.delete(mine);
+        if (!all.size && this.listeners.get(site) === all) this.listeners.delete(site);
+      },
+    };
+  }
+  happened(site: string): void {
+    for (const tell of this.listeners.get(site) ?? []) tell();
+  }
+}
+
+/**
+ * The identity key for one connect. A site the person disconnected gets it only after a yes given now: to the wallet's own
+ * permission for the key, when this very call had to ask for that, or to the reconnect sheet. While that sheet is open
+ * its answer decides for every call, and nothing is given or recorded before it. A line that was shown is not a yes.
+ */
+export const keyForConnect = async (d: {
+  disconnected: boolean;
+  /** Is it still, now? A yes to another call's sheet meanwhile was for the site. */
+  still: () => Promise<boolean>;
+  /** Asks for the permission when the site hasn't got it; rejects on a No. */
+  read: () => Promise<string>;
+  /** The person approved that permission while `read` was waiting for it. */
+  approved: () => boolean;
+  sheetOpen: () => boolean;
+  /** The reconnect sheet, one for all calls; rejects on a No, and records a yes itself. */
+  ask: () => Promise<void>;
+  reconnected: () => Promise<unknown>;
+}): Promise<string> => {
+  const key = await d.read();
+  if (!d.disconnected) return key;
+  if (d.approved() && !d.sheetOpen()) await d.reconnected();
+  else if (d.sheetOpen() || (await d.still())) await d.ask();
+  return key;
 };

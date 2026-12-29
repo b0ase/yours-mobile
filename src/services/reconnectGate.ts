@@ -117,6 +117,9 @@ export const gatesConnect = (action: string, params: unknown): boolean =>
  */
 export class ReconnectAsks {
   private open = new Map<string, Promise<void>>();
+  isOpen(originator: string): boolean {
+    return this.open.has(reconnectHost(originator));
+  }
   ask(originator: string, show: () => Promise<void>): Promise<void> {
     const h = reconnectHost(originator);
     const cur = this.open.get(h);
