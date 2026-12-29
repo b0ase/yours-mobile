@@ -64,6 +64,35 @@ html:root {
 html[data-phone-layout]:root {
   --dock-h: 5.5rem; /* 88px: 16px dots row + 72px icon row (owner, 8 Oct 2026: +8px) */
 }
+/* bMailX, the mailbox as an app of its own (appMode.ts): no wallet bars and no web banner around it. */
+html[data-bw-app='bmailx']:root {
+  --dock-h: 0px !important;
+  --bw-topnav-h: 0px !important;
+  --rail-w: 0px !important;
+  --web-banner-height: 0px !important;
+}
+html[data-bw-app='bmailx'] .bw-topnav,
+html[data-bw-app='bmailx'] [data-phone-dock],
+html[data-bw-app='bmailx'] [data-bw-bottom-nav],
+html[data-bw-app='bmailx'] .bwallet-web-banner {
+  display: none !important;
+}
+/* bMail's own red (RB, 29 Dec 2026), unless the person has picked a colour for their wallet. */
+html[data-bw-app='bmailx']:not([data-bw-theme]):root {
+  --bw-accent: #f25f5c;
+  --bw-accent-hi: #f25f5c;
+  --bw-accent-lo: #d94b48;
+  --bw-accent-rgb: 242 95 92;
+  --bw-accent-hi-rgb: 242 95 92;
+  --bw-accent-lo-rgb: 217 75 72;
+  --bw-mail-warn: #fdb022;
+}
+html[data-bw-app='bmailx']:not([data-bw-theme]) .bw-mail-err {
+  color: var(--bw-mail-warn);
+}
+html[data-bw-app='bmailx'] .bw-mail-err::before {
+  content: '⚠ ';
+}
 /* Phone layout dock: horizontal scroll, no scrollbar. */
 .bw-dock-scroll {
   scrollbar-width: none;

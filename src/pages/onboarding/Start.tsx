@@ -1,3 +1,5 @@
+import { BMAILX_APP } from '../../mobile/appMode';
+import { APP_NAME } from '../../mobile/storeBuild';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -100,6 +102,12 @@ export const Start = () => {
             {theme.settings.displayName ?? `${theme.settings.walletName} Wallet`}
           </motion.h1>
           <ThemeBadge theme={theme} />
+          {BMAILX_APP && (
+            <p className="m-0 max-w-[320px] text-center text-sm" style={{ color: contrast }}>
+              bMailX is your mailbox in {APP_NAME}. Restore your wallet to read your mail, or create one and pick your
+              $name. Beta: use small amounts.
+            </p>
+          )}
         </div>
 
         {/* Bottom section — actions */}

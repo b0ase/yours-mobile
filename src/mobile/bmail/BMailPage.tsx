@@ -1,5 +1,6 @@
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { BUREAU_ENABLED } from '../storeBuild';
+import { BMAILX_APP } from '../appMode';
 import { TopNav } from '../../components/TopNav';
 import { BMailScreen } from './BMailScreen';
 import { DOCUMENTS_ROUTE, isDocumentsTab } from './documents';
@@ -22,12 +23,16 @@ const BMailPage = () => {
     // Top padding = the fixed TopNav (h-14); bottom = the tab bar / dock (--dock-h), as AgentPage.
     <div
       className="relative isolate w-full h-full flex flex-col"
-      style={{ background: '#0d0e11', paddingTop: '3.5rem', paddingBottom: 'var(--dock-h, 3.75rem)' }}
+      style={{
+        background: '#0d0e11',
+        paddingTop: 'var(--bw-topnav-h, 3.5rem)',
+        paddingBottom: 'var(--dock-h, 3.75rem)',
+      }}
     >
       {/* The Wallet tab's own clip and scrim (same files, so no extra download once the wallet has loaded). */}
       <VideoBackground src={walletBg} poster={walletPoster} scrim="dark" />
       <TopNav />
-      <BMailScreen key={tab} initialTab={tab} onClose={() => navigate(-1)} />
+      <BMailScreen key={tab} initialTab={tab} onClose={() => !BMAILX_APP && navigate(-1)} />
     </div>
   );
 };

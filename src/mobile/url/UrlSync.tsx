@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ONBOARDING, toPublic, toRouter } from './publicUrl';
 import { startRoute } from './resume';
+import { BMAILX_APP, showAlone, standsAlone } from '../appMode';
 import { historyStep, isRoomPublicPath, type RoomEntryState } from '../chat/roomUrl';
 
 /**
@@ -17,6 +18,9 @@ export const UrlSync = () => {
   const pending = useRef(startRoute());
   const here = useRef('');
   here.current = location.pathname + location.search;
+  useEffect(() => {
+    if (BMAILX_APP) showAlone(standsAlone(location.pathname, ONBOARDING));
+  }, [location.pathname]);
   useEffect(() => {
     if (pending.current) {
       // Wait for the start screen's own redirect, then open the URL the visitor came in on.
