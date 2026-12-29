@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   CLOSE_FOR_RELOAD_ACTION,
+  CLOSE_FOR_RELOAD_CAP_MS,
   claimAccountSwitch,
   closeWalletForReload,
   releaseAccountSwitch,
@@ -10,6 +11,25 @@ import {
 } from './closeForReload';
 
 const never = () => new Promise<void>(() => undefined);
+
+// The clock is moved by hand: a loaded machine can't make a wait look longer than it is.
+beforeEach(() => void jest.useFakeTimers());
+afterEach(() => void jest.useRealTimers());
+
+/** Every promise step that is ready runs; no time passes. */
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+const pass = async (ms: number) => {
+  jest.advanceTimersByTime(ms);
+  await settle();
+};
+/** What `p` has answered so far (undefined while it still waits). */
+const watch = <T>(p: Promise<T>) => {
+  const seen: { value?: T } = {};
+  void p.then((v) => void (seen.value = v));
+  return seen;
+};
 
 describe('settleWithin', () => {
   it('reports done, failed and timeout, and never throws', async () => {
@@ -21,15 +41,20 @@ describe('settleWithin', () => {
         throw new Error('sync');
       }, 50),
     ).toBe('failed');
-    const t0 = Date.now();
-    expect(await settleWithin(never, 30)).toBe('timeout');
-    expect(Date.now() - t0).toBeLessThan(500);
+    const hung = watch(settleWithin(never, 30));
+    await pass(29);
+    expect(hung.value).toBeUndefined();
+    await pass(1);
+    expect(hung.value).toBe('timeout');
   });
 
   it('waits for a slow close that finishes inside the cap', async () => {
     let closed = false;
-    const how = await settleWithin(() => new Promise<void>((r) => setTimeout(() => ((closed = true), r()), 20)), 500);
-    expect(how).toBe('done');
+    const how = watch(settleWithin(() => new Promise<void>((r) => setTimeout(() => ((closed = true), r()), 499)), 500));
+    await pass(498);
+    expect(how.value).toBeUndefined();
+    await pass(1);
+    expect(how.value).toBe('done');
     expect(closed).toBe(true);
   });
 });
@@ -37,20 +62,26 @@ describe('settleWithin', () => {
 describe('closeWalletForReload', () => {
   it('awaits both closes before resolving', async () => {
     const order: string[] = [];
-    await closeWalletForReload({
+    const both = closeWalletForReload({
       legacyClose: () => new Promise<void>((r) => setTimeout(() => (order.push('legacy'), r()), 10)),
       closeBackground: () => new Promise<void>((r) => setTimeout(() => (order.push('background'), r()), 20)),
       capMs: 500,
-    });
-    order.push('reload');
+    }).then(() => order.push('reload'));
+    await pass(10);
+    expect(order).toEqual(['legacy']);
+    await pass(10);
+    await both;
     expect(order).toEqual(['legacy', 'background', 'reload']);
   });
 
   it('a hung close never holds the switch past the cap', async () => {
-    const t0 = Date.now();
-    const out = await closeWalletForReload({ legacyClose: never, closeBackground: never, capMs: 40 });
-    expect(out).toEqual({ legacy: 'timeout', background: 'timeout' });
-    expect(Date.now() - t0).toBeLessThan(500);
+    for (const capMs of [40, undefined]) {
+      const out = watch(closeWalletForReload({ legacyClose: never, closeBackground: never, capMs }));
+      await pass((capMs ?? CLOSE_FOR_RELOAD_CAP_MS) - 1);
+      expect(out.value).toBeUndefined();
+      await pass(1);
+      expect(out.value).toEqual({ legacy: 'timeout', background: 'timeout' });
+    }
   });
 
   it('skips what is not there (the extension sends no background close)', async () => {
