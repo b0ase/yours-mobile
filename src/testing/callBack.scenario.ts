@@ -1,0 +1,110 @@
+/** Run by mobile/calls/callBack.test.ts in a process of its own: other tests put pretend pages and modules in their place. */
+import { afterAll, expect, test } from 'bun:test';
+import { PrivateKey } from '@bsv/sdk';
+import type { ServerCall } from '../mobile/calls/machine';
+
+/** The real call controller, with a pretend network: calling somebody back while names are still being looked up. */
+const kept = new Map<string, string>();
+const realFetch = globalThis.fetch;
+const realStorage = (globalThis as { localStorage?: unknown }).localStorage;
+(globalThis as { localStorage?: unknown }).localStorage = {
+  getItem: (k: string) => kept.get(k) ?? null,
+  setItem: (k: string, v: string) => void kept.set(k, v),
+  removeItem: (k: string) => void kept.delete(k),
+};
+const someone = () => PrivateKey.fromRandom().toPublicKey().toString();
+const ZOE = someone();
+const ANN = someone();
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+const PAY = 'https://pay.bwallet.space/api/paymail';
+const net = { incoming: [] as Partial<ServerCall>[], placed: 0, ended: [] as string[], names: [] as (() => void)[] };
+let slowPlace: Promise<void> | null = null;
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url.includes('/wallet-calls/session'))
+    return json({ token: 't', identity_key: ME, expires_at: new Date(Date.now() + 1e7).toISOString() });
+  if (/\/wallet-calls$/.test(url)) {
+    if (init?.method !== 'POST') return json({ incoming: net.incoming, recent: [] });
+    const id = `out-${++net.placed}`;
+    await slowPlace;
+    return json({ call: { id } }, 201);
+  }
+  const act = /\/wallet-calls\/([^/]+)$/.exec(url);
+  if (act && init?.method === 'POST') {
+    const { action } = JSON.parse(String(init.body)) as { action: string };
+    net.incoming = net.incoming.filter((c) => c.id !== act[1]);
+    if (action === 'end') net.ended.push(act[1]);
+    return json({ call: { id: act[1] } });
+  }
+  if (url.includes('/.well-known/bsvalias'))
+    return json({
+      bsvalias: '1.0',
+      capabilities: {
+        pki: `${PAY}/id/{alias}@{domain.tld}`,
+        '2a40af698840': `${PAY}/p2p/{alias}@{domain.tld}`,
+        '5c55a7fdb7bb': `${PAY}/beef/{alias}@{domain.tld}`,
+      },
+    });
+  if (url.includes('/id/zoe@bwalletx.com')) {
+    await new Promise<void>((go) => net.names.push(go));
+    return json({ bsvalias: '1.0', handle: 'zoe@bwalletx.com', pubkey: ZOE });
+  }
+  return json({}, 404); // no media, no price list
+}) as typeof fetch;
+
+const ME = `02${'1'.repeat(64)}`;
+const S = await import('../mobile/calls/store');
+const until = async (what: () => unknown) => {
+  for (let i = 0; i < 300 && !what(); i++) await new Promise((r) => setTimeout(r, 10));
+  expect(!!what()).toBe(true);
+};
+const wallet = { getPublicKey: async () => ({ publicKey: ME }), createSignature: async () => ({ signature: [1] }) };
+S.startCalls({ wallet } as unknown as Parameters<typeof S.startCalls>[0], () => ME);
+afterAll(() => {
+  S.stopCalls();
+  globalThis.fetch = realFetch;
+  (globalThis as { localStorage?: unknown }).localStorage = realStorage;
+});
+const phase = () => S.getSnapshot().call.phase;
+const answerNames = () => net.names.splice(0).forEach((go) => go());
+
+test('declined, then called back while the names are slow: it rings, and doesn’t stay on “Calling…”', async () => {
+  net.incoming = [
+    { id: 'in-1', peer_key: ZOE, peer_label: '$zoe', direction: 'incoming', status: 'ringing' } as Partial<ServerCall>,
+  ];
+  await until(() => phase() === 'incoming' && net.names.length === 1);
+  await S.decline();
+  void S.dial({ key: ZOE, label: '$zoe', verified: false });
+  await until(() => phase() === 'dialing' && net.names.length === 2);
+  // The look-up for the call that was declined is answered now: it names the same person on the call that is made.
+  net.names.shift()!();
+  await until(() => {
+    const c = S.getSnapshot().call;
+    return 'peer' in c && c.peer.verified;
+  });
+  expect(phase()).toBe('dialing');
+  answerNames();
+  await until(() => net.placed === 1);
+  await until(() => !['dialing', 'ringing-out'].includes(phase())); // no call room here, so it ends
+}, 15_000);
+
+test('hung up while the call was being placed, then called again: the first is ended there and never taken for the second', async () => {
+  net.ended = [];
+  let go = () => {};
+  slowPlace = new Promise<void>((r) => (go = r));
+  void S.dial({ key: ZOE, label: 'x', verified: false });
+  await until(() => net.placed === 2);
+  await S.hangUp();
+  void S.dial({ key: ANN, label: '$zoe', verified: false });
+  await until(() => phase() === 'dialing' && net.names.length === 1);
+  go();
+  slowPlace = null;
+  await until(() => net.ended.includes('out-2'));
+  const now = S.getSnapshot().call;
+  expect(now.phase).toBe('dialing');
+  expect('peer' in now && now.peer.key).toBe(ANN);
+  expect('callId' in now).toBe(false);
+  await S.hangUp();
+  answerNames();
+}, 15_000);
