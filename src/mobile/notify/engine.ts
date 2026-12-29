@@ -39,7 +39,7 @@ import { loadPrefs } from '../settings/prefs';
 import type { WalletInterface } from '@bsv/sdk';
 import { myKey, openMail, peekGapMs, peekMail } from '../bmail/client';
 import { route } from '../bmail/route';
-import { loadMail, loadRelaySeen, savePending, usedStamps } from '../bmail/store';
+import { loadMail, loadRelaySeen, mirrorBlocked, savePending, usedStamps } from '../bmail/store';
 import { fetchPeerBPhone } from '../calls/bphone';
 import { nameInBook, writesFree } from '../book/store';
 import { shortKey } from '../calls/machine';
@@ -494,6 +494,7 @@ async function bmail(m: Me, st: PollState, out: NotifyItem[]) {
   const me = await myKey(wallet);
   if (now() < (bmailPeekAfter.get(me) ?? 0)) return;
   const mail = loadMail(me);
+  mirrorBlocked(me, mail.blocked ?? []);
   const known = new Set(mail.received.map((r) => r.id));
   const priceSats = usdToSats(mail.priceUsd, cachedExchangeRate()) ?? 0;
   const isFriend = (k: string) => writesFree(k, me) || mail.contacts.includes(k);

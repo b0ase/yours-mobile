@@ -20,7 +20,10 @@ import { WebSocketServer } from 'ws';
 export const LIMITS = {
   maxFrame: 4 * 1024 * 1024, // large transaction bundles
   framesPerMinute: 60,
-  channelsPerIp: 1000,
+  // One address can be a whole office, or thousands of phones on one mobile network, and a pairing is kept for a month.
+  // So channels waiting for a phone and paired ones are counted apart: old pairings never use up the room for new ones.
+  waitingPerIp: 1000,
+  pairedPerIp: 10_000,
   queueFrames: 20,
   // Bytes held for an away side (b-Aware 238/913): 20 frames of maxFrame each was 80 MB a side, with no total.
   queueBytes: 8 * 1024 * 1024, // one queue (a side of a channel): the oldest frames go first
@@ -29,6 +32,7 @@ export const LIMITS = {
   maxQrLifetimeS: 300,
   unpairedIdleMs: 2 * 60_000,
   pairedIdleMs: 31 * 24 * 60 * 60_000, // CLI pairings last up to 30 days
+  statePerIp: 1000, // …and of these, one address comes first with at most this many
   stateChannels: 50_000, // most channels kept in the state file (the most recently active)
 };
 
@@ -78,6 +82,24 @@ export function clientIp(req, trusted = DEFAULT_TRUSTED_PROXIES) {
   if (real && trusted.includes(peer)) return String(Array.isArray(real) ? real[0] : real).trim();
   return peer;
 }
+/**
+ * What the limits count by: an IPv4 address (also when written as ::ffff:a.b.c.d), or the /64 an IPv6 address is in, as
+ * one connection usually owns the whole /64 and can use any address inside it.
+ */
+export function quotaKey(ip) {
+  const v4 = /^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (v4) return v4[1];
+  if (!ip.includes(':')) return ip;
+  const [head, tail] = ip.split('%')[0].toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups =
+    tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups
+    .slice(0, 4)
+    .map((g) => g.replace(/^0+(?=.)/, ''))
+    .join(':')}::/64`;
+}
 const other = (role) => (role === 'site' ? 'wallet' : 'site');
 
 /** True for an https origin, or http on localhost (local development). */
@@ -105,7 +127,15 @@ export function createRelay({
   const legacy = () => now() < legacyUntil;
   const sessionClaimsRequired = () => now() >= sessionClaimsFrom;
   const channels = new Map();
-  const perIp = new Map();
+  /** Channels per address: `waiting` for a phone, and `paired`. */
+  const perIp = { waiting: new Map(), paired: new Map() };
+  const countOf = (ch) => perIp[ch.paired ? 'paired' : 'waiting'];
+  const count = (ch, by) => {
+    if (ch.ip === null) return;
+    const n = (countOf(ch).get(ch.ip) ?? 0) + by;
+    if (n > 0) countOf(ch).set(ch.ip, n);
+    else countOf(ch).delete(ch.ip);
+  };
   // Bytes in every queue. Each entry carries its size (n); queues are only changed through these helpers.
   let queuedBytes = 0;
   /** Keep the entries `keep` accepts; the rest leave the byte count. */
@@ -149,8 +179,22 @@ export function createRelay({
   const snapshot = () => {
     const list = [...channels].filter(([, ch]) => kept(ch));
     list.sort((a, b) => b[1].lastActive - a[1].lastActive);
+    // Too many for the file: each address keeps its latest ones first, so one address never pushes out everybody else's.
+    let keep = list;
+    if (list.length > LIMITS.stateChannels) {
+      const seen = new Map();
+      const first = [];
+      const rest = [];
+      for (const entry of list) {
+        const { ip } = entry[1];
+        const n = ip === null ? 0 : (seen.get(ip) ?? 0);
+        if (ip !== null) seen.set(ip, n + 1);
+        (n < LIMITS.statePerIp ? first : rest).push(entry);
+      }
+      keep = [...first, ...rest].slice(0, LIMITS.stateChannels);
+    }
     const out = {};
-    for (const [id, ch] of list.slice(0, LIMITS.stateChannels)) {
+    for (const [id, ch] of keep) {
       out[id] = {
         o: ch.origin,
         sc: ch.claims.site,
@@ -275,7 +319,7 @@ export function createRelay({
     for (const role of ROLES) ch[role]?.close(4000, 'channel closed');
     for (const role of ROLES) trimQueue(ch, role);
     channels.delete(id);
-    if (ch.ip !== null) perIp.set(ch.ip, Math.max(0, (perIp.get(ch.ip) ?? 1) - 1));
+    count(ch, -1);
     if (kept(ch)) save();
   };
 
@@ -351,7 +395,7 @@ export function createRelay({
     if (nc !== null && (role !== 'wallet' || !CLAIM_DIGEST.test(nc)))
       return { ok: false, code: 400, reason: 'bad request' };
     const id = m[1];
-    const ip = clientIp(req, trustedProxies);
+    const ip = quotaKey(clientIp(req, trustedProxies));
     let ch = channels.get(id);
     const t = now();
 
@@ -361,7 +405,7 @@ export function createRelay({
       if (ch) {
         if (ch.origin !== origin) return { ok: false, code: 403, reason: 'origin mismatch' };
         if (!claimOk(ch, role, claim)) return { ok: false, code: 403, reason: 'role claimed' };
-        return { ok: true, id, role, ch, claim, wc };
+        return { ok: true, id, role, ch, claim, wc, ip };
       }
       const e = Number(url.searchParams.get('e'));
       if (!Number.isFinite(e) || e * 1000 < t || e * 1000 > t + LIMITS.maxQrLifetimeS * 1000)
@@ -370,7 +414,8 @@ export function createRelay({
       // role goes only to the phone that scanned the QR, never to whoever joins first (b-Aware triage 13 Nov 2026).
       if (claim === null && !legacy()) return { ok: false, code: 403, reason: 'claim required' };
       if (wc === null && !legacy()) return { ok: false, code: 403, reason: 'wallet binding required' };
-      if ((perIp.get(ip) ?? 0) >= LIMITS.channelsPerIp) return { ok: false, code: 429, reason: 'too many channels' };
+      if ((perIp.waiting.get(ip) ?? 0) >= LIMITS.waitingPerIp || (perIp.paired.get(ip) ?? 0) >= LIMITS.pairedPerIp)
+        return { ok: false, code: 429, reason: 'too many channels' };
       ch = newChannel({
         origin,
         expiry: e * 1000,
@@ -382,7 +427,7 @@ export function createRelay({
         siteBinds: claim !== null,
       });
       channels.set(id, ch);
-      perIp.set(ip, (perIp.get(ip) ?? 0) + 1);
+      count(ch, 1);
       return { ok: true, id, role, ch, claim };
     }
 
@@ -392,6 +437,8 @@ export function createRelay({
     // user switches to bWallet on the same phone); the channel and its origin were fixed when the site
     // opened it, so the wallet may join and its frames queue for the site like any other away case.
     if (!ch.paired && t > ch.expiry) return { ok: false, code: 410, reason: 'qr expired' };
+    if (!ch.paired && ch.ip !== null && (perIp.paired.get(ch.ip) ?? 0) >= LIMITS.pairedPerIp)
+      return { ok: false, code: 429, reason: 'too many channels' };
     if (!claimOk(ch, role, claim)) return { ok: false, code: 403, reason: 'role claimed' };
     // After the cut-over a wallet taking an empty role must be a v2 wallet (the owner reconnecting holds the role).
     if (sessionClaimsRequired() && !ch.claims.wallet && !nc)
@@ -399,7 +446,7 @@ export function createRelay({
     return { ok: true, id, role, ch, claim, nc };
   }
 
-  function attach(ws, { role, ch, claim, wc = null, nc = null }) {
+  function attach(ws, { role, ch, claim, wc = null, nc = null, ip = null }) {
     // b-Aware 1 Dec 2026: ws emits 'error' on an oversize or malformed frame, and with no listener Node throws and the
     // whole relay exits (every pairing drops). Drop just that socket; its 'close' handler below tidies the role.
     ws.on('error', () => ws.terminate());
@@ -409,6 +456,11 @@ export function createRelay({
     // only the one that opened the channel (a claim pinned later on a channel opened without one never may).
     const siteProven =
       role === 'site' && ch.siteBinds && !!claim && !!ch.claims.site && ch.claims.site === claimHash(claim);
+    // A channel restored from the file has no address (none is saved): it counts again from here, once its site is back.
+    if (siteProven && ch.ip === null && ip !== null) {
+      ch.ip = ip;
+      count(ch, 1);
+    }
     // Nobody bound or holds the wallet role and this wallet takes it: first come, which only the window lets through.
     if (role === 'wallet' && !ch.walletBinding && !ch.claims.wallet) ch.legacyWallet = true;
     let bound = false;
@@ -434,7 +486,11 @@ export function createRelay({
     ch[role] = ws;
     ch.lastActive = now();
     if (role === 'wallet') {
-      ch.paired = true;
+      if (!ch.paired) {
+        count(ch, -1);
+        ch.paired = true;
+        count(ch, 1);
+      }
       // `wcv` tells the wallet its session claim is the one bound here: just bound, or bound earlier (by this wallet
       // or by the site re-binding it) and brought again. An older relay never says so.
       const holds = !!nc && ch.walletBinding === nc && !!claim && claimHash(claim) === nc;

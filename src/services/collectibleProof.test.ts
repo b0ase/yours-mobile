@@ -383,7 +383,7 @@ describe('proveCollectible: the sheet and the records', () => {
     expect(bg).toContain('if (!isFromExtension && message?.action === PROVE_COLLECTIBLE_ACTION) {');
     expect(bg).toContain('siteReadGrantDeps(COLLECTIBLE_PROOF_BASKET, COLLECTIBLE_PROOF_REASON');
     expect(bg).toContain(
-      'for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET])',
+      'for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET, MAIL_READ_BASKET])',
     );
     const start = bg.indexOf('const processCWIProveCollectible');
     const fn = bg.slice(start, bg.indexOf('\n  };\n', start));

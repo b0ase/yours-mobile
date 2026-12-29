@@ -211,7 +211,42 @@ export const saveMail = (me: string, s: MailState, st: Store | null = ls()) => {
   } catch {
     /* storage full: still works this session */
   }
+  mirrorBlocked(me, s.blocked ?? []);
   listeners.forEach((l) => l());
+};
+
+/**
+ * The senders this account blocked, kept where the background can read them (it has no localStorage), for bMailX's
+ * getMail (services/mailRead.ts). Written when the wallet looks for mail or the mailbox is saved,
+ * and the list is not what was written last.
+ */
+const BLOCKED_MIRROR_PREFIX = 'bw-bmail-blocked-mirror:';
+type BlockedArea = {
+  get: (k: string) => Promise<Record<string, unknown>>;
+  set: (v: Record<string, unknown>) => Promise<unknown>;
+};
+const blockedArea = (): BlockedArea | null =>
+  (globalThis as { chrome?: { storage?: { local?: BlockedArea } } }).chrome?.storage?.local ?? null;
+const mirrored = new Map<string, string>();
+export const mirrorBlocked = (me: string, blocked: string[], area = blockedArea()) => {
+  const list = JSON.stringify(blocked);
+  if (!area?.set || mirrored.get(me) === list) return;
+  mirrored.set(me, list);
+  const failed = () => void mirrored.delete(me); // written again with the next save
+  try {
+    Promise.resolve(area.set({ [BLOCKED_MIRROR_PREFIX + me]: blocked })).catch(failed);
+  } catch {
+    failed();
+  }
+};
+/** The blocked senders, or null when this account's mailbox has not written them yet: not known. */
+export const readBlockedMirror = async (me: string, area = blockedArea()): Promise<Set<string> | null> => {
+  try {
+    const v = (await area?.get(BLOCKED_MIRROR_PREFIX + me))?.[BLOCKED_MIRROR_PREFIX + me];
+    return Array.isArray(v) ? new Set(v.filter((k): k is string => typeof k === 'string')) : null;
+  } catch {
+    return null;
+  }
 };
 
 export const updateMail = (me: string, f: (s: MailState) => MailState) => saveMail(me, f(loadMail(me)));

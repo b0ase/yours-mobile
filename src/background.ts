@@ -124,6 +124,18 @@ import {
   runCollectibleProof,
 } from './services/collectibleProof';
 import {
+  GET_MAIL_ACTION,
+  MAIL_READ_BASKET,
+  MAIL_READ_PROTOCOL_NAME,
+  MAIL_READ_REASON,
+  MAIL_READ_REQUEST_PREFIX,
+  MailReadMemory,
+  isMailReadRequestId,
+  runMailRead,
+} from './services/mailRead';
+import { myKey, openMail, peekMail, stampClaim } from './mobile/bmail/client';
+import { readBlockedMirror } from './mobile/bmail/store';
+import {
   ORDINALS_BASKET,
   OrdinalsBasketMemory,
   isOrdinalsBasketRead,
@@ -1971,6 +1983,7 @@ const SITE_READ_LEFT_KEYS: Record<string, string> = {
   [BALANCE_READ_BASKET]: 'read:balance',
   [COLLECTIBLES_READ_BASKET]: 'read:collectibles',
   [COLLECTIBLE_PROOF_BASKET]: 'read:proof',
+  [MAIL_READ_BASKET]: 'read:mail',
 };
 
 /** One reconnect sheet per site: identity calls that arrive while it is open share its answer. */
@@ -2016,7 +2029,7 @@ const askSiteReadLine = async (
   prefix: string,
   protocolName: string,
   reason: string,
-  flag: { balanceRead?: true; collectiblesRead?: true; collectibleProof?: true },
+  flag: { balanceRead?: true; collectiblesRead?: true; collectibleProof?: true; mailRead?: true },
 ): Promise<BalanceAnswer> => {
   if (await siteBlocked(originator)) return false;
   const key = leftKey({ requestID: '', type: 'protocol', originator, ...flag });
@@ -2088,6 +2101,9 @@ const askCollectibleProof = (originator: string) =>
     COLLECTIBLE_PROOF_REASON,
     { collectibleProof: true },
   );
+/** "Read your mail", for bMailX (services/mailRead.ts). */
+const askMailRead = (originator: string) =>
+  askSiteReadLine(originator, MAIL_READ_REQUEST_PREFIX, MAIL_READ_PROTOCOL_NAME, MAIL_READ_REASON, { mailRead: true });
 
 /**
  * One Seal sheet for bit-sign's sign-and-seal (services/sealPass.ts, owner 2 Nov 2026). sealPasses: per site, the
@@ -5323,6 +5339,16 @@ if (!(
       return true;
     }
 
+    // The mail read likewise (services/mailRead.ts): bMailX only, LOCKED at once when locked.
+    if (!isFromExtension && message?.action === GET_MAIL_ACTION) {
+      if (typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR) {
+        const origin = message.originator;
+        void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
+      }
+      runDappRequest(processCWIGetMail(message, sender, sendResponse));
+      return true;
+    }
+
     let gateAsk: Promise<boolean> | undefined;
     // A site's call never waits silently on the wallet: settling is capped at 5 s, a locked wallet shows its unlock
     // UI at once and the person has 60 s to unlock (services/preApprovalTimeout.ts). Our own pages wait as before.
@@ -5366,6 +5392,10 @@ if (!(
           case PROVE_COLLECTIBLE_ACTION:
             // A site only (answered above); the wallet's own pages sign with their own keys.
             sendResponse({ type: PROVE_COLLECTIBLE_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
+            return true;
+          case GET_MAIL_ACTION:
+            // bMailX only (answered above); the wallet's own pages have the mailbox itself.
+            sendResponse({ type: GET_MAIL_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
             return true;
           case CWIEventName.GET_HEIGHT:
             runDappRequest(processCWIGetHeight(message, sendResponse));
@@ -6487,6 +6517,7 @@ if (!(
               balanceMemory.forget(site);
               collectiblesMemory.forget(site);
               ordinalsBasketMemory.forget(site);
+              mailReadMemory.forget(site);
             },
           ],
           // Grants are per account; a device-wide pairing is withdrawn from the other accounts' stores too.
@@ -6733,6 +6764,7 @@ if (!(
   // A site's listOutputs({ basket: '1sat' }) (services/ordinalsBasketRead.ts): the same grant and sheet as the summary.
   const ordinalsBasketMemory = new OrdinalsBasketMemory(collectiblesMemory);
   const collectibleProofMemory = new CollectibleProofMemory();
+  const mailReadMemory = new MailReadMemory();
   const balanceAccountId = () =>
     chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
   const siteReadGrantDeps = (
@@ -6744,6 +6776,8 @@ if (!(
   ) => ({
     locked: async () => !(await checkIsAuthenticated()),
     account: balanceAccountId,
+    // Goes up on every lock and account switch: away and back again is not the same session.
+    session: () => lockGeneration,
     blocked: (o: string) => siteBlocked(o),
     granted: async (o: string) => {
       const store = accountContext?.permissionStore;
@@ -6895,14 +6929,33 @@ if (!(
       };
     },
   });
+  /** What window.CWI.getMail needs (services/mailRead.ts): its own grant; the wallet lists and opens the letters itself. */
+  const mailReadDeps = () => ({
+    ...siteReadGrantDeps(MAIL_READ_BASKET, MAIL_READ_REASON, (o) => askMailRead(o)),
+    owner: unlockedIdentityKey,
+    sources: async () => {
+      const { admin } = await adminReadContext();
+      const wallet = admin as unknown as Parameters<typeof peekMail>[0];
+      return {
+        me: () => myKey(wallet),
+        // Nothing is acknowledged or taken in: the wallet's own mailbox still gets every letter and its stamp.
+        list: async (me: string) => (await peekMail(wallet, me, { checks: 0 })).map((m) => m.env),
+        // The list of used stamps is the mailbox screen's (localStorage); the wallet's own record of them is not.
+        stamp: (env: Parameters<typeof openMail>[1]) => stampClaim(wallet, env),
+        blocked: readBlockedMirror,
+        open: (env: Parameters<typeof openMail>[1]) => openMail(wallet, env),
+      };
+    },
+  });
   /** Disconnect: the site's read-only grants are deleted (when the account is open) and their cached answers dropped. */
   const revokeBalanceGrant = async (originator: string): Promise<void> => {
     balanceMemory.forget(normalizeOriginator(originator));
     collectiblesMemory.forget(normalizeOriginator(originator));
     ordinalsBasketMemory.forget(normalizeOriginator(originator));
+    mailReadMemory.forget(normalizeOriginator(originator));
     const store = accountContext?.permissionStore;
     if (!store) return;
-    for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET])
+    for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET, MAIL_READ_BASKET])
       await store
         .deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket } as never)
         .catch(() => undefined);
@@ -7588,7 +7641,8 @@ if (!(
           if (
             isBalanceReadRequestId(r.requestID) ||
             isCollectiblesReadRequestId(r.requestID) ||
-            isCollectibleProofRequestId(r.requestID)
+            isCollectibleProofRequestId(r.requestID) ||
+            isMailReadRequestId(r.requestID)
           )
             return (pending.resolve as (e?: number) => void)(expiry);
           if (isReconnectRequestId(r.requestID) || isSealRequestId(r.requestID)) return pending.resolve();
@@ -8359,6 +8413,20 @@ if (!(
     const r = await runCollectibleProof(origin, message.params, collectibleProofDeps(), APP_NAME, collectibleProofMemory);
     sendResponse({ type: PROVE_COLLECTIBLE_ACTION, ...r });
     if (origin) reconnectSeen(origin);
+    return true;
+  };
+
+  /** window.CWI.getMail(): bMailX reads the letters sent to this wallet (services/mailRead.ts). Its origin is Chrome's. */
+  const processCWIGetMail = async (
+    message: { originator?: string; params?: unknown },
+    sender: chrome.runtime.MessageSender,
+    sendResponse: CallbackResponse,
+  ) => {
+    const originator = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
+    const from = { originator, origin: sender.origin, topFrame: sender.frameId === 0 };
+    const r = await runMailRead(from, message.params, mailReadDeps(), APP_NAME, mailReadMemory);
+    sendResponse({ type: GET_MAIL_ACTION, ...r });
+    if (originator && r.success) reconnectSeen(originator);
     return true;
   };
 

@@ -633,6 +633,29 @@ const stampRecord = async (wallet: WalletInterface, p: Postage): Promise<StampRe
   );
   return { known: mine.length > 0, uses: of(mine, 'paid'), notes: of(mine, 'note'), stale };
 };
+/**
+ * What a letter's stamp says it is worth, read-only, for getMail (services/mailRead.ts). The network is not asked, so an
+ * amount alone is only the sender's claim: a made-up payment with a made-up proof reads the same. `received`: this
+ * account's own record says the wallet took it in for this very letter. Taken in for anything else: 0.
+ */
+export const stampClaim = async (
+  wallet: WalletInterface,
+  env: Envelope,
+): Promise<{ sats: number; received?: true }> => {
+  const p = env.postage;
+  if (!p) return { sats: 0 };
+  const { sats } = await stampPaysMe(wallet, env);
+  if (sats <= 0) return { sats: 0 };
+  const mine = usedLabel(p, env.from, letterUse(env)).slice(`bmail paid ${p.txid}.${p.outputIndex} `.length);
+  try {
+    const { known, uses } = await stampRecord(wallet, p);
+    if (uses.length) return uses[0] === mine ? { sats, received: true } : { sats: 0 };
+    if (known) return { sats: 0 }; // taken in, but not for this letter (as verifyPostage: STAMP_HELD)
+  } catch {
+    /* no answer: only a claim */
+  }
+  return { sats };
+};
 /** Is the outpoint one of the wallet's own spendable coins already? */
 const walletHolds = async (wallet: WalletInterface, p: Postage): Promise<boolean> => {
   const outpoint = `${p.txid}.${p.outputIndex}`;
@@ -1376,6 +1399,8 @@ export const peekMail = async (
     stamps?: ReadonlyMap<string, string>;
     /** Told how many messages the relay listed (the notifier paces its next peek by it: peekGapMs). */
     onListed?: (count: number) => void;
+    /** Stamps to check in this listing (default PEEK_CHECKS). */
+    checks?: number;
   } = {},
   relay: MailRelay = relayOf(wallet),
 ): Promise<{ env: Envelope; sats: number }[]> => {
@@ -1394,7 +1419,7 @@ export const peekMail = async (
     // counted again.
     const claim = env.postage ? stampOutpoint(env.postage) : '';
     const fresh = !!env.postage && (shown.get(claim) ?? env.id) === env.id;
-    const sats = fresh && checks++ < PEEK_CHECKS ? (await verifyPostage(wallet, env, false)).sats : 0;
+    const sats = fresh && checks++ < (skip.checks ?? PEEK_CHECKS) ? (await verifyPostage(wallet, env, false)).sats : 0;
     if (sats > 0) shown.set(claim, env.id);
     out.push({ env, sats });
   }
