@@ -106,7 +106,8 @@ export const PUBLIC_VIEW: { id: string; title: string; hidden: string; shows: st
           id: 'sheets',
           title: 'Spreadsheets',
           hidden: 'The name, the cells, and whose it is.',
-          shows: 'That it is a bSheetsX save, which version it is, when it was saved, and roughly how big it is.',
+          shows:
+            'That it is a bSheetsX save, which version it is, when it was saved, and roughly how big it is. Every save of one spreadsheet has the same random ID, so anyone can see which saves belong together.',
         },
       ]),
   {
@@ -114,7 +115,7 @@ export const PUBLIC_VIEW: { id: string; title: string; hidden: string; shows: st
     title: 'Documents',
     hidden: 'The name and the words.',
     shows:
-      "Your wallet's public ID, that it is a bWriterX save, which version it is, when it was saved, and how many words and characters it has. Saves from before 29 December 2026 can also show the note and branch name you gave that version.",
+      "Your wallet's public ID, that it is a bWriterX save, which version it is, when it was saved, roughly how big it is, and how many words and characters it has. Every save of one document has the same random ID, so anyone can see which saves belong together. Saves from before 29 December 2026 can also show the note and branch name you gave that version.",
   },
   {
     id: 'public',
@@ -127,7 +128,8 @@ export const PUBLIC_VIEW: { id: string; title: string; hidden: string; shows: st
     id: 'editions',
     title: 'Published editions',
     hidden: 'The book itself. It is not on chain.',
-    shows: "The title, author, number of pages, date and the finished file's fingerprint.",
+    shows:
+      "The title, author, the edition's name (such as “First edition”), number of pages, date, and the finished file's size and fingerprint.",
   },
 ];
 export const PAYMENT_NOTE =

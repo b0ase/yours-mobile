@@ -536,6 +536,14 @@ describe('words', () => {
     // It says what is there, and promises nothing about what never will be: people may choose to put more on chain.
     expect(text).not.toMatch(/\bnever\b|not even encrypted/i);
   });
+  test('the info sheet leaves out nothing the apps really put on chain', () => {
+    const shows = (id: string) => PUBLIC_VIEW.find((v) => v.id === id)?.shows ?? '';
+    for (const id of ['sheets', 'documents'])
+      for (const said of ['which version', 'when it was saved', 'roughly how big', 'same random ID', 'belong together'])
+        expect([id, shows(id)]).toEqual([id, expect.stringContaining(said)]);
+    for (const said of ['title', 'author', "edition's name", 'pages', 'date', 'size', 'fingerprint'])
+      expect(shows('editions')).toContain(said);
+  });
   test('a document is never called private: its record names the wallet', () => {
     const doc = { seen: 'encrypted', kind: 'document' } as MintedItem;
     expect(seenLabel(doc)).toBe('Encrypted');
