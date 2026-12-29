@@ -1,7 +1,7 @@
 /**
  * bSheetsX, bWriterX and bOfficeX keys (security review, 29 Dec 2026): any site could ask for them on an ordinary card
- * before, and one yes opened every document. Ours still get the card; another site gets the warning
- * (outsiderWarning.ts). The Mac apps reach the wallet through a pairing, so a paired session of the same app is ours.
+ * before, and one yes opened every document. Ours still get the card; another site gets the warning; a pairing that only
+ * says it is ours gets a line on the card that counts only when the person ticked it (outsiderWarning.ts).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -14,8 +14,26 @@ import { OutsiderRequestPage } from '../pages/requests/OutsiderRequest';
 import { typedSite } from '../pages/requests/typedSite';
 import { guardKeyOnlyGrants } from './keyOnlyGrants';
 import { originatorForOrigin, pairedOrigin } from './originKey';
-import { guardOutsiders, setOutsiderAsk, siteName, sweepOutsiderGrants, WARN_EVERY_MS } from './outsiderWarning';
-import { outsiderPin, pinnedAllowed, pinnedHome, pinnedProtocolRefusal, PINNED_REFUSAL } from './pinnedProtocols';
+import { HAND_KEY } from './allowedByHand';
+import {
+  byHand,
+  CLAIMED_DAYS,
+  guardOutsiders,
+  setOpenedNotice,
+  setOutsiderAsk,
+  siteName,
+  sweepOutsiderGrants,
+  WARN_EVERY_MS,
+} from './outsiderWarning';
+import { buildSheetModel, sheetAnswer, sheetView, tickedByHand, type BundleRequest } from './permissionBundle';
+import {
+  claimedApp,
+  pinnedAllowed,
+  pinnedHome,
+  pinnedProtocolRefusal,
+  PINNED_REFUSAL,
+  pinStanding,
+} from './pinnedProtocols';
 import { setProvenPairingCheck } from './provenPairing';
 import { guardReservedProtocols } from './reservedProtocols';
 
@@ -37,7 +55,7 @@ const HOMES: [P, string[]][] = [
 const CHANNEL = 'Q2hhbm5lbElkMTIzNDU2Nw';
 const paired = (o: string) => new URL(pairedOrigin(o, CHANNEL)).host;
 const key = (o: string) => originatorForOrigin(o).originator;
-const ours = (p: P, o: string | undefined) => !outsiderPin(p, o) && pinnedAllowed(p, o);
+const ours = (p: P, o: string | undefined) => pinStanding(p, o) === 'proven' && pinnedAllowed(p, o);
 
 // As the wallet has it today: no pairing can prove its site.
 afterEach(() => setProvenPairingCheck(() => false));
@@ -47,7 +65,7 @@ describe('whose keys they are', () => {
     for (const [p, homes] of HOMES)
       for (const o of homes) {
         setProvenPairingCheck(() => false);
-        expect([o, ours(p, key(o)), ours(p, paired(o))]).toEqual([o, true, false]);
+        expect([o, pinStanding(p, key(o)), pinStanding(p, paired(o))]).toEqual([o, 'proven', 'claimed']);
         setProvenPairingCheck((x) => x === paired(o));
         expect([o, ours(p, paired(o))]).toEqual([o, true]);
       }
@@ -58,7 +76,10 @@ describe('whose keys they are', () => {
     const forged = new URL(pairedOrigin('https://app.bwriterx.com', 'Q2hhbm5lbElkMTIzNDU2OA')).host;
     const evil = paired('https://evil.example');
     setProvenPairingCheck((x) => x === real || x === evil);
-    expect([ours(WRITER, real), ours(WRITER, forged), ours(WRITER, evil)]).toEqual([true, false, false]);
+    expect([real, forged, evil].map((o) => pinStanding(WRITER, o))).toEqual(['proven', 'claimed', 'other']);
+    expect(claimedApp(WRITER, evil)).toBeUndefined();
+    // Saying it is one of our apps says nothing about another one's keys.
+    expect(pinStanding(SHEETS, forged)).toBe('other');
   });
 
   test('look-alikes and other sites are not; plain http never gets an originator', () => {
@@ -109,17 +130,27 @@ const EVIL = 'evil.example';
 const as = (protocolID: P) => ({ protocolID, keyID: 'k', counterparty: 'self' as const });
 const text = (r: { plaintext: number[] }) => Utils.toUTF8(r.plaintext);
 
-const setup = (o: { say?: boolean; manifest?: object } = {}) => {
+const setup = (o: { say?: boolean; manifest?: object; tick?: boolean; expiry?: number } = {}) => {
   const proto = new ProtoWallet(new KeyDeriver(PrivateKey.fromRandom()) as never);
   const store = new InMemoryPermissionStore();
   const cards: string[] = [];
   const groups: unknown[] = [];
-  const warnings: { originator: string; app: string; can: string; claims?: true }[] = [];
+  const warnings: { originator: string; app: string; can: string }[] = [];
+  const notices: string[] = [];
+  setOpenedNotice((x) => notices.push(`${x.app} ${x.what}`));
+  /** Set, reading or writing the wallet's own record fails. */
+  const broken = { read: false, write: false };
   const kept: Record<string, unknown> = {};
   const clock = { now: Date.now() };
   const area = {
-    get: async (k: string) => ({ [k]: kept[k] }),
-    set: async (i: Record<string, unknown>) => void Object.assign(kept, i),
+    get: async (k: string) => {
+      if (broken.read && k === HAND_KEY('A')) throw new Error('storage said no');
+      return { [k]: structuredClone(kept[k]) };
+    },
+    set: async (i: Record<string, unknown>) => {
+      if (broken.write && HAND_KEY('A') in i) throw new Error('storage said no');
+      Object.assign(kept, structuredClone(i));
+    },
   };
   const base = Object.assign(proto, { listOutputs: async () => ({ outputs: [], totalOutputs: 0 }) });
   const mgr = new LocalWalletPermissionsManager(base as never, ADMIN, {}, { store } as never);
@@ -130,7 +161,8 @@ const setup = (o: { say?: boolean; manifest?: object } = {}) => {
   });
   mgr.bindCallback('onProtocolPermissionRequested', (async (r: { requestID: string; originator: string }) => {
     cards.push(r.originator);
-    setTimeout(() => void mgr.grantPermission({ requestID: r.requestID, expiry: 0 } as never), 0);
+    const yes = () => mgr.grantPermission({ requestID: r.requestID, expiry: o.expiry ?? 0 } as never);
+    setTimeout(() => void (o.tick ? byHand([r.requestID], yes) : yes()).catch(() => undefined), 0);
   }) as never);
   mgr.bindCallback('onGroupedPermissionRequested', (async (r: { requestID: string; permissions: object }) => {
     groups.push(r.permissions);
@@ -153,7 +185,21 @@ const setup = (o: { say?: boolean; manifest?: object } = {}) => {
     ...as(p),
     ciphertext: (await proto.encrypt({ ...as(p), plaintext: Utils.toArray('Rent', 'utf8') })).ciphertext,
   });
-  return { wallet: guardReservedProtocols(mgr, ADMIN), store, cards, groups, warnings, clock, area, sealed };
+  const grants = async () => store.listGrants({ type: 'protocol' });
+  return {
+    wallet: guardReservedProtocols(mgr, ADMIN),
+    store,
+    cards,
+    groups,
+    warnings,
+    notices,
+    kept,
+    broken,
+    clock,
+    area,
+    sealed,
+    grants,
+  };
 };
 
 describe('the warning', () => {
@@ -233,33 +279,56 @@ describe('the warning', () => {
     expect(siteName(again)).toBe('evil.example');
   });
 
-  test('a pairing that only says it is ours: warned, never carded; no means no', async () => {
+  test('a pairing that only says it is ours: an answer that isn’t the person’s own tick opens nothing', async () => {
     const t = setup();
     for (const o of writer)
       for (const p of [TITLES, WRITER, CHAIN])
         await expect(t.wallet.decrypt(await t.sealed(p), paired(o))).rejects.toThrow('Permission denied');
-    expect(t.cards).toEqual([]);
-    expect(t.warnings.map((w) => [w.originator, w.app, w.claims])).toEqual(
-      writer.map((o) => [paired(o), 'bWriterX', true]),
-    );
+    expect([t.warnings, await t.grants()]).toEqual([[], []]);
   });
 
-  test('a yes covers everything that app keeps, whichever it asks for first, and only for that pairing', async () => {
-    const t = setup({ say: true });
+  test('ticked by hand: everything that app keeps, on one card, for that pairing only', async () => {
+    const t = setup({ tick: true });
     const mac = paired('https://desktop.bwriterx.com');
+    await t.wallet.getPublicKey(as(TITLES), mac);
     for (const p of [TITLES, WRITER, CHAIN]) expect(text(await t.wallet.decrypt(await t.sealed(p), mac))).toBe('Rent');
-    expect(t.warnings).toHaveLength(1);
-    expect(t.warnings[0].can).toContain('document');
-    // The other app's keys, which it doesn't even say it is, are another question.
-    await t.wallet.decrypt(await t.sealed(SHEETS), mac);
-    expect(t.warnings[1]).toMatchObject({ app: 'bSheetsX' });
-    expect(t.warnings[1].claims).toBeUndefined();
-    // Pairing again, the same day: asked again, not shut out by the pairing before (or by one that used our name).
+    expect([t.cards, t.warnings]).toEqual([[mac], []]);
+    // Another pairing with the same name starts with nothing.
     const again = new URL(pairedOrigin('https://desktop.bwriterx.com', 'Q2hhbm5lbElkMTIzNDU2OA')).host;
-    const before = t.warnings.length;
-    expect(text(await t.wallet.decrypt(await t.sealed(WRITER), again))).toBe('Rent');
-    expect(t.warnings.length).toBe(before + 1);
-    expect(t.cards).toEqual([]);
+    await t.wallet.decrypt(await t.sealed(WRITER), again);
+    expect(t.cards).toEqual([mac, again]);
+    // The other app's keys, which it doesn't even say are its own, are behind the warning.
+    await expect(t.wallet.decrypt(await t.sealed(SHEETS), mac)).rejects.toThrow('Permission denied');
+    expect(t.warnings).toMatchObject([{ app: 'bSheetsX' }]);
+  });
+
+  test('it lasts 7 days at most, an hour when that is what was asked, and ends with the pairing', async () => {
+    const mac = paired('https://desktop.bwriterx.com');
+    const s = Math.floor(Date.now() / 1000);
+    for (const [expiry, want] of [
+      [0, CLAIMED_DAYS * 86400],
+      [s + 90 * 86400, CLAIMED_DAYS * 86400],
+      [s + 3600, 3600],
+    ]) {
+      const t = setup({ tick: true, expiry });
+      await t.wallet.decrypt(await t.sealed(WRITER), mac);
+      for (const g of await t.grants()) expect(Math.abs(g.expiry - s - want)).toBeLessThan(5);
+      await t.store.deleteAllForOriginator(mac);
+      expect(t.kept[HAND_KEY('A')]).toMatchObject({ kept: {} });
+      await t.wallet.decrypt(await t.sealed(WRITER), mac);
+      expect(t.cards).toHaveLength(2);
+    }
+  });
+
+  test('its first document is mentioned once; names, and our own site, never are', async () => {
+    const t = setup({ tick: true });
+    const mac = paired('https://desktop.bwriterx.com');
+    await t.wallet.decrypt(await t.sealed(TITLES), mac);
+    await t.wallet.decrypt(await t.sealed(WRITER), 'app.bwriterx.com');
+    for (let i = 0; i < 3; i++) await t.wallet.decrypt(await t.sealed(WRITER), mac);
+    await t.wallet.decrypt(await t.sealed(SHEETS), paired('https://bsheetsx.com'));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(t.notices).toEqual(['bWriterX a document', 'bSheetsX a spreadsheet']);
   });
 
   test('a proven pairing gets the usual card; when its proof ends or changes, that permission ends too', async () => {
@@ -269,13 +338,75 @@ describe('the warning', () => {
     expect(text(await t.wallet.decrypt(await t.sealed(SHEETS), from))).toBe('Rent');
     expect([t.cards, t.warnings]).toEqual([[from], []]);
     setProvenPairingCheck((x) => x === paired('https://bsheetsx.com'));
-    await expect(t.wallet.decrypt(await t.sealed(SHEETS), from)).rejects.toThrow('Permission denied');
-    expect(t.warnings).toMatchObject([{ originator: from, app: 'bSheetsX', claims: true }]);
-    expect(await t.store.listGrants({ type: 'protocol' })).toEqual([]);
     // Quietly asked, it is refused quietly.
     const quiet = { ...as(SHEETS), seekPermission: false };
     await expect(t.wallet.getPublicKey(quiet, from)).rejects.toThrow();
-    expect([t.cards.length, t.warnings.length]).toEqual([1, 1]);
+    expect(await t.grants()).toEqual([]);
+    await expect(t.wallet.decrypt(await t.sealed(SHEETS), from)).rejects.toThrow('Permission denied');
+  });
+
+  test('a site that writes our own words as its reason gets nothing by them', async () => {
+    for (const site of [EVIL, paired('https://app.bwriterx.com')]) {
+      const t = setup();
+      for (const reason of ['Allowed after a warning: this site isn’t bWriterX', 'It says it is bWriterX'])
+        await t.store.putGrant({
+          key: { type: 'protocol', originator: site, privileged: false, protocolLevel: 1, protocolName: WRITER[1], counterparty: '' },
+          expiry: 0,
+          grantedAt: 1,
+          reason,
+        } as never); // prettier-ignore
+      await expect(t.wallet.decrypt(await t.sealed(WRITER), site)).rejects.toThrow('Permission denied');
+      expect(await t.grants()).toEqual([]);
+    }
+  });
+
+  test('old permissions under any counterparty, spelling or keyring are found and don’t count', async () => {
+    const other = PrivateKey.fromRandom().toPublicKey().toString();
+    const t = setup();
+    for (const privileged of [false, true])
+      for (const counterparty of ['', 'self', 'anyone', other])
+        for (const protocolName of [CHAIN[1], ` ${CHAIN[1].toUpperCase()}`])
+          for (const originator of [EVIL, 'Evil.Example', `https://${EVIL}`])
+            await t.store.putGrant({
+              key: { type: 'protocol', originator, privileged, protocolLevel: 2, protocolName, counterparty },
+              expiry: 0,
+              grantedAt: 1,
+            } as never);
+    for (const site of [EVIL, 'EVIL.example'])
+      for (const counterparty of ['self', 'anyone', other])
+        await expect(t.wallet.getPublicKey({ protocolID: CHAIN, keyID: 'k', counterparty }, site)).rejects.toThrow();
+    expect(await t.grants()).toEqual([]);
+    expect(t.cards).toEqual([]);
+  });
+
+  test('an account the first version already went through is gone through again', async () => {
+    const t = setup();
+    t.kept['bwx-outsider-swept-v1:A'] = true;
+    await t.store.putGrant({
+      key: { type: 'protocol', originator: EVIL, privileged: true, protocolLevel: 2, protocolName: CHAIN[1], counterparty: 'anyone' },
+      expiry: 0,
+      grantedAt: 1,
+    } as never); // prettier-ignore
+    expect(await sweepOutsiderGrants(t.store as never, t.area, 'A', ADMIN)).toBe(1);
+  });
+
+  test('when the wallet’s own record can’t be read or written, the answer is no', async () => {
+    for (const site of [EVIL, paired('https://app.bwriterx.com')]) {
+      const t = setup({ say: true, tick: true });
+      t.broken.write = true;
+      await expect(t.wallet.decrypt(await t.sealed(WRITER), site)).rejects.toThrow('Permission denied');
+      expect(await t.grants()).toEqual([]);
+      t.broken.write = false;
+      t.clock.now += WARN_EVERY_MS;
+      await t.wallet.decrypt(await t.sealed(WRITER), site);
+      t.broken.read = true;
+      await expect(t.wallet.decrypt(await t.sealed(WRITER), site)).rejects.toThrow('Permission denied');
+      // It comes back by itself: nothing was thrown away.
+      t.broken.read = false;
+      await t.wallet.decrypt(await t.sealed(WRITER), site);
+      t.kept[HAND_KEY('A')] = 'nonsense';
+      await expect(t.wallet.decrypt(await t.sealed(WRITER), site)).rejects.toThrow('Permission denied');
+    }
   });
 
   test('old permissions of a pairing that never proved itself are taken back', async () => {
@@ -315,6 +446,54 @@ describe('the warning', () => {
   });
 });
 
+describe('the line on the card', () => {
+  const mac = paired('https://desktop.bwriterx.com');
+  const ask = (requestID: string, protocolID: P, more: Partial<BundleRequest> = {}): BundleRequest => ({
+    requestID,
+    type: 'protocol',
+    originator: mac,
+    protocolID,
+    usageType: 'encrypting',
+    counterparty: 'self',
+    reason: 'Checked and approved by the wallet',
+    claims: claimedApp(protocolID, mac),
+    ...more,
+  });
+  const identity = ask('id', [1, 'identity key retrieval'], { usageType: 'identityKey', claims: undefined });
+  const model = buildSheetModel({
+    originator: mac,
+    items: [identity, ask('t', TITLES), ask('w', WRITER), ask('c', CHAIN, { addedLive: true })] as never,
+  });
+  const line = model.lines.find((l) => l.byHand)!;
+
+  test('one line for all of the app’s keys, not ticked, saying who it only says it is', () => {
+    expect(model.lines).toHaveLength(2);
+    expect([line.checked, line.risky, line.requestID, line.alsoFor]).toEqual([false, false, 't', ['w', 'c']]);
+    expect(line.text).toBe('Open every document you’ve saved, and add to their history as you');
+    expect(line.notes).toEqual([
+      'This connection says it is bWriterX. Only allow it if you started it from bWriterX yourself.',
+    ]);
+    // The site's own words are not next to it.
+    expect(line.siteReason).toBeUndefined();
+    // Drawn at the top of the card, with its own tick.
+    expect(sheetView(model, false, undefined, 'connect').faceTicks.has('t')).toBe(true);
+  });
+
+  test('Allow gives it only what was ticked, drawn or not, and passes on whose tick it was', () => {
+    for (const seen of [true, false])
+      for (const view of [sheetView(model, false, undefined, 'connect'), {}, { summarised: new Set(['t', 'id']) }]) {
+        const { decisions } = sheetAnswer(model, 'allow', {}, seen, view);
+        expect([decisions.t, decisions.w, decisions.c]).toEqual([false, false, false]);
+      }
+    expect(tickedByHand(model, {})).toEqual([]);
+    expect(tickedByHand(model, { id: true })).toEqual([]);
+    const view = sheetView(model, false, undefined, 'connect');
+    const { decisions } = sheetAnswer(model, 'allow', { t: true }, true, view);
+    expect([decisions.id, decisions.t, decisions.w, decisions.c]).toEqual([true, true, true, true]);
+    expect(tickedByHand(model, { t: true })).toEqual(['t', 'w', 'c']);
+  });
+});
+
 describe('the page', () => {
   const html = renderToStaticMarkup(
     createElement(OutsiderRequestPage, {
@@ -331,27 +510,6 @@ describe('the page', () => {
     expect(yes).toContain('Allow this site');
     expect(yes).toContain('disabled');
   });
-  test('a pairing that says it is ours is told as it is, and asks for the app’s name', () => {
-    const own = renderToStaticMarkup(
-      createElement(OutsiderRequestPage, {
-        request: {
-          requestID: '1',
-          originator: paired('https://desktop.bwriterx.com'),
-          app: 'bWriterX',
-          can: 'open every document',
-          claims: true,
-        },
-        onResponse: () => {},
-      }),
-    );
-    expect(own).toContain('This connection says it is</p>');
-    expect(own).toContain('bWriterX</h1>');
-    expect(own).toContain('We can’t check that');
-    expect(own).toContain('type <b>bWriterX</b>');
-    expect(own).not.toContain('isn’t bWriterX');
-    expect(typedSite('bwriterx', 'bWriterX')).toBe(true);
-    expect(typedSite('desktop.bwriterx.com', 'bWriterX')).toBe(false);
-  });
   test('only the site’s own address, typed, turns Allow on', () => {
     for (const ok of ['docs.example', ' Docs.Example ', 'https://docs.example/'])
       expect(typedSite(ok, 'docs.example')).toBe(true);
@@ -367,4 +525,10 @@ test('the wallet really installs it, innermost, before old permissions can be us
   expect(at('guardOutsiders(sitePermissions')).toBeGreaterThan(0);
   expect(at('guardOutsiders(sitePermissions')).toBeLessThan(at('guardKeyOnlyGrants(sitePermissions'));
   expect(at('await sweepOutsiderGrants(')).toBeGreaterThan(0);
+  // The tick travels from the card to the guard, and only around that card's own answer.
+  const bg = readFileSync(join(import.meta.dir, '../background.ts'), 'utf8');
+  expect(bg).toContain('.claims = claimedApp(request.protocolID, permSite)');
+  expect(bg.match(/\bbyHand\(/g)).toEqual(['byHand(']);
+  const sheet = readFileSync(join(import.meta.dir, '../pages/requests/BundleSheet.tsx'), 'utf8');
+  expect(sheet).toContain('byHand: approve ? tickedByHand(model, checked) : []');
 });

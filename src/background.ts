@@ -108,7 +108,7 @@ import type {
   ThemeOfferPrompt,
   TwetchPrompt,
 } from './promptProtocol';
-import { setOutsiderAsk } from './services/outsiderWarning';
+import { byHand, setOpenedNotice, setOutsiderAsk } from './services/outsiderWarning';
 import { isProveHoldingsAction, runSiteProveHoldings } from './services/proveHoldingsSite';
 import {
   BALANCE_READ_BASKET,
@@ -572,7 +572,7 @@ import {
   RESERVED_LABEL_REFUSAL,
   withoutReservedLabels,
 } from './services/reservedLabels';
-import { pinnedProtocol, pinnedProtocolRefusal, PINNED_PROTOCOLS_VERSION, versionWithPins } from './services/pinnedProtocols';
+import { claimedApp, pinnedProtocol, pinnedProtocolRefusal, PINNED_PROTOCOLS_VERSION, versionWithPins } from './services/pinnedProtocols';
 import {
   DeferredEncrypts,
   mintIntentFor,
@@ -3587,6 +3587,10 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
             const labels = takeLabelsForSheet(permSite, request as BundleRequest);
             if (labels.length > 0) (request as BundleRequest).labels = labels;
           }
+          // A pairing that only says it is one of our apps, asking for that app's keys: its line says so and starts
+          // unticked. Display only; the manager takes no other yes (services/outsiderWarning.ts).
+          if (request.type === 'protocol' && permSite && !request.privileged)
+            (request as BundleRequest).claims = claimedApp(request.protocolID, permSite);
           // Which calls raised a protocol request (decrypt, encrypt, sign...), so its line names the operation it is
           // for (permissionBundle.ts keyOperation; Juann E-2, 13 Nov 2026). Display only.
           if (request.type === 'protocol' && permSite && Array.isArray(request.protocolID))
@@ -7737,6 +7741,14 @@ if (!(
     return list();
   };
 
+  setOpenedNotice(({ originator, app, what }) =>
+    void chrome.notifications?.create(`bwx-opened-${originator}`, {
+      type: 'basic',
+      iconUrl: 'icons/icon128.png',
+      title: `New connection: ${app}`,
+      message: `${app} on a new connection opened ${what}. If that wasn’t you, turn it off in Settings › Paired websites.`,
+    }),
+  );
   setOutsiderAsk((site) =>
     openSiteSheet(site.originator, () => new Promise<boolean>((resolve) => {
       const requestID = `outsider-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -8248,6 +8260,8 @@ if (!(
       seenHash?: string;
       /** The requestIDs on screen when the user tapped: lines that joined after them get their own sheet. */
       seenIDs?: string[];
+      /** Requests whose line needs the person's own tick, and got it (services/outsiderWarning.ts byHand). */
+      byHand?: string[];
       /** The person tapped Allow (not "Not now"): an unticked line on it is a choice, kept for the identity line. */
       approved?: boolean;
       /** Not now, on a card whose every line started unticked and still was (services/leftUnticked.ts). */
@@ -8333,6 +8347,9 @@ if (!(
       closeDappPopupIfNoUi();
       return true;
     }
+    const handIDs = (Array.isArray(response.byHand) ? response.byHand : []).filter((id) =>
+      result.granted.some((r) => r.requestID === id),
+    );
     const remember = response.remember !== false;
     // Not remembered: the grants last this visit (an hour), then the site asks again.
     // Remembered: GRANT_DEFAULT_DAYS (services/grantExpiry.ts), not for ever (audit 24 Oct B1).
@@ -8429,6 +8446,8 @@ if (!(
         result.denied as BundleRequest[],
         result.granted as BundleRequest[],
       );
+      // Lines that count only when the person ticked them themselves (services/outsiderWarning.ts).
+      await byHand(handIDs, async () => {
       await Promise.all([
         ...result.granted.map(async (r) => {
           const pending = pendingPermissionRequests.get(r.requestID);
@@ -8495,6 +8514,7 @@ if (!(
           }
         }),
       ]);
+      });
     })();
 
     let workFailed = false;

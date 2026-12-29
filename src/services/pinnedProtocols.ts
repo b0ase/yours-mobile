@@ -31,11 +31,13 @@ export interface PinnedProtocol {
   mint?: { verb: string; noun: string; countFrom: RegExp };
   /**
    * Its sites may also use it through a paired phone (originKey.ts pairedOrigin), which is how their Mac apps reach the
-   * wallet, but only a pairing that proved its site (provenPairing.ts; none can today). One that only says it is ours
-   * gets the warning (claimedApp). A proven one may still only ASK: a yes to a
+   * wallet. One that only says it is ours (`claimed`; provenPairing.ts, none can prove it today) gets a line on the usual
+   * card that is never ticked for the person. A proven one may still only ASK: a yes to a
    * public key there is not a yes to the key's use (keyOnlyGrants.ts), and no sheet is skipped (crossSiteSignGuard.ts).
    */
   paired?: true;
+  /** What these keys open, for the wallet's note about a pairing's first one ("a document"). */
+  opens?: string;
   /**
    * Another site may still ask, behind a full-page warning of its own (services/outsiderWarning.ts). Only for keys that
    * open a person's own documents: they were told those open without us, and the apps' code is public, so a copy at
@@ -178,6 +180,7 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     protocolID: SHEETS_KEYS,
     origins: SHEETS,
     paired: true,
+    opens: 'a spreadsheet',
     outsiders: {
       app: 'bSheetsX',
       can: 'open every spreadsheet you’ve saved',
@@ -192,6 +195,7 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     protocolID: WRITER_KEYS,
     origins: WRITER,
     paired: true,
+    opens: 'a document',
     outsiders: OPEN_DOCUMENTS,
     label: 'Your documents (bWriterX)',
     description:
@@ -315,36 +319,38 @@ const namesHome = (pin: PinnedProtocol, originator: string): boolean => {
   const host = pin.paired ? pairedHost(originator) : null;
   return host !== null && pin.origins.includes(host);
 };
-/** As namesHome, and the name is known to be true: the browser says so, or the pairing proved it. */
-const mayUse = (pin: PinnedProtocol, originator: string | undefined): boolean =>
-  !!originator && namesHome(pin, originator) && (pin.origins.includes(originator) || provenPairing(originator));
+
+/**
+ * Who is asking for a pinned protocol. Kept as three answers, so a claim is never taken for proof:
+ *   proven   one of its own sites, and known to be: the browser says so, or a pairing proved it
+ *   claimed  a pairing that says it is one of them and hasn't proved it. Anybody can say so
+ *   other    anybody else
+ */
+export type Standing = 'proven' | 'claimed' | 'other';
+const mayUse = (pin: PinnedProtocol, originator: string | undefined): Standing => {
+  if (!originator || !namesHome(pin, originator)) return 'other';
+  return pin.origins.includes(originator) || provenPairing(originator) ? 'proven' : 'claimed';
+};
+/** Null: nobody's protocol. */
+export const pinStanding = (protocolID: unknown, originator: string | undefined): Standing | null => {
+  const pin = pinnedProtocol(protocolID);
+  return pin ? mayUse(pin, originator) : null;
+};
+
 /** Another port of the pin's own site. The manager keeps permissions by host name, so it could not tell them apart. */
 const otherPort = (pin: PinnedProtocol, originator: string): boolean =>
   /:\d+$/.test(originator) && namesHome(pin, originator.replace(/:\d+$/, ''));
 
-/** This site is not one of the protocol's own, but may ask behind the warning (`outsiders`). */
-export const outsiderPin = (protocolID: unknown, originator: string | undefined): PinnedProtocol | undefined => {
-  const pin = pinnedProtocol(protocolID);
-  return pin?.outsiders && !mayUse(pin, originator) ? pin : undefined;
-};
-
 /**
- * A pairing that says it is one of our own apps and hasn't proved it, asking for that app's own keys: what to call it,
- * and what a yes would cover. That is everything the app keeps under its keys, so its person is asked once, not twice.
+ * A pairing that says it is one of our own apps and hasn't proved it, asking for that app's own keys: which app it says
+ * it is, and what a yes covers. That is everything the app keeps under its keys, so the card has one line for it.
  */
 export const claimedApp = (protocolID: unknown, originator: string): PinnedProtocol['outsiders'] => {
-  const host = pairedHost(originator);
-  const p = asProtocol(protocolID);
-  if (host === null || !p || provenPairing(originator)) return undefined;
-  const app = SHEETS.includes(host)
-    ? pinnedProtocol(SHEETS_KEYS)
-    : WRITER.includes(host)
-      ? pinnedProtocol(WRITER_KEYS)
-      : undefined;
-  const all =
-    app?.outsiders ??
-    (OFFICE.includes(host) ? { ...pinnedProtocol(OFFICE_TITLES)!.outsiders!, app: 'bOfficeX' } : undefined);
-  return all?.covers.some((c) => key(c) === key(p)) ? all : undefined;
+  if (pinStanding(protocolID, originator) !== 'claimed') return undefined;
+  const host = pairedHost(originator) ?? '';
+  if (SHEETS.includes(host)) return pinnedProtocol(SHEETS_KEYS)?.outsiders;
+  if (WRITER.includes(host)) return OPEN_DOCUMENTS;
+  return { ...pinnedProtocol(OFFICE_TITLES)!.outsiders!, app: 'bOfficeX' };
 };
 
 /** The protocol belongs to this very site, and the browser says so: not a paired phone, whose site is only claimed. */
@@ -359,8 +365,8 @@ export const pinnedProtocolRefusal = (method: string, args: unknown, originator:
   if (!PROTOCOL_METHODS.has(method) || !args || typeof args !== 'object') return null;
   const pin = pinnedProtocol((args as { protocolID?: unknown }).protocolID);
   if (!pin) return null;
-  if (mayUse(pin, originator)) return null;
-  // Asked about on a page of its own, by the permissions manager (services/outsiderWarning.ts).
+  if (mayUse(pin, originator) === 'proven') return null;
+  // Asked about by the permissions manager: on a page of its own, or on a line ticked by hand (outsiderWarning.ts).
   if (pin.outsiders && originator && !otherPort(pin, originator)) return null;
   return `${PINNED_REFUSAL}: "${pin.protocolID[1]}" (${pin.origins[0]})`;
 };
@@ -368,6 +374,6 @@ export const pinnedProtocolRefusal = (method: string, args: unknown, originator:
 /** May this originator be granted this protocol at all (permission sheets, grouped grants)? With `outsiders`, only by the warning. */
 export const pinnedAllowed = (protocolID: unknown, originator: string | undefined): boolean => {
   const pin = pinnedProtocol(protocolID);
-  if (!pin || mayUse(pin, originator)) return true;
+  if (!pin || mayUse(pin, originator) === 'proven') return true;
   return !!pin.outsiders && !!originator && !otherPort(pin, originator);
 };

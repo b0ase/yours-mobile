@@ -155,6 +155,12 @@ export interface BundleRequest {
    * normal denial; nothing else is ever returned in its place.
    */
   newSiteIdentity?: boolean;
+  /**
+   * A pairing that says it is one of our own apps and can't prove it, asking for that app's keys (pinnedProtocols.ts
+   * claimedApp). Its line says so and is ticked by hand or not at all; the wallet refuses any other yes
+   * (outsiderWarning.ts), so a request that lost this gets nothing.
+   */
+  claims?: { app: string; can: string };
   /** The person left this unticked before and has now done something that asks for it again (leftUnticked.ts). */
   leftBefore?: boolean;
 }
@@ -549,6 +555,10 @@ export interface SheetLine {
   checked: boolean;
   /** A real sign-in line (a signature anyone can check, the public identity key, or a sign-in protocol). */
   signIn?: boolean;
+  /** Counts only when the person ticked it on this very card. */
+  byHand?: true;
+  /** Other requests this one line speaks for: the rest of the same app's keys (`claims`). They get its answer. */
+  alsoFor?: string[];
   /** Joined while the sheet was open: shown as "New: …" with its own tick, never covered by Allow alone. */
   isNew?: boolean;
   /** The only line on its sheet and a one-signature request: the SIGN ONCE card, one tap (buildSheetModel). */
@@ -905,6 +915,7 @@ const sharedLineText = (r: BundleRequest): string => {
 const lineText = (r: BundleRequest): string => {
   switch (r.type) {
     case 'protocol': {
+      if (r.claims) return r.claims.can.charAt(0).toUpperCase() + r.claims.can.slice(1);
       if (r.balanceRead) return BALANCE_READ_LINE;
       if (r.collectiblesRead) return COLLECTIBLES_READ_LINE;
       if (r.collectibleProof) return COLLECTIBLE_PROOF_LINE;
@@ -1085,7 +1096,7 @@ export const POST_REASONS = { basket: 'Post as you', signature: 'Sign your posts
 /** What an ordinary row adds to its words, so two rows for different things never read the same. */
 const rowExtras = (r: BundleRequest): Pick<SheetLine, 'tag' | 'siteReason'> => {
   // The wallet's own questions: their words are whole, and their reason is the wallet's.
-  if (r.balanceRead || r.collectiblesRead || r.collectibleProof || r.mailRead || r.contactsRead) return {};
+  if (r.balanceRead || r.collectiblesRead || r.collectibleProof || r.mailRead || r.contactsRead || r.claims) return {};
   if (r.callSession || r.contactSave || r.reconnect || r.framePair || r.seal) return {};
   const tags: string[] = [];
   if (r.type === 'basket' && r.basket && !isPostBasket(r))
@@ -1117,6 +1128,16 @@ const tellApart = (lines: SheetLine[]): void => {
   for (const g of alike()) for (const l of g) add(l, plainText(l.detail));
   for (const g of alike()) g.forEach((l, i) => add(l, `Request ${i + 1} of ${g.length} that read the same`));
 };
+
+/** Beside the line, always: who is asking is only what it says. */
+export const claimNote = (app: string) =>
+  `This connection says it is ${app}. Only allow it if you started it from ${app} yourself.`;
+
+/** The requests one line answers. */
+const answeredBy = (l: Pick<SheetLine, 'requestID' | 'alsoFor'>): string[] => [l.requestID, ...(l.alsoFor ?? [])];
+/** Requests on lines that need the person's own tick, and got it on this card. */
+export const tickedByHand = (model: Pick<SheetModel, 'lines'>, ticks: Record<string, boolean>): string[] =>
+  model.lines.filter((l) => l.byHand && ticks[l.requestID] === true).flatMap(answeredBy);
 
 /** Build the one sheet for a bundle. Spending requests become the "Pay now" section. */
 export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'items'>): SheetModel => {
@@ -1167,6 +1188,14 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       }
       continue;
     }
+    // Every key of an app a pairing only says it is: one line, whichever of them it asked for.
+    if (r.claims) {
+      const line = lines.find((l) => l.byHand && l.notes?.includes(claimNote(r.claims!.app)));
+      if (line) {
+        line.alsoFor = [...(line.alsoFor ?? []), r.requestID];
+        continue;
+      }
+    }
     // A one-signature request alone on its sheet: the SIGN ONCE card. Its main button ("Sign once") answers that one
     // signature and stores nothing, so it is the line's tick (one tap, owner rule; review of ae664e79). With other
     // lines it is risky: unticked, on the careful card.
@@ -1207,6 +1236,7 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
     // not ticked.
     const saveAlone = isContactSaveRequestId(r.requestID) && !r.addedLive && bundle.items.length === 1;
     const checked =
+      !r.claims &&
       !r.balanceRead &&
       !r.collectiblesRead &&
       !r.collectibleProof &&
@@ -1227,13 +1257,14 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       ...(r.addedLive ? { isNew: true } : {}),
       detail: lineDetail(r),
       ...rowExtras(r),
+      ...(r.claims ? { byHand: true as const, notes: [claimNote(r.claims.app)] } : {}),
       ...(r.contactSave ? { notes: r.contactSave.notes } : r.callSession ? { notes: [CALL_SESSION_NOTE] } : {}),
       ...(r.type === 'certificate' ? certificateLineExtras(r) : {}),
       risky,
       checked,
       // A site-only key is a sign-in to that site alone (its SIGN IN card).
       signIn: isSignInRequest(r) || isSiteKeySignIn(r),
-      privateLabel: privateLabelFor(r),
+      privateLabel: r.claims ? undefined : privateLabelFor(r),
       ...(r.newSiteIdentity && isIdentityKeyRequest(r) ? { identityShare: true } : {}),
       ...(isPostSignature(r) || isPostBasket(r) ? { post: true } : {}),
       ...(post && !partOfPosting(r) ? { extra: true } : {}),
@@ -1322,7 +1353,7 @@ export const sheetView = (
   // top of the face with its own tick, never only further down the card (merchant.bvoucherx.com's "Sign as you" line
   // sat below the tiles, unticked, and "Connect" granted nothing the site needed).
   faceTicks: new Set(model.lines.filter((l) => careful || l.isNew || !l.checked).map((l) => l.requestID)),
-  hidden: new Set(seen ? model.lines.filter((l) => !seen.has(l.requestID)).map((l) => l.requestID) : []),
+  hidden: new Set(seen ? model.lines.filter((l) => !seen.has(l.requestID)).flatMap(answeredBy) : []),
 });
 
 /** The requests the user can read on the sheet: what the answer and its hash may cover. */
@@ -1348,11 +1379,11 @@ export const sheetDecisions = (
     if (approve && l.isNew && ticks[l.requestID] === undefined) continue;
     // Not drawn and not described by the face: the user never saw it, so Allow denies it (fail closed).
     if (!drawn && !l.isNew && !view.summarised?.has(l.requestID)) {
-      decisions[l.requestID] = false;
+      for (const id of answeredBy(l)) decisions[id] = false;
       continue;
     }
-    const ticked = ticks[l.requestID] ?? (l.isNew ? false : l.checked || (!l.risky && !drawn));
-    decisions[l.requestID] = approve && ticked;
+    const ticked = ticks[l.requestID] ?? (l.isNew || l.byHand ? false : l.checked || (!l.risky && !drawn));
+    for (const id of answeredBy(l)) decisions[id] = approve && ticked;
   }
   if (model.payment) decisions[model.payment.requestID] = approve;
   return decisions;

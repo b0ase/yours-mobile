@@ -18,6 +18,7 @@ import {
   isCertificateDelete,
   isOneUseRequest,
   sheetCanTrust,
+  tickedByHand,
   sheetAnswer,
   sheetHash,
   sheetView,
@@ -210,6 +211,7 @@ export const BundleSheet = (props: {
         seenIDs: seenItems(choice).map((r) => r.requestID),
         bundleID: request.bundleID,
         decisions: answer.decisions,
+        byHand: approve ? tickedByHand(model, checked) : [],
         // Allow was tapped: an unticked new-site identity line is the person's choice (services/siteIdentity.ts).
         approved: choice === 'allow',
         // Not now to a card with nothing but unticked lines leaves them unticked just the same (leftUnticked.ts).
