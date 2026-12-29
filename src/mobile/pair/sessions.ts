@@ -708,7 +708,8 @@ async function onRequest(l: Live, id: string, action: string, params: unknown, f
     if (login) return reply(l, { t: 'res', id, ...login });
     // The relay's origin is a claim, not proof (audit H1): run under the paired key, never the site's own grants.
     const as = keyOf(l.stored); // this pairing's own key: never shared with another channel claiming the host
-    const callSite = siteCallOverride ?? handleSiteCall;
+    const callSite: typeof handleSiteCall = (...a) =>
+      siteCallOverride ? siteCallOverride(...a) : handleSiteCall(...a);
     const r = (await (forAccount === undefined
       ? callSite(as, as + '/', action, params, true)
       : callSite(as, as + '/', action, params, true, undefined, forAccount))) as {
