@@ -1,4 +1,4 @@
--- Deleting a wallet's paymail, or one of its names, in one step (28 Dec 2026). NOT RUN YET: the owner runs it.
+-- Deleting a wallet's paymail, or one of its names, in one step (28 Dec 2026). RUN on live 28 Dec 2026.
 -- Additive and idempotent: safe to run twice. It creates one table and two functions and touches no existing table.
 -- site/lib/paymailStore.js deleteNames, site/lib/paymail.js `delete` and `unlink`.
 --   ssh hetzner "docker exec -i supabase-db psql -U postgres -d postgres -v ON_ERROR_STOP=1" < migrations/20261228_paymail_delete_waiting.sql
@@ -19,7 +19,7 @@
 -- collected are part of the wallet's history (paymailStore.js listHistory). Only our server (service_role) can read it.
 -- bwallet_set_aside_cleanup() removes them after 12 months, and after 90 days when no transaction ever came. A wallet that
 -- still has a name keeps the first kind, as it keeps the rest of its history; its 12 months start when the last name goes.
--- 20261228_paymail_set_aside_cleanup_on.sql switches the clean-up on, every night.
+-- A daily timer on the server runs it (20261229_paymail_set_aside_clock.sql has the version it runs).
 --
 -- Locks, in this order everywhere: names (by alias), then payments. A rename updates its name row and then, through
 -- the foreign key, that name's payments; so the names of every payment touched here are locked first too, also one that
@@ -30,7 +30,7 @@
 -- Order: run this BEFORE the site deploys (a merge to bwallet deploys it). Until then deletion and unlinking answer
 -- 503 delete_unavailable and delete nothing; paying and receiving work as before.
 --
--- Rollback (first, if the clean-up is on: select cron.unschedule('bwallet-set-aside-cleanup'); deletion and unlinking then answer 503; keep the table, it may hold what somebody needs to claim a payment):
+-- Rollback (stop the daily clean-up first; deletion and unlinking then answer 503; keep the table, it may hold what somebody needs to claim a payment):
 --   begin;
 --   drop function if exists public.bwallet_delete_paymail(text, text, text[], bigint);
 --   drop function if exists public.bwallet_set_aside_cleanup();
