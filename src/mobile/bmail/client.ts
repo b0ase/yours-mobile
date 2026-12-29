@@ -1376,6 +1376,8 @@ export const peekMail = async (
     stamps?: ReadonlyMap<string, string>;
     /** Told how many messages the relay listed (the notifier paces its next peek by it: peekGapMs). */
     onListed?: (count: number) => void;
+    /** Stamps to check in this listing (default PEEK_CHECKS). */
+    checks?: number;
   } = {},
   relay: MailRelay = relayOf(wallet),
 ): Promise<{ env: Envelope; sats: number }[]> => {
@@ -1394,7 +1396,7 @@ export const peekMail = async (
     // counted again.
     const claim = env.postage ? stampOutpoint(env.postage) : '';
     const fresh = !!env.postage && (shown.get(claim) ?? env.id) === env.id;
-    const sats = fresh && checks++ < PEEK_CHECKS ? (await verifyPostage(wallet, env, false)).sats : 0;
+    const sats = fresh && checks++ < (skip.checks ?? PEEK_CHECKS) ? (await verifyPostage(wallet, env, false)).sats : 0;
     if (sats > 0) shown.set(claim, env.id);
     out.push({ env, sats });
   }
