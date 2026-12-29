@@ -132,6 +132,86 @@ can't be opened is never written over by itself: the person can pick an older on
 device and saved as the newest, also when the server's newest number is lower than one seen before. Every copy stays. Any 503 is "try later" and never shown as something wrong. `shrunk: true` goes with a copy that has under half the contacts or records of
 the one before; the person is told and can bring that one back.
 
+## Proposal, not built: a bill is paid once, whichever devices are awake
+
+This would close the accepted gap above. Nothing in the code does it yet.
+
+### A lease alone doesn't hold
+
+The idea: a device pays only within 24 hours of reading a copy that says the bill is its own; another that takes it over
+waits until the first has said so, or until its time has run out.
+
+| Case                                                                    | Holds?                                                                                                                                                                 |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Clock wrong when the copy is read                                       | Yes. The server refuses a request more than 5 minutes off, so each answer also checks the clock.                                                                       |
+| Two take over at once                                                   | Yes. The server takes one copy per number; the other reads again and sees it lost.                                                                                     |
+| An older copy restored, or the server went back                         | Yes, if a lower number never gives or lengthens a lease.                                                                                                               |
+| Clock put back after the copy was read, and the server can't be reached | **No.** A web page has no clock that runs on through sleep and restarts, so it can't tell.                                                                             |
+| Asleep between the check and the sending, awake days later              | **No.** The last check is always before the sending, and nothing checks the lease where the payment arrives. A signed payment that is sent again has the same trouble. |
+
+The last one can't be mended with a longer margin. It needs something that refuses the late payment itself, and only the
+network can. With that, the lease isn't needed. It would also stop somebody with one device after a day without the server.
+
+### A ticket: one coin that each payment has to spend
+
+- Each subscription has one small coin of the pot's, its ticket. It is on an address made from the pot's key, the
+  subscription's id and the number of the period: `ticket(sub, k)`.
+- The payment for period `k` spends `ticket(sub, k)` and makes `ticket(sub, k + 1)`, in the same transaction as the
+  payment. Paying three missed periods makes `k + 3`. Skipping some goes straight to the one after those paid.
+- Two devices that both pay period `k` spend the same coin, so the network keeps one of the two. It doesn't matter
+  which device, when it was signed, what its clock says or whether the backup server answers.
+- A device that finds its ticket spent looks for the one that is there now, at the periods up to the next one due. What is
+  before that was paid or skipped: it moves on and pays nothing for it. No ticket found, or no answer: it waits.
+- Periods are counted in UTC from `start`, which is in the copy, so `k` means the same on every device.
+
+Who runs a subscription (`#run`) stays, for the person: which device they expect to pay, and what is shown. Whether a bill
+is paid twice no longer depends on it, so no answer from the server would no longer hold a payment up.
+
+| Case                                                 | What happens                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------------ |
+| Clocks wrong                                         | A bill can be early or late, as now. Not twice.              |
+| Asleep in the middle of paying                       | Its ticket was spent meanwhile: the late payment is refused. |
+| An older copy, or an older state of the device       | The chain has the ticket's real place, not the copy.         |
+| Two take over at once                                | One ticket, one payment.                                     |
+| Backup server down for a week                        | Every device can go on paying.                               |
+| The list of coins is behind and shows a spent ticket | The payment is refused; the device looks again later.        |
+
+### Where the first ticket comes from
+
+Two first tickets would mean two payments, so this is the part to get right.
+
+1. Before a subscription is in any copy, its one device pays as it does today.
+2. From the first copy it is in, it is only ever paid with a ticket, and only with the one the copy names. The server takes
+   one copy per number, so when two devices each offer a first ticket, one is named and the other is never used.
+3. A named ticket is never replaced. A new device uses the same one: it has the pot's key.
+4. An older copy might not name it. So before making a first ticket a device also looks on the chain for any
+   `ticket(sub, k)` there has ever been, and makes none if there was one or if it gets no answer.
+
+So making the first ticket needs the server once. After that nothing does.
+
+### What it asks of the rest
+
+- A ticket counts only if the transaction that made it is the named one, or itself spent an earlier ticket of this
+  subscription. A used address is public, and a payee could send a coin to it to be paid again.
+- "Refused" is no failure to show at once: look where the ticket is first. The same for a payment waiting to be sent again.
+- A payment is final when it is mined. If the other device's was mined instead, this one's receipt is corrected, and
+  whatever was paid from its change is looked at again.
+- Moving a subscription to another pot spends the ticket of the old pot and makes one of the new, in one transaction.
+- "Pay now" by hand uses the ticket too.
+- Tickets are more than 1 sat, so nothing takes them for a token, and pot balances and withdrawals leave them alone.
+- Cost: about 180 bytes more in each payment, and the few sats in the ticket. An empty pot can't make its first one.
+- On the chain, the payments of one subscription are linked to each other. A pot's payments already are, by its address.
+
+### What it rests on, and what to try first
+
+- That the network mines only one of two payments that spend the same coin. Everything above rests on this.
+- That a coin on an address this wallet has never used is found, spent or not (`potSend.ts` `allCoins` finds unspent ones).
+- What the sending service answers for a payment that lost, straight away and days later (`REFUSED`, `potTxKnown`). A refused
+  one may be kept there and still be mined, which is safe here: it is one or the other.
+- The one way left to pay twice: a copy that doesn't name the ticket, and at the same time a list of coins that wrongly
+  answers that there never was one. Asking two such services before making a first ticket would narrow that.
+- Two subscriptions set up by hand for the same bill are two subscriptions. This doesn't see that.
+
 ## Not in this version
 
 - Card pictures (`bw-card-img`, `bw-card-lib`): each can be bigger than everything else together; a copy is at most 4 MB.
