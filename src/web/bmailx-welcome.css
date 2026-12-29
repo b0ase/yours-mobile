@@ -1,0 +1,124 @@
+/* bMailX opens like bWriterX and bSheetsX: a welcome screen, then it fades into the mail (bmailx-welcome.js). */
+#bmx-hello {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483600;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #000;
+  color: #fff;
+  text-align: center;
+  cursor: default;
+  font-family: Inter, system-ui, sans-serif;
+  transition:
+    opacity 0.6s ease,
+    transform 0.6s ease;
+  animation: bmx-gone 0s 8s forwards;
+}
+#bmx-hello[hidden] {
+  display: none;
+}
+#bmx-hello.bye {
+  opacity: 0;
+  transform: scale(1.04);
+  pointer-events: none;
+}
+#bmx-hello .env {
+  position: absolute;
+  width: 330px;
+  height: 212px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 12px;
+  background:
+    linear-gradient(to bottom right, transparent 49.7%, rgb(255 255 255 / 0.12) 50%, transparent 50.3%) 0 0 / 50% 62%
+      no-repeat,
+    linear-gradient(to bottom left, transparent 49.7%, rgb(255 255 255 / 0.12) 50%, transparent 50.3%) 100% 0 / 50% 62%
+      no-repeat,
+    rgb(255 255 255 / 0.03);
+}
+#bmx-hello .env::after {
+  content: '';
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  width: 34px;
+  height: 40px;
+  border-radius: 4px;
+  background: #f25f5c;
+}
+#bmx-hello .one {
+  right: calc(50% + 250px);
+  top: 13%;
+  rotate: -8deg;
+}
+#bmx-hello .two {
+  left: calc(50% + 250px);
+  bottom: 12%;
+  rotate: 7deg;
+}
+#bmx-hello .words {
+  position: relative;
+  padding: 24px;
+}
+#bmx-hello :where(.words > *) {
+  margin: 0;
+  animation: bmx-up 0.7s ease-out both;
+}
+#bmx-hello svg {
+  display: inline-block;
+  filter: drop-shadow(0 8px 30px rgb(242 95 92 / 0.4));
+}
+#bmx-hello p {
+  margin-top: 22px;
+  font-size: 17px;
+  animation-delay: 0.12s;
+}
+#bmx-hello h1 {
+  font:
+    700 clamp(46px, 9vw, 76px)/1.05 'Space Grotesk',
+    system-ui,
+    sans-serif;
+  letter-spacing: -0.045em;
+  animation-delay: 0.18s;
+}
+#bmx-hello h1 b {
+  color: #f25f5c;
+}
+#bmx-hello h2 {
+  margin-top: 14px;
+  font:
+    700 clamp(18px, 3.4vw, 25px)/1.25 'Space Grotesk',
+    system-ui,
+    sans-serif;
+  letter-spacing: -0.02em;
+  color: #f25f5c;
+  animation-delay: 0.42s;
+}
+#bmx-hello small {
+  display: block;
+  margin-top: 10px;
+  font-size: 15px;
+  color: #a8a69e;
+  animation-delay: 0.6s;
+}
+@keyframes bmx-gone {
+  to {
+    visibility: hidden;
+  }
+}
+@keyframes bmx-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #bmx-hello,
+  #bmx-hello.bye {
+    transform: none;
+  }
+  #bmx-hello .words > * {
+    animation: none;
+  }
+}

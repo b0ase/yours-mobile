@@ -77,6 +77,15 @@ html[data-bw-app='bmailx'] [data-bw-bottom-nav],
 html[data-bw-app='bmailx'] .bwallet-web-banner {
   display: none !important;
 }
+/* bMail's own red (RB, 29 Dec 2026), unless the person has picked a colour for their wallet. */
+html[data-bw-app='bmailx']:not([data-bw-theme]):root {
+  --bw-accent: #f25f5c;
+  --bw-accent-hi: #f25f5c;
+  --bw-accent-lo: #d94b48;
+  --bw-accent-rgb: 242 95 92;
+  --bw-accent-hi-rgb: 242 95 92;
+  --bw-accent-lo-rgb: 217 75 72;
+}
 /* Phone layout dock: horizontal scroll, no scrollbar. */
 .bw-dock-scroll {
   scrollbar-width: none;

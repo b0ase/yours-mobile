@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { decideBMailX } from './appMode';
-import { toPublic, toRouter } from './url/publicUrl';
+import { decideBMailX, standsAlone } from './appMode';
+import { ONBOARDING, toPublic, toRouter } from './url/publicUrl';
 import { isReservedProtocol } from '../services/reservedProtocols';
 
 const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
@@ -54,8 +54,14 @@ describe('bMailX, the mailbox as an app of its own', () => {
     expect(at).toBeGreaterThanOrEqual(0);
     expect(at).toBeLessThan(rewrites.length - 1);
   });
-  test('the bars come back on every other page', () => {
-    const page = src('./bmail/BMailPage.tsx');
-    expect(page).toContain('return () => showAlone(false);');
+  test('only the mail, unlock and set-up stand alone: a page opened or reloaded by itself has its bars', () => {
+    for (const p of ['/', '/m/bmail', '/create-wallet', '/restore-wallet'])
+      expect(standsAlone(p, ONBOARDING)).toBe(true);
+    for (const p of ['/bsv-wallet', '/settings', '/m/bmail/older-agreements', '/m/chat', '/m/bmail/offers'])
+      expect(standsAlone(p, ONBOARDING)).toBe(false);
+    expect(src('./url/UrlSync.tsx')).toContain('showAlone(standsAlone(location.pathname, ONBOARDING))');
+  });
+  test('store builds name the app by APP_NAME', () => {
+    expect(src('../pages/onboarding/Start.tsx')).not.toMatch(/mailbox in bWalletX/);
   });
 });

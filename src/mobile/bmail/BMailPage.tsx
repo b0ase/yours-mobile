@@ -1,7 +1,6 @@
-import { useEffect } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { BUREAU_ENABLED } from '../storeBuild';
-import { BMAILX_APP, showAlone } from '../appMode';
+import { BMAILX_APP } from '../appMode';
 import { TopNav } from '../../components/TopNav';
 import { BMailScreen } from './BMailScreen';
 import { DOCUMENTS_ROUTE, isDocumentsTab } from './documents';
@@ -17,11 +16,6 @@ const BMailPage = () => {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const want = params.get('tab');
-  useEffect(() => {
-    if (!BMAILX_APP) return;
-    showAlone(true);
-    return () => showAlone(false);
-  }, []);
   // ?tab=documents (and the old ?tab=agreements): Documents opens the bChatX vault in the wallet frame.
   if (BUREAU_ENABLED && isDocumentsTab(want)) return <Navigate to={DOCUMENTS_ROUTE} replace />;
   const tab = want === 'requests' || want === 'quarantine' || want === 'bin' ? want : 'inbox';

@@ -43,7 +43,11 @@ const now = (): boolean => {
 
 export const BMAILX_APP = now();
 
-/** While the mailbox is on screen the wallet's bars are hidden (mobile.css). Any other page shows them again. */
+/** The mailbox, and what comes before a page is open (unlock, set-up), stand alone. Every other page needs the bars. */
+export const standsAlone = (route: string, onboarding: ReadonlySet<string>): boolean =>
+  route === '/' || route === BMAIL_HOME || onboarding.has(route);
+
+/** Hides the wallet's bars (mobile.css), or shows them. url/UrlSync.tsx says which on every change of page. */
 export const showAlone = (on: boolean) => {
   if (on) document.documentElement.dataset.bwApp = 'bmailx';
   else delete document.documentElement.dataset.bwApp;

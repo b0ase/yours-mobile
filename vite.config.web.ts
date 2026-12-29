@@ -204,6 +204,12 @@ const webShell = (): Plugin => ({
         fileName: `themes/bmailx/icon-${f}.png`,
         source: readFileSync(resolve(__dirname, `src/web/themes/icon-bmailx-${f}.png`)),
       });
+    for (const f of ['css', 'js'])
+      this.emitFile({
+        type: 'asset',
+        fileName: `themes/bmailx/welcome.${f}`,
+        source: readFileSync(resolve(__dirname, `src/web/bmailx-welcome.${f}`)),
+      });
     this.emitFile({
       type: 'asset',
       fileName: 'themes/bmailx/manifest.json',
@@ -282,6 +288,9 @@ export const editionEntryHtml = (html: string, id: string): string =>
 const editionScheme = (id: string): 'light' | 'dark' => (THEME_INSTALLS[id] === '#000000' ? 'dark' : 'light');
 export const whiteEntryHtml = (html: string): string => editionEntryHtml(html, 'white');
 
+const BMAILX_WELCOME =
+  '<div id="bmx-hello" aria-hidden="true" hidden><div class="env one"></div><div class="env two"></div><div class="words"><svg viewBox="23 8 74 100" width="74" height="100"><mask id="bmx-b"><rect width="140" height="140" fill="#fff"/><circle cx="60" cy="72" r="15" fill="#000"/></mask><g fill="#f25f5c" mask="url(#bmx-b)"><path d="M45 12v64H27V30z"/><circle cx="60" cy="72" r="33"/></g></svg><p>Welcome to</p><h1>bMail<b>X</b></h1><h2>Email that pays and gets paid.</h2><small>Encrypted. Opened only by your wallet.</small></div></div>';
+
 /** /bmailx (vercel.json rewrites it to bmailx.html): the wallet's page with bMailX's name, icon and install file. */
 export const bmailxEntryHtml = (html: string): string =>
   html
@@ -298,7 +307,9 @@ export const bmailxEntryHtml = (html: string): string =>
     .replace(
       /<meta name="apple-mobile-web-app-title" content="[^"]*" \/>/,
       '<meta name="apple-mobile-web-app-title" content="bMailX" />',
-    );
+    )
+    .replace('</head>', '    <link rel="stylesheet" href="/themes/bmailx/welcome.css" />\n  </head>')
+    .replace('<body>', `<body>\n    ${BMAILX_WELCOME}\n    <script src="/themes/bmailx/welcome.js"></script>`);
 
 const editionEntries = (): Plugin => ({
   name: 'bwallet-edition-entries',
