@@ -326,6 +326,8 @@ export type InboxPayment = {
   beef: string | null;
   rawTx: string | null;
   sender?: string | null;
+  /** When the server took it in (ISO). An older server doesn't say. */
+  receivedAt?: string | null;
   outputs: { vout: number; satoshis: number; derivationPrefix: string; derivationSuffix: string }[];
 };
 
@@ -340,16 +342,63 @@ export const atomicBeefFor = async (
   throw new Error('Payment has no BEEF yet');
 };
 
+/** The server gives this many at a time, the oldest first (site/lib/paymailStore.js listInbox). */
+export const INBOX_PAGE = 50;
+/**
+ * When the server first took in what this wallet read from its inbox (ms), by transaction: the earliest it ever said, as one
+ * transaction can come under two references. And who it said it came from. Lost with the page (readPaymailTimes asks
+ * again), and full at some point: then it isn't known.
+ */
+const taken = new Map<string, { at: number; from?: string }>();
+export const paymailTaken = (txid: string): { at: number; from?: string } | undefined => taken.get(txid);
+export const noteReceived = (payments: Pick<InboxPayment, 'txid' | 'receivedAt' | 'sender'>[]): void => {
+  for (const p of payments) {
+    const at = Date.parse(p.receivedAt ?? '');
+    const known = taken.get(p.txid);
+    if (!at || (!known && taken.size >= 5000)) continue;
+    const from = known?.from ?? p.sender ?? undefined;
+    taken.set(p.txid, { at: Math.min(at, known?.at ?? at), ...(from ? { from } : {}) });
+  }
+};
+const readInbox = async (
+  f: Fetch,
+  wallet: Pick<WalletInterface, 'getPublicKey' | 'createSignature'>,
+): Promise<{ payments: InboxPayment[]; senderIdentityKey: string }> => {
+  const inbox = await postJson(f, api('inbox'), await signRequest(wallet, 'inbox', {}));
+  const payments = (inbox.payments ?? []) as InboxPayment[];
+  noteReceived(payments);
+  return { payments, senderIdentityKey: inbox.senderIdentityKey };
+};
+/** What waits in the inbox, read only. `more`: it was a full page, so there may be others. Throws when it can't be read. */
+export const paymailInboxTxids = async (
+  f: Fetch,
+  wallet: Pick<WalletInterface, 'getPublicKey' | 'createSignature'>,
+): Promise<{ txids: string[]; more: boolean }> => {
+  if (!paymailEnabled()) return { txids: [], more: false };
+  const { payments } = await readInbox(f, wallet);
+  return { txids: payments.map((p) => p.txid), more: payments.length >= INBOX_PAGE };
+};
+
+/** The server's whole record of what came in, also what another page or device took in: only its times are kept. */
+export const readPaymailTimes = async (
+  f: Fetch,
+  wallet: Pick<WalletInterface, 'getPublicKey' | 'createSignature'>,
+): Promise<void> => {
+  if (!paymailEnabled()) return;
+  const hist = await postJson(f, api('history'), await signRequest(wallet, 'history', {}));
+  noteReceived((hist.payments ?? []) as InboxPayment[]);
+};
+
 export const collectPaymailInbox = async (
   f: Fetch,
   wallet: Pick<WalletInterface, 'getPublicKey' | 'createSignature' | 'internalizeAction'>,
   fetchBeef?: (txid: string) => Promise<number[] | undefined>,
 ): Promise<{ collected: number; satoshis: number }> => {
   if (!paymailEnabled()) return { collected: 0, satoshis: 0 };
-  const inbox = await postJson(f, api('inbox'), await signRequest(wallet, 'inbox', {}));
+  const inbox = await readInbox(f, wallet);
   const done: string[] = [];
   let satoshis = 0;
-  for (const p of (inbox.payments ?? []) as InboxPayment[]) {
+  for (const p of inbox.payments) {
     try {
       const tx = await atomicBeefFor(p, fetchBeef);
       await wallet.internalizeAction({
@@ -411,6 +460,7 @@ export const restorePaymailHistory = async (
   const hist = await postJson(f, api('history'), await signRequest(wallet, 'history', {}));
   const payments = (hist.payments ?? []) as InboxPayment[];
   report.payments = payments.length;
+  noteReceived(payments); // back in the wallet today, but received when it was
   for (const p of payments) {
     try {
       const wanted: InboxPayment['outputs'] = [];

@@ -97,6 +97,7 @@ const NOT_SAVED: Record<string, string[]> = {
     local bwx.connectTheme.siteOff
     local bwx:notify:previews
     named bwallet.terms.accepted
+    named bwalletx.call-session
     named bwalletx.siteTokenListConsent
     named bwalletx.siteTokenListConsent.v2
     named bwalletxPairRids
@@ -119,6 +120,8 @@ const NOT_SAVED: Record<string, string[]> = {
   'A sign-in, a token, or a link that is only good once. The other device signs in for itself': lines(`
     chrome bwalletxPendingAuthLink
     chrome bwalletxPendingPairLink
+    chrome bwxCallDevice
+    chrome bwxCallSessions
     chrome deviceId
     chrome storageIdentityKey
     local bwallet.bchat.session
@@ -261,6 +264,7 @@ const NOT_SAVED: Record<string, string[]> = {
     chrome Account.primaryAddress
     chrome Account.storageConfig
     chrome accountNumber
+    chrome bwxCallNames
     chrome exchangeRateCache
     local bw-airdrops-items:*
     local bw-airdrops-solicited:*
@@ -521,6 +525,7 @@ const NOT_SAVED: Record<string, string[]> = {
     local bw.storage.lastLocalOutputCount
     local bwallet.bootTrace
     local bwallet.bootTrace.prev
+    local bwallet.calls.paidWith
     local bwx.diag.syncLog
     local bwx.funnel.pending
     local bwx.funnel.v1

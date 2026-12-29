@@ -907,7 +907,7 @@ describe('TWETCH_POST_ENABLED: Post to Twetch is bWalletX only', () => {
 
 // ── Store gates of 16 Nov 2026 (CEO rulings): market targets, catalogue wording, the PNEEs row, games ──────────
 /** The catalogues as a build of the given env sees them (a fresh process, so the literal env checks apply). */
-const catalogues = (env: Record<string, string>) => {
+const readCatalogues = (env: Record<string, string>) => {
   const code = `
     const b = await import('./src/mobile/bapps.ts'); const r = await import('./src/mobile/radarApps.ts');
     const s = await import('./src/mobile/storeBuild.ts'); const st = await import('./src/mobile/bappStandard.ts');
@@ -946,6 +946,12 @@ const catalogues = (env: Record<string, string>) => {
   };
 };
 const STORE_ENVS = [{ VITE_STORE_BUILD: '1' }, { VITE_CHANNEL: 'ios-store' }, { VITE_CHANNEL: 'android-play' }];
+/**
+ * Each edition's catalogues, read once as this file loads. Every read starts a bun of its own, and four of those inside
+ * one test ran past its time limit on a busy machine.
+ */
+const CATALOGUES = new Map([{}, ...STORE_ENVS].map((env) => [JSON.stringify(env), readCatalogues(env)]));
+const catalogues = (env: Record<string, string>) => CATALOGUES.get(JSON.stringify(env))!;
 const srcOf = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
 describe('gate (a): no market, exchange or token-sale target in a store build', () => {

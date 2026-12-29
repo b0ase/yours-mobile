@@ -92,14 +92,21 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+// Signed as this file loads: signing is the slow part, and inside the test it ran past the limit on a busy machine.
+const twice = user();
+const twiceSigned = {
+  first: await twice.sign('register', { alias: 'oldname' }),
+  b1: await twice.sign('register', { alias: 'newname' }),
+  b2: await twice.sign('register', { alias: 'newname' }, Date.now() + 1),
+};
+
 describe('#F-237 review: double-submitted renames never free the old name', () => {
   test('register: the same rename sent twice', async () => {
     const store = memStore();
     const h = pm.makeHandlers({ store, env: ENV });
-    const owner = user();
-    expect((await h.register({}, await owner.sign('register', { alias: 'oldname' })))[0]).toBe(200);
-    const b1 = await owner.sign('register', { alias: 'newname' });
-    const b2 = await owner.sign('register', { alias: 'newname' }, Date.now() + 1);
+    const owner = twice;
+    const { first, b1, b2 } = twiceSigned;
+    expect((await h.register({}, first))[0]).toBe(200);
     const out = await Promise.all([h.register({}, b1), h.register({}, b2)]);
     expect(out.map((r) => r[0]).sort()).toEqual([200, 409]);
     await expectHeld(h, store, 'oldname', owner);

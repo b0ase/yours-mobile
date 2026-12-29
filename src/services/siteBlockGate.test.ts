@@ -242,7 +242,7 @@ describe('pending sheets are capped per site', () => {
   test('every site sheet checks the cap right before it is added', () => {
     // Wallet-owned sheets open through openSiteSheet.
     for (const kind of ['mintPrivate', 'themeOffer', 'proveHoldings', 'swap', 'twetch']) {
-      const show = bg.indexOf(`showPromptUi('${kind}', requestID);`);
+      const show = bg.indexOf(`showPromptUi('${kind}', requestID, call);`);
       expect(show).toBeGreaterThan(0);
       expect(bg.slice(show - 900, show)).toContain('openSiteSheet(');
     }
