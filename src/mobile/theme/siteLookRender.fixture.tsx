@@ -16,6 +16,7 @@ import { SwapLinkCardView } from '../swap/SwapLinkCard';
 import { WalletCard } from '../wallet/WalletCard';
 import { Dock } from '../phone/Dock';
 import { DEFAULT_DOCK } from '../phone/dockModel';
+import { BALANCE_CARDS_ENABLED } from '../storeBuild';
 import { parseConnectTheme } from './connectSiteTheme';
 import { siteLookAccent } from './siteLook';
 import { wearConnectedSiteTheme, wearSiteLook } from './accent';
@@ -42,10 +43,12 @@ const services = {
 } as unknown as ServiceContextProps;
 const snackbar = { addSnackbar: () => undefined, message: null, snackBarType: null };
 
+/** The card that stays is up: outside a store build that is the balance carousel's copy, a chunk of its own that loads late. */
+const cardUp = () => !!document.querySelector(BALANCE_CARDS_ENABLED ? '.bw-bcar .bw-wcard' : '.bw-wcard');
+
 /**
- * Wears the theme once the view has settled: the card (and the lazy balance carousel's copy of it) switches to the
- * account's own accent when it mounts, as in the app, so the site look goes on after that, and again if a late mount
- * put the account's accent back (the real panel re-wears on its own events).
+ * Wears the theme once the card that stays is up: each card puts the account's own accent on as it mounts, as in the app.
+ * Before that nothing is ready, however long the chunk takes (a busy machine measured the view in between).
  */
 const Wear = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
@@ -65,6 +68,10 @@ const Wear = ({ children }: { children: ReactNode }) => {
     };
     let tries = 0;
     const tick = () => {
+      if (!cardUp()) {
+        timer = window.setTimeout(tick, 50);
+        return;
+      }
       const want = fx.pack ?? (fx.theme ? 'custom' : null);
       const worn = want === null || (document.documentElement.dataset.bwTheme ?? 'gold') === want;
       if (worn && tries > 0) {
@@ -74,7 +81,7 @@ const Wear = ({ children }: { children: ReactNode }) => {
       tries++;
       if (wear()) timer = window.setTimeout(tick, 400);
     };
-    let timer = window.setTimeout(tick, 600);
+    let timer = window.setTimeout(tick, 50);
     return () => window.clearTimeout(timer);
   }, []);
   return <>{children}</>;

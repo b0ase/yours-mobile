@@ -298,7 +298,7 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
               overflowWrap: 'anywhere',
               fontWeight: 800,
               background: red ? CARD.redInk : 'linear-gradient(180deg, var(--bw-accent-hi), var(--bw-accent))',
-              color: red ? CARD.redBg : CARD.bg,
+              color: red ? CARD.redBg : `var(--bw-on-accent, ${CARD.bg})`,
               boxShadow: red ? undefined : '0 12px 40px rgb(var(--bw-accent-rgb) / 0.35)',
               opacity: p.primary.disabled ? 0.6 : 1,
             }}
