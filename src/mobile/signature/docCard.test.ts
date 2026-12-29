@@ -79,6 +79,14 @@ describe('card signature on a document', () => {
     ).toBe(false);
   });
 
+  test('the second tap of a double tap only ever reaches Cancel', () => {
+    const pad = src('./SignaturePad.tsx');
+    expect(pad.match(/setChoice\(/g)?.length).toBe(1); // only through turnTo, which starts the wait
+    expect(pad).toContain('onPointerDownCapture={deaf}');
+    expect(pad).toContain('onClickCapture={deaf}');
+    expect(pad.match(/data-cancel/g)?.length).toBe(5); // four Cancel buttons, and the rule
+  });
+
   test('the button can be read in every theme', () => {
     const css = src('../../themes.css');
     expect(css.match(/\.bw-sigpad-turn-primary,/g)?.length).toBe(css.match(/\.bw-sigpad-btns \.is-primary,/g)?.length);

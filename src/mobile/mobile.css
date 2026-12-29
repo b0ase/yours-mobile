@@ -1134,7 +1134,7 @@ body,
 .bw-sigpad-side .bw-sigpad-side-cancel {
   background: transparent;
   border-color: transparent;
-  color: var(--bw-wcard-muted, #8e8e89);
+  color: var(--bw-text, #f2f2f0);
 }
 /* Portrait prompt: full screen, centred, calm; two plain stacked buttons at the bottom. */
 .bw-sigpad-turn {
