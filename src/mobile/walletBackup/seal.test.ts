@@ -88,6 +88,15 @@ describe('records', () => {
     expect(t.get('3')?.at).toBe(now);
   });
 
+  test('a card that was joined into another one is remembered for good: a later join of it needs the date', () => {
+    const [now, old] = [DELETE_KEEP_MS * 9, 5];
+    const gone = (id: string, field: string) => ({
+      ...rec(id, null, old),
+      f: { [field]: { s: [[old, 'a', 0, 'x']] } },
+    });
+    expect([...tidy(of(gone('joined', 'was|>'), gone('removed', '#')), now).keys()]).toEqual(['joined']);
+  });
+
   test('one bad record, or the same one twice, and the copy is not used', () => {
     const good = bundleText(of(rec('1', 'x')));
     expect((parseBundle(good) as Records).size).toBe(1);

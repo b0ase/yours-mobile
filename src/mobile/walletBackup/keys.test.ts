@@ -102,6 +102,7 @@ const NOT_SAVED: Record<string, string[]> = {
     named bwalletx.siteTokenListConsent.v2
     named bwalletxPairRids
     named bwx-key-only-grants-v1:*
+    named bwx.connectedSites
     named bwx-pinned-mint-grants-revoked-v1:*
     named bwx-shared-key-grants-revoked-v1:*
     named bwx-shared-account-request:
@@ -512,6 +513,7 @@ const NOT_SAVED: Record<string, string[]> = {
     session bwx-history:*
     session bwx-just-b-intro
     session bwx:restored-ping
+    session openWalletFor
   `),
   "The wallet's own upkeep on this device: syncing, repairs, versions, logs": lines(`
     chrome accountSync
