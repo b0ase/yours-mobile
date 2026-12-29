@@ -7,7 +7,10 @@
  * - not granted: one sheet per account and site, shared by calls that arrive while it is open; Not now stands for the
  *   browser session; Allow stores the grant for that site only, for the account that was active when the sheet opened;
  * - the answer is rebuilt from its known fields only (`publicize`), so nothing else a reader returns rides out;
- * - a short cache per account and site, so a page that polls does not re-read the wallet.
+ * - a short cache per account and site, so a page that polls does not re-read the wallet; calls that arrive during a
+ *   read share it, and the time counts from its end;
+ * - a read takes time, so everything is asked again after it, before anything is kept or answered: the wallet locked, the
+ *   account switched (even there and back), or the site blocked or disconnected meanwhile answers nothing.
  *
  * Pure over deps: unit-tested through balanceSummary.test.ts and collectiblesSummary.test.ts.
  */
@@ -23,6 +26,8 @@ export type SiteReadDeps<T> = {
   locked: () => Promise<boolean>;
   /** The account active now (any stable id). A grant is only given to the account that was active when the sheet opened. */
   account: () => string;
+  /** Changes whenever the wallet locks or the account is switched, so that away and back again is noticed. */
+  session?: () => number;
   /** The site is blocked: refused before any sheet, like every other request from it. */
   blocked: (origin: string) => Promise<boolean>;
   /** Has this origin's grant (unexpired, not disconnected, stored under its own originator)? */
@@ -50,6 +55,9 @@ export type SiteReadDeps<T> = {
 export class SiteReadMemory<T> {
   private readonly asks: Map<string, Promise<SiteReadAnswer>>;
   private cache = new Map<string, { at: number; value: T }>();
+  private readonly reads = new Map<string, Promise<T>>();
+  private readonly forgotten = new Map<string, number>();
+  private seq = 0;
   /** `sheets`: another memory's open sheets, for two calls behind one grant (one sheet answers both). */
   constructor(
     private readonly cacheMs: number,
@@ -78,22 +86,55 @@ export class SiteReadMemory<T> {
     if (this.cache.size > 200) this.cache.clear();
     this.cache.set(key, { at: now, value });
   }
-  /** Disconnect / Forget site: nothing is served from before it. */
+  /** One read per account+site at a time. With no cache every call is its own question (proveCollectible): never shared. */
+  read(key: string, start: () => Promise<T>): Promise<T> {
+    if (this.cacheMs <= 0) return start();
+    let p = this.reads.get(key);
+    if (!p) {
+      const mine: Promise<T> = start().finally(() => {
+        if (this.reads.get(key) === mine) this.reads.delete(key);
+      });
+      p = mine;
+      this.reads.set(key, p);
+    }
+    return p;
+  }
+  /** Drops one answer: it was read, or finished, while the call was no longer allowed. */
+  drop(key: string) {
+    this.cache.delete(key);
+    this.reads.delete(key);
+  }
+  /** Disconnect / Forget site: nothing is served from before it, nor from a read that began before it. */
   forget(origin: string) {
-    for (const k of [...this.cache.keys()])
-      if (sameHost(k.slice(k.lastIndexOf('\n') + 1), origin)) this.cache.delete(k);
+    const site = (k: string) => k.slice(k.lastIndexOf('\n') + 1);
+    for (const k of [...this.cache.keys(), ...this.reads.keys()]) if (sameHost(site(k), origin)) this.drop(k);
+    this.forgotten.delete(origin);
+    this.forgotten.set(origin, ++this.seq);
+    if (this.forgotten.size > 500) this.forgotten.delete(this.forgotten.keys().next().value as string);
+  }
+  /** A moment to compare with: was the site forgotten since? */
+  mark(): number {
+    return this.seq;
+  }
+  forgottenSince(mark: number, origin: string): boolean {
+    return [...this.forgotten].some(([o, at]) => at > mark && sameHost(o, origin));
   }
 }
 
 export type SiteReadResult<T> = { success: true; data: T } | { success: false; error: string; code: string };
 
-export async function runSiteRead<T>(
+/**
+ * `finish`: what this one call answers, made from the shared value (getMail's page of letters). It may take time too, so
+ * everything is asked again after it.
+ */
+export async function runSiteRead<T, A = T>(
   origin: string | undefined,
   deps: SiteReadDeps<T>,
   walletName: string,
   memory: SiteReadMemory<T>,
   publicize: (value: T) => T,
-): Promise<SiteReadResult<T>> {
+  finish?: (value: T) => Promise<A>,
+): Promise<SiteReadResult<A>> {
   if (!origin) return { success: false, error: 'This call needs a connected app', code: 'ORIGIN' };
   try {
     if (await deps.locked()) return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
@@ -122,15 +163,48 @@ export async function runSiteRead<T>(
         return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
       await deps.grant(origin, answer.expiry, account);
     }
-    const now = (deps.now ?? Date.now)();
-    const cached = memory.fresh(key, now);
-    if (cached) return { success: true, data: publicize(cached) };
-    const value = publicize(await deps.read());
-    if (deps.account() !== account)
-      return { success: false, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
-    memory.put(key, value, now);
-    return { success: true, data: value };
+    const mark = memory.mark();
+    const session = deps.session?.();
+    // What was read before a lock or a switch is not served after it.
+    const kept = `${session ?? ''} ${key}`;
+    const switched = { success: false as const, error: 'The account changed. Ask again.', code: 'ACCOUNT_CHANGED' };
+    /** Everything that could have changed while the wallet was being read; null when the call is still allowed. */
+    const refusal = async (): Promise<{ success: false; error: string; code: string } | null> => {
+      if (deps.account() !== account) return switched;
+      if (await deps.locked()) return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
+      if (await deps.blocked(origin))
+        return { success: false, error: 'This site is blocked', code: 'ERR_PERMISSION_DENIED' };
+      const granted = await deps.granted(origin);
+      // ...and what can be told without waiting, after the last wait.
+      if (deps.account() !== account) return switched;
+      if (deps.session?.() !== session)
+        return (await deps.locked())
+          ? { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' }
+          : { success: false, error: 'The wallet was locked or changed. Ask again.', code: 'ACCOUNT_CHANGED' };
+      return granted && !memory.forgottenSince(mark, origin)
+        ? null
+        : { success: false, error: 'The site was disconnected', code: 'ERR_PERMISSION_DENIED' };
+    };
+    const refused = async () => {
+      const no = await refusal();
+      // A read begun since a disconnect belongs to a newer call: only this call's own is dropped.
+      if (no && !memory.forgottenSince(mark, origin)) memory.drop(kept);
+      return no;
+    };
+    const clock = deps.now ?? Date.now;
+    let value = memory.fresh(kept, clock());
+    if (value === undefined) {
+      value = await memory.read(kept, async () => publicize(await deps.read()));
+      const no = await refused();
+      if (no) return no;
+      memory.put(kept, value, clock());
+    }
+    if (!finish) return { success: true, data: publicize(value) as unknown as A };
+    const answer = await finish(value);
+    return (await refused()) ?? { success: true, data: answer };
   } catch (e) {
+    if (await deps.locked().catch(() => false))
+      return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
     return { success: false, error: e instanceof Error ? e.message : String(e), code: 'ERROR' };
   }
 }
