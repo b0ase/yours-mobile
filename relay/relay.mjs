@@ -381,10 +381,7 @@ export function createRelay({
       // role goes only to the phone that scanned the QR, never to whoever joins first (b-Aware triage 13 Nov 2026).
       if (claim === null && !legacy()) return { ok: false, code: 403, reason: 'claim required' };
       if (wc === null && !legacy()) return { ok: false, code: 403, reason: 'wallet binding required' };
-      if (
-        (perIp.waiting.get(ip) ?? 0) >= LIMITS.waitingPerIp ||
-        (perIp.paired.get(ip) ?? 0) >= LIMITS.pairedPerIp
-      )
+      if ((perIp.waiting.get(ip) ?? 0) >= LIMITS.waitingPerIp || (perIp.paired.get(ip) ?? 0) >= LIMITS.pairedPerIp)
         return { ok: false, code: 429, reason: 'too many channels' };
       ch = newChannel({
         origin,
