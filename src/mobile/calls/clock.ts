@@ -7,7 +7,7 @@
  * while the room says somebody has gone, and LOST_S while it only says that their connection is bad, as they may still
  * hear. After that the clock runs as normal. And until a payment has bought some time, only the first wait for them is free.
  *
- * Both sides work it out the same way. Pure: no room, no wallet.
+ * Both sides work it out the same way, but whoever pays doesn't count a bad connection as missing (machine.ts linkFor). Pure: no room, no wallet.
  */
 import { GRACE_S } from './rateCard';
 

@@ -46,6 +46,8 @@ export type EndReason =
   | 'unavailable'
   /** The other person was out of the call's room for too long. */
   | 'lost'
+  /** We were. */
+  | 'cut'
   /** bPhone: the callee's phone ended an unpaid call. */
   | 'unpaid'
   /** bPhone: the caller's max spend ran out. */
@@ -128,7 +130,7 @@ export type CallEvent =
   | { type: 'GO_FREE' }
   /** Somebody's connection to the call: ours or theirs, whichever is worse. */
   | { type: 'LINK'; link: Link; at: number }
-  | { type: 'HANGUP'; at: number; reason?: 'unpaid' | 'cap' | 'unclear' | 'lost' }
+  | { type: 'HANGUP'; at: number; reason?: 'unpaid' | 'cap' | 'unclear' | 'lost' | 'cut' }
   | { type: 'FAIL'; message: string; reason?: EndReason }
   | { type: 'TOGGLE_MUTE' }
   | { type: 'TOGGLE_SPEAKER' }
@@ -169,6 +171,12 @@ const ended = (
   duration: s.phase === 'active' && at !== undefined ? Math.max(0, at - s.since) : undefined,
   spent: spentOf(s),
 });
+
+/**
+ * Whoever pays doesn't take a bad connection off the time: the other side may not have been told of it, and would find the
+ * payments late. At most LOST_S is paid ahead that way.
+ */
+const linkFor = (s: PaidState, link: Link): Link => (s.paying && link === 'lost' ? 'here' : link);
 
 const paidOf = (s: PaidState): PaidState => ({
   ...(s.paying ? { paying: s.paying } : {}),
@@ -275,7 +283,7 @@ export function reduce(s: CallState, e: CallEvent): CallState {
       // From the moment we are in the room, which is before the call is on.
       if (s.phase !== 'active' && s.phase !== 'connecting' && s.phase !== 'ringing-out') return s;
       const was = s.clock ?? START_CLOCK;
-      const clock = linkChanged(was, e.link, s.phase === 'active' ? s.since : null, e.at, {
+      const clock = linkChanged(was, linkFor(s, e.link), s.phase === 'active' ? s.since : null, e.at, {
         paid: hasPaid(s),
         grace: !!s.charging,
       });
@@ -366,6 +374,7 @@ export const END_TEXT: Record<EndReason, string> = {
   failed: 'Call failed',
   unavailable: 'Unavailable',
   lost: 'They lost their connection',
+  cut: 'The connection was lost',
   unpaid: 'Ended: not paid',
   cap: 'Ended: max spend reached',
   unclear: 'Ended: payment not confirmed, check History',

@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { clockS, FREE_S, GONE_S, goneS, linkChanged, LOST_S, START_CLOCK, type Link } from './clock';
 import { END_TEXT, paidClock, reduce, type CallState } from './machine';
-import { FIRST_PAYMENT_S, GRACE_S, startMeter, type RateCard } from './rateCard';
+import { decideMeterPayment, FIRST_PAYMENT_S, GRACE_S, recordPayment, startMeter, type RateCard } from './rateCard';
 import { claimed, settled, startCharging, verdict } from './receipts';
 
 const CARD: RateCard = { amount: 6, per: 'minute', asset: { kind: 'mnee', address: '1Me' } }; // 1 for ten seconds
@@ -108,6 +108,37 @@ describe('the money clock', () => {
   });
 });
 
+describe('both sides of one call, $6 a minute', () => {
+  /** Payments take `delay` seconds to arrive. When did the callee's side end it for money? */
+  const two = (caller: (t: number) => Link, callee: (t: number) => Link, delay: number) => {
+    let a = { phase: 'active', since: 0, paying: { meter: startMeter(CARD, 1000) } } as unknown as CallState;
+    let b = { phase: 'active', since: 0, charging: startCharging(CARD) } as unknown as CallState;
+    const onTheWay: { at: number; id: string; units: number }[] = [];
+    let n = 0;
+    for (let t = 0; t < 300; t++) {
+      a = reduce(a, { type: 'LINK', link: caller(t), at: t * 1000 });
+      b = reduce(b, { type: 'LINK', link: callee(t), at: t * 1000 });
+      if (a.phase !== 'active' || !a.paying || b.phase !== 'active' || !b.charging) throw new Error('not on');
+      const d = decideMeterPayment(a.paying.meter, paidClock(a, t * 1000));
+      if (d.ok && a.clock?.link !== 'gone') {
+        a = { ...a, paying: { ...a.paying, meter: recordPayment(a.paying.meter, d, tx(++n)) } };
+        onTheWay.push({ at: t + delay, id: tx(n), units: d.units });
+      }
+      const s = paidClock(b, t * 1000);
+      for (const p of onTheWay.filter((x) => x.at === t))
+        b = { ...b, charging: settled(claimed(b.charging!, p.id, s), p.id, p.units, s) };
+      if (verdict(b.charging!, s) === 'end') return t;
+    }
+    return 0;
+  };
+  const bad = (t: number): Link => (between(t, 60, 100) ? 'lost' : 'here');
+  const fine = (): Link => 'here';
+  test('40 s of a bad connection, told to one side only or to both: an honest caller is never “not paid”', () => {
+    for (const delay of [0, 2, 5, 8])
+      expect([delay, two(bad, fine, delay), two(fine, bad, delay), two(bad, bad, delay)]).toEqual([delay, 0, 0, 0]);
+  });
+});
+
 describe('what counts as paid', () => {
   test('a speck, or part of a flat price, unlocks nothing, however often they drop out for a second', () => {
     const flat: RateCard = { ...CARD, amount: 50, per: 'call' };
@@ -169,11 +200,18 @@ describe('in the call', () => {
   test('wiring', () => {
     const src = readFileSync(new URL('./store.ts', import.meta.url), 'utf8');
     const tick = src.slice(src.indexOf('async function meterTick('));
-    const seen = tick.indexOf("if (!s.paying || !ctxRef || s.clock?.link !== 'here') return;");
+    const seen = tick.indexOf("if (!s.paying || !ctxRef || (s.clock?.link ?? 'gone') === 'gone') return;");
     expect(seen).toBeGreaterThan(0);
     expect(seen).toBeLessThan(tick.indexOf('decideMeterPayment('));
-    expect(src).toContain(">= GONE_S) {\n        await hangUp('lost');");
-    expect([GONE_S, END_TEXT.lost]).toEqual([60, 'They lost their connection']);
+    const hang = src.slice(src.indexOf('>= GONE_S) {'));
+    expect(hang.indexOf('media?.whoIsAway()')).toBeLessThan(
+      hang.indexOf("await hangUp(away === 'ours' ? 'cut' : 'lost');"),
+    );
+    expect([GONE_S, END_TEXT.lost, END_TEXT.cut]).toEqual([
+      60,
+      'They lost their connection',
+      'The connection was lost',
+    ]);
     const media = readFileSync(new URL('./media.ts', import.meta.url), 'utf8');
     expect(media).toContain("let [ours, theirs]: Link[] = ['here', 'gone'];");
     expect(media.indexOf("theirs = room.remoteParticipants.size ? 'here' : 'gone'")).toBeGreaterThan(

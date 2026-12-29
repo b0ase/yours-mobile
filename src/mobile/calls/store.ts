@@ -172,8 +172,12 @@ async function tick() {
     }
     if (s.phase === 'ringing-out' || s.phase === 'active' || s.phase === 'connecting' || s.phase === 'incoming') {
       if (s.phase === 'active' && goneS(s.clock ?? START_CLOCK, s.since, Date.now()) >= GONE_S) {
-        await hangUp('lost');
-        return;
+        // The room's own list has the last word: a change may have been missed.
+        const away = media?.whoIsAway() ?? 'ours';
+        if (away) {
+          await hangUp(away === 'ours' ? 'cut' : 'lost');
+          return;
+        }
       }
       if (s.phase === 'active' && PAID_CALLS_ENABLED) await meterTick(s);
       const call = await c.get(s.callId);
@@ -362,7 +366,7 @@ export async function decline() {
   await client.act(s.callId, 'decline').catch(() => undefined);
 }
 
-export async function hangUp(reason?: 'unpaid' | 'cap' | 'unclear' | 'lost') {
+export async function hangUp(reason?: 'unpaid' | 'cap' | 'unclear' | 'lost' | 'cut') {
   const s = snap.call;
   const id = 'callId' in s ? s.callId : null;
   dispatch({ type: 'HANGUP', at: Date.now(), reason });
@@ -391,8 +395,9 @@ async function meterTick(s: Extract<CallState, { phase: 'active' }>) {
     if (s.charging?.askedAtS === null) navigator.vibrate?.(300); // the phone may be at their ear
     dispatch({ type: 'ASK_FREE', at: Date.now() });
   }
-  // Nothing is paid before the other person has been seen in the call's room, nor while they aren't there.
-  if (!s.paying || !ctxRef || s.clock?.link !== 'here') return;
+  // Nothing is paid before the other person has been seen in the call's room, nor while one of us isn't there. A bad
+  // connection doesn't stop it: the other side's clock may run on.
+  if (!s.paying || !ctxRef || (s.clock?.link ?? 'gone') === 'gone') return;
   if (sent?.callId === s.callId) for (const n of sent.due(elapsedS)) void media?.sendData(n);
   const { meter, payTo } = s.paying;
   const d = decideMeterPayment(meter, elapsedS);

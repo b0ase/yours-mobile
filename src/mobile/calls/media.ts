@@ -1,5 +1,6 @@
 import {
   ConnectionQuality,
+  ConnectionState,
   LocalVideoTrack,
   Room,
   RoomEvent,
@@ -46,6 +47,12 @@ export class CallMedia {
   private remoteScreen: RemoteTrack | null = null;
   private screenEl: HTMLVideoElement | null = null;
   private cb: MediaCallbacks | null = null;
+  private away: () => 'ours' | 'theirs' | null = () => 'ours';
+
+  /** Who isn't in the room, from its own list. Nobody: `onLink` is told so too. */
+  whoIsAway(): 'ours' | 'theirs' | null {
+    return this.away();
+  }
 
   async connect(
     url: string,
@@ -137,7 +144,15 @@ export class CallMedia {
     });
     await room.connect(url, token, { autoSubscribe: true });
     // Who is there already; whoever comes later is told as they come.
-    link(() => (theirs = room.remoteParticipants.size ? 'here' : 'gone'))();
+    const lookAround = link(() => (theirs = room.remoteParticipants.size ? 'here' : 'gone'));
+    lookAround();
+    this.away = () => {
+      if (room.state !== ConnectionState.Connected) return 'ours';
+      if (!room.remoteParticipants.size) return 'theirs';
+      ours = 'here';
+      lookAround();
+      return null;
+    };
     // A refused mic must not cost the call either: connect muted and let the user fix it in Settings.
     let micDenied = false;
     let micError: string | null = null;
@@ -237,6 +252,7 @@ export class CallMedia {
     const room = this.room;
     this.room = null;
     this.cb = null;
+    this.away = () => 'ours';
     this.els.forEach((el) => el.remove());
     this.els = [];
     if (this.remoteEl) this.remoteVideo?.detach(this.remoteEl);
