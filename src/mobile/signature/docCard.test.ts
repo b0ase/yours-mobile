@@ -53,10 +53,35 @@ describe('card signature on a document', () => {
 
   test('used only on a tap; a fresh one is kept only when ticked', () => {
     const pad = src('./SignaturePad.tsx');
-    expect(pad).toContain('onClick={() => onSave(card.path, [])}');
+    expect(pad).toContain('onUse={() => onSave(card.path, [])}');
     expect(pad.match(/onSave\(/g)?.length).toBe(2);
     expect(pad).toContain('const [keep, setKeep] = useState(false);');
     expect(pad).toContain('if (keep) card?.keep(path);');
+  });
+
+  test('a second request behind the first can’t be signed by a double tap: using it waits each time it appears', () => {
+    const choice = src('./SignaturePad.tsx').split('const CardChoice')[1].split('const useFixedWhileOpen')[0];
+    expect(choice).toContain('const [armed, setArmed] = useState(false);');
+    expect(choice).toContain('setTimeout(() => setArmed(true), APPEAR_HOLD_MS)');
+    expect(choice).toContain('disabled={!armed} onClick={p.onUse}');
+    expect(choice.match(/disabled=/g)?.length).toBe(1); // refusing never waits
+    expect(src('../pair/BitsignHost.tsx')).toContain('key={seq}'); // a new request is a new screen
+  });
+
+  test('only the screens with nothing to draw on may scroll', () => {
+    const pad = src('./SignaturePad.tsx');
+    expect(pad).toContain("if (!(e.target as Element | null)?.closest?.('.bw-sigpad-turn')) e.preventDefault();");
+    expect(
+      pad
+        .split('className="bw-sigpad-turn"')
+        .slice(1)
+        .some((x) => x.split('</div>')[0].includes('{box}')),
+    ).toBe(false);
+  });
+
+  test('the button can be read in every theme', () => {
+    const css = src('../../themes.css');
+    expect(css.match(/\.bw-sigpad-turn-primary,/g)?.length).toBe(css.match(/\.bw-sigpad-btns \.is-primary,/g)?.length);
   });
 
   test('every document pad offers it; the card’s own pad does not', () => {

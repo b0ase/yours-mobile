@@ -365,6 +365,12 @@ const OfferView = ({ rec, o, onBack }: { rec: OfferRecord; o: Offers; onBack: ()
       {drawing && (
         <SignaturePad
           card={docCard()}
+          note="Goes on the document. You see the price and approve it on the next screen."
+          details={
+            <div className="bw-sigpad-doc">
+              <strong>{m.documentTitle}</strong>
+            </div>
+          }
           onCancel={() => setDrawing(false)}
           onSave={(p) => {
             setDrawing(false);
@@ -496,6 +502,13 @@ const Compose = ({ o, onDone }: { o: Offers; onDone: () => void }) => {
       {drawing && (
         <SignaturePad
           card={docCard()}
+          note="Signs as director with your identity key, and sends it to the company account at once."
+          details={
+            <div className="bw-sigpad-doc">
+              <strong>{m?.documentTitle ?? 'Offer'}</strong>
+              <span>To {to.trim()}</span>
+            </div>
+          }
           onCancel={() => setDrawing(false)}
           onSave={(p) => {
             setDrawing(false);

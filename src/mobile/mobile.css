@@ -1148,10 +1148,17 @@ body,
   background: var(--bw-bg, #0b0b0d);
   color: var(--bw-text, #f2f2f0);
   text-align: center;
+  /* Large text on a small phone: every button can still be reached. */
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+.bw-sigpad:focus {
+  outline: none;
 }
 .bw-sigpad-turn-main {
   display: flex;
-  flex: 1;
+  flex: 1 0 auto;
+  max-width: 100%;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -1193,6 +1200,7 @@ body,
 }
 .bw-sigpad-turn-btns {
   display: flex;
+  flex: none;
   width: 100%;
   max-width: 380px;
   flex-direction: column;
@@ -1220,6 +1228,10 @@ body,
   color: #000;
   background: linear-gradient(135deg, var(--bw-accent-hi), var(--bw-accent-lo));
   cursor: pointer;
+}
+.bw-sigpad-turn-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 /* The card signature, on the card's own signature strip (docCard.ts). */
 .bw-sigpad-card {
@@ -1253,14 +1265,19 @@ body,
     gap: 20px;
   }
   .bw-sigpad-turn[data-testid='sigpad-card'] .bw-sigpad-turn-main {
+    flex: 1 1 0;
+    min-width: 0;
     gap: 10px;
+  }
+  .bw-sigpad-turn[data-testid='sigpad-card'] > * {
+    margin-block: auto;
   }
   .bw-sigpad-turn[data-testid='sigpad-card'] .bw-sigpad-turn-btns {
     max-width: 260px;
   }
 }
 .bw-sigpad-turn-text {
-  color: var(--bw-wcard-muted, #8e8e89);
+  color: var(--bw-text, #f2f2f0);
   background: transparent;
   border: 0;
 }

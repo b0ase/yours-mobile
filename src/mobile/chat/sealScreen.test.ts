@@ -231,7 +231,7 @@ describe('nothing may interrupt drawing', () => {
   });
   test('the pad (SignaturePad): fixed, touch-action none, no callout, no context menu', () => {
     expect(css).toMatch(/\.bw-sigpad-box \{[^}]*touch-action: none;[^}]*-webkit-touch-callout: none;/);
-    expect(pad).toContain("addEventListener('touchmove', stop, { passive: false })");
+    expect(pad).toContain("addEventListener('touchmove', move, { passive: false })");
     expect(pad).toContain('onContextMenu={(e) => e.preventDefault()}');
   });
   test('text fields stay selectable; the document scrolls in its own frame', () => {

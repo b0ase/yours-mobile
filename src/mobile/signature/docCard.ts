@@ -6,7 +6,8 @@ import { getSignature, setSignature } from './signature';
  * of their card, but we still ask them to sign fresh every document"). `path` is '' when they haven't signed the card.
  *
  * It is only how a signature LOOKS. Each document is still signed and sealed by the wallet, one at a time. The page that
- * asks is never told a card signature exists: it gets a drawing after the tap, as it always has.
+ * asks gets a drawing after the tap, as it always has, and isn't told which it was. It may guess: a card signature comes
+ * back quickly, and is the same every time.
  */
 export type DocCard = { path: string; keep: (svgPath: string) => void };
 
