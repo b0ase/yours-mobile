@@ -246,7 +246,8 @@ export const CallScreen = () => {
     display: v === 'none' ? 'none' : 'block',
   });
 
-  return (
+  // On <body>: the web wallet's own column (#root, web.css) keeps everything inside it under what is put on <body>.
+  return createPortal(
     <div
       ref={rootRef}
       tabIndex={-1}
@@ -471,7 +472,8 @@ export const CallScreen = () => {
         </div>
       )}
       {shield}
-    </div>
+    </div>,
+    document.body,
   );
 };
 

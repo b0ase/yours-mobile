@@ -6,11 +6,12 @@ import { isShortKey, shortKey, type Peer } from './machine';
 export const BUTTON_WORDS = { color: '#ffffff', background: 'rgba(0, 0, 0, 0.65)' } as const;
 
 /**
- * An incoming call lies over everything the wallet draws. Once it is answered, or while the terms are asked first, it
+ * An incoming call lies over everything the wallet draws: sheets, approvals, the fingerprint sheet (layers.test.ts reads
+ * them all). What it lies over takes no press meantime, and is as it was afterwards (pages/requests/ground.ts). Once it is answered, or while the terms are asked first, it
  * takes its usual place, under the terms sheet (ugc/UgcSheets.tsx).
  */
 export const CALL_LAYER = 200;
-export const RINGING_LAYER = 2147483001;
+export const RINGING_LAYER = 2147483640;
 export const callLayer = (phase: string, termsFirst: boolean): number =>
   phase === 'incoming' && !termsFirst ? RINGING_LAYER : CALL_LAYER;
 

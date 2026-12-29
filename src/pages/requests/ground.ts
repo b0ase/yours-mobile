@@ -7,7 +7,8 @@ import { APPEAR_HOLD_MS } from './sheetControls';
  * One record for the whole page, kept by the outermost window of the wallet and read live by the approvals, which are
  * frames of their own in it (overlays.ts, PanelPrompt.tsx). Nothing is sent between them, so nothing can come late.
  *
- *  - `cover(true)`: a call lies over everything. Only what is inside it (GROUND_TOP) takes a press or a key.
+ *  - `cover(true)`: a call lies over everything. Only what is inside it (GROUND_TOP) takes a press or a key, and what the
+ *    page itself says is really on top of it there (`onTop`): nothing that can be seen is ever dead.
  *  - `shift()`: what is on top changed. Until APPEAR_HOLD_MS after the new picture was really drawn, nothing takes one.
  *  - A press counts by when it began: one that began before that is never counted, however late it is let go.
  */
@@ -70,8 +71,24 @@ export const ground = (): Ground => {
   }
   return own;
 };
+/** Is this what is seen at this point of this window? Asked of the page, and of each page it is a frame in. */
+export const onTop = (el: Element, x: number, y: number, win: Window = window): boolean => {
+  const hit = win.document.elementFromPoint(x, y);
+  if (!hit || hit.closest(`[${GROUND_TOP}]`) || !(el.contains(hit) || hit.contains(el))) return false;
+  const frame = win.frameElement;
+  if (!frame) return true;
+  const r = frame.getBoundingClientRect();
+  return onTop(frame, r.left + frame.clientLeft + x, r.top + frame.clientTop + y, win.parent);
+};
+const middle = (el: Element): [number, number] => {
+  const r = el.getBoundingClientRect();
+  return [r.left + r.width / 2, r.top + r.height / 2];
+};
 /** Asked at the very moment an approval is sent: is what is pressed now what the person saw? */
-export const groundIsStill = (): boolean => ground().takes(ground().now());
+export const groundIsStill = (): boolean => {
+  const g = ground();
+  return g.takes(g.now(), g.covered && onTop(document.documentElement, window.innerWidth / 2, window.innerHeight / 2));
+};
 
 /** Escape is an answer too: it refuses an approval. */
 const isPress = (e: KeyboardEvent) => ['Enter', ' ', 'Spacebar', 'Escape'].includes(e.key);
@@ -116,7 +133,19 @@ export function guardGround() {
   if (window.parent === window) (window as unknown as Holder).__bwGround = own;
   const p = new Presses(ground);
   const at = (e: Event) => ground().now() - Math.max(0, performance.now() - e.timeStamp);
-  const top = (e: Event) => e.target instanceof Element && !!e.target.closest(`[${GROUND_TOP}]`);
+  /** In the call, or really over it: under the finger, or for a key where the focus is. */
+  const top = (e: Event) => {
+    if (!ground().covered) return true;
+    const el = e.target;
+    if (!(el instanceof Element)) return false;
+    if (el.closest(`[${GROUND_TOP}]`)) return true;
+    return onTop(
+      el,
+      ...(e instanceof MouseEvent && (e.detail > 0 || e.type === 'pointerdown')
+        ? ([e.clientX, e.clientY] as const)
+        : middle(el)),
+    );
+  };
   const on = <K extends keyof WindowEventMap>(name: K, takes: (e: WindowEventMap[K]) => boolean, stop = true) =>
     window.addEventListener(
       name,
