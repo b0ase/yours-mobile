@@ -10,8 +10,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         // Media tab: inscription audio keeps playing with the screen locked and
         // shows Now Playing controls (UIBackgroundModes: audio in Info.plist).
+        // Only named here, never switched on: setActive(true) at launch stops whatever the person is
+        // listening to in another app. WebKit switches it on when something in the wallet plays.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        try? AVAudioSession.sharedInstance().setActive(true)
         return true
     }
 
