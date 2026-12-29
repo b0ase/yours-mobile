@@ -8444,6 +8444,7 @@ if (!(
         } as Parameters<typeof accountContext.permissionStore.putGrant>[0]);
       }
       settling = true;
+      if (result.granted.length && !response.block) void connectedSites.allowed(bundle.originator).catch(() => undefined);
       // Allow with a line unticked, or Not now to a card that came back for one: kept, so the site's next page load
       // doesn't bring it straight back (services/leftUnticked.ts). Any other Not now keeps nothing.
       void leftOut.answered(

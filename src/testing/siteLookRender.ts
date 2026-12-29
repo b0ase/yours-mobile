@@ -55,10 +55,14 @@ export async function closeChrome(browser: Browser | null): Promise<void> {
 
 /** Bundles the fixture and compiles the app CSS into a temp folder; returns the folder. */
 /** `store`: the store edition (bWallet: the yellow card, Apps in the dock), as VITE_STORE_BUILD=1 builds it. */
-export async function buildFixture(opts: { store?: boolean } = {}): Promise<string> {
+/** `entry`: the page to draw, in src/mobile/theme. */
+export async function buildFixture(
+  opts: { store?: boolean; entry?: 'siteLookRender' | 'approvalOff' } = {},
+): Promise<string> {
+  const entry = opts.entry ?? 'siteLookRender';
   const dir = mkdtempSync(join(tmpdir(), 'bw-sitelook-'));
   const built = await Bun.build({
-    entrypoints: [join(import.meta.dir, '..', 'mobile', 'theme', 'siteLookRender.fixture.tsx')],
+    entrypoints: [join(import.meta.dir, '..', 'mobile', 'theme', `${entry}.fixture.tsx`)],
     outdir: dir,
     target: 'browser',
     format: 'esm',
@@ -93,7 +97,7 @@ export async function buildFixture(opts: { store?: boolean } = {}): Promise<stri
     join(dir, 'index.html'),
     '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">' +
       '<link rel="stylesheet" href="./app.css"></head><body><div id="root"></div>' +
-      '<script type="module" src="./siteLookRender.fixture.js"></script></body></html>',
+      `<script type="module" src="./${entry}.fixture.js"></script></body></html>`,
   );
   return dir;
 }
