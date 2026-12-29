@@ -1930,7 +1930,15 @@ const permissionBundler = new PermissionBundler<BundledRequest & BundleRequest>(
   // Requests that waited behind the site's last sheet get their own sheet now, with their companions.
   onPromote: (bundle) => askCompanionsFor(bundle),
   // Live sheet: a line joined the open sheet; it reloads, marks it "New" and holds its button for a moment.
-  onUpdate: (bundle) => notifyPromptUpdated('bundle', bundle.id),
+  // Once the line is noted down as waiting (right after add): where the card belongs goes by who asked for each line.
+  onUpdate: (bundle) => queueMicrotask(() => notifyPromptUpdated('bundle', bundle.id)),
+  // A card with money on it stays where it is: what another tab may have asked would make it nobody's page's
+  // (services/promptPlace.ts), and it would have to move.
+  mayJoin: (bundle, request) => {
+    if (!bundle.items.some((i) => i.type === 'spending')) return true;
+    const on = new Set(askersFor('bundle', bundle.id).map((a) => a.tabId));
+    return !on.size || askingTabs.whoCanAsk(bundle.originator, couldAsk(request)).every((a) => on.has(a.tabId));
+  },
   // A request that waits behind the site's open sheet, perhaps from another window: the sheet comes to the front.
   onQueue: (bundle, request) => bringSheetForward(bundle.id, request.requestID),
 });
@@ -3496,6 +3504,8 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
           return;
         }
         pendingPermissionRequests.set(request.requestID, { request, resolve, reject });
+        // On a card with money: who asked is settled now, before another tab asks the same (mayJoin above).
+        if (bundle?.items.some((i) => i.type === 'spending')) lineAskers(request.requestID, request.originator);
         cardSettled = leftOut.taps.cardOpen(site);
         // Unanswered sheets expire: a retried call (TokenBlaster #105) never meets an old sheet still open, and a
         // site's sign never waits for ever on a sheet (bChatX "Sealing…", 29 Oct 2026: protocol, basket and
@@ -3861,9 +3871,33 @@ if (isInServiceWorker) {
     return true;
   };
   bringSheetForward = (bundleID, requestID) => {
-    const site = permissionBundler.get(bundleID)?.originator;
-    void movedForward('bundle', bundleID, lineAskers(requestID, site));
+    const bundle = permissionBundler.get(bundleID);
+    const askers = lineAskers(requestID, bundle?.originator);
+    const forward = () => void movedForward('bundle', bundleID, askers);
+    if (!bundle?.items.some((i) => i.type === 'spending')) return forward();
+    void moneyInView(bundleID, askers).then((stays) => {
+      if (!stays) return forward();
+      behindMoney.set(requestID, { bundleID, tabs: askers.map((a) => a.tabId) });
+    });
   };
+  /** Is this card with money on it over the page the person is looking at, and does nobody they can see wait behind it? */
+  const moneyInView = async (bundleID: string, behind: Asker[]): Promise<boolean> => {
+    const on = placed.get(promptKey({ kind: 'bundle', requestID: bundleID })) === 'sheet' ? inPageSheet?.tabId : undefined;
+    if (on === undefined) return false;
+    const inFront = (id: number) => chrome.tabs.get(id).then((t) => !!t.active, () => false);
+    const others = behind.filter((a) => a.tabId !== on);
+    return (await inFront(on)) && !(await Promise.all(others.map((a) => inFront(a.tabId)))).some(Boolean);
+  };
+  /** What waits behind a card with money on it that stayed where it is: that card comes to them when they look. */
+  const behindMoney = new Map<string, { bundleID: string; tabs: number[] }>();
+  chrome.tabs?.onActivated?.addListener(({ tabId }) => {
+    for (const [requestID, { bundleID, tabs }] of behindMoney) {
+      const waits = pendingPermissionRequests.has(requestID) && !!permissionBundler.get(bundleID);
+      if (waits && !tabs.includes(tabId)) continue;
+      behindMoney.delete(requestID);
+      if (waits) bringSheetForward(bundleID, requestID);
+    }
+  });
   // The same question asked from a second window (Connect in a tab, then in the app) makes no new request: the wallet
   // answers both calls with the one sheet, which this person can't see. Once for each window.
   bringSharedForward = (call, site, asker) => {
@@ -5045,7 +5079,12 @@ if (!(
             if (requestID) promptWatchdog.confirm({ kind, requestID });
           }
           // A frame over a page with nothing to show dims it for nothing: the card is in the window, or is answered.
-          else if (on === 'sheet' && !pendingPrompts().some((p) => mayShowOn('sheet', p))) hideInPageSheet();
+          // What was in the frame and still waits goes to the window at once.
+          else if (on === 'sheet' && !pendingPrompts().some((p) => mayShowOn('sheet', p))) {
+            const left = pendingPrompts().find((p) => placed.get(promptKey(p)) === 'sheet');
+            hideInPageSheet();
+            if (left) showPromptWindow(left.kind, left.requestID);
+          }
           console.log('[background] GET_PROMPT_PAYLOAD', kind, requestID, 'found:', !!payload);
           sendResponse({ type: 'GET_PROMPT_PAYLOAD', success: !!payload, data: payload });
           return true;

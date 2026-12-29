@@ -151,13 +151,16 @@ export class AskingTabs {
     const known = request && this.requests.get(request);
     if (known) return known.filter((a) => !this.hasGone(a));
     if (!site) return [];
-    // A payment can only have come from a call that pays, and so on (lineCalls.ts), when one is waiting.
-    const could = by ? this.waiting(site, by) : [];
-    const now = could.length ? could : this.waiting(site);
+    const now = this.whoCanAsk(site, by);
     const last = this.last.get(this.norm(site));
     const askers = now.length ? now : last ? [last] : [];
     if (request) this.requests.set(request, askers);
     return askers;
+  }
+  /** The tabs with a call waiting that can have asked: a payment only comes from a call that pays (lineCalls.ts). */
+  whoCanAsk(site: string, by?: (call: object) => boolean): Asker[] {
+    const could = by ? this.waiting(site, by) : [];
+    return could.length ? could : this.waiting(site);
   }
   /**
    * Is this tab's call the very question one of these tabs asks? Then the wallet answers both with one sheet. Something

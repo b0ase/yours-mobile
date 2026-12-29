@@ -63,8 +63,11 @@ describe('wiring', () => {
     expect(PAGE_GONE_SAID_MS).toBeLessThan(hold);
   });
   test('a frame over the page with nothing to show is taken away', () => {
-    expect(bg).toContain(
-      "else if (on === 'sheet' && !pendingPrompts().some((p) => mayShowOn('sheet', p))) hideInPageSheet();",
-    );
+    expect(bg).toContain("else if (on === 'sheet' && !pendingPrompts().some((p) => mayShowOn('sheet', p))) {");
+  });
+  test('a frame that goes with something still waiting in it hands that to the window at once', () => {
+    const at = bg.indexOf("const left = pendingPrompts().find((p) => placed.get(promptKey(p)) === 'sheet');");
+    expect(at).toBeGreaterThan(0);
+    expect(bg.slice(at, at + 220)).toContain('if (left) showPromptWindow(left.kind, left.requestID);');
   });
 });
