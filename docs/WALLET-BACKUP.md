@@ -160,8 +160,10 @@ network can. With that, the lease isn't needed. It would also stop somebody with
   payment. Paying three missed periods makes `k + 3`. Skipping some goes straight to the one after those paid.
 - Two devices that both pay period `k` spend the same coin, so the network keeps one of the two. It doesn't matter
   which device, when it was signed, what its clock says or whether the backup server answers.
-- A device that finds its ticket spent looks for the one that is there now, at the periods up to the next one due. What is
-  before that was paid or skipped: it moves on and pays nothing for it. No ticket found, or no answer: it waits.
+- To find the ticket, a device starts at the first one, which the copy names, or at the last one it knew, and follows it: what
+  spent this coin, and which ticket did that make (`TxoClient.getSpend`)? It never starts from its own idea of the period: a
+  device that skipped some is ahead of the ticket. Bills before the ticket's period were paid or skipped: it pays nothing
+  for them. No answer, or a chain it can't follow to its end: it waits.
 - Periods are counted in UTC from `start`, which is in the copy, so `k` means the same on every device.
 
 Who runs a subscription (`#run`) stays, for the person: which device they expect to pay, and what is shown. Whether a bill
@@ -183,24 +185,108 @@ Two first tickets would mean two payments, so this is the part to get right.
 1. Before a subscription is in any copy, its one device pays as it does today.
 2. From the first copy it is in, it is only ever paid with a ticket, and only with the one the copy names. The server takes
    one copy per number, so when two devices each offer a first ticket, one is named and the other is never used.
+   The other's coin goes back to its pot.
 3. A named ticket is never replaced. A new device uses the same one: it has the pot's key.
 4. An older copy might not name it. So before making a first ticket a device also looks on the chain for any
    `ticket(sub, k)` there has ever been, and makes none if there was one or if it gets no answer.
 
 So making the first ticket needs the server once. After that nothing does.
 
+**Subscriptions there are today**, when the person turns backup on. Nothing changes for anyone who doesn't. On the device
+that has them, for each one that isn't over, in this order:
+
+1. A payment still waiting to be sent, or not mined yet, is finished first. It was signed without a ticket, so a ticket
+   beside it could pay the same bill again. Until then no ticket is made for that subscription.
+2. The first ticket is made for the period it is at (`periodIndex`), not for period 0. What was paid before stays paid.
+   It is written down on the device before it is sent, so a device that stops half-way finds its own again.
+3. Once the network has it, the next copy names it. From the moment that copy is sent, answer or not, the subscription is
+   only paid with the ticket. A bill that falls due before then is paid as today.
+4. With too little in the pot there is no ticket yet. The subscription is in the copy, marked so: another device shows it and
+   can't pay it, and this one makes the ticket once there is money. Its bill couldn't have been paid either.
+5. Turning backup off later doesn't end this: a subscription with a ticket keeps it.
+
+A phone set up from another phone's whole storage can have the same subscriptions before any backup, and both pay today. The
+first one with backup on makes the ticket. The other is safe from when it reads a copy; until then it pays without one, as
+now. When both have backup on, the person is asked which one pays, as now, and both use the one ticket.
+
 ### What it asks of the rest
 
-- A ticket counts only if the transaction that made it is the named one, or itself spent an earlier ticket of this
-  subscription. A used address is public, and a payee could send a coin to it to be paid again.
+- A ticket counts only if following the named one leads to it. A used address is public, and a payee could send a coin to
+  it to be paid again.
 - "Refused" is no failure to show at once: look where the ticket is first. The same for a payment waiting to be sent again.
 - A payment is final when it is mined. If the other device's was mined instead, this one's receipt is corrected, and
   whatever was paid from its change is looked at again.
 - Moving a subscription to another pot spends the ticket of the old pot and makes one of the new, in one transaction.
 - "Pay now" by hand uses the ticket too.
-- Tickets are more than 1 sat, so nothing takes them for a token, and pot balances and withdrawals leave them alone.
-- Cost: about 180 bytes more in each payment, and the few sats in the ticket. An empty pot can't make its first one.
 - On the chain, the payments of one subscription are linked to each other. A pot's payments already are, by its address.
+
+### Several bills due at once
+
+A bill can be paid from its due time on, never before, and doesn't run out. A phone that was off for three months, with a
+monthly bill:
+
+- **In one go.** One transaction spends ticket `k`, has one output for each bill and makes `k + 3`. All three are paid or
+  none, so nothing can stop between two of them. That is what `payDue.ts` does today, but for the ticket.
+- **How many**, as today: up to three are paid without asking. More than three: the person is asked, and "Cancel" pays only
+  the latest three. A subscription an app asked for pays the latest one only and skips the rest.
+- **What they cost**: dollars at the rate on the day they are paid, and all of them count on that day's limit. The limit a pot
+  gets by itself leaves room for three. If they don't fit, none is paid, as today.
+- **Can the person refuse?** Not today, short of pausing before the wallet pays, a few seconds after it opens. **For the
+  owner to decide:** ask as soon as more than one is due, with "Pay all", "Only the latest" and "None,
+  and pause it". The ticket works with each: skipped bills are skipped for every device once the next payment is made.
+
+### Changing, pausing, cancelling, starting again
+
+| What                                   | The ticket                                                                                                      | Money                                                                                             |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Pause                                  | Stays. This device stops, as today.                                                                             | Nothing moves.                                                                                    |
+| Resume                                 | The same one. Bills due while it was paused are skipped, as today. The next payment takes the ticket past them. | Nothing moves until the next bill.                                                                |
+| Cancel                                 | Spent back to the pot, with no next one.                                                                        | The ticket's sats go back to the pot, less the fee. Bills already paid don't come back, as today. |
+| The last of a fixed number of payments | Spent by it, with no next one.                                                                                  | The ticket's sats go to the pot's change.                                                         |
+| Subscribe again after a cancel         | A new subscription, with an id and a first ticket of its own.                                                   | As for any new one.                                                                               |
+| New price                              | There is no such thing today: an amount can't be edited. Cancel, and approve a new one.                         | As for those two.                                                                                 |
+
+- **Cancelling gets stronger.** Today another device goes on paying until it hears of it. Without a ticket nothing can be
+  paid from any of them, also by a payment signed earlier and never sent. The subscription is cancelled here at once, as
+  now; spending the ticket is tried again until it is mined. Until then, another device that hasn't heard can still pay.
+- Cancelling while a payment is on its way: one of the two wins. If it is the payment, the ticket it made is spent next.
+- If editing a price is ever added, it has to move the ticket to an address that has the new terms in it. Otherwise a device
+  that hasn't heard pays the old price. A higher price needs the person's yes, as a new subscription does.
+- Removing a pot from a device leaves its tickets: another device may still pay from it.
+
+### Not enough in the pot, and payments that are never mined
+
+**Not enough**: nothing is signed and the ticket stays where it is. The bill stays due, the person is told, and it is tried
+again each time the wallet opens, as today. With three due and money for one, none is paid, as today. The ticket is never
+counted as money in the pot.
+
+**Never mined**: a ticket is only as good as the transaction that made it.
+
+- The next bill isn't signed until the last payment is mined. So there is never a row of payments that all fall with the
+  first. Bills are at least an hour apart, and a block takes about ten minutes.
+- Until it is mined the device keeps the signed payment and sends the same one again. That can't pay twice.
+- Still not mined after a day: the device follows the ticket again. If the old ticket is unspent, it signs the bill anew
+  with that same ticket. Both spend one coin, so at most one is ever mined. Today this would be dangerous, and is never done.
+- If another device's payment took the ticket, this one's is dropped and the bill counts as paid.
+- Another device waits as well: a ticket that isn't mined yet isn't used.
+- What the person sees meanwhile is "waiting to go through", as today.
+
+### What it costs, and what a person sees
+
+At 100 sats per 1,000 bytes, the wallet's rate, and with one coin of the pot's spent:
+
+|                         | Size            | Fee                             |
+| ----------------------- | --------------- | ------------------------------- |
+| A payment today         | about 226 bytes | 23 sats                         |
+| A payment with a ticket | about 408 bytes | 41 sats                         |
+| Three bills in one      | about 476 bytes | 48 sats                         |
+| Making the first ticket | about 226 bytes | 23 sats, and 50 in the ticket   |
+| Cancelling              | about 192 bytes | 20 sats, out of the ticket's 50 |
+
+- 50 sats, so that cancelling works from an empty pot. More than 1 sat, so nothing takes a ticket for a token.
+- So about 18 sats more for each bill, and about 43 once: some 260 sats for a year of monthly bills, cancelled at the end.
+- A person sees nothing of it: no ticket, no new words, no question. The pot's balance doesn't show it. Its activity lists the
+  payments only. Somebody who looks a payment up on the chain sees one small coin more going in and out.
 
 ### What it rests on, and what to try first
 
@@ -211,6 +297,31 @@ So making the first ticket needs the server once. After that nothing does.
 - The one way left to pay twice: a copy that doesn't name the ticket, and at the same time a list of coins that wrongly
   answers that there never was one. Asking two such services before making a first ticket would narrow that.
 - Two subscriptions set up by hand for the same bill are two subscriptions. This doesn't see that.
+
+### Tests with real coins, for later. None has been run
+
+They need the owner's yes. A pretend network can test the wallet's own logic, but not how the real services answer. All of
+it is between accounts of our own, from a new pot that holds only this. Each payment is 1,000 sats and comes back.
+
+| #   | Test                                                                                    | Sent                        | What has to happen                                                                 |
+| --- | --------------------------------------------------------------------------------------- | --------------------------- | ---------------------------------------------------------------------------------- |
+| 1   | Look up an address that was never used                                                  | 0                           | A clear "none", not an error                                                       |
+| 2   | Make a first ticket                                                                     | 50                          | Found at once and after it is mined                                                |
+| 3   | Pay a bill with it                                                                      | 1,000                       | The old ticket shows what spent it; the new one is there                           |
+| 4   | Send that same payment again, before and after it is mined                              | 0                           | Known, not an error that looks like a failure                                      |
+| 5   | Two payments with one ticket, sent at the same moment                                   | 2 × 1,000, one arrives      | One is mined. What does the service say of the other, at once and a day later?     |
+| 6   | Sign one, pay with the other, send the first a day later                                | 2 × 1,000, one arrives      | Refused, and never mined                                                           |
+| 7   | Three bills in one                                                                      | 3 × 1,000                   | All three arrive, and the ticket is three further on                               |
+| 8   | Cancel, then send a payment signed before                                               | 1,000, doesn't arrive       | Refused. The rest of the ticket is back in the pot                                 |
+| 9   | A coin sent to a used ticket address from outside                                       | 50                          | The wallet takes no notice of it                                                   |
+| 10  | A payment at 1 sat per 1,000 bytes                                                      | 1,000, may not arrive       | What an unmined one looks like; the bill signed anew with the same ticket is mined |
+| 11  | Two first tickets for one subscription                                                  | 2 × 50                      | The copy names one. The other goes back                                            |
+| 12  | Two phones, an hourly bill, six hours: one offline, then asleep, then both open at once | 6 × 1,000                   | Six payments, not seven                                                            |
+| 13  | bWalletX only: tests 3 and 5 from a PNEE pot                                            | 3 × 1¢ in PNEEs, two arrive | As 3 and 5, and the payee can spend them                                           |
+
+Put in: 25,000 sats, and 5¢ in PNEEs for test 13. Everything comes back but the fees, under 2,000 sats in all. Test 1 costs
+nothing, but does ask a public service. Tests 11 and 12 also need the backup server, or a pretend one both phones can reach.
+The most that can be lost if all of it goes wrong is what was put in.
 
 ## Not in this version
 
