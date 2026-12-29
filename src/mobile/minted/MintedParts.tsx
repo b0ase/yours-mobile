@@ -28,7 +28,6 @@ import {
   nounFor,
   PAYMENT_NOTE,
   PUBLIC_VIEW,
-  RULE,
   SEEN_MEANS,
   seenLabel,
   titleOf,
@@ -186,6 +185,5 @@ export const PublicView = () => (
       </section>
     ))}
     <p>{PAYMENT_NOTE}</p>
-    <p>{RULE}</p>
   </div>
 );

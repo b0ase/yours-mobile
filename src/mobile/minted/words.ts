@@ -132,5 +132,3 @@ export const PUBLIC_VIEW: { id: string; title: string; hidden: string; shows: st
 ];
 export const PAYMENT_NOTE =
   "The payment for each one is on chain too. Someone who already knows this wallet's coins could follow them here.";
-export const RULE =
-  "Our rule: bank details, contacts and messages don't go on chain, not even encrypted. At most, a fingerprint does.";

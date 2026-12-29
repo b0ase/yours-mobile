@@ -533,6 +533,8 @@ describe('words', () => {
     expect(storeBannedWord(text)).toBeNull();
     expect(text).not.toMatch(/bWallet/);
     expect(text).not.toMatch(/\byours\b/i);
+    // It says what is there, and promises nothing about what never will be: people may choose to put more on chain.
+    expect(text).not.toMatch(/\bnever\b|not even encrypted/i);
   });
   test('a document is never called private: its record names the wallet', () => {
     const doc = { seen: 'encrypted', kind: 'document' } as MintedItem;
