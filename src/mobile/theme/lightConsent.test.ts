@@ -58,7 +58,11 @@ test("the approval card's buttons: the theme's own ink, a glow that stays by the
     'background: var(--bw-accent) !important',
   );
   expect(body("[data-bw-pack='light']", `${main}:disabled`)).toContain('background: var(--bw-card2) !important');
-  const off = body("[data-bw-pack='light']", "[data-testid='approval-choices'] button:disabled");
-  expect(off).toContain('opacity: 1 !important');
-  expect(off).toContain('color: var(--bw-muted) !important');
+  const flat = (s: string) => s.replace(/\s+/g, ' ');
+  const off = rules.find(([s]) => flat(s).includes("[data-testid='approval-choices'] button:disabled:not("))!;
+  // The careful card's main button has a fill of its own, so its words are its own too (approvalOff.test.ts measures).
+  expect(flat(off[0])).toContain("button:disabled:not([data-approval-main='red'])");
+  expect(off[1]).toContain('opacity: 1 !important');
+  expect(off[1]).toContain('color: var(--bw-muted) !important');
+  expect(off[1]).toContain('outline: 1px dashed');
 });

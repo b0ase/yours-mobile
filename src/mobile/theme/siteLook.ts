@@ -1,4 +1,4 @@
-import { BASE_LOOK, accentById, type Accent } from './accents';
+import { BASE_LOOK, accentById, type Accent, type AccentId } from './accents';
 import { builtinPackForSite } from './themeSites';
 import { contrast, ensureContrast, mix } from './colour';
 import {
@@ -6,11 +6,13 @@ import {
   ensureSiteConnected,
   loadConnectTheme,
   rememberSitePath,
+  siteGone,
+  siteNewsRead,
   siteThemeAllowed,
   siteThemesOn,
   type WornTheme,
 } from './connectSiteTheme';
-import { wearSiteLook } from './accent';
+import { wearConnectedSiteTheme, wearSiteLook, wearingSiteLook } from './accent';
 import { guardLook } from './contrastGuard';
 import { setActiveSiteRoom } from '../chat/siteRoom';
 import { rememberRoomSite } from '../chat/roomLook';
@@ -97,10 +99,47 @@ export async function wearActiveSite(origin: string | null, path: string | null 
   if (t?.room && !STORE_BUILD) rememberRoomSite(t.room, origin, path);
 }
 
-// A switch flipped, a site revoked, or its theme arrived: look again.
+/** The site in the active tab, as the background last said: the bundled pack its page names, its origin and path. */
+type SiteTab = { pack: AccentId | null; origin: string | null; path: string | null };
+let tab: SiteTab | null = null;
+let packWorn: AccentId | null = null;
+
+/** Puts on what that tab's site may wear now. `said`: the background has just told us, so a pack goes on again. */
+function wearTab(said: boolean): Promise<void> {
+  if (!tab) return wearActiveSite(shown, shownPath);
+  const { origin, path } = tab;
+  // A page goes on naming its pack after the site was disconnected here: it isn't worn then.
+  const pack = tab.pack && !(origin && siteGone(origin)) ? tab.pack : null;
+  const same = pack === packWorn;
+  packWorn = pack;
+  // A bundled pack the page names wins; otherwise the site's own v2 file.
+  if (pack) {
+    if (same && !said) return Promise.resolve(); // the person may have picked their own since
+    const off = wearActiveSite(null);
+    wearConnectedSiteTheme(pack);
+    return off;
+  }
+  // Only one of the two is ever worn: drop a pack first, then (maybe) wear the site's file.
+  if (!wearingSiteLook()) wearConnectedSiteTheme(null);
+  return wearActiveSite(origin, path);
+}
+
+/** SITE_THEME from the background (App.tsx): a connected site is the active tab, or none is and ours goes back on. */
+export async function wearSiteTab(msg: { theme?: unknown; origin?: unknown; path?: unknown }): Promise<void> {
+  await siteNewsRead;
+  const { theme: t, origin: o, path: p } = msg;
+  tab = {
+    pack: typeof t === 'string' && accentById(t).id === t ? t : null,
+    origin: typeof o === 'string' ? o : null,
+    path: typeof p === 'string' ? p : null,
+  };
+  return wearTab(true);
+}
+
+// A switch flipped, a site no longer connected (or back), or its theme arrived: look again.
 if (typeof window !== 'undefined') {
   try {
-    window.addEventListener(CONNECT_THEME_EVENT, () => void wearActiveSite(shown, shownPath));
+    window.addEventListener(CONNECT_THEME_EVENT, () => void wearTab(false));
   } catch {
     /* no window */
   }

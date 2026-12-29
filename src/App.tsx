@@ -3,7 +3,7 @@ import { SiteRoomChip } from './mobile/chat/SiteRoomViews';
 import { pageBusy } from './services/keepOpen';
 import { keepPanelPort, panelWindowId } from './services/panelPrompt';
 import { APP_NAME, STORE_BUILD } from './mobile/storeBuild';
-import { wearActiveSite } from './mobile/theme/siteLook';
+import { wearSiteTab } from './mobile/theme/siteLook';
 import { MemoryRouter as Router, Route, Routes } from 'react-router-dom';
 import { Show } from './components/Show';
 import { UnlockWallet } from './components/UnlockWallet';
@@ -34,8 +34,6 @@ import { SentHost } from './components/sent/SentScreen';
 import { SweepMigration } from './pages/SweepMigration';
 import { PANEL_PROMPT_EVENT, PanelPrompt } from './mobile/PanelPrompt';
 import { UpdateNoticeMount } from './mobile/update/UpdateNoticeMount';
-import { wearConnectedSiteTheme, wearingSiteLook } from './mobile/theme/accent';
-import { accentById } from './mobile/theme/accents';
 import { IS_EXTENSION } from './mobile/extension';
 import { isWebApp } from './mobile/webApp';
 import { HANDOFF_ENABLED, parseHandoffSearch } from './mobile/passkey/extHandoff';
@@ -161,19 +159,7 @@ export const App = () => {
       if ((msg as { action?: string })?.action === 'SHOW_UNLOCK_PANEL') setIsLocked(true);
       // A connected site that declared a theme is the active tab (mobile/theme/connectTheme.ts); null = put ours back.
       if ((msg as { action?: string })?.action === 'SITE_THEME') {
-        const t = (msg as { theme?: unknown }).theme;
-        const o = (msg as { origin?: unknown }).origin;
-        const pack = typeof t === 'string' && accentById(t).id === t ? t : null;
-        // A bundled pack the page names wins; otherwise the site's own v2 file (mobile/theme/siteLook.ts).
-        if (pack) {
-          void wearActiveSite(null);
-          wearConnectedSiteTheme(pack);
-        } else {
-          // Only one of the two is ever worn: drop a pack first, then (maybe) wear the site's file.
-          if (!wearingSiteLook()) wearConnectedSiteTheme(null);
-          const path = (msg as { path?: unknown }).path;
-          void wearActiveSite(typeof o === 'string' ? o : null, typeof path === 'string' ? path : null);
-        }
+        void wearSiteTab(msg as { theme?: unknown; origin?: unknown; path?: unknown });
         return;
       }
       // A bChatX room tab playing a game room's video (mobile/chat/gameRoomLive.ts): the room's player listens.
