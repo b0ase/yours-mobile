@@ -29,6 +29,7 @@ import { ACCOUNT_SYNC_ENABLED, ACCOUNT_SYNC_ORIGIN } from './flag';
 import { freeName, lowerCap, mergeMeta } from './merge';
 import { SyncError, type SyncProblem } from './protocol';
 import { openBundle, sealBundle } from './seal';
+import { endCallsHere } from '../../services/callSessionAction';
 import { noteAccountRemoved, stateOf, updateState, type AccountSyncState } from './state';
 
 export type SyncDeps = {
@@ -505,6 +506,9 @@ export const includeAccount = async (deps: SyncDeps, id: string): Promise<SyncOu
 export const removeAccountHere = (store: ChromeStorageService, id: string): Promise<void> => {
   cutShort?.();
   return exclusive(async () => {
+    // While this device still has its records: our phone app stops calling as it (services/callSession.ts).
+    const me = store.getAllAccounts().find((a) => a.addresses?.identityAddress === id)?.pubKeys?.identityPubKey;
+    if (me) await endCallsHere(me);
     await noteAccountRemoved(store, id);
     await store.removeNested('accounts', id);
     // Its keys are gone: so is everything that let an agent, a standing order or a paired computer act for it.

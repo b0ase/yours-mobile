@@ -37,6 +37,8 @@ export const COLLECTIBLE_PROOF_BASKET = 'bwalletx.collectible-proof';
 export const MAIL_READ_BASKET = 'bwalletx.mail-read';
 /** Our own apps' "Use your contacts" grant (services/contactsRead.ts): a record, never a basket. */
 export const CONTACTS_READ_BASKET = 'bwalletx.contacts-read';
+/** bPhoneX's "Make and answer calls as you" grant (services/callSession.ts): a record, never a basket. */
+export const CALL_SESSION_BASKET = 'bwalletx.call-session';
 
 const RESERVED = new Set([
   'default',
@@ -196,6 +198,7 @@ export const revokeReservedBasketGrants = async (store: BasketGrantStore, adminO
       k.basket === COLLECTIBLE_PROOF_BASKET ||
       k.basket === MAIL_READ_BASKET ||
       k.basket === CONTACTS_READ_BASKET ||
+      k.basket === CALL_SESSION_BASKET ||
       !isReservedBasket(k.basket)
     )
       continue;

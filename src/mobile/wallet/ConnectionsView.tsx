@@ -3,6 +3,7 @@ import { Globe } from 'lucide-react';
 import { bsvString, type HistoryRow } from './txHistory';
 import {
   BALANCE_GRANT_KEY,
+  CALLS_GRANT_KEY,
   COLLECTIBLES_GRANT_KEY,
   COLLECTIBLE_PROOF_GRANT_KEY,
   CONTACTS_GRANT_KEY,
@@ -25,6 +26,8 @@ import { COLLECTIBLES_READ_LABEL } from '../../services/collectiblesRead';
 import { COLLECTIBLE_PROOF_LABEL } from '../../services/collectibleProofAction';
 import { CONTACTS_READ_LABEL } from '../../services/contactsAction';
 import { MAIL_READ_LABEL } from '../../services/mailReadAction';
+import { CALL_SESSION_LABEL } from '../../services/callSessionAction';
+import { CallApps } from '../calls/CallApps';
 import { BPulse } from '../../components/BPulse';
 import { disclosureText } from '../../services/keyLinkage';
 import { applyStoppedSites, siteSubsLine } from '../pots/stopSiteSubs';
@@ -51,6 +54,7 @@ const GRANT_NAMES: Record<string, string> = {
   [COLLECTIBLE_PROOF_GRANT_KEY]: COLLECTIBLE_PROOF_LABEL,
   [MAIL_GRANT_KEY]: MAIL_READ_LABEL,
   [CONTACTS_GRANT_KEY]: CONTACTS_READ_LABEL,
+  [CALLS_GRANT_KEY]: CALL_SESSION_LABEL,
   spending: 'spending',
   certificate: 'identity',
 };
@@ -162,6 +166,7 @@ export const ConnectionsView = ({ rows }: { rows: HistoryRow[] }) => {
           <ErrorActions message={String(error)} />
         </div>
       )}
+      <CallApps onEnded={() => void load()} />
       {loading && (
         <div className="flex justify-center mt-6">
           <BPulse size={20} />

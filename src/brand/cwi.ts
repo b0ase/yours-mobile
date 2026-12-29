@@ -28,6 +28,7 @@ import { attachProveCollectible } from '../collectibleProofPage';
 import { attachOpenWallet } from '../openWalletPage';
 import { attachContacts } from '../contactsPage';
 import { attachGetMail } from '../mailReadPage';
+import { attachCallSession } from '../callSessionPage';
 
 export { CWIEventName };
 
@@ -71,6 +72,8 @@ attachProveCollectible(CWI as unknown as Record<string, unknown>, transport);
 attachGetMail(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.getContacts() and saveContact() (services/contactsRead.ts): our own apps only; saving asks every time.
 attachContacts(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.getCallSession() (services/callSession.ts): bPhoneX only, behind its own grant.
+attachCallSession(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
 attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 
