@@ -5,9 +5,9 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { useInPeek } from '../phone/pageEl';
 import { listSubs, onPotsChange, saveSub } from '../pots/pots';
-import { markNoticed, toldDeleted } from './engine';
+import { answerOnly, markNoticed, toldDeleted } from './engine';
 import { walletBackupAvailable } from './flag';
-import { deletedWarning, homeWarning, movedWarning, NOTICE, whichWarning } from './status';
+import { deletedWarning, errorText, homeWarning, movedWarning, NOTICE, ONLY_ASK, whichWarning } from './status';
 import { useWalletBackup } from './useWalletBackup';
 import { WalletBackupSheet } from './WalletBackup';
 
@@ -48,6 +48,17 @@ const Note = () => {
   useEffect(() => onPotsChange(() => redraw((x) => x + 1)), []);
   const subs = listSubs().filter((s) => s.status !== 'cancelled' && s.status !== 'ended');
 
+  const [onlyBad, setOnlyBad] = useState<string | null>(null);
+  const [answering, setAnswering] = useState(false);
+  const only = ready && state.on && !!state.noticedAt && state.askOnly && subs.length > 0;
+  const answer = (yes: boolean) => {
+    if (answering || !store) return;
+    setAnswering(true);
+    setOnlyBad(null);
+    answerOnly({ store }, yes)
+      .catch((e: unknown) => setOnlyBad(errorText(e)))
+      .finally(() => setAnswering(false));
+  };
   const deleted = deletedWarning(state);
   const moved = movedWarning(subs);
   const which = whichWarning(subs.filter((s) => s.status !== 'paused'));
@@ -59,6 +70,14 @@ const Note = () => {
           words={deleted}
           action={{ label: 'Settings', run: () => setOpen(true) }}
           onClose={() => void toldDeleted(store)}
+        />
+      )}
+      {only && (
+        <Row
+          words={onlyBad ? `${ONLY_ASK} ${onlyBad}` : ONLY_ASK}
+          calm
+          action={{ label: 'Yes', run: () => answer(true) }}
+          other={{ label: 'No', run: () => answer(false) }}
         />
       )}
       {which && <Row words={which} action={{ label: 'Choose', run: () => setPots(true) }} />}
@@ -93,11 +112,13 @@ const Row = ({
   words,
   calm,
   action,
+  other,
   onClose,
 }: {
   words: string;
   calm?: boolean;
   action?: { label: string; run: () => void };
+  other?: { label: string; run: () => void };
   onClose?: () => void;
 }) => (
   <div
@@ -107,15 +128,19 @@ const Row = ({
     style={{ background: '#17191E', border: `1px solid ${calm ? '#2b2f36' : '#FDB022'}` }}
   >
     <span className="min-w-0 flex-1 text-xs text-white">{words}</span>
-    {action && (
-      <button
-        type="button"
-        onClick={action.run}
-        className="shrink-0 border-0 bg-transparent p-1 text-xs font-bold"
-        style={{ color: 'var(--bw-accent)' }}
-      >
-        {action.label}
-      </button>
+    {[action, other].map(
+      (a) =>
+        a && (
+          <button
+            key={a.label}
+            type="button"
+            onClick={a.run}
+            className="shrink-0 border-0 bg-transparent p-1 text-xs font-bold"
+            style={{ color: 'var(--bw-accent)' }}
+          >
+            {a.label}
+          </button>
+        ),
     )}
     {onClose && (
       <button

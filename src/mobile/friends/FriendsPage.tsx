@@ -28,6 +28,8 @@ import { previewText, roomActivity, roomTitle } from '../chat/messages';
 import { requestDm } from '../chat/segmentNav';
 import { addContact, editContact, removeContact } from '../book/store';
 import { useDraft } from '../book/draft';
+import { walletBackupAvailable } from '../walletBackup/flag';
+import { REMOVED_LINE } from '../walletBackup/status';
 import { FriendsNotice } from './FriendsNotice';
 import { loadRecents } from '../wallet/send/sendLogic';
 import { requestPay } from '../wallet/payNav';
@@ -500,6 +502,8 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
   const [loadingHist, setLoadingHist] = useState(false);
   const [histErr, setHistErr] = useState('');
   const [removing, setRemoving] = useState(false);
+  // Whose removal is being asked about: never carried over to the next person.
+  const [asking, setAsking] = useState<string | null>(null);
 
   const dm = dmFor(c, data.dms);
   const lastPaid = recentFor(c, data.recents, data.domain);
@@ -775,20 +779,35 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
             onBlur={() => mine.keep('notes')}
             placeholder="Private notes. Never shared."
           />
-          {c.sources.includes('friend') && c.cards && (
-            <button
-              className="fr-btn is-danger"
-              disabled={removing}
-              onClick={() => {
-                setRemoving(true);
-                void removeContact(c.cards!)
-                  .then(() => navigate('/m/friends'))
-                  .catch(() => setRemoving(false));
-              }}
-            >
-              <Trash2 size={14} /> Remove from friends
-            </button>
-          )}
+          {c.sources.includes('friend') &&
+            c.cards &&
+            (asking === c.id ? (
+              <>
+                <p className="fr-small fr-muted">
+                  Remove {safeText(c.name)}? Your notes and everything else you wrote about them are erased.
+                  {walletBackupAvailable() && ` ${REMOVED_LINE}`}
+                </p>
+                <button
+                  className="fr-btn is-danger"
+                  disabled={removing}
+                  onClick={() => {
+                    setRemoving(true);
+                    void removeContact(c.cards!)
+                      .then(() => navigate('/m/friends'))
+                      .catch(() => setRemoving(false));
+                  }}
+                >
+                  <Trash2 size={14} /> Remove
+                </button>
+                <button className="fr-btn" disabled={removing} onClick={() => setAsking(null)}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button className="fr-btn is-danger" onClick={() => setAsking(c.id)}>
+                <Trash2 size={14} /> Remove from friends
+              </button>
+            ))}
         </section>
       </div>
     </div>

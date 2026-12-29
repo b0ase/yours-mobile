@@ -345,7 +345,7 @@ describe('removed on another device', () => {
       expect(names()).toEqual([]);
     });
 
-    test(`added again since by an older wallet: she is back, notes and all (${order})`, async () => {
+    test(`added again since by an older wallet: she is back, as somebody new (${order})`, async () => {
       await both();
       await on(phone);
       await removeContact([`k:${ann}`]);
@@ -355,10 +355,185 @@ describe('removed on another device', () => {
         await on(d);
         await sync(d, order);
         expect(names()).toEqual(['Ann']);
+        expect(card(ann)).toMatchObject({ identityKey: ann, notes: '' });
+        expect(awayContacts()).toEqual([]);
       }
       expect(rowsOf().has(ann)).toBe(true);
     });
   }
+
+  const kept = (d: Device) => JSON.stringify([...d.ls].filter(([k]) => k.startsWith('bwallet.book.')));
+  const inBackup = async () => JSON.stringify([...(await saved()).values()]);
+
+  test('removed is erased: here, in the backup, and on the laptop once it has answered or after 30 days', async () => {
+    for (const answer of ['OK', 'none'] as const) {
+      const secret = `secret ${answer}`;
+      await both();
+      await on(phone);
+      edit(ann, { notes: secret, phone: '0123' });
+      await sync(phone);
+      await on(laptop);
+      await sync(laptop);
+      await on(phone);
+      expect(await inBackup()).toContain(secret);
+      await removeContact([`k:${ann}`]);
+      await sync(phone);
+      expect(kept(phone)).not.toMatch(/secret|0123/);
+      expect(await inBackup()).not.toMatch(/secret|0123|"Ann"/);
+      await on(laptop);
+      await sync(laptop);
+      expect(kept(laptop)).toContain(secret);
+      expect(await inBackup()).not.toContain(secret);
+      if (answer === 'OK') answerAway(false);
+      else {
+        later(29 * DAY);
+        await on(laptop);
+        await sync(laptop);
+        expect(awayContacts()).toHaveLength(1);
+        expect(kept(laptop)).toContain(secret);
+        later(2 * DAY);
+        await on(laptop);
+        await sync(laptop);
+        editContact([], { identityKey: bo, name: 'Bo' }, { notes: 'anything' });
+      }
+      expect(kept(laptop)).not.toMatch(/secret|0123/);
+      expect(awayContacts()).toEqual([]);
+      expect(names()).not.toContain('Ann');
+    }
+  });
+
+  test('removed and added again: the old notes stay gone on both, and what is written after that is there', async () => {
+    for (const answered of [false, true]) {
+      await both();
+      await on(phone);
+      await removeContact([`k:${ann}`]);
+      if (answered) {
+        await sync(phone);
+        await on(laptop);
+        await sync(laptop);
+        await on(phone);
+      }
+      await addContact({ key: ann, name: 'Ann' });
+      expect(card(ann)!.notes).toBe('');
+      edit(ann, { phone: '5' });
+      for (const d of [phone, laptop, phone]) {
+        await on(d);
+        await sync(d);
+        expect(card(ann)).toMatchObject({ name: 'Ann', notes: '', phone: '5' });
+        expect(awayContacts()).toEqual([]);
+      }
+    }
+  });
+
+  test('removed on the phone, added by hand on the laptop before the notice is answered: new there too', async () => {
+    await both();
+    await on(phone);
+    await removeContact([`k:${ann}`]);
+    await backup(phone);
+    await on(laptop);
+    await backup(laptop); // the backup says it first
+    expect(awayContacts()).toHaveLength(1);
+    await addContact({ key: ann, name: 'Ann' });
+    expect(card(ann)).toMatchObject({ identityKey: ann, name: 'Ann', notes: '' });
+    expect(awayContacts()).toEqual([]);
+    for (const d of [laptop, phone, laptop]) {
+      await on(d);
+      await sync(d);
+      expect(card(ann)).toMatchObject({ name: 'Ann', notes: '' });
+    }
+  });
+
+  test('removed on one, edited later on the other before it knew: there on both, whole', async () => {
+    await both();
+    await on(phone);
+    await removeContact([`k:${ann}`]);
+    later(DAY);
+    await on(laptop);
+    edit(ann, { phone: '7' });
+    await on(phone);
+    await sync(phone);
+    for (const d of [laptop, phone, laptop]) {
+      await on(d);
+      await sync(d);
+      expect(card(ann)).toMatchObject({ name: 'Ann', notes: 'met in May', phone: '7' });
+      expect(names()).toEqual(['Ann']);
+    }
+  });
+
+  test('a third device kept a note of its own: it is back in the backup with her', async () => {
+    await both();
+    const tablet = new Device('tablet', world as never);
+    await tablet.use();
+    await tablet.importKeys(main, 'Main');
+    await markNoticed(deps(tablet));
+    await on(tablet);
+    await sync(tablet);
+    edit(ann, { nick: 'Annie' }); // not sent yet
+    later(DAY);
+    await on(phone);
+    await removeContact([`k:${ann}`]);
+    await sync(phone);
+    later(DAY);
+    await on(laptop);
+    edit(ann, { phone: '7' }); // before it knew
+    await on(tablet);
+    await sync(tablet);
+    expect(names()).toEqual([]);
+    for (const d of [laptop, tablet, phone, laptop]) {
+      await on(d);
+      await sync(d);
+    }
+    for (const d of [phone, laptop, tablet]) {
+      await on(d);
+      expect(card(ann)).toMatchObject({ notes: 'met in May', phone: '7', nick: 'Annie' });
+    }
+  });
+
+  test('blocked here and removed on the other: brought back whole, and still blocked', async () => {
+    await both();
+    setSender(pubOf(main), ann, { blocked: true });
+    await on(phone);
+    later(1000);
+    await removeContact([`k:${ann}`]);
+    await sync(phone);
+    await on(laptop);
+    await sync(laptop);
+    expect(names()).toEqual([]);
+    expect(card(ann)!.blocked).toEqual(['*']);
+    answerAway(true);
+    await sync(laptop);
+    expect(names()).toEqual(['Ann']);
+    expect(card(ann)).toMatchObject({ notes: 'met in May', blocked: ['*'] });
+  });
+
+  for (const where of ['here', 'on another device'])
+    test(`removed before the update and added again ${where}: her key is there, and a block holds`, async () => {
+      await on(phone);
+      await addContact({ key: ann, name: 'Ann' });
+      await friends();
+      // As the wallet before this one kept a removal: nothing in it.
+      await on(phone);
+      const k = `bwallet.book.${pubOf(main)}`;
+      const b = JSON.parse(phone.ls.get(k)!);
+      const old = { id: `k:${ann}`, v: null, at: world.clock.t, dev: b.recs[`k:${ann}`].dev };
+      rowsOf().clear();
+      for (const x of [...phone.ls.keys()]) if (x.startsWith('bwallet.calls.friends')) phone.ls.delete(x);
+      phone.ls.set(k, JSON.stringify({ ...b, recs: { [old.id]: old }, lists: {} }));
+      await on(phone);
+      expect(names()).toEqual([]);
+      later(DAY);
+      if (where === 'here') await addContact({ key: ann, name: 'Ann' });
+      else rowsOf().set(ann, { key: ann, name: 'Ann', avatar: null, at: `save ${++saves}` });
+      await friends();
+      expect(names()).toEqual(['Ann']);
+      expect(card(ann)!.identityKey).toBe(ann);
+      setSender(pubOf(main), ann, { blocked: true });
+      expect(card(ann)!.blocked).toEqual(['*']);
+      expect(Object.values(_book()!.recs).filter((r) => r.v)).toHaveLength(1);
+      expect(
+        [...Object.entries(phone.local)].filter(([x]) => x.includes('blocked-mirror')).flatMap(([, v]) => v),
+      ).toContain(ann);
+    });
 
   test('nothing says whether she was added again: the person is asked, and either answer holds', async () => {
     for (const back of [false, true]) {
@@ -381,7 +556,8 @@ describe('removed on another device', () => {
       await sync(tablet);
       expect(names()).toEqual(back ? ['Ann'] : []);
       expect(rowsOf().has(ann)).toBe(back);
-      if (back) expect(card(ann)!.notes).toBe('met in May');
+      // It never had her, and removed is erased: she comes back by name.
+      if (back) expect(card(ann)).toMatchObject({ identityKey: ann, name: 'Ann', notes: '' });
     }
   });
 });

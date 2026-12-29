@@ -60,7 +60,7 @@ import {
 import { openRecords, sealRecords } from './seal';
 import { looksLikeKeys } from './secrets';
 import { isObject, type Account } from './sources';
-import { stateOf, updateState, type Owner, type WalletBackupState } from './state';
+import { oneAtATime, stateOf, updateState, type Owner, type WalletBackupState } from './state';
 
 export type BackupDeps = {
   store: ChromeStorageService;
@@ -91,17 +91,7 @@ const MAX_TRIES = 4;
 
 // ── One at a time ──────────────────────────────────────────────────────────────────────────────────────────
 
-const LOCK = 'bwx-wallet-backup';
-let tail: Promise<unknown> = Promise.resolve();
-
-/** One at a time in this window and, where the browser has locks, in every window of the wallet. */
-const exclusive = <T>(run: () => Promise<T>): Promise<T> => {
-  const locks = (globalThis as { navigator?: { locks?: LockManager } }).navigator?.locks;
-  const task = () => (typeof locks?.request === 'function' ? (locks.request(LOCK, run) as Promise<T>) : run());
-  const result = tail.then(task, task);
-  tail = result.catch(() => undefined);
-  return result;
-};
+const exclusive = oneAtATime('bwx-wallet-backup');
 
 const codeOf = (e: unknown): BackupProblem => {
   if (e instanceof BackupError) return e.code;
@@ -186,6 +176,21 @@ const outOf = (o: Open, s: WalletBackupState, owner: string): Set<string> => {
   );
 };
 
+/** What is remembered about one main account's backup, and says nothing about another's. */
+const NEW_OWNER = {
+  n: null,
+  counts: undefined,
+  shrunk: null,
+  cards: undefined,
+  mine: undefined,
+  shared: undefined,
+  askOnly: undefined,
+  only: undefined,
+  top: undefined,
+  here: undefined,
+  readBack: false,
+} satisfies Partial<WalletBackupState>;
+
 type Ready = { state: WalletBackupState; device: Device; line: Line };
 
 /** Everything one try needs, read fresh: storage, the switch, the owner and its key. null: the backup is off. */
@@ -207,15 +212,7 @@ const ready = async (d: Deps): Promise<Ready | null> => {
     const was = state.owner && state.owner.key !== key ? state.owner : null;
     const fresh = was
       ? {
-          n: null,
-          counts: undefined,
-          shrunk: null,
-          cards: undefined,
-          mine: undefined,
-          shared: undefined,
-          top: undefined,
-          here: undefined,
-          readBack: false,
+          ...NEW_OWNER,
           olds: [...(state.olds ?? []).filter((x) => x.key !== key && x.key !== was.key), was],
         }
       : {};
@@ -308,8 +305,11 @@ const revive =
     return out;
   };
 
-/** What a run is for. `older`: bring that copy's things back. `from`: the newest can't be opened, start from that one. */
-type Ask = { older?: number; from?: number };
+/**
+ * What a run is for. `older`: bring that copy's things back. `from`: the newest can't be opened, start from that one.
+ * `lower`: the server lost its newest copies, and the person said to go on from what it still has.
+ */
+type Ask = { older?: number; from?: number; lower?: true };
 
 const openPicked = async (line: Line, n: number): Promise<Records> => {
   const c = await getCopy(line, n);
@@ -333,6 +333,7 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
     const quiet =
       attempt === 0 &&
       picked === undefined &&
+      !ask.lower &&
       !!state.n &&
       !hasNews(device) &&
       !(state.olds?.length && !state.readBack);
@@ -358,7 +359,7 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
       }));
       return { on: false, arrived };
     }
-    if (copy.n < Math.max(state.n ?? 0, state.top ?? 0)) throw new BackupError('older');
+    if (!ask.lower && copy.n < Math.max(state.n ?? 0, state.top ?? 0)) throw new BackupError('older');
     let damaged = false;
     const saved: Records = copy.bundle
       ? await openRecords(copy.bundle, line.owner, copy.n).catch((e: unknown) => {
@@ -407,7 +408,9 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
             known.delete(c.id);
             continue;
           }
-          const kept = has && has.at === c.at && has.dev === c.dev ? has : c;
+          // More than it was given (what it had kept of somebody who is back) is an edit, though its date is no later.
+          const less = has && cardHash(book.mergeRecs([bare(c)], [bare(has)])[0]) === cardHash(bare(c));
+          const kept = less && has.at === c.at && has.dev === c.dev ? has : c;
           if (!was || cardHash(was) !== cardHash(kept)) arrived++;
           known.set(c.id, kept);
         }
@@ -425,7 +428,13 @@ const backUp = async (d: Deps, ask: Ask): Promise<Outcome> => {
     };
     if (copy.bundle && !damaged && recordsText(s.merged) === recordsText(saved)) {
       markSent(device.owner, s.rev);
-      await updateState(d.store, (x) => ({ ...x, ...done, n: copy.n, readBack: true }));
+      await updateState(d.store, (x) => ({
+        ...x,
+        ...done,
+        n: copy.n,
+        readBack: true,
+        ...(ask.lower ? { top: copy.n } : {}),
+      }));
       return { on: true, arrived, mark: s.mark };
     }
 
@@ -551,6 +560,16 @@ export const startFrom = async (deps: BackupDeps, n: number): Promise<Outcome> =
   return d.enabled ? exclusive(() => run(d, { from: n })) : OFF;
 };
 
+/**
+ * The server gives an older copy than this device has seen, and stays with it: what it has and what is on this device
+ * become the newest one. Every copy it still has stays. Another device that saw the lost ones asks the same until the
+ * number has passed theirs.
+ */
+export const startAgainHere = async (deps: BackupDeps): Promise<Outcome> => {
+  const d = full(deps);
+  return d.enabled ? exclusive(() => run(d, { lower: true })) : OFF;
+};
+
 const dropOld = async (d: Deps, address: string): Promise<void> => {
   try {
     await deleteCopies(await lineFor(d, address));
@@ -591,17 +610,28 @@ const runId = (p: Payment): string => `${p.subId ? SUBS : POTS}|${p.potId}|${p.s
 /** Written by another device, as far as the record says. */
 const isForeign = (r: BackupRecord, s: WalletBackupState): boolean =>
   isCard(r.id) ? !['', '?', addressBook()?.device() ?? r.dev].includes(r.dev.split('~')[0]) : r.dev !== s.dev;
+const devOf = (r: BackupRecord): string => r.dev.split('~')[0];
+/** No answer means wait: another device may be paying. */
+const mustWait = (s: WalletBackupState): boolean => !!s.shared && !s.only;
 /** Remember the number of a copy, and whether anything in it is from another device. */
 const noteCopy = async (d: Deps, owner: string, n: number, all: Records): Promise<WalletBackupState> => {
+  const change = (x: WalletBackupState): WalletBackupState => {
+    // A slow answer about the main account before this one: its numbers say nothing about this one's.
+    if (x.owner && x.owner.key !== owner) return x;
+    const foreign = [...all.values()].filter((r) => isForeign(r, x));
+    const shared = x.shared || foreign.length > 0 || undefined;
+    // They said there was no other device, and one has written since.
+    const { only: said } = x;
+    const only = said && foreign.some((r) => !(r.at <= (said[devOf(r)] ?? -1))) ? undefined : said;
+    const askOnly = x.askOnly ?? (shared && !x.shared && !x.top && !x.n ? true : undefined);
+    // Without an owner yet nobody can say whose number it is.
+    const top = x.owner ? Math.max(x.top ?? 0, n) : x.top;
+    return shared === x.shared && only === said && askOnly === x.askOnly && top === x.top
+      ? x
+      : { ...x, top, shared, only, askOnly };
+  };
   const s = await readState(d.store);
-  // A slow answer about the main account before this one: its numbers say nothing about this one's.
-  const about = (x: WalletBackupState) => !x.owner || x.owner.key === owner;
-  if (!about(s)) return s;
-  const shared = s.shared || [...all.values()].some((r) => isForeign(r, s)) || undefined;
-  if (n <= (s.top ?? 0) && shared === s.shared) return s;
-  return updateState(d.store, (x) =>
-    about(x) ? { ...x, top: Math.max(x.top ?? 0, n), shared: x.shared || shared } : x,
-  );
+  return change(s) === s ? s : updateState(d.store, change);
 };
 /** The newest copy, for a question about payments. Null: there is none. Throws when what came is no answer. */
 const askCopy = async (d: Deps): Promise<{ all: Records; s: WalletBackupState; owner: string } | null> => {
@@ -634,7 +664,7 @@ export const runningElsewhere = async (deps: BackupDeps, payments: readonly Paym
   if (!before.noticedAt) return { state: 'no' };
   try {
     const found = await askCopy(d);
-    if (!found) return { state: before.shared ? 'unknown' : 'no' };
+    if (!found) return { state: mustWait(before) ? 'unknown' : 'no' };
     for (const p of payments) {
       const device = claimOf(found.all.get(runId(p)), found.s);
       if (device) return { state: 'yes', device };
@@ -666,7 +696,7 @@ export const takenElsewhere = async (deps: BackupDeps, p: Required<Payment>, wai
   } catch {
     return 'unknown';
   }
-  const noAnswer: Taken = before.shared ? 'unknown' : 'no';
+  const noAnswer: Taken = mustWait(before) ? 'unknown' : 'no';
   if (!before.on) {
     // The person turned it off here: nothing to ask. Deleted elsewhere: who runs what was never heard, so they say it once.
     const lost = before.shared && before.deletedElsewhere && before.owner && !before.here?.[ids[1]];
@@ -696,6 +726,32 @@ export const takenElsewhere = async (deps: BackupDeps, p: Required<Payment>, wai
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<Taken>((r) => (timer = setTimeout(() => r(noAnswer), waitMs)));
   return Promise.race([check().catch(() => noAnswer), late]).finally(() => clearTimeout(timer));
+};
+
+/**
+ * "Is this your only device?", asked once where the first copy had things from another one: after a reinstall that is this
+ * device as it was. No: as before. Yes needs the newest copy, to know what counts as later. Rejects when it can't be read.
+ */
+export const answerOnly = async (deps: BackupDeps, yes: boolean): Promise<void> => {
+  const d = full(deps);
+  if (!d.enabled) return;
+  if (!yes) {
+    await updateState(d.store, (s) => ({ ...s, askOnly: undefined, only: undefined }));
+    return;
+  }
+  let found: Awaited<ReturnType<typeof askCopy>>;
+  try {
+    found = await askCopy(d);
+  } catch (e) {
+    throw new BackupError(codeOf(e));
+  }
+  await updateState(d.store, (s) => {
+    if (found && s.owner?.key !== found.owner) return s;
+    const only: Record<string, number> = {};
+    for (const r of found?.all.values() ?? [])
+      if (isForeign(r, s)) only[devOf(r)] = Math.max(only[devOf(r)] ?? 0, r.at);
+    return { ...s, askOnly: undefined, only };
+  });
 };
 
 /** The person's word that this device runs these. The others hear of it from the next copy, and before they pay. */
@@ -733,7 +789,7 @@ export const turnOn = async (deps: BackupDeps): Promise<Outcome> => {
       ...s,
       on: true,
       // The owner is gone from this device: turning it on is the person choosing the one that is here now.
-      owner: s.owner && o.accounts[s.owner.address] ? s.owner : undefined,
+      ...(s.owner && !o.accounts[s.owner.address] ? { ...NEW_OWNER, owner: undefined } : {}),
       n: null,
       problem: null,
       offBecause: null,

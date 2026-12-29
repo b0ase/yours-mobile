@@ -7,11 +7,14 @@
  *  - A change the wallet makes by itself (a name from the friends list, a picture, a proven key) gets no date. It counts
  *    as a step on top of the value it changed, so it never beats an edit a person made after that value. It never clears
  *    a text and never lifts a block.
- *  - Removing hides the card. The later of removing it and editing it, by a person, says which. Its fields are kept until
- *    the removal is forgotten, so an edit made elsewhere, or "Bring back", brings back all of it. Somebody blocked where
- *    the removal wasn't known stays blocked, as a sender only.
+ *  - Removing erases what the card said, here and in the record: that keeps only when each field was changed, so a text it
+ *    had seen never comes back with somebody added again, and any block. The later of removing it and editing it, by a
+ *    person, says whether the card is there; an edit made later elsewhere brings what that device still has. Somebody
+ *    blocked where the removal wasn't known stays blocked, as a sender only.
  *
  * Merging gives the same answer in any order, however often: an edit is kept while no other side has seen and replaced it.
+ * (With a removal in between, a text only one device had can be missing elsewhere until that device adds what it kept:
+ * store.ts Gone.)
  */
 import {
   blankCard,
@@ -32,7 +35,7 @@ import {
 
 /** [date, device, steps the wallet took since, value]. Date 0, no device: nobody's but the wallet's. No value: as on the card. */
 export type Version = [at: number, dev: string, steps: number, v?: unknown];
-/** `s`: the edits that stand. `c`: the last edit seen of each device, when that says more than `s` does. */
+/** `s`: the edits that stand; none when it was erased. `c`: the last edit seen of each device, when that says more than `s` does. */
 export type Field = { s: Version[]; c?: Record<string, number> };
 /** By field; `from|<src>|<acct>` for each place the card came from; LIFE for whether it is there at all. */
 export type Fields = Record<string, Field>;
@@ -65,6 +68,10 @@ const isTheirs = (k: string) => isText(k) || k === 'favourite' || k === 'blocked
 /** Dates below this only count what a device brought in from its older lists. */
 const UNDATED = 1_000_000;
 const inside = (k: string) => k === LIFE || k.startsWith(WAS);
+/** What a removed card is still known by, for as long as it is blocked. */
+const isWho = (k: string) => k === 'name' || (FOUND.includes(k) && k !== 'avatar');
+/** What removing takes away: all but the dates, a block and the lists it was in. */
+const isErased = (k: string) => !inside(k) && !k.startsWith(FROM) && k !== 'blocked';
 
 type State = Record<string, { s: Version[]; c: Record<string, number> }>;
 
@@ -90,6 +97,11 @@ const seenIn = (s: Version[]): Record<string, number> => {
 /** Has that side seen this one (and, not having it any more, replaced it)? Anything a person set replaces the wallet's own. */
 const replaced = (f: State[string], [at, dev]: Version) => (dev ? (f.c[dev] ?? -1) >= at : Object.keys(f.c).length > 0);
 
+/** The wallet's word where a person's was erased: a step on top of the last edit there was, so that one stays gone. */
+const onTop = (c: Record<string, number>, v: unknown): Version => {
+  const [dev, at] = Object.entries(c).sort(([d, m], [e, n]) => n - m || (d < e ? 1 : -1))[0];
+  return [at, dev, 1, v];
+};
 const mergeField = (a: State[string] | undefined, b: State[string] | undefined): State[string] => {
   if (!a || !b) return (a ?? b)!;
   const same = (x: Version) => (y: Version) => x[0] === y[0] && x[1] === y[1];
@@ -141,7 +153,19 @@ const cardOf = (st: State): Card => {
 };
 /** LIFE says true, or when it was removed. */
 const isThere = (st: State) => st[LIFE]?.s[0]?.[3] === true;
-/** What a removed card said. */
+export const isHere = (r: Rec | undefined): boolean => !!r && isThere(unpack(r));
+/**
+ * Whether what is erased in `a` says anything about `b`. Erased by a person: about what is older than that. By the wallet,
+ * which only follows a list: about nothing. (Each step of the wallet's on LIFE turns it round, so an odd number means the
+ * person had said the opposite.)
+ */
+const erasedFor = (a: State, b: State): boolean => {
+  const life = a[LIFE].s[0];
+  if (!life[2] && isThere(a)) return true; // the person's own card: what it doesn't have, they took away
+  const byPerson = isThere(a) === life[2] % 2 > 0;
+  return byPerson && order(life, b[LIFE].s[0]) <= 0;
+};
+/** The card, or what is left of a removed one. */
 export const hiddenCard = (r: Rec): Card => cardOf(unpack(r));
 /** Removed by the person, here or elsewhere: only they bring it back. */
 export const removedByPerson = (r: Rec | undefined): boolean => {
@@ -203,7 +227,7 @@ const unpack = (r: Rec): State => {
     for (const [dev, at] of Object.entries(f.c ?? {})) if (isDate(at)) c[dev] = Math.max(c[dev] ?? 0, at);
     // The wallet's own goes once a person has set it.
     const stand = Object.keys(c).length ? s.filter((x) => x[1]) : s;
-    if (stand.length) st[k] = { s: stand.sort(order), c };
+    if (stand.length || Object.keys(c).length) st[k] = { s: stand.sort(order), c };
   }
   return undated(r, st);
 };
@@ -215,14 +239,31 @@ const senderOnly = (c: Card): Card => ({
   from: [{ src: 'mail', acct: '' }],
 });
 const pack = (id: string, st: State): Rec => {
-  const card = cardOf(st);
   const there = isThere(st);
+  if (!there) {
+    const blocked = (st.blocked?.s ?? []).some((x) => where(x[3]).length);
+    // Only a person's removal says that what it saw is to stay gone; the wallet's follows a list, and says nothing.
+    const byPerson = st[LIFE].s[0][2] % 2 === 0;
+    st = Object.fromEntries(
+      Object.entries(st).flatMap(([k, x]): [string, State[string]][] =>
+        !isErased(k) || (blocked && (isWho(k) || k === 'trusted'))
+          ? [[k, x]]
+          : byPerson
+            ? [[k, { s: [], c: x.c }]]
+            : [],
+      ),
+    );
+  }
+  const card = cardOf(st);
   const v = there ? card : card.blocked.length ? senderOnly(card) : null;
   const f: Fields = {};
   let last: Version = [0, '', 0];
   for (const k of Object.keys(st).sort()) {
     const { s, c } = st[k];
-    if (!s.length) continue;
+    if (!s.length) {
+      if (Object.keys(c).length) f[k] = { s: [], c };
+      continue;
+    }
     if (order(s[0], last) < 0) last = s[0];
     const shown =
       there && s.length === 1 && !inside(k) && (k.startsWith(FROM) ? !!s[0][3] : sameValue(card[k as 'name'], s[0][3]));
@@ -271,11 +312,27 @@ export const cleanRec = (id: string, r: unknown): Rec | null => {
 export const mergeRec = (a: Rec | undefined, b: Rec): Rec => {
   if (!a || a === b) return b;
   const [x, y] = [unpack(a), unpack(b)];
-  const out: State = {};
-  for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) out[k] = mergeField(x[k], y[k]);
   // There or not is one answer, never two: the later one.
   const s = [x[LIFE].s[0], y[LIFE].s[0]].sort(order).slice(0, 1);
-  out[LIFE] = { s, c: seenIn(s) };
+  const out: State = { [LIFE]: { s, c: seenIn(s) } };
+  const there = isThere(out);
+  // A side whose erasing says nothing about the other: only what it does have counts.
+  const only = (g: State[string] | undefined, whole: boolean) =>
+    !g || whole ? g : g.s.length ? { s: g.s, c: seenIn(g.s) } : undefined;
+  const [p, q] = [erasedFor(x, y), erasedFor(y, x)];
+  for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) {
+    if (k === LIFE) continue;
+    const [m, n] = [x[k], y[k]];
+    if (there && isErased(k)) {
+      const [a, b] = [only(m, p), only(n, q)];
+      if (a || b) out[k] = mergeField(a, b);
+    } else if (!there && isWho(k) && m && n && !m.s.length !== !n.s.length) {
+      // Erased on one side: a sender who is blocked keeps the name the other has.
+      const { c } = mergeField(m, n);
+      const s = (m.s.length ? m.s : n.s).map((v) => (v[1] || !Object.keys(c).length ? v : onTop(c, v[3])));
+      out[k] = { s, c };
+    } else out[k] = mergeField(m, n);
+  }
   return pack(b.id, out);
 };
 export const mergeRecs = (a: Recs, b: Recs): Recs => {
@@ -321,6 +378,10 @@ const set = (st: State, k: string, v: unknown, how: Stamp, at: number, old?: unk
     st[k] = { s: [[0, '', 0, v]], c: {} };
     return;
   }
+  if (!was.s.length) {
+    st[k] = { s: [onTop(was.c, v)], c: was.c };
+    return;
+  }
   // On what a person says about somebody only the latest is added to: the others stand. The rest is the wallet's to set.
   const s = was.s.map((x, i): Version => (i && isTheirs(k) ? x : [x[0], x[1], x[2] + 1, v]));
   st[k] = { s: s.sort(order), c: was.c };
@@ -341,12 +402,8 @@ export const changeRec = (id: string, r: Rec | undefined, next: Card, how: Stamp
   const at = nextDate(st, how.now);
   const now = { ...blankCard({}), ...next } as unknown as Record<string, unknown>;
   const old = was as unknown as Record<string, unknown>;
-  const blank = blankCard({}) as unknown as Record<string, unknown>;
   const keys = [...new Set([...Object.keys(old), ...Object.keys(now)])].filter((k) => k !== 'from');
-  // Blocked, though removed: what else was written isn't on the card, so leaving it empty isn't clearing it.
-  const under = (k: string) =>
-    !!r?.v && !isThere(st) && isTheirs(k) && !LISTS.includes(k) && sameValue(blank[k], now[k]);
-  let changed = keys.filter((k) => !sameValue(old[k], now[k]) && !under(k));
+  let changed = keys.filter((k) => !sameValue(old[k], now[k]));
   if (how.by !== 'person')
     // The wallet adds to what a person says about somebody. It takes nothing of it away.
     changed = changed.filter((k) => {
@@ -357,7 +414,7 @@ export const changeRec = (id: string, r: Rec | undefined, next: Card, how: Stamp
   // Texts that were typed apart are shown together: with a person's word on one of them, that is what they say.
   else if (changed.some((k) => isText(k) || k === 'name')) {
     const apart = ONE.filter((k) => (st[k]?.s.length ?? 0) > 1);
-    if (apart.length) changed = [...new Set([...changed, ...[...apart, 'notes'].filter((k) => !under(k))])];
+    if (apart.length) changed = [...new Set([...changed, ...apart, 'notes'])];
   }
   for (const k of changed) set(st, k, now[k], how, at, old[k]);
   const key = (f: Card['from'][number]) => `${FROM}${f.src}|${f.acct}`;

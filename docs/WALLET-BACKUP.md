@@ -47,9 +47,15 @@ version doesn't know, or for an account that isn't here, are carried along untou
   of a note or number both texts are shown (the later where it was typed, the other in the notes), and a block stays.
 - What the wallet does by itself (a name from the friends list, a picture, a proven key) has no date. It never beats a
   person's edit, clears a text or lifts a block.
-- Removing hides a card. What it said stays in its record for the 180 days a removal is remembered, so an edit made
-  elsewhere, or "Bring back", brings back all of it. Somebody removed on another device is told about once, whichever of
-  the backup and the friends list says so first.
+- Removing erases. What is left in the record is the dates and any block (with the key and name it needs), no text. An
+  edit made later on a device that didn't know of the removal brings that device's whole card back.
+- A device that hears of a removal made elsewhere tells the person once, whichever of the backup and the friends list says
+  so first, and keeps its own full card until they answer, or for 30 days. "Bring back" uses that. A device that never
+  had the card, or answers later, brings back the name only. The kept card is never in the backup.
+- Removed and then added again is somebody new: the old notes don't come back.
+- With a removal in between, merging the same copies in another order can leave out text that only one device had, until
+  that device backs up again and adds what it kept.
+- Copies saved before the removal still hold what was erased, until they go. The question before a removal says so.
 - Still in the friends list after a removal: when the server's own time of saving is the one that was removed, the removal
   is finished there; when it is another, they were added again and are back; when nothing says, the person is asked.
 - An older copy brought back adds to a card: today's text stays, the older one goes to the notes, blocks stay as they are.
@@ -66,8 +72,16 @@ Which device runs a pot or subscription is a record of its own (`#run`). Resume 
 another device; going on moves it here, and the other one stops when it next reads the backup
 or when it is about to pay: before each automatic payment it reads the newest copy, and doesn't pay if another device's
 claim is the later one. When it can't check (over 8 seconds, no server, or a copy with a lower number than one seen before) it pays as before if
-the backup never held anything from another device. Otherwise the payment stays due and is tried again every five minutes
+the backup never held anything from another device, or the person said this is their only one. Otherwise the payment stays due and is tried again every five minutes
 while the wallet is open; after a day the person is told and can pay it by hand.
+
+Where the first copy a device reads already has things from another one (a second device, or this one after a reinstall),
+Home asks once "Is this your only device?" if there are subscriptions. Yes: no answer doesn't stop a payment (`only`, with
+the last date seen from every device then), until anything later, or from a device not in it, turns up. No: it waits.
+
+**Accepted gap:** a phone that has never heard of a second device pays when the server doesn't answer. If a second device
+took the payment over and the first has not read a copy since, both can pay that once. From the first copy it reads with
+anything from another device, it waits instead.
 
 Another device's claim, and no claim of this device's own (both ran it before there was a backup, or this one's was lost):
 nothing is paid here and the person is asked once which device should (`potsEngine.ts` `choosePayer`), for the whole pot.
@@ -96,7 +110,10 @@ Tests use `testServer.ts`, a pretend one in memory.
 
 `deleted: true` means the person deleted the backup: the wallet turns it off until they turn it on, and Home says so
 unless it was deleted on this device. The highest number seen is remembered: a lower one is an old copy and is never used,
-also after off and on. Only deleting every backup from this device starts the count again. A newest copy that
+also after off and on. If the server stays there it has lost the newer ones: "Start again from this device" (Settings ›
+Backup, two taps) merges what it has with this device and goes on from its number. Every copy stays. Another device that
+saw the lost ones needs the same two taps, until the number has passed theirs. Deleting every backup from this device also
+starts the count again. A newest copy that
 can't be opened is never written over by itself: the person can pick an older one to start from, which is merged with the
 device and saved as the newest. Every copy stays. Any 503 is "try later" and never shown as something wrong. `shrunk: true` goes with a copy that has under half the contacts or records of
 the one before; the person is told and can bring that one back.

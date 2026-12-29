@@ -65,14 +65,20 @@ import {
 import {
   changeRec,
   cleanRec,
-  hiddenCard,
+  isHere,
   joinRecs,
+  mergeRec,
+  removedByPerson,
   mergeRecs,
   removeRec,
   saidNotFriend,
   type By,
   type Stamp,
 } from './edits';
+
+/** `rec`: with its dates, for when an edit made elsewhere shows it wasn't removed after all. */
+type Gone = { card: Card; rec?: Rec; at: number };
+const GONE_MS = 30 * 86_400_000;
 
 interface Book {
   owner: string;
@@ -83,8 +89,8 @@ interface Book {
   lists: Record<string, Record<string, string>>;
   /** Addresses followed in the Feed when they were last taken in. */
   follows: string[];
-  /** Cards removed on another device, whole, in case they are brought back. */
-  gone: Record<string, Card>;
+  /** Removed on another device: what this one had, on this device only, until the person has answered or for GONE_MS. */
+  gone: Record<string, Gone>;
   /** Of those, the ones the person still has to be told about: the backup said so, not the friends list. */
   away: string[];
 }
@@ -124,6 +130,15 @@ const recsOf = (v: unknown): Recs =>
       return rec ? [[id, rec] as [string, Rec]] : [];
     }),
   );
+const goneOf = (v: unknown): Book['gone'] =>
+  Object.fromEntries(
+    Object.entries(obj<Gone | Card>(v)).flatMap(([id, x]) => {
+      // As it was kept before it had a date: from now.
+      const g = x && 'card' in x ? x : { card: x as Card, at: Date.now() };
+      if (!g.card || typeof g.card !== 'object' || !(Date.now() - g.at < GONE_MS)) return [];
+      return [[id, { card: g.card, at: g.at, ...(g.rec && { rec: cleanRec(id, g.rec) ?? undefined }) }]];
+    }),
+  );
 const read = (owner: string): Book => {
   const v = obj<unknown>(json(bookKey(owner)));
   return {
@@ -132,7 +147,7 @@ const read = (owner: string): Book => {
     brought: strings(v.brought),
     lists: obj(v.lists),
     follows: strings(v.follows),
-    gone: obj(v.gone),
+    gone: goneOf(v.gone),
     away: strings(v.away),
   };
 };
@@ -221,12 +236,20 @@ const edit = (fn: (b: Book, put: PutCard, remove: Remove) => void, by: By, more:
       const r = b.recs[id];
       b.recs[id] = changeRec(id, r, change(r?.v ?? null), stamp(how)) ?? r;
       if (!b.recs[id]) delete b.recs[id];
+      // Back by the wallet's doing: with what was kept of them, or the next edit would be made without it.
+      const rec = by !== 'person' && !isHere(r) && isHere(b.recs[id]) ? b.gone[id]?.rec : undefined;
+      if (rec) {
+        b.recs[id] = mergeRec(rec, b.recs[id]);
+        forgetGone(b, id);
+      }
     },
     (id, how) => {
       if (b.recs[id]) b.recs[id] = removeRec(b.recs[id], stamp(how));
     },
   );
   b.recs = dropOldRemovals(b.recs, now);
+  b.gone = goneOf(b.gone);
+  b.away = b.away.filter((id) => b.gone[id]);
   const kept = write(b);
   mirror(b);
   emit();
@@ -277,7 +300,7 @@ const leaveList = (b: Book, put: PutCard, remove: Remove, acct: string, key: str
   const free = holds(card.writesFree, '*') ? mine.map((a) => a.key) : card.writesFree;
   const rest = { ...left, writesFree: hasFrom(left, 'friend') ? free.filter((a) => a !== acct) : [] };
   if (hasFrom(rest, 'friend') || hasFrom(rest, 'bchat') || hasFrom(rest, 'follow')) return put(id, () => rest);
-  b.gone[id] = { ...rest, writesFree: card.writesFree };
+  b.gone[id] = { card: { ...rest, writesFree: card.writesFree }, rec: b.recs[id], at: Date.now() };
   if (isMarked(rest)) {
     const { blocked, trusted, name } = rest;
     const mark = { ...blankCard(rest, name), blocked, trusted };
@@ -289,20 +312,12 @@ const leaveList = (b: Book, put: PutCard, remove: Remove, acct: string, key: str
 };
 /** Where the card of somebody removed on another device is kept. */
 const goneId = (b: Book, key: string) =>
-  Object.keys(b.gone).find((id) => b.gone[id].identityKey === key) ?? cardId({ identityKey: key });
+  Object.keys(b.gone).find((id) => b.gone[id].card.identityKey === key) ?? cardId({ identityKey: key });
 /** They are back, or the person has said what they want: nothing is kept for them. */
 const forgetGone = (b: Book, id: string) => {
   delete b.gone[id];
   b.away = b.away.filter((x) => x !== id);
 };
-/** Somebody who was removed, as they were: what was written about them, and the lists they were in here. */
-const asTheyWere = (b: Book, id: string): Card | undefined => {
-  const r = b.recs[id];
-  const kept = b.gone[id];
-  if (!r) return kept;
-  return { ...hiddenCard(r), from: kept?.from ?? [], writesFree: kept?.writesFree ?? [] };
-};
-
 /* ── Whose it is ─────────────────────────────────────────────────────────────────────── */
 
 /** The person's accounts on this device. Agent accounts and pots are not among them. */
@@ -476,18 +491,20 @@ const takeOnce = (): boolean => {
           continue;
         }
         if (what === 'ask') {
-          b.gone[id] ??= { ...hiddenCard(b.recs[id]), name: hiddenCard(b.recs[id]).name || f.name, from: [from] };
+          b.gone[id] ??= { card: withFrom(blankCard({ identityKey: f.key }, f.name), from), at: Date.now() };
           b.away = [...new Set([...b.away, id])];
           continue;
         }
         put(
           id,
           (c) => {
-            const card = c ?? asTheyWere(b, id) ?? blankCard({ identityKey: f.key }, f.name);
+            // Added again since they were removed: new, as when it is done here. Else what was kept, if anything was.
+            const card = c ?? (what === 'theirs' ? b.gone[id]?.card : null) ?? blankCard({}, f.name);
             const isNew = !hasFrom(card, 'friend', s.me);
             return withFrom(
               {
                 ...card,
+                identityKey: f.key,
                 name: !c || (was[f.key] !== undefined && was[f.key] !== f.name) ? f.name : card.name,
                 avatar: card.avatar ?? f.avatar,
                 // As before the book: a friend of this account writes to its mailbox free.
@@ -512,7 +529,7 @@ const takeOnce = (): boolean => {
 export const awayContacts = (): { key: string; name: string }[] => {
   const listed = friendsNews().away;
   const b = book();
-  const more = (b?.away ?? []).flatMap((id) => (b!.gone[id] ? [b!.gone[id]] : []));
+  const more = (b?.away ?? []).flatMap((id) => (b!.gone[id] ? [b!.gone[id].card] : []));
   return [
     ...listed,
     ...more
@@ -524,10 +541,17 @@ export const awayContacts = (): { key: string; name: string }[] => {
 export const answerAway = (bringBack: boolean) => {
   const { away } = friendsNews();
   const b0 = load();
-  const ids = b0 ? [...new Set([...b0.away, ...away.map((f) => goneId(b0, f.key))])] : [];
+  const from = { src: 'friend' as const, acct: shownAccount()?.me ?? '' };
+  const names = new Map(away.map((f) => [b0 ? goneId(b0, f.key) : f.key, f]));
+  const ids = b0 ? [...new Set([...b0.away, ...names.keys()])] : [];
   const gone = ids.flatMap((id) => {
-    const card = b0!.recs[id]?.v ? undefined : asTheyWere(b0!, id);
-    return card ? [{ id, card }] : [];
+    const now = b0!.recs[id]?.v;
+    if (now && isListed(now)) return [];
+    const f = names.get(id);
+    // Kept too long ago: they come back by name only.
+    const card = b0!.gone[id]?.card ?? (f && withFrom(blankCard({ identityKey: f.key }, f.name), from));
+    // Still blocked, or trusted, here: that isn't what was asked.
+    return card ? [{ id, card: now ? { ...card, blocked: now.blocked, trusted: now.trusted } : card }] : [];
   });
   if (ids.length)
     edit((b, put) => {
@@ -776,10 +800,13 @@ export const addContact = async (f: NewContact): Promise<Kept> => {
       : edit((b, put) => {
           const id = findCard(b.recs, { identityKey: f.key }) ?? cardId({ identityKey: f.key });
           put(id, (c) => {
-            const card = c ?? b.gone[id] ?? blankCard({ identityKey: f.key });
+            // Removed by the person, here or on another device, and added again: new. Only gone from a list: as they were.
+            const kept = removedByPerson(b.recs[id]) ? null : b.gone[id]?.card;
+            const card = c ?? kept ?? blankCard({});
             return withFrom(
               {
                 ...card,
+                identityKey: f.key,
                 name: f.name.trim().slice(0, 80) || card.name,
                 avatar: f.avatar ?? card.avatar,
                 paymail: f.paymail?.toLowerCase() ?? card.paymail,
@@ -966,13 +993,17 @@ export const takeRecs = (key: string, recs: Recs): void => {
     const inLists = (id: string | null) => !!id && !!b.recs[id].v && isListed(b.recs[id].v!);
     for (const { id } of Object.values(came)) {
       const before = was[id]?.v;
-      if (inLists(id)) forgetGone(b, id);
-      else if (
+      if (inLists(id)) {
+        // There after all. What only this device had is still an edit nobody replaced.
+        const rec = before ? undefined : b.gone[id]?.rec;
+        if (rec) b.recs[id] = mergeRec(rec, b.recs[id]);
+        forgetGone(b, id);
+      } else if (
         before &&
         (hasFrom(before, 'friend') || hasFrom(before, 'note') || (isListed(before) && isPersonal(before))) &&
         !inLists(findCard(b.recs, before)) // joined into another card of theirs: nobody went
       ) {
-        b.gone[id] = before;
+        b.gone[id] = { card: before, rec: was[id], at: Date.now() };
         b.away = [...new Set([...b.away, id])];
       }
     }

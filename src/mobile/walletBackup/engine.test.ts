@@ -11,6 +11,7 @@ import { loadMail, updateMail, type Received, type Sent } from '../bmail/store';
 import { getPot, getSub, makePot, saveSub, type Subscription } from '../pots/pots';
 import { setAddressBook, type AddressBook } from './addressBook';
 import {
+  answerOnly,
   backUpNow,
   bringBack,
   deletableOlds,
@@ -22,6 +23,7 @@ import {
   olderCopies,
   runHere,
   runningElsewhere,
+  startAgainHere,
   startFrom,
   takenElsewhere,
   turnOff,
@@ -427,7 +429,7 @@ describe('which device runs it', () => {
       throw new TypeError('no network');
     };
     expect(await takenElsewhere(deps(phone), pay)).toBe('unknown');
-    world.net.before = () => new Promise((r) => setTimeout(r, 200)); // too slow
+    world.net.before = () => new Promise(() => undefined); // no answer, and none later in the next test either
     expect(await takenElsewhere(deps(phone), pay, 20)).toBe('unknown');
     await laptop.use();
     expect(await takenElsewhere(deps(laptop), pay, 20)).toBe('unknown');
@@ -525,6 +527,110 @@ describe('who pays, when it isn’t plain', () => {
     // Off and on again doesn't accept it either.
     await turnOff(deps(phone), { deleteSaved: false });
     expect(await code(turnOn(deps(phone)))).toBe('older');
+  });
+
+  describe('“Is this your only device?”', () => {
+    /** The phone is wiped after a backup, and restored from its words. */
+    const reinstalled = async () => {
+      await runsOn(phone);
+      setBookmarks(phone, 'x');
+      await backUp(phone);
+      const again = new Device('phone again', world as any);
+      await again.use();
+      await again.importKeys(main, 'Main');
+      await markNoticed(deps(again));
+      await backUp(again);
+      return again;
+    };
+
+    test('asked after a reinstall and not again; no answer yet means wait; yes pays, until another device turns up', async () => {
+      const again = await reinstalled();
+      expect(stateOn(again).askOnly).toBe(true);
+      world.net.before = noNet;
+      expect(await taken(again)).toBe('unknown');
+      // Without the newest copy there is no telling what comes later: nothing changes.
+      expect(await code(answerOnly(deps(again), true))).toBe('offline');
+      expect(stateOn(again).askOnly).toBe(true);
+      world.net.before = null;
+      await answerOnly(deps(again), true);
+      expect(stateOn(again).askOnly).toBeUndefined();
+      world.net.before = noNet;
+      expect(await taken(again)).toBe('no');
+      world.net.before = null;
+      setBookmarks(again, 'x', 'y');
+      await backUp(again);
+      await backUp(again);
+      world.net.before = noNet;
+      expect(await taken(again)).toBe('no');
+      world.net.before = null;
+      // A device it has never heard of.
+      setBookmarks(laptop, 'z');
+      await backUp(laptop);
+      await backUp(again);
+      world.net.before = noNet;
+      expect(await taken(again)).toBe('unknown');
+      expect(stateOn(again).askOnly).toBeUndefined();
+    });
+
+    test('yes, and the old phone turns out to be alive: wait again, also when only a payment check heard it', async () => {
+      const again = await reinstalled();
+      await answerOnly(deps(again), true);
+      later();
+      setBookmarks(phone, 'x', 'from the old one');
+      await backUp(phone);
+      expect(await taken(again)).not.toBe('unknown');
+      world.net.before = noNet;
+      expect(await taken(again)).toBe('unknown');
+    });
+
+    test('no: waits as before, and is not asked again', async () => {
+      const again = await reinstalled();
+      await answerOnly(deps(again), false);
+      await backUp(again);
+      expect(stateOn(again).askOnly).toBeUndefined();
+      world.net.before = noNet;
+      expect(await taken(again)).toBe('unknown');
+    });
+
+    test('never asked on a device that was there first', async () => {
+      await runsOn(phone);
+      await backUp(phone);
+      setBookmarks(laptop, 'x');
+      await backUp(laptop);
+      await backUp(phone);
+      expect(stateOn(phone)).toMatchObject({ shared: true });
+      expect(stateOn(phone).askOnly).toBeUndefined();
+      expect(stateOn(laptop).askOnly).toBe(true);
+    });
+  });
+
+  test('a check that answers late, after the backup moved to another main account, says nothing about that one', async () => {
+    await runsOn(phone);
+    setBookmarks(phone, 'x');
+    await backUp(phone);
+    setBookmarks(phone, 'x', 'y');
+    await backUp(phone);
+    await phone.use();
+    let asked = false;
+    let go = () => {};
+    world.net.before = () => new Promise<void>((r) => ((go = r), (asked = true)));
+    const late = takenElsewhere(deps(phone), pay, 60_000);
+    while (!asked) await Bun.sleep(5);
+    world.net.before = null;
+    await updateState(phone.store, (s) => ({ ...s, owner: undefined, top: undefined, shared: undefined }));
+    go();
+    await late;
+    expect(stateOn(phone).top).toBeUndefined();
+  });
+
+  test('two changes to what is remembered, at once: both are kept', async () => {
+    await phone.use();
+    await Promise.all([
+      updateState(phone.store, (s) => ({ ...s, top: 5 })),
+      updateState(phone.store, (s) => ({ ...s, shared: true })),
+      updateState(phone.store, (s) => ({ ...s, lastSavedAt: 7 })),
+    ]);
+    expect(stateOn(phone)).toMatchObject({ top: 5, shared: true, lastSavedAt: 7 });
   });
 
   for (const here of [true, false])
@@ -647,6 +753,68 @@ describe('stops when it must', () => {
     expect(await code(backUp(phone))).toBe('older');
   });
 
+  test('the server lost its newest copies: "Start again from this device" goes on from there', async () => {
+    setBookmarks(phone, 'a', 'gone');
+    await backUp(phone);
+    await backUp(laptop);
+    setBookmarks(phone, 'a');
+    await backUp(phone);
+    await backUp(laptop);
+    setBookmarks(laptop, 'a', 'c');
+    await backUp(laptop);
+    await backUp(phone);
+    const all = world.server.of(pub());
+    const lost = () => {
+      world.server.copies.set(pub(), all.slice(-1));
+      world.server.heads.set(pub(), all.at(-1)!.n);
+    };
+    expect(all.length).toBeGreaterThan(2);
+    lost();
+    expect(await code(backUp(phone))).toBe('older');
+    expect(stateOn(phone).problem).toBe('older');
+    expect(world.server.of(pub())).toHaveLength(1);
+    later();
+    expect(await startAgainHere(deps(phone))).toMatchObject({ on: true });
+    // Nothing deleted, what was removed since stays removed, and the next one is an ordinary one.
+    expect(world.server.of(pub()).map((c) => c.n)).toEqual([all.at(-1)!.n + 1, all.at(-1)!.n]);
+    expect(bookmarks(phone).sort()).toEqual(['a', 'c']);
+    expect(stateOn(phone)).toMatchObject({ problem: null, n: newest().n, top: newest().n });
+    await backUp(phone);
+    expect(await code(backUp(laptop))).toBe('older'); // its own word is needed too
+    await laptop.use();
+    await startAgainHere(deps(laptop));
+    await backUp(phone);
+    expect(bookmarks(laptop).sort()).toEqual(['a', 'c']);
+    expect(bookmarks(phone).sort()).toEqual(['a', 'c']);
+  });
+
+  test('"Start again" when nothing is left, when nothing is new, and never over a delete', async () => {
+    setBookmarks(phone, 'a');
+    await backUp(phone);
+    setBookmarks(phone, 'a', 'b');
+    await backUp(phone);
+    const [two] = world.server.of(pub());
+    // The same copy under what it has seen: accepted without writing.
+    await updateState(phone.store, (s) => ({ ...s, top: 9 }));
+    expect(await code(backUp(phone))).toBe('older');
+    await startAgainHere(deps(phone));
+    expect(newest().n).toBe(two.n);
+    expect(await code(backUp(phone))).toBe('no error');
+    // Everything lost.
+    world.server.copies.delete(pub());
+    world.server.heads.delete(pub());
+    expect(await code(backUp(phone))).toBe('older');
+    await startAgainHere(deps(phone));
+    expect(newest().n).toBe(1);
+    expect((await inside()).size).toBeGreaterThan(1);
+    // Deleted on another device.
+    await backUp(laptop);
+    await turnOff(deps(laptop), { deleteSaved: true });
+    await phone.use();
+    expect(await startAgainHere(deps(phone))).toMatchObject({ on: false });
+    expect(world.server.of(pub())).toEqual([]);
+  });
+
   test('locked, offline, wrong clock, address book unreadable: nothing saved, the reason kept', async () => {
     await backUp(phone);
     const n = newest().n;
@@ -680,6 +848,19 @@ describe('stops when it must', () => {
     await phone.lose(main.identityAddress);
     expect(await code(backUp(phone))).toBe('owner-missing');
     expect(world.server.of(PrivateKey.fromWif(other.identityWif).toPublicKey().toString())).toEqual([]);
+  });
+
+  test('…and turned on again for the account that is here: its first copy isn’t held against the old one’s number', async () => {
+    for (const x of ['a', 'b', 'c']) {
+      setBookmarks(phone, x);
+      await backUp(phone);
+    }
+    const other = await phone.create('Second');
+    await phone.lose(main.identityAddress);
+    expect(await code(backUp(phone))).toBe('owner-missing');
+    await turnOff(deps(phone), { deleteSaved: false });
+    expect(await code(turnOn(deps(phone)))).toBe('no error');
+    expect(world.server.of(PrivateKey.fromWif(other.identityWif).toPublicKey().toString())).toHaveLength(1);
   });
 
   test('a main account picked in account syncing takes over: its own backup, and the old copies stay', async () => {

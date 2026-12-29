@@ -219,25 +219,40 @@ describe('the book’s merge, through the interface', () => {
   const merge = (...sets: BackupRecord[][]) => sets.reduce((a, b) => bookLink.mergeRecs(a, b));
   const text = (r: BackupRecord[]) => JSON.stringify([...r].sort((a, b) => (a.id < b.id ? -1 : 1)));
 
-  test('random histories: any order, any grouping, twice over: one answer, and nothing given is changed', () => {
+  test('random sets: either way round, twice over, and without a removal in any order: one answer, nothing given changed', () => {
     let seed = 7;
     const dice = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    let removals = false;
     const some = (): BackupRecord[] =>
       ['k:1', 'k:2', 'k:3', 'k:4'].flatMap((id) => {
         if (!dice(4)) return [];
         // Few times and devices, so that the same moment, also with other content, comes up often.
-        const v = dice(4) ? { ...blankCard({}, `n${dice(3)}`), ...(dice(2) ? { later: dice(3) } : {}) } : null;
+        const v =
+          !removals || dice(4) ? { ...blankCard({}, `n${dice(3)}`), ...(dice(2) ? { later: dice(3) } : {}) } : null;
         return [{ id, v, at: dice(3), dev: 'ab'[dice(2)] }];
       });
-    for (let i = 0; i < 3000; i++) {
+    let whole = 0;
+    for (let i = 0; i < 6000; i++) {
+      removals = i % 2 > 0;
       const [a, b, c] = [some(), some(), some()];
       const before = JSON.stringify([a, b, c]);
+      expect(text(merge(a, b))).toBe(text(merge(b, a)));
+      expect(text(merge(a, a))).toBe(text(merge(a)));
+      expect(text(merge(merge(a, b), merge(a, b)))).toBe(text(merge(a, b)));
       const all = text(merge(a, b, c));
-      expect(text(merge(c, b, a))).toBe(all);
-      expect(text(merge(a, merge(b, c)))).toBe(all);
-      expect(text(merge(merge(a, b, c), b))).toBe(all);
+      // A removal erases, so what only one device had is missing until that one adds it (book/edits.test.ts).
+      if ([a, b, c].flat().every((r) => r.v)) {
+        whole++;
+        expect(text(merge(c, b, a))).toBe(all);
+        expect(text(merge(a, merge(b, c)))).toBe(all);
+        expect(text(merge(merge(a, b, c), b))).toBe(all);
+      }
+      // There or not is the same whatever the order.
+      const there = (r: BackupRecord[]) => r.flatMap((x) => (x.v ? [x.id] : [])).sort();
+      expect(there(merge(c, b, a))).toEqual(there(merge(a, merge(b, c))));
       expect(JSON.stringify([a, b, c])).toBe(before);
     }
+    expect(whole).toBeGreaterThan(2999);
   });
 
   test('the same time and device, other content: both devices end with the same card, whoever goes first', async () => {

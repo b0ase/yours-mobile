@@ -17,6 +17,7 @@ import {
   leftOut,
   markNoticed,
   olderCopies,
+  startAgainHere,
   startFrom,
   turnOff,
   turnOn,
@@ -36,6 +37,7 @@ import {
   NOT_SAVED_LINES,
   NOTICE,
   shrunkText,
+  START_AGAIN_LINE,
   statusLine,
   STOPPED_LINE,
 } from './status';
@@ -50,6 +52,7 @@ export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
   const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
   const [asking, setAsking] = useState(false);
   const [copies, setCopies] = useState<CopyInfo[] | null>(null);
+  const [again, setAgain] = useState(false);
   const [picked, setPicked] = useState<CopyInfo | null>(null);
   useBackClose(true, onClose);
   // Opening this is being told: the first time, the notice is the first line.
@@ -160,6 +163,27 @@ export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
           <Plain label="That's right, keep this one" disabled={busy} onClick={() => void acceptShrunk(store)} />
         </div>
       )}
+      {state.problem === 'older' &&
+        (again ? (
+          <>
+            <Heading>Start again from this device?</Heading>
+            <Line>{START_AGAIN_LINE}</Line>
+            <Main
+              label={busy ? 'Working…' : 'Start again'}
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  const r = await startAgainHere({ store });
+                  setAgain(false);
+                  return arrivedText(r.arrived) ?? 'Backed up again.';
+                })
+              }
+            />
+            <Plain label="Cancel" disabled={busy} onClick={() => setAgain(false)} />
+          </>
+        ) : (
+          <Plain label="Start again from this device" disabled={busy} onClick={() => setAgain(true)} />
+        ))}
       {main && <Line>Main account: {main}</Line>}
       {state.counts && (
         <>

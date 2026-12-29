@@ -44,7 +44,7 @@ export const problemText = (code: BackupProblem): string => {
     case 'damaged':
       return "The newest backup couldn't be opened, so nothing was saved over it. Start from an older one below.";
     case 'older':
-      return "The server gave an old backup, so it wasn't used. Everything on this device is still here. It will try again.";
+      return "The server gave an old backup, so it wasn't used. Everything on this device is still here. It will try again. If it stays like this, you can start again from this device.";
     case 'unreadable':
       return "That backup can't be opened either. Pick another one.";
     case 'later':
@@ -129,6 +129,14 @@ export const movedWarning = (subs: { payee: { name: string }; movedTo?: { name: 
   const who = news.length === 1 ? news[0].payee.name : `${news.length} subscriptions`;
   return `${who}: ${movedText(news[0].movedTo!.name).replace(/^P/, 'p')}`;
 };
+/** Home, once, where payments would otherwise wait for a device that may no longer exist. */
+export const ONLY_ASK =
+  'Is this your only device? If it is, your subscriptions are still paid when the backup can’t be reached. If not, they wait, so nothing is paid twice.';
+/** Settings, after the first tap on "Start again from this device". */
+export const START_AGAIN_LINE =
+  'What the server still has and what is on this device become the newest backup. Something you only changed on another device lately may be missing until that device backs up again. No backup is deleted.';
+/** Under the question before a contact is removed. */
+export const REMOVED_LINE = 'Older backups still hold them until those are deleted.';
 export const whichWarning = (subs: { payee: { name: string }; which?: string }[]): string | null => {
   const open = subs.filter((s) => s.which);
   if (!open.length) return null;
