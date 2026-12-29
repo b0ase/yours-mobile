@@ -397,6 +397,7 @@ export const runCallSession = async (
   deps: CallSessionDeps,
   walletName: string,
   memory: CallSessionMemory,
+  again = false,
 ): Promise<CallSessionResult> => {
   // Before any sheet: no other site can even make the wallet ask.
   const { originator, origin: app } = from;
@@ -447,10 +448,13 @@ export const runCallSession = async (
   if (opened)
     await sessions.end(
       (s) => s.code === opened,
-      no.code === 'LOCKED' ? 'locked' : no.code === 'ACCOUNT_CHANGED' ? 'switched' : 'disconnected',
+      // A person's word only when they took the leave away; anything else is our own tidying up.
+      no.code === 'ERR_PERMISSION_DENIED' ? 'disconnected' : no.code === 'ACCOUNT_CHANGED' ? 'switched' : 'locked',
     );
-  if (r.success && !r.data.ok && r.data.endedElsewhere) await revoke(originator);
-  return no;
+  if (!r.success || r.data.ok || !r.data.endedElsewhere) return no;
+  await revoke(originator);
+  // Asked at once. Only a grant that was there could be told this, and now there is none: it can't come round again.
+  return again ? no : runCallSession(from, params, deps, walletName, memory, true);
 };
 
 /* ── The wallet's list ───────────────────────────────────────────────────────────────── */

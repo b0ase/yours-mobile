@@ -41,15 +41,15 @@ const EXAMPLE = {
   key: {
     kty: 'EC',
     crv: 'P-256',
-    x: 'TUmjSd0HfjRWNV_NXBfcQ1Ln9i9hM0Qa3ndAKm5208U',
-    y: 'N60LXGeLwv0wZ-_GppBIiEo3ACT3jYc3isbjUhBqzgI',
+    x: 'YIGCe5xGVkmk3VxrXhYrmPW46zRu39OZSRqvA9olRKA',
+    y: 'Aghg-9GB2PQ9t4kYl4J3IhwQqMHaNOV7eJ5Zvo0MOoM',
   } as const,
-  keyHash: '90d316a7f12f4b9412ef170d721bee1d055567f1cc40d67027b57b14591d059a',
+  keyHash: '709105bef0bebfb108b733c0b47673022f20e78c95f34643c202dd8df4f9676d',
   endCode: 'ab12'.repeat(16),
   message:
-    'bwallet-call-apps|v1|open|identityKey=02796e95c1367e60a50f61dd90bca27030b69340a2069cd5c52462cfda986dec27|pageKey=90d316a7f12f4b9412ef170d721bee1d055567f1cc40d67027b57b14591d059a|app=https://app.bphonex.com|host=www.bchatx.com|scope=calls|via=extension|claimedOrigin=https://app.bphonex.com|incoming=yes|fresh=no|name=%24zo%C3%AB%7C1|device=0123456789abcdef0123456789abcdef|deviceName=Chrome%20on%20Mac|endHash=e13afe31f1a441bea7a7c3d67cb29ccc78fda4f7a4e10fd55a6817c48f88819e|expires=1798560000000|nonce=11111111111111111111111111111111|timestamp=1798556400000',
+    'bwallet-call-apps|v1|open|identityKey=02796e95c1367e60a50f61dd90bca27030b69340a2069cd5c52462cfda986dec27|pageKey=709105bef0bebfb108b733c0b47673022f20e78c95f34643c202dd8df4f9676d|app=https://app.bphonex.com|host=www.bchatx.com|scope=calls|via=extension|claimedOrigin=https://app.bphonex.com|incoming=yes|fresh=no|name=%24zo%C3%AB%7C1|device=0123456789abcdef0123456789abcdef|deviceName=Chrome%20on%20Mac|endHash=e13afe31f1a441bea7a7c3d67cb29ccc78fda4f7a4e10fd55a6817c48f88819e|expires=1798560000000|nonce=11111111111111111111111111111111|timestamp=1798556400000',
   signature:
-    '3045022100e4557faae4ea6180e4541a861fef3c6b342e30b43e217dfe56bd23d8d26c72e6022013e58b92fbf8f773be9524492be615ef54f0324112aa0818944ead239cf4f508',
+    '3044022034fd36963f614128e72c866e33d671e75955d074930f566c2d09cd83dd70ab9e022017ad0fb95b20822aebf8cd9440c6ee0fec8c3741ba238decc0a9fbc8ca06463b',
 };
 const KEY = EXAMPLE.key;
 const APP = 'https://app.bphonex.com';
@@ -567,17 +567,30 @@ describe('window.CWI.getCallSession', () => {
       expect(t.kept()).toEqual([]);
     }
   });
-  test('ended from another device: the leave is taken away, so the next time asks', async () => {
-    const { run, srv, ask, revoke } = deps();
+  test('ended from another device: closed again, the leave forgotten, and the person is asked at once', async () => {
+    for (const how of ['ended', 'disconnected']) {
+      const { run, srv, ask, revoke } = deps();
+      await run();
+      srv.list[0].ended = how;
+      expect(await run()).toMatchObject({ success: true, data: { session: 's2' } });
+      expect(revoke).toHaveBeenCalledWith('app.bphonex.com');
+      expect(ask).toHaveBeenCalledTimes(2);
+      // Our own tidying up is never sent as a person's End, and only the new Allow is a person's word.
+      expect(srv.list[1].ended).toBe('locked');
+      expect(srv.seen.filter((x) => x.path === CALL_APPS_PATH).map((x) => x.body.fresh)).toEqual([true, false, true]);
+      expect(await run()).toMatchObject({ success: true });
+      expect(ask).toHaveBeenCalledTimes(2);
+    }
+  });
+  test('…and a No there is a No: the page gets nothing, and nothing is left open', async () => {
+    let yes = true;
+    const { run, srv, kept } = deps({ ask: async () => yes && ({ expiry: 5 } as const) });
     await run();
     srv.list[0].ended = 'ended';
-    expect(await run()).toMatchObject({ code: 'ERR_PERMISSION_DENIED' });
-    expect(revoke).toHaveBeenCalledWith('app.bphonex.com');
-    // Our own tidying up is never sent as a person's End.
-    expect(srv.seen.at(-1)?.body.reason).toBe('locked');
-    expect(await run()).toMatchObject({ success: true });
-    expect(srv.seen.at(-1)?.body.fresh).toBe(true);
-    expect(ask).toHaveBeenCalledTimes(2);
+    yes = false;
+    expect(await run()).toMatchObject({ success: false, code: 'ERR_PERMISSION_DENIED' });
+    expect(srv.list.every((x) => x.ended)).toBe(true);
+    expect(kept()).toEqual([]);
   });
   test('the page side passes what it was given and nothing more', async () => {
     const transport = mock(async () => 1);
