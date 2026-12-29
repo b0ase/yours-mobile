@@ -47,6 +47,8 @@ import { envelopeUsdText } from '../../services/envelopes';
 import { payeeRows, type Payee } from './payeeRows';
 import { mainLabel, notNowLeavesUnticked, standingAnswers } from './cardAnswer';
 import { useFaceHold } from './faceHold';
+import { groundIsStill } from './ground';
+import { useAppearHold } from './useAppearHold';
 import { SaidText } from '../../components/approval/SaidText';
 import { PayeeRow } from './PayeeRow';
 import { rowSeen, textProbe, useChoiceSteps } from './choiceSteps';
@@ -191,6 +193,8 @@ export const BundleSheet = (props: {
 
   const send = async (choice: SheetChoice) => {
     const approve = choice === 'allow';
+    // Whatever the buttons look like by now: a call over the card, or gone from over it just now (ground.ts).
+    if (approve && !groundIsStill()) return;
     setBusy(true);
     setUsbError('');
     try {
@@ -241,12 +245,7 @@ export const BundleSheet = (props: {
   const kind = approvalKindForSheet(model);
   const careful = kind === 'careful';
   // Each new sheet (a queued one promoted into this window included) holds Allow briefly (sheetControls.ts).
-  const [appearing, setAppearing] = useState(true);
-  useEffect(() => {
-    setAppearing(true);
-    const t = setTimeout(() => setAppearing(false), APPEAR_HOLD_MS);
-    return () => clearTimeout(t);
-  }, [request.bundleID]);
+  const appearing = useAppearHold(request.bundleID);
   const held = hold || appearing;
   const name = siteName(request.originator);
   const many = model.lines.length + (model.payment ? 1 : 0) > 1;

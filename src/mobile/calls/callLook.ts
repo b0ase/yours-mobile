@@ -15,6 +15,17 @@ export const callLayer = (phase: string, termsFirst: boolean): number =>
   phase === 'incoming' && !termsFirst ? RINGING_LAYER : CALL_LAYER;
 
 /**
+ * What is on screen, as far as a press goes. When it changes, what lies under a finger does too, so no press counts for a
+ * moment (pages/requests/ground.ts): neither on the call nor on what was under it. Ringing out, connecting and talking
+ * have their buttons in the same places.
+ */
+export const callScene = (phase: string, termsFirst: boolean): string => {
+  if (phase === 'idle' || phase === 'ended' || phase === 'quote') return phase;
+  if (phase !== 'incoming') return 'on';
+  return termsFirst ? 'terms' : 'ringing';
+};
+
+/**
  * Calls are never reachable before the terms are agreed (ugc.ts): Accept then shows them, and answers after Continue.
  * `sheetUp`: the terms sheet is there, under the call. Where it isn't asked for (the setup screens) Accept answers.
  */

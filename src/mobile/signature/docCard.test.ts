@@ -61,8 +61,7 @@ describe('card signature on a document', () => {
 
   test('a second request behind the first can’t be signed by a double tap: using it waits each time it appears', () => {
     const choice = src('./SignaturePad.tsx').split('const CardChoice')[1].split('const useFixedWhileOpen')[0];
-    expect(choice).toContain('const [armed, setArmed] = useState(false);');
-    expect(choice).toContain('setTimeout(() => setArmed(true), APPEAR_HOLD_MS)');
+    expect(choice).toContain("const armed = !useAppearHold('card');");
     expect(choice).toContain('disabled={!armed} onClick={p.onUse}');
     expect(choice.match(/disabled=/g)?.length).toBe(1); // refusing never waits
     expect(src('../pair/BitsignHost.tsx')).toContain('key={seq}'); // a new request is a new screen

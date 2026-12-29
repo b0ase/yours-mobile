@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Ban,
   BadgeCheck,
@@ -16,7 +17,17 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useTermsAccepted } from '../ugc/useTermsAccepted';
-import { BUTTON_WORDS, callLayer, nameToSave, termsBeforeAnswer, termsSheetUp } from './callLook';
+import { GROUND_TOP, guardGround } from '../../pages/requests/ground';
+import {
+  BUTTON_WORDS,
+  callLayer,
+  callScene,
+  nameToSave,
+  RINGING_LAYER,
+  termsBeforeAnswer,
+  termsSheetUp,
+} from './callLook';
+import { useScene } from './useScene';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { walletReady } from '../../utils/walletReady';
 import { useAccountNames } from '../names/accountNames';
@@ -93,6 +104,7 @@ import { PaidThroughLine, QuoteSheet, SpendLine } from './QuoteSheet';
  * the push when it inserts the `wallet_calls` row.
  */
 const GOLD = 'var(--bw-accent)';
+guardGround();
 
 const Round = ({
   label,
@@ -209,7 +221,16 @@ export const CallScreen = () => {
     void accept({ video: answering.video });
   }, [answering, waits, termsAgreed]);
 
-  if (call.phase === 'idle') return null;
+  const rootRef = useRef<HTMLDivElement>(null);
+  // Over everything for the moment in which no press counts: a frame of another site can't be told (ground.ts).
+  const shield =
+    useScene(callScene(call.phase, waits), rootRef) &&
+    createPortal(
+      <div className="fixed inset-0" style={{ zIndex: RINGING_LAYER }} data-testid="call-shift" />,
+      document.body,
+    );
+
+  if (call.phase === 'idle') return shield || null;
   const peer = call.peer;
   const camLayout = videoLayout(call);
   const cam = 'camera' in call ? call : null;
@@ -227,7 +248,10 @@ export const CallScreen = () => {
 
   return (
     <div
-      className="fixed inset-0 flex flex-col items-center justify-between text-white"
+      ref={rootRef}
+      tabIndex={-1}
+      {...{ [GROUND_TOP]: '' }}
+      className="fixed inset-0 flex flex-col items-center justify-between text-white outline-none"
       style={{
         zIndex: callLayer(call.phase, waits),
         background: 'linear-gradient(180deg,#141518 0%,#050506 100%)',
@@ -446,6 +470,7 @@ export const CallScreen = () => {
           </button>
         </div>
       )}
+      {shield}
     </div>
   );
 };

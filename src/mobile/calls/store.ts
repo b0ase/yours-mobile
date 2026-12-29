@@ -105,6 +105,8 @@ let myLabel: string | undefined;
 /** How many MNEE deposit keys to scan when paying in MNEE (the account's maxKeyIndex + 1). */
 let mneeKeyCount = 5;
 let payments = 0;
+/** Goes up with each call this side makes: what was begun for one is never taken for another, to the same person or not. */
+let attempt = 0;
 const seenIncoming = new Set<string>();
 /** Token decimals this wallet looked up itself (dial), by token id; pay() sends nothing on any other value. */
 const checkedTokenDec = new Map<string, number>();
@@ -272,6 +274,7 @@ export const stopRecording = () => {
 async function joinMedia(callId: string) {
   if (!client) throw new Error('Calls are not ready');
   const [{ CallMedia }, t] = await Promise.all([import('./media'), client.token(callId)]);
+  if (!on(callId)) throw new Error('The call is over'); // hung up while this was fetched
   const s = snap.call;
   const camera = 'camera' in s ? s.camera : false;
   const facing = 'facing' in s ? s.facing : 'user';
@@ -306,6 +309,10 @@ async function joinMedia(callId: string) {
     },
     { camera, facing },
   );
+  if (media !== m) {
+    void m.close();
+    throw new Error('The call is over');
+  }
   if (cameraFailed) {
     dispatch({ type: 'TOGGLE_CAMERA' });
     if (!cameraDenied) set({ error: 'Camera unavailable — continuing as a voice call' });
@@ -395,36 +402,47 @@ export async function dial(to: Peer, opts: { video?: boolean } = {}) {
   }
   const first = atOnce(to, await contactNames());
   if (!client || busy(snap.call)) return; // somebody rang meanwhile
+  const mine = ++attempt;
   dispatch({ type: 'DIAL', peer: first, video: !!opts.video });
   const peer = await lookedUp(to, [said]);
-  const now = current();
-  if (now.phase !== 'dialing' || now.peer !== first) return; // hung up meanwhile
+  if (!dialing(mine)) return; // hung up meanwhile
   if (peer.verified) dispatch({ type: 'NAMED', peer });
-  await place(peer);
+  await place(peer, mine);
 }
 
 /** The caller agreed to the quoted rate with a max spend in the card's units: ring, metered. */
 export async function acceptQuote(maxUnits: number) {
   const s = snap.call;
   if (!client || s.phase !== 'quote') return;
+  const mine = ++attempt;
   dispatch({ type: 'ACCEPT_QUOTE', maxUnits });
-  await place(s.peer);
+  await place(s.peer, mine);
 }
 
 export const declineQuote = () => dispatch({ type: 'DECLINE_QUOTE' });
 
-async function place(peer: Peer) {
+/** Still the call that was begun then, and not on the server yet. */
+const dialing = (mine: number) => current().phase === 'dialing' && attempt === mine;
+/** Still on this call. */
+const on = (callId: string) => busy(snap.call) && callIdOfState(snap.call) === callId;
+
+async function place(peer: Peer, mine: number) {
   if (!client) return;
+  let id: string | null = null;
   try {
     const call = await client.place(peer.key, {
       caller: myLabel,
       // What you call somebody in your contacts is nobody else's business.
       callee: labelToSend(peer) ?? shortKey(peer.key),
     });
-    dispatch({ type: 'PLACED', callId: call.id });
-    await joinMedia(call.id);
+    // Hung up before the server had it: it stops ringing there, and is never taken for the call that is made now.
+    if (!dialing(mine)) return endOnServer(call.id);
+    id = call.id;
+    dispatch({ type: 'PLACED', callId: id });
+    await joinMedia(id);
     schedule(0);
   } catch (e) {
+    if (id ? !on(id) : !dialing(mine)) return;
     const msg = e instanceof Error ? e.message : String(e);
     dispatch({
       type: 'FAIL',
@@ -454,10 +472,10 @@ export async function accept(opts: { video?: boolean } = {}) {
     // The server's own time: this device's clock may be off.
     receipts?.lookup.answered(Date.parse(answered?.answered_at ?? '') || Date.now());
     await joinMedia(s.callId);
-    dispatch({ type: 'MEDIA_UP', at: Date.now() });
+    if (on(s.callId)) dispatch({ type: 'MEDIA_UP', at: Date.now() });
   } catch (e) {
-    void client.act(s.callId, 'end').catch(() => undefined);
-    dispatch({ type: 'FAIL', message: e instanceof Error ? e.message : String(e) });
+    endOnServer(s.callId);
+    if (on(s.callId)) dispatch({ type: 'FAIL', message: e instanceof Error ? e.message : String(e) });
   }
 }
 
