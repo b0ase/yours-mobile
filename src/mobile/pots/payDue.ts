@@ -24,6 +24,7 @@ import {
   getPending,
   holdsClaim,
   getSub,
+  isPaying,
   isPayingPot,
   listSubs,
   logSkipped,
@@ -141,6 +142,7 @@ const stopsRead = (deps: PayDeps) => (deps.endStopped ? deps.endStopped().catch(
 
 /** More than one is due and the person hasn't said which to pay. */
 export const ASK_FIRST = 'More than one is due; choose which to pay';
+const MOVED_ON = 'Changed while this was being signed; nothing was sent';
 const IN_OTHER_TAB = 'Being paid in another window';
 
 /** Pay everything due. Concurrent calls share one run, and tabs take turns, so a quick resume can't pay twice. */
@@ -277,6 +279,11 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
         out.push(fail(s, gate.reason, deps));
         continue;
       }
+      // Another window is paying some of these: which are left to ask about isn't known yet.
+      if (isPaying(id, now)) {
+        out.push({ id, ok: false, reason: IN_OTHER_TAB });
+        continue;
+      }
       if (!deps.agreed?.(s, plan.due)) {
         out.push({ id: s.id, ok: false, reason: ASK_FIRST });
         continue;
@@ -365,6 +372,8 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
         // Signed but not sent: if another tab took these periods meanwhile (claim lost, or its record is there), this tx
         // is dropped unsent. Nothing was broadcast and pot signing holds no coins, so nothing is lost.
         if (!holdsClaim(s.id, runId) || getPending(s.id)) return { id: s.id, ok: false, reason: IN_OTHER_TAB };
+        // Its bills were skipped or paid while this was signed: it would pay what is no longer owed.
+        if (getSub(s.id)?.periodIndex !== s.periodIndex) return { id: s.id, ok: false, reason: MOVED_ON };
         const p: PendingPayment = {
           subId: s.id,
           potId: s.potId,
@@ -444,10 +453,12 @@ async function settlePending(
       return { id: s.id, ok: false, reason: m };
     }
   settleAgentSpend(p.potId, p.txid, { action: 'sub-pay', detail: `Paid ${line}`, txid: p.txid });
-  // Already advanced past these periods (crash after saveSub, before clearPending)? Then only clear.
+  // Counted already (crash after saveSub, before clearPending)? Then only clear. Otherwise it counts wherever the order is
+  // now: it may have been paused and resumed, which skips, while this payment for the same bills was on its way.
   const cur = getSub(s.id) ?? s;
-  if (cur.periodIndex === p.periodIndex) {
-    const next = advanced(cur, p.count);
+  if (cur.lastReceipt?.txid !== p.txid) {
+    const end = Math.max(cur.periodIndex, p.periodIndex + p.count);
+    const next = { ...advanced(cur, end - cur.periodIndex), paidCount: cur.paidCount + p.count };
     // The user may have paused or cancelled while this was paying: keep that.
     saveSub({
       ...next,

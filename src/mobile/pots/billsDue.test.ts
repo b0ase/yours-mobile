@@ -11,10 +11,25 @@ const mem = new Map<string, string>();
   setItem: (k: string, v: string) => void mem.set(k, v),
   removeItem: (k: string) => void mem.delete(k),
 };
-const { addSubscription, cancelSub, getSub, makePot, pauseSub, resumeSub, saveSub } = await import('./pots');
+const {
+  addSubscription,
+  billsToAsk,
+  cancelSub,
+  claimPeriod,
+  getPending,
+  getSub,
+  isPaying,
+  keepLatest,
+  listSubs,
+  makePot,
+  pauseSub,
+  resumeSub,
+  saveSub,
+} = await import('./pots');
 const { payDue } = await import('./payDue');
 const { agreedToPay, answerBills, askWhichToPay, billsWaiting, forgetBills } = await import('./billsDue');
 const { BillsDueCard } = await import('./BillsDueHost');
+const { SubscriptionCard } = await import('./SubscriptionCard');
 const { getAgentLog, setAgentDailyCap, setAgentStopped } = await import('../agents/agentAccounts');
 
 const DAY = 86_400_000;
@@ -22,6 +37,10 @@ const NOW = Date.parse('2026-03-10T12:00:00Z');
 let paid: number[] = [];
 let short = false;
 let told: string[] = [];
+/** What reached the payee: which payment paid each bill. */
+let bills: [bill: number, tx: string][] = [];
+let send: 'ok' | 'arrives, no answer' | 'lost' = 'ok';
+let whileSigning: () => void = () => undefined;
 const run = (now = NOW) =>
   payDue(
     {
@@ -30,10 +49,18 @@ const run = (now = NOW) =>
       resolve: async () => '1L',
       sign: async (_p, outs) => {
         if (short) throw new Error('Not enough in the pot');
+        whileSigning();
         paid.push(outs.length);
-        return { rawTx: 'raw', txid: `tx${paid.length}` };
+        return { rawTx: `tx${paid.length}`, txid: `tx${paid.length}` };
       },
-      broadcast: async () => undefined,
+      broadcast: async (tx) => {
+        const p = listSubs()
+          .map((s) => getPending(s.id))
+          .find((x) => x?.rawTx === tx)!;
+        if (send !== 'lost' && !bills.some(([, t]) => t === tx))
+          for (let i = 0; i < p.count; i++) bills.push([p.periodIndex + i, tx]);
+        if (send !== 'ok') throw new Error('no answer');
+      },
       spendingPaused: async () => false,
       notify: (t) => void told.push(t),
     },
@@ -66,6 +93,9 @@ beforeEach(() => {
   paid = [];
   told = [];
   short = false;
+  bills = [];
+  send = 'ok';
+  whileSigning = () => undefined;
 });
 
 test('one due is paid without a question; from two on, nothing is until the person answers', async () => {
@@ -205,6 +235,171 @@ test('a stopped pot: no question, since nothing could be paid', async () => {
   setAgentStopped('1Pot', true);
   expect((await run())[0].ok).toBe(false);
   expect([paid, shown()]).toEqual([[], []]);
+});
+
+describe('while a payment for these bills is on its way', () => {
+  const two = () => order({ start: NOW - DAY - 1000 });
+  /** Asked, "Pay all", and the sending gives no answer. */
+  const waiting = async (how: typeof send) => {
+    const s = two();
+    await run();
+    const [asked] = billsWaiting();
+    answerBills(asked, 'all', NOW);
+    send = how;
+    expect((await run())[0].ok).toBe(false);
+    expect(getPending(s.id)).toMatchObject({ periodIndex: 0, count: 2 });
+    return { s, asked };
+  };
+
+  for (const how of ['arrives, no answer', 'lost'] as const)
+    test(`no question, and no answer is taken (${how}); then it is counted, each bill once`, async () => {
+      const { s, asked } = await waiting(how);
+      expect(billsToAsk(getSub(s.id)!, NOW)).toEqual([]);
+      askWhichToPay(s.id, NOW);
+      expect(shown()).toEqual([]);
+      const was = getSub(s.id);
+      for (const a of ['all', 'latest', 'none'] as const) expect(answerBills(asked, a, NOW)).toBe(false);
+      expect(keepLatest(s.id, 0, 2, NOW)).toBe(false);
+      expect(getSub(s.id)).toEqual(was);
+      send = 'ok';
+      await run();
+      await run();
+      expect(bills.map(([b]) => b)).toEqual([0, 1]);
+      expect(getSub(s.id)).toMatchObject({ periodIndex: 2, paidCount: 2 });
+    });
+
+  test('its card says so, without the button to choose', async () => {
+    const card = (id: string) => renderToStaticMarkup(createElement(SubscriptionCard, { sub: getSub(id)! }));
+    const s = order({ start: Date.now() - DAY - 1000 });
+    expect(card(s.id)).toContain('2 payments are due. Choose which to pay');
+    expect(card(s.id)).not.toContain('waiting to go through');
+    claimPeriod(s.id, 0, 'some window');
+    expect(card(s.id)).toContain('A payment is waiting to go through.');
+    expect(card(s.id)).not.toContain('Choose which to pay');
+  });
+
+  test('two windows: one is signing "Pay all" when "Only the latest" is picked in the other', async () => {
+    const s = two();
+    await run();
+    const [asked] = billsWaiting();
+    answerBills(asked, 'all', NOW);
+    let took: boolean | null = null;
+    whileSigning = () => (took = answerBills(asked, 'latest', NOW));
+    await run();
+    whileSigning = () => undefined;
+    await run();
+    expect(took as boolean | null).toBe(false);
+    expect(bills.map(([b]) => b)).toEqual([0, 1]);
+    expect(getSub(s.id)).toMatchObject({ periodIndex: 2, paidCount: 2 });
+  });
+
+  test('another window is paying them: nothing is asked here', async () => {
+    const s = two();
+    claimPeriod(s.id, 0, 'the other window', NOW);
+    await run();
+    expect([paid, shown()]).toEqual([[], []]);
+    // It was closed half-way: its claim runs out.
+    await run(NOW + 3 * 60_000);
+    expect(shown()).toEqual([['Landlord', 2]]);
+  });
+
+  test('moved on while it was being signed: that payment is never recorded or sent', async () => {
+    const s = two();
+    await run();
+    answerBills(billsWaiting()[0], 'all', NOW);
+    // Signed for longer than a claim lasts, so the other window could decide.
+    whileSigning = () => void saveSub({ ...getSub(s.id)!, periodIndex: 1 });
+    expect((await run())[0].ok).toBe(false);
+    expect([getPending(s.id), bills]).toEqual([null, []]);
+    whileSigning = () => undefined;
+    await run();
+    expect(bills.map(([b]) => b)).toEqual([1]);
+  });
+
+  test('paused and resumed meanwhile: the one that waits is counted, and pays for no bill twice', async () => {
+    const { s } = await waiting('lost');
+    pauseSub(s.id, NOW);
+    resumeSub(s.id, NOW);
+    send = 'ok';
+    await run();
+    await run(NOW + DAY);
+    expect(bills.map(([b]) => b)).toEqual([0, 1, 2]);
+    expect(getSub(s.id)).toMatchObject({ periodIndex: 3, paidCount: 3 });
+  });
+
+  test('the last of a fixed number waits, and it is paused and resumed: still settled, and then it is over', async () => {
+    const s = order({ start: NOW - 1000, maxCount: 1 });
+    send = 'arrives, no answer';
+    await run();
+    pauseSub(s.id, NOW);
+    resumeSub(s.id, NOW);
+    send = 'ok';
+    await run();
+    expect(getPending(s.id)).toBeNull();
+    expect(getSub(s.id)).toMatchObject({ status: 'ended', periodIndex: 1, paidCount: 1 });
+  });
+
+  test('one bill sent without an answer, and the next falls due: not counted as two unpaid', async () => {
+    const s = order({ start: NOW - 1000 });
+    send = 'arrives, no answer';
+    await run();
+    expect(isPaying(s.id, NOW + DAY)).toBe(true);
+    expect(billsToAsk(getSub(s.id)!, NOW + DAY)).toEqual([]);
+    send = 'ok';
+    await run(NOW + DAY);
+    expect(shown()).toEqual([]);
+    expect(bills.map(([b]) => b)).toEqual([0, 1]);
+  });
+
+  test('anything in any order: no bill is ever paid twice, and what was paid is what is counted', async () => {
+    let waited = 0;
+    for (let seed = 1; seed <= 1500; seed++) {
+      mem.clear();
+      forgetBills();
+      paid = [];
+      bills = [];
+      let x = seed * 2654435761;
+      const pick = (n: number) => {
+        x = (Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9) >>> 0;
+        return (x >>> 8) % n;
+      };
+      let now = NOW;
+      const s = order({ start: NOW - pick(4) * DAY - 1000, maxCount: pick(3) ? null : 5 });
+      const asked: ReturnType<typeof billsWaiting>[number][] = [];
+      const act = () => {
+        const b = asked[pick(asked.length || 1)];
+        const what = pick(8);
+        if (what < 5 && b) {
+          if (isPaying(s.id, now)) waited++;
+          answerBills(b, (['all', 'all', 'latest', 'latest', 'none'] as const)[what], now);
+        } else if (what === 5) pauseSub(s.id, now);
+        else if (what === 6) resumeSub(s.id, now);
+        else askWhichToPay(s.id, now);
+      };
+      for (let i = 0; i < 12; i++) {
+        send = (['ok', 'ok', 'arrives, no answer', 'lost'] as const)[pick(4)];
+        whileSigning = pick(3) ? () => undefined : act;
+        await run(now);
+        asked.push(...billsWaiting());
+        act();
+        if (!pick(3)) now += DAY;
+        if (!pick(6)) forgetBills();
+      }
+      send = 'ok';
+      whileSigning = () => undefined;
+      resumeSub(s.id, now);
+      await run(now);
+      const each = bills.map(([b]) => b);
+      const end = getSub(s.id)!;
+      expect({
+        seed,
+        twice: each.length - new Set(each).size,
+        counted: end.paidCount,
+        waiting: getPending(s.id),
+      }).toEqual({ seed, twice: 0, counted: each.length, waiting: null });
+    }
+    expect(waited).toBeGreaterThan(500); // it did answer while one was on its way
+  });
 });
 
 describe('what the question shows', () => {

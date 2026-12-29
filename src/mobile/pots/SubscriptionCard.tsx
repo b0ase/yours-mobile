@@ -9,6 +9,7 @@ import {
   cancelSub,
   formatAmount,
   formatPeriod,
+  isPaying,
   moveSub,
   potCurrencyOk,
   nextDue,
@@ -57,6 +58,7 @@ export const SubscriptionCard = ({
   const next = nextDue(sub);
   const live = sub.status === 'active' || sub.status === 'lowFunds';
   const over = sub.status === 'cancelled' || sub.status === 'ended';
+  const paying = !over && isPaying(sub.id);
   const several = sub.needsReview ? 0 : billsToAsk(sub, Date.now()).length;
   // Pays from: only pots that pay in this order's unit.
   const from = pots?.filter((p) => potCurrencyOk(p.unit, sub.amount.currency));
@@ -91,6 +93,11 @@ export const SubscriptionCard = ({
           {sub.amount.currency === 'USD' && rate && rate > 0 && amountSats(sub.amount, rate) !== null
             ? ` · about ${(amountSats(sub.amount, rate)! / 1e8).toFixed(5)} BSV today`
             : ''}
+        </div>
+      )}
+      {paying && (
+        <div className="text-xs text-white" data-testid="sub-paying">
+          A payment is waiting to go through.
         </div>
       )}
       {several > 0 && (

@@ -879,7 +879,9 @@ describe('crash safety: a payment is recorded before it is broadcast', () => {
       }),
     );
     const cur = getSub(s.id)!;
-    mem.set('bwallet.subs', JSON.stringify({ [s.id]: { ...cur, periodIndex: 3, paidCount: 3 } }));
+    // The receipt is written with the periods, in one go.
+    const lastReceipt = { at: NOW, txid: 'TX1', usd: 30, sats: 0 };
+    mem.set('bwallet.subs', JSON.stringify({ [s.id]: { ...cur, periodIndex: 3, paidCount: 3, lastReceipt } }));
     let signs = 0;
     const r = await payDue({ bsvUsd: 50, resolve: async () => '1L', ...P(async () => (signs++, 'TX2')) }, NOW);
     expect(r).toEqual([{ id: s.id, ok: true, count: 3, txid: 'TX1' }]);

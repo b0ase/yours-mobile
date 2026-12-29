@@ -428,6 +428,14 @@ export const claimPeriod = (subId: string, periodIndex: number, by: string, now 
 };
 export const holdsClaim = (subId: string, by: string): boolean =>
   read<Record<string, PayClaim>>(CLAIMS, {})[subId]?.by === by;
+/**
+ * A payment of this order is signed and waiting, or being signed in some window: which bills it covers is settled. Until
+ * it is done nothing may be decided about them, or they could be paid by it and again by the next one.
+ */
+export const isPaying = (subId: string, now = Date.now()): boolean => {
+  const c = read<Record<string, PayClaim>>(CLAIMS, {})[subId];
+  return !!getPending(subId) || (!!c && Math.abs(now - c.at) < CLAIM_TTL_MS);
+};
 export const releaseClaim = (subId: string, by: string) => {
   const all = read<Record<string, PayClaim>>(CLAIMS, {});
   if (all[subId]?.by !== by) return;
@@ -546,16 +554,23 @@ export const pauseSub = (id: string, now = Date.now()) => {
   appendAgentLog(s.potId, { at: now, action: 'sub-pause', detail: `Paused ${s.payee.name}`, usd: 0 });
 };
 
-/** More than one payment due: the person has to say which are paid. An app subscription only ever owes the latest. */
+/**
+ * More than one payment due: the person has to say which are paid. An app subscription only ever owes the latest. None
+ * while one is being paid: it isn't known yet which are left.
+ */
 export const billsToAsk = (s: Subscription, now: number): number[] => {
-  const { due } = s.catchUp === 'latest' ? { due: [] } : dueItems(s, now);
+  const { due } = s.catchUp === 'latest' || isPaying(s.id, now) ? { due: [] } : dueItems(s, now);
   return due.length > 1 ? due : [];
 };
 
-/** The person's word: of the `count` payments due from period `from`, only the latest is paid. False: it has moved on. */
+/**
+ * The person's word: of the `count` payments due from period `from`, only the latest is paid. False: it has moved on, or
+ * a payment is on its way.
+ */
 export const keepLatest = (id: string, from: number, count: number, now = Date.now()): boolean => {
   const s = getSub(id);
   if (!s || s.periodIndex !== from || (s.status !== 'active' && s.status !== 'lowFunds')) return false;
+  if (isPaying(id, now)) return false;
   saveSub({ ...s, periodIndex: from + count - 1 });
   logSkipped(s, count - 1, now);
   return true;
@@ -580,7 +595,13 @@ export const resumeSub = (id: string, now = Date.now()) => {
   if (!s || s.status !== 'paused') return;
   const periodIndex = resumeIndex(s, now);
   saveSub(
-    { ...s, periodIndex, status: finished(s, periodIndex) ? 'ended' : 'active', lastError: undefined },
+    {
+      ...s,
+      periodIndex,
+      // The last one's payment may still be waiting: it is settled first, and that ends the order.
+      status: finished(s, periodIndex) && !getPending(id) ? 'ended' : 'active',
+      lastError: undefined,
+    },
     { resume: true },
   );
   appendAgentLog(s.potId, { at: now, action: 'sub-resume', detail: `Resumed ${s.payee.name}`, usd: 0 });
