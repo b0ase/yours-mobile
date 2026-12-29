@@ -31,7 +31,7 @@ import {
   type PayTo,
   type RateCard,
 } from './rateCard';
-import { SentReceipts, verdict } from './receipts';
+import { LOOK_AT_ONCE, SentReceipts, verdict } from './receipts';
 import { ReceiptLookup } from './receiptLookup';
 import { receiptDeps } from './receiptSources';
 import { busy, IDLE, reduce, type CallEvent, type CallState, type Peer, type ServerCall } from './machine';
@@ -486,13 +486,18 @@ async function lookUpReceipts() {
   if (!r || r.looking || s.phase !== 'active' || s.callId !== r.callId || !s.charging?.pending.length) return;
   r.looking = true;
   try {
-    for (const { txid } of s.charging.pending) {
-      const units = await r.lookup.look(txid).catch(() => 'unsure' as const);
-      if (units === null || units === 'unsure') continue; // asked again on the next round
-      const before = snap.call;
-      dispatch({ type: 'RECEIVED', callId: r.callId, txid, units, at: Date.now() });
-      if (units > 0 && snap.call !== before) r.lookup.count(txid);
-    }
+    const { pending } = s.charging;
+    r.lookup.round();
+    for (let i = 0; i < pending.length; i += LOOK_AT_ONCE)
+      await Promise.all(
+        pending.slice(i, i + LOOK_AT_ONCE).map(async ({ txid }) => {
+          const units = await r.lookup.look(txid).catch(() => 'unsure' as const);
+          if (units === null || units === 'unsure') return; // asked again on the next round
+          const before = snap.call;
+          dispatch({ type: 'RECEIVED', callId: r.callId, txid, units, at: Date.now() });
+          if (units > 0 && snap.call !== before) r.lookup.count(txid);
+        }),
+      );
   } finally {
     r.looking = false;
   }

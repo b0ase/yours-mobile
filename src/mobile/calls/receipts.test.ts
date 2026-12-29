@@ -10,7 +10,7 @@ import { isPlainToken } from '../../utils/plainPayment';
 import { inboxBefore, mneeBefore, receiptDeps, whenOf } from './receiptSources';
 import {
   CHECK_S,
-  LOST_S,
+  LOOK_AT_ONCE,
   MAX_PAID_S,
   MAX_PENDING,
   REPEAT_S,
@@ -104,15 +104,23 @@ describe('what the callee counts', () => {
     expect(secondsFor(BSV, 0.9)).toBeLessThan(10);
     expect(secondsFor(MNEE, 0.96)).toBe(9);
   });
-  test('only so many at once; one too many can be named again, and one lost for good makes room', () => {
+  test('many can wait; one too many is a question, never an end, and is taken when it is named again', () => {
+    const id = (i: number) => tx(i.toString(16).padStart(6, '0'));
     let c = startCharging(MNEE);
-    for (let i = 0; i < MAX_PENDING + 3; i++) c = claimed(c, tx(`${i}`), 1);
-    expect(c.pending).toHaveLength(MAX_PENDING);
+    for (let i = 0; i < MAX_PENDING; i++) c = claimed(c, id(i), 1);
+    expect([c.pending.length, c.full]).toEqual([MAX_PENDING, false]);
     expect(claimed(c, null, 2)).toBe(c);
-    expect(claimed(c, tx('e'), 1 + CHECK_S + 1)).toBe(c);
-    const once = settled(c, c.pending[0].txid, 6, 50);
-    expect(claimed(once, tx('e'), 51).pending).toHaveLength(MAX_PENDING);
-    expect(claimed(c, tx('e'), 1 + LOST_S + 1).pending.map((p) => p.txid)).toEqual([tx('e')]);
+    c = claimed(c, id(999), 2);
+    expect([c.pending.length, c.full]).toEqual([MAX_PENDING, true]);
+    // All that waited come to nothing: there is still one nobody has looked for.
+    let none = c;
+    for (const p of c.pending) none = settled(none, p.txid, 0, 100);
+    expect([none.pending.length, verdict(none, 500)]).toEqual([0, 'ask']);
+    none = claimed(none, id(999), 101);
+    expect(none.pending.map((p) => p.txid)).toEqual([id(999)]);
+    expect(settled(none, id(999), 6, 102).paidUnits).toBe(6);
+    // However long it waits, it keeps its place.
+    expect(claimed(c, id(1000), 9000).pending).toHaveLength(MAX_PENDING);
   });
 });
 
@@ -165,13 +173,15 @@ describe('the person called takes a while to join', () => {
     const on = reduce(one, { type: 'MEDIA_UP', at: 15_000 });
     expect(on.phase === 'active' && on.charging?.pending).toEqual([{ txid: tx('a'), atS: 0 }]);
   });
-  test('said again every few seconds, the newest few', () => {
+  test('said again every few seconds: all that can still be waiting there, each a small message', () => {
     const sent = new SentReceipts('c');
     expect(sent.due(100)).toEqual([]);
-    for (let i = 0; i < 9; i++) sent.add(payNotice(i, 1, i, tx(`${i}`)), i);
-    expect(sent.due(8 + REPEAT_S - 1)).toEqual([]);
-    expect(sent.due(8 + REPEAT_S).map((n) => n.seq)).toEqual([4, 5, 6, 7, 8]);
-    expect(sent.due(8 + REPEAT_S)).toEqual([]);
+    for (let i = 0; i < 99; i++) sent.add(payNotice(i, 1, i, tx(`${i}`)), i);
+    expect(sent.due(98 + REPEAT_S - 1)).toEqual([]);
+    const again = sent.due(98 + REPEAT_S);
+    expect([again.length, again[0].seq, again.at(-1)?.seq]).toEqual([MAX_PENDING, 99 - MAX_PENDING, 98]);
+    for (const n of again) expect(JSON.stringify(n).length).toBeLessThan(300);
+    expect(sent.due(98 + REPEAT_S)).toEqual([]);
   });
 });
 
@@ -210,6 +220,63 @@ describe('a payment that shows late, or can’t be looked up', () => {
     expect(run(flat, 60, 0)).toEqual({ asked: 2 + CHECK_S + 1, ended: 60 });
     expect(run(flat, 10, 0).ended).toBe(FIRST_PAYMENT_S + 1);
   });
+  /**
+   * The caller pays for ten seconds every ten seconds and says so, as the real one does; what is found: `found(t)`, looked
+   * for every second, five at a time. Returns every second at which the wallet would have ended the call.
+   */
+  const everyTen = (until: number, found: (paidAt: number, now: number) => boolean) => {
+    const card: RateCard = { ...MNEE, amount: 6 }; // 1 for ten seconds
+    const sent = new SentReceipts('c');
+    const when = new Map<string, number>();
+    let c = startCharging(card);
+    const ends: number[] = [];
+    let most = 0;
+    for (let t = 0; t < until; t++) {
+      const say = sent.due(t);
+      if (t % 10 === 0) {
+        const id = tx(t.toString(16).padStart(6, '0'));
+        when.set(id, t);
+        say.push(sent.add(payNotice(t / 10 + 1, 1, t + 10, id), t));
+      }
+      for (const n of say) c = claimed(c, n.txid, t);
+      most = Math.max(most, c.pending.length);
+      for (let i = 0; i < c.pending.length; i += LOOK_AT_ONCE)
+        for (const p of c.pending.slice(i, i + LOOK_AT_ONCE)) {
+          if (verdict(c, t) === 'end') ends.push(t);
+          if (found(when.get(p.txid) ?? 0, t)) c = settled(c, p.txid, 1, t);
+        }
+      const v = verdict(c, t);
+      if (v === 'end') ends.push(t);
+      if (v === 'ask') c = asking(c, t);
+    }
+    return { ends, most, c, paid: when.size };
+  };
+  test('paid every ten seconds, nothing found for two minutes, then all of it at once: every payment counts', () => {
+    const { ends, c, paid } = everyTen(300, (at, now) => (now < 120 || now >= 240) && now >= at + 2);
+    expect([ends, c.paidUnits, c.askedAtS]).toEqual([[], paid, null]);
+  });
+  test('forty of them found at once', () => {
+    const { ends, most, c, paid } = everyTen(420, (_, now) => now >= 395);
+    expect(most).toBe(40);
+    expect([ends, c.paidUnits, c.askedAtS]).toEqual([[], paid, null]);
+  });
+  test('more than can wait: asked, never ended, and all of it counts in the end', () => {
+    const { ends, most, c, paid } = everyTen(900, (_, now) => now >= 800);
+    expect(most).toBe(MAX_PENDING);
+    expect(ends).toEqual([]);
+    expect([c.paidUnits, c.askedAtS]).toEqual([paid, null]);
+  });
+  test('one round reads the lists once for all that wait', async () => {
+    const all = Array.from({ length: 40 }, (_, i) => tx(i.toString(16).padStart(6, '0')));
+    const paymail = mock(async () => all.map((txid) => ({ txid, sats: 2e6, received: ANSWERED + 1 })));
+    const collect = mock(async () => 0);
+    const l = await answered(BSV, deps({ paymail, collect }));
+    for (let round = 1; round < 3; round++) {
+      l.round();
+      expect((await Promise.all(all.map((t) => l.look(t)))).every((u) => u === 1)).toBe(true);
+      expect([paymail.mock.calls.length, collect.mock.calls.length]).toEqual([round, round]);
+    }
+  });
   test('go on for free: it never ends for money again', () => {
     expect(run(flat, 60, 0, (c, s) => (s === 55 ? goFree(c) : c)).ended).toBe(0);
     expect(verdict(goFree(startCharging(MNEE)), 9999)).toBe('go');
@@ -245,7 +312,7 @@ const deps = (over: Partial<LookupDeps> = {}) => {
     usdPerBsv: async () => 50,
     mnee: async () => [],
     before: async () => ({ txids: [], coversFrom: 0 }),
-    times: async () => undefined,
+    times: async () => false,
     isCaller: async () => false,
     token: async () => [],
     tip: async () => TIP,
@@ -411,7 +478,7 @@ describe('an old payment pays for nothing', () => {
     expect(await (await answered(card, deps(d))).look(tx('a'))).toBe('unsure');
     let received: number | undefined;
     const paymail = async () => [{ txid: tx('a'), sats: 2e6, received }];
-    const times = async () => void (received = ANSWERED + 1);
+    const times = async () => !!(received = ANSWERED + 1);
     expect(await (await answered(card, deps({ paymail, times }))).look(tx('a'))).toBeCloseTo(1);
     const src = readFileSync(new URL('../names/paymail.ts', import.meta.url), 'utf8');
     const restore = src.slice(src.indexOf('export const restorePaymailHistory'));

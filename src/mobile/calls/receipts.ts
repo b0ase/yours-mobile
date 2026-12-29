@@ -22,10 +22,10 @@ import { FIRST_PAYMENT_S, FOREVER_S, GRACE_S, perSeconds, type PayNotice, type R
 export const CHECK_S = 45;
 /** How long the question fills the screen; after that it is one line, with End beside it. */
 export const ASK_S = 30;
-/** A payment that has not come after this long gives its place to another. */
-export const LOST_S = 600;
-/** Receipts looked up at once; more than that is not a caller paying as they go. */
-export const MAX_PENDING = 5;
+/** Payments that wait to be found: ten minutes of one every ten seconds. */
+export const MAX_PENDING = 60;
+/** Looked up at the same time. */
+export const LOOK_AT_ONCE = 5;
 /** Transactions one call counts or refuses: every 10 seconds for four hours, twice over. */
 export const MAX_RECEIPTS = 3000;
 /** The server ends a call after four hours, so nothing buys more than that. */
@@ -48,6 +48,11 @@ export interface Charging {
   named: string[];
   /** Since when the call has run on a payment that isn't there yet; null when it is paid up. */
   waitingSinceS: number | null;
+  /**
+   * One was named that there was no room for. It is said again and taken when there is room, but from then on nobody can say
+   * for certain that this caller hasn't paid: the person called is asked, and the call never ends by itself for it.
+   */
+  full: boolean;
   /** Since when the callee is asked whether to go on for free; null when they aren't. */
   askedAtS: number | null;
   /** They chose to. */
@@ -60,6 +65,7 @@ export const startCharging = (card: RateCard): Charging => ({
   pending: [],
   named: [],
   waitingSinceS: null,
+  full: false,
   askedAtS: null,
   free: false,
 });
@@ -80,12 +86,11 @@ const late = (c: Charging, elapsedS: number): boolean =>
  * many is not named yet: it is said again (SentReceipts), and taken once there is room.
  */
 export const claimed = (c: Charging, txid: string | null, elapsedS: number): Charging => {
-  if (!txid || c.named.includes(txid) || c.named.length >= MAX_RECEIPTS) return c;
-  const pending = c.pending.filter((p) => elapsedS - p.atS <= LOST_S);
-  if (pending.length >= MAX_PENDING) return c;
+  if (!txid || c.named.includes(txid)) return c;
+  if (c.pending.length >= MAX_PENDING || c.named.length >= MAX_RECEIPTS) return c.full ? c : { ...c, full: true };
   return {
     ...c,
-    pending: [...pending, { txid, atS: elapsedS }],
+    pending: [...c.pending, { txid, atS: elapsedS }],
     named: [...c.named, txid],
     waitingSinceS: c.waitingSinceS ?? elapsedS,
   };
@@ -110,12 +115,12 @@ export const asking = (c: Charging, elapsedS: number): Charging =>
 export const goFree = (c: Charging): Charging => ({ ...c, free: true, askedAtS: null });
 
 /**
- * What to do now. 'ask': it isn't paid for, but the caller named a payment that hasn't come yet. The question stands
+ * What to do now. 'ask': it isn't paid for, but the caller named a payment that hasn't come yet, or that waits its turn. The question stands
  * until it is answered or paid.
  */
 export const verdict = (c: Charging, elapsedS: number): 'go' | 'ask' | 'end' => {
   if (c.free || !unpaid(c, elapsedS)) return 'go';
-  return c.pending.length ? 'ask' : 'end';
+  return c.pending.length || c.full ? 'ask' : 'end';
 };
 
 /** Is more owed than the caller may owe? */
@@ -126,7 +131,8 @@ export const unpaid = (c: Charging, elapsedS: number): boolean => {
 
 /**
  * Caller side: receipts are said again. The other side only hears them once it has joined the call, which can take a while
- * after the answer, and a flat price sends just one. Naming a payment twice changes nothing there.
+ * after the answer, and a flat price sends just one; and it has room for only so many at once. So all that may still be
+ * waiting there are repeated, each a small message of its own. Naming a payment twice changes nothing.
  */
 export const REPEAT_S = 5;
 export class SentReceipts {
