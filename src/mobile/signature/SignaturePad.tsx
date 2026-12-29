@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useBackClose } from '../backStack';
+import { firstChoice, type DocCard } from './docCard';
 import {
   SIG_H,
   SIG_VIEWBOX,
@@ -50,6 +51,11 @@ type Props = {
   initialStrokes?: SigStroke[];
   /** The portrait prompt's quiet lines: the document, its short code (the desktop's #first 8) and the signer. */
   turnInfo?: { title: string; code: string; signer?: string };
+  /**
+   * Signing a document (docCard.ts): offers the card signature first, and offers to keep a fresh one as the card's. Never
+   * given to the card's own pad. Using the card signature hands back its path and no strokes.
+   */
+  card?: DocCard;
 };
 
 /** A phone outline that turns 90° once (the prompt's only motion; none with reduced motion, mobile.css). */
@@ -98,12 +104,15 @@ export const SignaturePad = ({
   onReview,
   initialStrokes,
   turnInfo,
+  card,
 }: Props) => {
   useBackClose(true, onCancel);
   const pad = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const [strokes, setStrokes] = useState<SigStroke[]>(() => initialStrokes ?? []);
   const [error, setError] = useState('');
+  const [choice, setChoice] = useState(() => firstChoice(card, initialStrokes));
+  const [keep, setKeep] = useState(false);
   const live = useRef<SigStroke | null>(null);
   const [, redraw] = useState(0);
   const mode = padMode({ sideways, portraitPhone: usePortraitPhone() });
@@ -154,6 +163,7 @@ export const SignaturePad = ({
       setError(strokes.length ? 'Too detailed to store. Clear and sign again.' : 'Sign in the box first.');
       return;
     }
+    if (keep) card?.keep(path);
     onSave(path, strokes);
   };
 
@@ -179,15 +189,53 @@ export const SignaturePad = ({
     <p className="bw-sigpad-note">{error || note || 'Stays on this device. Nothing is sent or put on-chain.'}</p>
   );
 
+  // Unticked: a signature is kept only by somebody who asked for it.
+  const keepRow = card && (
+    <label className="bw-sigpad-keep">
+      <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+      {card.path ? 'Make this my card signature' : 'Keep this as my card signature'}
+    </label>
+  );
+
   return createPortal(
     <div
       ref={root}
       className={`bw-sigpad${rotated ? ' is-rotated' : ''}${sideways ? ' is-sideways' : ''}`}
       role="dialog"
       aria-modal="true"
-      aria-label="Draw your signature"
+      aria-label={choice === 'card' ? 'Sign this document' : 'Draw your signature'}
     >
-      {mode === 'turn' ? (
+      {choice === 'card' && card ? (
+        // Either way up: nothing is drawn, so there is no need to turn the phone.
+        <div className="bw-sigpad-turn" data-testid="sigpad-card">
+          <div className="bw-sigpad-turn-main">
+            <h2 className="bw-sigpad-turn-title">Sign this document</h2>
+            {details}
+            <div className="bw-sigpad-card">
+              <svg viewBox={SIG_VIEWBOX} role="img" aria-label="Your card signature">
+                <path d={card.path} fill="#1b2a5a" />
+              </svg>
+            </div>
+            {note && <p className="bw-sigpad-note">{note}</p>}
+          </div>
+          <div className="bw-sigpad-turn-btns">
+            <button type="button" className="bw-sigpad-turn-primary" onClick={() => onSave(card.path, [])}>
+              Use my card signature
+            </button>
+            <button type="button" className="bw-sigpad-turn-secondary" onClick={() => setChoice('draw')}>
+              Sign fresh
+            </button>
+            {onReview && (
+              <button type="button" className="bw-sigpad-turn-text" onClick={() => onReview([])}>
+                Review document
+              </button>
+            )}
+            <button type="button" className="bw-sigpad-turn-text" onClick={onCancel}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : mode === 'turn' ? (
         // Portrait (owner's iPhone review, 7 Nov 2026): full screen and calm, never the strip squeezed in. Turning to
         // landscape shows the pad with the drawing kept; rotation lock on is not a trap (Review document / Cancel).
         <div className="bw-sigpad-turn" data-testid="sigpad-turn">
@@ -210,6 +258,11 @@ export const SignaturePad = ({
                 Review document
               </button>
             )}
+            {card?.path && (
+              <button type="button" className="bw-sigpad-turn-text" onClick={() => setChoice('card')}>
+                Use my card signature instead
+              </button>
+            )}
             <button type="button" className="bw-sigpad-turn-text" onClick={onCancel}>
               Cancel
             </button>
@@ -222,6 +275,7 @@ export const SignaturePad = ({
             {details}
             {box}
             {shownNote}
+            {keepRow}
           </div>
           <div className="bw-sigpad-side">
             {onReview && (
@@ -251,6 +305,7 @@ export const SignaturePad = ({
           {details}
           {box}
           {shownNote}
+          {keepRow}
           <div className="bw-sigpad-btns">
             <button type="button" onClick={() => setStrokes([])} disabled={!strokes.length}>
               Clear

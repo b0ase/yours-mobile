@@ -1211,6 +1211,54 @@ body,
   background: rgb(var(--bw-text-rgb, 255 255 255) / 0.08);
   border: 1px solid rgb(var(--bw-text-rgb, 255 255 255) / 0.16);
 }
+.bw-sigpad-turn-primary {
+  min-height: 52px;
+  font-size: 16px;
+  font-weight: 700;
+  border: 0;
+  border-radius: 12px;
+  color: #000;
+  background: linear-gradient(135deg, var(--bw-accent-hi), var(--bw-accent-lo));
+  cursor: pointer;
+}
+/* The card signature, on the card's own signature strip (docCard.ts). */
+.bw-sigpad-card {
+  width: min(100%, 420px);
+  aspect-ratio: 4 / 1;
+  border-radius: 6px;
+  background: repeating-linear-gradient(-45deg, #efe9da 0 6px, #e6dfcc 6px 12px);
+}
+.bw-sigpad-card svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.bw-sigpad-keep {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.bw-sigpad-keep input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--bw-accent-hi);
+}
+/* On its side a phone is short: the choice sits beside the signature. */
+@media (orientation: landscape) and (max-height: 480px) {
+  .bw-sigpad-turn[data-testid='sigpad-card'] {
+    flex-direction: row;
+    gap: 20px;
+  }
+  .bw-sigpad-turn[data-testid='sigpad-card'] .bw-sigpad-turn-main {
+    gap: 10px;
+  }
+  .bw-sigpad-turn[data-testid='sigpad-card'] .bw-sigpad-turn-btns {
+    max-width: 260px;
+  }
+}
 .bw-sigpad-turn-text {
   color: var(--bw-wcard-muted, #8e8e89);
   background: transparent;
