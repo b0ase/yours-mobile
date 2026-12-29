@@ -12,6 +12,19 @@
   flex-direction: column;
   gap: 20px;
 }
+/* Light themes: their own card, lines and inks, each checked against the card (theme/accents.ts). Dark ones keep the look
+   above. */
+:root[data-bw-pack='light'] .fr-page {
+  --fr-card: var(--bw-card);
+  --fr-line: var(--bw-line);
+  --fr-muted: var(--bw-muted);
+  --fr-on-gold: var(--bw-on-accent);
+  --fr-red: var(--bw-danger);
+  --fr-green: var(--bw-success);
+  --fr-amber: var(--bw-text);
+  /* The wide layout clears its pages' backgrounds and stays dark behind them. */
+  background: var(--bw-bg) !important;
+}
 /* Inside the Desktop column the first 3.5rem is clipped (where the phone top bar was). */
 .ww-col .fr-page {
   padding-top: calc(3.5rem + 20px);
@@ -26,7 +39,7 @@
   color: var(--fr-gold);
 }
 .fr-green {
-  color: #32d583;
+  color: var(--fr-green, #32d583);
 }
 .fr-grow {
   flex: 1;
@@ -44,12 +57,12 @@
   color: var(--bw-text, #f2f2f0);
 }
 .fr-err {
-  color: #f97066;
+  color: var(--fr-red, #f97066);
   font-size: 12px;
   margin-top: 6px;
 }
 .fr-warn {
-  color: #fdb022;
+  color: var(--fr-amber, #fdb022);
   font-size: 12px;
   margin-top: 6px;
 }
@@ -91,10 +104,10 @@
 .fr-btn.is-gold {
   background: var(--fr-gold);
   border-color: var(--fr-gold);
-  color: #000;
+  color: var(--fr-on-gold, #000);
 }
 .fr-btn.is-danger {
-  color: #f97066;
+  color: var(--fr-red, #f97066);
   margin-top: 8px;
   align-self: flex-start;
 }
@@ -218,7 +231,7 @@
 }
 .fr-seg button.on {
   background: var(--fr-gold);
-  color: #000;
+  color: var(--fr-on-gold, #000);
 }
 
 /* Grid */

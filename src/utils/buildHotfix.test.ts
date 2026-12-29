@@ -24,13 +24,16 @@ const repo = () => {
   return { run, commit };
 };
 
+// Made as this file loads, not inside the test: each is a dozen git commands, slow to start on a busy machine.
+const bumped = repo();
+const merged = repo();
+merged.run('git checkout -q main && git merge -q --no-ff -m merge release');
+
 describe('buildHotfix', () => {
   test('the bump commit and the merge of its PR are both the release', () => {
-    const { run } = repo();
-    expect(buildHotfix(run)).toBe('');
-    run('git checkout -q main && git merge -q --no-ff -m merge release');
-    expect(run('git rev-list --count HEAD')).toBe('3');
-    expect(buildHotfix(run)).toBe('');
+    expect(buildHotfix(bumped.run)).toBe('');
+    expect(merged.run('git rev-list --count HEAD')).toBe('3');
+    expect(buildHotfix(merged.run)).toBe('');
   });
   test('a later change is still a hotfix, and so is a merge that brings other work', () => {
     const { run, commit } = repo();
