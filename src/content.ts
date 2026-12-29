@@ -25,6 +25,7 @@ import {
   type SheetPlace,
 } from './services/inPageTamper';
 import { SHEET_THERE_ACTION } from './services/sheetPage';
+import { PAGE_THERE_ACTION } from './services/pageThere';
 import { cwiMessage, forwardCwiCall } from './services/cwiForward';
 import { appWindowSense } from './services/appWindow';
 import { ORIGIN_CODE, POLICY_BLOCKED } from './services/failureClass';
@@ -414,6 +415,11 @@ try {
       // Always the wallet's own prompt page, never an address from the message.
       showSheet(`${chrome.runtime.getURL('prompt.html')}?${msg.query}`);
       sendResponse({ ok: true });
+      return false;
+    }
+    // Is this very page, or frame, still there (services/pageThere.ts)? Being able to answer is the answer.
+    if (msg?.action === PAGE_THERE_ACTION) {
+      sendResponse({ there: true });
       return false;
     }
     // Is that sheet still on this page (services/sheetPage.ts)? A page that loaded again says no.
