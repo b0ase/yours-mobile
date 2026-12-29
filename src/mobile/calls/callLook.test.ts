@@ -6,6 +6,7 @@ import {
   callLayer,
   CALL_LAYER,
   RINGING_LAYER,
+  labelToSend,
   nameToSave,
   termsBeforeAnswer,
   whoIs,
@@ -143,6 +144,22 @@ describe('who is called', () => {
     expect(list).not.toContain('name: c.peer_label');
     expect(screen).not.toContain('addContact({ key: peer.key, name: peer.label })');
     // The calls server isn't told what somebody is called in the contacts.
-    expect(store).toContain('callee: peer.verified ? peer.label : shortKey(peer.key)');
+    expect(store).toContain('callee: labelToSend(peer) ?? shortKey(peer.key)');
+  });
+  test('a server is told a checked name or nothing, whoever asks for it', () => {
+    const name = (p: Partial<Peer>) => labelToSend({ key: KEY, label: 'Mum', verified: false, ...p });
+    expect([name({ mine: true }), name({}), name({ label: '$alex (not verified)', mine: true })]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(name({ label: '$zoe', verified: true })).toBe('$zoe');
+    const store = src('./store.ts');
+    // Only here do the calls server's requests carry a name, and each goes through it.
+    expect(store.match(/client\.(block|place)\(/g)).toHaveLength(2);
+    expect(store).toContain('export async function blockCaller(peer: Peer) {');
+    expect(store).toContain('client.block(peer.key, labelToSend(peer));');
+    for (const f of ['./CallScreen.tsx', './CallsList.tsx', './Directory.tsx', './BPhoneSettings.tsx'])
+      expect(src(f)).not.toMatch(/\.(block|place)\(/);
   });
 });

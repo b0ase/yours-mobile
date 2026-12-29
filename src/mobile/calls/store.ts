@@ -15,7 +15,7 @@ import { bindPayee } from './payee';
 // Type only: the class (and livekit-client, ~0.55 MB) loads when a call joins (joinMedia), not at app start.
 import type { CallMedia } from './media';
 import { verifyCaller } from './peer';
-import { atOnce, whoIs } from './callLook';
+import { atOnce, labelToSend, whoIs } from './callLook';
 import { looksLikeName } from '../chat/contacts';
 import { NOT_RECORDED, RECORD_TOPIC, RecordAsk, type RecordView } from './recordAsk';
 import { isShareCancelled } from './screenShare';
@@ -419,7 +419,7 @@ async function place(peer: Peer) {
     const call = await client.place(peer.key, {
       caller: myLabel,
       // What you call somebody in your contacts is nobody else's business.
-      callee: peer.verified ? peer.label : shortKey(peer.key),
+      callee: labelToSend(peer) ?? shortKey(peer.key),
     });
     dispatch({ type: 'PLACED', callId: call.id });
     await joinMedia(call.id);
@@ -684,11 +684,12 @@ export const dismiss = () => dispatch({ type: 'DISMISS' });
 
 // ── Block list ──────────────────────────────────────────────────────────────
 
-export async function blockCaller(key: string, label?: string) {
+/** Takes the person, not a name: what they are called on screen may be the contacts' word for them, and stays here. */
+export async function blockCaller(peer: Peer) {
   if (!client) throw new Error('Calls are not ready');
-  await client.block(key, label);
+  await client.block(peer.key, labelToSend(peer));
   const s = snap.call;
-  if (s.phase === 'incoming' && s.peer.key === key) dispatch({ type: 'DECLINE' });
+  if (s.phase === 'incoming' && s.peer.key === peer.key) dispatch({ type: 'DECLINE' });
 }
 
 export async function unblockCaller(key: string) {

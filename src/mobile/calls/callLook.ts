@@ -74,6 +74,9 @@ export const whoIs = async (
   return atOnce(peer, mine);
 };
 
+/** What a server may be told somebody is called: a name that was just checked, or nothing. Never what is in the contacts. */
+export const labelToSend = (peer: Peer): string | undefined => (peer.verified ? peer.label : undefined);
+
 /** The name a caller is saved under: theirs when it was checked just now, else the short key, for the person to name. */
 export const nameToSave = async (
   key: string,

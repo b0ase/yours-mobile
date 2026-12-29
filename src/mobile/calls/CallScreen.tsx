@@ -339,7 +339,7 @@ export const CallScreen = () => {
           </div>
           <button
             className="flex items-center gap-1.5 text-xs text-[#98A2B3]"
-            onClick={() => void blockCaller(peer.key, peer.label).catch(() => undefined)}
+            onClick={() => void blockCaller(peer).catch(() => undefined)}
           >
             <Ban size={14} /> Block this caller
           </button>

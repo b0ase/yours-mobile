@@ -44,14 +44,14 @@ import { type Contact } from '../chat/contacts';
 import { resolveCallee, verifyCaller } from './peer';
 import { blockCaller, dial, listBlocked, unblockCaller } from './store';
 import { useCalls } from './useCalls';
-import { busy, formatDuration, shortKey, type ServerCall } from './machine';
+import { busy, formatDuration, isShortKey, shortKey, type ServerCall } from './machine';
 import type { BlockEntry } from './api';
 import { ReportSheet } from '../ugc/UgcSheets';
 import { callerReport } from '../ugc/ugc';
 import { fetchDirectory, loadMyProfile, type PeerBPhone } from './bphone';
 import { rateShort, type BPhoneProfile } from './rateCard';
 import { refreshFriends } from './friends';
-import { addContact, editContact, inBook } from '../book/store';
+import { addContact, editContact, inBook, nameInBook } from '../book/store';
 import { FriendsNotice } from '../friends/FriendsNotice';
 import {
   asFavourite,
@@ -73,7 +73,7 @@ import {
 import { BPulse } from '../../components/BPulse';
 import { CallApps } from './CallApps';
 import { NameThem } from './NameThem';
-import { nameToSave } from './callLook';
+import { atOnce, nameToSave } from './callLook';
 
 const GOLD = 'var(--bw-accent)';
 const GREEN = '#22c55e';
@@ -450,6 +450,12 @@ export const CallsList = ({
 
   const known = (key: string): Contact | undefined => contacts.find((x) => x.identityKey === key);
   const nameOf = (c: ServerCall) => bareName(known(c.peer_key)?.name ?? c.peer_label ?? shortKey(c.peer_key));
+  /** Looked up here, on the device: the server isn't told a contact's name. */
+  const blockedName = (b: BlockEntry) => {
+    const said = b.label ?? recent.find((c) => c.peer_key === b.key)?.peer_label;
+    const who = { key: b.key, label: shortKey(b.key), verified: false };
+    return bareName(atOnce(who, nameInBook, isShortKey(said ?? '') ? null : said).label);
+  };
   const callBack = (c: ServerCall) => {
     if (inCall) return;
     const k = known(c.peer_key);
@@ -458,7 +464,9 @@ export const CallsList = ({
     void dial({ key: c.peer_key, label: c.peer_label ?? shortKey(c.peer_key), verified: false });
   };
   const block = async (c: ServerCall) => {
-    await blockCaller(c.peer_key, c.peer_label ?? undefined).catch((e) => setProblem(String(e?.message ?? e)));
+    await blockCaller({ key: c.peer_key, label: shortKey(c.peer_key), verified: false }).catch((e) =>
+      setProblem(String(e?.message ?? e)),
+    );
     if (filter === 'blocked') setBlocks(await listBlocked());
   };
 
@@ -667,9 +675,7 @@ export const CallsList = ({
                   ) : (
                     blocks.map((b) => (
                       <div key={b.key} className="bw-mail-card flex items-center justify-between px-3 py-3 mb-2">
-                        <span className={`text-sm text-white ${CLIP}`}>
-                          {b.label ? bareName(b.label) : shortKey(b.key)}
-                        </span>
+                        <span className={`text-sm text-white ${CLIP}`}>{blockedName(b)}</span>
                         <button
                           className="text-xs font-semibold"
                           style={{ color: GOLD }}
