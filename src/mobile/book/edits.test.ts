@@ -358,3 +358,32 @@ for (const [count, runs] of [
       first: undefined,
     });
   });
+
+test('a line the wallet writes in empty notes is there when the card is read back', () => {
+  const how: Stamp = { by: 'wallet', now: 5, dev: 'a' };
+  const r = changeRec(ID, undefined, { ...blank, notes: 'Used to be ann@one.test' }, how)!;
+  expect(cleanRec(ID, JSON.parse(JSON.stringify(r)))!.v!.notes).toBe('Used to be ann@one.test');
+});
+
+test('…and one added to notes that have no date doesn’t replace them', () => {
+  const how = (by: Stamp['by']): Stamp => ({ by, now: 5, dev: 'a' });
+  const r = changeRec(ID, undefined, { ...blank, notes: 'plays chess' }, how('wallet'))!;
+  const more = changeRec(ID, r, { ...blank, notes: 'plays chess\nUsed to be ann@one.test' }, how('older'))!;
+  expect(more.v!.notes).toBe('plays chess\nUsed to be ann@one.test');
+});
+
+test('a line the wallet adds to the notes stands beside what was written there on another device', () => {
+  const how = (by: Stamp['by'], now: number, dev: string): Stamp => ({ by, now, dev });
+  const line = 'Used to be ann@one.test';
+  const card = changeRec(ID, undefined, blank, how('person', 1e12, 'a'))!;
+  const here = changeRec(ID, card, { ...blank, notes: line }, how('older', 1e12 + 1, 'a'))!;
+  const there = changeRec(ID, card, { ...blank, notes: 'plays chess' }, how('person', 1e12 + 2, 'b'))!;
+  for (const r of [mergeRec(here, there), mergeRec(there, here)])
+    expect(r.v!.notes.split('\n').sort()).toEqual([line, 'plays chess']);
+  // On the note itself: one text, that the person can change or clear.
+  const both = changeRec(ID, there, { ...blank, notes: `plays chess\n${line}` }, how('older', 1e12 + 3, 'b'))!;
+  expect(both.v!.notes).toBe(`plays chess\n${line}`);
+  expect(mergeRec(there, both).v!.notes).toBe(`plays chess\n${line}`);
+  const cleared = changeRec(ID, both, blank, how('person', 1e12 + 4, 'b'))!;
+  expect(mergeRec(both, cleared).v!.notes).toBe('');
+});

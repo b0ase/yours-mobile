@@ -49,6 +49,7 @@ import {
   isMarked,
   isPersonal,
   joinCards,
+  joinText,
   keeperOf,
   movesFrom,
   sameValue,
@@ -66,6 +67,7 @@ import {
 import {
   changeRec,
   cleanRec,
+  goneFromList,
   isHere,
   joinRecs,
   lostUnseen,
@@ -155,9 +157,14 @@ const goneOf = (v: unknown): Book['gone'] =>
   );
 const read = (owner: string): Book => {
   const v = obj<unknown>(json(bookKey(owner)));
+  const gone = obj<object>(v.gone);
+  const recs = Object.entries(obj<Rec>(v.recs)).map(([id, r]) => [
+    id,
+    r && !r.v && !r.f && gone[id] ? goneFromList(r) : r,
+  ]);
   return {
     owner,
-    recs: recsOf(v.recs),
+    recs: recsOf(Object.fromEntries(recs)),
     brought: strings(v.brought),
     lists: obj(v.lists),
     follows: strings(v.follows),
@@ -253,7 +260,10 @@ const edit = (fn: (b: Book, put: PutCard, remove: Remove) => void, by: By, more:
       // Back by the wallet's doing: with what was kept of them, or the next edit would be made without it.
       const rec = by !== 'person' && !isHere(r) && isHere(b.recs[id]) ? b.gone[id]?.rec : undefined;
       if (rec) {
+        const name = ownName(b.recs[id].v!);
         b.recs[id] = mergeRec(rec, b.recs[id]);
+        // Called what they are called now, not what they were when they went.
+        if (name) b.recs[id] = changeRec(id, b.recs[id], { ...b.recs[id].v!, name }, stamp(how)) ?? b.recs[id];
         settleGone(b, id);
       }
     },
@@ -547,7 +557,8 @@ const takeOnce = (): boolean => {
               from,
             );
           },
-          what === 'again' ? { again: true } : {},
+          // Kept before edits had dates: what the person wrote is still theirs, though nobody knows when.
+          what === 'again' ? { again: true } : b.gone[id] && !b.gone[id].rec ? { by: 'older' } : {},
         );
         settleGone(b, id);
       }
@@ -850,7 +861,8 @@ export const addContact = async (f: NewContact): Promise<Kept> => {
                 name: f.name.trim().slice(0, 80) || card.name,
                 avatar: f.avatar ?? card.avatar,
                 paymail: f.paymail?.toLowerCase() ?? card.paymail,
-                notes: card.notes || (f.notes ?? ''),
+                // Beside what was kept of them, which may hold an older number or address.
+                notes: was && isListed(was) ? card.notes || (f.notes ?? '') : joinText(card.notes, f.notes ?? ''),
                 writesFree: f.imported ? wrote : EVERYWHERE,
               },
               { src: 'friend', acct: me },
@@ -974,7 +986,8 @@ export const splitNames = (moved: ReadonlySet<string>) => {
         if (theirs.length) for (const f of theirs) meet(b.recs, put, { handle }, f, { name: `$${handle}` });
       }
     },
-    'wallet',
+    // The line in the notes stands beside what a person wrote there, here or on another device. Never instead of it.
+    'older',
     { again: true },
   );
 };

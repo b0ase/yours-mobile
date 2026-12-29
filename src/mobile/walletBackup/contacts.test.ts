@@ -842,7 +842,8 @@ describe('cards of one person joined on one device while another goes on with th
     }
   });
 
-  test('a new device, long after a join: the same card made and joined again there loses nothing', async () => {
+  // That the copy itself remembers the join is shown in seal.test.ts: this passes without that.
+  test('a device a year behind takes in a join, writes, and joins the same two again: every note is there', async () => {
     const [a, b] = await three();
     await on(a);
     write(K, 'one');

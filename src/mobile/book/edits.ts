@@ -172,6 +172,11 @@ const erasedFor = (a: State, b: State): boolean => {
   const byPerson = isThere(a) === life[2] % 2 > 0;
   return byPerson && order(life, b[LIFE].s[0]) <= 0;
 };
+/**
+ * From a book kept before edits had dates: gone because a friends list no longer had them, not because the person said so
+ * on this device. Its one date says neither.
+ */
+export const goneFromList = (r: Rec): Rec => ({ ...r, f: { [LIFE]: { s: [[r.at, r.dev || '?', 1, r.at]] } } });
 /** The card, or what is left of a removed one. */
 export const hiddenCard = (r: Rec): Card => cardOf(unpack(r));
 /** Removed by the person, here or elsewhere: only they bring it back. */
@@ -290,7 +295,7 @@ const pack = (id: string, st: State): Rec => {
     };
   }
   // What the notes show there was typed elsewhere on the card: read back, it isn't a note of its own.
-  if (there && card.notes && !f.notes) f.notes = { s: [[0, '', 0, '']] };
+  if (there && card.notes && !f.notes && !has(st.notes?.s[0]?.[3])) f.notes = { s: [[0, '', 0, '']] };
   const gone = there ? 0 : Number(st[LIFE].s[0][3]) || 0;
   return { id, v, at: Math.max(last[0], gone), dev: last[1], f };
 };
@@ -375,7 +380,8 @@ const set = (st: State, k: string, v: unknown, how: Stamp, at: number, old?: unk
     // Before everything that has a date; beside what is there, never instead of it. This device's own go together.
     const next = (was?.c[how.dev] ?? 0) + 1;
     const more = added(k, old, v);
-    const own = was?.s.find((x) => x[1] === how.dev && x[0] < UNDATED);
+    // Nor is what nobody dated lost by it. To a note the wallet adds a line, whenever that was written.
+    const own = was?.s.find((x) => !x[1] || (x[1] === how.dev && (k === 'notes' || x[0] < UNDATED)));
     const all = !own
       ? more
       : k === 'notes'
