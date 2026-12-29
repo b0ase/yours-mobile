@@ -64,12 +64,12 @@ export async function storeWallet() {
   sm.setServices(services);
   const wallet = new Wallet({ chain: 'main', keyDeriver: kd, storage: sm, services } as never);
   forceLegacyActionBatch(wallet);
-  /** A mined coin at a key of the wallet's, filed in `basket`. Returns "txid.0". */
+  /** A mined coin at a key of the wallet's, filed in `basket` (`copies`: that many in its transaction). Returns "txid.0". */
   const put = async (
     basket: string,
     sats: number,
     scriptAt: (address: string) => Script = (a) => new P2PKH().lock(a),
-    more: { tags?: string[]; ci?: Record<string, unknown> } = {},
+    more: { tags?: string[]; ci?: Record<string, unknown>; copies?: number } = {},
   ) => {
     const keyID = `k-${++n}`;
     const tx = new Transaction();
@@ -79,27 +79,24 @@ export async function storeWallet() {
       unlockingScript: new P2PKH().lock(PrivateKey.fromRandom().toAddress()),
       sequence: 0xffffffff,
     });
-    tx.addOutput({
-      lockingScript: scriptAt(kd.derivePublicKey(PROTOCOL, keyID, 'self', true).toAddress()) as LockingScript,
-      satoshis: sats,
-    });
+    const lockingScript = scriptAt(kd.derivePublicKey(PROTOCOL, keyID, 'self', true).toAddress()) as LockingScript;
+    const copies = more.copies ?? 1;
+    for (let i = 0; i < copies; i++) tx.addOutput({ lockingScript, satoshis: sats });
     const txid = tx.id('hex');
     tx.merklePath = new MerklePath(HEIGHT - n, [[{ offset: 0, hash: txid, txid: true }]]);
     const beef = new Beef();
     beef.mergeTransaction(tx);
     await wallet.internalizeAction({
       tx: beef.toBinaryAtomic(txid),
-      outputs: [
-        {
-          outputIndex: 0,
-          protocol: 'basket insertion',
-          insertionRemittance: {
-            basket,
-            tags: more.tags,
-            customInstructions: JSON.stringify({ protocolID: PROTOCOL, keyID, counterparty: 'self', ...more.ci }),
-          },
+      outputs: Array.from({ length: copies }, (_, outputIndex) => ({
+        outputIndex,
+        protocol: 'basket insertion' as const,
+        insertionRemittance: {
+          basket,
+          tags: more.tags,
+          customInstructions: JSON.stringify({ protocolID: PROTOCOL, keyID, counterparty: 'self', ...more.ci }),
         },
-      ],
+      })),
       description: 'Coin in',
     });
     return `${txid}.0`;
