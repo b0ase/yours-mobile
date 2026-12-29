@@ -138,7 +138,7 @@ export const joinCards = (a: Card, b: Card): Card => ({
 });
 /** Which of a person's cards the others go into: the same choice on every device. */
 export const keeperOf = (ids: string[]): string => {
-  const rank = (id: string) => ['k:', 'p:', 'h:', 'a:'].indexOf(id.slice(0, 2));
+  const rank = (id: string) => ['k:', 'p:', 'h:', 'a:', 'n:'].indexOf(id.slice(0, 2));
   return [...ids].sort((x, y) => rank(x) - rank(y) || (x < y ? -1 : 1))[0];
 };
 

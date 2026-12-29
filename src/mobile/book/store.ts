@@ -29,6 +29,8 @@ import {
 } from '../calls/friends';
 import { loadFollows } from '../feed/store';
 import { freeDisposableCaches } from '../storageCaches';
+import { trustedKeyFor } from '../names/binding';
+import { APP_SAVES, appId, plainCardId, planSave, shareBook, takeSaved, type Saved } from './appBook';
 import { bringAccount, meet, type Put } from './bring';
 import {
   blankCard,
@@ -205,6 +207,22 @@ const marked = (b: Book, what: 'blocked' | 'trusted', me: string) =>
 /** A block holds in every account, so the background hears of it for every account at once (services/mailRead.ts). */
 const mirror = (b: Book) => {
   for (const a of mine) if (b.brought.includes(a.key)) mirrorBlocked(a.key, marked(b, 'blocked', a.key));
+  shareSoon();
+};
+/** What our own apps may see of it, for the background (appBook.ts). One write for edits made together. */
+let sharing = false;
+const shareSoon = () => {
+  if (sharing) return;
+  sharing = true;
+  queueMicrotask(() => {
+    sharing = false;
+    const b = book();
+    if (!b) return;
+    const accounts = mine.map((a) => a.key).filter((k) => b.brought.includes(k));
+    shareBook({ owner: b.owner, accounts, recs: b.recs }, trustedKeyFor).catch((e) =>
+      console.warn('[address book] not shared with the apps', e),
+    );
+  });
 };
 /** A list this card came from doesn't have it any more. What the person wrote about somebody keeps the card. */
 const settle = (b: Book, put: Put, id: string, rest: Card) => {
@@ -281,6 +299,8 @@ export const openBook = (accounts: Acct[], syncMain: string | null) => {
     return { blocked: marked(b, 'blocked', me), trusted: marked(b, 'trusted', me) };
   });
   takeList();
+  shareSoon();
+  void takeSaves();
   emit();
   opened.splice(0).forEach((go) => go());
 };
@@ -636,6 +656,32 @@ export const editContact = (ids: string[], who: Ident & { name: string }, change
   edit((b, put) => {
     const id = ids.find((x) => b.recs[x]?.v) ?? findCard(b.recs, who) ?? cardId(who);
     put(id, (c) => ({ ...(c ?? withFrom(blankCard(who, who.name), { src: 'note', acct: '' })), ...change }));
+  });
+
+/** Contacts one of our apps asked to save, and the person said yes to (appBook.ts). */
+const takeSaves = () =>
+  takeSaved(
+    mine.map((a) => a.key),
+    (all, salt) => edit((b, put) => all.forEach((s) => fileSaved(b, put, s, salt))),
+  ).catch((e) => console.warn('[address book] saved contacts still waiting', e));
+/** Fills what is empty, or adds somebody new. Never a change to what is there, and nothing about trust or stamps. */
+const fileSaved = (b: Book, put: Put, s: Saved, salt: string) => {
+  const have = Object.values(b.recs).flatMap((r) => (r.v ? [{ ...r.v, id: r.id }] : []));
+  const to = s.to ? have.find((c) => appId(salt, c.id) === s.to) : undefined;
+  // It was to be added to somebody who has gone since, and there is nothing to add.
+  if (s.to && !to && !Object.keys(s.fields).length) return;
+  const plan = planSave(have, s.fields, to);
+  const note = { src: 'note' as const, acct: '' };
+  if (plan.to) return put(plan.to.id, (c) => ({ ...(isListed(c!) ? c! : withFrom(c!, note)), ...plan.fields }));
+  const { handle, paymail, email = '', phone = '' } = plan.fields;
+  const id = handle || paymail ? cardId({ handle, paymail }) : plainCardId({ name: s.name, email, phone });
+  put(id, (c) => c ?? withFrom({ ...blankCard({ handle, paymail }, s.name), email, phone }, note));
+};
+if (typeof window !== 'undefined')
+  (
+    globalThis as { chrome?: { storage?: { onChanged?: { addListener(f: (c: object, area: string) => void): void } } } }
+  ).chrome?.storage?.onChanged?.addListener((c, area) => {
+    if (area === 'local' && APP_SAVES in c && book()) void takeSaves();
   });
 
 /**

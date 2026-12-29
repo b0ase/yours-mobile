@@ -146,6 +146,25 @@ import {
   isMailReadRequestId,
   runMailRead,
 } from './services/mailRead';
+import {
+  CONTACTS_READ_BASKET,
+  CONTACTS_READ_PROTOCOL_NAME,
+  CONTACTS_READ_REASON,
+  CONTACTS_READ_REQUEST_PREFIX,
+  CONTACT_SAVE_PROTOCOL_NAME,
+  CONTACT_SAVE_REQUEST_PREFIX,
+  ContactsReadMemory,
+  GET_CONTACTS_ACTION,
+  NameChecks,
+  SAVE_CONTACT_ACTION,
+  SaveLimit,
+  isContactsAction,
+  isContactsReadRequestId,
+  runContactSave,
+  runContactsRead,
+  type ContactSaveSheet,
+} from './services/contactsRead';
+import { resolveCallee } from './mobile/calls/peer';
 import { myKey, openMail, peekMail, stampClaim } from './mobile/bmail/client';
 import { readBlockedMirror } from './mobile/bmail/store';
 import {
@@ -2006,6 +2025,7 @@ const SITE_READ_LEFT_KEYS: Record<string, string> = {
   [COLLECTIBLES_READ_BASKET]: 'read:collectibles',
   [COLLECTIBLE_PROOF_BASKET]: 'read:proof',
   [MAIL_READ_BASKET]: 'read:mail',
+  [CONTACTS_READ_BASKET]: 'read:contacts',
 };
 
 /** One reconnect sheet per site: identity calls that arrive while it is open share its answer. */
@@ -2051,7 +2071,14 @@ const askSiteReadLine = async (
   prefix: string,
   protocolName: string,
   reason: string,
-  flag: { balanceRead?: true; collectiblesRead?: true; collectibleProof?: true; mailRead?: true },
+  flag: {
+    balanceRead?: true;
+    collectiblesRead?: true;
+    collectibleProof?: true;
+    mailRead?: true;
+    contactsRead?: true;
+    contactSave?: ContactSaveSheet;
+  },
 ): Promise<BalanceAnswer> => {
   if (await siteBlocked(originator)) return false;
   const key = leftKey({ requestID: '', type: 'protocol', originator, ...flag });
@@ -2126,6 +2153,14 @@ const askCollectibleProof = (originator: string) =>
 /** "Read your mail", for bMailX (services/mailRead.ts). */
 const askMailRead = (originator: string) =>
   askSiteReadLine(originator, MAIL_READ_REQUEST_PREFIX, MAIL_READ_PROTOCOL_NAME, MAIL_READ_REASON, { mailRead: true });
+/** "Use your contacts", for our own apps (services/contactsRead.ts). */
+const askContactsRead = (originator: string) =>
+  askSiteReadLine(originator, CONTACTS_READ_REQUEST_PREFIX, CONTACTS_READ_PROTOCOL_NAME, CONTACTS_READ_REASON, {
+    contactsRead: true,
+  });
+/** One contact an app asks to save: its own sheet each time, and nothing is stored about the site. */
+const askContactSave = (originator: string, contactSave: ContactSaveSheet) =>
+  askSiteReadLine(originator, CONTACT_SAVE_REQUEST_PREFIX, CONTACT_SAVE_PROTOCOL_NAME, contactSave.text, { contactSave });
 
 /**
  * One Seal sheet for bit-sign's sign-and-seal (services/sealPass.ts, owner 2 Nov 2026). sealPasses: per site, the
@@ -5606,6 +5641,15 @@ if (!(
       runDappRequest(processCWIGetMail(message, sender, sendResponse));
       return true;
     }
+    // The contacts likewise (services/contactsRead.ts): our own apps only, LOCKED at once when locked.
+    if (!isFromExtension && isContactsAction(message?.action)) {
+      if (typeof message.originator === 'string' && message.originator !== ADMIN_ORIGINATOR) {
+        const origin = message.originator;
+        void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
+      }
+      runDappRequest(processCWIContacts(message, sender, sendResponse));
+      return true;
+    }
 
     let gateAsk: Promise<boolean> | undefined;
     // A site's call never waits silently on the wallet: settling is capped at 5 s, a locked wallet shows its unlock
@@ -5654,6 +5698,11 @@ if (!(
           case GET_MAIL_ACTION:
             // bMailX only (answered above); the wallet's own pages have the mailbox itself.
             sendResponse({ type: GET_MAIL_ACTION, success: false, error: 'Unauthorized', code: 'ORIGIN' });
+            return true;
+          case GET_CONTACTS_ACTION:
+          case SAVE_CONTACT_ACTION:
+            // Our own apps only (answered above); the wallet's own pages have the address book itself.
+            sendResponse({ type: message.action, success: false, error: 'Unauthorized', code: 'ORIGIN' });
             return true;
           case CWIEventName.GET_HEIGHT:
             runDappRequest(processCWIGetHeight(message, sendResponse));
@@ -6776,6 +6825,7 @@ if (!(
               collectiblesMemory.forget(site);
               ordinalsBasketMemory.forget(site);
               mailReadMemory.forget(site);
+              contactsMemory.forget(site);
             },
           ],
           // Grants are per account; a device-wide pairing is withdrawn from the other accounts' stores too.
@@ -7023,6 +7073,12 @@ if (!(
   const ordinalsBasketMemory = new OrdinalsBasketMemory(collectiblesMemory);
   const collectibleProofMemory = new CollectibleProofMemory();
   const mailReadMemory = new MailReadMemory();
+  const contactsMemory = new ContactsReadMemory();
+  const contactNames = new NameChecks(async (label) => (await resolveCallee((u, i) => fetch(u, i), label)).key);
+  const contactSaves = new SaveLimit({
+    load: async () => (await chrome.storage.session.get('bwxContactSaves')).bwxContactSaves,
+    save: (v) => chrome.storage.session.set({ bwxContactSaves: v }),
+  });
   const balanceAccountId = () =>
     chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? '';
   const siteReadGrantDeps = (
@@ -7205,15 +7261,26 @@ if (!(
       };
     },
   });
+  /** What window.CWI.getContacts and saveContact need (services/contactsRead.ts). Only the first has a grant. */
+  const contactsReadDeps = () => ({
+    ...siteReadGrantDeps(CONTACTS_READ_BASKET, CONTACTS_READ_REASON, (o) => askContactsRead(o)),
+    owner: unlockedIdentityKey,
+    names: contactNames,
+  });
+  const contactSaveDeps = () => {
+    const { locked, account, session, blocked } = contactsReadDeps();
+    return { locked, account, session, blocked, owner: unlockedIdentityKey, ask: askContactSave };
+  };
   /** Disconnect: the site's read-only grants are deleted (when the account is open) and their cached answers dropped. */
   const revokeBalanceGrant = async (originator: string): Promise<void> => {
     balanceMemory.forget(normalizeOriginator(originator));
     collectiblesMemory.forget(normalizeOriginator(originator));
     ordinalsBasketMemory.forget(normalizeOriginator(originator));
     mailReadMemory.forget(normalizeOriginator(originator));
+    contactsMemory.forget(normalizeOriginator(originator));
     const store = accountContext?.permissionStore;
     if (!store) return;
-    for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET, MAIL_READ_BASKET])
+    for (const basket of [BALANCE_READ_BASKET, COLLECTIBLES_READ_BASKET, COLLECTIBLE_PROOF_BASKET, MAIL_READ_BASKET, CONTACTS_READ_BASKET])
       await store
         .deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket } as never)
         .catch(() => undefined);
@@ -7900,7 +7967,8 @@ if (!(
             isBalanceReadRequestId(r.requestID) ||
             isCollectiblesReadRequestId(r.requestID) ||
             isCollectibleProofRequestId(r.requestID) ||
-            isMailReadRequestId(r.requestID)
+            isMailReadRequestId(r.requestID) ||
+            isContactsReadRequestId(r.requestID)
           )
             return (pending.resolve as (e?: number) => void)(expiry);
           if (isReconnectRequestId(r.requestID) || isSealRequestId(r.requestID)) return pending.resolve();
@@ -8685,6 +8753,24 @@ if (!(
     const r = await runMailRead(from, message.params, mailReadDeps(), APP_NAME, mailReadMemory);
     sendResponse({ type: GET_MAIL_ACTION, ...r });
     if (originator && r.success) reconnectSeen(originator);
+    return true;
+  };
+
+  /** window.CWI.getContacts() and saveContact(): our own apps use the address book (services/contactsRead.ts). */
+  const processCWIContacts = async (
+    message: { action: string; originator?: string; params?: unknown },
+    sender: chrome.runtime.MessageSender,
+    sendResponse: CallbackResponse,
+  ) => {
+    const originator = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
+    const from = { originator, origin: sender.origin, topFrame: sender.frameId === 0 };
+    const r =
+      message.action === SAVE_CONTACT_ACTION
+        ? await runContactSave(from, message.params, contactSaveDeps(), APP_NAME, contactSaves, contactsMemory)
+        : await runContactsRead(from, message.params, contactsReadDeps(), APP_NAME, contactsMemory);
+    sendResponse({ type: message.action, ...r });
+    // A saved contact says nothing about the site being connected.
+    if (originator && r.success && message.action === GET_CONTACTS_ACTION) reconnectSeen(originator);
     return true;
   };
 
