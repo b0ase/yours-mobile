@@ -29,6 +29,9 @@ import {
 } from '../calls/friends';
 import { loadFollows } from '../feed/store';
 import { freeDisposableCaches } from '../storageCaches';
+import { trustedKeyFor } from '../names/binding';
+import { isNative } from '../native';
+import { APP_SAVES, appId, plainCardId, planSave, shareBook, takeSaved, type Saved } from './appBook';
 import { bringAccount, meet, type Put } from './bring';
 import {
   blankCard,
@@ -48,6 +51,7 @@ import {
   keeperOf,
   mergeRecs,
   movesFrom,
+  sameValue,
   ownName,
   ownerOf,
   withFrom,
@@ -193,7 +197,7 @@ const edit = (fn: (b: Book, put: Put) => void): boolean => {
   fn(b, (id, change) => {
     const r = b.recs[id];
     const v = change(r?.v ?? null);
-    if (r?.v && JSON.stringify(r.v) === JSON.stringify(v)) return;
+    if (r?.v && sameValue(r.v, v)) return;
     b.recs[id] = { id, v, at: Math.max(now, (r?.at ?? 0) + 1), dev: thisDevice() };
   });
   b.recs = dropOldRemovals(b.recs, now);
@@ -207,6 +211,24 @@ const marked = (b: Book, what: 'blocked' | 'trusted', me: string) =>
 /** A block holds in every account, so the background hears of it for every account at once (services/mailRead.ts). */
 const mirror = (b: Book) => {
   for (const a of mine) if (b.brought.includes(a.key)) mirrorBlocked(a.key, marked(b, 'blocked', a.key));
+  shareSoon();
+};
+/** What our own apps may see of it, for the background (appBook.ts); never an agent's. One write for edits made together. */
+let sharing = false;
+let shared: Promise<unknown> = Promise.resolve();
+const shareSoon = () => {
+  // The phone's browser has no getContacts to answer.
+  if (sharing || isNative) return;
+  sharing = true;
+  queueMicrotask(() => {
+    sharing = false;
+    const b = book();
+    if (!b || apart) return;
+    const accounts = mine.map((a) => a.key).filter((k) => b.brought.includes(k));
+    shared = shareBook({ owner: b.owner, accounts, recs: b.recs }, trustedKeyFor).catch((e) =>
+      console.warn('[address book] not shared with the apps', e),
+    );
+  });
 };
 /** A list this card came from doesn't have it any more. What the person wrote about somebody keeps the card. */
 const settle = (b: Book, put: Put, id: string, rest: Card) => {
@@ -297,6 +319,8 @@ const takeAccounts = () => {
     return { blocked: marked(b, 'blocked', me), trusted: marked(b, 'trusted', me) };
   });
   takeList();
+  shareSoon();
+  void takeSaves();
   emit();
   opened.splice(0).forEach((go) => go());
 };
@@ -377,7 +401,7 @@ const takeOnce = (): boolean => {
       )
     : [];
   const list = Object.fromEntries(s.list.map((f) => [f.key, f.name]));
-  const stale = s.synced && JSON.stringify(now.lists[s.me]) !== JSON.stringify(list);
+  const stale = s.synced && !sameValue(now.lists[s.me], list);
   const removals: string[] = [];
   if (came.length || left.length || stale) {
     edit((b, put) => {
@@ -439,7 +463,7 @@ const takeFollows = () => {
   // Nothing stored at all is a list that was lost, not everyone unfollowed.
   if (!now.length && b0.follows.length && localStorage.getItem(FOLLOWS) === null) return;
   const addresses = now.map((f) => f.address);
-  if (JSON.stringify(addresses) === JSON.stringify(b0.follows)) return;
+  if (sameValue(addresses, b0.follows)) return;
   edit((b, put) => {
     for (const f of now)
       if (!b.follows.includes(f.address))
@@ -474,7 +498,7 @@ export const takeBchat = (me: string, list: { handle: string | null; name: strin
     const id = findCard(b.recs, { handle: h });
     if (now[h] || !id || !hasFrom(b.recs[id].v!, 'bchat', acct)) delete left[h];
   }
-  const news = JSON.stringify([now, left]) !== JSON.stringify([b.lists[acct] ?? {}, b.lists[leftOf(acct)] ?? {}]);
+  const news = !sameValue([now, left], [b.lists[acct] ?? {}, b.lists[leftOf(acct)] ?? {}]);
   if (fresh.length || news)
     edit((bk, put) => {
       bk.lists[acct] = now;
@@ -699,6 +723,33 @@ export const editContact = (
     put(id, (c) => editCard(c ?? withFrom(blankCard(who, who.name), { src: 'note', acct: '' }), change, c ? was : {}));
   });
 
+/** Contacts one of our apps asked to save, and the person said yes to (appBook.ts). */
+const takeSaves = () =>
+  (taken = takeSaved(
+    mine.map((a) => a.key),
+    (all, salt) => edit((b, put) => all.forEach((s) => fileSaved(b, put, s, salt))),
+  ).catch((e) => console.warn('[address book] saved contacts still waiting', e)));
+let taken: Promise<unknown> = Promise.resolve();
+/** Fills what is empty, or adds somebody new. Never a change to what is there, and nothing about trust or stamps. */
+const fileSaved = (b: Book, put: Put, s: Saved, salt: string) => {
+  const have = Object.values(b.recs).flatMap((r) => (r.v ? [{ ...r.v, id: r.id }] : []));
+  const to = s.to ? have.find((c) => appId(salt, c.id) === s.to) : undefined;
+  // It was to be added to somebody who has gone since, and there is nothing to add.
+  if (s.to && !to && !Object.keys(s.fields).length) return;
+  const plan = planSave(have, s.fields, to);
+  const note = { src: 'note' as const, acct: '' };
+  if (plan.to) return put(plan.to.id, (c) => ({ ...(isListed(c!) ? c! : withFrom(c!, note)), ...plan.fields }));
+  const { handle, paymail, email = '', phone = '' } = plan.fields;
+  const id = handle || paymail ? cardId({ handle, paymail }) : plainCardId({ name: s.name, email, phone });
+  put(id, (c) => c ?? withFrom({ ...blankCard({ handle, paymail }, s.name), email, phone }, note));
+};
+if (typeof window !== 'undefined')
+  (
+    globalThis as { chrome?: { storage?: { onChanged?: { addListener(f: (c: object, area: string) => void): void } } } }
+  ).chrome?.storage?.onChanged?.addListener((c, area) => {
+    if (area === 'local' && APP_SAVES in c && book()) void takeSaves();
+  });
+
 /**
  * Names that now belong to another key (contacts.ts provenLabel: "label|key") leave the card they were on. A bChat
  * contact goes on under that name, on a card of its own; otherwise the old name is kept in the notes.
@@ -762,6 +813,15 @@ export const _closeBook = () => {
   waiting = null;
   if (timer) clearTimeout(timer);
   timer = null;
+};
+/** Test hook: when the apps' copy is written and what they saved is filed. */
+export const _appsSettled = async () => {
+  for (let was; was !== shared || sharing; ) {
+    was = shared;
+    await taken;
+    await new Promise<void>((go) => queueMicrotask(go));
+    await shared;
+  }
 };
 /** Test hook: the whole book. */
 export const _book = () => load();

@@ -75,7 +75,7 @@ export const handleFromLabel = (label: string | null | undefined): string | null
   return p ? p[1] : null;
 };
 
-const paymailOf = (label: string | null | undefined): string | null => {
+export const paymailOf = (label: string | null | undefined): string | null => {
   const s = (label || '').trim().toLowerCase();
   return /^[a-z0-9._+-]{1,64}@[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(s) ? s : null;
 };
@@ -177,7 +177,8 @@ export const mergeContacts = (
     let x = find(by);
     if (!x) {
       const id = by.handle ? `h:${by.handle}` : by.identityKey ? `k:${by.identityKey}` : '';
-      x = blank(id || (by.address ? `a:${by.address}` : `p:${by.paymail}`), c.name);
+      const other = by.address ? `a:${by.address}` : by.paymail ? `p:${by.paymail}` : (entry?.id ?? 'p:');
+      x = blank(id || other, c.name);
       out.push(x);
     }
     x.handle ??= c.handle ?? null;

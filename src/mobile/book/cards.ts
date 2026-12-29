@@ -12,6 +12,15 @@ export type From = { src: Src; acct: string };
 export type Where = string[];
 export const EVERYWHERE: Where = ['*'];
 export const holds = (w: Where, acct: string) => w.includes('*') || w.includes(acct);
+/** The same value, whatever order its fields are in: a card that was stored and read back may have them in another one. */
+export const sameValue = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
+  // A field that isn't there and one that is undefined are stored alike.
+  const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+  return [...keys].every((k) => sameValue(x[k], y[k]));
+};
 const both = (a: Where, b: Where): Where => (holds([...a, ...b], '*') ? EVERYWHERE : [...new Set([...a, ...b])]);
 
 export interface Card {
@@ -157,7 +166,7 @@ export const joinCards = (a: Card, b: Card): Card => ({
 });
 /** Which of a person's cards the others go into: the same choice on every device. */
 export const keeperOf = (ids: string[]): string => {
-  const rank = (id: string) => ['k:', 'p:', 'h:', 'a:'].indexOf(id.slice(0, 2));
+  const rank = (id: string) => ['k:', 'p:', 'h:', 'a:', 'n:'].indexOf(id.slice(0, 2));
   return [...ids].sort((x, y) => rank(x) - rank(y) || (x < y ? -1 : 1))[0];
 };
 

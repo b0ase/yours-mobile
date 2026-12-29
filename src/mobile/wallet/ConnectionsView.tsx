@@ -5,6 +5,7 @@ import {
   BALANCE_GRANT_KEY,
   COLLECTIBLES_GRANT_KEY,
   COLLECTIBLE_PROOF_GRANT_KEY,
+  CONTACTS_GRANT_KEY,
   MAIL_GRANT_KEY,
   loadConnectionLog,
   mergeConnections,
@@ -22,6 +23,7 @@ import { ENVELOPES_ENABLED } from '../storeBuild';
 import { BALANCE_READ_LABEL } from '../../services/balanceSummary';
 import { COLLECTIBLES_READ_LABEL } from '../../services/collectiblesRead';
 import { COLLECTIBLE_PROOF_LABEL } from '../../services/collectibleProofAction';
+import { CONTACTS_READ_LABEL } from '../../services/contactsAction';
 import { MAIL_READ_LABEL } from '../../services/mailReadAction';
 import { BPulse } from '../../components/BPulse';
 import { disclosureText } from '../../services/keyLinkage';
@@ -48,6 +50,7 @@ const GRANT_NAMES: Record<string, string> = {
   [COLLECTIBLES_GRANT_KEY]: COLLECTIBLES_READ_LABEL,
   [COLLECTIBLE_PROOF_GRANT_KEY]: COLLECTIBLE_PROOF_LABEL,
   [MAIL_GRANT_KEY]: MAIL_READ_LABEL,
+  [CONTACTS_GRANT_KEY]: CONTACTS_READ_LABEL,
   spending: 'spending',
   certificate: 'identity',
 };
