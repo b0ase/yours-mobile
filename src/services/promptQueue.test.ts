@@ -20,7 +20,7 @@ describe('one approval at a time', () => {
   test('background routes every push through the queue check and remembers what is shown', () => {
     const bg = src('../background.ts');
     expect(bg).toMatch(/shouldPushPrompt\(/);
-    expect(bg).toMatch(/shownPrompt = \{ kind, requestID \}/);
+    expect(bg).toMatch(/shownOn\.set\(on, \{ kind, requestID \}\)/);
   });
   test('prompt pages are keyed by request so a new one never inherits a spinning Allow', () => {
     const tab = src('../prompt-tab.tsx');
