@@ -62,7 +62,7 @@ import { allowedPrompt, PAGE_GONE_SAID_MS, PAGE_THERE_ACTION, pageThere } from '
 import { SHEET_THERE_ACTION, SheetPage } from './services/sheetPage';
 import { WalletPages } from './services/walletPages';
 import { WalletToggle } from './services/walletToggle';
-import { ConnectedSites, isIdentityGrant } from './services/connectedSites';
+import { ConnectedSites, isConnectedNow, isIdentityGrant } from './services/connectedSites';
 import { isFullscreenWindow, openPromptWindowId, promptForNewPanel } from './services/panelPrompt';
 import { SHEET_TAMPERED_ACTION, tamperedSheetTab } from './services/inPageTamper';
 import { isSessionExpired } from './utils/lockTimeout';
@@ -2156,22 +2156,26 @@ const identityGrants = new SiteSignal();
 const connectedSites = new ConnectedSites(() => chrome.storage.local);
 const connectedNow = async (site: string): Promise<boolean> => {
   await chromeStorageService.getAndSetStorage();
-  const account = unlockedIdentityKey();
   const now = Date.now();
-  if (!site || (await updateReconnectState((s) => ({ result: needsReconnect(s, site, now) })))) return false;
-  if (await connectedSites.has(site, account)) return true;
-  // Connected before this was kept: its permission says so, where the wallet is open to read it.
-  const held = (await accountContext?.permissionStore?.listGrants({ originator: site })) ?? [];
-  if (!held.some((g) => isIdentityGrant(g, now))) return false;
-  await connectedSites.note(site, account);
-  return true;
+  return isConnectedNow(site, unlockedIdentityKey(), {
+    sites: connectedSites,
+    blockState: siteBlockState,
+    needsReconnect: (o) => updateReconnectState((s) => ({ result: needsReconnect(s, o, now) })),
+    holdsIdentity: async (o) => {
+      const grants = (await accountContext?.permissionStore?.listGrants()) ?? [];
+      return grants.some((g) => sameSite(g.key.originator, o) && isIdentityGrant(g, now));
+    },
+  });
 };
-const noteConnected = (originator: string | undefined) => {
-  if (originator && originator !== ADMIN_ORIGINATOR)
-    void connectedSites.note(normalizeOriginator(originator), unlockedIdentityKey()).catch(() => undefined);
+/** Call it before asking for the key; what it returns, with the answer. */
+const connecting = (originator: string | undefined): (() => void) => {
+  if (!originator || originator === ADMIN_ORIGINATOR) return () => undefined;
+  const site = normalizeOriginator(originator);
+  const stamp = connectedSites.stamp(site);
+  return () => void connectedSites.note(site, unlockedIdentityKey(), stamp).catch(() => undefined);
 };
 const noLongerConnected = (originator: string | undefined) => {
-  if (originator) void connectedSites.forget(normalizeOriginator(originator)).catch(() => undefined);
+  if (originator) void connectedSites.forget(originator).catch(() => undefined);
 };
 
 let siteReadCounter = 0;
@@ -8359,6 +8363,7 @@ if (!(
     if (response.block) {
       // Its queued requests are refused now, before their own sheet opens.
       denyPendingPromptsFor(bundle.originator);
+      noLongerConnected(bundle.originator);
     }
     const blockSite = async () => {
       if (!response.block || !accountContext?.permissionStore) return;
@@ -9341,6 +9346,7 @@ if (!(
               memory: contactsMemory as unknown as ConnectLine['memory'],
               drop: drop(CONTACTS_READ_BASKET, contactsMemory),
             };
+      const connected = connecting(originator);
       const r = await runConnectWith(
         from,
         message.params,
@@ -9350,7 +9356,7 @@ if (!(
       sendResponse({ type: CONNECT_WITH_ACTION, ...r });
       if (originator && r.success) {
         reconnectSeen(originator);
-        noteConnected(originator);
+        connected();
       }
     } catch (error) {
       sendResponse(
@@ -9436,8 +9442,9 @@ if (!(
       );
       const w = await ensureWallet();
       console.log('[background] processCWIGetPublicKey: ensureWallet resolved, calling w.getPublicKey...');
+      const connected = connecting(message.originator);
       const result = await w.getPublicKey(message.params, message.originator);
-      if ((message.params as { identityKey?: unknown })?.identityKey === true) noteConnected(message.originator);
+      if ((message.params as { identityKey?: unknown })?.identityKey === true) connected();
       console.log('[background] processCWIGetPublicKey: getPublicKey returned successfully');
       sendResponse({
         type: CWIEventName.GET_PUBLIC_KEY,

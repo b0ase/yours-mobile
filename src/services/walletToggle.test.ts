@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { attachOpenWallet } from '../openWalletPage';
 import { OPEN_WALLET_ACTION } from './openWalletAction';
 import {
@@ -11,7 +13,7 @@ import {
 import { keepPanelPort, panelWindowId } from './panelPrompt';
 import { pressSense } from './pressSense';
 import { WalletPages } from './walletPages';
-import { CONNECTED_SITES_KEY, ConnectedSites, isIdentityGrant } from './connectedSites';
+import { CONNECTED_SITES_KEY, ConnectedSites, isConnectedNow, isIdentityGrant } from './connectedSites';
 import { CLOSINGS_PER_MINUTE, STAYS_ANSWER_MS, WalletToggle, type ToggleWalletDeps } from './walletToggle';
 
 const nap = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -642,6 +644,87 @@ describe('who may close it', () => {
     const live = [0, now / 1000 + 5, now / 1000 - 5].map((expiry) => isIdentityGrant({ key, expiry }, now));
     expect(live).toEqual([true, true, false]);
     expect(isIdentityGrant({ key: { type: 'basket', basket: 'x' }, expiry: 0 }, now)).toBe(false);
+  });
+});
+
+describe('no longer connected', () => {
+  const OTHER = 'other.example';
+  const make = () => {
+    const kept: Record<string, unknown> = {};
+    const sites = new ConnectedSites(() => ({
+      get: async (k) => ({ [k]: kept[k] }),
+      set: async (x) => void Object.assign(kept, x),
+    }));
+    const d = {
+      sites,
+      blockState: async (_: string): Promise<'blocked' | 'open' | 'unknown'> => 'open',
+      needsReconnect: async (_: string) => false,
+      holdsIdentity: async (_: string) => false,
+    };
+    return { sites, d, is: (site: string) => isConnectedNow(site, 'me', d) };
+  };
+  // As the site's own Disconnect, Revoke all and Block name it (background.ts noLongerConnected).
+  for (const [how, spelled] of [
+    ['disconnect', 'https://shop.example'],
+    ['revoke all', 'shop.example'],
+    ['block', 'SHOP.example.'],
+    ['from another port', 'shop.example:9000'],
+  ])
+    test(`${how}, spelled ${spelled}: every entry of that site goes, another site stays`, async () => {
+      const w = make();
+      const all = ['shop.example', 'shop.example:8443', 'https://shop.example', 'http://shop.example:3000'];
+      for (const s of [...all, OTHER, 'notshop.example', 'shop.example.evil.example']) await w.sites.note(s, 'me');
+      expect(await Promise.all(all.map(w.is))).toEqual([true, true, true, true]);
+      await w.sites.forget(spelled);
+      expect(await Promise.all(all.map(w.is))).toEqual([false, false, false, false]);
+      expect(await Promise.all([OTHER, 'notshop.example', 'shop.example.evil.example'].map(w.is))).toEqual([
+        true,
+        true,
+        true,
+      ]);
+    });
+  test('blocked, or its settings can’t be read: not connected', async () => {
+    const w = make();
+    await w.sites.note('shop.example', 'me');
+    for (const state of ['blocked', 'unknown'] as const) {
+      w.d.blockState = async () => state;
+      expect(await w.is('shop.example')).toBe(false);
+    }
+    w.d.blockState = async () => Promise.reject(new Error('store'));
+    expect(await w.is('shop.example')).toBe(false);
+    w.d.blockState = async () => 'open';
+    for (const bad of [async () => true, async () => Promise.reject(new Error('storage'))]) {
+      w.d.needsReconnect = bad;
+      expect(await w.is('shop.example')).toBe(false);
+    }
+    w.d.needsReconnect = async () => false;
+    expect(await w.is('shop.example')).toBe(true);
+  });
+  test('an identity key that was on its way when the site was taken off doesn’t put it back', async () => {
+    const w = make();
+    const stamp = w.sites.stamp('shop.example');
+    await w.sites.forget('https://shop.example:8443');
+    await w.sites.note('shop.example', 'me', stamp);
+    expect(await w.is('shop.example')).toBe(false);
+    await w.sites.note('shop.example', 'me');
+    expect(await w.is('shop.example')).toBe(true);
+  });
+  test('connected before this was kept: its permission says so, and it is kept from then on', async () => {
+    const w = make();
+    w.d.holdsIdentity = async (s) => s === 'shop.example';
+    expect([await w.is('shop.example'), await w.is(OTHER)]).toEqual([true, false]);
+    w.d.holdsIdentity = async () => false; // locked
+    expect(await w.is('shop.example')).toBe(true);
+  });
+  test('background.ts takes it off on a disconnect, a permission taken back, Revoke all and Block', () => {
+    const b = readFileSync(resolve(import.meta.dir, '..', 'background.ts'), 'utf8');
+    for (const at of [
+      /noteDisconnect\(s, originator, Date\.now\(\)\), result: null \}\)\);\s*noLongerConnected\(originator\)/,
+      /noLongerConnected\(\(message\.token as \{ originator\?: string \}\)\.originator\)/,
+      /denyPendingPromptsFor\(message\.originator\);\s*noLongerConnected\(message\.originator\)/,
+      /denyPendingPromptsFor\(bundle\.originator\);\s*noLongerConnected\(bundle\.originator\)/,
+    ])
+      expect(b).toMatch(at);
   });
 });
 

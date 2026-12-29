@@ -1,3 +1,5 @@
+import { sameSite, siteKey } from './siteBlockGate';
+
 /**
  * Which sites are connected now, for a site's button that closes the wallet (services/walletToggle.ts): this account
  * gave the site its identity key, and it hasn't disconnected or been silent for a day since (needsReconnect in
@@ -23,7 +25,14 @@ type Store = {
 
 export class ConnectedSites {
   private queue: Promise<unknown> = Promise.resolve();
+  /** Goes up each time a site is taken off, so an answer that was on its way then can't put it back. */
+  private readonly taken = new Map<string, number>();
   constructor(private readonly store: () => Store) {}
+
+  /** To be read before asking for the key, and given to `note` with the answer. */
+  stamp(site: string): number {
+    return this.taken.get(siteKey(site)) ?? 0;
+  }
 
   private change<T>(f: (all: Connected) => { all?: Connected; result: T }): Promise<T> {
     const run = this.queue.then(async () => {
@@ -39,21 +48,49 @@ export class ConnectedSites {
     return run;
   }
   /** It was given `account`'s identity key just now. */
-  note(site: string, account: string): Promise<void> {
+  note(site: string, account: string, stamp = this.stamp(site)): Promise<void> {
     return this.change((all) => {
-      if (!site || !account || all[site] === account) return { result: undefined };
+      if (stamp !== this.stamp(site) || !site || !account || all[site] === account) return { result: undefined };
       const { [site]: _, ...rest } = all;
       return { all: Object.fromEntries([...Object.entries(rest), [site, account]].slice(-MAX)), result: undefined };
     });
   }
+  /** However it is spelled, on any port: the same rule as taking its permissions away (siteBlockGate.ts sameSite). */
   forget(site: string): Promise<void> {
+    this.taken.set(siteKey(site), this.stamp(site) + 1);
     return this.change((all) => {
-      if (!(site in all)) return { result: undefined };
-      const { [site]: _, ...rest } = all;
-      return { all: rest, result: undefined };
+      const rest = Object.entries(all).filter(([s]) => !sameSite(s, site));
+      return { all: rest.length === Object.keys(all).length ? undefined : Object.fromEntries(rest), result: undefined };
     });
   }
   has(site: string, account: string): Promise<boolean> {
     return this.change((all) => ({ result: !!site && !!account && all[site] === account }));
   }
 }
+
+/** Connected now, or not: anything that can't be read, and any site that isn't plainly open, is not. */
+export const isConnectedNow = async (
+  site: string,
+  account: string,
+  d: {
+    sites: Pick<ConnectedSites, 'has' | 'note' | 'stamp'>;
+    /** Block this site (siteBlockGate.ts readSiteBlock). */
+    blockState: (site: string) => Promise<'blocked' | 'open' | 'unknown'>;
+    /** Disconnected, or silent for a day (reconnectGate.ts). */
+    needsReconnect: (site: string) => Promise<boolean>;
+    /** It holds the permission to be told who the person is; false too while the wallet is locked. */
+    holdsIdentity: (site: string) => Promise<boolean>;
+  },
+): Promise<boolean> => {
+  try {
+    if (!site || !account || (await d.blockState(site)) !== 'open' || (await d.needsReconnect(site))) return false;
+    if (await d.sites.has(site, account)) return true;
+    // Connected before this was kept.
+    const stamp = d.sites.stamp(site);
+    if (!(await d.holdsIdentity(site))) return false;
+    await d.sites.note(site, account, stamp);
+    return true;
+  } catch {
+    return false;
+  }
+};
