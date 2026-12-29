@@ -1,3 +1,4 @@
+import { keepMetadataKey } from './services/metadataKey';
 import { missingLogKV, repairNullTxids, type NullTxidRepairReport } from './services/nullTxidRepair';
 import { sweepPlainDeposits } from './services/depositSweep';
 import { openAccountPermissionStore } from './services/accountPermissionStore';
@@ -850,6 +851,8 @@ export const initWallet = async (
     return createWebWallet({ ...walletConfig, backups: [] });
   });
   await keepDeviceStoreKey(chromeStorageService, storage, storageIdentityKey);
+  // Lists read thousands of records under one key: worked out once, not once a record (services/metadataKey.ts).
+  keepMetadataKey(baseWallet.keyDeriver);
   // First, so it runs last: after every other wrapper's wait, right before the wallet signs (services/forAccount.ts).
   if (options?.accountAsks)
     guardAccountAsks(baseWallet, { ...options.accountAsks, ownKey: baseWallet.keyDeriver.identityKey });
