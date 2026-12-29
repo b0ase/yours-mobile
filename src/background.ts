@@ -9131,18 +9131,27 @@ if (!(
   ) => {
     const originator = message.originator && message.originator !== ADMIN_ORIGINATOR ? message.originator : undefined;
     const from = { originator, origin: sender.origin, topFrame: sender.frameId === 0 };
-    /** The connect itself, exactly as getPublicKey({ identityKey: true }) does it. */
+    /** The connect itself, by the rules of getPublicKey({ identityKey: true }), and never on two cards. */
     const identity = async (site: string, shown: () => void) => {
       const key = normalizeOriginator(site);
       const waits = identityLineWaits.get(key) ?? new Set();
-      identityLineWaits.set(key, waits.add(shown));
+      let asked = false;
+      const join = () => {
+        asked = true;
+        shown();
+      };
+      identityLineWaits.set(key, waits.add(join));
       try {
         const args = { identityKey: true } as const;
-        if (await reconnectGate(site, CWIEventName.GET_PUBLIC_KEY, args))
-          await reconnectAsks.ask(site, () => askReconnect(site));
-        return (await (await ensureWallet()).getPublicKey(args, site)).publicKey;
+        const again = await reconnectGate(site, CWIEventName.GET_PUBLIC_KEY, args);
+        const { publicKey } = await (await ensureWallet()).getPublicKey(args, site);
+        // Disconnected before, and its leave to see the key was still there: the key goes nowhere until it is asked.
+        if (again && !asked) await reconnectAsks.ask(site, () => askReconnect(site));
+        else if (again)
+          await updateReconnectState((s) => ({ state: noteReconnected(s, site, Date.now()), result: null }));
+        return publicKey;
       } finally {
-        waits.delete(shown);
+        waits.delete(join);
         if (!waits.size) identityLineWaits.delete(key);
       }
     };

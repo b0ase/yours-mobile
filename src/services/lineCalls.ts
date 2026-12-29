@@ -9,6 +9,7 @@ import { BALANCE_SUMMARY_ACTION } from './balanceSummary';
 import { PROVE_COLLECTIBLE_ACTION } from './collectibleProofAction';
 import { COLLECTIBLES_SUMMARY_ACTION } from './collectiblesRead';
 import { GET_CONTACTS_ACTION, SAVE_CONTACT_ACTION } from './contactsAction';
+import { CONNECT_WITH_ACTION } from './connectWithAction';
 import { GET_MAIL_ACTION } from './mailReadAction';
 
 /** The calls that can end in a payment sheet. */
@@ -38,7 +39,7 @@ export const couldAsk =
     const r = line as Record<string, unknown>;
     if (r.type === 'spending') return canPay(action);
     const read = Object.keys(READS).find((k) => r[k]);
-    if (read) return action === READS[read];
+    if (read) return action === READS[read] || (!!r.connectWith && action === CONNECT_WITH_ACTION);
     if (r.type === 'protocol')
       return sameProtocol(params.protocolID, r.protocolID) && !differs(params.counterparty, r.counterparty);
     if (r.type === 'basket') {
