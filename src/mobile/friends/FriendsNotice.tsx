@@ -3,6 +3,7 @@ import { friendsNews, onFriends, settleStayed, type Friend, type FriendsNews } f
 import {
   answerAway,
   answerMissing,
+  awayContacts,
   bookUnwritten,
   leaveBchat,
   leftBchat,
@@ -40,7 +41,11 @@ type Line = { id: string; text: string; does?: { label: string; run: () => void;
 /** Everything that happened to the contacts that the person didn't do on this device, in plain words. */
 // eslint-disable-next-line react-refresh/only-export-components -- exported for its test
 export const newsLines = (
-  n: FriendsNews & { bookUnwritten?: boolean; unopened?: number; leftBchat?: LeftBchat },
+  n: Omit<FriendsNews, 'away'> & { away: (Pick<Friend, 'name'> & { back?: true })[] } & {
+    bookUnwritten?: boolean;
+    unopened?: number;
+    leftBchat?: LeftBchat;
+  },
 ): Line[] => {
   const out: Line[] = [];
   const one = (list: unknown[], a: string, b: string) => (list.length === 1 ? a : b);
@@ -67,10 +72,21 @@ export const newsLines = (
         },
       ],
     });
-  if (n.away.length)
+  const gone = n.away.filter((x) => !x.back);
+  const again = n.away.filter((x) => x.back);
+  if (again.length)
+    out.push({
+      id: 'away-back',
+      text: `Removed and added again on another of your devices: ${someNames(again)}. What you wrote here is not on the new ${one(again, 'contact', 'contacts')}.`,
+      does: [
+        { label: 'Put it back', run: () => answerAway(true, true) },
+        { label: 'OK', run: () => answerAway(false, true) },
+      ],
+    });
+  if (gone.length)
     out.push({
       id: 'away',
-      text: `Removed on another of your devices: ${someNames(n.away)}.`,
+      text: `Removed on another of your devices: ${someNames(gone)}.`,
       does: [
         { label: 'Bring back', run: () => answerAway(true) },
         { label: 'OK', run: () => answerAway(false) },
@@ -116,6 +132,7 @@ export const newsLines = (
 
 const allNews = () => ({
   ...friendsNews(),
+  away: awayContacts(),
   bookUnwritten: bookUnwritten(),
   unopened: unopened(),
   leftBchat: leftBchat(),

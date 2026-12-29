@@ -1,12 +1,18 @@
 import { PNEE_POTS_ENABLED } from '../storeBuild';
 import { useState } from 'react';
+import { useResumeGuard } from '../walletBackup/ResumeGuard';
 import { resolvePayee } from './potSend';
+import { BY_HAND_MS } from './payDue';
+import { choosePayer, payAnyway, startPot } from './potsEngine';
+import { movedText } from '../walletBackup/status';
 import { approveReview, keyFingerprint, pointsSomewhereNew } from './payeeBinding';
+import { getAgentAccount } from '../agents/agentAccounts';
 import {
   amountSats,
   cancelSub,
   formatAmount,
   formatPeriod,
+  getPot,
   moveSub,
   potCurrencyOk,
   nextDue,
@@ -20,6 +26,8 @@ const MUTED = '#98A2B3';
 const LINE = '#2b2f36';
 const CARD = '#17191E';
 
+/** Something the person should know. A bar, not amber text: that can't be read on a light theme. */
+const NEWS = { borderLeft: '2px solid #FDB022', paddingLeft: 8 };
 const STATUS: Record<Subscription['status'], { label: string; color: string }> = {
   active: { label: 'Active', color: '#6CE9A6' },
   lowFunds: { label: 'Low funds', color: '#FDB022' },
@@ -49,6 +57,7 @@ export const SubscriptionCard = ({
   /** Shown as "Paid from <pot>" when there is no Pays-from picker (the Pots & Locks › Subscriptions tab). */
   potLabel?: string;
 }) => {
+  const guard = useResumeGuard();
   // Waiting for the user to approve a new destination: paused for payments, whatever the status says.
   const st =
     sub.needsReview && (sub.status === 'active' || sub.status === 'lowFunds') ? NEEDS_APPROVAL : STATUS[sub.status];
@@ -127,6 +136,28 @@ export const SubscriptionCard = ({
         </div>
       )}
       {sub.needsReview && !over && <ReviewPayee sub={sub} />}
+      {sub.which && live && !sub.needsReview && <WhichDevice sub={sub} />}
+      {sub.movedTo && !over && (
+        <div className="text-xs text-white" style={NEWS} data-testid="sub-moved">
+          {movedText(sub.movedTo.name)}
+        </div>
+      )}
+      {live && !sub.which && getAgentAccount(sub.potId)?.stopped && <PotStopped potId={sub.potId} />}
+      {sub.unchecked?.told && live && !sub.needsReview && (
+        <div className="flex flex-col gap-2 text-xs text-white" style={NEWS} data-testid="sub-unchecked">
+          Waiting: we couldn’t check whether another of your devices already pays this. If you know it doesn’t, pay it
+          here.
+          <button
+            type="button"
+            disabled={!!sub.unchecked.byHandAt && Date.now() - sub.unchecked.byHandAt < BY_HAND_MS}
+            onClick={() => payAnyway(sub.id)}
+            className="self-start rounded-lg px-3 py-2 text-sm font-bold border-0"
+            style={{ background: LINE, color: '#fff' }}
+          >
+            Pay now
+          </button>
+        </div>
+      )}
       {sub.lastError && !over && !sub.needsReview && (
         <div className="text-xs" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
           Last try: {sub.lastError}
@@ -136,11 +167,16 @@ export const SubscriptionCard = ({
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() => (live ? pauseSub(sub.id) : resumeSub(sub.id))}
+            disabled={guard.checking}
+            onClick={() =>
+              live
+                ? pauseSub(sub.id)
+                : void guard.resume([{ potId: sub.potId, subId: sub.id }], () => resumeSub(sub.id))
+            }
             className="flex-1 rounded-lg px-3 py-2 text-sm font-bold border-0"
             style={{ background: LINE, color: '#fff' }}
           >
-            {live ? 'Pause' : 'Resume'}
+            {live ? 'Pause' : guard.checking ? 'Checking…' : 'Resume'}
           </button>
           <button
             type="button"
@@ -152,6 +188,65 @@ export const SubscriptionCard = ({
           </button>
         </div>
       )}
+      {guard.sheet}
+    </div>
+  );
+};
+
+/** Resumed, but its pot isn't (a pot stops too when another device takes over): say so, or it looks as if it pays. */
+const PotStopped = ({ potId }: { potId: string }) => {
+  const guard = useResumeGuard();
+  return (
+    <div className="flex flex-col gap-2 text-xs text-white" style={NEWS} data-testid="sub-pot-stopped">
+      The {getPot(potId)?.name ?? 'pot'} pot is stopped on this device, so nothing is paid from here.
+      <button
+        type="button"
+        disabled={guard.checking}
+        onClick={() => startPot(potId, guard.resume)}
+        className="self-start rounded-lg px-3 py-2 text-sm font-bold border-0"
+        style={{ background: LINE, color: '#fff' }}
+      >
+        {guard.checking ? 'Checking…' : 'Start the pot'}
+      </button>
+      {guard.sheet}
+    </div>
+  );
+};
+
+/** Two devices pay from this pot, and nothing says which one should: asked once, and nothing is paid here until then. */
+const WhichDevice = ({ sub }: { sub: Subscription }) => {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const choose = (here: boolean) => {
+    setBusy(true);
+    setFailed(false);
+    void choosePayer(sub.potId, here)
+      .catch(() => setFailed(true))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="flex flex-col gap-2 text-xs text-white" style={NEWS} data-testid="sub-which">
+      This pot also pays from {sub.which}. Which device should pay? Nothing is paid from this one until you choose.
+      <div className="flex gap-2">
+        {(
+          [
+            ['This device', true],
+            ['The other one', false],
+          ] as const
+        ).map(([label, here]) => (
+          <button
+            key={label}
+            type="button"
+            disabled={busy}
+            onClick={() => choose(here)}
+            className="flex-1 rounded-lg px-3 py-2 text-sm font-bold border-0"
+            style={{ background: LINE, color: '#fff' }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {failed && <span style={{ color: '#FDA29B' }}>That couldn’t be saved. Unlock the wallet and try again.</span>}
     </div>
   );
 };

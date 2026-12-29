@@ -78,6 +78,15 @@ export type Subscription = {
   memo?: string;
   lastError?: string;
   /**
+   * Due, but another device has run it before and couldn't be asked about (payDue.ts heldBack): since when, whether the
+   * person was told, and when they last said to pay it anyway. On this device only.
+   */
+  unchecked?: { since: number; told?: true; byHandAt?: number };
+  /** Another device says it pays this too: its name, until the person says which one should. On this device only. */
+  which?: string;
+  /** Another device took it over, so this one stopped: its name, and whether the person closed the message on Home. */
+  movedTo?: { name: string; seen?: true };
+  /**
    * 'latest' (app subscriptions, appSubscribe.ts): missed periods never stack up. A missed payment is paid once on
    * the next open and the older periods are skipped. Absent = the standing-order catch-up (up to MAX_CATCH_UP).
    */
@@ -548,6 +557,17 @@ export const pauseSub = (id: string, now = Date.now()) => {
   appendAgentLog(s.potId, { at: now, action: 'sub-pause', detail: `Paused ${s.payee.name}`, usd: 0 });
 };
 
+/** Another device pays these now (walletBackup/payments.ts). Returns the ones that are news. */
+export const markMoved = (subs: Subscription[], name: string): Subscription[] => {
+  const news = subs.filter((s) => !s.movedTo);
+  for (const { id } of news) saveSub({ ...getSub(id)!, movedTo: { name }, which: undefined, unchecked: undefined });
+  return news;
+};
+/** The pot runs here again: its orders are paid here. */
+export const clearMoved = (potId: string) => {
+  for (const s of listSubs(potId)) if (s.movedTo && s.status !== 'paused') saveSub({ ...s, movedTo: undefined });
+};
+
 /** The period index to resume at: the first period due after `now` (periods while paused are skipped). */
 export const resumeIndex = (s: Subscription, now: number) => {
   let k = s.periodIndex;
@@ -560,7 +580,14 @@ export const resumeSub = (id: string, now = Date.now()) => {
   if (!s || s.status !== 'paused') return;
   const periodIndex = resumeIndex(s, now);
   saveSub(
-    { ...s, periodIndex, status: finished(s, periodIndex) ? 'ended' : 'active', lastError: undefined },
+    {
+      ...s,
+      periodIndex,
+      status: finished(s, periodIndex) ? 'ended' : 'active',
+      lastError: undefined,
+      movedTo: undefined,
+      which: undefined,
+    },
     { resume: true },
   );
   appendAgentLog(s.potId, { at: now, action: 'sub-resume', detail: `Resumed ${s.payee.name}`, usd: 0 });

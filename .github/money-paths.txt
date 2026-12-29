@@ -66,4 +66,6 @@
 ^patches/@1sat__actions@
 # Account syncing: seals every account's keys for the user's other devices, and writes the ones that arrive.
 ^src/mobile/accountSync/
+# Automatic backup: seals and merges the wallet's data, and brings back pots and subscriptions (stopped).
+^src/mobile/walletBackup/
 ^site/(api/account-sync|lib/accountSync)\.js$

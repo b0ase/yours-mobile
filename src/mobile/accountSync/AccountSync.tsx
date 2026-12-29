@@ -53,17 +53,27 @@ const useAccountSync = () => {
   };
 };
 
-const Line = ({ children, color = MUTED }: { children: ReactNode; color?: string }) => (
+export const Line = ({ children, color = MUTED }: { children: ReactNode; color?: string }) => (
   <p className="m-0 text-[13px] leading-snug" style={{ color }}>
     {children}
   </p>
 );
 
-const Heading = ({ children }: { children: ReactNode }) => (
+export const Heading = ({ children }: { children: ReactNode }) => (
   <div className="pt-2 text-sm font-bold text-white">{children}</div>
 );
 
-const Item = ({ name, right, onClick, on }: { name: string; right?: string; onClick?: () => void; on?: boolean }) => (
+export const Item = ({
+  name,
+  right,
+  onClick,
+  on,
+}: {
+  name: string;
+  right?: string;
+  onClick?: () => void;
+  on?: boolean;
+}) => (
   <button
     type="button"
     disabled={!onClick}
@@ -82,7 +92,7 @@ const Item = ({ name, right, onClick, on }: { name: string; right?: string; onCl
   </button>
 );
 
-const Main = ({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) => (
+export const Main = ({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) => (
   <button
     type="button"
     onClick={onClick}
@@ -94,7 +104,7 @@ const Main = ({ label, onClick, disabled }: { label: string; onClick: () => void
   </button>
 );
 
-const Plain = ({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) => (
+export const Plain = ({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) => (
   <button
     type="button"
     onClick={onClick}

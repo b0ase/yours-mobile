@@ -1,9 +1,11 @@
 /**
  * The address book's cards and records: one book per person, seen from every account. Pure: no storage, no network.
  *
- * Two cards are the same person only when a proven key, paymail or $name is equal, never by display name. The newest
- * edit of a card wins, and a removal is an edit too, so an old removal never takes away a newer card.
+ * Two cards are the same person only when a proven key, paymail or $name is equal, never by display name. How two
+ * devices' edits come together is in edits.ts.
  */
+
+import type { Fields } from './edits';
 
 /** Where a card came from. `acct`: the identity key of the account whose list it is in ('' = this device's own). */
 export type Src = 'friend' | 'bchat' | 'follow' | 'note' | 'mail' | 'recent';
@@ -21,7 +23,7 @@ export const sameValue = (a: unknown, b: unknown): boolean => {
   const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
   return [...keys].every((k) => sameValue(x[k], y[k]));
 };
-const both = (a: Where, b: Where): Where => (holds([...a, ...b], '*') ? EVERYWHERE : [...new Set([...a, ...b])]);
+export const both = (a: Where, b: Where): Where => (holds([...a, ...b], '*') ? EVERYWHERE : [...new Set([...a, ...b])]);
 
 export interface Card {
   name: string;
@@ -46,8 +48,11 @@ export interface Card {
   writesFree: Where;
   from: From[];
 }
-/** One contact as it is kept and, later, backed up. v null: removed. */
-export type Rec = { id: string; v: Card | null; at: number; dev: string };
+/**
+ * One contact as it is kept and backed up. v null: removed. `f`: when each field was changed and by whom (edits.ts); a
+ * removed one's fields are in it too, until the removal is forgotten.
+ */
+export type Rec = { id: string; v: Card | null; at: number; dev: string; f?: Fields };
 export type Recs = Record<string, Rec>;
 
 /** What says who somebody is. */
@@ -119,7 +124,7 @@ export const isMarked = (c: Card) => c.blocked.length + c.trusted.length > 0;
 /** In the contact lists: someone they have, not only a sender they blocked or somebody they once paid. */
 export const isListed = (c: Card) => c.from.some((f) => f.src !== 'mail' && f.src !== 'recent');
 
-const joinText = (a: string, b: string) => (!b || a.includes(b) ? a : a ? `${a}\n${b}` : b);
+export const joinText = (a: string, b: string) => (!b || a.includes(b) ? a : a ? `${a}\n${b}` : b);
 /**
  * What the person changed on a card, put on the card as it is now. `was`: what those fields said when they began. A
  * field that was changed elsewhere meanwhile keeps both texts: theirs where they typed it, the other in the notes.
@@ -139,8 +144,26 @@ export const editCard = (now: Card, change: Partial<Card>, was: Partial<Card> = 
 /** Their name, unless the card has none and is called after its key or address. */
 export const ownName = (c: Card): string | undefined =>
   c.name && c.name !== (c.identityKey ?? c.address ?? '').slice(0, 10) ? c.name : undefined;
+/** Every field this version knows. */
+export const KNOWN: ReadonlySet<string> = new Set(Object.keys(blankCard({})));
+/** Most characters of fields this version doesn't know, on one card. */
+export const UNKNOWN_MAX = 20_000;
+/**
+ * What a newer wallet put on a card and this one doesn't know: kept as it is, so an older phone never strips it for
+ * everyone. Never shown, shared or acted on. Over the limit the shortest stay: the same ones on every device.
+ */
+export const unknownFields = (v: object): Record<string, unknown> => {
+  let left = UNKNOWN_MAX;
+  const fields = Object.entries(v).flatMap(([k, x]) => {
+    const size = KNOWN.has(k) || k === '__proto__' ? undefined : JSON.stringify(x)?.length;
+    return size === undefined ? [] : [{ k, x, size: size + k.length }];
+  });
+  fields.sort((a, b) => a.size - b.size || (a.k < b.k ? -1 : 1));
+  return Object.fromEntries(fields.filter((f) => (left -= f.size) >= 0).map((f) => [f.k, f.x]));
+};
 /** Two cards of one person as one: nothing either of them says is dropped. `a` wins where only one can stand. */
 export const joinCards = (a: Card, b: Card): Card => ({
+  ...unknownFields({ ...b, ...a }),
   // A card without a name of its own is called after its key or handle.
   name: !a.name || a.name === blankCard(a).name ? b.name || a.name : a.name,
   nick: a.nick || b.nick,
@@ -155,6 +178,7 @@ export const joinCards = (a: Card, b: Card): Card => ({
     b.nick && a.nick && b.nick !== a.nick ? b.nick : '',
     b.phone && a.phone && b.phone !== a.phone ? b.phone : '',
     b.email && a.email && b.email !== a.email ? b.email : '',
+    b.birthday && a.birthday && b.birthday !== a.birthday ? b.birthday : '',
     b.notes,
   ].reduce(joinText, a.notes),
   avatar: a.avatar ?? b.avatar,
@@ -170,54 +194,16 @@ export const keeperOf = (ids: string[]): string => {
   return [...ids].sort((x, y) => rank(x) - rank(y) || (x < y ? -1 : 1))[0];
 };
 
+/** In a record's `f`: the card it was joined into, and when. Kept for good: a later join of the same card needs the date. */
+export const JOINED = 'was|>';
 /** A removal is remembered this long, so an older copy of the card doesn't bring it back. */
 export const REMOVED_KEPT_MS = 180 * 24 * 60 * 60 * 1000;
 export const dropOldRemovals = (recs: Recs, now: number): Recs =>
-  Object.fromEntries(Object.entries(recs).filter(([, r]) => r.v || now - r.at < REMOVED_KEPT_MS));
+  Object.fromEntries(Object.entries(recs).filter(([, r]) => r.v || r.f?.[JOINED] || now - r.at < REMOVED_KEPT_MS));
 
-/** The later edit of one card; at the same moment, the same one on every device. */
-export const laterRec = (a: Rec | undefined, b: Rec): Rec =>
-  !a || b.at > a.at || (b.at === a.at && b.dev > a.dev) ? b : a;
-export const mergeRecs = (a: Recs, b: Recs): Recs => {
-  const out = { ...a };
-  for (const r of Object.values(b)) out[r.id] = laterRec(out[r.id], r);
-  return out;
-};
-
-const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
-const where = (v: unknown): Where => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-const cleanFrom = (v: unknown): From[] =>
-  Array.isArray(v)
-    ? v.flatMap((f: From) => (f && typeof f.src === 'string' && typeof f.acct === 'string' ? [f] : []))
-    : [];
-/** A record as stored, or null when it isn't one. */
-export const cleanRec = (id: string, r: unknown): Rec | null => {
-  const x = r as Rec | null;
-  if (!x || typeof x !== 'object' || !Number.isFinite(x.at)) return null;
-  const v = x.v as Partial<Card> | null;
-  if (typeof v !== 'object') return null;
-  return {
-    id,
-    at: x.at,
-    dev: text(x.dev, 40),
-    v: v && {
-      ...cleanIdent(v),
-      name: text(v.name, 200),
-      nick: text(v.nick, 80),
-      phone: text(v.phone, 40),
-      email: text(v.email, 254),
-      birthday: text(v.birthday, 40),
-      notes: text(v.notes, 20_000),
-      avatar: typeof v.avatar === 'string' ? v.avatar : null,
-      favourite: v.favourite === true,
-      blocked: where(v.blocked),
-      trusted: where(v.trusted),
-      writesFree: where(v.writesFree),
-      from: cleanFrom(v.from),
-    },
-  };
-};
-
+export const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
+export const where = (v: unknown): Where =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 /* ── Whose book ──────────────────────────────────────────────────────────────────────── */
 
 export type Acct = { key: string; address: string };

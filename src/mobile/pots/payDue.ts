@@ -71,6 +71,13 @@ export type PayDeps = {
    * then this order waits. Asked right before each order is signed or sent again: a run can sit on a question for long.
    */
   endStopped?: () => Promise<boolean>;
+  /**
+   * Has another device taken this order or its pot over (walletBackup/engine.ts takenElsewhere)? Asked right before each
+   * payment is signed or sent again. 'yes': not paid here. 'unknown': the backup has another device in it and there is no
+   * answer now, so it stays due rather than maybe being paid twice. `ask`: that device pays it too, and the person has to
+   * say which one should.
+   */
+  takenOver?: (potId: string, subId: string) => Promise<'no' | 'yes' | 'unknown' | { ask: string }>;
   /** Dollars per BSV now (0 = unknown: USD orders wait). */
   bsvUsd: number;
   /**
@@ -143,6 +150,50 @@ const acrossTabs = (fn: () => Promise<PayOutcome[]>): Promise<PayOutcome[]> => {
 const STOPS_UNREAD = 'Couldn’t check which sites you stopped; will try again';
 const stopsRead = (deps: PayDeps) => (deps.endStopped ? deps.endStopped().catch(() => false) : Promise.resolve(true));
 
+const ON_OTHER_DEVICE = 'Running on another device now';
+const WHICH = 'Another device pays this too; choose which one should';
+export const UNCHECKED = 'Couldn’t check your other devices; will try again';
+/** The person is told after this long without an answer, and may pay by hand. */
+export const UNCHECKED_TELL_MS = 86_400_000;
+/** "Pay now" counts for this long. */
+export const BY_HAND_MS = 10 * 60_000;
+const isOffline = () => (globalThis as { navigator?: { onLine?: boolean } }).navigator?.onLine === false;
+/** Why this order isn't paid here just now, or null: pay it. */
+const heldBack = async (deps: PayDeps, potId: string, id: string, now: number): Promise<string | null> => {
+  if (!deps.takenOver) return null;
+  const answer = await deps.takenOver(potId, id).catch(() => 'unknown' as const);
+  const sub = getSub(id);
+  if (typeof answer === 'object') {
+    // Stopped while this was asked (a backup just heard the other device has it now): nothing is left to choose.
+    if (!live(id)) return ON_OTHER_DEVICE;
+    if (sub?.which !== answer.ask) patch(id, () => ({ which: answer.ask, unchecked: undefined }));
+    if (!sub?.which)
+      deps.notify?.(
+        `Which device pays ${sub?.payee.name}?`,
+        'Another of your devices pays it too. Open Pots to choose.',
+      );
+    return WHICH;
+  }
+  if (sub?.which && answer !== 'unknown') patch(id, () => ({ which: undefined }));
+  const was = sub?.unchecked;
+  if (answer !== 'unknown') {
+    if (was) patch(id, () => ({ unchecked: undefined }));
+    return answer === 'yes' ? ON_OTHER_DEVICE : null;
+  }
+  if (was?.byHandAt && Math.abs(now - was.byHandAt) < BY_HAND_MS) return null;
+  // Offline nothing could be sent anyway: that is no answer missing.
+  if (isOffline()) return UNCHECKED;
+  const since = was?.since ?? now;
+  const tell = !was?.told && now - since >= UNCHECKED_TELL_MS;
+  if (!was || tell) patch(id, () => ({ unchecked: { since, ...(tell ? { told: true as const } : {}) } }));
+  if (tell)
+    deps.notify?.(
+      `Payment to ${getSub(id)?.payee.name} is waiting`,
+      'We couldn’t check whether another device already pays it. Open Pots to pay it yourself.',
+    );
+  return UNCHECKED;
+};
+
 const IN_OTHER_TAB = 'Being paid in another window';
 
 /** Pay everything due. Concurrent calls share one run, and tabs take turns, so a quick resume can't pay twice. */
@@ -211,6 +262,8 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
       // Re-read, cap check and broadcast-and-log as one queued step, like the fresh branch below: the log entry lands
       // only after the broadcast, so a spend running beside this one could otherwise pass the same daily cap.
       const r = await serialSpend(async (): Promise<PayOutcome> => {
+        const held = await heldBack(deps, pending.potId, id, now);
+        if (held) return { id, ok: false, reason: held };
         if (!(await stopsRead(deps))) return { id, ok: false, reason: STOPS_UNREAD };
         const cur = live(id);
         // Gated against the pot the signed tx spends (pending.potId), not the order's current pot (moveSub). Already
@@ -258,6 +311,12 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
       continue;
     }
     if (plan.needsConfirm) {
+      // Not a question for this device.
+      const held = await heldBack(deps, s.potId, s.id, now);
+      if (held) {
+        out.push({ id: s.id, ok: false, reason: held });
+        continue;
+      }
       const all = deps.confirm ? await deps.confirm(s, plan.missed).catch(() => false) : false;
       if (!live(s.id)) continue; // paused or cancelled while we asked
       if (all) plan = dueItems(s, now, plan.missed);
@@ -347,6 +406,8 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
         return fail(s, e instanceof Error ? e.message : String(e), deps);
       }
       // Last look before anything is signed: a Pause or Cancel tapped while resolving, or its site stopped, stops it here.
+      const held = await heldBack(deps, s.potId, s.id, now);
+      if (held) return { id: s.id, ok: false, reason: held };
       if (!(await stopsRead(deps))) return { id: s.id, ok: false, reason: STOPS_UNREAD };
       const fresh = live(s.id);
       if (!fresh || fresh.periodIndex !== s.periodIndex) return null;
@@ -464,6 +525,7 @@ async function settlePending(
     // The user may have paused or cancelled while this was paying: keep that.
     saveSub({
       ...next,
+      unchecked: undefined,
       status: cur.status === 'paused' || cur.status === 'cancelled' ? cur.status : next.status,
       lastReceipt: { at: now, txid: p.txid, usd: p.usd, sats: p.sats ?? 0, ...(p.to ? { to: p.to } : {}) },
     });

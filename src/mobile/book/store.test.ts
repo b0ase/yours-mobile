@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { CallsClient } from '../calls/api';
 import type { Http } from '../chat/api';
 import type { Acct, Card, Rec } from './cards';
@@ -53,7 +53,8 @@ const B = await import('./store');
 const mail = await import('../bmail/store');
 const { split } = await import('../bmail/route');
 const D = await import('./draft');
-const { sameValue } = await import('./cards');
+const { blankCard, sameValue, UNKNOWN_MAX } = await import('./cards');
+const { cleanRec } = await import('./edits');
 const { newsLines } = await import('../friends/FriendsNotice');
 const { canMessage, contactLine, mergeContacts, payTarget, proveLabels, provenLabel, sameContact } =
   await import('../chat/contacts');
@@ -106,6 +107,9 @@ beforeEach(async () => {
   for (const k in db) delete db[k];
   writes = [];
 });
+
+// Every test file runs in one process: a book left open would answer for the next one's friends.
+afterAll(() => B._closeBook());
 
 describe('three accounts, one person', () => {
   beforeEach(() => {
@@ -638,13 +642,15 @@ describe('whose book it is', () => {
 
 describe('two devices', () => {
   const rec = (v: Partial<Card> | null, at: number, dev = 'a'): Rec => ({ id: 'k:x', v: v as Card | null, at, dev });
-  test('the later edit wins, a removal too, and two at the same moment end the same on both', async () => {
-    const { laterRec, mergeRecs, dropOldRemovals, REMOVED_KEPT_MS } = await import('./cards');
-    const [old, removed, newer] = [rec({ name: 'Old' }, 1), rec(null, 2), rec({ name: 'New' }, 3)];
-    expect(laterRec(removed, newer)).toBe(newer);
-    expect(laterRec(newer, removed)).toBe(newer);
-    expect(laterRec(old, removed)).toBe(removed);
-    const [x, y] = [rec({ name: 'X' }, 5, 'a'), rec({ name: 'Y' }, 5, 'b')];
+  test('the later of removing and editing wins, and two at the same moment end the same on both', async () => {
+    const { dropOldRemovals, REMOVED_KEPT_MS } = await import('./cards');
+    const { mergeRec, mergeRecs } = await import('./edits');
+    const say = (notes: string, at: number) => rec({ ...blankCard({}), notes }, at);
+    const [old, removed, newer] = [say('Old', 1), rec(null, 2), say('New', 3)];
+    expect(mergeRec(removed, newer).v?.notes).toBe('New');
+    expect(mergeRec(newer, removed).v?.notes).toBe('New');
+    expect(mergeRec(old, removed).v).toBeNull();
+    const [x, y] = [rec(blankCard({}, 'X'), 5, 'a'), rec(blankCard({}, 'Y'), 5, 'b')];
     expect(mergeRecs({ 'k:x': x }, { 'k:x': y })).toEqual(mergeRecs({ 'k:x': y }, { 'k:x': x }));
     expect(Object.keys(dropOldRemovals({ 'k:x': removed }, REMOVED_KEPT_MS + 3))).toEqual([]);
     expect(Object.keys(dropOldRemovals({ 'k:x': old }, REMOVED_KEPT_MS + 3))).toEqual(['k:x']);
@@ -777,5 +783,63 @@ describe('review of 658d17c2', () => {
     expect(B.writesFree(cy, boase.key)).toBe(false);
     B.openBook(three, null, agent);
     expect(card(cy).notes).toBe('Pays late');
+  });
+});
+
+describe('a field only a newer wallet knows', () => {
+  const extra = { pronouns: 'they', work: { at: ['Mill'], since: 2019 } };
+  const stored = (key: string) => JSON.parse(store.get(`bwallet.book.${boase.key}`)!).recs[`k:${key}`].v;
+  /** As it comes from a newer wallet: on the card in storage. */
+  const newer = () => {
+    list(boase, [mira, 'Mira'], [ann, 'Ann']);
+    restart();
+    const book = JSON.parse(store.get(`bwallet.book.${boase.key}`)!);
+    Object.assign(book.recs[`k:${mira}`].v, extra);
+    save(`bwallet.book.${boase.key}`, book);
+    restart();
+  };
+
+  test('an edit in this version changes what was edited, and keeps the rest', () => {
+    newer();
+    B.editContact([`k:${mira}`], { identityKey: mira, name: 'Mira' }, { notes: 'met in May' });
+    expect(stored(mira)).toMatchObject({ ...extra, notes: 'met in May', name: 'Mira' });
+    B.setSender(boase.key, mira, { trusted: true });
+    restart();
+    expect(stored(mira)).toMatchObject({ ...extra, trusted: ['*'] });
+  });
+
+  test('two cards made one keep it', () => {
+    newer();
+    B.joinPeople([[`k:${ann}`, `k:${mira}`]]);
+    expect(Object.values(B._book()!.recs).filter((r) => r.v)).toHaveLength(1);
+    expect(Object.values(B._book()!.recs).find((r) => r.v)!.v).toMatchObject(extra);
+  });
+
+  test('has a limit, never stands in for a known field, and our apps never see it', async () => {
+    const v = { ...blankCard({ identityKey: mira }, 'Mira'), ...extra, huge: 'x'.repeat(UNKNOWN_MAX), blocked: 'yes' };
+    const rec = cleanRec('k', { id: 'k', v, at: 1, dev: 'd' })!.v!;
+    expect(rec).toMatchObject({ ...extra, blocked: [] });
+    expect(rec).not.toHaveProperty('huge');
+    const area = new Map<string, unknown>();
+    const g = globalThis as { chrome?: unknown };
+    const chromeWas = g.chrome;
+    g.chrome = {
+      storage: {
+        local: {
+          get: async (k: string) => ({ [k]: area.get(k) }),
+          set: async (o: object) => void Object.entries(o).forEach(([k, x]) => area.set(k, x)),
+          remove: async (k: string) => void area.delete(k),
+        },
+      },
+    };
+    try {
+      newer();
+      await B._appsSettled();
+      const seen = JSON.stringify([...area.values()]);
+      expect(seen).toContain('Mira');
+      expect(seen).not.toContain('Mill');
+    } finally {
+      g.chrome = chromeWas;
+    }
   });
 });
