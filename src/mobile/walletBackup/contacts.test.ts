@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { PrivateKey } from '@bsv/sdk';
+import { rememberPublicKeys } from '../../testing/rememberPublicKeys';
 import { keepGlobals } from '../../testing/stubGlobals';
 import type { Keys } from '../../utils/keys';
 import { Device } from '../accountSync/testDevices';
@@ -31,6 +32,7 @@ import { keptWarning, statusLine } from './status';
 import { makeWorld, ORIGIN, type World } from './testServer';
 
 keepGlobals('chrome', 'localStorage');
+rememberPublicKeys();
 const K = (c: string) => `02${c.repeat(64)}`;
 const [ann, bo] = ['a', 'b'].map(K);
 const DAY = 86_400_000;
