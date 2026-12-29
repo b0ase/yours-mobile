@@ -1,4 +1,6 @@
 import {
+  ConnectionQuality,
+  ConnectionState,
   LocalVideoTrack,
   Room,
   RoomEvent,
@@ -8,6 +10,7 @@ import {
   type TrackPublication,
 } from 'livekit-client';
 import { isNative, YoursNative } from '../native';
+import type { Link } from './clock';
 import type { Facing } from './machine';
 import { isPermissionDenied } from '../permissions/mediaPermission';
 import { ensureMediaAccess, setAudioSession } from '../permissions/ensureMediaAccess';
@@ -20,6 +23,8 @@ export interface MediaCallbacks {
   onData?: (msg: unknown) => void;
   /** The peer's shared screen started or stopped showing. */
   onRemoteShare?: (on: boolean) => void;
+  /** The worse of the two connections to the call's room: once we are in it, and each time one changes (clock.ts). */
+  onLink?: (link: Link) => void;
   /** Our screen share ended outside the app (the browser's own "Stop sharing" bar). */
   onLocalShareEnded?: () => void;
 }
@@ -42,6 +47,12 @@ export class CallMedia {
   private remoteScreen: RemoteTrack | null = null;
   private screenEl: HTMLVideoElement | null = null;
   private cb: MediaCallbacks | null = null;
+  private away: () => 'ours' | 'theirs' | null = () => 'ours';
+
+  /** Who isn't in the room, from its own list. Nobody: `onLink` is told so too. */
+  whoIsAway(): 'ours' | 'theirs' | null {
+    return this.away();
+  }
 
   async connect(
     url: string,
@@ -92,6 +103,36 @@ export class CallMedia {
     room.on(RoomEvent.LocalTrackUnpublished, (pub: TrackPublication) => {
       if (pub.source === Track.Source.ScreenShare) this.cb?.onLocalShareEnded?.();
     });
+    // Resuming a connection keeps our place in the room; starting it again doesn't, so then we were gone.
+    let [ours, theirs]: Link[] = ['here', 'gone'];
+    const link = (change: () => void) => () => {
+      change();
+      this.cb?.onLink?.([ours, theirs].includes('gone') ? 'gone' : [ours, theirs].includes('lost') ? 'lost' : 'here');
+    };
+    room.on(
+      RoomEvent.SignalReconnecting,
+      link(() => (ours = ours === 'gone' ? 'gone' : 'lost')),
+    );
+    room.on(
+      RoomEvent.Reconnecting,
+      link(() => (ours = 'gone')),
+    );
+    room.on(
+      RoomEvent.Reconnected,
+      link(() => (ours = 'here')),
+    );
+    room.on(
+      RoomEvent.ParticipantDisconnected,
+      link(() => (theirs = 'gone')),
+    );
+    room.on(
+      RoomEvent.ParticipantConnected,
+      link(() => (theirs = 'here')),
+    );
+    room.on(RoomEvent.ConnectionQualityChanged, (quality, who) => {
+      if (who === room.localParticipant || theirs === 'gone') return;
+      link(() => (theirs = quality === ConnectionQuality.Lost ? 'lost' : 'here'))();
+    });
     room.on(RoomEvent.Disconnected, cb.onDisconnected);
     room.on(RoomEvent.DataReceived, (payload: Uint8Array, _p, _k, topic?: string) => {
       if (topic !== DATA_TOPIC || !this.cb?.onData || payload.byteLength > 4096) return;
@@ -102,6 +143,16 @@ export class CallMedia {
       }
     });
     await room.connect(url, token, { autoSubscribe: true });
+    // Who is there already; whoever comes later is told as they come.
+    const lookAround = link(() => (theirs = room.remoteParticipants.size ? 'here' : 'gone'));
+    lookAround();
+    this.away = () => {
+      if (room.state !== ConnectionState.Connected) return 'ours';
+      if (!room.remoteParticipants.size) return 'theirs';
+      ours = 'here';
+      lookAround();
+      return null;
+    };
     // A refused mic must not cost the call either: connect muted and let the user fix it in Settings.
     let micDenied = false;
     let micError: string | null = null;
@@ -201,6 +252,7 @@ export class CallMedia {
     const room = this.room;
     this.room = null;
     this.cb = null;
+    this.away = () => 'ours';
     this.els.forEach((el) => el.remove());
     this.els = [];
     if (this.remoteEl) this.remoteVideo?.detach(this.remoteEl);
