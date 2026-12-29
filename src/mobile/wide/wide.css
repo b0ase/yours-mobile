@@ -175,6 +175,10 @@ kbd {
   object-fit: cover;
   flex: none;
 }
+/* --ww-text is near-white; a light theme's sidebar is light (themes.css). */
+:root[data-bw-pack='light'] .ww-nav button:is(.on, :hover) {
+  color: var(--bw-text);
+}
 .ww-nav button.on svg {
   color: var(--ww-gold);
 }

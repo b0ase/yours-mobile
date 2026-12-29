@@ -160,7 +160,11 @@ export const TranscribingBadge = () => (
   <span
     role="status"
     className="shrink-0 rounded-full px-2 py-[1px] text-[10px] font-bold"
-    style={{ border: '1px solid rgba(212,175,55,0.7)', color: '#f5d77a', background: 'rgba(212,175,55,0.15)' }}
+    style={{
+      border: '1px solid rgba(212,175,55,0.7)',
+      color: 'var(--bw-lt-text, #f5d77a)',
+      background: 'rgba(212,175,55,0.15)',
+    }}
   >
     ✎ {TRANSCRIBING_BADGE}
   </span>

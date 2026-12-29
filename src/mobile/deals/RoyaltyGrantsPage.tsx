@@ -225,7 +225,7 @@ function CompanyKeys() {
         Test grant (at most 10 tokens; marked test on the register)
       </label>
       {msg && (
-        <p className="text-xs m-0" style={{ color: '#FDA29B' }}>
+        <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
           {msg}
         </p>
       )}
@@ -389,7 +389,7 @@ function Grant({ account }: { account: string }) {
       )}
       {prior && (
         <div className="flex flex-col gap-2 rounded-xl p-3" style={{ background: '#2a1414' }}>
-          <p className="text-xs m-0" style={{ color: '#FDA29B' }}>
+          <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
             {prior.txid
               ? `Already granted on this device (${short(prior.txid)}).`
               : 'This grant was interrupted and may have been sent. Check History first.'}
@@ -398,7 +398,7 @@ function Grant({ account }: { account: string }) {
             <button
               type="button"
               className="self-start rounded-lg px-3 py-1.5 text-xs font-bold border-0 cursor-pointer"
-              style={{ background: '#3a1f1f', color: '#FDA29B' }}
+              style={{ background: '#3a1f1f', color: 'var(--bw-lt-danger, #FDA29B)' }}
               onClick={() => (clearInterruptedGrant(account, v!.card.ref), setV({ ...v! }))}
             >
               It was not sent, let me retry
@@ -407,12 +407,12 @@ function Grant({ account }: { account: string }) {
         </div>
       )}
       {fee && 'error' in fee && (
-        <p className="text-xs m-0" style={{ color: '#FDA29B' }}>
+        <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
           {fee.error}
         </p>
       )}
       {msg && (
-        <p className="text-xs m-0" style={{ color: '#FDA29B' }}>
+        <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
           {msg}
         </p>
       )}

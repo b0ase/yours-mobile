@@ -134,7 +134,7 @@ export const CurvePicker = ({
         {lines.map((l) => (
           <li key={l}>{l}</li>
         ))}
-        <li style={{ color: sats.stale ? '#FFB020' : MUTED }}>
+        <li style={{ color: sats.stale ? 'var(--bw-lt-text, #FFB020)' : MUTED }}>
           First token {sats.text} · smallest buy {usd(curve.minBuyUsd)}
         </li>
       </ul>

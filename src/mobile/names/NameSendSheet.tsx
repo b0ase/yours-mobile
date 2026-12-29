@@ -100,7 +100,7 @@ export const NameSendSheet = (p: {
         {signIn && ` ${recipientSignInLine(signIn)}`}
       </p>
       {error && (
-        <p role="alert" className="text-xs m-0" style={{ color: '#FDA29B' }}>
+        <p role="alert" className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
           {error}
         </p>
       )}

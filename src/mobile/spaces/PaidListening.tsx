@@ -225,7 +225,7 @@ const shortAddr = (a: string) => (a.length > 12 ? `${a.slice(0, 6)}…${a.slice(
 const destText = (d: PaidConfig['dest']) =>
   d === 'stage' ? 'split between the people on stage' : d === 'issuer' ? "paid to the token's issuer" : 'burned';
 
-function ApproveSheet(p: {
+export function ApproveSheet(p: {
   price: string;
   dest: PaidConfig['dest'];
   free: boolean;
@@ -241,6 +241,7 @@ function ApproveSheet(p: {
   return (
     <div className="fixed inset-0 z-[200] flex items-end justify-center bg-black/70 p-3">
       <div
+        data-lt-panel
         className="w-full max-w-md rounded-2xl p-5"
         style={{ background: '#0b0a08', border: `1px solid color-mix(in srgb, ${GOLD} 25%, transparent)` }}
       >
@@ -339,6 +340,7 @@ function SettingsSheet({
   return (
     <div className="fixed inset-0 z-[200] flex items-end justify-center bg-black/70 p-3">
       <div
+        data-lt-panel
         className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl p-5"
         style={{ background: '#0b0a08', border: `1px solid color-mix(in srgb, ${GOLD} 25%, transparent)` }}
       >

@@ -46,7 +46,7 @@ export const RegisterSheet = ({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-[480px] rounded-t-2xl p-5 flex flex-col gap-3"
         style={{
-          background: '#0d0e11',
+          background: 'var(--bw-lt-card, #0d0e11)',
           borderTop: `1px solid ${LINE}`,
           paddingBottom: 'max(20px, env(safe-area-inset-bottom))',
         }}
@@ -63,7 +63,7 @@ export const RegisterSheet = ({
             <div className="overflow-hidden text-ellipsis whitespace-nowrap text-lg font-extrabold text-white">
               {title}
             </div>
-            <div className="text-sm font-bold" style={{ color: YELLOW }}>
+            <div className="text-sm font-bold" style={{ color: 'var(--bw-lt-text, #FACC15)' }}>
               Register ${ticker} on chain
             </div>
           </div>
@@ -71,18 +71,18 @@ export const RegisterSheet = ({
         <ul className="m-0 p-0 list-none flex flex-col gap-2">
           {lines.map((l) => (
             <li key={l.label} className="flex items-center justify-between gap-3 text-sm">
-              <span className="flex items-center gap-2" style={{ color: MUTED }}>
-                <Check size={14} color="#A1FF8B" /> {l.label}
+              <span className="flex items-center gap-2" style={{ color: 'var(--bw-lt-muted, ' + MUTED + ')' }}>
+                <Check size={14} color="var(--bw-lt-success, #A1FF8B)" /> {l.label}
               </span>
               <span className="text-white font-semibold text-right">{l.value}</span>
             </li>
           ))}
         </ul>
-        <p className="text-[11px] m-0" style={{ color: MUTED }}>
+        <p className="text-[11px] m-0" style={{ color: 'var(--bw-lt-muted, ' + MUTED + ')' }}>
           Once registered, anyone can buy and sell ${ticker} from the reel.
         </p>
         {error && (
-          <p className="text-sm m-0" style={{ color: '#FF6B6B' }}>
+          <p className="text-sm m-0" style={{ color: 'var(--bw-lt-danger, #FF6B6B)' }}>
             {error}
           </p>
         )}
@@ -100,7 +100,7 @@ export const RegisterSheet = ({
           disabled={!!busy}
           onClick={onCancel}
           className="text-sm bg-transparent border-0 cursor-pointer disabled:opacity-40"
-          style={{ color: MUTED }}
+          style={{ color: 'var(--bw-lt-muted, ' + MUTED + ')' }}
         >
           Cancel
         </button>
