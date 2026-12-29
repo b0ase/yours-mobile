@@ -51,6 +51,7 @@ import { callerReport } from '../ugc/ugc';
 import { fetchDirectory, loadMyProfile, type PeerBPhone } from './bphone';
 import { rateShort, type BPhoneProfile } from './rateCard';
 import { addFriend, isFriend, refreshFriends } from './friends';
+import { FriendsNotice } from '../friends/FriendsNotice';
 import {
   asFavourite,
   dialSuggestions,
@@ -695,6 +696,7 @@ export const CallsList = ({
 
             {tab === 'contacts' && (
               <>
+                <FriendsNotice />
                 {favs.length > 0 && (
                   <>
                     <div className="flex items-center justify-between">

@@ -27,6 +27,7 @@ import { dmRooms, payTarget, type Contact } from '../chat/contacts';
 import { previewText, roomActivity, roomTitle } from '../chat/messages';
 import { requestDm } from '../chat/segmentNav';
 import { addFriend, removeFriend } from '../calls/friends';
+import { FriendsNotice } from './FriendsNotice';
 import { asFavourite, loadFavourites, saveFavourites, toggleFavourite, type Favourite } from '../calls/phone';
 import { loadRecents } from '../wallet/send/sendLogic';
 import { requestPay } from '../wallet/payNav';
@@ -841,6 +842,7 @@ const FriendsPage = () => {
   return (
     <div className="fr-page">
       <AddFriend key={adding} data={data} onAdded={open} initial={adding} />
+      <FriendsNotice />
       {data.friends.length === 0 ? (
         <div className="fr-empty">
           <EmptyArt />

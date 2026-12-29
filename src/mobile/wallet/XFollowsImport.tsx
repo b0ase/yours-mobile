@@ -48,7 +48,7 @@ export const addMatch = async (
   m: XFollowMatch,
   lookup: (name: string) => Promise<string | null> = lookupBwalletx,
   resolve: (raw: string) => Promise<{ key: string; label: string }> = (raw) => resolveCallee(f, raw),
-  add: (p: { key: string; name: string }) => Promise<void> = addFriend,
+  add: (p: { key: string; name: string }) => Promise<unknown> = addFriend,
 ): Promise<string> => {
   const paymail = await lookup(m.handle);
   if (!paymail) throw new Error(`${m.handle} has no bWalletX paymail yet`);
@@ -168,6 +168,8 @@ export const XFollowsImport = ({ onInviteRest }: { onInviteRest: ((handles: stri
     setAdding(true);
     setMsg('');
     let ok = 0;
+    let failed = 0;
+    let why = '';
     for (const m of list) {
       if (added[m.handle]) continue;
       try {
@@ -175,10 +177,12 @@ export const XFollowsImport = ({ onInviteRest }: { onInviteRest: ((handles: stri
         setAdded((a) => ({ ...a, [m.handle]: paymail }));
         ok++;
       } catch (e) {
-        setMsg(e instanceof Error ? e.message : 'Could not add that friend');
+        why ||= e instanceof Error ? e.message : 'Could not add that friend';
+        failed++;
       }
     }
-    if (ok) setMsg(`${ok} added to your friends.`);
+    if (ok || failed)
+      setMsg([ok && `${ok} added to your friends.`, failed && `${failed} not added: ${why}`].filter(Boolean).join(' '));
     setAdding(false);
   };
 

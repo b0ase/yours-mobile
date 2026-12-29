@@ -43,7 +43,7 @@ import {
 } from './store';
 import { useCalls } from './useCalls';
 import { MediaPermissionNote } from '../permissions/MediaPermissionNote';
-import { addFriend, isFriend } from './friends';
+import { addFriend, isFriend, keptText } from './friends';
 import { END_TEXT, formatDuration, videoLayout, type CallState } from './machine';
 import { amountLabel } from './rateCard';
 import { canShareScreen, shareLayout } from './screenShare';
@@ -382,7 +382,7 @@ export const CallScreen = () => {
               style={{ background: GOLD, color: '#1a1300' }}
               onClick={() =>
                 void addFriend({ key: peer.key, name: peer.label })
-                  .then(() => setNote('Added to friends'))
+                  .then((kept) => setNote(keptText(kept, 'Added to friends')))
                   .catch((e) => setNote(e instanceof Error ? e.message : String(e)))
               }
             >
