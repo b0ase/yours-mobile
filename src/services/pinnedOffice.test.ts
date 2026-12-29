@@ -3,7 +3,7 @@
  * before, and one yes opened every document. Ours still get the card; another site gets the warning
  * (outsiderWarning.ts). The Mac apps reach the wallet through a pairing, so a paired session of the same app is ours.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createElement } from 'react';
@@ -16,6 +16,7 @@ import { guardKeyOnlyGrants } from './keyOnlyGrants';
 import { originatorForOrigin, pairedOrigin } from './originKey';
 import { guardOutsiders, setOutsiderAsk, siteName, sweepOutsiderGrants, WARN_EVERY_MS } from './outsiderWarning';
 import { outsiderPin, pinnedAllowed, pinnedHome, pinnedProtocolRefusal, PINNED_REFUSAL } from './pinnedProtocols';
+import { setProvenPairingCheck } from './provenPairing';
 import { guardReservedProtocols } from './reservedProtocols';
 
 type P = [1 | 2, string];
@@ -38,13 +39,30 @@ const paired = (o: string) => new URL(pairedOrigin(o, CHANNEL)).host;
 const key = (o: string) => originatorForOrigin(o).originator;
 const ours = (p: P, o: string | undefined) => !outsiderPin(p, o) && pinnedAllowed(p, o);
 
+// As the wallet has it today: no pairing can prove its site.
+afterEach(() => setProvenPairingCheck(() => false));
+
 describe('whose keys they are', () => {
-  test('every real address is ours, on the web and through a pairing', () => {
+  test('every real address is ours on the web; through a pairing only with proof', () => {
     for (const [p, homes] of HOMES)
-      for (const o of homes) expect([o, ours(p, key(o)), ours(p, paired(o))]).toEqual([o, true, true]);
+      for (const o of homes) {
+        setProvenPairingCheck(() => false);
+        expect([o, ours(p, key(o)), ours(p, paired(o))]).toEqual([o, true, false]);
+        setProvenPairingCheck((x) => x === paired(o));
+        expect([o, ours(p, paired(o))]).toEqual([o, true]);
+      }
+  });
+
+  test('proof of another site, or another pairing’s proof, is no help', () => {
+    const real = paired('https://app.bwriterx.com');
+    const forged = new URL(pairedOrigin('https://app.bwriterx.com', 'Q2hhbm5lbElkMTIzNDU2OA')).host;
+    const evil = paired('https://evil.example');
+    setProvenPairingCheck((x) => x === real || x === evil);
+    expect([ours(WRITER, real), ours(WRITER, forged), ours(WRITER, evil)]).toEqual([true, false, false]);
   });
 
   test('look-alikes and other sites are not; plain http never gets an originator', () => {
+    setProvenPairingCheck(() => true);
     for (const [p, homes] of HOMES) {
       for (const h of homes.map((x) => new URL(x).host))
         for (const o of [`https://${h}.evil.example`, `https://x${h}`, `https://x.${h}`])
@@ -63,6 +81,7 @@ describe('whose keys they are', () => {
   });
 
   test('an address made to look like a pairing is not ours', () => {
+    setProvenPairingCheck(() => true);
     const real = paired('https://bsheetsx.com');
     for (const o of ['bsheetsx.com.paired.invalid', 'bsheetsx.com.cabc.paired.invalid', `${real}.evil.example`])
       expect([o, ours(SHEETS, o)]).toEqual([o, false]);
@@ -95,7 +114,7 @@ const setup = (o: { say?: boolean; manifest?: object } = {}) => {
   const store = new InMemoryPermissionStore();
   const cards: string[] = [];
   const groups: unknown[] = [];
-  const warnings: { originator: string; app: string; can: string }[] = [];
+  const warnings: { originator: string; app: string; can: string; claims?: true }[] = [];
   const kept: Record<string, unknown> = {};
   const clock = { now: Date.now() };
   const area = {
@@ -214,9 +233,63 @@ describe('the warning', () => {
     expect(siteName(again)).toBe('evil.example');
   });
 
-  test('through a pairing of our own app, a yes to a public key is still not a yes to open spreadsheets', async () => {
+  test('a pairing that only says it is ours: warned, never carded; no means no', async () => {
+    const t = setup();
+    for (const o of writer)
+      for (const p of [TITLES, WRITER, CHAIN])
+        await expect(t.wallet.decrypt(await t.sealed(p), paired(o))).rejects.toThrow('Permission denied');
+    expect(t.cards).toEqual([]);
+    expect(t.warnings.map((w) => [w.originator, w.app, w.claims])).toEqual(
+      writer.map((o) => [paired(o), 'bWriterX', true]),
+    );
+  });
+
+  test('a yes covers everything that app keeps, whichever it asks for first, and only for that pairing', async () => {
+    const t = setup({ say: true });
+    const mac = paired('https://desktop.bwriterx.com');
+    for (const p of [TITLES, WRITER, CHAIN]) expect(text(await t.wallet.decrypt(await t.sealed(p), mac))).toBe('Rent');
+    expect(t.warnings).toHaveLength(1);
+    expect(t.warnings[0].can).toContain('document');
+    // The other app's keys, which it doesn't even say it is, are another question.
+    await t.wallet.decrypt(await t.sealed(SHEETS), mac);
+    expect(t.warnings[1]).toMatchObject({ app: 'bSheetsX' });
+    expect(t.warnings[1].claims).toBeUndefined();
+    // Pairing again, the same day: asked again, not shut out by the pairing before (or by one that used our name).
+    const again = new URL(pairedOrigin('https://desktop.bwriterx.com', 'Q2hhbm5lbElkMTIzNDU2OA')).host;
+    const before = t.warnings.length;
+    expect(text(await t.wallet.decrypt(await t.sealed(WRITER), again))).toBe('Rent');
+    expect(t.warnings.length).toBe(before + 1);
+    expect(t.cards).toEqual([]);
+  });
+
+  test('a proven pairing gets the usual card; when its proof ends or changes, that permission ends too', async () => {
     const t = setup();
     const from = paired('https://desktop.bsheetsx.com');
+    setProvenPairingCheck((x) => x === from);
+    expect(text(await t.wallet.decrypt(await t.sealed(SHEETS), from))).toBe('Rent');
+    expect([t.cards, t.warnings]).toEqual([[from], []]);
+    setProvenPairingCheck((x) => x === paired('https://bsheetsx.com'));
+    await expect(t.wallet.decrypt(await t.sealed(SHEETS), from)).rejects.toThrow('Permission denied');
+    expect(t.warnings).toMatchObject([{ originator: from, app: 'bSheetsX', claims: true }]);
+    expect(await t.store.listGrants({ type: 'protocol' })).toEqual([]);
+    // Quietly asked, it is refused quietly.
+    const quiet = { ...as(SHEETS), seekPermission: false };
+    await expect(t.wallet.getPublicKey(quiet, from)).rejects.toThrow();
+    expect([t.cards.length, t.warnings.length]).toEqual([1, 1]);
+  });
+
+  test('old permissions of a pairing that never proved itself are taken back', async () => {
+    const t = setup();
+    const from = paired('https://app.bwriterx.com');
+    const k = { type: 'protocol', originator: from, privileged: false, protocolLevel: 1, protocolName: WRITER[1] };
+    await t.store.putGrant({ key: { ...k, counterparty: '' }, expiry: 0, grantedAt: 1 } as never);
+    expect(await sweepOutsiderGrants(t.store as never, t.area, 'A', ADMIN)).toBe(1);
+  });
+
+  test('through a proven pairing, a yes to a public key is still not a yes to open spreadsheets', async () => {
+    const t = setup();
+    const from = paired('https://desktop.bsheetsx.com');
+    setProvenPairingCheck((x) => x === from);
     expect(pinnedHome(SHEETS, from)).toBe(false);
     await t.wallet.getPublicKey(as(SHEETS), from);
     await t.wallet.decrypt(await t.sealed(SHEETS), from);
@@ -257,6 +330,27 @@ describe('the page', () => {
     expect(no).toContain('autofocus');
     expect(yes).toContain('Allow this site');
     expect(yes).toContain('disabled');
+  });
+  test('a pairing that says it is ours is told as it is, and asks for the app’s name', () => {
+    const own = renderToStaticMarkup(
+      createElement(OutsiderRequestPage, {
+        request: {
+          requestID: '1',
+          originator: paired('https://desktop.bwriterx.com'),
+          app: 'bWriterX',
+          can: 'open every document',
+          claims: true,
+        },
+        onResponse: () => {},
+      }),
+    );
+    expect(own).toContain('This connection says it is</p>');
+    expect(own).toContain('bWriterX</h1>');
+    expect(own).toContain('We can’t check that');
+    expect(own).toContain('type <b>bWriterX</b>');
+    expect(own).not.toContain('isn’t bWriterX');
+    expect(typedSite('bwriterx', 'bWriterX')).toBe(true);
+    expect(typedSite('desktop.bwriterx.com', 'bWriterX')).toBe(false);
   });
   test('only the site’s own address, typed, turns Allow on', () => {
     for (const ok of ['docs.example', ' Docs.Example ', 'https://docs.example/'])

@@ -30,6 +30,7 @@ import {
   type SighashRefusal,
 } from './pendingSighash';
 import { pinnedHome, pinnedProtocol } from './pinnedProtocols';
+import { provenPairing, setProvenPairingCheck } from './provenPairing';
 import { APP_NAME } from '../mobile/storeBuild';
 
 // The readers live in signDataScan.ts (review 13 Nov 2026); re-exported for existing callers and tests.
@@ -183,10 +184,7 @@ export const pairedKeyHost = (originator: string) =>
     .replace(/\.$/, '');
 
 /** Which paired originators proved their origin (set by mobile/pair/sessions.ts). Default: none did. */
-let provenPairing: (originator: string) => boolean = () => false;
-export const setProvenPairingCheck = (fn: (originator: string) => boolean) => {
-  provenPairing = fn;
-};
+export { setProvenPairingCheck };
 
 /** Why this outside call must be refused, or null. Only data that names a site (read as text, or leniently) is checked. */
 export const crossSiteSignRefusal = (

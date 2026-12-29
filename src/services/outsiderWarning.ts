@@ -1,4 +1,4 @@
-import { outsiderPin, type PinnedProtocol } from './pinnedProtocols';
+import { claimedApp, outsiderPin, type PinnedProtocol } from './pinnedProtocols';
 
 /**
  * A site that isn't ours asks for the keys to a person's own documents (pinnedProtocols.ts `outsiders`). It gets one
@@ -9,12 +9,23 @@ import { outsiderPin, type PinnedProtocol } from './pinnedProtocols';
  *     permission for that site and account, so it shows in Permissions, runs out as the others do and goes with
  *     Disconnect.
  *   - One warning per site per day. After it, whatever the answer was, the site is told no without asking.
+ *   - A paired phone or computer that says it is our own app can't prove it (provenPairing.ts), so it gets the page too,
+ *     worded for that, and the person types the app's name: an address would prove nothing. The limit is then one
+ *     warning a day for each pairing, not for the name: else somebody using our name could use up the day's warning
+ *     and shut the real app out, and so would pairing again. Each pairing takes a scan or a press by the person.
+ *   - Only a yes to this page counts. A permission from an ordinary card, given while a pairing had proof, ends with it.
  *   - A request that said not to ask (seekPermission: false) never gets here: the manager refuses it.
  *   - Until the wallet has a page to ask on, the answer is no.
  */
 export const WARN_EVERY_MS = 24 * 60 * 60_000;
 
-export type OutsiderAsk = (site: { originator: string; app: string; can: string }) => Promise<boolean>;
+export type OutsiderAsk = (site: {
+  originator: string;
+  app: string;
+  can: string;
+  /** It says it is that very app, and can't prove it. */
+  claims?: true;
+}) => Promise<boolean>;
 let ask: OutsiderAsk = async () => false;
 export const setOutsiderAsk = (fn: OutsiderAsk) => void (ask = fn);
 
@@ -28,7 +39,7 @@ type GrantKey = {
 };
 type Grant = { key: GrantKey; expiry: number };
 type Store = {
-  findGrant(key: never): Promise<{ expiry: number } | undefined | null>;
+  findGrant(key: never): Promise<{ expiry: number; reason?: string } | undefined | null>;
   putGrant(grant: never): Promise<unknown>;
   listGrants(filter?: { type?: 'protocol' }): Promise<Grant[]>;
   deleteGrant(key: never): Promise<unknown>;
@@ -46,6 +57,7 @@ type Request = {
 };
 
 export const DENIED = 'Permission denied.';
+const AFTER_WARNING = 'Allowed after a warning';
 const WARNED = (account: string) => `bwx-outsider-warned-v1:${account}`;
 const SWEPT = (account: string) => `bwx-outsider-swept-v1:${account}`;
 
@@ -94,14 +106,17 @@ export function guardOutsiders<T extends object>(
     requestPermissionFlow?: (r: Request) => Promise<boolean>;
     enqueueAndFireEvent?: (r: Request, key: string) => Promise<boolean>;
     fetchManifestPermissions?: (originator: string) => Promise<Record<string, unknown>>;
+    ensureProtocolPermission?: (a: { protocolID?: unknown; originator?: string }) => Promise<boolean>;
     findProtocolToken?: (originator: string, privileged: boolean, protocolID: unknown, ...rest: unknown[]) => unknown;
   };
   const flow = m.requestPermissionFlow;
   const enqueue = m.enqueueAndFireEvent;
   const manifest = m.fetchManifestPermissions;
   const token = m.findProtocolToken;
+  const ensure = m.ensureProtocolPermission;
   if (
     typeof token !== 'function' ||
+    typeof ensure !== 'function' ||
     typeof flow !== 'function' ||
     typeof enqueue !== 'function' ||
     typeof manifest !== 'function'
@@ -111,12 +126,13 @@ export function guardOutsiders<T extends object>(
 
   const holds = async (originator: string, p: readonly [number, string]) => {
     const g = await deps.store.findGrant(grantFor(originator, p) as never);
-    return !!g && (g.expiry === 0 || g.expiry > Math.floor(now() / 1000));
+    return !!g?.reason?.startsWith(AFTER_WARNING) && (g.expiry === 0 || g.expiry > Math.floor(now() / 1000));
   };
 
   const asking = new Map<string, Promise<boolean>>();
-  const askOnce = (originator: string, pin: PinnedProtocol) => {
-    const site = siteName(originator);
+  const askOnce = (originator: string, pin: PinnedProtocol, protocolID: unknown) => {
+    const claimed = claimedApp(protocolID, originator);
+    const site = claimed ? originator : siteName(originator);
     const open = asking.get(site);
     if (open) return open;
     const run = (async () => {
@@ -126,14 +142,16 @@ export function guardOutsiders<T extends object>(
       for (const [k, t] of Object.entries(seen)) if (now() - t >= WARN_EVERY_MS) delete seen[k];
       // Noted before it is shown: closing the wallet instead of answering doesn't earn another one.
       await deps.area().set({ [at]: { ...seen, [site]: now() } });
-      const { app, can, covers } = pin.outsiders!;
-      if ((await ask({ originator, app, can })) !== true) return false;
+      const { app, can, covers } = claimed ?? pin.outsiders!;
+      if ((await ask({ originator, app, can, ...(claimed && { claims: true as const }) })) !== true) return false;
       for (const p of covers)
         await deps.store.putGrant({
           key: grantFor(originator, p),
           expiry: deps.expiry(),
           grantedAt: now(),
-          reason: `Allowed after a warning: this site isn’t ${app}`,
+          reason: claimed
+            ? `${AFTER_WARNING}: it says it is ${app}, which can’t be checked`
+            : `${AFTER_WARNING}: this site isn’t ${app}`,
         } as never);
       return true;
     })().finally(() => asking.delete(site));
@@ -148,12 +166,22 @@ export function guardOutsiders<T extends object>(
     if (!pin) return null;
     if (r.privileged) throw new Error(DENIED);
     if (await holds(r.originator, pin.protocolID)) return null;
-    await askOnce(r.originator, pin);
+    await askOnce(r.originator, pin, r.protocolID);
     // What the warning covered is what counts, not that there was a yes: it may have been about names only.
     if (await holds(r.originator, pin.protocolID)) return r.counterparty && r.counterparty !== 'self' ? null : true;
     throw new Error(DENIED);
   };
 
+  // The manager looks at what is kept before it asks anybody, so what doesn't count here is taken away first.
+  m.ensureProtocolPermission = async (a) => {
+    const pin = a?.originator && a.originator !== deps.adminOriginator && outsiderPin(a.protocolID, a.originator);
+    if (pin) {
+      const k = grantFor(a.originator!, pin.protocolID) as never;
+      const g = await deps.store.findGrant(k);
+      if (g && !g.reason?.startsWith(AFTER_WARNING)) await deps.store.deleteGrant(k);
+    }
+    return ensure.call(manager, a);
+  };
   m.requestPermissionFlow = async (r) => (await decide(r)) ?? flow.call(manager, r);
   // A request that goes straight to the queue (a signature asked about every time, sharedKeySigning.ts).
   m.enqueueAndFireEvent = async (r, key) => {

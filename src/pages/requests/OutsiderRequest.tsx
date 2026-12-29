@@ -18,7 +18,9 @@ export const OutsiderRequestPage = ({ request, onResponse }: OutsiderRequestProp
   const [typed, setTyped] = useState('');
   const id = useId();
   const site = siteName(request.originator);
-  const ready = typedSite(typed, site);
+  // Typing the address of something that only says it is that address would prove nothing.
+  const word = request.claims ? request.app : site;
+  const ready = typedSite(typed, word);
 
   const respond = (allow: boolean) => {
     if (busy || (allow && !ready)) return;
@@ -31,22 +33,36 @@ export const OutsiderRequestPage = ({ request, onResponse }: OutsiderRequestProp
     <div className="ow" role="alertdialog" aria-labelledby={`${id}-t`} aria-describedby={`${id}-d`}>
       <div className="ow-in">
         <TriangleAlert className="ow-icon" size={40} aria-hidden />
-        {isPairedHost(request.originator) && <p className="ow-claims">A site that says it is</p>}
-        <h1 id={`${id}-t`}>{site}</h1>
-        <div id={`${id}-d`} className="ow-say">
-          <p>
-            This site isn’t {request.app}. If you allow it, it can <b>{request.can}</b>.
-          </p>
-          <p className="ow-small">
-            Only allow a site you know, that you opened yourself. It covers this site and this account, and you can end
-            it in Permissions.
-          </p>
-        </div>
+        {isPairedHost(request.originator) && (
+          <p className="ow-claims">{request.claims ? 'This connection says it is' : 'A site that says it is'}</p>
+        )}
+        <h1 id={`${id}-t`}>{word}</h1>
+        {request.claims ? (
+          <div id={`${id}-d`} className="ow-say">
+            <p>
+              We can’t check that. If you allow it, it can <b>{request.can}</b>.
+            </p>
+            <p className="ow-small">
+              Only allow it if you’ve just connected it from {request.app} yourself, by scanning its code or pressing
+              Connect there. It covers this connection and this account, and ends when you disconnect.
+            </p>
+          </div>
+        ) : (
+          <div id={`${id}-d`} className="ow-say">
+            <p>
+              This site isn’t {request.app}. If you allow it, it can <b>{request.can}</b>.
+            </p>
+            <p className="ow-small">
+              Only allow a site you know, that you opened yourself. It covers this site and this account, and you can
+              end it in Permissions.
+            </p>
+          </div>
+        )}
         <button type="button" className="ow-no" disabled={busy} onClick={() => respond(false)} autoFocus>
           Don’t allow
         </button>
         <label htmlFor={`${id}-i`}>
-          To allow it, type <b>{site}</b>
+          To allow it, type <b>{word}</b>
         </label>
         <input
           id={`${id}-i`}
@@ -58,10 +74,10 @@ export const OutsiderRequestPage = ({ request, onResponse }: OutsiderRequestProp
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
-          inputMode="url"
+          inputMode={request.claims ? 'text' : 'url'}
         />
         <button type="button" className="ow-yes" disabled={busy || !ready} onClick={() => respond(true)}>
-          Allow this site
+          {request.claims ? 'Allow this connection' : 'Allow this site'}
         </button>
       </div>
     </div>

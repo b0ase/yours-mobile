@@ -74,6 +74,8 @@ export type OutsiderPrompt = {
   app: string;
   /** What it could do, to follow "it can". */
   can: string;
+  /** A pairing that says it is that app, which can't be checked. */
+  claims?: true;
 };
 
 /** bChatX / bit-sign ask to link this wallet's token addresses (services/proveHoldingsSite.ts). */
