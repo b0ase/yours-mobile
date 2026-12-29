@@ -85,6 +85,13 @@ html[data-bw-app='bmailx']:not([data-bw-theme]):root {
   --bw-accent-rgb: 242 95 92;
   --bw-accent-hi-rgb: 242 95 92;
   --bw-accent-lo-rgb: 217 75 72;
+  --bw-mail-warn: #fdb022;
+}
+html[data-bw-app='bmailx']:not([data-bw-theme]) .bw-mail-err {
+  color: var(--bw-mail-warn);
+}
+html[data-bw-app='bmailx'] .bw-mail-err::before {
+  content: '⚠ ';
 }
 /* Phone layout dock: horizontal scroll, no scrollbar. */
 .bw-dock-scroll {

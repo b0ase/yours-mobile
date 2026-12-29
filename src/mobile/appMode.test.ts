@@ -64,4 +64,11 @@ describe('bMailX, the mailbox as an app of its own', () => {
   test('store builds name the app by APP_NAME', () => {
     expect(src('../pages/onboarding/Start.tsx')).not.toMatch(/mailbox in bWalletX/);
   });
+  test('red mail has amber errors; a colour somebody picked keeps its own error colour', () => {
+    const css = src('./mobile.css');
+    expect(css).toMatch(
+      /html\[data-bw-app='bmailx'\]:not\(\[data-bw-theme\]\) \.bw-mail-err \{\s*color: var\(--bw-mail-warn\)/,
+    );
+    expect(src('./bmail/BMailScreen.tsx')).toContain("const ERR = 'bw-mail-err text-[#F97066]';");
+  });
 });

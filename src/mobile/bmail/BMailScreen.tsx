@@ -142,8 +142,8 @@ type Draft = {
 
 const btn = 'min-h-[44px] rounded-lg px-4 py-2 text-sm font-semibold bg-[#2b2f36] text-white';
 const gold = 'min-h-[44px] rounded-lg px-4 py-2 text-sm font-bold text-[#1a1300]';
-/** What went wrong. bMailX is red all over, so there it is amber, with a sign in front (review, 29 Dec 2026). */
-const ERR = BMAILX_APP ? "text-[#FDB022] before:content-['⚠_']" : 'text-[#F97066]';
+/** What went wrong. bMailX is red all over, so there mobile.css makes it amber, with a sign in front. */
+const ERR = 'bw-mail-err text-[#F97066]';
 /** Money that came in: never red. */
 const MONEY = BMAILX_APP ? '#ffffff' : GOLD;
 /** Round top-bar back button (same ring style as the wallet top bar), 44px touch target. */
@@ -2084,12 +2084,9 @@ const ReceivedNote = ({ note, from }: { note: unknown; from: string }) => {
   return (
     <div
       className="rounded-lg p-3 flex flex-col gap-2"
-      style={{ border: `1px solid ${bySender ? '#32D583' : BMAILX_APP ? '#FDB022' : '#F97066'}` }}
+      style={{ border: `1px solid ${bySender ? '#32D583' : 'var(--bw-mail-warn, #F97066)'}` }}
     >
-      <div
-        className="text-xs font-semibold"
-        style={{ color: bySender ? '#32D583' : BMAILX_APP ? '#FDB022' : '#F97066' }}
-      >
+      <div className="text-xs font-semibold" style={{ color: bySender ? '#32D583' : 'var(--bw-mail-warn, #F97066)' }}>
         {bySender
           ? '✓ Signed note: signed by the sender, unchanged'
           : ok
