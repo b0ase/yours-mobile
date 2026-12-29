@@ -188,12 +188,18 @@ describe('the wiring', () => {
     const body = h.slice(0, h.indexOf('return true;'));
     expect(body).toContain('tamperedSheetTab(sender, chrome.runtime.id, inPageSheet?.tabId)');
     expect(body).toContain('inPageTamperedTabs.add(tabId)');
-    expect(body).toContain('hideInPageSheet()');
-    expect(body).toContain('createNewPopup()');
+    expect(body).toContain('sheetToWindow()');
+    const move = bg.slice(bg.indexOf('const sheetToWindow = () => {'));
+    const moved = move.slice(0, move.indexOf('\n  };'));
+    expect(moved).toContain('hideInPageSheet()');
+    expect(moved).toContain('showPromptWindow(next.kind, next.requestID)');
+    expect(moved).toContain('createNewPopup()');
+    expect(moved).not.toContain('deny');
   });
 
   test('a tab that hid a sheet gets no in-page sheet again', () => {
-    expect(bg).toContain('if (inPageTamperedTabs.has(tab.tabId)) return false;');
+    // One rule for every place a sheet is chosen (promptPlace.test.ts).
+    expect(bg).toContain('if (inPageTamperedTabs.has(askers[0].tabId) || ');
   });
 });
 

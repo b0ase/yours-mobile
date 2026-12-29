@@ -21,11 +21,12 @@ export interface ForwardRuntime {
 
 /**
  * The message for one page call. `tap`: whether it followed a tap on the page (services/leftUnticked.ts), read here in
- * the isolated world; left out where the browser can't say.
+ * the isolated world; left out where the browser can't say. `app`: the page is in an installed app's window
+ * (services/appWindow.ts), also read there.
  */
-export const cwiMessage = (action: string, params: unknown, originator: string, nav: Navigator) => {
+export const cwiMessage = (action: string, params: unknown, originator: string, nav: Navigator, app = false) => {
   const tap = (nav as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive;
-  return { action, params, originator, ...(tap === undefined ? {} : { tap }) };
+  return { action, params, originator, ...(tap === undefined ? {} : { tap }), ...(app ? { app } : {}) };
 };
 
 export const forwardCwiCall = (
