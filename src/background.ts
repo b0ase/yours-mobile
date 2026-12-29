@@ -325,6 +325,7 @@ import {
 } from './services/siteBlockGate';
 import { RevokeGenerations, chromeRevokeGenBackend, runSiteRevoke, type RevokeKind } from './services/revokeGeneration';
 import { CreateActionDedupe, createActionKey } from './services/createActionDedupe';
+import { AccountAsks, accountAskRefusal, accountAskReply, type AccountAsk } from './services/forAccount';
 import {
   PROMPT_EXPIRY_MS,
   PromptWatchdog,
@@ -1142,6 +1143,7 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
     startSyncsAfter: heavyWorkMayStart,
     // No payment builds change on the remote store: this device's store first (services/localFirst.ts, P0 3 Nov 2026).
     ensureLocalStore: () => ensureLocalForPayment(),
+    accountAsks: { asks: accountAsks, openKey: () => unlockedIdentityKey() },
     // An instant restore's first pages are still coming in: a short wait, never "Retry moving…" (spendableFirst.ts).
     refusal: () => (accountContext?.snapshotLoading() ? SNAPSHOT_SEND_WAIT : moveProgress.message()),
     // The restore's own coin checks: "N of M" on a send refused while the move runs (task 70 review, B2).
@@ -3155,6 +3157,8 @@ let cancelSitePrompts: (originator: string) => { cancelled: number; committed: b
   cancelled: 0,
   committed: false,
 });
+/** Running calls that named the account they are for (services/forAccount.ts); the wallet checks them as it signs. */
+const accountAsks = new AccountAsks();
 // Running createAction / signAction calls per site originator (for cancelSitePrompts).
 const payCallsInFlight = new Map<string, number>();
 const trackPayCall = (originator: unknown): (() => void) => {
@@ -5663,6 +5667,16 @@ if (!(
           void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
           gateAsk = reconnectGate(origin, String(message.action), message.params);
         }
+        // A paired site's payment for one account: another one open, or too late, and nothing is asked
+        // (services/forAccount.ts). Checked again right before signing.
+        const accountAsk = isFromExtension ? undefined : (message.accountAsk as AccountAsk | undefined);
+        const notNow = accountAsk && accountAskRefusal(accountAsk, { key: unlockedIdentityKey() });
+        if (notNow) {
+          sendResponse({ type: message.action, ...notNow });
+          void closeDappPopupIfIdle();
+          return;
+        }
+        const endAsk = accountAsk ? accountAsks.begin(message.originator, accountAsk, message.params) : () => undefined;
         switch (message.action) {
           // CWI (BRC-100) handlers - direct passthrough to wallet
           // WalletPermissionsManager handles permission prompts internally
@@ -5770,7 +5784,11 @@ if (!(
               return true;
             }
             const key = createActionKey(message.originator, message.params ?? {});
-            const respond = createActionDedupe.begin(key, sendResponse);
+            // A call that joins another keeps its own account and time until both have the answer: the strictest holds.
+            const respond = createActionDedupe.begin(key, (r) => {
+              endAsk();
+              sendResponse(r);
+            });
             if (!respond) {
               console.log('[createAction] identical call already running: joined it');
               return true;
@@ -5786,6 +5804,7 @@ if (!(
             if (isSeal)
               console.log(`[createAction] seal pass: this is the approved seal of ${siteHost(sealSiteKey)}`);
             const donePay = () => {
+              endAsk();
               if (sealSiteKey) sealPasses?.endAction(sealSiteKey);
               if (isSeal) sealFirst.release(sealSiteKey);
               donePayCall();
@@ -5794,11 +5813,15 @@ if (!(
             return true;
           }
           case CWIEventName.SIGN_ACTION:
-            runDappRequest(
-              Promise.resolve(processCWISignAction(message, sendResponse)).finally(
-                isFromExtension ? () => undefined : trackPayCall(message.originator),
-              ),
-            );
+            {
+              const donePay = isFromExtension ? () => undefined : trackPayCall(message.originator);
+              runDappRequest(
+                Promise.resolve(processCWISignAction(message, sendResponse)).finally(() => {
+                  endAsk();
+                  donePay();
+                }),
+              );
+            }
             return true;
           case CWIEventName.ABORT_ACTION:
             runDappRequest(processCWIAbortAction(message, sendResponse));
@@ -9508,6 +9531,11 @@ if (!(
         data: result,
       });
     } catch (error) {
+      const stopped = accountAskReply(error);
+      if (stopped) {
+        sendResponse({ type: CWIEventName.CREATE_ACTION, ...stopped });
+        return true;
+      }
       const errorName = error instanceof Error ? error.name : 'Unknown';
       // describeWalletError: WERR_REVIEW_ACTIONS' per-tx status (doubleSpend, invalidTx…) only survives as text here.
       const errorMessage = error instanceof Error ? describeWalletError(error) : isOwnPage(message.originator) ? JSON.stringify(error) : errorText(error);
@@ -9653,6 +9681,11 @@ if (!(
         data: result,
       });
     } catch (error) {
+      const stopped = accountAskReply(error);
+      if (stopped) {
+        sendResponse({ type: CWIEventName.SIGN_ACTION, ...stopped });
+        return true;
+      }
       // Queued to retry is not a failure (services/repeatGuard.ts): answer with the txid, marked pending. When the
       // error itself carries no txid, the signed transaction is in storage under the action's reference.
       const queued = queuedResult(

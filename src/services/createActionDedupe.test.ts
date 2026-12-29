@@ -44,7 +44,9 @@ describe('createAction dedupe (a site Retry while the first call runs)', () => {
 
   test('background routes site createActions through it', () => {
     const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
-    expect(bg).toContain('const respond = createActionDedupe.begin(key, sendResponse);');
+    expect(bg).toMatch(
+      /const respond = createActionDedupe\.begin\(key, \(r\) => \{\s*endAsk\(\);\s*sendResponse\(r\);\s*\}\);/,
+    );
     expect(bg).toContain('runDappRequest(processCWICreateAction(message, respond).finally(donePay));');
   });
 });
