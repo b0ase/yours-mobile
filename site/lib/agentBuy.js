@@ -5,7 +5,7 @@
 // Nothing new is sold here and nothing is granted twice: each product is the Store's own flow with shorter quotes.
 //   theme   → themeBuys.js     ($1 a pack; owned packs = theme_purchases, signed Store receipt)
 //   edition → themeOrders.js   ($99 a year; theme_orders)
-//   branded → themeDeposits.js (from $999, by quote: the agent pays the deposit with a brief; we quote the rest)
+//   branded → themeDeposits.js (Setup $999, then Starter $99 a month: the agent pays the deposit with a brief; we quote the rest)
 // Quote and buy are signed by the agent's identity key like every Store call (paymail.js verifySigned) under
 // their own actions, so a Store signature can't be replayed here. Quotes last 5 minutes, are single use (the row's
 // status + the shared paid-txid ledger), and the claim checks the outputs pay THEME_ORDER_PAY_ADDRESS exactly the
@@ -85,7 +85,7 @@ function listProducts(env = process.env) {
         deposit_usd: deposit || null,
         open: !!(open && deposit),
         term: 'by quote',
-        note: 'Buying pays the deposit and sends your brief; we reply with the full quote. Price is from $999.',
+        note: 'Buying pays the deposit, which counts towards the price, and sends your brief; we reply with the full quote. It is Setup $999, then Starter at $99 a month or $990 a year.',
         quote_fields: { product: 'branded', tier: 'branded', brand: '<brand>', contact: '<email or handle>' },
       },
     ],
