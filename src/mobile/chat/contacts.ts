@@ -1,3 +1,4 @@
+import { hasFrom, joinCards, type Card } from '../book/cards';
 import { dmPeer, isDirectRoom, normHandle, roomActivity, type ChatRoom } from './messages';
 
 /**
@@ -36,7 +37,14 @@ export interface Contact {
   /** bit-sign contact row id (for removal). */
   bchatId: string | null;
   sources: ContactSource[];
+  /** A $name or paymail on their card that is not known to be theirs right now: shown, never paid or written to. */
+  unconfirmed?: string;
+  /** Their cards in the address book (book/store.ts), and what is on them. */
+  cards?: string[];
+  mine?: Card;
 }
+/** A card with its id, as the address book gives it. */
+export type BookEntry = Card & { id: string };
 
 /** GET /api/bitsign/me/contacts row. */
 export interface BchatContact {
@@ -49,6 +57,8 @@ export interface FriendLike {
   key: string;
   name: string;
   avatar: string | null;
+  /** Their card in the address book. */
+  entry?: BookEntry;
 }
 export interface FollowLike {
   bapId: string | null;
@@ -80,6 +90,13 @@ export const provenLabel = (label: string, key: string): string => `${label.trim
 export const looksLikeName = (label: string | null | undefined): boolean =>
   handleFromLabel(label) !== null || paymailOf(label) !== null;
 
+/** Everything that may name a friend: their label, and the $name and paymail on their card. */
+export const labelsOf = (f: FriendLike): string[] => [
+  f.name,
+  ...(f.entry?.handle ? [`$${f.entry.handle}`] : []),
+  ...(f.entry?.paymail ? [f.entry.paymail] : []),
+];
+
 /**
  * The friends whose "$name" / paymail label resolves (via `keyOf`, the Calls resolver) to that friend's own key.
  * A failure or another key leaves the label unproven.
@@ -87,14 +104,17 @@ export const looksLikeName = (label: string | null | undefined): boolean =>
 export const proveLabels = async (
   friends: readonly FriendLike[],
   keyOf: (label: string) => Promise<string>,
+  /** Labels that now belong to another key are added here. */
+  moved: Set<string> = new Set(),
 ): Promise<Set<string>> => {
   const out = new Set<string>();
   await Promise.all(
     friends
-      .filter((f) => looksLikeName(f.name))
-      .map(async (f) => {
+      .flatMap((f) => [...new Set(labelsOf(f))].filter(looksLikeName).map((label) => ({ label, key: f.key })))
+      .map(async ({ label, key }) => {
         try {
-          if ((await keyOf(f.name.trim())).toLowerCase() === f.key.toLowerCase()) out.add(provenLabel(f.name, f.key));
+          const now = (await keyOf(label.trim())).toLowerCase();
+          if (now) (now === key.toLowerCase() ? out : moved).add(provenLabel(label, key));
         } catch {
           /* unproven */
         }
@@ -118,9 +138,15 @@ const blank = (id: string, name: string): Contact => ({
   sources: [],
 });
 
+const cardSources = (e: Card): ContactSource[] => {
+  const s = (['friend', 'bchat', 'follow'] as const).filter((x) => hasFrom(e, x));
+  return s.length ? s : ['friend'];
+};
+
 /**
  * Merge every source into one list. Two entries are the same person when they share a bChat
- * handle, an identity key or an address. Named sources beat derived names; sorted by name.
+ * handle, an identity key, a paymail or an address, and are not known to have two different keys.
+ * Named sources beat derived names; sorted by name.
  */
 export const mergeContacts = (
   bchat: BchatContact[],
@@ -128,20 +154,30 @@ export const mergeContacts = (
   follows: FollowLike[],
   me?: string | null,
   proven: ReadonlySet<string> = new Set(),
+  /** Cards of people whose key isn't known: a bChat contact, a follow, someone a note was written about. */
+  others: BookEntry[] = [],
 ): Contact[] => {
   const out: Contact[] = [];
   const find = (c: Partial<Contact>) =>
-    out.find(
-      (x) =>
-        (!!c.handle && x.handle === c.handle) ||
-        (!!c.identityKey && x.identityKey === c.identityKey) ||
-        (!!c.address && x.address === c.address),
+    out.find((x) =>
+      c.identityKey && x.identityKey
+        ? x.identityKey === c.identityKey
+        : (!!c.handle && x.handle === c.handle) ||
+          (!!c.paymail && x.paymail === c.paymail) ||
+          (!!c.address && x.address === c.address),
     );
-  const add = (src: ContactSource, c: Partial<Contact> & { name: string }) => {
-    if (me && c.handle && c.handle === normHandle(me)) return;
-    let x = find(c);
+  const add = (
+    from: ContactSource[],
+    c: Partial<Contact> & { name: string },
+    entry?: BookEntry,
+    /** What to recognise them by, when that is more than may be paid or written to. */
+    by: Partial<Contact> = c,
+  ) => {
+    if (me && by.handle && by.handle === normHandle(me)) return;
+    let x = find(by);
     if (!x) {
-      x = blank(c.handle ? `h:${c.handle}` : c.identityKey ? `k:${c.identityKey}` : `a:${c.address}`, c.name);
+      const id = by.handle ? `h:${by.handle}` : by.identityKey ? `k:${by.identityKey}` : '';
+      x = blank(id || (by.address ? `a:${by.address}` : `p:${by.paymail}`), c.name);
       out.push(x);
     }
     x.handle ??= c.handle ?? null;
@@ -150,31 +186,60 @@ export const mergeContacts = (
     x.address ??= c.address ?? null;
     x.avatar ??= c.avatar ?? null;
     x.bchatId ??= c.bchatId ?? null;
+    if (c.unconfirmed && !x.handle && !x.paymail) x.unconfirmed ??= c.unconfirmed;
     if (!x.name || /^\$/.test(x.name)) x.name = c.name || x.name;
-    if (!x.sources.includes(src)) x.sources.push(src);
+    for (const s of from) if (!x.sources.includes(s)) x.sources.push(s);
+    if (entry) {
+      x.cards = [...(x.cards ?? []), entry.id];
+      x.mine = x.mine ? joinCards(x.mine, entry) : entry;
+    }
   };
   for (const b of bchat) {
     const handle = b.handle ? normHandle(b.handle) : null;
     if (!handle) continue; // email-only rows can't be messaged from the wallet
-    add('bchat', { handle, name: b.name?.trim() || `$${handle}`, bchatId: b.id });
+    add(['bchat'], { handle, name: b.name?.trim() || `$${handle}`, bchatId: b.id });
   }
   // A friend's or follow's name is what someone typed or chose for themselves. It only becomes a handle or paymail
   // (which joins it to that person and pays them) when resolving it gave this friend's key (b-Aware row 351).
   for (const f of friends) {
     const key = f.key.toLowerCase();
     const ok = proven.has(provenLabel(f.name, key));
-    add('friend', {
-      identityKey: key,
-      handle: ok ? handleFromLabel(f.name) : null,
-      paymail: ok ? paymailOf(f.name) : null,
-      name: (ok ? f.name.trim() : unproven(f.name)) || key.slice(0, 10),
-      avatar: f.avatar,
-    });
+    const e = f.entry;
+    const names = labelsOf(f).filter((l) => proven.has(provenLabel(l, key)));
+    const first = (of: (l: string) => string | null) => names.map(of).find((x) => x) ?? null;
+    add(
+      e ? cardSources(e) : ['friend'],
+      {
+        identityKey: key,
+        // ⚠ Only what is proven for this key right now. A name on the card may have moved to somebody else since.
+        handle: first(handleFromLabel),
+        paymail: first(paymailOf),
+        unconfirmed: names.length ? undefined : labelsOf(f).slice(1)[0],
+        address: e?.address ?? null,
+        name: (ok ? f.name.trim() : unproven(f.name)) || key.slice(0, 10),
+        avatar: f.avatar,
+      },
+      e,
+    );
   }
+  for (const e of others)
+    add(
+      cardSources(e),
+      {
+        // With no key there is nothing to prove a name against: only bChat's own list says a handle is a contact's.
+        handle: hasFrom(e, 'bchat') ? e.handle : null,
+        address: e.address,
+        name: hasFrom(e, 'bchat') ? e.name : unproven(e.name),
+        avatar: e.avatar,
+        unconfirmed: e.paymail ?? (e.handle ? `$${e.handle}` : undefined),
+      },
+      e,
+      e,
+    );
   // A Feed follow is only an address and a self-chosen name: never a handle.
   for (const f of follows) {
     if (!f.address) continue;
-    add('follow', {
+    add(['follow'], {
       address: f.address,
       handle: null,
       name: unproven(f.name) || f.address.slice(0, 10),
@@ -183,14 +248,22 @@ export const mergeContacts = (
   return out.sort((a, b) => a.name.localeCompare(b.name));
 };
 
+/** The same person in a newer list, also when their cards were joined or a name of theirs was proven; else as they were. */
+export const sameContact = (list: Contact[], c: Contact): Contact =>
+  list.find((x) => x.cards?.some((id) => c.cards?.includes(id))) ??
+  list.find((x) => (c.identityKey && x.identityKey ? x.identityKey === c.identityKey : x.id === c.id)) ??
+  c;
+
 export const contactLine = (c: Contact) =>
   c.handle
     ? `$${c.handle}`
     : c.paymail
       ? c.paymail
-      : c.identityKey
-        ? `${c.identityKey.slice(0, 10)}…`
-        : (c.address ?? '');
+      : c.unconfirmed
+        ? `${c.unconfirmed}${UNVERIFIED_SUFFIX}`
+        : c.identityKey
+          ? `${c.identityKey.slice(0, 10)}…`
+          : (c.address ?? '');
 
 export const canMessage = (c: Contact) => !!c.handle;
 export const canCall = (c: Contact) => !!c.identityKey;

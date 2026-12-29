@@ -105,8 +105,10 @@ const ls = (): Store | null => {
   }
 };
 const key = (me: string) => `bw-bmail:${me}`;
+const listeners = new Set<() => void>();
 
-export const loadMail = (me: string, st: Store | null = ls()): MailState => {
+/** What the mailbox itself holds, without the address book. */
+export const storedMail = (me: string, st: Store | null = ls()): MailState => {
   try {
     const j = JSON.parse(st?.getItem(key(me)) ?? 'null') as Partial<MailState> | null;
     return { ...emptyMail(), ...(j ?? {}) };
@@ -114,8 +116,20 @@ export const loadMail = (me: string, st: Store | null = ls()): MailState => {
     return emptyMail();
   }
 };
+/**
+ * Who is blocked and trusted is in the address book (book/store.ts sets this once it has taken in this mailbox's own
+ * lists). The lists stored with the mail stay up to date as a copy.
+ */
+let senders: ((me: string) => { blocked: string[]; trusted: string[] } | null) | null = null;
+export const setSendersFrom = (get: typeof senders) => {
+  senders = get;
+  listeners.forEach((l) => l());
+};
+export const loadMail = (me: string, st: Store | null = ls()): MailState => ({
+  ...storedMail(me, st),
+  ...(me && senders?.(me)),
+});
 
-const listeners = new Set<() => void>();
 export const subscribeMail = (l: () => void) => {
   listeners.add(l);
   return () => {

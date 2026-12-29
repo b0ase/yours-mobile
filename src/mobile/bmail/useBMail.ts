@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import type { WalletInterface } from '@bsv/sdk';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { walletReady } from '../../utils/walletReady';
-import { isFriend as isCallFriend } from '../calls/friends';
+import { bookVersion, onBook, setSender, writesFree } from '../book/store';
 import { loadMyProfile, saveMyProfile } from '../calls/bphone';
 import { usdToSats, useBsvUsd } from '../money/money';
 import { myKey, openMail, recheckLetter, sendMail, syncMail, type SendArgs } from './client';
@@ -53,8 +53,10 @@ export const useBMail = () => {
     };
   }, [wallet]);
   const v = useSyncExternalStore(subscribeMail, () => version);
+  // Who writes free, who is blocked and who is trusted is in the address book.
+  const people = useSyncExternalStore(onBook, bookVersion);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const state = useMemo<MailState>(() => loadMail(me), [me, v]);
+  const state = useMemo<MailState>(() => loadMail(me), [me, v, people]);
   const rate = useBsvUsd();
   const priceSats = reachPriceSats(state.priceUsd, usdToSats(state.priceUsd, rate));
   const [newest, setNewest] = useState(false);
@@ -62,7 +64,8 @@ export const useBMail = () => {
   const [error, setError] = useState('');
 
   // Only bPhone friends pin a sender (owner, 9 Oct): writing to someone does not by itself make them a friend.
-  const isFriend = useCallback((k: string) => isCallFriend(k), []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const isFriend = useCallback((k: string) => writesFree(k, me), [me, people]);
   const boxes = useMemo(() => {
     const blocked = state.blocked ?? [];
     const b = split(
@@ -93,8 +96,12 @@ export const useBMail = () => {
   );
   const block = useCallback(
     (sender: string) => {
+      const undo = setSender(me, sender, { blocked: true });
       updateMail(me, (s) => ({ ...s, blocked: [...new Set([...(s.blocked ?? []), sender])] }));
-      return () => updateMail(me, (s) => ({ ...s, blocked: (s.blocked ?? []).filter((k) => k !== sender) }));
+      return () => {
+        undo();
+        updateMail(me, (s) => ({ ...s, blocked: (s.blocked ?? []).filter((k) => k !== sender) }));
+      };
     },
     [me],
   );
@@ -104,16 +111,22 @@ export const useBMail = () => {
     (r: Received) => {
       const wasBlocked = (loadMail(me).blocked ?? []).includes(r.from);
       const undoFlag = flag([r.id], { spam: true });
-      if (!wasBlocked) updateMail(me, (s) => ({ ...s, blocked: [...new Set([...(s.blocked ?? []), r.from])] }));
+      const undoBlock = wasBlocked ? null : block(r.from);
       return () => {
         undoFlag();
-        if (!wasBlocked) updateMail(me, (s) => ({ ...s, blocked: (s.blocked ?? []).filter((k) => k !== r.from) }));
+        undoBlock?.();
       };
     },
-    [me, flag],
+    [me, flag, block],
   );
   const restore = useCallback((ids: string[]) => updateMail(me, (s) => restoreFromBin(s, ids)), [me]);
-  const trust = useCallback((from: string) => updateMail(me, (s) => trustSender(s, from)), [me]);
+  const trust = useCallback(
+    (from: string) => {
+      setSender(me, from, { trusted: true, blocked: false });
+      updateMail(me, (s) => trustSender(s, from));
+    },
+    [me],
+  );
   const isTrusted = useCallback((from: string) => isTrustedSender(state, from, isFriend), [state, isFriend]);
   // Bin: erase the content of mail deleted more than 30 days ago (money untouched). The next fetch then clears it
   // from the relay too (client.ts fetchMail, rule b).
@@ -233,11 +246,12 @@ export const useBMailUnread = (): number => {
     };
   }, [wallet, ready]);
   const v = useSyncExternalStore(subscribeMail, () => version);
+  const people = useSyncExternalStore(onBook, bookVersion);
   return useMemo(() => {
     if (!me) return 0;
     const s = loadMail(me);
     const priceSats = reachPriceSats(s.priceUsd, usdToSats(s.priceUsd, cachedExchangeRate()));
-    const isFriend = (k: string) => isCallFriend(k);
+    const isFriend = (k: string) => writesFree(k, me);
     const have = new Set(s.received.map((r) => r.id));
     const unread = split(
       s.received.filter((r) => isLive(r, s.blocked)),
@@ -245,5 +259,5 @@ export const useBMailUnread = (): number => {
     ).inbox.filter((r) => !r.read).length;
     return unread + loadPending(me).filter((id) => !have.has(id)).length;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [me, v]);
+  }, [me, v, people]);
 };

@@ -10,7 +10,9 @@ import { useBackClose } from '../backStack';
 import { PullToRefresh } from '../ui/PullToRefresh';
 import { SegmentRow, SegmentTitle } from '../feed/ChatSegments';
 import { loadFollows } from '../feed/store';
-import { getFriends, onFriends, refreshFriends } from '../calls/friends';
+import { hasFrom } from '../book/cards';
+import { leaveBchat, takeBchat } from '../book/store';
+import { useJoined, usePeople } from '../book/usePeople';
 import { FriendsNotice } from '../friends/FriendsNotice';
 import { onDmRequest, onRoomTicker, takeDmRequest, takeRoomTicker } from './segmentNav';
 import { BchatClient, ChatApiError } from './api';
@@ -121,7 +123,7 @@ export const DmsPage = ({
   useEffect(() => onRooms(setRooms), []);
   const [listError, setListError] = useState('');
   const [bchatContacts, setBchatContacts] = useState<BchatContact[]>([]);
-  const [friends, setFriends] = useState(getFriends());
+  const { friends, others } = usePeople();
   const [open, setOpen] = useState<ChatRoom | null>(null);
   const [sheet, setSheet] = useState<'new' | 'contacts' | null>(null);
   const [query, setQuery] = useState('');
@@ -166,7 +168,10 @@ export const DmsPage = ({
         });
       client
         .contacts()
-        .then(setBchatContacts)
+        .then((list) => {
+          takeBchat(handle, list);
+          setBchatContacts(list);
+        })
         .catch(() => undefined);
     },
     [client, handle, online, authLost, identityAddress],
@@ -186,11 +191,6 @@ export const DmsPage = ({
     const id = window.setInterval(() => document.visibilityState === 'visible' && refresh(), listMs);
     return () => window.clearInterval(id);
   }, [handle, open, hidden, refresh, listMs]);
-  useEffect(() => {
-    const off = onFriends(setFriends);
-    void refreshFriends().catch(() => undefined);
-    return off;
-  }, []);
 
   // Blocked people's DMs are hidden (ugc/ugc.ts); the server also refuses new messages both ways.
   const [blockTick, setBlockTick] = useState(0);
@@ -255,9 +255,20 @@ export const DmsPage = ({
   };
   const proven = useProvenLabels(friends);
   const contacts = useMemo(
-    () => mergeContacts(bchatContacts, friends, sheet ? loadFollows() : [], handle, proven),
-    [bchatContacts, friends, sheet, handle, proven],
+    () =>
+      sheet
+        ? mergeContacts(bchatContacts, friends, loadFollows(), handle, proven, others)
+        : mergeContacts(
+            bchatContacts,
+            friends,
+            [],
+            handle,
+            proven,
+            others.filter((o) => !hasFrom(o, 'follow')),
+          ),
+    [bchatContacts, friends, others, sheet, handle, proven],
   );
+  useJoined(contacts);
 
   const message = async (target: string) => {
     setBusy(true);
@@ -300,6 +311,7 @@ export const DmsPage = ({
     if (!c.bchatId) return;
     try {
       await client.removeContact(c.bchatId);
+      if (handle && c.handle) leaveBchat(handle, c.handle);
       setBchatContacts(await client.contacts());
     } catch (e) {
       setProblem(errText(e));

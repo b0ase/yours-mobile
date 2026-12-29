@@ -190,9 +190,12 @@ export interface FriendsNews {
 }
 /** Identities whose last pass didn't get through. */
 const unreached = new Set<string>();
+const synced = new Set<string>();
 const reached = (me: string, ok: boolean) => {
-  if (ok) unreached.delete(me);
-  else unreached.add(me);
+  if (ok) {
+    unreached.delete(me);
+    synced.add(me);
+  } else unreached.add(me);
   if (shown?.me === me) show(shown);
 };
 export const friendsNews = (): FriendsNews => {
@@ -220,6 +223,8 @@ export const settleAway = (bringBack: boolean) => {
   });
   if (bringBack) kick();
 };
+/** Send again what is waiting for the account on screen. */
+export const sendNow = () => kick();
 /** They have read that these stayed. */
 export const settleStayed = () => shown && change(shown.me, (b) => void (b.stayed = []));
 /** The ones the server's list came back without: save them there again, or remove them here. */
@@ -423,12 +428,7 @@ export async function addFriend(f: { key: string; name: string; avatar?: string 
   if (!/^0[23][0-9a-f]{64}$/.test(key)) throw new CallsClientError('Not an identity key');
   const friend: Friend = { key, name: f.name.trim().slice(0, 80) || key.slice(0, 10), avatar: f.avatar ?? null };
   const me = await mine(c);
-  const kept = change(me, (b) => {
-    save(b, friend);
-    b.away = b.away.filter((x) => x.key !== key);
-    b.missing = b.missing.filter((x) => x !== key);
-    b.stayed = b.stayed.filter((x) => x !== key);
-  });
+  const kept = saveIn(me, friend);
   void pass(c, me).catch(() => undefined);
   return kept ? 'device' : 'memory';
 }
@@ -438,7 +438,23 @@ export async function removeFriend(rawKey: string): Promise<Kept> {
   if (!c) throw new CallsClientError('Unlock bWallet to edit friends');
   const key = rawKey.trim().toLowerCase();
   const me = await mine(c);
-  const kept = change(me, (b) => {
+  const kept = removeIn(me, key);
+  void pass(c, me).catch(() => undefined);
+  return kept ? 'device' : 'memory';
+}
+
+/* ── For the address book (book/store.ts), which spans accounts ──────────────────────── */
+
+/** File an edit in one account's list. It is sent when that account is open. */
+export const saveIn = (me: string, f: Friend): boolean =>
+  change(me, (b) => {
+    save(b, f);
+    b.away = b.away.filter((x) => x.key !== f.key);
+    b.missing = b.missing.filter((x) => x !== f.key);
+    b.stayed = b.stayed.filter((x) => x !== f.key);
+  });
+export const removeIn = (me: string, key: string): boolean =>
+  change(me, (b) => {
     const last = b.unsaved[key];
     const was = b.seen[key] ?? (last && !last.sent ? undefined : b.list.find((x) => x.key === key));
     b.unsaved[key] = { id: newId(), f: null, at: Date.now(), ...(was && { was }) };
@@ -446,6 +462,8 @@ export async function removeFriend(rawKey: string): Promise<Kept> {
     b.missing = b.missing.filter((x) => x !== key);
     b.stayed = b.stayed.filter((x) => x !== key);
   });
-  void pass(c, me).catch(() => undefined);
-  return kept ? 'device' : 'memory';
-}
+/** One account's list as this device has it, opened or not. */
+export const listOf = (me: string): Friend[] => load(me).list;
+/** Whose list is on screen; `synced`: the server's was taken in since the app started. */
+export const shownAccount = () =>
+  shown && { me: shown.me, list: shown.list, away: shown.away, synced: synced.has(shown.me) };

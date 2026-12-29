@@ -126,12 +126,12 @@ export const subscribe = (l: Listener) => {
   return () => void listeners.delete(l);
 };
 
-/** Start (or re-point) the controller at the unlocked wallet. Idempotent. */
-export function startCalls(ctx: OneSatContext) {
+/** Start (or re-point) the controller at the unlocked wallet. Idempotent. `known`: the open account's identity key. */
+export function startCalls(ctx: OneSatContext, known?: () => string | null) {
   if (ctxRef === ctx && client) return;
   if (busy(snap.call)) void hangUp();
   ctxRef = ctx;
-  client = new CallsClient(defaultHttp(isNative), walletCallSigner(ctx));
+  client = new CallsClient(defaultHttp(isNative), walletCallSigner(ctx), undefined, undefined, undefined, known);
   schedule(0);
 }
 

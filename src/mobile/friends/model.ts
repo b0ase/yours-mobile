@@ -108,15 +108,6 @@ export const saveLocal = (acct: string, d: LocalFriendData, s: Store | null = st
   }
 };
 
-/** Set (or clear, when blank) one friend's nickname or note. Trimmed and capped. */
-export const withLocal = (d: LocalFriendData, field: 'nicknames' | 'notes', id: string, value: string) => {
-  const next = { ...d[field] };
-  const v = value.trim().slice(0, field === 'notes' ? 500 : 40);
-  if (v) next[id] = v;
-  else delete next[id];
-  return { ...d, [field]: next };
-};
-
 /* ── Activity ────────────────────────────────────────────────────────────────────────── */
 
 export type Recent = { input: string; label: string; avatar?: string; at: number };
@@ -202,12 +193,12 @@ export const buildFriends = (
     dms: DmInfo[];
     payments: PaymentRow[];
     domain: string;
-    local: LocalFriendData;
+    nicknames: Record<string, string>;
     favourites: Set<string>;
   },
 ): Friend[] =>
   contacts.map((c) => {
-    const nick = ctx.local.nicknames[c.id];
+    const nick = ctx.nicknames[c.id];
     const dollar = c.handle && !isEmailHandle(c.handle) ? `$${c.handle}` : '';
     const name = safeText(c.name) || dollar || (c.identityKey ? `${c.identityKey.slice(0, 10)}…` : 'Friend');
     return {
