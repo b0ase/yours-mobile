@@ -18,6 +18,9 @@ const src = (f: string) => readFileSync(new URL(f, import.meta.url), 'utf8');
 
 describe('the words under the buttons', () => {
   const light = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  test('the name and the time have it too, over a video', () => {
+    expect(src('./CallScreen.tsx').match(/style=\{videoOn \? BUTTON_WORDS : undefined\}/g)).toHaveLength(3);
+  });
   test('at least 4.5 to 1 over a picture of any brightness', () => {
     const shade = Number(/, ([\d.]+)\)$/.exec(BUTTON_WORDS.background)![1]);
     expect(BUTTON_WORDS.color).toBe('#ffffff');
@@ -139,7 +142,7 @@ describe('who is called', () => {
       expect(f).not.toMatch(/dial\(\{[^}]*verified: true/);
     expect(src('./Directory.tsx')).not.toContain('verified: !!');
     expect(screen).toContain('{peer.verified && <BadgeCheck');
-    expect(screen).toContain('{peer.mine && <div className="text-xs text-[#c9ccd1]">From your contacts</div>}');
+    expect(screen).toMatch(/\{peer\.mine && \([^)]*>\s*From your contacts/);
     // Neither "Add to friends" takes the caller's word.
     expect(list).not.toContain('name: c.peer_label');
     expect(screen).not.toContain('addContact({ key: peer.key, name: peer.label })');

@@ -279,12 +279,21 @@ export const CallScreen = () => {
             {bareName(peer.label).replace(/^\$/, '').slice(0, 1).toUpperCase()}
           </div>
         )}
-        <div className="flex items-center gap-1.5 max-w-[300px]">
+        <div
+          className="flex items-center gap-1.5 max-w-[300px] rounded-full px-3"
+          style={videoOn ? BUTTON_WORDS : undefined}
+        >
           <span className="text-2xl font-semibold truncate">{bareName(peer.label)}</span>
           {peer.verified && <BadgeCheck size={18} color="#2ecc71" aria-label="Name verified" />}
         </div>
-        {peer.mine && <div className="text-xs text-[#c9ccd1]">From your contacts</div>}
-        <div className="text-sm text-[#98A2B3]">{status(call)}</div>
+        {peer.mine && (
+          <div className="text-xs text-[#c9ccd1] rounded-full px-2" style={videoOn ? BUTTON_WORDS : undefined}>
+            From your contacts
+          </div>
+        )}
+        <div className="text-sm text-[#98A2B3] rounded-full px-2" style={videoOn ? BUTTON_WORDS : undefined}>
+          {status(call)}
+        </div>
         {IS_EXTENSION && !isCallsWindow() && call.phase !== 'incoming' && (
           <div className="text-xs text-[#98A2B3]">
             Closing this panel ends the call.{' '}

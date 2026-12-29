@@ -2,7 +2,7 @@
 import { looksLikeName, UNVERIFIED_SUFFIX } from '../chat/contacts';
 import { isShortKey, shortKey, type Peer } from './machine';
 
-/** The words under a button: readable over any picture, white included. */
+/** The words under a button, and who and how long over a video: readable over any picture, white included. */
 export const BUTTON_WORDS = { color: '#ffffff', background: 'rgba(0, 0, 0, 0.65)' } as const;
 
 /**
