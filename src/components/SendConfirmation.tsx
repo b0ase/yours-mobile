@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../services/keepOpen';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AlertTriangle, Send } from 'lucide-react';
 import { SELF_PAY_NOTE, type PayeeNote } from '../mobile/wallet/send/payee';
@@ -70,6 +71,7 @@ export const SendConfirmation = (props: SendConfirmationProps) => {
     onCancel,
   } = props;
   const warn = earlier.length > 0;
+  useKeepOpen(show);
   // Dollars first, sats small underneath (owner, 24 Oct 2026).
   const price = useSheetPrice(usdPerBsv);
 

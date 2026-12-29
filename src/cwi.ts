@@ -56,7 +56,7 @@ attachBalanceSummary(CWI as unknown as Record<string, unknown>, transport);
 attachCollectiblesSummary(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.proveCollectible() (services/collectibleProof.ts): the wallet signs that one collectible is held, for this site.
 attachProveCollectible(CWI as unknown as Record<string, unknown>, transport);
-// window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
+// window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet, and with { toggle: true } closes it again; no sheet.
 attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 
 // Inject CWI on window. In a sub-frame only once the content script says the background allowed this frame

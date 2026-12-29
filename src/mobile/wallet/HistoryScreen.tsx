@@ -209,6 +209,7 @@ export const HistoryScreen = ({
     <div
       role={inline ? 'region' : 'dialog'}
       aria-label="Transaction history"
+      data-look-only=""
       data-ww-fill={wide ? '' : undefined}
       className={inline ? 'flex h-full min-h-0 flex-col' : 'fixed inset-0 flex flex-col'}
       style={{

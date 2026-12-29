@@ -301,10 +301,11 @@ const TopNavBar = () => {
     const top = chip ? chip.bottom + 6 : 72;
     const left = chip ? chip.left : 16;
     return (
-      <div className="fixed inset-0 z-[1000]" onMouseDown={() => !switchingTo && setDrawer(false)}>
+      <div data-look-only="" className="fixed inset-0 z-[1000]" onMouseDown={() => !switchingTo && setDrawer(false)}>
         <div
           role="dialog"
           aria-label="Accounts"
+          data-look-only=""
           className="ww-acctmenu fixed flex flex-col rounded-2xl border border-white/10 shadow-2xl"
           style={{
             top,
@@ -479,6 +480,7 @@ const TopNavBar = () => {
       <AnimatePresence>
         {drawer && !WIDE_ON && (
           <motion.div
+            data-look-only=""
             className="bw-drawer-scrim fixed inset-0 z-[300] bg-black/60"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}

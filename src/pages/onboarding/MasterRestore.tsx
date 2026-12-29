@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import React, { useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { UploadCloud, ArrowLeft } from 'lucide-react';
@@ -16,6 +17,7 @@ import { acceptTerms } from '../../mobile/ugc/ugc';
 import { YoursIcon } from '../../components/YoursIcon';
 
 export const MasterRestore = () => {
+  useKeepOpen(true);
   const { theme } = useTheme();
   const navigate = useNavigate();
   const { chromeStorageService } = useServiceContext();
