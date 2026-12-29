@@ -9,6 +9,7 @@ import {
 } from 'livekit-client';
 import { isNative, YoursNative } from '../native';
 import type { Facing } from './machine';
+import { RECORD_MAX_BYTES, RECORD_TOPIC } from './recordAsk';
 import { isPermissionDenied } from '../permissions/mediaPermission';
 import { ensureMediaAccess, setAudioSession } from '../permissions/ensureMediaAccess';
 
@@ -22,6 +23,10 @@ export interface MediaCallbacks {
   onRemoteShare?: (on: boolean) => void;
   /** Our screen share ended outside the app (the browser's own "Stop sharing" bar). */
   onLocalShareEnded?: () => void;
+  /** A message about recording this call, from the other person in it and nobody else (recordAsk.ts). */
+  onRecord?: (msg: unknown) => void;
+  /** The other person left the call's room, or came (back) into it. */
+  onPeerChanged?: () => void;
 }
 
 const DATA_TOPIC = 'bphone';
@@ -42,6 +47,9 @@ export class CallMedia {
   private remoteScreen: RemoteTrack | null = null;
   private screenEl: HTMLVideoElement | null = null;
   private cb: MediaCallbacks | null = null;
+
+  /** `peer`: the other person's identity key, which is who they are in the call's room too. */
+  constructor(private readonly peer: string) {}
 
   async connect(
     url: string,
@@ -93,7 +101,17 @@ export class CallMedia {
       if (pub.source === Track.Source.ScreenShare) this.cb?.onLocalShareEnded?.();
     });
     room.on(RoomEvent.Disconnected, cb.onDisconnected);
-    room.on(RoomEvent.DataReceived, (payload: Uint8Array, _p, _k, topic?: string) => {
+    room.on(RoomEvent.ParticipantDisconnected, () => this.cb?.onPeerChanged?.());
+    room.on(RoomEvent.DataReceived, (payload: Uint8Array, from, _k, topic?: string) => {
+      if (topic === RECORD_TOPIC) {
+        if (from?.identity !== this.peer || payload.byteLength > RECORD_MAX_BYTES) return;
+        try {
+          this.cb?.onRecord?.(JSON.parse(new TextDecoder().decode(payload)));
+        } catch {
+          /* badly formed */
+        }
+        return;
+      }
       if (topic !== DATA_TOPIC || !this.cb?.onData || payload.byteLength > 4096) return;
       try {
         this.cb.onData(JSON.parse(new TextDecoder().decode(payload)));
@@ -179,13 +197,17 @@ export class CallMedia {
     if (this.localEl) t.attach(this.localEl);
   }
 
-  /** Send a small JSON message to the peer (reliable; dropped silently when the room is gone). */
-  async sendData(msg: unknown) {
+  /** Send a small JSON message to the peer (reliable). False when it could not be sent. */
+  async sendData(msg: unknown, topic = DATA_TOPIC): Promise<boolean> {
     const room = this.room;
-    if (!room) return;
-    await room.localParticipant
-      .publishData(new TextEncoder().encode(JSON.stringify(msg)), { reliable: true, topic: DATA_TOPIC })
-      .catch(() => undefined);
+    // Without leave to send data LiveKit drops the message and says nothing.
+    if (!room || room.localParticipant.permissions?.canPublishData === false) return false;
+    return room.localParticipant
+      .publishData(new TextEncoder().encode(JSON.stringify(msg)), { reliable: true, topic })
+      .then(
+        () => true,
+        () => false,
+      );
   }
 
   async setMuted(muted: boolean) {

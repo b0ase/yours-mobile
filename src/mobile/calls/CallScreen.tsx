@@ -42,6 +42,7 @@ import {
   toggleSpeaker,
 } from './store';
 import { useCalls } from './useCalls';
+import { RecordAskBar } from './RecordAskBar';
 import { MediaPermissionNote } from '../permissions/MediaPermissionNote';
 import { keptText } from './friends';
 import { addContact, inBook } from '../book/store';
@@ -149,7 +150,7 @@ export const CallScreen = () => {
   // The label callees verify: our full paymail (unambiguous), else the OpNS name. Shown bare.
   const { paymail, handle } = useAccountNames(identityAddress, '', '', false);
   const myName = paymail || handle;
-  const { call, error, denied, sharing, remoteShare } = useCalls();
+  const { call, error, denied, sharing, remoteShare, record, recordStopFailed } = useCalls();
   const [note, setNote] = useState('');
   const localRef = useRef<HTMLVideoElement>(null);
   const remoteRef = useRef<HTMLVideoElement>(null);
@@ -236,6 +237,9 @@ export const CallScreen = () => {
           transform: cam?.facing === 'user' ? 'scaleX(-1)' : undefined,
         }}
       />
+      {(call.phase === 'active' || call.phase === 'connecting') && (
+        <RecordAskBar peer={peer} record={record} stopFailed={recordStopFailed} />
+      )}
       <div
         className="relative z-[1] flex flex-col items-center gap-3 px-6 text-center"
         style={videoOn ? { textShadow: '0 1px 4px rgba(0,0,0,0.8)' } : undefined}
