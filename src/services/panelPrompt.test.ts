@@ -71,7 +71,13 @@ describe('keepPanelPort (service worker restart)', () => {
       postMessage: (m: unknown) => void said.push(m),
       disconnect: () => undefined,
     });
-    keepPanelPort(connect, () => undefined, undefined, (f) => f(), async () => 12);
+    keepPanelPort(
+      connect,
+      () => undefined,
+      undefined,
+      (f) => f(),
+      async () => 12,
+    );
     await Promise.resolve();
     await Promise.resolve();
     expect(said).toEqual([{ action: 'PANEL_READY' }, { action: 'PANEL_READY', windowId: 12 }]);
