@@ -931,6 +931,7 @@ const callSessions = new CallSessions({
       method: 'POST',
       headers: { 'content-type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(CALLS_WAIT_MS),
     });
     return { status: r.status, data: await r.json().catch(() => null) };
   },
@@ -3208,7 +3209,10 @@ const callsSigner = (base: OpenWallet) => ({
   identityKey: async () => (await base.getPublicKey({ identityKey: true })).publicKey,
   sign: (message: string) => signAsMe(base, [2, 'bwallet calls'], '1', message),
 });
-const callsFetch = async (u: string, i?: RequestInit) => fetch(await routeBchatUrl(u), i);
+/** A calls server that doesn't answer in this long is treated as not reached: what matters is kept and sent again. */
+const CALLS_WAIT_MS = 10_000;
+const callsFetch = async (u: string, i?: RequestInit) =>
+  fetch(await routeBchatUrl(u), { signal: AbortSignal.timeout(CALLS_WAIT_MS), ...i });
 /** Is the site's leave to call as the open account still there? One that has only run out is: its session does too. */
 const mayCallAs = async (app: string): Promise<boolean> => {
   const store = accountContext?.permissionStore;

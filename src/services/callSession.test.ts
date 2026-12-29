@@ -672,6 +672,13 @@ describe('what the person sees', () => {
 describe('wiring', () => {
   const bg = readFileSync(resolve(__dirname, '..', 'background.ts'), 'utf8');
   const part = (from: string, to: string) => bg.slice(bg.indexOf(from), bg.indexOf(to, bg.indexOf(from)));
+  test('the calls server gets ten seconds; a list that can’t be loaded says so', () => {
+    const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
+    expect(bg).toContain('const CALLS_WAIT_MS = 10_000;');
+    expect(bg).toContain('{ signal: AbortSignal.timeout(CALLS_WAIT_MS), ...i }');
+    const list = readFileSync(new URL('../mobile/calls/CallApps.tsx', import.meta.url), 'utf8');
+    expect(list).toContain('Couldn’t check which apps can call as you.');
+  });
   test('the site is Chrome’s word, before the wallet is opened for it', () => {
     expect(part('const processCWICallSession = ', '  /** window.CWI.getBalanceSummary')).toContain(
       'origin: sender.origin, topFrame: sender.frameId === 0 }',

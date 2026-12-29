@@ -63,10 +63,12 @@ export const CallApps = ({ onEnded }: { onEnded?: () => void }) => {
   const [rows, setRows] = useState<CallAppRow[]>([]);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [unread, setUnread] = useState(false);
   const load = useCallback(async () => {
     if (!IS_EXTENSION) return;
     const next = await send<CallAppRow[]>(CALL_APPS_LIST).catch(() => null);
     if (next) setRows(next);
+    setUnread(!next);
   }, []);
   useEffect(() => {
     void load();
@@ -86,7 +88,15 @@ export const CallApps = ({ onEnded }: { onEnded?: () => void }) => {
     setBusy('');
   };
 
-  if (!rows.length) return null;
+  if (!rows.length)
+    return unread ? (
+      <div role="status" className="mt-3 flex items-center gap-3 text-[13px]" style={{ color: MUTED }}>
+        <span className="flex-1">Couldn’t check which apps can call as you.</span>
+        <button onClick={() => void load()} className="shrink-0 px-3 min-h-[36px] text-white underline">
+          Try again
+        </button>
+      </div>
+    ) : null;
   return (
     <section
       data-testid="call-apps"
