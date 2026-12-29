@@ -19,7 +19,7 @@ const run = (until: number, link: (t: number) => Link, pays: (paidToS: number, n
   let n = 0;
   let together = 0;
   for (let t = 0; t < until; t++) {
-    const paid = c.paidUnits > 0;
+    const paid = c.paidThroughS > 0;
     clock = linkChanged(clock, link(t), 0, t * 1000, { paid, grace: true });
     if (link(t) !== 'gone') together++;
     const s = clockS(clock, 0, t * 1000, paid);
@@ -105,6 +105,36 @@ describe('the money clock', () => {
     expect(goneS(k, 0, 79_000)).toBe(59);
     k = linkChanged(linkChanged(k, 'here', 0, 79_000), 'gone', 0, 80_000);
     expect(goneS(k, 0, 100_000)).toBe(20);
+  });
+});
+
+describe('what counts as paid', () => {
+  test('a speck, or part of a flat price, unlocks nothing, however often they drop out for a second', () => {
+    const flat: RateCard = { ...CARD, amount: 50, per: 'call' };
+    for (const [card, units] of [
+      [flat, 49],
+      [CARD, 0.001],
+    ] as const) {
+      const charging = settled(claimed(startCharging(card), tx(1), 1), tx(1), units, 1);
+      expect(charging.paidUnits).toBeGreaterThan(0);
+      let s = { phase: 'active', since: 0, charging } as unknown as CallState;
+      s = reduce(s, { type: 'LINK', link: 'here', at: 0 });
+      let ended = 0;
+      for (let t = 1; t < 600 && !ended; t++) {
+        s = reduce(s, { type: 'LINK', link: t % 3 ? 'here' : 'gone', at: t * 1000 });
+        if (s.phase !== 'active' || !s.charging) throw new Error('not on');
+        if (verdict(s.charging, paidClock(s, t * 1000)) === 'end') ended = t;
+      }
+      expect([units, ended]).toEqual([units, FIRST_PAYMENT_S + 1]);
+    }
+  });
+  test('coming back earns no more than was missed', () => {
+    let k = linkChanged(START_CLOCK, 'here', null, 0);
+    for (const at of [10_000, 20_000, 30_000]) {
+      k = linkChanged(k, 'gone', 0, at, { paid: true });
+      k = linkChanged(k, 'here', 0, at + 1000, { paid: true, grace: true });
+    }
+    expect([k.goneMs, clockS(k, 0, 40_000, true)]).toEqual([6000, 34]);
   });
 });
 

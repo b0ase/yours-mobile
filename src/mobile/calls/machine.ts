@@ -139,8 +139,8 @@ export type CallEvent =
 
 export const IDLE: CallState = { phase: 'idle' };
 
-/** Has a payment been confirmed: seen by the wallet that is paid, or sent by the one that pays? */
-const hasPaid = (s: PaidState): boolean => (s.charging?.paidUnits ?? s.paying?.meter.paidUnits ?? 0) > 0;
+/** Has a payment bought any time: seen by the wallet that is paid, or sent by the one that pays? Part of a flat price hasn't. */
+const hasPaid = (s: PaidState): boolean => (s.charging?.paidThroughS ?? s.paying?.meter.paidThroughS ?? 0) > 0;
 /** Seconds of this call that are to be paid for. */
 export const paidClock = (s: { since: number } & PaidState, now: number): number =>
   clockS(s.clock ?? START_CLOCK, s.since, now, hasPaid(s));

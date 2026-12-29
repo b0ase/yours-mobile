@@ -5,7 +5,7 @@
  * Who is there is what the room says once we are in it, never an assumption, so a call that is answered before both have
  * joined starts at nought. Missing time isn't charged, for so long in all in one call, however often it happens: FREE_S
  * while the room says somebody has gone, and LOST_S while it only says that their connection is bad, as they may still
- * hear. After that the clock runs as normal. And until the first payment is there, only the first wait for them is free.
+ * hear. After that the clock runs as normal. And until a payment has bought some time, only the first wait for them is free.
  *
  * Both sides work it out the same way. Pure: no room, no wallet.
  */
@@ -37,7 +37,7 @@ export const START_CLOCK: MoneyClock = { link: 'gone', at: 0, met: false, goneMs
 const missing = (c: MoneyClock, since: number, now: number): number =>
   c.link === 'here' ? 0 : Math.max(0, now - Math.max(c.at, since));
 
-/** What is used up by now. `paid`: a payment has been confirmed. */
+/** What is used up by now. `paid`: a payment has bought some time. */
 const used = (c: MoneyClock, since: number, now: number, paid: boolean): { goneMs: number; lostMs: number } => {
   const ms = paid || !c.met ? missing(c, since, now) : 0;
   return {
@@ -58,7 +58,7 @@ export const goneS = (c: MoneyClock, since: number, now: number): number =>
 
 /**
  * `since` null: the call isn't on yet. `grace`: the person who is paid gives the other a fresh GRACE_S to pay in when they
- * are back, once they have paid at all. It comes out of FREE_S.
+ * are back, once they have paid at all, and never more than they missed. It comes out of FREE_S.
  */
 export const linkChanged = (
   c: MoneyClock,
@@ -69,7 +69,8 @@ export const linkChanged = (
 ): MoneyClock => {
   if (link === c.link) return c;
   const { goneMs, lostMs } = since === null ? c : used(c, since, now, paid);
-  const back = grace && paid && link === 'here' ? GRACE_S * 1000 : 0;
+  const away = since === null ? 0 : missing(c, since, now);
+  const back = grace && paid && link === 'here' ? Math.min(GRACE_S * 1000, away) : 0;
   return {
     link,
     at: now,
