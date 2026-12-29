@@ -421,7 +421,7 @@ async function meterTick(s: Extract<CallState, { phase: 'active' }>) {
   }
 }
 
-/** Callee: their payment couldn't be checked; the call goes on for free. */
+/** Callee: their payment couldn't be confirmed; the call goes on for free. */
 export const goOnForFree = () => dispatch({ type: 'GO_FREE' });
 
 /** The payments the caller of this call named: looked up until they are there. One round at a time. */
@@ -432,16 +432,13 @@ async function lookUpReceipts() {
   if (!r || r.looking || s.phase !== 'active' || s.callId !== r.callId || !s.charging?.pending.length) return;
   r.looking = true;
   try {
-    let unsure = false;
     for (const { txid } of s.charging.pending) {
       const units = await r.lookup.look(txid).catch(() => 'unsure' as const);
-      if (units === 'unsure') unsure = true;
       if (units === null || units === 'unsure') continue; // asked again on the next round
       const before = snap.call;
       dispatch({ type: 'RECEIVED', callId: r.callId, txid, units, at: Date.now() });
       if (units > 0 && snap.call !== before) r.lookup.count(txid);
     }
-    dispatch({ type: 'LOOKED', callId: r.callId, unsure });
   } finally {
     r.looking = false;
   }
