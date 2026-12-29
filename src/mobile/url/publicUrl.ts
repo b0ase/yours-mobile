@@ -18,10 +18,12 @@
  *   /m/bapp/<slug>?to=<path> ↔ /bapp/<slug>?to=<path>   (a bApp in the wallet frame, bappFrame/bappLink.ts)
  *   /m/my-names            ↔ /wallet/my-names   (Wallet › Names, wallet/NamesSection.tsx)
  *   /m/tickets, /m/credits ↔ /wallet/tickets, /wallet/credits   (old /tickets, /credits 308 there, vercel.json)
+ *   /m/bmail               ↔ /bmailx in the bMailX app, /bmail in the wallet (appMode.ts)
  * Other top-level app routes (/settings, …) keep their own path.
  */
 import { SHARE_ALBUMS, albumPublicPath } from '../media/shareAlbums';
 import { SWAP_ENABLED } from '../storeBuild';
+import { BMAIL_HOME, BMAILX_APP, BMAILX_PATH } from '../appMode';
 
 const TOP = new Set(['/bsv-wallet', '/ord-wallet', '/tools', '/settings', '/browser']);
 /**
@@ -37,7 +39,7 @@ const albumById = (id: string) => SHARE_ALBUMS.find((a) => a.id === id);
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/i;
 
 /** Router location → address-bar path (with any remaining query). */
-export const toPublic = (pathname: string, search: string): string => {
+export const toPublic = (pathname: string, search: string, bmailx = BMAILX_APP): string => {
   if (ONBOARDING.has(pathname)) return '/';
   const q = new URLSearchParams(search);
   let path = pathname;
@@ -46,7 +48,8 @@ export const toPublic = (pathname: string, search: string): string => {
     q.delete('space');
   } else if (path.startsWith('/m/media/album/') && albumById(decodeURIComponent(path.slice(15)))) {
     path = albumPublicPath(albumById(decodeURIComponent(path.slice(15)))!);
-  } else if (path === '/m/calls' || path.startsWith('/m/calls/')) path = `/bphone${path.slice(8)}`;
+  } else if (bmailx && path === BMAIL_HOME) path = BMAILX_PATH;
+  else if (path === '/m/calls' || path.startsWith('/m/calls/')) path = `/bphone${path.slice(8)}`;
   else if (path === '/m/feed') path = '/bchatx-feed';
   else if (path === '/m/media' || path.startsWith('/m/media/')) path = `/bmusic${path.slice(8)}`;
   else if (path === '/bsv-wallet') path = '/wallet';
@@ -88,6 +91,7 @@ export const toRouter = (pathname: string, search: string): string | null => {
   // Old swap links: /swap?…  →  Exchange › Swap, the ChangeNOW link card (swap/changeNow.ts). The query is dropped.
   if (path === '/swap') return SWAP_ENABLED ? '/m/exchange/swap' : null;
   if (path === '/bmusic' || path.startsWith('/bmusic/')) return withQ(`/m/media${path.slice(7)}`);
+  if (path.toLowerCase() === BMAILX_PATH) return withQ(BMAIL_HOME);
   if (path === '/wallet') return withQ('/bsv-wallet');
   if (path.startsWith('/wallet/') && WALLET_PAGES.test(path.slice(7))) return withQ(`/m${path.slice(7)}`);
   if (TOP.has(path)) return withQ(path);

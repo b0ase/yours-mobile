@@ -1,0 +1,61 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { decideBMailX } from './appMode';
+import { toPublic, toRouter } from './url/publicUrl';
+import { isReservedProtocol } from '../services/reservedProtocols';
+
+const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
+const store = () => {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+  };
+};
+
+describe('bMailX, the mailbox as an app of its own', () => {
+  test('/bmailx turns it on, and a reload, an unlock or another page of the wallet keeps it', () => {
+    const s = store();
+    expect(decideBMailX('/bmail', 'navigate', s)).toBe(false);
+    expect(decideBMailX('/bmailx', 'navigate', s)).toBe(true);
+    expect(decideBMailX('/bmailx/', 'reload', s)).toBe(true);
+    expect(decideBMailX('/', 'reload', s)).toBe(true);
+    expect(decideBMailX('/wallet', 'reload', s)).toBe(true);
+  });
+  test("opening the wallet's front page ends it", () => {
+    const s = store();
+    decideBMailX('/bmailx', 'navigate', s);
+    expect(decideBMailX('/', 'navigate', s)).toBe(false);
+    expect(decideBMailX('/bmail', 'navigate', s)).toBe(false);
+  });
+  test('with storage blocked it still opens', () => {
+    const no = () => {
+      throw new Error('blocked');
+    };
+    const s = { getItem: no, setItem: no, removeItem: no };
+    expect(decideBMailX('/bmailx', 'navigate', s)).toBe(true);
+    expect(decideBMailX('/', 'navigate', s)).toBe(false);
+    expect(decideBMailX('/bmailx', 'navigate', null)).toBe(true);
+  });
+  test('addresses', () => {
+    expect(toRouter('/bmailx', '')).toBe('/m/bmail');
+    expect(toRouter('/bmailx/', '?tab=requests')).toBe('/m/bmail?tab=requests');
+    expect(toPublic('/m/bmail', '', true)).toBe('/bmailx');
+    expect(toPublic('/m/bmail', '', false)).toBe('/bmail');
+    expect(toPublic('/bsv-wallet', '', true)).toBe('/wallet');
+  });
+  test('no website can use the mail keys: they stay the wallet’s own', () => {
+    expect(isReservedProtocol([2, 'bmail'])).toBe(true);
+  });
+  test('both hosts serve its page, before the catch-all', () => {
+    const { rewrites } = JSON.parse(src('../web/vercel.json')) as { rewrites: { source: string }[] };
+    const at = rewrites.findIndex((r) => r.source === '/bmailx');
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(at).toBeLessThan(rewrites.length - 1);
+  });
+  test('the bars come back on every other page', () => {
+    const page = src('./bmail/BMailPage.tsx');
+    expect(page).toContain('return () => showAlone(false);');
+  });
+});

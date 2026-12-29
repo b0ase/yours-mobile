@@ -1,3 +1,4 @@
+import { BMAILX_APP } from '../mobile/appMode';
 import { BPulse } from './BPulse';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
@@ -377,7 +378,7 @@ export const UnlockWallet = (props: UnlockWalletProps) => {
         className="text-xs mb-8"
         style={{ color: gray }}
       >
-        Enter your password to unlock
+        {BMAILX_APP ? 'Enter your wallet password to open bMailX' : 'Enter your password to unlock'}
       </motion.p>
 
       {usbStatus}

@@ -1,9 +1,11 @@
 import './install';
+import { BMAILX_APP } from '../appMode';
 /**
  * PROTOTYPE (demo/desktop-shell): the wide web layout. On with ?wide=1, or in a VITE_WIDE_WEB=1 build unless
  * ?wide=0, in a top-level window at least 1100px wide. Decided once at load; everything else is unchanged when off.
  */
 const decide = (): boolean => {
+  if (BMAILX_APP) return false; // the mailbox alone, in one column
   try {
     const q = new URLSearchParams(location.search).get('wide');
     const on = q === '1' || (import.meta.env.VITE_WIDE_WEB === '1' && q !== '0');

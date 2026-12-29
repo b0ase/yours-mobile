@@ -12,7 +12,9 @@ import {
 } from 'lucide-react';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from 'react';
 import { BUREAU_ENABLED } from '../storeBuild';
+import { BMAILX_APP } from '../appMode';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   Archive,
   ArchiveRestore,
@@ -1034,6 +1036,7 @@ const Empty = ({ title, text }: { title: string; text: string }) => (
 );
 
 export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => void; initialTab?: Tab }) => {
+  const navigate = useNavigate();
   const m = useBMail();
   const drops = useAirdrops();
   const dropsLine = airdropPointer(drops.visible);
@@ -1494,7 +1497,17 @@ export const BMailScreen = ({ onClose, initialTab = 'inbox' }: { onClose: () => 
           ) : (
             <>
               <Mailbox size={18} color={GOLD} />
-              <h2 className="text-base font-bold text-white flex-1 m-0">bMail</h2>
+              <h2 className="text-base font-bold text-white flex-1 m-0">{BMAILX_APP ? 'bMailX' : 'bMail'}</h2>
+              {BMAILX_APP && (
+                <button
+                  type="button"
+                  className="min-h-[40px] rounded-lg px-3 text-sm font-semibold"
+                  style={{ color: GOLD }}
+                  onClick={() => navigate('/bsv-wallet')}
+                >
+                  Wallet
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={m.boxes.bin.length ? `Bin, ${m.boxes.bin.length} letters` : 'Bin'}
