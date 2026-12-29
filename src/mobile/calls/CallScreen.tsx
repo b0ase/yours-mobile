@@ -226,7 +226,7 @@ export const CallScreen = () => {
   const shield =
     useScene(callScene(call.phase, waits), rootRef) &&
     createPortal(
-      <div className="fixed inset-0" style={{ zIndex: RINGING_LAYER }} data-testid="call-shift" />,
+      <div className="fixed inset-0" style={{ zIndex: RINGING_LAYER + 1 }} data-testid="call-shift" />,
       document.body,
     );
 
