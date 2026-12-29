@@ -27,6 +27,7 @@ import { siteGate as nativeSiteGate } from './siteGateNative';
 import type { SiteGate } from './siteGate';
 import { answerDappBitsign } from './bappFrame/frameBitsign';
 import { PRIVATE_OFFERS_ENABLED, SITE_MARKET_ACTIONS_ENABLED } from './storeBuild';
+import type { AccountAsk } from '../services/forAccount';
 import { SWAP_ACCEPT_ACTION, SWAP_OFFER_ACTION, isSwapAction, isSwapOrigin } from '../services/swapAction';
 
 // Swappable for tests only (dappBrowser.gate.test.ts).
@@ -149,8 +150,8 @@ export const handleSiteCall = async (
   paired = false,
   /** The page's word that the call followed a tap (services/leftUnticked.ts); undefined when it said nothing. */
   tap?: boolean,
-  /** The account a paired site says a payment is for (services/forAccount.ts), already checked once by the caller. */
-  forAccount?: string,
+  /** The account a paired site's payment is for, and until when (services/forAccount.ts); the caller checked it once. */
+  accountAsk?: AccountAsk,
 ) => {
   if (!contextFactory) throw refused('Wallet not ready', NOT_READY);
   const o = new URL(origin);
@@ -216,7 +217,7 @@ export const handleSiteCall = async (
       params: params ?? {},
       originator: key.originator,
       ...(typeof tap === 'boolean' ? { tap } : {}),
-      ...(forAccount !== undefined ? { forAccount } : {}),
+      ...(accountAsk ? { accountAsk } : {}),
     }),
   );
   const first = await withSiteCeiling(work, ceilingFor(type));

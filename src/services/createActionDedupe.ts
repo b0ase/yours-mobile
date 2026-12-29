@@ -11,15 +11,13 @@ type Out = { lockingScript?: string; satoshis?: number };
 type In = { outpoint?: string };
 export type CreateActionLike = { description?: string; reference?: string; outputs?: Out[]; inputs?: In[] };
 
-export function createActionKey(originator: string | undefined, a: CreateActionLike, forAccount?: string): string {
+export function createActionKey(originator: string | undefined, a: CreateActionLike): string {
   return JSON.stringify([
     originator ?? '',
     a.description ?? '',
     a.reference ?? '',
     (a.outputs ?? []).map((o) => [o.lockingScript ?? '', o.satoshis ?? 0]),
     (a.inputs ?? []).map((i) => i.outpoint ?? ''),
-    // A call that names an account never joins one that names another, or none (services/forAccount.ts).
-    ...(forAccount === undefined ? [] : [forAccount]),
   ]);
 }
 

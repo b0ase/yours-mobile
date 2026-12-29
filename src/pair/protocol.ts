@@ -86,17 +86,17 @@ export type PairError = {
 /** Plaintext messages inside encrypted frames. */
 export type PairMessage =
   /**
-   * `forAccount` (createAction and signAction only): the identity key of the account the site means. A wallet that said
-   * `forAccount: 1` in its `ready` refuses with ANOTHER_WALLET when another account is open; older ones ignore it.
+   * `forAccount` (an identity key) and `until` (unix seconds) go with, and are read on, the two payment calls for one
+   * named account only (services/forAccount.ts), which a wallet that doesn't know them refuses. On any other: ignored.
    */
-  | { t: 'req'; id: string; action: string; params: unknown; forAccount?: string }
+  | { t: 'req'; id: string; action: string; params: unknown; forAccount?: string; until?: number }
   | { t: 'res'; id: string; result?: unknown; error?: PairError }
   /**
    * `wcv: 2` + `nc` (wallet claim v2): the wallet's session claim digest. A site stores that the pairing is v2 (after
    * checking `nc` against its own derivation) and sends it as `wc` on its next connects, re-binding the wallet role to
    * it; that is also how a pairing that started as v1 upgrades. Older sites ignore both.
-   * `forAccount: 1`: this wallet checks a request's `forAccount` (above). Said in every `ready`, sealed, so the relay
-   * can neither add nor remove it. Absent: the wallet doesn't check. Older sites ignore it.
+   * `forAccount: 1`: this wallet knows the payment calls for one named account (above). Said in every `ready`, sealed,
+   * so the relay can neither add nor remove it. Older sites ignore it.
    */
   | { t: 'ready'; wcv?: 2; nc?: string; login?: { k: string; sig: string }; ls?: 1; forAccount?: 1 }
   | { t: 'ping' }

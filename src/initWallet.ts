@@ -612,7 +612,7 @@ export interface InitWalletOptions {
    */
   ensureLocalStore?: () => Promise<boolean>;
   /** Site calls that named the account they are for, and the account open now (services/forAccount.ts). */
-  accountAsks?: { asks: Pick<AccountAsks, 'named'>; openKey: () => string };
+  accountAsks?: { asks: AccountAsks; openKey: () => string };
   /** The progress message a refused send shows (services/localFirst.ts movingMessage). */
   refusal?: () => string;
   /** Each admission run's report (inboundSync.admitPending): the move's coin-check counts (localFirst moveProgressTracker). */

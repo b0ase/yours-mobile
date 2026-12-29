@@ -306,7 +306,7 @@ import {
 } from './services/siteBlockGate';
 import { RevokeGenerations, chromeRevokeGenBackend, runSiteRevoke, type RevokeKind } from './services/revokeGeneration';
 import { CreateActionDedupe, createActionKey } from './services/createActionDedupe';
-import { AccountAsks, anotherWallet, forAccountRefusal, isAnotherWallet, takesForAccount } from './services/forAccount';
+import { AccountAsks, accountAskRefusal, accountAskReply, type AccountAsk } from './services/forAccount';
 import {
   PROMPT_EXPIRY_MS,
   PromptWatchdog,
@@ -5623,16 +5623,16 @@ if (!(
           void updateConnectionLog((l) => recordCall(l, origin, String(message.action)));
           gateAsk = reconnectGate(origin, String(message.action), message.params);
         }
-        // The account a paired site's payment is for: another one open, and nothing is asked (services/forAccount.ts).
-        const forAccount = !isFromExtension && takesForAccount(message.action) ? message.forAccount : undefined;
-        const wrongAccount = forAccountRefusal(forAccount, { key: unlockedIdentityKey() });
-        if (wrongAccount) {
-          sendResponse({ type: message.action, ...wrongAccount });
+        // A paired site's payment for one account: another one open, or too late, and nothing is asked
+        // (services/forAccount.ts). Checked again right before signing.
+        const accountAsk = isFromExtension ? undefined : (message.accountAsk as AccountAsk | undefined);
+        const notNow = accountAsk && accountAskRefusal(accountAsk, { key: unlockedIdentityKey() });
+        if (notNow) {
+          sendResponse({ type: message.action, ...notNow });
           void closeDappPopupIfIdle();
           return;
         }
-        const endAsk =
-          forAccount === undefined ? () => undefined : accountAsks.begin(message.originator, forAccount as string);
+        const endAsk = accountAsk ? accountAsks.begin(message.originator, accountAsk, message.params) : () => undefined;
         switch (message.action) {
           // CWI (BRC-100) handlers - direct passthrough to wallet
           // WalletPermissionsManager handles permission prompts internally
@@ -5734,10 +5734,13 @@ if (!(
               runDappRequest(processCWICreateAction(message, sendResponse));
               return true;
             }
-            const key = createActionKey(message.originator, message.params ?? {}, forAccount);
-            const respond = createActionDedupe.begin(key, sendResponse);
+            const key = createActionKey(message.originator, message.params ?? {});
+            // A call that joins another keeps its own account and time until both have the answer: the strictest holds.
+            const respond = createActionDedupe.begin(key, (r) => {
+              endAsk();
+              sendResponse(r);
+            });
             if (!respond) {
-              endAsk(); // the call it joined named the same account
               console.log('[createAction] identical call already running: joined it');
               return true;
             }
@@ -9442,8 +9445,9 @@ if (!(
         data: result,
       });
     } catch (error) {
-      if (isAnotherWallet(error)) {
-        sendResponse({ type: CWIEventName.CREATE_ACTION, ...anotherWallet() });
+      const stopped = accountAskReply(error);
+      if (stopped) {
+        sendResponse({ type: CWIEventName.CREATE_ACTION, ...stopped });
         return true;
       }
       const errorName = error instanceof Error ? error.name : 'Unknown';
@@ -9591,8 +9595,9 @@ if (!(
         data: result,
       });
     } catch (error) {
-      if (isAnotherWallet(error)) {
-        sendResponse({ type: CWIEventName.SIGN_ACTION, ...anotherWallet() });
+      const stopped = accountAskReply(error);
+      if (stopped) {
+        sendResponse({ type: CWIEventName.SIGN_ACTION, ...stopped });
         return true;
       }
       // Queued to retry is not a failure (services/repeatGuard.ts): answer with the txid, marked pending. When the

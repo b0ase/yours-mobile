@@ -34,7 +34,13 @@ import {
 } from '../../pair/returnTo';
 import { returnPlatform } from './openReturn';
 import { closeSiteSheets, handleSiteCall } from '../dappBrowser';
-import { anotherWallet, forAccountRefusal, takesForAccount } from '../../services/forAccount';
+import {
+  ANOTHER_WALLET_CODE,
+  accountAskRefusal,
+  anotherWallet,
+  plainActionOf,
+  type AccountAsk,
+} from '../../services/forAccount';
 import { legacyPairedOrigin, pairedOrigin } from '../../services/originKey';
 import { setProvenPairingCheck } from '../../services/crossSiteSignGuard';
 import { APP_NAME } from '../storeBuild';
@@ -129,9 +135,9 @@ export const setAgentPairDeps = (d: typeof agentDeps) => {
 let switchingTo: string | undefined;
 /** Per channel: the calls running now that named an account (services/forAccount.ts), each settled once answered. */
 const accountAsks = new Map<string, Set<Promise<void>>>();
-const wrongAccount = (forAccount: unknown) =>
+const askRefusal = (m: { forAccount?: unknown; until?: unknown }) =>
   // Not known yet (the wallet is still starting): background.ts checks again once it is open, before any sheet.
-  forAccountRefusal(forAccount, { address: switchingTo ?? agentDeps.currentId }, true);
+  accountAskRefusal(m, { address: switchingTo ?? agentDeps.currentId }, { unknownIsFine: true });
 
 /**
  * The person has switched account and the app is about to reload into it. Payments that named the account they are for
@@ -542,7 +548,7 @@ const claimTry = new Map<string, number>();
  * and re-binds the wallet role to that digest on its next connect, with the site claim it opened the channel with.
  * That is how a v1 session upgrades (review 13 Nov 2026): the relay never lets a v1 claim bind on its own, because
  * whoever saw the QR holds the same claim. Older sites ignore both fields.
- * `forAccount: 1`: this wallet checks which account a payment is for (services/forAccount.ts).
+ * `forAccount: 1`: this wallet knows the payment calls for one named account (services/forAccount.ts).
  */
 const readyFor = (l: Live): Extract<PairMessage, { t: 'ready' }> =>
   l.session ? { t: 'ready', wcv: 2, nc: claimDigestSync(l.session), forAccount: 1 } : { t: 'ready', forAccount: 1 };
@@ -652,11 +658,11 @@ async function onAgentRequest(l: Live, grant: AgentGrant, id: string, action: st
   }
 }
 
-/** One request. A payment that names its account is noted while it runs, so a switch still gets it answered. */
+/** One request. A payment for one named account is noted while it runs, so a switch still gets it answered. */
 async function onSiteRequest(l: Live, m: Extract<PairMessage, { t: 'req' }>) {
   const c = l.stored.c;
-  if (m.forAccount === undefined || !takesForAccount(m.action)) return onRequest(l, m.id, m.action, m.params);
-  const run = onRequest(l, m.id, m.action, m.params, m.forAccount);
+  if (!plainActionOf(m.action)) return onRequest(l, m.id, m.action, m.params);
+  const run = onRequest(l, m.id, m.action, m.params, { forAccount: m.forAccount, until: m.until });
   const settled = run.catch(() => undefined);
   const asks = accountAsks.get(c) ?? new Set<Promise<void>>();
   accountAsks.set(c, asks.add(settled));
@@ -668,15 +674,23 @@ async function onSiteRequest(l: Live, m: Extract<PairMessage, { t: 'req' }>) {
   return run;
 }
 
-async function onRequest(l: Live, id: string, action: string, params: unknown, forAccount?: string) {
+async function onRequest(
+  l: Live,
+  id: string,
+  asked: string,
+  params: unknown,
+  ask?: { forAccount?: unknown; until?: unknown },
+) {
   const seen = replies.begin(l.stored.c, id);
   if (seen === 'busy') return; // still running: the first run replies
   if (seen !== 'run') return send(l.stored.c, seen.replay); // answered before: re-send, never re-run
-  if (l.stored.agent) return onAgentRequest(l, l.stored.agent, id, action, params);
+  if (l.stored.agent) return onAgentRequest(l, l.stored.agent, id, asked, params);
+  // A payment for one named account is a plain createAction / signAction from here on, for everything below.
+  const action = plainActionOf(asked) ?? asked;
   const refuse = (r: ReturnType<typeof anotherWallet>) =>
     reply(l, { t: 'res', id, error: { code: r.code, message: r.error, ...failureFieldsOf(r) } });
-  const wrong = wrongAccount(forAccount);
-  if (wrong) return refuse(wrong);
+  const no = ask && askRefusal(ask);
+  if (no) return refuse(no);
   // bit-sign phone signing (bitsign.ts): returns a drawing only, never keys or money. Checked against this session's
   // origin; ReplyBook above already makes a re-sent id show one pad and get one answer.
   if (isBitsignAction(action))
@@ -710,9 +724,9 @@ async function onRequest(l: Live, id: string, action: string, params: unknown, f
     const as = keyOf(l.stored); // this pairing's own key: never shared with another channel claiming the host
     const callSite: typeof handleSiteCall = (...a) =>
       siteCallOverride ? siteCallOverride(...a) : handleSiteCall(...a);
-    const r = (await (forAccount === undefined
+    const r = (await (!ask
       ? callSite(as, as + '/', action, params, true)
-      : callSite(as, as + '/', action, params, true, undefined, forAccount))) as {
+      : callSite(as, as + '/', action, params, true, undefined, ask as AccountAsk))) as {
       success?: boolean;
       data?: unknown;
       error?: string;
@@ -721,7 +735,8 @@ async function onRequest(l: Live, id: string, action: string, params: unknown, f
     if (r?.success) await reply(l, { t: 'res', id, result: r.data });
     // The account changed while it was open and nothing went out: say that, not that a sheet was closed.
     else if (
-      wrongAccount(forAccount) &&
+      ask &&
+      askRefusal(ask)?.code === ANOTHER_WALLET_CODE &&
       failureFieldsOf(withFailureFields(action, { success: false, error: '', ...r })).class !== 'uncertain-delivery'
     )
       await refuse(anotherWallet());
@@ -778,7 +793,7 @@ function attach(l: Live) {
     // Another account is open now: this pairing is parked (isDormant), so nothing runs on the wrong account.
     if (own && isDormant(own)) {
       // …but a payment that names an account is told so before the socket closes.
-      if (msg.t === 'req' && takesForAccount(msg.action) && wrongAccount(msg.forAccount)) return onSiteRequest(l, msg);
+      if (msg.t === 'req' && plainActionOf(msg.action) && askRefusal(msg)) return onSiteRequest(l, msg);
       return park(stored.c);
     }
     if (!own || !isCurrent(own)) {

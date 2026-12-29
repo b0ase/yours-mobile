@@ -4,12 +4,11 @@
  * the pairing, `background` below stands in for background.ts' dispatcher (its wiring is read from source at the end).
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { Beef, MerklePath, P2PKH, PrivateKey, Script, Transaction } from '@bsv/sdk';
 import { InMemoryPermissionStore, LocalWalletPermissionsManager } from '@1sat/wallet';
 import { PAIR_VERSION, Sealer, deriveSession, pairUrl, type PairMessage } from '../../pair/protocol';
-import { AccountAsks, forAccountRefusal, guardAccountAsks, isAnotherWallet } from '../../services/forAccount';
-import { createActionKey } from '../../services/createActionDedupe';
+import { AccountAsks, accountAskRefusal, accountAskReply, guardAccountAsks } from '../../services/forAccount';
 import { stubGlobals } from '../../testing/stubGlobals';
 
 class FakeWS {
@@ -69,6 +68,14 @@ const ADMIN = 'admin.bwalletx.invalid';
 const HOST = 'https://shop.example';
 
 let open = KEY_A;
+/** Seconds the phone's clock runs ahead of the test's. */
+let ahead = 0;
+const realNow = Date.now;
+Date.now = () => realNow() + ahead * 1000;
+afterAll(() => {
+  Date.now = realNow;
+});
+const soon = () => Math.floor(realNow() / 1000) + 300;
 /** The switch as storage sees it, then (page: true) as the page learns of it. */
 const switchTo = (key: typeof A, page = true) => {
   open = key.toString();
@@ -150,30 +157,39 @@ const makeWallet = () => {
 };
 let w = makeWallet();
 /** Every call that got past the pairing. */
-let reached: { action: string; forAccount: unknown }[] = [];
+let reached: { action: string; ask: unknown }[] = [];
 
 /** background.ts: checked again once the wallet is open, noted while it runs, then the manager. */
-sessions.setSiteCaller(async (origin, _url, action, params, _paired, _tap, forAccount) => {
-  reached.push({ action, forAccount });
-  const no = forAccountRefusal(forAccount, { key: open });
+const background: Parameters<typeof sessions.setSiteCaller>[0] = async (
+  origin,
+  _url,
+  action,
+  params,
+  _paired,
+  _tap,
+  ask,
+) => {
+  reached.push({ action, ask });
+  const no = ask && accountAskRefusal(ask, { key: open });
   if (no) return no as never;
   const originator = new URL(origin).host;
-  const end = forAccount === undefined ? () => undefined : w.asks.begin(originator, forAccount);
+  const end = ask ? w.asks.begin(originator, ask, params) : () => undefined;
   try {
     const call = action === 'signAction' ? w.manager.signAction : w.manager.createAction;
     return { success: true, data: await call.call(w.manager, params as never, originator) } as never;
   } catch (e) {
     const { message, code } = e as { message: string; code?: string };
-    return { success: false, error: message, code: isAnotherWallet(e) ? 'ANOTHER_WALLET' : code } as never;
+    return (accountAskReply(e) ?? { success: false, error: message, code }) as never;
   } finally {
     end();
   }
-});
+};
+sessions.setSiteCaller(background);
 
 const settle = () => new Promise<void>((r) => setTimeout(r, 15));
 const until = async (cond: () => boolean, ms = 2_000) => {
-  const end = Date.now() + ms;
-  while (!cond() && Date.now() < end) await settle();
+  const end = realNow() + ms;
+  while (!cond() && realNow() < end) await settle();
 };
 
 let channels = 0;
@@ -209,16 +225,19 @@ const pair = async () => {
   };
   const ask = async (msg: Record<string, unknown>) =>
     ws.deliver(await site.seal({ t: 'req', ...msg } as unknown as PairMessage));
+  /** A payment for one account. */
+  const askFor = (id: string, forAccount: unknown, over: Record<string, unknown> = {}) =>
+    ask({ id, action: 'createActionFor', params: pay(), forAccount, until: soon(), ...over });
   const answer = async (id: string) => {
     let res: Extract<PairMessage, { t: 'res' }> | undefined;
-    const end = Date.now() + 2_000;
-    while (!res && Date.now() < end) {
+    const end = realNow() + 2_000;
+    while (!res && realNow() < end) {
       res = (await read()).find((m): m is Extract<PairMessage, { t: 'res' }> => m.t === 'res' && m.id === id);
       if (!res) await settle();
     }
     return res;
   };
-  return { ws, channel, hello, read, ask, answer };
+  return { ws, channel, hello, read, ask, askFor, answer };
 };
 
 const pay = () => ({
@@ -236,6 +255,7 @@ const ANOTHER = { code: 'ANOTHER_WALLET', class: 'unavailable', fault: 'wallet',
 beforeEach(() => {
   w = makeWallet();
   reached = [];
+  ahead = 0;
   switchTo(B); // ends a switch the test before left half done
   switchTo(A);
   sessions.setSheetCloser(async () => undefined);
@@ -255,21 +275,21 @@ describe('forAccount', () => {
 
   test('the right account: one sheet, then paid', async () => {
     const p = await pair();
-    await p.ask({ id: 'a', action: 'createAction', params: pay(), forAccount: KEY_A });
+    await p.askFor('a', KEY_A);
     await until(() => w.sheets.length > 0);
     expect(w.signed).toEqual([]);
     await w.manager.grantPermission({ requestID: w.sheets[0].requestID, ephemeral: true });
     expect((await p.answer('a'))?.result).toHaveProperty('txid');
     expect(w.signed).toHaveLength(1);
-    expect(reached).toEqual([{ action: 'createAction', forAccount: KEY_A }]);
-    expect(w.asks.named(new URL('https://x').host)).toEqual([]);
+    expect(reached).toEqual([{ action: 'createAction', ask: { forAccount: KEY_A, until: expect.any(Number) } }]);
+    expect(w.asks.signing('ref-1', undefined)).toEqual([]);
   });
 
-  test.each(['createAction', 'signAction'])(
+  test.each(['createActionFor', 'signActionFor'])(
     '%s for another account: refused before anything is asked',
     async (action) => {
       const p = await pair();
-      await p.ask({ id: 'b', action, params: pay(), forAccount: KEY_B });
+      await p.askFor('b', KEY_B, { action });
       const res = await p.answer('b');
       expect(res?.error).toMatchObject(ANOTHER);
       expect(res).not.toHaveProperty('result');
@@ -280,7 +300,7 @@ describe('forAccount', () => {
 
   test('a switch while the sheet is up, then approved: not signed', async () => {
     const p = await pair();
-    await p.ask({ id: 'c', action: 'createAction', params: pay(), forAccount: KEY_A });
+    await p.askFor('c', KEY_A);
     await until(() => w.sheets.length > 0);
     switchTo(B);
     expect(p.ws.readyState).toBe(1); // it still owes the site an answer
@@ -294,7 +314,7 @@ describe('forAccount', () => {
 
   test('switched there and back while the sheet is up: paid from the account it was for', async () => {
     const p = await pair();
-    await p.ask({ id: 'd', action: 'createAction', params: pay(), forAccount: KEY_A });
+    await p.askFor('d', KEY_A);
     await until(() => w.sheets.length > 0);
     switchTo(B);
     switchTo(A);
@@ -305,7 +325,7 @@ describe('forAccount', () => {
 
   test('the app reloads into the other account: the sheet is closed and the site is told', async () => {
     const p = await pair();
-    await p.ask({ id: 'e', action: 'createAction', params: pay(), forAccount: KEY_A });
+    await p.askFor('e', KEY_A);
     await until(() => w.sheets.length > 0);
     const closed: string[] = [];
     sessions.setSheetCloser(async (o) => {
@@ -321,7 +341,7 @@ describe('forAccount', () => {
 
   test('a payment that never ends holds the switch up for its limit only', async () => {
     const p = await pair();
-    await p.ask({ id: 'f', action: 'createAction', params: pay(), forAccount: KEY_A });
+    await p.askFor('f', KEY_A);
     await until(() => w.sheets.length > 0);
     const t0 = Date.now();
     await sessions.settleAccountAsks(B.toAddress(), 60);
@@ -332,7 +352,7 @@ describe('forAccount', () => {
 
   test('a No on the sheet, with the same account open, is still a No', async () => {
     const p = await pair();
-    await p.ask({ id: 'g', action: 'createAction', params: pay(), forAccount: KEY_A });
+    await p.askFor('g', KEY_A);
     await until(() => w.sheets.length > 0);
     await w.manager.denyPermission(w.sheets[0].requestID);
     expect((await p.answer('g'))?.error?.code).toBe('ERR_PERMISSION_DENIED');
@@ -341,7 +361,7 @@ describe('forAccount', () => {
   test('built for one account and signed after a switch: refused', async () => {
     const p = await pair();
     const params = { ...pay(), options: { signAndProcess: false } };
-    await p.ask({ id: 'h1', action: 'createAction', params, forAccount: KEY_A });
+    await p.askFor('h1', KEY_A, { params });
     await until(() => w.sheets.length > 0);
     await w.manager.grantPermission({ requestID: w.sheets[0].requestID, ephemeral: true });
     const built = (await p.answer('h1'))?.result as { signableTransaction: { reference: string } };
@@ -355,6 +375,7 @@ describe('forAccount', () => {
   const offCurve = `02${'ff'.repeat(32)}`; // past the field's end
   const notOnCurve = `02${'00'.repeat(31)}05`;
   test.each([
+    ['missing', undefined],
     ['null', null],
     ['empty', ''],
     ['a number', 7],
@@ -366,9 +387,9 @@ describe('forAccount', () => {
     ['uncompressed', A.encode(false, 'hex')],
     ['no such key', offCurve],
     ['not on the curve', notOnCurve],
-  ])('malformed (%s): refused before anything is asked', async (_name, forAccount) => {
+  ])('malformed account (%s): refused before anything is asked', async (_name, forAccount) => {
     const p = await pair();
-    await p.ask({ id: 'm', action: 'createAction', params: pay(), forAccount });
+    await p.askFor('m', forAccount);
     expect((await p.answer('m'))?.error).toMatchObject({
       code: 'ERR_INVALID_REQUEST',
       class: 'invalid-request',
@@ -384,24 +405,116 @@ describe('forAccount', () => {
     await until(() => w.sheets.length > 0);
     await w.manager.grantPermission({ requestID: w.sheets[0].requestID, ephemeral: true });
     expect((await p.answer('o'))?.result).toHaveProperty('txid');
-    expect(reached).toEqual([{ action: 'createAction', forAccount: undefined }]);
+    expect(reached).toEqual([{ action: 'createAction', ask: undefined }]);
     switchTo(B);
     expect(p.ws.readyState).toBe(3); // another account's pairing is put aside at once, as before
   });
 
   test('on another call it is ignored', async () => {
     const p = await pair();
-    await p.ask({ id: 'n', action: 'listOutputs', params: {}, forAccount: KEY_B });
+    await p.ask({ id: 'n', action: 'listOutputs', params: {}, forAccount: KEY_B, until: 1 });
     await p.answer('n');
-    expect(reached).toEqual([{ action: 'listOutputs', forAccount: undefined }]);
+    expect(reached).toEqual([{ action: 'listOutputs', ask: undefined }]);
+  });
+
+  test('on a plain createAction both fields are ignored: asked and paid as before', async () => {
+    const p = await pair();
+    await p.ask({ id: 'pl', action: 'createAction', params: pay(), forAccount: KEY_B, until: 'whenever' });
+    await until(() => w.sheets.length > 0);
+    await w.manager.grantPermission({ requestID: w.sheets[0].requestID, ephemeral: true });
+    expect((await p.answer('pl'))?.result).toHaveProperty('txid');
+    expect(reached).toEqual([{ action: 'createAction', ask: undefined }]);
+  });
+
+  const now = () => Math.floor(realNow() / 1000);
+  test.each([
+    ['missing', () => undefined],
+    ['null', () => null],
+    ['text', () => String(soon())],
+    ['a fraction', () => soon() + 0.5],
+    ['zero', () => 0],
+    ['negative', () => -soon()],
+    ['milliseconds', () => soon() * 1000],
+    ['over an hour ahead', () => now() + 3610],
+  ])('malformed time (%s): refused before anything is asked', async (_name, at) => {
+    const p = await pair();
+    await p.askFor('u', KEY_A, { until: at() });
+    expect((await p.answer('u'))?.error).toMatchObject({ code: 'ERR_INVALID_REQUEST', class: 'invalid-request' });
+    expect(reached).toEqual([]);
+  });
+
+  const EXPIRED = { ...ANOTHER, code: 'EXPIRED' };
+  test('past its time when it arrives: nothing is asked; clocks may differ by a minute', async () => {
+    const p = await pair();
+    await p.askFor('x1', KEY_A, { until: now() - 65 });
+    expect((await p.answer('x1'))?.error).toMatchObject(EXPIRED);
+    expect(reached).toEqual([]);
+    await p.askFor('x2', KEY_A, { until: now() - 50 });
+    await until(() => w.sheets.length > 0);
+    await w.manager.grantPermission({ requestID: w.sheets[0].requestID, ephemeral: true });
+    expect((await p.answer('x2'))?.result).toHaveProperty('txid');
+    await p.askFor('x3', KEY_A, { until: now() + 3590 }); // just under an hour
+    await until(() => reached.length === 2);
+    expect(reached).toHaveLength(2);
+    await until(() => w.sheets.length > 1);
+    await w.manager.denyPermission(w.sheets[1].requestID);
+    await p.answer('x3');
+  });
+
+  test('approved too late: not signed', async () => {
+    const p = await pair();
+    await p.askFor('y', KEY_A);
+    await until(() => w.sheets.length > 0);
+    ahead = 361;
+    await w.manager.grantPermission({ requestID: w.sheets[0].requestID, ephemeral: true });
+    expect((await p.answer('y'))?.error).toMatchObject(EXPIRED);
+    expect(w.signed).toEqual([]);
+    expect(w.aborted).toEqual(['ref-1']);
+  });
+
+  test('signActionFor: in time it signs, late it does not', async () => {
+    const p = await pair();
+    const build = async (id: string) => {
+      const n = w.sheets.length;
+      await p.askFor(id, KEY_A, { params: { ...pay(), options: { signAndProcess: false } } });
+      await until(() => w.sheets.length > n);
+      await w.manager.grantPermission({ requestID: w.sheets[n].requestID, ephemeral: true });
+      const r = (await p.answer(id))?.result as { signableTransaction: { reference: string } };
+      return { reference: r.signableTransaction.reference, spends: {} };
+    };
+    const first = await build('s1');
+    await p.askFor('s2', KEY_A, { action: 'signActionFor', params: first });
+    expect((await p.answer('s2'))?.result).toHaveProperty('txid');
+    expect(w.signed).toEqual([first.reference]);
+    const second = await build('s3');
+    ahead = 361;
+    await p.askFor('s4', KEY_A, { action: 'signActionFor', params: second });
+    expect((await p.answer('s4'))?.error).toMatchObject(EXPIRED);
+    expect(w.signed).toEqual([first.reference]);
+  });
+
+  test('a plain payment of the same site, up beside one that runs out, is still paid', async () => {
+    const p = await pair();
+    await p.askFor('z1', KEY_A);
+    await until(() => w.sheets.length > 0);
+    const plain = { ...pay(), description: 'another payment' };
+    plain.outputs[0].satoshis = 2000;
+    await p.ask({ id: 'z2', action: 'createAction', params: plain });
+    await until(() => w.sheets.length > 1);
+    ahead = 361;
+    for (const r of [...w.sheets].reverse())
+      await w.manager.grantPermission({ requestID: r.requestID, ephemeral: true });
+    expect((await p.answer('z1'))?.error).toMatchObject(EXPIRED);
+    expect((await p.answer('z2'))?.result).toHaveProperty('txid');
+    expect(w.signed).toHaveLength(1);
   });
 
   test('a repeat of the same id gets the same answer and runs once', async () => {
     const p = await pair();
-    await p.ask({ id: 'r', action: 'createAction', params: pay(), forAccount: KEY_B });
+    await p.askFor('r', KEY_B);
     await p.answer('r');
     const before = (await p.read()).length;
-    await p.ask({ id: 'r', action: 'createAction', params: pay(), forAccount: KEY_B });
+    await p.askFor('r', KEY_B);
     await settle();
     await settle();
     expect((await p.read()).slice(before)).toEqual([(await p.answer('r'))!]);
@@ -409,15 +522,111 @@ describe('forAccount', () => {
   });
 });
 
-test('a call that names an account joins only one that named the same', () => {
-  const keys = [undefined, KEY_A, KEY_B].map((k) => createActionKey(HOST, pay(), k));
-  expect(new Set(keys).size).toBe(3);
-  expect(createActionKey(HOST, pay(), KEY_A)).toBe(keys[1]);
+/**
+ * No guard, permission, limit, log or payment step may miss the two calls because it compares action names. They can't:
+ * the pairing turns the names into the plain ones before anything else reads the action. Both halves are proven here.
+ */
+describe('nothing downstream sees the two names', () => {
+  const NAMES = /createActionFor|signActionFor/;
+  const root = new URL('../../', import.meta.url);
+  const files = (readdirSync(root, { recursive: true }) as string[]).filter(
+    (f) => /\.(ts|tsx)$/.test(f) && !/\.test\.tsx?$/.test(f),
+  );
+  const read = (f: string) => readFileSync(new URL(f, root), 'utf8');
+  const code = (f: string) => read(f).replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+
+  test('in all of src the names are written in one file', () => {
+    expect(files.length).toBeGreaterThan(1000);
+    expect(files.filter((f) => NAMES.test(read(f)))).toEqual(['services/forAccount.ts']);
+  });
+
+  test('every file that names a payment action is behind the pairing, which passes the plain name on', () => {
+    const naming = files.filter((f) => /['"`](createAction|signAction)['"`]|\b(CREATE|SIGN)_ACTION\b/.test(code(f)));
+    expect(naming.length).toBeGreaterThan(30);
+    expect(naming).toContain('background.ts');
+    expect(naming).toContain('mobile/siteGate.ts');
+    // The pairing itself compares neither name, so it has no list to miss them in…
+    expect(naming).not.toContain('mobile/pair/sessions.ts');
+    const body = code('mobile/pair/sessions.ts');
+    const from = body.indexOf('async function onRequest(');
+    const all = body.slice(from, body.indexOf('\nfunction attach(', from));
+    const turn = 'const action = plainActionOf(asked) ?? asked;';
+    const at = all.indexOf(turn);
+    expect(at).toBeGreaterThan(0);
+    // …and reads the asked name once before turning it (an agent's calls are another list), never after.
+    expect(all.slice(0, at).match(/\basked\b/g)).toHaveLength(2);
+    expect(all.slice(0, at)).toContain('return onAgentRequest(l, l.stored.agent, id, asked, params);');
+    expect(all.slice(at + turn.length)).not.toMatch(/\basked\b/);
+    // The only caller of onRequest hands the name straight over.
+    expect(body.match(/\bonRequest\(/g)).toHaveLength(3);
+  });
+
+  test.each([
+    ['createActionFor', 'createAction'],
+    ['signActionFor', 'signAction'],
+  ])('%s goes through the real site bridge exactly as %s: same gate, limit and message', async (named, plain) => {
+    const dapp = await import('../dappBrowser');
+    const { gateFor, siteCallTimeoutFor } = await import('../siteGate');
+    const seen: unknown[] = [];
+    dapp.__setSiteGateForTests(
+      {
+        check: async (_origin: string, call: string) => {
+          seen.push(['gate', call, gateFor(call)]);
+          return null;
+        },
+        lastVerification: () => null,
+      } as never,
+      (call) => {
+        seen.push(['limit', call]);
+        return siteCallTimeoutFor(call);
+      },
+    );
+    dapp.initDappBrowser(() => ({
+      runtime: {
+        sendMessage: async (m: Record<string, unknown>) => {
+          seen.push(['message', m]);
+          return { success: true, data: { txid: 'ab' } };
+        },
+      },
+    }));
+    sessions.setSiteCaller(null);
+    try {
+      const p = await pair();
+      const params = pay();
+      await p.ask({ id: 'plain', action: plain, params });
+      const a = await p.answer('plain');
+      const before = seen.splice(0);
+      const at = soon();
+      await p.askFor('named', KEY_A, { action: named, params, until: at });
+      const b = await p.answer('named');
+      expect(b?.result).toEqual(a?.result as never);
+      const after = seen.splice(0) as [string, Record<string, unknown>][];
+      const message = after.find(([k]) => k === 'message')![1];
+      expect(message.accountAsk).toEqual({ forAccount: KEY_A, until: at });
+      delete message.accountAsk;
+      expect(after as unknown[]).toEqual(before);
+      expect(before.length).toBeGreaterThan(1);
+      expect(JSON.stringify(after)).not.toMatch(NAMES);
+    } finally {
+      sessions.setSiteCaller(background);
+    }
+  });
+
+  test('everywhere but a pairing the names are unknown calls, refused before the wallet', async () => {
+    const dapp = await import('../dappBrowser');
+    const sent: unknown[] = [];
+    dapp.initDappBrowser(() => ({ runtime: { sendMessage: async (m: unknown) => void sent.push(m) } }));
+    for (const call of ['createActionFor', 'signActionFor'])
+      await expect(dapp.handleSiteCall(HOST, HOST, call, pay())).rejects.toMatchObject({
+        code: 'ERR_UNSUPPORTED_REQUEST',
+      });
+    expect(sent).toEqual([]);
+  });
 });
 
 test('background.ts checks before it dispatches, and the check at signing is the first wrapper', () => {
   const bg = readFileSync(new URL('../../background.ts', import.meta.url), 'utf8');
-  const check = bg.indexOf('forAccountRefusal(forAccount, { key: unlockedIdentityKey() })');
+  const check = bg.indexOf('accountAskRefusal(accountAsk, { key: unlockedIdentityKey() })');
   expect(check).toBeGreaterThan(0);
   expect(bg.indexOf('case CWIEventName.CREATE_ACTION: {', check)).toBeGreaterThan(check);
   expect(bg.indexOf('runDappRequest(processCWICreateAction(message, respond)')).toBeGreaterThan(check);
