@@ -10,7 +10,7 @@
 import { Hash, Utils } from '@bsv/sdk';
 import { CONTACT_FIELDS, CONTACTS_MAX, type ContactFields, type ContactToSave } from '../../services/contactsAction';
 import { handleFromLabel, looksLikeName, paymailOf, provenLabel } from '../chat/contacts';
-import { hasFrom, isListed, type Card, type Recs } from './cards';
+import { hasFrom, isListed, sameValue, type Card, type Recs } from './cards';
 
 type Shared = Pick<Card, 'name' | 'handle' | 'paymail' | 'identityKey' | 'email' | 'phone' | 'favourite'> & {
   avatar: string | null;
@@ -77,9 +77,8 @@ const load = async (area: StorageArea): Promise<AppBook | null> => {
 const change = (area: StorageArea, fn: (m: AppBook | null) => AppBook | null): Promise<AppBook | null> =>
   inTurn(APP_BOOK, async () => {
     const was = await load(area);
-    const text = JSON.stringify(was);
     const next = fn(was);
-    if (next && JSON.stringify(next) !== text) await area.set({ [APP_BOOK]: next });
+    if (next && !sameValue(next, was)) await area.set({ [APP_BOOK]: next });
     return next;
   });
 
@@ -130,7 +129,6 @@ const theirs = (c: Shared, proofs: AppBook['proofs'], now: number): string[] =>
         const p = proofs[provenLabel(l, c.identityKey!)];
         return p?.ok && now - p.at < PROOF_KEPT_MS && !c.hold?.includes(l);
       });
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The book as the apps see it at `now`: every card that reads differently gets a later `updated`. */
 const settle = (m: AppBook, cards: Record<string, Shared>, now: number): AppBook => {
@@ -141,7 +139,7 @@ const settle = (m: AppBook, cards: Record<string, Shared>, now: number): AppBook
   for (const [id, c] of Object.entries(cards)) {
     const was = m.cards[id];
     const ok = theirs(c, m.proofs, now);
-    out[id] = was && same(was.c, c) && same(was.ok, ok) ? was : { c, ok, updated: next() };
+    out[id] = was && sameValue(was.c, c) && sameValue(was.ok, ok) ? was : { c, ok, updated: next() };
     delete gone[id];
   }
   for (const id of Object.keys(m.cards)) if (!out[id]) gone[id] = next();
@@ -318,14 +316,15 @@ export type SavePlan = {
   /** Only what is empty there now. */
   fields: ContactFields;
 };
-const handles = (c: { handle?: string | null; paymail?: string | null }) =>
-  [c.handle, handleFromLabel(c.paymail)].filter((h): h is string => !!h);
+/** Every $name on a card. What they are called may be one too: "$mallory" saved as a friend's name. */
+const handles = (c: Known) =>
+  [c.handle, handleFromLabel(c.paymail), handleFromLabel(c.name)].filter((h): h is string => !!h);
 const digits = (s: string | undefined) => (s ?? '').replace(/[^\d+]/g, '');
 const hasIt = (c: Known, k: keyof ContactFields, v: string): boolean =>
   k === 'handle'
     ? handles(c).includes(v)
     : k === 'paymail'
-      ? c.paymail === v || (!!handleFromLabel(v) && handles(c).includes(handleFromLabel(v)!))
+      ? c.paymail === v || paymailOf(c.name) === v || (!!handleFromLabel(v) && handles(c).includes(handleFromLabel(v)!))
       : k === 'phone'
         ? digits(c.phone) === digits(v)
         : c.email.trim().toLowerCase() === v;

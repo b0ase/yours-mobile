@@ -65,6 +65,7 @@ import {
   FramedContext,
   framePolicy,
   isFamilyPair,
+  isTopPageOnly,
   needsPairApproval,
   pairKey,
 } from './services/frameAccess';
@@ -164,6 +165,7 @@ import {
   runContactsRead,
   type ContactSaveSheet,
 } from './services/contactsRead';
+import { WalletClosedError } from './services/siteRead';
 import { resolveCallee } from './mobile/calls/peer';
 import { myKey, openMail, peekMail, stampClaim } from './mobile/bmail/client';
 import { readBlockedMirror } from './mobile/bmail/store';
@@ -4367,6 +4369,12 @@ if (!(
     // documentLifecycle), never from the message: an https frame under an https top only, and the first spend/sign
     // from a new (frame origin, top origin) pair asks afresh. Grants stay keyed to the frame's own origin.
     if (!isFromExtension) {
+      // Our own apps' mail and contacts are for their own page, never a frame (services/contactsRead.ts): refused before
+      // the sheet about using the wallet inside another site.
+      if (isTopPageOnly(message?.action) && sender.frameId !== 0) {
+        sendResponse({ type: message.action, success: false, error: 'Open the app on its own page', code: 'ORIGIN' });
+        return true;
+      }
       const frame = framePolicy(sender);
       if (!frame.ok) {
         sendResponse({ type: message?.action, success: false, error: frame.error, code: ORIGIN_CODE });
@@ -7130,7 +7138,7 @@ if (!(
     },
     grant: async (o: string, expiry: number | undefined, account: string) => {
       const store = accountContext?.permissionStore;
-      if (!store) throw new Error('Wallet is locked');
+      if (!store) throw new WalletClosedError();
       // The sheet was about `account`: never store its Allow in another account's store (b-Aware 922). switchAccount
       // swaps the storage service before the new accountContext exists, so a mismatch here means the store is stale.
       if (balanceAccountId() !== account) throw new Error('The account changed. Ask again.');

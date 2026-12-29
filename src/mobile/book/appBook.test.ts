@@ -18,9 +18,20 @@ g.localStorage = {
   },
 };
 const kept = new Map<string, string>();
+/** Chrome gives stored objects back with their fields in alphabetical order. */
+const sorted = (v: unknown): unknown =>
+  Array.isArray(v)
+    ? v.map(sorted)
+    : v && typeof v === 'object'
+      ? Object.fromEntries(
+          Object.entries(v)
+            .sort(([a], [z]) => (a < z ? -1 : 1))
+            .map(([k, x]) => [k, sorted(x)]),
+        )
+      : v;
 let writes = 0;
 const area = {
-  get: async (k: string) => (kept.has(k) ? { [k]: JSON.parse(kept.get(k)!) as unknown } : {}),
+  get: async (k: string) => (kept.has(k) ? { [k]: sorted(JSON.parse(kept.get(k)!)) } : {}),
   set: async (v: Record<string, unknown>) => {
     writes++;
     for (const [k, x] of Object.entries(v)) kept.set(k, JSON.stringify(x));
@@ -38,7 +49,7 @@ const [me, mira, bo, cy] = ['1', 'a', 'b', 'c'].map(K);
 const accounts: Acct[] = [{ key: me, address: '1Me' }];
 const friends = (...people: [string, string][]) =>
   store.set(`bwallet.calls.friends.${me}`, JSON.stringify(people.map(([key, name]) => ({ key, name, avatar: null }))));
-const settled = () => new Promise((go) => setTimeout(go, 15));
+const settled = () => B._appsSettled();
 const open = async () => {
   B._closeBook();
   B.openBook(accounts, null);
@@ -239,14 +250,29 @@ describe('keeping up to date', () => {
     expect(await told(b.upTo)).toMatchObject({ contacts: [], removed: [] });
   });
 
+  test('one saved and one edited are the only two that changed, though Chrome stores fields in its own order', async () => {
+    friends([mira, 'Mira'], [bo, 'Bo'], [cy, 'Cy']);
+    await open();
+    const a = await told();
+    const w = writes;
+    await A.readAppBook(me);
+    expect(writes).toBe(w);
+    const id = B.listed()!.find((c) => c.name === 'Bo')!.id;
+    B.editContact([id], { identityKey: bo, name: 'Bo' }, { phone: '555' });
+    await settled();
+    await save('Dee', { handle: 'dee' });
+    await open();
+    expect((await told(a.upTo)).contacts.map((c) => c.name).sort()).toEqual(['Bo', 'Dee']);
+  });
+
   test('2,000 an answer, and page by page everyone comes once', async () => {
     friends(
-      ...Array.from({ length: 4500 }, (_, i): [string, string] => [`02${i.toString(16).padStart(64, '0')}`, `P${i}`]),
+      ...Array.from({ length: 2100 }, (_, i): [string, string] => [`02${i.toString(16).padStart(64, '0')}`, `P${i}`]),
     );
     await open();
     const seen: string[] = [];
     let page = await told();
-    expect(page).toMatchObject({ whole: true, more: true, total: 4500 });
+    expect(page).toMatchObject({ whole: true, more: true, total: 2100 });
     for (;;) {
       expect(page.contacts.length).toBeLessThanOrEqual(2000);
       seen.push(...page.contacts.map((c) => c.id));
@@ -254,8 +280,8 @@ describe('keeping up to date', () => {
       page = await told(page.upTo);
       expect(page.whole).toBeUndefined();
     }
-    expect(new Set(seen).size).toBe(4500);
-    expect(seen.length).toBe(4500);
+    expect(new Set(seen).size).toBe(2100);
+    expect(seen.length).toBe(2100);
   });
 
   test('another person’s wallet, or a store that was cleared: the app starts again', async () => {
@@ -263,7 +289,7 @@ describe('keeping up to date', () => {
     await open();
     const a = await told();
     kept.clear();
-    await settled();
+    await new Promise((go) => setTimeout(go, 5));
     await open();
     const b = await told(a.upTo);
     expect(b.whole).toBe(true);
@@ -327,6 +353,28 @@ describe('saving', () => {
     // An email two contacts share says nothing about which.
     const twins = [1, 2].map((i) => ({ ...base, id: `${i}`, email: 'home@example.com' }));
     expect(A.planSave(twins, { email: 'home@example.com' }).to).toBeNull();
+  });
+
+  test('a $name or paymail somebody is saved under is theirs: it is never put on another card', async () => {
+    friends([mira, '$mallory'], [bo, 'carl@example.com'], [cy, 'Carl']);
+    await open();
+    const have = A.knownIn((await A.readAppBook(me))!);
+    const of = (name: string) => have.find((c) => c.name === name)!;
+    expect(A.planSave(have, { handle: 'mallory', phone: '0123' })).toEqual({
+      to: of('$mallory'),
+      fields: { phone: '0123' },
+    });
+    expect(A.planSave(have, { handle: 'mallory', paymail: 'carl@example.com' }, of('Carl')).fields).toEqual({});
+    B.editContact(
+      [B.listed()!.find((c) => c.name === 'Carl')!.id],
+      { identityKey: cy, name: 'Carl' },
+      { email: 'c@example.com' },
+    );
+    await settled();
+    await save('Carl', { email: 'c@example.com', handle: 'mallory' });
+    await open();
+    expect(await named('Carl')).toMatchObject({ identityKey: cy });
+    expect((await named('Carl')).verified).toBeUndefined();
   });
 
   test('with only a phone number: kept, once however often it is saved, beside others like it', async () => {

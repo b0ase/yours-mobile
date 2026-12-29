@@ -16,6 +16,13 @@
  */
 import { sameHost } from './permissionSite';
 
+/** Allowed while the wallet was not open, so there was nowhere to keep it: answered as LOCKED. */
+export class WalletClosedError extends Error {
+  constructor() {
+    super('Wallet is locked');
+  }
+}
+
 /** The sheet's answer: false for Not now or close; else the expiry (unix seconds) the grant should carry. */
 export type SiteReadAnswer = false | { expiry?: number } | SiteReadFailure;
 /** The card was never answered (it expired, or could not be shown): not a No, so nothing is remembered. */
@@ -203,7 +210,7 @@ export async function runSiteRead<T, A = T>(
     const answer = await finish(value);
     return (await refused()) ?? { success: true, data: answer };
   } catch (e) {
-    if (await deps.locked().catch(() => false))
+    if (e instanceof WalletClosedError || (await deps.locked().catch(() => false)))
       return { success: false, error: `Unlock ${walletName} first`, code: 'LOCKED' };
     return { success: false, error: e instanceof Error ? e.message : String(e), code: 'ERROR' };
   }

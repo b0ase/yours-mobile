@@ -53,6 +53,7 @@ const B = await import('./store');
 const mail = await import('../bmail/store');
 const { split } = await import('../bmail/route');
 const D = await import('./draft');
+const { sameValue } = await import('./cards');
 const { newsLines } = await import('../friends/FriendsNotice');
 const { canMessage, contactLine, mergeContacts, payTarget, proveLabels, provenLabel, sameContact } =
   await import('../chat/contacts');
@@ -648,6 +649,22 @@ describe('two devices', () => {
     expect(Object.keys(dropOldRemovals({ 'k:x': removed }, REMOVED_KEPT_MS + 3))).toEqual([]);
     expect(Object.keys(dropOldRemovals({ 'k:x': old }, REMOVED_KEPT_MS + 3))).toEqual(['k:x']);
   });
+});
+
+test('a card that says the same is not a change, whatever order its fields were stored in', () => {
+  list(boase, [mira, 'Mira']);
+  B.openBook(three, null);
+  // Taken in again, over the card as it was stored.
+  const k = `bwallet.book.${boase.key}`;
+  save(k, { ...JSON.parse(store.get(k)!), brought: [] });
+  const { at } = B._book()!.recs[`k:${mira}`];
+  restart();
+  expect(B._book()!.recs[`k:${mira}`].at).toBe(at);
+  expect(sameValue({ a: 1, b: undefined }, { b: undefined, a: 1 })).toBe(true);
+  expect(sameValue({ a: 1, b: undefined }, { a: 1 })).toBe(true);
+  expect(sameValue({ a: [1, 2] }, { a: [2, 1] })).toBe(false);
+  expect(sameValue({ a: null }, { a: {} })).toBe(false);
+  expect(sameValue([], {})).toBe(false);
 });
 
 describe('review of 658d17c2', () => {

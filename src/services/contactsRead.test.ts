@@ -24,6 +24,7 @@ import {
   type ContactSaveDeps,
   type ContactsReadDeps,
 } from './contactsRead';
+import { isTopPageOnly } from './frameAccess';
 import { leftKey } from './leftUnticked';
 import {
   PermissionBundler,
@@ -33,6 +34,7 @@ import {
   type PermissionBundle,
 } from './permissionBundle';
 import { isReservedBasket } from './reservedBaskets';
+import { WalletClosedError } from './siteRead';
 
 const ME = `02${'a'.repeat(64)}`;
 const MIRA = `03${'b'.repeat(64)}`;
@@ -208,6 +210,35 @@ describe('getContacts', () => {
     expect(await save({ name: 'Dee' }, s)).toEqual({ success: true, data: { saved: true, me: ME } });
     open = OTHER;
     expect(await save({ name: 'Dee' }, s)).toEqual({ success: true, data: { saved: true, me: OTHER } });
+  });
+
+  test('allowed while the wallet was not open: LOCKED, as for any other call', async () => {
+    const grant = async () => {
+      throw new WalletClosedError();
+    };
+    expect(await read(APP, {}, readDeps({ grant }).d)).toEqual({
+      success: false,
+      error: 'Unlock bWalletX first',
+      code: 'LOCKED',
+    });
+    const bg = readFileSync(resolve(__dirname, '../background.ts'), 'utf8');
+    const from = bg.indexOf('grant: async (o: string, expiry: number | undefined, account: string)');
+    expect(bg.slice(from, from + 250)).toContain('if (!store) throw new WalletClosedError();');
+  });
+
+  test('inside another site’s page: refused before the sheet about using the wallet there', () => {
+    expect([GET_CONTACTS_ACTION, SAVE_CONTACT_ACTION, 'bwxGetMail', 'getPublicKey'].map(isTopPageOnly)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+    const bg = readFileSync(resolve(__dirname, '../background.ts'), 'utf8');
+    const gate = bg.indexOf('if (isTopPageOnly(message?.action) && sender.frameId !== 0) {');
+    expect(gate).toBeGreaterThan(0);
+    expect(bg.slice(gate, gate + 250)).toContain("code: 'ORIGIN' });\n        return true;");
+    expect(gate).toBeLessThan(bg.indexOf('needsPairApproval(message.action)'));
+    expect(gate).toBeLessThan(bg.indexOf('const frame = framePolicy(sender);'));
   });
 
   test('without a yes, nothing says who is here', async () => {
