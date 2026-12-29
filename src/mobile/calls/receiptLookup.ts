@@ -40,8 +40,8 @@ export type LookupDeps = {
   before: (card: RateCard) => Promise<Before>;
   /** BSV payments this wallet took in through its paymail, the newest ones: what each brought, in satoshis. */
   paymail: () => Promise<{ txid: string; sats: number; received?: number; from?: string }[]>;
-  /** Ask the server again when it took them in: another page or device may have done the taking. */
-  times: () => Promise<unknown>;
+  /** Ask the server again when it took them in: another page or device may have done the taking. False: not asked now. */
+  times: () => Promise<boolean>;
   /** Is this name (as the payment gave it) the caller's? */
   isCaller: (from: string) => Promise<boolean>;
   /** Take in what waits in the paymail inbox now. */
@@ -71,6 +71,9 @@ export class ReceiptLookup {
   /** The list was complete before the call was answered: nothing on it can be this call's. */
   private onTime = false;
   private readonly tip: Promise<number | null>;
+  /** One reading of the wallet's or MNEE's list for all the payments looked up in one round. */
+  private rounds = false;
+  private reading: Promise<{ all: Arrived[]; whole: boolean }> | null = null;
 
   /** Made before the call is answered, so before the caller can have paid for it. */
   constructor(
@@ -107,10 +110,24 @@ export class ReceiptLookup {
     return this.loading;
   }
 
-  private async list(): Promise<Arrived[]> {
+  /** A new round of looking: the lists are read once more. */
+  round(): void {
+    this.rounds = true;
+    this.reading = null;
+  }
+
+  private list(collect = true): Promise<{ all: Arrived[]; whole: boolean }> {
+    if (!this.rounds) return this.read(collect);
+    return (this.reading ??= this.read(collect));
+  }
+
+  /** `whole`: the inbox could be read too, so what isn't here hasn't come. */
+  private async read(collect: boolean): Promise<{ all: Arrived[]; whole: boolean }> {
     const { asset } = this.card;
-    if (asset.kind === 'bsv') return (await this.deps.paymail()).map((p) => ({ ...p, units: p.sats }));
-    return asset.kind === 'mnee' && asset.address ? this.deps.mnee(asset.address) : [];
+    let whole = true;
+    if (asset.kind === 'bsv' && collect) await this.deps.collect().catch(() => (whole = false));
+    if (asset.kind === 'bsv') return { all: (await this.deps.paymail()).map((p) => ({ ...p, units: p.sats })), whole };
+    return { all: asset.kind === 'mnee' && asset.address ? await this.deps.mnee(asset.address) : [], whole };
   }
 
   /** What came with it, in the asset's own units (BSV: satoshis), and when; null when nothing did. */
@@ -124,13 +141,11 @@ export class ReceiptLookup {
       const sum = mine.reduce((s, o) => s + (/^\d+$/.test(o.amt) ? BigInt(o.amt) : 0n), 0n);
       return sum > 0n ? { units: Number(sum) / 10 ** asset.dec, at: mine[0].at, height: mine[0].height } : null;
     }
-    let collected = true;
-    if (asset.kind === 'bsv') await this.deps.collect().catch(() => (collected = false));
-    const mine = async () => (await this.list()).filter((a) => a.txid === txid);
-    let got = await mine();
+    const { all, whole } = await this.list();
+    let got = all.filter((a) => a.txid === txid);
     if (asset.kind === 'bsv' && got.some((a) => a.received === undefined)) {
-      await this.deps.times().catch(() => undefined);
-      got = await mine();
+      if (await this.deps.times().catch(() => false)) this.reading = null;
+      got = (await this.list(false)).all.filter((a) => a.txid === txid);
     }
     const units = got.reduce((s, a) => s + a.units, 0);
     if (units > 0) {
@@ -138,7 +153,7 @@ export class ReceiptLookup {
       const received = taken.length ? Math.min(...taken) : undefined;
       return { units, at: got[0].at, height: got[0].height, received, from: got.find((a) => a.from)?.from };
     }
-    if (!collected) throw new Error('The paymail inbox could not be read');
+    if (!whole) throw new Error('The paymail inbox could not be read');
     return null;
   }
 

@@ -7,7 +7,8 @@ import { verifyCaller } from './peer';
 import { isPlainToken } from '../../utils/plainPayment';
 import type { Before, LookupDeps, When } from './receiptLookup';
 
-const NEWEST = 40;
+/** More than can wait at once (receipts.ts MAX_PENDING), so all of them are found when they come together. */
+const NEWEST = 100;
 /** For the list of what was there before: well more than NEWEST, so one that is new among those is new indeed. */
 const BEFORE = 1000;
 const INBOX_PAGES = 5;
@@ -147,9 +148,10 @@ export const receiptDeps = (ctx: OneSatContext, caller: string, timesAt = { last
   paymail: () => paymailPayments(ctx),
   collect: () => collectPaymailNow(ctx, { fresh: true }),
   times: async () => {
-    if (Date.now() - timesAt.last < TIMES_MS) return;
+    if (Date.now() - timesAt.last < TIMES_MS) return false;
     timesAt.last = Date.now();
     await readPaymailTimes((u, i) => fetch(u, i), ctx.wallet);
+    return true;
   },
   isCaller: async (from) => (await verifyCaller((u, i) => fetch(u, i), caller, from)).verified,
   usdPerBsv: async () => cachedExchangeRate() || (await fetchExchangeRate('main').catch(() => 0)),
