@@ -209,6 +209,12 @@ export const MINT_CARDS: MintCard[] = [
               sub: 'Describe it, then mint the one you like',
               action: { flow: 'picture' },
             },
+            {
+              id: 'ad',
+              title: 'An advert for your business',
+              sub: 'Order a bAd: tell b what you sell, b makes the ad',
+              action: { flow: 'ad' },
+            },
             ...(MINT_PREVIEWS_ENABLED
               ? [
                   { id: 'series', title: 'A series', sub: 'The same idea, a little different each time', action: SOON },

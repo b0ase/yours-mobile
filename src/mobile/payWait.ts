@@ -169,6 +169,42 @@ export const paidOnChain =
     }
   };
 
+/**
+ * Did a payment of exactly `sats` reach `to` since `since`? Unlike paidOnChain, "couldn't look" is its own answer:
+ * 'none' only when the whole history was read. For amounts nobody else pays (bAd orders).
+ */
+export type Look = { txid: string } | 'none' | 'unknown';
+export const lookForPayment =
+  (fetchFn: typeof fetch = (...a) => fetch(...a), ms = LOOK_MS) =>
+  async (to: string, sats: number, since: number): Promise<Look> => {
+    const get = async <T>(path: string): Promise<T> => {
+      const r = await withTimeout(fetchFn(`${WOC}${path}`, { credentials: 'omit' }), ms, 'WhatsOnChain');
+      if (!r.ok) throw new Error(`WhatsOnChain ${r.status}`);
+      return (await r.json()) as T;
+    };
+    type History = { result?: { tx_hash: string; height?: number }[]; nextPageToken?: string };
+    type Tx = { blocktime?: number; vout?: { value?: number; scriptPubKey?: { addresses?: string[] } }[] };
+    try {
+      const fresh = await get<History>(`/address/${to}/unconfirmed/history`);
+      const mined = await get<History>(`/address/${to}/confirmed/history?limit=1000`);
+      if (!Array.isArray(fresh.result) || !Array.isArray(mined.result) || mined.nextPageToken) return 'unknown';
+      const ids = [...fresh.result, ...mined.result.sort((a, b) => (b.height ?? 0) - (a.height ?? 0))];
+      for (const [i, { tx_hash: txid }] of ids.entries()) {
+        if (i >= 40) return 'unknown';
+        const tx = await get<Tx>(`/tx/hash/${txid}`);
+        if (!tx.vout) return 'unknown';
+        if (tx.blocktime && tx.blocktime * 1000 < since - LOOK_BACK_MS) return 'none';
+        if (tx.vout.some((v) => Math.round((v.value ?? 0) * 1e8) === sats && v.scriptPubKey?.addresses?.includes(to)))
+          return { txid };
+      }
+      return 'none';
+    } catch {
+      return 'unknown';
+    }
+  };
+/** Blocks are listed by height and their times are rough, so look a little further back before saying "none". */
+const LOOK_BACK_MS = 2 * 3_600_000;
+
 export type Resolution = { state: 'sent'; txid: string } | { state: 'pending' } | { state: 'none' } | { state: 'free' };
 
 /**

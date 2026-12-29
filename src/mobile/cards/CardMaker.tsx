@@ -80,6 +80,7 @@ const usd = (n: number) => `$${n < 1 ? n.toFixed(2) : n.toFixed(2).replace(/\.00
 export default function CardMaker({
   onBack,
   onMint,
+  onBad,
   initialKind = 'card',
 }: {
   onBack: () => void;
@@ -87,6 +88,8 @@ export default function CardMaker({
   initialKind?: MakeKind;
   /** Hand the card to the Picture mint (the user pays the normal mint fee there). */
   onMint: (file: File, title: string, to: string) => void;
+  /** Open the bAd maker (BadMaker.tsx): it replaces the one-picture advert once the service sells it. */
+  onBad?: () => void;
 }) {
   const { apiContext } = useServiceContext();
   const [price, setPrice] = useState<CardPrice | null>(null);
@@ -129,7 +132,8 @@ export default function CardMaker({
   const chosen = price?.models?.find((m) => m.id === model);
   const isAd = make_ === 'ad';
   const adPrice = isAd && price ? adPriceFor(price, format) : undefined;
-  const adsOffered = !!price?.ads?.formats.length;
+  const bad = onBad ? price?.bad : null;
+  const adsOffered = !!bad || !!price?.ads?.formats.length;
   const canSpicy = !isAd && SPICY_ENABLED && spicyAvailable(chosen, { web, optIn });
   const wantSpicy = canSpicy && spicy && adultOk;
   const kind = price ? (price.kinds.find((k) => k.id === make_) ?? price.kinds[0]) : undefined;
@@ -433,7 +437,7 @@ export default function CardMaker({
               [
                 ['card', 'Greeting card'],
                 ['image', 'Any picture'],
-                ...(adsOffered || isAd ? ([['ad', 'Advert']] as const) : []),
+                ...(adsOffered || isAd ? ([['ad', bad ? 'bAd' : 'Advert']] as const) : []),
               ] as const
             ).map(([id, label]) => (
               <button
@@ -441,7 +445,7 @@ export default function CardMaker({
                 type="button"
                 role="tab"
                 aria-selected={make_ === id}
-                onClick={() => setMake(id)}
+                onClick={() => (id === 'ad' && bad ? onBad?.() : setMake(id))}
                 className="rounded-lg py-2 text-xs font-bold border-0 cursor-pointer"
                 style={
                   make_ === id ? { background: GOLD, color: '#1a1400' } : { background: 'transparent', color: '#ccc' }
@@ -572,6 +576,20 @@ export default function CardMaker({
                 {prompt.length}/{MAX_PROMPT}
               </div>
             </>
+          )}
+          {make_ === 'image' && bad && (
+            <p className="m-0 text-xs" style={{ color: '#bbb' }}>
+              This is one picture from your words. Advertising something?{' '}
+              <button
+                type="button"
+                onClick={onBad}
+                className="p-0 bg-transparent border-0 cursor-pointer text-xs font-bold underline"
+                style={{ color: GOLD }}
+              >
+                Order a bAd ({usd(bad.usd)})
+              </button>
+              : 3 drafts, one change, a {bad.loopSeconds}-second loop, and your words spelled exactly as you type them.
+            </p>
           )}
           {!isAd && !!price?.models?.length && (
             <label className="flex flex-col gap-1 text-xs" style={{ color: '#bbb' }}>

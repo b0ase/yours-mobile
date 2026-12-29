@@ -56,6 +56,12 @@ export const BANNED = [
   'sell it or give it away',
   'Choose a price between',
   'Search, buy or claim',
+  // bAds and AI pictures are bought from us: bWalletX only (GREETING_CARDS_ENABLED)
+  'v1/cards/',
+  'Order a bAd',
+  'b makes your advert',
+  'Pick your favourite',
+  'bwx.bads.paying',
   // bApps tiles a store build leaves out (26 Dec 2026): bapps.ts, bappStandard.ts and the Coming list
   'bSearchX',
   'bMarketX',
