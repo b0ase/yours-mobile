@@ -50,7 +50,6 @@ const Note = () => {
 
   const [onlyBad, setOnlyBad] = useState<string | null>(null);
   const [answering, setAnswering] = useState(false);
-  const only = ready && state.on && !!state.noticedAt && state.askOnly && subs.length > 0;
   const answer = (yes: boolean) => {
     if (answering || !store) return;
     setAnswering(true);
@@ -62,6 +61,8 @@ const Note = () => {
   const deleted = deletedWarning(state);
   const moved = movedWarning(subs);
   const which = whichWarning(subs.filter((s) => s.status !== 'paused'));
+  // One question at a time: which device pays comes first, and "the other one" answers this too.
+  const only = ready && state.on && !!state.noticedAt && state.askOnly && subs.length > 0 && !which;
   const words = closed || !state.on ? null : first ? NOTICE : homeWarning(state, Date.now(), usbOn);
   return (
     <>

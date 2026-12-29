@@ -15,7 +15,7 @@ import {
   type Subscription,
 } from './pots';
 import { payDue, UNCHECKED } from './payDue';
-import { runHere, takenElsewhere, type BackupDeps, type Payment } from '../walletBackup/engine';
+import { answerOnly, runHere, takenElsewhere, type BackupDeps, type Payment } from '../walletBackup/engine';
 import { setAgentStopped } from '../agents/agentAccounts';
 import { applyStoppedSites, noteSubscribedSites } from './stopSiteSubs';
 import { siteKey } from '../../services/siteBlockGate';
@@ -168,6 +168,8 @@ export async function choosePayer(potId: string, here: boolean) {
   } else {
     for (const s of live()) pauseSub(s.id);
     setAgentStopped(potId, true);
+    // There is another one: no need to ask whether this is the only device.
+    if (env) await answerOnly(env, false).catch(() => undefined);
   }
   for (const s of listSubs(potId)) if (s.which) saveSub({ ...s, which: undefined });
   if (here) chargeSoon();

@@ -10,7 +10,7 @@ import { _hearNotices } from '../pots/notifyPots';
 import { payDue } from '../pots/payDue';
 import { getSub, makePot, pauseSub, resumeSub, saveSub } from '../pots/pots';
 import { choosePayer, startPot, startPots, stopPots } from '../pots/potsEngine';
-import { backUpNow, markNoticed, runHere, takenElsewhere, type Payment } from './engine';
+import { backUpNow, markNoticed, readState, runHere, takenElsewhere, type Payment } from './engine';
 import { makeWorld, ORIGIN, type World } from './testServer';
 
 setDefaultTimeout(60_000);
@@ -138,7 +138,10 @@ describe('two devices both pay a pot: the person’s answer', () => {
 
   test('the other one: all of the pot stops here, the question is gone, and the other one goes on', async () => {
     await askedOnLaptop();
+    expect((await readState(laptop.store)).askOnly).toBe(true);
     await choosePayer(id, false);
+    // They just said there is another one.
+    expect((await readState(laptop.store)).askOnly).toBeUndefined();
     expect(statuses()).toEqual(['paused', 'paused']);
     expect(getAgentAccount(id)?.stopped).toBe(true);
     expect(['rent', 'music'].map((s) => getSub(s)?.which)).toEqual([undefined, undefined]);

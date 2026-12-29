@@ -136,7 +136,7 @@ export const ONLY_ASK =
 export const START_AGAIN_LINE =
   'What the server still has and what is on this device become the newest backup. Something you only changed on another device lately may be missing until that device backs up again. No backup is deleted.';
 /** Under the question before a contact is removed. */
-export const REMOVED_LINE = 'Older backups still hold them until those are deleted.';
+export const REMOVED_LINE = 'Older backups still hold your notes until those backups go.';
 export const whichWarning = (subs: { payee: { name: string }; which?: string }[]): string | null => {
   const open = subs.filter((s) => s.which);
   if (!open.length) return null;

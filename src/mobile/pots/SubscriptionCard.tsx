@@ -26,6 +26,8 @@ const MUTED = '#98A2B3';
 const LINE = '#2b2f36';
 const CARD = '#17191E';
 
+/** Something the person should know. A bar, not amber text: that can't be read on a light theme. */
+const NEWS = { borderLeft: '2px solid #FDB022', paddingLeft: 8 };
 const STATUS: Record<Subscription['status'], { label: string; color: string }> = {
   active: { label: 'Active', color: '#6CE9A6' },
   lowFunds: { label: 'Low funds', color: '#FDB022' },
@@ -136,13 +138,13 @@ export const SubscriptionCard = ({
       {sub.needsReview && !over && <ReviewPayee sub={sub} />}
       {sub.which && live && !sub.needsReview && <WhichDevice sub={sub} />}
       {sub.movedTo && !over && (
-        <div className="text-xs" style={{ color: '#FDB022' }} data-testid="sub-moved">
+        <div className="text-xs text-white" style={NEWS} data-testid="sub-moved">
           {movedText(sub.movedTo.name)}
         </div>
       )}
       {live && !sub.which && getAgentAccount(sub.potId)?.stopped && <PotStopped potId={sub.potId} />}
       {sub.unchecked?.told && live && !sub.needsReview && (
-        <div className="flex flex-col gap-2 text-xs" style={{ color: '#FDB022' }} data-testid="sub-unchecked">
+        <div className="flex flex-col gap-2 text-xs text-white" style={NEWS} data-testid="sub-unchecked">
           Waiting: we couldn’t check whether another of your devices already pays this. If you know it doesn’t, pay it
           here.
           <button
@@ -195,7 +197,7 @@ export const SubscriptionCard = ({
 const PotStopped = ({ potId }: { potId: string }) => {
   const guard = useResumeGuard();
   return (
-    <div className="flex flex-col gap-2 text-xs" style={{ color: '#FDB022' }} data-testid="sub-pot-stopped">
+    <div className="flex flex-col gap-2 text-xs text-white" style={NEWS} data-testid="sub-pot-stopped">
       The {getPot(potId)?.name ?? 'pot'} pot is stopped on this device, so nothing is paid from here.
       <button
         type="button"
@@ -223,7 +225,7 @@ const WhichDevice = ({ sub }: { sub: Subscription }) => {
       .finally(() => setBusy(false));
   };
   return (
-    <div className="flex flex-col gap-2 text-xs" style={{ color: '#FDB022' }} data-testid="sub-which">
+    <div className="flex flex-col gap-2 text-xs text-white" style={NEWS} data-testid="sub-which">
       This pot also pays from {sub.which}. Which device should pay? Nothing is paid from this one until you choose.
       <div className="flex gap-2">
         {(
