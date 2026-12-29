@@ -6,12 +6,21 @@ import type { ChromeStorageService } from '../../services/ChromeStorage.service'
 import type { BackupProblem } from './protocol';
 import type { Counts, Tally } from './records';
 
+export type Owner = { address: string; key: string };
 export type WalletBackupState = {
   v: 1;
+  /** When the person was told about the backup on this device. Nothing leaves it before that. */
+  noticedAt?: number;
+  /** Accounts restored or imported here that the person said are theirs. */
+  mine?: Record<string, true>;
+  /** Main accounts this device backed up for before. Their copies are still on the server. */
+  olds?: Owner[];
+  /** The new main account's copy was saved and read back: only then may an old one's copies be deleted. */
+  readBack?: boolean;
   /** On for everyone until they turn it off. */
   on: boolean;
   /** The account whose key locks the copies. Picked once, then kept (engine.ts ownerOf). */
-  owner?: { address: string; key: string };
+  owner?: Owner;
   /** This device's random id in records. */
   dev?: string;
   /** Number of the last copy this device read or saved. null = none yet since it was turned on. */

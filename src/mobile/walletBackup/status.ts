@@ -1,6 +1,7 @@
 /** The words the backup shows. Pure, so the wording is tested. */
 import { APP_NAME } from '../storeBuild';
 import { BackupError, type BackupProblem } from './protocol';
+import type { Elsewhere } from './engine';
 import type { Counts } from './records';
 import type { WalletBackupState } from './state';
 
@@ -10,8 +11,21 @@ export const LOCKED_LINE =
 export const NOT_IN_IT =
   'Your money, your 12 words and your passwords are not in this backup. Keep your 12 words written down.';
 export const STOPPED_LINE =
-  'Pots and subscriptions come back stopped, to accounts that are on this device. Resume a subscription on one device only, or both will pay.';
-export const USB_LINE = 'Off while your USB security key is on.';
+  'Pots and subscriptions come back stopped, to accounts that are on this device. Before you resume one that runs on another device, the wallet asks.';
+/** Shown once, before anything leaves the device. */
+export const NOTICE = 'Contacts & settings now back up.';
+export const NOT_SAVED_LINES = [
+  'Your money, and what you have spent',
+  'Your 12 words, keys and passwords',
+  'Letters you received, and files or NFTs sent with a letter',
+  'Card pictures and account pictures from your photos',
+  'Agent chats',
+  'Connected sites and apps, what they may do, and sign-ins',
+  'One-tap pay, tip amounts, Face ID and fingerprint',
+  'How much of a subscription is already paid',
+];
+export const USB_LINE = 'Backup is off because your USB security key is on.';
+export const LATER_LINE = 'Not backed up yet. It will try again by itself.';
 
 export const problemText = (code: BackupProblem): string => {
   switch (code) {
@@ -28,9 +42,13 @@ export const problemText = (code: BackupProblem): string => {
     case 'newer':
       return `Another device has a newer ${APP_NAME}. Update it here to back up.`;
     case 'damaged':
-      return "The newest backup couldn't be opened, so nothing was saved over it.";
+      return "The newest backup couldn't be opened, so nothing was saved over it. Start from an older one below.";
     case 'older':
       return "The server gave an old backup, so it wasn't used. If this stays, turn the backup off and on again.";
+    case 'unreadable':
+      return "That backup can't be opened either. Pick another one.";
+    case 'later':
+      return LATER_LINE;
     case 'gone':
       return 'That backup is no longer kept. Pick another one.';
     case 'too-big':
@@ -45,6 +63,8 @@ export const problemText = (code: BackupProblem): string => {
       return "The server couldn't do that right now. The last backup is still kept.";
   }
 };
+/** The server isn't ready. Nothing for the person to do, so it isn't shown as something wrong. */
+export const isQuiet = (p: BackupProblem | null | undefined): boolean => p === 'later' || p === 'full';
 export const errorText = (e: unknown): string => problemText(e instanceof BackupError ? e.code : 'storage');
 
 const ago = (ms: number): string => {
@@ -61,7 +81,7 @@ export const statusLine = (s: WalletBackupState, now: number, usbOn = false): st
   if (usbOn) return USB_LINE;
   if (!s.on) return s.offBecause === 'deleted' ? 'Off. The backup was deleted.' : 'Off.';
   const last = s.lastSavedAt ? `Last backed up ${ago(now - s.lastSavedAt)}.` : 'Not backed up yet.';
-  return s.problem ? `${last} ${problemText(s.problem)}` : last;
+  return s.problem && !isQuiet(s.problem) ? `${last} ${problemText(s.problem)}` : last;
 };
 
 const LABELS: readonly [keyof Counts, string, string][] = [
@@ -69,7 +89,8 @@ const LABELS: readonly [keyof Counts, string, string][] = [
   ['sent', 'sent letter', 'sent letters'],
   ['posts', 'saved post', 'saved posts'],
   ['payments', 'pot or subscription', 'pots and subscriptions'],
-  ['notes', 'album or note', 'albums and notes'],
+  ['notes', 'album, note or signature', 'albums, notes and signatures'],
+  ['chats', 'pinned, muted or archived chat', 'pinned, muted or archived chats'],
   ['settings', 'setting', 'settings'],
 ];
 export const countLines = (c: Counts): string[] =>
@@ -77,8 +98,36 @@ export const countLines = (c: Counts): string[] =>
 
 /** What a backup brought to this device. null: nothing. */
 export const arrivedText = (n: number): string | null => (n ? `Brought back ${n} thing${n === 1 ? '' : 's'}.` : null);
-export const leftOutText = (n: number): string =>
-  `${n} other account${n === 1 ? '' : 's'} on this device ${n === 1 ? "isn't" : "aren't"} in it.`;
+
+export const WARN_AFTER_MS = 3 * 86_400_000;
+/**
+ * Home, after three days without a good backup: only when it was tried lately and something is wrong, so opening the app
+ * after a holiday says nothing. Never for a server that isn't taking backups yet. null: nothing to say.
+ */
+export const homeWarning = (s: WalletBackupState, now: number, usbOn: boolean): string | null => {
+  if (usbOn || !s.on || !s.noticedAt || !s.problem || s.problem === 'later') return null;
+  if (now - Math.max(s.lastSavedAt ?? 0, s.noticedAt) < WARN_AFTER_MS) return null;
+  if (now - (s.lastTriedAt ?? 0) > 86_400_000) return null;
+  return s.lastSavedAt
+    ? `Last backup: ${ago(now - s.lastSavedAt)}.`
+    : 'Your contacts and settings are not backed up yet.';
+};
+
+/** Resume, when another device has it running or nobody can say. */
+export const resumeText = (e: Elsewhere): { title: string; text: string; go: string } | null =>
+  e.state === 'yes'
+    ? {
+        title: `This is running on ${e.device}`,
+        text: 'If you resume it here, it stops there the next time that device opens and reads the backup. Until then both could pay. If you no longer have that device, go on.',
+        go: 'Run it here instead',
+      }
+    : e.state === 'unknown'
+      ? {
+          title: "Couldn't check your other devices",
+          text: 'If this is running on another device too, both will pay.',
+          go: 'Resume here anyway',
+        }
+      : null;
 
 /** null: nothing to tell. */
 export const shrunkText = (s: WalletBackupState): string | null => {

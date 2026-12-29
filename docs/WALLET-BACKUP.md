@@ -4,6 +4,9 @@ The wallet keeps a locked copy of what the 12 words don't bring back: contacts, 
 posts, pots and subscriptions (stopped), card designs, names, layout, notes and display settings. It is **not** a backup
 of money, keys or words, and is never called one. The settings row is **Settings › Backup**.
 
+Nothing leaves the device before the person has seen the notice on Home (`WalletBackupNote.tsx`, once, one line) or opened
+the screen. Home also warns after three days without a good backup, but not while the server answers 503 `not-available`.
+
 Off unless the build sets `VITE_WALLET_BACKUP=1` (`src/mobile/walletBackup/flag.ts`). With it off nothing is shown, read
 or sent.
 
@@ -21,23 +24,29 @@ or sent.
 
 The key is the main account's: the one picked in account syncing while that is on, otherwise the first account on the
 device that isn't an agent account or a pot. It is remembered. If it leaves the device the backup stops and says so; it
-never moves by itself to another account. Picking another main account starts a new backup with that account's key and
-leaves the old copies where they are.
+never moves by itself to another account. Picking another main account starts a new backup with that account's key. Once
+that one is saved and read back, the screen offers to delete the old account's copies; they stay unless the person does.
 
 Only that account's data and the accounts account syncing would include (made here, or picked by the person) are in it.
-An account that was restored or imported may be someone else's, so it is left out and the screen says how many are.
+An account that was restored or imported may be someone else's, so it is left out until the person taps
+"This one is mine too, include it".
 
 ## Records
 
 `{ id, v, at, dev }`, id `<storage key>|<account address or empty>|<item>`, or `contact||<id>` for the address book.
-Newest `at` wins, ties by `dev`; `v: null` is a delete, kept 180 days; a time in the future becomes now. Records this
+Cards are merged by the address book's own `mergeRecs`, never here, and handed on whole: lists stay lists and unknown
+fields stay. For everything else the newest `at` wins, ties by `dev`; `v: null` is a delete, kept 180 days; a time in the future becomes now. Records this
 version doesn't know, or for an account that isn't here, are carried along untouched and never written to the device.
 
 The wallet's stores don't keep edit times. The device remembers a hash of each item under `bwallet.backup.seen`: a
-different hash is an edit made now. A list that is missing or can't be read is a loss, not a delete, and comes back.
+different hash is an edit, dated when the wallet notices: within ten seconds while it is open, and on open for anything
+else, network or not (`note`). An edit counts as sent only when the server has it (`rev`, `sent`). A list that is missing or can't be read is a loss, not a delete, and comes back.
 
 Pots and subscriptions come back stopped / paused, without progress, and only to an account on the device. One already
 there is never changed, except that cancelled elsewhere becomes cancelled here.
+
+Which device runs a pot or subscription is a record of its own (`#run`). Resume reads the newest copy and asks when that is
+another device; going on moves it here, and the other one stops when it next reads the backup.
 
 Anything new that looks like recovery words or a private key is left out of the copy and stays on the device.
 
@@ -60,17 +69,16 @@ Ops: `head`, `get { n? }`, `list`, `put { expect, bundle, shrunk? }` (409 when a
 Tests use `testServer.ts`, a pretend one in memory.
 
 `deleted: true` means the person deleted the backup: the wallet turns it off until they turn it on. A newest copy that
-can't be opened is never written over. `shrunk: true` goes with a copy that has under half the contacts or records of
+can't be opened is never written over by itself: the person can pick an older one to start from, which is merged with the
+device and saved as the newest. Every copy stays. Any 503 is "try later" and never shown as something wrong. `shrunk: true` goes with a copy that has under half the contacts or records of
 the one before; the person is told and can bring that one back.
 
 ## Not in this version
 
 - Card pictures (`bw-card-img`, `bw-card-lib`): each can be bigger than everything else together; a copy is at most 4 MB.
 - What went with a sent letter (NFT, agreement, offer, signed note).
-- Account names and icons: account syncing carries them.
-- Chat list order, pins and archive: kept by chat handle, which can't be tied to one of the accounts here.
-- The saved signature drawing: it signs documents.
+- Account pictures kept as data (from the person's photos): too big. Names and picture links are saved.
 - Agent chats and cards: they can hold anything a person pasted.
 - Hidden stories, pictures and listings, archived bureau items, own strategies, notes on keys paid, name offers denied,
   notifications, worn site themes, bAvatar variant: candidates for later.
-- The notice the first time, and the warning on Home after three days without a backup.
+- Calendars: nothing about them is kept on the device today. The place for it is the list in `keys.ts`.

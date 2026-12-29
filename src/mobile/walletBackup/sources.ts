@@ -7,16 +7,30 @@
 import { ORDER } from './records';
 
 export type Account = { id: string; pub: string };
-export type Kind = 'letters' | 'posts' | 'payments' | 'notes' | 'settings';
+export type Kind = 'letters' | 'posts' | 'payments' | 'notes' | 'chats' | 'settings';
+export type Ctx = {
+  /** This device: its id in records, and what the person would call it. */
+  dev: string;
+  device: string;
+  /** Whether this device has had the item in the backup before. */
+  known: (item: string) => boolean;
+  /** Whether another device changed the item since this one last had it. */
+  news: (item: string) => boolean;
+};
 export type Items = Map<string, unknown>;
 
 export type Source = {
-  /** The storage key. `*` stands for the account: its identity address, or its public key with `by: 'pub'`. */
+  /** The storage key. `*` stands for the account: its identity address, its public key with `by: 'pub'`, or
+   * the chat handle it is signed in with, with `by: 'chat'`. */
   key: string;
   kind: Kind;
-  by?: 'pub';
+  by?: 'pub' | 'chat';
+  /** 'account': a field of the stored account, which isn't in localStorage (engine.ts reads and writes it). */
+  at?: 'account';
   /** One storage key that holds every account's items: read and written per account all the same. */
   shared?: true;
+  /** Another key its items depend on, so a change there is noticed too. */
+  also?: string;
   /**
    * 'keep': an item that isn't here any more was not deleted by the person (a letter this device trimmed, a pot whose
    * account left), so its record stays; or a test for which items that goes for. Without it, an item gone from a list that is still there is a delete.
@@ -24,15 +38,20 @@ export type Source = {
   gone?: 'keep' | ((item: string) => boolean);
   /**
    * The items in the stored text. null: it is missing or can't be read, which is a loss and never a delete, so the
-   * backup's copy comes back. `known`: whether this device has had the item in the backup before.
+   * backup's copy comes back.
    */
-  read(raw: string | null, a: Account | null, known: (item: string) => boolean): Items | null;
+  read(raw: string | null, a: Account | null, ctx: Ctx): Items | null;
+  /**
+   * Items this device says for itself: which pot it runs, its account's name. One that turns up here is always news, even
+   * when the backup has another device's.
+   */
+  claims?(item: string): boolean;
   /** The stored text with `changes` in it (null: deleted). undefined: leave it. */
   write?(raw: string | null, changes: Items, a: Account | null): string | null | undefined;
   /** Instead of `write`, for what must go through its own store. */
-  apply?(changes: Items, a: Account): void;
+  apply?(changes: Items, a: Account, ctx: Ctx): void;
   /** Tell the screens. */
-  changed?(a: Account | null): void;
+  changed?(a: Account | null, key: string): void;
   /** Ids to leave out of the merged set: the same answer on every device. */
   drop?(items: { item: string; v: unknown; at: number }[], now: number): string[];
 };
@@ -46,17 +65,24 @@ const parsed = (raw: string | null): unknown => {
   }
 };
 export const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-type Base = Pick<Source, 'key' | 'kind'> & Partial<Pick<Source, 'by' | 'changed'>>;
+type Base = Pick<Source, 'key' | 'kind'> & Partial<Pick<Source, 'by' | 'changed' | 'at'>>;
+
+/** For reading a value on its own, away from any backup. */
+export const NO_CTX: Ctx = { dev: '', device: '', known: () => false, news: () => false };
 
 /**
  * The whole value is one record. `clears`: the wallet removes this key to say "the default", so missing means deleted;
- * for the others a missing key is a loss.
+ * for the others a missing key is a loss. `max`: most characters; a longer one stays here and is not a delete.
  */
-export const value = (b: Base & { clears?: boolean }): Source => ({
+export const value = (b: Base & { clears?: boolean; max?: number }): Source => ({
   ...b,
-  read: (raw) => (raw !== null ? new Map([['', raw]]) : b.clears ? new Map() : null),
-  write: (_raw, changes) => {
+  read: (raw) => {
+    if (raw === null) return b.clears ? new Map() : null;
+    return b.max && raw.length > b.max ? null : new Map([['', raw]]);
+  },
+  write: (raw, changes) => {
     const v = changes.get('');
+    if (b.max && raw && raw.length > b.max) return undefined;
     return v === null ? null : typeof v === 'string' ? v : undefined;
   },
 });

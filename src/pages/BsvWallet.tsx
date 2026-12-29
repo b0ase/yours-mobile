@@ -1,6 +1,7 @@
 import { BPulse } from '../components/BPulse';
 import { heldBsv21Balances } from '../mobile/airdrops/heldBalances';
 import { MoveToDeviceNotice } from '../components/MoveToDeviceNotice';
+import { WalletBackupNote } from '../mobile/walletBackup/WalletBackupNote';
 import { migrationRowText } from '../utils/migrationRow';
 import { quarantineFor, setQuarantineAccount } from '../mobile/airdrops/inbox';
 import { withoutQuarantined } from '../mobile/airdrops/quarantine';
@@ -1937,6 +1938,7 @@ export const BsvWallet = () => {
             balance block above: the phone and web builds hide that block (they show WalletCard instead). */}
         <div className="w-[88%]">
           <MoveToDeviceNotice />
+          <WalletBackupNote />
         </div>
 
         {/* ── Action buttons ── */}

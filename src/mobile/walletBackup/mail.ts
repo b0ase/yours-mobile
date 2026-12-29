@@ -40,7 +40,7 @@ export const mailSource: Source = {
   by: 'pub',
   // Letters are trimmed and cleared by the wallet itself. People leave these lists only when the person takes them off.
   gone: (item) => /^[ms]:/.test(item),
-  read: (raw, _a, known) => {
+  read: (raw, _a, { known }) => {
     const s = stateOf(raw);
     if (!s) return null;
     const out: Items = new Map();

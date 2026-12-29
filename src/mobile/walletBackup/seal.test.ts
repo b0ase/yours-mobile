@@ -159,6 +159,8 @@ describe('requests', () => {
     expect(await code(getCopy(says(500, '{}')))).toBe('server');
     expect(await code(getCopy(says(429, '{}')))).toBe('busy');
     expect(await code(putCopy(says(503, '{"error":"full"}'), 0, 'x', false))).toBe('full');
+    expect(await code(getCopy(says(503, '{"error":"not-available"}')))).toBe('later');
+    expect(await code(getCopy(says(503, '<html>')))).toBe('later');
     expect(await code(putCopy(says(200, '{"n":9}'), 0, 'x', false))).toBe('server');
   });
 

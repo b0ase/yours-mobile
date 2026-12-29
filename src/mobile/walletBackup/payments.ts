@@ -3,6 +3,9 @@
  * as a stopped pot, a subscription as paused, and only for an account that is on this device. One already here is never
  * changed by the backup, with one exception in the safe direction: cancelled on another device is cancelled here.
  *
+ * Which device runs it is saved beside it (RUN). Resume asks when that is another device (ResumeGuard.tsx), and the one it
+ * was taken from stops when it next reads the backup.
+ *
  * Progress (periods paid, claims, signed payments on their way) stays on the device that pays. Resuming works out the
  * next date from the calendar, so nothing that fell due before then is paid (pots.ts resumeIndex).
  */
@@ -11,9 +14,20 @@ import {
   DEFAULT_AGENT_DAILY_CAP_USD,
   getAgentAccount,
   isPotAccount,
+  setAgentStopped,
 } from '../agents/agentAccounts';
-import { addSyncedPot, getPot, getSub, isPayingPot, saveSub, type Pot, type Subscription } from '../pots/pots';
-import { isObject, type Items, type Source } from './sources';
+import {
+  addSyncedPot,
+  getPot,
+  getSub,
+  isPayingPot,
+  pauseSub,
+  saveSub,
+  type Pot,
+  type Subscription,
+} from '../pots/pots';
+import { RUN } from './records';
+import { isObject, type Ctx, type Items, type Source } from './sources';
 
 const all = (raw: string | null): Record<string, unknown> | null => {
   try {
@@ -30,25 +44,37 @@ const pick = (o: object, names: readonly string[]) =>
       .map((n) => [n, (o as Record<string, unknown>)[n]]),
   );
 
+const isRun = (item: string) => item.endsWith(RUN);
+const me = (ctx: Ctx) => ({ dev: ctx.dev, name: ctx.device });
+/** Another device took it over: this one had it running, and the backup now says someone else does. */
+const takenOver = (item: string, v: unknown, ctx: Ctx) => isObject(v) && v.dev !== ctx.dev && ctx.news(item);
+
+export const POTS = 'bwallet.pots';
+export const SUBS = 'bwallet.subs';
+
 export const potSource: Source = {
-  key: 'bwallet.pots',
+  key: POTS,
+  also: 'bwallet.agentAccounts', // stopped or running
   kind: 'payments',
   shared: true,
-  gone: 'keep',
-  read: (raw, a) => {
+  gone: (item) => !isRun(item),
+  claims: isRun,
+  read: (raw, a, ctx) => {
     const pots = all(raw);
     if (!pots || !a) return null;
     const p = pots[a.id];
     if (!isObject(p)) return new Map();
     const agent = getAgentAccount(a.id);
-    return new Map([
+    return new Map<string, unknown>([
+      ...(agent && !agent.stopped ? [[RUN, me(ctx)] as const] : []),
       [
         '',
         { ...pick(p, ['name', 'emoji', 'unit', 'createdAt']), ...(agent ? { dailyCapUsd: agent.dailyCapUsd } : {}) },
       ],
     ]);
   },
-  apply: (changes, a) => {
+  apply: (changes, a, ctx) => {
+    if (takenOver(RUN, changes.get(RUN), ctx)) setAgentStopped(a.id, true);
     const v = changes.get('');
     if (!isObject(v) || getPot(a.id)) return;
     const agent = getAgentAccount(a.id);
@@ -91,20 +117,30 @@ const SUB = [
 const over = (s: Partial<Subscription>) => (s.status === 'cancelled' || s.status === 'ended' ? { over: s.status } : {});
 
 export const subscriptionSource: Source = {
-  key: 'bwallet.subs',
+  key: SUBS,
   kind: 'payments',
   shared: true,
-  gone: 'keep',
-  read: (raw, a) => {
+  // Moved to another pot: gone from this one for good.
+  gone: (item) => !isRun(item) && !getSub(item),
+  claims: isRun,
+  read: (raw, a, ctx) => {
     const subs = all(raw);
     if (!subs || !a) return null;
     const out: Items = new Map();
-    for (const [id, s] of Object.entries(subs))
-      if (isObject(s) && s.potId === a.id) out.set(id, { ...pick(s, SUB), ...over(s as Partial<Subscription>) });
+    const potRuns = getAgentAccount(a.id)?.stopped === false;
+    for (const [id, s] of Object.entries(subs)) {
+      if (!isObject(s) || s.potId !== a.id) continue;
+      out.set(id, { ...pick(s, SUB), ...over(s as Partial<Subscription>) });
+      if (potRuns && (s.status === 'active' || s.status === 'lowFunds')) out.set(id + RUN, me(ctx));
+    }
     return out;
   },
-  apply: (changes, a) => {
+  apply: (changes, a, ctx) => {
     for (const [id, v] of changes) {
+      if (isRun(id)) {
+        if (takenOver(id, v, ctx)) pauseSub(id.slice(0, -RUN.length));
+        continue;
+      }
       if (!isObject(v)) continue;
       const here = getSub(id);
       if (here) {

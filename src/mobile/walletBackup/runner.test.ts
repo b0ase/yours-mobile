@@ -5,6 +5,7 @@ import { EVERY_MS, LOOK_EVERY_MS, makeRunner, type Runner } from './runner';
 
 let now: number;
 let stored: string;
+let saved: string;
 let state: { on: boolean; triedAt?: number; problem?: BackupProblem | null };
 let ran: number[];
 let fails: BackupProblem | null;
@@ -14,20 +15,23 @@ let r: Runner;
 beforeEach(() => {
   now = 1_000_000_000;
   stored = 'a';
+  saved = '';
   state = { on: true };
   ran = [];
   fails = null;
   during = null;
   r = makeRunner({
     now: () => now,
-    mark: async () => stored,
+    look: async () => ({ mark: stored, unsent: stored !== saved }),
     last: async () => state,
     run: async () => {
       ran.push(now);
       const mark = stored;
       during?.();
       state = { ...state, triedAt: now, problem: fails };
-      return fails ? { on: true } : { on: true, mark };
+      if (fails) return { on: true };
+      saved = mark;
+      return { on: true, mark };
     },
   });
 });
@@ -67,7 +71,6 @@ describe('the runner', () => {
       stored = `s${Math.floor(i / 7)}`;
       await pass(10_000);
       if (i % 5 === 0) await r.opened();
-      if (i % 11 === 0) await r.putAway();
     }
     expect(ran.length).toBeGreaterThan(3);
     for (let i = 1; i < ran.length; i++) expect(ran[i] - ran[i - 1]).toBeGreaterThanOrEqual(EVERY_MS);
@@ -80,6 +83,36 @@ describe('the runner', () => {
     expect(ran.length).toBe(1);
     stored = 'b';
     await r.putAway();
+    expect(ran.length).toBe(2);
+  });
+
+  test('when put away the five minutes do not count, but something must have changed', async () => {
+    await r.opened();
+    now += 20_000;
+    await r.putAway();
+    expect(ran.length).toBe(1);
+    stored = 'b';
+    now += 5_000;
+    await r.putAway();
+    await r.putAway();
+    expect(ran.length).toBe(2);
+    // One that failed is still not saved: the next time it is put away it goes.
+    stored = 'c';
+    fails = 'offline';
+    await r.putAway();
+    fails = null;
+    now += 5_000;
+    await r.putAway();
+    expect(ran.length).toBe(4);
+    await r.putAway();
+    expect(ran.length).toBe(4);
+  });
+
+  test('put away while a look is going on: not forgotten', async () => {
+    await r.opened();
+    stored = 'b';
+    const look = r.tick();
+    await Promise.all([look, r.putAway()]);
     expect(ran.length).toBe(2);
   });
 

@@ -372,8 +372,6 @@ const NOT_SAVED: Record<string, string[]> = {
     named bwallet.abook.notes.
   `),
   "The person's own, but not in this version (docs/WALLET-BACKUP.md says why for each)": lines(`
-    chrome Account.icon
-    chrome Account.name
     local bw-card-img:*
     local bw-card-lib:*
     local bw-sent-key-notes
@@ -386,13 +384,10 @@ const NOT_SAVED: Record<string, string[]> = {
     local bwallet.myStrategies
     local bwallet.names.denied.*
     local bwallet.notify.items
-    local bwallet.signature.*
-    local bwallet:chat-list-prefs:*
     local bwx.bavatar.variant.*
     local bwx.siteThemes
     named bwallet.agent.chats.
     named bwallet.askb.cards.
-    named bwallet:chat-list-prefs:
   `),
   'How this device was left: what was open, seen, dismissed, asked or folded away': lines(`
     chrome bwalletxTakeCwi
@@ -535,6 +530,7 @@ const NOT_SAVED: Record<string, string[]> = {
     idb sync-processed-*
   `),
   'Not a key: the start of keys that are listed on their own': lines(`
+    named bwallet:chat-list-prefs:
     named bwx:albums:
     named bwx:xrows:
   `),
@@ -568,7 +564,7 @@ const NOT_SAVED: Record<string, string[]> = {
     local ?pair/returnTo.ts: k
     local ?mobile/walletBackup/local.ts: key
     local ?mobile/walletBackup/local.ts: p.key
-    local ?mobile/walletBackup/local.ts: new Set(placesOf(accounts).map((p) => p.key))
+    local ?mobile/walletBackup/local.ts: p.source.also
     session ?mobile/friends/FriendsPage.tsx: data.histKey
   `),
 };

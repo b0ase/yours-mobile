@@ -27,6 +27,7 @@ import {
 } from './pots';
 import { potBalanceSats, potPneeUnits } from './potSend';
 import { SubscriptionCard } from './SubscriptionCard';
+import { useResumeGuard } from '../walletBackup/ResumeGuard';
 import { PNEE_POTS_ENABLED, POTS_INTRO } from '../storeBuild';
 import { AddOrderSheet, CreatePotSheet } from './CreatePotSheet';
 import { BackFundSheet } from './BackFundSheet';
@@ -151,6 +152,7 @@ const PotRow = ({ id, onOpen, rate }: { id: string; onOpen: () => void; rate: nu
 export const PotsScreen = ({ onClose, openFund = false }: { onClose: () => void; openFund?: boolean }) => {
   useBackClose(true, onClose);
   useTick();
+  const guard = useResumeGuard();
   const { handleSelect } = useBottomMenu();
   const { chromeStorageService } = useServiceContext();
   const navigate = useNavigate();
@@ -222,12 +224,21 @@ export const PotsScreen = ({ onClose, openFund = false }: { onClose: () => void;
               </span>
               <button
                 type="button"
-                onClick={() => (anyLive ? pauseAllSubs() : resumeAllSubs())}
+                disabled={guard.checking}
+                onClick={() =>
+                  anyLive
+                    ? pauseAllSubs()
+                    : void guard.resume(
+                        allSubs.filter((s) => s.status === 'paused').map((s) => ({ potId: s.potId, subId: s.id })),
+                        () => resumeAllSubs(),
+                      )
+                }
                 className="text-xs font-bold bg-transparent border-0 p-0"
                 style={{ color: GOLD }}
               >
                 {anyLive ? 'Pause all' : 'Resume all'}
               </button>
+              {guard.sheet}
             </div>
             <p className="text-xs m-0" style={{ color: MUTED }}>
               {PNEE_POTS_ENABLED
@@ -341,6 +352,7 @@ const PotScreen = ({
   // A held subscribe request opens the add sheet prefilled as soon as a pot is picked.
   const [adding, setAdding] = useState(!!request);
   const [copied, setCopied] = useState(false);
+  const guard = useResumeGuard();
   const subs = listSubs(id).sort((a, b) => a.nextDue - b.nextDue);
   const history = getAgentLog(id).filter((e) => e.action.startsWith('sub-') || e.action === 'topup');
   const { usd: balanceUsd, covers, label } = potFunds(unit, bal, subs, rate);
@@ -398,7 +410,20 @@ const PotScreen = ({
               role="switch"
               aria-checked={agent.stopped}
               aria-label="Stop this pot"
-              onClick={() => setAgentStopped(id, !agent.stopped)}
+              disabled={guard.checking}
+              onClick={() =>
+                agent.stopped
+                  ? void guard.resume(
+                      [
+                        { potId: id },
+                        ...subs
+                          .filter((s) => s.status === 'active' || s.status === 'lowFunds')
+                          .map((s) => ({ potId: id, subId: s.id })),
+                      ],
+                      () => setAgentStopped(id, false),
+                    )
+                  : setAgentStopped(id, true)
+              }
               className="relative h-6 w-11 rounded-full shrink-0 border-0"
               style={{ background: agent.stopped ? '#F04438' : LINE }}
             >
@@ -407,6 +432,7 @@ const PotScreen = ({
                 style={{ left: agent.stopped ? 22 : 2 }}
               />
             </button>
+            {guard.sheet}
           </div>
         </div>
 

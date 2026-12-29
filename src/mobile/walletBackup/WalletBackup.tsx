@@ -2,42 +2,47 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight, CloudUpload, X } from 'lucide-react';
-import { useServiceContext } from '../../hooks/useServiceContext';
 import { Heading, Item, Line, Main, Plain } from '../accountSync/AccountSync';
 import { accountNamesFor } from '../names/accountNames';
 import { useBackClose } from '../backStack';
 import type { CopyInfo } from './client';
-import { acceptShrunk, backUpNow, bringBack, leftOut, olderCopies, turnOff, turnOn } from './engine';
+import {
+  acceptShrunk,
+  backUpNow,
+  bringBack,
+  deletableOlds,
+  deleteOldCopies,
+  includeInBackup,
+  keepOldCopies,
+  leftOut,
+  markNoticed,
+  olderCopies,
+  startFrom,
+  turnOff,
+  turnOn,
+} from './engine';
+import { BackupError } from './protocol';
 import { walletBackupAvailable } from './flag';
-import { BACKUP_EVENT, stateOf } from './state';
 import {
   arrivedText,
   BACKUP_TITLE,
   countLines,
   dateText,
   errorText,
-  leftOutText,
+  isQuiet,
   LOCKED_LINE,
+  LATER_LINE,
   NOT_IN_IT,
+  NOT_SAVED_LINES,
+  NOTICE,
   shrunkText,
   statusLine,
   STOPPED_LINE,
 } from './status';
+import { useWalletBackup } from './useWalletBackup';
 
 const MUTED = '#98A2B3';
 const RED = '#FDA29B';
-
-const useWalletBackup = () => {
-  const { chromeStorageService: store } = useServiceContext();
-  const [, redraw] = useState(0);
-  useEffect(() => {
-    const again = () => redraw((n) => n + 1);
-    window.addEventListener(BACKUP_EVENT, again);
-    return () => window.removeEventListener(BACKUP_EVENT, again);
-  }, []);
-  const state = stateOf(store?.storage?.walletBackup);
-  return { store, state, usbOn: !!store?.getUsbSecurity()?.enabled };
-};
 
 export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
   const { store, state, usbOn } = useWalletBackup();
@@ -47,6 +52,11 @@ export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
   const [copies, setCopies] = useState<CopyInfo[] | null>(null);
   const [picked, setPicked] = useState<CopyInfo | null>(null);
   useBackClose(true, onClose);
+  // Opening this is being told: the first time, the notice is the first line.
+  const [told] = useState(!!state.noticedAt);
+  useEffect(() => {
+    if (store) void markNoticed({ store }).catch(() => undefined);
+  }, [store]);
 
   const act = useCallback(async (run: () => Promise<string | null>) => {
     setBusy(true);
@@ -55,26 +65,33 @@ export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
       const text = await run();
       if (text) setMessage({ text });
     } catch (e) {
-      setMessage({ text: errorText(e), bad: true });
+      const quiet = e instanceof BackupError && isQuiet(e.code);
+      setMessage(quiet ? { text: LATER_LINE } : { text: errorText(e), bad: true });
     } finally {
       setBusy(false);
     }
   }, []);
 
-  const owner = (store?.getAllAccounts() ?? []).find((a) => a.addresses.identityAddress === state.owner?.address);
-  const names = owner && accountNamesFor(owner.addresses.identityAddress, owner.name, '');
-  const others = store?.storage?.accounts
-    ? leftOut({ storage: store.storage, accounts: store.storage.accounts }, state)
-    : 0;
+  const nameOf = (id?: string): string | undefined => {
+    const a = (store?.getAllAccounts() ?? []).find((x) => x.addresses.identityAddress === id);
+    if (!a || !id) return undefined;
+    const n = accountNamesFor(id, a.name, '');
+    return n.paymail || n.displayName || n.label || a.name;
+  };
+  const main = nameOf(state.owner?.address);
+  const here = store?.storage?.accounts ? { storage: store.storage, accounts: store.storage.accounts } : null;
+  const others = here && state.owner ? leftOut(here, state) : [];
+  const olds = here ? deletableOlds(here, state) : [];
+  const damaged = state.problem === 'damaged';
   const shrunk = shrunkText(state);
   const good = state.shrunk?.good;
 
   const back = (n: number) =>
     act(async () => {
-      const r = await bringBack({ store }, n);
+      const r = await (damaged ? startFrom : bringBack)({ store }, n);
       setPicked(null);
       setCopies(null);
-      return arrivedText(r.arrived) ?? 'Everything in that backup is already here.';
+      return arrivedText(r.arrived) ?? (damaged ? 'Backed up again.' : 'Everything in that backup is already here.');
     });
   const off = (deleteSaved: boolean) =>
     act(async () => {
@@ -84,24 +101,42 @@ export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
       return null;
     });
 
+  // The first one is the one that can't be opened.
+  const listed = damaged ? (copies ?? []).slice(1) : (copies ?? []);
   const older = picked ? (
     <>
-      <Heading>Bring back {dateText(picked.at)}?</Heading>
-      <Line>What was in that backup comes back, as it was then. Things you added since stay. {STOPPED_LINE}</Line>
-      <Main label={busy ? 'Working…' : 'Bring back'} disabled={busy} onClick={() => void back(picked.n)} />
+      <Heading>
+        {damaged ? 'Start from' : 'Bring back'} {dateText(picked.at)}?
+      </Heading>
+      <Line>
+        {damaged
+          ? 'That backup and what is on this device become the newest backup. The later change wins. No backup is deleted.'
+          : 'What was in that backup comes back, as it was then. Things you added since stay.'}{' '}
+        {STOPPED_LINE}
+      </Line>
+      <Main
+        label={busy ? 'Working…' : damaged ? 'Start from this one' : 'Bring back'}
+        disabled={busy}
+        onClick={() => void back(picked.n)}
+      />
       <Plain label="Cancel" disabled={busy} onClick={() => setPicked(null)} />
     </>
   ) : copies ? (
     <>
       <Heading>Older backups</Heading>
-      {copies.length === 0 && <Line>There are none yet.</Line>}
-      {copies.map((c) => (
-        <Item key={c.n} name={dateText(c.at)} right="Bring back" onClick={busy ? undefined : () => setPicked(c)} />
+      {listed.length === 0 && <Line>There are none yet.</Line>}
+      {listed.map((c) => (
+        <Item
+          key={c.n}
+          name={dateText(c.at)}
+          right={damaged ? 'Start from this' : 'Bring back'}
+          onClick={busy ? undefined : () => setPicked(c)}
+        />
       ))}
     </>
   ) : (
     <Plain
-      label="Older backups"
+      label={damaged ? 'Start from an older backup' : 'Older backups'}
       disabled={busy}
       onClick={() =>
         void act(async () => {
@@ -125,7 +160,7 @@ export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
           <Plain label="That's right, keep this one" disabled={busy} onClick={() => void acceptShrunk(store)} />
         </div>
       )}
-      {names && <Line>Main account: {names.paymail || names.displayName || names.label || owner?.name}</Line>}
+      {main && <Line>Main account: {main}</Line>}
       {state.counts && (
         <>
           <Heading>What's in it</Heading>
@@ -138,7 +173,49 @@ export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
       )}
       {!!state.counts?.payments && <Line>{STOPPED_LINE}</Line>}
       <Line>{NOT_IN_IT}</Line>
-      {others > 0 && <Line>{leftOutText(others)}</Line>}
+      <Heading>What's not in it</Heading>
+      {NOT_SAVED_LINES.map((l) => (
+        <Line key={l}>{l}</Line>
+      ))}
+      {others.length > 0 && (
+        <>
+          <Heading>Accounts left out</Heading>
+          <Line>They were restored or imported here, so they may be someone else's.</Line>
+          {others.map((id) => (
+            <Item
+              key={id}
+              name={nameOf(id) ?? 'Account'}
+              right="This one is mine too, include it"
+              onClick={
+                busy
+                  ? undefined
+                  : () =>
+                      void act(async () => arrivedText((await includeInBackup({ store }, id)).arrived) ?? 'Included.')
+              }
+            />
+          ))}
+        </>
+      )}
+      {olds.map((o) => (
+        <div key={o.address} className="flex flex-col gap-2">
+          <Heading>Old backups of {nameOf(o.address) ?? 'your last main account'}</Heading>
+          <Line>
+            Your new main account has its own backup now. Deleting the old ones turns the backup off on devices that
+            still use the old main account.
+          </Line>
+          <Plain label="Keep them" disabled={busy} onClick={() => void keepOldCopies(store, o.address)} />
+          <Plain
+            label="Delete the old backups"
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                await deleteOldCopies({ store }, o.address);
+                return 'The old backups are deleted.';
+              })
+            }
+          />
+        </div>
+      ))}
       {asking ? (
         <>
           <Heading>Turn the backup off?</Heading>
@@ -191,6 +268,7 @@ export const WalletBackupSheet = ({ onClose }: { onClose: () => void }) => {
         className="mx-auto flex w-full max-w-[480px] flex-1 flex-col gap-2 overflow-y-auto px-4"
         style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 24px)' }}
       >
+        {!told && !usbOn && <Line color="#fff">{NOTICE}</Line>}
         <Line color="#fff">{statusLine(state, Date.now(), usbOn)}</Line>
         <Line>{LOCKED_LINE}</Line>
         {message && (

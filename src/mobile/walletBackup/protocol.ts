@@ -50,6 +50,10 @@ export type BackupProblem =
   | 'newer'
   | 'damaged'
   | 'older'
+  /** The server isn't taking backups yet (503). Try later, and don't bother the person. */
+  | 'later'
+  /** An older copy the person picked can't be opened. */
+  | 'unreadable'
   | 'gone'
   | 'too-big'
   | 'storage';

@@ -3,7 +3,7 @@ import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import type { ChromeStorageService } from '../../services/ChromeStorage.service';
 import { addressBook } from './addressBook';
-import { backUpNow, currentMark, readState } from './engine';
+import { backUpNow, look, readState } from './engine';
 import { walletBackupAvailable } from './flag';
 import { LOOK_EVERY_MS, makeRunner, type Runner } from './runner';
 
@@ -15,10 +15,10 @@ export const startWalletBackup = (store: ChromeStorageService) => {
   const runner: Runner = makeRunner({
     now: Date.now,
     run: () => backUpNow({ store }).catch(() => ({ on: true })), // kept as `problem` for the status line
-    mark: () => currentMark({ store }),
+    look: () => look({ store }),
     last: async () => {
       const s = await readState(store);
-      return { on: s.on, triedAt: s.lastTriedAt, problem: s.problem };
+      return { on: s.on && !!s.noticedAt, triedAt: s.lastTriedAt, problem: s.problem };
     },
   });
   const onVisible = () => void (document.visibilityState === 'visible' ? runner.opened() : runner.putAway());

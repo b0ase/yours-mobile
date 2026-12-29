@@ -93,7 +93,9 @@ export const parseBundle = (text: string): Records | 'newer' | null => {
 export const CONTACT = 'contact||';
 /** The order of a list is saved as an item of its own. Not a thing the person would count. */
 export const ORDER = '#order';
-export const counts = (id: string): boolean => !id.endsWith(`|${ORDER}`);
+/** Which device runs a pot or subscription: an item of its own, so a new name for a pot never moves it. */
+export const RUN = '#run';
+export const counts = (id: string): boolean => !id.endsWith(`|${ORDER}`) && !id.endsWith(RUN);
 export type Tally = { contacts: number; records: number };
 export const tally = (all: Records): Tally => {
   let contacts = 0;
@@ -109,4 +111,4 @@ export const tally = (all: Records): Tally => {
 export const hasShrunk = (before: Tally, after: Tally): boolean =>
   after.contacts * 2 < before.contacts || after.records * 2 < before.records;
 /** What a copy holds, as the person would count it. */
-export type Counts = Record<'contacts' | 'sent' | 'posts' | 'payments' | 'notes' | 'settings', number>;
+export type Counts = Record<'contacts' | 'sent' | 'posts' | 'payments' | 'notes' | 'chats' | 'settings', number>;

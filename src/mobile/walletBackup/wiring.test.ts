@@ -34,6 +34,8 @@ describe('off until a release turns it on', () => {
     expect(walletBackupAvailable()).toBe(false);
     expect(read('./start.ts')).toContain('if (!walletBackupAvailable()) return;');
     expect(read('./WalletBackup.tsx')).toContain('if (!walletBackupAvailable()) return null;');
+    expect(read('./WalletBackupNote.tsx')).toContain('walletBackupAvailable() ? <Note /> : null');
+    expect(read('./ResumeGuard.tsx')).toContain('if (!walletBackupAvailable() || !store) return go();');
     expect(read('../../pages/Settings.tsx')).toContain('if (walletBackupAvailable()) registerSettingsEntries(');
     expect(searchSettings('backup').map((e) => e.id)).not.toContain('wallet-backup');
     expect(searchSettings('older backup', [WALLET_BACKUP_ENTRY]).length).toBe(1);
@@ -59,7 +61,7 @@ describe('the words', () => {
   });
 
   test('count what is in it, and say when it got much smaller', () => {
-    expect(words.countLines({ contacts: 1, sent: 2, posts: 0, payments: 0, notes: 0, settings: 9 })).toEqual([
+    expect(words.countLines({ contacts: 1, sent: 2, posts: 0, payments: 0, notes: 0, chats: 0, settings: 9 })).toEqual([
       '1 contact',
       '2 sent letters',
       '9 settings',
@@ -69,12 +71,43 @@ describe('the words', () => {
     expect(words.shrunkText(s)).toBeNull();
   });
 
+  test('a server that is not taking backups yet is never shown as something wrong', () => {
+    for (const problem of ['later', 'full'] as const)
+      expect(words.statusLine({ ...s, lastSavedAt: 1, problem }, 2)).toBe('Last backed up just now.');
+    expect(words.problemText('later')).not.toMatch(/error|couldn't|server/i);
+  });
+
+  test('Home warns after three days without a good backup, and only then', () => {
+    const day = 86_400_000;
+    const now = 100 * day;
+    const bad = { ...s, noticedAt: day, lastSavedAt: now - 4 * day, lastTriedAt: now, problem: 'offline' as const };
+    expect(words.homeWarning(bad, now, false)).toBe('Last backup: 4 days ago.');
+    expect(words.homeWarning({ ...bad, lastSavedAt: undefined }, now, false)).toMatch(/not backed up yet/);
+    for (const fine of [
+      { ...bad, lastSavedAt: now - 2 * day },
+      { ...bad, problem: null },
+      { ...bad, problem: 'later' as const },
+      { ...bad, on: false },
+      { ...bad, noticedAt: undefined },
+      { ...bad, lastSavedAt: undefined, noticedAt: now - day },
+      { ...bad, lastTriedAt: now - 2 * day }, // the app was closed: it hasn't tried yet
+    ])
+      expect(words.homeWarning(fine, now, false)).toBeNull();
+    expect(words.homeWarning(bad, now, true)).toBeNull();
+  });
+
+  test('Resume asks only when it is running elsewhere, or nobody can say', () => {
+    expect(words.resumeText({ state: 'no' })).toBeNull();
+    expect(words.resumeText({ state: 'yes', device: 'an Android phone' })?.title).toContain('an Android phone');
+    expect(words.resumeText({ state: 'unknown' })?.text).toContain('both will pay');
+  });
+
   test('are the agreed ones, and never call it a full backup of the wallet', () => {
     expect(words.LOCKED_LINE).toBe(
       "Locked on your device before it leaves. Your main account's 12 words open it. We can't read it.",
     );
     const codes =
-      'offline clock refused server full busy locked usb owner-missing newer damaged older gone too-big storage';
+      'offline clock refused server full later busy locked usb owner-missing newer damaged older unreadable gone too-big storage';
     const all = [
       ...codes.split(' ').map((c) => words.problemText(c as BackupProblem)),
       ...Object.values(words).filter((w): w is string => typeof w === 'string'),

@@ -7,15 +7,25 @@
  */
 import type { BackupRecord } from './records';
 
+/**
+ * `v` is the whole card, or null when deleted. The backup hands it on exactly as it got it: a field it has never heard of
+ * (a birthday) stays, and a list stays a list. `blocked`, `trusted` and `writesFree` are lists of account keys, '*' for
+ * every account; they are never yes or no.
+ */
 export interface AddressBook {
   /**
-   * Every card of `owner` (an identity public key), deletes included (v: null). `id` is the card's own id; `at` and `dev`
-   * are when and where it was last edited. Throw when it can't be read just now: nothing is saved then. An empty list
-   * means the person really has no contacts.
+   * Every card of `owner` (an identity public key), deletes included. `id` is the card's own id; `at` and `dev` are when
+   * and where it was last edited. Throw when it can't be read just now: nothing is saved then. An empty list means the
+   * person really has no contacts.
    */
   read(owner: string): Promise<BackupRecord[]>;
-  /** Cards from the backup that are newer than what `read` gave. Keep a card that was edited again meanwhile. */
-  merge(owner: string, cards: BackupRecord[]): Promise<void>;
+  /**
+   * Two sets of cards as one, by the book's own rules: the backup has none for cards. Pure, the same answer whichever
+   * comes first, and merging the answer again changes nothing.
+   */
+  mergeRecs(a: BackupRecord[], b: BackupRecord[]): BackupRecord[];
+  /** Store these merged cards. One edited since `read` is merged with, not written over. */
+  write(owner: string, cards: BackupRecord[]): Promise<void>;
   /** Tell the backup something changed. Returns how to stop listening. */
   onChange(changed: () => void): () => void;
 }

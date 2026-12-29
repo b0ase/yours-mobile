@@ -6,11 +6,25 @@ import { keepGlobals } from '../../testing/stubGlobals';
 import type { Keys } from '../../utils/keys';
 import { Device } from '../accountSync/testDevices';
 import { updateState as updateSync } from '../accountSync/state';
-import { getAgentAccount } from '../agents/agentAccounts';
+import { getAgentAccount, setAgentStopped } from '../agents/agentAccounts';
 import { loadMail, updateMail, type Received, type Sent } from '../bmail/store';
 import { getPot, getSub, makePot, saveSub, type Subscription } from '../pots/pots';
 import { setAddressBook, type AddressBook } from './addressBook';
-import { backUpNow, bringBack, currentMark, deleteBackupOf, olderCopies, turnOff, turnOn } from './engine';
+import {
+  backUpNow,
+  bringBack,
+  deletableOlds,
+  deleteBackupOf,
+  deleteOldCopies,
+  includeInBackup,
+  look,
+  markNoticed,
+  olderCopies,
+  runningElsewhere,
+  startFrom,
+  turnOff,
+  turnOn,
+} from './engine';
 import { BackupError } from './protocol';
 import { DELETE_KEEP_MS, isNewer, type BackupRecord, type Records } from './records';
 import { openRecords, sealRecords } from './seal';
@@ -32,6 +46,7 @@ const deps = (d: Device) => ({
   now: () => world.clock.t,
   enabled: true,
   origin: ORIGIN,
+  device: d === phone ? 'the phone' : 'the laptop',
 });
 const later = (ms = 60_000) => void (world.clock.t += ms);
 /** One backup on a device, a minute after whatever came before. */
@@ -73,18 +88,34 @@ beforeEach(async () => {
   laptop = new Device('laptop', world as any);
   await phone.use();
   main = await phone.create('Main');
+  await markNoticed(deps(phone));
   await laptop.use();
   await laptop.importKeys(main, 'Main');
+  await markNoticed(deps(laptop));
 });
 afterEach(() => setAddressBook(null));
 
-/** A small stand-in for the address book. */
+/**
+ * A small stand-in for the address book, with the real one's shape: lists of account keys on a card, and a merge of its
+ * own. Here the later card wins but an account blocked on either stays blocked, so a merge that isn't the book's shows.
+ */
+const mergeRecs: AddressBook['mergeRecs'] = (a, b) => {
+  const out = new Map<string, BackupRecord>();
+  for (const c of [...a, ...b]) {
+    const was = out.get(c.id);
+    const [top, low] = !was || isNewer(c, was) ? [c, was] : [was, c];
+    const blocked = [...new Set([top, low].flatMap((r) => (r?.v as { blocked?: string[] } | null)?.blocked ?? []))];
+    out.set(c.id, top.v && blocked.length ? { ...top, v: { ...top.v, blocked: blocked.sort() } } : top);
+  }
+  return [...out.values()];
+};
 const standIn = () => {
   const cards = new Map<string, BackupRecord>();
   const book: AddressBook = {
     read: async () => [...cards.values()],
-    merge: async (_owner, news) => {
-      for (const c of news) if (isNewer(c, cards.get(c.id))) cards.set(c.id, c);
+    mergeRecs,
+    write: async (_owner, news) => {
+      for (const c of mergeRecs([...cards.values()], news)) cards.set(c.id, c);
     },
     onChange: () => () => undefined,
   };
@@ -330,6 +361,64 @@ describe('pots and subscriptions come back stopped', () => {
   });
 });
 
+describe('which device runs it', () => {
+  test('Resume knows, taking it over stops it there, and nothing else does', async () => {
+    await phone.use();
+    const pot = await phone.create('Pot');
+    const id = pot.identityAddress;
+    const mine = (d: Device) => updateSync(d.store, (s) => ({ ...s, made: { ...s.made, [id]: true } }));
+    await mine(phone);
+    makePot(id, 'Rent');
+    saveSub({
+      id: 's',
+      potId: id,
+      payee: { kind: 'address', address: '1abc' } as any,
+      amount: { value: 5, currency: 'USD' } as any,
+      period: 'month' as any,
+      start: 1_800_000_000_000,
+      maxCount: null,
+      paidCount: 7,
+      periodIndex: 7,
+      nextDue: 1_890_000_000_000,
+      status: 'active',
+      mode: 'onOpen',
+    });
+    const what = [{ potId: id }, { potId: id, subId: 's' }];
+    await backUp(phone);
+    await laptop.use();
+    await laptop.importKeys(pot, 'Pot');
+    await mine(laptop);
+    await backUp(laptop);
+    expect(await runningElsewhere(deps(laptop), what)).toEqual({ state: 'yes', device: 'the phone' });
+    // Backing up from the other device changes nothing on the one that pays.
+    await backUp(phone);
+    expect(getSub('s')?.status).toBe('active');
+    expect(getAgentAccount(id)?.stopped).toBeFalsy();
+    expect(await runningElsewhere(deps(phone), what)).toEqual({ state: 'no' });
+    // Taken over.
+    await laptop.use();
+    setAgentStopped(id, false);
+    saveSub({ ...getSub('s')!, status: 'active' }, { resume: true });
+    await backUp(laptop);
+    await backUp(phone);
+    expect(getSub('s')?.status).toBe('paused');
+    expect(getAgentAccount(id)?.stopped).toBe(true);
+    expect(await runningElsewhere(deps(phone), what)).toEqual({ state: 'yes', device: 'the laptop' });
+    await backUp(laptop);
+    expect(getSub('s')?.status).toBe('active');
+    // Paused there: free again.
+    saveSub({ ...getSub('s')!, status: 'paused' });
+    setAgentStopped(id, true);
+    await backUp(laptop);
+    await phone.use();
+    expect(await runningElsewhere(deps(phone), what)).toEqual({ state: 'no' });
+    world.net.before = () => {
+      throw new TypeError('no network');
+    };
+    expect(await runningElsewhere(deps(phone), what)).toEqual({ state: 'unknown' });
+  });
+});
+
 describe('stops when it must', () => {
   test('deleted on one device: the other stops too, and starts only when the person turns it on', async () => {
     setBookmarks(phone, 'a');
@@ -461,6 +550,255 @@ describe('stops when it must', () => {
   });
 });
 
+describe('edits are dated when they are made', () => {
+  const day = 86_400_000;
+  const offline = () => {
+    throw new TypeError('no network');
+  };
+  const both = async () => {
+    phone.ls.set('bwx.displayCurrency', 'EUR');
+    await backUp(phone);
+    await backUp(laptop);
+  };
+
+  test('A edits offline on Monday, B on Tuesday, A comes back on Wednesday: B wins', async () => {
+    await both();
+    await phone.use();
+    phone.ls.set('bwx.displayCurrency', 'GBP'); // Monday
+    setBookmarks(phone, 'monday');
+    expect((await look(deps(phone)))?.unsent).toBe(true);
+    world.net.before = offline;
+    expect(await code(backUp(phone))).toBe('offline');
+    world.net.before = null;
+    later(day);
+    laptop.ls.set('bwx.displayCurrency', 'USD'); // Tuesday
+    await backUp(laptop);
+    later(day);
+    await backUp(phone); // Wednesday
+    expect(phone.ls.get('bwx.displayCurrency')).toBe('USD');
+    // What only A had is not lost.
+    await backUp(laptop);
+    expect(bookmarks(laptop)).toEqual(['monday']);
+    expect(laptop.ls.get('bwx.displayCurrency')).toBe('USD');
+  });
+
+  test('the other way round: the offline edit was the later one, and wins', async () => {
+    await both();
+    laptop.ls.set('bwx.displayCurrency', 'USD');
+    await backUp(laptop);
+    later(day);
+    await phone.use();
+    phone.ls.set('bwx.displayCurrency', 'GBP');
+    await look(deps(phone));
+    later(day);
+    await backUp(phone);
+    await backUp(laptop);
+    expect(laptop.ls.get('bwx.displayCurrency')).toBe('GBP');
+  });
+
+  test('a delete made offline is dated too', async () => {
+    setBookmarks(phone, 'a', 'b');
+    await backUp(phone);
+    await backUp(laptop);
+    await phone.use();
+    setBookmarks(phone, 'b');
+    await look(deps(phone));
+    later(day);
+    laptop.ls.set(MARKS, JSON.stringify([{ txid: 'a', text: 'edited later' }, post('b')]));
+    await backUp(laptop);
+    await backUp(phone);
+    expect(bookmarks(phone).sort()).toEqual(['a', 'b']);
+  });
+
+  test('a save that fails half-way is still sent the next time, and never called saved', async () => {
+    await both();
+    phone.ls.set('bwx.displayCurrency', 'GBP');
+    world.net.before = (op) => (op === 'put' ? offline() : undefined);
+    const at = stateOn(phone).lastSavedAt;
+    expect(await code(backUp(phone))).toBe('offline');
+    expect(stateOn(phone).lastSavedAt).toBe(at);
+    world.net.before = null;
+    await backUp(phone);
+    expect((await inside()).get('bwx.displayCurrency||')?.v).toBe('GBP');
+    expect((await look(deps(phone)))?.unsent).toBe(false);
+  });
+});
+
+describe('nothing leaves before the person was told', () => {
+  test('not one request, until the notice was shown', async () => {
+    setBookmarks(phone, 'a');
+    await phone.use();
+    await updateState(phone.store, (s) => ({ ...s, noticedAt: undefined }));
+    expect((await backUp(phone)).on).toBe(false);
+    expect(world.net.ops).toEqual([]);
+    await markNoticed(deps(phone));
+    expect((await backUp(phone)).on).toBe(true);
+  });
+
+  test('a server that is not taking backups yet: nothing changes, and it tries again', async () => {
+    setBookmarks(phone, 'a');
+    await phone.use();
+    const off = { ...deps(phone), fetch: async () => new Response('{"error":"not-available"}', { status: 503 }) };
+    expect(await code(backUpNow(off))).toBe('later');
+    expect(stateOn(phone)).toMatchObject({ on: true, n: null, problem: 'later' });
+    await backUp(phone);
+    expect((await inside()).has(`${MARKS}||a`)).toBe(true);
+    expect(stateOn(phone).problem).toBeNull();
+  });
+});
+
+describe('start from an older copy', () => {
+  test('the newest is damaged: the one picked and this device become the newest, and every copy stays', async () => {
+    setBookmarks(phone, 'a', 'b');
+    await backUp(phone);
+    const good = newest();
+    setBookmarks(phone, 'a', 'b', 'c');
+    await backUp(phone);
+    const bad = { ...newest(), n: newest().n + 1, bundle: 'broken' };
+    world.server.copies.set(pub(), [bad, ...world.server.of(pub())]);
+    world.server.heads.set(pub(), bad.n);
+    setBookmarks(phone, 'b', 'c', 'd'); // 'a' deleted, 'd' new, since the copy that is picked
+    expect(await code(backUp(phone))).toBe('damaged');
+    later();
+    expect(await code(startFrom(deps(phone), bad.n))).toBe('unreadable');
+    expect(stateOn(phone).problem).toBe('damaged');
+    await startFrom(deps(phone), good.n);
+    expect(world.server.of(pub()).map((c) => c.n)).toEqual([4, 3, 2, 1]);
+    expect(bookmarks(phone).sort()).toEqual(['b', 'c', 'd']);
+    expect(stateOn(phone).problem).toBeNull();
+    // Every device goes on from there.
+    await backUp(laptop);
+    expect(bookmarks(laptop).sort()).toEqual(['b', 'c', 'd']);
+  });
+
+  test('a new phone with nothing on it gets what the older copy had', async () => {
+    setBookmarks(phone, 'a', 'b');
+    await backUp(phone);
+    world.server.copies.set(pub(), [{ ...newest(), n: 2, bundle: 'broken' }, newest()]);
+    world.server.heads.set(pub(), 2);
+    expect(await code(backUp(laptop))).toBe('damaged');
+    await startFrom(deps(laptop), 1);
+    expect(bookmarks(laptop)).toEqual(['a', 'b']);
+  });
+
+  test('one from a newer version is not damaged: never written over', async () => {
+    await backUp(phone);
+    const good = newest();
+    const bundle = JSON.stringify({ ...JSON.parse(good.bundle), n: 2, v: 2 });
+    world.server.copies.set(pub(), [{ ...good, n: 2, bundle }, good]);
+    world.server.heads.set(pub(), 2);
+    expect(await code(startFrom(deps(phone), 1))).toBe('newer');
+    expect(newest().n).toBe(2);
+  });
+});
+
+describe('accounts', () => {
+  test('"this one is mine too" puts an imported account in, name and all', async () => {
+    await laptop.use();
+    const second = await laptop.create('Mine too');
+    await phone.use();
+    const id = await phone.importKeys(second, 'Imported');
+    phone.ls.set(`bwallet.home.layout.${id}`, '{"two":1}');
+    await backUp(phone);
+    expect(JSON.stringify([...(await inside()).values()])).not.toContain('two');
+    later();
+    await includeInBackup(deps(phone), id);
+    const text = JSON.stringify([...(await inside()).values()]);
+    expect(text).toContain('two');
+    expect(text).toContain('Imported');
+  });
+
+  test('names and icons go across, and a name given here is not undone', async () => {
+    const id = main.identityAddress;
+    await phone.use();
+    await phone.rename(id, 'Savings');
+    await phone.store.updateNested('accounts', { [id]: { icon: 'https://x.test/a.png' } as any });
+    await backUp(phone);
+    await backUp(laptop);
+    expect(laptop.nameOf(id)).toBe('Savings');
+    expect(laptop.local.accounts[id].icon).toBe('https://x.test/a.png');
+    await laptop.rename(id, 'Holiday');
+    await backUp(laptop);
+    await backUp(phone);
+    expect(phone.nameOf(id)).toBe('Holiday');
+    // A picture from the person's own photos stays on the device, and the backup's doesn't replace it.
+    await phone.store.updateNested('accounts', { [id]: { icon: 'data:image/png;base64,AAAA' } as any });
+    await backUp(phone);
+    expect(phone.local.accounts[id].icon).toMatch(/^data:/);
+    expect(JSON.stringify([...(await inside()).values()])).not.toContain('base64');
+    const n = newest().n;
+    await backUp(laptop);
+    await backUp(phone);
+    expect(newest().n).toBe(n);
+  });
+
+  test('chat pins and the signature go across; a device signed out of chat says nothing about them', async () => {
+    const id = main.identityAddress;
+    const prefs = 'bwallet:chat-list-prefs:ann';
+    const session = JSON.stringify({ handle: '$Ann', token: 'CHATTOKEN' });
+    const sig = JSON.stringify({ v: 1, svgPath: 'M1 1L2 2Z', createdAt: 5 });
+    phone.ls.set(`bwallet.bchat.session:${id}`, session);
+    phone.ls.set(
+      prefs,
+      JSON.stringify({ pinned: ['B', 'A'], muted: ['C'], archived: { D: 4 }, hidden: {}, marked: ['E'] }),
+    );
+    phone.ls.set(`bwallet.signature.${id}`, sig);
+    await backUp(phone);
+    expect(JSON.stringify([...(await inside()).values()])).not.toContain('CHATTOKEN');
+    await backUp(laptop);
+    expect(laptop.ls.has(prefs)).toBe(false);
+    expect(laptop.ls.get(`bwallet.signature.${id}`)).toBe(sig);
+    laptop.ls.set(`bwallet.bchat.session:${id}`, session);
+    await backUp(laptop);
+    await backUp(laptop);
+    expect(JSON.parse(laptop.ls.get(prefs)!)).toEqual({
+      pinned: ['B', 'A'],
+      muted: ['C'],
+      archived: { D: 4 },
+      hidden: {},
+      marked: [],
+    });
+    // Signed out, then in again: nothing in between was an edit.
+    phone.ls.delete(`bwallet.bchat.session:${id}`);
+    setBookmarks(phone, 'x');
+    await backUp(phone);
+    laptop.ls.set(prefs, JSON.stringify({ pinned: ['A'], muted: [], archived: {}, hidden: {}, marked: [] }));
+    await backUp(laptop);
+    phone.ls.set(`bwallet.bchat.session:${id}`, session);
+    setBookmarks(phone, 'x', 'y');
+    await backUp(phone);
+    expect(JSON.parse(phone.ls.get(prefs)!)).toMatchObject({ pinned: ['A'], muted: [], marked: ['E'] });
+  });
+
+  test('old main account: its copies can go only once the new one was saved and read back', async () => {
+    await backUp(phone);
+    const second = await phone.create('Second');
+    const pub2 = PrivateKey.fromWif(second.identityWif).toPublicKey().toString();
+    await updateSync(phone.store, (s) => ({ ...s, on: true, main: { address: second.identityAddress, key: pub2 } }));
+    const offered = () => deletableOlds({ accounts: phone.local.accounts }, stateOn(phone)).map((x) => x.address);
+    // Saved, but it can't be read back.
+    let gets = 0;
+    world.net.before = (op) => {
+      if (op === 'get' && ++gets === 2) throw new TypeError('no network');
+    };
+    await backUp(phone);
+    world.net.before = null;
+    expect(world.server.of(pub2).length).toBe(1);
+    expect(offered()).toEqual([]);
+    await deleteOldCopies(deps(phone), main.identityAddress);
+    expect(world.server.of(pub()).length).toBe(1);
+    await backUp(phone);
+    expect(offered()).toEqual([main.identityAddress]);
+    // Never by itself.
+    await backUp(phone);
+    expect(world.server.of(pub()).length).toBe(1);
+    await deleteOldCopies(deps(phone), main.identityAddress);
+    expect(world.server.of(pub())).toEqual([]);
+    expect(world.server.of(pub2).length).toBe(1);
+    expect(offered()).toEqual([]);
+  });
+});
+
 describe('contacts, through the one interface', () => {
   test('go in, come out, deletes too', async () => {
     const a = standIn();
@@ -481,6 +819,48 @@ describe('contacts, through the one interface', () => {
     world.net.ops.length = 0;
     await backUp(phone);
     expect(world.net.ops).toEqual(['head']);
+  });
+
+  test('merged by the book, lists stay lists, and a field nobody knows stays', async () => {
+    const a = standIn();
+    const b = standIn();
+    const card = { name: 'Ann', trusted: ['*'], writesFree: ['k1', 'k2'], birthday: '02-29', later: { x: [1] } };
+    a.put('ann', { ...card, blocked: ['k1'] });
+    setAddressBook(a.book);
+    await backUp(phone);
+    later();
+    b.put('ann', { ...card, name: 'Ann B', blocked: ['k2'] });
+    setAddressBook(b.book);
+    await backUp(laptop);
+    const both = { ...card, name: 'Ann B', blocked: ['k1', 'k2'] };
+    expect((await inside()).get('contact||ann')?.v).toEqual(both);
+    expect(b.cards.get('ann')?.v).toEqual(both);
+    setAddressBook(a.book);
+    await backUp(phone);
+    expect(a.cards.get('ann')?.v).toEqual(both);
+    // Settled on both: nobody keeps saving.
+    const n = newest().n;
+    world.net.ops.length = 0;
+    await backUp(phone);
+    setAddressBook(b.book);
+    await backUp(laptop);
+    expect(world.net.ops).toEqual(['head', 'head']);
+    expect(newest().n).toBe(n);
+  });
+
+  test('bringing an older copy back goes through the book too', async () => {
+    const a = standIn();
+    a.put('ann', { name: 'Ann', blocked: ['k1'] });
+    setAddressBook(a.book);
+    await backUp(phone);
+    const n = newest().n;
+    later();
+    a.put('ann', { name: 'Ann B', blocked: ['k2'], birthday: '02-29' });
+    await backUp(phone);
+    later();
+    await bringBack(deps(phone), n);
+    expect(a.cards.get('ann')?.v).toEqual({ name: 'Ann', blocked: ['k1', 'k2'] });
+    expect((await inside()).get('contact||ann')?.v).toEqual(a.cards.get('ann')?.v);
   });
 
   test('without an address book on this device they are carried along', async () => {
@@ -549,7 +929,7 @@ describe('older copies', () => {
 
 test('the runner’s mark changes with what is saved, and with nothing else', async () => {
   await backUp(phone);
-  const at = () => currentMark(deps(phone));
+  const at = async () => (await look(deps(phone)))?.mark;
   const a = await at();
   phone.ls.set('bwallet.resume', 'x');
   expect(await at()).toBe(a);

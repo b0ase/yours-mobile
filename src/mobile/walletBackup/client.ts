@@ -72,7 +72,7 @@ const send = async (l: Line, op: BackupOp, payload: Record<string, unknown>): Pr
   if (status === 404 && op === 'get') throw new BackupError('gone');
   if (status === 413) throw new BackupError('too-big');
   if (status === 429) throw new BackupError('busy');
-  if (status === 503 && body?.error === 'full') throw new BackupError('full');
+  if (status === 503) throw new BackupError(body?.error === 'full' ? 'full' : 'later');
   throw new BackupError('server');
 };
 

@@ -1,5 +1,6 @@
 import { PNEE_POTS_ENABLED } from '../storeBuild';
 import { useState } from 'react';
+import { useResumeGuard } from '../walletBackup/ResumeGuard';
 import { resolvePayee } from './potSend';
 import { approveReview, keyFingerprint, pointsSomewhereNew } from './payeeBinding';
 import {
@@ -49,6 +50,7 @@ export const SubscriptionCard = ({
   /** Shown as "Paid from <pot>" when there is no Pays-from picker (the Pots & Locks › Subscriptions tab). */
   potLabel?: string;
 }) => {
+  const guard = useResumeGuard();
   // Waiting for the user to approve a new destination: paused for payments, whatever the status says.
   const st =
     sub.needsReview && (sub.status === 'active' || sub.status === 'lowFunds') ? NEEDS_APPROVAL : STATUS[sub.status];
@@ -136,11 +138,16 @@ export const SubscriptionCard = ({
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() => (live ? pauseSub(sub.id) : resumeSub(sub.id))}
+            disabled={guard.checking}
+            onClick={() =>
+              live
+                ? pauseSub(sub.id)
+                : void guard.resume([{ potId: sub.potId, subId: sub.id }], () => resumeSub(sub.id))
+            }
             className="flex-1 rounded-lg px-3 py-2 text-sm font-bold border-0"
             style={{ background: LINE, color: '#fff' }}
           >
-            {live ? 'Pause' : 'Resume'}
+            {live ? 'Pause' : guard.checking ? 'Checking…' : 'Resume'}
           </button>
           <button
             type="button"
@@ -152,6 +159,7 @@ export const SubscriptionCard = ({
           </button>
         </div>
       )}
+      {guard.sheet}
     </div>
   );
 };
