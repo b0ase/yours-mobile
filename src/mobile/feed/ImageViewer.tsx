@@ -167,6 +167,7 @@ export const ImageViewer = ({
       role="dialog"
       aria-modal="true"
       aria-label={many ? `Image ${at + 1} of ${images.length}` : 'Image'}
+      data-look-only=""
       className="fixed inset-0 z-[1000] flex flex-col select-none"
       style={{ background: `rgba(0,0,0,${fade})`, color: '#fff' }}
       // React events bubble through portals: keep taps here from reaching the gallery / post underneath.

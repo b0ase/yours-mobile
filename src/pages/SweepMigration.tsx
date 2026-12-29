@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../services/keepOpen';
 import { useCallback, useContext, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PrivateKey } from '@bsv/sdk';
@@ -56,6 +57,7 @@ export const SweepMigration = () => {
   const { chromeStorageService, apiContext } = useServiceContext();
 
   const [step, setStep] = useState<SweepStep>('intro');
+  useKeepOpen(true);
   const [password, setPassword] = useState('');
   const [passwordError, setPasswordError] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);

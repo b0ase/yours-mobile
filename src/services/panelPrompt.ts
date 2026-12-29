@@ -1,3 +1,8 @@
+import { LEAVE, LEAVE_ANSWER, type Leaving } from './walletPages';
+
+/** A page that is still running this long after it closed itself couldn't. */
+const STILL_HERE_MS = 900;
+
 type Prompt = { kind: string; requestID?: string };
 
 /**
@@ -34,7 +39,17 @@ export const keepPanelPort = (
   schedule: (f: () => void, ms: number) => unknown = (f, ms) => setTimeout(f, ms),
   /** The browser window this panel is in: it gets only what was asked from there (services/promptPlace.ts). */
   inWindow: () => Promise<number | undefined> = async () => undefined,
+  /** For a site's button that closes the wallet again (services/walletToggle.ts). */
+  self: { busy: () => boolean; close: () => void; born?: number } = { busy: () => true, close: () => undefined },
 ): (() => void) => {
+  /** Can't tell: then it is. */
+  const busy = () => {
+    try {
+      return self.busy();
+    } catch {
+      return true;
+    }
+  };
   let windowId: number | undefined;
   let stopped = false;
   let port: PortLike | undefined;
@@ -47,8 +62,27 @@ export const keepPanelPort = (
       schedule(open, retryMs(attempt++)); // extension reloading
       return;
     }
+    const from = port;
     port.onMessage?.addListener((m) => {
       attempt = 0;
+      const ask = (m ?? {}) as { action?: unknown; id?: unknown; until?: unknown };
+      if (ask.action === LEAVE) {
+        const say = (is: Leaving) => {
+          try {
+            from?.postMessage({ action: LEAVE_ANSWER, id: ask.id, is });
+          } catch {
+            /* the worker went away: it waits for no answer any more */
+          }
+        };
+        // Late: whoever asked has taken it for busy, and told the site so.
+        if (typeof ask.until === 'number' && Date.now() > ask.until) return;
+        if (busy()) return say('busy');
+        say('going');
+        self.close();
+        // Chrome slides a panel out in a third of a second, with its page still running.
+        schedule(() => say(busy() ? 'busy' : 'cant'), STILL_HERE_MS);
+        return;
+      }
       onMessage(m);
     });
     port.onDisconnect?.addListener(() => {
@@ -58,7 +92,10 @@ export const keepPanelPort = (
     });
     const ready = (to: PortLike | undefined) => {
       try {
-        to?.postMessage({ action: 'PANEL_READY', ...(windowId === undefined ? {} : { windowId }) });
+        to?.postMessage({
+          action: 'PANEL_READY',
+          ...(windowId === undefined ? {} : { windowId, ...(self.born === undefined ? {} : { born: self.born }) }),
+        });
       } catch {
         /* disconnected already: onDisconnect retries */
       }
@@ -81,10 +118,11 @@ export const keepPanelPort = (
   };
 };
 
-/** The browser window this page is in, as Chrome says. Only the extension needs it: undefined on the phone and web. */
+/** The browser window this page is in, as Chrome says, with a side panel or without. Undefined where it can't be asked. */
 export const panelWindowId = async (): Promise<number | undefined> => {
-  const c = chrome as unknown as { sidePanel?: unknown; windows?: { getCurrent?: () => Promise<{ id?: number }> } };
-  return c.sidePanel ? (await c.windows?.getCurrent?.())?.id : undefined;
+  const c = (globalThis as { chrome?: { windows?: { getCurrent?: () => Promise<{ id?: number } | undefined> } } })
+    .chrome;
+  return (await c?.windows?.getCurrent?.())?.id;
 };
 
 /** A browser window in fullscreen (a game) hides the wallet's prompt surfaces until the user interacts. */

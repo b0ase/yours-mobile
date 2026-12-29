@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import { AccountExistsError } from '../../services/accountErrors';
 import { APP_NAME } from '../../mobile/storeBuild';
 import { useEffect, useRef, useState } from 'react';
@@ -37,6 +38,7 @@ const stepVariants = {
 };
 
 const ImportAccountInner = ({ onNavigateBack, newWallet = false }: ImportAccountProps) => {
+  useKeepOpen(true);
   const { theme } = useTheme();
   const navigate = useNavigate();
   const [password, setPassword] = useState('');

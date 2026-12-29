@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import { useEffect, useState } from 'react';
 import { enterWalletNow } from './enterWallet';
 import { AccountNameField } from '../../components/AccountNameField';
@@ -50,6 +51,7 @@ const stepVariants = {
 };
 
 export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccountProps) => {
+  useKeepOpen(true);
   const { theme } = useTheme();
   const navigate = useNavigate();
   const { addSnackbar } = useSnackbar();

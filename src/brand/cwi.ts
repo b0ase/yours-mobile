@@ -77,7 +77,7 @@ attachContacts(CWI as unknown as Record<string, unknown>, transport);
 attachCallSession(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.connectWith() (services/connectWith.ts): bPhoneX only; who you are, calls and contacts on one card.
 attachConnectWith(CWI as unknown as Record<string, unknown>, transport);
-// window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
+// window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet, and with { toggle: true } closes it again; no sheet.
 attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 
 // In a sub-frame, nothing is exposed until the content script says the background allowed this frame (an https
