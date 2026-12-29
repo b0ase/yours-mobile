@@ -7,6 +7,8 @@
  * same key is not taken for it. Written only by the guard. If it can't be read, nothing in it is known: `load` throws,
  * and the caller says no.
  */
+import { inTurn } from './inTurn';
+
 export type HandArea = {
   get(k: string): Promise<Record<string, unknown>>;
   set(i: Record<string, unknown>): Promise<void>;
@@ -23,7 +25,6 @@ const numbers = (v: unknown): Record<string, number> => {
 
 export class AllowedByHand {
   private at: string;
-  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
     account: string,
@@ -39,20 +40,17 @@ export class AllowedByHand {
     return { kept: numbers((v as Saved).kept), told: numbers((v as Saved).told) };
   }
 
-  /** One change at a time, so two never overwrite each other. */
+  /** One change at a time, whoever makes it: a lost entry here would be a lost, or a wrong, permission. */
   private change(f: (s: Saved) => boolean): Promise<void> {
-    const run = this.queue.then(async () => {
+    return inTurn(this.at, async () => {
       const s = await this.read();
       if (f(s)) await this.area().set({ [this.at]: s });
     });
-    this.queue = run.catch(() => undefined);
-    return run;
   }
 
   /** Permission key → when it was kept. Throws when it can't be read. */
   async load(): Promise<Record<string, number>> {
-    await this.queue;
-    return (await this.read()).kept;
+    return inTurn(this.at, async () => (await this.read()).kept);
   }
   keep(keys: string[], at: number): Promise<void> {
     return this.change(({ kept }) => {

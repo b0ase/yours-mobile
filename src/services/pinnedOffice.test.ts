@@ -14,10 +14,10 @@ import { OutsiderRequestPage } from '../pages/requests/OutsiderRequest';
 import { typedSite } from '../pages/requests/typedSite';
 import { startOpenedNotices } from '../mobile/notify/openedNotices';
 import { clearItems, getItems } from '../mobile/notify/store';
-import { noteOpened } from './openedNotice';
+import { noteOpened, takeOpened } from './openedNotice';
 import { guardKeyOnlyGrants } from './keyOnlyGrants';
 import { originatorForOrigin, pairedOrigin } from './originKey';
-import { HAND_KEY } from './allowedByHand';
+import { AllowedByHand, HAND_KEY } from './allowedByHand';
 import { withoutSuffix } from './approvalKind';
 import {
   byHand,
@@ -258,6 +258,99 @@ describe('the warning', () => {
     setOutsiderAsk(async (s, shown) => (u.warnings.push(s), shown(), false));
     for (let i = 0; i < 2; i++) await expect(u.wallet.decrypt(await u.sealed(WRITER), EVIL)).rejects.toThrow();
     expect(u.warnings).toHaveLength(1);
+  });
+
+  describe('counting warnings that overlap', () => {
+    const OTHER = 'other.example';
+    /** Storage that takes its time, as the real one does, shared by every page of one wallet. */
+    const slow = () => {
+      const kept: Record<string, unknown> = {};
+      const fail = { set: false };
+      const wait = () => new Promise((r) => setTimeout(r, 5));
+      const area = {
+        get: async (k: string) => (await wait(), { [k]: structuredClone(kept[k]) }),
+        set: async (i: Record<string, unknown>) => {
+          await wait();
+          if (fail.set) throw new Error('storage said no');
+          Object.assign(kept, structuredClone(i));
+        },
+      };
+      return { area, fail };
+    };
+    const page = (account: string, area: ReturnType<typeof slow>['area']) => {
+      const store = new InMemoryPermissionStore();
+      const base = Object.assign(new ProtoWallet(new KeyDeriver(PrivateKey.fromRandom()) as never), {
+        listOutputs: async () => ({ outputs: [], totalOutputs: 0 }),
+      });
+      const mgr = new LocalWalletPermissionsManager(base as never, ADMIN, {}, { store } as never);
+      (mgr as unknown as { fetchManifestPermissions: unknown }).fetchManifestPermissions = async () => ({});
+      guardOutsiders(mgr, {
+        adminOriginator: ADMIN,
+        account,
+        store: store as never,
+        area: () => area,
+        expiry: () => 0,
+      });
+      return (site: string) => mgr.getPublicKey(as(WRITER), site).then(() => 'yes', () => 'no'); // prettier-ignore
+    };
+    /** Every page comes up, and stays until `close`. */
+    const screen = () => {
+      const seen: string[] = [];
+      let close = () => {};
+      const closed = new Promise<void>((r) => (close = r));
+      setOutsiderAsk(async ({ originator }, shown) => {
+        seen.push(originator);
+        shown();
+        await closed;
+        return false;
+      });
+      return { seen, close };
+    };
+
+    test('two sites at once: both are counted, in one page or two', async () => {
+      for (const pages of [1, 2]) {
+        const { area } = slow();
+        const account = `overlap-${pages}`;
+        const one = page(account, area);
+        const two = pages === 2 ? page(account, area) : one;
+        const s = screen();
+        const asks = [one(EVIL), two(OTHER), two(EVIL)];
+        await new Promise((r) => setTimeout(r, 60));
+        s.close();
+        expect(await Promise.all(asks)).toEqual(['no', 'no', 'no']);
+        expect(s.seen.sort()).toEqual([EVIL, OTHER]);
+        for (const site of [EVIL, OTHER]) for (const p of [one, two, page(account, area)]) await p(site);
+        expect(s.seen).toHaveLength(2);
+      }
+    });
+
+    test('when it can’t be written down, the site has still been asked about while the wallet is open', async () => {
+      const { area, fail } = slow();
+      const ask = page('unwritten', area);
+      fail.set = true;
+      const s = screen();
+      s.close();
+      for (let i = 0; i < 3; i++) expect(await ask(EVIL)).toBe('no');
+      expect(await page('unwritten', area)(EVIL)).toBe('no');
+      expect(s.seen).toEqual([EVIL]);
+    });
+
+    test('the wallet’s own record keeps every entry when two pages write at once', async () => {
+      const { area } = slow();
+      const [a, b] = [new AllowedByHand('two', () => area), new AllowedByHand('two', () => area)];
+      await Promise.all([a.keep(['k1'], 1), b.keep(['k2'], 2), a.firstTime('p1', 3), b.firstTime('p2', 4)]);
+      await Promise.all([a.drop((k) => k === 'k1'), b.keep(['k3'], 5)]);
+      expect(await a.load()).toEqual({ k2: 2, k3: 5 });
+      expect(await Promise.all([a.firstTime('p1', 9), b.firstTime('p2', 9)])).toEqual([false, false]);
+    });
+
+    test('a note written while the list is being taken is not lost', async () => {
+      const { area } = slow();
+      const note = (originator: string) => noteOpened(area, { originator, app: 'a', what: 'b', at: 1 });
+      await note('x');
+      const [taken] = await Promise.all([takeOpened(area), note('y')]);
+      expect([...taken, ...(await takeOpened(area))].map((o) => o.originator)).toEqual(['x', 'y']);
+    });
   });
 
   test('which key belongs to a document is shown to nobody but the app itself', () => {

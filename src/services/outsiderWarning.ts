@@ -1,5 +1,6 @@
 import { normalizeOriginator, permissionKeyToString } from '@1sat/wallet';
 import { AllowedByHand, type HandArea } from './allowedByHand';
+import { inTurn } from './inTurn';
 import { claimedApp, pinnedProtocol, pinStanding, type PinnedProtocol } from './pinnedProtocols';
 
 /**
@@ -63,6 +64,10 @@ export async function byHand<T>(requestIDs: readonly string[], answer: () => Pro
     for (const id of requestIDs) untick(id, mark);
   }
 }
+
+/** Warnings on screen now, and those of today that couldn't be written down, by account and site. */
+const asking = new Map<string, Promise<boolean>>();
+const unwritten = new Map<string, number>();
 
 type GrantKey = {
   type: string;
@@ -214,25 +219,29 @@ export function guardOutsiders<T extends object>(
     for (const key of keys) await store.putGrant({ key, expiry, grantedAt: at, reason } as never);
   };
 
-  const asking = new Map<string, Promise<boolean>>();
   const askOnce = (originator: string, pin: PinnedProtocol) => {
     const site = siteName(originator);
-    const open = asking.get(site);
+    const at = WARNED(deps.account);
+    const mine = `${at} ${site}`;
+    const open = asking.get(mine);
     if (open) return open;
     const run = (async () => {
-      const at = WARNED(deps.account);
-      const had = await deps
-        .area()
-        .get(at)
-        .catch(() => null);
-      if (!had) return false;
-      const seen = { ...(had[at] as Record<string, number> | undefined) };
-      if (now() - (seen[site] ?? 0) < WARN_EVERY_MS) return false;
-      for (const [k, t] of Object.entries(seen)) if (now() - t >= WARN_EVERY_MS) delete seen[k];
+      const read = async () => ({ ...((await deps.area().get(at))[at] as Record<string, number> | undefined) });
+      const seen = await inTurn(at, read).catch(() => null);
+      if (!seen || now() - Math.max(seen[site] ?? 0, unwritten.get(mine) ?? 0) < WARN_EVERY_MS) return false;
       // Counted when it is on screen, before any answer: closing the wallet instead doesn't earn another one, and a
       // page that never came up doesn't use up the day.
       let counted: Promise<void> | undefined;
-      const count = () => (counted ??= deps.area().set({ [at]: { ...seen, [site]: now() } }));
+      const count = () => {
+        // First here, so it holds while the wallet is open even if it can't be written down.
+        if (!counted) unwritten.set(mine, now());
+        return (counted ??= inTurn(at, async () => {
+          // Read again: another site's warning may have been counted while this one was on screen.
+          const all = await read();
+          for (const [k, t] of Object.entries(all)) if (now() - t >= WARN_EVERY_MS) delete all[k];
+          await deps.area().set({ [at]: { ...all, [site]: now() } });
+        }).then(() => void unwritten.delete(mine)));
+      };
       const { app, can, covers } = pin.outsiders!;
       const yes = await ask({ originator, app, can }, () => void count().catch(() => undefined));
       if (yes !== true) return false;
@@ -243,8 +252,8 @@ export function guardOutsiders<T extends object>(
       } catch {
         return false; // it couldn't be written down
       }
-    })().finally(() => asking.delete(site));
-    asking.set(site, run);
+    })().finally(() => asking.delete(mine));
+    asking.set(mine, run);
     return run;
   };
 
