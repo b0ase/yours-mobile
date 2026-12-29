@@ -58,6 +58,7 @@ import {
   type Surface,
 } from './services/promptPlace';
 import { couldAsk } from './services/lineCalls';
+import { allowedPrompt, PAGE_GONE_SAID_MS, PAGE_THERE_ACTION, pageThere } from './services/pageThere';
 import { SHEET_THERE_ACTION, SheetPage } from './services/sheetPage';
 import { isFullscreenWindow, openPromptWindowId, promptForNewPanel } from './services/panelPrompt';
 import { SHEET_TAMPERED_ACTION, tamperedSheetTab } from './services/inPageTamper';
@@ -1929,7 +1930,15 @@ const permissionBundler = new PermissionBundler<BundledRequest & BundleRequest>(
   // Requests that waited behind the site's last sheet get their own sheet now, with their companions.
   onPromote: (bundle) => askCompanionsFor(bundle),
   // Live sheet: a line joined the open sheet; it reloads, marks it "New" and holds its button for a moment.
-  onUpdate: (bundle) => notifyPromptUpdated('bundle', bundle.id),
+  // Once the line is noted down as waiting (right after add): where the card belongs goes by who asked for each line.
+  onUpdate: (bundle) => queueMicrotask(() => notifyPromptUpdated('bundle', bundle.id)),
+  // A card with money on it stays where it is: what another tab may have asked would make it nobody's page's
+  // (services/promptPlace.ts), and it would have to move.
+  mayJoin: (bundle, request) => {
+    if (!bundle.items.some((i) => i.type === 'spending')) return true;
+    const on = new Set(askersFor('bundle', bundle.id).map((a) => a.tabId));
+    return !on.size || askingTabs.whoCanAsk(bundle.originator, couldAsk(request)).every((a) => on.has(a.tabId));
+  },
   // A request that waits behind the site's open sheet, perhaps from another window: the sheet comes to the front.
   onQueue: (bundle, request) => bringSheetForward(bundle.id, request.requestID),
 });
@@ -2545,7 +2554,7 @@ let inPageSheet: { tabId: number; token: string; page?: string; doc?: string } |
  * A tab's page closed or loaded again (`left`: closed, or another site; `now`: the new page, when it is what told us):
  * what waited for it ends. Set in the worker.
  */
-let pageGone: (tabId: number, left: boolean, now?: string) => void = () => undefined;
+let pageGone: (tabId: number, left: boolean, now?: string, at?: string) => void = () => undefined;
 const sheetPage = new SheetPage({
   sheet: () => inPageSheet,
   ask: (tabId, token) => chrome.tabs.sendMessage(tabId, { action: SHEET_THERE_ACTION, token }, { frameId: 0 }),
@@ -2696,6 +2705,26 @@ const isLasting = (kind: string, requestID: string): boolean => {
   const r = pendingPermissionRequests.get(requestID)?.request;
   return !!r && hasLastingAnswer(r as BundledRequest & BundleRequest);
 };
+/** Who asked for the lasting part of a prompt, when it has one. */
+const lastingAskers = (kind: string, requestID: string): Asker[] => {
+  if (kind !== 'bundle') return isLasting(kind, requestID) ? askersFor(kind, requestID) : [];
+  const bundle = permissionBundler.get(requestID);
+  const lines = bundle?.items.filter(hasLastingAnswer) ?? [];
+  return allAskers(lines.map((i) => lineAskers(i.requestID, bundle?.originator)));
+};
+/** Those of them whose page or frame is no longer there. */
+const goneAskers = async (askers: Asker[]): Promise<Asker[]> => {
+  const there = await Promise.all(
+    askers.map(({ tabId, at }) =>
+      at
+        ? pageThere(() => chrome.tabs.sendMessage(tabId, { action: PAGE_THERE_ACTION }, { documentId: at } as object))
+        : true,
+    ),
+  );
+  return askers.filter((_, i) => !there[i]);
+};
+/** Allows already checked against their page (services/pageThere.ts). */
+const pageChecked = new WeakSet<object>();
 /** The waiting request itself, the same object each time (a 1Sat prompt is wrapped anew). */
 const promptRequest = (kind: string, requestID: string): { originator?: string } | undefined => {
   const payload = getPendingPromptPayloadRaw(kind, requestID) as { originator?: string; request?: object } | undefined;
@@ -3475,6 +3504,8 @@ const showPermissionPrompt = (request: PermissionRequest & { requestID: string }
           return;
         }
         pendingPermissionRequests.set(request.requestID, { request, resolve, reject });
+        // On a card with money: who asked is settled now, before another tab asks the same (mayJoin above).
+        if (bundle?.items.some((i) => i.type === 'spending')) lineAskers(request.requestID, request.originator);
         cardSettled = leftOut.taps.cardOpen(site);
         // Unanswered sheets expire: a retried call (TokenBlaster #105) never meets an old sheet still open, and a
         // site's sign never waits for ever on a sheet (bChatX "Sealing…", 29 Oct 2026: protocol, basket and
@@ -3840,9 +3871,33 @@ if (isInServiceWorker) {
     return true;
   };
   bringSheetForward = (bundleID, requestID) => {
-    const site = permissionBundler.get(bundleID)?.originator;
-    void movedForward('bundle', bundleID, lineAskers(requestID, site));
+    const bundle = permissionBundler.get(bundleID);
+    const askers = lineAskers(requestID, bundle?.originator);
+    const forward = () => void movedForward('bundle', bundleID, askers);
+    if (!bundle?.items.some((i) => i.type === 'spending')) return forward();
+    void moneyInView(bundleID, askers).then((stays) => {
+      if (!stays) return forward();
+      behindMoney.set(requestID, { bundleID, tabs: askers.map((a) => a.tabId) });
+    });
   };
+  /** Is this card with money on it over the page the person is looking at, and does nobody they can see wait behind it? */
+  const moneyInView = async (bundleID: string, behind: Asker[]): Promise<boolean> => {
+    const on = placed.get(promptKey({ kind: 'bundle', requestID: bundleID })) === 'sheet' ? inPageSheet?.tabId : undefined;
+    if (on === undefined) return false;
+    const inFront = (id: number) => chrome.tabs.get(id).then((t) => !!t.active, () => false);
+    const others = behind.filter((a) => a.tabId !== on);
+    return (await inFront(on)) && !(await Promise.all(others.map((a) => inFront(a.tabId)))).some(Boolean);
+  };
+  /** What waits behind a card with money on it that stayed where it is: that card comes to them when they look. */
+  const behindMoney = new Map<string, { bundleID: string; tabs: number[] }>();
+  chrome.tabs?.onActivated?.addListener(({ tabId }) => {
+    for (const [requestID, { bundleID, tabs }] of behindMoney) {
+      const waits = pendingPermissionRequests.has(requestID) && !!permissionBundler.get(bundleID);
+      if (waits && !tabs.includes(tabId)) continue;
+      behindMoney.delete(requestID);
+      if (waits) bringSheetForward(bundleID, requestID);
+    }
+  });
   // The same question asked from a second window (Connect in a tab, then in the app) makes no new request: the wallet
   // answers both calls with the one sheet, which this person can't see. Once for each window.
   bringSharedForward = (call, site, asker) => {
@@ -3994,6 +4049,9 @@ if (isInServiceWorker) {
     // Chrome's word for the page in that tab at this moment; the content script compares once more before it shows.
     const there = await chrome.tabs.get(tab.tabId).then((t) => pageOrigin(t.url), () => '');
     if (there !== tab.page || !sheetTab(kind, requestID) || inPageSheet) return false;
+    // The wallet's window was open and has taken it meanwhile: no empty frame over the page.
+    const inWindow = shownOn.get('window');
+    if (inWindow && promptKey(inWindow) === promptKey({ kind, requestID })) return false;
     const token = crypto.randomUUID();
     const params = new URLSearchParams({ kind, inpage: token });
     if (requestID) params.set('requestID', requestID);
@@ -4005,7 +4063,11 @@ if (isInServiceWorker) {
         query: params.toString(),
         page: tab.page,
       })) as { ok?: boolean } | undefined;
-      if (res?.ok) return true;
+      if (res?.ok) {
+        // It went to the window while the frame was opening.
+        if (inPageSheet?.token === token && placed.get(promptKey({ kind, requestID })) === 'window') hideInPageSheet();
+        return true;
+      }
     } catch {
       /* no content script here (chrome://, Web Store, tab gone) */
     }
@@ -4349,6 +4411,24 @@ if (!(
     // originator string a page supplies (security review H1).
     const isFromExtension = isExtensionSender(sender, chrome.runtime.id);
 
+    // Just before something with a lasting effect is done: is the page that asked still there to hear of it
+    // (services/pageThere.ts)? Gone: nothing is done, its call ends with ERR_PAGE_GONE, and another page's is asked again.
+    const yes = isFromExtension && hasSidePanel() && !pageChecked.has(message) ? allowedPrompt(message) : undefined;
+    const askers = yes ? lastingAskers(yes.kind, yes.requestID) : [];
+    if (askers.length) {
+      void goneAskers(askers).then((gone) => {
+        pageChecked.add(message);
+        if (!gone.length) return void onRuntimeMessage(message, sender, answer);
+        const { message: error, code } = pageGoneError();
+        sendResponse({ type: message.action, success: false, error, code });
+        const end = () => gone.forEach((a) => pageGone(a.tabId, false, undefined, a.at));
+        // A site's card says so first (BundleSheet.tsx holds it on screen); ending it closes the window.
+        if (yes?.kind === 'bundle') setTimeout(end, PAGE_GONE_SAID_MS);
+        else end();
+      });
+      return true;
+    }
+
     // A web page whose host is the bare extension id (http://<extid>/) would pass the host cross-check below
     // and become the wallet itself. Refuse the admin originator from anything but our own pages.
     const reserved = reservedOriginatorRefusal(isFromExtension, message?.originator, ADMIN_ORIGINATOR);
@@ -4396,6 +4476,7 @@ if (!(
         app: message.app === true,
         page: sender.frameId === 0 ? sender.origin : pageOrigin(sender.tab.url),
         doc: sender.frameId === 0 ? sender.documentId : undefined,
+        at: sender.documentId,
       };
       // The page loaded again and already asks: the sheet over the old one, and what that one asked, went with it.
       const newer = inPageSheet?.tabId === asker.tabId && !!inPageSheet.doc && inPageSheet.doc !== asker.doc;
@@ -4996,6 +5077,13 @@ if (!(
             if (hasSidePanel()) placed.set(promptKey({ kind, requestID }), on);
             shownOn.set(on, { kind, requestID });
             if (requestID) promptWatchdog.confirm({ kind, requestID });
+          }
+          // A frame over a page with nothing to show dims it for nothing: the card is in the window, or is answered.
+          // What was in the frame and still waits goes to the window at once.
+          else if (on === 'sheet' && !pendingPrompts().some((p) => mayShowOn('sheet', p))) {
+            const left = pendingPrompts().find((p) => placed.get(promptKey(p)) === 'sheet');
+            hideInPageSheet();
+            if (left) showPromptWindow(left.kind, left.requestID);
           }
           console.log('[background] GET_PROMPT_PAYLOAD', kind, requestID, 'found:', !!payload);
           sendResponse({ type: 'GET_PROMPT_PAYLOAD', success: !!payload, data: payload });
@@ -10169,7 +10257,7 @@ if (!(
   // The page that asked has gone (services/promptPlace.ts endsWithPage): end what was for it. A request still queued
   // behind its site's open sheet is not among pendingPrompts yet: taken here too, and first, or it would get a sheet of
   // its own next.
-  pageGone = (tabId, left, now) => {
+  pageGone = (tabId, left, now, at) => {
     if (!hasSidePanel()) return;
     type Ending = { kind: PromptKind; requestID: string };
     const queued = [...pendingPermissionRequests.keys()]
@@ -10181,7 +10269,7 @@ if (!(
     const ends = (p: Ending, key: string) =>
       endsWithPage(
         tabId,
-        { left, now },
+        { left, now, at },
         {
           placed: placed.get(key),
           lasting: isLasting(p.kind, p.requestID),
@@ -10207,13 +10295,14 @@ if (!(
         shorter.push(p.requestID);
       }
     }
-    if (sheet === tabId) {
+    if (sheet === tabId && !at) {
       inPageSheet = undefined;
       shownOn.delete('sheet');
       // The same site has loaded again: what its old page asked has nobody left to hear it.
       if (!left) askingTabs.forgetPage(tabId, doc);
     }
     if (now) askingTabs.forgetOlder(tabId, now);
+    if (at) askingTabs.forgetDocument(at);
     if (!mine.length) return;
     console.log('[background] page gone: ended', mine.length, 'request(s) it was waiting for');
     // The calls of this tab are forgotten first: only another page's call is asked again.
