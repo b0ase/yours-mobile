@@ -1572,6 +1572,25 @@
 :root[data-bw-pack='light'] [data-approval-scroll] [data-testid='approval-choices'] {
   box-shadow: none !important;
 }
+/* Its glow stays by the button: in a pack's or a site's own bright accent it lit the ground behind "Not now". */
+:root[data-bw-pack] [data-approval-scroll] button[style*='var(--bw-accent-hi), var(--bw-accent))'] {
+  box-shadow: 0 4px 14px rgb(var(--bw-accent-rgb) / 0.35) !important;
+}
+/* A dark site's look: its ink is picked for the accent, and may not read on the site's own second accent. */
+:root[data-bw-theme='custom'][data-bw-pack='dark']
+  [data-approval-scroll]
+  button[style*='var(--bw-accent-hi), var(--bw-accent))'] {
+  background: var(--bw-accent) !important;
+}
+/* Can't be pressed yet: a plain grey button instead of a faded one, whose words were too pale on a light panel. */
+:root[data-bw-pack='light'] [data-approval-scroll] [data-testid='approval-choices'] button:disabled {
+  opacity: 1 !important;
+  color: var(--bw-muted) !important;
+}
+:root[data-bw-pack='light'] [data-approval-scroll] button[style*='var(--bw-accent-hi), var(--bw-accent))']:disabled {
+  background: var(--bw-card2) !important;
+  box-shadow: none !important;
+}
 
 /* White: dark gradient cards (bChat token cards, credits cards, bMovies register banner) go white with a hairline.
    Full-screen stages (Spaces, Calls, Sent) and artwork placeholders keep their dark art. Every light pack. */

@@ -43,3 +43,22 @@ test('a red button keeps white words, and dark art keeps a bright accent, on lig
   expect(await src('NftDetail.tsx')).toMatch(/data-on-danger\s+className=\{`\$\{btn\} w-full text-white/);
   expect(await src('NftHero.tsx')).toMatch(/GoldArt = [\s\S]{0,160}data-dark-art/);
 });
+
+test("the approval card's buttons: the theme's own ink, a glow that stays by the button, and readable when off", async () => {
+  const card = await Bun.file(`${root}/src/components/approval/ApprovalCard.tsx`).text();
+  expect(card).toContain(
+    "background: red ? CARD.redInk : 'linear-gradient(180deg, var(--bw-accent-hi), var(--bw-accent))'",
+  );
+  expect(card).toContain('color: red ? CARD.redBg : `var(--bw-on-accent, ${CARD.bg})`');
+  const body = (...has: string[]) => rules.find(([s]) => has.every((h) => s.includes(h)))?.[1] ?? '';
+  const main = "button[style*='var(--bw-accent-hi), var(--bw-accent))']";
+  expect(body(`:root[data-bw-pack] [data-approval-scroll] ${main}`)).toContain('0 4px 14px');
+  // A dark site's ink is checked against its accent only (connectSiteTheme.ts bestOn).
+  expect(body("[data-bw-theme='custom'][data-bw-pack='dark']", main)).toContain(
+    'background: var(--bw-accent) !important',
+  );
+  expect(body("[data-bw-pack='light']", `${main}:disabled`)).toContain('background: var(--bw-card2) !important');
+  const off = body("[data-bw-pack='light']", "[data-testid='approval-choices'] button:disabled");
+  expect(off).toContain('opacity: 1 !important');
+  expect(off).toContain('color: var(--bw-muted) !important');
+});
