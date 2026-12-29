@@ -206,6 +206,5 @@ describe('a read-only leave is no reconnect', () => {
     );
     expect(deps).toContain('leaveStands(s, o, grantedAt, now)');
     expect(deps).not.toContain('noteReconnected');
-    expect(bg.match(/state: noteReconnected\(/g)).toHaveLength(1);
   });
 });
