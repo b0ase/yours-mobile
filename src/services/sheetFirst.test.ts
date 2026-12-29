@@ -118,7 +118,7 @@ describe('SheetFirstGate', () => {
   test('the unlock screen counts as on screen', () => {
     const bg = src('../background.ts');
     expect(bg).toMatch(/showUnlockUi = \(more = false\) => \{\s*sheetFirst\.notePromptShown\(\);/);
-    expect(bg).toMatch(/showPromptUi = \(kind, requestID\) => \{[\s\S]{0,120}sheetFirst\.notePromptShown\(\);/);
+    expect(bg).toMatch(/showPromptUi = \(kind, requestID, call\) => \{[\s\S]{0,240}sheetFirst\.notePromptShown\(\);/);
   });
 
   test('the syncs and the storage switch wait for the gate', () => {

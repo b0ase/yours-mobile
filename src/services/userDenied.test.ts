@@ -99,3 +99,24 @@ describe('user declined: one standard error', () => {
     expect(toXdmResponse('2', { success: false, error: 'Insufficient funds' })).toMatchObject({ code: 1 });
   });
 });
+
+describe('closing the unlock window', () => {
+  test('is a No with its code, and the site reads the sentence it always did', async () => {
+    const { UNLOCK_DISMISSED_MESSAGE } = await import('./userDenied');
+    const { siteFailure } = await import('./siteError');
+    const reply = siteFailure('getPublicKey', userDeniedError(UNLOCK_DISMISSED_MESSAGE), 'before');
+    expect(reply).toMatchObject({
+      error: UNLOCK_DISMISSED_MESSAGE,
+      code: USER_DENIED_CODE,
+      class: 'permission-denied',
+    });
+    const thrown = replyError(reply) as Error & { code?: string; class?: string };
+    expect(thrown.message).toBe('User dismissed the unlock request');
+    expect(thrown).toMatchObject({ code: USER_DENIED_CODE, class: 'permission-denied' });
+  });
+  test('background.ts makes no uncoded one', async () => {
+    const bg = await Bun.file(new URL('../background.ts', import.meta.url)).text();
+    expect(bg.match(/waiter\.reject\(userDeniedError\(UNLOCK_DISMISSED_MESSAGE\)\)/g)).toHaveLength(2);
+    expect(bg).not.toMatch(/new Error\('User dismissed/);
+  });
+});

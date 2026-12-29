@@ -24,6 +24,7 @@ import {
   type SheetBeat,
   type SheetPlace,
 } from './services/inPageTamper';
+import { SHEET_THERE_ACTION } from './services/sheetPage';
 import { cwiMessage, forwardCwiCall } from './services/cwiForward';
 import { appWindowSense } from './services/appWindow';
 import { ORIGIN_CODE, POLICY_BLOCKED } from './services/failureClass';
@@ -303,12 +304,14 @@ if (HANDOFF_ENABLED) {
 // one-time token); the page inside checks that token with the background and only arms its buttons once it is
 // fully visible. Answers go from that page straight to the background, never through the site.
 let sheetHost: HTMLElement | undefined;
+let sheetToken: string | undefined;
 let stopTamperWatch: (() => void) | undefined;
 const hideSheet = () => {
   stopTamperWatch?.();
   stopTamperWatch = undefined;
   sheetHost?.remove();
   sheetHost = undefined;
+  sheetToken = undefined;
 };
 /**
  * While the sheet shows, the page must not hide it in a way the visibility check can't see (services/inPageTamper.ts):
@@ -395,6 +398,7 @@ const showSheet = (src: string) => {
   // Only this frame gets the beats, with the one-time token the page never sees.
   const { origin, searchParams } = new URL(src);
   const token = searchParams.get('inpage') ?? '';
+  sheetToken = token;
   let loaded = false; // before that there is no one to tell, and Chrome logs an error on the page's console
   frame.addEventListener('load', () => (loaded = true));
   stopTamperWatch = watchSheet(host, sheet, (place) => {
@@ -402,7 +406,7 @@ const showSheet = (src: string) => {
   });
 };
 try {
-  chrome.runtime.onMessage.addListener((msg: { action?: string; query?: string; page?: string }, sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((msg: { action?: string; query?: string; page?: string; token?: string }, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id) return false;
     if (msg?.action === 'BWX_INPAGE_SHEET_SHOW' && typeof msg.query === 'string') {
       if (window.top !== window) return false; // only the top frame shows the sheet (and answers)
@@ -410,6 +414,12 @@ try {
       // Always the wallet's own prompt page, never an address from the message.
       showSheet(`${chrome.runtime.getURL('prompt.html')}?${msg.query}`);
       sendResponse({ ok: true });
+      return false;
+    }
+    // Is that sheet still on this page (services/sheetPage.ts)? A page that loaded again says no.
+    if (msg?.action === SHEET_THERE_ACTION) {
+      if (window.top !== window) return false;
+      sendResponse({ there: !!sheetHost?.isConnected && msg.token === sheetToken });
       return false;
     }
     // The panel asks open bChatX room tabs to re-announce what they play (mobile/chat/gameRoomLive.ts).

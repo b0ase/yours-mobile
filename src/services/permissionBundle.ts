@@ -724,6 +724,19 @@ export const isSharedKeyRequest = (r: BundleRequest): boolean => {
 };
 
 /** A request that answers one signature only (its sheet's Allow never stores a working grant). */
+/**
+ * Does the answer to this line do something that lasts: pay, sign, seal, prove, save? The rest are plain permission
+ * questions (connect, "see your balance"…), which can simply be asked again. Read by background.ts when a page goes.
+ */
+export const hasLastingAnswer = (r: BundleRequest): boolean =>
+  r.type === 'spending' ||
+  !!r.seal ||
+  !!r.contactSave ||
+  !!r.collectibleProof ||
+  isOneUseRequest(r) ||
+  isKeyLinkRequest(r) ||
+  isCertificateCallRequest(r);
+
 export const isOneUseRequest = (r: Pick<BundleRequest, 'requestID'>): boolean => isOneUseRequestID(r.requestID);
 
 /** The request may sign (or does not say what it is for). */
