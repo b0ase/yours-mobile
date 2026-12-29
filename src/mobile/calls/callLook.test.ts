@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { BUTTON_WORDS, callLayer, CALL_LAYER, RINGING_LAYER, termsBeforeAnswer, whoCharges } from './callLook';
+import { BUTTON_WORDS, callLayer, CALL_LAYER, RINGING_LAYER, nameToSave, termsBeforeAnswer, whoIs } from './callLook';
 import { shortKey, type Peer } from './machine';
 
 const KEY = `02${'a'.repeat(64)}`;
@@ -30,10 +30,12 @@ describe('an incoming call lies over everything', () => {
     );
     expect([RINGING_LAYER > terms, CALL_LAYER < terms]).toEqual([true, true]);
   });
-  test('Accept before the terms are agreed shows them; afterwards, and on the setup screens, it answers', () => {
-    expect(termsBeforeAnswer(false, '/m/calls')).toBe(true);
-    expect(termsBeforeAnswer(true, '/m/calls')).toBe(false);
-    expect(termsBeforeAnswer(false, '/create-wallet')).toBe(false);
+  test('Accept while the terms wait under it shows them; otherwise it answers', () => {
+    expect([termsBeforeAnswer(false, true), termsBeforeAnswer(true, true), termsBeforeAnswer(false, false)]).toEqual([
+      true,
+      false,
+      false,
+    ]);
     const screen = src('./CallScreen.tsx');
     // Both buttons go by it.
     expect(screen.match(/onClick=\{\(\) => answer\(/g)).toHaveLength(2);
@@ -41,8 +43,9 @@ describe('an incoming call lies over everything', () => {
   });
 });
 
-describe('who a price is for', () => {
+describe('who is called', () => {
   const nobody: Peer = { key: KEY, label: '$zoe', verified: false };
+  const plain: Peer = { key: KEY, label: shortKey(KEY), verified: false };
   const none = () => undefined;
   const owns =
     (name: string) =>
@@ -50,30 +53,56 @@ describe('who a price is for', () => {
       claim === name
         ? { key, label: claim, verified: true }
         : { key, label: `${shortKey(key)} (says ${claim})`, verified: false };
+  const other = async (): Promise<Peer> => ({ key: `03${'b'.repeat(64)}`, label: '$zoe', verified: true });
+  const fails = () => Promise.reject(new Error('offline'));
 
-  test('a checked name stays', async () => {
+  test('a name just checked stays', async () => {
     const peer = { key: KEY, label: '$zoe', verified: true };
-    expect(await whoCharges(peer, [], none, owns('x'))).toBe(peer);
+    expect(await whoIs(peer, [], () => 'Zoë', owns('x'))).toBe(peer);
   });
-  test('the person’s own name for them comes first', async () => {
-    const r = await whoCharges(nobody, ['zoe@bwalletx.com'], () => 'Zoë', owns('zoe@bwalletx.com'));
-    expect(r).toEqual({ key: KEY, label: 'Zoë', verified: true });
+  test('the person’s own name for them is shown as theirs, never as a checked one', async () => {
+    const r = await whoIs(nobody, ['zoe@bwalletx.com'], () => 'Zoë', owns('zoe@bwalletx.com'));
+    expect(r).toEqual({ key: KEY, label: 'Zoë', verified: false, mine: true });
+    // Saved without a name of their own: that is no name.
+    expect(await whoIs(nobody, [], () => shortKey(KEY), fails)).toEqual(plain);
   });
   test('a claim that is theirs is shown; one that isn’t never is', async () => {
-    expect((await whoCharges(nobody, ['zoe@bwalletx.com', '$zoe'], none, owns('zoe@bwalletx.com'))).label).toBe(
-      'zoe@bwalletx.com',
-    );
-    const other = async (): Promise<Peer> => ({ key: `03${'b'.repeat(64)}`, label: '$zoe', verified: true });
-    const fails = () => Promise.reject(new Error('offline'));
+    expect(await whoIs(nobody, ['zoe@bwalletx.com', '$zoe'], none, owns('zoe@bwalletx.com'))).toEqual({
+      key: KEY,
+      label: 'zoe@bwalletx.com',
+      verified: true,
+    });
     for (const check of [owns('somebody'), other, fails])
-      expect(await whoCharges(nobody, [null, '$zoe'], none, check)).toEqual({
-        key: KEY,
-        label: shortKey(KEY),
-        verified: false,
-      });
+      expect(await whoIs(nobody, [null, '$zoe'], none, check)).toEqual(plain);
   });
-  test('the price screen gets it', () => {
-    const dial = src('./store.ts').slice(src('./store.ts').indexOf('export async function dial('));
-    expect(dial.indexOf('whoCharges(')).toBeLessThan(dial.indexOf("type: 'QUOTE', peer: who,"));
+  test('Add saves a name that was checked just now, and otherwise the short key', async () => {
+    expect(await nameToSave(KEY, '$zoe', owns('$zoe'))).toEqual({ name: '$zoe', checked: true });
+    for (const [claim, check] of [
+      ['$zoe', owns('somebody')],
+      ['$zoe', other],
+      ['$zoe', fails],
+      [null, owns('$zoe')],
+    ] as const)
+      expect(await nameToSave(KEY, claim, check)).toEqual({ name: shortKey(KEY), checked: false });
+  });
+  test('wiring', () => {
+    const [store, list, screen] = ['./store.ts', './CallsList.tsx', './CallScreen.tsx'].map(src);
+    const dial = store.slice(
+      store.indexOf('export async function dial('),
+      store.indexOf('export async function acceptQuote('),
+    );
+    expect(dial.indexOf('await named(')).toBeLessThan(dial.indexOf("type: 'QUOTE'"));
+    expect(dial.indexOf('await named(')).toBeLessThan(dial.indexOf("type: 'DIAL'"));
+    // Only a look-up (peer.ts) says so: no list, contact or button does.
+    for (const f of [list, src('./Directory.tsx'), src('../chat/ContactViews.tsx'), src('./BPhoneSettings.tsx')])
+      expect(f).not.toMatch(/dial\(\{[^}]*verified: true/);
+    expect(src('./Directory.tsx')).not.toContain('verified: !!');
+    expect(screen).toContain('{peer.verified && <BadgeCheck');
+    expect(screen).toContain('{peer.mine && <div className="text-xs text-[#c9ccd1]">From your contacts</div>}');
+    // Neither "Add to friends" takes the caller's word.
+    expect(list).not.toContain('name: c.peer_label');
+    expect(screen).not.toContain('addContact({ key: peer.key, name: peer.label })');
+    // The calls server isn't told what somebody is called in the contacts.
+    expect(store).toContain('callee: peer.mine ? shortKey(peer.key) : peer.label');
   });
 });

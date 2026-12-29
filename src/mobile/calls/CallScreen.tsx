@@ -15,9 +15,8 @@ import {
   VideoOff,
   Volume2,
 } from 'lucide-react';
-import { useLocation } from 'react-router-dom';
 import { useTermsAccepted } from '../ugc/useTermsAccepted';
-import { BUTTON_WORDS, callLayer, termsBeforeAnswer } from './callLook';
+import { BUTTON_WORDS, callLayer, nameToSave, termsBeforeAnswer, termsSheetUp } from './callLook';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { walletReady } from '../../utils/walletReady';
 import { useAccountNames } from '../names/accountNames';
@@ -45,6 +44,7 @@ import {
   toggleSpeaker,
 } from './store';
 import { useCalls } from './useCalls';
+import { NameThem } from './NameThem';
 import { RecordAskBar } from './RecordAskBar';
 import { keepCallName } from '../../services/callName';
 import { MediaPermissionNote } from '../permissions/MediaPermissionNote';
@@ -158,6 +158,7 @@ export const CallScreen = () => {
   const myName = paymail || handle;
   const { call, error, denied, sharing, remoteShare, record, recordStopFailed } = useCalls();
   const [note, setNote] = useState('');
+  const [naming, setNaming] = useState('');
   const localRef = useRef<HTMLVideoElement>(null);
   const remoteRef = useRef<HTMLVideoElement>(null);
   const screenRef = useRef<HTMLVideoElement>(null);
@@ -192,13 +193,12 @@ export const CallScreen = () => {
   useEffect(() => setNote(''), [call.phase]);
 
   // Accept before the terms were ever agreed: they are shown first, and Continue there answers.
-  const { pathname } = useLocation();
   const termsAgreed = useTermsAccepted();
   const [answering, setAnswering] = useState<{ callId: string; video?: boolean } | null>(null);
   const ringing = call.phase === 'incoming' ? call.callId : null;
   const waits = !!answering && answering.callId === ringing;
   const answer = (opts: { video?: boolean } = {}) => {
-    if (ringing && termsBeforeAnswer(termsAgreed, pathname)) setAnswering({ callId: ringing, ...opts });
+    if (ringing && termsBeforeAnswer(termsAgreed, termsSheetUp())) setAnswering({ callId: ringing, ...opts });
     else void accept(opts);
   };
   useEffect(() => {
@@ -283,6 +283,7 @@ export const CallScreen = () => {
           <span className="text-2xl font-semibold truncate">{bareName(peer.label)}</span>
           {peer.verified && <BadgeCheck size={18} color="#2ecc71" aria-label="Name verified" />}
         </div>
+        {peer.mine && <div className="text-xs text-[#c9ccd1]">From your contacts</div>}
         <div className="text-sm text-[#98A2B3]">{status(call)}</div>
         {IS_EXTENSION && !isCallsWindow() && call.phase !== 'incoming' && (
           <div className="text-xs text-[#98A2B3]">
@@ -406,13 +407,25 @@ export const CallScreen = () => {
               {call.spent.card.asset.kind === 'bsv' ? 'in BSV' : ''} · bPhone
             </div>
           )}
+          {naming === peer.key && (
+            <NameThem
+              of={peer.key}
+              onDone={(problem) => {
+                setNaming('');
+                setNote(problem ?? '');
+              }}
+            />
+          )}
           {!inBook(peer.key) && (
             <button
               className="w-full rounded-xl py-3 flex items-center justify-center gap-2 font-semibold"
               style={{ background: GOLD, color: '#1a1300' }}
               onClick={() =>
-                void addContact({ key: peer.key, name: peer.label })
-                  .then((kept) => setNote(keptText(kept, 'Added to friends')))
+                void nameToSave(peer.key, peer.verified ? peer.label : null, async () => peer)
+                  .then(async ({ name, checked }) => {
+                    setNote(keptText(await addContact({ key: peer.key, name }), 'Added to friends'));
+                    if (!checked) setNaming(peer.key);
+                  })
                   .catch((e) => setNote(e instanceof Error ? e.message : String(e)))
               }
             >

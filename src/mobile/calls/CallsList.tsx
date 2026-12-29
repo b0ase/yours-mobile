@@ -44,7 +44,7 @@ import { type Contact } from '../chat/contacts';
 import { resolveCallee, verifyCaller } from './peer';
 import { blockCaller, dial, listBlocked, unblockCaller } from './store';
 import { useCalls } from './useCalls';
-import { busy, formatDuration, isShortKey, shortKey, type ServerCall } from './machine';
+import { busy, formatDuration, shortKey, type ServerCall } from './machine';
 import type { BlockEntry } from './api';
 import { ReportSheet } from '../ugc/UgcSheets';
 import { callerReport } from '../ugc/ugc';
@@ -72,6 +72,8 @@ import {
 } from './phone';
 import { BPulse } from '../../components/BPulse';
 import { CallApps } from './CallApps';
+import { NameThem } from './NameThem';
+import { nameToSave } from './callLook';
 
 const GOLD = 'var(--bw-accent)';
 const GREEN = '#22c55e';
@@ -346,6 +348,7 @@ export const CallsList = ({
   // Recents › Report caller (Apple 1.2), beside Block caller.
   const [reporting, setReporting] = useState<{ c: ServerCall; name: string } | null>(null);
   const [editing, setEditing] = useState(false);
+  const [naming, setNaming] = useState('');
   const [settings, setSettings] = useState(false);
   const [mine, setMine] = useState<BPhoneProfile | null>(null);
   const [services, setServices] = useState<PeerBPhone[] | null>(null);
@@ -400,7 +403,7 @@ export const CallsList = ({
     onLeave?.();
   };
   const callKey = (key: string, label: string, video = false) => {
-    if (!inCall) void dial({ key, label, verified: true }, { video });
+    if (!inCall) void dial({ key, label, verified: false, mine: true }, { video });
   };
   const switchTab = (t: PhoneTab) => {
     setTab(t);
@@ -451,15 +454,8 @@ export const CallsList = ({
     if (inCall) return;
     const k = known(c.peer_key);
     if (k) return callKey(c.peer_key, k.name);
-    // A label we placed (outgoing) we resolved ourselves. An incoming claim is checked (the name
-    // must resolve to this key) so a call back shows the NAME, not "02cbe7…6ed8".
-    if (c.direction === 'outgoing' && c.peer_label && !isShortKey(c.peer_label)) {
-      void dial({ key: c.peer_key, label: c.peer_label, verified: true });
-      return;
-    }
-    void verifyCaller((u, i) => fetch(u, i), c.peer_key, c.peer_label).then((peer) =>
-      dial(peer.verified ? peer : { key: c.peer_key, label: shortKey(c.peer_key), verified: false }),
-    );
+    // The name is checked now (dial): one a caller claimed, and one of ours too, as a name can change hands.
+    void dial({ key: c.peer_key, label: c.peer_label ?? shortKey(c.peer_key), verified: false });
   };
   const block = async (c: ServerCall) => {
     await blockCaller(c.peer_key, c.peer_label ?? undefined).catch((e) => setProblem(String(e?.message ?? e)));
@@ -496,9 +492,12 @@ export const CallsList = ({
         inBook(c.peer_key)
           ? null
           : () =>
-              void addContact({ key: c.peer_key, name: c.peer_label ?? shortKey(c.peer_key) }).catch((e) =>
-                setProblem(e instanceof Error ? e.message : String(e)),
-              )
+              void nameToSave(c.peer_key, c.peer_label, (k, l) => verifyCaller((u, i) => fetch(u, i), k, l))
+                .then(async ({ name, checked }) => {
+                  await addContact({ key: c.peer_key, name });
+                  if (!checked) setNaming(c.peer_key);
+                })
+                .catch((e) => setProblem(e instanceof Error ? e.message : String(e)))
       }
       onBlock={c.direction === 'incoming' ? () => void block(c) : null}
       onReport={c.direction === 'incoming' ? () => setReporting({ c, name: nameOf(c) }) : null}
@@ -560,6 +559,16 @@ export const CallsList = ({
       </label>
 
       {problem && <p className="text-xs text-[#ff6b6b]">{problem}</p>}
+      {naming && (
+        <NameThem
+          key={naming}
+          of={naming}
+          onDone={(why) => {
+            setNaming('');
+            if (why) setProblem(why);
+          }}
+        />
+      )}
       {inCall && <p className="text-xs text-[#98A2B3]">You are on a call.</p>}
 
       <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden -mx-4 px-4 flex flex-col">

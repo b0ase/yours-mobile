@@ -33,7 +33,10 @@ export interface Peer {
   key: string;
   /** What to show: a verified name, else the label the other side claimed, else a short key. */
   label: string;
+  /** The name was looked up just now, and is this key's. */
   verified: boolean;
+  /** `label` is the person's own word for them, from their contacts. Never a checked name. */
+  mine?: true;
 }
 
 export type EndReason =
