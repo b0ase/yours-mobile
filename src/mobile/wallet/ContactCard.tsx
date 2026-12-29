@@ -195,7 +195,7 @@ export const ContactCard = ({ c, onBack }: { c: Contact; onBack: () => void }) =
         <div className="flex items-center gap-1 text-xs font-bold" style={{ color: 'var(--bw-accent)' }}>
           <Lock size={12} aria-hidden="true" /> Only you can see this
         </div>
-        {c.identityKey || c.handle || c.paymail || c.address ? (
+        {c.cards?.length || c.identityKey || c.handle || c.paymail || c.address ? (
           <>
             <input
               type="email"

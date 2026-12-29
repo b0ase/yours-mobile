@@ -172,6 +172,8 @@ export const BundleSheet = (props: {
   // bit-sign's sign-and-seal (services/sealPass.ts): the wallet's own one Seal sheet, alone on the sheet. If anything
   // else joined it, the ordinary lines show instead (and the Allow covers only what is on screen, as always).
   const seal = request.items.length === 1 ? request.items[0].seal : undefined;
+  // A contact one of our apps asks to save (services/contactsRead.ts), alone on the sheet.
+  const contact = request.items.length === 1 ? request.items[0].contactSave : undefined;
   // "Put $X in <site>'s envelope" / "Top up the envelope": a payment from a micropayments site, or one with an envelope.
   // Store builds never offer an envelope (storeBuild.ts ENVELOPES_ENABLED).
   const envelope = ENVELOPES_ENABLED && !mint && model.payment && allowance?.usdPerBsv ? allowance.envelope : undefined;
@@ -264,25 +266,29 @@ export const BundleSheet = (props: {
           ? mint.title.split(' ')[0]
           : seal
             ? SEAL_BUTTON
-            : kind === 'post'
-              ? model.payment
-                ? 'Allow'
-                : 'Allow posting'
-              : kind === 'signonce'
-                ? request.items[0]?.usageType === 'hmac' || request.items[0]?.oneUseCall === 'decrypt'
-                  ? 'Allow once'
-                  : 'Sign once'
-                : kind === 'private'
+            : contact
+              ? contact.nothing
+                ? 'OK'
+                : 'Save'
+              : kind === 'post'
+                ? model.payment
                   ? 'Allow'
-                  : kind === 'signin'
-                    ? 'Connect and sign in'
-                    : kind === 'pay'
-                      ? model.mode === 'connectAndPay'
-                        ? 'Connect'
-                        : 'Pay'
-                      : many
-                        ? 'Allow all'
-                        : 'Connect';
+                  : 'Allow posting'
+                : kind === 'signonce'
+                  ? request.items[0]?.usageType === 'hmac' || request.items[0]?.oneUseCall === 'decrypt'
+                    ? 'Allow once'
+                    : 'Sign once'
+                  : kind === 'private'
+                    ? 'Allow'
+                    : kind === 'signin'
+                      ? 'Connect and sign in'
+                      : kind === 'pay'
+                        ? model.mode === 'connectAndPay'
+                          ? 'Connect'
+                          : 'Pay'
+                        : many
+                          ? 'Allow all'
+                          : 'Connect';
   // A requested line left unticked is named on the button (owner, 26 Oct 2026: Connect silently left "bchat
   // documents" ungranted). Display only: the decisions are the ticks as drawn.
   const lineTicked = (i: number) => isChecked(model.lines[i].requestID, model.lines[i].checked);
@@ -329,7 +335,9 @@ export const BundleSheet = (props: {
   // A sheet that answers one thing once stores nothing, so it has nothing to remember.
   // Nor has a line whose answer is kept elsewhere: a reconnect, or "inside this site" (services/frameAccess.ts).
   const offersRemember =
-    !seal && kind !== 'signonce' && request.items.some((i) => i.type !== 'spending' && !i.reconnect && !i.framePair);
+    !seal &&
+    kind !== 'signonce' &&
+    request.items.some((i) => i.type !== 'spending' && !i.reconnect && !i.framePair && !i.contactSave);
   const offersTrust = offersRemember && !mint && canTrust && remember;
   const payees = useMemo(() => {
     const of = (requestID: string) => {
@@ -804,6 +812,9 @@ export const BundleSheet = (props: {
         Let {gold(shortName)} use your wallet inside {gold(framePair.length <= 24 ? framePair : 'another site')}?
       </>
     );
+  } else if (contact) {
+    siteSub = 'Asks every time';
+    title = gold('Save to your contacts?');
   } else if (reconnect && kind === 'signin') {
     hero = <ConnectHero site={request.originator} />;
     title = <>Reconnect to {gold(shortName)}?</>;

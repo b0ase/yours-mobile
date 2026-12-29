@@ -26,6 +26,7 @@ import { attachBalanceSummary } from '../balanceSummaryPage';
 import { attachCollectiblesSummary } from '../collectiblesSummaryPage';
 import { attachProveCollectible } from '../collectibleProofPage';
 import { attachOpenWallet } from '../openWalletPage';
+import { attachContacts } from '../contactsPage';
 import { attachGetMail } from '../mailReadPage';
 
 export { CWIEventName };
@@ -68,6 +69,8 @@ attachCollectiblesSummary(CWI as unknown as Record<string, unknown>, transport);
 attachProveCollectible(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.getMail() (services/mailRead.ts): bMailX only, read-only, behind its own grant.
 attachGetMail(CWI as unknown as Record<string, unknown>, transport);
+// window.CWI.getContacts() and saveContact() (services/contactsRead.ts): our own apps only; saving asks every time.
+attachContacts(CWI as unknown as Record<string, unknown>, transport);
 // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the wallet; no args, no sheet.
 attachOpenWallet(CWI as unknown as Record<string, unknown>, transport);
 
