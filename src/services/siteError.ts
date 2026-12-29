@@ -224,16 +224,23 @@ export function siteFailure(type: string, error: unknown, phase: FailurePhase = 
 
 /**
  * A failed createAction / signAction reply with its class. `started` is false until the wallet handed the request to
- * the signer: a failure before that can't have paid anything, whatever its words.
+ * the signer: a failure before that can't have paid anything, whatever its words. `maySent`: the signed payment had
+ * reached storage, whose next step sends it, and nothing proves it dead. Then no words of an error show that nothing went
+ * out (a full disk can stop the wallet's own record after the send): it is uncertain, unless its code, a No or missing
+ * funds place it before the signing.
  */
 export function payFailure<R extends { code?: string }>(
   call: 'createAction' | 'signAction',
   reply: R,
   args: unknown,
   started: boolean,
+  maySent = false,
 ): R {
   if (INVALID_CODES.has(reply.code ?? '') && argumentsRefused(call, args)) return { ...reply, ...INVALID_REQUEST };
-  return withFailureFields(call, reply, started ? 'started' : 'before');
+  const out = withFailureFields(call, reply, started ? 'started' : 'before') as R & Partial<FailureFields>;
+  if (!started || !maySent || out.class === 'uncertain-delivery' || out.class === 'insufficient-funds') return out;
+  if (Object.hasOwn(BY_CODE, reply.code ?? '') || isUserDenied((reply as { error?: unknown }).error)) return out;
+  return { ...reply, code: UNCERTAIN_CODE, ...UNCERTAIN };
 }
 
 /**

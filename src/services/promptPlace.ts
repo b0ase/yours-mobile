@@ -33,6 +33,8 @@ export class AskingTabs {
   private last = new Map<string, Asker>();
   private requests = new WeakMap<object, Asker[]>();
   private pages = new Map<number, string>();
+  /** Calls still running whose page has gone: nobody can hear their answer. */
+  private gone = new Map<object, string>();
   constructor(private readonly norm: (site: string) => string = (s) => s) {}
 
   begin(call: object, site: string, asker: Asker): void {
@@ -43,11 +45,22 @@ export class AskingTabs {
   }
   end(call: object): void {
     this.calls.delete(call);
+    this.gone.delete(call);
+  }
+  /** Is this tab's page, now loading, another site's than the one that asked, or one Chrome can't name? */
+  leaves(tabId: number, page: string | undefined): boolean {
+    const was = this.pages.get(tabId);
+    return was !== undefined && (!page || page !== was);
   }
   /** The tab's page is loading: another site's, or one Chrome can't name, forgets who asked from there. */
   navigated(tabId: number, page: string | undefined): void {
-    const was = this.pages.get(tabId);
-    if (was !== undefined && (!page || page !== was)) this.forgetTab(tabId);
+    if (this.leaves(tabId, page)) this.forgetTab(tabId);
+  }
+  /** Did a page that has gone ask for this site's prompts, and nobody else who is still there? */
+  askedByGonePage(site: string | undefined): boolean {
+    if (!site) return false;
+    const s = this.norm(site);
+    return !this.waiting(site).length && [...this.gone.values()].includes(s);
   }
   /** Is the page that asked still the one in its tab? Unknown is no. */
   stillThere(asker: Asker): boolean {
@@ -56,7 +69,11 @@ export class AskingTabs {
   /** The tab closed or went to another site: nothing waits there any more. */
   forgetTab(tabId: number): void {
     this.pages.delete(tabId);
-    for (const [call, { asker }] of this.calls) if (asker.tabId === tabId) this.calls.delete(call);
+    for (const [call, { site, asker }] of this.calls) {
+      if (asker.tabId !== tabId) continue;
+      this.calls.delete(call);
+      this.gone.set(call, site);
+    }
     for (const [site, asker] of this.last) if (asker.tabId === tabId) this.last.delete(site);
   }
   /** Every tab with a call waiting, of one site or of all. */
@@ -134,4 +151,23 @@ export const mayShow = (
 ): boolean => {
   const at = placed !== undefined && live(placed) ? placed : belongs();
   return on === 'window' ? at === undefined || at === 'window' : at === on;
+};
+
+/**
+ * The prompts that end with a tab's page (it closed, or shows another site): the ones on the sheet over that page, and
+ * the ones not shown anywhere yet that only that tab asked for. Not one the person has in front of them in the wallet's
+ * window or a panel, nor one another tab also waits for. `left` false: the same site is loading again, which takes the
+ * sheet with it and nothing else.
+ *
+ * Asked before anything about the tab is forgotten, and by where each prompt was put, not by where it may show now: by
+ * then the page is no longer there, and nothing would match.
+ */
+export const endsWithPage = (
+  tabId: number,
+  left: boolean,
+  p: { placed: Surface | undefined; shown: boolean; askers: readonly Asker[] },
+  sheetTab: number | undefined,
+): boolean => {
+  if (p.placed === 'sheet' && sheetTab === tabId) return true;
+  return left && !p.shown && p.askers.length > 0 && p.askers.every((a) => a.tabId === tabId);
 };

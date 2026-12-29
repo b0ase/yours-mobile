@@ -4,6 +4,7 @@ import { resolve } from 'path';
 import {
   allAskers,
   AskingTabs,
+  endsWithPage,
   mayShow,
   pageOrigin,
   panelFor,
@@ -203,5 +204,57 @@ describe('background wiring', () => {
   });
   test('read-only calls (bwxGetMail, bwxBalance…) are calls too: their tab is remembered', () => {
     expect(bg).toContain("message.action !== 'bwxSessionSpend'");
+  });
+});
+
+describe('what was asked ends with its page', () => {
+  const on = (tabId: number, windowId = 10): Asker => ({ tabId, windowId, page: 'https://x.com' });
+  const ends = (left: boolean, p: Partial<Parameters<typeof endsWithPage>[2]>, sheet: number | undefined = undefined) =>
+    endsWithPage(1, left, { placed: undefined, shown: false, askers: [on(1)], ...p }, sheet);
+  test('the sheet over it, whoever may show it by now, also when the same site only loads again', () => {
+    expect(ends(true, { placed: 'sheet' }, 1)).toBe(true);
+    expect(ends(false, { placed: 'sheet' }, 1)).toBe(true);
+    expect(ends(true, { placed: 'sheet', askers: [on(2)] }, 2)).toBe(false); // the sheet is over another page
+  });
+  test('one not shown yet that only it asked for; not when it only loads again', () => {
+    expect(ends(true, {})).toBe(true);
+    expect(ends(true, { placed: 'window' })).toBe(true);
+    expect(ends(true, { placed: 'panel 10' })).toBe(true);
+    expect(ends(false, {})).toBe(false);
+  });
+  test('never another page’s, a shared one, one nobody is known for, or one in front of the person', () => {
+    expect(ends(true, { askers: [on(2)] })).toBe(false);
+    expect(ends(true, { askers: [on(1), on(2)] })).toBe(false);
+    expect(ends(true, { askers: [] })).toBe(false);
+    expect(ends(true, { placed: 'window', shown: true })).toBe(false);
+    expect(ends(true, { placed: 'panel 10', shown: true })).toBe(false);
+  });
+  test('a call still running when its page went: its later prompt has nobody, until it ends or the site asks again', () => {
+    const t = new AskingTabs();
+    const call = {};
+    t.begin(call, 'x.com', on(1));
+    expect(t.askedByGonePage('x.com')).toBe(false);
+    expect(t.leaves(1, 'https://x.com')).toBe(false);
+    expect(t.leaves(1, 'https://y.com')).toBe(true);
+    expect(t.leaves(1, undefined)).toBe(true);
+    expect(t.leaves(7, 'https://y.com')).toBe(false);
+    t.forgetTab(1);
+    expect(t.askersOf({}, 'x.com')).toEqual([]);
+    expect(t.askedByGonePage('x.com')).toBe(true);
+    expect(t.askedByGonePage('y.com')).toBe(false);
+    expect(t.askedByGonePage(undefined)).toBe(false);
+    const other = {};
+    t.begin(other, 'x.com', on(2));
+    expect(t.askedByGonePage('x.com')).toBe(false);
+    t.end(other);
+    t.end(call);
+    expect(t.askedByGonePage('x.com')).toBe(false);
+  });
+  test('background.ts looks before it forgets, for a closed tab and for one that moves on', () => {
+    const at = (s: string) => bg.indexOf(s);
+    expect(at('pageGone(tabId, true);')).toBeGreaterThan(0);
+    expect(at('pageGone(tabId, true);')).toBeLessThan(at('askingTabs.forgetTab(tabId);'));
+    expect(at('pageGone(tabId, left);')).toBeGreaterThan(0);
+    expect(at('pageGone(tabId, left);')).toBeLessThan(at('askingTabs.navigated(tabId, page);'));
   });
 });

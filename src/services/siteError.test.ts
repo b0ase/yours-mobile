@@ -189,3 +189,53 @@ describe('the background uses it', () => {
     expect(await src()).toMatch(/error: RECONNECT_DENIED_MESSAGE,\s*\.\.\.USER_DENIED_FIELDS/);
   });
 });
+
+describe('a payment that failed after its signed transaction reached storage', () => {
+  const args = { description: 'a payment', outputs: [] };
+  const fail = (error: string, code?: string) => ({
+    type: 'createAction',
+    success: false,
+    error,
+    ...(code ? { code } : {}),
+  });
+  const words = [
+    'QuotaExceededError: the disk is full',
+    'Could not establish connection. Receiving end does not exist.',
+    'Wallet is locked',
+    'something else',
+    'Some of your coins were already spent from another device. Your balance is updated, so try again.',
+  ];
+  test('is uncertain whatever its words say, never unavailable', () => {
+    for (const call of ['createAction', 'signAction'] as const)
+      for (const error of words)
+        for (const code of [undefined, 'WERR_SOMETHING_NEW', 'WERR_SPENT_ELSEWHERE'])
+          expect(payFailure(call, fail(error, code), args, true, true)).toMatchObject({
+            error,
+            class: 'uncertain-delivery',
+            retry: 'check-first',
+          });
+    expect(payFailure('createAction', fail(words[0]), args, true, true).code).toBe('ERR_UNCERTAIN_DELIVERY');
+  });
+  test('before that, nothing went out: the same failure is what it was', () => {
+    expect(payFailure('createAction', fail(words[0]), args, true, false)).toMatchObject({
+      code: 'ERR_WALLET_UNAVAILABLE',
+      class: 'unavailable',
+    });
+  });
+  test('a No, a refusal and missing funds stay what they are: another payment may have been stored meanwhile', () => {
+    const kept = (error: string, code?: string) => payFailure('createAction', fail(error, code), args, true, true);
+    expect(kept('Permission denied.')).toMatchObject({ class: 'permission-denied' });
+    expect(kept('Permission denied.', 'ERR_PERMISSION_DENIED')).toMatchObject({ code: 'ERR_PERMISSION_DENIED' });
+    expect(kept('Insufficient funds: need 5.', 'WERR_INSUFFICIENT_FUNDS')).toMatchObject({
+      class: 'insufficient-funds',
+    });
+    for (const code of REFUSAL_CODES) expect(kept('refused', code)).toMatchObject({ code });
+  });
+  test('background.ts passes what storage saw, for both calls', async () => {
+    const bg = await Bun.file(new URL('../background.ts', import.meta.url)).text();
+    expect(bg).toContain(
+      "payFailure('createAction', failed, message.params, started, sentToStorage() && !refusalProven)",
+    );
+    expect(bg).toMatch(/payFailure\('signAction', [^;]+, message\.params, started, sentToStorage\(\)\)/);
+  });
+});

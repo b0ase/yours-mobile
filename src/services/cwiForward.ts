@@ -9,7 +9,8 @@
  * TokenBlaster gallery, 24 Oct 2026). Now the page gets a plain error it can act on.
  */
 import { answerLost, notDelivered } from './failureClass';
-import { NOT_DELIVERED } from '../utils/sendErrors';
+
+const NOBODY_THERE = /Could not establish connection|Receiving end does not exist/i;
 
 export const RELOAD_PAGE_ERROR = 'bWalletX was updated or restarted: reload this page to reconnect';
 
@@ -37,7 +38,8 @@ export const forwardCwiCall = (
   let answered = false;
   const action = (message as { action?: unknown } | null | undefined)?.action;
   // Handed over and no answer: a payment may have gone out, so the page is told it is uncertain, not that it failed.
-  const lost = (error: string) => (NOT_DELIVERED.test(error) ? notDelivered(error) : answerLost(action, error));
+  // Only "nobody was there to take it" proves it never arrived: an extension reloaded midway may have been paying.
+  const lost = (error: string) => (NOBODY_THERE.test(error) ? notDelivered(error) : answerLost(action, error));
   const once = (detail: unknown) => {
     if (answered) return;
     answered = true;

@@ -46,6 +46,7 @@ import { createMasterBackupGate } from './services/masterBackupGate';
 import {
   allAskers,
   AskingTabs,
+  endsWithPage,
   mayShow,
   panelFor,
   pageOrigin,
@@ -328,7 +329,7 @@ import {
 import { CWIEventName } from './cwi';
 import { describeWalletError } from './brand/walletError';
 import type { NotSentProof } from './services/notSent';
-import { RECONNECT_DENIED_MESSAGE, USER_DENIED_CODE, USER_DENIED_FIELDS, userDeniedError, withDenialCode } from './services/userDenied';
+import { RECONNECT_DENIED_MESSAGE, UNLOCK_DISMISSED_MESSAGE, USER_DENIED_CODE, USER_DENIED_FIELDS, isUserDenied, userDeniedError, withDenialCode } from './services/userDenied';
 import {
   internalRefusal,
   pairingEndedError,
@@ -2446,7 +2447,8 @@ const sheetRoomError = (originator: string | undefined): Error | null => {
 
 let popupWindowId: number | undefined;
 let denyAllPendingPrompts: () => void = () => undefined;
-let denyPrompts: (which: (p: PlacedPrompt) => boolean) => void = () => undefined;
+let denyPrompts: (which: (p: PlacedPrompt) => boolean, from?: { kind: PromptKind; requestID: string }[]) => void = () =>
+  undefined;
 /** Deny every open permission sheet, leaving sites that wait for an unlock waiting (the account is changing). */
 let denyPermissionSheets: (reason: string) => void = () => undefined;
 /** Deny the open prompts of one originator (its grants were just revoked: Forget, unpair, lapse). */
@@ -2486,6 +2488,8 @@ const isAppWindow = (windowId: number): Promise<boolean> => {
 /** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
 const openWalletLimiter = new OpenWalletLimiter();
 let inPageSheet: { tabId: number; token: string; page?: string } | undefined;
+/** A tab's page closed or is loading (`left`: another site): what waited for it is refused. Set in the worker. */
+let pageGone: (tabId: number, left: boolean) => void = () => undefined;
 /** Tabs whose page hid an in-page sheet (services/inPageTamper.ts): their prompts use the wallet's window from now on. */
 const inPageTamperedTabs = new Set<number>();
 const hideInPageSheet = () => {
@@ -2531,13 +2535,19 @@ chrome.windows?.onFocusChanged?.addListener((windowId) => {
 });
 chrome.tabs?.onRemoved?.addListener((tabId) => {
   inPageTamperedTabs.delete(tabId);
+  pageGone(tabId, true); // first: it needs to know who asked
   askingTabs.forgetTab(tabId);
   if (roomTabs.delete(tabId)) postToPanels({ action: ROOM_TAB_ACTION, closed: true, tabId });
   const a = siteThemeTabs.delete(tabId);
   if (siteOriginTabs.delete(tabId) || a) void pushSiteTheme();
 });
 chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
-  if (info.url || info.status === 'loading') askingTabs.navigated(tabId, pageOrigin(info.url ?? tab?.url));
+  if (info.url || info.status === 'loading') {
+    const page = pageOrigin(info.url ?? tab?.url);
+    const left = askingTabs.leaves(tabId, page);
+    if (left || info.status === 'loading') pageGone(tabId, left); // first: it needs to know who asked
+    askingTabs.navigated(tabId, page);
+  }
   if (info.status !== 'loading') return;
   // A same-origin navigation (bmarketx.com → /my right after sign-in) keeps the site's look and moves to the new
   // path (mobile/theme/tabSiteNav.ts); another origin forgets it, and that page declares again once it connects.
@@ -2613,6 +2623,8 @@ const promptRequest = (kind: string, requestID: string): { originator?: string }
   const payload = getPendingPromptPayloadRaw(kind, requestID) as { originator?: string; request?: object } | undefined;
   return payload?.request ?? payload;
 };
+const siteOfPrompt = (kind: string, requestID: string): string | undefined =>
+  kind === 'bundle' ? permissionBundler.get(requestID)?.originator : promptRequest(kind, requestID)?.originator;
 /** How long a call may wait before the sheet it may be waiting behind, in another window, is brought forward. */
 const SAME_QUESTION_MS = 1000;
 /** The panel or sheet a prompt with no place yet belongs in, if it is open. */
@@ -3751,7 +3763,7 @@ if (isInServiceWorker) {
     if (!askingTabs.isWaiting(call)) return;
     const own = normalizeOriginator(site);
     const theirs = pendingPrompts().filter(({ kind, requestID }) => {
-      const of = kind === 'bundle' ? permissionBundler.get(requestID)?.originator : promptRequest(kind, requestID)?.originator;
+      const of = siteOfPrompt(kind, requestID);
       return !!of && normalizeOriginator(of) === own;
     });
     const sees = (p: PlacedPrompt) => askersFor(p.kind, p.requestID).some((a) => a.tabId === asker.tabId);
@@ -3777,6 +3789,12 @@ if (isInServiceWorker) {
     sheetFirst.notePromptShown();
     if (requestID && kind !== 'unlock') promptWatchdog.watch({ kind, requestID });
     const askers = askersFor(kind, requestID);
+    // Its page went away before the wallet got to asking (it was locked, say): refused, not shown for nobody.
+    if (requestID && !askers.length && askingTabs.askedByGonePage(siteOfPrompt(kind, requestID))) {
+      console.log('[background] prompt for a page that has gone: refused', kind, requestID);
+      queueMicrotask(() => denyPrompts((q) => q.kind === kind && q.requestID === requestID));
+      return;
+    }
     const tab = kind !== 'usbCheck' && askers.length === 1 ? askers[0] : undefined;
     void surfaceOverFullscreen(tab);
     // Extension only: the phone and web wallet also connect an 'extension-popup' port, but their UI has no
@@ -6947,7 +6965,8 @@ if (!(
           })),
       });
     } catch (e) {
-      return { success: false as const, error: e instanceof Error ? e.message : String(e), code: 'ERROR' };
+      const code = isUserDenied(e) ? USER_DENIED_CODE : 'ERROR'; // the unlock window was closed: a No
+      return { success: false as const, error: e instanceof Error ? e.message : String(e), code };
     }
   };
 
@@ -7389,7 +7408,8 @@ if (!(
     params: unknown,
     sendResponse: CallbackResponse,
   ): Promise<void> => {
-    const reply = (r: { success: boolean; data?: unknown; error?: string }) => sendResponse({ type: action, ...r });
+    const reply = (r: { success: boolean; data?: unknown; error?: string; code?: string; status?: number }) =>
+      sendResponse({ type: action, ...r });
     const now = Date.now();
     const key = normalizeOriginator(originator);
     // Store builds leave out envelopes and streaming payments (storeBuild.ts ENVELOPES_ENABLED): a site asking is
@@ -7444,9 +7464,9 @@ if (!(
       // this count and the sheet's add just below.
       const full = sheetRoomError(key);
       if (full) return reply({ success: false, error: full.message });
-      const answer = await new Promise<number | null>((resolve) => {
+      const answer = await new Promise<number | null | 'expired'>((resolve) => {
         const timer = setTimeout(() => {
-          if (pendingStreamGrantRequests.delete(requestID)) resolve(null);
+          if (pendingStreamGrantRequests.delete(requestID)) resolve('expired');
         }, STREAM_GRANT_TIMEOUT_MS);
         pendingStreamGrantRequests.set(requestID, {
           request: prompt,
@@ -7457,7 +7477,8 @@ if (!(
         });
         showPromptUi('streamGrant', requestID);
       });
-      if (answer === null) return reply({ success: false, error: 'Declined' });
+      if (answer === 'expired') return reply({ success: false, error: promptExpiredError().message });
+      if (answer === null) return reply({ success: false, error: 'Declined', ...USER_DENIED_FIELDS });
       // The user may only lower the cap, never raise it past what the site asked or the global ceiling.
       const cap = Math.max(1, Math.floor(Math.min(answer, prompt.capSatsPerHour)));
       const grant = {
@@ -7497,7 +7518,7 @@ if (!(
     action: string,
     site: string,
     params: unknown,
-    reply: (r: { success: boolean; data?: unknown; error?: string }) => void,
+    reply: (r: { success: boolean; data?: unknown; error?: string; code?: string; status?: number }) => void,
   ): Promise<void> => {
     try {
       const store = accountContext?.envelopes;
@@ -7545,9 +7566,9 @@ if (!(
       // this count and the sheet's add just below.
       const full = sheetRoomError(site);
       if (full) return reply({ success: false, error: full.message });
-      const answer = await new Promise<number | null>((resolve) => {
+      const answer = await new Promise<number | null | 'expired'>((resolve) => {
         const timer = setTimeout(() => {
-          if (pendingStreamGrantRequests.delete(requestID)) resolve(null);
+          if (pendingStreamGrantRequests.delete(requestID)) resolve('expired');
         }, STREAM_GRANT_TIMEOUT_MS);
         pendingStreamGrantRequests.set(requestID, {
           request: prompt,
@@ -7558,7 +7579,8 @@ if (!(
         });
         showPromptUi('streamGrant', requestID);
       });
-      if (answer === null) return reply({ success: false, error: 'Declined' });
+      if (answer === 'expired') return reply({ success: false, error: promptExpiredError().message });
+      if (answer === null) return reply({ success: false, error: 'Declined', ...USER_DENIED_FIELDS });
       const balance = await store.fill(site, Math.floor(answer));
       reply({ success: true, data: shape(balance) });
     } catch (e) {
@@ -9461,7 +9483,7 @@ if (!(
           message.originator === ADMIN_ORIGINATOR && (!sentToStorage() || refusalProven) ? (true as const) : undefined,
         detail: message.originator !== ADMIN_ORIGINATOR ? undefined : `${String((error as { code?: unknown })?.code ?? errorName)}\n${errorStack?.split('\n').slice(0, 6).join('\n') ?? ''}`,
       };
-      sendResponse(isOwnPage(message.originator) ? failed : payFailure('createAction', failed, message.params, started));
+      sendResponse(isOwnPage(message.originator) ? failed : payFailure('createAction', failed, message.params, started, sentToStorage() && !refusalProven));
     } finally {
       // Succeeded, failed or refused: the device sync carries on from its checkpoint.
       endOwnPayment?.();
@@ -9603,7 +9625,7 @@ if (!(
         notSent: own && !sentToStorage() ? true : undefined,
       };
       const code = queuedSend(error) ? SEND_QUEUED_CODE : errorCode(error);
-      sendResponse(own ? failed : payFailure('signAction', code ? { ...failed, code } : failed, message.params, started));
+      sendResponse(own ? failed : payFailure('signAction', code ? { ...failed, code } : failed, message.params, started, sentToStorage()));
     }
     return true;
   };
@@ -9839,9 +9861,9 @@ if (!(
   // closed the side panel while a prompt was showing in it.
   denyPermissionSheets = (reason) => {
     for (const [requestID, pending] of pendingPermissionRequests) {
-      if (!isReconnectRequestId(requestID) && !isSealRequestId(requestID))
-        accountContext?.wallet.denyPermission(requestID).catch(console.error);
-      pending.reject(new Error(reason));
+      const own = isReconnectRequestId(requestID) || isSealRequestId(requestID); // as denyPrompts below
+      if (!own) accountContext?.wallet.denyPermission(requestID).catch(console.error);
+      pending.reject(own && reason === DISMISSED ? userDeniedError() : new Error(reason));
     }
     pendingPermissionRequests.clear();
     permissionBundler.clear();
@@ -9862,7 +9884,7 @@ if (!(
   };
 
   /** Refuse only some of the waiting prompts: the ones on the surface the person closed. */
-  denyPrompts = (which) => {
+  denyPrompts = (which, from = pendingPrompts()) => {
     const wallet = accountContext?.wallet;
     const dismissed = () => new Error(DISMISSED);
     const take = <T,>(map: Map<string, T>, id: string): T | undefined => {
@@ -9872,10 +9894,12 @@ if (!(
     };
     const permission = (id: string) => {
       const pending = take(pendingPermissionRequests, id);
-      if (!isReconnectRequestId(id) && !isSealRequestId(id)) wallet?.denyPermission(id).catch(console.error);
-      pending?.reject(dismissed());
+      // The site hears the manager's own refusal; a seal card has no manager behind it, so its No goes out from here.
+      const own = isReconnectRequestId(id) || isSealRequestId(id);
+      if (!own) wallet?.denyPermission(id).catch(console.error);
+      pending?.reject(own ? userDeniedError() : dismissed());
     };
-    for (const { kind, requestID: id } of pendingPrompts().filter(which)) {
+    for (const { kind, requestID: id } of from.filter(which)) {
       placed.delete(promptKey({ kind, requestID: id }));
       if (kind === 'bundle') {
         for (const item of permissionBundler.get(id)?.items ?? []) permission(item.requestID);
@@ -9908,7 +9932,7 @@ if (!(
 
       // Reject any CWI handlers waiting for wallet unlock
       for (const waiter of pendingWalletWaiters.splice(0)) {
-        waiter.reject(new Error('User dismissed the unlock request'));
+        waiter.reject(userDeniedError(UNLOCK_DISMISSED_MESSAGE));
       }
 
   };
@@ -9941,20 +9965,29 @@ if (!(
     closeDappPopupIfNoUi();
   };
 
-  // In-page sheet: the site's tab closed or navigated away, so the sheet is gone. Deny what was for it, not what waits
-  // in another window.
-  const sheetPageGone = () => {
-    const mine = pendingPrompts().filter((p) => mayShowOn('sheet', p));
-    inPageSheet = undefined;
-    shownOn.delete('sheet');
-    denyPrompts((q) => mine.some((p) => promptKey(p) === promptKey(q)));
+  // The page that asked has gone (services/promptPlace.ts endsWithPage): refuse what was for it, not what waits for
+  // another page. A request still queued behind its site's open sheet is not among pendingPrompts yet: taken here too,
+  // and first, or it would get a sheet of its own next.
+  pageGone = (tabId, left) => {
+    if (!hasSidePanel()) return;
+    const queued = [...pendingPermissionRequests.keys()]
+      .filter((id) => !permissionBundler.findByRequest(id))
+      .map((requestID) => ({ kind: 'permission' as const, requestID }));
+    const all = new Map([...queued, ...pendingPrompts()].map((p) => [promptKey(p), p]));
+    const inFront = new Set([...shownOn].filter(([on]) => on !== 'sheet').map(([, p]) => promptKey(p)));
+    const sheet = inPageSheet?.tabId;
+    const mine = [...all].filter(([key, p]) => {
+      const askers = askersFor(p.kind, p.requestID);
+      return endsWithPage(tabId, left, { placed: placed.get(key), shown: inFront.has(key), askers }, sheet);
+    });
+    if (sheet === tabId) {
+      inPageSheet = undefined;
+      shownOn.delete('sheet');
+    }
+    if (!mine.length) return;
+    console.log('[background] page gone: refused', mine.length, 'prompt(s) it was waiting for');
+    denyPrompts(() => true, mine.map(([, p]) => p));
   };
-  chrome.tabs?.onRemoved?.addListener((tabId) => {
-    if (inPageSheet?.tabId === tabId) sheetPageGone();
-  });
-  chrome.tabs?.onUpdated?.addListener((tabId, info) => {
-    if (inPageSheet?.tabId === tabId && info.status === 'loading') sheetPageGone();
-  });
 
   // HANDLE WINDOW CLOSE *****************************************
   chrome.windows.onRemoved.addListener((closedWindowId) => {
@@ -9989,7 +10022,7 @@ if (!(
       if (!elsewhere) denyAllPendingPrompts();
       else {
         denyPrompts((q) => mayShowOn('window', q));
-        for (const waiter of pendingWalletWaiters.splice(0)) waiter.reject(new Error('User dismissed the unlock request'));
+        for (const waiter of pendingWalletWaiters.splice(0)) waiter.reject(userDeniedError(UNLOCK_DISMISSED_MESSAGE));
       }
       shownOn.delete('window');
       popupWindowId = undefined;
