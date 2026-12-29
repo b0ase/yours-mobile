@@ -33,6 +33,8 @@ export const BALANCE_READ_BASKET = 'bwalletx.balance-read';
 export const COLLECTIBLES_READ_BASKET = 'bwalletx.collectibles-read';
 /** One site's "Prove a collectible is yours" grant (services/collectibleProof.ts): a record, never a basket. */
 export const COLLECTIBLE_PROOF_BASKET = 'bwalletx.collectible-proof';
+/** bMailX's "Read your mail" grant (services/mailRead.ts): a record, never a basket. */
+export const MAIL_READ_BASKET = 'bwalletx.mail-read';
 
 const RESERVED = new Set([
   'default',
@@ -190,6 +192,7 @@ export const revokeReservedBasketGrants = async (store: BasketGrantStore, adminO
       k.basket === BALANCE_READ_BASKET ||
       k.basket === COLLECTIBLES_READ_BASKET ||
       k.basket === COLLECTIBLE_PROOF_BASKET ||
+      k.basket === MAIL_READ_BASKET ||
       !isReservedBasket(k.basket)
     )
       continue;

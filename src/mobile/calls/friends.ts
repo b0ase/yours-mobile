@@ -1,38 +1,165 @@
 import { CallsClientError, getCallsClient } from './store';
 import type { Friend } from './api';
+import { freeDisposableCaches } from '../storageCaches';
 
 /**
- * Friends (the Calls contact list): stored on bit-sign against the identity key so they
- * follow the wallet across devices, with a per-identity local cache so the list paints
- * instantly and survives being offline. The server is the source of truth: a refresh
- * replaces the cache; local edits are written through and re-fetched.
+ * Friends (the Calls contact list), per identity key. This device's copy comes first; bit-sign holds one that follows the
+ * wallet to other devices.
+ *
+ * The rule (29 Dec 2026, after contacts were lost): nothing a person saved goes without them being told.
+ *  - An edit is kept here before any network or sign-in, under the identity it was made in, and is sent afterwards. It is
+ *    forgotten only when that same edit was confirmed (each has its own id).
+ *  - One pass at a time for an identity (across tabs too, where the browser has locks), so an old request never
+ *    lands after a newer one.
+ *  - Storage full: the edit stays in memory, is written as soon as there is room, and the person is told.
+ *  - A removal is sent only while the server still has what was removed, never against one saved again since.
+ *  - Contacts missing from the server's list: a few were removed on another device, so they go here too, with a way
+ *    back; an empty or much shorter list changes nothing until the person says so.
  */
 export type { Friend };
 
-const cacheKey = (identityKey: string) => `bwallet.calls.friends.${identityKey}`;
-let friends: Friend[] = [];
-let owner: string | null = null;
-const listeners = new Set<(f: Friend[]) => void>();
+/**
+ * One change: a friend to save, or null to remove. `was`: what was removed, as the server had it when that is known.
+ * Without it nothing of ours can be on the server, so what is there was saved on another device.
+ */
+type Edit = {
+  id: string;
+  f: Friend | null;
+  at: number;
+  /** On its way at least once, so the server may have it although it never said so. */
+  sent?: true;
+  was?: Friend;
+  refused?: string;
+};
+interface State {
+  unsaved: Record<string, Edit>;
+  /** Contacts the server has confirmed holding, as it holds them. */
+  seen: Record<string, Friend>;
+  /** Removed on another device: gone from the list, kept here until the person has been told. */
+  away: Friend[];
+  /** Still shown, though the server's list came back without them. */
+  missing: string[];
+  /** Removed here, but changed on another device since: they stayed. */
+  stayed: string[];
+}
+interface Book extends State {
+  me: string;
+  list: Friend[];
+  /** Something could not be written: memory is the only copy. */
+  unstored: boolean;
+}
 
-const emit = () => listeners.forEach((l) => l(friends));
+const cacheKey = (me: string) => `bwallet.calls.friends.${me}`;
+const stateKey = (me: string) => `bwallet.calls.friends.state.${me}`;
+type Client = NonNullable<ReturnType<typeof getCallsClient>>;
+let clientNow = () => getCallsClient();
+/** Test hook: which client is signed in. */
+export const _useClient = (get: typeof getCallsClient) => void (clientNow = get);
+
+const isFriendRow = (f: unknown): f is Friend =>
+  !!f && typeof (f as Friend).key === 'string' && typeof (f as Friend).name === 'string';
 const sort = (list: Friend[]) => [...list].sort((a, b) => a.name.localeCompare(b.name));
+const record = <T>(v: unknown): Record<string, T> =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, T>) : {};
 
 export const readCache = (identityKey: string): Friend[] => {
   try {
     const v = JSON.parse(localStorage.getItem(cacheKey(identityKey)) || '[]');
-    return Array.isArray(v) ? v.filter((f) => f && typeof f.key === 'string' && typeof f.name === 'string') : [];
+    return Array.isArray(v) ? v.filter(isFriendRow) : [];
   } catch {
     return [];
   }
 };
-
-const writeCache = () => {
-  if (!owner) return;
+const keys = (v: unknown) => (Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : []);
+const readState = (me: string): State | null => {
   try {
-    localStorage.setItem(cacheKey(owner), JSON.stringify(friends));
+    const raw = localStorage.getItem(stateKey(me));
+    if (!raw) return null;
+    const v = record<unknown>(JSON.parse(raw));
+    return {
+      unsaved: Object.fromEntries(
+        Object.entries(record<Edit>(v.unsaved)).filter(([, e]) => !!e?.id && (e.f === null || isFriendRow(e.f))),
+      ),
+      seen: Object.fromEntries(Object.entries(record<Friend>(v.seen)).filter(([, f]) => isFriendRow(f))),
+      away: Array.isArray(v.away) ? v.away.filter(isFriendRow) : [],
+      missing: keys(v.missing),
+      stayed: keys(v.stayed),
+    };
   } catch {
-    /* storage unavailable */
+    return null;
   }
+};
+
+const newId = () => `${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 10)}`;
+const withUnsaved = (list: Friend[], u: Record<string, Edit>): Friend[] => [
+  ...list.filter((f) => !(f.key in u)),
+  ...Object.values(u).flatMap((e) => (e.f ? [e.f] : [])),
+];
+
+/** What could not be written, per identity: the only copy there is. */
+const memory = new Map<string, Book>();
+/** Edits confirmed while they could not be taken out of storage: never sent again. */
+const confirmed = new Set<string>();
+
+const load = (me: string): Book => {
+  const held = memory.get(me);
+  const cache = readCache(me);
+  const stored = readState(me);
+  const s: State = stored ?? { unsaved: {}, seen: {}, away: [], missing: [], stayed: [] };
+  if (held) {
+    // Another tab may have written meanwhile: its edits count too, ours on top.
+    for (const [k, e] of Object.entries(stored?.unsaved ?? {}))
+      if (!confirmed.has(e.id) && !(held.unsaved[k] && held.unsaved[k].at >= e.at)) held.unsaved[k] = e;
+    held.list = sort(withUnsaved(held.list, held.unsaved));
+    return held;
+  }
+  for (const [k, e] of Object.entries(s.unsaved)) if (confirmed.has(e.id)) delete s.unsaved[k];
+  return { me, ...s, list: sort(withUnsaved(cache, s.unsaved)), unstored: false };
+};
+
+const write = (key: string, value: unknown) => {
+  const text = JSON.stringify(value);
+  try {
+    localStorage.setItem(key, text);
+  } catch {
+    freeDisposableCaches(localStorage);
+    localStorage.setItem(key, text);
+  }
+};
+/** The edits first: with those kept, the list can always be made again. */
+const store = (b: Book): boolean => {
+  try {
+    const { unsaved, seen, away, missing, stayed } = b;
+    write(stateKey(b.me), { unsaved, seen, away, missing, stayed });
+    write(cacheKey(b.me), b.list);
+    b.unstored = false;
+    memory.delete(b.me);
+  } catch {
+    b.unstored = true;
+    memory.set(b.me, b);
+  }
+  if (b.unstored) retryLater();
+  return !b.unstored;
+};
+
+/* ── What is shown ───────────────────────────────────────────────────────────────────── */
+
+let shown: Book | null = null;
+let friends: Friend[] = [];
+const listeners = new Set<(f: Friend[]) => void>();
+const show = (b: Book) => {
+  shown = b;
+  friends = b.list;
+  listeners.forEach((l) => l(friends));
+};
+/** Change one identity's book, keep it, and show it when it is the one on screen. */
+const change = (me: string, fn: (b: Book) => void): boolean => {
+  const b = load(me);
+  fn(b);
+  b.list = sort(withUnsaved(b.list, b.unsaved));
+  const kept = store(b);
+  if (shown?.me === me) show(b);
+  return kept;
 };
 
 export const getFriends = () => friends;
@@ -40,47 +167,285 @@ export const onFriends = (fn: (f: Friend[]) => void) => {
   listeners.add(fn);
   return () => void listeners.delete(fn);
 };
+export const isFriend = (key: string) => friends.some((f) => f.key === key);
 
-/** Load the cache for this identity, then refresh from the server. */
-export async function refreshFriends(): Promise<Friend[]> {
-  const c = getCallsClient();
-  if (!c) return friends;
-  const me = c.identityKey ?? (await c.signIn()).identityKey;
-  if (owner !== me) {
-    owner = me;
-    friends = sort(readCache(me));
-    emit();
+/** Changes the server hasn't confirmed, for one identity: a friend to save, or null for one to remove. */
+export const readUnsaved = (identityKey: string): Record<string, Friend | null> =>
+  Object.fromEntries(Object.entries(load(identityKey).unsaved).map(([k, e]) => [k, e.f]));
+
+/** What the person should be told about the list on screen. */
+export interface FriendsNews {
+  /** The device has no room: these are only in memory. */
+  unstored: number;
+  /** Could not be sent, so not on their other devices yet: tried again later. */
+  waiting: number;
+  /** The server said no, and why. They stay on this device. */
+  refused: { friend: Friend; why: string }[];
+  /** Removed on another device. */
+  away: Friend[];
+  /** Kept here though the server's list came back without them. */
+  missing: Friend[];
+  /** Removed here, but changed on another device since, so they are still in the list. */
+  stayed: Friend[];
+}
+/** Identities whose last pass didn't get through. */
+const unreached = new Set<string>();
+const reached = (me: string, ok: boolean) => {
+  if (ok) unreached.delete(me);
+  else unreached.add(me);
+  if (shown?.me === me) show(shown);
+};
+export const friendsNews = (): FriendsNews => {
+  const b = shown;
+  const edits = Object.values(b?.unsaved ?? {});
+  return {
+    unstored: b?.unstored ? edits.length : 0,
+    waiting: b && unreached.has(b.me) ? edits.filter((e) => e.f && !e.refused).length : 0,
+    refused: edits.flatMap((e) => (e.f && e.refused ? [{ friend: e.f, why: e.refused }] : [])),
+    away: b?.away ?? [],
+    missing: b?.list.filter((f) => b.missing.includes(f.key)) ?? [],
+    stayed: b?.list.filter((f) => b.stayed.includes(f.key)) ?? [],
+  };
+};
+
+const save = (b: Book, f: Friend) => {
+  b.unsaved[f.key] = { id: newId(), f: { key: f.key, name: f.name, avatar: f.avatar ?? null }, at: Date.now() };
+};
+/** The ones removed on another device: put them back, or let them go. */
+export const settleAway = (bringBack: boolean) => {
+  if (!shown) return;
+  change(shown.me, (b) => {
+    if (bringBack) b.away.forEach((f) => b.unsaved[f.key] ?? save(b, f));
+    b.away = [];
+  });
+  if (bringBack) kick();
+};
+/** They have read that these stayed. */
+export const settleStayed = () => shown && change(shown.me, (b) => void (b.stayed = []));
+/** The ones the server's list came back without: save them there again, or remove them here. */
+export const settleMissing = (keep: boolean) => {
+  if (!shown) return;
+  change(shown.me, (b) => {
+    const gone = b.list.filter((f) => b.missing.includes(f.key) && !b.unsaved[f.key]);
+    if (keep) gone.forEach((f) => save(b, f));
+    else b.list = b.list.filter((f) => !gone.includes(f));
+    for (const f of gone) delete b.seen[f.key];
+    b.missing = [];
+  });
+  if (keep) kick();
+};
+
+/* ── Sending ─────────────────────────────────────────────────────────────────────────── */
+
+const statusOf = (e: unknown) => Number((e as { status?: unknown } | null)?.status) || 0;
+/** The server understood and said no: asking the same again gives the same answer. */
+const isRefusal = (e: unknown) => [400, 404, 409, 413, 422].includes(statusOf(e));
+const ANSWER_MS = 60_000;
+const inTime = <T>(p: Promise<T>): Promise<T> => {
+  let t: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    p,
+    new Promise<never>((_, no) => (t = setTimeout(() => no(new Error('No answer from the server')), ANSWER_MS))),
+  ]).finally(() => clearTimeout(t));
+};
+const alike = (a: Friend, b: Friend) => a.name === b.name && (a.avatar ?? null) === (b.avatar ?? null);
+/** Is what the server has now still what was removed? Two clocks are never compared: a wrong one would remove a newer card. */
+const removable = (now: Friend, e: Edit) =>
+  !!e.was && alike(now, e.was) && (!now.at || !e.was.at || now.at === e.was.at);
+
+/** Send what is waiting, one at a time. False when the server can't be reached: the rest waits. */
+async function sendAll(c: Client, me: string, tried = new Set<string>()): Promise<unknown> {
+  let full = false;
+  let problem: unknown = null;
+  let looked = false;
+  for (;;) {
+    const next = Object.entries(load(me).unsaved).find(([, e]) => !tried.has(e.id));
+    if (!next) return problem;
+    const [key, e] = next;
+    tried.add(e.id);
+    if (full && e.f && !load(me).seen[key]) continue;
+    let keepTheirs: Friend | undefined;
+    try {
+      if (e.f) {
+        if (!looked && !load(me).seen[key]) {
+          // Look before writing something new: what another device saved is known before ours goes over it.
+          looked = true;
+          const there = await inTime(c.friends(me));
+          change(me, (b) => there.forEach((f) => b.unsaved[f.key] && (b.seen[f.key] ??= f)));
+        }
+        // Changed again meanwhile: only the later edit counts, and it has its own turn.
+        if (load(me).unsaved[key]?.id !== e.id) continue;
+        change(me, (b) => void (b.unsaved[key].sent = true));
+        await inTime(c.saveFriend(e.f, me));
+      } else {
+        const now = (await inTime(c.friends(me))).find((f) => f.key === key);
+        if (now && !removable(now, e)) keepTheirs = now;
+        else if (now) await inTime(c.removeFriend(key, me));
+      }
+    } catch (err) {
+      if (!isRefusal(err)) return err;
+      problem = err;
+      full ||= statusOf(err) === 409;
+      const why = err instanceof Error ? err.message : 'It was refused';
+      change(me, (b) => {
+        if (b.unsaved[key]?.id === e.id) b.unsaved[key].refused = why;
+      });
+      continue;
+    }
+    confirmed.add(e.id);
+    change(me, (b) => {
+      if (b.unsaved[key]?.id === e.id) delete b.unsaved[key];
+      if (e.f) b.seen[key] = e.f;
+      else delete b.seen[key];
+      if (keepTheirs && !b.unsaved[key]) {
+        b.list = [...b.list.filter((f) => f.key !== key), keepTheirs];
+        b.seen[key] = keepTheirs;
+        b.stayed.push(key);
+      }
+    });
   }
-  friends = sort(await c.friends());
-  writeCache();
-  emit();
+}
+
+/** The server's list, taken into this device's. `known`: what it had confirmed before it was asked. */
+const takeIn = (b: Book, server: Friend[], known: Record<string, Friend>) => {
+  const there = new Map(server.filter(isFriendRow).map((f) => [f.key, f]));
+  const mine = new Map(b.list.map((f) => [f.key, f]));
+  const gone = b.list.filter((f) => !there.has(f.key) && known[f.key] && b.seen[f.key] && !b.unsaved[f.key]);
+  const had = Object.keys(known).length;
+  const doubt = gone.length > 0 && (there.size === 0 || gone.length * 2 > had || b.missing.length > 0);
+  const others = b.list.filter((f) => !there.has(f.key) && !gone.includes(f));
+  for (const f of others) if (!b.unsaved[f.key] && !b.seen[f.key]) save(b, f); // never confirmed: send it
+  b.list = [
+    // The server keeps no picture that isn't a web address: this device's own one stays.
+    ...[...there.values()].map((f) => ({ ...f, avatar: f.avatar ?? mine.get(f.key)?.avatar ?? null })),
+    ...others,
+    ...(doubt ? gone : []),
+  ];
+  for (const f of there.values()) b.seen[f.key] = f;
+  b.away = b.away.filter((f) => !there.has(f.key) && !b.unsaved[f.key]);
+  if (doubt) b.missing = gone.map((f) => f.key);
+  else {
+    b.missing = [];
+    for (const f of gone) delete b.seen[f.key];
+    b.away.push(...gone);
+  }
+};
+
+/** One pass at a time for an identity. */
+const passes = new Map<string, Promise<unknown>>();
+const inTurn = <T>(me: string, job: () => Promise<T>): Promise<T> => {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  const run = () => (locks?.request ? (locks.request(stateKey(me), job) as Promise<T>) : job());
+  const p = (passes.get(me) ?? Promise.resolve()).then(run, run);
+  passes.set(
+    me,
+    p.catch(() => undefined),
+  );
+  return p;
+};
+const pass = (c: Client, me: string) =>
+  inTurn(me, async () => {
+    const tried = new Set<string>();
+    const problem = await sendAll(c, me, tried);
+    if (problem && !isRefusal(problem)) throw problem;
+    const known = { ...load(me).seen };
+    const list = await inTime(c.friends(me));
+    change(me, (b) => takeIn(b, list, known));
+    // What this device had and the server never confirmed (an older version showed those, then dropped them).
+    const left = await sendAll(c, me, tried);
+    if (left && !isRefusal(left)) throw left;
+  }).then(
+    () => {
+      waitMs = 0;
+      reached(me, true);
+    },
+    (e) => {
+      reached(me, false);
+      if (Object.keys(load(me).unsaved).length) retryLater();
+      throw e;
+    },
+  );
+
+let timer: ReturnType<typeof setTimeout> | null = null;
+let waitMs = 0;
+/** Try again in a while: 30 s, then longer, up to 5 minutes. */
+function retryLater() {
+  if (timer) return;
+  waitMs = Math.min(waitMs * 2 || 30_000, 300_000);
+  timer = setTimeout(kick, waitMs);
+}
+function kick() {
+  if (timer) clearTimeout(timer);
+  timer = null;
+  for (const b of [...memory.values()]) change(b.me, () => undefined); // there may be room now
+  void refreshFriends().catch(() => undefined);
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('online', kick);
+  // Another tab changed this list.
+  window.addEventListener('storage', (e) => {
+    if (shown && (e.key === cacheKey(shown.me) || e.key === stateKey(shown.me))) show(load(shown.me));
+  });
+}
+
+/** The wallet's own identity, with its list on screen. Never waits for the network. */
+async function mine(c: Client): Promise<string> {
+  const me = await c.whoami();
+  if (clientNow() === c) show(load(me));
+  return me;
+}
+
+/** Show this identity's list, then send what is waiting and take in the server's. */
+export async function refreshFriends(): Promise<Friend[]> {
+  const c = clientNow();
+  if (!c) return friends;
+  const me = await mine(c);
+  await pass(c, me);
   return friends;
 }
 
-export const isFriend = (key: string) => friends.some((f) => f.key === key);
+/** Where it is now. 'memory': the device has no room, so it is only kept while the app is open. */
+export type Kept = 'device' | 'memory';
+/** What to say after one was added. */
+export const keptText = (kept: Kept, done: string) =>
+  kept === 'device'
+    ? done
+    : 'Your device has no room left, so this is only kept while the app is open. Free some space.';
 
 /**
- * Add (or rename) a friend. Exported for the Feed: call it with a profile's identity key,
- * display name and avatar URL. Throws CallsClientError when the wallet is locked.
+ * Add (or rename) a friend. Exported for the Feed: call it with a profile's identity key, display name and avatar URL.
+ * Resolves once it is kept here; it is sent afterwards. Throws CallsClientError when the wallet is locked.
  */
-export async function addFriend(f: { key: string; name: string; avatar?: string | null }): Promise<void> {
-  const c = getCallsClient();
+export async function addFriend(f: { key: string; name: string; avatar?: string | null }): Promise<Kept> {
+  const c = clientNow();
   if (!c) throw new CallsClientError('Unlock bWallet to add friends');
   const key = f.key.trim().toLowerCase();
   if (!/^0[23][0-9a-f]{64}$/.test(key)) throw new CallsClientError('Not an identity key');
   const friend: Friend = { key, name: f.name.trim().slice(0, 80) || key.slice(0, 10), avatar: f.avatar ?? null };
-  friends = sort([...friends.filter((x) => x.key !== key), friend]);
-  writeCache();
-  emit();
-  await c.saveFriend(friend);
-  await refreshFriends().catch(() => undefined);
+  const me = await mine(c);
+  const kept = change(me, (b) => {
+    save(b, friend);
+    b.away = b.away.filter((x) => x.key !== key);
+    b.missing = b.missing.filter((x) => x !== key);
+    b.stayed = b.stayed.filter((x) => x !== key);
+  });
+  void pass(c, me).catch(() => undefined);
+  return kept ? 'device' : 'memory';
 }
 
-export async function removeFriend(key: string): Promise<void> {
-  const c = getCallsClient();
+export async function removeFriend(rawKey: string): Promise<Kept> {
+  const c = clientNow();
   if (!c) throw new CallsClientError('Unlock bWallet to edit friends');
-  friends = friends.filter((x) => x.key !== key);
-  writeCache();
-  emit();
-  await c.removeFriend(key);
+  const key = rawKey.trim().toLowerCase();
+  const me = await mine(c);
+  const kept = change(me, (b) => {
+    const last = b.unsaved[key];
+    const was = b.seen[key] ?? (last && !last.sent ? undefined : b.list.find((x) => x.key === key));
+    b.unsaved[key] = { id: newId(), f: null, at: Date.now(), ...(was && { was }) };
+    b.list = b.list.filter((x) => x.key !== key);
+    b.missing = b.missing.filter((x) => x !== key);
+    b.stayed = b.stayed.filter((x) => x !== key);
+  });
+  void pass(c, me).catch(() => undefined);
+  return kept ? 'device' : 'memory';
 }

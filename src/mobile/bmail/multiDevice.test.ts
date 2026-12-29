@@ -15,6 +15,7 @@ import {
   WAITING_MAX,
   peekGapMs,
   peekMail,
+  stampClaim,
   recheckLetter,
   relayOf,
   stampLabel,
@@ -1207,6 +1208,27 @@ describe('bMail: what counts as a paid stamp', () => {
     await sync(c, r3.relay, T0 + 2000);
     expect(mail(c)[0].verifiedSats).toBe(0);
     expect(mail(c)[0].verifyNote).toBe(STAMP_USED);
+  });
+
+  test('getMail’s look at a stamp: a claim until this account took it in for that letter, and 0 for any other', async () => {
+    const coins = new Coins();
+    const p = await stamp(700);
+    const [first, second] = [letter({ postage: p }), letter({ postage: p })];
+    const a = device(coins);
+    expect(await stampClaim(a.wallet, first)).toEqual({ sats: 700 });
+    recorded(coins, p, first);
+    expect(await stampClaim(a.wallet, first)).toEqual({ sats: 700, received: true });
+    expect(await stampClaim(a.wallet, second)).toEqual({ sats: 0 });
+    expect(await stampClaim(a.wallet, { ...first, sealed: 'b3RoZXI=' })).toEqual({ sats: 0 });
+    a.setDown(true); // its record can't be read: a claim again, never "received"
+    expect(await stampClaim(a.wallet, first)).toEqual({ sats: 700 });
+    expect(await stampClaim(a.wallet, letter({ postage: await stamp(700, { to: PrivateKey.fromRandom() }) }))).toEqual({
+      sats: 0,
+    });
+    expect(a.calls.internalize).toBe(0);
+    const { seen, broadcast } = { ...chain.calls };
+    await stampClaim(a.wallet, first);
+    expect([chain.calls.seen, chain.calls.broadcast]).toEqual([seen, broadcast]); // no network
   });
 
   test('a stamp recorded for one letter is never taken in again for another: refused before the wallet is asked to', async () => {

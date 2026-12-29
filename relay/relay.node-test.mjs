@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRelay, acceptableOrigin, clientIp, LIMITS } from './relay.mjs';
+import { createRelay, acceptableOrigin, clientIp, LIMITS, quotaKey } from './relay.mjs';
 
 const C = 'AAAAAAAAAAAAAAAAAAAAAA'; // 22 chars
 const exp = () => Math.floor(Date.now() / 1000) + 120;
@@ -849,5 +849,122 @@ test('queued bytes are capped per side and across the relay (b-Aware 913)', asyn
   } finally {
     Object.assign(LIMITS, saved);
     await done();
+  }
+});
+
+test('one address: paired channels do not use up the room for new pairings; each kind has its own limit', async () => {
+  const was = { ...LIMITS };
+  Object.assign(LIMITS, { waitingPerIp: 2, pairedPerIp: 4 });
+  const { base, done } = await boot();
+  const id = (n) => String(n).padStart(22, 'c');
+  const site = (n) => open(`${base}/v1/c/${id(n)}?role=site&e=${exp()}`, 'https://a.lol');
+  const all = [];
+  try {
+    for (let n = 0; n < 4; n++) {
+      const s = await site(n);
+      const p = await open(`${base}/v1/c/${id(n)}?role=wallet`);
+      all.push(s, p);
+      // The phone coming back is the same pairing, not another one.
+      if (n < 3) all.push(await open(`${base}/v1/c/${id(n)}?role=wallet`));
+      if (n === 2) {
+        // Three pairings kept, more than the two that may wait, and two more can still wait.
+        const a = await site(7);
+        const b = await site(8);
+        await assert.rejects(site(9), /429/);
+        all.push(a, b);
+        const phone = await open(`${base}/v1/c/${id(7)}?role=wallet`); // one of them pairs: four paired
+        all.push(phone);
+        break;
+      }
+    }
+    await assert.rejects(site(10), /429/); // the paired limit holds too
+    await assert.rejects(open(`${base}/v1/c/${id(8)}?role=wallet`), /429/); // …and for one that was already waiting
+  } finally {
+    Object.assign(LIMITS, was);
+    for (const x of all) x.ws.close();
+    await done();
+  }
+});
+
+test('a full state file: one address with many pairings does not push out another address', async () => {
+  const was = { ...LIMITS };
+  Object.assign(LIMITS, { stateChannels: 4, statePerIp: 2 });
+  const dir = mkdtempSync(join(tmpdir(), 'relay-'));
+  const stateFile = join(dir, 'state.json');
+  const { base, relay, done } = await boot({ stateFile, stateWriteMs: 5, trustedProxies: ['127.0.0.1'] });
+  const id = (n) => String(n).padStart(22, 'd');
+  const digest = (x) => createHash('sha256').update(x).digest('hex');
+  const from = (ip, url, origin) =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(url, { origin, headers: { 'x-real-ip': ip } });
+      ws.on('open', () => resolve(ws));
+      ws.on('unexpected-response', (_q, res) => reject(new Error(String(res.statusCode))));
+      ws.on('error', reject);
+    });
+  const all = [];
+  const pair = async (n, ip) => {
+    const sc = `s${n}`.padEnd(32, 's');
+    const wallet = `w${n}`.padEnd(32, 'w');
+    all.push(
+      await from(ip, `${base}/v1/c/${id(n)}?role=site&e=${exp()}&claim=${sc}&wc=${digest(wallet)}`, 'https://a.lol'),
+      await from(ip, `${base}/v1/c/${id(n)}?role=wallet&claim=${wallet}`),
+    );
+    await new Promise((r) => setTimeout(r, 3));
+  };
+  try {
+    await pair(0, '10.0.0.1'); // the oldest, and the only one from its address
+    for (let n = 1; n <= 6; n++) await pair(n, '10.0.0.2');
+    relay.flush();
+    const saved = Object.keys(JSON.parse(readFileSync(stateFile, 'utf8')).channels);
+    assert.equal(saved.length, 4);
+    assert.ok(saved.includes(id(0)), 'the other address keeps its pairing');
+    assert.ok(saved.includes(id(6)) && saved.includes(id(5)));
+  } finally {
+    Object.assign(LIMITS, was);
+    for (const ws of all) ws.close();
+    await done();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('limits count an IPv6 connection by its /64, and an IPv4 address the same however it is written', () => {
+  assert.equal(quotaKey('::ffff:10.0.0.1'), '10.0.0.1');
+  assert.equal(quotaKey('10.0.0.1'), '10.0.0.1');
+  const home = quotaKey('2a02:c7c:1:2::1');
+  assert.equal(home, quotaKey('2a02:0c7c:0001:0002:aaaa:bbbb:cccc:dddd'));
+  assert.notEqual(home, quotaKey('2a02:c7c:1:3::1'));
+  assert.equal(quotaKey('::1'), '0:0:0:0::/64');
+  assert.equal(quotaKey('fe80::1%en0'), 'fe80:0:0:0::/64');
+});
+
+test('after a restart a pairing counts against its address again once its site is back', async () => {
+  const was = { ...LIMITS };
+  const dir = mkdtempSync(join(tmpdir(), 'relay-'));
+  const stateFile = join(dir, 'state.json');
+  const id = (n) => String(n).padStart(22, 'e');
+  const digest = (x) => createHash('sha256').update(x).digest('hex');
+  const [sc, wallet] = ['s'.repeat(32), 'w'.repeat(32)];
+  const first = await boot({ stateFile, stateWriteMs: 5 });
+  const a = await open(
+    `${first.base}/v1/c/${id(1)}?role=site&e=${exp()}&claim=${sc}&wc=${digest(wallet)}`,
+    'https://a.lol',
+  );
+  const b = await open(`${first.base}/v1/c/${id(1)}?role=wallet&claim=${wallet}`);
+  first.relay.flush();
+  a.ws.close();
+  b.ws.close();
+  await first.done();
+  Object.assign(LIMITS, { pairedPerIp: 1 });
+  const { base, done } = await boot({ stateFile, stateWriteMs: 5 });
+  const all = [];
+  try {
+    all.push(await open(`${base}/v1/c/${id(2)}?role=site&e=${exp()}`, 'https://a.lol')); // not counted yet
+    all.push(await open(`${base}/v1/c/${id(1)}?role=site&claim=${sc}`, 'https://a.lol'));
+    await assert.rejects(open(`${base}/v1/c/${id(3)}?role=site&e=${exp()}`, 'https://a.lol'), /429/);
+  } finally {
+    Object.assign(LIMITS, was);
+    for (const x of all) x.ws.close();
+    await done();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

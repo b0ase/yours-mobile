@@ -1,0 +1,110 @@
+import { useEffect, useState } from 'react';
+import {
+  friendsNews,
+  onFriends,
+  settleAway,
+  settleMissing,
+  settleStayed,
+  type Friend,
+  type FriendsNews,
+} from '../calls/friends';
+import { safeText } from './model';
+
+/** "Mira", "Mira and Tobias", "Mira, Tobias and 3 more". */
+// eslint-disable-next-line react-refresh/only-export-components -- exported for its test
+export const someNames = (list: Pick<Friend, 'name'>[]): string => {
+  const n = list.map((f) => safeText(f.name));
+  if (n.length < 3) return n.join(' and ');
+  return `${n.slice(0, 2).join(', ')} and ${n.length - 2} more`;
+};
+const count = (n: number) => `${n} contact${n === 1 ? '' : 's'}`;
+
+type Line = { id: string; text: string; does?: { label: string; run: () => void; sure?: string }[] };
+/** Everything that happened to the contacts that the person didn't do on this device, in plain words. */
+// eslint-disable-next-line react-refresh/only-export-components -- exported for its test
+export const newsLines = (n: FriendsNews): Line[] => {
+  const out: Line[] = [];
+  const one = (list: unknown[], a: string, b: string) => (list.length === 1 ? a : b);
+  if (n.unstored)
+    out.push({
+      id: 'room',
+      text: `Your device has no room left, so ${count(n.unstored)} ${n.unstored === 1 ? 'is' : 'are'} only kept while the app is open. Free some space.`,
+    });
+  if (n.missing.length)
+    out.push({
+      id: 'missing',
+      text: `Your saved list came back without ${someNames(n.missing)}. ${one(n.missing, 'They are', 'They are all')} still here.`,
+      does: [
+        { label: 'Save again', run: () => settleMissing(true) },
+        {
+          label: 'Remove here too',
+          sure: `Remove ${count(n.missing.length)}? Tap again`,
+          run: () => settleMissing(false),
+        },
+      ],
+    });
+  if (n.away.length)
+    out.push({
+      id: 'away',
+      text: `Removed on another of your devices: ${someNames(n.away)}.`,
+      does: [
+        { label: 'Bring back', run: () => settleAway(true) },
+        { label: 'OK', run: () => settleAway(false) },
+      ],
+    });
+  if (n.stayed.length)
+    out.push({
+      id: 'stayed',
+      text: `You removed ${someNames(n.stayed)}, but another of your devices changed ${one(n.stayed, 'that contact', 'those contacts')} since, so ${one(n.stayed, 'it is', 'they are')} still here.`,
+      does: [{ label: 'OK', run: () => void settleStayed() }],
+    });
+  if (n.refused.length)
+    out.push({
+      id: 'refused',
+      text: `Only on this device: ${someNames(n.refused.map((r) => r.friend))}. ${n.refused[0].why}`,
+    });
+  if (n.waiting)
+    out.push({
+      id: 'waiting',
+      text: `${count(n.waiting)} saved here, not on your other devices yet. We’ll keep trying.`,
+    });
+  return out;
+};
+
+/** At the top of every contact list: nothing a person saved changes without them being told. Empty when all is well. */
+export const FriendsNotice = () => {
+  const [news, setNews] = useState(friendsNews);
+  const [sure, setSure] = useState('');
+  useEffect(() => {
+    setNews(friendsNews());
+    return onFriends(() => setNews(friendsNews()));
+  }, []);
+  return (
+    <>
+      {newsLines(news).map((l) => (
+        <div
+          key={l.id}
+          role="status"
+          className="flex flex-wrap items-center gap-2 rounded-xl border border-[#3a3220] bg-[var(--bw-surface)] px-3 py-2 text-sm text-white"
+        >
+          <span className="flex-1 min-w-[12rem] break-words">{l.text}</span>
+          {l.does?.map((d) => (
+            <button
+              key={d.label}
+              type="button"
+              className="text-xs font-semibold bg-transparent border-0 p-1"
+              style={{ color: 'var(--bw-accent)' }}
+              onClick={() => {
+                if (d.sure && sure !== d.label) return setSure(d.label);
+                setSure('');
+                d.run();
+              }}
+            >
+              {d.sure && sure === d.label ? d.sure : d.label}
+            </button>
+          ))}
+        </div>
+      ))}
+    </>
+  );
+};

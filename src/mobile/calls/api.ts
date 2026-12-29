@@ -89,6 +89,15 @@ export interface Friend {
   key: string;
   name: string;
   avatar: string | null;
+  /** When the server last saved it (its own clock). */
+  at?: string;
+}
+
+/** The wallet is on another account now: what was made in the first one waits for it. */
+export class OtherAccountError extends Error {
+  constructor() {
+    super('The wallet is on another account now');
+  }
 }
 
 export class CallsClient {
@@ -104,6 +113,11 @@ export class CallsClient {
 
   get identityKey() {
     return this.session?.identityKey ?? null;
+  }
+
+  /** Whose wallet this is, asked of the wallet itself: no network, no session. */
+  whoami() {
+    return this.signer.identityKey();
   }
 
   /** Reuse a stored session for this key, else sign a fresh proof. */
@@ -145,12 +159,21 @@ export class CallsClient {
     }
   }
 
-  /** Authenticated call; one transparent re-sign on 401 (expired or rotated secret). */
-  private async call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
-    if (!this.session) await this.signIn();
+  /**
+   * Authenticated call; one transparent re-sign on 401 (expired or rotated secret).
+   * `as`: send it only as this identity. Checked right before each request, so one made in another account, or a
+   * re-sign after the account changed, sends nothing.
+   */
+  private async call<T>(method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown, as?: string): Promise<T> {
+    const check = () => {
+      if (as && this.session?.identityKey !== as) throw new OtherAccountError();
+    };
+    if (!this.session || (as && this.session.identityKey !== as)) await this.signIn();
+    check();
     let res = await this.raw(method, path, body);
     if (res.status === 401) {
       await this.signIn(true);
+      check();
       res = await this.raw(method, path, body);
     }
     if (res.status < 200 || res.status >= 300) {
@@ -201,20 +224,31 @@ export class CallsClient {
     await this.call('DELETE', `/api/bitsign/wallet-calls/blocks?key=${encodeURIComponent(key)}`);
   }
 
-  async friends(): Promise<Friend[]> {
-    const r = await this.call<{ friends: Friend[] }>('GET', '/api/bitsign/wallet-calls/friends');
-    return r.friends.map(({ key, name, avatar }) => ({ key, name, avatar }));
+  async friends(as?: string): Promise<Friend[]> {
+    const r = await this.call<{ friends: (Friend & { updated_at?: string })[] }>(
+      'GET',
+      '/api/bitsign/wallet-calls/friends',
+      undefined,
+      as,
+    );
+    return r.friends.map(({ key, name, avatar, updated_at }) => ({
+      key,
+      name,
+      avatar: avatar ?? null,
+      ...(updated_at && { at: updated_at }),
+    }));
   }
 
-  async saveFriend(f: Friend) {
-    await this.call('POST', '/api/bitsign/wallet-calls/friends', {
-      key: f.key,
-      name: f.name,
-      avatar: f.avatar ?? undefined,
-    });
+  async saveFriend(f: Friend, as?: string) {
+    await this.call(
+      'POST',
+      '/api/bitsign/wallet-calls/friends',
+      { key: f.key, name: f.name, avatar: f.avatar ?? undefined },
+      as,
+    );
   }
 
-  async removeFriend(key: string) {
-    await this.call('DELETE', `/api/bitsign/wallet-calls/friends?key=${encodeURIComponent(key)}`);
+  async removeFriend(key: string, as?: string) {
+    await this.call('DELETE', `/api/bitsign/wallet-calls/friends?key=${encodeURIComponent(key)}`, undefined, as);
   }
 }
