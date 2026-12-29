@@ -43,7 +43,8 @@ import {
 } from './store';
 import { useCalls } from './useCalls';
 import { MediaPermissionNote } from '../permissions/MediaPermissionNote';
-import { addFriend, isFriend, keptText } from './friends';
+import { keptText } from './friends';
+import { addContact, inBook } from '../book/store';
 import { END_TEXT, formatDuration, videoLayout, type CallState } from './machine';
 import { amountLabel } from './rateCard';
 import { canShareScreen, shareLayout } from './screenShare';
@@ -171,10 +172,13 @@ export const CallScreen = () => {
   const ready = walletReady(chromeStorageService, isLocked);
   useEffect(() => {
     if (!ready || !apiContext?.wallet) return stopCalls();
-    startCalls(apiContext);
+    startCalls(apiContext, () => {
+      const key = chromeStorageService?.getCurrentAccountObject?.()?.account?.pubKeys?.identityPubKey?.toLowerCase();
+      return key && /^0[23][0-9a-f]{64}$/.test(key) ? key : null;
+    });
     // Locking the wallet unmounts this (App renders it only when unlocked): stop polling.
     return stopCalls;
-  }, [apiContext, ready]);
+  }, [apiContext, ready, chromeStorageService]);
 
   useEffect(() => setNote(''), [call.phase]);
 
@@ -376,12 +380,12 @@ export const CallScreen = () => {
               {call.spent.card.asset.kind === 'bsv' ? 'in BSV' : ''} · bPhone
             </div>
           )}
-          {!isFriend(peer.key) && (
+          {!inBook(peer.key) && (
             <button
               className="w-full rounded-xl py-3 flex items-center justify-center gap-2 font-semibold"
               style={{ background: GOLD, color: '#1a1300' }}
               onClick={() =>
-                void addFriend({ key: peer.key, name: peer.label })
+                void addContact({ key: peer.key, name: peer.label })
                   .then((kept) => setNote(keptText(kept, 'Added to friends')))
                   .catch((e) => setNote(e instanceof Error ? e.message : String(e)))
               }

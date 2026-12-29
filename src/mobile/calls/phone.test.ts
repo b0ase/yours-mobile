@@ -5,17 +5,14 @@ import type { PeerBPhone } from './bphone';
 import { EMPTY_PROFILE, type Category } from './rateCard';
 import {
   allowedTab,
-  asFavourite,
   chipOf,
   phoneTabsFor,
   searchCalls,
   searchEmpty,
   servicesIn,
   dialSuggestions,
-  isFavourite,
   isMissed,
   parseDial,
-  toggleFavourite,
   visibleRecents,
 } from './phone';
 
@@ -56,15 +53,6 @@ const contacts = mergeContacts(
   ],
   [],
 );
-
-describe('favourites', () => {
-  test('toggle', () => {
-    const f = asFavourite(contacts[0]);
-    const on = toggleFavourite([], f);
-    expect(isFavourite(on, f.id)).toBe(true);
-    expect(toggleFavourite(on, f)).toEqual([]);
-  });
-});
 
 describe('dial', () => {
   test('parse', () => {

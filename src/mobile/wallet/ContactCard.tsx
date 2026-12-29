@@ -9,7 +9,9 @@ import { Avatar } from '../chat/ContactViews';
 import { canMessage, payTarget, type Contact } from '../chat/contacts';
 import { defaultHttp } from '../chat/api';
 import { buildCard, loadCardInputs, type CardInputs } from './contactCardData';
-import { contactNoteKey, loadNotes, saveNotes, type ContactNotes } from './contactNotes';
+import { editContact, writesFreeHere } from '../book/store';
+import { EVERYWHERE } from '../book/cards';
+import { useDraft } from '../book/draft';
 
 const f = (u: string, i?: RequestInit) => fetch(u, i);
 const http = defaultHttp(Capacitor.isNativePlatform());
@@ -33,15 +35,22 @@ const Verified = ({ title }: { title: string }) => (
   <BadgeCheck size={13} aria-label={title} style={{ color: 'var(--bw-accent)', flexShrink: 0 }} />
 );
 
-/** One contact, opened from a notebook row. Public half: published or provable only. Private half: this device. */
-export const ContactCard = ({ c, account, onBack }: { c: Contact; account?: string; onBack: () => void }) => {
+/** One contact, opened from a notebook row. Public half: published or provable only. Private half: their card in the address book. */
+export const ContactCard = ({ c, onBack }: { c: Contact; onBack: () => void }) => {
   const { handleSelect } = useBottomMenu();
   const [inputs, setInputs] = useState<CardInputs>({ contact: c });
   const [pic, setPic] = useState(0);
   const [allNames, setAllNames] = useState(false);
-  const noteKey = contactNoteKey(c);
-  const [notes, setNotes] = useState<ContactNotes>(() => loadNotes(account, noteKey));
   const [saved, setSaved] = useState('');
+  const keep = (...edit: [Parameters<typeof editContact>[2], Parameters<typeof editContact>[3]?]) =>
+    setSaved(
+      editContact(c.cards ?? [], c, ...edit)
+        ? 'Saved on this device.'
+        : 'No room on this device: only kept while the app is open.',
+    );
+  const mine = useDraft({ email: c.mine?.email ?? '', phone: c.mine?.phone ?? '', notes: c.mine?.notes ?? '' }, keep);
+  // `c` is new whenever the address book changes, so this follows it.
+  const free = !!c.identityKey && writesFreeHere(c.identityKey);
 
   useEffect(() => {
     let live = true;
@@ -66,11 +75,14 @@ export const ContactCard = ({ c, account, onBack }: { c: Contact; account?: stri
     requestPay(pay);
     handleSelect(asMenuItem('bsv'));
   };
-  const edit = (k: keyof ContactNotes) => (e: { target: { value: string } }) => {
+  const edit = (k: 'email' | 'phone' | 'notes') => (e: { target: { value: string } }) => {
     setSaved('');
-    setNotes((n) => ({ ...n, [k]: e.target.value }));
+    mine.type(k, e.target.value);
   };
-  const save = () => setSaved(saveNotes(account, noteKey, notes) ? 'Saved on this device.' : 'Could not save here.');
+  const save = () => {
+    setSaved('Saved on this device.');
+    mine.keep('email', 'phone', 'notes');
+  };
 
   return (
     <div className="bw-abook-card">
@@ -183,18 +195,35 @@ export const ContactCard = ({ c, account, onBack }: { c: Contact; account?: stri
         <div className="flex items-center gap-1 text-xs font-bold" style={{ color: 'var(--bw-accent)' }}>
           <Lock size={12} aria-hidden="true" /> Only you can see this
         </div>
-        {noteKey && account ? (
+        {c.identityKey || c.handle || c.paymail || c.address ? (
           <>
             <input
               type="email"
               placeholder="Email"
-              value={notes.email}
+              value={mine.text('email')}
               onChange={edit('email')}
               autoCapitalize="none"
               autoComplete="off"
             />
-            <input type="tel" placeholder="Phone" value={notes.phone} onChange={edit('phone')} autoComplete="off" />
-            <textarea placeholder="Notes" rows={3} value={notes.text} onChange={edit('text')} />
+            <input
+              type="tel"
+              placeholder="Phone"
+              value={mine.text('phone')}
+              onChange={edit('phone')}
+              autoComplete="off"
+            />
+            <textarea placeholder="Notes" rows={3} value={mine.text('notes')} onChange={edit('notes')} />
+            {c.identityKey && (
+              <label className="flex items-center gap-2 text-xs text-white">
+                <input
+                  type="checkbox"
+                  style={{ width: 'auto', flex: 'none', accentColor: 'var(--bw-accent)' }}
+                  checked={free}
+                  onChange={(e) => keep({ writesFree: e.target.checked ? EVERYWHERE : [] })}
+                />
+                Their mail to you needs no stamp
+              </label>
+            )}
             <div className="flex items-center gap-2">
               <button type="button" className="bw-abook-card-btn" onClick={save}>
                 Save

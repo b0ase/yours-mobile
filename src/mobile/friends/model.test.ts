@@ -19,7 +19,6 @@ import {
   sortFriends,
   spaceInviteText,
   suggestions,
-  withLocal,
 } from './model';
 
 const KEY_A = `02${'a'.repeat(64)}`;
@@ -58,7 +57,7 @@ const ctx = (over: Partial<Parameters<typeof buildFriends>[1]> = {}) => ({
   dms: [],
   payments: [],
   domain: D,
-  local: { nicknames: {}, notes: {}, dismissed: [] },
+  nicknames: {},
   favourites: new Set<string>(),
   ...over,
 });
@@ -113,8 +112,7 @@ describe('activity, sort and search', () => {
     expect(sortFriends(list, 'name').map((f) => f.contact.id)).toEqual(['h:b0asex.x', 'h:alice', 'k:b']);
   });
   test('nicknames are shown and searchable', () => {
-    const local = withLocal({ nicknames: {}, notes: {}, dismissed: [] }, 'nicknames', 'h:alice', '  Mum ');
-    const list = buildFriends([alice], ctx({ local }));
+    const list = buildFriends([alice], ctx({ nicknames: { 'h:alice': 'Mum' } }));
     expect(list[0].title).toBe('Mum');
     expect(searchFriends(list, 'mum')).toHaveLength(1);
     expect(searchFriends(list, '$alice')).toHaveLength(1);
@@ -129,13 +127,10 @@ describe('activity, sort and search', () => {
 });
 
 describe('local store', () => {
-  test('round trip, blanks clear', () => {
+  test('round trip', () => {
     const s = memStore();
-    let d = loadLocal('acct', s);
-    d = withLocal(d, 'notes', 'h:alice', 'Met at the meetup');
-    saveLocal('acct', d, s);
+    saveLocal('acct', { ...loadLocal('acct', s), notes: { 'h:alice': 'Met at the meetup' } }, s);
     expect(loadLocal('acct', s).notes['h:alice']).toBe('Met at the meetup');
-    expect(withLocal(d, 'notes', 'h:alice', '   ').notes).toEqual({});
     expect(loadLocal('other', s).notes).toEqual({});
   });
   test('bad JSON is empty', () => {
