@@ -101,12 +101,14 @@ import {
 } from './services/streamGrants';
 import type {
   MintPrivatePrompt,
+  OutsiderPrompt,
   ProveHoldingsPrompt,
   StreamGrantPrompt,
   SwapPrompt,
   ThemeOfferPrompt,
   TwetchPrompt,
 } from './promptProtocol';
+import { setOutsiderAsk } from './services/outsiderWarning';
 import { isProveHoldingsAction, runSiteProveHoldings } from './services/proveHoldingsSite';
 import {
   BALANCE_READ_BASKET,
@@ -2498,6 +2500,8 @@ const pendingMintPrivateRequests = new Map<string, { request: MintPrivatePrompt;
 const pendingTwetchRequests = new Map<string, { request: TwetchPrompt; resolve: (allow: boolean) => void }>();
 /** bChatX / bit-sign waiting on the link-addresses sheet (services/proveHoldingsSite.ts). True only on Allow. */
 const pendingProveHoldings = new Map<string, { request: ProveHoldingsPrompt; resolve: (allow: boolean) => void }>();
+/** Another site waiting on the document-keys warning (services/outsiderWarning.ts). True only on a typed Allow. */
+const pendingOutsiders = new Map<string, { request: OutsiderPrompt; resolve: (allow: boolean) => void }>();
 /** bChatX waiting on the swap sheet (services/swapSite.ts). Resolves true only on Approve. */
 const pendingSwapRequests = new Map<string, { request: SwapPrompt; resolve: (allow: boolean) => void }>();
 /** A family site waiting on the theme offer sheet (services/themeOfferSite.ts). Resolves with the user's answer. */
@@ -2514,6 +2518,8 @@ const failPendingStreamGrants = () => {
   pendingSwapRequests.clear();
   for (const p of pendingProveHoldings.values()) p.resolve(false);
   pendingProveHoldings.clear();
+  for (const p of pendingOutsiders.values()) p.resolve(false);
+  pendingOutsiders.clear();
   for (const p of pendingThemeOffers.values()) p.resolve('declined');
   pendingThemeOffers.clear();
 };
@@ -2561,6 +2567,7 @@ const sheetRoomError = (originator: string | undefined): Error | null => {
       pendingMintPrivateRequests,
       pendingTwetchRequests,
       pendingProveHoldings,
+      pendingOutsiders,
       pendingSwapRequests,
       pendingThemeOffers,
     ] as Iterable<Map<string, { request: { originator?: string } }>>,
@@ -2875,6 +2882,7 @@ const hasQueuedDappUi = (): boolean =>
   pendingMintPrivateRequests.size > 0 ||
   pendingTwetchRequests.size > 0 ||
   pendingProveHoldings.size > 0 ||
+  pendingOutsiders.size > 0 ||
   pendingPermissionRequests.size > 0 ||
   pendingGroupedPermissionRequests.size > 0 ||
   pendingCounterpartyPermissionRequests.size > 0 ||
@@ -2990,6 +2998,8 @@ const getPendingPromptPayloadRaw = (kind: string, requestID?: string): unknown =
       return requestID ? pendingTwetchRequests.get(requestID)?.request : undefined;
     case 'swap':
       return requestID ? pendingSwapRequests.get(requestID)?.request : undefined;
+    case 'outsider':
+      return requestID ? pendingOutsiders.get(requestID)?.request : undefined;
     case 'proveHoldings':
       return requestID ? pendingProveHoldings.get(requestID)?.request : undefined;
     case 'themeOffer':
@@ -3009,6 +3019,7 @@ const pendingPrompts = (): { kind: PromptKind; requestID: string }[] => {
     ...all('swap', pendingSwapRequests.keys()),
     ...all('mintPrivate', pendingMintPrivateRequests.keys()),
     ...all('proveHoldings', pendingProveHoldings.keys()),
+    ...all('outsider', pendingOutsiders.keys()),
     ...all('twetch', pendingTwetchRequests.keys()),
     ...all('themeOffer', pendingThemeOffers.keys()),
     ...all('bundle', permissionBundler.list().map((b) => b.id)),
@@ -4799,6 +4810,20 @@ if (!(
       const pending = pendingProveHoldings.get(requestID);
       pendingProveHoldings.delete(requestID);
       pending?.resolve((message as { allow?: unknown }).allow === true && !!pending);
+      sendResponse({ type: message.action, success: !!pending });
+      closeDappPopupIfNoUi();
+      return true;
+    }
+    // The document-keys warning's answer. Extension pages only: a site can never answer its own.
+    if (message?.action === 'OUTSIDER_RESPONSE') {
+      if (!isFromExtension) {
+        sendResponse({ type: message.action, success: false, error: 'Unauthorized' });
+        return true;
+      }
+      const requestID = String((message as { requestID?: unknown }).requestID ?? '');
+      const pending = pendingOutsiders.get(requestID);
+      pendingOutsiders.delete(requestID);
+      pending?.resolve((message as { allow?: unknown }).allow === true);
       sendResponse({ type: message.action, success: !!pending });
       closeDappPopupIfNoUi();
       return true;
@@ -7712,6 +7737,23 @@ if (!(
     return list();
   };
 
+  setOutsiderAsk((site) =>
+    openSiteSheet(site.originator, () => new Promise<boolean>((resolve) => {
+      const requestID = `outsider-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const timer = setTimeout(() => {
+        if (pendingOutsiders.delete(requestID)) resolve(false);
+      }, STREAM_GRANT_TIMEOUT_MS);
+      pendingOutsiders.set(requestID, {
+        request: { requestID, ...site },
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+      });
+      showPromptUi('outsider', requestID);
+    })),
+  );
+
   const proveHoldingsDeps = (call: object) => ({
     locked: async () => !(await checkIsAuthenticated()),
     granted: async (origin: string) => (await proveGrants()).includes(origin),
@@ -10519,6 +10561,7 @@ if (!(
       else if (kind === 'themeOffer') take(pendingThemeOffers, id)?.resolve('declined');
       else if (kind === 'mintPrivate') take(pendingMintPrivateRequests, id)?.resolve(false);
       else if (kind === 'swap') take(pendingSwapRequests, id)?.resolve(false);
+      else if (kind === 'outsider') take(pendingOutsiders, id)?.resolve(false);
       else if (kind === 'proveHoldings') take(pendingProveHoldings, id)?.resolve(false);
       else if (kind === 'twetch') take(pendingTwetchRequests, id)?.resolve(false);
     }
@@ -10572,6 +10615,7 @@ if (!(
     for (const [, pending] of takePendingFor(pendingMintPrivateRequests, originator)) pending.resolve(false);
     for (const [, pending] of takePendingFor(pendingTwetchRequests, originator)) pending.resolve(false);
     for (const [, pending] of takePendingFor(pendingProveHoldings, originator)) pending.resolve(false);
+    for (const [, pending] of takePendingFor(pendingOutsiders, originator)) pending.resolve(false);
     // Swap and theme-offer sheets too (b-Aware, 15 Dec 2026): Allow after Revoke All must do nothing.
     for (const [, pending] of takePendingFor(pendingSwapRequests, originator)) pending.resolve(false);
     for (const [, pending] of takePendingFor(pendingThemeOffers, originator)) pending.resolve('declined');

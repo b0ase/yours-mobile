@@ -11,7 +11,7 @@
  * for was never kept), grants first given for signing, encrypting or codes, a site's own key and our one-tap sign-ins
  * (their sheet says sign-in), and protocols that belong to the one site asking (services/pinnedProtocols.ts).
  */
-import { pinnedAllowed, pinnedProtocol } from './pinnedProtocols';
+import { pinnedHome } from './pinnedProtocols';
 import { canonicalCounterparty, isOneTapSignIn, isOneUseRequestID } from './sharedKeySigning';
 import { isSiteKeyProtocol } from './siteIdentity';
 
@@ -121,9 +121,7 @@ export function guardKeyOnlyGrants<T extends object>(
   };
   /** One sheet already says it all for these. */
   const saysItAll = (protocolID: unknown, site: string) =>
-    isOneTapSignIn(protocolID) ||
-    isSiteKeyProtocol(protocolID) ||
-    (!!pinnedProtocol(protocolID) && pinnedAllowed(protocolID, site));
+    isOneTapSignIn(protocolID) || isSiteKeyProtocol(protocolID) || pinnedHome(protocolID, site);
 
   // A yes for this time only ("Remember" off) stores nothing, so it changes no note either.
   const onlyNow = new Set<string>();

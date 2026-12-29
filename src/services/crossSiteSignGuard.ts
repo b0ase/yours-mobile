@@ -29,7 +29,7 @@ import {
   type PendingCoin,
   type SighashRefusal,
 } from './pendingSighash';
-import { pinnedProtocol } from './pinnedProtocols';
+import { pinnedHome, pinnedProtocol } from './pinnedProtocols';
 import { APP_NAME } from '../mobile/storeBuild';
 
 // The readers live in signDataScan.ts (review 13 Nov 2026); re-exported for existing callers and tests.
@@ -344,7 +344,8 @@ export function guardCrossSiteSigning<T extends object>(manager: T, adminOrigina
   /** The user's one answer for this action, before `coin` (asked for under `protocolID`) is signed for. */
   const coinsApproved = async (originator: string, action: PendingAction, coin: PendingCoin, protocolID: unknown) => {
     if (action.denied) throw new Error(COIN_SPEND_DENIED);
-    const pin = pinnedProtocol(protocolID);
+    // A paired phone's site is only claimed, and a site let through the warning is not the keys' own: both are asked.
+    const pin = pinnedHome(protocolID, normalizeOriginator(originator));
     // A protocol pinned to this site (the sighash check let no other site get here with it): that site alone can
     // use these keys, and the user saw the action's pay sheet. Its coins are left off any sheet raised later for the
     // action's other coins; one raised EARLIER, before the wallet knew, counted them (more shown, never less).

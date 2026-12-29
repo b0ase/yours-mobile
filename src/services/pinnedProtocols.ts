@@ -28,7 +28,37 @@ export interface PinnedProtocol {
    * bvideox.com". `countFrom` reads the item count from the createAction description the site sends.
    */
   mint?: { verb: string; noun: string; countFrom: RegExp };
+  /**
+   * Its sites may also use it through a paired phone (originKey.ts pairedOrigin), which is how their Mac apps reach the
+   * wallet. A paired session's site is only what the relay heard, not proof, so it may ASK and nothing more: a yes to a
+   * public key there is not a yes to the key's use (keyOnlyGrants.ts), and no sheet is skipped (crossSiteSignGuard.ts).
+   */
+  paired?: true;
+  /**
+   * Another site may still ask, behind a full-page warning of its own (services/outsiderWarning.ts). Only for keys that
+   * open a person's own documents: they were told those open without us, and the apps' code is public, so a copy at
+   * another address must be able to open them if ours ever goes away (29 Dec 2026). Without this, every other site is
+   * refused outright.
+   */
+  outsiders?: { app: string; can: string; covers: readonly Protocol[] };
 }
+
+const SHEETS_KEYS: Protocol = [1, 'bsheetsx'];
+const WRITER_KEYS: Protocol = [1, 'bitcoin writer'];
+const WRITER_CHAIN: Protocol = [2, 'bitcoin writer chain'];
+const OFFICE_TITLES: Protocol = [1, 'boffice titles'];
+const OPEN_DOCUMENTS = {
+  app: 'bWriterX',
+  can: 'open every document you’ve saved, and add to their history as you',
+  covers: [WRITER_KEYS, WRITER_CHAIN, OFFICE_TITLES],
+};
+
+/** bSheetsX: the site, and the origin its Mac app runs under (bsheetsx desktop/main.js). */
+const SHEETS = ['bsheetsx.com', 'www.bsheetsx.com', 'desktop.bsheetsx.com'];
+/** bWriterX: the app, and the origin its Mac app runs under (bitcoin-writer desktop/main.js). */
+const WRITER = ['app.bwriterx.com', 'desktop.bwriterx.com'];
+/** bOfficeX lists what the others saved, by name. It never opens any of it. */
+const OFFICE = ['bofficex.com', 'www.bofficex.com'];
 
 export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
   {
@@ -140,6 +170,58 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
       'Scam City wants to lock your messages with other players using your own keys. Only you and the player you write to can read them; Scam City can’t, and no other site can use these keys.',
   },
   {
+    // bSheetsX (29 Dec 2026): the key of each spreadsheet saved on chain is wrapped with these keys (counterparty
+    // self), and the coin that marks a save is held under one. Unpinned, any site given it could open every
+    // spreadsheet the person ever saved.
+    protocolID: SHEETS_KEYS,
+    origins: SHEETS,
+    paired: true,
+    outsiders: {
+      app: 'bSheetsX',
+      can: 'open every spreadsheet you’ve saved',
+      covers: [SHEETS_KEYS, OFFICE_TITLES],
+    },
+    label: 'Your spreadsheets (bSheetsX)',
+    description:
+      'bSheetsX wants to lock the spreadsheets you save on chain with your own keys, and to open them again for you. Any other site gets a warning instead of this card.',
+  },
+  {
+    // bWriterX (29 Dec 2026): the same for documents.
+    protocolID: WRITER_KEYS,
+    origins: WRITER,
+    paired: true,
+    outsiders: OPEN_DOCUMENTS,
+    label: 'Your documents (bWriterX)',
+    description:
+      'bWriterX wants to lock the documents you save on chain with your own keys, and to open them again for you. Any other site gets a warning instead of this card.',
+  },
+  {
+    // bWriterX: marks each save in the wallet and signs its link to the one before. Unpinned, any site given it could
+    // add to a document's history as the person.
+    protocolID: WRITER_CHAIN,
+    origins: WRITER,
+    paired: true,
+    outsiders: OPEN_DOCUMENTS,
+    label: 'Your document history (bWriterX)',
+    description:
+      'bWriterX wants to mark each save as yours and sign its link to the save before, so nobody else can add to a document’s history. Any other site gets a warning instead of this card.',
+  },
+  {
+    // The names of both apps' saves, by themselves, so a list can show them without the right to open anything. The
+    // wallet itself reads them as the wallet, which no pin stops.
+    protocolID: OFFICE_TITLES,
+    origins: [...SHEETS, ...WRITER, ...OFFICE],
+    paired: true,
+    outsiders: {
+      app: 'one of our bOffice apps',
+      can: 'read the names of every document and spreadsheet you’ve saved',
+      covers: [OFFICE_TITLES],
+    },
+    label: 'The names of your documents and spreadsheets (bOffice)',
+    description:
+      'This bOffice app wants to keep and read the names of the documents and spreadsheets you have saved, to list them. It can’t open them with this. Any other site gets a warning instead of this card.',
+  },
+  {
     // The b*X single sign-on hub (security review, 2 Nov 2026). Its sign-in signs every b*X site in, so only the hub
     // may ask for it: id.bwalletx.com (https only, checked on the full origin by signInBinding.ts), plus
     // localhost:3400 in dev builds. The signed text must be the hub's challenge for that origin, and the grant is
@@ -171,9 +253,10 @@ export const pinnedProtocol = (protocolID: unknown): PinnedProtocol | undefined 
  * (scammerscartel.com's battle page checks >= 5 before a stake), 6 = + scam city dm (scammerscartel.com checks >= 6
  * before it keeps a conversation), 7 = + bwalletx id sign in, origin-bound sign-in on every transport
  * (id.bwalletx.com checks >= 7), 8 = + bchatx room sig and bchatx room owner (encrypted rooms; bChatX checks >= 8
- * before offering them), 9 = + bchat documents.
+ * before offering them), 9 = + bchat documents,
+ * 10 = + bsheetsx, bitcoin writer, bitcoin writer chain, boffice titles.
  */
-export const PINNED_PROTOCOLS_VERSION = 9;
+export const PINNED_PROTOCOLS_VERSION = 10;
 
 /** BRC-205 `base`: vendor "-" major.minor.patch, no leading zeroes, 7–30 ASCII bytes. */
 const BRC205_BASE = /^[A-Za-z0-9][A-Za-z0-9._-]*-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -220,6 +303,27 @@ const PROTOCOL_METHODS = new Set([
   'revealSpecificKeyLinkage',
 ]);
 
+/** "<host>.c<channel>.paired.invalid" → "<host>" (originKey.ts pairedOrigin). Null for anything else, a port included. */
+const pairedHost = (originator: string): string | null =>
+  /^(.+)\.c[0-9a-f]{44}\.paired\.invalid$/.exec(originator)?.[1] ?? null;
+
+const mayUse = (pin: PinnedProtocol, originator: string | undefined): boolean => {
+  if (!originator) return false;
+  if (pin.origins.includes(originator)) return true;
+  const host = pin.paired ? pairedHost(originator) : null;
+  return host !== null && pin.origins.includes(host);
+};
+
+/** This site is not one of the protocol's own, but may ask behind the warning (`outsiders`). */
+export const outsiderPin = (protocolID: unknown, originator: string | undefined): PinnedProtocol | undefined => {
+  const pin = pinnedProtocol(protocolID);
+  return pin?.outsiders && !mayUse(pin, originator) ? pin : undefined;
+};
+
+/** The protocol belongs to this very site, and the browser says so: not a paired phone, whose site is only claimed. */
+export const pinnedHome = (protocolID: unknown, originator: string | undefined): boolean =>
+  !!originator && pinnedProtocol(protocolID)?.origins.includes(originator) === true;
+
 /**
  * Why this outside originator's call must be refused, or null. `originator` must already be normalised (and
  * browser-derived, never page-supplied). Admin calls never reach here.
@@ -228,12 +332,16 @@ export const pinnedProtocolRefusal = (method: string, args: unknown, originator:
   if (!PROTOCOL_METHODS.has(method) || !args || typeof args !== 'object') return null;
   const pin = pinnedProtocol((args as { protocolID?: unknown }).protocolID);
   if (!pin) return null;
-  if (originator && pin.origins.includes(originator)) return null;
+  if (mayUse(pin, originator)) return null;
+  // Asked about on a page of its own, by the permissions manager (services/outsiderWarning.ts).
+  // Not from another port of its own site: the manager keeps permissions by host name, so it could not tell them apart.
+  if (pin.outsiders && originator && !mayUse(pin, originator.replace(/:\d+$/, ''))) return null;
   return `${PINNED_REFUSAL}: "${pin.protocolID[1]}" (${pin.origins[0]})`;
 };
 
-/** May this originator be granted this protocol at all (permission sheets, grouped grants)? */
+/** May this originator be granted this protocol at all (permission sheets, grouped grants)? With `outsiders`, only by the warning. */
 export const pinnedAllowed = (protocolID: unknown, originator: string | undefined): boolean => {
   const pin = pinnedProtocol(protocolID);
-  return !pin || (!!originator && pin.origins.includes(originator));
+  if (!pin || mayUse(pin, originator)) return true;
+  return !!pin.outsiders && !!originator && !mayUse(pin, originator.replace(/:\d+$/, ''));
 };

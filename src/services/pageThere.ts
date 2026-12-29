@@ -28,6 +28,7 @@ const YES: Readonly<Record<string, [kind: string, field: string]>> = {
   ONE_SAT_PERMISSION_RESPONSE: ['oneSatPermission', 'approved'],
   TWETCH_RESPONSE: ['twetch', 'allow'],
   PROVE_HOLDINGS_RESPONSE: ['proveHoldings', 'allow'],
+  OUTSIDER_RESPONSE: ['outsider', 'allow'],
   SWAP_RESPONSE: ['swap', 'allow'],
   MINT_PRIVATE_RESPONSE: ['mintPrivate', 'allow'],
 };
