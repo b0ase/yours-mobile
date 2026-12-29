@@ -20,7 +20,10 @@ import { WebSocketServer } from 'ws';
 export const LIMITS = {
   maxFrame: 4 * 1024 * 1024, // large transaction bundles
   framesPerMinute: 60,
-  channelsPerIp: 1000,
+  // One address can be a whole office, or thousands of phones on one mobile network, and a pairing is kept for a month.
+  // So channels waiting for a phone and paired ones are counted apart: old pairings never use up the room for new ones.
+  waitingPerIp: 1000,
+  pairedPerIp: 10_000,
   queueFrames: 20,
   // Bytes held for an away side (b-Aware 238/913): 20 frames of maxFrame each was 80 MB a side, with no total.
   queueBytes: 8 * 1024 * 1024, // one queue (a side of a channel): the oldest frames go first
@@ -105,7 +108,15 @@ export function createRelay({
   const legacy = () => now() < legacyUntil;
   const sessionClaimsRequired = () => now() >= sessionClaimsFrom;
   const channels = new Map();
-  const perIp = new Map();
+  /** Channels per address: `waiting` for a phone, and `paired`. */
+  const perIp = { waiting: new Map(), paired: new Map() };
+  const countOf = (ch) => perIp[ch.paired ? 'paired' : 'waiting'];
+  const count = (ch, by) => {
+    if (ch.ip === null) return;
+    const n = (countOf(ch).get(ch.ip) ?? 0) + by;
+    if (n > 0) countOf(ch).set(ch.ip, n);
+    else countOf(ch).delete(ch.ip);
+  };
   // Bytes in every queue. Each entry carries its size (n); queues are only changed through these helpers.
   let queuedBytes = 0;
   /** Keep the entries `keep` accepts; the rest leave the byte count. */
@@ -275,7 +286,7 @@ export function createRelay({
     for (const role of ROLES) ch[role]?.close(4000, 'channel closed');
     for (const role of ROLES) trimQueue(ch, role);
     channels.delete(id);
-    if (ch.ip !== null) perIp.set(ch.ip, Math.max(0, (perIp.get(ch.ip) ?? 1) - 1));
+    count(ch, -1);
     if (kept(ch)) save();
   };
 
@@ -370,7 +381,11 @@ export function createRelay({
       // role goes only to the phone that scanned the QR, never to whoever joins first (b-Aware triage 13 Nov 2026).
       if (claim === null && !legacy()) return { ok: false, code: 403, reason: 'claim required' };
       if (wc === null && !legacy()) return { ok: false, code: 403, reason: 'wallet binding required' };
-      if ((perIp.get(ip) ?? 0) >= LIMITS.channelsPerIp) return { ok: false, code: 429, reason: 'too many channels' };
+      if (
+        (perIp.waiting.get(ip) ?? 0) >= LIMITS.waitingPerIp ||
+        (perIp.paired.get(ip) ?? 0) >= LIMITS.pairedPerIp
+      )
+        return { ok: false, code: 429, reason: 'too many channels' };
       ch = newChannel({
         origin,
         expiry: e * 1000,
@@ -382,7 +397,7 @@ export function createRelay({
         siteBinds: claim !== null,
       });
       channels.set(id, ch);
-      perIp.set(ip, (perIp.get(ip) ?? 0) + 1);
+      count(ch, 1);
       return { ok: true, id, role, ch, claim };
     }
 
@@ -434,7 +449,11 @@ export function createRelay({
     ch[role] = ws;
     ch.lastActive = now();
     if (role === 'wallet') {
-      ch.paired = true;
+      if (!ch.paired) {
+        count(ch, -1);
+        ch.paired = true;
+        count(ch, 1);
+      }
       // `wcv` tells the wallet its session claim is the one bound here: just bound, or bound earlier (by this wallet
       // or by the site re-binding it) and brought again. An older relay never says so.
       const holds = !!nc && ch.walletBinding === nc && !!claim && claimHash(claim) === nc;

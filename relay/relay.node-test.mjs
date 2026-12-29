@@ -851,3 +851,36 @@ test('queued bytes are capped per side and across the relay (b-Aware 913)', asyn
     await done();
   }
 });
+
+test('one address: paired channels do not use up the room for new pairings; each kind has its own limit', async () => {
+  const was = { ...LIMITS };
+  Object.assign(LIMITS, { waitingPerIp: 2, pairedPerIp: 4 });
+  const { base, done } = await boot();
+  const id = (n) => String(n).padStart(22, 'c');
+  const site = (n) => open(`${base}/v1/c/${id(n)}?role=site&e=${exp()}`, 'https://a.lol');
+  const all = [];
+  try {
+    for (let n = 0; n < 4; n++) {
+      const s = await site(n);
+      const p = await open(`${base}/v1/c/${id(n)}?role=wallet`);
+      all.push(s, p);
+      // The phone coming back is the same pairing, not another one.
+      if (n < 3) all.push(await open(`${base}/v1/c/${id(n)}?role=wallet`));
+      if (n === 2) {
+        // Three pairings kept, more than the two that may wait, and two more can still wait.
+        const a = await site(7);
+        const b = await site(8);
+        await assert.rejects(site(9), /429/);
+        all.push(a, b);
+        const phone = await open(`${base}/v1/c/${id(7)}?role=wallet`); // one of them pairs: four paired
+        all.push(phone);
+        break;
+      }
+    }
+    await assert.rejects(site(10), /429/); // the paired limit holds too
+  } finally {
+    Object.assign(LIMITS, was);
+    for (const x of all) x.ws.close();
+    await done();
+  }
+});
