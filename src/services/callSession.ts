@@ -376,25 +376,26 @@ export class CallSessions {
 /** How long an Allow on the connect card stands for the call session it was given for. */
 export const PRESSED_MS = 5 * 60_000;
 export class CallSessionMemory extends SiteReadMemory<OpenAnswer> {
-  /** Site → an Allow just given on the connect card (connectWith.ts): which unlock it belongs to, and when. */
+  /** Account and site → an Allow just given on the connect card (connectWith.ts): which unlock it belongs to, and when. */
   private readonly presses = new Map<string, { session: number; at: number }>();
   constructor() {
     super(0);
   }
-  press(origin: string, session: number, at = Date.now()) {
-    this.presses.set(origin, { session, at });
+  press(origin: string, account: string, session: number, at = Date.now()) {
+    this.presses.set(`${account}\n${origin}`, { session, at });
   }
   /** The person allowed calls on the connect card, in this same unlock, and no session has been opened with it yet. */
-  pressed(origin: string, session: number, now = Date.now()): boolean {
-    const p = this.presses.get(origin);
+  pressed(origin: string, account: string, session: number, now = Date.now()): boolean {
+    const p = this.presses.get(`${account}\n${origin}`);
     return !!p && p.session === session && now - p.at >= 0 && now - p.at < PRESSED_MS;
   }
-  usedPress(origin: string) {
-    this.presses.delete(origin);
+  usedPress(origin: string, account: string) {
+    this.presses.delete(`${account}\n${origin}`);
   }
   override forget(origin: string) {
     super.forget(origin);
-    for (const site of [...this.presses.keys()]) if (sameHost(site, origin)) this.presses.delete(site);
+    for (const site of [...this.presses.keys()])
+      if (sameHost(site.slice(site.lastIndexOf('\n') + 1), origin)) this.presses.delete(site);
   }
 }
 type Failure = { success: false; error: string; code: string };
@@ -443,7 +444,8 @@ export const runCallSession = async (
   if (!current()) return { success: false, error: CHANGED.error, code: CHANGED.code };
   let opened = '';
   // An Allow on the connect card a moment ago is the person's own, like one on this call's own sheet.
-  let fresh = memory.pressed(originator, since);
+  const account = flow.account();
+  let fresh = memory.pressed(originator, account, since);
   const read = async () => {
     const captured = await who();
     // `captured` is what gets signed, and with whose keys: it must be that account itself, not only the open one.
@@ -452,7 +454,7 @@ export const runCallSession = async (
     const r = await sessions.open({ ...captured, app, key, fresh, current: same });
     if (r.ok) {
       opened = r.endCode;
-      memory.usedPress(originator);
+      memory.usedPress(originator, account);
     }
     return r;
   };

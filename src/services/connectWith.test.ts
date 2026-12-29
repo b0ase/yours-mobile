@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { attachConnectWith } from '../connectWithPage';
 import { CallSessionMemory, PRESSED_MS } from './callSession';
 import {
@@ -12,7 +14,7 @@ import {
 } from './connectWith';
 import { isTopPageOnly } from './frameAccess';
 import { buildSheetModel, type BundleRequest, type PermissionBundle } from './permissionBundle';
-import { SiteReadMemory } from './siteRead';
+import { allowSiteRead, SiteReadMemory } from './siteRead';
 
 const APP = 'https://app.bphonex.com';
 const FROM = { originator: APP, origin: APP, topFrame: true };
@@ -34,7 +36,9 @@ const wallet = (
     pressed: 0,
     card: [] as { name: string; answer: (yes: boolean) => void }[],
     cards: 0,
+    stored: undefined as (() => void) | undefined,
   };
+  const memory = { calls: new SiteReadMemory<never>(0), contacts: new SiteReadMemory<never>(0) };
   const put = (name: string) =>
     new Promise<boolean>((answer) => {
       if (!w.card.length) w.cards++;
@@ -53,7 +57,7 @@ const wallet = (
       return ID;
     },
     line: (extra) => ({
-      memory: new SiteReadMemory<never>(0),
+      memory: memory[extra],
       deps: {
         locked: async () => w.locked,
         account: () => w.account,
@@ -65,11 +69,18 @@ const wallet = (
         grant: async (_, __, account) => {
           if (w.account !== account) throw new Error('changed');
           w.grants.add(`${account} ${extra}`);
+          w.stored?.();
         },
         ask: async () => ((await put(extra)) ? {} : false),
       },
-      drop: async () => void w.grants.delete(`${w.account} ${extra}`),
-      ...(extra === 'calls' ? { pressed: () => void w.pressed++ } : {}),
+      // The account the call began under.
+      drop: async () => void w.grants.delete(`A ${extra}`),
+      ...(extra === 'calls'
+        ? {
+            pressed: (account: string, session: number) =>
+              void (w.pressed += account === 'A' && session === 1 ? 1 : 99),
+          }
+        : {}),
     }),
   };
   const answer = (yes: string[]) => w.card.splice(0).forEach((l) => l.answer(yes.includes(l.name)));
@@ -77,10 +88,13 @@ const wallet = (
     for (let i = 0; i < 6; i++) await tick();
     return w.card.map((l) => l.name);
   };
+  /** getContacts() or getCallSession() by themselves, as far as the leave goes: the same line, the same memory. */
+  const alone = (extra: ConnectExtra) => allowSiteRead(APP, deps.line(extra).deps, 'bWalletX', memory[extra]);
   return {
     w,
     answer,
     up,
+    alone,
     run: (params: unknown = BOTH, from = FROM) => runConnectWith(from, params, deps, 'bWalletX'),
   };
 };
@@ -187,6 +201,48 @@ describe('one card per connect', () => {
       expect([t.w.grants.size, t.w.noted.length, t.w.pressed]).toEqual([0, 0, 0]);
     });
 
+  for (const change of ['lock', 'switch'] as const)
+    test(`a ${change} between storing and pressing: the leave is taken back from that account`, async () => {
+      const t = wallet();
+      t.w.stored = () => {
+        t.w.session++;
+        if (change === 'switch') t.w.account = 'B';
+      };
+      const r = t.run({ calls: true });
+      await t.up();
+      t.answer(['who', 'calls']);
+      expect(await r).toMatchObject({ success: false, code: 'ACCOUNT_CHANGED' });
+      expect([t.w.grants.size, t.w.pressed]).toEqual([0, 0]);
+    });
+
+  for (const first of [false, true])
+    describe(`getContacts() and getCallSession() at the same time, ${first ? 'asking first' : 'asking second'}`, () => {
+      const both = async (ticked: string[]) => {
+        const t = wallet();
+        const others = () => [t.alone('calls'), t.alone('contacts')];
+        const early = first ? others() : [];
+        const r = t.run().catch((e: { code: string }) => e.code);
+        const all = first ? early : (await tick(), others());
+        expect((await t.up()).sort()).toEqual(['calls', 'contacts', 'who']);
+        t.answer(ticked);
+        return { t, r: await r, others: await Promise.all(all) };
+      };
+      test('“who you are” refused: they get no Allow, store nothing, and it is not their No', async () => {
+        for (const ticked of [['calls', 'contacts'], []]) {
+          const { t, r, others } = await both(ticked);
+          expect(r).toBe('ERR_PERMISSION_DENIED');
+          for (const x of others) expect(x).toMatchObject({ success: false, code: 'ERR_PERMISSION_DENIED' });
+          expect([t.w.grants.size, t.w.noted.length, t.w.pressed]).toEqual([0, 0, 0]);
+        }
+      });
+      test('all allowed: all get it, from one card', async () => {
+        const { t, r, others } = await both(['who', 'calls', 'contacts']);
+        expect(r).toMatchObject({ success: true, data: { calls: true, contacts: true } });
+        for (const x of others) expect(x).toMatchObject({ account: 'A' });
+        expect(t.w.cards).toBe(1);
+      });
+    });
+
   test('only bPhoneX itself, and only what it may ask for', async () => {
     const t = wallet();
     for (const from of [
@@ -211,17 +267,20 @@ describe('one card per connect', () => {
 });
 
 describe('calls allowed on the connect card count as pressed', () => {
-  test('for that unlock, for a few minutes, once, and not after Disconnect', () => {
+  test('for that account and unlock, for a few minutes, once, and not after Disconnect', () => {
     const m = new CallSessionMemory();
-    m.press(APP, 1, 1000);
-    expect(m.pressed(APP, 1, 2000)).toBe(true);
-    expect(m.pressed(APP, 2, 2000)).toBe(false);
-    expect(m.pressed(APP, 1, 1000 + PRESSED_MS)).toBe(false);
-    m.usedPress(APP);
-    expect(m.pressed(APP, 1, 2000)).toBe(false);
-    m.press(APP, 1, 1000);
+    m.press(APP, 'A', 1, 1000);
+    expect(m.pressed(APP, 'A', 1, 2000)).toBe(true);
+    expect(m.pressed(APP, 'B', 1, 2000)).toBe(false);
+    expect(m.pressed(APP, 'A', 2, 2000)).toBe(false);
+    expect(m.pressed(APP, 'A', 1, 1000 + PRESSED_MS)).toBe(false);
+    m.usedPress(APP, 'B');
+    expect(m.pressed(APP, 'A', 1, 2000)).toBe(true);
+    m.usedPress(APP, 'A');
+    expect(m.pressed(APP, 'A', 1, 2000)).toBe(false);
+    m.press(APP, 'A', 1, 1000);
     m.forget(APP);
-    expect(m.pressed(APP, 1, 2000)).toBe(false);
+    expect(m.pressed(APP, 'A', 1, 2000)).toBe(false);
   });
 });
 
@@ -271,5 +330,9 @@ describe('the card', () => {
     expect(connectWithButton(true, false)).toBe('Connect without calls');
     expect(connectWithButton(true, true)).toBe('Connect and allow calls');
     expect(connectWithButton(false, true)).toBe("Don't connect");
+    const sheet = readFileSync(resolve(__dirname, '../pages/requests/BundleSheet.tsx'), 'utf8');
+    // It refuses every line, as Not now does; and only a card made by connectWith() has these words.
+    expect(sheet).toContain("send(dontConnect ? 'notNow' : 'allow')");
+    expect(sheet).toContain('request.items.some((r) => r.connectWith)');
   });
 });

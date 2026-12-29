@@ -132,6 +132,8 @@ export interface BundleRequest {
    * wallet, never sent to the permissions manager; Allow stores that site's grant.
    */
   callSession?: boolean;
+  /** One of the two lines above, asked for by connectWith() to stand on bPhoneX's connect card (connectWith.ts). */
+  connectWith?: boolean;
   /**
    * One contact an app asks to save (services/contactsRead.ts): the words to show, every field that will be written. On a
    * sheet of its own; nothing about the site is stored when it is allowed.
@@ -1206,7 +1208,8 @@ export const buildSheetModel = (bundle: Pick<PermissionBundle, 'originator' | 'i
       !r.collectiblesRead &&
       !r.collectibleProof &&
       !r.mailRead &&
-      ((!r.contactsRead && !r.callSession) || (CONNECT_EXTRAS_TICKED && connecting && !r.addedLive)) &&
+      ((!r.contactsRead && !r.callSession) ||
+        (CONNECT_EXTRAS_TICKED && connecting && !!r.connectWith && !r.addedLive)) &&
       (!r.contactSave || saveAlone) &&
       (!post || partOfPosting(r)) &&
       (once || sealAlone || (!risky && !r.addedLive && !isSharedKeyRequest(r) && !actionLabelOf(r)));

@@ -589,10 +589,18 @@ export const BundleSheet = (props: {
     );
     return i < 0 ? undefined : lineTicked(i);
   };
-  const [who, calls] = [on(isIdentityKeyRequest), on((r) => !!r.callSession)];
-  const callsCard = !careful && !model.payment && who !== undefined && calls !== undefined;
+  const who =
+    request.items.some((r) => r.connectWith) && !careful && !model.payment ? on(isIdentityKeyRequest) : undefined;
+  const calls = on((r) => !!r.callSession && !!r.connectWith);
+  // Without "who you are" nothing on that card is allowed: the button says so, and refuses every line.
+  const dontConnect = who === false;
+  const callsCard = dontConnect || (who === true && calls !== undefined);
   const said = mainLabel({
-    verb: callsCard ? connectWithButton(who, calls) : verb === 'Allow all' && (leftOut || unanswered) ? 'Allow' : verb,
+    verb: callsCard
+      ? connectWithButton(!dontConnect, !!calls)
+      : verb === 'Allow all' && (leftOut || unanswered)
+        ? 'Allow'
+        : verb,
     pays,
     mint: !!mint && !careful,
     leftOut: seal || callsCard ? '' : leftOut,
@@ -609,10 +617,10 @@ export const BundleSheet = (props: {
     : !lastStep
       ? { label: 'Next', onClick: () => goStep(steps.step + 1), disabled: busy || settling }
       : {
-          label: noneTicked ? 'Tick a line to allow' : said,
+          label: noneTicked && !dontConnect ? 'Tick a line to allow' : said,
           name: callsCard ? '' : leftOut.replace(/^ without /, ''),
-          onClick: () => void send('allow'),
-          disabled: allowDisabled || noneTicked,
+          onClick: () => void send(dontConnect ? 'notNow' : 'allow'),
+          disabled: allowDisabled || (noneTicked && !dontConnect),
           busy,
         };
 

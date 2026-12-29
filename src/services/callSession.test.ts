@@ -545,7 +545,7 @@ describe('window.CWI.getCallSession', () => {
     ] as const) {
       const { d, srv, ask } = deps({ granted: async () => true });
       const memory = new CallSessionMemory();
-      memory.press(FROM.originator, session);
+      memory.press(FROM.originator, 'one', session);
       const run = () => runCallSession(FROM, { key: KEY, me: ME }, d, 'bWalletX', memory);
       expect(await run()).toMatchObject({ success: true });
       expect(await run()).toMatchObject({ success: true });

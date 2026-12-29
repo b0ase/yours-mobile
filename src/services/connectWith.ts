@@ -6,7 +6,8 @@
  *
  * - The other lines are prepared first and join the card at the moment its "who you are" line does, so they are on it
  *   from the start. Already connected: they share a card of their own.
- * - "Who you are" refused: nothing is connected, so nothing ticked beside it is stored or remembered as a No.
+ * - "Who you are" refused: nothing is connected, so nothing ticked beside it is stored or remembered as a No. That holds
+ *   for everybody waiting for the line: a getContacts() or getCallSession() that shares it hears the same.
  * - A line left unticked still connects. A leave the site had from before is taken away: the card said no.
  * - The wallet locked or on another account since the call came: nothing is stored.
  * - Calls allowed here count as the person's own Allow for the call session that follows (CallSessionMemory.press).
@@ -21,10 +22,10 @@ export * from './connectWithAction';
 export type ConnectLine = {
   deps: Omit<SiteReadDeps<never>, 'read'>;
   memory: SiteReadMemory<never>;
-  /** Takes away a leave stored before. */
+  /** Takes away this site's leave from the account the call began under, whichever is open by now. */
   drop: (origin: string) => Promise<void>;
-  /** Allowed on this card, just now. */
-  pressed?: () => void;
+  /** Allowed on this card, just now, by this account in this unlock. */
+  pressed?: (account: string, session: number) => void;
 };
 export type ConnectWithDeps = {
   account: () => string;
@@ -44,6 +45,9 @@ const CHANGED: Failure = {
   code: 'ACCOUNT_CHANGED',
 };
 
+/** What everybody waiting for a line hears when "who you are" was not allowed: not that line's own No. */
+const NOT_CONNECTED = { failed: { message: 'Not connected', code: 'ERR_PERMISSION_DENIED' } };
+
 /** Rejects when the identity key was refused or could not be asked for: the caller answers it as getPublicKey does. */
 export const runConnectWith = async (
   from: { originator?: string; origin?: string; topFrame: boolean },
@@ -58,6 +62,7 @@ export const runConnectWith = async (
   if (!extras)
     return { success: false, error: 'Send { calls: true, contacts: true }, or one of them', code: 'INVALID_REQUEST' };
 
+  // The account and the unlock this call began under: whatever it stores is for these, or it stores nothing.
   const [account, session] = [deps.account(), deps.session()];
   const same = () => deps.account() === account && deps.session() === session;
   /** True: the "who you are" line is on a card, or was not needed. False: refused before that. */
@@ -65,9 +70,13 @@ export const runConnectWith = async (
   const shown = new Promise<boolean>((go) => (show = go));
   let answer: (yes: boolean) => void = () => {};
   const connected = new Promise<boolean>((go) => (answer = go));
+  /** Nothing beside "who you are" counts without it, nor after a lock or a switch. */
+  const gate = async () =>
+    !(await connected) ? NOT_CONNECTED : same() ? null : { failed: { message: CHANGED.error, code: CHANGED.code } };
 
   const asked = extras.map((extra) => {
     const { deps: line, memory, drop, pressed } = deps.line(extra);
+    const open = memory.gate(`${account}\n${originator}`, gate);
     let ready = () => {};
     const waiting = new Promise<void>((go) => (ready = go));
     const allowed = allowSiteRead(
@@ -78,30 +87,35 @@ export const runConnectWith = async (
         // unticked a moment ago does (leftUnticked.ts).
         denied: async (o) => {
           const no = await line.denied(o);
+          // The line is asked for next, or its open sheet is shared.
+          ready();
           return no === true ? false : no;
         },
-        ask: async (o) => {
-          ready();
-          return (await shown) ? line.ask(o) : false;
-        },
+        ask: async (o) => ((await shown) ? line.ask(o) : NOT_CONNECTED),
         noteDenied: async (o) => {
-          if (!(await connected) || !same()) return;
           await line.noteDenied(o);
-          await drop(o);
+          if (same()) await drop(o);
         },
         // The line's own grant looks at the account again, with no wait before it stores.
         grant: async (o, expiry, to) => {
-          if (!(await connected) || !same()) throw new Error(CHANGED.error);
+          if (!same()) throw new Error(CHANGED.error);
           await line.grant(o, expiry, to);
-          pressed?.();
+          // Locked or switched while it was being stored: it is taken back, and nobody pressed anything.
+          if (!same()) {
+            await drop(o);
+            throw new Error(CHANGED.error);
+          }
+          pressed?.(account, session);
         },
       },
       walletName,
       memory,
-    ).then(
-      (r) => !('success' in r),
-      () => false,
-    );
+    )
+      .then(
+        (r) => !('success' in r),
+        () => false,
+      )
+      .finally(open);
     void allowed.then(ready);
     return { extra, waiting, allowed };
   });

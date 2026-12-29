@@ -2148,6 +2148,7 @@ const askSiteReadLine = async (
     contactsRead?: true;
     callSession?: true;
     contactSave?: ContactSaveSheet;
+    connectWith?: true;
   },
 ): Promise<BalanceAnswer> => {
   if (await siteBlocked(originator)) return false;
@@ -2224,14 +2225,16 @@ const askCollectibleProof = (originator: string) =>
 const askMailRead = (originator: string) =>
   askSiteReadLine(originator, MAIL_READ_REQUEST_PREFIX, MAIL_READ_PROTOCOL_NAME, MAIL_READ_REASON, { mailRead: true });
 /** "Use your contacts", for our own apps (services/contactsRead.ts). */
-const askContactsRead = (originator: string) =>
+const askContactsRead = (originator: string, connectWith?: true) =>
   askSiteReadLine(originator, CONTACTS_READ_REQUEST_PREFIX, CONTACTS_READ_PROTOCOL_NAME, CONTACTS_READ_REASON, {
     contactsRead: true,
+    ...(connectWith ? { connectWith } : {}),
   });
 /** "Make and answer calls as you", for bPhoneX (services/callSession.ts). */
-const askCallSession = (originator: string) =>
+const askCallSession = (originator: string, connectWith?: true) =>
   askSiteReadLine(originator, CALL_SESSION_REQUEST_PREFIX, CALL_SESSION_PROTOCOL_NAME, CALL_SESSION_REASON, {
     callSession: true,
+    ...(connectWith ? { connectWith } : {}),
   });
 /** One contact an app asks to save: its own sheet each time, and nothing is stored about the site. */
 const askContactSave = (originator: string, contactSave: ContactSaveSheet) =>
@@ -7565,13 +7568,6 @@ if (!(
       ?.deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket: CALL_SESSION_BASKET } as never)
       .catch(() => undefined);
   };
-  /** The same for "Use your contacts". */
-  const revokeContactsGrant = async (originator: string): Promise<void> => {
-    contactsMemory.forget(normalizeOriginator(originator));
-    await accountContext?.permissionStore
-      ?.deleteGrant({ type: 'basket', originator: normalizeOriginator(originator), basket: CONTACTS_READ_BASKET } as never)
-      .catch(() => undefined);
-  };
   /** Ends what a site has open to call as the person: this account's, or every account's. */
   const endCallApp = (originator: string, reason: 'ended' | 'disconnected', everyAccount = false): Promise<void> => {
     const me = unlockedIdentityKey().toLowerCase();
@@ -9152,18 +9148,26 @@ if (!(
     try {
       // Another page learns nothing and opens nothing.
       if (originator && from.topFrame && mayAskFor('calls', from.origin)) await walletForSiteRequest(originator);
+      // The open account's own store: a leave is taken back from the account it was given for.
+      const store = accountContext?.permissionStore;
+      const drop = (basket: string, memory: { forget: (o: string) => void }) => async (o: string) => {
+        memory.forget(normalizeOriginator(o));
+        await store
+          ?.deleteGrant({ type: 'basket', originator: normalizeOriginator(o), basket } as never)
+          .catch(() => undefined);
+      };
       const line = (extra: ConnectExtra): ConnectLine =>
         extra === 'calls'
           ? {
-              deps: callSessionDeps(),
+              deps: { ...callSessionDeps(), ask: (o) => askCallSession(o, true) },
               memory: callMemory as unknown as ConnectLine['memory'],
-              drop: revokeCallGrant,
-              pressed: () => callMemory.press(originator!, lockGeneration),
+              drop: drop(CALL_SESSION_BASKET, callMemory),
+              pressed: (account, session) => callMemory.press(originator!, account, session),
             }
           : {
-              deps: contactsReadDeps(),
+              deps: { ...contactsReadDeps(), ask: (o) => askContactsRead(o, true) },
               memory: contactsMemory as unknown as ConnectLine['memory'],
-              drop: revokeContactsGrant,
+              drop: drop(CONTACTS_READ_BASKET, contactsMemory),
             };
       const r = await runConnectWith(
         from,

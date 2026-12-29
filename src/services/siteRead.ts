@@ -64,6 +64,7 @@ export class SiteReadMemory<T> {
   private cache = new Map<string, { at: number; value: T }>();
   private readonly reads = new Map<string, Promise<T>>();
   private readonly forgotten = new Map<string, number>();
+  private readonly gates = new Map<string, () => Promise<SiteReadFailure | null>>();
   private seq = 0;
   /** `sheets`: another memory's open sheets, for two calls behind one grant (one sheet answers both). */
   constructor(
@@ -80,10 +81,22 @@ export class SiteReadMemory<T> {
   ask(key: string, open: () => Promise<SiteReadAnswer>): Promise<SiteReadAnswer> {
     let p = this.asks.get(key);
     if (!p) {
-      p = open().finally(() => this.asks.delete(key));
+      p = open()
+        .then(async (answer) => (await this.gates.get(key)?.()) ?? answer)
+        .finally(() => this.asks.delete(key));
       this.asks.set(key, p);
     }
     return p;
+  }
+  /**
+   * While something else has to be allowed first (connectWith.ts): `check` answers for everybody who waits for this
+   * sheet line, whichever call opened it. Returns what takes the gate away again.
+   */
+  gate(key: string, check: () => Promise<SiteReadFailure | null>): () => void {
+    this.gates.set(key, check);
+    return () => {
+      if (this.gates.get(key) === check) this.gates.delete(key);
+    };
   }
   fresh(key: string, now: number): T | undefined {
     const c = this.cache.get(key);
