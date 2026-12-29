@@ -63,6 +63,7 @@ const useSource = (m: MediaItem, pending: boolean) => {
 
 const GoldArt = ({ icon, label, sub }: { icon: ReactNode; label: string; sub?: string }) => (
   <div
+    data-dark-art
     className="w-full flex flex-col items-center justify-center gap-2 px-6 text-center"
     style={{
       aspectRatio: '1 / 1',
@@ -345,10 +346,10 @@ export type NftStatus = 'pending' | 'listed' | 'onchain' | 'checking';
 
 export const StatusPill = ({ status }: { status: NftStatus }) => {
   const s = {
-    pending: { label: 'Pending', color: AMBER, bg: 'rgba(255,176,32,0.12)' },
-    listed: { label: 'Listed', color: '#A1FF8B', bg: 'rgba(161,255,139,0.12)' },
-    onchain: { label: 'On chain', color: GOLD, bg: 'rgb(var(--bw-accent-rgb) / 0.12)' },
-    checking: { label: 'Checking…', color: '#e6d08a', bg: 'rgb(var(--bw-accent-rgb) / 0.08)' },
+    pending: { label: 'Pending', color: `var(--bw-lt-text, ${AMBER})`, bg: 'rgba(255,176,32,0.12)' },
+    listed: { label: 'Listed', color: 'var(--bw-lt-success, #A1FF8B)', bg: 'rgba(161,255,139,0.12)' },
+    onchain: { label: 'On chain', color: `var(--bw-lt-text, ${GOLD})`, bg: 'rgb(var(--bw-accent-rgb) / 0.12)' },
+    checking: { label: 'Checking…', color: 'var(--bw-lt-text, #e6d08a)', bg: 'rgb(var(--bw-accent-rgb) / 0.08)' },
   }[status];
   return (
     <span
@@ -389,14 +390,14 @@ export const NftHeader = ({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-xl font-bold text-white leading-tight break-words">{name}</h2>
-          {collection && <div className="mt-0.5 text-xs text-[#e6d08a] truncate">{collection}</div>}
+          {collection && <div className="mt-0.5 text-xs text-[var(--bw-lt-muted,#e6d08a)] truncate">{collection}</div>}
         </div>
         <StatusPill status={status} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <span
           className="rounded-md px-2 py-0.5 text-[11px] font-bold tracking-wide"
-          style={{ color: GOLD, background: 'rgb(var(--bw-accent-rgb) / 0.12)' }}
+          style={{ color: `var(--bw-lt-text, ${GOLD})`, background: 'rgb(var(--bw-accent-rgb) / 0.12)' }}
         >
           {typeChip(contentType)}
           {size ? ` · ${size}` : ''}

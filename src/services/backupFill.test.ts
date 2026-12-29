@@ -279,7 +279,14 @@ describe('mainnet 1p test, 22 Nov 2026: a fill that can’t finish stops, says s
         options: { acceptDelayedBroadcast: false },
       });
       const w = bounded(x.backup);
-      const r = await fillBackup({ manager: x.manager, reader: x.dev, writer: w.writer, restorePoint, marginMs: 0 });
+      const r = await fillBackup({
+        manager: x.manager,
+        reader: x.dev,
+        writer: w.writer,
+        restorePoint,
+        marginMs: 0,
+        pageGapMs: 0, // the pause between pages (400 ms each) has tests of its own
+      });
       expect(r.how).toBe('restore-point');
       expect(w.pages()).toBeLessThan(10);
       // The payment's change reached the backup (cf0b.1 and cf0b.2 never did on mainnet).

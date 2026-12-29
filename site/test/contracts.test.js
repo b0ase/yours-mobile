@@ -591,6 +591,14 @@ describe('where an origin sits on chain (strategyKeys chain.position)', () => {
 
 describe('contract identity is the code, not the words (b-Aware row 352, UID 630)', () => {
   const edit = (over) => ({ contract: { ...listing(ann).contract, ...over } });
+  // Signed before the tests, not inside one: signing is most of its work.
+  let signedOriginal;
+  const signedCopies = [];
+  beforeAll(async () => {
+    signedOriginal = await signAs(ann, listing(ann));
+    for (const over of [{ name: 'NDA 2' }, { version: '2' }, { summary: 'Same thing, other words' }])
+      signedCopies.push(await signAs(mallory, listing(mallory, 5, edit(over))));
+  });
 
   test('a description-only change is the same contract: the later copy is refused (409)', async () => {
     expect((await publish(await signAs(ann, listing(ann))))[0]).toBe(200);
@@ -600,9 +608,8 @@ describe('contract identity is the code, not the words (b-Aware row 352, UID 630
   });
 
   test('a name, version or summary change is the same contract too', async () => {
-    expect((await publish(await signAs(ann, listing(ann))))[0]).toBe(200);
-    for (const over of [{ name: 'NDA 2' }, { version: '2' }, { summary: 'Same thing, other words' }])
-      expect((await publish(await signAs(mallory, listing(mallory, 5, edit(over)))))[0]).toBe(409);
+    expect((await publish(signedOriginal))[0]).toBe(200);
+    for (const copy of signedCopies) expect((await publish(copy))[0]).toBe(409);
     expect(table).toHaveLength(1);
   });
 

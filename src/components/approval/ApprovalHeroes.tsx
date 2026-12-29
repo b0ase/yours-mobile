@@ -48,6 +48,7 @@ const Contours = ({ lines = 'full' }: { lines?: 'full' | 'two' }) => (
 
 const Panel = (p: { glow: number; children: ReactNode; red?: boolean; column?: boolean }) => (
   <div
+    data-approval-art
     className={`relative flex items-center justify-center overflow-hidden flex-shrink-0 ${p.column ? 'flex-col' : ''}`}
     style={{
       height: PANEL_H,

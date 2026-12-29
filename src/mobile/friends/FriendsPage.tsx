@@ -582,7 +582,7 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
               .join(' · ')}
           </div>
         </div>
-        <div className="flex flex-col gap-2 shrink-0">
+        <div className="fr-hero-btns flex flex-col gap-2 shrink-0">
           <button className={`fr-btn${fr.favourite ? ' is-gold' : ''}`} onClick={() => data.toggleFav(c)}>
             <Star size={14} fill={fr.favourite ? 'currentColor' : 'none'} />{' '}
             {fr.favourite ? 'Favourite' : 'Add to favourites'}

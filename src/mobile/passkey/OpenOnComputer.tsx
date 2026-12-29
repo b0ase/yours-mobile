@@ -90,7 +90,7 @@ export const OpenOnComputerPanel = () => {
         )}
         {sent && !error && <p className="m-0 mt-2 text-sm text-white">Now confirm on your phone.</p>}
         {error && (
-          <p className="m-0 mt-2 text-xs" style={{ color: '#FDA29B' }}>
+          <p className="m-0 mt-2 text-xs" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
             {error}
           </p>
         )}

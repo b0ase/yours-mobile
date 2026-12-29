@@ -230,7 +230,7 @@ export const BuyAndChat = ({ token, rate }: { token: PersonToken; rate: number }
               </div>
               <div className="flex justify-between border-t border-[#2b2f36] pt-1.5 font-semibold">
                 <span className="text-white">Total</span>
-                <span style={{ color: GREEN }}>
+                <span style={{ color: `var(--bw-lt-success, ${GREEN})` }}>
                   {bsvLabel(best.priceSats + (overlayFee ?? 0))}
                   {fiatLabel(best.priceSats + (overlayFee ?? 0), rate) &&
                     ` · ${fiatLabel(best.priceSats + (overlayFee ?? 0), rate)}`}{' '}

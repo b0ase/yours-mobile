@@ -1244,7 +1244,7 @@ const MarketPage = () => {
           </div>
           <div className="flex justify-between border-t border-[#2b2f36] pt-1.5 font-semibold">
             <span className="text-white">Total</span>
-            <span style={{ color: '#A1FF8B' }}>
+            <span style={{ color: 'var(--bw-lt-success, #A1FF8B)' }}>
               {formatSats(pending.listing.priceSats + (overlayFee ?? 0))} + network fee
             </span>
           </div>

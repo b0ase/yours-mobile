@@ -209,6 +209,11 @@ const localSummary = async (local: StorageIdb) => {
   };
 };
 
+// Made as the file loads: the phone, its five payments and the new device are most of that test's work.
+const againRoot = PrivateKey.fromRandom();
+const againPhone = await phoneThatCollected(againRoot, { push: true });
+const again = await newDevice(againRoot, againPhone.remote, againPhone.tag);
+
 describe('restore on a new device pulls the backup store before the device store becomes active', () => {
   test('fresh restore: verified switch, right spendable balance, history and the failed-but-mined sweep record', async () => {
     const root = PrivateKey.fromRandom();
@@ -271,9 +276,7 @@ describe('restore on a new device pulls the backup store before the device store
   });
 
   test('re-runs are idempotent', async () => {
-    const root = PrivateKey.fromRandom();
-    const { remote, tag } = await phoneThatCollected(root, { push: true });
-    const d = await newDevice(root, remote, tag);
+    const d = again;
     const a = await switchToLocalVerified(d.deps);
     const b = await switchToLocalVerified(d.deps);
     const c = await switchToLocalVerified(d.deps);
