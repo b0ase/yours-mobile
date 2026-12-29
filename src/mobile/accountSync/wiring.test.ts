@@ -68,13 +68,15 @@ describe('off until switched on', () => {
     expect(read('./AccountSync.tsx')).toContain('if (!accountSyncAvailable()) return null;');
   });
 
-  test('turning the USB key on and deleting the main account both delete the copy first', () => {
+  test('turning the USB key on deletes the copy first, and deleting the main account deletes it once the server agreed', () => {
     const usb = read('../../pages/usb/EnrollFlow.tsx');
     expect(usb.indexOf('await deleteSavedCopyIfAny(')).toBeGreaterThan(0);
     expect(usb.indexOf('await deleteSavedCopyIfAny(')).toBeLessThan(usb.indexOf("action: 'USB_REKEY'"));
     const del = read('../account/DeleteAccountScreen.tsx');
-    expect(del.indexOf('await deleteSavedCopyIfAny(')).toBeGreaterThan(0);
-    expect(del.indexOf('await deleteSavedCopyIfAny(')).toBeLessThan(del.indexOf('await deleteAccount(apiContext'));
+    // It is handed to deleteAccount, which runs it after the server and before the account leaves this device
+    // (account/deleteAccount.test.ts).
+    expect(del.indexOf('savedCopy: deleted')).toBeGreaterThan(del.indexOf('await deleteAccount(apiContext'));
+    expect(del.split('deleteSavedCopyIfAny({').length).toBe(2);
   });
 });
 

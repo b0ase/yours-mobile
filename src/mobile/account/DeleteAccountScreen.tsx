@@ -6,6 +6,8 @@ import { useBackClose } from '../backStack';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { loadSession } from '../chat/api';
 import { walletSigner } from '../chat/signer';
+import { identityKeyOf } from '../kyc/kycWallet';
+import type { AgreedLoss } from '../names/paymail';
 import { YoursNative } from '../native';
 import { WIPE_FAILED_HINT, wipeLocalWallet } from '../forgot/wipe';
 import { deleteKey } from '../agent/keyStore';
@@ -14,7 +16,18 @@ import { openDappBrowser } from '../dappBrowser';
 import { DELETE_ACCOUNT_URL, SUPPORT_EMAIL } from '../ugc/ugc';
 import { deleteSavedCopyIfAny, removeAccountHere } from '../accountSync/engine';
 import { errorText } from '../accountSync/status';
-import { confirmMatches, deleteAccount, removeFromDevice, type DeleteStep, type RemoveTarget } from './deleteAccount';
+import {
+  confirmMatches,
+  deleteAccount,
+  deleteProgress,
+  leaveDelete,
+  MajorityHolderAsk,
+  PaymentsWaiting,
+  removeFromDevice,
+  type DeleteProgress,
+  type DeleteStep,
+  type RemoveTarget,
+} from './deleteAccount';
 import { CLOSE_FOR_RELOAD_ACTION } from './closeForReload';
 import { IS_EXTENSION } from '../extension';
 import { closeAndReload, releaseGraphics } from './accountSwitch';
@@ -37,11 +50,22 @@ const DELETED = [
 const KEPT = [
   'Anything on the blockchain: transactions, tokens, NFTs, inscriptions and on-chain posts are public and permanent. Nobody, including us, can delete them.',
   'Records the law requires us to keep (identity verification, signed agreements, company registers).',
+  'Details needed to recover payments sent to your paymail are kept for up to 12 months after your last paymail is deleted.',
 ];
 const STEP_TEXT: Record<DeleteStep, string> = {
-  paymail: 'Deleting your paymail…',
+  payments: 'Collecting payments waiting for you…',
   bchat: 'Deleting your bChat account…',
+  copy: 'Deleting the saved copy of your accounts…',
+  paymail: 'Deleting your paymail…',
   local: 'Removing it from this phone…',
+};
+/** Said both before it starts and at the end. */
+const BACK_UP =
+  'Funds stay on the blockchain. To get them all back you need your recovery phrase and this wallet’s backup. Back up first: Settings › This account › Account › Wallet Backup.';
+const EARLIER: Record<'done' | 'unsure', string> = {
+  done: 'Your bChat account is deleted already. Delete again to finish the rest.',
+  unsure:
+    'An earlier try got no clear answer from bChat, so your account there may be deleted already. Delete again to finish.',
 };
 
 /** Settings › Delete account. */
@@ -56,6 +80,30 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
   const [step, setStep] = useState<DeleteStep | null>(null);
   const [error, setError] = useState('');
   const [notes, setNotes] = useState<string[] | null>(null);
+  /** What the server says it means to go on, when it wants a plain yes first. */
+  const [ask, setAsk] = useState('');
+  /** Payments that haven't reached this wallet, when going on would lose them: exactly what is shown now. */
+  const [waiting, setWaiting] = useState<PaymentsWaiting | null>(null);
+  /** What an earlier try did, also from before the app was closed. */
+  const [earlier, setEarlier] = useState<DeleteProgress>(null);
+  const identityKey = useRef<string | null>(null);
+  /** They were told what holding most of a company means, and agreed. */
+  const majorityOk = useRef(false);
+
+  useEffect(() => {
+    let live = true;
+    if (apiContext)
+      void identityKeyOf(apiContext)
+        .then((k) => {
+          if (!live) return;
+          identityKey.current = k;
+          setEarlier(deleteProgress(k));
+        })
+        .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [apiContext]);
 
   // The $handle to type, only if the saved bChat session is THIS account's.
   useEffect(() => {
@@ -79,6 +127,14 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
    * the selection: after the switch it names the account being KEPT (key-wipe review of 04f9513b, H1).
    */
   const target = useRef<RemoveTarget | null>(null);
+
+  // Leaving without finishing. Once everything is deleted, sign-in stays off until the account leaves this device.
+  useEffect(
+    () => () => {
+      if (!target.current) leaveDelete(identityKey.current);
+    },
+    [],
+  );
 
   /**
    * Last step: take the account off this phone (the whole wallet when it is the only one). Capped and checked
@@ -118,24 +174,35 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
     }
   };
 
-  const run = async () => {
+  /** `lose`: the waiting payments they were just shown and said to delete anyway. Never kept for another try. */
+  const run = async (lose?: AgreedLoss) => {
     if (!apiContext) return setError('Unlock the wallet first.');
     setBusy(true);
     setError('');
+    setAsk('');
+    setWaiting(null);
     try {
       const deleted = current; // the account apiContext signs for, read before anything switches
       const next = others[0]?.addresses.identityAddress;
-      // The main account's saved copy of the user's accounts goes with it (accountSync/engine.ts).
-      if (deleted)
-        await deleteSavedCopyIfAny({ store: chromeStorageService }, deleted).catch((e) => {
-          throw new Error(`The saved copy of your accounts couldn't be deleted. ${errorText(e)}`);
-        });
-      const r = await deleteAccount(apiContext, { onStep: setStep });
+      const r = await deleteAccount(apiContext, {
+        onStep: setStep,
+        majorityOk: majorityOk.current,
+        lose,
+        // The main account's saved copy of the user's accounts goes with it (accountSync/engine.ts), once the server agreed.
+        savedCopy: deleted
+          ? () =>
+              deleteSavedCopyIfAny({ store: chromeStorageService }, deleted).catch((e) => {
+                throw new Error(errorText(e));
+              })
+          : undefined,
+      });
       target.current ??= { deleted, next };
       setNotes(r.notes);
       setStep(null);
     } catch (e) {
       setStep(null);
+      if (e instanceof MajorityHolderAsk) return setAsk(e.message);
+      if (e instanceof PaymentsWaiting) return setWaiting(e);
       setError(
         `${e instanceof Error ? e.message : String(e)} Nothing was removed from this phone. Try again, or email ${SUPPORT_EMAIL}.`,
       );
@@ -179,7 +246,7 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
             <p className="text-xs" style={{ color: MUTED }}>
               {target.current?.next
                 ? 'Next, this account is removed from this phone and bWallet switches to your other account.'
-                : "Next, the wallet is removed from this phone. Funds stay on the blockchain. To get them all back you need your recovery phrase and this wallet's backup. Back up first: Settings › This account › Account › Wallet Backup."}
+                : `Next, the wallet is removed from this phone. ${BACK_UP}`}
             </p>
             {removeError && (
               <div className="flex flex-col gap-1.5">
@@ -212,7 +279,7 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
               {list(DELETED, RED)}
             </div>
             <div className="rounded-2xl p-4 flex flex-col gap-2" style={{ background: PANEL }}>
-              <div className="text-sm font-bold text-white">What can’t be deleted</div>
+              <div className="text-sm font-bold text-white">What is kept</div>
               {list(KEPT, MUTED)}
             </div>
             <div
@@ -222,11 +289,13 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
               <div className="text-sm font-bold" style={{ color: GOLD }}>
                 Back up first
               </div>
-              <p className="text-[13px] leading-snug text-white">
-                Your funds are not deleted: they stay on the blockchain. Without your recovery phrase you will lose
-                access to them. Settings › Wallet Backup.
-              </p>
+              <p className="text-[13px] leading-snug text-white">{BACK_UP}</p>
             </div>
+            {earlier && !error && !waiting && (
+              <p className="text-[13px] leading-snug" style={{ color: GOLD }}>
+                {EARLIER[earlier]}
+              </p>
+            )}
             <label className="text-xs font-semibold" style={{ color: MUTED }} htmlFor="delete-confirm">
               {handle ? `Type $${handle} or DELETE to confirm` : 'Type DELETE to confirm'}
             </label>
@@ -249,9 +318,68 @@ export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
                 <ErrorActions message={String(error)} />
               </div>
             )}
+            {ask && (
+              <div
+                role="alertdialog"
+                aria-label="Before you delete this account"
+                className="rounded-2xl p-4 flex flex-col gap-3"
+                style={{ background: PANEL, border: `1px solid ${RED}` }}
+              >
+                <p className="text-[13px] leading-snug text-white">{ask}</p>
+                <button
+                  onClick={() => setAsk('')}
+                  className="rounded-full py-3 text-sm font-bold"
+                  style={{ background: GOLD, color: '#1a1300' }}
+                >
+                  Keep my account
+                </button>
+                <button
+                  onClick={() => {
+                    majorityOk.current = true;
+                    void run();
+                  }}
+                  className="rounded-full py-3 text-sm font-bold"
+                  style={{ border: `1px solid ${RED}`, color: RED }}
+                >
+                  I understand. Delete it anyway
+                </button>
+              </div>
+            )}
+            {waiting && (
+              <div
+                role="alertdialog"
+                aria-label="Payments are waiting for you"
+                className="rounded-2xl p-4 flex flex-col gap-3"
+                style={{ background: PANEL, border: `1px solid ${RED}` }}
+              >
+                <p className="text-[13px] leading-snug text-white">{waiting.message}</p>
+                <button
+                  onClick={() => void run()}
+                  className="rounded-full py-3 text-sm font-bold"
+                  style={{ background: GOLD, color: '#1a1300' }}
+                >
+                  Try again
+                </button>
+                {waiting.agree ? (
+                  <button
+                    onClick={() => void run(waiting.agree ?? undefined)}
+                    className="rounded-full py-3 text-sm font-bold"
+                    style={{ border: `1px solid ${RED}`, color: RED }}
+                  >
+                    {waiting.count > 1
+                      ? `Delete anyway. I may lose these ${waiting.count} payments`
+                      : 'Delete anyway. I may lose this payment'}
+                  </button>
+                ) : (
+                  <p className="text-[13px] leading-snug" style={{ color: MUTED }}>
+                    If they never arrive, email {SUPPORT_EMAIL}.
+                  </p>
+                )}
+              </div>
+            )}
             <button
               onClick={() => void run()}
-              disabled={!ok || busy}
+              disabled={!ok || busy || !!ask || !!waiting}
               className="rounded-full py-3 text-sm font-bold disabled:opacity-40 flex items-center justify-center gap-2"
               style={{ background: RED, color: '#1a0000' }}
             >
