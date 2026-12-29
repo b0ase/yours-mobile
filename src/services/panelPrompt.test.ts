@@ -16,7 +16,7 @@ describe('promptsShowInPanel', () => {
   });
   it('background uses it for the panel decision', () => {
     const bg = readFileSync(new URL('../background.ts', import.meta.url), 'utf8');
-    expect(bg).toMatch(/if \(promptsShowInPanel\(activePopupPorts\.size, chrome\) && kind !== 'unlock'\)/);
+    expect(bg).toMatch(/if \(!fromApp && promptsShowInPanel\(activePopupPorts\.size, chrome\) && kind !== 'unlock'\)/);
   });
 });
 

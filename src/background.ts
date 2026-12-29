@@ -2424,7 +2424,7 @@ let panelPromptOnConnect: { kind: PromptKind; requestID?: string } | undefined;
 
 // In-page sheet (docs/ONE-SHEET-PERMISSIONS.md §3d): prompt.html in an iframe the content script puts over
 // the site, used when the side panel is closed and Chrome won't open it without a click in the wallet.
-const dappTabs = new Map<string, { tabId: number; windowId: number }>();
+const dappTabs = new Map<string, { tabId: number; windowId: number; app?: boolean }>();
 /** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
 const openWalletLimiter = new OpenWalletLimiter();
 let inPageSheet: { tabId: number; token: string } | undefined;
@@ -3563,7 +3563,9 @@ if (isInServiceWorker) {
     // Extension only: the phone and web wallet also connect an 'extension-popup' port, but their UI has no
     // PanelPrompt, so a prompt sent there was never drawn and the site waited forever (bChatX in the bApp
     // frame stuck on "Connecting", 14 Oct 2026). They show prompts as overlays (windows.create below).
-    if (promptsShowInPanel(activePopupPorts.size, chrome) && kind !== 'unlock') {
+    // Not for an installed app: an open panel is in another window, behind it (services/appWindow.ts).
+    const fromApp = kind !== 'usbCheck' && !!tabForPrompt(kind, requestID)?.app;
+    if (!fromApp && promptsShowInPanel(activePopupPorts.size, chrome) && kind !== 'unlock') {
       promptInPanel = true;
       postToPanels({ action: 'SHOW_PROMPT_PANEL', kind, requestID });
       notifyPromptWindow(kind, requestID); // an overlay that is already up loads the next prompt
@@ -3644,11 +3646,12 @@ if (isInServiceWorker) {
   const openInsideWallet = async (
     kind: PromptKind,
     requestID: string | undefined,
-    tab: { tabId: number; windowId: number },
+    tab: { tabId: number; windowId: number; app?: boolean },
   ): Promise<boolean> => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const sp = (chrome as any).sidePanel;
     try {
+      if (tab.app) throw new Error('No side panel in an installed app');
       await sp.open({ tabId: tab.tabId, windowId: tab.windowId });
       // The panel connects its port in a moment; show the prompt there once it does.
       panelPromptOnConnect = { kind, requestID };
@@ -4038,7 +4041,12 @@ if (!(
         return true;
       }
       void runOpenWallet(
-        { topFrame: sender.frameId === 0, tabId: sender.tab?.id, windowId: sender.tab?.windowId },
+        {
+          topFrame: sender.frameId === 0,
+          tabId: sender.tab?.id,
+          windowId: sender.tab?.windowId,
+          app: message.app === true, // our content script's word, never the page's (services/appWindow.ts)
+        },
         openWalletLimiter,
         chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome),
       ).then((r) => sendResponse({ type: message.action, ...r }));
@@ -4163,7 +4171,7 @@ if (!(
 
     // Remember which tab each site talks from, so its sheet can open over that tab (in-page sheet).
     if (!isFromExtension && message.originator && sender.tab?.id !== undefined) {
-      dappTabs.set(message.originator, { tabId: sender.tab.id, windowId: sender.tab.windowId });
+      dappTabs.set(message.originator, { tabId: sender.tab.id, windowId: sender.tab.windowId, app: message.app === true });
     }
 
     // Streaming spending grants (services/streamGrants.ts). A site's request/revoke/status: the originator is
