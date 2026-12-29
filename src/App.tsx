@@ -1,5 +1,6 @@
 import { lazy, Suspense, useContext, useEffect, useState } from 'react';
 import { SiteRoomChip } from './mobile/chat/SiteRoomViews';
+import { pageBusy } from './services/keepOpen';
 import { keepPanelPort, panelWindowId } from './services/panelPrompt';
 import { APP_NAME, STORE_BUILD } from './mobile/storeBuild';
 import { wearActiveSite } from './mobile/theme/siteLook';
@@ -181,7 +182,7 @@ export const App = () => {
         return;
       }
       window.dispatchEvent(new CustomEvent(PANEL_PROMPT_EVENT, { detail: msg }));
-    }, undefined, undefined, panelWindowId);
+    }, undefined, undefined, panelWindowId, { busy: pageBusy, close: () => window.close(), born: performance.timeOrigin });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

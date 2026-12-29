@@ -324,6 +324,7 @@ export const PortfolioScreen = ({
     <div
       role="dialog"
       aria-label="Portfolio vs market"
+      data-look-only=""
       className="fixed inset-0 flex flex-col"
       style={{ background: BG, color: '#fff', zIndex: 2000, paddingTop: 'env(safe-area-inset-top)' }}
     >

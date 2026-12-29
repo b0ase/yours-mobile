@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ApprovalCard, Check, Chip } from '../../components/approval/ApprovalCard';
@@ -29,6 +30,7 @@ export function AuthSheet({ link, onClose }: { link: AuthLink; onClose: () => vo
   const [details, setDetails] = useState(false);
   const [match, setMatch] = useState('');
   useBackClose(true, onClose);
+  useKeepOpen(state.k === 'loading' || state.k === 'ready' || state.k === 'busy');
 
   useEffect(() => {
     let off = false;

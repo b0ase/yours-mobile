@@ -115,7 +115,7 @@ describe('runOpenWallet', () => {
     expect(r).toEqual({ success: true, data: { opened: 'window' } });
     expect(openSidePanel).not.toHaveBeenCalled();
     expect(openActionPopup).not.toHaveBeenCalled();
-    expect(createWalletWindow).toHaveBeenCalledWith(3);
+    expect(createWalletWindow).toHaveBeenCalledWith(3, 3); // beside it, and noted as opened for it
   });
 
   test('an app the page could not tell us about: the panel is asked for first (the tap), then the window opens too', async () => {
@@ -128,7 +128,7 @@ describe('runOpenWallet', () => {
     expect(order).toEqual(['panel']);
     expect(await p).toEqual({ success: true, data: { opened: 'window' } });
     expect(order).toEqual(['panel', 'asked', 'window']);
-    expect(createWalletWindow).toHaveBeenCalledWith(3);
+    expect(createWalletWindow).toHaveBeenCalledWith(3, 3); // beside it, and noted as opened for it
   });
 
   test('a frame is refused and opens nothing', async () => {

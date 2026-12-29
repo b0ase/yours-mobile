@@ -1,3 +1,4 @@
+import { useKeepOpen } from '../../services/keepOpen';
 import type { CSSProperties, ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 import { CARD, CARD_FONT } from './cardTheme';
@@ -152,6 +153,7 @@ export interface ApprovalCardProps {
 const btnBase: CSSProperties = { fontFamily: CARD_FONT, border: 0, cursor: 'pointer' };
 
 export const ApprovalCard = (p: ApprovalCardProps) => {
+  useKeepOpen(true);
   const red = p.tone === 'red';
   const ink = red ? CARD.redInk : CARD.ink;
   const tight = !!p.compact;

@@ -5,6 +5,7 @@ import { isSessionExpired } from '../../utils/lockTimeout';
 import { ServiceContext, ServiceContextProps } from '../ServiceContext';
 import { createContext } from '@1sat/actions';
 import { fetchExchangeRate } from '../../utils/wallet';
+import { trackPayments } from '../../services/keepOpen';
 import { createCWI, OneSatServices } from '@1sat/wallet-browser';
 import { makeResilientTransport } from '../../utils/resilientChromeTransport';
 import { gateWalletOnUsb } from '../../services/usbPresence';
@@ -46,7 +47,8 @@ const initializeServices = async (onUsbRemoved: () => void, isLocked: () => bool
   // registered stick is present; two misses in a row lock the wallet.
   const chromeCWI = gateWalletOnUsb(
     // Retries once when the message never reached a stopped service worker; never after delivery (no double pay).
-    createCWI(makeResilientTransport() as Parameters<typeof createCWI>[0]),
+    // Counted: a site's button doesn't close the wallet under a payment (services/keepOpen.ts).
+    trackPayments(createCWI(makeResilientTransport() as Parameters<typeof createCWI>[0])),
     chromeStorageService,
     onUsbRemoved,
   );
