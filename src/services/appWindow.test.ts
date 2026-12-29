@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
-import { inAppWindow, placesBeside } from './appWindow';
+import { appWindowSense, inAppWindow, placesBeside } from './appWindow';
 import { cwiMessage } from './cwiForward';
 import { chromeOpenWalletDeps, OPEN_WALLET_WINDOW, type OpenWalletChrome } from './openWalletSite';
 
@@ -18,6 +18,27 @@ describe('inAppWindow', () => {
         throw new Error('no');
       }),
     ).toBe(false);
+  });
+
+  test('fullscreen says what was so before it, for an app and for a tab; a tab that becomes an app is noticed', () => {
+    for (const [before, app] of [
+      ['standalone', true],
+      ['browser', false],
+    ] as const) {
+      let mode: string = before;
+      const changed: (() => void)[] = [];
+      const inApp = appWindowSense((q) => ({ ...showing(mode)(q), addEventListener: (_t, f) => void changed.push(f) }));
+      expect(inApp()).toBe(app);
+      mode = 'fullscreen';
+      changed.forEach((f) => f());
+      expect(inApp()).toBe(app);
+      mode = 'standalone';
+      changed.forEach((f) => f());
+      mode = 'fullscreen';
+      expect(inApp()).toBe(true);
+    }
+    expect(appWindowSense(showing('fullscreen'))()).toBe(false); // the background asks Chrome
+    expect(appWindowSense(undefined)()).toBe(false);
   });
 
   test('sent with the call only when it is an app, whatever the page puts in its own parameters', () => {
@@ -66,8 +87,9 @@ describe('where the wallet opens', () => {
   });
 });
 
-test('approvals for an installed app never go to the side panel', () => {
+test('an approval never opens the side panel from an app: Chrome says what the window is, in fullscreen too', () => {
   const b = readFileSync(resolve(__dirname, '..', 'background.ts'), 'utf8');
-  expect(b.indexOf("if (tab.app) throw new Error('No side panel in an installed app');")).toBeGreaterThan(0);
-  expect(b).toContain("const fromApp = kind !== 'usbCheck' && !!tabForPrompt(kind, requestID)?.app;");
+  const ask = b.indexOf('if (tab.app || (await isAppWindow(tab.windowId))) throw');
+  expect(ask).toBeGreaterThan(0);
+  expect(ask).toBeLessThan(b.indexOf('await sp.open({ tabId: tab.tabId'));
 });

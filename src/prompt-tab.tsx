@@ -25,6 +25,7 @@ import { PermissionRequestPage } from './pages/requests/PermissionRequest';
 import { UsbCheckRequestPage } from './pages/requests/UsbCheckRequest';
 import { BundleSheet, type BundlePayload } from './pages/requests/BundleSheet';
 import type { OneSatPromptStorageEntry } from './services/oneSatPrompt';
+import { surfaceOf } from './services/promptPlace';
 import { sendMessageAsync } from './utils/chromeHelpers';
 import type {
   MintPrivatePrompt,
@@ -88,6 +89,8 @@ const EXPIRED_CLOSE_MS = 2000;
 
 // In-page sheet (docs/ONE-SHEET-PERMISSIONS.md §3d): prompt.html framed over a site by our content script.
 const INPAGE_TOKEN = new URLSearchParams(window.location.search).get('inpage');
+// Which of our surfaces this is (services/promptPlace.ts): the background gives each only its own prompts.
+const ON = INPAGE_TOKEN ? 'sheet' : surfaceOf(new URLSearchParams(window.location.search).get('on'));
 // Framed by some other page (not our side panel, not our content script's sheet): show nothing.
 const FOREIGN_FRAME =
   window.location.protocol === 'chrome-extension:' &&
@@ -216,6 +219,7 @@ const PromptApp = () => {
           action: 'GET_PROMPT_PAYLOAD',
           kind,
           requestID,
+          on: ON,
         });
         if (res?.success && res.data) setScreen({ kind: 'bundle', requestID, payload: res.data });
       } catch {
@@ -230,6 +234,7 @@ const PromptApp = () => {
         action: 'GET_PROMPT_PAYLOAD',
         kind,
         requestID,
+        on: ON,
       });
     } catch {
       res = undefined;
@@ -257,6 +262,7 @@ const PromptApp = () => {
     try {
       res = await sendMessageAsync<{ success: boolean; data?: { prompt?: { kind: PromptKind; requestID?: string } } }>({
         action: 'CLOSE_PROMPT_WINDOW',
+        on: ON,
       });
     } catch {
       res = undefined;
@@ -283,6 +289,7 @@ const PromptApp = () => {
         data?: { prompt?: { kind: PromptKind; requestID: string }; busy?: boolean };
       }>({
         action: 'GET_NEXT_PROMPT',
+        on: ON,
       });
     } catch {
       res = undefined;
@@ -320,8 +327,9 @@ const PromptApp = () => {
   }, [isReady, allowed]);
 
   useEffect(() => {
-    const listener = (message: { action?: string; kind?: PromptKind; requestID?: string }) => {
+    const listener = (message: { action?: string; kind?: PromptKind; requestID?: string; on?: string }) => {
       if (message?.action !== 'SHOW_PROMPT' || !message.kind || !allowedRef.current) return;
+      if (surfaceOf(message.on) !== ON) return; // for another of our surfaces
       if (message.kind === 'unlock') {
         clearWaitingTimer();
         setScreen({ kind: 'unlock' });
@@ -371,7 +379,15 @@ const PromptApp = () => {
             aria-label="Deny and close"
             className="text-sm border-0 bg-transparent p-1"
             style={{ color: theme.color.global.gray }}
-            onClick={() => chrome.runtime.sendMessage({ action: 'DISMISS_PROMPT_PANEL' }).catch(() => undefined)}
+            onClick={() =>
+              chrome.runtime
+                .sendMessage({
+                  action: 'DISMISS_PROMPT_PANEL',
+                  on: ON,
+                  ...('requestID' in screen ? { kind: screen.kind, requestID: screen.requestID } : {}),
+                })
+                .catch(() => undefined)
+            }
           >
             ✕
           </button>

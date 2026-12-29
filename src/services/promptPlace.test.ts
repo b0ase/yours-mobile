@@ -1,0 +1,152 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
+import {
+  allAskers,
+  AskingTabs,
+  mayShow,
+  panelFor,
+  promptKey,
+  surfaceOf,
+  type Asker,
+  type Surface,
+} from './promptPlace';
+import { PermissionBundler } from './permissionBundle';
+
+const TAB: Asker = { tabId: 1, windowId: 10, app: false };
+const APP: Asker = { tabId: 2, windowId: 20, app: true };
+const bg = readFileSync(resolve(__dirname, '..', 'background.ts'), 'utf8');
+
+describe('who asked', () => {
+  test('one site in a tab and as an app: each request keeps the tab whose call was waiting', () => {
+    const t = new AskingTabs();
+    const a = {};
+    const r1 = { requestID: 'connect' };
+    t.begin(a, 'x.com', TAB);
+    expect(t.askersOf(r1, 'x.com')).toEqual([TAB]);
+    t.end(a);
+    t.begin({}, 'x.com', APP);
+    // The same question later, so with the same ID: this time the app asks it.
+    expect(t.askersOf({ requestID: 'connect' }, 'x.com')).toEqual([APP]);
+    expect(t.askersOf(r1, 'x.com')).toEqual([TAB]); // not the last caller
+    t.join(r1, APP);
+    t.join(r1, APP);
+    expect(t.askersOf(r1, 'x.com')).toEqual([TAB, APP]);
+  });
+  test('both waiting: both, so it goes to the wallet’s own window', () => {
+    const t = new AskingTabs();
+    t.begin({}, 'x.com', TAB);
+    t.begin({}, 'x.com', APP);
+    t.begin({}, 'other.com', { tabId: 3, windowId: 30 });
+    expect(t.askersOf({}, 'x.com')).toEqual([TAB, APP]);
+    expect(panelFor([TAB, APP], [10, 20], 10)).toBeUndefined();
+  });
+  test('its call already answered: the site’s last tab, unless that tab closed; nobody for the wallet’s own pages', () => {
+    const t = new AskingTabs();
+    const a = {};
+    t.begin(a, 'x.com', APP);
+    t.end(a);
+    expect(t.askersOf({}, 'x.com')).toEqual([APP]);
+    t.forgetTab(APP.tabId);
+    expect(t.askersOf({}, 'x.com')).toEqual([]);
+    expect(t.askersOf({}, undefined)).toEqual([]);
+  });
+  test('names are compared the wallet’s way, and one call is one call however often it comes back', () => {
+    const t = new AskingTabs((s) => s.toLowerCase());
+    const a = {};
+    t.begin(a, 'X.com', TAB);
+    t.begin(a, 'X.com', TAB);
+    expect(t.waiting('x.com')).toEqual([TAB]);
+    t.end(a);
+    expect(t.waiting()).toEqual([]);
+  });
+  test('a surface waits only for calls from its own window or page', () => {
+    const t = new AskingTabs();
+    t.begin({}, 'x.com', TAB);
+    expect(t.busy('panel 10', undefined)).toBe(true);
+    expect(t.busy('panel 20', undefined)).toBe(false);
+    expect(t.busy('sheet', 1)).toBe(true);
+    expect(t.busy('sheet', 2)).toBe(false);
+  });
+  test('the tabs of a sheet with several requests, once each', () => {
+    expect(allAskers([[TAB], [TAB, APP], []])).toEqual([TAB, APP]);
+  });
+});
+
+describe('which panel', () => {
+  test('only the one in the window that asked', () => {
+    expect(panelFor([TAB], [10, 20], undefined)).toBe('panel 10');
+    expect(panelFor([TAB], [20], 20)).toBeUndefined();
+    expect(panelFor([APP], [10], 10)).toBeUndefined();
+    expect(panelFor([TAB, { tabId: 9, windowId: 10 }], [10], undefined)).toBe('panel 10');
+  });
+  test('nobody known: the panel in the window in use, or the only one', () => {
+    expect(panelFor([], [10, 20], 20)).toBe('panel 20');
+    expect(panelFor([], [10], undefined)).toBe('panel 10');
+    expect(panelFor([], [10], 20)).toBeUndefined();
+    expect(panelFor([], [10, 20], undefined)).toBeUndefined();
+    expect(panelFor([], [], undefined)).toBeUndefined();
+  });
+});
+
+describe('one prompt, one place', () => {
+  const live =
+    (...on: Surface[]) =>
+    (s: Surface) =>
+      s === 'window' || on.includes(s);
+  const nowhere = () => undefined;
+  test('a panel never takes what is over a page or in the window, and the window takes what has no place', () => {
+    expect(mayShow('panel 10', 'sheet', live('sheet', 'panel 10'), nowhere)).toBe(false);
+    expect(mayShow('panel 10', 'window', live('panel 10'), () => 'panel 10')).toBe(false);
+    expect(mayShow('panel 10', undefined, live('panel 10'), nowhere)).toBe(false);
+    expect(mayShow('panel 10', undefined, live('panel 10'), () => 'panel 10')).toBe(true);
+    expect(mayShow('window', undefined, live(), nowhere)).toBe(true);
+    expect(mayShow('window', 'panel 10', live('panel 10'), nowhere)).toBe(false);
+  });
+  test('a surface that is gone keeps nothing: the window takes it', () => {
+    expect(mayShow('window', 'sheet', live(), nowhere)).toBe(true);
+    expect(mayShow('window', 'panel 10', live(), nowhere)).toBe(true);
+  });
+  test('the page says which surface it is; anything else is the window', () => {
+    expect(surfaceOf('sheet')).toBe('sheet');
+    expect(surfaceOf('panel 12')).toBe('panel 12');
+    for (const x of [undefined, null, 'panel', 'panel x', 'sheet ', 3]) expect(surfaceOf(x)).toBe('window');
+    expect(promptKey({ kind: 'bundle', requestID: 'a' })).not.toBe(promptKey({ kind: 'permission', requestID: 'a' }));
+  });
+});
+
+test('a request that waits behind the site’s open sheet is told about (it may come from another window)', () => {
+  const told: string[] = [];
+  const b = new PermissionBundler({
+    setTimer: () => 0,
+    clearTimer: () => undefined,
+    onReady: () => undefined,
+    onQueue: (open: { id: string }, r: { requestID: string }) => told.push(`${open.id} ${r.requestID}`),
+  } as never);
+  const ask = (requestID: string) => b.add({ requestID, originator: 'x.com', type: 'protocol' } as never);
+  const open = ask('a')!;
+  b.flush(open.id);
+  b.freeze(open.id);
+  ask('b');
+  expect(told).toEqual([`${open.id} b`]);
+});
+
+describe('background wiring', () => {
+  test('only a page with no tab is a side panel (not the wallet’s own window)', () => {
+    expect(bg).toContain('const isPanel = !port.sender?.tab && hasSidePanel();');
+  });
+  test('✕ refuses what its sheet shows, not everything', () => {
+    const at = bg.indexOf("case 'DISMISS_PROMPT_PANEL': {");
+    const body = bg.slice(at, bg.indexOf("case 'CLOSE_PROMPT_WINDOW': {", at));
+    expect(body).toContain('denyPrompts(');
+    expect(body).not.toContain('denyAllPendingPrompts');
+  });
+  test('the phone and web wallet: no side panel, so every prompt and the unlock go the way they did', () => {
+    const show = bg.slice(bg.indexOf('  showPromptUi = (kind, requestID) => {'));
+    expect(
+      show.indexOf("if (!hasSidePanel() || kind === 'unlock') return showPromptWindow(kind, requestID);"),
+    ).toBeLessThan(show.indexOf('const panel = panelFor('));
+    const unlock = bg.slice(bg.indexOf('  showUnlockUi = (more = false) => {'));
+    expect(unlock.indexOf('if (hasSidePanel()) {')).toBeLessThan(unlock.indexOf('if (activePopupPorts.size > 0) {'));
+  });
+});

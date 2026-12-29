@@ -1,6 +1,6 @@
 import { lazy, Suspense, useContext, useEffect, useState } from 'react';
 import { SiteRoomChip } from './mobile/chat/SiteRoomViews';
-import { keepPanelPort } from './services/panelPrompt';
+import { keepPanelPort, panelWindowId } from './services/panelPrompt';
 import { APP_NAME, STORE_BUILD } from './mobile/storeBuild';
 import { wearActiveSite } from './mobile/theme/siteLook';
 import { MemoryRouter as Router, Route, Routes } from 'react-router-dom';
@@ -180,7 +180,7 @@ export const App = () => {
         return;
       }
       window.dispatchEvent(new CustomEvent(PANEL_PROMPT_EVENT, { detail: msg }));
-    });
+    }, undefined, undefined, panelWindowId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

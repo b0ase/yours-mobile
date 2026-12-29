@@ -43,7 +43,19 @@ import type { AccentId } from './mobile/theme/accents';
 import { revokeOriginatorInAccounts } from './services/accountPermissionStore';
 import { routeBchatUrl } from './services/bchatOrigin';
 import { createMasterBackupGate } from './services/masterBackupGate';
-import { isFullscreenWindow, openPromptWindowId, promptForNewPanel, promptsShowInPanel } from './services/panelPrompt';
+import {
+  allAskers,
+  AskingTabs,
+  mayShow,
+  panelFor,
+  panelSurface,
+  promptKey,
+  surfaceOf,
+  type Asker,
+  type PlacedPrompt,
+  type Surface,
+} from './services/promptPlace';
+import { isFullscreenWindow, openPromptWindowId, promptForNewPanel } from './services/panelPrompt';
 import { SHEET_TAMPERED_ACTION, tamperedSheetTab } from './services/inPageTamper';
 import { isSessionExpired } from './utils/lockTimeout';
 import { originatorForOrigin } from './services/originKey';
@@ -423,6 +435,8 @@ import { Account, ChromeStorageObject, StorageConfig } from './services/types/ch
 import { ChromeStorageService } from './services/ChromeStorage.service';
 import {
   denyAllOneSatPrompts,
+  denyOneSatPrompt,
+  pendingOneSatPromptIDs,
   denyOneSatPromptsFor,
   getPendingOneSatPrompt,
   handleOneSatPermissionResponse,
@@ -768,39 +782,38 @@ const activePopupPorts = new Set<chrome.runtime.Port>();
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === 'extension-popup') {
     activePopupPorts.add(port);
-    // A panel that just (re)connected gets whatever is pending, at once: the prompt we opened it for, else the
-    // oldest queued one. The panel announces PANEL_READY once its listener is attached (App.tsx keepPanelPort);
-    // older panels don't, so the short delay stays as a fallback. Never waits on a click in the page.
-    const pushPending = (to: chrome.runtime.Port) => {
-      if (!promptsShowInPanel(1, chrome)) return;
-      const p = promptForNewPanel(panelPromptOnConnect, getNextPendingPrompt());
-      panelPromptOnConnect = undefined;
-      if (!p) return;
-      promptInPanel = true;
-      try {
-        to.postMessage({ action: 'SHOW_PROMPT_PANEL', kind: p.kind, requestID: p.requestID });
-      } catch {
-        /* panel closing */
-      }
-    };
-    let ready = false;
+    // Only a side panel has no tab: the wallet's own window and a wallet tab also connect here, and a prompt drawn
+    // there was behind the browser, unseen (PR 766).
+    const isPanel = !port.sender?.tab && hasSidePanel();
+    // A panel that just (re)connected gets what belongs to it, at once: the prompt we opened it for, else the oldest
+    // queued one from its browser window. It announces PANEL_READY, with its window, once its listener is attached
+    // (App.tsx keepPanelPort). Never waits on a click in the page.
     port.onMessage.addListener((m: unknown) => {
       if ((m as { action?: string })?.action !== 'PANEL_READY') return;
-      ready = true;
-      pushPending(port);
+      const { windowId } = m as { windowId?: unknown };
+      if (isPanel && typeof windowId === 'number') {
+        panelWindows.set(port, windowId);
+        const on = panelSurface(windowId);
+        const opened = panelPromptOnConnect?.on === on ? panelPromptOnConnect : undefined;
+        if (opened) panelPromptOnConnect = undefined;
+        const p = promptForNewPanel(opened && isPromptPending(opened) ? opened : undefined, getNextPendingPrompt(on));
+        if (p) showInPanel(on, p as { kind: PromptKind; requestID?: string });
+        else if (unlockWaitsIn(on)) postToPanel(on, ...panelUnlockMessages());
+      }
       void pushSiteTheme(true);
     });
-    setTimeout(() => {
-      if (!ready) pushPending(port);
-    }, 300);
     // A panel opening while a themed site is active wears its theme straight away.
     setTimeout(() => void pushSiteTheme(true), 300);
     port.onDisconnect.addListener(() => {
       activePopupPorts.delete(port);
-      if (promptInPanel && activePopupPorts.size === 0) {
-        promptInPanel = false;
-        denyAllPendingPrompts();
-      }
+      const windowId = panelWindows.get(port);
+      panelWindows.delete(port);
+      if (windowId === undefined || [...panelWindows.values()].includes(windowId)) return;
+      // The person closed the panel: what was in it is refused, and nothing else (another window's, an app's).
+      const on = panelSurface(windowId);
+      const had = [...placed].some(([, at]) => at === on);
+      shownOn.delete(on);
+      if (had) denyPrompts((q) => placed.get(promptKey(q)) === on);
     });
   }
 });
@@ -1730,7 +1743,7 @@ const showWalletSetupUi = (originator?: string) => {
   walletSetupActive = true;
   sheetFirst.notePromptShown();
   // The toolbar popup or side panel is open: it already shows Create / Restore (pages/onboarding/Start.tsx).
-  if (activePopupPorts.size > 0) return;
+  if (hasSidePanel() ? unlockPlaces().window === false : activePopupPorts.size > 0) return;
   const create = (chrome as unknown as { windows?: { create?: typeof chrome.windows.create } }).windows?.create;
   if (!create) {
     // No windows here (phone / web build): fail the way it always did, at once.
@@ -1798,8 +1811,12 @@ const ensureWallet = async (suppressPopup = false, originator?: string): Promise
   walletSetupActive = false;
   return new Promise((resolve, reject) => {
     pendingWalletWaiters.push({ resolve, reject });
+    // Each later caller too, in the extension: it may be in another window, where nothing asks for the password yet.
     if (pendingWalletWaiters.length === 1) {
+      unlockAskedFor.clear();
       showUnlockUi();
+    } else if (hasSidePanel()) {
+      showUnlockUi(true);
     }
   });
 };
@@ -1871,8 +1888,12 @@ const permissionBundler = new PermissionBundler<BundledRequest & BundleRequest>(
   onPromote: (bundle) => askCompanionsFor(bundle),
   // Live sheet: a line joined the open sheet; it reloads, marks it "New" and holds its button for a moment.
   onUpdate: (bundle) => notifyPromptUpdated('bundle', bundle.id),
+  // A request that waits behind the site's open sheet, perhaps from another window: the sheet comes to the front.
+  onQueue: (bundle, request) => bringSheetForward(bundle.id, request.requestID),
 });
 let notifyPromptUpdated: (kind: PromptKind, requestID: string) => void = () => undefined;
+let bringSheetForward: (bundleID: string, requestID: string) => void = () => undefined;
+let bringSharedForward: (call: object, site: string, asker: Asker) => void = () => undefined;
 
 // Phone pairings (services/pairedPromptGuard.ts): the phone's background is a worker with no localStorage, so it reads
 // the page's session mirror from chrome.storage.local. Without it every Allow for a paired site was denied.
@@ -2408,23 +2429,43 @@ const sheetRoomError = (originator: string | undefined): Error | null => {
 
 let popupWindowId: number | undefined;
 let denyAllPendingPrompts: () => void = () => undefined;
+let denyPrompts: (which: (p: PlacedPrompt) => boolean) => void = () => undefined;
 /** Deny every open permission sheet, leaving sites that wait for an unlock waiting (the account is changing). */
 let denyPermissionSheets: (reason: string) => void = () => undefined;
 /** Deny the open prompts of one originator (its grants were just revoked: Forget, unpair, lapse). */
 let denyPendingPromptsFor: (originator: string) => void = () => undefined;
 
 // bWalletX: when the wallet's side panel is open, approval prompts render inside it (an overlay of
-// prompt.html) instead of a separate popup window (owner, 6 Oct 2026). activePopupPorts are the open
-// panels (App.tsx connects 'extension-popup'); the window remains the fallback when no panel is open.
-let promptInPanel = false;
-// The prompt the open prompt UI is showing (set when it loads its payload); see services/promptQueue.ts.
-let shownPrompt: ShownPrompt | undefined;
+// prompt.html) instead of a separate popup window (owner, 6 Oct 2026). panelWindows are the open side panels and
+// their browser windows; a panel gets only what was asked from its own window (services/promptPlace.ts). The wallet's
+// own window remains the fallback.
+const hasSidePanel = (): boolean => !!(chrome as unknown as { sidePanel?: unknown }).sidePanel;
+const panelWindows = new Map<chrome.runtime.Port, number>();
+/** Where each waiting prompt was put, and what each surface is showing (set when it loads the payload). */
+const placed = new Map<string, Surface>();
+const shownOn = new Map<Surface, ShownPrompt>();
 // Set when the background opened the side panel itself: the prompt shows once the panel connects.
-let panelPromptOnConnect: { kind: PromptKind; requestID?: string } | undefined;
+let panelPromptOnConnect: { kind: PromptKind; requestID?: string; on: Surface } | undefined;
+/** The browser window the person last used, when Chrome has said. */
+let focusedWindowId: number | undefined;
+/** Tabs the unlock screen was already shown for, so more calls from one don't keep pulling it to the front. */
+const unlockAskedFor = new Set<number>();
 
 // In-page sheet (docs/ONE-SHEET-PERMISSIONS.md §3d): prompt.html in an iframe the content script puts over
 // the site, used when the side panel is closed and Chrome won't open it without a click in the wallet.
-const dappTabs = new Map<string, { tabId: number; windowId: number; app?: boolean }>();
+/** Which tab each waiting call came from: one site can be open in a tab and as an app (services/promptPlace.ts). */
+const askingTabs = new AskingTabs(normalizeOriginator);
+/** Chrome's own word for whether a window is an installed app's: true in fullscreen too. A window never changes type. */
+const appWindows = new Map<number, Promise<boolean>>();
+const isAppWindow = (windowId: number): Promise<boolean> => {
+  let known = appWindows.get(windowId);
+  if (!known) {
+    const get = chrome.windows?.get as ((id: number) => Promise<{ type?: string }>) | undefined;
+    known = get ? get(windowId).then((w) => w?.type === 'app', () => false) : Promise.resolve(false);
+    appWindows.set(windowId, known);
+  }
+  return known;
+};
 /** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
 const openWalletLimiter = new OpenWalletLimiter();
 let inPageSheet: { tabId: number; token: string } | undefined;
@@ -2434,6 +2475,7 @@ const hideInPageSheet = () => {
   if (!inPageSheet) return;
   const { tabId } = inPageSheet;
   inPageSheet = undefined;
+  shownOn.delete('sheet');
   chrome.tabs?.sendMessage(tabId, { action: 'BWX_INPAGE_SHEET_HIDE' }).catch(() => undefined);
 };
 // Connected-site themes (mobile/theme/connectTheme.ts): tab → the bundled pack its site declared after connecting.
@@ -2466,9 +2508,13 @@ const pushSiteTheme = async (force = false) => {
   postToPanels({ action: 'SITE_THEME', theme, origin, path });
 };
 chrome.tabs?.onActivated?.addListener(() => void pushSiteTheme());
-chrome.windows?.onFocusChanged?.addListener(() => void pushSiteTheme());
+chrome.windows?.onFocusChanged?.addListener((windowId) => {
+  if (windowId !== chrome.windows.WINDOW_ID_NONE) focusedWindowId = windowId;
+  void pushSiteTheme();
+});
 chrome.tabs?.onRemoved?.addListener((tabId) => {
   inPageTamperedTabs.delete(tabId);
+  askingTabs.forgetTab(tabId);
   if (roomTabs.delete(tabId)) postToPanels({ action: ROOM_TAB_ACTION, closed: true, tabId });
   const a = siteThemeTabs.delete(tabId);
   if (siteOriginTabs.delete(tabId) || a) void pushSiteTheme();
@@ -2497,13 +2543,86 @@ const postToPanels = (msg: unknown) =>
       /* panel closing */
     }
   });
+/** To the side panel in one browser window. */
+const postToPanel = (on: Surface, ...msgs: unknown[]) => {
+  for (const [port, windowId] of panelWindows) {
+    if (panelSurface(windowId) !== on) continue;
+    for (const m of msgs)
+      try {
+        port.postMessage(m);
+      } catch {
+        /* panel closing */
+      }
+  }
+};
 // Always tell an open panel to drop its prompt overlay: a stale one (its request gone) would otherwise sit over
 // the panel's own screens, e.g. hiding the unlock screen a waiting site needs.
-const hidePanelPrompt = () => {
-  promptInPanel = false;
-  shownPrompt = undefined;
-  postToPanels({ action: 'HIDE_PROMPT_PANEL' });
+const hidePanelPrompt = (on: Surface) => {
+  shownOn.delete(on);
+  postToPanel(on, { action: 'HIDE_PROMPT_PANEL' });
 };
+const hidePanelPrompts = () => {
+  for (const windowId of panelWindows.values()) hidePanelPrompt(panelSurface(windowId));
+};
+const showInPanel = (on: Surface, { kind, requestID }: { kind: PromptKind; requestID?: string }) => {
+  placed.set(promptKey({ kind, requestID }), on);
+  postToPanel(on, { action: 'SHOW_PROMPT_PANEL', kind, requestID, on });
+};
+const promptIn = (test: (s: Surface) => boolean): boolean =>
+  [...placed].some(([key, at]) => test(at) && surfaceLive(at) && pendingKeys().has(key));
+const surfaceLive = (s: Surface): boolean =>
+  s === 'window'
+    ? true
+    : s === 'sheet'
+      ? !!inPageSheet
+      : [...panelWindows.values()].some((w) => panelSurface(w) === s) || panelPromptOnConnect?.on === s;
+const isPromptPending = (p: PlacedPrompt): boolean => !!getPendingPromptPayloadRaw(p.kind, p.requestID);
+
+/** The tabs a prompt was asked from: none when nobody is known to have (the wallet's own pages). */
+const askersFor = (kind: string, requestID?: string): Asker[] => {
+  if (!requestID) return [];
+  if (kind === 'bundle') {
+    const bundle = permissionBundler.get(requestID);
+    return bundle
+      ? allAskers(bundle.items.map((i) => askingTabs.askersOf(pendingPermissionRequests.get(i.requestID), bundle.originator)))
+      : [];
+  }
+  const asked = promptRequest(kind, requestID);
+  return askingTabs.askersOf(asked, asked?.originator);
+};
+/** The waiting request itself, the same object each time (a 1Sat prompt is wrapped anew). */
+const promptRequest = (kind: string, requestID: string): { originator?: string } | undefined => {
+  const payload = getPendingPromptPayloadRaw(kind, requestID) as { originator?: string; request?: object } | undefined;
+  return payload?.request ?? payload;
+};
+/** How long a call may wait before the sheet it may be waiting behind, in another window, is brought forward. */
+const SAME_QUESTION_MS = 1000;
+/** The panel or sheet a prompt with no place yet belongs in, if it is open. */
+const belongsIn = (kind: string, requestID?: string): Surface | undefined => {
+  if (!hasSidePanel()) return undefined;
+  const askers = askersFor(kind, requestID);
+  const panel = panelFor(askers, [...panelWindows.values()], focusedWindowId);
+  if (panel) return panel;
+  // Never a security key check: the page over the site can't reach the key.
+  return kind !== 'usbCheck' && askers.length === 1 && inPageSheet?.tabId === askers[0].tabId ? 'sheet' : undefined;
+};
+const mayShowOn = (on: Surface, p: PlacedPrompt): boolean =>
+  mayShow(on, placed.get(promptKey(p)), surfaceLive, () => belongsIn(p.kind, p.requestID));
+
+/** Where the password must be asked for: the panels of the windows that are waiting, and the wallet's own window. */
+const unlockPlaces = (): { panels: Surface[]; window: boolean; tabs: number[] } => {
+  const open = [...panelWindows.values()];
+  const waiting = askingTabs.waiting();
+  if (!waiting.length) {
+    const panel = panelFor([], open, focusedWindowId);
+    return { panels: panel ? [panel] : [], window: !panel, tabs: [] };
+  }
+  const outside = waiting.filter((a) => !panelFor([a], open, undefined));
+  const panels = new Set(waiting.flatMap((a) => panelFor([a], open, undefined) ?? []));
+  return { panels: [...panels], window: outside.length > 0, tabs: outside.map((a) => a.tabId) };
+};
+const unlockWaitsIn = (on: Surface): boolean =>
+  pendingWalletWaiters.length > 0 && !walletSetupActive && unlockPlaces().panels.includes(on);
 
 // In-flight dApp CWI requests that may have opened (or reused) the floating popup.
 let inFlightDappRequests = 0;
@@ -2554,7 +2673,7 @@ const closePromptSurface = async (windowId: number | undefined, sender?: chrome.
 };
 
 const closeDappPopup = (): void => {
-  hidePanelPrompt();
+  hidePanelPrompts();
   hideInPageSheet();
   if (!popupWindowId) return;
   const id = popupWindowId;
@@ -2578,7 +2697,7 @@ const STALE_NOTICE_MS = 5000;
 
 const closeDappPopupIfNoUi = (): void => {
   if (Date.now() < holdPopupOpenUntil) return;
-  if (!popupWindowId && !promptInPanel && !inPageSheet) return;
+  if (!popupWindowId && !panelWindows.size && !inPageSheet) return;
   if (pendingWalletWaiters.length > 0) return;
   if (hasQueuedDappUi()) return;
   closeDappPopup();
@@ -2590,7 +2709,7 @@ const closeDappPopupIfNoUi = (): void => {
  */
 const closeDappPopupIfIdle = (): void => {
   if (Date.now() < holdPopupOpenUntil) return;
-  if (!popupWindowId && !promptInPanel && !inPageSheet) return;
+  if (!popupWindowId && !panelWindows.size && !inPageSheet) return;
   if (inFlightDappRequests > 0) return;
   if (pendingWalletWaiters.length > 0) return;
   if (hasQueuedDappUi()) return;
@@ -2643,37 +2762,33 @@ const getPendingPromptPayloadRaw = (kind: string, requestID?: string): unknown =
   }
 };
 
-/** The oldest queued prompt, if any, for the prompt window to render next. */
-const getNextPendingPrompt = (): { kind: PromptKind; requestID: string } | undefined => {
-  // A key check is holding up a call that already passed permission: first.
-  const usbCheck = pendingUsbChecks.keys().next();
-  if (!usbCheck.done) return { kind: 'usbCheck', requestID: usbCheck.value };
-  const streamGrant = pendingStreamGrantRequests.keys().next();
-  if (!streamGrant.done) return { kind: 'streamGrant', requestID: streamGrant.value };
-  const swap = pendingSwapRequests.keys().next();
-  if (!swap.done) return { kind: 'swap', requestID: swap.value };
-  const mintPrivate = pendingMintPrivateRequests.keys().next();
-  if (!mintPrivate.done) return { kind: 'mintPrivate', requestID: mintPrivate.value };
-  const prove = pendingProveHoldings.keys().next();
-  if (!prove.done) return { kind: 'proveHoldings', requestID: prove.value };
-  const twetch = pendingTwetchRequests.keys().next();
-  if (!twetch.done) return { kind: 'twetch', requestID: twetch.value };
-  const themeOffer = pendingThemeOffers.keys().next();
-  if (!themeOffer.done) return { kind: 'themeOffer', requestID: themeOffer.value };
-  const bundle = permissionBundler.list()[0];
-  if (bundle) {
-    permissionBundler.flush(bundle.id); // the sheet is asking now: no need to wait out the merge window
-    return { kind: 'bundle', requestID: bundle.id };
-  }
-  const permission = pendingPermissionRequests.keys().next();
-  if (!permission.done) return { kind: 'permission', requestID: permission.value };
-  const grouped = pendingGroupedPermissionRequests.keys().next();
-  if (!grouped.done) return { kind: 'groupedPermission', requestID: grouped.value };
-  const counterparty = pendingCounterpartyPermissionRequests.keys().next();
-  if (!counterparty.done) return { kind: 'counterpartyPermission', requestID: counterparty.value };
-  return getPendingOneSatPrompt()
-    ? { kind: 'oneSatPermission', requestID: getPendingOneSatPrompt()!.requestID }
-    : undefined;
+/** Every queued prompt, in the order they are shown. */
+const pendingPrompts = (): { kind: PromptKind; requestID: string }[] => {
+  const all = (kind: PromptKind, ids: Iterable<string>) => [...ids].map((requestID) => ({ kind, requestID }));
+  return [
+    // A key check is holding up a call that already passed permission: first.
+    ...all('usbCheck', pendingUsbChecks.keys()),
+    ...all('streamGrant', pendingStreamGrantRequests.keys()),
+    ...all('swap', pendingSwapRequests.keys()),
+    ...all('mintPrivate', pendingMintPrivateRequests.keys()),
+    ...all('proveHoldings', pendingProveHoldings.keys()),
+    ...all('twetch', pendingTwetchRequests.keys()),
+    ...all('themeOffer', pendingThemeOffers.keys()),
+    ...all('bundle', permissionBundler.list().map((b) => b.id)),
+    // Not one that is a line on a sheet, or waits for the site's next one, while a sheet can still show it.
+    ...(permissionBundler.list().length ? [] : all('permission', pendingPermissionRequests.keys())),
+    ...all('groupedPermission', pendingGroupedPermissionRequests.keys()),
+    ...all('counterpartyPermission', pendingCounterpartyPermissionRequests.keys()),
+    ...all('oneSatPermission', pendingOneSatPromptIDs()),
+  ];
+};
+const pendingKeys = (): Set<string> => new Set(pendingPrompts().map(promptKey));
+
+/** The oldest queued prompt that this surface may show, if any. */
+const getNextPendingPrompt = (on: Surface = 'window'): { kind: PromptKind; requestID: string } | undefined => {
+  const next = pendingPrompts().find((p) => mayShowOn(on, p));
+  if (next?.kind === 'bundle') permissionBundler.flush(next.requestID); // the sheet is asking now: no need to wait out the merge window
+  return next;
 };
 
 /** Read the user's configured lock timeout in ms (Infinity = Never, the default). */
@@ -2937,7 +3052,8 @@ chrome.notifications?.onClicked?.addListener((id) => {
 let showPromptUi: (kind: PromptKind, requestID?: string) => void = () => {
   console.warn('showPromptUi called before initialization');
 };
-let showUnlockUi: () => void = () => {
+/** `more`: another call while the password is already being asked for. */
+let showUnlockUi: (more?: boolean) => void = () => {
   console.warn('showUnlockUi called before initialization');
 };
 // Prompt watchdog (services/promptWatchdog.ts): set up with the prompt UI in the service worker.
@@ -2945,7 +3061,7 @@ let watchPrompt: (p: WatchedPrompt) => void = () => undefined;
 /** The request is on the card the person has in front of them (not queued behind it, not still being put together). */
 const sheetOnScreen = (requestID: string): boolean => {
   const bundle = permissionBundler.findByRequest(requestID);
-  return !!bundle && shownPrompt?.kind === 'bundle' && shownPrompt.requestID === bundle.id;
+  return !!bundle && [...shownOn.values()].some((p) => p.kind === 'bundle' && p.requestID === bundle.id);
 };
 /** Permission sheets expire unanswered, but not while the person is going through one (services/sheetExpiry.ts). */
 const sheetExpiry = new SheetExpiry((id) => {
@@ -3537,50 +3653,117 @@ if (isInServiceWorker) {
     );
   };
 
-  const notifyPromptWindow = (kind: PromptKind, requestID?: string) => {
-    // One approval at a time: a prompt still being answered is never replaced; this one waits in the queue and
-    // the UI loads it next (prompt-tab advance → GET_NEXT_PROMPT).
-    const stillPending = !!shownPrompt && !!getPendingPromptPayload(shownPrompt.kind, shownPrompt.requestID);
-    if (!shouldPushPrompt(shownPrompt, stillPending, { kind, requestID })) return;
-    chrome.runtime.sendMessage({ action: 'SHOW_PROMPT', kind, requestID }).catch(() => {
+  const notifyPromptWindow = (kind: PromptKind, requestID?: string, on: Surface = 'window') => {
+    // One approval at a time on each surface: a prompt still being answered is never replaced; this one waits in the
+    // queue and the UI loads it next (prompt-tab advance → GET_NEXT_PROMPT).
+    const shown = shownOn.get(on);
+    const stillPending = !!shown && isPromptPending(shown);
+    if (!shouldPushPrompt(shown, stillPending, { kind, requestID })) return;
+    chrome.runtime.sendMessage({ action: 'SHOW_PROMPT', kind, requestID, on }).catch(() => {
       // No listener (window still booting); it reads its URL params on mount
     });
+  };
+
+  /** Take a prompt off the panel or sheet it is on and put it in the wallet's own window, in front. */
+  const moveToWindow = (kind: PromptKind, requestID: string) => {
+    const at = placed.get(promptKey({ kind, requestID }));
+    placed.set(promptKey({ kind, requestID }), 'window');
+    if (at === 'sheet') hideInPageSheet();
+    else if (at && at !== 'window') hidePanelPrompt(at);
+    showPromptWindow(kind, requestID);
+    // What else waited for that surface shows there now.
+    if (at && at !== 'window') showNextOn(at);
+  };
+  /** The sheet over a page can't be used: everything on it goes to the wallet's own window. Nothing is refused. */
+  const sheetToWindow = () => {
+    for (const [key, at] of placed) if (at === 'sheet') placed.set(key, 'window');
+    hideInPageSheet();
+    const next = pendingPrompts().find((p) => placed.get(promptKey(p)) === 'window');
+    if (next) showPromptWindow(next.kind, next.requestID);
+    else createNewPopup();
+  };
+  /** The surface's sheet was taken away: the next prompt that belongs there, if any, is shown. */
+  const showNextOn = (on: Surface) => {
+    const next = pendingPrompts().find(
+      (p) => placed.get(promptKey(p)) === on || (!placed.has(promptKey(p)) && belongsIn(p.kind, p.requestID) === on),
+    );
+    if (next) showPromptUi(next.kind, next.requestID);
+  };
+  /** A request from another window joined a prompt that is already up: neither person may be able to see it there. */
+  const movedForward = (kind: PromptKind, requestID: string, also: Asker[] = []): boolean => {
+    const at = placed.get(promptKey({ kind, requestID }));
+    if (!hasSidePanel() || !at) return false;
+    const askers = allAskers([askersFor(kind, requestID), also]);
+    const stays =
+      at === 'sheet'
+        ? askers.length === 1
+        : at !== 'window' && panelFor(askers, [...panelWindows.values()], focusedWindowId) === at;
+    if (stays || (at === 'window' && !also.length)) return false;
+    moveToWindow(kind, requestID);
+    return true;
+  };
+  bringSheetForward = (bundleID, requestID) => {
+    const site = permissionBundler.get(bundleID)?.originator;
+    void movedForward('bundle', bundleID, askingTabs.askersOf(pendingPermissionRequests.get(requestID), site));
+  };
+  // The same question asked from a second window (Connect in a tab, then in the app) makes no new request: the wallet
+  // answers both calls with the one sheet, which this person can't see. Once for each window.
+  bringSharedForward = (call, site, asker) => {
+    if (!askingTabs.isWaiting(call)) return;
+    const own = normalizeOriginator(site);
+    const theirs = pendingPrompts().filter(({ kind, requestID }) => {
+      const of = kind === 'bundle' ? permissionBundler.get(requestID)?.originator : promptRequest(kind, requestID)?.originator;
+      return !!of && normalizeOriginator(of) === own;
+    });
+    const sees = (p: PlacedPrompt) => askersFor(p.kind, p.requestID).some((a) => a.tabId === asker.tabId);
+    if (!theirs.length || theirs.some(sees)) return;
+    const [first] = theirs;
+    const entries =
+      first.kind === 'bundle'
+        ? (permissionBundler.get(first.requestID)?.items ?? []).map((i) => pendingPermissionRequests.get(i.requestID))
+        : [promptRequest(first.kind, first.requestID)];
+    for (const e of entries) if (e) askingTabs.join(e, asker);
+    void movedForward(first.kind, first.requestID, [asker]);
   };
 
   notifyPromptUpdated = (kind, requestID) => {
     // A line joined an open sheet: that sheet must reload it, or the new request (a payment) waits unseen.
     promptWatchdog.watch({ kind, requestID });
-    notifyPromptWindow(kind, requestID);
+    if (movedForward(kind, requestID)) return;
+    notifyPromptWindow(kind, requestID, placed.get(promptKey({ kind, requestID })));
   };
 
   showPromptUi = (kind, requestID) => {
     console.log('[background] showPromptUi called', kind, requestID);
     sheetFirst.notePromptShown();
     if (requestID && kind !== 'unlock') promptWatchdog.watch({ kind, requestID });
-    void surfaceOverFullscreen(kind === 'usbCheck' ? undefined : tabForPrompt(kind, requestID));
-
-    // Side panel open: show the prompt inside it (the panel's own unlock screen covers 'unlock').
+    const askers = askersFor(kind, requestID);
+    const tab = kind !== 'usbCheck' && askers.length === 1 ? askers[0] : undefined;
+    void surfaceOverFullscreen(tab);
     // Extension only: the phone and web wallet also connect an 'extension-popup' port, but their UI has no
     // PanelPrompt, so a prompt sent there was never drawn and the site waited forever (bChatX in the bApp
-    // frame stuck on "Connecting", 14 Oct 2026). They show prompts as overlays (windows.create below).
-    // Not for an installed app: an open panel is in another window, behind it (services/appWindow.ts).
-    const fromApp = kind !== 'usbCheck' && !!tabForPrompt(kind, requestID)?.app;
-    if (!fromApp && promptsShowInPanel(activePopupPorts.size, chrome) && kind !== 'unlock') {
-      promptInPanel = true;
-      postToPanels({ action: 'SHOW_PROMPT_PANEL', kind, requestID });
-      notifyPromptWindow(kind, requestID); // an overlay that is already up loads the next prompt
+    // frame stuck on "Connecting", 14 Oct 2026). They show prompts as overlays (windows.create below). A password is
+    // never typed into a sheet over a site; the panel's own unlock screen is showUnlockUi's.
+    if (!hasSidePanel() || kind === 'unlock') return showPromptWindow(kind, requestID);
+    const pending = pendingKeys();
+    for (const key of placed.keys()) if (!pending.has(key)) placed.delete(key);
+
+    // A side panel is open in the window that asked: show the prompt inside it.
+    const panel = panelFor(askers, [...panelWindows.values()], focusedWindowId);
+    if (panel) {
+      showInPanel(panel, { kind, requestID });
+      notifyPromptWindow(kind, requestID, panel); // an overlay that is already up loads the next prompt
       return;
     }
 
-    // A sheet is already over the site: it loads the next prompt in place.
-    if (inPageSheet) {
-      notifyPromptWindow(kind, requestID);
+    // A sheet is already over the page that asked: it loads the next prompt in place.
+    if (tab && inPageSheet?.tabId === tab.tabId) {
+      placed.set(promptKey({ kind, requestID }), 'sheet');
+      notifyPromptWindow(kind, requestID, 'sheet');
       return;
     }
 
-    // Desktop extension only (the phone build has no side panel and shows its own overlay).
-    const tab = kind === 'usbCheck' ? undefined : tabForPrompt(kind, requestID);
-    if (tab && (chrome as unknown as { sidePanel?: unknown }).sidePanel) {
+    if (tab && !inPageSheet) {
       // The unlock window is still open (a locked wallet asked for the password first): carry on in it, so the
       // approval never opens as a sheet in the site's tab behind that window (services/panelPrompt.ts).
       void promptWindowOpen().then((open) =>
@@ -3592,6 +3775,7 @@ if (isInServiceWorker) {
       );
       return;
     }
+    // Asked from two windows, a sheet over another page, or nobody known: the wallet's own window, in front.
     showPromptWindow(kind, requestID);
   };
 
@@ -3631,14 +3815,6 @@ if (isInServiceWorker) {
     }
   };
 
-  /** The site's tab for a prompt, from the request's originator (or the last site that called). */
-  const tabForPrompt = (kind: PromptKind, requestID?: string) => {
-    const payload = requestID ? (getPendingPromptPayload(kind, requestID) as { originator?: string } | undefined) : undefined;
-    const origin = payload?.originator;
-    if (origin && dappTabs.has(origin)) return dappTabs.get(origin);
-    return undefined;
-  };
-
   /**
    * Try the side panel (Chrome may refuse without a click in the wallet), then the in-page sheet.
    * Resolves false when neither showed, so the caller falls back to the separate window.
@@ -3646,18 +3822,29 @@ if (isInServiceWorker) {
   const openInsideWallet = async (
     kind: PromptKind,
     requestID: string | undefined,
-    tab: { tabId: number; windowId: number; app?: boolean },
+    tab: Asker,
   ): Promise<boolean> => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const sp = (chrome as any).sidePanel;
     try {
-      if (tab.app) throw new Error('No side panel in an installed app');
+      // In an installed app's window the panel would open in a browser window behind it (services/appWindow.ts).
+      if (tab.app || (await isAppWindow(tab.windowId))) throw new Error('No side panel in an installed app');
+      const on = panelSurface(tab.windowId);
       await sp.open({ tabId: tab.tabId, windowId: tab.windowId });
-      // The panel connects its port in a moment; show the prompt there once it does.
-      panelPromptOnConnect = { kind, requestID };
+      // The panel connects its port in a moment; show the prompt there once it does (or now, if it already has).
+      placed.set(promptKey({ kind, requestID }), on);
+      if ([...panelWindows.values()].includes(tab.windowId)) showInPanel(on, { kind, requestID });
+      else panelPromptOnConnect = { kind, requestID, on };
       return true;
     } catch {
       /* no user gesture: fall through to the in-page sheet */
+    }
+    // Another prompt's sheet went up meanwhile: over this page it takes this one too, over another page it can't.
+    if (inPageSheet) {
+      if (inPageSheet.tabId !== tab.tabId) return false;
+      placed.set(promptKey({ kind, requestID }), 'sheet');
+      notifyPromptWindow(kind, requestID, 'sheet');
+      return true;
     }
     // A site framed by a parent outside the family never gets the in-page sheet: that sheet lives in the parent's
     // page, which could cover it. Its prompts use the wallet's own window instead (services/frameAccess.ts).
@@ -3671,6 +3858,7 @@ if (isInServiceWorker) {
     const params = new URLSearchParams({ kind, inpage: token });
     if (requestID) params.set('requestID', requestID);
     inPageSheet = { tabId: tab.tabId, token }; // before the frame loads: it checks the token on boot
+    placed.set(promptKey({ kind, requestID }), 'sheet');
     try {
       const res = (await chrome.tabs.sendMessage(tab.tabId, {
         action: 'BWX_INPAGE_SHEET_SHOW',
@@ -3685,7 +3873,7 @@ if (isInServiceWorker) {
   };
 
   const showPromptWindow = (kind: PromptKind, requestID?: string) => {
-
+    if (hasSidePanel() && kind !== 'unlock') placed.set(promptKey({ kind, requestID }), 'window');
     // Check if any popup window with our extension URL is already open
     chrome.windows.getAll({ populate: true }, (windows) => {
       const promptUrl = chrome.runtime.getURL('prompt.html');
@@ -3771,23 +3959,23 @@ if (isInServiceWorker) {
         // Key checks, envelopes, private mints and 1Sat sheets keep waiting for their own answer.
         return;
     }
-    if (shownPrompt?.kind === kind && shownPrompt.requestID === requestID) shownPrompt = undefined;
+    for (const [on, p] of shownOn) if (p.kind === kind && p.requestID === requestID) shownOn.delete(on);
     closeDappPopupIfNoUi();
   };
 
   const promptWatchdog: PromptWatchdog = new PromptWatchdog({
     isPending: ({ kind, requestID }) => getPendingPromptPayload(kind, requestID) !== undefined,
-    waitingBehindShown: ({ kind, requestID }): boolean =>
-      !!shownPrompt &&
-      !(shownPrompt.kind === kind && shownPrompt.requestID === requestID) &&
-      getPendingPromptPayload(shownPrompt.kind, shownPrompt.requestID) !== undefined &&
-      !promptWatchdog.watching({ kind: shownPrompt.kind, requestID: shownPrompt.requestID ?? '' }),
-    escalate: ({ kind, requestID }) => {
-      // Whatever the panel / in-page sheet flags say, nothing loaded this prompt: drop them and use the window.
-      hideInPageSheet();
-      hidePanelPrompt();
-      showPromptWindow(kind as PromptKind, requestID);
+    waitingBehindShown: ({ kind, requestID }): boolean => {
+      const shown = shownOn.get(placed.get(promptKey({ kind, requestID })) ?? 'window');
+      return (
+        !!shown &&
+        !(shown.kind === kind && shown.requestID === requestID) &&
+        isPromptPending(shown) &&
+        !promptWatchdog.watching({ kind: shown.kind, requestID: shown.requestID ?? '' })
+      );
     },
+    // Whatever the panel / in-page sheet flags say, nothing loaded this prompt: take it off them and use the window.
+    escalate: ({ kind, requestID }) => moveToWindow(kind as PromptKind, requestID),
     fail: failUnshownPrompt,
     // Queued > PROMPT_BUSY_MS behind a visible sheet: reject (never approve); the visible sheet stays as it is.
     failBusy: (p) => failUnshownPrompt(p, promptBusyError()),
@@ -3799,9 +3987,10 @@ if (isInServiceWorker) {
     const p: WatchedPrompt = bundle ? { kind: 'bundle', requestID: bundle.id } : { kind, requestID: id };
     console.warn('[background] sheet expired unanswered', p.kind, p.requestID);
     promptWatchdog.forget(p);
+    const at = placed.get(promptKey(p));
     failUnshownPrompt(p, promptExpiredError());
     // An open sheet reloads and finds its request gone, so its Allow can no longer approve it.
-    notifyPromptWindow(p.kind as PromptKind, p.requestID);
+    notifyPromptWindow(p.kind as PromptKind, p.requestID, at);
   };
 
   cancelSitePrompts = (originator) => {
@@ -3823,8 +4012,9 @@ if (isInServiceWorker) {
       if (mine(request.originator)) prompts.push({ kind: 'counterpartyPermission', requestID: id });
     for (const p of prompts) {
       promptWatchdog.forget(p);
+      const at = placed.get(promptKey(p));
       failUnshownPrompt(p, promptExpiredError());
-      notifyPromptWindow(p.kind as PromptKind, p.requestID);
+      notifyPromptWindow(p.kind as PromptKind, p.requestID, at);
     }
     const running = payCallsInFlight.get(permissionSite(originator)) ?? 0;
     console.warn('[background] site call timed out: closed', prompts.length, 'sheet(s); pay calls running', running);
@@ -3832,15 +4022,25 @@ if (isInServiceWorker) {
     return { cancelled: prompts.length, committed: running > prompts.length };
   };
 
-  showUnlockUi = () => {
+  showUnlockUi = (more = false) => {
     sheetFirst.notePromptShown();
-    // The browser-action popup renders its own unlock UI; never force a
-    // window over it just to unlock.
+    // The panel in the window that asked shows its own unlock screen, but only if told (it may think it is unlocked
+    // after the inactivity lock) and only if no stale prompt overlay covers it. A caller with no panel in its window
+    // (an installed app, another browser window) gets the unlock window: it can't see a panel elsewhere (PR 766).
+    if (hasSidePanel()) {
+      const { panels, window, tabs } = unlockPlaces();
+      for (const on of panels) {
+        shownOn.delete(on);
+        postToPanel(on, ...panelUnlockMessages());
+      }
+      const asked = more && tabs.length > 0 && tabs.every((t) => unlockAskedFor.has(t));
+      tabs.forEach((t) => unlockAskedFor.add(t));
+      if (window && !asked) showPromptUi('unlock');
+      return;
+    }
+    // The phone and web wallet's page renders its own unlock UI; never force a window over it just to unlock.
     if (activePopupPorts.size > 0) {
-      // The panel shows its own unlock screen, but only if told (it may think it is unlocked after the
-      // inactivity lock) and only if no stale prompt overlay covers it.
-      promptInPanel = false;
-      shownPrompt = undefined;
+      shownOn.clear();
       panelUnlockMessages().forEach((m) => postToPanels(m));
       return;
     }
@@ -3870,6 +4070,7 @@ if (isInServiceWorker) {
     // A site's failure also says what kind it is (class, fault, retry: services/siteError.ts, docs/BRC-100.md).
     const toSite = !isExtensionSender(sender, chrome.runtime.id);
     const sendResponse: CallbackResponse = (response) => {
+      if (toSite && message && typeof message === 'object') askingTabs.end(message);
       const coded = withPromptNotShownCode(withRefusalCode(withDenialCode(response)));
       answer(toSite ? withFailureFields(message?.action, coded) : coded);
     };
@@ -3963,8 +4164,7 @@ if (isInServiceWorker) {
       const tabId = tamperedSheetTab(sender, chrome.runtime.id, inPageSheet?.tabId);
       if (tabId !== undefined) {
         inPageTamperedTabs.add(tabId);
-        hideInPageSheet();
-        createNewPopup();
+        sheetToWindow();
       }
       sendResponse({ type: SHEET_TAMPERED_ACTION, success: tabId !== undefined });
       return true;
@@ -4030,6 +4230,24 @@ if (!(
         sendResponse({ type: message.action, success: false, error: 'Origin mismatch', code: ORIGIN_CODE });
         return true;
       }
+    }
+
+    // Remember which tab each waiting call came from, so its sheet opens where the person is. Before every gate, as a
+    // gate can ask too (a framed site), and until its answer goes back. Chrome's sender, never the page's word; `app`
+    // is our content script's. Session-spend and theme notes (bwx…) get no answer, so they are not calls.
+    if (
+      !isFromExtension &&
+      message &&
+      typeof message === 'object' &&
+      message.originator &&
+      sender.tab?.id !== undefined &&
+      !String(message.action).startsWith('bwx')
+    ) {
+      const asker: Asker = { tabId: sender.tab.id, windowId: sender.tab.windowId, app: message.app === true };
+      if (!askingTabs.isWaiting(message) && hasSidePanel())
+        setTimeout(() => bringSharedForward(message, message.originator, asker), SAME_QUESTION_MS);
+      askingTabs.begin(message, message.originator, asker);
+      void isAppWindow(asker.windowId);
     }
 
     // window.CWI.openWallet() (services/openWalletSite.ts): a site's "Open wallet" tap shows the person's own wallet.
@@ -4167,11 +4385,6 @@ if (!(
         () => refuse(blockUnknownError()),
       );
       return true;
-    }
-
-    // Remember which tab each site talks from, so its sheet can open over that tab (in-page sheet).
-    if (!isFromExtension && message.originator && sender.tab?.id !== undefined) {
-      dappTabs.set(message.originator, { tabId: sender.tab.id, windowId: sender.tab.windowId, app: message.app === true });
     }
 
     // Streaming spending grants (services/streamGrants.ts). A site's request/revoke/status: the originator is
@@ -4613,9 +4826,12 @@ if (!(
         // Prompt window payload/flow queries
         case 'GET_PROMPT_PAYLOAD': {
           const { kind, requestID } = message as { kind: string; requestID?: string };
-          const payload = getPendingPromptPayload(kind, requestID);
+          const on = surfaceOf(message.on);
+          // One prompt on one surface: one that was moved is no longer this page's to answer.
+          const payload = mayShowOn(on, { kind, requestID }) ? getPendingPromptPayload(kind, requestID) : undefined;
           if (payload) {
-            shownPrompt = { kind, requestID };
+            if (hasSidePanel()) placed.set(promptKey({ kind, requestID }), on);
+            shownOn.set(on, { kind, requestID });
             if (requestID) promptWatchdog.confirm({ kind, requestID });
           }
           console.log('[background] GET_PROMPT_PAYLOAD', kind, requestID, 'found:', !!payload);
@@ -4623,13 +4839,17 @@ if (!(
           return true;
         }
         case 'GET_NEXT_PROMPT': {
+          const on = surfaceOf(message.on);
           sendResponse({
             type: 'GET_NEXT_PROMPT',
             success: true,
             // Locked: the calls wait for the password, so the window asks to close at once and is handed the unlock screen.
             data: {
-              prompt: getNextPendingPrompt(),
-              busy: inFlightDappRequests > 0 && !(pendingWalletWaiters.length > 0 && !walletSetupActive),
+              prompt: getNextPendingPrompt(on),
+              busy:
+                inFlightDappRequests > 0 &&
+                !(pendingWalletWaiters.length > 0 && !walletSetupActive) &&
+                (on === 'window' || askingTabs.busy(on, inPageSheet?.tabId)),
             },
           });
           return true;
@@ -4683,35 +4903,40 @@ if (!(
         case 'MOVE_PROMPT_TO_WINDOW': {
           // The in-page sheet couldn't arm its buttons (visibility check never passed): answer the
           // same pending request in the wallet's own popup window instead. Nothing is denied.
-          hideInPageSheet();
-          createNewPopup();
+          sheetToWindow();
           sendResponse({ type: 'MOVE_PROMPT_TO_WINDOW', success: true });
           return true;
         }
         case 'DISMISS_PROMPT_PANEL': {
-          promptInPanel = false;
-          postToPanels({ action: 'HIDE_PROMPT_PANEL' });
-          hideInPageSheet();
-          denyAllPendingPrompts();
+          // ✕ on a panel's or a page's sheet refuses what that sheet shows, and nothing else that is waiting: a request
+          // from another window or an app is not on it (PR 766). What waited behind it is asked next.
+          const on = surfaceOf(message.on);
+          const said = { kind: String(message.kind ?? ''), requestID: message.requestID as string | undefined };
+          const shown = shownOn.get(on) ?? (said.requestID ? said : undefined);
+          if (on === 'sheet') hideInPageSheet();
+          else hidePanelPrompt(on);
+          denyPrompts((q) => (shown ? promptKey(q) === promptKey(shown) : placed.get(promptKey(q)) === on));
+          showNextOn(on);
           sendResponse({ type: 'DISMISS_PROMPT_PANEL', success: true });
           return true;
         }
         case 'CLOSE_PROMPT_WINDOW': {
-          const next = getNextPendingPrompt();
+          const on = surfaceOf(message.on);
+          const next = getNextPendingPrompt(on);
           if (next) {
             sendResponse({ type: 'CLOSE_PROMPT_WINDOW', success: false, data: { prompt: next } });
             return true;
           }
-          if (pendingWalletWaiters.length > 0 && !walletSetupActive) {
+          // The password is asked for in the wallet's own window or panel, never on a sheet over a site.
+          if (on === 'window' && pendingWalletWaiters.length > 0 && !walletSetupActive) {
             sendResponse({ type: 'CLOSE_PROMPT_WINDOW', success: false, data: { prompt: { kind: 'unlock' } } });
             return true;
           }
-          shownPrompt = undefined;
-          // Nothing left: an open panel always drops its overlay (even if it was shown via another path).
-          if (activePopupPorts.size > 0) hidePanelPrompt();
-          if (promptInPanel || inPageSheet) {
-            hidePanelPrompt();
-            hideInPageSheet();
+          shownOn.delete(on);
+          if (on !== 'window') {
+            if (on === 'sheet') hideInPageSheet();
+            else hidePanelPrompt(on);
+            if (pendingWalletWaiters.length > 0 && !walletSetupActive) showUnlockUi();
             sendResponse({ type: 'CLOSE_PROMPT_WINDOW', success: true });
             return true;
           }
@@ -9543,6 +9768,45 @@ if (!(
     denyAllOneSatPrompts();
   };
 
+  /** Refuse only some of the waiting prompts: the ones on the surface the person closed. */
+  denyPrompts = (which) => {
+    const wallet = accountContext?.wallet;
+    const dismissed = () => new Error(DISMISSED);
+    const take = <T,>(map: Map<string, T>, id: string): T | undefined => {
+      const v = map.get(id);
+      map.delete(id);
+      return v;
+    };
+    const permission = (id: string) => {
+      const pending = take(pendingPermissionRequests, id);
+      if (!isReconnectRequestId(id) && !isSealRequestId(id)) wallet?.denyPermission(id).catch(console.error);
+      pending?.reject(dismissed());
+    };
+    for (const { kind, requestID: id } of pendingPrompts().filter(which)) {
+      placed.delete(promptKey({ kind, requestID: id }));
+      if (kind === 'bundle') {
+        for (const item of permissionBundler.get(id)?.items ?? []) permission(item.requestID);
+        permissionBundler.drop(id); // the site's queued requests get their own sheet next
+      } else if (kind === 'permission') {
+        permissionBundler.removeRequest(id);
+        permission(id);
+      } else if (kind === 'groupedPermission') {
+        wallet?.denyGroupedPermission(id).catch(console.error);
+        take(pendingGroupedPermissionRequests, id)?.reject(dismissed());
+      } else if (kind === 'counterpartyPermission') {
+        wallet?.denyCounterpartyPermission(id).catch(console.error);
+        take(pendingCounterpartyPermissionRequests, id)?.reject(dismissed());
+      } else if (kind === 'oneSatPermission') denyOneSatPrompt(id);
+      else if (kind === 'usbCheck') take(pendingUsbChecks, id)?.reject(new Error(USB_KEY_ABSENT_MESSAGE));
+      else if (kind === 'streamGrant') take(pendingStreamGrantRequests, id)?.resolve(null);
+      else if (kind === 'themeOffer') take(pendingThemeOffers, id)?.resolve('declined');
+      else if (kind === 'mintPrivate') take(pendingMintPrivateRequests, id)?.resolve(false);
+      else if (kind === 'swap') take(pendingSwapRequests, id)?.resolve(false);
+      else if (kind === 'proveHoldings') take(pendingProveHoldings, id)?.resolve(false);
+      else if (kind === 'twetch') take(pendingTwetchRequests, id)?.resolve(false);
+    }
+  };
+
   denyAllPendingPrompts = () => {
       denyPermissionSheets(DISMISSED);
 
@@ -9584,16 +9848,19 @@ if (!(
     closeDappPopupIfNoUi();
   };
 
-  // In-page sheet: the site's tab closed or navigated away, so the sheet is gone. Deny what it was showing.
-  chrome.tabs?.onRemoved?.addListener((tabId) => {
-    if (inPageSheet?.tabId !== tabId) return;
+  // In-page sheet: the site's tab closed or navigated away, so the sheet is gone. Deny what was for it, not what waits
+  // in another window.
+  const sheetPageGone = () => {
+    const mine = pendingPrompts().filter((p) => mayShowOn('sheet', p));
     inPageSheet = undefined;
-    denyAllPendingPrompts();
+    shownOn.delete('sheet');
+    denyPrompts((q) => mine.some((p) => promptKey(p) === promptKey(q)));
+  };
+  chrome.tabs?.onRemoved?.addListener((tabId) => {
+    if (inPageSheet?.tabId === tabId) sheetPageGone();
   });
   chrome.tabs?.onUpdated?.addListener((tabId, info) => {
-    if (inPageSheet?.tabId !== tabId || info.status !== 'loading') return;
-    inPageSheet = undefined;
-    denyAllPendingPrompts();
+    if (inPageSheet?.tabId === tabId && info.status === 'loading') sheetPageGone();
   });
 
   // HANDLE WINDOW CLOSE *****************************************
@@ -9622,8 +9889,16 @@ if (!(
       }
     }
 
+    appWindows.delete(closedWindowId);
     if (closedWindowId === popupWindowId) {
-      denyAllPendingPrompts();
+      // What is up in a side panel or over a page stays there; the window's own prompts, and the unlock, are refused.
+      const elsewhere = promptIn((at) => at !== 'window');
+      if (!elsewhere) denyAllPendingPrompts();
+      else {
+        denyPrompts((q) => mayShowOn('window', q));
+        for (const waiter of pendingWalletWaiters.splice(0)) waiter.reject(new Error('User dismissed the unlock request'));
+      }
+      shownOn.delete('window');
       popupWindowId = undefined;
       chromeStorageService.remove('popupWindowId');
     }

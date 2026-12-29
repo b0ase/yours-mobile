@@ -228,6 +228,8 @@ export interface PermissionBundle<R extends BundleRequest = BundleRequest> {
 }
 
 export interface BundlerOptions<R extends BundleRequest> {
+  /** A request waits behind the site's open sheet (services/promptPlace.ts: it may come from another window). */
+  onQueue?: (open: PermissionBundle<R>, request: R) => void;
   /** Merge window in ms, counted from the first request of a bundle. */
   windowMs?: number;
   /** The bundle is ready to show (merge window over, or flushed). */
@@ -309,6 +311,7 @@ export class PermissionBundler<R extends BundleRequest = BundleRequest> {
       if (queue.length >= MAX_QUEUED_PER_SITE) throw new PermissionQueueFullError(request.originator);
       queue.push(request);
       this.queues.set(request.originator, queue);
+      this.opts.onQueue?.(existing, request);
       return undefined;
     }
     return this.open(request.originator, [request]);

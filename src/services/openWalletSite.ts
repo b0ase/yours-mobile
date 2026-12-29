@@ -46,6 +46,8 @@ export type OpenWalletDeps = {
   openSidePanel?: (where: { tabId: number; windowId: number }) => Promise<unknown>;
   /** chrome.action.openPopup, only when the manifest has a popup. */
   openActionPopup?: () => Promise<unknown>;
+  /** Chrome's word for whether that window is an installed app's (it can't be asked before the panel is opened). */
+  isAppWindow?: (id: number) => Promise<boolean>;
   /** The id of a wallet window that is already open. */
   findWalletWindow?: () => Promise<number | undefined>;
   focusWindow?: (id: number) => Promise<unknown>;
@@ -103,18 +105,22 @@ export function runOpenWallet(
       panel = Promise.reject(e);
     }
   }
-  return settle(panel, deps, req.app ? req.windowId : undefined);
+  return settle(panel, deps, req);
 }
 
 async function settle(
   panel: Promise<unknown> | undefined,
   deps: OpenWalletDeps,
-  beside?: number,
+  req: OpenWalletRequest,
 ): Promise<OpenWalletResult> {
+  let beside = req.app ? req.windowId : undefined;
   if (panel) {
     try {
       await panel;
-      return ok('panel');
+      // An app the page couldn't tell us about (it started in fullscreen): the panel opened in a window behind it.
+      const behind = req.windowId !== undefined && !!(await deps.isAppWindow?.(req.windowId).catch(() => false));
+      if (!behind) return ok('panel');
+      beside = req.windowId;
     } catch {
       /* no tap Chrome would accept, or no tab: try the next way */
     }
@@ -154,7 +160,7 @@ export type OpenWalletChrome = {
   action?: { openPopup?: () => Promise<unknown> };
   windows?: {
     getAll?: (q: { populate: boolean }) => Promise<WindowLike[]>;
-    get?: (id: number) => Promise<Bounds>;
+    get?: (id: number) => Promise<Bounds & { type?: string }>;
     update?: (id: number, o: { focused: boolean; drawAttention?: boolean }) => Promise<unknown>;
     create?: (o: {
       url: string;
@@ -185,6 +191,7 @@ export function chromeOpenWalletDeps(c: OpenWalletChrome, now: () => number = Da
     now,
     openSidePanel: sidePanel?.open ? (where) => sidePanel.open!(where) : undefined,
     openActionPopup: hasPopup && action?.openPopup ? () => action.openPopup!() : undefined,
+    isAppWindow: windows?.get ? async (id) => (await windows.get!(id))?.type === 'app' : undefined,
     findWalletWindow: windows?.getAll
       ? async () => {
           const all = await windows.getAll!({ populate: true });

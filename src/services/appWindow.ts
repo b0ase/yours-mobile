@@ -15,6 +15,32 @@ export const inAppWindow = (match: ((q: string) => { matches: boolean }) | undef
   }
 };
 
+/**
+ * The same, remembered through fullscreen: there the display mode is 'fullscreen' for an app and a tab alike, so the
+ * answer is the one from before. A page that starts in fullscreen says nothing, and the background asks Chrome.
+ */
+export const appWindowSense = (
+  match: ((q: string) => { matches: boolean; addEventListener?: (t: 'change', f: () => void) => void }) | undefined,
+): (() => boolean) => {
+  let app = false;
+  const look = () => {
+    try {
+      if (match && !match('(display-mode: fullscreen)').matches) app = inAppWindow(match);
+    } catch {
+      /* keep what we knew */
+    }
+    return app;
+  };
+  try {
+    // A tab can become an app window ("Open in app") and back, with no reload.
+    for (const m of [...MODES, 'browser']) match?.(`(display-mode: ${m})`).addEventListener?.('change', look);
+  } catch {
+    /* asked on each call anyway */
+  }
+  look();
+  return look;
+};
+
 export type Bounds = { left?: number; top?: number; width?: number; height?: number };
 export type Place = { left: number; top: number; width: number; height: number };
 

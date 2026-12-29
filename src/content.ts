@@ -23,7 +23,7 @@ import {
   type SheetPlace,
 } from './services/inPageTamper';
 import { cwiMessage, forwardCwiCall } from './services/cwiForward';
-import { inAppWindow } from './services/appWindow';
+import { appWindowSense } from './services/appWindow';
 import { ORIGIN_CODE, POLICY_BLOCKED } from './services/failureClass';
 import { chromeLocalStore, markAndDetect } from './services/duplicateExtension';
 import { APP_NAME, SUBSCRIPTIONS_ENABLED } from './mobile/storeBuild';
@@ -70,6 +70,9 @@ if (!IS_TOP_FRAME) {
 /** This page or frame may not use the wallet: the request never left the page (docs/BRC-100.md). */
 const originRefused = (error: string | undefined) => ({ success: false, error, code: ORIGIN_CODE, ...POLICY_BLOCKED });
 
+/** Is this page in an installed app's window (services/appWindow.ts)? */
+const inApp = appWindowSense(window.matchMedia?.bind(window));
+
 // Forward CWI requests from page to background service worker
 self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   const { type, messageId, params: originalParams = {} } = (e as CustomEvent<RequestEventDetail>).detail;
@@ -115,7 +118,7 @@ self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   }
 
   // Whether this call followed a tap: the wallet then asks again for something left unticked (services/leftUnticked.ts).
-  const message = cwiMessage(type, params, originator, navigator, inAppWindow(window.matchMedia?.bind(window)));
+  const message = cwiMessage(type, params, originator, navigator, inApp());
   // Always answers the page, even when the extension was reloaded under this tab (services/cwiForward.ts).
   forwardCwiCall(chrome.runtime as unknown as Parameters<typeof forwardCwiCall>[0], message, (detail) =>
     self.dispatchEvent(new CustomEvent(messageId, { detail })),

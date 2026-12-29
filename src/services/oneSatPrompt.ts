@@ -86,6 +86,16 @@ export const getPendingOneSatPrompt = (requestID?: string): OneSatPromptStorageE
   return { requestID: id, request: entry.request };
 };
 
+/** The pending prompts, oldest first. */
+export const pendingOneSatPromptIDs = (): string[] => [...pending.keys()];
+
+/** Reject one pending prompt (its sheet was closed). */
+export const denyOneSatPrompt = (requestID: string): void => {
+  const entry = pending.get(requestID);
+  pending.delete(requestID);
+  entry?.reject(new Error('User dismissed the request'));
+};
+
 /** Reject every pending prompt (e.g. user dismissed the prompt window). */
 export const denyAllOneSatPrompts = (): void => {
   for (const entry of pending.values()) {

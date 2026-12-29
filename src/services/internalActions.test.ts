@@ -28,7 +28,7 @@ describe('background internal actions', () => {
   test('Open in bWalletX opens the wallet window and answers', () => {
     const h = switchBody.slice(switchBody.indexOf("case 'MOVE_PROMPT_TO_WINDOW':"));
     const body = h.slice(0, h.indexOf('return true;'));
-    expect(body).toContain('createNewPopup()');
+    expect(body).toContain('sheetToWindow()');
     expect(body).toContain("sendResponse({ type: 'MOVE_PROMPT_TO_WINDOW', success: true })");
   });
 });

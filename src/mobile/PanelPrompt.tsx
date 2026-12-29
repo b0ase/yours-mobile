@@ -5,9 +5,10 @@ import { X } from 'lucide-react';
  * bWalletX extension: approval prompts (connect, sign, spend, notifications…) shown inside the side panel
  * instead of a separate popup window (owner, 6 Oct 2026). The background posts SHOW_PROMPT_PANEL /
  * HIDE_PROMPT_PANEL on the panel's 'extension-popup' port (App.tsx); this overlays prompt.html, which
- * talks to the background exactly as the window did. Closing it denies what is pending, like closing the window.
+ * talks to the background exactly as the window did. Closing it refuses the request it shows, and nothing else that
+ * waits (services/promptPlace.ts); `on` says which browser window's panel this is.
  */
-type Show = { kind: string; requestID?: string };
+type Show = { kind: string; requestID?: string; on?: string };
 export const PANEL_PROMPT_EVENT = 'bwx-panel-prompt';
 
 export const PanelPrompt = () => {
@@ -16,7 +17,7 @@ export const PanelPrompt = () => {
   useEffect(() => {
     const on = (e: Event) => {
       const d = (e as CustomEvent<{ action: string } & Show>).detail;
-      if (d.action === 'SHOW_PROMPT_PANEL') setShow((cur) => cur ?? { kind: d.kind, requestID: d.requestID });
+      if (d.action === 'SHOW_PROMPT_PANEL') setShow((cur) => cur ?? { kind: d.kind, requestID: d.requestID, on: d.on });
       if (d.action === 'HIDE_PROMPT_PANEL' || d.action === 'SHOW_UNLOCK_PANEL') setShow(null);
     };
     window.addEventListener(PANEL_PROMPT_EVENT, on);
@@ -24,10 +25,14 @@ export const PanelPrompt = () => {
   }, []);
 
   if (!show) return null;
-  const q = new URLSearchParams({ kind: show.kind, ...(show.requestID ? { requestID: show.requestID } : {}) });
+  const q = new URLSearchParams({
+    kind: show.kind,
+    ...(show.requestID ? { requestID: show.requestID } : {}),
+    ...(show.on ? { on: show.on } : {}),
+  });
   const dismiss = () => {
     setShow(null);
-    chrome.runtime.sendMessage({ action: 'DISMISS_PROMPT_PANEL' }).catch(() => undefined);
+    chrome.runtime.sendMessage({ action: 'DISMISS_PROMPT_PANEL', ...show }).catch(() => undefined);
   };
 
   return (

@@ -118,6 +118,19 @@ describe('runOpenWallet', () => {
     expect(createWalletWindow).toHaveBeenCalledWith(3);
   });
 
+  test('an app the page could not tell us about: the panel is asked for first (the tap), then the window opens too', async () => {
+    const order: string[] = [];
+    const openSidePanel = mock(async () => void order.push('panel'));
+    const isAppWindow = mock(async () => (order.push('asked'), true));
+    const createWalletWindow = mock(async () => (order.push('window'), 9));
+    const all = { openSidePanel, isAppWindow, createWalletWindow };
+    const p = runOpenWallet(TAB, new OpenWalletLimiter(), deps(all));
+    expect(order).toEqual(['panel']);
+    expect(await p).toEqual({ success: true, data: { opened: 'window' } });
+    expect(order).toEqual(['panel', 'asked', 'window']);
+    expect(createWalletWindow).toHaveBeenCalledWith(3);
+  });
+
   test('a frame is refused and opens nothing', async () => {
     const openSidePanel = mock(async () => undefined);
     const createWalletWindow = mock(async () => 1);
