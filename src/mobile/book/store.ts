@@ -211,7 +211,7 @@ const mirror = (b: Book) => {
   for (const a of mine) if (b.brought.includes(a.key)) mirrorBlocked(a.key, marked(b, 'blocked', a.key));
   shareSoon();
 };
-/** What our own apps may see of it, for the background (appBook.ts). One write for edits made together. */
+/** What our own apps may see of it, for the background (appBook.ts); never an agent's. One write for edits made together. */
 let sharing = false;
 const shareSoon = () => {
   if (sharing) return;
@@ -219,7 +219,7 @@ const shareSoon = () => {
   queueMicrotask(() => {
     sharing = false;
     const b = book();
-    if (!b) return;
+    if (!b || apart) return;
     const accounts = mine.map((a) => a.key).filter((k) => b.brought.includes(k));
     shareBook({ owner: b.owner, accounts, recs: b.recs }, trustedKeyFor).catch((e) =>
       console.warn('[address book] not shared with the apps', e),

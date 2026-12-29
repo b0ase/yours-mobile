@@ -127,6 +127,18 @@ describe('what the apps see', () => {
     expect((await named('Mira')).avatar).toBeUndefined();
   });
 
+  test('an agent’s own contacts are never given, and the person’s stay as they were', async () => {
+    friends([mira, 'Mira']);
+    await open();
+    const before = kept.get(A.APP_BOOK);
+    const agent = { key: K('8'), address: '1Agent' };
+    store.set(`bwallet.calls.friends.${agent.key}`, JSON.stringify([{ key: bo, name: 'Customer', avatar: null }]));
+    B.openBook(accounts, null, agent);
+    await settled();
+    expect(await A.readAppBook(agent.key)).toBeNull();
+    expect(kept.get(A.APP_BOOK)).toBe(before!);
+  });
+
   test('somebody blocked goes from the answer, and comes back when unblocked', async () => {
     friends([mira, 'Mira'], [bo, 'Bo']);
     await open();
