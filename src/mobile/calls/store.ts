@@ -36,7 +36,8 @@ import {
 import { LOOK_AT_ONCE, SentReceipts, verdict } from './receipts';
 import { ReceiptLookup } from './receiptLookup';
 import { receiptDeps } from './receiptSources';
-import { busy, IDLE, reduce, shortKey, type CallEvent, type CallState, type Peer, type ServerCall } from './machine';
+import { GONE_S, goneS, START_CLOCK } from './clock';
+import { busy, IDLE, paidClock, reduce, shortKey, type CallEvent, type CallState, type Peer, type ServerCall } from './machine';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 
 /**
@@ -180,6 +181,14 @@ async function tick() {
       return; // resumes on visibilitychange
     }
     if (s.phase === 'ringing-out' || s.phase === 'active' || s.phase === 'connecting' || s.phase === 'incoming') {
+      if (s.phase === 'active' && goneS(s.clock ?? START_CLOCK, s.since, Date.now()) >= GONE_S) {
+        // The room's own list has the last word: a change may have been missed.
+        const away = media?.whoIsAway() ?? 'ours';
+        if (away) {
+          await hangUp(away === 'ours' ? 'cut' : 'lost');
+          return;
+        }
+      }
       if (s.phase === 'active' && PAID_CALLS_ENABLED) await meterTick(s);
       const call = await c.get(s.callId);
       dispatch({ type: 'REMOTE', callId: call.id, status: call.status, at: Date.now() });
@@ -264,6 +273,7 @@ async function joinMedia(callId: string) {
       onRemoteVideo: (on) => dispatch({ type: 'REMOTE_VIDEO', on }),
       onRemoteShare: (on) => set({ remoteShare: on }),
       onLocalShareEnded: () => set({ sharing: false }),
+      onLink: (link) => dispatch({ type: 'LINK', link, at: Date.now() }),
       onData: (msg) => {
         const n = parsePayNotice(msg);
         if (!n) return;
@@ -422,7 +432,7 @@ export async function decline() {
   await client.act(s.callId, 'decline').catch(() => undefined);
 }
 
-export async function hangUp(reason?: 'unpaid' | 'cap' | 'unclear') {
+export async function hangUp(reason?: 'unpaid' | 'cap' | 'unclear' | 'lost' | 'cut') {
   const s = snap.call;
   const id = 'callId' in s ? s.callId : null;
   dispatch({ type: 'HANGUP', at: Date.now(), reason });
@@ -440,7 +450,7 @@ export async function hangUp(reason?: 'unpaid' | 'cap' | 'unclear') {
 /** Caller: the receipts of this call, said again until it ends. */
 let sent: SentReceipts | null = null;
 async function meterTick(s: Extract<CallState, { phase: 'active' }>) {
-  const elapsedS = (Date.now() - s.since) / 1000;
+  const elapsedS = paidClock(s, Date.now());
   if (s.charging) void lookUpReceipts();
   const next = s.charging ? verdict(s.charging, elapsedS) : 'go';
   if (next === 'end') {
@@ -451,7 +461,9 @@ async function meterTick(s: Extract<CallState, { phase: 'active' }>) {
     if (s.charging?.askedAtS === null) navigator.vibrate?.(300); // the phone may be at their ear
     dispatch({ type: 'ASK_FREE', at: Date.now() });
   }
-  if (!s.paying || !ctxRef) return;
+  // Nothing is paid before the other person has been seen in the call's room, nor while one of us isn't there. A bad
+  // connection doesn't stop it: the other side's clock may run on.
+  if (!s.paying || !ctxRef || (s.clock?.link ?? 'gone') === 'gone') return;
   if (sent?.callId === s.callId) for (const n of sent.due(elapsedS)) void media?.sendData(n);
   const { meter, payTo } = s.paying;
   const d = decideMeterPayment(meter, elapsedS);
@@ -478,7 +490,7 @@ async function meterTick(s: Extract<CallState, { phase: 'active' }>) {
     const txid = await pay(w.ctx, meter.card, payTo, d.units);
     if (settle((m) => settlePayment(m, d, txid))) {
       if (sent?.callId !== s.callId) sent = new SentReceipts(s.callId);
-      await media?.sendData(sent.add(payNotice(d.seq, d.units, d.throughS, txid), (Date.now() - s.since) / 1000));
+      await media?.sendData(sent.add(payNotice(d.seq, d.units, d.throughS, txid), paidClock(s, Date.now())));
     }
   } catch (e) {
     const proof = provenNotSent({ by: 'watch', watch: w.watch });

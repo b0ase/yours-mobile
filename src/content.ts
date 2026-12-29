@@ -11,6 +11,7 @@ import { isCollectiblesSummaryAction } from './services/collectiblesRead';
 import { isProveCollectibleAction } from './services/collectibleProofAction';
 import { isContactsAction } from './services/contactsAction';
 import { isGetMailAction } from './services/mailReadAction';
+import { isCallSessionAction } from './services/callSessionAction';
 import { isThemeOfferAction } from './services/themeOfferAction';
 import { isOpenWalletAction } from './services/openWalletAction';
 import { CustomListenerName, RequestEventDetail, RequestParams } from './inject';
@@ -25,6 +26,7 @@ import {
   type SheetPlace,
 } from './services/inPageTamper';
 import { SHEET_THERE_ACTION } from './services/sheetPage';
+import { PAGE_THERE_ACTION } from './services/pageThere';
 import { cwiMessage, forwardCwiCall } from './services/cwiForward';
 import { appWindowSense } from './services/appWindow';
 import { ORIGIN_CODE, POLICY_BLOCKED } from './services/failureClass';
@@ -79,7 +81,7 @@ const inApp = appWindowSense(window.matchMedia?.bind(window));
 // Forward CWI requests from page to background service worker
 self.addEventListener(CustomListenerName.YOURS_REQUEST, (e: Event) => {
   const { type, messageId, params: originalParams = {} } = (e as CustomEvent<RequestEventDetail>).detail;
-  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isBalanceSummaryAction(type) || isCollectiblesSummaryAction(type) || isProveCollectibleAction(type) || isGetMailAction(type) || isContactsAction(type) || isThemeOfferAction(type) || isOpenWalletAction(type))) return;
+  if (!type || !(isCWIEventName(type) || isSpendingAuthAction(type) || isMintPrivateAction(type) || isTwetchAction(type) || isSwapAction(type) || isProveHoldingsAction(type) || isBalanceSummaryAction(type) || isCollectiblesSummaryAction(type) || isProveCollectibleAction(type) || isGetMailAction(type) || isContactsAction(type) || isCallSessionAction(type) || isThemeOfferAction(type) || isOpenWalletAction(type))) return;
   // A theme offer must come from a tap on the page (read here, in the isolated world, where the page can't fake it).
   if (isThemeOfferAction(type) && !(navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive) {
     self.dispatchEvent(
@@ -414,6 +416,11 @@ try {
       // Always the wallet's own prompt page, never an address from the message.
       showSheet(`${chrome.runtime.getURL('prompt.html')}?${msg.query}`);
       sendResponse({ ok: true });
+      return false;
+    }
+    // Is this very page, or frame, still there (services/pageThere.ts)? Being able to answer is the answer.
+    if (msg?.action === PAGE_THERE_ACTION) {
+      sendResponse({ there: true });
       return false;
     }
     // Is that sheet still on this page (services/sheetPage.ts)? A page that loaded again says no.
