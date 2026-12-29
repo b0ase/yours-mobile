@@ -120,7 +120,8 @@ describe('a site that is no longer connected', () => {
 });
 
 test('the wallet view: a bundled pack and a site’s own look come off, and stay off while its page goes on naming them', async () => {
-  const L = await import('./siteLook');
+  // Loaded anew: another test file may have loaded it before there was a window to listen on.
+  const L = (await fresh('./siteLook.ts')) as unknown as typeof import('./siteLook');
   const { wearingConnectedSiteTheme, currentAccentId } = await import('./accent');
   const own = currentAccentId();
   await L.wearSiteTab({ theme: 'nautical', origin: 'https://shop.example:8443', path: '/' });
