@@ -12,8 +12,12 @@
  *
  * The phone and web wallet have no side panel: everything there is on 'window', as it always was.
  */
-/** `page`: the origin of the tab's own page when it asked, from Chrome. A tab can go to another site and keep its id. */
-export type Asker = { tabId: number; windowId: number; app?: boolean; page?: string };
+/**
+ * `page`: the origin of the tab's own page when it asked, from Chrome. A tab can go to another site and keep its id.
+ * `doc`: Chrome's id for that very page, when the page itself asked (not a frame in it). A page that loads again has
+ * a new one.
+ */
+export type Asker = { tabId: number; windowId: number; app?: boolean; page?: string; doc?: string };
 export type Surface = 'window' | 'sheet' | `panel ${number}`;
 export type PlacedPrompt = { kind: string; requestID?: string };
 
@@ -103,11 +107,39 @@ export class AskingTabs {
     if (request) this.requests.set(request, askers);
     return askers;
   }
+  /**
+   * The other tabs of this site whose call asks what a call from this tab asks. The wallet answers both with one sheet,
+   * so that sheet is theirs too when this tab goes. A payment is the same only with the same details; anything else is
+   * one question for the site and the kind of call, whatever its data.
+   */
+  askingTheSame(tabId: number, site: string | undefined): Asker[] {
+    if (!site) return [];
+    const s = this.norm(site);
+    const mine = new Set<string>();
+    const others: [string, Asker][] = [];
+    for (const [call, c] of this.calls) {
+      if (c.site !== s) continue;
+      if (c.asker.tabId === tabId) mine.add(question(call));
+      else others.push([question(call), c.asker]);
+    }
+    return allAskers([others.filter(([q]) => mine.has(q)).map(([, a]) => a)]);
+  }
+  /** Who waits for this request from now on (its page went, and these still ask the same). */
+  hand(request: object, askers: Asker[]): void {
+    this.requests.set(request, askers);
+  }
   /** Another tab's call waits for the same answer. */
   join(request: object, asker: Asker): void {
     this.requests.set(request, allAskers([this.requests.get(request) ?? [], [asker]]));
   }
 }
+
+/** What a call asks. Compared only between calls of one site. */
+const question = (call: object): string => {
+  const { action, params } = call as { action?: unknown; params?: unknown };
+  const pays = action === 'createAction' || action === 'signAction';
+  return `${String(action)} ${pays ? JSON.stringify(params) : ''}`;
+};
 
 /** The tabs of several requests on one sheet, each tab once. */
 export const allAskers = (lists: readonly Asker[][]): Asker[] => [

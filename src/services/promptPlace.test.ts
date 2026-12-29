@@ -1,3 +1,6 @@
+import { personRefused } from './leftOut';
+import { PAGE_GONE_CODE, pageGoneError } from './promptWatchdog';
+import { siteFailure } from './siteError';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
@@ -250,11 +253,51 @@ describe('what was asked ends with its page', () => {
     t.end(call);
     expect(t.askedByGonePage('x.com')).toBe(false);
   });
+  test('two tabs asked the same thing: it goes to the one still there, at once, without waiting a second', () => {
+    const t = new AskingTabs();
+    const call = (action: string, params: unknown = {}) => ({ action, params });
+    t.begin(call('getPublicKey'), 'x.com', on(1));
+    t.begin(call('getPublicKey', { identityKey: true }), 'x.com', on(2));
+    t.begin(call('getPublicKey'), 'y.com', on(3));
+    t.begin(call('encrypt'), 'x.com', on(4));
+    expect(t.askingTheSame(1, 'x.com').map((a) => a.tabId)).toEqual([2]);
+    expect(t.askingTheSame(3, 'y.com')).toEqual([]);
+    expect(t.askingTheSame(1, undefined)).toEqual([]);
+    const request = {};
+    expect(t.askersOf(request, 'x.com')).toHaveLength(3);
+    t.hand(request, [on(2)]);
+    expect(t.askersOf(request, 'x.com')).toEqual([on(2)]);
+  });
+  test('a payment is the same only with the same details', () => {
+    const pay = (satoshis: number) => ({ action: 'createAction', params: { outputs: [{ satoshis }] } });
+    const t = new AskingTabs();
+    t.begin(pay(5), 'x.com', on(1));
+    t.begin(pay(6), 'x.com', on(2));
+    expect(t.askingTheSame(1, 'x.com')).toEqual([]);
+    t.begin(pay(5), 'x.com', on(3));
+    expect(t.askingTheSame(1, 'x.com').map((a) => a.tabId)).toEqual([3]);
+  });
+  test('a page that has gone is its own reason, never the person’s No, so nothing remembers it as one', () => {
+    const e = pageGoneError();
+    expect(e.code).toBe(PAGE_GONE_CODE);
+    expect(personRefused(e, true)).toBe(false);
+    expect(siteFailure('getPublicKey', e)).toMatchObject({ code: PAGE_GONE_CODE, class: 'unavailable', retry: 'safe' });
+    expect(siteFailure('getPublicKey', new Error(e.message))).toMatchObject({ code: PAGE_GONE_CODE });
+    const gone = bg.slice(bg.indexOf('  pageGone = (tabId, left) => {'), bg.indexOf('// HANDLE WINDOW CLOSE'));
+    expect(gone).toContain('endPrompts(');
+    expect(gone).not.toContain('denyPrompts(');
+    expect(gone).toContain('askingTabs.askingTheSame(');
+    const end = bg.slice(bg.indexOf('  const endPrompts = ('), bg.indexOf('  denyAllPendingPrompts = () => {'));
+    expect(end).toContain('failUnshownPrompt(p, pageGoneError())');
+    // The balance, collectibles, mail and proof cards: a reason with a code of its own is passed on, not stored.
+    const ask = bg.slice(bg.indexOf('const askSiteReadLine = async ('), bg.indexOf('const askBalanceRead = '));
+    expect(ask).toContain("if (!e || personRefused(e, onScreen) || typeof e.code !== 'string') return resolve(false);");
+  });
   test('background.ts looks before it forgets, for a closed tab and for one that moves on', () => {
     const at = (s: string) => bg.indexOf(s);
     expect(at('pageGone(tabId, true);')).toBeGreaterThan(0);
     expect(at('pageGone(tabId, true);')).toBeLessThan(at('askingTabs.forgetTab(tabId);'));
-    expect(at('pageGone(tabId, left);')).toBeGreaterThan(0);
-    expect(at('pageGone(tabId, left);')).toBeLessThan(at('askingTabs.navigated(tabId, page);'));
+    expect(at('if (left) pageGone(tabId, true);')).toBeGreaterThan(0);
+    expect(at('if (left) pageGone(tabId, true);')).toBeLessThan(at('askingTabs.navigated(tabId, page);'));
   });
 });

@@ -15,7 +15,21 @@ import { REFUSAL_CODES } from './refusalCodes';
 import { PRE_APPROVAL_CODED } from './preApprovalTimeout';
 import { STORE_MARKET_REFUSAL } from './storeMarketGate';
 import { userDeniedError } from './userDenied';
-import { WALLET_INTERNAL_MESSAGE, siteActionError } from './siteActionError';
+import { COIN_HISTORY_MESSAGE, WALLET_INTERNAL_MESSAGE, siteActionError } from './siteActionError';
+import { QUEUED_MESSAGE } from './repeatGuard';
+import {
+  DELIVERY_UNCONFIRMED_MESSAGE,
+  DEVICE_NOT_ACTIVE_MESSAGE,
+  DOUBLE_SPEND_PENDING_MESSAGE,
+  MISSING_PARENT_MESSAGE,
+  NETWORK_MAYBE_SENT_MESSAGE,
+  OWN_COIN_OTHER_PAYMENT_MESSAGE,
+  REFUSED_MAYBE_SENT_MESSAGE as MAYBE,
+  REFUSED_NOT_SENT_MESSAGE,
+  SPENT_ELSEWHERE_MESSAGE,
+  SPENT_ELSEWHERE_STUCK_MESSAGE,
+  ownPaymentOutMessage,
+} from '../utils/sendErrors';
 
 const coded = (message: string, code: string, more: object = {}) =>
   Object.assign(new Error(message), { code, ...more });
@@ -210,7 +224,6 @@ describe('a payment that failed after its signed transaction reached storage', (
       for (const error of words)
         for (const code of [undefined, 'WERR_SOMETHING_NEW', 'WERR_SPENT_ELSEWHERE'])
           expect(payFailure(call, fail(error, code), args, true, true)).toMatchObject({
-            error,
             class: 'uncertain-delivery',
             retry: 'check-first',
           });
@@ -230,6 +243,59 @@ describe('a payment that failed after its signed transaction reached storage', (
       class: 'insufficient-funds',
     });
     for (const code of REFUSAL_CODES) expect(kept('refused', code)).toMatchObject({ code });
+  });
+  test('missing funds is believed only with its own code; the words alone may come from after the send', () => {
+    for (const code of [undefined, 'WERR_INTERNAL'])
+      expect(
+        payFailure('createAction', fail('Insufficient funds: need 5. Nothing was sent.', code), args, true, true),
+      ).toMatchObject({ class: 'uncertain-delivery', error: MAYBE });
+    expect(payFailure('createAction', fail('insufficient funds'), args, true, false)).toMatchObject({
+      code: 'WERR_INSUFFICIENT_FUNDS',
+    });
+  });
+  test('an uncertain payment never says it was not sent, nor to try again', () => {
+    const said = (error: string, code?: string, maySent = true) =>
+      payFailure('createAction', fail(error, code), args, true, maySent);
+    const promises = [
+      COIN_HISTORY_MESSAGE,
+      SPENT_ELSEWHERE_MESSAGE,
+      SPENT_ELSEWHERE_STUCK_MESSAGE,
+      REFUSED_NOT_SENT_MESSAGE,
+      DEVICE_NOT_ACTIVE_MESSAGE,
+      'The wallet is locked. Nothing was sent. Unlock it and try again.',
+      'broadcast failed: 1 coin was already spent elsewhere (another device?); cleared — tap Send again.',
+    ];
+    for (const error of promises) expect(said(error)).toMatchObject({ class: 'uncertain-delivery', error: MAYBE });
+    // Also when the class comes from the error itself, before storage is asked about.
+    expect(said('service error: try again', undefined, false)).toMatchObject({
+      class: 'uncertain-delivery',
+      error: MAYBE,
+    });
+    expect(siteFailure('signAction', new Error('broadcast timed out, please retry'))).toMatchObject({
+      class: 'uncertain-delivery',
+      error: MAYBE,
+    });
+    // The wallet's own careful sentences stay whole.
+    for (const error of [
+      MAYBE,
+      WALLET_INTERNAL_MESSAGE,
+      NETWORK_MAYBE_SENT_MESSAGE,
+      DOUBLE_SPEND_PENDING_MESSAGE,
+      MISSING_PARENT_MESSAGE,
+      OWN_COIN_OTHER_PAYMENT_MESSAGE,
+      DELIVERY_UNCONFIRMED_MESSAGE,
+      ownPaymentOutMessage(),
+      QUEUED_MESSAGE,
+      'QuotaExceededError: the disk is full',
+    ])
+      expect(said(error).error).toBe(error);
+  });
+  test('WERR_INTERNAL and WERR_REVIEW_ACTIONS keep their own code: the class says it is uncertain', () => {
+    for (const code of ['WERR_INTERNAL', 'WERR_REVIEW_ACTIONS'])
+      expect(payFailure('createAction', fail(WALLET_INTERNAL_MESSAGE, code), args, true, true)).toMatchObject({
+        code,
+        class: 'uncertain-delivery',
+      });
   });
   test('background.ts passes what storage saw, for both calls', async () => {
     const bg = await Bun.file(new URL('../background.ts', import.meta.url)).text();

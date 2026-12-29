@@ -12,7 +12,7 @@
  * Pure: no chrome, no wallet. Nothing here changes what the wallet does, only how it describes it.
  */
 import { Validation } from '@bsv/sdk';
-import { classifySendError, type SendErrorInfo } from '../utils/sendErrors';
+import { REFUSED_MAYBE_SENT_MESSAGE, classifySendError, type SendErrorInfo } from '../utils/sendErrors';
 import {
   DENIED,
   INSUFFICIENT_FUNDS,
@@ -69,6 +69,7 @@ const BY_CODE: Readonly<Record<string, Readonly<FailureFields>>> = {
   ERR_WALLET_SETUP_TIMEOUT: UNAVAILABLE,
   ERR_PROMPT_NOT_SHOWN: UNAVAILABLE,
   ERR_PROMPT_EXPIRED: UNAVAILABLE,
+  ERR_PAGE_GONE: UNAVAILABLE,
   ERR_PROMPT_BUSY: UNAVAILABLE,
   ERR_PROMPT_STALE: UNAVAILABLE,
   ERR_SEAL_NOT_COVERED: UNAVAILABLE,
@@ -129,8 +130,7 @@ export function classifyFailure(
   const lasting = hasLastingEffect(call);
   // The phone's own ceiling on a call (mobile/siteGate.ts): no answer is not proof that nothing happened.
   if (code === 'ERR_WALLET_TIMEOUT' || code === 'TIMEOUT') return lasting ? UNCERTAIN : UNAVAILABLE;
-  const pays = call === 'createAction' || call === 'signAction';
-  if (INVALID_CODES.has(code) && (!pays || phase === 'before')) return INVALID_REQUEST;
+  if (INVALID_CODES.has(code) && (!pays(call) || phase === 'before')) return INVALID_REQUEST;
   const message = typeof reply.error === 'string' ? reply.error : '';
   if (message === COIN_HISTORY_MESSAGE) return UNAVAILABLE; // the payment was never built
   if (message === STORE_EDITION_REFUSAL) return POLICY_BLOCKED;
@@ -152,9 +152,29 @@ const CODE_FOR: Record<FailureClass, string> = {
   unavailable: UNAVAILABLE_CODE,
 };
 
+/** "Before you try again", "don't send it again": advice to look first, which may stay beside an uncertain payment. */
+const LOOK_FIRST = /before (?:you )?(?:try|trying|send|sending) (?:it )?again|don[’']t (?:send|pay)(?: it)? again/gi;
+/** Words that say a payment did not go out, or tell the person to make it again. */
+const SAYS_NOT_SENT =
+  /nothing (?:was|has been) (?:sent|paid|signed|approved)|not (?:been )?sent|n[’']t (?:been )?(?:built|sent|paid|start)|(?:try|send|pay|tap send) (?:it )?again|retry/i;
+
+/**
+ * The sentence beside an uncertain payment. The same error can come from before the send or after it, and many of their
+ * sentences promise that nothing was sent or say to try again: then the plain "we can't confirm" is said instead.
+ */
+export const uncertainText = (text: string): string =>
+  SAYS_NOT_SENT.test(text.replace(LOOK_FIRST, '')) ? REFUSED_MAYBE_SENT_MESSAGE : text;
+
+const pays = (call: unknown): boolean => call === 'createAction' || call === 'signAction';
+const withUncertainText = <R>(reply: R): R => {
+  const { error } = reply as { error?: unknown };
+  return typeof error === 'string' ? { ...reply, error: uncertainText(error) } : reply;
+};
+
 /**
  * A `{ success: false, error, code? }` reply with its class, fault and retry (and a code when it had none). The
- * message is never touched. Anything else, or a reply that already carries a class, is returned as it is.
+ * message is touched only on an uncertain payment (uncertainText). Anything else, or a reply that already carries a
+ * class, is returned as it is.
  */
 export function withFailureFields<R>(call: unknown, reply: R, phase: FailurePhase = 'started'): R {
   const r = reply as { success?: unknown; error?: unknown; code?: unknown } | null | undefined;
@@ -164,7 +184,8 @@ export function withFailureFields<R>(call: unknown, reply: R, phase: FailurePhas
   if (!isKnownCall(call) && !(typeof r.code === 'string' && Object.hasOwn(BY_CODE, r.code))) return reply;
   const fields = classifyFailure(call, r, phase);
   const code = typeof r.code === 'string' && r.code ? r.code : CODE_FOR[fields.class];
-  return { ...r, code, ...fields } as R;
+  const out = { ...r, code, ...fields } as R;
+  return pays(call) && fields.class === 'uncertain-delivery' ? withUncertainText(out) : out;
 }
 
 export const NO_REASON = 'The wallet could not complete this request.';
@@ -226,8 +247,8 @@ export function siteFailure(type: string, error: unknown, phase: FailurePhase = 
  * A failed createAction / signAction reply with its class. `started` is false until the wallet handed the request to
  * the signer: a failure before that can't have paid anything, whatever its words. `maySent`: the signed payment had
  * reached storage, whose next step sends it, and nothing proves it dead. Then no words of an error show that nothing went
- * out (a full disk can stop the wallet's own record after the send): it is uncertain, unless its code, a No or missing
- * funds place it before the signing.
+ * out (a full disk can stop the wallet's own record after the send): it is uncertain, unless its code or a No place it
+ * before the signing. Missing funds do only with the toolbox's own code: the same words can come from a later step.
  */
 export function payFailure<R extends { code?: string }>(
   call: 'createAction' | 'signAction',
@@ -238,9 +259,10 @@ export function payFailure<R extends { code?: string }>(
 ): R {
   if (INVALID_CODES.has(reply.code ?? '') && argumentsRefused(call, args)) return { ...reply, ...INVALID_REQUEST };
   const out = withFailureFields(call, reply, started ? 'started' : 'before') as R & Partial<FailureFields>;
-  if (!started || !maySent || out.class === 'uncertain-delivery' || out.class === 'insufficient-funds') return out;
+  if (!started || !maySent || out.class === 'uncertain-delivery') return out;
+  if (reply.code === CODE_FOR['insufficient-funds']) return out;
   if (Object.hasOwn(BY_CODE, reply.code ?? '') || isUserDenied((reply as { error?: unknown }).error)) return out;
-  return { ...reply, code: UNCERTAIN_CODE, ...UNCERTAIN };
+  return withUncertainText({ ...reply, code: UNCERTAIN_CODE, ...UNCERTAIN });
 }
 
 /**

@@ -57,6 +57,7 @@ import {
   type PlacedPrompt,
   type Surface,
 } from './services/promptPlace';
+import { SHEET_THERE_ACTION, SheetPage } from './services/sheetPage';
 import { isFullscreenWindow, openPromptWindowId, promptForNewPanel } from './services/panelPrompt';
 import { SHEET_TAMPERED_ACTION, tamperedSheetTab } from './services/inPageTamper';
 import { isSessionExpired } from './utils/lockTimeout';
@@ -312,6 +313,7 @@ import {
   PROMPT_EXPIRY_MS,
   PromptWatchdog,
   promptBusyError,
+  pageGoneError,
   promptExpiredError,
   promptNotShownError,
   rejectManagerRequest,
@@ -2489,9 +2491,15 @@ const isAppWindow = (windowId: number): Promise<boolean> => {
 };
 /** window.CWI.openWallet(): one limit for every site (services/openWalletSite.ts). */
 const openWalletLimiter = new OpenWalletLimiter();
-let inPageSheet: { tabId: number; token: string; page?: string } | undefined;
-/** A tab's page closed or is loading (`left`: another site): what waited for it is refused. Set in the worker. */
+let inPageSheet: { tabId: number; token: string; page?: string; doc?: string } | undefined;
+/** A tab's page closed or loaded again (`left`: closed, or another site): what waited for it ends. Set in the worker. */
 let pageGone: (tabId: number, left: boolean) => void = () => undefined;
+const sheetPage = new SheetPage({
+  sheet: () => inPageSheet,
+  ask: (tabId, token) => chrome.tabs.sendMessage(tabId, { action: SHEET_THERE_ACTION, token }, { frameId: 0 }),
+  loading: async (tabId) => (await chrome.tabs.get(tabId)).status === 'loading',
+  gone: (tabId) => pageGone(tabId, false),
+});
 /** Tabs whose page hid an in-page sheet (services/inPageTamper.ts): their prompts use the wallet's window from now on. */
 const inPageTamperedTabs = new Set<number>();
 const hideInPageSheet = () => {
@@ -2547,9 +2555,11 @@ chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
   if (info.url || info.status === 'loading') {
     const page = pageOrigin(info.url ?? tab?.url);
     const left = askingTabs.leaves(tabId, page);
-    if (left || info.status === 'loading') pageGone(tabId, left); // first: it needs to know who asked
+    if (left) pageGone(tabId, true); // first: it needs to know who asked
     askingTabs.navigated(tabId, page);
   }
+  // The same site: its page may have loaded again, or only changed its address or a frame (services/sheetPage.ts).
+  if (info.url || info.status) void sheetPage.check(tabId);
   if (info.status !== 'loading') return;
   // A same-origin navigation (bmarketx.com → /my right after sign-in) keeps the site's look and moves to the new
   // path (mobile/theme/tabSiteNav.ts); another origin forgets it, and that page declares again once it connects.
@@ -2625,6 +2635,12 @@ const promptRequest = (kind: string, requestID: string): { originator?: string }
   const payload = getPendingPromptPayloadRaw(kind, requestID) as { originator?: string; request?: object } | undefined;
   return payload?.request ?? payload;
 };
+/** The waiting entries behind a prompt: each line of a site's sheet, or the one request. */
+const promptEntries = (kind: string, requestID: string): object[] =>
+  (kind === 'bundle'
+    ? (permissionBundler.get(requestID)?.items ?? []).map((i) => pendingPermissionRequests.get(i.requestID))
+    : [promptRequest(kind, requestID)]
+  ).filter((e): e is NonNullable<typeof e> => !!e);
 const siteOfPrompt = (kind: string, requestID: string): string | undefined =>
   kind === 'bundle' ? permissionBundler.get(requestID)?.originator : promptRequest(kind, requestID)?.originator;
 /** How long a call may wait before the sheet it may be waiting behind, in another window, is brought forward. */
@@ -3773,11 +3789,7 @@ if (isInServiceWorker) {
     const sees = (p: PlacedPrompt) => askersFor(p.kind, p.requestID).some((a) => a.tabId === asker.tabId);
     if (!theirs.length || theirs.some(sees)) return;
     const [first] = theirs;
-    const entries =
-      first.kind === 'bundle'
-        ? (permissionBundler.get(first.requestID)?.items ?? []).map((i) => pendingPermissionRequests.get(i.requestID))
-        : [promptRequest(first.kind, first.requestID)];
-    for (const e of entries) if (e) askingTabs.join(e, asker);
+    for (const e of promptEntries(first.kind, first.requestID)) askingTabs.join(e, asker);
     void movedForward(first.kind, first.requestID, [asker]);
   };
 
@@ -3796,7 +3808,7 @@ if (isInServiceWorker) {
     // Its page went away before the wallet got to asking (it was locked, say): refused, not shown for nobody.
     if (requestID && !askers.length && askingTabs.askedByGonePage(siteOfPrompt(kind, requestID))) {
       console.log('[background] prompt for a page that has gone: refused', kind, requestID);
-      queueMicrotask(() => denyPrompts((q) => q.kind === kind && q.requestID === requestID));
+      queueMicrotask(() => endPrompts([{ kind, requestID }]));
       return;
     }
     const tab = kind !== 'usbCheck' && askers.length === 1 ? askers[0] : undefined;
@@ -3914,7 +3926,7 @@ if (isInServiceWorker) {
     const token = crypto.randomUUID();
     const params = new URLSearchParams({ kind, inpage: token });
     if (requestID) params.set('requestID', requestID);
-    inPageSheet = { tabId: tab.tabId, token, page: tab.page }; // before the frame loads: it checks the token on boot
+    inPageSheet = { tabId: tab.tabId, token, page: tab.page, doc: tab.doc }; // before the frame loads: it checks the token on boot
     placed.set(promptKey({ kind, requestID }), 'sheet');
     try {
       const res = (await chrome.tabs.sendMessage(tab.tabId, {
@@ -4306,7 +4318,11 @@ if (!(
         windowId: sender.tab.windowId,
         app: message.app === true,
         page: sender.frameId === 0 ? sender.origin : pageOrigin(sender.tab.url),
+        doc: sender.frameId === 0 ? sender.documentId : undefined,
       };
+      // The page loaded again and already asks: the sheet over the old one went with it.
+      if (asker.doc && inPageSheet?.tabId === asker.tabId && inPageSheet.doc && inPageSheet.doc !== asker.doc)
+        pageGone(asker.tabId, false);
       if (!askingTabs.isWaiting(message) && hasSidePanel())
         setTimeout(() => bringSharedForward(message, message.originator, asker), SAME_QUESTION_MS);
       askingTabs.begin(message, message.originator, asker);
@@ -9957,6 +9973,17 @@ if (!(
     }
   };
 
+  /** These prompts have nobody left to answer to: ended with that reason, never as the person's No. */
+  const endPrompts = (prompts: { kind: PromptKind; requestID: string }[]) => {
+    for (const p of prompts) {
+      placed.delete(promptKey(p));
+      promptWatchdog.forget(p);
+      failUnshownPrompt(p, pageGoneError());
+    }
+    // The sheets with only a yes or no (a 1Sat sheet, an envelope…) remember nothing: closed as declined.
+    denyPrompts(isPromptPending, prompts);
+  };
+
   denyAllPendingPrompts = () => {
       denyPermissionSheets(DISMISSED);
 
@@ -10009,17 +10036,33 @@ if (!(
     const all = new Map([...queued, ...pendingPrompts()].map((p) => [promptKey(p), p]));
     const inFront = new Set([...shownOn].filter(([on]) => on !== 'sheet').map(([, p]) => promptKey(p)));
     const sheet = inPageSheet?.tabId;
+    const handed: { kind: PromptKind; requestID: string }[] = [];
     const mine = [...all].filter(([key, p]) => {
       const askers = askersFor(p.kind, p.requestID);
-      return endsWithPage(tabId, left, { placed: placed.get(key), shown: inFront.has(key), askers }, sheet);
+      if (!endsWithPage(tabId, left, { placed: placed.get(key), shown: inFront.has(key), askers }, sheet)) return false;
+      // Another tab of the site waits for the same answer: the question is theirs now, and nobody has refused it.
+      const others = allAskers([
+        askers.filter((a) => a.tabId !== tabId),
+        askingTabs.askingTheSame(tabId, siteOfPrompt(p.kind, p.requestID)),
+      ]);
+      if (!others.length) return true;
+      for (const e of promptEntries(p.kind, p.requestID)) askingTabs.hand(e, others);
+      if (placed.get(key) === 'sheet') {
+        placed.delete(key);
+        handed.push(p);
+      }
+      return false;
     });
     if (sheet === tabId) {
       inPageSheet = undefined;
       shownOn.delete('sheet');
     }
-    if (!mine.length) return;
-    console.log('[background] page gone: refused', mine.length, 'prompt(s) it was waiting for');
-    denyPrompts(() => true, mine.map(([, p]) => p));
+    if (mine.length) {
+      console.log('[background] page gone: ended', mine.length, 'prompt(s) it was waiting for');
+      endPrompts(mine.map(([, p]) => p));
+    }
+    const [next] = handed;
+    if (next) showPromptUi(next.kind, next.requestID);
   };
 
   // HANDLE WINDOW CLOSE *****************************************
