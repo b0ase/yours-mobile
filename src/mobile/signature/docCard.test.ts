@@ -70,7 +70,9 @@ describe('card signature on a document', () => {
 
   test('only the screens with nothing to draw on may scroll', () => {
     const pad = src('./SignaturePad.tsx');
-    expect(pad).toContain("if (!(e.target as Element | null)?.closest?.('.bw-sigpad-turn')) e.preventDefault();");
+    expect(pad).toContain(
+      "if (!(e.target as Element | null)?.closest?.('.bw-sigpad-turn, .bw-sigpad-words')) e.preventDefault();",
+    );
     expect(
       pad
         .split('className="bw-sigpad-turn"')
@@ -82,9 +84,18 @@ describe('card signature on a document', () => {
   test('the second tap of a double tap only ever reaches Cancel', () => {
     const pad = src('./SignaturePad.tsx');
     expect(pad.match(/setChoice\(/g)?.length).toBe(1); // only through turnTo, which starts the wait
-    expect(pad).toContain('onPointerDownCapture={deaf}');
-    expect(pad).toContain('onClickCapture={deaf}');
-    expect(pad.match(/data-cancel/g)?.length).toBe(5); // four Cancel buttons, and the rule
+    expect(pad).toContain('onPointerDownCapture={taps.hear}');
+    expect(pad).toContain('onClickCapture={taps.hear}');
+    expect(pad).toContain('taps.turned();\n    setChoice(to);');
+    expect(pad.match(/data-cancel/g)?.length).toBe(4); // every Cancel button
+  });
+
+  test('somebody with no card signature still reads what they are signing', () => {
+    const pad = src('./SignaturePad.tsx');
+    expect(docCard('1AAA')).toBeDefined(); // there is a card, and nothing on it
+    expect(pad).toContain('const chose = !!card?.path;');
+    expect(pad).toContain('{!chose && details}');
+    expect(pad).toContain('{(!chose || error) && shownNote}');
   });
 
   test('the button can be read in every theme', () => {
