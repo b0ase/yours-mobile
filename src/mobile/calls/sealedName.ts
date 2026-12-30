@@ -7,6 +7,7 @@
  */
 import { Utils } from '@bsv/sdk';
 import type { Friend } from './api';
+import { isShortKey } from './machine';
 
 export const NAMES_PROTOCOL: [2, string] = [2, 'bwallet friend names'];
 /** One key for the whole list: a list of 500 needs it once. */
@@ -16,7 +17,8 @@ const ROUND = 512;
 
 /** What a friend without a name is called, here and in every older wallet. Beside a sealed name the server has this. */
 export const noName = (key: string) => key.slice(0, 10);
-export const hasName = (f: { key: string; name: string }) => f.name !== noName(f.key);
+/** A short key ("02ab12…cd34") is no name either: it is what somebody added from a call is called until they are named. */
+export const hasName = (f: { key: string; name: string }) => f.name !== noName(f.key) && !isShortKey(f.name);
 /** As the server has always kept names. */
 export const cleanName = (key: string, name: string): string =>
   name

@@ -110,21 +110,21 @@ beforeEach(() => {
 describe('two devices with the same account', () => {
   test('a new one gets the names back, and the server never had them', async () => {
     const [a, b] = [await device(), await device()];
-    await add(a, mum, 'Mum');
-    await add(a, tobias, 'Tobias 🎸');
-    expect(readable()).not.toMatch(/Mum|Tobias/);
+    await add(a, mum, 'Mum Example');
+    await add(a, tobias, 'Tobias Example 🎸');
+    expect(readable()).not.toMatch(/Mum Example|Tobias Example/);
     await sync(b);
-    expect(names(b)).toEqual(['Mum', 'Tobias 🎸']);
-    await add(b, mum, 'Mother');
+    expect(names(b)).toEqual(['Mum Example', 'Tobias Example 🎸']);
+    await add(b, mum, 'Mother Example');
     await sync(a);
-    expect(names(a)).toEqual(['Mother', 'Tobias 🎸']);
-    expect(readable()).not.toMatch(/Mum|Mother/);
+    expect(names(a)).toEqual(['Mother Example', 'Tobias Example 🎸']);
+    expect(readable()).not.toMatch(/Mum Example|Mother Example/);
   });
 
   test('a removal still arrives on the other, and an old one doesn’t take away what was changed since', async () => {
     const [a, b] = [await device(), await device()];
-    await add(a, mum, 'Mum');
-    await add(a, tobias, 'Tobias');
+    await add(a, mum, 'Mum Example');
+    await add(a, tobias, 'Tobias Example');
     await add(a, K('c'), 'Cy');
     await sync(b);
     disk = b.disk;
@@ -132,133 +132,133 @@ describe('two devices with the same account', () => {
     await sync(b);
     await sync(a);
     expect([names(a), names(b)]).toEqual([
-      ['Cy', 'Mum'],
-      ['Cy', 'Mum'],
+      ['Cy', 'Mum Example'],
+      ['Cy', 'Mum Example'],
     ]);
     server.down = true;
     disk = b.disk;
     await b.F.removeFriend(mum);
     await sync(b);
     server.down = false;
-    await add(a, mum, 'Mother');
+    await add(a, mum, 'Mother Example');
     await sync(b);
-    expect(names(b)).toEqual(['Cy', 'Mother']);
+    expect(names(b)).toEqual(['Cy', 'Mother Example']);
     expect(b.F.friendsNews().stayed).toHaveLength(1);
   });
 });
 
 describe('one older wallet and one new', () => {
   test('names from before are read as they were, and sealed at the next sync, as old as they are', async () => {
-    await older.save(mum, 'Mum', 'https://x.test/mum.png');
+    await older.save(mum, 'Mum Example', 'https://x.test/mum.png');
     const at = server.rows.get(mum)!.updated_at;
     sentBodies.length = 0;
     const a = await device();
     await sync(a);
-    expect(names(a)).toEqual(['Mum']);
-    expect(readable()).not.toMatch(/"name":"Mum"/);
+    expect(names(a)).toEqual(['Mum Example']);
+    expect(readable()).not.toMatch(/"name":"Mum Example"/);
     expect(server.rows.get(mum)).toMatchObject({ name: noName(mum), updated_at: at, avatar: 'https://x.test/mum.png' });
     await sync(a);
     const b = await device();
     await sync(b);
-    expect([names(a), names(b)]).toEqual([['Mum'], ['Mum']]);
+    expect([names(a), names(b)]).toEqual([['Mum Example'], ['Mum Example']]);
   });
 
   test('the older one shows the start of the key, and can’t wipe the name by saving what it shows', async () => {
     const a = await device();
-    await add(a, mum, 'Mum');
+    await add(a, mum, 'Mum Example');
     expect(older.shows()).toEqual(['02aaaaaaaa']);
     await older.save(mum, '02aaaaaaaa', 'https://x.test/new.png');
     await sync(a);
     const b = await device();
     await sync(b);
-    expect([names(a), names(b)]).toEqual([['Mum'], ['Mum']]);
+    expect([names(a), names(b)]).toEqual([['Mum Example'], ['Mum Example']]);
     expect(a.F.getFriends()[0].avatar).toBe('https://x.test/new.png');
   });
 
   test('a new name from the older one is the newer: taken, then sealed', async () => {
     const a = await device();
-    await add(a, mum, 'Mum');
-    await older.save(mum, 'Mama');
+    await add(a, mum, 'Mum Example');
+    await older.save(mum, 'Mama Example');
     await sync(a);
-    expect(names(a)).toEqual(['Mama']);
+    expect(names(a)).toEqual(['Mama Example']);
     expect(older.shows()).toEqual(['02aaaaaaaa']);
     const b = await device();
     await sync(b);
-    expect(names(b)).toEqual(['Mama']);
+    expect(names(b)).toEqual(['Mama Example']);
   });
 
   test('renamed or removed on another device while an old name is being sealed: that stands', async () => {
-    await older.save(mum, 'Mum');
-    await older.save(tobias, 'Tobias');
+    await older.save(mum, 'Mum Example');
+    await older.save(tobias, 'Tobias Example');
     const a = await device();
     let once = true;
     between = () => {
       if (!once) return;
       once = false;
-      void older.save(mum, 'Mama');
+      void older.save(mum, 'Mama Example');
       server.rows.delete(tobias);
     };
     await sync(a);
     await sync(a);
-    expect(names(a)).toEqual(['Mama']);
+    expect(names(a)).toEqual(['Mama Example']);
     expect(server.rows.has(tobias)).toBe(false);
   });
 
   test('removed there and added again with no name: this device’s name goes back', async () => {
     const a = await device();
-    await add(a, mum, 'Mum');
+    await add(a, mum, 'Mum Example');
     server.rows.delete(mum);
     await older.save(mum, '02aaaaaaaa');
     await sync(a);
     const b = await device();
     await sync(b);
-    expect([names(a), names(b)]).toEqual([['Mum'], ['Mum']]);
+    expect([names(a), names(b)]).toEqual([['Mum Example'], ['Mum Example']]);
   });
 });
 
 describe('a key that isn’t the right one, or a wallet that is locked', () => {
   test('sealed with another wallet’s key: the name here stays, a new device has the start of the key, nothing is written over it', async () => {
     const a = await device();
-    await add(a, mum, 'Mum');
+    await add(a, mum, 'Mum Example');
     const other = walletCallSigner({ wallet: new ProtoWallet(PrivateKey.fromRandom()) } as never).names;
     const theirs = await sealName(other, { key: mum, name: 'Somebody' });
     server.rows.get(mum)!.sealed_name = theirs;
     await sync(a);
     const b = await device();
     await sync(b);
-    expect([names(a), names(b)]).toEqual([['Mum'], ['02aaaaaaaa']]);
+    expect([names(a), names(b)]).toEqual([['Mum Example'], ['02aaaaaaaa']]);
     expect(server.rows.get(mum)!.sealed_name).toBe(theirs);
   });
 
   test('locked while it reads: the names here stay, and the next sync has them all', async () => {
     const [a, b] = [await device(), await device()];
-    await add(a, mum, 'Mum');
+    await add(a, mum, 'Mum Example');
     fails.open = true;
     a.client = clientOf(account);
     await sync(a);
     await sync(b);
-    expect([names(a), names(b)]).toEqual([['Mum'], ['02aaaaaaaa']]);
+    expect([names(a), names(b)]).toEqual([['Mum Example'], ['02aaaaaaaa']]);
     fails.open = false;
     await sync(b);
-    expect(names(b)).toEqual(['Mum']);
+    expect(names(b)).toEqual(['Mum Example']);
   });
 
   test('locked while it saves: kept here and said, never sent readable, sent once it can be; the others don’t wait', async () => {
     const [a, b] = [await device(), await device()];
-    await add(a, tobias, 'Tobias');
+    await add(a, tobias, 'Tobias Example');
     fails.seal = true;
-    await add(a, mum, 'Mum');
+    await add(a, mum, 'Mum Example');
     disk = a.disk;
     await a.F.removeFriend(tobias);
     await sync(a);
-    expect(names(a)).toEqual(['Mum']);
+    expect(names(a)).toEqual(['Mum Example']);
     expect(a.F.friendsNews().waiting).toBe(1);
     expect([...server.rows.keys()]).toEqual([]);
-    expect(readable()).not.toContain('Mum');
+    expect(readable()).not.toContain('Mum Example');
     fails.seal = false;
     await sync(a);
     await sync(b);
-    expect(names(b)).toEqual(['Mum']);
+    expect(names(b)).toEqual(['Mum Example']);
     expect(a.F.friendsNews().waiting).toBe(0);
   });
 
@@ -266,26 +266,97 @@ describe('a key that isn’t the right one, or a wallet that is locked', () => {
     const a = await device();
     await sync(a);
     const other = clientOf(PrivateKey.fromRandom());
-    await expect(other.saveFriend({ key: mum, name: 'Mum', avatar: null }, ME, true)).rejects.toThrow();
+    await expect(other.saveFriend({ key: mum, name: 'Mum Example', avatar: null }, ME, true)).rejects.toThrow();
     expect(server.rows.size).toBe(0);
   });
 });
 
+describe('no name here, and one there that doesn’t open', () => {
+  test('a picture is changed, or they are added again: the sealed name stays, and opens later', async () => {
+    const [a, b] = [await device(), await device()];
+    await add(a, mum, 'Mum Example');
+    const { sealed_name } = server.rows.get(mum)!;
+    fails.open = true;
+    await sync(b);
+    expect(names(b)).toEqual(['02aaaaaaaa']);
+    for (const name of ['02aaaaaaaa', '', '02aaaa…aaaa']) {
+      disk = b.disk;
+      await b.F.addFriend({ key: mum, name, avatar: `https://x.test/${name.length}.png` });
+      await sync(b);
+      expect(server.rows.get(mum)).toMatchObject({
+        sealed_name,
+        name: '02aaaaaaaa',
+        avatar: `https://x.test/${name.length}.png`,
+      });
+    }
+    fails.open = false;
+    await sync(b);
+    expect(names(b)).toEqual(['Mum Example']);
+  });
+  test('the edit waits, and the name opens before it is sent: it stays too', async () => {
+    const [a, b] = [await device(), await device()];
+    await add(a, mum, 'Mum Example');
+    fails.open = true;
+    await sync(b);
+    server.down = true;
+    await add(b, mum, '02aaaaaaaa');
+    server.down = false;
+    fails.open = false;
+    await sync(b);
+    await sync(a);
+    expect([names(a), names(b)]).toEqual([['Mum Example'], ['Mum Example']]);
+  });
+  test('added with no name on a device that hasn’t read the list yet: a name that can be read there stays too', async () => {
+    for (const kind of ['before', 'ready', 'on'] as const) {
+      server.rows.clear();
+      server.kind = kind;
+      await older.save(mum, 'Mum Example');
+      const a = await device();
+      await add(a, mum, '02aaaa…aaaa');
+      expect([kind, ...names(a)]).toEqual([kind, 'Mum Example']);
+    }
+  });
+  test('a new name given there is taken; and a name that was here can still be taken away', async () => {
+    const [a, b] = [await device(), await device()];
+    await add(a, mum, 'Mum Example');
+    fails.open = true;
+    await sync(b);
+    await add(b, mum, 'Mother Example');
+    fails.open = false;
+    await sync(a);
+    expect(names(a)).toEqual(['Mother Example']);
+    await add(a, mum, '');
+    await sync(b);
+    expect([names(a), names(b)]).toEqual([['02aaaaaaaa'], ['02aaaaaaaa']]);
+  });
+});
+
 describe('the server', () => {
+  test('turned on while a wallet runs: the first name after that is sealed already', async () => {
+    server.kind = 'ready';
+    const a = await device();
+    await add(a, tobias, 'Tobias Example');
+    server.kind = 'on';
+    sentBodies.length = 0;
+    await add(a, mum, 'Mum Example');
+    expect(JSON.stringify(sentBodies)).not.toContain('"name":"Mum Example"');
+    expect(readable()).not.toContain('Mum Example');
+  });
+
   test('a sync that fails never loses a name', async () => {
     const [a, b] = [await device(), await device()];
     server.down = true;
-    await add(a, mum, 'Mum');
-    expect(names(a)).toEqual(['Mum']);
+    await add(a, mum, 'Mum Example');
+    expect(names(a)).toEqual(['Mum Example']);
     server.down = false;
     await sync(a);
     server.down = true;
-    await add(a, mum, 'Mother');
+    await add(a, mum, 'Mother Example');
     await sync(b);
     server.down = false;
     await sync(a);
     await sync(b);
-    expect([names(a), names(b)]).toEqual([['Mother'], ['Mother']]);
+    expect([names(a), names(b)]).toEqual([['Mother Example'], ['Mother Example']]);
   });
 
   test('one that doesn’t know about sealed names, or where it isn’t turned on: as before', async () => {
@@ -293,50 +364,52 @@ describe('the server', () => {
       server.rows.clear();
       server.kind = kind;
       const [a, b] = [await device(), await device()];
-      await add(a, mum, 'Mum');
+      await add(a, mum, 'Mum Example');
       await sync(b);
-      expect(names(b)).toEqual(['Mum']);
-      expect(older.shows()).toEqual(['Mum']);
+      expect(names(b)).toEqual(['Mum Example']);
+      expect(older.shows()).toEqual(['Mum Example']);
     }
   });
 
   test('once it was seen to keep them, a readable name is never sent again, whatever it says', async () => {
     const [a, b] = [await device(), await device()];
-    await add(a, tobias, 'Tobias');
+    await add(a, tobias, 'Tobias Example');
     sentBodies.length = 0;
     for (const kind of ['before', 'ready'] as const) {
       server.kind = kind;
-      await add(a, mum, `Mum ${kind}`);
-      expect(readable()).not.toContain('Mum');
-      expect(names(a)).toEqual([`Mum ${kind}`, 'Tobias']);
+      await add(a, mum, `Mum Example ${kind}`);
+      expect(readable()).not.toContain('Mum Example');
+      expect(names(a)).toEqual([`Mum Example ${kind}`, 'Tobias Example']);
       expect(a.F.friendsNews().waiting).toBe(kind === 'before' ? 1 : 0);
     }
     server.kind = 'on';
     await sync(a);
     await sync(b);
-    expect(names(b)).toEqual(['Mum ready', 'Tobias']);
+    expect(names(b)).toEqual(['Mum Example ready', 'Tobias Example']);
   });
 
   test('put back to an older version between two requests: it refuses, and keeps what it had', async () => {
     const a = await device();
     await sync(a);
-    await older.save(mum, 'Mum');
+    await older.save(mum, 'Mum Example');
     server.kind = 'before';
-    await expect(a.client.saveFriend({ key: mum, name: 'Mother', avatar: null }, ME, true)).rejects.toThrow(/keep/);
-    await expect(a.client.sealThere({ key: mum, name: 'Mum' }, ME)).rejects.toThrow();
-    expect(older.shows()).toEqual(['Mum']);
+    await expect(a.client.saveFriend({ key: mum, name: 'Mother Example', avatar: null }, ME, true)).rejects.toThrow(
+      /keep/,
+    );
+    await expect(a.client.sealThere({ key: mum, name: 'Mum Example' }, ME)).rejects.toThrow();
+    expect(older.shows()).toEqual(['Mum Example']);
   });
 
   test('a friend’s sealed name given back for another friend isn’t taken', async () => {
     const [a, b] = [await device(), await device()];
-    await add(a, mum, 'Mum');
-    await add(a, tobias, 'Tobias');
+    await add(a, mum, 'Mum Example');
+    await add(a, tobias, 'Tobias Example');
     const [m, t] = [server.rows.get(mum)!, server.rows.get(tobias)!];
     [m.sealed_name, t.sealed_name] = [t.sealed_name, m.sealed_name];
     await sync(a);
     await sync(b);
     expect([names(a), names(b)]).toEqual([
-      ['Mum', 'Tobias'],
+      ['Mum Example', 'Tobias Example'],
       ['02aaaaaaaa', '02bbbbbbbb'],
     ]);
   });
@@ -346,7 +419,7 @@ describe('what is sealed', () => {
   const { names: s } = walletCallSigner({ wallet: new ProtoWallet(account) } as never);
   test('its length says nothing about the name, and the same name is never sealed the same', async () => {
     const all = await Promise.all(
-      ['Mum', 'Mum', 'A much longer name than that'].map((name) => sealName(s, { key: mum, name })),
+      ['Mum Example', 'Mum Example', 'A much longer name than that'].map((name) => sealName(s, { key: mum, name })),
     );
     expect(new Set(all.map((x) => x.length)).size).toBe(1);
     expect(new Set(all).size).toBe(3);
@@ -354,14 +427,14 @@ describe('what is sealed', () => {
     expect((await sealName(s, { key: mum, name: '\ud83c'.repeat(80) })).length).toBeLessThan(2000);
   });
   test('it opens to what the server would have kept; anything else is no name', async () => {
-    expect(await openName(s, mum, await sealName(s, { key: mum, name: ' Mum\u0007 ' }))).toBe('Mum');
-    const good = await sealName(s, { key: mum, name: 'Mum' });
-    for (const bad of ['', 'Mum', 'v1.', 'v1.AAAA', good.replace('v1.', 'v2.'), good.slice(0, -8)])
+    expect(await openName(s, mum, await sealName(s, { key: mum, name: ' Mum Example\u0007 ' }))).toBe('Mum Example');
+    const good = await sealName(s, { key: mum, name: 'Mum Example' });
+    for (const bad of ['', 'Mum Example', 'v1.', 'v1.AAAA', good.replace('v1.', 'v2.'), good.slice(0, -8)])
       expect(await openName(s, mum, bad)).toBeNull();
   });
   test('500 names are sealed and opened well within one answer’s time', async () => {
     const t = performance.now();
-    const all = await Promise.all(Array.from({ length: 500 }, () => sealName(s, { key: mum, name: 'Mum' })));
+    const all = await Promise.all(Array.from({ length: 500 }, () => sealName(s, { key: mum, name: 'Mum Example' })));
     await Promise.all(all.map((x) => openName(s, mum, x)));
     console.log(`  500 sealed and opened: ${Math.round(performance.now() - t)} ms`);
     expect(performance.now() - t).toBeLessThan(20_000);

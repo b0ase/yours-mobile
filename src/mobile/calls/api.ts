@@ -15,6 +15,7 @@ import type { ServerCall } from './machine';
 import {
   NAMES_KEY_ID,
   NAMES_PROTOCOL,
+  noName,
   readRow,
   sealName,
   type FriendRow,
@@ -244,8 +245,10 @@ export class CallsClient {
     return (await this.call<{ blocks: BlockEntry[] }>('GET', '/api/bitsign/wallet-calls/blocks')).blocks;
   }
 
-  async block(key: string, label?: string) {
-    await this.call('POST', '/api/bitsign/wallet-calls/blocks', { key, label });
+  /** False: they are blocked, but the server couldn't end the call that rings. */
+  async block(key: string, label?: string): Promise<boolean> {
+    const r = await this.call<{ ring_ended?: boolean }>('POST', '/api/bitsign/wallet-calls/blocks', { key, label });
+    return r?.ring_ended !== false;
   }
 
   async unblock(key: string) {
@@ -300,13 +303,18 @@ export class CallsClient {
 
   /**
    * Add or rename. `sealed`: this device knows the server keeps sealed names, so a readable one is never sent again,
-   * whatever the server says now. True when the name was kept sealed.
+   * whatever the server says now. `nameless`: this device has no name for them and nobody gave one, so whatever name the
+   * server has stays there, sealed or not. True when a name was kept sealed.
    */
-  async saveFriend(f: Friend, as?: string, sealed = false): Promise<boolean> {
+  async saveFriend(f: Friend, as?: string, sealed = false, nameless = false): Promise<boolean> {
     if (!this.sealing) await this.friends(as);
-    if (this.sealing === 'no' && sealed) throw new NameWaitsError('The server can’t keep sealed names right now');
     const path = '/api/bitsign/wallet-calls/friends';
     const avatar = f.avatar ?? undefined;
+    if (nameless && this.sealing !== 'no') {
+      await this.call('POST', path, { key: f.key, name: noName(f.key), avatar }, as);
+      return false;
+    }
+    if (this.sealing === 'no' && sealed) throw new NameWaitsError('The server can’t keep sealed names right now');
     if (this.sealing !== 'on' && !sealed) {
       await this.call('POST', path, { key: f.key, name: f.name, avatar }, as);
       return false;

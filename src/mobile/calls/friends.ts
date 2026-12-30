@@ -29,6 +29,8 @@ type Edit = {
   id: string;
   f: Friend | null;
   at: number;
+  /** This device had no name for them and none was given: the one the server may have isn't touched. */
+  nameless?: true;
   /** On its way at least once, so the server may have it although it never said so. */
   sent?: true;
   was?: Seen;
@@ -220,7 +222,15 @@ export const friendsNews = (): FriendsNews => {
 };
 
 const save = (b: Book, f: Friend) => {
-  b.unsaved[f.key] = { id: newId(), f: { key: f.key, name: f.name, avatar: f.avatar ?? null }, at: Date.now() };
+  const had = b.list.find((x) => x.key === f.key);
+  // Taking away a name that was here is an edit like any other. Only not having one says nothing about it.
+  const nameless = !hasName(f) && (b.unsaved[f.key]?.f ? !!b.unsaved[f.key].nameless : !had || !hasName(had));
+  b.unsaved[f.key] = {
+    id: newId(),
+    f: { key: f.key, name: f.name, avatar: f.avatar ?? null },
+    at: Date.now(),
+    ...(nameless && { nameless }),
+  };
 };
 /** The ones removed on another device: put them back, or let them go. */
 export const settleAway = (bringBack: boolean) => {
@@ -285,8 +295,9 @@ async function sendAll(c: Client, me: string, tried = new Set<string>()): Promis
     let keepTheirs: ReadFriend | undefined;
     try {
       if (e.f) {
-        if (!looked && !load(me).seen[key]) {
-          // Look before writing something new: what another device saved is known before ours goes over it.
+        if (!looked && (!load(me).seen[key] || (c.sealing !== 'on' && hasName(e.f)))) {
+          // Look before writing something new: what another device saved is known before ours goes over it, and so is
+          // whether the server keeps sealed names by now.
           looked = true;
           const there = await inTime(c.friends(me));
           change(me, (b) => there.forEach((f) => b.unsaved[f.key] && (b.seen[f.key] ??= seenAs(f))));
@@ -294,7 +305,11 @@ async function sendAll(c: Client, me: string, tried = new Set<string>()): Promis
         // Changed again meanwhile: only the later edit counts, and it has its own turn.
         if (load(me).unsaved[key]?.id !== e.id) continue;
         change(me, (b) => void (b.unsaved[key].sent = true));
-        if (await inTime(c.saveFriend(e.f, me, load(me).sealed))) change(me, (b) => void (b.sealed = true));
+        // No name was given, and the server's could be read: it goes along as it is.
+        const theirs = e.nameless ? load(me).seen[key] : undefined;
+        const f = theirs && hasName(theirs) ? { ...e.f, name: theirs.name } : e.f;
+        if (await inTime(c.saveFriend(f, me, load(me).sealed, e.nameless && f === e.f)))
+          change(me, (b) => void (b.sealed = true));
       } else {
         const now = (await inTime(c.friends(me))).find((f) => f.key === key);
         if (now && !removable(now, e)) keepTheirs = now;
