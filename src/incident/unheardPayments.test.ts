@@ -1,14 +1,18 @@
 /**
- * Another device's payment that the network doesn't have (services/unheardPayments.ts): its coin comes back by itself,
+ * Another device's completed payment that the network doesn't have (services/unheardPayments.ts): its coin comes back by itself,
  * and only on several clean answers from two sources over a day. The two-device sim, no real network.
  */
 import 'fake-indexeddb/auto';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { queuedSend } from '../services/repeatGuard';
+import { walletOwnership } from '../services/inboundSync';
 import { releaseStuckSends } from '../services/stuckSends';
 import { _forgetToMark } from '../services/spentByPayments';
 import {
   checkUnheard,
+  COINS_A_LOOK,
+  HEADERS_A_RUN,
+  LISTED_MS,
   listNotSent,
   LOOK_EVERY_MS,
   LOOKS,
@@ -82,6 +86,8 @@ const deps = (): UnheardDeps => {
       return block === 'stands';
     },
     madeHere: (t) => mine.has(t),
+    owns: walletOwnership(w.root) as never,
+    pause: async () => undefined,
   };
 };
 const look = (o: Partial<UnheardDeps> = {}) => checkUnheard({ ...deps(), ...o });
@@ -95,7 +101,7 @@ const wait = async (hours: number) => {
   return failed;
 };
 /** A payment from A reached B; the network then dropped it. */
-const dropped = async (as: 'unproven' | 'completed' | 'proven' = 'unproven') => {
+const dropped = async (as: 'unproven' | 'completed' | 'proven' = 'completed') => {
   mood = { woc: 'ok', arc: 'ok', wocSpent: 'ok', index: 'ok' };
   kv = {};
   mine = new Set();
@@ -124,27 +130,30 @@ const dropped = async (as: 'unproven' | 'completed' | 'proven' = 'unproven') => 
 };
 
 describe('its coin comes back', () => {
-  for (const as of ['unproven', 'completed'] as const)
-    test(`held as ${as}: after a day of clean answers, by the chain check; the payment stays, as not sent`, async () => {
-      const { txid, id } = await dropped(as);
-      const change = async () => (await w.B.s.findOutputs({ partial: { transactionId: id } })).some((o) => o.spendable);
-      expect(await change()).toBe(true);
-      expect(await wait(23.5)).toEqual([]);
-      expect((await row()).spendable).toBe(false);
-      expect(await wait(6)).toEqual([txid]);
-      // Set failed and its change no longer counted; the coin waits for the chain check.
-      expect(await status(txid)).toBe('failed');
-      expect(await change()).toBe(false);
-      expect((await row()).spendable).toBe(false);
-      expect(await shown()).toBe(0);
-      expect((await listNotSent(deps())).map((x) => [x.txid, x.sats])).toEqual([[txid, COIN]]);
-      await w.admit(w.B);
-      expect(await shown()).toBe(COIN);
-      // The other device's rows coming again change nothing.
-      await both();
-      await both();
-      expect(await shown()).toBe(COIN);
-    }, 60_000);
+  test('after a day of clean answers, by the chain check; the payment stays, as not gone through', async () => {
+    const { txid, id } = await dropped();
+    const change = async () => (await w.B.s.findOutputs({ partial: { transactionId: id } })).some((o) => o.spendable);
+    expect(await change()).toBe(true);
+    expect(await wait(23.5)).toEqual([]);
+    expect((await row()).spendable).toBe(false);
+    expect(await wait(6)).toEqual([txid]);
+    // Set failed and its change no longer counted; the coin waits for the chain check.
+    expect(await status(txid)).toBe('failed');
+    expect(await change()).toBe(false);
+    expect((await row()).spendable).toBe(false);
+    expect(await shown()).toBe(0);
+    const [listed, ...more] = await listNotSent(deps());
+    // What it pays, not the coin it came from; and when it was made.
+    expect(listed).toMatchObject({ txid, amountSats: 20_000, made: expect.any(Number) });
+    expect(listed.to).toEqual([expect.stringMatching(/^1[1-9A-HJ-NP-Za-km-z]{25,}$/)]);
+    expect(more).toEqual([]);
+    await w.admit(w.B);
+    expect(await shown()).toBe(COIN);
+    // The other device's rows coming again change nothing.
+    await both();
+    await both();
+    expect(await shown()).toBe(COIN);
+  }, 60_000);
 
   test('its block was replaced and the network dropped it: the same', async () => {
     const { txid } = await dropped('proven');
@@ -177,7 +186,7 @@ describe('its coin comes back', () => {
     // As the closed app left it: written down, set failed, nothing on the chain check's list.
     const key = Object.keys(kv)[0];
     const kept = kv[key] as { pays: Record<string, { failed?: object; next: number }> };
-    kept.pays[txid] = { ...kept.pays[txid], next: Date.now(), failed: { at: Date.now(), was: 'unproven', sats: COIN } };
+    kept.pays[txid] = { ...kept.pays[txid], next: Date.now(), failed: { at: Date.now(), was: 'completed' } };
     await w.B.s.updateTransaction(id, { status: 'failed' });
     await w.admit(w.B);
     expect((await row()).spendable).toBe(false);
@@ -188,6 +197,12 @@ describe('its coin comes back', () => {
 });
 
 describe('it does not', () => {
+  test('an unconfirmed payment: that stays with the week-old review and the person’s Cancel', async () => {
+    const { txid } = await dropped('unproven');
+    await stays(txid);
+    expect((Object.values(kv)[0] as { pays: object }).pays).toEqual({});
+  }, 60_000);
+
   const stays = async (txid: string, hours = 80) => {
     expect(await wait(hours)).toEqual([]);
     expect(await status(txid)).not.toBe('failed');
@@ -207,6 +222,20 @@ describe('it does not', () => {
     test(`${why}`, async () => {
       const { txid } = await dropped();
       Object.assign(mood, m);
+      await stays(txid);
+    }, 60_000);
+
+  // The payment is out there. ARC only knows what was sent through it, so its "not found" is taken as given here.
+  const wrong: Record<string, Partial<typeof mood>> = {
+    'WhatsOnChain is wrong about everything': { woc: 'unknown', wocSpent: 'unspent' },
+    'the 1Sat index is wrong': { index: 'unspent' },
+    'WhatsOnChain is wrong about the payment and the 1Sat index about its coin': { woc: 'unknown', index: 'unspent' },
+  };
+  for (const [why, m] of Object.entries(wrong))
+    test(`${why}, for days`, async () => {
+      const { txid, tx } = await dropped();
+      w.chain.accept(tx, { walletBroadcast: true });
+      Object.assign(mood, { arc: 'unknown' }, m);
       await stays(txid);
     }, 60_000);
 
@@ -341,7 +370,7 @@ describe('the network has it later', () => {
     w.chain.accept(tx, { walletBroadcast: true });
     w.advance(HOUR);
     expect((await look()).back).toEqual([txid]);
-    expect(await status(txid)).toBe('unproven');
+    expect(await status(txid)).toBe('completed');
     expect((await row()).spendable).toBe(false);
     await w.admit(w.B);
     expect(await shown()).toBe(truth());
@@ -368,5 +397,117 @@ describe('the network has it later', () => {
     await w.giveUp('B', ours);
     expect(await row()).toMatchObject({ spendable: false, spentBy: id });
     _forgetToMark();
+  }, 60_000);
+});
+
+test('listed for 30 days, then only looked for', async () => {
+  const { txid } = await dropped();
+  await wait(30);
+  const [{ at }] = await listNotSent(deps());
+  const on = (ms: number) => listNotSent({ ...deps(), now: () => at + ms });
+  expect(LISTED_MS).toBe(30 * 24 * HOUR);
+  expect((await on(LISTED_MS - 1)).length).toBe(1);
+  expect(await on(LISTED_MS)).toEqual([]);
+  expect(Object.keys((Object.values(kv)[0] as { pays: object }).pays)).toEqual([txid]);
+}, 60_000);
+
+describe('how much it asks and reads at a time', () => {
+  /** `n` more completed payments, each holding a coin, all like the one there is. */
+  const more = async (n: number, id: number, proof: (i: number) => number | undefined = () => undefined) => {
+    const [t] = await w.B.s.findTransactions({ partial: { transactionId: id }, noRawTx: true });
+    const coin = await row();
+    for (let i = 0; i < n; i++) {
+      const by = await w.B.s.insertTransaction({
+        ...t,
+        transactionId: 0,
+        txid: (i + 1).toString(16).padStart(64, '0'),
+        reference: `more ${i}`,
+        provenTxId: proof(i),
+      });
+      await w.B.s.insertOutput({ ...coin, outputId: 0, vout: 1000 + i, spendable: false, spentBy: by });
+    }
+  };
+
+  test('a payment with many coins: a few a look, others the next time', async () => {
+    const { id } = await dropped();
+    const coin = await row();
+    for (let i = 0; i < 40; i++)
+      await w.B.s.insertOutput({ ...coin, outputId: 0, vout: 1000 + i, spendable: false, spentBy: id });
+    const looks: string[][] = [];
+    for (let i = 0; i < 2; i++) {
+      const seen: string[] = [];
+      await look({ spent: [async (o) => (seen.push(o), { state: 'unspent' }), async () => ({ state: 'unspent' })] });
+      looks.push(seen);
+      w.advance(LOOK_EVERY_MS);
+    }
+    expect(looks.map((x) => x.length)).toEqual([COINS_A_LOOK, COINS_A_LOOK]);
+    expect(new Set(looks.flat()).size).toBe(2 * COINS_A_LOOK);
+  }, 60_000);
+
+  test('block headers: so many a run, one a block in it, and every payment gets its turn', async () => {
+    const { id } = await dropped('proven');
+    const [t] = await w.B.s.findTransactions({ partial: { transactionId: id }, noRawTx: true });
+    const [p] = await w.B.s.findProvenTxs({ partial: { provenTxId: t.provenTxId } });
+    const proofs: number[] = [];
+    for (let i = 0; i < 50; i++)
+      proofs.push(
+        await w.B.s.insertProvenTx({
+          ...p,
+          provenTxId: 0,
+          txid: (i + 1).toString(16).padStart(64, '0'),
+          height: 500 + i,
+        }),
+      );
+    await more(60, id, (i) => proofs[i % 50]);
+    const asked: number[] = [];
+    const rootStands = async (_: string, height: number) => (asked.push(height), true);
+    for (let i = 0; i < 4; i++) {
+      const before = asked.length;
+      await look({ rootStands });
+      const now = asked.slice(before);
+      expect(now.length).toBeLessThanOrEqual(HEADERS_A_RUN);
+      expect(new Set(now).size).toBe(now.length);
+      w.advance(HOUR / 2);
+    }
+    expect(new Set(asked).size).toBe(51);
+  }, 60_000);
+
+  test('completed payments are read in short turns', async () => {
+    const { id } = await dropped();
+    await more(450, id);
+    const d = deps();
+    let most = 0;
+    let into = 0;
+    let rows = 0;
+    const run: UnheardDeps['run'] = (fn) =>
+      d.run(async (s) => {
+        const store = s as { findTransactions: (a: { partial: object }) => Promise<unknown[]> };
+        let n = 0;
+        let coins = 0;
+        const counted = new Proxy(store, {
+          get: (o, k) => {
+            const v = Reflect.get(o, k, o) as unknown;
+            if (typeof v !== 'function') return v;
+            if (k === 'findOutputs') coins++;
+            return k === 'findTransactions'
+              ? async (a: { partial: object }) => {
+                  const r = await store.findTransactions(a);
+                  n += r.length;
+                  return r;
+                }
+              : (v as (...x: unknown[]) => unknown).bind(o);
+          },
+        });
+        const r = await fn(counted);
+        most = Math.max(most, n);
+        into = Math.max(into, coins);
+        rows += n;
+        return r;
+      });
+    await look({ run });
+    expect(rows).toBeGreaterThan(450);
+    expect(most).toBeLessThanOrEqual(200);
+    expect(into).toBeLessThanOrEqual(25); // payments looked into in one turn
+    expect(Object.keys((Object.values(kv)[0] as { pays: object }).pays).length).toBe(451);
   }, 60_000);
 });

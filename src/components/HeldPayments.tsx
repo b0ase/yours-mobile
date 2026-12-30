@@ -9,8 +9,8 @@ import {
   ELSEWHERE_LABEL,
   heldLineItems,
   NEVER_SEEN_NOTE,
-  NOT_SENT_LABEL,
   NOT_SENT_NOTE,
+  notSentLine,
   RESTORED_LABEL,
 } from './heldPaymentLines';
 
@@ -110,8 +110,7 @@ export const HeldPaymentsView = ({
       )}
       {notSent.map((p) => (
         <div key={p.txid} style={{ marginTop: 4 }}>
-          {NOT_SENT_LABEL}
-          {hidden ? '' : ` · ${fmt(p.sats)}`}
+          {notSentLine(p, fmt, hidden)}
         </div>
       ))}
       {notSent.length > 0 && <div>{NOT_SENT_NOTE}</div>}

@@ -9,6 +9,7 @@ import {
   NEVER_SEEN_NOTE,
   NOT_SENT_LABEL,
   NOT_SENT_NOTE,
+  notSentLine,
   RESTORED_LABEL,
 } from './heldPaymentLines';
 import { unsentOutcomeText as outcomeText } from '../services/stuckSends';
@@ -96,14 +97,19 @@ describe('held payments under the balance (task 54 review, rounds 2 and 3)', () 
     expect(src).toContain("if (p) void act(p.txid, 'send', true);");
     expect(src).toContain('<SendConfirmation');
   });
-  test('another device’s payment the network never had: shown as not sent, with nothing to press', () => {
-    const notSent = [{ txid: 'c'.repeat(64), at: 0, sats: 20_000 }];
-    const html = view([], { notSent });
-    expect(html).toContain(`${NOT_SENT_LABEL} · 20000 sats`);
+  test('another device’s payment that didn’t go through: when, how much and to whom; nothing to press', () => {
+    const p = { txid: 'c'.repeat(64), at: 0, made: Date.UTC(2026, 5, 15, 12), amountSats: 20_000, to: [ADDR] };
+    const html = view([], { notSent: [p] });
+    expect(html).toContain(NOT_SENT_LABEL);
+    expect(html).toContain('2026');
+    expect(html).toContain('· 20000 sats to 1BoatSLRHt…');
     expect(html).toContain(NOT_SENT_NOTE);
     expect(html).not.toContain('<button');
     expect(html).not.toContain('never sent from this device');
-    expect(view([], { notSent, hidden: true })).not.toContain('20000');
+    expect(view([], { notSent: [p], hidden: true })).not.toContain('20000');
+    expect(notSentLine({ ...p, to: [ADDR, ADDR] }, sats)).toContain('to 2 recipients');
+    // Its bytes can't be read: no amount, never a guess.
+    expect(notSentLine({ txid: p.txid, at: 0 }, sats)).toBe(NOT_SENT_LABEL);
   });
   test('shown on the phone card and the extension balance', () => {
     for (const f of ['../mobile/wallet/WalletCard.tsx', '../pages/BsvWallet.tsx'])

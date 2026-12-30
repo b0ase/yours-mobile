@@ -1,14 +1,15 @@
 /**
- * Payments synced in from another device that the network doesn't have (follow-up to PR 815, 30 Dec 2026).
+ * Payments synced in as completed that the network doesn't have (follow-up to PR 815, 30 Dec 2026).
  *
- * A coin such a payment spends is held as spent here. The network can drop a payment that was sent, and the automatic coin
- * check looks again only at coins it marked itself, so nothing brought the coin back (an unconfirmed copy was given up on
- * after a week, stuckSends.ts; one held as completed, never). This is the coin check's look at those payments.
+ * A coin such a payment spends is held as spent here, and nothing brought it back: the automatic coin check looks again
+ * only at coins it marked itself, and the week-old review (stuckSends.ts) only at payments still unconfirmed. Those stay
+ * with that review and the person's own Cancel, where the wallet can say the other device may still send it: never here.
  *
- * Which: another device's, or restored from a backup, held here as sent or completed with no proof, holding a coin of this
- * wallet. Never one this device made or is still sending (`madeHere`). One with a proof is in a block and left alone,
- * unless that block was replaced: for a week after a payment was made, its proof is held against the chain's headers.
- * Failing that only means it is looked at, by the same rules; if it is proven again it is dropped.
+ * Which: another device's, or restored from a backup, held here as completed, holding a coin of this wallet, and either
+ *  - with no proof, or
+ *  - made in the last week, with a proof whose block was replaced: the header at that height arrived, and has another
+ *    root (headerRoots). A header that can't be read says nothing.
+ * That only means it is looked at. Never one this device made or is still sending (`madeHere`).
  *
  * A clean look is one where, at the same time,
  *  - WhatsOnChain and ARC each say they don't have the payment, and
@@ -16,16 +17,18 @@
  *    answers "not found" for the spend of a coin it has never seen).
  * An error, a rate limit or no reply is no answer: the look doesn't count, and undoes nothing. Any source having the
  * payment starts the count again. It takes LOOKS clean looks, at least LOOK_EVERY_MS apart, over at least UNHEARD_MS: an
- * outage or an index that is behind can't add up to that.
+ * outage or an index that is behind can't add up to that. A payment spends all its coins or none, so a look asks about a
+ * few of them, others each time.
  *
- * Then the payment is set failed, kept, and shown as not sent (components/HeldPayments.tsx), and its coins go on the
- * admission list: the chain check asks once more about each and frees it, never this. Its change is no longer counted.
+ * Then the payment is set failed, kept, and shown as not gone through (components/HeldPayments.tsx), and its coins go on
+ * the admission list: the chain check asks once more about each and frees it, never this. Its change is no longer counted.
  *
  * It is still looked for after that. If the network turns out to have it, it counts again as it did, and takes its coins
  * back; one another payment here has since used goes to it if that payment fails (spentByPayments.ts).
  */
 import { queueForAdmission } from './inboundSync';
 import { keepHeld, markInputs, type MarkStore } from './spentByPayments';
+import { decodePayment, type OwnsOutput } from './stuckSends';
 
 type Row = Record<string, unknown>;
 type Known = 'known' | 'unknown' | 'unclear';
@@ -43,7 +46,14 @@ const LATER_MS = 6 * 3_600_000;
 const WEEK_MS = 7 * 24 * 3_600_000;
 /** Payments a run asks about. */
 const PER_RUN = 10;
-/** How long a payment is listed as not sent. */
+/** Coins a look asks about. */
+export const COINS_A_LOOK = 5;
+/** Block headers a run reads; the rest wait their turn. */
+export const HEADERS_A_RUN = 20;
+/** Payments read in one turn with the store, and those then looked into. */
+const PAGE = 200;
+const A_TURN = 25;
+/** How long a payment is listed as not gone through. */
 export const LISTED_MS = 30 * 24 * 3_600_000;
 
 export type Entry = {
@@ -51,13 +61,21 @@ export type Entry = {
   since?: number;
   looks: number;
   next: number;
-  /** Set just before the payment is set failed: what it was, and how much its coins hold. */
-  failed?: { at: number; was: string; sats: number };
+  /** Set just before the payment is set failed: what it was, and what it pays, for the list. */
+  failed?: { at: number; was: string } & Paid;
 };
-/** `sweptAt`: when the completed payments were last gone through (there can be thousands). */
-export type Unheard = { pays: Record<string, Entry>; sweptAt?: number };
+/**
+ * When it was made, and what it pays someone else, read from its own bytes (never a backup's word). No amount: its bytes
+ * can't be read.
+ */
+type Paid = { made?: number; amountSats?: number; to?: string[] };
+/**
+ * `sweptAt`: when the completed payments were last gone through (there can be thousands). `proofs`: payments whose proof
+ * is still to be held against its block's header.
+ */
+export type Unheard = { pays: Record<string, Entry>; sweptAt?: number; proofs?: string[] };
 /** A payment the network never had, for the list under the balance. */
-export type NotSent = { txid: string; at: number; sats: number };
+export type NotSent = { txid: string; at: number } & Paid;
 
 export type UnheardStore = MarkStore & {
   updateTransaction(id: number, update: Row, trx?: unknown): Promise<unknown>;
@@ -80,6 +98,9 @@ export type UnheardDeps = {
   rootStands: (root: string, height: number) => Promise<boolean>;
   /** This device made it, let it go out, or holds it back itself (services/releaseMarks.ts). */
   madeHere: (txid: string) => boolean;
+  /** Is an output the wallet's own (inboundSync.ts walletOwnership)? For what the payment pays someone else. */
+  owns: OwnsOutput;
+  pause?: (ms: number) => Promise<unknown>;
   now?: () => number;
   log?: (...a: unknown[]) => void;
 };
@@ -93,12 +114,13 @@ export async function listNotSent(d: Pick<UnheardDeps, 'kv' | 'identityKey' | 'n
   const now = d.now?.() ?? Date.now();
   return Object.entries((await read(d)).pays)
     .flatMap(([txid, e]) =>
-      e.failed && now - e.failed.at < LISTED_MS ? [{ txid, at: e.failed.at, sats: e.failed.sats }] : [],
+      e.failed && now - e.failed.at < LISTED_MS
+        ? [{ txid, at: e.failed.at, made: e.failed.made, amountSats: e.failed.amountSats, to: e.failed.to }]
+        : [],
     )
     .sort((a, b) => b.at - a.at);
 }
 
-const WATCHED = ['unproven', 'completed'];
 /** Requests of this device's own: anything but a copy, held or never to be sent. */
 const COPY_REQ = new Set(['nosend', 'unknown', 'completed', 'invalid', 'doubleSpend']);
 
@@ -123,7 +145,7 @@ async function linkedCoins(store: UnheardStore, transactionId: number): Promise<
 async function heldBy(store: UnheardStore, userId: number, txid: string, madeHere: boolean): Promise<Held | undefined> {
   const [t] = await store.findTransactions({ partial: { userId, txid }, noRawTx: true });
   if (typeof t?.transactionId !== 'number' || madeHere) return undefined;
-  if (!WATCHED.includes(String(t.status))) return undefined;
+  if (t.status !== 'completed') return undefined;
   if ((await store.findProvenTxReqs({ partial: { txid } })).some((q) => !COPY_REQ.has(String(q.status))))
     return undefined;
   const coins = await linkedCoins(store, t.transactionId);
@@ -134,6 +156,39 @@ async function heldBy(store: UnheardStore, userId: number, txid: string, madeHer
   return { t: t as Held['t'], coins, proof: { root: p.merkleRoot, height: p.height } };
 }
 
+/** What the payment pays someone else, from its own bytes. */
+async function paidBy(store: UnheardStore, d: UnheardDeps, t: Held['t']): Promise<Paid> {
+  const made = new Date(t.created_at as Date).getTime();
+  const when = Number.isFinite(made) ? { made } : {};
+  const got = await store.getProvenOrRawTx?.(String(t.txid)).catch(() => undefined);
+  let raw = got?.rawTx ?? got?.proven?.rawTx;
+  if (!raw?.length)
+    raw = (await store.findTransactions({ partial: { transactionId: t.transactionId } }))[0]?.rawTx as typeof raw;
+  const rows = await store.findOutputs({ partial: { transactionId: t.transactionId } });
+  const paid = await decodePayment(raw, async (vout, script) => {
+    const row = rows.find((o) => o.vout === vout);
+    return !!row && (await d.owns(row as never, script).catch(() => false));
+  });
+  return paid ? { ...when, amountSats: paid.amountSats, to: paid.recipients.map((r) => r.to) } : when;
+}
+
+/**
+ * Is `root` the root of the block at `height`? Read from the header itself, asked for each time: the client's own
+ * isValidRootForHeight says false when the lookup fails, and the wallet keeps headers it has already read
+ * (headerPrefetch.ts). Throws unless a whole header arrived.
+ */
+export function headerRoots(services: unknown): UnheardDeps['rootStands'] {
+  const client = (services as { chaintracks?: { getHeaderBytes?: (height: number) => Promise<ArrayLike<number>> } })
+    ?.chaintracks;
+  return async (root, height) => {
+    if (typeof client?.getHeaderBytes !== 'function') throw new Error('no block headers');
+    const header = Array.from(await client.getHeaderBytes(height));
+    if (header.length !== 80) throw new Error('not a block header');
+    const at = header.slice(36, 68).reverse();
+    return at.map((b) => b.toString(16).padStart(2, '0')).join('') === root.toLowerCase();
+  };
+}
+
 /** What the sources say together: 'known' if any has it, 'unknown' only when every one of at least two cleanly does not. */
 async function ask(txid: string, sources: UnheardDeps['has']): Promise<Known> {
   if (sources.length < 2) return 'unclear';
@@ -142,17 +197,17 @@ async function ask(txid: string, sources: UnheardDeps['has']): Promise<Known> {
   return said.every((x) => x === 'unknown') ? 'unknown' : 'unclear';
 }
 
-/** The coins every source calls unspent; 'known' if one names this payment as the spender; 'unclear' without an answer. */
-async function unspentCoins(d: UnheardDeps, txid: string, coins: Held['coins']): Promise<Held['coins'] | Known> {
+/** How many of these coins every source calls unspent; 'known' if one names this payment as the spender; 'unclear' without an answer. */
+async function unspentCoins(d: UnheardDeps, txid: string, coins: Held['coins']): Promise<number | Known> {
   if (d.spent.length < 2) return 'unclear';
-  const free: Held['coins'] = [];
+  let free = 0;
   for (const c of coins) {
     const said = await Promise.all(d.spent.map((s) => s(c.op).catch((): Spent => ({ state: 'unclear' }))));
     if (said.some((x) => x.state === 'spent' && x.by?.toLowerCase() === txid)) return 'known';
     if (said.every((x) => x.state === 'spent')) continue; // by another payment: not ours to give back
     if (!said.every((x) => x.state === 'unspent')) return 'unclear';
     if ((await d.coinKnown(c.op.slice(0, 64)).catch((): Known => 'unclear')) !== 'known') return 'unclear';
-    free.push(c);
+    free++;
   }
   return free;
 }
@@ -229,29 +284,66 @@ export async function checkUnheard(d: UnheardDeps): Promise<UnheardReport> {
   const all = kept.pays;
   const save = () => d.kv.set({ [keyOf(d.identityKey)]: kept });
   const sweep = now() - (kept.sweptAt ?? 0) >= LATER_MS;
-  const withProof: { txid: string; proof: Proof }[] = [];
-  const userId = await d.run(async (s) => {
-    const store = s as UnheardStore;
-    const [user] = await store.findUsers({ partial: { identityKey: d.identityKey } });
-    if (!user) return undefined;
-    for (const status of sweep ? WATCHED : ['unproven'])
-      for (const t of await store.findTransactions({ partial: { userId: user.userId, status }, noRawTx: true })) {
-        const txid = String(t.txid ?? '').toLowerCase();
-        if (!txid || all[txid]) continue;
-        if (t.provenTxId != null && !(now() - new Date(t.created_at as Date).getTime() < WEEK_MS)) continue;
-        const h = await heldBy(store, user.userId, txid, d.madeHere(txid));
-        if (h?.proof) withProof.push({ txid, proof: h.proof });
-        else if (h) all[txid] = { looks: 0, next: now() };
-      }
-    return user.userId;
-  });
+  const userId = await d.run(
+    async (s) => (await (s as UnheardStore).findUsers({ partial: { identityKey: d.identityKey } }))[0]?.userId,
+  );
   if (userId === undefined) return report;
-  if (sweep) kept.sweptAt = now();
-  const stands = (p: Proof) => d.rootStands(p.root, p.height).catch(() => undefined);
-  for (const p of withProof) {
-    if (d.stopped()) return report;
-    if ((await stands(p.proof)) === false) all[p.txid] = { looks: 0, next: now() };
+  const pause = d.pause ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+  const heldNow = (txid: string) => d.run((s) => heldBy(s as UnheardStore, userId, txid, d.madeHere(txid)));
+  if (sweep) {
+    // In short turns, a payment made meanwhile going first. A page that shifts under this is made good next time.
+    for (let offset = 0; ; offset += PAGE) {
+      if (d.stopped()) return report;
+      const rows = await d.run((s) =>
+        (s as UnheardStore).findTransactions({
+          partial: { userId, status: 'completed' },
+          noRawTx: true,
+          paged: { limit: PAGE, offset },
+        }),
+      );
+      const some = rows.filter(
+        (t) =>
+          t.txid &&
+          !all[String(t.txid).toLowerCase()] &&
+          (t.provenTxId == null || now() - new Date(t.created_at as Date).getTime() < WEEK_MS),
+      );
+      for (let i = 0; i < some.length; i += A_TURN) {
+        if (d.stopped()) return report;
+        await d.run(async (s) => {
+          for (const t of some.slice(i, i + A_TURN)) {
+            const txid = String(t.txid).toLowerCase();
+            const h = await heldBy(s as UnheardStore, userId, txid, d.madeHere(txid));
+            if (h && !h.proof) all[txid] = { looks: 0, next: now() };
+            else if (h && !kept.proofs?.includes(txid)) (kept.proofs ??= []).push(txid);
+          }
+        });
+        await pause(20);
+      }
+      if (rows.length < PAGE) break;
+      await pause(20);
+    }
+    kept.sweptAt = now();
+    await save();
   }
+  /** One question a block, however many payments are in it. */
+  const roots = new Map<string, Promise<boolean | undefined>>();
+  const stands = (p: Proof) => {
+    const k = `${p.height}|${p.root}`;
+    if (!roots.has(k))
+      roots.set(
+        k,
+        d.rootStands(p.root, p.height).catch(() => undefined),
+      );
+    return roots.get(k)!;
+  };
+  while (kept.proofs?.length && roots.size < HEADERS_A_RUN && !d.stopped()) {
+    const txid = kept.proofs[0];
+    const h = all[txid] ? undefined : await heldNow(txid);
+    // No answer: asked again after the next sweep.
+    if (h && (!h.proof || (await stands(h.proof)) === false)) all[txid] = { looks: 0, next: now() };
+    kept.proofs.shift();
+  }
+  await save();
   const due = Object.keys(all)
     .filter((x) => all[x].next <= now())
     .sort((a, b) => all[a].next - all[b].next);
@@ -297,17 +389,20 @@ export async function checkUnheard(d: UnheardDeps): Promise<UnheardReport> {
       continue;
     }
     const has = await ask(txid, d.has);
-    const free = has === 'unknown' ? await unspentCoins(d, txid, h.coins) : has;
+    // Others each time, round and round.
+    const from = (e.looks * COINS_A_LOOK) % h.coins.length;
+    const some = [...h.coins.slice(from), ...h.coins.slice(0, from)].slice(0, COINS_A_LOOK);
+    const free = has === 'unknown' ? await unspentCoins(d, txid, some) : has;
     if (free === 'unclear' || free === 'unknown') again(SOON_MS);
-    else if (free === 'known' || !free.length) {
+    else if (free === 'known' || !free) {
       all[txid] = { looks: 0, next: now() + LOOK_EVERY_MS };
     } else {
       e.since ??= now();
       e.looks++;
       again(LOOK_EVERY_MS);
       if (e.looks >= LOOKS && now() - e.since >= UNHEARD_MS && !d.stopped()) {
-        const sats = free.reduce((n, c) => n + c.sats, 0);
-        e.failed = { at: now(), was: h.t.status, sats };
+        const paid = await d.run((s) => paidBy(s as UnheardStore, d, h.t));
+        e.failed = { at: now(), was: h.t.status, ...paid };
         e.next = now() + SOON_MS;
         await save(); // before it is set failed, so an app closed in between still looks for it
         if (await d.run((s) => setAside(s as UnheardStore, d, userId, txid, h.proof))) {

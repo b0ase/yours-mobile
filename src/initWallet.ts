@@ -31,7 +31,13 @@ import { recordAutoCleared } from './services/autoCoinResync';
 import { wocSpentStatus } from './services/coinPreflight';
 import { endLocalCancels } from './services/localCancel';
 import { markOldPaymentsOnce } from './services/spentByPayments';
-import { checkUnheard, listNotSent, SOON_MS as UNHEARD_EVERY_MS, type NotSent } from './services/unheardPayments';
+import {
+  checkUnheard,
+  headerRoots,
+  listNotSent,
+  SOON_MS as UNHEARD_EVERY_MS,
+  type NotSent,
+} from './services/unheardPayments';
 import { guardIntake } from './services/guardIntake';
 import { sizeAwareBroadcast } from './services/bigBroadcast';
 import {
@@ -1437,7 +1443,7 @@ export const initWallet = async (
     save: (r) => chrome.storage.local.set({ [releaseKey]: r }),
   });
   await releaseMarks.hydrate();
-  // The coin check's look at another device's payments that have no proof (services/unheardPayments.ts): two sources for
+  // The coin check's look at another device's completed payments with no standing proof (services/unheardPayments.ts): two sources for
   // the payment, two for its coins, over at least a day. One run at a time, never on a closed wallet.
   const unheardKv = {
     get: (k: string) => chrome.storage.local.get(k),
@@ -1463,12 +1469,8 @@ export const initWallet = async (
         has: seenBy,
         spent: [woc.spent, stack.spent],
         coinKnown: woc.txKnown,
-        rootStands: async (root, height) => {
-          const headers = await toolboxServices.getChainTracker();
-          // A height it hasn't reached is no answer about the block that was there.
-          if ((await headers.currentHeight()) < height) throw new Error('headers behind');
-          return headers.isValidRootForHeight(root, height);
-        },
+        rootStands: headerRoots(toolboxServices),
+        owns: ownsOutput as never,
         madeHere: (txid) => releaseMarks.known(txid) || releaseMarks.released(txid),
         log: (...a) => console.warn(...a),
       });
