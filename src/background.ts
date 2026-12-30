@@ -1,6 +1,8 @@
 /* global chrome */
 import './utils/abortSignalPolyfill'; // AbortSignal.timeout / any on iOS 15 (utils/abortTimeout.ts): before anything else
 import { siteAfterNavigation } from './mobile/theme/tabSiteNav';
+import { SITE_LOOK_ASK_ACTION, SiteLook } from './services/siteLookTab';
+import { SITE_NEWS_KEY, siteIsOff } from './services/siteNews';
 import { IS_EXTENSION } from './mobile/extension';
 import { CLOSE_FOR_RELOAD_ACTION, CLOSE_FOR_RELOAD_CAP_MS, settleWithin } from './mobile/account/closeForReload';
 import { SheetFirstGate } from './services/sheetFirst';
@@ -2158,7 +2160,8 @@ const identityGrants = new SiteSignal();
 
 /** Who may close the wallet with its own button (services/walletToggle.ts): a site this account is connected to now. */
 const connectedSites = new ConnectedSites(() => chrome.storage.local);
-const connectedNow = async (site: string): Promise<boolean> => {
+/** `look`: asked only to wear its look. One that was taken off is not back by a permission it still holds (siteNews.ts). */
+const connectedNow = async (site: string, look = false): Promise<boolean> => {
   await chromeStorageService.getAndSetStorage();
   const now = Date.now();
   return isConnectedNow(site, unlockedIdentityKey(), {
@@ -2166,6 +2169,7 @@ const connectedNow = async (site: string): Promise<boolean> => {
     blockState: siteBlockState,
     needsReconnect: (o) => updateReconnectState((s) => ({ result: needsReconnect(s, o, now) })),
     holdsIdentity: async (o) => {
+      if (look && siteIsOff((await chrome.storage.local.get(SITE_NEWS_KEY))[SITE_NEWS_KEY], o)) return false;
       const grants = (await accountContext?.permissionStore?.listGrants()) ?? [];
       return grants.some((g) => sameSite(g.key.originator, o) && isIdentityGrant(g, now));
     },
@@ -2176,10 +2180,19 @@ const connecting = (originator: string | undefined): (() => void) => {
   if (!originator || originator === ADMIN_ORIGINATOR) return () => undefined;
   const site = normalizeOriginator(originator);
   const stamp = connectedSites.stamp(site);
-  return () => void connectedSites.note(site, unlockedIdentityKey(), stamp).catch(() => undefined);
+  return () =>
+    void connectedSites
+      .note(site, unlockedIdentityKey(), stamp)
+      .catch(() => undefined)
+      .then(() => pushSiteTheme());
 };
 const noLongerConnected = (originator: string | undefined) => {
-  if (originator) void connectedSites.forget(originator).catch(() => undefined);
+  // A look that was looked up goes as soon as it is written (services/siteLookTab.ts).
+  if (originator)
+    void connectedSites
+      .forget(originator)
+      .catch(() => undefined)
+      .then(() => pushSiteTheme());
 };
 
 let siteReadCounter = 0;
@@ -2709,35 +2722,23 @@ const hideInPageSheet = () => {
   shownOn.delete('sheet');
   chrome.tabs?.sendMessage(tabId, { action: 'BWX_INPAGE_SHEET_HIDE' }).catch(() => undefined);
 };
-// Connected-site themes (mobile/theme/connectTheme.ts): tab → the bundled pack its site declared after connecting.
-// The open panel wears the active tab's pack and goes back to the user's own theme on any other tab.
-const siteThemeTabs = new Map<number, AccentId>();
-let siteThemeShown: AccentId | null = null;
-const activeTabId = async (): Promise<number | undefined> => {
-  try {
-    const [t] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    return t?.id;
-  } catch {
-    return undefined;
-  }
-};
-// Tabs whose page has talked to the wallet → that page's origin (from Chrome). The panel wears the active one's
-// v2 theme file while the user has it connected (docs/SITE-THEME.md "The whole view").
-const siteOriginTabs = new Map<number, string>();
-let siteOriginShown: string | null | undefined;
-const sitePathTabs = new Map<number, string>();
-let sitePathShown: string | null | undefined;
-const pushSiteTheme = async (force = false) => {
-  const tab = await activeTabId();
-  const theme = (tab !== undefined && siteThemeTabs.get(tab)) || null;
-  const origin = (tab !== undefined && siteOriginTabs.get(tab)) || null;
-  const path = (origin && tab !== undefined && sitePathTabs.get(tab)) || null;
-  if (!force && theme === siteThemeShown && origin === siteOriginShown && path === sitePathShown) return;
-  siteThemeShown = theme;
-  siteOriginShown = origin;
-  sitePathShown = path;
-  postToPanels({ action: 'SITE_THEME', theme, origin, path });
-};
+// Connected-site themes (mobile/theme/connectTheme.ts, docs/SITE-THEME.md "The whole view"): the open panel wears the
+// site of the tab in front, the bundled pack its page declared or its own theme file, and goes back to the person's own
+// theme on any other tab. A connected site whose page said nothing is looked up (services/siteLookTab.ts).
+const siteLook = new SiteLook<AccentId>({
+  front: async () => {
+    try {
+      return (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+    } catch {
+      return undefined;
+    }
+  },
+  watched: () => activePopupPorts.size > 0,
+  connected: (site) => connectedNow(normalizeOriginator(site), true),
+  ask: (tabId) => chrome.tabs.sendMessage(tabId, { action: SITE_LOOK_ASK_ACTION }, { frameId: 0 }),
+  show: (look) => postToPanels({ action: 'SITE_THEME', ...look }),
+});
+const pushSiteTheme = (force = false, askAgain = false) => siteLook.push(force, askAgain);
 chrome.tabs?.onActivated?.addListener(() => void pushSiteTheme());
 chrome.windows?.onFocusChanged?.addListener((windowId) => {
   if (windowId !== chrome.windows.WINDOW_ID_NONE) focusedWindowId = windowId;
@@ -2748,8 +2749,7 @@ chrome.tabs?.onRemoved?.addListener((tabId) => {
   pageGone(tabId, true); // first: it needs to know who asked
   askingTabs.forgetTab(tabId);
   if (roomTabs.delete(tabId)) postToPanels({ action: ROOM_TAB_ACTION, closed: true, tabId });
-  const a = siteThemeTabs.delete(tabId);
-  if (siteOriginTabs.delete(tabId) || a) void pushSiteTheme();
+  siteLook.left(tabId);
 });
 chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
   if (info.url || info.status === 'loading') {
@@ -2760,18 +2760,14 @@ chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
   }
   // The same site: its page may have loaded again, or only changed its address or a frame (services/sheetPage.ts).
   if (info.url || info.status) void sheetPage.check(tabId);
+  // Its page is all there: one that calls nothing is asked for the pack it names, if its site is connected.
+  if (info.status === 'complete') void pushSiteTheme(false, true);
   if (info.status !== 'loading') return;
   // A same-origin navigation (bmarketx.com → /my right after sign-in) keeps the site's look and moves to the new
   // path (mobile/theme/tabSiteNav.ts); another origin forgets it, and that page declares again once it connects.
-  const nav = siteAfterNavigation(siteOriginTabs.get(tabId), info.url ?? tab?.url);
-  if (nav.keep) {
-    sitePathTabs.set(tabId, nav.path);
-    void pushSiteTheme();
-    return;
-  }
-  sitePathTabs.delete(tabId);
-  const a = siteThemeTabs.delete(tabId);
-  if (siteOriginTabs.delete(tabId) || a) void pushSiteTheme();
+  const nav = siteAfterNavigation(siteLook.originOf(tabId), info.url ?? tab?.url);
+  if (nav.keep) siteLook.moved(tabId, nav.path);
+  else siteLook.left(tabId);
 });
 /** Tabs that announced a game room's live video (gameRoomLive.ts), so a closed one clears the panel's chip. */
 const roomTabs = new Set<number>();
@@ -3954,6 +3950,7 @@ if (isInServiceWorker) {
         await loaded.getAndSetStorage();
         chromeStorageService = loaded;
         console.log('[background] switchAccount: storage loaded, initializing wallet');
+        siteLook.otherAccount();
         await initializeWallet();
         console.log('[background] switchAccount: wallet initialized successfully');
         // Opened: mark it unlocked and active (as WALLET_UNLOCKED does), so auto-lock Never keeps it open.
@@ -4506,19 +4503,20 @@ if (isInServiceWorker) {
     // Connected-site theme (mobile/theme/connectTheme.ts): the id comes from the page, the origin from Chrome.
     if (message?.action === 'bwxSiteTheme') {
       if (sender.id === chrome.runtime.id && sender.tab?.id !== undefined && sender.frameId === 0) {
-        const id = siteThemeFor(sender.origin, message.theme);
-        if (id) siteThemeTabs.set(sender.tab.id, id);
-        else siteThemeTabs.delete(sender.tab.id);
-        if (sender.origin) siteOriginTabs.set(sender.tab.id, sender.origin);
         // The page's path, from Chrome's sender.url (never from the message), picks a path sub-theme.
+        let path: string | null = null;
         try {
           const u = sender.url ? new URL(sender.url) : null;
-          if (u && u.origin === sender.origin) sitePathTabs.set(sender.tab.id, u.pathname);
-          else sitePathTabs.delete(sender.tab.id);
+          if (u && u.origin === sender.origin) path = u.pathname;
         } catch {
-          sitePathTabs.delete(sender.tab.id);
+          /* no path */
         }
-        void pushSiteTheme();
+        if (sender.origin)
+          siteLook.announced(
+            sender.tab.id,
+            { theme: siteThemeFor(sender.origin, message.theme), origin: sender.origin, path },
+            message.asked === true, // our content script's word, never the page's
+          );
       }
       return false;
     }
@@ -4573,12 +4571,7 @@ if (isInServiceWorker) {
         }
         // Disconnected: the panel drops the site's look, its bundled pack and its path sub-theme too (the pack was
         // left on before 27 Nov). content.ts stops re-announcing the page until it talks to the wallet again.
-        if (sender.tab?.id !== undefined) {
-          const t = sender.tab.id;
-          const had = siteThemeTabs.delete(t);
-          sitePathTabs.delete(t);
-          if (siteOriginTabs.delete(t) || had) void pushSiteTheme();
-        }
+        if (sender.tab?.id !== undefined) siteLook.signedOut(sender.tab.id);
       }
       return false;
     }
@@ -8514,7 +8507,11 @@ if (!(
         } as Parameters<typeof accountContext.permissionStore.putGrant>[0]);
       }
       settling = true;
-      if (result.granted.length && !response.block) void connectedSites.allowed(bundle.originator).catch(() => undefined);
+      if (result.granted.length && !response.block)
+        void connectedSites
+          .allowed(bundle.originator)
+          .catch(() => undefined)
+          .then(() => pushSiteTheme());
       // Allow with a line unticked, or Not now to a card that came back for one: kept, so the site's next page load
       // doesn't bring it straight back (services/leftUnticked.ts). Any other Not now keeps nothing.
       void leftOut.answered(

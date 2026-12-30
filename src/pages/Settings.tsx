@@ -106,6 +106,7 @@ import { AccountSyncRow } from '../mobile/accountSync/AccountSync';
 import { accountSyncAvailable, deleteSavedCopyIfAny, removeAccountHere } from '../mobile/accountSync/engine';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { MAX_LOCK_TIMEOUT_MINUTES, lockTimeoutMinutes } from '../utils/lockTimeout';
+import { useOwnLook } from '../mobile/theme/ownLook';
 
 const ThemeOrderSheet = THEME_ORDERS_ENABLED ? lazy(() => import('../mobile/themeOrder/ThemeOrderSheet')) : null;
 
@@ -156,6 +157,26 @@ type DecisionType =
   | 'save-profile'
   | 'remove-usb-stick'
   | 'disable-usb-backup';
+
+/** Settings pages with a secret on them, and the questions before one is shown or the wallet goes (mobile/theme/ownLook.ts). */
+const SECRET_PAGES: ReadonlySet<SettingsPage> = new Set([
+  'create-account',
+  'restore-account',
+  'import-wif',
+  'export-keys-options',
+  'export-keys-qr',
+  'show-words',
+  'usb-security',
+]);
+const SECRET_DECISIONS: ReadonlySet<DecisionType> = new Set([
+  'sign-out',
+  'export-master-backup',
+  'export-keys',
+  'export-keys-qr-code',
+  'delete-account',
+  'remove-usb-stick',
+  'disable-usb-backup',
+]);
 
 // --- Animation variants ---
 const pageVariants = {
@@ -386,6 +407,7 @@ export const Settings = () => {
   const [speedBumpMessage, setSpeedBumpMessage] = useState('');
   const [settingsQuery, setSettingsQuery] = useState('');
   const [decisionType, setDecisionType] = useState<DecisionType | undefined>();
+  useOwnLook(SECRET_PAGES.has(page) || (showSpeedBump && !!decisionType && SECRET_DECISIONS.has(decisionType)));
   const identity = useIdentity(apiContext, chromeStorageService);
   const [exportKeysQrData, setExportKeysAsQrData] = useState('');
   const [shouldVisibleExportedKeys, setShouldVisibleExportedKeys] = useState(false);

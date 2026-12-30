@@ -14,6 +14,7 @@ import { decodeRecoveryCode, encodeRecoveryCode } from '../../utils/usbCrypto';
 import { ErrorText, Heading, Note, StepBody, TextLink } from './UsbLayout';
 import { errorText, INTER, isAbort, MONO, MUTED, WARN } from './usbHelpers';
 import { BPulse } from '../../components/BPulse';
+import { useOwnLook } from '../../mobile/theme/ownLook';
 
 // --- Choose drive ---
 
@@ -212,6 +213,7 @@ const CodeBox = ({ code }: { code: string }) => {
 };
 
 export const RecoveryCodeStep = ({ master, onConfirmed }: RecoveryCodeStepProps) => {
+  useOwnLook();
   const { theme } = useTheme();
   const [code, setCode] = useState<string | null>(null);
   const [phase, setPhase] = useState<'show' | 'verify'>('show');
@@ -316,6 +318,7 @@ export const PasswordStep = ({
   extra,
   onConfirm,
 }: PasswordStepProps) => {
+  useOwnLook();
   const { theme } = useTheme();
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);

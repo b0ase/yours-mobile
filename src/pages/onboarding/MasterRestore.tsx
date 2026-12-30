@@ -15,8 +15,10 @@ import { useNavigate } from 'react-router-dom';
 import { TermsLine } from '../../mobile/ugc/UgcSheets';
 import { acceptTerms } from '../../mobile/ugc/ugc';
 import { YoursIcon } from '../../components/YoursIcon';
+import { useOwnLook } from '../../mobile/theme/ownLook';
 
 export const MasterRestore = () => {
+  useOwnLook();
   useKeepOpen(true);
   const { theme } = useTheme();
   const navigate = useNavigate();

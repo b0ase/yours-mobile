@@ -24,6 +24,7 @@ import {
 import { markUsbSeen, resetUsbPresence, startUsbRecoverySession } from '../services/usbPresence';
 import { decodeRecoveryCode, verifyMasterCheck } from '../utils/usbCrypto';
 import type { UsbUnlockMaterial } from '../services/passKey';
+import { useOwnLook } from '../mobile/theme/ownLook';
 
 export type UnlockWalletProps = {
   onUnlock: () => void;
@@ -39,6 +40,7 @@ const USB_PROBE_INTERVAL_MS = 2000;
 const IN_STANDALONE_WINDOW = /\/(usb|prompt)\.html$/.test(window.location.pathname);
 
 export const UnlockWallet = (props: UnlockWalletProps) => {
+  useOwnLook();
   const { onUnlock } = props;
   const { theme } = useTheme();
   const [password, setPassword] = useState('');

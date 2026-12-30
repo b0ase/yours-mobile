@@ -5,6 +5,7 @@ import { useTheme } from '../../hooks/useTheme';
 import { PasskeyRestoreRow } from './PasskeyBackup';
 import { buildHandoffMessage, newHandoffCode } from './extHandoff';
 import { createPasskeyWalletForExtension } from './extHandoffCreate';
+import { useOwnLook } from '../theme/ownLook';
 
 /**
  * web.bwalletx.com/restore?passkey=1&ext=<our extension id>&n=<nonce>, VITE_SEEDLESS=1: the other half of the
@@ -38,6 +39,7 @@ const toExtension = (msg: unknown): Promise<'ok' | 'refused' | 'silent'> =>
   });
 
 export const ExtHandoffSend = ({ nonce }: { nonce: string }) => {
+  useOwnLook();
   const { theme } = useTheme();
   const [stage, setStage] = useState<Stage>('ask');
   useKeepOpen(true);

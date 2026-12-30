@@ -202,6 +202,9 @@ export const loadAccent = (account: string): AccentId => accentById(read(keyFor(
 
 /** The account whose accent was applied last (switchToAccountAccent). */
 let openAccount: string | null = null;
+/** Told when another account's own theme has gone on, and with it any site's look off (siteLook.ts). */
+let otherAccount: (() => void) | null = null;
+export const onOtherAccountAccent = (f: () => void): void => void (otherAccount = f);
 
 /**
  * Applies an account's accent and remembers it for the next startup. A connected site's theme on top of it stays when it
@@ -210,6 +213,7 @@ let openAccount: string | null = null;
  */
 export function switchToAccountAccent(account: string): AccentId {
   const kept = beforeSite !== null && (openAccount === null || openAccount === account);
+  const other = openAccount !== null && openAccount !== account;
   const [look, pack] = [kept && siteLookPrev ? getCustomAccent() : null, kept ? applied : null];
   openAccount = account;
   beforeSite = null;
@@ -231,6 +235,7 @@ export function switchToAccountAccent(account: string): AccentId {
   if (look) wearSiteLook(look);
   else if (pack) wearConnectedSiteTheme(pack);
   else if (id !== before) announce();
+  if (other) otherAccount?.();
   return id;
 }
 

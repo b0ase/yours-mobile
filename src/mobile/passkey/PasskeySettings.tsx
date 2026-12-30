@@ -7,6 +7,7 @@ import { addPasskeyToWallet } from './passkeyWallet';
 import { PairDevicePanel } from './PairDevice';
 import { usePasskeyBackupAvailable } from './passkeyUi';
 import { loadLocalBackups, loadPasskeyUnlock, removePasskey } from './seedBackup';
+import { useOwnLook } from '../theme/ownLook';
 
 const ScanSheet = lazy(() => import('../scan/ScanSheet'));
 
@@ -15,6 +16,7 @@ const MUTED = '#98A2B3';
 /** Settings › Security › Passkey (VITE_SEEDLESS=1). Add a passkey to an existing password wallet, see which accounts
  * have a passkey backup, remove it. */
 export const PasskeySettings = ({ onClose }: { onClose: () => void }) => {
+  useOwnLook();
   useBackClose(true, onClose);
   const { chromeStorageService, keysService } = useServiceContext();
   const available = usePasskeyBackupAvailable();

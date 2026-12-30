@@ -8,6 +8,7 @@ import { deleteKey, loadKey, maskKey, saveKey } from '../agent/keyStore';
 import { B_SUBSCRIBE_ENABLED, STORE_AGENT_NOTE, STORE_BUILD } from '../storeBuild';
 import { ASK_B_DISCLOSURE, ASK_B_FREE } from '../agent/agent';
 import { consentInfo, consentTarget, hasConsent, revokeConsent } from '../agent/consent';
+import { useOwnLook } from '../theme/ownLook';
 
 /**
  * Settings › b agent: how the b agent runs. bCorp's service (ASK_B_FREE: no charge and no price shown; else pay per message in
@@ -81,6 +82,7 @@ const Heading = ({ children }: { children: ReactNode }) => (
 );
 
 export const KeyScreen = ({ onBack }: { onBack: () => void }) => {
+  useOwnLook();
   useBackClose(true, onBack);
   const [prefs, setPrefs] = useAgentPrefs();
   const provider = PROVIDERS[prefs.provider];

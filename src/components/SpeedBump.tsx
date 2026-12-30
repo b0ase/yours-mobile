@@ -10,6 +10,7 @@ import { Input } from './Input';
 import { PageLoader } from './PageLoader';
 import { Show } from './Show';
 import { checkUsbPresence } from '../services/usbPresence';
+import { useOwnLook } from '../mobile/theme/ownLook';
 
 export type SpeedBumpProps = {
   message: string;
@@ -22,6 +23,7 @@ export type SpeedBumpProps = {
 
 export const SpeedBump = (props: SpeedBumpProps) => {
   const { message, onCancel, onConfirm, showSpeedBump, theme, withPassword = false } = props;
+  useOwnLook(showSpeedBump && withPassword);
 
   const [password, setPassword] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);

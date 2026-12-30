@@ -32,6 +32,7 @@ import { planFileName, planJson, planLabel } from './planFile';
 import { btrustTestMode, TEST_BANNER } from './testMode';
 import { nextOwnerSlot } from './fund';
 import { wocChain } from './derive';
+import { useOwnLook } from '../theme/ownLook';
 
 const GOLD = '#F5B800';
 const TEST_TIMINGS = btrustTestMode();
@@ -119,6 +120,7 @@ export const TestBanner = () => (
 );
 
 export const BTrustPage = () => {
+  useOwnLook();
   const { apiContext } = useServiceContext();
   const [secret, setSecret] = useState('');
   const [threshold, setThreshold] = useState(2);

@@ -22,6 +22,7 @@ import { NpgMelt } from './NpgMelt';
 import { RelayxListedCancel } from './RelayxListedCancel';
 import { MARKET_ENABLED } from '../storeBuild';
 import { loadSavedRelayx, saveRelayxResult } from './relayxSaved';
+import { useOwnLook } from '../theme/ownLook';
 
 /**
  * Recover RelayX collections (owner, 17 Oct 2026: "it's SPECIFICALLY FOR FINDING RELAYX NFTS"). Its own screen:
@@ -378,6 +379,7 @@ export function RelayxRecoverScreen({
   /** Origin of a saved NFT to open straight away (the NFTs tab's Run list). */
   focus?: string;
 }) {
+  useOwnLook();
   const [words, setWords] = useState('');
   const [phase, setPhase] = useState<Phase>(() => {
     const s = loadSavedRelayx(xpub);

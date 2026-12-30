@@ -135,6 +135,7 @@ import {
   saveLastBalance,
 } from '../mobile/wallet/balanceLoad';
 import { useBuyCryptoAllowed, useChartsAllowed } from '../mobile/region/useRegion';
+import { OwnLook } from '../mobile/theme/ownLook';
 
 // CopyAddressed feedback state hook — used in receive view
 
@@ -2611,6 +2612,7 @@ export const BsvWallet = () => {
     <>
       <TopNav />
       {sendError && <SendErrorNotice info={sendError} onClose={() => setSendError(null)} />}
+      {showBackupPromo && <OwnLook />}
       {showBackupPromo && (
         <BackupPromo
           theme={theme}

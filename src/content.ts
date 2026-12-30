@@ -29,6 +29,7 @@ import {
 } from './services/inPageTamper';
 import { SHEET_THERE_ACTION } from './services/sheetPage';
 import { PAGE_THERE_ACTION } from './services/pageThere';
+import { SITE_LOOK_ASK_ACTION } from './services/siteLookTab';
 import { cwiMessage, forwardCwiCall } from './services/cwiForward';
 import { appWindowSense } from './services/appWindow';
 import { ORIGIN_CODE, POLICY_BLOCKED } from './services/failureClass';
@@ -152,6 +153,10 @@ let sentTheme: string | null | undefined;
 // Path sub-themes (docs/SITE-THEME.md): a single-page app changing route re-sends, so the background reads the new
 // path from Chrome's sender.url. Nothing about the path is taken from this message.
 let sentPath: string | undefined;
+// Told only because the background asked (services/siteLookTab.ts): this page hasn't called the wallet itself.
+let themeAsked = false;
+// It signed out, and hasn't called the wallet since: asked or not, nothing is told.
+let siteSignedOut = false;
 const sendSiteTheme = () => {
   const v = document.querySelector('meta[name="bwalletx-theme"]')?.getAttribute('content')?.trim() || null;
   const theme = v && v.length <= 32 ? v : null;
@@ -162,7 +167,7 @@ const sendSiteTheme = () => {
   // bwallet:disconnect instead (below; services/reconnectGate.ts).
   sentTheme = theme;
   try {
-    chrome.runtime.sendMessage({ action: 'bwxSiteTheme', theme })?.catch(() => undefined);
+    chrome.runtime.sendMessage({ action: 'bwxSiteTheme', theme, ...(themeAsked ? { asked: true } : {}) })?.catch(() => undefined);
   } catch {
     /* extension reloaded */
   }
@@ -177,6 +182,8 @@ function sendDisconnect() {
   themeTimer = undefined;
   sentTheme = undefined;
   sentPath = undefined;
+  themeAsked = false;
+  siteSignedOut = true;
   try {
     chrome.runtime.sendMessage({ action: 'bwxSiteDisconnect' })?.catch(() => undefined);
   } catch {
@@ -190,6 +197,24 @@ window.addEventListener('message', (e: MessageEvent) => {
   if ((e.data as { type?: unknown } | null)?.type === 'bwallet:disconnect') sendDisconnect();
 });
 function siteThemeConnected() {
+  siteSignedOut = false;
+  if (themeAsked) {
+    // Its own word now: told again as such.
+    themeAsked = false;
+    sentTheme = undefined;
+    if (themeWatch) sendSiteTheme();
+  }
+  watchSiteTheme();
+}
+/** The background asks: a connected site whose page has said nothing, or that it no longer remembers. */
+function siteThemeAsked() {
+  if (siteSignedOut || window.top !== window) return;
+  if (!themeWatch) themeAsked = true;
+  sentTheme = undefined;
+  if (themeWatch) sendSiteTheme();
+  else watchSiteTheme();
+}
+function watchSiteTheme() {
   if (themeWatch || window.top !== window) return;
   themeWatch = new MutationObserver(sendSiteTheme);
   themeWatch.observe(document.head ?? document.documentElement, {
@@ -428,6 +453,11 @@ try {
     // Is this very page, or frame, still there (services/pageThere.ts)? Being able to answer is the answer.
     if (msg?.action === PAGE_THERE_ACTION) {
       sendResponse({ there: true });
+      return false;
+    }
+    // Which pack does this page name (services/siteLookTab.ts)? Answered to the background alone.
+    if (msg?.action === SITE_LOOK_ASK_ACTION) {
+      siteThemeAsked();
       return false;
     }
     // Is that sheet still on this page (services/sheetPage.ts)? A page that loaded again says no.

@@ -17,6 +17,7 @@ import { offerAppLink } from '../spaces/inviteLinks';
 import { offerSignOrBappLink } from '../chat/useSignLinks';
 import { parseXInviteLink } from '../chat/xInvites';
 import { APP_NAME, XINVITES_ENABLED } from '../storeBuild';
+import { OwnLook } from '../theme/ownLook';
 
 const PairSheet = lazy(() => import('../pair/PairSheet'));
 const OpenHereSheet = SEEDLESS_ENABLED
@@ -89,6 +90,7 @@ export default function ScanSheet({
   if (OpenHereSheet && stage.k === 'result' && stage.s.kind === 'open') {
     return (
       <Suspense fallback={null}>
+        <OwnLook />
         <OpenHereSheet scanned={stage.s.text} onClose={onClose} />
       </Suspense>
     );

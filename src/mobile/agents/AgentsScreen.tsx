@@ -29,6 +29,7 @@ import { IS_EXTENSION } from '../extension';
 import { MARKET_ENABLED, STORE_BUILD } from '../storeBuild';
 import { REMOTE_AGENTS, isRemoteAgentReady, remoteAgentBalanceSats, type RemoteAgent } from './remoteAgents';
 import { markLaunchUrlDone } from '../launchUrl';
+import { OwnLook } from '../theme/ownLook';
 
 const PairSheet = lazy(() => import('../pair/PairSheet'));
 
@@ -447,6 +448,7 @@ const AgentAccountScreen = ({ id, onClose }: { id: string; onClose: () => void }
           </Suspense>
         )}
 
+        {isCurrent && <OwnLook />}
         {isCurrent && <ExportForCli id={id} name={acct.name || 'agent'} />}
 
         <div className={section} style={{ background: CARD }}>

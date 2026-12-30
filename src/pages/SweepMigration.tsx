@@ -26,6 +26,7 @@ import { motion } from 'framer-motion';
 import { Shield, Lock, AlertTriangle, CheckCircle, ExternalLink, Loader2, Coins, Image, Check, X } from 'lucide-react';
 import { checkUsbPresence } from '../services/usbPresence';
 import { IS_EXTENSION } from '../mobile/extension';
+import { useOwnLook } from '../mobile/theme/ownLook';
 
 const EXPLORER_BASE = 'https://bananablocks.com/tx/';
 
@@ -51,6 +52,7 @@ const staggerContainer = {
 };
 
 export const SweepMigration = () => {
+  useOwnLook();
   const { theme } = useTheme();
   const navigate = useNavigate();
   const menuContext = useContext(BottomMenuContext);

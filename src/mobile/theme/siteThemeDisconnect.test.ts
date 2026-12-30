@@ -24,12 +24,11 @@ describe('a site that signs out loses its look in the panel', () => {
     expect(src('../../content.ts')).toContain('themeTimer = setInterval(sendSiteTheme, 1000)');
   });
 
-  it('background drops the pack, the path and the origin for that tab', () => {
+  it('background drops the pack, the path and the origin for that tab, and does not look it up again', () => {
     const bg = src('../../background.ts');
     const block = between(bg, "message?.action === 'bwxSiteDisconnect'", 'return false;');
-    expect(block).toContain('siteThemeTabs.delete(t)');
-    expect(block).toContain('sitePathTabs.delete(t)');
-    expect(block).toContain('siteOriginTabs.delete(t)');
-    expect(block).toContain('pushSiteTheme()');
+    expect(block).toContain('siteLook.signedOut(sender.tab.id)'); // services/siteLookTab.test.ts: what that does
+    expect(src('../../content.ts')).toContain('siteSignedOut = true');
+    expect(src('../../content.ts')).toContain('if (siteSignedOut || window.top !== window) return;');
   });
 });

@@ -11,6 +11,7 @@ import { saveWalletPassword } from '../names/walletPassword';
 import { ErrorActions } from '../errors/ErrorActions';
 import { SEEDLESS_ENABLED } from '../passkey/prf';
 import { resealAfterPasswordChange } from '../passkey/passkeyWallet';
+import { useOwnLook } from '../theme/ownLook';
 
 /**
  * Settings › Security › Change password (owner, 4 Oct 2026). One proof of the owner is required:
@@ -19,6 +20,7 @@ import { resealAfterPasswordChange } from '../passkey/passkeyWallet';
  * The recovery phrase is unaffected; it still restores the same wallet.
  */
 export const ChangePassword = ({ onClose }: { onClose: () => void }) => {
+  useOwnLook();
   useBackClose(true, onClose);
   const { chromeStorageService } = useServiceContext();
   const name = chromeStorageService.getCurrentAccountObject().account?.name ?? APP_NAME;

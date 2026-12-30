@@ -57,6 +57,7 @@ import { requestWalletRefresh, useGoToWallet } from '../wallet/walletRefresh';
 import { APP_NAME } from '../storeBuild';
 import { guardedSweepBsv21 } from '../../services/tokenSpendGuard';
 import { BPulse } from '../../components/BPulse';
+import { useOwnLook } from '../theme/ownLook';
 
 const GOLD = 'var(--bw-accent-hi)';
 const PANEL = '#17191E';
@@ -182,6 +183,7 @@ const BRC100_NOTE = `Coins received through newer wallet features (Yours 5 / ${A
  */
 /** `initialPhrase`: words to start from (a restored RelayX account's own), searched straight away. */
 export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; initialPhrase?: string }) => {
+  useOwnLook();
   const { apiContext } = useServiceContext();
   const [phrase, setPhrase] = useState(initialPhrase ?? '');
   const [passphrase, setPassphrase] = useState('');

@@ -25,6 +25,7 @@ import { TermsLine } from '../../mobile/ugc/UgcSheets';
 import { acceptTerms, termsAccepted } from '../../mobile/ugc/ugc';
 import { saveAccountDataToChromeStorage } from '../../utils/chromeStorageHelpers';
 import { switchBeforeReload } from './finishSwitch';
+import { OwnLook } from '../../mobile/theme/ownLook';
 
 export type ImportAccountProps = {
   onNavigateBack: () => void;
@@ -434,6 +435,7 @@ const ImportAccountInner = ({ onNavigateBack, newWallet = false }: ImportAccount
 /** Beta: a one-tap "start small" notice before restoring an existing wallet (15 Oct 2026). */
 export const ImportAccount = (p: ImportAccountProps) => (
   <BetaGate>
+    <OwnLook />
     <ImportAccountInner {...p} />
   </BetaGate>
 );

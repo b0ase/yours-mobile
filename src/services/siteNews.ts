@@ -35,3 +35,6 @@ export const withSiteNews = (raw: unknown, site: string, is: 'off' | 'on'): Site
     ),
   };
 };
+
+/** No longer connected, and not let in again since. */
+export const siteIsOff = (raw: unknown, site: string): boolean => readSiteNews(raw).sites[hostKey(site)]?.[1] === 'off';

@@ -22,6 +22,7 @@ import {
   shouldOpenForBalance,
   type BackupRequest,
 } from './backupState';
+import { OwnLook } from '../theme/ownLook';
 
 /**
  * Wallet tab (build-time insert into BsvWallet.tsx, above the balance card):
@@ -144,6 +145,7 @@ export const BackupGate = ({ sats }: { sats: number }) => {
         </div>
       )}
       {/* Phone layout: Wallet may be mounted off screen (phone/pager.tsx); the step waits until it is shown. */}
+      {request && !offScreen && <OwnLook />}
       {request && !offScreen && (
         <BackupStep
           web={web}

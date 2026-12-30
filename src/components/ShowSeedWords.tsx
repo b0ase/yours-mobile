@@ -9,6 +9,7 @@ import { copySecret } from '../mobile/secretClipboard';
 import { isNative } from '../mobile/native';
 import { DeviceDataNote } from './DeviceDataNote';
 import { APP_NAME } from '../mobile/storeBuild';
+import { useOwnLook } from '../mobile/theme/ownLook';
 
 /**
  * Settings › Show my 12 words (owner, 19 Oct 2026). Warning → password (or Face ID / fingerprint where it is set up)
@@ -48,6 +49,7 @@ export const ShowSeedWords = ({
   onCopied,
   showDeviceData,
 }: ShowSeedWordsProps) => {
+  useOwnLook();
   const [step, setStep] = useState<Step>('warn');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');

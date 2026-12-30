@@ -124,6 +124,7 @@ test('the wallet view: a bundled pack and a site’s own look come off, and stay
   const L = (await fresh('./siteLook.ts')) as unknown as typeof import('./siteLook');
   const { wearingConnectedSiteTheme, currentAccentId } = await import('./accent');
   const own = currentAccentId();
+  grants = ['shop.example', 'shop.example:8443']; // a pack needs the same leave as a theme file
   await L.wearSiteTab({ theme: 'nautical', origin: 'https://shop.example:8443', path: '/' });
   expect([wearingConnectedSiteTheme(), currentAccentId()]).toEqual([true, 'nautical']);
   await sites.forget('shop.example');
