@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { __resetExchangeRateForTests } from '../../utils/exchangeRate';
 import {
@@ -7,6 +8,7 @@ import {
   describeIncoming,
   diffSeen,
   isMe,
+  listButtons,
   markAllRead,
   mentionNames,
   mentionsMe,
@@ -39,6 +41,12 @@ describe('notification list', () => {
     expect(unreadCount(markAllRead(l))).toBe(0);
     const read = markAllRead(l);
     expect(markAllRead(read)).toBe(read);
+  });
+  test('with a filter on, the buttons say they are about those rows only', () => {
+    expect(listButtons(false)).toEqual({ read: 'Mark all read', clear: 'Clear' });
+    expect(listButtons(true)).toEqual({ read: 'Mark these read', clear: 'Clear these' });
+    const page = readFileSync(new URL('./NotificationsPage.tsx', import.meta.url), 'utf8');
+    expect(page).toContain("listButtons(filter !== 'all')");
   });
   test('category filter', () => {
     const l = [it('a', 1, 'reply'), it('b', 1, 'payment'), it('c', 1, 'sale')];

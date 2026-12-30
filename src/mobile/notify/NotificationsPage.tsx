@@ -26,7 +26,7 @@ import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { asMenuItem } from '../tabs/tabs';
 import { feedTimeLabel } from '../feed/post';
 import { bavatarSvg } from '../bavatar/bavatar';
-import { unreadCount, type NotifyItem, type NotifyKind } from './notify';
+import { listButtons, unreadCount, type NotifyItem, type NotifyKind } from './notify';
 import { clearItems, readAll, readOne } from './store';
 import { useNotifyItems } from './useNotifyItems';
 import './notifications-page.css';
@@ -72,6 +72,7 @@ export default function NotificationsPage() {
   // Both buttons are about the rows on this page, as drawn: not another kind, nor one that has only just come.
   const unread = unreadCount(shown);
   const ids = shown.map((i) => i.id);
+  const words = listButtons(filter !== 'all');
 
   const open = (i: NotifyItem) => {
     readOne(i.id);
@@ -103,10 +104,10 @@ export default function NotificationsPage() {
         </div>
         <div className="nf-actions">
           <button onClick={() => readAll(ids)} disabled={!unread}>
-            <CheckCheck size={15} /> Mark all read
+            <CheckCheck size={15} /> {words.read}
           </button>
           <button onClick={() => clearItems(ids)} disabled={!ids.length}>
-            <Trash2 size={15} /> Clear
+            <Trash2 size={15} /> {words.clear}
           </button>
         </div>
       </div>

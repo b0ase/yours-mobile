@@ -1,4 +1,4 @@
-import { handOverOpened, OPENED_KEY, openedWords, type Opened } from '../../services/openedNotice';
+import { handOverOpened, OPENED_KEY, openedWords, readSaid, writeSaid, type Opened } from '../../services/openedNotice';
 import type { NotifyItem } from './notify';
 import { inTurn } from '../../services/inTurn';
 import { getItems, keepItems, markSaid, reloadItems, subscribeItems } from './store';
@@ -59,14 +59,21 @@ export function startOpenedNotices(storage: Storage, account: string, show: (tex
     saying = true;
     // One page at a time, so two in sight don't both say it.
     await inTurn('bwx-opened-said', async () => {
+      // Another page may just have said it. If that can't be read, twice is better than not at all.
+      const before = await readSaid(storage.local).catch(() => new Set<string>());
       if (!on || !visible()) return;
-      reloadItems(); // another page may just have said it
+      reloadItems();
       const now = unsaid();
+      if (!now.length) return;
       // Read in the list already: there is nothing left to say.
       for (const i of now) {
-        if (!i.read) show(i.body);
+        if (!i.read && !before.has(i.id)) show(i.body);
         said.add(i.id);
       }
+      await writeSaid(
+        storage.local,
+        now.map((i) => i.id),
+      ).catch(oops);
       if (markSaid(now.map((i) => i.id))) for (const i of now) said.delete(i.id);
     }).finally(() => (saying = false));
     await say(); // one that came meanwhile

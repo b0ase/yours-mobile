@@ -60,3 +60,24 @@ export const handOverOpened = (
     const got = receive(mine);
     if (got.length) await area.set({ [OPENED_KEY]: all.filter((o) => !got.some((g) => same(g, o))) });
   });
+
+/**
+ * Which notes have been said on screen, by list id, and when. Kept beside the waiting notes and not only in the list:
+ * the list is in localStorage, and a page in another process can still see it as it was a moment ago.
+ */
+export const OPENED_SAID_KEY = 'bwx-opened-said-v1';
+const MOST_SAID = 500;
+const saidOf = (v: unknown): Record<string, number> =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, number>) : {};
+
+/** Both inside the page lock of whoever says them (openedNotices.ts), so no change comes between them. */
+export const readSaid = async (area: Area): Promise<ReadonlySet<string>> =>
+  new Set(Object.keys(saidOf((await area.get(OPENED_SAID_KEY))[OPENED_SAID_KEY])));
+export const writeSaid = async (area: Area, ids: readonly string[], now = Date.now()): Promise<void> => {
+  const all = { ...saidOf((await area.get(OPENED_SAID_KEY))[OPENED_SAID_KEY]) };
+  for (const id of ids) all[id] = now;
+  const newest = Object.entries(all)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, MOST_SAID);
+  await area.set({ [OPENED_SAID_KEY]: Object.fromEntries(newest) });
+};

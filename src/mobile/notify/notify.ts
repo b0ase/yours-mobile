@@ -137,6 +137,10 @@ export function addItems(
   return { list: merged, added: added.filter((a) => merged.includes(a)) };
 }
 
+/** The two buttons over the list. With a filter on they are about those rows only, and say so. */
+export const listButtons = (filtered: boolean) =>
+  filtered ? { read: 'Mark these read', clear: 'Clear these' } : { read: 'Mark all read', clear: 'Clear' };
+
 export const unreadCount = (list: NotifyItem[]): number => list.reduce((n, i) => n + (i.read ? 0 : 1), 0);
 export const markAllRead = (list: NotifyItem[]): NotifyItem[] =>
   list.some((i) => !i.read) ? list.map((i) => (i.read ? i : { ...i, read: true })) : list;

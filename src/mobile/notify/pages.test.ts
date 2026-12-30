@@ -188,6 +188,48 @@ describe('the note about a new connection, with two pages open', () => {
     expect(said).toHaveLength(1);
   });
 
+  test('a page that still sees the list as it was a moment ago doesn’t say it again', async () => {
+    const { open, kept } = await walletPages();
+    const bg = background();
+    const said: string[] = [];
+    const [a, b] = [open(false), open(false)];
+    for (const p of [a, b]) start(p, bg, said);
+    await a.noteOpened(bg.local, note('x'));
+    await settle();
+    const old = kept.get('bwallet.notify.items')!;
+    a.see(true);
+    await settle();
+    expect(said).toHaveLength(1);
+    // As another process may still see it: unsaid.
+    kept.set('bwallet.notify.items', old);
+    b.see(true);
+    await settle();
+    expect(said).toHaveLength(1);
+    expect(b.getItems()).toMatchObject([{ read: false }]);
+  });
+
+  test('what was said can’t be read or written: said all the same', async () => {
+    const { open } = await walletPages();
+    const bg = background();
+    const { get, set } = bg.local;
+    bg.local.get = async (k) => {
+      if (k === 'bwx-opened-said-v1') throw new Error('no');
+      return get(k);
+    };
+    bg.local.set = async (i) => {
+      if ('bwx-opened-said-v1' in i) throw new Error('no');
+      return set(i);
+    };
+    const p = open();
+    const said: string[] = [];
+    start(p, bg, said);
+    await p.noteOpened(bg.local, note('x'));
+    await settle();
+    p.see(true);
+    await settle();
+    expect(said).toHaveLength(1);
+  });
+
   test('read in the list before any page could say it: not said', async () => {
     const { open } = await walletPages();
     const bg = background();
