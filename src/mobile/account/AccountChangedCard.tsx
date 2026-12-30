@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { paymentRunningFrom } from '../../services/keepOpen';
 import { LOOK_ONLY } from '../../services/openSheets';
+import { accountChangedText } from './accountChangedText';
 import { accountWatch } from './accountWatch';
 import { coverPage } from './coverPage';
 
@@ -11,9 +12,6 @@ const Z = 2_147_483_000;
 
 /** A payment that never answers can't hold the page for longer than this. */
 export const RELOAD_WAIT_MS = 30_000;
-
-export const accountChangedText = (name: string | undefined) =>
-  `You switched account in another tab. Reload to carry on${name ? ` as ${name}` : ''}.`;
 
 /** Covers this page when the account was switched in another one (accountWatch.ts). It never reloads by itself. */
 export const AccountChangedCard = () => {

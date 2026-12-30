@@ -5,21 +5,19 @@ import { MAY_BE_OUT, oneJobAtATime, PartUnsureError } from '../account/payOnce';
 import { UnsurePart } from '../account/UnsurePart';
 import { fmtBsv } from './mintKinds';
 import { mintNumberedRun, numberedCost, NumberedRunStopped } from './numberedRun';
-import { accountName, clearRun, loadRuns, resumeInput, saveRun, settled, type UnfinishedRun } from './unfinishedRun';
+import {
+  accountName,
+  clearRun,
+  keepPlace,
+  loadRuns,
+  resumeInput,
+  runLock,
+  saveRun,
+  settled,
+  type UnfinishedRun,
+} from './unfinishedRun';
 
 const n = (v: number) => v.toLocaleString('en-GB');
-export const runLock = (run: Pick<UnfinishedRun, 'id' | 'account'>) => `numbered.${run.account}.${run.id}`;
-
-/** Keeps a run's place; a finished one goes. */
-export const keepPlace =
-  (run: UnfinishedRun) =>
-  (place: Pick<UnfinishedRun, 'masterId' | 'from' | 'sending'>): boolean => {
-    const { sending: _s, note: _n, attempt: _a, ...rest } = run;
-    return place.from > run.editions
-      ? clearRun(run)
-      : saveRun({ ...rest, ...place, ...(place.sending && { attempt: crypto.randomUUID() }) });
-  };
-
 /** The numbered runs this account began and didn't finish: each carries on from the next copy. */
 export const UnfinishedRuns = (p: { apiContext: OneSatContext; satsPerKb: number; onMinted: () => void }) => {
   const account = accountName(accountWatch.pageAccount());

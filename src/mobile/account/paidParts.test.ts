@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { paidParts, partKey } from './paidParts';
-import { publishedSoFar } from '../media/releases/AddReleasePage';
+import { publishedSoFar } from '../media/releases/publishedSoFar';
 import { paymentRunningFrom, trackPayments } from '../../services/keepOpen';
 
 const memory = () => {

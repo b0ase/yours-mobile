@@ -104,3 +104,16 @@ export const resumeInput = (r: UnfinishedRun): NumberedRunInput => ({
   feeSats: 0,
   resume: { masterId: r.masterId, from: r.from },
 });
+
+/** One tab at a time works on a run. */
+export const runLock = (run: Pick<UnfinishedRun, 'id' | 'account'>) => `numbered.${run.account}.${run.id}`;
+
+/** Keeps a run's place; a finished one goes. */
+export const keepPlace =
+  (run: UnfinishedRun) =>
+  (place: Pick<UnfinishedRun, 'masterId' | 'from' | 'sending'>): boolean => {
+    const { sending: _s, note: _n, attempt: _a, ...rest } = run;
+    return place.from > run.editions
+      ? clearRun(run)
+      : saveRun({ ...rest, ...place, ...(place.sending && { attempt: crypto.randomUUID() }) });
+  };

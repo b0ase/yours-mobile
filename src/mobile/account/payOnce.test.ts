@@ -6,7 +6,6 @@ import type { OneSatContext } from '@1sat/actions';
 import { buildInscriptionScript } from '@1sat/templates';
 import { mintNumberedRun, NumberedRunStopped, type NumberedDeps, type NumberedRunInput } from '../mint/numberedRun';
 import * as store from '../mint/unfinishedRun';
-import { keepPlace } from '../mint/UnfinishedRunCard';
 import { makePlan, parsePlan, pendingBatches, serializePlan, interruptedBatch } from '../holderDrop/holderDrop';
 import { movedOn, sendPlan } from '../holderDrop/sendPlan';
 import { AccountChangedError } from '../../services/pageAccount';
@@ -291,20 +290,22 @@ describe('numbered copies', () => {
 
   test('each attempt has its own name, so an answer about an earlier one is out of date', () => {
     const run = { ...began(), masterId: `${'ab'.repeat(32)}_0` };
-    const before = globalThis.localStorage;
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
     const s = memory();
-    Object.defineProperty(globalThis, 'localStorage', { value: s, configurable: true });
+    Object.defineProperty(globalThis, 'localStorage', { value: s, configurable: true, writable: true });
     try {
       const place = { masterId: run.masterId, from: 1, sending: [1, 100] as [number, number] };
-      keepPlace(run)(place);
+      store.keepPlace(run)(place);
       const [first] = store.loadRuns('A');
-      keepPlace(run)(place);
+      store.keepPlace(run)(place);
       const [second] = store.loadRuns('A');
       expect(first.attempt).toBeTruthy();
       expect(second.attempt).not.toBe(first.attempt);
       expect(store.settled(second, { out: false })?.attempt).toBeUndefined();
     } finally {
-      Object.defineProperty(globalThis, 'localStorage', { value: before, configurable: true });
+      // As it was: a value left read-only broke every later test file in the same run.
+      if (before) Object.defineProperty(globalThis, 'localStorage', before);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
     }
   });
 
@@ -376,7 +377,7 @@ describe('numbered copies', () => {
     expect(page.match(/accountName\(accountWatch\.pageAccount\(\)\)/g)?.length).toBe(1);
     const card = readFileSync(new URL('../mint/UnfinishedRunCard.tsx', import.meta.url), 'utf8');
     expect(card).toMatch(/pageAccount\(\)\) !== run\.account/);
-    expect(typeof keepPlace(began())).toBe('function');
+    expect(typeof store.keepPlace(began())).toBe('function');
   });
 });
 

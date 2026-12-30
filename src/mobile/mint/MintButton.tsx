@@ -98,8 +98,17 @@ import {
 } from './mintKinds';
 import { chooserTitle, MintChooser, type ChooserView } from './MintChooser';
 import { mintNumberedRun, numberedCost, type NumberedRunInput } from './numberedRun';
-import { accountName, clearRun, loadRuns, sameUnfinished, saveRun, type UnfinishedRun } from './unfinishedRun';
-import { keepPlace, runLock, UnfinishedRuns } from './UnfinishedRunCard';
+import {
+  accountName,
+  clearRun,
+  keepPlace,
+  loadRuns,
+  runLock,
+  sameUnfinished,
+  saveRun,
+  type UnfinishedRun,
+} from './unfinishedRun';
+import { UnfinishedRuns } from './UnfinishedRunCard';
 import { oneJobAtATime, PartUnsureError, payPartOnce, settlePart } from '../account/payOnce';
 import { paidParts, partKey } from '../account/paidParts';
 import { UnsurePart } from '../account/UnsurePart';
