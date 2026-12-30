@@ -2,7 +2,13 @@
 <!-- Android 12 and later: nothing of the wallet goes to another phone, by cloud backup or by a direct transfer. On some
      makers' phones allowBackup="false" stops only the first. The key that opens the sealed storage never leaves this phone
      (YoursNativePlugin.java storageKey), so a copy could not be opened: the app would wait at start for ever. Without the
-     copy the new phone starts as a fresh install, and the wallet is brought back with its recovery words. -->
+     copy the new phone starts as a fresh install, and the wallet is brought back with its recovery words.
+
+     Every line counts. A domain that is missing here is copied: without "sharedpref" the sealed storage goes along and the
+     app can't start; without "root" and "file" the web page's own storage may, with the pots and address book of a wallet
+     that isn't there. A whole section that is missing copies everything. The device_ ones are the same places in the
+     storage that opens before the phone is unlocked; the app keeps nothing there today.
+     Android 11 and older don't read this file: there allowBackup and fullBackupContent="false" do the same. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="root" path="." />
