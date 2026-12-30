@@ -240,11 +240,13 @@ import {
   chromeOpenWalletDeps,
   isOpenWalletAction,
   isWalletWindowUrl,
+  OPEN_WALLET_PAGE,
   OpenWalletLimiter,
   runOpenWallet,
   walletWindowUrl,
   type OpenWalletChrome,
 } from './services/openWalletSite';
+import { showWalletFor, watchAppTabs, type AppIconChrome } from './services/appIcon';
 import { EMPTY_MEMORY, type OfferMemory, type ThemeOfferResult } from './mobile/theme/themeOffer';
 import {
   WITHDRAW_FEE_UNCONFIRMED,
@@ -10829,6 +10831,17 @@ if (!(
   });
 }
 
+// ─── The toolbar icon in an installed app's window ───────────
+const walletDeps = () => chromeOpenWalletDeps(chrome as unknown as OpenWalletChrome);
+// Elsewhere Chrome opens and closes the side panel by itself (services/appIcon.ts).
+if (hasSidePanel()) {
+  void watchAppTabs(chrome as unknown as AppIconChrome, OPEN_WALLET_PAGE);
+  chrome.action?.onClicked?.addListener((tab) => void showWalletFor(tab, walletDeps()));
+}
+/** A page can follow a link with no press, so windows opened for one share the limit of window.CWI.openWallet(). */
+const showForLink = (tabId: number, windowId: number) =>
+  showWalletFor({ id: tabId, windowId }, walletDeps(), () => openWalletLimiter.take(Date.now()));
+
 // ─── bWalletX pairing links ──────────────────────────────────
 // `bwalletx login` prints https://www.bwallet.space/pair?… ; opening it in Chrome hands it to the side
 // panel (src/mobile/pair/links.ts reads PAIR_LINK_KEY), which runs the usual confirm flow. Only the
@@ -10851,9 +10864,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
   if (!isPairUrl(url) || seenPairLinks.has(url!)) return;
   seenPairLinks.add(url!);
   void chrome.storage.local.set({ [PAIR_LINK_KEY]: url });
-  // sidePanel.open wants a user gesture; a link click usually counts, else the link waits until the panel opens.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const sp = (chrome as any).sidePanel;
+  // The panel wants a user gesture; a link click usually counts, else the link waits until the panel opens.
   const nudge = () =>
     chrome.notifications?.create('bwalletx-pair', {
       type: 'basic',
@@ -10861,8 +10872,7 @@ chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
       title: 'Pairing link received',
       message: `Open ${APP_NAME} (toolbar icon) to check the code and pair.`,
     });
-  if (sp?.open) Promise.resolve(sp.open({ tabId, windowId: tab.windowId })).catch(nudge);
-  else nudge();
+  void showForLink(tabId, tab.windowId).then((shown) => shown || nudge(), nudge);
 });
 
 // ─── Sign in with bWalletX ───────────────────────────────────
@@ -10885,8 +10895,6 @@ chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
   if (!isAuthUrl(url) || seenAuthLinks.has(url!)) return;
   seenAuthLinks.add(url!);
   void chrome.storage.local.set({ [AUTH_LINK_KEY]: url });
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const sp = (chrome as any).sidePanel;
   const nudge = () =>
     chrome.notifications?.create('bwalletx-auth', {
       type: 'basic',
@@ -10894,6 +10902,5 @@ chrome.tabs?.onUpdated?.addListener((tabId, info, tab) => {
       title: 'Sign-in request',
       message: `Open ${APP_NAME} (toolbar icon) to approve.`,
     });
-  if (sp?.open) Promise.resolve(sp.open({ tabId, windowId: tab.windowId })).catch(nudge);
-  else nudge();
+  void showForLink(tabId, tab.windowId).then((shown) => shown || nudge(), nudge);
 });
