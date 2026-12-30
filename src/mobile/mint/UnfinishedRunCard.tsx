@@ -137,7 +137,7 @@ const UnfinishedRunCard = ({
       <div className={box} style={frame}>
         <p className="m-0 text-white">“{run.title}”</p>
         <p role="status" className="m-0" style={{ color: '#98A2B3' }}>
-          {going ? 'Still minting…' : 'Checking…'}
+          {going ? 'Still minting… If it’s stuck, close the other tab.' : 'Checking…'}
         </p>
       </div>
     );

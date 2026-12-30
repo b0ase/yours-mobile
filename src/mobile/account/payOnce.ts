@@ -16,7 +16,9 @@ export const NO_ROOM =
 
 export class JobBusyError extends Error {
   constructor() {
-    super('This is already being done in another tab. Let it finish there, then open it again.');
+    super(
+      'This is already being done in another tab. Let it finish there, then open it again. If it’s stuck, close the other tab.',
+    );
     this.name = 'JobBusyError';
   }
 }

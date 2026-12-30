@@ -197,6 +197,7 @@ describe('one job in one tab', () => {
     expect(await other).toBeNull();
     await expect(oneJobAtATime('a', async () => 1, locks)).rejects.toThrow(JobBusyError);
     await expect(oneJobAtATime('a', async () => 1, locks)).rejects.toThrow('another tab');
+    await expect(oneJobAtATime('a', async () => 1, locks)).rejects.toThrow('If it’s stuck, close the other tab.');
     expect(await oneJobAtATime('b', async () => 2, locks)).toBe(2);
     end();
     await first;
@@ -455,6 +456,7 @@ describe('numbered copies', () => {
     // The answers are never drawn before that is known, nor while it runs.
     const card = readFileSync(new URL('../mint/UnfinishedRunCard.tsx', import.meta.url), 'utf8');
     expect(card.indexOf('if (!busy && going !== false)')).toBeGreaterThan(0);
+    expect(card).toContain('Still minting… If it’s stuck, close the other tab.');
     expect(card.indexOf('if (!busy && going !== false)')).toBeLessThan(card.indexOf('if (run.sending) {'));
   });
 

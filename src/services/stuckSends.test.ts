@@ -6,6 +6,7 @@ import {
   NOSEND_COPY_GIVE_UP_MS,
   releaseStuckSends,
   releasedMessage,
+  releasedTitle,
   stuckVerdict,
   type QueuedSend,
 } from './stuckSends';
@@ -147,7 +148,17 @@ test('releasedMessage is plain', () => {
   expect(releasedMessage([{}, {}])).toContain('2 payments');
   expect(releasedMessage([{}])).toContain('spendable again');
   // Another device's: its coins wait for the chain check, so it doesn't say they can be spent yet.
-  expect(releasedMessage([{ reqStatus: 'nosend' }])).not.toContain('spendable again');
+  // and whoever made it may still send it, so never "nothing was paid", also when it is one of several.
+  const held = { reqStatus: 'nosend', description: 'Rent' };
+  expect(releasedMessage([held])).toBe(
+    'Your wallet has stopped waiting for "Rent". It hasn’t reached the network as far as this wallet can see. ' +
+      'The money shows again once your wallet has checked it.',
+  );
+  for (const list of [[held], [held, {}]]) {
+    expect(releasedMessage(list)).not.toMatch(/nothing was paid|never reached|spendable again/i);
+    expect(releasedTitle(list)).toBe('Payment not seen on the network');
+  }
+  expect(releasedTitle([{}])).toBe('Payment cancelled');
 });
 
 describe('releaseStuckSends with a remote active store', () => {

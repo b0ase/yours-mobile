@@ -320,18 +320,27 @@ export async function releaseStuckSends(deps: ReleaseDeps): Promise<ReleaseRepor
   return report;
 }
 
-/** What the user is told, in plain words. */
+/**
+ * What the user is told, in plain words. "Nothing was paid" is only for payments this wallet queued itself: a held one
+ * (another device's) may still be sent by whoever made it, and somebody told it wasn't paid could pay again by hand.
+ */
 export function releasedMessage(released: Pick<QueuedSend, 'description' | 'reqStatus'>[]): string {
   const n = released.length;
   const what = n === 1 && released[0].description ? `"${released[0].description.slice(0, 60)}"` : `${n} payments`;
+  if (released.some(isHeld))
+    return (
+      `Your wallet has stopped waiting for ${what}. ` +
+      `${n === 1 ? 'It hasn’t' : 'They haven’t all'} reached the network as far as this wallet can see. ` +
+      `The money shows again once your wallet has checked it.`
+    );
   return (
     `${what} never reached the network, so your wallet cancelled ${n === 1 ? 'it' : 'them'}. ` +
-    // Another device's payment: its coins wait for the chain check (cancelQueued).
-    (released.some(isHeld)
-      ? `Nothing was paid. The money shows again once your wallet has checked it.`
-      : `Nothing was paid, and the money is spendable again.`)
+    `Nothing was paid, and the money is spendable again.`
   );
 }
+/** The notification's title: a held payment isn't cancelled for whoever made it. */
+export const releasedTitle = (released: Pick<QueuedSend, 'reqStatus'>[]): string =>
+  released.some(isHeld) ? 'Payment not seen on the network' : 'Payment cancelled';
 
 // ─── By hand: send a queued payment now, or cancel one the network never got (24 Oct 2026) ───
 
