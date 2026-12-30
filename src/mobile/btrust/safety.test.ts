@@ -284,12 +284,25 @@ describe('a claim two heirs signed with a date years ahead', () => {
 
   test('the coins are still found, by the owner and by an heir', async () => {
     const { plan, lock, readers } = await cases(now + 200_000);
-    for (const [n, chain] of readers.entries()) {
+    for (const chain of readers) {
       for (const file of [plan, inFile(plan, lock)])
         expect((await findPlanLock(file, chain, { height: now }))?.txid).toBe(id(lock));
-      // the first service says "spent" and lists nothing that shows how, so only its word can be used
-      if (n > 0) expect((await scanForLocks(keys, chain, { height: now })).locks.map((l) => l.spent)).toEqual([false]);
+      expect((await scanForLocks(keys, chain, { height: now })).locks.map((l) => l.spent)).toEqual([false]);
     }
+  }, 20_000);
+
+  test('“spent” with no spend to show never hides a lock from its owner', async () => {
+    const plan = await planFor();
+    const lock = lockUp(plan);
+    const spent = async () => new Set([0]);
+    const nobody = async () => '77'.repeat(32);
+    for (const spentBy of [undefined, async () => null, nobody, unknown]) {
+      const { locks } = await scanForLocks(keys, chainOf([lock], { spent, spentBy }), { height: now });
+      expect(locks.map((l) => [l.spent, l.unchecked])).toEqual([[false, true]]);
+    }
+    // coins really taken back, shown by the service only
+    const gone = chainOf([lock, await takeBack(lock, plan)]);
+    expect((await scanForLocks(keys, gone, { height: now })).locks.map((l) => l.spent)).toEqual([true]);
   });
 
   test('without a confirmed height, today’s date is used', async () => {

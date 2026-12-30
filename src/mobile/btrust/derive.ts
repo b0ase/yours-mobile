@@ -219,6 +219,21 @@ async function spentStates(chain: ChainReader, txid: string, vouts: number[], ms
   return out;
 }
 
+/** The service says this lock was spent. Can it show the transaction, and is that a real spend that can be in a block? */
+async function spendShown(
+  lock: FoundLock,
+  txs: Map<string, Transaction>,
+  chain: ChainReader,
+  ms: number,
+  height?: number,
+): Promise<boolean> {
+  if (ms <= 0 || !chain.spentBy) return false;
+  const until = Date.now() + ms;
+  const named = await within(chain.spentBy(lock.txid, lock.vout), ms).catch(() => null);
+  const tx = named ? (txs.get(named) ?? (await readTx(chain, named, until - Date.now(), MAX_HEX))) : null;
+  return !!tx && realSpend(tx, lock.tx, lock.txid, lock.vout) && canBeMined(tx, height);
+}
+
 /** Public key for a bTrust keyID, from the wallet (getPublicKey) or a local KeyDeriver. */
 export type OwnerKeys = (keyID: string) => Promise<string>;
 
@@ -286,15 +301,14 @@ export async function scanForLocks(
     });
     unread += txids.length - txs.size;
     const until = Date.now() + readMs;
-    const found: (FoundLock & { own: boolean; early: boolean })[] = [];
+    const found: (FoundLock & { own: boolean })[] = [];
     for (const txid of txids) {
       const tx = txs.get(txid);
       for (const f of tx ? locksInTx(tx, pub, DUST_LOCK_SATS) : []) {
         const own =
           funded.has(txid) || (await movedByOwner(tx!, f.plan, txs, chain, Math.min(askMs, until - Date.now())));
-        const spends = [...txs.values()].filter((t) => realSpend(t, tx!, txid, f.vout));
-        const spent = spends.some((t) => canBeMined(t, height));
-        found.push({ slot, txid, ...f, spent, own, early: !spent && spends.length > 0, tx: tx! });
+        const spent = [...txs.values()].some((t) => realSpend(t, tx!, txid, f.vout) && canBeMined(t, height));
+        found.push({ slot, txid, ...f, spent, own, tx: tx! });
       }
     }
     // The proven ones are asked about first, for the same reason.
@@ -311,12 +325,12 @@ export async function scanForLocks(
         );
         for (const f of ask) {
           const said = state.get(f.vout);
-          // "Spent" may only mean the claim dated ahead that we hold, so it doesn't hide the lock.
-          f.spent = said === 'spent' && !f.early;
-          if (said === 'unknown' || (said === 'spent' && f.early)) f.unchecked = true;
+          // "Spent" alone never hides a lock: it may be a claim dated ahead, and checking in is how the owner beats one.
+          f.spent = said === 'spent' && (await spendShown(f, txs, chain, Math.min(askMs, until - Date.now()), height));
+          if (said !== 'live' && !f.spent) f.unchecked = true;
         }
       }
-    locks.push(...found.map(({ early: _, ...l }) => l));
+    locks.push(...found);
   }
   return { locks, nextSlot: lastUsed + 1, unread };
 }
