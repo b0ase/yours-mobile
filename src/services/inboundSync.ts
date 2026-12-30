@@ -83,6 +83,7 @@ import {
 import { readPushPage, type ParentStore, type PushArgs, type PushPage } from './pushParents';
 import { confirmed, laterThanItWas, mergedVersions, noteWrite, passKeyOf } from './pushLate';
 import { withoutLocalCancels } from './localCancel';
+import { coinAt } from './paymentInputs';
 import { noteAwaiting } from './pullIntegrity';
 import { explainMergeError, fileMissingBaskets } from './basketParents';
 import { ancestorsOnly, txidOfRaw } from './beefAncestors';
@@ -2322,6 +2323,55 @@ export function walletOwnership(rootKey: PrivateKey, legacyKeys: (PrivateKey | u
 // transactions come first and every row is checked as usual. A pass from the start that still can't file a row stops.
 
 /**
+ * Mark the coins a page's payments spend, from each payment's own bytes (comparing two devices of one account, 30 Dec
+ * 2026: a payment and its change had arrived while the coin it spends still counted here, until the coin check).
+ *
+ * The page's row for such a coin says so too, but it is merged only when its time is later than this device's row, and it
+ * may not be in the backup at all: a clock, or any write to the coin here, is enough to lose it. The bytes hash to the
+ * payment's txid, so they need no time. Only what the merge itself would do: a coin held as unspent goes to spent, linked
+ * to the payment (if that one fails, the toolbox frees it, as for any payment). A coin this device holds as spent or not
+ * spendable is left alone, and so is a payment it holds as failed (cancelled or given up here, or refused). At the
+ * coin's own time: it says nothing to the other copies. `only`: the backup's ids of the payments to look at (a pass from
+ * the start names every payment there is).
+ */
+export async function spendTheirInputs(
+  store: DeviceStore,
+  identityKey: string,
+  page: SyncChunk,
+  only?: ReadonlySet<number>,
+): Promise<number> {
+  const txids = new Set<string>();
+  for (const t of page.transactions ?? [])
+    if (t.txid && (!only || (typeof t.transactionId === 'number' && only.has(t.transactionId)))) txids.add(t.txid);
+  // An unproven payment's bytes come with its proof request, which may be a page later than the payment.
+  for (const q of page.provenTxReqs ?? []) if (q.txid && q.status !== 'completed') txids.add(q.txid);
+  if (!txids.size || !store.updateOutput) return 0;
+  const [user] = await store.findUsers({ partial: { identityKey } });
+  if (!user) return 0;
+  let n = 0;
+  for (const txid of txids) {
+    const [t] = await store.findTransactions({ partial: { userId: user.userId, txid }, noRawTx: true });
+    if (typeof t?.transactionId !== 'number' || t.status === 'failed' || t.status === 'unfail') continue;
+    const got = await store.getProvenOrRawTx?.(txid).catch(() => undefined);
+    const tx = parseRawTx(got?.rawTx ?? got?.proven?.rawTx, txid);
+    for (const i of tx?.inputs ?? []) {
+      if (!i.sourceTXID) continue;
+      const row = (await coinAt(store as never, user.userId, i.sourceTXID.toLowerCase(), i.sourceOutputIndex)) as
+        | OutputRow
+        | undefined;
+      if (typeof row?.outputId !== 'number' || row.spendable !== true || row.spentBy != null) continue;
+      await store.updateOutput(row.outputId, {
+        spendable: false,
+        spentBy: t.transactionId,
+        ...(row.updated_at ? { updated_at: row.updated_at } : {}),
+      });
+      n++;
+    }
+  }
+  return n;
+}
+
+/**
  * This device's sync state for the page's reader: the row the toolbox's processSyncChunk reloads, by the page's
  * syncStateId when it names one (review 23, L4: a stray second row is never the one rewound).
  */
@@ -2681,6 +2731,14 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
         // scheduling only
       }
     if (!merged) return merged;
+    // The coins the page's payments spend: still under the sync's lock, so the balance never counts both.
+    try {
+      const spent = await spendTheirInputs(this, identityKey, chunk, fromStart ? new Set(report.newTx) : undefined);
+      if (spent)
+        v.log?.(`[inbound-sync] ${spent} coin(s) spent by payments from the backup were still held as unspent`);
+    } catch (e) {
+      v.log?.('[inbound-sync] coins spent by payments from the backup not marked:', e);
+    }
     // Transactions new to this device: their coins travel in later pages (or, untouched since the cursor, not at all),
     // so they are checked for once the pass has caught up (services/pullIntegrity.ts). Read after the merge: the page's
     // checkpoint is in the row now.
