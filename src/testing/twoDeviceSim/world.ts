@@ -856,11 +856,12 @@ export class World {
           ),
         ),
       knownOnChain: (txid) => knownOnChain(txid, chainLookups(f)),
-      cancel: (q, by) => sm.runAsStorageProvider((sp) => cancelQueued(sp, q, by)),
+      cancel: (q, by) => sm.runAsStorageProvider((sp) => cancelQueued(sp, q, by, IS.queueForAdmission)),
       endCancels: (after, now) =>
         endLocalCancels({
           run: (fn) => sm.runAsStorageProvider(fn),
           knownOnChain: (txid) => knownOnChain(txid, chainLookups(f)),
+          queue: IS.queueForAdmission,
           after,
           now,
         }),

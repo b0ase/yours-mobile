@@ -129,6 +129,7 @@ import {
   type AdmitStore,
   type InboundVerifier,
   pendingAdmissions,
+  queueForAdmission,
 } from './services/inboundSync';
 import { syncErrorDetail, tagStorageClientErrors } from './services/syncErrorDetail';
 import { offerBasketParents } from './services/basketParents';
@@ -2667,9 +2668,15 @@ export const initWallet = async (
         }),
       ),
     knownOnChain: (txid) => knownOnChain(txid),
-    cancel: (q, by) => storage.runAsStorageProvider((sp) => cancelQueued(sp, q, by)),
+    cancel: (q, by) => storage.runAsStorageProvider((sp) => cancelQueued(sp, q, by, queueForAdmission)),
     endCancels: (after, now) =>
-      endLocalCancels({ run: (fn) => storage.runAsStorageProvider(fn), knownOnChain, after, now }),
+      endLocalCancels({
+        run: (fn) => storage.runAsStorageProvider(fn),
+        knownOnChain,
+        queue: queueForAdmission,
+        after,
+        now,
+      }),
     available: () => storage.isActiveStorageProvider(),
   };
 

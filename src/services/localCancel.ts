@@ -14,9 +14,10 @@
  *
  * It lasts as long as the payment might still be sent: a week after it was made every device gives up on it, and so does
  * this (endLocalCancels, run by the queued-send review). A device restored meanwhile has the coin as not spendable and
- * doesn't know which payment spent it, so its own give-up can't free it: this one has to say that it is free, with rows
- * written now, or nobody ever would.
+ * doesn't know which payment spent it, so its own give-up can't free it: this one says that it is free, with rows
+ * written now.
  */
+import { inputRows, leftBehind, recheckInputs, type InputStore, type QueueCoins } from './paymentInputs';
 import { passStoreOpens, passTx } from './pushPassStore';
 
 type Row = Record<string, unknown>;
@@ -67,16 +68,21 @@ const stillCancelled = (t: Row | undefined) => t?.status === 'failed' && t.prove
 const outpointOf = async (st: Store, o: Row): Promise<string> =>
   `${o.txid || (await st.findTransactions({ partial: { transactionId: o.transactionId }, noRawTx: true }))[0]?.txid}.${o.vout}`.toLowerCase();
 
-/** Note it BEFORE the cancel is written. Throws when it can't be kept: then nothing may be cancelled. */
-export async function noteCancelledHere(store: object, txid: string): Promise<void> {
+/**
+ * Note it BEFORE the cancel is written. Throws when it can't be kept: then nothing may be cancelled. Answers whether some
+ * coin it spends isn't linked to it here (a restored device), so the cancel frees that one only when the week is over.
+ */
+export async function noteCancelledHere(store: object, txid: string): Promise<boolean> {
   const st = store as Store;
   const sik = sikOf(st);
   const t = await paymentIn(st, txid);
   if (!sik || !t) throw new Error('This payment can’t be cancelled here right now');
-  const coins: string[] = [];
+  const inputs = await inputRows(store as InputStore, t.userId, txid);
+  const coins = new Set(inputs.map((i) => `${i.txid}.${i.vout}`));
   for (const o of await st.findOutputs({ partial: { spentBy: t.transactionId }, noScript: true }))
-    coins.push(await outpointOf(st, o));
-  await keep(sik, { ...(await load(sik)), [txid.toLowerCase()]: coins });
+    coins.add(await outpointOf(st, o));
+  await keep(sik, { ...(await load(sik)), [txid.toLowerCase()]: [...coins] });
+  return inputs.some(leftBehind);
 }
 
 type EndStore = Store & {
@@ -90,6 +96,8 @@ export type EndDeps = {
   run: <T>(fn: (store: unknown) => Promise<T>) => Promise<T>;
   /** Might the network have it? Any doubt is a yes (stuckSends.ts, the same check the give-up makes). */
   knownOnChain: (txid: string) => Promise<boolean>;
+  /** Puts coins to the chain check (inboundSync.ts queueForAdmission). */
+  queue: QueueCoins;
   /** How old the payment must be, and the time now. */
   after: number;
   now: number;
@@ -125,6 +133,7 @@ export async function endLocalCancels(d: EndDeps): Promise<number> {
       if (!sik || !coins) return;
       const t = await paymentIn(st, txid);
       if (t && stillCancelled(t)) {
+        await recheckInputs(store as InputStore, t.userId, txid, d.queue);
         for (const q of await st.findProvenTxReqs({ partial: { txid } }))
           await st.updateProvenTxReq(q.provenTxReqId, { status: 'invalid' });
         await st.updateTransaction(t.transactionId, { status: 'failed' });
