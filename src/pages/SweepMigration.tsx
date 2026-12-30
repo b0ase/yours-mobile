@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { PrivateKey } from '@bsv/sdk';
 import { prepareSweepInputs, sweepBsv, sweepOrdinals } from '@1sat/actions';
 import { cancelOwnedOrdLockListings } from '../utils/cancelOrdLockListings';
-import { bsv21SweepInputs, mergeTokenBalances, scanAddress, type ScannedAssets } from '../sweep/scanner';
+import { bsv21SweepInputs, mergeTokenBalances, scanAddress, unreadLine, type ScannedAssets } from '../sweep/scanner';
 import { guardedSweepBsv21 } from '../services/tokenSpendGuard';
 import { tokenFeeText } from '../mobile/sweep/plan';
 import { heldOrdinals, normOutpoint } from '../services/legacyOrd';
@@ -244,6 +244,9 @@ export const SweepMigration = () => {
   const hasSelection =
     selection.sweepBsv || selection.selectedOrdinals.size > 0 || selection.selectedBsv21TokenIds.size > 0;
 
+  /** Old addresses the last scan couldn't read: never shown as empty, and still counted as left. */
+  const unread = scanStatuses.filter((s) => s.status === 'error');
+
   const hasAnyAssets =
     assets.funding.length > 0 ||
     assets.ordinals.length > 0 ||
@@ -363,7 +366,11 @@ export const SweepMigration = () => {
       await chromeStorageService.updateNested('accounts', {
         [account.addresses.identityAddress]: {
           ...account,
-          settings: { ...account.settings, sweepCompleted: true, legacyLeft: Math.max(0, found - swept) },
+          settings: {
+            ...account.settings,
+            sweepCompleted: true,
+            legacyLeft: Math.max(0, found - swept) + unread.length,
+          },
         },
       });
     }
@@ -711,17 +718,33 @@ export const SweepMigration = () => {
                     border: `1px solid color-mix(in srgb, ${accent} 19%, transparent)`,
                   }}
                 >
-                  <CheckCircle size={28} style={{ color: accent }} />
+                  {unread.length ? (
+                    <AlertTriangle size={28} style={{ color: errorColor }} />
+                  ) : (
+                    <CheckCircle size={28} style={{ color: accent }} />
+                  )}
                 </div>
               </motion.div>
               <motion.h1 variants={fadeUp} className="text-2xl font-bold mb-2 text-center" style={{ color: contrast }}>
-                All Clear
+                {unread.length ? 'Couldn’t check everything' : 'All Clear'}
               </motion.h1>
               <motion.p variants={fadeUp} className="text-sm text-center mb-6" style={{ color: gray }}>
-                No assets found on your legacy addresses. Your keys are preserved — you can scan again from Tools.
+                {unread.length
+                  ? `${unreadLine(unread)} Your keys are kept.`
+                  : 'No assets found on your legacy addresses. Your keys are preserved — you can scan again from Tools.'}
               </motion.p>
+              {unread.length > 0 && (
+                <motion.div variants={fadeUp} className="w-full mb-2">
+                  <Button theme={theme} type="primary" label="Scan again" onClick={() => setStep('scanning')} />
+                </motion.div>
+              )}
               <motion.div variants={fadeUp} className="w-full">
-                <Button theme={theme} type="primary" label="Done" onClick={handleDone} />
+                <Button
+                  theme={theme}
+                  type={unread.length ? 'secondary-outline' : 'primary'}
+                  label="Done"
+                  onClick={handleDone}
+                />
               </motion.div>
             </motion.div>
           </Show>
@@ -739,6 +762,19 @@ export const SweepMigration = () => {
               <motion.p variants={fadeUp} className="text-sm text-center mb-4" style={{ color: gray }}>
                 Choose which assets to move to your BRC-100 wallet.
               </motion.p>
+              {unread.length > 0 && (
+                <motion.div variants={fadeUp} className="w-full mb-3 text-center">
+                  <p className="text-sm mb-2" style={{ color: errorColor }}>
+                    {unreadLine(unread)}
+                  </p>
+                  <Button
+                    theme={theme}
+                    type="secondary-outline"
+                    label="Scan again"
+                    onClick={() => setStep('scanning')}
+                  />
+                </motion.div>
+              )}
 
               {/* Scrollable asset sections */}
               <motion.div

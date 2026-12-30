@@ -358,15 +358,21 @@ export const takeInLegacyOrd = async (ctx: {
   const total = { added: 0, failed: 0 };
   if (!ctx.services) return total;
   for (const { kind, address } of watchedLegacyAddresses()) {
-    const r = await syncLegacyOrd({
-      wallet: ctx.wallet as ListWallet,
-      services: ctx.services,
-      chain: ctx.chain ?? 'main',
-      address,
-      kind,
-    });
-    total.added += r.added;
-    total.failed += r.failed;
+    try {
+      const r = await syncLegacyOrd({
+        wallet: ctx.wallet as ListWallet,
+        services: ctx.services,
+        chain: ctx.chain ?? 'main',
+        address,
+        kind,
+      });
+      total.added += r.added;
+      total.failed += r.failed;
+    } catch (err) {
+      // One address that couldn't be read doesn't keep the other from being taken in.
+      total.failed++;
+      console.warn(`[legacyOrd] ${kind} address not taken in:`, err);
+    }
   }
   return total;
 };

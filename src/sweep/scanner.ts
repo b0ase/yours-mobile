@@ -277,7 +277,8 @@ export async function scanAddress(
 ): Promise<ScannedAssets> {
   // Phase 1: Trigger owner sync via SSE stream
   onProgress?.({ phase: 'sync', detail: 'Syncing address...' });
-  let unread = false;
+  // Only a stream that says it is done has read the address: one that errors, or just ends (a dropped connection), hasn't.
+  let read = false;
   for await (const event of services.owner.getTxos(address, { refresh: true, limit: 1 })) {
     if (event.type === 'sync') {
       const p = event.data as { phase?: string; processed?: number; total?: number };
@@ -286,7 +287,7 @@ export async function scanAddress(
         detail: `${p.phase ?? 'syncing'}: ${p.processed ?? 0}/${p.total ?? '?'}`,
       });
     } else if (event.type === 'done' || event.type === 'error') {
-      unread = event.type === 'error';
+      read = event.type === 'done';
       break;
     }
   }
@@ -303,13 +304,17 @@ export async function scanAddress(
   })) as IndexedOutput[] | null;
   // The indexer answers null, not [], for an address it has nothing for (every new wallet's). That is "empty" only when it
   // has just read the address: one it couldn't read is an error, never a clean "nothing here".
-  if (!found && unread) throw new Error('This address couldn’t be read right now');
+  if (!found?.length && !read) throw new Error('An address couldn’t be read right now. Try again in a moment.');
   const allOutputs = found ?? [];
 
   // Phase 3: Categorize
   onProgress?.({ phase: 'categorize', detail: 'Categorizing assets...' });
   return await categorizeOutputs(allOutputs, services);
 }
+
+/** What a screen says when some addresses couldn't be read: "Couldn’t read: Pay, Ordinals. …" */
+export const unreadLine = (unread: readonly { label: string }[]): string =>
+  `Couldn’t read: ${unread.map((u) => u.label).join(', ')}. There may be something there.`;
 
 export async function scanAddresses(
   services: OneSatServices,

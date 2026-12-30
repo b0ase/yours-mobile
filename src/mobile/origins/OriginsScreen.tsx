@@ -76,6 +76,11 @@ const Card = ({ r, onBring }: { r: OriginResult; onBring: () => void }) => {
           {line}
         </p>
       )}
+      {r.incomplete && (
+        <p className="mt-1 text-xs text-white">
+          Some addresses couldn’t be checked, so there may be more. Check again.
+        </p>
+      )}
       <p className="mt-1 text-xs" style={{ color: MUTED }}>
         Still at {r.name}’s old addresses. Nothing moves until you say so.
       </p>
@@ -159,7 +164,8 @@ export const OriginsScreen = ({ onBack }: { onBack: () => void }) => {
     return <RelayxRecoverScreen xpub={relayxXpub(open.words)} onBack={() => setOpen(null)} />;
 
   const found = scan?.results.filter((r) => r.status === 'found') ?? [];
-  const rest = scan?.results.filter((r) => r.status !== 'found') ?? [];
+  const rest = scan?.results.filter((r) => r.status === 'empty') ?? [];
+  const unread = scan?.results.filter((r) => r.status === 'error') ?? [];
 
   return (
     <Shell onBack={onBack}>
@@ -175,7 +181,14 @@ export const OriginsScreen = ({ onBack }: { onBack: () => void }) => {
           {found.map((r) => (
             <Card key={r.id} r={r} onBring={() => void bring(r)} />
           ))}
-          {scan && !found.length && !busy && <p className="mb-3 text-sm text-white">Nothing left in older wallets.</p>}
+          {unread.length > 0 && (
+            <p className="mb-3 text-sm text-white">
+              Couldn’t check: {unread.map((r) => r.name).join(', ')}. Check again in a moment.
+            </p>
+          )}
+          {scan && !found.length && !unread.length && !busy && (
+            <p className="mb-3 text-sm text-white">Nothing left in older wallets.</p>
+          )}
           {rest.length > 0 && (
             <button
               onClick={() => setShowEmpty((v) => !v)}
@@ -188,7 +201,7 @@ export const OriginsScreen = ({ onBack }: { onBack: () => void }) => {
           {showEmpty &&
             rest.map((r) => (
               <p key={r.id} className="mb-1 text-xs" style={{ color: MUTED }}>
-                {r.name}: {r.status === 'error' ? 'couldn’t check, try again' : `nothing at ${r.addresses} addresses`}
+                {r.name}: nothing at {r.addresses} addresses
               </p>
             ))}
           {error && <p className="mb-2 text-sm text-red-400">{error}</p>}

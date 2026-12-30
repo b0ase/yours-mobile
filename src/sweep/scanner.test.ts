@@ -1,7 +1,17 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { OneSatServices } from '@1sat/client';
 import type { IndexedOutput, TxoQueryOptions } from '@1sat/types';
-import { bsv21Amount, bsv21SweepInputs, mergeTokenBalances, scanAddress, type TokenBalance } from './scanner';
+import {
+  bsv21Amount,
+  bsv21SweepInputs,
+  mergeTokenBalances,
+  scanAddress,
+  scanAddresses,
+  unreadLine,
+  type TokenBalance,
+} from './scanner';
 
 const ADDR = '1JAkpKrMKUWy7Fon8CjLd9Ue89EuGaFa1B';
 const SCAMMERS = '1d468d38277e6a7a80cccdd8719b230b61a1370d3b61c2b2497fa06a7af7c479_0';
@@ -208,12 +218,13 @@ describe('mergeTokenBalances', () => {
 });
 
 describe('an address the indexer has nothing for (every new wallet, 30 Dec 2026)', () => {
-  const services = (last: 'done' | 'error') =>
+  const services = (last: 'done' | 'error' | 'dropped') =>
     ({
       ...fakeServices([]).services,
       owner: {
         getTxos: async function* () {
-          yield { type: last, data: {} };
+          yield { type: 'sync', data: { phase: 'fetch' } };
+          if (last !== 'dropped') yield { type: last, data: {} };
         },
       },
       txo: { search: async () => null }, // api.1sat.app answers null, not []
@@ -223,7 +234,46 @@ describe('an address the indexer has nothing for (every new wallet, 30 Dec 2026)
     const r = await scanAddress(services('done'), ADDR);
     expect([r.funding, r.ordinals, r.opnsNames, r.bsv21Tokens, r.totalBsv]).toEqual([[], [], [], [], 0]);
   });
-  test('but an address it couldn’t read is an error, never "nothing here"', async () => {
-    await expect(scanAddress(services('error'), ADDR)).rejects.toThrow('couldn’t be read');
+  for (const how of ['error', 'dropped'] as const)
+    test(`but one it couldn’t read (${how}) is an error, never "nothing here"`, async () => {
+      await expect(scanAddress(services(how), ADDR)).rejects.toThrow('couldn’t be read');
+    });
+
+  test('an empty list from a stream that never said it was done is no answer either', async () => {
+    const s = { ...services('dropped'), txo: { search: async () => [] } } as unknown as OneSatServices;
+    await expect(scanAddress(s, ADDR)).rejects.toThrow('couldn’t be read');
+  });
+
+  test('what was found is kept even when the stream dropped', async () => {
+    const s = {
+      ...services('dropped'),
+      txo: { search: async () => [{ outpoint: 'a.0', score: 0, satoshis: 9, events: [] }] },
+    } as unknown as OneSatServices;
+    expect((await scanAddress(s, ADDR)).totalBsv).toBe(9);
+  });
+
+  test('a stream that drops part-way through several addresses fails the sweep, never a shorter "everything"', async () => {
+    const asked: string[] = [];
+    const s = {
+      ...services('done'),
+      owner: {
+        getTxos: async function* (address: string) {
+          asked.push(address);
+          if (address !== 'second') yield { type: 'done', data: {} };
+        },
+      },
+    } as unknown as OneSatServices;
+    await expect(scanAddresses(s, ['first', 'second', 'third'])).rejects.toThrow('couldn’t be read');
+    expect(asked).toEqual(['first', 'second']);
+    expect((await scanAddresses(s, ['first', 'third'])).totalBsv).toBe(0);
+  });
+
+  test('the old-key sweep page names what it couldn’t read, and counts it as still left', () => {
+    expect(unreadLine([{ label: 'Pay' }, { label: 'Ordinals' }])).toBe(
+      'Couldn’t read: Pay, Ordinals. There may be something there.',
+    );
+    const page = readFileSync(join(import.meta.dir, '../pages/SweepMigration.tsx'), 'utf8');
+    expect(page).toContain("{unread.length ? 'Couldn’t check everything' : 'All Clear'}");
+    expect(page).toContain('Math.max(0, found - swept) + unread.length');
   });
 });

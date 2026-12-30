@@ -541,6 +541,79 @@ describe('the wallet closes under a sync (new wallet, 30 Dec 2026)', () => {
     await expect(m.syncToWriter(auth, backup)).rejects.toThrow('must call "makeAvailable" before accessing "settings"');
   });
 
+  for (const how of ['the stores go away', 'a normal close, which waits for it'] as const)
+    test(`closing while a push is being written (${how}): nothing reported as failed, and the backup ends up with it`, async () => {
+      const gone = how === 'the stores go away';
+      const open = async (name: string) => {
+        const s = new StorageIdb(StorageProvider.createStorageBaseOptions('main'));
+        (s as unknown as { dbName: string }).dbName = name;
+        await s.migrate(name, name);
+        await s.makeAvailable();
+        return s;
+      };
+      const id = `02${'22'.repeat(32)}`;
+      const session = async () => {
+        const [device, backup] = [await open(`midwrite-device-${gone}`), await open(`midwrite-backup-${gone}`)];
+        const m = new WalletStorageManager(id, device, []);
+        const auth = await m.getAuth();
+        const baskets = async (s: StorageIdb) => {
+          const { user } = await s.findOrInsertUser(id);
+          return (await s.findOutputBaskets({ partial: { userId: user.userId } })).map((b) => b.name);
+        };
+        return { device, backup, m, auth, baskets };
+      };
+
+      const one = await session();
+      await one.device.findOrInsertOutputBasket(one.auth.userId!, 'made just before closing');
+      const seen: unknown[] = [];
+      let raw: unknown;
+      const { sync, c } = harness({
+        push: async () => {
+          try {
+            await one.m.syncToWriter(one.auth, one.backup);
+          } catch (e) {
+            raw = e;
+            throw e;
+          }
+        },
+        log: (...a) => seen.push(a),
+      });
+      // The wallet closes as the first page is being written to the backup.
+      const write = one.backup.processSyncChunk.bind(one.backup);
+      let pages = 0;
+      let closed: Promise<void> | undefined;
+      one.backup.processSyncChunk = async (...a) => {
+        const page = write(...a);
+        if (++pages === 1) {
+          sync.stop();
+          // The manager's own close takes the storage queue, which the push holds: it runs once the push has ended.
+          if (gone) await Promise.all([one.device.destroy(), one.backup.destroy()]);
+          else closed = one.m.destroy();
+        }
+        return page;
+      };
+      const r = await sync.pushNow();
+      await closed;
+      if (gone) {
+        expect(r).toEqual({ ok: false, error: 'the wallet has closed' });
+        expect(pages).toBe(1);
+        expect(raw).toBeInstanceOf(Error); // the store ended it, not a stand-in
+      } else {
+        expect(r.ok).toBe(true);
+        await one.backup.destroy();
+      }
+      expect(seen).toEqual([]);
+      expect(c.pending()).toEqual([]);
+      expect(sync.state().failures).toBe(0);
+
+      const two = await session();
+      const next = harness({ push: async () => void (await two.m.syncToWriter(two.auth, two.backup)) });
+      expect((await next.sync.syncNow()).ok).toBe(true);
+      expect(await two.baskets(two.backup)).toContain('made just before closing');
+      await two.m.destroy();
+      await two.backup.destroy();
+    });
+
   test('its waiting push is dropped, and nothing starts or retries on the closed stores', async () => {
     const { sync, calls, c } = harness();
     sync.changed();

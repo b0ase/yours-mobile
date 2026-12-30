@@ -11,6 +11,7 @@ import {
   scanOrigins,
   shouldAutoScan,
   FRESH_MS,
+  RECHECK_MS,
 } from './origins';
 
 const WORDS = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -82,6 +83,26 @@ describe('scanOrigins', () => {
       throw new Error('down');
     });
     expect(r.results.every((x) => x.status === 'error')).toBe(true);
+  });
+
+  test('one address that drops mid-way: the rest are still checked, and the scan is marked incomplete and tried again', async () => {
+    const all = [...originAddresses(WORDS).values()].flat().map((a) => a.address);
+    const calls: string[] = [];
+    const r = await scanOrigins(
+      WORDS,
+      async (address) => {
+        calls.push(address);
+        if (address === all[1]) throw new Error('An address couldn’t be read right now');
+        const a = none();
+        if (address === all[0]) a.totalBsv = 5;
+        return a;
+      },
+      1_000,
+    );
+    expect(new Set(calls)).toEqual(new Set(all));
+    expect(r.results.some((x) => x.incomplete)).toBe(true);
+    expect(r.results.filter((x) => x.incomplete).every((x) => x.status !== 'empty')).toBe(true);
+    expect(shouldAutoScan(r, 1_000 + RECHECK_MS + 1)).toBe(true);
   });
 });
 

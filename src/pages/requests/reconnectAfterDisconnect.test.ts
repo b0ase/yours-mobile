@@ -140,6 +140,9 @@ describe('a manifest grant, then Disconnect', () => {
     const body = bg.slice(at, bg.indexOf('case CWIEventName.LIST_ACTIONS:', at));
     expect(at).toBeGreaterThan(0);
     expect(body).toContain('throughReconnect<unknown>(gateAsk ?? Promise.resolve(false), {');
+    // The question is the site's own: every outside call sets it, before the answer is worked out.
+    const ask = bg.lastIndexOf('gateAsk = reconnectGate(origin, String(message.action), message.params);', at);
+    expect(ask).toBeGreaterThan(0);
     expect(body.indexOf('refuse:')).toBeLessThan(body.indexOf('processCWIGetPublicKey(message'));
     expect(bg.split('processCWIGetPublicKey(message').length).toBe(2); // called from nowhere else
   });
