@@ -205,9 +205,12 @@ test('a question that is out of date does nothing', async () => {
       await run();
       const [b] = billsWaiting();
       change(s.id);
-      const was = getSub(s.id);
+      const was = getSub(s.id)!;
       expect(await answerBills(b, answer, NOW)).toBe(false);
-      expect(getSub(s.id)).toEqual(was);
+      // "None, and pause it" pauses, whatever happened to the bills it was about.
+      if (answer === 'none' && was.status === 'active')
+        expect(getSub(s.id)).toMatchObject({ status: 'paused', periodIndex: 3, paidCount: 3 });
+      else expect(getSub(s.id)).toEqual(was);
       await run();
       expect(paid).toEqual([]);
     }
@@ -265,7 +268,8 @@ describe('while a payment for these bills is on its way', () => {
       await askWhichToPay(s.id, NOW);
       expect(shown()).toEqual([]);
       const was = getSub(s.id);
-      for (const a of ['all', 'latest', 'none'] as const) expect(await answerBills(asked, a, NOW)).toBe(false);
+      // It changes nothing; the one that waits is looked at now.
+      for (const a of ['all', 'latest'] as const) expect(await answerBills(asked, a, NOW)).toBe(true);
       expect(keepLatest(s.id, 0, 2, NOW)).toBe(false);
       expect(getSub(s.id)).toEqual(was);
       send = 'ok';

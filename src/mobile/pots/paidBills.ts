@@ -24,6 +24,10 @@ type Row = {
   /** Periods counted as paid before this one. */
   before?: number;
   done?: { at: number };
+  /** false: never sent, for sure. Set right before the first time it is. */
+  sent?: boolean;
+  /** Never to be sent: the person said none of these. Its bills are skipped. */
+  dropped?: true;
 };
 export type PaidBills = {
   /** Take these bills. False: another window has one of them, or one is paid. */
@@ -34,6 +38,8 @@ export type PaidBills = {
   sign(p: PendingPayment, by: string, before: number): Promise<boolean>;
   /** Right before sending: these bills are this payment's. One from before there was a list takes them now. */
   isFor(p: PendingPayment, before: number, now: number): Promise<boolean>;
+  /** The person said none: what never left never will, and what is being signed isn't written. */
+  drop(sub: string): Promise<void>;
   done(p: PendingPayment, now: number): Promise<void>;
   signed(sub: string): Promise<Row[]>;
 };
@@ -101,17 +107,24 @@ export const openPaidBills = (idb: Pick<IDBFactory, 'open'>): PaidBills => {
       inOne('readwrite', async (s) => {
         const there = await rows(s, p.subId, ...span(p));
         if (there.length !== p.count || there.some((r) => r.p || r.by !== by)) return false;
-        for (const r of there) s.put({ ...r, p, before } satisfies Row);
+        for (const r of there) s.put({ ...r, p, before, sent: false } satisfies Row);
         return true;
       }),
     isFor: (p, before, now) =>
       inOne('readwrite', async (s) => {
         const there = await rows(s, p.subId, ...span(p));
-        if (there.some((r) => r.p && r.p.txid !== p.txid)) return false;
+        if (there.some((r) => r.dropped || (r.p && r.p.txid !== p.txid))) return false;
+        for (const r of there) if (r.p && !r.sent) s.put({ ...r, sent: true } satisfies Row);
         const has = new Set(there.filter((r) => r.p).map((r) => r.period));
         for (let k = p.periodIndex; k < p.periodIndex + p.count; k++)
-          if (!has.has(k)) s.put({ sub: p.subId, period: k, by: p.txid, at: now, p, before } satisfies Row);
+          if (!has.has(k)) s.put({ sub: p.subId, period: k, by: p.txid, at: now, p, before, sent: true } satisfies Row);
         return true;
+      }),
+    drop: (sub) =>
+      inOne('readwrite', async (s) => {
+        for (const r of await rows(s, sub))
+          if (!r.p) s.delete([sub, r.period]);
+          else if (r.sent === false && !r.done) s.put({ ...r, dropped: true } satisfies Row);
       }),
     done: (p, now) =>
       inOne('readwrite', async (s) => {
@@ -140,8 +153,16 @@ export const paidBills = (): PaidBills => real;
  * further. The place only moves forward: skipped bills stay skipped, and Pause and Cancel stay as they are. Rejects when it can't be read.
  */
 export const catchUp = async (bills: PaidBills, id: string): Promise<void> => {
-  const signed = await bills.signed(id);
-  const s = getSub(id);
+  if (getSub(id)?.dropUnsent) await bills.drop(id);
+  const all = await bills.signed(id);
+  let s = getSub(id);
+  if (s?.dropUnsent) s = saveSub({ ...s, dropUnsent: undefined });
+  const dropped = all.filter((r) => r.dropped);
+  if (dropped.some((r) => r.p?.txid === getPending(id)?.txid)) clearPending(id);
+  // Its bills are skipped, also in an older copy.
+  const past = Math.max(-1, ...dropped.map((r) => r.period)) + 1;
+  if (s && s.periodIndex < past) s = saveSub({ ...s, periodIndex: past });
+  const signed = all.filter((r) => !r.dropped);
   if (!s || !signed.length) return;
   const waiting = signed.find((r) => !r.done)?.p;
   if (waiting && !getPending(id)) savePending(waiting);

@@ -8,7 +8,7 @@
  * the next time the wallet is opened, or from the order's own card.
  */
 import { catchUp, paidBills, type PaidBills } from './paidBills';
-import { billsToAsk, getSub, keepLatest, noteBills, pauseSub, type Subscription } from './pots';
+import { billsToAsk, getPending, getSub, keepLatest, noteBills, pauseSub, saveSub, type Subscription } from './pots';
 
 export type Bills = { id: string; from: number; due: number[] };
 export type BillsAnswer = 'all' | 'latest' | 'none' | null;
@@ -50,12 +50,20 @@ const upToDate = async (id: string, bills: PaidBills | null): Promise<boolean> =
   }
 };
 
-/** From the order's own card: the question again. */
-export const askWhichToPay = async (id: string, now = Date.now(), bills: PaidBills | null = paidBills()) => {
-  if (!(await upToDate(id, bills))) return;
+/**
+ * From the order's own card: the question again. True: a run should start now, since the list can't be read (it is what
+ * finds out when it can) or a payment that was agreed to is waiting.
+ */
+export const askWhichToPay = async (
+  id: string,
+  now = Date.now(),
+  bills: PaidBills | null = paidBills(),
+): Promise<boolean> => {
+  if (!(await upToDate(id, bills))) return true;
   const s = getSub(id);
   const due = s ? billsToAsk(s, now) : [];
   if (s && due.length) put({ id, from: s.periodIndex, due });
+  return !!s && !!getPending(id);
 };
 
 /** Still what is due: not paid, paused, cancelled or skipped since, here or in another window. */
@@ -65,7 +73,18 @@ export const stillDue = (b: Bills, now = Date.now()): Subscription | null => {
 };
 
 const answering = new WeakSet<Bills>();
-/** True: there is something to pay now. While one answer is looked at, a second tap is no answer. */
+/**
+ * "None": it is paused first, whatever else is found. What was signed and never left is dropped; what may have left is
+ * kept to be counted, and isn't sent again while the order is paused.
+ */
+const none = (id: string, now: number) => {
+  const s = getSub(id);
+  if (!s || (s.status !== 'active' && s.status !== 'lowFunds')) return;
+  saveSub({ ...s, dropUnsent: true });
+  pauseSub(id, now);
+};
+
+/** True: a run should start now. While one answer is looked at, a second tap is no answer. */
 export const answerBills = async (
   b: Bills,
   answer: BillsAnswer,
@@ -76,11 +95,12 @@ export const answerBills = async (
   answering.add(b);
   show(queue.filter((x) => x !== b));
   try {
-    if (answer !== null && !(await upToDate(b.id, bills))) return false;
-    if (!stillDue(b, now)) return false;
+    if (answer === 'none') none(b.id, now);
+    if (answer !== null && !(await upToDate(b.id, bills))) return true;
+    if (answer === 'none') return false;
+    if (!stillDue(b, now)) return answer !== null && !!getPending(b.id);
     if (answer === null) closed.add(keyOf(b));
     if (answer === 'all') yes.add(keyOf(b));
-    if (answer === 'none') pauseSub(b.id, now);
     if (answer === 'latest') return keepLatest(b.id, b.from, b.due.length, now);
     return answer === 'all';
   } finally {

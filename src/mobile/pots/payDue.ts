@@ -248,6 +248,13 @@ async function payAll(
       const r = await serialSpend(async (): Promise<PayOutcome> => {
         if (!(await stopsRead(deps))) return { id, ok: false, reason: STOPS_UNREAD };
         const cur = live(id);
+        // Paused with this one waiting: never sent, but if it did arrive it is paid, and counted.
+        const sub = getSub(id);
+        if (!cur && sub?.status === 'paused' && deps.txKnown) {
+          const ms = deps.broadcastTimeoutMs ?? BROADCAST_TIMEOUT_MS;
+          const there = await withTimeout(deps.txKnown(pending.txid), ms).catch(() => false);
+          if (there === true) return settlePending(sub, pending, deps, now, unsure, 'there', bills);
+        }
         // Gated against the pot the signed tx spends (pending.potId), not the order's current pot (moveSub). Already
         // booked (a kill after the log, before the record was cleared): its dollars are on the cap already, so only
         // Stop and Stop all are checked again.
@@ -456,8 +463,8 @@ async function settlePending(
   deps: PayDeps,
   now: number,
   unsure: Set<string>,
-  /** A waiting payment from an earlier run (not a tx just signed): its status is asked for first. */
-  repost: boolean,
+  /** A waiting payment from an earlier run (not a tx just signed): its status is asked for first. 'there': it was. */
+  repost: boolean | 'there',
   bills: PaidBills | null,
 ): Promise<PayOutcome> {
   // Checked again at broadcast time: the pause may have been switched on while this order was resolving or signing.
@@ -478,12 +485,13 @@ async function settlePending(
   // A waiting payment the network already has (seen or mined) is paid: settled without posting it again. A re-post of a
   // mined tx can be answered REJECTED (its inputs are spent, by itself), which would leave it waiting for good.
   const known =
-    repost && deps.txKnown
+    repost === 'there' ||
+    (repost && deps.txKnown
       ? await withTimeout(deps.txKnown(p.txid), ms).then(
           (k) => k === true,
           () => false,
         )
-      : false;
+      : false);
   // Booked once per txid, before it is sent: a payment whose broadcast gave no clear answer, or a run killed right after
   // it, is on the pot's cap already, whatever then happens to its order (b-Aware row 272).
   const line = `${s.payee.name} ${formatAmount(s.amount)}${p.count > 1 ? ` × ${p.count}` : ''}`;

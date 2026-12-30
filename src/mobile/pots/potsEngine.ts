@@ -20,7 +20,7 @@ import {
   signPneeFromPot,
 } from './potSend';
 import { PNEE_POTS_ENABLED } from '../storeBuild';
-import { notifyBillsUnread, notifyLowFunds, notifyPot, reschedulePotReminders } from './notifyPots';
+import { noticesOf, notifyBillsUnread, notifyLowFunds, notifyPot, reschedulePotReminders } from './notifyPots';
 
 /**
  * Runs pay-on-open while the wallet is unlocked: once at start and on every resume / return to the tab.
@@ -53,7 +53,8 @@ const stopSubsOfStoppedSites = async (): Promise<boolean> => {
   }
 };
 
-const tick = async () => {
+/** `again`: by itself, after a run that couldn't use the list of paid bills. */
+const tick = async (again = false) => {
   const e = env;
   if (!e || !(await stopSubsOfStoppedSites())) return; // unreadable: nothing is paid this time
   // A paused one too: its count is put right from the list of paid bills (paidBills.ts).
@@ -74,13 +75,13 @@ const tick = async () => {
         }
       : {}),
     agreed: agreedToPay,
-    notify: (t, b) => void notifyPot(t, b),
+    notify: noticesOf(again),
     tellUnread: (unread) => void notifyBillsUnread(unread),
     stopped: () => env === null,
   }).catch(() => []);
   if (!env) return;
   // The list of paid bills couldn't be used: again in a minute, not only when the wallet is next opened.
-  if (paid.some((r) => !r.ok && r.reason === BILLS_UNREAD)) schedule(60_000);
+  if (paid.some((r) => !r.ok && r.reason === BILLS_UNREAD)) schedule(60_000, true);
   for (const p of listPots()) {
     const subs = listSubs(p.identityAddress);
     if (!subs.some((s) => s.status === 'active' || s.status === 'lowFunds')) continue;
@@ -99,9 +100,9 @@ const tick = async () => {
   await reschedulePotReminders();
 };
 
-const schedule = (ms: number) => {
+const schedule = (ms: number, again = false) => {
   if (timer) clearTimeout(timer);
-  timer = setTimeout(() => void tick(), ms);
+  timer = setTimeout(() => void tick(again), ms);
 };
 const onVisible = () => {
   if (document.visibilityState === 'visible' && env) schedule(2_000);

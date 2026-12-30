@@ -14,7 +14,7 @@ import {
   markCapAwaitsPrice,
   setAgentDailyCap,
 } from '../agents/agentAccounts';
-import { PNEE_POTS_ENABLED, SUBSCRIPTIONS_ENABLED } from '../storeBuild';
+import { APP_NAME, PNEE_POTS_ENABLED, SUBSCRIPTIONS_ENABLED } from '../storeBuild';
 import type { RemoteConfig } from '../config/remoteConfig';
 
 export type Pot = {
@@ -77,6 +77,8 @@ export type Subscription = {
   /** Service reference put in an OP_RETURN of each payment (subscribeLink.ts), e.g. bChatX Plus. */
   memo?: string;
   lastError?: string;
+  /** "None, and pause it": a payment that is signed and never left is dropped, once the list can be read (paidBills.ts). */
+  dropUnsent?: true;
   /**
    * 'latest' (app subscriptions, appSubscribe.ts): missed periods never stack up. A missed payment is paid once on
    * the next open and the older periods are skipped. Absent = with more than one due the person says which are paid
@@ -444,8 +446,8 @@ const UNREAD = 'bwallet.pots.billsUnread';
 /** Also here: with the disk full it may not be written. */
 let unreadRuns = 0;
 const runsUnread = () => Math.max(unreadRuns, Number(read<number>(UNREAD, 0)) || 0);
-export const BILLS_UNREAD_TEXT =
-  'Payments are paused. This device can’t read its list of paid bills. Close bWalletX completely and open it again. If this stays, check that the device has free storage.';
+export const BILLS_UNREAD_TITLE = 'Payments can’t go out right now';
+export const BILLS_UNREAD_WHY = `This device can’t read its list of paid bills. Close ${APP_NAME} completely and open it again. If this stays, check that the device has free storage.`;
 export const billsUnread = (): boolean => runsUnread() >= 2;
 /** How a run (or a look by the person, `now`) went. True: whether the cards say it has changed. */
 export const noteBills = (readable: boolean, now = false): boolean => {

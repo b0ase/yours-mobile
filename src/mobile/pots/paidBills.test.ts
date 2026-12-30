@@ -16,7 +16,7 @@ stubGlobals({
   },
 });
 const {
-  BILLS_UNREAD_TEXT,
+  BILLS_UNREAD_WHY,
   addSubscription,
   billsToAsk,
   billsUnread,
@@ -27,9 +27,11 @@ const {
   makePot,
   noteBills,
   pauseSub,
+  resumeSub,
   savePending,
   saveSub,
 } = await import('./pots');
+const { noticesOf } = await import('./notifyPots');
 const { agreedToPay, answerBills, askWhichToPay, billsWaiting, forgetBills } = await import('./billsDue');
 const { SubscriptionCard } = await import('./SubscriptionCard');
 const { payDue } = await import('./payDue');
@@ -273,10 +275,10 @@ describe('the list can’t be used', () => {
       expect([billsUnread(), told]).toEqual([false, []]);
       for (let i = 0; i < 3; i++) await pay({ [step]: bad });
       expect([billsUnread(), told]).toEqual([true, [true]]);
-      expect(card()).toContain(BILLS_UNREAD_TEXT);
+      expect(card()).toContain(`Payments can’t go out right now. ${BILLS_UNREAD_WHY}`);
       await pay();
       expect([billsUnread(), told]).toEqual([false, [true, false]]);
-      expect(card()).not.toContain('Payments are paused');
+      expect(card()).not.toContain('Payments can’t go out');
       expect(getSub(id)).toMatchObject({ periodIndex: 1, paidCount: 1 });
     });
 
@@ -291,7 +293,7 @@ describe('the list can’t be used', () => {
   test('a cancelled order doesn’t say it', () => {
     noteBills(false, true);
     cancelSub(id);
-    expect(card()).not.toContain('Payments are paused');
+    expect(card()).not.toContain('Payments can’t go out');
   });
 
   test('locked or being removed: nothing more is started, and nothing is said', async () => {
@@ -348,18 +350,18 @@ describe('a payment for several that was signed before the wallet was closed', (
 
   test('from its card: it isn’t asked again, and that payment goes out', async () => {
     await crash();
-    await askWhichToPay(id, NOW, bills);
+    expect(await askWhichToPay(id, NOW, bills)).toBe(true);
     expect(billsWaiting()).toEqual([]);
     await once();
   });
 
-  for (const a of ['all', 'latest', 'none'] as const)
+  for (const a of ['all', 'latest'] as const)
     test(`a question that was still on the screen: "${a}" changes nothing`, async () => {
       three();
       await pay();
       const [asked] = billsWaiting();
       await crash();
-      expect(await answerBills(asked, a, NOW, bills)).toBe(false);
+      expect(await answerBills(asked, a, NOW, bills)).toBe(true); // it waits, so a run starts
       expect(getSub(id)).toMatchObject({ periodIndex: 0, status: 'active' });
       await once();
     });
@@ -376,9 +378,10 @@ describe('a payment for several that was signed before the wallet was closed', (
     await pay();
     const [asked] = billsWaiting();
     const unread = { ...bills, signed: bad };
-    expect(await answerBills(asked, 'latest', NOW, unread)).toBe(false);
+    // A run starts, which finds out when it can be read again.
+    expect(await answerBills(asked, 'latest', NOW, unread)).toBe(true);
     expect(getSub(id)).toMatchObject({ periodIndex: 0 });
-    await askWhichToPay(id, NOW, unread);
+    expect(await askWhichToPay(id, NOW, unread)).toBe(true);
     expect([billsWaiting(), billsUnread()]).toEqual([[], true]);
   });
 
@@ -391,4 +394,140 @@ describe('a payment for several that was signed before the wallet was closed', (
     expect(await first).toBe(true);
     expect(getSub(id)?.periodIndex).toBe(0);
   });
+});
+
+describe('"None, and pause it"', () => {
+  /** Three are due and asked about; then one payment for them was signed, and it stopped there. */
+  const signedOnly = async () => {
+    saveSub({ ...getSub(id)!, start: NOW - 2 * DAY - 1000 });
+    await pay();
+    const [asked] = billsWaiting();
+    await answerBills(asked, 'all', NOW, bills);
+    // Closed after it was written in the list and before anything else.
+    await pay({ sign: async (p, by, before) => (await bills.sign(p, by, before), bad()) });
+    expect([signed, sent, getPending(id)]).toEqual([1, [], null]);
+    forgetBills();
+    return asked;
+  };
+  const skipped = async () => {
+    expect(getSub(id)).toMatchObject({ status: 'paused', paidCount: 0 });
+    await pay();
+    resumeSub(id, NOW);
+    for (let i = 0; i < 2; i++) await pay();
+    expect([sent, getPending(id)]).toEqual([[], null]);
+    expect(getSub(id)).toMatchObject({ status: 'active', periodIndex: 3, paidCount: 0 });
+    await pay({}, NOW + DAY);
+    expect(sent).toEqual(['raw2']); // the next one, as usual
+    expect(getSub(id)).toMatchObject({ periodIndex: 4, paidCount: 1 });
+  };
+
+  test('a signed payment that never left is dropped, also after it is resumed', async () => {
+    const asked = await signedOnly();
+    await answerBills(asked, 'none', NOW, bills);
+    await skipped();
+  });
+
+  test('the list can’t be read then: it is paused at once, and the payment is dropped when it can', async () => {
+    const asked = await signedOnly();
+    expect(await answerBills(asked, 'none', NOW, { ...bills, signed: bad, drop: bad })).toBe(true);
+    await skipped();
+  });
+
+  test('resumed before the list could be read: still dropped', async () => {
+    const asked = await signedOnly();
+    await answerBills(asked, 'none', NOW, { ...bills, signed: bad, drop: bad });
+    resumeSub(id, NOW);
+    await pay();
+    expect([sent, getPending(id)]).toEqual([[], null]);
+  });
+
+  test('an older copy written back, with the payment waiting: it is not sent', async () => {
+    const asked = await signedOnly();
+    await catchUp(bills, id);
+    expect(getPending(id)?.txid).toBe('tx1');
+    const old = new Map(mem);
+    await answerBills(asked, 'none', NOW, bills);
+    for (const [k, v] of old) mem.set(k, v);
+    for (let i = 0; i < 2; i++) await pay();
+    expect([sent, getPending(id)]).toEqual([[], null]);
+    expect(getSub(id)).toMatchObject({ periodIndex: 3 });
+  });
+
+  test('another window that is about to send it is told no, and its record goes', async () => {
+    const asked = await signedOnly();
+    await catchUp(bills, id);
+    const p = getPending(id)!;
+    await answerBills(asked, 'none', NOW, bills);
+    expect(getPending(id)).toBeNull();
+    expect(await bills.isFor(p, 0, NOW)).toBe(false);
+  });
+
+  test('said while it is being signed: it is not sent', async () => {
+    saveSub({ ...getSub(id)!, start: NOW - 2 * DAY - 1000 });
+    await pay();
+    const [asked] = billsWaiting();
+    await answerBills(asked, 'all', NOW, bills);
+    await pay({}, NOW, {
+      sign: async () => (await answerBills(asked, 'none', NOW, bills), signed++, { rawTx: 'raw1', txid: 'tx1' }),
+    });
+    expect([signed, sent, getSub(id)?.status]).toEqual([1, [], 'paused']);
+    expect(await bills.signed(id)).toEqual([]);
+  });
+
+  for (const known of [true, false])
+    test(`one that may have left is kept and not sent again (${known ? 'it arrived' : 'it did not'})`, async () => {
+      saveSub({ ...getSub(id)!, start: NOW - 2 * DAY - 1000 });
+      await pay();
+      const [asked] = billsWaiting();
+      await answerBills(asked, 'all', NOW, bills);
+      answer = false;
+      await pay();
+      expect(sent).toEqual(['raw1']);
+      answer = true;
+      await answerBills(asked, 'none', NOW, bills);
+      for (let i = 0; i < 2; i++) await pay({}, NOW, { txKnown: async () => known });
+      expect(sent).toEqual(['raw1']);
+      expect(getSub(id)).toMatchObject({ status: 'paused', paidCount: known ? 3 : 0, periodIndex: known ? 3 : 0 });
+      expect(getPending(id)?.txid).toBe(known ? undefined : 'tx1');
+    });
+});
+
+test('said the last time the wallet was open: said again in this one, also when a later try finds it', () => {
+  const said: string[] = [];
+  const post = (t: string) => void said.push(t);
+  noticesOf(false, post)('Payment to Gym', '');
+  noticesOf(false, post);
+  for (let i = 0; i < 2; i++) noticesOf(true, post)('Payment to Gym', '');
+  expect(said).toHaveLength(2);
+});
+
+test('a run that only tries again doesn’t repeat what was said; the next opening does', async () => {
+  // One order can't be written down; another fails for a reason of its own, each time.
+  const other = addSubscription(
+    {
+      potId: '1Pot',
+      payee: { name: 'Gym', address: '1G' },
+      amount: { value: 10, currency: 'USD' },
+      period: 'day',
+      start: NOW - 1000,
+      maxCount: null,
+    },
+    50,
+    NOW,
+  );
+  const said: string[] = [];
+  const run = (again: boolean) =>
+    pay({ take: bad }, NOW, {
+      notify: noticesOf(again, (t) => void said.push(t)),
+      resolve: async (p) => {
+        if (p.name === 'Gym') throw new Error('No such payee');
+        return '1L';
+      },
+    });
+  await run(false);
+  for (let i = 0; i < 9; i++) await run(true);
+  expect(said).toEqual(['Payment to Gym didn’t go through']);
+  await run(false);
+  expect(said).toHaveLength(2);
+  expect(getSub(other.id)?.lastError).toBe('No such payee');
 });
