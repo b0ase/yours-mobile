@@ -353,7 +353,7 @@ export type InboundVerifier = {
   txKnown?(txid: string): Promise<'known' | 'unknown' | 'unclear'>;
   /**
    * Does ANY source know this transaction: 'unknown' only when every one of them answers "not found", 'unclear' when
-   * one gives no clean answer. For giving up on another device's payment (settleTx). Absent: txKnown's word.
+   * one gives no clean answer. For giving up on another device's payment (settleTx). Absent: unclear.
    */
   knownAnywhere?(txid: string): Promise<'known' | 'unknown' | 'unclear'>;
   /**
@@ -1904,7 +1904,8 @@ async function admitOnce(
     (await store.findProvenTxReqs({ partial: { txid } })).some((q) => q.status === 'nosend');
   /**
    * Can this payment never be on chain? 'never': a coin it spends is spent in a block by another payment. 'may': none is
-   * known to be. 'unclear': a coin couldn't be asked about.
+   * known to be. 'unclear': a coin couldn't be asked about. Only WhatsOnChain says `confirmed` (chainSources.ts): the
+   * second source's word on a spend, by itself, never gives a payment up.
    */
   const outspent = async (txid: string): Promise<'never' | 'may' | 'unclear'> => {
     const tx = await deviceTx(txid);
@@ -1943,7 +1944,7 @@ async function admitOnce(
       if (dead === 'never') return finish(e, (await setStatus(t, 'failed')) ? 'applied' : 'refused');
       const any = v.knownAnywhere
         ? heard(await v.knownAnywhere(e.txid).catch((): 'unclear' => 'unclear'))
-        : ('unknown' as const);
+        : ('unclear' as const);
       if (any === 'known') return finish(e, 'refused');
       if (any === 'unclear' || dead === 'unclear') return unclearWait({ ...e, missingAt: undefined });
       if (e.missingAt !== undefined && now - e.missingAt >= SPENT_RECHECK_MS)

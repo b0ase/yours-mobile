@@ -149,6 +149,21 @@ describe('a payment the other device gave up on', () => {
     expect(await failedOnA(txid)).toBe(true);
   }, 60_000);
 
+  test('is not given up on when only the second source says its coin is spent', async () => {
+    const txid = await givenUp();
+    await w.send('B', 60_000);
+    w.chain.mine();
+    w.fault('woc', '500', 100_000); // WhatsOnChain can't be asked: only it says "in a block"
+    await pull('A');
+    w.advance(8 * HOUR);
+    await w.admit(w.A);
+    expect(await failedOnA(txid)).toBe(false);
+    w.chain.clearFaults();
+    w.advance(7 * HOUR); // past the longest wait
+    await w.admit(w.A);
+    expect(await failedOnA(txid)).toBe(true);
+  }, 60_000);
+
   test('is never given up on while the network has it, whatever the other device says', async () => {
     w = await World.open({ seed: 3 });
     await w.receive('A', 100_000);

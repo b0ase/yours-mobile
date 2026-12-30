@@ -69,7 +69,14 @@ import {
   type ExpiryState,
   type NoSendAction,
 } from '../../services/unsentExpiry';
-import { chainHasSeen, chainLookups, expiryLookups, releaseLookups, wocLookup } from '../../services/unsentGuard';
+import {
+  chainHasSeen,
+  chainLookups,
+  expiryLookups,
+  knownToAny,
+  releaseLookups,
+  wocLookup,
+} from '../../services/unsentGuard';
 import { noteHeldBack, notePosted } from '../../services/repeatGuard';
 import { abortTargetKnownOnChain, knownOnChain } from '../../services/recoverFailed';
 import {
@@ -386,6 +393,7 @@ export class World {
         () => oneSatChainLookups(svc),
       ),
       readRecord: IS.walletRecords(this.root),
+      knownAnywhere: (txid) => knownToAny(txid, chainLookups(this.chain.fetch)),
       log,
     };
     this.offs.push(IS.registerInboundVerifier(sik, this.identityKey, verifier));
