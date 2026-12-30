@@ -47,9 +47,10 @@ async function inputsOf(store: MarkStore, userId: number, txid: string) {
   try {
     const tx = Transaction.fromBinary(Array.from(raw));
     if (tx.id('hex') !== txid.toLowerCase()) return undefined;
-    return tx.inputs
+    const coins = tx.inputs
       .filter((i) => i.sourceTXID)
       .map((i) => ({ txid: i.sourceTXID!.toLowerCase(), vout: i.sourceOutputIndex }));
+    return { coins, bytes: raw.length };
   } catch {
     return undefined;
   }
@@ -60,6 +61,8 @@ export type Marked = {
   n: number;
   /** Its coins another unsettled payment here is using ("txid.vout"). */
   held: string[];
+  /** The size of what was read, for a caller doing many. */
+  bytes?: number;
   /** The payment, or its bytes, aren't here yet. */
   missing?: true;
 };
@@ -71,17 +74,17 @@ export async function markInputs(store: MarkStore, userId: number, txid: string)
   const [seen] = await store.findTransactions({ partial: { userId, txid }, noRawTx: true });
   if (!seen) return { ...none, missing: true };
   if (!counts(seen.status)) return none;
-  const inputs = await inputsOf(store, userId, txid);
-  if (!inputs) return { ...none, missing: true };
+  const read = await inputsOf(store, userId, txid);
+  if (!read) return { ...none, missing: true };
   const look = async (write: boolean, trx?: Trx): Promise<Marked> => {
     const st: Pick<MarkStore, 'findTransactions' | 'findOutputs'> = {
       findTransactions: (a) => store.findTransactions({ ...a, trx }),
       findOutputs: (a) => store.findOutputs({ ...a, trx }),
     };
-    const out: Marked = { n: 0, held: [] };
+    const out: Marked = { n: 0, held: [], bytes: read.bytes };
     const [t] = await st.findTransactions({ partial: { userId, txid }, noRawTx: true });
     if (typeof t?.transactionId !== 'number' || !counts(t.status)) return out;
-    for (const i of inputs) {
+    for (const i of read.coins) {
       const row = await coinAt(st, userId, i.txid, i.vout);
       if (typeof row?.outputId !== 'number') continue;
       if (row.spentBy != null) {
@@ -105,8 +108,8 @@ export async function markInputs(store: MarkStore, userId: number, txid: string)
     return out;
   };
   // Most payments have nothing to mark: read first, and open a write only for one that has.
-  const read = await look(false);
-  if (!read.n) return read;
+  const now = await look(false);
+  if (!now.n) return now;
   return store.transaction ? store.transaction((trx) => look(true, trx)) : look(true);
 }
 
@@ -199,6 +202,7 @@ export async function noteToMark(
   const drop = failed.filter((x) => notes[x]);
   const more = add.filter((x) => !notes[x]);
   if (!drop.length && !more.length) return;
+  // Safe to skip for a coin on this same page: a new coin never arrives counted, and only the chain check can count it.
   const [user] = more.length ? await store.findUsers({ partial: { identityKey } }) : [];
   const fresh = user && (await anyCoins(store, sik, user.userId)) ? more : [];
   if (!drop.length && !fresh.length) return;
@@ -206,6 +210,14 @@ export async function noteToMark(
   for (const x of drop) delete next[x];
   for (const x of fresh) next[x] = { at: Date.now() };
   await saveToMark(sik, identityKey, next);
+}
+
+/** Write down a payment whose coins another unsettled payment here is using: they go to it if that one fails. */
+export async function keepHeld(store: MarkStore, identityKey: string, txid: string, held: string[]): Promise<void> {
+  const sik = sikOf(store);
+  if (!sik || !held.length) return;
+  const notes = await loadToMark(sik, identityKey);
+  await saveToMark(sik, identityKey, { ...notes, [txid.toLowerCase()]: { at: Date.now(), held } });
 }
 
 /** After a page is merged: mark what is written down, and cross off what is done. Answers how many coins it marked. */
@@ -270,8 +282,10 @@ export type OldPaymentsDeps = {
   /** A payment is waiting for the store. */
   busy?: () => boolean;
   pause?: (ms: number) => Promise<unknown>;
-  /** Payments a turn. */
+  /** Payments a turn, at most… */
   batch?: number;
+  /** …and their bytes: a turn ends with the payment that passes this (one with media can be megabytes). */
+  batchBytes?: number;
 };
 const oldKey = (identityKey: string) => `bwxOldPaymentsMarked:${identityKey}`;
 
@@ -312,19 +326,24 @@ export async function markOldPaymentsOnce(d: OldPaymentsDeps): Promise<{ finishe
     };
   });
   if (!found) return no();
-  const size = d.batch ?? 10;
-  for (let i = 0; i < found.rows.length; i += size) {
+  for (let i = 0; i < found.rows.length; ) {
     if (await wait()) return no();
-    const some = found.rows.slice(i, i + size);
+    const first = i;
     const all = await d.run(async (s) => {
-      for (const t of some) {
+      let bytes = 0;
+      while (i < found.rows.length && i - first < (d.batch ?? 10) && bytes < (d.batchBytes ?? 200_000)) {
         if (d.stopped()) return false;
-        marked += (await markInputs(s as MarkStore, found.userId, t.txid!)).n;
+        const t = found.rows[i];
+        const m = await markInputs(s as MarkStore, found.userId, t.txid!);
+        marked += m.n;
+        await keepHeld(s as MarkStore, d.identityKey, t.txid!, m.held);
+        bytes += m.bytes ?? 0;
+        i++;
       }
       return true;
     });
     if (!all) return no();
-    await d.kv.set({ [key]: { after: some[some.length - 1].transactionId } });
+    await d.kv.set({ [key]: { after: found.rows[i - 1].transactionId } });
     await pause(50);
   }
   if (d.stopped()) return no();

@@ -4,7 +4,15 @@ import { sendMessageAsync } from '../utils/chromeHelpers';
 import { ThemeContext } from '../contexts/ColorThemeContext';
 import { TruthLinesOn } from './truthLinesContext';
 import { SendConfirmation } from './SendConfirmation';
-import { ELSEWHERE_LABEL, heldLineItems, NEVER_SEEN_NOTE, RESTORED_LABEL } from './heldPaymentLines';
+import type { NotSent } from '../services/unheardPayments';
+import {
+  ELSEWHERE_LABEL,
+  heldLineItems,
+  NEVER_SEEN_NOTE,
+  NOT_SENT_NOTE,
+  notSentLine,
+  RESTORED_LABEL,
+} from './heldPaymentLines';
 
 const MUTED = 'var(--bw-muted, #98A2B3)';
 const GOLD = 'var(--bw-accent, #D4AF37)';
@@ -22,6 +30,7 @@ const defaultSend: Send = (m) => sendMessageAsync<Answer<unknown>>(m);
  */
 export const HeldPaymentsView = ({
   items,
+  notSent = [],
   fmt,
   hidden = false,
   busy,
@@ -33,6 +42,8 @@ export const HeldPaymentsView = ({
     QueuedSend,
     'txid' | 'description' | 'createdAt' | 'recipients' | 'amountSats' | 'queuedHere' | 'elsewhere' | 'seenOnNetwork'
   >[];
+  /** Another device's payments the network never had: nothing to do, only shown. */
+  notSent?: NotSent[];
   fmt: (sats: number) => string;
   hidden?: boolean;
   busy?: string;
@@ -40,7 +51,7 @@ export const HeldPaymentsView = ({
   onSend: (txid: string) => void;
   onCancel: (txid: string) => void;
 }) => {
-  if (!items.length && !note) return null;
+  if (!items.length && !notSent.length && !note) return null;
   const n = items.length;
   return (
     <div
@@ -97,6 +108,12 @@ export const HeldPaymentsView = ({
           Send it now, or cancel it to get the money back. Your wallet won’t send it by itself.
         </div>
       )}
+      {notSent.map((p) => (
+        <div key={p.txid} style={{ marginTop: 4 }}>
+          {notSentLine(p, fmt, hidden)}
+        </div>
+      ))}
+      {notSent.length > 0 && <div>{NOT_SENT_NOTE}</div>}
       {note && (
         <div role="status" style={{ marginTop: 2, color: GOLD }}>
           {note}
@@ -125,6 +142,7 @@ export const HeldPayments = ({
   // Read directly (not useTheme, which throws): a view rendered without a ThemeProvider still shows the card.
   const theme = useContext(ThemeContext)?.theme;
   const [items, setItems] = useState<QueuedSend[]>([]);
+  const [notSent, setNotSent] = useState<NotSent[]>([]);
   /** The payment whose confirmation sheet is open. */
   const [confirming, setConfirming] = useState<QueuedSend>();
   const [busy, setBusy] = useState<string>();
@@ -132,8 +150,10 @@ export const HeldPayments = ({
 
   const load = useCallback(async () => {
     try {
-      const r = (await send({ action: 'UNSENT_SENDS' })) as Answer<{ queued?: QueuedSend[] }>;
-      if (r?.success) setItems((r.data?.queued ?? []).filter(isHeld));
+      const r = (await send({ action: 'UNSENT_SENDS' })) as Answer<{ queued?: QueuedSend[]; notSent?: NotSent[] }>;
+      if (!r?.success) return;
+      setItems((r.data?.queued ?? []).filter(isHeld));
+      setNotSent(r.data?.notSent ?? []);
     } catch {
       // the wallet still opening: the next view or balance change asks again
     }
@@ -170,6 +190,7 @@ export const HeldPayments = ({
     <>
       <HeldPaymentsView
         items={items}
+        notSent={notSent}
         fmt={fmt}
         hidden={hidden}
         busy={busy}
