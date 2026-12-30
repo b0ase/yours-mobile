@@ -342,6 +342,19 @@ describe('numbered copies', () => {
     expect(store.loadRuns('A', s)).toEqual([]);
   });
 
+  test('the same run isn’t begun again while it is part-way, and the form shows what is unfinished', () => {
+    const half = { ...began(), title: 'Night Bus', editions: 250, masterId: 'ab'.repeat(32) + '_0', from: 101 };
+    expect(store.sameUnfinished([half], ' night bus ', 250)).toBe(half);
+    expect(store.sameUnfinished([half], 'Night Bus', 100)).toBeUndefined();
+    expect(store.sameUnfinished([half], 'Night Bus 2', 250)).toBeUndefined();
+    const sheet = readFileSync(new URL('../mint/MintButton.tsx', import.meta.url), 'utf8');
+    // The mint tiles open at the form, not at the first step.
+    expect(sheet).toMatch(/step === 'media' && \(\s*<div[^>]*>\s*<UnfinishedRuns/);
+    // Refused before anything is kept or sent.
+    expect(sheet.indexOf('sameUnfinished(loadRuns(account)')).toBeLessThan(sheet.indexOf('began = kept'));
+    expect(sheet.indexOf('sameUnfinished(loadRuns(account)')).toBeGreaterThan(0);
+  });
+
   test('a run stays with the account that began it, and an account can have several', () => {
     const s = memory();
     const master = `${'ab'.repeat(32)}_0`;

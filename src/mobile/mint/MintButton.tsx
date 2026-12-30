@@ -98,7 +98,7 @@ import {
 } from './mintKinds';
 import { chooserTitle, MintChooser, type ChooserView } from './MintChooser';
 import { mintNumberedRun, numberedCost, type NumberedRunInput } from './numberedRun';
-import { accountName, clearRun, loadRuns, saveRun, type UnfinishedRun } from './unfinishedRun';
+import { accountName, clearRun, loadRuns, sameUnfinished, saveRun, type UnfinishedRun } from './unfinishedRun';
 import { keepPlace, runLock, UnfinishedRuns } from './UnfinishedRunCard';
 import { oneJobAtATime, PartUnsureError, payPartOnce, settlePart } from '../account/payOnce';
 import { paidParts, partKey } from '../account/paidParts';
@@ -603,6 +603,13 @@ export const MintSheet = ({
       }
       if (numbered && kindSel) {
         if (!copyCover) return setFormError('Preparing the copy picture… try again in a moment.');
+        const again = sameUnfinished(loadRuns(account), title, plan.editions);
+        if (again) {
+          setConfirming(false);
+          return setFormError(
+            `“${again.title}” is already part-way. Finish it at the top of this page, or use another title for a new run.`,
+          );
+        }
         // Kept on the device before anything is sent, under the account open now (UnfinishedRunCard carries it on).
         const kept: UnfinishedRun = {
           id: crypto.randomUUID(),
@@ -827,6 +834,12 @@ export const MintSheet = ({
               />
             )}
 
+            {/* The mint tiles open straight here, past the first step: an unfinished run must be seen before a new one is paid for. */}
+            {step === 'media' && (
+              <div className="-mx-4 mb-3">
+                <UnfinishedRuns apiContext={apiContext} satsPerKb={satsPerKb} onMinted={notifyMinted} />
+              </div>
+            )}
             {step === 'media' && (
               <div className="flex flex-col gap-3 text-sm">
                 {kindSel && (

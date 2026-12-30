@@ -51,6 +51,9 @@ export const loadRuns = (account: string, store: Store | undefined = globalThis.
     return [];
   }
 };
+/** The run somebody is about to pay for again: the same title and number of copies, begun and not finished. */
+export const sameUnfinished = (runs: readonly UnfinishedRun[], title: string, editions: number) =>
+  runs.find((r) => r.editions === editions && r.title.trim().toLowerCase() === title.trim().toLowerCase());
 const write = (account: string, runs: UnfinishedRun[], store: Store | undefined): boolean => {
   try {
     if (!store) return false;
