@@ -199,6 +199,7 @@ export async function noteToMark(
   const drop = failed.filter((x) => notes[x]);
   const more = add.filter((x) => !notes[x]);
   if (!drop.length && !more.length) return;
+  // Safe to skip for a coin on this same page: a new coin never arrives counted, and only the chain check can count it.
   const [user] = more.length ? await store.findUsers({ partial: { identityKey } }) : [];
   const fresh = user && (await anyCoins(store, sik, user.userId)) ? more : [];
   if (!drop.length && !fresh.length) return;
@@ -206,6 +207,14 @@ export async function noteToMark(
   for (const x of drop) delete next[x];
   for (const x of fresh) next[x] = { at: Date.now() };
   await saveToMark(sik, identityKey, next);
+}
+
+/** Write down a payment whose coins another unsettled payment here is using: they go to it if that one fails. */
+export async function keepHeld(store: MarkStore, identityKey: string, txid: string, held: string[]): Promise<void> {
+  const sik = sikOf(store);
+  if (!sik || !held.length) return;
+  const notes = await loadToMark(sik, identityKey);
+  await saveToMark(sik, identityKey, { ...notes, [txid.toLowerCase()]: { at: Date.now(), held } });
 }
 
 /** After a page is merged: mark what is written down, and cross off what is done. Answers how many coins it marked. */
@@ -319,7 +328,9 @@ export async function markOldPaymentsOnce(d: OldPaymentsDeps): Promise<{ finishe
     const all = await d.run(async (s) => {
       for (const t of some) {
         if (d.stopped()) return false;
-        marked += (await markInputs(s as MarkStore, found.userId, t.txid!)).n;
+        const m = await markInputs(s as MarkStore, found.userId, t.txid!);
+        marked += m.n;
+        await keepHeld(s as MarkStore, d.identityKey, t.txid!, m.held);
       }
       return true;
     });

@@ -273,6 +273,28 @@ describe('a coin a payment of this device’s own is using', () => {
   }, 60_000);
 });
 
+test('the toolbox we ship frees only coins linked to the failed payment, not every coin its bytes name', async () => {
+  await open();
+  w.offline.add(w.B.name);
+  w.fault('broadcast', '500', 20);
+  const mine = await pay(w.B, 30_000);
+  w.chain.clearFaults();
+  const o = await row(w.B.s);
+  const [m] = await w.B.s.findTransactions({ partial: { txid: mine } });
+  expect(Transaction.fromBinary(Array.from(m.rawTx!)).inputs.map((i) => i.sourceTXID)).toContain(o.txid!);
+  const theirs = await w.B.s.insertTransaction({
+    ...m,
+    transactionId: 0,
+    txid: 'ab'.repeat(32),
+    reference: 'synced in',
+    status: 'unproven',
+  });
+  await w.B.s.updateOutput(o.outputId, { spendable: false, spentBy: theirs });
+  _forgetToMark(); // no note: the toolbox alone
+  await w.B.s.updateTransactionStatus('failed', m.transactionId);
+  expect(await row(w.B.s)).toMatchObject({ spendable: false, spentBy: theirs });
+}, 60_000);
+
 test('the app closed between filing a payment and marking its coin: done at the next sync, once', async () => {
   await open();
   const p = await pay(w.A, 20_000);
@@ -363,7 +385,7 @@ describe('once, for payments here before this was', () => {
 
   test('leaves a coin a payment of its own is using', async () => {
     await open();
-    await pay(w.A, 20_000);
+    const p = await pay(w.A, 20_000);
     await both();
     await confirmed();
     await counted();
@@ -381,6 +403,11 @@ describe('once, for payments here before this was', () => {
     await w.B.s.updateOutput(o.outputId, { spendable: false, spentBy: other });
     expect((await once(kvOf())).marked).toBe(0);
     expect((await row(w.B.s)).spentBy).toBe(other);
+    // …and written down: should that one fail, the coin goes to the confirmed payment.
+    _forgetToMark();
+    await loadToMark(w.B.sik, w.identityKey);
+    await w.B.s.updateTransactionStatus('failed', other);
+    expect(await linked(p)).toEqual({ spendable: false, byIt: true });
   }, 60_000);
 
   test('stopped part way it isn’t done, and goes on from there next time', async () => {
