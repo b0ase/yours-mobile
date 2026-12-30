@@ -324,24 +324,35 @@ describe('"Synced" also needs this device saved: the pushes behind the sync line
     let t = NOW;
     let rec: Record<string, unknown> = {};
     let error: string | undefined;
-    const sync = createDeviceSync({
-      applies: () => o.applies ?? true,
-      ensureBackup: async () => o.connects?.() ?? true,
-      pull: async () => undefined,
-      push: async () => {
-        if (error) throw new Error(error);
-      },
-      setTimer: () => 0,
-      clearTimer: () => undefined,
-      now: () => t,
-      onPull: (r) => (rec = nextDeviceSyncHealth(rec, r, t)),
-      onPush: (r) => (rec = nextPushHealth(rec, r, t)),
-    });
+    let openedAt = NOW;
+    const make = () =>
+      createDeviceSync({
+        applies: () => o.applies ?? true,
+        ensureBackup: async () => o.connects?.() ?? true,
+        pull: async () => undefined,
+        push: async () => {
+          if (error) throw new Error(error);
+        },
+        setTimer: () => 0,
+        clearTimer: () => undefined,
+        now: () => t,
+        onPull: (r) => (rec = nextDeviceSyncHealth(rec, r, t)),
+        onPush: (r) => (rec = nextPushHealth(rec, r, t)),
+      });
+    let sync = make();
     return {
-      sync,
+      get sync() {
+        return sync;
+      },
+      /** Closed, and opened again `ms` later. */
+      reopen: (ms: number) => {
+        sync.stop();
+        openedAt = t += ms;
+        sync = make();
+      },
       later: (ms: number) => void (t += ms),
       refuse: (e?: string) => void (error = e),
-      line: () => syncLine({ syncApplies: o.applies ?? true, sync: rec }, t),
+      line: () => syncLine({ syncApplies: o.applies ?? true, sync: rec, openedAt }, t),
     };
   };
   const calm = (text: string) => ({ kind: 'sync' as const, text, warn: false });
@@ -376,6 +387,39 @@ describe('"Synced" also needs this device saved: the pushes behind the sync line
     d.refuse(undefined);
     await d.sync.syncNow();
     expect(d.line()).toEqual(calm('Synced with your backup just now'));
+  });
+
+  test('paid, closed before the push, opened 8 hours later: calm, and red only once this run has tried and failed', async () => {
+    const d = device();
+    await d.sync.syncNow();
+    d.sync.changed();
+    d.reopen(8 * H);
+    expect(d.line()).toEqual(calm('Last saved to your backup 8 h ago'));
+    await d.sync.syncNow();
+    expect(d.line()).toEqual(calm('Synced with your backup just now'));
+    // The same, but the backup refuses it.
+    d.sync.changed();
+    d.reopen(8 * H);
+    d.refuse('507');
+    expect(d.line()).toMatchObject({ warn: false });
+    await d.sync.syncNow();
+    expect(d.line()).toMatchObject({ warn: true, text: expect.stringMatching(/^Not saved to your backup since /) });
+    // Closed while it was failing: calm again until this run has tried too.
+    d.reopen(60_000);
+    expect(d.line()).toMatchObject({ warn: false });
+    await d.sync.pushNow();
+    expect(d.line()).toMatchObject({ warn: true });
+  });
+
+  test('left waiting by an earlier run and never tried in this one: red once it has been open for the stale time', async () => {
+    const d = device();
+    await d.sync.syncNow();
+    d.sync.changed();
+    d.reopen(8 * H);
+    d.later(6 * H - 1);
+    expect(d.line()).toMatchObject({ warn: false });
+    d.later(1);
+    expect(d.line()).toMatchObject({ warn: true });
   });
 
   test('offline: the last time it was saved, then red', async () => {
@@ -431,6 +475,8 @@ describe('"Synced" also needs this device saved: the pushes behind the sync line
     const t = { syncApplies: true, sync: { okAt: NOW, pushOkAt: NOW }, changeUnbacked: 1 };
     expect(syncLine(t, NOW)?.text).toBe('Last saved to your backup just now');
     const wiring = readFileSync(new URL('../initWallet.ts', import.meta.url), 'utf8');
+    expect(wiring).toMatch(/const openedAt = Date\.now\(\);\n {2}const deviceSync = createDeviceSync/);
+    expect(wiring).toMatch(/\n {8}openedAt,\n/);
     expect(wiring).toContain(
       'onPush: (r) => void pullRecord((p) => nextPushHealth(p as DeviceSyncHealth, r, Date.now())),',
     );

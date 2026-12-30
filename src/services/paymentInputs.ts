@@ -65,9 +65,21 @@ export async function inputRows(store: InputStore, userId: number, txid: string)
 /** Held as not spendable, and by nothing this device knows of. */
 export const leftBehind = (r: InputRow) => r.row.spendable !== true && r.row.spentBy == null && r.row.basketId != null;
 
-/** Give the coins a given-up payment left behind to the chain check. Asked twice, the second adds nothing. */
-export async function recheckInputs(store: InputStore, userId: number, txid: string, queue: QueueCoins) {
-  const coins = (await inputRows(store, userId, txid)).filter(leftBehind).map((r) => ({ txid: r.txid, vout: r.vout }));
+/**
+ * Give the coins a given-up payment left behind to the chain check, with any `linked` to it here. Asked twice, the
+ * second adds nothing.
+ */
+export async function recheckInputs(
+  store: InputStore,
+  userId: number,
+  txid: string,
+  queue: QueueCoins,
+  linked: { txid: string; vout: number }[] = [],
+) {
+  const coins = [
+    ...(await inputRows(store, userId, txid)).filter(leftBehind).map((r) => ({ txid: r.txid, vout: r.vout })),
+    ...linked,
+  ];
   if (!coins.length) return;
   const [user] = (await store.findUsers({ partial: { userId } })) as { identityKey?: string }[];
   if (user?.identityKey) await queue(store as never, user.identityKey, coins);

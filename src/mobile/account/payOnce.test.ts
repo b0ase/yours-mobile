@@ -11,7 +11,16 @@ import { movedOn, sendPlan } from '../holderDrop/sendPlan';
 import { AccountChangedError } from '../../services/pageAccount';
 import { makeResilientTransport } from '../../utils/resilientChromeTransport';
 import { classifySendError } from '../../utils/sendErrors';
-import { JobBusyError, oneJobAtATime, PartUnsureError, payPartOnce, sendPart, settlePart } from './payOnce';
+import {
+  JobBusyError,
+  jobEnded,
+  jobRunning,
+  oneJobAtATime,
+  PartUnsureError,
+  payPartOnce,
+  sendPart,
+  settlePart,
+} from './payOnce';
 import { paidParts } from './paidParts';
 
 const memory = () => {
@@ -188,6 +197,7 @@ describe('one job in one tab', () => {
     expect(await other).toBeNull();
     await expect(oneJobAtATime('a', async () => 1, locks)).rejects.toThrow(JobBusyError);
     await expect(oneJobAtATime('a', async () => 1, locks)).rejects.toThrow('another tab');
+    await expect(oneJobAtATime('a', async () => 1, locks)).rejects.toThrow('If it’s stuck, close the other tab.');
     expect(await oneJobAtATime('b', async () => 2, locks)).toBe(2);
     end();
     await first;
@@ -351,9 +361,103 @@ describe('numbered copies', () => {
     const sheet = readFileSync(new URL('../mint/MintButton.tsx', import.meta.url), 'utf8');
     // The mint tiles open at the form, not at the first step.
     expect(sheet).toMatch(/step === 'media' && \(\s*<div[^>]*>\s*<UnfinishedRuns/);
+    // On the first step they scroll by themselves, so the choices under them stay in sight.
+    expect(sheet).toMatch(
+      /step === 'choose' && \(\s*<div className="max-h-\[\d+%\] flex-none overflow-y-auto[^>]*>\s*<UnfinishedRuns/,
+    );
     // Refused before anything is kept or sent.
-    expect(sheet.indexOf('sameUnfinished(loadRuns(account)')).toBeLessThan(sheet.indexOf('began = kept'));
-    expect(sheet.indexOf('sameUnfinished(loadRuns(account)')).toBeGreaterThan(0);
+    expect(sheet).toContain('beginRun(kept, () => mintNumberedRun(apiContext, input))');
+    expect(sheet.indexOf('began = kept')).toBeLessThan(sheet.indexOf('beginRun(kept'));
+  });
+
+  /** Chrome's locks, for all the tabs of a browser: `ifAvailable` never waits, the rest take their turn. */
+  const chromeLocks = () => {
+    const held = new Set<string>();
+    const waiting = new Map<string, (() => void)[]>();
+    return {
+      request: async (name: string, o: { ifAvailable?: boolean }, f: (l: unknown) => Promise<unknown>) => {
+        if (held.has(name)) {
+          if (o.ifAvailable) return f(null);
+          await new Promise<void>((r) => waiting.set(name, [...(waiting.get(name) ?? []), r]));
+        }
+        held.add(name);
+        try {
+          return await f({ name });
+        } finally {
+          held.delete(name);
+          for (const r of waiting.get(name)?.splice(0) ?? []) r();
+        }
+      },
+      query: async () => ({ held: [...held].map((name) => ({ name })) }),
+    } as unknown as LockManager;
+  };
+
+  test('two tabs that start the same new run in the same instant: one runs, the other pays nothing', async () => {
+    const locks = chromeLocks();
+    const s = memory();
+    const w = walletThat();
+    const go = (id: string, title: string) => {
+      const run = { ...began(id), title };
+      return store
+        .beginRun(run, () => mintNumberedRun(w.ctx, { ...input(), save: keep(run, s) }, deps), s, locks)
+        .catch((e: unknown) => e);
+    };
+    const [a, b] = await Promise.all([go('r1', 'Sun'), go('r2', ' sun ')]);
+    expect([a, b].filter((r) => r instanceof JobBusyError)).toHaveLength(1);
+    expect(w.out).toHaveLength(4); // one master and three batches
+    // Another title is another run.
+    const moon = { ...began('r3'), title: 'Moon' };
+    expect(await store.beginRun(moon, async () => 'ran', s, locks)).toBe('ran');
+  });
+
+  test('a tab that knows nothing of this one is stopped by the browser’s lock alone', async () => {
+    const locks = chromeLocks();
+    let end = () => undefined as void;
+    const other = locks.request('bwx.job.numbered.new.A.300.sun', { ifAvailable: true }, () => {
+      return new Promise<void>((r) => (end = r));
+    });
+    let ran = 0;
+    const go = () => store.beginRun(began('new'), async () => ran++, memory(), locks);
+    await expect(go()).rejects.toThrow(JobBusyError);
+    expect(ran).toBe(0);
+    end();
+    await other;
+    await go();
+    expect(ran).toBe(1);
+  });
+
+  test('one that is part-way is refused before anything is sent, and the lock is free again after', async () => {
+    const s = memory();
+    const locks = chromeLocks();
+    store.saveRun({ ...began('old'), masterId: `${'ab'.repeat(32)}_0`, from: 101 }, s);
+    let ran = 0;
+    const go = () => store.beginRun(began('new'), async () => ran++, s, locks);
+    await expect(go()).rejects.toThrow('already part-way');
+    expect(ran).toBe(0);
+    store.clearRun({ id: 'old', account: 'A' }, s);
+    await go();
+    expect(ran).toBe(1);
+  });
+
+  test('a card can tell that its run is still going, and when it has ended', async () => {
+    const locks = chromeLocks();
+    const name = store.runLock(began());
+    expect(await jobRunning(name, locks)).toBe(false);
+    let end = () => undefined as void;
+    const run = locks.request(`bwx.job.${name}`, { ifAvailable: true }, () => new Promise<void>((r) => (end = r)));
+    expect(await jobRunning(name, locks)).toBe(true);
+    let ended = false;
+    const told = jobEnded(name, new AbortController().signal, locks).then(() => (ended = true));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(ended).toBe(false);
+    end();
+    await Promise.all([run, told]);
+    expect(await jobRunning(name, locks)).toBe(false);
+    // The answers are never drawn before that is known, nor while it runs.
+    const card = readFileSync(new URL('../mint/UnfinishedRunCard.tsx', import.meta.url), 'utf8');
+    expect(card.indexOf('if (!busy && going !== false)')).toBeGreaterThan(0);
+    expect(card).toContain('Still minting… If it’s stuck, close the other tab.');
+    expect(card.indexOf('if (!busy && going !== false)')).toBeLessThan(card.indexOf('if (run.sending) {'));
   });
 
   test('a run stays with the account that began it, and an account can have several', () => {

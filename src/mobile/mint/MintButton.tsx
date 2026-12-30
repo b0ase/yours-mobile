@@ -98,16 +98,7 @@ import {
 } from './mintKinds';
 import { chooserTitle, MintChooser, type ChooserView } from './MintChooser';
 import { mintNumberedRun, numberedCost, type NumberedRunInput } from './numberedRun';
-import {
-  accountName,
-  clearRun,
-  keepPlace,
-  loadRuns,
-  runLock,
-  sameUnfinished,
-  saveRun,
-  type UnfinishedRun,
-} from './unfinishedRun';
+import { accountName, beginRun, clearRun, keepPlace, loadRuns, saveRun, type UnfinishedRun } from './unfinishedRun';
 import { UnfinishedRuns } from './UnfinishedRunCard';
 import { oneJobAtATime, PartUnsureError, payPartOnce, settlePart } from '../account/payOnce';
 import { paidParts, partKey } from '../account/paidParts';
@@ -612,13 +603,6 @@ export const MintSheet = ({
       }
       if (numbered && kindSel) {
         if (!copyCover) return setFormError('Preparing the copy picture… try again in a moment.');
-        const again = sameUnfinished(loadRuns(account), title, plan.editions);
-        if (again) {
-          setConfirming(false);
-          return setFormError(
-            `“${again.title}” is already part-way. Finish it at the top of this page, or use another title for a new run.`,
-          );
-        }
         // Kept on the device before anything is sent, under the account open now (UnfinishedRunCard carries it on).
         const kept: UnfinishedRun = {
           id: crypto.randomUUID(),
@@ -660,7 +644,7 @@ export const MintSheet = ({
           save: keepPlace(kept),
           onProgress: (p) => setRunProgress({ minted: p.minted, total: p.total }),
         };
-        const res = await oneJobAtATime(runLock(kept), () => mintNumberedRun(apiContext, input));
+        const res = await beginRun(kept, () => mintNumberedRun(apiContext, input));
         clearRun(kept);
         setRunProgress(null);
         setNumberedDone(plan.editions);
@@ -785,7 +769,12 @@ export const MintSheet = ({
           </button>
         </div>
 
-        {step === 'choose' && <UnfinishedRuns apiContext={apiContext} satsPerKb={satsPerKb} onMinted={notifyMinted} />}
+        {/* Their own scrolling part, so any number of them leaves the choices in sight. */}
+        {step === 'choose' && (
+          <div className="max-h-[40%] flex-none overflow-y-auto empty:hidden" data-testid="unfinished-runs">
+            <UnfinishedRuns apiContext={apiContext} satsPerKb={satsPerKb} onMinted={notifyMinted} />
+          </div>
+        )}
         {step === 'choose' && (
           <MintChooser view={view} push={pushView} back={popView} run={run} hasFlow={hasFlow} openSite={openSite} />
         )}

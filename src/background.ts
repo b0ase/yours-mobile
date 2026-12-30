@@ -638,7 +638,7 @@ import {
   repeatRefusal,
   repeatFingerprints,
 } from './services/repeatGuard';
-import { releasedMessage } from './services/stuckSends';
+import { releasedMessage, releasedTitle } from './services/stuckSends';
 import { createSendRetry, SEND_RETRY_ALARM } from './services/sendRetry';
 import {
   createActionBytes,
@@ -1025,7 +1025,7 @@ const reviewQueuedSends = async (ctx: AccountContext) => {
     chrome.notifications?.create(`bwx-released-${Date.now()}`, {
       type: 'basic',
       iconUrl: 'icons/icon128.png',
-      title: 'Payment cancelled',
+      title: releasedTitle(r.released),
       message: releasedMessage(r.released),
     });
   return r;

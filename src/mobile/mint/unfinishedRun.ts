@@ -1,3 +1,4 @@
+import { oneJobAtATime } from '../account/payOnce';
 import type { NumberedRunInput } from './numberedRun';
 
 /**
@@ -107,6 +108,30 @@ export const resumeInput = (r: UnfinishedRun): NumberedRunInput => ({
 
 /** One tab at a time works on a run. */
 export const runLock = (run: Pick<UnfinishedRun, 'id' | 'account'>) => `numbered.${run.account}.${run.id}`;
+
+/**
+ * Begin a new run, unless the same one (account, title, number of copies) is part-way or being begun. One lock for the
+ * look and the first save, so two tabs that start it in the same instant can't both find nothing and both pay; it is held
+ * until the run ends, since `begin` makes that save itself, just before it sends anything.
+ */
+export const beginRun = <T>(
+  run: UnfinishedRun,
+  begin: () => Promise<T>,
+  store: Store | undefined = globalThis.localStorage,
+  locks?: Parameters<typeof oneJobAtATime>[2],
+): Promise<T> =>
+  oneJobAtATime(
+    `numbered.new.${run.account}.${run.editions}.${run.title.trim().toLowerCase()}`,
+    async () => {
+      const again = sameUnfinished(loadRuns(run.account, store), run.title, run.editions);
+      if (again)
+        throw new Error(
+          `“${again.title}” is already part-way. Finish it at the top of this page, or use another title for a new run.`,
+        );
+      return oneJobAtATime(runLock(run), begin, locks);
+    },
+    locks,
+  );
 
 /** Keeps a run's place; a finished one goes. */
 export const keepPlace =

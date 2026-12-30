@@ -16,7 +16,9 @@ export const NO_ROOM =
 
 export class JobBusyError extends Error {
   constructor() {
-    super('This is already being done in another tab. Let it finish there, then open it again.');
+    super(
+      'This is already being done in another tab. Let it finish there, then open it again. If it’s stuck, close the other tab.',
+    );
     this.name = 'JobBusyError';
   }
 }
@@ -42,6 +44,28 @@ export async function oneJobAtATime<T>(
     })) as T;
   } finally {
     here.delete(name);
+  }
+}
+
+/** Is this job being done now, in this tab or another? Asks only: it never holds the lock, so it can't make a job look busy. */
+export async function jobRunning(
+  name: string,
+  locks: Pick<LockManager, 'query'> | undefined = typeof navigator === 'undefined' ? undefined : navigator.locks,
+): Promise<boolean> {
+  if (here.has(name)) return true;
+  return !!(await locks?.query())?.held?.some((l) => l.name === `bwx.job.${name}`);
+}
+/** Resolves once the job isn't running anywhere. Rejects when `signal` aborts. */
+export async function jobEnded(
+  name: string,
+  signal: AbortSignal,
+  locks: Locks | undefined = typeof navigator === 'undefined' ? undefined : navigator.locks,
+): Promise<void> {
+  if (locks) await locks.request(`bwx.job.${name}`, { mode: 'shared', signal }, async () => undefined);
+  // This page's own mark goes a moment after its lock; without locks it is all there is.
+  while (here.has(name)) {
+    signal.throwIfAborted();
+    await new Promise((r) => setTimeout(r, 100));
   }
 }
 
