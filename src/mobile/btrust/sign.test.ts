@@ -4,6 +4,7 @@ import { BTRUST_PROTOCOL, checkIn, inheritanceLock, type InheritancePlan } from 
 import {
   buildHeirsClaim,
   checkHeirsClaim,
+  FEE_RATE,
   finishHeirsClaim,
   heirSignature,
   heirSigner,
@@ -179,7 +180,7 @@ describe('co-signer checks a pasted claim', () => {
   test('accepts an honest claim and shows every output, the fee and the lock total', () => {
     const src = fundingTx();
     const draft = Transaction.fromHex(buildHeirsClaim({ lockTx: src, vout: 1, plan, payTo, height: H }).toHex());
-    const s = checkHeirsClaim({ tx: draft, lockTx: src, vout: 1, plan, payTo });
+    const s = checkHeirsClaim({ tx: draft, lockTx: src, vout: 1, plan, payTo, height: H });
     expect(s.lockSats).toBe(100_000);
     expect(s.outputs).toEqual([{ to: payTo, sats: 100_000 - s.fee, mine: true }]);
     expect(s.fee).toBeGreaterThan(0);
@@ -193,16 +194,66 @@ describe('co-signer checks a pasted claim', () => {
     const split = draft();
     split.outputs[0].satoshis = 100;
     split.addOutput({ lockingScript: new P2PKH().lock(other), satoshis: 90_000 });
-    expect(() => checkHeirsClaim({ tx: split, lockTx: src, vout: 1, plan, payTo })).toThrow('everything');
+    expect(() => checkHeirsClaim({ tx: split, lockTx: src, vout: 1, plan, payTo, height: H })).toThrow('everything');
 
-    expect(() => checkHeirsClaim({ tx: draft(), lockTx: src, vout: 1, plan, payTo: other })).toThrow('everything');
+    expect(() => checkHeirsClaim({ tx: draft(), lockTx: src, vout: 1, plan, payTo: other, height: H })).toThrow(
+      'everything',
+    );
 
     const greedy = draft();
     greedy.outputs[0].satoshis = 50_000;
-    expect(() => checkHeirsClaim({ tx: greedy, lockTx: src, vout: 1, plan, payTo })).toThrow('too high');
+    expect(() => checkHeirsClaim({ tx: greedy, lockTx: src, vout: 1, plan, payTo, height: H })).toThrow('too high');
 
     const elsewhere = fundingTx(plan, 100_001);
-    expect(() => checkHeirsClaim({ tx: draft(), lockTx: elsewhere, vout: 1, plan, payTo })).toThrow('live lock');
-    expect(() => checkHeirsClaim({ tx: draft(), lockTx: src, vout: 0, plan, payTo })).toThrow();
+    expect(() => checkHeirsClaim({ tx: draft(), lockTx: elsewhere, vout: 1, plan, payTo, height: H })).toThrow(
+      'live lock',
+    );
+    expect(() => checkHeirsClaim({ tx: draft(), lockTx: src, vout: 0, plan, payTo, height: H })).toThrow();
   });
+});
+
+test('a co-signer refuses a claim that is dated wrongly', () => {
+  const src = fundingTx();
+  const check = (lockTime: number, sequence = 0xfffffffe) => {
+    const tx = Transaction.fromHex(buildHeirsClaim({ lockTx: src, vout: 1, plan, payTo, height: H }).toHex());
+    tx.lockTime = lockTime;
+    tx.inputs[0].sequence = sequence;
+    return () => checkHeirsClaim({ tx, lockTx: src, vout: 1, plan, payTo, height: H + 10 });
+  };
+  // made a while before, or up to a day after, this device read the height
+  for (const ok of [H, H + 10, H + 10 + 144]) expect(check(ok)().lockSats).toBe(100_000);
+  for (const bad of [0, H - 1, H + 10 + 145, H + 500_000, 2_000_000_000]) expect(check(bad)).toThrow('dated wrongly');
+  for (const sequence of [0xffffffff, 0, 1]) expect(check(H, sequence)).toThrow('dated wrongly');
+});
+
+test('heir claims pay the usual network fee for their real size, alone and together', async () => {
+  const src = fundingTx();
+  const alone = await signLeadClaim({
+    lockTx: src,
+    vout: 1,
+    plan,
+    lead: await heirSigner(heirWallets[0]),
+    payTo,
+    height: L,
+  });
+  const draft = buildHeirsClaim({ lockTx: src, vout: 1, plan, payTo, height: H });
+  const together = await finishHeirsClaim(draft, plan, [
+    await heirSignature(draft, plan, await heirSigner(heirWallets[0])),
+    await heirSignature(draft, plan, await heirSigner(heirWallets[2])),
+  ]);
+  for (const tx of [alone, together]) {
+    const rate = ((100_000 - tx.outputs[0].satoshis!) / tx.toBinary().length) * 1000;
+    expect(rate).toBeGreaterThanOrEqual(FEE_RATE);
+    expect(rate).toBeLessThan(FEE_RATE * 1.05);
+  }
+  // and a co-signing heir accepts that fee
+  expect(checkHeirsClaim({ tx: together, lockTx: src, vout: 1, plan, payTo, height: H }).fee).toBeGreaterThan(200);
+});
+
+test('a claim started in an older version, at about half the usual fee, is refused before signing', () => {
+  const src = fundingTx();
+  const low = buildHeirsClaim({ lockTx: src, vout: 1, plan, payTo, height: H, feeRate: 53 });
+  expect(() => checkHeirsClaim({ tx: low, lockTx: src, vout: 1, plan, payTo, height: H })).toThrow(
+    'too small a network fee',
+  );
 });

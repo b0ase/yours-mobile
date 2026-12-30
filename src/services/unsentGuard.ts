@@ -176,6 +176,17 @@ export async function chainMayHave(txid: string, lookups: ChainLookup[] = chainL
   return false;
 }
 
+/** 'known' when any lookup has seen it, 'unknown' only when every one cleanly says "not found"; else 'unclear'. */
+export async function knownToAny(
+  txid: string,
+  lookups: ChainLookup[] = chainLookups(),
+): Promise<'known' | 'unknown' | 'unclear'> {
+  if (!TXID.test(txid) || !lookups.length) return 'unclear';
+  const said = await Promise.all(lookups.map((look) => look(txid).catch((): Sighting => 'unclear')));
+  if (said.includes('seen')) return 'known';
+  return said.every((x) => x === 'missing') ? 'unknown' : 'unclear';
+}
+
 /** Any lookup has seen it (the network has it). */
 export async function chainHasSeen(txid: string, lookups: ChainLookup[] = chainLookups()): Promise<boolean> {
   if (!TXID.test(txid)) return false;

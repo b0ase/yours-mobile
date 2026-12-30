@@ -8,6 +8,7 @@ import { fetchExchangeRate } from '../../utils/wallet';
 import { trackPayments } from '../../services/keepOpen';
 import { createCWI, OneSatServices } from '@1sat/wallet-browser';
 import { makeResilientTransport } from '../../utils/resilientChromeTransport';
+import { notePending } from '../../utils/notYetSent';
 import { gateWalletOnUsb } from '../../services/usbPresence';
 import { setChatAccount, setChatReceiveAddress } from '../../mobile/chat/chatAccount';
 import { withWalletReadCache } from '../../utils/walletReadCache';
@@ -64,9 +65,9 @@ const initializeServices = async (onUsbRemoved: () => void, isLocked: () => bool
     trackPayments(
       createCWI(
         // Only the extension has several pages over one wallet: there each payment names this page's account.
-        makeResilientTransport(undefined, undefined, IS_EXTENSION ? accountWatch : undefined) as Parameters<
-          typeof createCWI
-        >[0],
+        notePending(
+          makeResilientTransport(undefined, undefined, IS_EXTENSION ? accountWatch : undefined),
+        ) as Parameters<typeof createCWI>[0],
       ),
     ),
     chromeStorageService,

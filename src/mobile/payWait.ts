@@ -10,6 +10,7 @@
  *    the same thing can't be paid for again: the attempt is kept in this device's storage, so a reload keeps the
  *    block, and resolvePending settles it from the wallet and the chain.
  */
+import { notYetSent } from '../utils/notYetSent';
 import { withTimeout } from './withTimeout';
 
 /** How long a pay sheet waits for the wallet before it says "Still sending" (RB: "e.g. 20 s"). */
@@ -50,7 +51,14 @@ export type PendingPay = {
 
 const KEY = (key: string) => `bwallet.payPending.${key}`;
 export const SETTLED_EVENT = 'bwallet-pay-settled';
-export type Settled = { key: string; outcome: 'sent' | 'none'; txid?: string; error?: string };
+export type Settled = {
+  key: string;
+  outcome: 'sent' | 'none';
+  txid?: string;
+  error?: string;
+  /** The wallet answered, but hasn't sent it yet: what it said (utils/notYetSent.ts). Never "landed". */
+  waiting?: string;
+};
 
 export const getPending = (key: string): PendingPay | null => {
   try {
@@ -292,7 +300,8 @@ export async function payWithin<T extends { txid?: string }>(o: {
       clearPending(o.key);
       if (r.result.txid) {
         o.onSent?.(r.result.txid);
-        return { key: o.key, outcome: 'sent', txid: r.result.txid };
+        const waiting = notYetSent(r.result.txid);
+        return { key: o.key, outcome: 'sent', txid: r.result.txid, ...(waiting && { waiting }) };
       }
       return { key: o.key, outcome: 'none', error: 'The wallet answered without a transaction. Nothing was sent.' };
     }

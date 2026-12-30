@@ -12,6 +12,7 @@ import { useTheme } from '../../hooks/useTheme';
 import type { ChromeStorageObject } from '../../services/types/chromeStorage.types';
 import { getTagValue } from '../../utils/format';
 import { getErrorMessage } from '../../utils/tools';
+import { notYetSent } from '../../utils/notYetSent';
 import { NameInput } from '../names/NameInput';
 import type { WalletInterface } from '@bsv/sdk';
 import { sendMail } from '../bmail/client';
@@ -357,7 +358,16 @@ export const NftDetail = ({
         )}
         {burned || burning ? null : sent ? (
           <div className="flex flex-col gap-1 rounded-xl bg-[var(--bw-surface)] p-3">
-            <span className="text-sm font-semibold text-[#A1FF8B]">Sent to {sent.name}</span>
+            {notYetSent(sent.txid) ? (
+              <>
+                <span className="text-sm font-semibold text-[color:var(--bw-accent)]">
+                  Not sent yet: to {sent.name}
+                </span>
+                <span className="text-xs text-[#98A2B3]">{notYetSent(sent.txid)}</span>
+              </>
+            ) : (
+              <span className="text-sm font-semibold text-[#A1FF8B]">Sent to {sent.name}</span>
+            )}
             <a
               href={`https://whatsonchain.com/tx/${sent.txid}`}
               target="_blank"
@@ -446,7 +456,10 @@ export const NftDetail = ({
         )}
         {burned ? (
           <div className="flex flex-col gap-1 rounded-xl bg-[var(--bw-surface)] p-3">
-            <span className="text-sm font-semibold text-[#F97066]">Burned</span>
+            <span className="text-sm font-semibold text-[#F97066]">
+              {notYetSent(burned) ? 'Not burned yet' : 'Burned'}
+            </span>
+            {notYetSent(burned) && <span className="text-xs text-[#98A2B3]">{notYetSent(burned)}</span>}
             <a
               href={`https://whatsonchain.com/tx/${burned}`}
               target="_blank"

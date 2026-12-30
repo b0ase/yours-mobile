@@ -37,7 +37,7 @@ import {
 } from '../agents/agentAccounts';
 import { provenNotSent, watchSend } from '../../services/notSent';
 import { PAUSED_MESSAGE, spendingPausedStrict } from '../config/killSwitch';
-import { runAgentAction, type AgentActionHooks } from '../agents/agentTrade';
+import { runAgentAction, spendStatus, type AgentActionHooks } from '../agents/agentTrade';
 import { serialSpend } from '../agents/spendQueue';
 import { getLoadedStrategy, getPaperBook, parseStrategy } from '../agents/strategy';
 import { proposeStrategy } from '../agents/strategyProposal';
@@ -289,7 +289,8 @@ export async function handleAgentCall(
         });
       });
       if (!r.ok) throw lastLookError ?? new AgentCallError('REFUSED', r.text);
-      return { text: r.text, txid: r.txid ?? null };
+      // `status` tells the computer a payment that went out ('sent') from one still waiting to ('queued').
+      return { text: r.text, txid: r.txid ?? null, ...(r.status && { status: r.status }) };
     }
     case 'mint_quote': {
       const bytes = num(p.bytes);
@@ -459,7 +460,7 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
     replaceAgentSpend(grant.agentId, booking, {
       at: Date.now(),
       action: 'mint',
-      detail: `Minted ${form.title.trim()} from a paired computer`,
+      detail: `${spendStatus(r.txid) === 'queued' ? 'Queued, not confirmed as sent: minting' : 'Minted'} ${form.title.trim()} from a paired computer`,
       usd,
       txid: r.txid,
     });
@@ -467,6 +468,7 @@ async function runMint(grant: AgentGrant, p: P, deps: AgentDeps) {
   notifyMinted();
   return {
     txid: r.txid,
+    status: spendStatus(r.txid),
     outpoint: r.outpoint,
     origin: r.origin,
     ...(r.collectionId && { collectionId: r.collectionId }),

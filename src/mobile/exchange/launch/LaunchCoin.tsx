@@ -39,6 +39,8 @@ import {
   type LaunchOptions,
 } from './launch';
 import { deployLaunch, payLaunchDeposit, retryVesting } from './launchNet';
+import { getFundRecord } from '../../tokens/indexFund';
+import { notYetSent } from '../../../utils/notYetSent';
 import { defaultVestPlan, scheduleSummary, type VerifiedVesting, type VestPlan } from './vesting';
 import { KeepForYourself } from './VestingSection';
 import { CurvePicker } from '../../curves/CurvePicker';
@@ -213,6 +215,8 @@ export const LaunchCoin = () => {
 
   if (done) {
     const l = done.launch;
+    // Signed and kept, but not out yet: what the wallet said of the deposit.
+    const depositWaiting = notYetSent(getFundRecord(l.tokenId)?.txid ?? '');
     return (
       <section className="flex flex-col gap-3 rounded-2xl border p-4" style={{ borderColor: LINE }}>
         <div className="flex items-center gap-2 text-white font-bold">
@@ -273,8 +277,9 @@ export const LaunchCoin = () => {
           </div>
         ) : (
           <p className="text-xs m-0" style={{ color: MUTED }}>
-            Indexing deposit paid to GorillaPool ({depositValue(done.depositSats, fmt)}). Top it up any time from the
-            coin's Exchange page.
+            {depositWaiting
+              ? `Indexing deposit queued (${depositValue(done.depositSats, fmt)}). ${depositWaiting}`
+              : `Indexing deposit paid to GorillaPool (${depositValue(done.depositSats, fmt)}). Top it up any time from the coin's Exchange page.`}
           </p>
         )}
         <button

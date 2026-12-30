@@ -1,6 +1,7 @@
 import { destinationFor, TOKENS_UNSUPPORTED, type Resolved } from './names';
 import type { OwnedForSale } from './opnsSell';
 import { APP_NAME } from '../storeBuild';
+import { notYetSent } from '../../utils/notYetSent';
 
 /**
  * Gift OpNS names (owner, 13 Oct 2026): send one or more owned names to a $handle, paymail or address.
@@ -27,6 +28,12 @@ export const giftDestination = (r: Resolved): { ok: true; to: string } | { ok: f
 export const giftRecipientLabel = (r: Pick<Resolved, 'input' | 'via'>, to: string) =>
   r.via === 'address' ? `${to.slice(0, 6)}…${to.slice(-4)}` : r.input;
 
+/** What a name screen says once a gift is made: "Sent" only when it went out. */
+export const giftedText = (name: string, to: string, txid: string): string => {
+  const waiting = notYetSent(txid);
+  return waiting ? `Queued: ${name} to ${to}. ${waiting}` : `Sent. ${name} now belongs to ${to}.`;
+};
+
 export type GiftStatus = 'pending' | 'cancelling' | 'sending' | 'done' | 'error';
 export type GiftItem = {
   name: string;
@@ -36,6 +43,8 @@ export type GiftItem = {
   status: GiftStatus;
   cancelTxid?: string;
   txid?: string;
+  /** The wallet hasn't sent it yet: what it said. Done all the same: it is never sent twice. */
+  waiting?: string;
   note?: string;
 };
 
@@ -83,7 +92,8 @@ export const runGiftBatch = async (
       }
       set(i, { status: 'sending', note: undefined });
       const txid = await deps.send(id, to);
-      set(i, { status: 'done', txid });
+      const waiting = notYetSent(txid);
+      set(i, { status: 'done', txid, ...(waiting && { waiting }) });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       set(i, { status: 'error', note: msg });

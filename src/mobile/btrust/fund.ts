@@ -12,7 +12,16 @@
 
 import { OP, Script, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk';
 import { BTRUST_PROTOCOL, inheritanceLock, TEST_HEIRS_BLOCKS, validatePlan, type InheritancePlan } from './inheritance';
-import { beaconScript, ownerKeyID, planFromScript, scanForLocks, type ChainReader } from './derive';
+import {
+  ASK_MS,
+  beaconScript,
+  firstFreeSlot,
+  ownerKeyID,
+  planFromScript,
+  within,
+  type ChainReader,
+  type OwnerKeys,
+} from './derive';
 import { BEACON_SATS, ownerSigner, signInput, verifySpend, type HashSigner } from './sign';
 import { releaseAfterHandoff, type ReleaseOpts, type UnsentWallet } from '../../services/unsentGuard';
 
@@ -21,12 +30,44 @@ export const MIN_LOCK_SATS = 1000;
 
 type FundWallet = Pick<WalletInterface, 'createAction' | 'abortAction' | 'createSignature' | 'getPublicKey'>;
 
-/** Owner key for the next free slot (seed-only scan). */
-export async function nextOwnerSlot(wallet: Pick<WalletInterface, 'getPublicKey'>, chain: ChainReader) {
-  const keys = async (keyID: string) =>
+/**
+ * Owner key for the next free slot. The slots of locks saved on this device count as used too: a lock made a moment ago
+ * may not be on the chain service yet. Throws when it can't be sure (derive.ts firstFreeSlot).
+ */
+export async function nextOwnerSlot(
+  wallet: Pick<WalletInterface, 'getPublicKey'>,
+  chain: ChainReader,
+  saved: SavedPlan[] = loadSavedPlans(),
+) {
+  const keys = ownerKeys(wallet);
+  const used: number[] = [];
+  // Plans of every account on this device are kept together: only this wallet's own count.
+  for (const p of saved)
+    if (Number.isInteger(p?.slot) && p.slot >= 0 && (await keys(ownerKeyID(p.slot))) === p.plan?.ownerPubKey)
+      used.push(p.slot);
+  const slot = await firstFreeSlot(keys, chain, used);
+  return { slot, ownerPubKey: await keys(ownerKeyID(slot)) };
+}
+
+/** This wallet's owner keys, by keyID. */
+export const ownerKeys =
+  (wallet: Pick<WalletInterface, 'getPublicKey'>): OwnerKeys =>
+  async (keyID) =>
     (await wallet.getPublicKey({ protocolID: BTRUST_PROTOCOL, keyID, counterparty: 'self' })).publicKey;
-  const { nextSlot } = await scanForLocks(keys, chain);
-  return { slot: nextSlot, ownerPubKey: await keys(ownerKeyID(nextSlot)) };
+
+/** Transactions this wallet made for bTrust: its own records, and the plans saved on this device. */
+export async function fundedHere(
+  wallet: Partial<Pick<WalletInterface, 'listActions'>>,
+  saved: SavedPlan[] = loadSavedPlans(),
+): Promise<Set<string>> {
+  const out = new Set(saved.map((p) => p?.txid).filter((t) => typeof t === 'string'));
+  try {
+    const r = await within(wallet.listActions!({ labels: ['btrust'], limit: 1000 }), ASK_MS);
+    for (const a of r.actions) out.add(a.txid);
+  } catch {
+    // Without its records a lock is only shown as not proven, which is safe.
+  }
+  return out;
 }
 
 /**
@@ -108,6 +149,7 @@ export async function fundLock(opts: {
  * have test-length heights, and a real plan must not. Returns the reason, or '' when it is fine.
  */
 export function fundingMismatch(plan: InheritancePlan, height: number, testMode: boolean): string {
+  if (!height) return 'Couldn’t confirm the block height, so nothing can be locked yet. Try again in a minute.';
   const short = plan.heirsHeight - height <= TEST_HEIRS_BLOCKS + 2;
   if (testMode || plan.test) {
     if (!plan.test || !testMode) return 'This plan was built in a different mode. Build the plan again.';
@@ -134,7 +176,8 @@ export function savePlanLocally(entry: SavedPlan, store: Pick<Storage, 'getItem'
 export function loadSavedPlans(store: Pick<Storage, 'getItem'> | null = safeStorage()): SavedPlan[] {
   try {
     const raw = store?.getItem(KEY);
-    return raw ? (JSON.parse(raw) as SavedPlan[]) : [];
+    const all = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(all) ? (all as SavedPlan[]) : [];
   } catch {
     return [];
   }

@@ -17,6 +17,7 @@
  * for its backup, and no push starts another request to that backup until it settles (makeBackupPush waits up to
  * SETTLE_WAIT_MS, then fails and backs off), so the backup never sees two pages at once.
  */
+import { endSlice, giveSlice, passKeyOf, stillOwed, wantsList } from './pushLate';
 
 /**
  * Per request. Generous for a slow uplink: a push page is at most ~10 MB (the toolbox's maxRoughSize), and the
@@ -168,6 +169,53 @@ export function pushView<T extends object>(
   });
 }
 
+/**
+ * The backup for one push of the catch-up (services/pushLate.ts): once the push has asked where it stands, the backup's
+ * own list of this device's rows is asked for too, if it is still needed. Without it the push is an ordinary one.
+ */
+function withSlice<T extends object>(view: T): { view: T; done: () => Promise<boolean> } {
+  let key: string | undefined;
+  type Ask = (auth: { identityKey?: string }, sik: string, name: string) => Promise<unknown>;
+  type Asked = { syncState?: { syncMap?: unknown } } | undefined;
+  const proxy = new Proxy(view, {
+    get(target, p) {
+      const v = Reflect.get(target, p, target) as unknown;
+      if ((p !== 'getSyncCheckpoint' && p !== 'findOrInsertSyncStateAuth') || typeof v !== 'function') return v;
+      return async (...a: Parameters<Ask>) => {
+        const r = await (v as Ask)(...a);
+        if (key !== undefined) return r;
+        const [auth, sik, name] = a;
+        try {
+          const to = (target as { getSettings?: () => { storageIdentityKey?: string } }).getSettings?.()
+            ?.storageIdentityKey;
+          key = passKeyOf(sik, to, auth?.identityKey);
+          if (!(await stillOwed(key))) return r;
+          const s = (
+            !(await wantsList(key))
+              ? undefined
+              : p === 'findOrInsertSyncStateAuth'
+                ? r
+                : await (Reflect.get(target, 'findOrInsertSyncStateAuth', target) as Ask)(auth, sik, name)
+          ) as Asked;
+          giveSlice(key, s?.syncState?.syncMap);
+        } catch {
+          // no list this time: the next push asks again
+        }
+        return r;
+      };
+    },
+  });
+  return {
+    view: proxy,
+    /** True when rows are still to go. */
+    done: async () => {
+      if (key === undefined) return false;
+      endSlice(key);
+      return await stillOwed(key);
+    },
+  };
+}
+
 type PushStorage<A> = {
   getAuth(mustBeActive?: boolean): Promise<A>;
   syncToWriter(auth: A, writer: object): Promise<unknown>;
@@ -187,6 +235,8 @@ export function makeBackupPush<A>(
     inFlightFor: (backup: object) => InFlight;
     callMs?: number;
     settleMs?: number;
+    /** Rows from before this device kept a record are still to go (services/pushLate.ts): push again before long. */
+    onMore?: () => void;
   },
 ): () => Promise<void | 'yielded'> {
   return async () => {
@@ -198,10 +248,16 @@ export function makeBackupPush<A>(
       const inFlight = d.inFlightFor(backup);
       if (!(await inFlight.settled(d.settleMs ?? SETTLE_WAIT_MS)))
         throw new Error('network: the backup is still answering an earlier request');
-      await d.storage.syncToWriter(
-        auth,
+      const { view, done } = withSlice(
         pushView(backup, { inFlight, callMs: d.callMs, setTimer: d.setTimer, clearTimer: d.clearTimer }),
       );
+      let more = false;
+      try {
+        await d.storage.syncToWriter(auth, view);
+      } finally {
+        more = await done();
+      }
+      if (more) d.onMore?.();
     }
   };
 }

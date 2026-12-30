@@ -1,6 +1,7 @@
 import { HD, Hash, P2PKH, Utils } from '@bsv/sdk';
 import type { OneSatContext } from '@1sat/actions';
 import { withTimeout } from '../withTimeout';
+import { notYetSent } from '../../utils/notYetSent';
 import {
   getPending,
   inFlightNow,
@@ -281,7 +282,7 @@ export async function fundIndexing(
     paidOnChain?: PaidOnChain;
   } = {},
   store: boolean = STORE_BUILD,
-): Promise<{ txid: string; sats: number; feeAddress: string }> {
+): Promise<{ txid: string; sats: number; feeAddress: string; waiting?: string }> {
   // Paid indexing is bWalletX only (storeBuild.ts INDEXING_ENABLED, owner 16 Nov 2026). It refuses before anything is
   // read from the indexer or asked of the wallet, like buyOpnsListing.
   if (store) throw new Error(STORE_NAME_NOTE);
@@ -356,7 +357,9 @@ export async function fundIndexing(
   // Seen landed on the chain or by 1Sat without its txid ('' then: the payment is out, only its id is unknown here).
   const txid = 'result' in out ? out.result.txid : out.txid;
   if (!txid && 'result' in out) throw new Error('Indexing payment was not sent');
-  return { txid: txid ?? '', sats, feeAddress };
+  // Signed and kept, but not out yet: what the wallet said. No sheet may call it sent.
+  const waiting = txid && 'result' in out ? notYetSent(txid) : undefined;
+  return { txid: txid ?? '', sats, feeAddress, ...(waiting && { waiting }) };
 }
 
 /** " (tx 1a2b3c4d…)" for a message, or nothing when the payment was seen landed without its txid. */

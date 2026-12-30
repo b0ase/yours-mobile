@@ -5,6 +5,7 @@
  * Pure logic + a tiny app-wide store. Send paths call `celebrateSend(result, details)` with the raw
  * broadcast result; the screen appears ONLY when the result carries a txid and no error.
  */
+import { notYetSent } from '../../utils/notYetSent';
 import { fmtSats, fmtUsd, satsToUsd } from '../../mobile/money/money';
 
 export type SentAmount =
@@ -23,7 +24,11 @@ export type SentDetails = {
   title?: string;
 };
 
-export type SentInfo = SentDetails & { txid: string };
+export type SentInfo = SentDetails & {
+  txid: string;
+  /** The wallet hasn't sent it yet: what it said. The screen says so, never "Sent!". */
+  waiting?: string;
+};
 
 const TXID = /^[0-9a-f]{64}$/i;
 
@@ -36,7 +41,8 @@ export const sentFromResult = (
   const txid = typeof res === 'string' ? res : res.txid;
   if (typeof res !== 'string' && res.error) return null;
   if (typeof txid !== 'string' || !TXID.test(txid)) return null;
-  return { ...details, txid: txid.toLowerCase() };
+  const waiting = notYetSent(txid);
+  return { ...details, txid: txid.toLowerCase(), ...(waiting && { waiting }) };
 };
 
 const trimNum = (n: number, max: number) =>
