@@ -1616,6 +1616,9 @@ const SPENT_RECHECK_MS = 3_600_000;
  * A coin no copy calls spendable waits until any payment that spends it is this old, failed or cancelled ones too: a lost
  * device may still send one, and by then every device has given up on a payment that never went out (stuckSends.ts).
  * Counted from when the payment was made, never from the coin's own times: a repair or a restore moves those.
+ * What this can't cover: a device lost before the payment, or its link to the coin, reached any backup. Nothing here can
+ * know of it, so the coin may be freed and spent while that device could still send. No money is lost: the network takes
+ * only one of the two payments, and the other fails.
  */
 const HELD_REST_MS = 7 * 24 * 3_600_000;
 const LOCAL_GIVE_UP_MS = 3 * 24 * 3_600_000;
