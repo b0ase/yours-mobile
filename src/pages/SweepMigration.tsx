@@ -1105,7 +1105,10 @@ export const SweepMigration = () => {
                   }}
                 >
                   <Shield size={13} style={{ color: accent, marginTop: 2, flexShrink: 0 }} />
-                  <p className="text-xs leading-relaxed" style={{ color: contrast + 'aa' }}>
+                  <p
+                    className="text-xs leading-relaxed"
+                    style={{ color: `color-mix(in srgb, ${contrast} 67%, transparent)` }}
+                  >
                     Your legacy keys are always preserved. Return anytime via{' '}
                     <strong>Tools → Migrate Legacy Assets</strong>.
                   </p>
