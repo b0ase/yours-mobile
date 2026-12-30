@@ -28,6 +28,13 @@ const NOW = Date.parse('2026-03-10T12:00:00Z');
 const at = new AsyncLocalStorage<Window>();
 let delay = () => 0;
 let all: Window[] = [];
+/** What is stored in the end: the last one written, whoever wrote it. */
+let disk = new Map<string, string>();
+/** Everything has arrived: both see what is stored, also when they wrote at the same moment. */
+const settled = async () => {
+  await Promise.all(all.map((w) => w.arriving));
+  for (const w of all) w.map = new Map(disk);
+};
 class Window {
   map = new Map<string, string>();
   constructor(readonly code: Code) {}
@@ -37,8 +44,9 @@ class Window {
     removeItem: (k: string) => this.put(k, null),
   };
   private put(k: string, v: string | null) {
-    const on = (w: Window) => void (v === null ? w.map.delete(k) : w.map.set(k, v));
+    const on = (w: { map: Map<string, string> }) => void (v === null ? w.map.delete(k) : w.map.set(k, v));
     on(this);
+    on({ map: disk });
     // In the order they were written, as a browser does.
     for (const w of all) if (w !== this) w.arriving = w.arriving.then(() => Bun.sleep(delay())).then(() => on(w));
   }
@@ -90,10 +98,11 @@ const world = async (seed: number, o: { list: boolean; lock: boolean; taps: bool
   };
   delay = () => pick(4);
   all = codes.map((c) => new Window(c));
+  disk = new Map();
   const idb = new IDBFactory();
   stubGlobals({ indexedDB: idb, IDBKeyRange, navigator: o.lock ? { locks: locks() } : {} });
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => at.getStore()?.store });
-  const [a, b] = all;
+  const [a] = all;
   const id = a.run((c) => {
     c.makePot('1Pot', 'Rent', undefined, NOW);
     const { id } = c.addSubscription(
@@ -112,7 +121,7 @@ const world = async (seed: number, o: { list: boolean; lock: boolean; taps: bool
     c.setAgentDailyCap('1Pot', null);
     return id;
   });
-  await b.arriving;
+  await settled();
   const sent: Sent[] = [];
   let txs = 0;
   let now = NOW;
@@ -160,15 +169,17 @@ const world = async (seed: number, o: { list: boolean; lock: boolean; taps: bool
     );
     now += DAY;
   }
-  await Promise.all(all.map((w) => w.arriving));
-  now -= DAY;
+  await settled();
+  // An old copy can bring back a note that a bill is being paid. With more than one due that holds up the question, for
+  // the two minutes such a note is good (pots.ts CLAIM_TTL_MS).
+  now += 3 * 60_000 - DAY;
   // The old copy that was written last can be the one from between Pause and Resume.
   a.run((c) => c.resumeSub(id, now));
-  await b.arriving;
+  await settled();
   for (let i = 0; i < 2; i++)
     for (const w of all) {
       await pay(w);
-      await Promise.all(all.map((v) => v.arriving));
+      await settled();
     }
   const end = a.run((c) => ({ s: c.getSub(id)!, waiting: c.getPending(id) }));
   const twice = sent.filter((s, i) => sent.findIndex((t) => t.bill === s.bill) !== i);
@@ -180,10 +191,11 @@ const many = async (o: Parameters<typeof world>[1], enough = false) => {
     const r = await world(seed, o);
     if (r.twice.length) bad.twice++;
     // Four days, four bills. Resume starts at the next date, so with it some are skipped, but none is left over.
-    if (r.end.s.periodIndex !== 4 || (!o.taps && r.bills !== 4)) bad.unpaid++;
+    const unpaid = r.end.s.periodIndex !== 4 || (!o.taps && r.bills !== 4);
+    if (unpaid) bad.unpaid++;
     if (r.end.s.paidCount !== r.bills) bad.wrongCount++;
     if (r.end.waiting) bad.waiting++;
-    if (r.twice.length || r.end.s.paidCount !== r.bills || r.end.waiting) bad.first ??= { seed, ...r };
+    if (unpaid || r.twice.length || r.end.s.paidCount !== r.bills || r.end.waiting) bad.first ??= { seed, ...r };
   }
   return bad;
 };
