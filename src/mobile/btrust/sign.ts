@@ -344,6 +344,9 @@ export async function finishHeirsClaim(
   return tx;
 }
 
+/** Blocks in a day. The other heir's claim is dated when they made it, which may be after this height was read. */
+const A_DAY = 144;
+
 /** What a co-signing heir is agreeing to: every output, the fee and the lock total. */
 export type ClaimSummary = {
   lockSats: number;
@@ -366,7 +369,8 @@ const scriptLabel = (s: LockingScript) => {
 /**
  * Before a co-signing heir signs a claim another heir sent: check it spends exactly the plan's live lock
  * (`lockTx:vout`, found by this device from the chain, never the sender's copy), pays everything to this heir's
- * own `payTo` in one output, and that the fee is a sane claim fee. Attaches the real source and returns what
+ * own `payTo` in one output, that the fee is a sane claim fee, and that it can be sent about now: a signature on a claim
+ * dated years ahead could be kept and used later. Attaches the real source and returns what
  * the heir is agreeing to. Throws on anything else.
  */
 export function checkHeirsClaim(opts: {
@@ -375,6 +379,8 @@ export function checkHeirsClaim(opts: {
   vout: number;
   plan: InheritancePlan;
   payTo: string | LockingScript;
+  /** Today's block height. */
+  height: number;
   feeRate?: number;
 }): ClaimSummary {
   const { tx, lockTx, vout } = opts;
@@ -386,6 +392,10 @@ export function checkHeirsClaim(opts: {
   if (txid !== lockTx.id('hex') || inp.sourceOutputIndex !== vout)
     throw new Error("the claim does not spend this plan's live lock");
   inp.sourceTransaction = lockTx;
+  if (inp.sequence !== 0xfffffffe || tx.lockTime < plan.heirsHeight || tx.lockTime > opts.height + A_DAY)
+    throw new Error(
+      'That claim is dated wrongly, so it was not signed. Open the plan file again. If it still says this, press “Start a claim with another heir” here and send yours to them instead.',
+    );
   const want = (typeof opts.payTo === 'string' ? new P2PKH().lock(opts.payTo) : opts.payTo).toHex();
   const outputs = tx.outputs.map((o) => ({
     to: scriptLabel(o.lockingScript),

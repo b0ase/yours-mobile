@@ -177,7 +177,23 @@ function realSpend(tx: Transaction, from: Transaction, txid: string, vout: numbe
   return verifySpend(tx, i);
 }
 
-const sameHeirs = (a: InheritancePlan, b: InheritancePlan) =>
+/** Block 982,053 was found at about 07:00 on 30 December 2026. They come about every ten minutes. */
+const KNOWN_BLOCK = { height: 982_053, at: Date.UTC(2026, 11, 30, 7) };
+const heightByDate = (now = Date.now()) => Math.floor(KNOWN_BLOCK.height + (now - KNOWN_BLOCK.at) / 600_000);
+/** The height may have been read a little while ago. */
+const FEW_BLOCKS = 12;
+
+/**
+ * Could this be in a block by now? Two heirs can sign a claim dated years ahead. It is a good signature but not a spend:
+ * the coins are still there, and the owner can still check in.
+ */
+function canBeMined(tx: Transaction, height = 0): boolean {
+  if (!tx.lockTime || tx.inputs.every((i) => (i.sequence ?? 0xffffffff) === 0xffffffff)) return true;
+  if (tx.lockTime >= 500_000_000) return tx.lockTime <= Date.now() / 1000;
+  return tx.lockTime <= (height || heightByDate()) + FEW_BLOCKS;
+}
+
+export const sameHeirs = (a: InheritancePlan, b: InheritancePlan) =>
   a.ownerPubKey === b.ownerPubKey && a.heirs.every((h, i) => h.pubKey === b.heirs[i].pubKey);
 
 /** Asks about many outputs, 20 at a time; when a group fails, one by one. Any not told by `until` is 'unknown'. */
@@ -214,6 +230,8 @@ export type ScanOptions = {
   askMs?: number;
   /** The longest one slot may take in each of its steps. */
   readMs?: number;
+  /** Today's block height, when it is confirmed. Without it, the date gives a rough one. */
+  height?: number;
 };
 
 /**
@@ -231,6 +249,7 @@ export async function scanForLocks(
     funded = new Set<string>(),
     askMs = ASK_MS,
     readMs = READ_MS,
+    height,
   }: ScanOptions = {},
 ): Promise<{ locks: FoundLock[]; nextSlot: number; unread: number }> {
   const locks: FoundLock[] = [];
@@ -267,14 +286,15 @@ export async function scanForLocks(
     });
     unread += txids.length - txs.size;
     const until = Date.now() + readMs;
-    const found: (FoundLock & { own: boolean })[] = [];
+    const found: (FoundLock & { own: boolean; early: boolean })[] = [];
     for (const txid of txids) {
       const tx = txs.get(txid);
       for (const f of tx ? locksInTx(tx, pub, DUST_LOCK_SATS) : []) {
         const own =
           funded.has(txid) || (await movedByOwner(tx!, f.plan, txs, chain, Math.min(askMs, until - Date.now())));
-        const spent = [...txs.values()].some((t) => realSpend(t, tx!, txid, f.vout));
-        found.push({ slot, txid, ...f, spent, own, tx: tx! });
+        const spends = [...txs.values()].filter((t) => realSpend(t, tx!, txid, f.vout));
+        const spent = spends.some((t) => canBeMined(t, height));
+        found.push({ slot, txid, ...f, spent, own, early: !spent && spends.length > 0, tx: tx! });
       }
     }
     // The proven ones are asked about first, for the same reason.
@@ -290,11 +310,13 @@ export async function scanForLocks(
           until,
         );
         for (const f of ask) {
-          f.spent = state.get(f.vout) === 'spent';
-          if (state.get(f.vout) === 'unknown') f.unchecked = true;
+          const said = state.get(f.vout);
+          // "Spent" may only mean the claim dated ahead that we hold, so it doesn't hide the lock.
+          f.spent = said === 'spent' && !f.early;
+          if (said === 'unknown' || (said === 'spent' && f.early)) f.unchecked = true;
         }
       }
-    locks.push(...found);
+    locks.push(...found.map(({ early: _, ...l }) => l));
   }
   return { locks, nextSlot: lastUsed + 1, unread };
 }
@@ -465,9 +487,6 @@ export async function wocHeight(fetcher: typeof fetch = fetch, ms = ASK_MS): Pro
   return blocks as number;
 }
 
-/** Block 982,053 was found at about 07:00 on 30 December 2026. They come about every ten minutes. */
-const KNOWN_BLOCK = { height: 982_053, at: Date.UTC(2026, 11, 30, 7) };
-
 /**
  * Does this height fit today's date? A plan or a check-in counted from one far ahead would lock the heirs out for
  * decades, while the screen (counting from the same wrong height) still said "about 12 months". The room allowed is
@@ -533,6 +552,7 @@ const UNSURE = 'Couldn’t check where the coins are now, so this isn’t certai
  * - follow a copy with other dates. The scripts are public, so anyone can pay one, but it doesn't come from spending the
  *   real lock, which only the owner or the heirs can do. Among exact copies the largest is the lock.
  * - call a lock live on a service's word when a transaction we hold spends it (a slow service would show old dates).
+ * - count a claim dated ahead as a spend: the coins are still there.
  * - pass off an answer as certain. `unchecked` is set when the service couldn't say whether the coins are still there, or
  *   the owner's address couldn't be read to the end in time, so there may be later dates.
  * - say "no coins" when something (the file's own transaction too) couldn't be read: it throws instead. Null means the coins were seen to leave the plan,
@@ -541,7 +561,7 @@ const UNSURE = 'Couldn’t check where the coins are now, so this isn’t certai
 export async function findPlanLock(
   plan: InheritancePlan,
   chain: ChainReader,
-  { askMs = ASK_MS, crossCheckMs = CROSS_CHECK_MS, readMs = READ_MS } = {},
+  { askMs = ASK_MS, crossCheckMs = CROSS_CHECK_MS, readMs = READ_MS, height = 0 } = {},
 ): Promise<FoundLock | null> {
   const want = inheritanceLock(plan).toHex();
   const txs = new Map<string, Transaction>();
@@ -566,13 +586,19 @@ export async function findPlanLock(
   /** What became of `a`: moved on in a transaction (seen and checked), still there, or not known. */
   const fate = async (a: Tip): Promise<{ by: string } | 'live' | 'unknown' | 'lost'> => {
     const from = txs.get(a.txid)!;
-    for (const [id, t] of txs) if (realSpend(t, from, a.txid, a.vout)) return { by: id };
+    let early = false;
+    for (const [id, t] of txs)
+      if (realSpend(t, from, a.txid, a.vout)) {
+        if (canBeMined(t, height)) return { by: id };
+        early = true;
+      }
     const state = (await spentStates(chain, a.txid, [a.vout], askMs)).get(a.vout);
     if (state !== 'spent') return state === 'live' ? 'live' : 'unknown';
     // Spent, but only seeing how tells a check-in from a withdrawal.
     const named = await within(chain.spentBy?.(a.txid, a.vout) ?? Promise.resolve(null), askMs).catch(() => null);
     const tx = named ? await load(named) : null;
-    return named && tx && realSpend(tx, from, a.txid, a.vout) ? { by: named } : 'lost';
+    if (named && tx && realSpend(tx, from, a.txid, a.vout)) return canBeMined(tx, height) ? { by: named } : 'unknown';
+    return early ? 'unknown' : 'lost';
   };
 
   /** Follow each lock through its check-ins to where the coins are; the largest is the lock. */

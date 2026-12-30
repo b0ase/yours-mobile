@@ -116,7 +116,7 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
   };
 
   const liveLock = async (p: InheritancePlan) => {
-    const found = await findPlanLock(p, wocChain());
+    const found = await findPlanLock(p, wocChain(), { height });
     if (!found)
       throw new Error(
         'No coins are locked under this plan now. The owner may have taken them back, or they were claimed.',
@@ -171,7 +171,7 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
       // spends exactly it and pays everything to the address this heir typed, with a sane fee.
       const lock = await liveLock(from);
       const p = lock.plan;
-      const summary = checkHeirsClaim({ tx, lockTx: lock.tx, vout: lock.vout, plan: p, payTo: to });
+      const summary = checkHeirsClaim({ tx, lockTx: lock.tx, vout: lock.vout, plan: p, payTo: to, height });
       const sats = (n: number) => `${n.toLocaleString('en-GB')} sats`;
       const lines = [
         `Lock total: ${sats(summary.lockSats)}`,

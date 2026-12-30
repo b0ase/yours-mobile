@@ -259,6 +259,54 @@ describe('what the chain service says is checked', () => {
   });
 });
 
+describe('a claim two heirs signed with a date years ahead', () => {
+  const claimAt = async (lock: Transaction, plan: InheritancePlan, height: number) => {
+    const tx = sign.buildHeirsClaim({ lockTx: lock, vout: 0, plan, payTo: address(), height });
+    const sigs = [await sign.heirSignature(tx, plan, family.signers[1])];
+    sigs.push(await sign.heirSignature(tx, plan, family.signers[2]));
+    return sign.finishHeirsClaim(tx, plan, sigs);
+  };
+  const now = 1_000_100;
+  // It pays the owner's address too, or the service names it as the spender.
+  const cases = async (height: number) => {
+    const plan = await planFor();
+    const lock = lockUp(plan);
+    const claim = await claimAt(lock, plan, height);
+    const real = chainOf([lock, claim]);
+    const listed = { history: async (a: string) => [id(claim), ...(await real.history(a))] };
+    const readers = [chainOf([lock, claim]), chainOf([lock, claim], listed)];
+    readers.push(
+      chainOf([lock, claim], { ...listed, spent: async () => new Set<number>(), spentBy: async () => null }),
+    );
+    readers.push(chainOf([lock, claim], { ...listed, spentBy: async () => null }));
+    return { plan, lock, readers };
+  };
+
+  test('the coins are still found, by the owner and by an heir', async () => {
+    const { plan, lock, readers } = await cases(now + 200_000);
+    for (const [n, chain] of readers.entries()) {
+      for (const file of [plan, inFile(plan, lock)])
+        expect((await findPlanLock(file, chain, { height: now }))?.txid).toBe(id(lock));
+      // the first service says "spent" and lists nothing that shows how, so only its word can be used
+      if (n > 0) expect((await scanForLocks(keys, chain, { height: now })).locks.map((l) => l.spent)).toEqual([false]);
+    }
+  });
+
+  test('without a confirmed height, today’s date is used', async () => {
+    const { plan, lock, readers } = await cases(400_000_000);
+    expect((await findPlanLock(inFile(plan, lock), readers[1]))?.txid).toBe(id(lock));
+    expect((await scanForLocks(keys, readers[1])).locks[0].spent).toBe(false);
+  });
+
+  test('a claim that can be in a block by now is a spend', async () => {
+    const { plan, lock, readers } = await cases(now);
+    for (const chain of readers.slice(0, 2)) {
+      expect(await findPlanLock(inFile(plan, lock), chain, { height: now })).toBeNull();
+      expect((await scanForLocks(keys, chain, { height: now })).locks[0].spent).toBe(true);
+    }
+  });
+});
+
 describe('the owner’s scan', () => {
   test('one lock that can’t be checked is marked, and doesn’t stop the rest', async () => {
     const plan = await planFor();
