@@ -8,8 +8,8 @@ import type { Transaction } from '@bsv/sdk';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { aboutBlocks, BTRUST_PROTOCOL, checkIn, type InheritancePlan } from './inheritance';
 import { countdown } from './checkin';
-import { planLabel } from './planFile';
-import { broadcast, scanForLocks, wocChain, type FoundLock } from './derive';
+import { planLabel, withFunding } from './planFile';
+import { broadcast, DUST_LOCK_SATS, scanForLocks, wocChain, type FoundLock } from './derive';
 import { ownerSigner, signCheckIn, signWithdraw, verifySpend } from './sign';
 
 const GOLD = '#F5B800';
@@ -32,7 +32,7 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
   const [note, setNote] = useState('');
   const [locks, setLocks] = useState<FoundLock[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const [signed, setSigned] = useState<{ tx: Transaction; next: InheritancePlan } | null>(null);
+  const [signed, setSigned] = useState<{ tx: Transaction; next: InheritancePlan; slot: number } | null>(null);
   const c = plan ? countdown(plan, height) : null;
   const headline = !c
     ? ''
@@ -72,9 +72,12 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
     run(async () => {
       const keys = async (keyID: string) =>
         (await apiContext.wallet.getPublicKey({ protocolID: BTRUST_PROTOCOL, keyID, counterparty: 'self' })).publicKey;
-      const live = (await scanForLocks(keys, wocChain())).locks.filter((l) => !l.spent);
+      const found = await scanForLocks(keys, wocChain());
+      const live = found.locks.filter((l) => !l.spent && l.sats > DUST_LOCK_SATS);
       setLocks(live);
-      if (!live.length) setNote('No live bTrust locks found for this wallet.');
+      if (found.unread)
+        setNote('Some records on chain couldn’t be read, so a lock may be missing. Try again in a minute.');
+      else if (!live.length) setNote('No live bTrust locks found for this wallet.');
     });
 
   const sign = (lock: FoundLock) =>
@@ -87,7 +90,7 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
         next,
         owner: await ownerSigner(apiContext.wallet, lock.slot),
       });
-      setSigned({ tx, next });
+      setSigned({ tx, next, slot: lock.slot });
     });
 
   // Cancel a lock: owner branch back to this account's own receive address (any time, no heirs involved).
@@ -119,10 +122,13 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
     run(async () => {
       if (!signed || !verifySpend(signed.tx)) throw new Error('That check-in did not verify, so it was not sent.');
       const txid = await broadcast(signed.tx);
-      onPreview(signed.next);
+      // Name this check-in in the saved file, so an heir's copy leads straight to the coins.
+      onPreview(withFunding(signed.next, { slot: signed.slot, fundingTxid: signed.tx.id('hex'), vout: 0 }));
       setSigned(null);
       setLocks(null);
-      setNote(`Checked in. Transaction ${txid}. Save the new plan and give each heir a copy.`);
+      setNote(
+        `Checked in. Transaction ${txid}. Save the new plan and give each heir a copy. Their older files still find the coins in this version of the wallet.`,
+      );
     });
 
   return (

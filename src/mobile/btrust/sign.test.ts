@@ -231,3 +231,9 @@ test('heir claims pay the usual network fee for their real size, alone and toget
   // and a co-signing heir accepts that fee
   expect(checkHeirsClaim({ tx: together, lockTx: src, vout: 1, plan, payTo }).fee).toBeGreaterThan(200);
 });
+
+test('a claim started in an older version, at about half the usual fee, is refused before signing', () => {
+  const src = fundingTx();
+  const low = buildHeirsClaim({ lockTx: src, vout: 1, plan, payTo, height: H, feeRate: 53 });
+  expect(() => checkHeirsClaim({ tx: low, lockTx: src, vout: 1, plan, payTo })).toThrow('too small a network fee');
+});

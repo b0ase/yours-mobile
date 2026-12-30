@@ -31,7 +31,7 @@ import { RestoreBoxes } from './RestoreBoxes';
 import { planFileName, planJson, planLabel } from './planFile';
 import { btrustTestMode, TEST_BANNER } from './testMode';
 import { nextOwnerSlot } from './fund';
-import { wocChain } from './derive';
+import { wocChain, wocHeight } from './derive';
 import { useOwnLook } from '../theme/ownLook';
 
 const GOLD = '#F5B800';
@@ -140,8 +140,10 @@ export const BTrustPage = () => {
   const [paperMsg, setPaperMsg] = useState('');
 
   useEffect(() => {
-    void apiContext.services?.chaintracks
-      .currentHeight()
+    // A second source, so one service failing never leaves an heir without the claim buttons.
+    void Promise.resolve(apiContext.services?.chaintracks.currentHeight())
+      .then((h) => h || wocHeight())
+      .catch(() => wocHeight())
       .then(setHeight)
       .catch(() => setHeight(0));
     // Seed-derived owner key: the same seed always gives the same key, so no server copy is needed.

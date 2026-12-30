@@ -161,8 +161,8 @@ test('a tiny copy of the same lock, before the real one or beside it, does not h
   ])
     expect((await findPlanLock(p0, fakeChain(order)))?.txid).toBe(real.id('hex'));
   expect((await findPlanLock(p0, fakeChain([both])))?.sats).toBe(70_000_000);
-  // The real one claimed: what is left is still reported, so the next claim can take it.
-  expect((await findPlanLock(p0, fakeChain([tiny, real], new Set([`${real.id('hex')}:0`]))))?.sats).toBe(1);
+  // The real one claimed: a copy too small to pay for its own claim is not a lock.
+  expect(await findPlanLock(p0, fakeChain([tiny, real], new Set([`${real.id('hex')}:0`])))).toBeNull();
 });
 
 describe('an old plan file still finds the lock after check-ins', () => {
@@ -259,7 +259,71 @@ describe('an old plan file still finds the lock after check-ins', () => {
     const wrongSpend: ChainReader = { ...base, spentBy: async () => planted.id('hex') };
     expect((await findPlanLock(file, wrongSpend))?.txid).not.toBe(planted.id('hex'));
     const wrongTx: ChainReader = { ...base, rawTx: async () => planted.toHex() };
-    await expect(findPlanLock(plans[0], wrongTx)).rejects.toThrow('wrong transaction');
+    await expect(findPlanLock(plans[0], wrongTx)).rejects.toThrow('isn’t certain');
+    // a service that names the wrong spender: the real check-in at the address is still followed
+    expect((await findPlanLock(file, wrongSpend))?.txid).toBe(txs[1].id('hex'));
+  });
+
+  test('one transaction the service can’t return doesn’t hide the lock, and is never read as “no coins”', async () => {
+    const { findPlanLock } = await import('./derive');
+    const { plans, txs, spent } = await checkedIn(2);
+    const base = fakeChain(txs, spent);
+    const dust = '77'.repeat(32);
+    const gap: ChainReader = {
+      ...base,
+      history: async (a) => [dust, ...(await base.history(a))],
+      rawTx: async (t) => {
+        if (t === dust) throw new Error('Transaction not found.');
+        return base.rawTx(t);
+      },
+    };
+    expect((await findPlanLock(plans[0], gap))?.txid).toBe(txs[2].id('hex'));
+    // the funding transaction dropped by the service: the address still leads there from a newer file
+    const lost: ChainReader = {
+      ...gap,
+      rawTx: async (t) => {
+        if (t === dust || t === txs[0].id('hex')) throw new Error('Transaction not found.');
+        return base.rawTx(t);
+      },
+    };
+    expect((await findPlanLock({ ...plans[1], fundingTxid: txs[0].id('hex'), vout: 0 }, lost))?.txid).toBe(
+      txs[2].id('hex'),
+    );
+    // nothing found and something unread: say so
+    await expect(findPlanLock(plans[0], lost)).rejects.toThrow('isn’t certain');
+    // the owner's own scan skips it too, and says it did
+    const scan = await scanForLocks(keys, gap);
+    expect(scan.locks.filter((l) => !l.spent).map((l) => l.txid)).toEqual([txs[2].id('hex')]);
+    expect(scan.unread).toBeGreaterThan(0);
+  });
+
+  test('a service that is behind on “is it spent?” never shows the old dates', async () => {
+    const { findPlanLock } = await import('./derive');
+    const { plans, txs } = await checkedIn(2);
+    const behind: ChainReader = { ...fakeChain(txs, new Set()), spentBy: async () => null };
+    for (const file of [plans[0], { ...plans[0], fundingTxid: txs[0].id('hex'), vout: 0 }])
+      expect((await findPlanLock(file, behind))?.plan.heirsHeight).toBe(plans[2].heirsHeight);
+  });
+
+  test('an error or a missing row for “is it spent?” is not taken as unspent', async () => {
+    const { wocChain } = await import('./derive');
+    const t = '11'.repeat(32);
+    const say = (rows: unknown) => wocChain((async () => new Response(JSON.stringify(rows))) as never);
+    await expect(say([]).spent(t, [0])).rejects.toThrow('Could not check');
+    await expect(say([{ utxo: { txid: t, vout: 0 }, error: 'unavailable' }]).spent(t, [0])).rejects.toThrow(
+      'Could not check',
+    );
+    await expect(
+      say([{ utxo: { txid: t, vout: 0 }, spentIn: { txid: t, vin: 0, status: 'Unknown UTXO' }, error: '' }]).spent(
+        t,
+        [0],
+      ),
+    ).rejects.toThrow('Could not check');
+    await expect(say({ message: 'busy' }).spent(t, [0])).rejects.toThrow('Could not check');
+    expect(await say([{ utxo: { txid: t, vout: 0 }, error: '' }]).spent(t, [0])).toEqual(new Set());
+    const spentRow = [{ utxo: { txid: t, vout: 0 }, spentIn: { txid: '22'.repeat(32) }, error: '' }];
+    expect(await say(spentRow).spent(t, [0])).toEqual(new Set([0]));
+    expect(await say(spentRow).spentBy!(t, 0)).toBe('22'.repeat(32));
   });
 
   test('the address history is read page by page, and never cut short quietly', async () => {

@@ -394,5 +394,12 @@ export function checkHeirsClaim(opts: {
   // A real claim is ~2.5 kB; allow 4x the expected fee (and at least 1,000 sats) before calling it inflated.
   const cap = Math.max(1000, 4 * feeFor(10 + 41 + claimUnlockBytes(plan, 'heirs') + 9 + 25 + 4, opts.feeRate));
   if (fee > cap) throw new Error(`the claim fee (${fee} sats) is far too high`);
+  // A claim started in an older version pays about half the usual fee, and the network may refuse it. The fee is part
+  // of what was signed, so it can only be put right by starting again.
+  const usual = feeFor(10 + 41 + claimUnlockBytes(plan, 'heirs') + 9 + 25 + 4, opts.feeRate);
+  if (fee < usual * 0.95)
+    throw new Error(
+      'This claim pays too small a network fee. Press “Start a claim with another heir” here and send yours to them instead.',
+    );
   return { lockSats, fee, outputs };
 }

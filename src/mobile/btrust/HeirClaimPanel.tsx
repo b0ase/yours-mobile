@@ -8,7 +8,7 @@
  * Lead heir alone: sign, verify locally, send. Two heirs: one heir starts the claim (unsigned hex + their
  * signature), the other pastes it, adds theirs, and the finished claim is verified before sending.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Transaction, Utils } from '@bsv/sdk';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { aboutBlocks, BTRUST_PROTOCOL, type InheritancePlan } from './inheritance';
@@ -55,42 +55,56 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
       .catch(() => setMyKey(''));
   }, [apiContext]);
 
+  /** Which file choice is on screen. Anything that comes back for an earlier one is dropped. */
+  const choice = useRef(0);
+
   const onFile = async (f: File | undefined) => {
+    const mine = ++choice.current;
     setError('');
     setFile(null);
     setLock(null);
+    setLooking(false);
+    setRequest('');
     setOut('');
     setReady(null);
     if (!f) return;
     try {
       const p = parsePlan(await f.text());
+      if (mine !== choice.current) return;
       setFile(p);
       await look(p);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not read that plan');
+      if (mine === choice.current) setError(e instanceof Error ? e.message : 'Could not read that plan');
     }
   };
 
   /** Read the lock as it is on chain now, following check-ins. */
   const look = async (p: InheritancePlan) => {
+    const mine = choice.current;
     setLooking(true);
+    setError('');
     try {
-      setLock(await liveLock(p));
+      const found = await liveLock(p);
+      if (mine === choice.current) setLock(found);
     } catch (e) {
+      if (mine !== choice.current) return;
       setLock(null);
       setError(e instanceof Error ? e.message : 'Could not read the chain. Try again in a minute.');
     } finally {
-      setLooking(false);
+      if (mine === choice.current) setLooking(false);
     }
   };
 
-  const run = async (f: () => Promise<void>) => {
+  /** `current` says whether the file this was started for is still the one on screen. */
+  const run = async (f: (current: () => boolean) => Promise<void>) => {
+    const mine = choice.current;
+    const current = () => mine === choice.current;
     setBusy(true);
     setError('');
     try {
-      await f();
+      await f(current);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Claim failed');
+      if (current()) setError(e instanceof Error ? e.message : 'Claim failed');
     } finally {
       setBusy(false);
     }
@@ -106,7 +120,7 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
   };
 
   const claimAlone = (from: InheritancePlan) =>
-    run(async () => {
+    run(async (current) => {
       const lock = await liveLock(from);
       const p = lock.plan;
       const tx = await signLeadClaim({
@@ -117,12 +131,13 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
         payTo: payTo.trim(),
         height,
       });
+      if (!current()) return;
       setReady(tx);
       setOut(`Signed and verified on this device. Pays ${tx.outputs[0].satoshis?.toLocaleString('en-GB')} sats.`);
     });
 
   const startTogether = (from: InheritancePlan) =>
-    run(async () => {
+    run(async (current) => {
       const lock = await liveLock(from);
       const p = lock.plan;
       const tx = buildHeirsClaim({ lockTx: lock.tx, vout: lock.vout, plan: p, payTo: payTo.trim(), height });
@@ -134,11 +149,11 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
         seat: mine.seat,
         sig: Utils.toHex(mine.sig),
       };
-      setOut(JSON.stringify(req));
+      if (current()) setOut(JSON.stringify(req));
     });
 
   const finishTogether = (from: InheritancePlan) =>
-    run(async () => {
+    run(async (current) => {
       const req = JSON.parse(request) as ClaimRequest;
       if (req.v !== 1) throw new Error('That is not a bTrust claim request');
       const tx = Transaction.fromHex(req.tx);
@@ -155,10 +170,11 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
         ),
         `Fee: ${sats(summary.fee)}`,
       ];
-      if (!window.confirm(`Add your signature to this claim?\n\n${lines.join('\n')}`)) return;
+      if (!current() || !window.confirm(`Add your signature to this claim?\n\n${lines.join('\n')}`)) return;
       const mine = await heirSignature(tx, p, await heirSigner(apiContext.wallet));
       // finishHeirsClaim checks both signatures against this exact transaction and runs the script.
       const done = await finishHeirsClaim(tx, p, [{ seat: req.seat, sig: Utils.toArray(req.sig, 'hex') }, mine]);
+      if (!current()) return;
       setReady(done);
       setOut(`Both signatures verified.\n${lines.join('\n')}`);
     });
@@ -196,7 +212,8 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
         </div>
       </label>
       <label>
-        Open a plan file <input type="file" accept=".json" onChange={(e) => void onFile(e.target.files?.[0])} />
+        Open a plan file{' '}
+        <input type="file" accept=".json" disabled={busy} onChange={(e) => void onFile(e.target.files?.[0])} />
       </label>
       {error && (
         <p role="alert" className="m-0" style={{ color: '#F97066' }}>
@@ -233,7 +250,17 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
             <>
               <label className="flex flex-col gap-1">
                 Send the coins to (a BSV address)
-                <input className={INPUT} value={payTo} onChange={(e) => setPayTo(e.target.value)} spellCheck={false} />
+                <input
+                  className={INPUT}
+                  value={payTo}
+                  onChange={(e) => {
+                    // A claim already signed pays the address it was made for, so drop it when that changes.
+                    setPayTo(e.target.value);
+                    setReady(null);
+                    setOut('');
+                  }}
+                  spellCheck={false}
+                />
               </label>
               {path === 'lead' && seat === 0 && (
                 <button
