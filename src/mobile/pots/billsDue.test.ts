@@ -63,6 +63,7 @@ const run = (now = NOW) =>
       },
       spendingPaused: async () => false,
       notify: (t) => void told.push(t),
+      bills: null, // no shared list, also when another test file left an indexedDB behind (the list: twoWindows.test.ts)
     },
     now,
   );

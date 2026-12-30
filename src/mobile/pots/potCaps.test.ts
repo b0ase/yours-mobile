@@ -207,6 +207,7 @@ describe('row 233: two tabs paying one period at once give one payment', () => {
     },
     broadcast: async (raw: string) => void network.push(raw),
     spendingPaused: async () => false,
+    bills: null, // the claim alone, also when another test file left an indexedDB behind (the list: twoWindows.test.ts)
   });
   /**
    * navigator.locks as a browser gives it: one exclusive lock per name, shared by every tab of the origin. With
