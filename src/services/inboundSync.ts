@@ -82,6 +82,7 @@ import {
 } from './inboundPage';
 import { readPushPage, type ParentStore, type PushArgs, type PushPage } from './pushParents';
 import { confirmed, laterThanItWas, mergedVersions, noteWrite, passKeyOf } from './pushLate';
+import { withoutLocalCancels } from './localCancel';
 import { noteAwaiting } from './pullIntegrity';
 import { explainMergeError, fileMissingBaskets } from './basketParents';
 import { ancestorsOnly, txidOfRaw } from './beefAncestors';
@@ -1904,10 +1905,10 @@ async function admitOnce(
     (await store.findProvenTxReqs({ partial: { txid } })).some((q) => q.status === 'nosend');
   /**
    * Can this payment never be on chain? 'never': a coin it spends is spent in a block by another payment. 'may': none is
-   * known to be. 'unclear': a coin couldn't be asked about. Only WhatsOnChain says `confirmed` (chainSources.ts): the
+   * known to be. 'itself': a source says this very payment spent one. 'unclear': a coin couldn't be asked about. Only WhatsOnChain says `confirmed` (chainSources.ts): the
    * second source's word on a spend, by itself, never gives a payment up.
    */
-  const outspent = async (txid: string): Promise<'never' | 'may' | 'unclear'> => {
+  const outspent = async (txid: string): Promise<'never' | 'may' | 'itself' | 'unclear'> => {
     const tx = await deviceTx(txid);
     if (!tx) return 'may';
     let clear = true;
@@ -1917,7 +1918,7 @@ async function admitOnce(
         await v.spent(`${i.sourceTXID}.${i.sourceOutputIndex}`).catch((): SpendState => ({ state: 'unclear' })),
       );
       if (st.state === 'spent' && st.by !== txid && (st as { confirmed?: boolean }).confirmed) return 'never';
-      if (st.state === 'spent' && st.by === txid) return 'may';
+      if (st.state === 'spent' && st.by === txid) return 'itself';
       if (st.state === 'unclear') clear = false;
     }
     return clear ? 'may' : 'unclear';
@@ -1941,6 +1942,7 @@ async function admitOnce(
     if (toFailed && BROADCAST.has(String(t.status)) && (await hasCopyRequest(e.txid))) {
       if (k === 'known') return finish(e, 'refused');
       const dead = await outspent(e.txid);
+      if (dead === 'itself') return finish(e, 'refused'); // a source has it: known, whatever the lookups say
       if (dead === 'never') return finish(e, (await setStatus(t, 'failed')) ? 'applied' : 'refused');
       const any = v.knownAnywhere
         ? heard(await v.knownAnywhere(e.txid).catch((): 'unclear' => 'unclear'))
@@ -2509,10 +2511,13 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
       const own = (this as unknown as Record<string, unknown>).processSyncChunk;
       if (Object.prototype.hasOwnProperty.call(this, 'processSyncChunk') && own === original)
         return (await read.call(this, args)) as SyncChunk;
-      const page = (await readPushPage(
-        this as unknown as ParentStore,
-        args as PushArgs,
-        async (a) => (await read.call(this, a)) as PushPage,
+      const page = (await withoutLocalCancels(
+        this,
+        (await readPushPage(
+          this as unknown as ParentStore,
+          args as PushArgs,
+          async (a) => (await read.call(this, a)) as PushPage,
+        )) as never,
       )) as SyncChunk;
       // Every page this device hands on to a copy (a routine sync, BackupSync, updateBackups, a file export or USB
       // backup) carries its sendable requests as 'nosend', so no copy it reaches ever sends them (b-Aware 310/316). A

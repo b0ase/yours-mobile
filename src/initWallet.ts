@@ -4,7 +4,7 @@ import { sweepPlainDeposits } from './services/depositSweep';
 import { openAccountPermissionStore } from './services/accountPermissionStore';
 import { openSpendLedger, withLocalSpendLedger } from './services/spendLedger';
 import { rememberRefusals } from './services/broadcastRefusals';
-import { chainHasSeen, knownToAny } from './services/unsentGuard';
+import { chainHasSeen, knownToAny, wocLookup } from './services/unsentGuard';
 import { noteHeldBack, notePosted } from './services/repeatGuard';
 import { knownOnChain, recoverMinedFailedActions, type RecoverReport } from './services/recoverFailed';
 import { singleFlight } from './services/addressResync';
@@ -32,6 +32,7 @@ import { wocSpentStatus } from './services/coinPreflight';
 import { guardIntake } from './services/guardIntake';
 import { sizeAwareBroadcast } from './services/bigBroadcast';
 import {
+  cancelQueued,
   releaseStuckSends,
   listQueuedSends,
   resolveUnsent,
@@ -1475,7 +1476,8 @@ export const initWallet = async (
       sentElsewhere: sentElsewhere(
         releaseMarks,
         () => ownStore() as unknown as HeldTxStore | undefined,
-        (txid) => chainHasSeen(txid),
+        // WhatsOnChain only: ARC keeps its record of a payment it once saw after the network has dropped it.
+        (txid) => chainHasSeen(txid, [wocLookup()]),
       ),
       onHeldBack: noteHeldBack,
       onPosted: notePosted,
@@ -2664,12 +2666,7 @@ export const initWallet = async (
         }),
       ),
     knownOnChain: (txid) => knownOnChain(txid),
-    cancel: (q) =>
-      storage.runAsStorageProvider(async (sp) => {
-        for (const req of await sp.findProvenTxReqs({ partial: { txid: q.txid } }))
-          await sp.updateProvenTxReq(req.provenTxReqId, { status: 'invalid' });
-        await sp.updateTransactionStatus('failed', q.transactionId);
-      }),
+    cancel: (q, by) => storage.runAsStorageProvider((sp) => cancelQueued(sp, q, by)),
     available: () => storage.isActiveStorageProvider(),
   };
 

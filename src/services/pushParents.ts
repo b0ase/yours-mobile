@@ -53,6 +53,7 @@ import {
   versionsOf,
   type Versions,
 } from './pushLate';
+import { _forgetLocalCancels, withoutLocalCancels } from './localCancel';
 import { passTx } from './pushPassStore';
 
 type Bytes = number[] | Uint8Array;
@@ -447,6 +448,7 @@ export const _forgetPushMemory = () => {
   pendingIds.clear();
   pendingVersions.clear();
   _forgetLateMemory();
+  _forgetLocalCancels();
   waitLogged.clear();
 };
 /** Test hook: forget every pass, kept records too. */
@@ -541,6 +543,8 @@ export async function readPushPage(
         `[deviceSync] push also carries ${late.length} row(s) of this device's from before the backup's cursor${r.owed ? ' (catching up)' : ''}`,
       );
   }
+  // What was cancelled only here stays here (services/localCancel.ts): its coins still name it, so it goes with them.
+  Object.assign(page, await withoutLocalCancels(store, page));
   const report = await addMissingParents(store, ownArgs, page, {
     filed: filedBy.get(key),
     listed: (k, id) => listed(key, NAME[k], id),

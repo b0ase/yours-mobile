@@ -15,7 +15,12 @@ const db = (): Promise<IDBDatabase | undefined> =>
     } catch {
       resolve(undefined);
     }
+  }).then((d) => {
+    if (!d) opened = undefined; // asked again next time, not given up on for the rest of the session
+    return d;
   }));
+/** Whether this browser has a database at all, and it opens (true when there is none to open). */
+export const passStoreOpens = async () => typeof indexedDB === 'undefined' || !!(await db());
 export const passTx = async <T>(
   mode: IDBTransactionMode,
   body: (s: IDBObjectStore) => IDBRequest<T>,

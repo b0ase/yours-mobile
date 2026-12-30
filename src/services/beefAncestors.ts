@@ -191,10 +191,12 @@ export function heldLocally(
  * signed and withheld. All of these are asked for:
  *  - this device has no hold of its own on it;
  *  - its transaction is one that was sent ('sending', 'unproven', 'completed'), never 'nosend' (withheld);
- *  - the network itself has it (`onNetwork`): it is public already, so nothing withheld can be let out by this.
+ *  - the network itself has it NOW (`onNetwork`, asked every time): it is public already, so nothing withheld can be let
+ *    out by this. That it was seen once is not enough (review, 30 Dec 2026): the network may have dropped it since, its
+ *    device given it up and the payee been paid again; sent as a parent it would pay them twice. No clear answer is no.
  */
 export function sentElsewhere(
-  marks: { heldHere: (txid: string) => boolean; seen?: (txid: string) => boolean; markSeen?: (t: string) => unknown },
+  marks: { heldHere: (txid: string) => boolean },
   own: () => HeldTxStore | undefined,
   onNetwork: (txid: string) => Promise<boolean>,
 ): (txid: string) => Promise<boolean> {
@@ -202,10 +204,7 @@ export function sentElsewhere(
     if (marks.heldHere(txid)) return false;
     const rows = (await own()?.findTransactions({ partial: { txid }, noRawTx: true })) ?? [];
     if (!rows.length || !rows.every((t) => SENT.has(String(t.status)))) return false;
-    if (marks.seen?.(txid)) return true;
-    if (!(await onNetwork(txid))) return false;
-    await marks.markSeen?.(txid);
-    return true;
+    return await onNetwork(txid);
   };
 }
 const SENT = new Set(['sending', 'unproven', 'completed']);

@@ -32,7 +32,7 @@ import {
 import { opnsTreeFor } from '../opnsTree';
 import { sweepDeadMints, waitOnNetwork } from '../opnsTxStatus';
 import { buyOpnsListing, giftOpnsName, listOpnsName, opnsIdFor, unlistOpnsName } from '../opnsBuy';
-import { giftDestination, giftRecipientLabel } from '../opnsGift';
+import { giftDestination, giftedText, giftRecipientLabel } from '../opnsGift';
 import { fetchOpnsListings, ownedForSale, type OpnsListing } from '../opnsSell';
 import {
   buyThenGive,
@@ -311,7 +311,7 @@ export const NameStorePage = () => {
           n,
           to.address,
         );
-        if (r.ok) setMsg(`Sent. ${n} now belongs to ${to.label}.`);
+        if (r.ok) setMsg(giftedText(n, to.label, r.giftTxid));
         else if (r.stage === 'buy') throw new Error(r.error);
         else setMsg(`You got ${n}, but the gift didn't go through (${r.error}). It's safe in your wallet.`);
       }
@@ -352,7 +352,7 @@ export const NameStorePage = () => {
           listing.name,
           to.address,
         );
-        if (r.ok) setMsg(`Sent. ${listing.name} now belongs to ${to.label}.`);
+        if (r.ok) setMsg(giftedText(listing.name, to.label, r.giftTxid));
         else if (r.stage === 'buy') setMsg(r.error);
         else
           setMsg(`You bought ${listing.name}, but the gift didn't go through (${r.error}). It's safe in your wallet.`);
@@ -420,7 +420,7 @@ export const NameStorePage = () => {
       const to = await giftRecipient();
       if (!to) return setMsg('Enter their $handle or paymail');
       setBusy(n);
-      await giftOpnsName(apiContext, o.id, to.address);
+      const txid = await giftOpnsName(apiContext, o.id, to.address);
       setOwned((m) => {
         const next = new Map(m);
         next.delete(n);
@@ -431,7 +431,7 @@ export const NameStorePage = () => {
         next.delete(n);
         return next;
       });
-      setMsg(`Sent. ${n} now belongs to ${to.label}.`);
+      setMsg(giftedText(n, to.label, txid));
       setResult(null);
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Enter their $handle or paymail');

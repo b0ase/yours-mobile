@@ -100,13 +100,13 @@ export const useRoomSetup = (
       mounted.current = false;
     };
   }, []);
-  const settled = (outcome: 'sent' | 'none', txid?: string, error?: string) => {
+  const settled = (outcome: 'sent' | 'none', txid?: string, error?: string, waiting?: string) => {
     if (!mounted.current) return;
     setSending(false);
     if (outcome === 'sent') {
       setDone(true);
-      setMsg(`Sent. It landed${txNote(txid)}. $${ticker} will show within a minute.`);
-      addSnackbar(`Your payment for $${ticker} landed`, 'success');
+      setMsg(waiting ?? `Sent. It landed${txNote(txid)}. $${ticker} will show within a minute.`);
+      if (!waiting) addSnackbar(`Your payment for $${ticker} landed`, 'success');
       markIndexingPaid(tokenId);
       setTries((n) => n + 1);
       onDone?.();
@@ -126,7 +126,7 @@ export const useRoomSetup = (
   useEffect(() => {
     let on = true;
     const key = indexPayKey(tokenId);
-    const off = onSettled((s) => s.key === key && on && settled(s.outcome, s.txid, s.error));
+    const off = onSettled((s) => s.key === key && on && settled(s.outcome, s.txid, s.error, s.waiting));
     // Opened (or reloaded) with one unresolved: ask the wallet and the chain now, then every 30 s while it stays so.
     let t: number | undefined;
     const check = async () => {
@@ -169,11 +169,13 @@ export const useRoomSetup = (
       const r = await payRoomSetup(apiContext, tokenId, ticker, status, t.feeSats);
       setDone(true);
       setMsg(
-        TOKEN_ROOMS_ENABLED
-          ? `Done. $${ticker} will show in other wallets and the Market within a minute${txNote(r.txid)}.`
-          : `Done. $${ticker} will show in other wallets within a minute${txNote(r.txid)}.`,
+        r.waiting
+          ? r.waiting
+          : TOKEN_ROOMS_ENABLED
+            ? `Done. $${ticker} will show in other wallets and the Market within a minute${txNote(r.txid)}.`
+            : `Done. $${ticker} will show in other wallets within a minute${txNote(r.txid)}.`,
       );
-      if (oneTap)
+      if (oneTap && !r.waiting)
         addSnackbar(
           TOKEN_ROOMS_ENABLED
             ? `Paid ${moneyWithSats(t.totalSats, rate)} to list $${ticker} on 1Sat`

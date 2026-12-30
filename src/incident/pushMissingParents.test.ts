@@ -1008,6 +1008,30 @@ describe('rows the backup’s cursor has passed (services/pushLate.ts, three-dev
     expect(await serverCoin(w, spend, 0)).toBeDefined();
   });
 
+  for (const during of [1, 2, 3])
+    test(`a coin spent while the push looks through the wallet goes with the next push (look ${during})`, async () => {
+      const w = await world();
+      const old = [await pays(w, 20, later(-20)), await pays(w, 30, later(-20))];
+      await aheadBy5(w);
+      await w.push();
+      await w.push(); // nothing is owed now
+      // One coin spent: the next push looks. Another is spent during that look, after the coins have been read.
+      await w.phone.updateOutput(200, { spendable: false });
+      const p = w.phone as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+      const read = p.filterProvenTxReqs.bind(w.phone);
+      let looks = 0;
+      p.filterProvenTxReqs = async (...a) => {
+        if (!(a[0] as { since?: unknown }).since && ++looks === during)
+          await w.phone.updateOutput(300, { spendable: false });
+        return await read(...a);
+      };
+      for (let i = 0; i < 4; i++) await w.push();
+      if (looks < during) await w.phone.updateOutput(300, { spendable: false }); // no such look: a plain late write
+      await w.push();
+      await w.push();
+      for (const txid of old) expect((await serverCoin(w, txid, 0)).spendable).toBe(false);
+    });
+
   test('a clock put back an hour, or a day: what is written since still goes', async () => {
     const w = await world();
     await pays(w, 10, new Date());

@@ -21,6 +21,7 @@
  * The repeat guard (repeatGuard.ts) is unchanged: its window (1 h) ends long before GIVE_UP_MS, so a cancel here
  * can't let a site build an identical second payment while the first is still going out.
  */
+import { noteCancelledHere } from './localCancel';
 import { OP, Transaction, Utils } from '@bsv/sdk';
 
 /** How long a queued send may stay unconfirmed before the wallet gives up on it. */
@@ -243,13 +244,16 @@ export function stuckVerdict(s: Pick<QueuedSend, 'createdAt' | 'attempts' | 'req
   return age >= GIVE_UP_MS && s.attempts >= MIN_ATTEMPTS ? 'give-up' : 'wait';
 }
 
+/** 'person': pressed here (resolveUnsent). Absent: the review gave up on it, a week on for another device's payment. */
+export type CancelledBy = 'person';
+
 export type ReleaseDeps = {
   /** Outgoing actions in status 'sending' with their request's attempts (read only). */
   listQueued: () => Promise<QueuedSend[]>;
   /** True when the network has (or may have) this txid. Must fail closed: an error counts as known. */
   knownOnChain: (txid: string) => Promise<boolean>;
   /** Stop retrying and release the inputs: request -> 'invalid', action -> 'failed'. */
-  cancel: (s: QueuedSend) => Promise<void>;
+  cancel: (s: QueuedSend, by?: CancelledBy) => Promise<void>;
   /**
    * False when the active store can't be read directly (a remote WalletStorageProvider, e.g. 1Sat storage while
    * the switch to this device is pending). The review is skipped, not failed: the remote runs its own monitor.
@@ -337,6 +341,31 @@ export type UnsentDeps = Pick<ReleaseDeps, 'listQueued' | 'knownOnChain' | 'canc
 export const isHeld = (s: Pick<QueuedSend, 'reqStatus'>): boolean => s.reqStatus === 'nosend';
 
 /**
+ * Another device's payment (or one restored from a backup): held here, and not one this device let go itself. Whoever
+ * made it may still send it.
+ */
+export const madeElsewhere = (s: Pick<QueuedSend, 'reqStatus' | 'queuedHere'>): boolean => isHeld(s) && !s.queuedHere;
+
+type CancelStore = {
+  findProvenTxReqs(a: { partial: { txid: string } }): Promise<{ provenTxReqId: number }[]>;
+  updateProvenTxReq(id: number, u: { status: 'invalid' }): Promise<unknown>;
+  updateTransactionStatus(status: 'failed', transactionId: number): Promise<unknown>;
+};
+/**
+ * Stop a queued payment and free its coins: request 'invalid', payment 'failed'. One made elsewhere that
+ * a person cancels is cancelled on this device only (services/localCancel.ts): noted first, so no page can carry it before
+ * it is. What the review gives up on after a week travels, or a device that is lost would leave its payment's coins
+ * spoken for on every copy; the others still ask every source before they free a coin (inboundSync.ts settleTx).
+ */
+export async function cancelQueued(sp: unknown, q: QueuedSend, by?: CancelledBy): Promise<void> {
+  if (by === 'person' && madeElsewhere(q)) await noteCancelledHere(sp as object, q.txid);
+  const s = sp as CancelStore;
+  for (const req of await s.findProvenTxReqs({ partial: { txid: q.txid } }))
+    await s.updateProvenTxReq(req.provenTxReqId, { status: 'invalid' });
+  await s.updateTransactionStatus('failed', q.transactionId);
+}
+
+/**
  * The wallet's own broadcast of one held payment, by its txid (BRC-100 createAction with sendWith and nothing new):
  * only ever called from resolveUnsent, on the user's "Send now".
  */
@@ -414,8 +443,8 @@ export async function resolveUnsent(
     return { ok: true, txid, result: (await known()) ? 'network-may-have-it' : 'still-queued' };
   }
   if (await known()) return { ok: false, txid, error: 'The network may already have it, so it is kept' };
-  await deps.cancel(queued);
-  return queued.elsewhere
+  await deps.cancel(queued, 'person');
+  return madeElsewhere(queued)
     ? { ok: true, txid, result: 'cancelled', elsewhere: true }
     : { ok: true, txid, result: 'cancelled' };
 }

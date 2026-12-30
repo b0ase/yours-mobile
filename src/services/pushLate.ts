@@ -368,6 +368,9 @@ export async function addLateRows(
   const heldOutputs = new Set<string>();
   let waiting: Seen[] = [];
   const ids: Partial<Record<LateKey, Set<string>>> = {};
+  // From here on a write is news again, also one made while this looks (an admission doesn't wait for the push).
+  written.set(o.key, Infinity);
+  const again = () => void written.set(o.key, -Infinity);
   /** The proofs and proof requests this account's payments name (the store may hold others'). */
   const proofs = new Set<string>();
   const txids = new Set<string>();
@@ -376,62 +379,69 @@ export async function addLateRows(
   const begun = s.stage !== 'new';
   let heldRows = 0;
   let unsettled = 0;
-  for (const e of ENTITIES) {
-    const known = (s.rows[e.key] ??= new Map());
-    ids[e.key] = new Set();
-    await (st[e.filter] as Filter).call(store, { partial: 'user' in e ? { userId: o.userId } : {} }, (r) => {
-      const id = idOf(e, r);
-      const t = time(r.updated_at);
-      if (UNDER[e.key]?.some(([f, k]) => r[f] != null && !ids[k]!.has(String(r[f])))) return;
-      ids[e.key]!.add(id);
-      if (e.key === 'transactions') {
-        proofs.add(String(r.provenTxId));
-        txids.add(String(r.txid));
-      }
-      const tx = e.key === 'outputs' || e.key === 'txLabelMaps' || e.key === 'commissions';
-      if (
-        e.key === 'transactions' &&
-        (r.status === 'unsigned' || (r.status === 'unprocessed' && Date.now() - t > ABANDONED_MS))
-      )
-        held.add(id);
-      const waits =
-        (e.key === 'transactions' && held.has(id)) ||
-        (tx && (held.has(String(r.transactionId)) || (r.spentBy != null && held.has(String(r.spentBy))))) ||
-        (e.key === 'outputTagMaps' && heldOutputs.has(String(r.outputId)));
-      if (waits && e.key === 'outputs') heldOutputs.add(id);
-      const was = known.get(id);
-      if (was === t) return;
-      if (!begun && was === undefined) {
-        known.set(id, -t); // as it stood when the record began
-        unsettled++;
-        return;
-      }
-      if (o.since !== undefined && t >= o.since) return; // the cursor's own to send
-      let how: Seen['how'] = 'changed';
-      if (was === -t) {
-        how = 'owed';
-        if (s.stage === 'ask' && list) {
-          const links = LINKS[e.key];
-          const there = links ? links.every(([f, name]) => has(name, r[f])) : has(e.name, id);
-          if (there && !(e.key === 'outputs' && !r.spendable)) {
-            known.set(id, t); // the backup has it, and an old copy of ours can't tell it anything safe
-            return;
-          }
+  try {
+    for (const e of ENTITIES) {
+      const known = (s.rows[e.key] ??= new Map());
+      ids[e.key] = new Set();
+      await (st[e.filter] as Filter).call(store, { partial: 'user' in e ? { userId: o.userId } : {} }, (r) => {
+        const id = idOf(e, r);
+        const t = time(r.updated_at);
+        if (UNDER[e.key]?.some(([f, k]) => r[f] != null && !ids[k]!.has(String(r[f])))) return;
+        ids[e.key]!.add(id);
+        if (e.key === 'transactions') {
+          proofs.add(String(r.provenTxId));
+          txids.add(String(r.txid));
         }
-        unsettled++;
-      }
-      // Waiting for its payment, or sent in this push and not confirmed: looked for again by the next one.
-      if (waits || sentNow.get(o.key)?.has(`${e.key}:${id}:${t}`)) return void heldRows++;
-      if (how === 'owed' && !slice) return;
-      // The bytes are read by key when it goes.
-      waiting.push({
-        e,
-        id,
-        t,
-        how,
-        row: Object.fromEntries([...e.id, ...(e.key === 'provenTxReqs' ? ['txid'] : [])].map((k) => [k, r[k]])) as Row,
+        const tx = e.key === 'outputs' || e.key === 'txLabelMaps' || e.key === 'commissions';
+        if (
+          e.key === 'transactions' &&
+          (r.status === 'unsigned' || (r.status === 'unprocessed' && Date.now() - t > ABANDONED_MS))
+        )
+          held.add(id);
+        const waits =
+          (e.key === 'transactions' && held.has(id)) ||
+          (tx && (held.has(String(r.transactionId)) || (r.spentBy != null && held.has(String(r.spentBy))))) ||
+          (e.key === 'outputTagMaps' && heldOutputs.has(String(r.outputId)));
+        if (waits && e.key === 'outputs') heldOutputs.add(id);
+        const was = known.get(id);
+        if (was === t) return;
+        if (!begun && was === undefined) {
+          known.set(id, -t); // as it stood when the record began
+          unsettled++;
+          return;
+        }
+        if (o.since !== undefined && t >= o.since) return; // the cursor's own to send
+        let how: Seen['how'] = 'changed';
+        if (was === -t) {
+          how = 'owed';
+          if (s.stage === 'ask' && list) {
+            const links = LINKS[e.key];
+            const there = links ? links.every(([f, name]) => has(name, r[f])) : has(e.name, id);
+            if (there && !(e.key === 'outputs' && !r.spendable)) {
+              known.set(id, t); // the backup has it, and an old copy of ours can't tell it anything safe
+              return;
+            }
+          }
+          unsettled++;
+        }
+        // Waiting for its payment, or sent in this push and not confirmed: looked for again by the next one.
+        if (waits || sentNow.get(o.key)?.has(`${e.key}:${id}:${t}`)) return void heldRows++;
+        if (how === 'owed' && !slice) return;
+        // The bytes are read by key when it goes.
+        waiting.push({
+          e,
+          id,
+          t,
+          how,
+          row: Object.fromEntries(
+            [...e.id, ...(e.key === 'provenTxReqs' ? ['txid'] : [])].map((k) => [k, r[k]]),
+          ) as Row,
+        });
       });
-    });
+    }
+  } catch (e) {
+    again();
+    throw e;
   }
   waiting = waiting.filter((w) => {
     const ours =
@@ -443,7 +453,7 @@ export async function addLateRows(
   else if (s.stage === 'ask' && list) s.stage = unsettled ? 'owed' : 'done';
   else if (s.stage === 'owed' && !unsettled) s.stage = 'done';
   if (!waiting.length) {
-    written.set(o.key, heldRows ? -Infinity : Infinity);
+    if (heldRows) again();
     if (!begun || slice) await save(o.key, s);
     return none;
   }
@@ -453,7 +463,7 @@ export async function addLateRows(
   const go = changed.length ? changed : waiting;
   const old = !changed.length;
   // Until a look finds nothing left. (Old rows still to go are for the pushes given a slice: others needn't look.)
-  written.set(o.key, old && !heldRows ? Infinity : -Infinity);
+  if (!old || heldRows) again();
   return await fill(st, s, o, go, old, page);
 }
 

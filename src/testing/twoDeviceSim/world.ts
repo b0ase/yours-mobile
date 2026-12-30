@@ -81,6 +81,7 @@ import { noteHeldBack, notePosted } from '../../services/repeatGuard';
 import { abortTargetKnownOnChain, knownOnChain } from '../../services/recoverFailed';
 import {
   listQueuedSends,
+  cancelQueued,
   releaseStuckSends,
   sendHeld,
   type QueueStore,
@@ -854,12 +855,7 @@ export class World {
           ),
         ),
       knownOnChain: (txid) => knownOnChain(txid, chainLookups(f)),
-      cancel: (q) =>
-        sm.runAsStorageProvider(async (sp) => {
-          for (const req of await sp.findProvenTxReqs({ partial: { txid: q.txid } }))
-            await sp.updateProvenTxReq(req.provenTxReqId, { status: 'invalid' });
-          await sp.updateTransactionStatus('failed', q.transactionId);
-        }),
+      cancel: (q, by) => sm.runAsStorageProvider((sp) => cancelQueued(sp, q, by)),
     } satisfies Parameters<typeof releaseStuckSends>[0];
   }
 
