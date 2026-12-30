@@ -1,25 +1,18 @@
 /**
  * Pay-on-open (POTS-SUBSCRIPTIONS-PLAN.md v1). On app open / resume, every active standing order that is due
  * is paid from its pot: through checkAgentSpend (pot Stop, Stop all, daily cap), then one tx per order with
- * one output per period owed. Missed periods catch up to MAX_CATCH_UP at once; more asks first (declining
- * skips the older ones). Pure over its deps, so it is unit-tested without a wallet.
+ * one output per period owed. With more than one due, nothing is paid until the person has said which (billsDue.ts);
+ * an app subscription only ever owes the latest. Pure over its deps, so it is unit-tested without a wallet.
  *
  * Crash safety: each payment is signed, then recorded as pending (sub, periods, raw tx, txid), then broadcast,
  * then the sub is advanced and the pending record cleared. A run that finds a pending record rebroadcasts that
  * same raw tx (idempotent: one txid) and marks its periods paid; it never signs a fresh tx for them.
  */
-import {
-  appendAgentLog,
-  checkAgentSpend,
-  getAgentLog,
-  replaceAgentSpend,
-  settleAgentSpend,
-} from '../agents/agentAccounts';
+import { checkAgentSpend, getAgentLog, replaceAgentSpend, settleAgentSpend } from '../agents/agentAccounts';
 import { serialSpend } from '../agents/spendQueue';
 import { SUBSCRIPTIONS_ENABLED, PNEE_POTS_ENABLED } from '../storeBuild';
 import { spendingPausedStrict } from '../config/killSwitch';
 import {
-  MAX_CATCH_UP,
   advanced,
   amountPnee,
   amountSats,
@@ -31,8 +24,10 @@ import {
   getPending,
   holdsClaim,
   getSub,
+  isPaying,
   isPayingPot,
   listSubs,
+  logSkipped,
   releaseClaim,
   savePending,
   saveSub,
@@ -105,12 +100,14 @@ export type PayDeps = {
   broadcastPnee?: (rawTx: string) => Promise<void>;
   /** Bound on one broadcast (default BROADCAST_TIMEOUT_MS). A timeout is an unsure result: the record stays. */
   broadcastTimeoutMs?: number;
-  /** More than MAX_CATCH_UP periods are owed: pay them all? */
-  confirm?: (s: Subscription, missed: number) => Promise<boolean>;
+  /**
+   * Has the person said to pay all of these? Asked when more than one is due (billsDue.ts). False: nothing of this order
+   * is paid in this run. It never waits for the answer, so an open question holds up no other order and no other window.
+   */
+  agreed?: (s: Subscription, due: number[]) => boolean;
   notify?: (title: string, body: string) => void;
   /** Service subscriptions allowed (false in a store build). */
   subsOn?: boolean;
-  cap?: number;
 };
 
 export type PayOutcome =
@@ -143,6 +140,9 @@ const acrossTabs = (fn: () => Promise<PayOutcome[]>): Promise<PayOutcome[]> => {
 const STOPS_UNREAD = 'Couldn’t check which sites you stopped; will try again';
 const stopsRead = (deps: PayDeps) => (deps.endStopped ? deps.endStopped().catch(() => false) : Promise.resolve(true));
 
+/** More than one is due and the person hasn't said which to pay. */
+export const ASK_FIRST = 'More than one is due; choose which to pay';
+const MOVED_ON = 'Changed while this was being signed; nothing was sent';
 const IN_OTHER_TAB = 'Being paid in another window';
 
 /** Pay everything due. Concurrent calls share one run, and tabs take turns, so a quick resume can't pay twice. */
@@ -186,7 +186,6 @@ const paused = (deps: PayDeps) => (deps.spendingPaused ?? (() => spendingPausedS
 async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
   // The pause stops pot payments too: no new signature and no broadcast of an already-signed one.
   if (await paused(deps)) return [];
-  const cap = deps.cap ?? MAX_CATCH_UP;
   const subsOn = deps.subsOn ?? SUBSCRIPTIONS_ENABLED;
   const out: PayOutcome[] = [];
   /**
@@ -236,43 +235,21 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
     if (!s) continue;
     if (s.needsReview) {
       // Waiting for the user to confirm a new destination: never pay automatically, don't re-alert every open.
-      if (dueItems(s, now, cap).missed) out.push({ id: s.id, ok: false, reason: s.needsReview.reason });
+      if (dueItems(s, now).missed) out.push({ id: s.id, ok: false, reason: s.needsReview.reason });
       continue;
     }
-    let plan = dueItems(s, now, cap);
+    let plan = dueItems(s, now);
     if (!plan.missed) continue;
     if (s.catchUp === 'latest' && plan.missed > 1) {
       // App subscriptions never stack up: skip every missed period but the latest, then pay that one once.
       const skip = plan.missed - 1;
       s = patch(s.id, (cur) => ({ periodIndex: cur.periodIndex + skip }))!;
-      appendAgentLog(s.potId, {
-        at: now,
-        action: 'sub-skip',
-        detail: `Skipped ${skip} missed payment${skip === 1 ? '' : 's'} to ${s.payee.name}`,
-        usd: 0,
-      });
-      plan = dueItems(s, now, 1);
+      logSkipped(s, skip, now);
+      plan = dueItems(s, now);
     }
     if (s.payee.service && (!subsOn || !servicePayee(s.payee.service))) {
       out.push(fail(s, 'This service subscription isn’t available in this version', deps));
       continue;
-    }
-    if (plan.needsConfirm) {
-      const all = deps.confirm ? await deps.confirm(s, plan.missed).catch(() => false) : false;
-      if (!live(s.id)) continue; // paused or cancelled while we asked
-      if (all) plan = dueItems(s, now, plan.missed);
-      else {
-        // Skip the older periods; pay only the most recent `cap`.
-        const skip = plan.missed - cap;
-        s = patch(s.id, (cur) => ({ periodIndex: cur.periodIndex + skip }))!;
-        appendAgentLog(s.potId, {
-          at: now,
-          action: 'sub-skip',
-          detail: `Skipped ${plan.missed - cap} missed payments to ${s.payee.name}`,
-          usd: 0,
-        });
-        plan = dueItems(s, now, cap);
-      }
     }
     const count = plan.due.length;
     const pnee = s.amount.currency === 'PNEE';
@@ -294,6 +271,23 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
     if (!isPayingPot(s.potId)) {
       out.push(fail(s, 'Only a pot can pay. Pick a pot for this subscription.', deps));
       continue;
+    }
+    if (count > 1) {
+      // Stopped: nothing here can be paid, so there is nothing to choose.
+      const gate = checkAgentSpend(s.potId, 0, now);
+      if (!gate.ok) {
+        out.push(fail(s, gate.reason, deps));
+        continue;
+      }
+      // Another window is paying some of these: which are left to ask about isn't known yet.
+      if (isPaying(id, now)) {
+        out.push({ id, ok: false, reason: IN_OTHER_TAB });
+        continue;
+      }
+      if (!deps.agreed?.(s, plan.due)) {
+        out.push({ id: s.id, ok: false, reason: ASK_FIRST });
+        continue;
+      }
     }
     // The plan (count, usd, due times) is for these periods only: if they were paid while this order waited for its
     // turn (another tab or run), the step below pays nothing rather than paying the next periods early.
@@ -378,6 +372,8 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
         // Signed but not sent: if another tab took these periods meanwhile (claim lost, or its record is there), this tx
         // is dropped unsent. Nothing was broadcast and pot signing holds no coins, so nothing is lost.
         if (!holdsClaim(s.id, runId) || getPending(s.id)) return { id: s.id, ok: false, reason: IN_OTHER_TAB };
+        // Its bills were skipped or paid while this was signed: it would pay what is no longer owed.
+        if (getSub(s.id)?.periodIndex !== s.periodIndex) return { id: s.id, ok: false, reason: MOVED_ON };
         const p: PendingPayment = {
           subId: s.id,
           potId: s.potId,
@@ -457,10 +453,12 @@ async function settlePending(
       return { id: s.id, ok: false, reason: m };
     }
   settleAgentSpend(p.potId, p.txid, { action: 'sub-pay', detail: `Paid ${line}`, txid: p.txid });
-  // Already advanced past these periods (crash after saveSub, before clearPending)? Then only clear.
+  // Counted already (crash after saveSub, before clearPending)? Then only clear. Otherwise it counts wherever the order is
+  // now: it may have been paused and resumed, which skips, while this payment for the same bills was on its way.
   const cur = getSub(s.id) ?? s;
-  if (cur.periodIndex === p.periodIndex) {
-    const next = advanced(cur, p.count);
+  if (cur.lastReceipt?.txid !== p.txid) {
+    const end = Math.max(cur.periodIndex, p.periodIndex + p.count);
+    const next = { ...advanced(cur, end - cur.periodIndex), paidCount: cur.paidCount + p.count };
     // The user may have paused or cancelled while this was paying: keep that.
     saveSub({
       ...next,

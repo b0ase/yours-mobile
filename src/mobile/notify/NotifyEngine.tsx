@@ -19,6 +19,8 @@ import { linkAuthorAtUnlock } from '../feed/authorBinding';
 const DropsHost = SCAMCITY_DROPS_ENABLED ? lazy(() => import('../drops/DropsHost')) : null;
 /** Names sent to this wallet: one Accept / Deny sheet per offer (names/NameOffersHost.tsx). */
 const NameOffersHost = lazy(() => import('../names/NameOffersHost'));
+/** More than one payment of a standing order is due: which are paid (pots/BillsDueHost.tsx). */
+const BillsDueHost = lazy(() => import('../pots/BillsDueHost'));
 
 /**
  * App-wide, renders nothing: keeps the notification poller (engine.ts) running for the unlocked
@@ -98,6 +100,7 @@ const NotifyEngine = () => {
   return (
     <Suspense fallback={null}>
       {apiContext?.wallet && <NameOffersHost />}
+      <BillsDueHost />
       {DropsHost && <DropsHost />}
     </Suspense>
   );
