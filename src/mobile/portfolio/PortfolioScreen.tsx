@@ -200,7 +200,7 @@ export const PortfolioScreen = ({
   price: number;
   dayChange: number | null;
 }) => {
-  const { chromeStorageService, apiContext } = useServiceContext();
+  const { chromeStorageService, apiContext, openAccount } = useServiceContext();
   const account = chromeStorageService.getCurrentAccountObject().account;
   const addrs = account?.addresses;
   const idAddr = addrs?.identityAddress ?? '';
@@ -241,11 +241,12 @@ export const PortfolioScreen = ({
       }
       setProgress({ phase: 'Reading your history', done: 0, total: 1 });
       try {
-        const r = await forSameAccount(chromeStorageService, addresses, () =>
+        const r = await forSameAccount({ store: chromeStorageService, addresses, openAccount }, (sameAccount) =>
           loadHistoryRows({
             addresses,
             identityAddress: idAddr,
             apiContext,
+            sameAccount,
             onProgress: (p) => {
               if (current()) setProgress(p);
             },
@@ -259,7 +260,7 @@ export const PortfolioScreen = ({
         if (current()) setProgress(null);
       }
     },
-    [addresses, idAddr, apiContext, chromeStorageService],
+    [addresses, idAddr, apiContext, chromeStorageService, openAccount],
   );
 
   useEffect(() => {

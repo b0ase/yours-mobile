@@ -85,7 +85,7 @@ export const HistoryScreen = ({
   /** Wide web layout: render in place as a panel, not a full-screen dialog. */
   inline?: boolean;
 }) => {
-  const { chromeStorageService, apiContext } = useServiceContext();
+  const { chromeStorageService, apiContext, openAccount } = useServiceContext();
   const account = chromeStorageService.getCurrentAccountObject().account;
   const addrs = account?.addresses;
   const addresses = useMemo(
@@ -145,11 +145,12 @@ export const HistoryScreen = ({
         read: readCache,
         write: writeCache,
         load: ({ progress: onProgress, unsent: onUnsent, now }) =>
-          forSameAccount(chromeStorageService, addresses, () =>
+          forSameAccount({ store: chromeStorageService, addresses, openAccount }, (sameAccount) =>
             loadHistoryRows({
               addresses,
               identityAddress: addrs?.identityAddress,
               apiContext,
+              sameAccount,
               onProgress,
               onUnsent,
               now,
@@ -158,7 +159,7 @@ export const HistoryScreen = ({
       });
       setNow(Date.now());
     },
-    [addresses, addrs?.identityAddress, apiContext, chromeStorageService, key],
+    [addresses, addrs?.identityAddress, apiContext, chromeStorageService, openAccount, key],
   );
   const refresh = () => void load(true);
   const busy = !!progress || refreshing;

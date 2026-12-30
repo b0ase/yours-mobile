@@ -52,10 +52,11 @@ export function trackPayments<T extends object>(wallet: T, now: () => number = D
   return wallet;
 }
 
+/** A payment or signing this page asked for is under way, or ended a moment ago (a send can be several). */
+export const paymentRunning = (now = Date.now()): boolean =>
+  paying > 0 || Math.abs(now - lastPaying) < AFTER_PAYMENT_MS;
+
 const typed = typeof document === 'undefined' ? undefined : typedSense(document);
 
 export const pageBusy = (now = Date.now()): boolean =>
-  holds.size > 0 ||
-  paying > 0 ||
-  Math.abs(now - lastPaying) < AFTER_PAYMENT_MS ||
-  (typeof document !== 'undefined' && (sheetOpen() || !!typed?.unsaved()));
+  holds.size > 0 || paymentRunning(now) || (typeof document !== 'undefined' && (sheetOpen() || !!typed?.unsaved()));

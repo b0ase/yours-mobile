@@ -23,6 +23,8 @@ const rowsOf = (who: string) => [{ txid: `${who}1`, note: who } as HistoryRow];
 /** The History screen without React: the reducer, the loader and what is drawn, for whichever account is selected. */
 const screen = (cache: Record<string, LoadedHistory> = {}) => {
   let selected = 'A';
+  let open = 'A';
+  let switches = 0;
   let drawnFor = 'A';
   let runs = 0;
   const read = (k: string) => cache[k] ?? null;
@@ -39,7 +41,7 @@ const screen = (cache: Record<string, LoadedHistory> = {}) => {
   }[] = [];
   const store = {
     getAndSetStorage: async () => undefined,
-    getCurrentAccountObject: () => ({ account: { addresses: { bsvAddress: selected } } }),
+    getCurrentAccountObject: () => ({ account: { addresses: { identityAddress: selected } } }),
   };
   const load = (manual = false) => {
     const key = drawnFor;
@@ -57,8 +59,7 @@ const screen = (cache: Record<string, LoadedHistory> = {}) => {
       now: () => 1,
       load: (on) =>
         forSameAccount(
-          store,
-          [key],
+          { store, addresses: [key], openAccount: async () => open, changes: () => switches },
           () => new Promise<HistoryRow[]>((ok, fail) => waiting.push({ key, ok, fail, ...on })),
         ),
     });
@@ -73,6 +74,8 @@ const screen = (cache: Record<string, LoadedHistory> = {}) => {
     /** The switch, made in another tab. */
     select: (k: string) => {
       selected = k;
+      open = k;
+      switches++;
     },
     /** This page draws again and sees it (before its effect starts the load). */
     draw: () => {
@@ -147,7 +150,12 @@ describe('History after the account is switched elsewhere', () => {
     s.select('B');
     s.waiting[0].ok(rowsOf('A with B’s names'));
     await settle();
-    expect([s.who(), s.cache.A, s.shown().error, s.shown().progress]).toEqual([null, undefined, '', null]);
+    expect([s.who(), s.cache.A, s.shown().error, s.shown().progress]).toEqual([
+      null,
+      undefined,
+      "Couldn't refresh history: The wallet had another account open while this was loading. Try again.",
+      null,
+    ]);
   });
   test('there and back quickly: the last load decides, in whatever order the answers come', async () => {
     const s = screen();
@@ -191,21 +199,67 @@ describe('rows held for another account', () => {
     expect(historyAddresses({ bsvAddress: 'x', ordAddress: 'x', identityAddress: 'y' })).toEqual(['x', 'y']);
     expect(historyAddresses(undefined)).toEqual([]);
   });
-  test('forSameAccount reads the store again after loading, not a remembered copy', async () => {
-    let real = 'A';
-    let seen = 'A';
-    const store = {
-      getAndSetStorage: async () => {
-        seen = real;
+  /** A page, and a wallet switched behind it: `seen` is this page's own copy of the selection, up to 5 s old. */
+  const behind = () => {
+    const w = { saved: 'A', seen: 'A', open: 'A', switches: 0 };
+    const deps = {
+      store: {
+        getAndSetStorage: async () => {
+          w.seen = w.saved;
+        },
+        getCurrentAccountObject: () => ({ account: { addresses: { identityAddress: w.seen } } }),
       },
-      getCurrentAccountObject: () => ({ account: { addresses: { bsvAddress: seen } } }),
+      addresses: ['A'],
+      openAccount: async () => w.open,
+      changes: () => w.switches,
     };
-    expect(await forSameAccount(store, ['A'], async () => 'rows')).toBe('rows');
-    const e = await forSameAccount(store, ['A'], async () => {
-      real = 'B';
-      return 'rows';
-    }).catch((x: unknown) => x);
-    expect(e).toBeInstanceOf(AccountSwitched);
+    return { w, deps };
+  };
+  const refused = (p: Promise<unknown>) => p.then(() => false).catch((e: unknown) => e instanceof AccountSwitched);
+  test('forSameAccount: the selection is read again after loading, not remembered', async () => {
+    const { w, deps } = behind();
+    expect(await forSameAccount(deps, async () => 'rows')).toBe('rows');
+    expect(
+      await refused(
+        forSameAccount(deps, async () => {
+          w.saved = 'B';
+        }),
+      ),
+    ).toBe(true);
+  });
+  test('forSameAccount: saved but not opened yet, or opened but not saved: the open wallet decides', async () => {
+    const { w, deps } = behind();
+    w.open = 'B';
+    let read = false;
+    expect(
+      await refused(
+        forSameAccount(deps, async (same) => {
+          await same();
+          read = true;
+        }),
+      ),
+    ).toBe(true);
+    expect(read).toBe(false);
+    w.open = 'A';
+    expect(
+      await refused(
+        forSameAccount(deps, async () => {
+          w.open = 'B';
+        }),
+      ),
+    ).toBe(true);
+  });
+  test('forSameAccount: there and back between two checks is still a switch', async () => {
+    const { w, deps } = behind();
+    expect(
+      await refused(
+        forSameAccount(deps, async (same) => {
+          await same();
+          w.switches += 2; // B, read from, and A again before anybody asks
+          await same();
+        }),
+      ),
+    ).toBe(true);
   });
   test('every screen that loads a history checks the account, and holds the rows with its key', () => {
     const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
@@ -217,9 +271,10 @@ describe('rows held for another account', () => {
     ]) {
       const s = src(f);
       const calls = s.match(/loadHistoryRows\(/g) ?? [];
-      const checked = s.match(/forSameAccount\([\s\S]{0,60}?loadHistoryRows\(/g) ?? [];
+      const checked = s.match(/forSameAccount\([\s\S]{0,160}?loadHistoryRows\(/g) ?? [];
       expect([f, checked.length]).toEqual([f, calls.length]);
       expect(s).toMatch(/forKey\(|historyFor\(/);
+      expect(s).toMatch(/openAccount,?\s*\},\s*\(sameAccount\) =>/);
     }
     expect(src('./HistoryScreen.tsx')).toContain('historyFor(held, key, readCache)');
   });

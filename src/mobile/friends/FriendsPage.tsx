@@ -494,7 +494,7 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
   const c = fr.contact;
   const navigate = useNavigate();
   const { handleSelect } = useBottomMenu();
-  const { apiContext, chromeStorageService } = useServiceContext();
+  const { apiContext, chromeStorageService, openAccount } = useServiceContext();
   const [panel, setPanel] = useState<'none' | 'request' | 'invite' | 'nft'>('none');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
@@ -537,13 +537,16 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
     setLoadingHist(true);
     setHistErr('');
     try {
-      const rows = await forSameAccount(chromeStorageService, data.addresses, () =>
-        loadHistoryRows({
-          addresses: data.addresses,
-          identityAddress: data.acct,
-          apiContext,
-          onProgress: () => undefined,
-        }),
+      const rows = await forSameAccount(
+        { store: chromeStorageService, addresses: data.addresses, openAccount },
+        (sameAccount) =>
+          loadHistoryRows({
+            addresses: data.addresses,
+            identityAddress: data.acct,
+            apiContext,
+            sameAccount,
+            onProgress: () => undefined,
+          }),
       );
       const v = { rows, at: Date.now() };
       writeHistoryCache(data.histKey, v);

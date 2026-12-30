@@ -3,6 +3,7 @@
  * this page is open, so rows are only ever kept with the key of the account they were read for, and only shown (or saved
  * to a file) while that is the account on screen.
  */
+import { accountWatch } from '../account/accountWatch';
 import type { LoadedHistory } from './historyCache';
 import type { HistoryRow } from './txHistory';
 import type { Progress } from './txHistoryFetch';
@@ -15,7 +16,7 @@ export const forKey = <T>(held: Keyed<T> | null, key: string): T | null =>
 
 export class AccountSwitched extends Error {
   constructor() {
-    super('The account was switched while its history was loading.');
+    super('The wallet had another account open while this was loading. Try again.');
     this.name = 'AccountSwitched';
   }
 }
@@ -32,18 +33,39 @@ export const historyAddresses = (a: Addresses | undefined): string[] => [
 ];
 
 /**
- * Loads rows, then reads the selected account afresh. Labels and app names come from the wallet that is open now, so
- * after a switch part of what was read may be the other account's: none of it is used.
+ * Loads an account's rows and makes sure they are all its own. Labels, app names and some transactions come from the
+ * wallet that is open, which can be switched in another page at any moment. So the open wallet itself is asked who it is
+ * (before and after its log is read, through the check `load` is given, and again at the end); the saved selection is
+ * read afresh; and any change of it in between counts, even there and back. Otherwise none of what was read is used.
  */
 export const forSameAccount = async <T>(
-  store: AccountStore,
-  addresses: readonly string[],
-  load: () => Promise<T>,
+  {
+    store,
+    addresses,
+    openAccount,
+    changes = accountWatch.changes,
+  }: {
+    store: AccountStore;
+    addresses: readonly string[];
+    /** The identity address of the wallet that is open now (ServiceContext). */
+    openAccount: () => Promise<string>;
+    changes?: () => number;
+  },
+  load: (sameAccount: () => Promise<void>) => Promise<T>,
 ): Promise<T> => {
-  const out = await load();
+  const before = changes();
+  const own = store.getCurrentAccountObject().account?.addresses;
+  const id = own?.identityAddress;
+  const check = async () => {
+    if (!id || changes() !== before || (await openAccount()) !== id || changes() !== before)
+      throw new AccountSwitched();
+  };
+  if (historyAddresses(own).join(',') !== addresses.join(',')) throw new AccountSwitched();
+  const out = await load(check);
   await store.getAndSetStorage();
   const now = historyAddresses(store.getCurrentAccountObject().account?.addresses);
   if (now.join(',') !== addresses.join(',')) throw new AccountSwitched();
+  await check();
   return out;
 };
 
@@ -79,8 +101,7 @@ export type HistoryAction =
   | { type: 'progress'; run: number; progress: Progress }
   | { type: 'unsent'; run: number; unsent: Unsent }
   | { type: 'done'; run: number; data: LoadedHistory }
-  | { type: 'failed'; run: number; error: string }
-  | { type: 'dropped'; run: number };
+  | { type: 'failed'; run: number; error: string };
 
 export const historyReducer = (s: HistoryState, a: HistoryAction): HistoryState => {
   if (a.type === 'start') {
@@ -105,8 +126,6 @@ export const historyReducer = (s: HistoryState, a: HistoryAction): HistoryState 
       return { ...s, data: a.data, progress: null, refreshing: false };
     case 'failed':
       return { ...s, error: a.error, progress: null, refreshing: false };
-    case 'dropped':
-      return { ...s, progress: null, refreshing: false };
   }
 };
 
@@ -150,13 +169,7 @@ export const loadHistoryInto = async ({
     if (unsent) dispatch({ type: 'unsent', run, unsent });
     dispatch({ type: 'done', run, data });
   } catch (e) {
-    if (e instanceof AccountSwitched) dispatch({ type: 'dropped', run });
-    else
-      dispatch({
-        type: 'failed',
-        run,
-        error: `Couldn't refresh history: ${e instanceof Error ? e.message : String(e)}`,
-      });
+    dispatch({ type: 'failed', run, error: `Couldn't refresh history: ${e instanceof Error ? e.message : String(e)}` });
   }
 };
 

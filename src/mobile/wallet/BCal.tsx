@@ -51,7 +51,7 @@ const MONTHS = [
 
 /** The account's buy / sell rows: the History screen's cached copy at once, then a quiet refresh. Null = unreadable. */
 const useTrades = (): CalItem[] | null => {
-  const { chromeStorageService, apiContext } = useServiceContext();
+  const { chromeStorageService, apiContext, openAccount } = useServiceContext();
   const addrs = chromeStorageService.getCurrentAccountObject().account?.addresses;
   const addresses = useMemo(
     () => [...new Set([addrs?.bsvAddress, addrs?.ordAddress, addrs?.identityAddress].filter((a): a is string => !!a))],
@@ -68,11 +68,12 @@ const useTrades = (): CalItem[] | null => {
     if (!addresses.length || !apiContext) return;
     let live = true;
     const now = Date.now();
-    forSameAccount(chromeStorageService, addresses, () =>
+    forSameAccount({ store: chromeStorageService, addresses, openAccount }, (sameAccount) =>
       loadHistoryRows({
         addresses,
         identityAddress: addrs?.identityAddress,
         apiContext,
+        sameAccount,
         onProgress: () => undefined,
         now,
       }),
@@ -85,7 +86,7 @@ const useTrades = (): CalItem[] | null => {
     return () => {
       live = false;
     };
-  }, [addresses, addrs?.identityAddress, apiContext, chromeStorageService, key]);
+  }, [addresses, addrs?.identityAddress, apiContext, chromeStorageService, openAccount, key]);
   return forKey(held, key) ?? cached;
 };
 
