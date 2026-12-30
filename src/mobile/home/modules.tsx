@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowUp, Bell, ChevronRight, History, Music, Pause, PiggyBank, Play, SkipForward } from 'lucide-react';
 import bGlyph from '../brand/bwallet-glyph.svg';
 import { setAgentDraft } from '../agent/handoff';
 import { AGENT_ROUTE } from '../tabs/agentEntry';
-import { getItems, subscribeItems } from '../notify/store';
+import { useNotifyItems } from '../notify/useNotifyItems';
 import { getState, next, playQueue, subscribe, toggle } from '../media/player';
 import { FEATURED_TRACKS, featuredQueue } from '../media/featured/featured';
 import { listPots, listSubs, onPotsChange } from '../pots/pots';
@@ -175,7 +175,7 @@ const ago = (at: number) => {
 /** The latest from chat, payments and the feed (notify/store.ts, the same list as the bell). */
 export const NotificationsModule = () => {
   const navigate = useNavigate();
-  const items = useSyncExternalStore(subscribeItems, getItems, getItems);
+  const { items } = useNotifyItems();
   const latest = items.slice(0, 3);
   const unread = items.filter((i) => !i.read).length;
   return (

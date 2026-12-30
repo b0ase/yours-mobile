@@ -3,7 +3,7 @@
  * phone's full-screen sheet (owner, 13 Oct 2026: "take up the space, not a narrow card"). Same store, same targets
  * as NotificationsPanel.tsx; the phone keeps its sheet.
  */
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AtSign,
@@ -27,7 +27,8 @@ import { asMenuItem } from '../tabs/tabs';
 import { feedTimeLabel } from '../feed/post';
 import { bavatarSvg } from '../bavatar/bavatar';
 import { unreadCount, type NotifyItem, type NotifyKind } from './notify';
-import { clearItems, getItems, readAll, readOne, subscribeItems } from './store';
+import { readOne } from './store';
+import { useNotifyItems } from './useNotifyItems';
 import './notifications-page.css';
 import { APP_NAME } from '../storeBuild';
 
@@ -57,7 +58,7 @@ const FILTERS: { id: Filter; label: string; kinds?: NotifyKind[] }[] = [
 const EMPTY_ART = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(bavatarSvg('notifications', { size: 160 }));
 
 export default function NotificationsPage() {
-  const items = useSyncExternalStore(subscribeItems, getItems, getItems);
+  const { items, readAll, clearItems } = useNotifyItems();
   const [filter, setFilter] = useState<Filter>('all');
   const navigate = useNavigate();
   const { handleSelect } = useBottomMenu();

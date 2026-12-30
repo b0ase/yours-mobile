@@ -11,19 +11,19 @@ type Storage = {
 };
 
 /**
- * Shows "a new connection opened a document" in this wallet (services/openedNotice.ts), whatever the notification
+ * Shows "a new connection opened a document" to the account whose document it was (services/openedNotice.ts), whatever the notification
  * settings are: it is about the person's own documents. Returns the way to stop.
  */
-export function startOpenedNotices(storage: Storage, show: (text: string) => void): () => void {
+export function startOpenedNotices(storage: Storage, account: string, show: (text: string) => void): () => void {
   let on = true;
   const look = async () => {
-    const all = await takeOpened(storage.local);
-    if (!on && !all.length) return;
+    const all = await takeOpened(storage.local, account);
     const added = pushItems(
       all.map((o): NotifyItem => {
         const { title, message } = openedWords(o);
         return {
-          id: `connection:${o.originator}`,
+          id: `connection:${o.account}:${o.originator}`,
+          account: o.account,
           kind: 'connection',
           title,
           body: message,
@@ -33,7 +33,8 @@ export function startOpenedNotices(storage: Storage, show: (text: string) => voi
         };
       }),
     );
-    for (const i of added) show(i.body);
+    // The account may have changed meanwhile: it is in that account's list, and not said over another one.
+    if (on) for (const i of added) show(i.body);
   };
   const run = () => void look().catch((e) => console.warn('[openedNotices]', e instanceof Error ? e.name : typeof e));
   const changed = (c: Record<string, unknown>) => {

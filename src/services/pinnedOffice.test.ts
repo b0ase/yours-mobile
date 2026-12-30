@@ -13,8 +13,10 @@ import { InMemoryPermissionStore, LocalWalletPermissionsManager } from '@1sat/wa
 import { OutsiderRequestPage } from '../pages/requests/OutsiderRequest';
 import { typedSite } from '../pages/requests/typedSite';
 import { startOpenedNotices } from '../mobile/notify/openedNotices';
-import { clearItems, getItems } from '../mobile/notify/store';
-import { noteOpened, takeOpened } from './openedNotice';
+import { clearItems, getItems, pushItems, readAll } from '../mobile/notify/store';
+import { useNotifyItems } from '../mobile/notify/useNotifyItems';
+import { ServiceContext } from '../contexts/ServiceContext';
+import { noteOpened, OPENED_KEY, takeOpened } from './openedNotice';
 import { guardKeyOnlyGrants } from './keyOnlyGrants';
 import { originatorForOrigin, pairedOrigin } from './originKey';
 import { AllowedByHand, HAND_KEY } from './allowedByHand';
@@ -346,10 +348,10 @@ describe('the warning', () => {
 
     test('a note written while the list is being taken is not lost', async () => {
       const { area } = slow();
-      const note = (originator: string) => noteOpened(area, { originator, app: 'a', what: 'b', at: 1 });
+      const note = (originator: string) => noteOpened(area, { account: 'A', originator, app: 'a', what: 'b', at: 1 });
       await note('x');
-      const [taken] = await Promise.all([takeOpened(area), note('y')]);
-      expect([...taken, ...(await takeOpened(area))].map((o) => o.originator)).toEqual(['x', 'y']);
+      const [taken] = await Promise.all([takeOpened(area, 'A'), note('y')]);
+      expect([...taken, ...(await takeOpened(area, 'A'))].map((o) => o.originator)).toEqual(['x', 'y']);
     });
   });
 
@@ -705,14 +707,15 @@ describe('the note about a first document, on the phone and the web wallet', () 
     };
   };
   const settle = () => new Promise((r) => setTimeout(r, 20));
+  const empty = () => new Set(getItems().map((i) => i.account ?? '')).forEach((a) => clearItems(a));
 
   test('from the guard to the list and the screen, once for a pairing', async () => {
-    clearItems();
+    empty();
     const t = setup({ tick: true });
     const storage = phone();
     setOpenedNotice((o) => void noteOpened(storage.local, { ...o, at: 5 }));
     const shown: string[] = [];
-    const stop = startOpenedNotices(storage, (text) => shown.push(text));
+    const stop = startOpenedNotices(storage, 'A', (text) => shown.push(text));
     const mac = paired('https://desktop.bwriterx.com');
     for (let i = 0; i < 2; i++) await t.wallet.decrypt(await t.sealed(WRITER), mac);
     await settle();
@@ -723,23 +726,110 @@ describe('the note about a first document, on the phone and the web wallet', () 
   });
 
   test('with no screen open it waits, and is shown at the next start', async () => {
-    clearItems();
+    empty();
     const storage = phone();
-    await noteOpened(storage.local, { originator: 'x', app: 'bSheetsX', what: 'a spreadsheet', at: 1 });
+    await noteOpened(storage.local, { account: 'A', originator: 'x', app: 'bSheetsX', what: 'a spreadsheet', at: 1 });
     const shown: string[] = [];
     for (let i = 0; i < 2; i++) {
-      startOpenedNotices(storage, (text) => shown.push(text))();
+      const stop = startOpenedNotices(storage, 'A', (text) => shown.push(text));
       await settle();
+      stop();
     }
     expect(shown).toHaveLength(1);
     expect(getItems()).toHaveLength(1);
+  });
+
+  /** The list as the screens draw it, for whatever account the wallet says is open. */
+  const drawn = (now: { open?: string; locked?: boolean; switching?: boolean }) => {
+    const List = () => createElement('ul', null, useNotifyItems().items.map((i) => createElement('li', { key: i.id }, i.title))); // prettier-ignore
+    const value = {
+      isLocked: !!now.locked,
+      isSwitchingAccount: !!now.switching,
+      chromeStorageService: { getCurrentAccountObject: () => ({ selectedAccount: now.open }) },
+    };
+    return renderToStaticMarkup(createElement(ServiceContext.Provider, { value: value as never }, createElement(List)));
+  };
+  const note = (account: string, originator: string, app: string) => ({ account, originator, app, what: 'a document', at: 1 }); // prettier-ignore
+
+  test('two accounts and a switch: each sees its own note, never the other’s, on screen or in the list', async () => {
+    empty();
+    const storage = phone();
+    const said: Record<string, string[]> = { A: [], B: [] };
+    const open = (a: string) => startOpenedNotices(storage, a, (text) => said[a].push(text));
+    const stopA = open('A');
+    await noteOpened(storage.local, note('A', 'x', 'bWriterX'));
+    // B's came while A was open: nothing is said, and it isn't in the list, only waiting.
+    await noteOpened(storage.local, note('B', 'x', 'bSheetsX'));
+    await settle();
+    expect([said.A.length, said.B.length]).toEqual([1, 0]);
+    expect(getItems().map((i) => i.account)).toEqual(['A']);
+    expect(drawn({ open: 'A' })).toContain('bWriterX');
+    expect(drawn({ open: 'B' })).toBe('<ul></ul>');
+
+    stopA();
+    const stopB = open('B');
+    await settle();
+    expect(said.B).toHaveLength(1);
+    expect(drawn({ open: 'B' })).toContain('bSheetsX');
+    expect(drawn({ open: 'B' })).not.toContain('bWriterX');
+    expect(drawn({ open: 'A' })).not.toContain('bSheetsX');
+    // Changing account, or locked: neither.
+    for (const now of [{ open: 'B', switching: true }, { open: 'B', locked: true }, {}])
+      expect(drawn(now)).toBe('<ul></ul>');
+    stopB();
+  });
+
+  test('a note being fetched when the account changes goes to its own list, and isn’t said over the next one', async () => {
+    empty();
+    const storage = phone();
+    await noteOpened(storage.local, note('A', 'x', 'bWriterX'));
+    const said: string[] = [];
+    startOpenedNotices(storage, 'A', (t) => said.push(t))();
+    await settle();
+    expect(said).toEqual([]);
+    expect(drawn({ open: 'A' })).toContain('bWriterX');
+    expect(drawn({ open: 'B' })).toBe('<ul></ul>');
+  });
+
+  test('reading and clearing the list leave another account’s note alone; the rest of the list is shared as before', () => {
+    empty();
+    const item = (id: string, account?: string) => ({ id, account, kind: 'connection' as const, title: id, body: '', at: 1, read: false }); // prettier-ignore
+    pushItems([item('a', 'A'), item('b', 'B'), item('shared')]);
+    readAll('B');
+    expect(Object.fromEntries(getItems().map((i) => [i.id, i.read]))).toEqual({ a: false, b: true, shared: true });
+    expect(drawn({ open: 'A' })).toContain('shared');
+    clearItems('B');
+    expect(getItems().map((i) => i.id)).toEqual(['a']);
+    empty();
+  });
+
+  test('a waiting note from before it said whose it is is shown to nobody', async () => {
+    const storage = phone();
+    const { account: _, ...old } = note('A', 'x', 'bWriterX');
+    await storage.local.set({ [OPENED_KEY]: [old] });
+    for (const a of ['A', 'B', '']) expect(await takeOpened(storage.local, a)).toEqual([]);
+  });
+
+  test('one account’s many notes don’t push out another’s', async () => {
+    const storage = phone();
+    await noteOpened(storage.local, note('A', 'mine', 'bWriterX'));
+    for (let i = 0; i < 30; i++) await noteOpened(storage.local, note('B', `b${i}`, 'bWriterX'));
+    expect(await takeOpened(storage.local, 'A')).toHaveLength(1);
+    expect(await takeOpened(storage.local, 'B')).toHaveLength(20);
   });
 
   test('both wallets run it: the background that writes it, and the screen that shows it', () => {
     const src = (f: string) => readFileSync(join(import.meta.dir, '..', f), 'utf8');
     expect(src('mobile/background.worker.ts')).toContain("import('../background')");
     expect(src('background.ts')).toMatch(/setOpenedNotice\(\(o\) => \{\s+void noteOpened\(chrome\.storage\.local/);
-    expect(src('mobile/notify/NotifyEngine.tsx')).toContain('startOpenedNotices(chrome.storage');
+    expect(src('mobile/notify/NotifyEngine.tsx')).toContain('startOpenedNotices(chrome.storage as never, openAccount,');
+    // Screens take the list through the hook, which leaves out other accounts' notes.
+    for (const f of [
+      'mobile/notify/NotificationsPage.tsx',
+      'mobile/notify/NotificationsPanel.tsx',
+      'mobile/home/modules.tsx',
+    ])
+      expect([f, /\bgetItems\b/.test(src(f)), src(f).includes('useNotifyItems()')]).toEqual([f, false, true]);
     expect(readFileSync(join(import.meta.dir, '../../vite.config.mobile.ts'), 'utf8')).toContain('<NotifyEngine />');
   });
 });

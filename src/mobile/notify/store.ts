@@ -2,7 +2,7 @@
  * Notification list + poll state, persisted in localStorage (device-wide, like the feed state).
  * Subscribable so the bell badge and list update live.
  */
-import { addItems, markAllRead, markRead, type NotifyItem } from './notify';
+import { addItems, markAllRead, markRead, seenBy, type NotifyItem } from './notify';
 
 const ITEMS = 'bwallet.notify.items';
 const STATE = 'bwallet.notify.state';
@@ -37,6 +37,7 @@ let items: NotifyItem[] = read<NotifyItem[]>(ITEMS, []).filter((i) => i && typeo
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
+/** Everything on this device. Screens use useNotifyItems(), which leaves out what isn't the open account's. */
 export const getItems = () => items;
 export const subscribeItems = (fn: () => void) => {
   listeners.add(fn);
@@ -59,9 +60,14 @@ export const pushItems = (incoming: NotifyItem[]): NotifyItem[] => {
   if (added.length) setItems(list);
   return added;
 };
-export const readAll = () => setItems(markAllRead(items));
+/** Reading or clearing the list is about what the open account sees: another account's own notes stay as they are. */
+export const readAll = (account: string) => {
+  const mine = seenBy(account);
+  const read = new Map(markAllRead(items.filter(mine)).map((i) => [i.id, i]));
+  setItems(items.map((i) => read.get(i.id) ?? i));
+};
 export const readOne = (id: string) => setItems(markRead(items, id));
-export const clearItems = () => setItems([]);
+export const clearItems = (account: string) => setItems(items.filter((i) => !seenBy(account)(i)));
 
 export const loadPollState = (): PollState => {
   const s = read<Partial<PollState>>(STATE, {});

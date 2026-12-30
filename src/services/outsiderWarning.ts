@@ -39,7 +39,7 @@ let ask: OutsiderAsk = async () => false;
 export const setOutsiderAsk = (fn: OutsiderAsk) => void (ask = fn);
 
 /** A pairing that says it is one of our apps opened its first document. */
-export type OpenedNotice = (o: { originator: string; app: string; what: string }) => void;
+export type OpenedNotice = (o: { account: string; originator: string; app: string; what: string }) => void;
 let opened: OpenedNotice = () => undefined;
 export const setOpenedNotice = (fn: OpenedNotice) => void (opened = fn);
 
@@ -329,7 +329,7 @@ export function guardOutsiders<T extends object>(
     if (app && what)
       void hand
         .firstTime(site, now())
-        .then((first) => first && opened({ originator: site, app: app.app, what }))
+        .then((first) => first && opened({ account: deps.account, originator: site, app: app.app, what }))
         .catch(() => undefined);
     return r;
   };

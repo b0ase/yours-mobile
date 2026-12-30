@@ -82,6 +82,8 @@ export type NotifyTarget =
 export type NotifyItem = {
   /** Stable id: the same event polled twice yields the same id (deduped). */
   id: string;
+  /** Only for this account, as openAccountId() names it. Unset: the list is the device's, whichever account is open. */
+  account?: string;
   kind: NotifyKind;
   title: string;
   body: string;
@@ -92,6 +94,9 @@ export type NotifyItem = {
   read: boolean;
   target?: NotifyTarget;
 };
+
+/** What the open account may see. With none open ('': locked, or changing) nothing that belongs to one. */
+export const seenBy = (account: string) => (i: NotifyItem) => !i.account || i.account === account;
 
 export const MAX_ITEMS = 200;
 export const MAX_SEEN = 2000;

@@ -1,5 +1,5 @@
 import { openBMail } from '../bmail/store';
-import { useState, useSyncExternalStore } from 'react';
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -22,7 +22,8 @@ import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { asMenuItem } from '../tabs/tabs';
 import { feedTimeLabel } from '../feed/post';
 import { unreadCount, type NotifyItem, type NotifyKind, type NotifyTarget } from './notify';
-import { clearItems, getItems, readAll, readOne, subscribeItems } from './store';
+import { readOne } from './store';
+import { useNotifyItems } from './useNotifyItems';
 import { askNotifyPermissionOnce, pollNow } from './engine';
 
 const GOLD = 'var(--bw-accent-hi)';
@@ -44,8 +45,6 @@ const ICONS: Record<NotifyKind, typeof Bell> = {
   bmail: Mailbox,
 };
 
-const useNotifications = () => useSyncExternalStore(subscribeItems, getItems, getItems);
-
 /** Feed header bell: unread badge; opens the notifications list. */
 export const NotificationsBell = ({
   onOpenPost,
@@ -55,7 +54,7 @@ export const NotificationsBell = ({
   /** Desktop: open the Notifications page (/m/notifications) instead of the phone's full-screen sheet. */
   onOpen?: () => void;
 }) => {
-  const items = useNotifications();
+  const { items, readAll, clearItems } = useNotifyItems();
   const [open, setOpen] = useState(false);
   const unread = unreadCount(items);
   return (
@@ -83,6 +82,7 @@ export const NotificationsBell = ({
       {open && (
         <NotificationsSheet
           items={items}
+          onClear={clearItems}
           onClose={() => {
             setOpen(false);
             readAll();
@@ -100,10 +100,12 @@ export const NotificationsBell = ({
 
 const NotificationsSheet = ({
   items,
+  onClear,
   onClose,
   onOpenPost,
 }: {
   items: NotifyItem[];
+  onClear: () => void;
   onClose: () => void;
   onOpenPost: (t: Extract<NotifyTarget, { type: 'post' }>) => void;
 }) => {
@@ -133,7 +135,7 @@ const NotificationsSheet = ({
         </button>
         <span className="text-[16px] font-bold text-white truncate flex-1">Notifications</span>
         {items.length > 0 && (
-          <button onClick={clearItems} className="px-3 py-1 text-xs" style={{ color: MUTED }}>
+          <button onClick={onClear} className="px-3 py-1 text-xs" style={{ color: MUTED }}>
             Clear
           </button>
         )}
