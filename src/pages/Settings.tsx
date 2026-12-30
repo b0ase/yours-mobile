@@ -798,6 +798,8 @@ export const Settings = () => {
     await chromeStorageService.getAndSetStorage();
     accounts = chromeStorageService.getAllAccounts();
     await chromeStorageService.switchAccount(accounts[0].addresses.identityAddress);
+    // Another account is open now: this page's balances and lists are the last one's.
+    if (accounts[0].addresses.identityAddress !== res?.selectedAccount) return window.location.reload();
     setSelectedAccountIdentityAddress(undefined);
     setPage('main');
   };

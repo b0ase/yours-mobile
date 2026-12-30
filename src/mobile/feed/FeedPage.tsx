@@ -224,6 +224,13 @@ import { BEX_REEL_ENABLED, BMOVIES_FEED_ENABLED, MARKET_ENABLED, TOKENBLASTER_EN
 import { RegionGate } from '../region/RegionGate';
 import { useMarketAllowed } from '../region/useRegion';
 import { BPulse } from '../../components/BPulse';
+import { accountWatch } from '../account/accountWatch';
+import { forOneAccount } from '../account/oneAccount';
+import { paidParts, partKey, wordsKey, type PaidParts } from '../account/paidParts';
+import { oneJobAtATime, PartUnsureError, payPartOnce, settlePart } from '../account/payOnce';
+import { UnsurePart } from '../account/UnsurePart';
+
+const THIS_POST = 'This post';
 
 // bWalletX only: the store build has no bMovies reel, not even as code (storeBuild.ts).
 const BmoviesReel = BMOVIES_FEED_ENABLED ? lazy(() => import('./bmovies/BmoviesReel')) : null;
@@ -1011,10 +1018,26 @@ const Composer = ({
   // One send at a time, from its first statement (feedApi.oneAtATime): the name check is awaited before anything
   // shows as busy on screen, and a double tap in that gap paid for the media twice and posted twice.
   const sending = useRef({ running: false });
+  /** Media, or the post itself, that may have gone out: only the person can say, after looking in History. */
+  const [unsure, setUnsure] = useState<{ part: PartUnsureError; paid: PaidParts } | null>(null);
+  const looked = async (txid: string | null) => {
+    if (!unsure) return;
+    const { part, paid } = unsure;
+    const post = part.part === THIS_POST;
+    const told = await settlePart(paid, part, txid && (post ? txid : `${txid}_0`));
+    setUnsure(null);
+    setError(told);
+    if (told || !txid || !post) return;
+    paid.done([part.key]);
+    onPosted(txid);
+  };
   const send = () =>
     oneAtATime(sending.current, async () => {
       setError('');
       if (noName) return;
+      setUnsure(null);
+      // Read once: the page can be opened again as another account while this runs.
+      const account = accountWatch.pageAccount();
       if (invalid) return setError(invalid);
       if (safety().check({ texts: [text, ...items.map((i) => i.name)] }).blocked)
         return setError("This can't be posted from bWallet.");
@@ -1028,42 +1051,74 @@ const Composer = ({
         ];
         // The name is checked first, with the wallet that will sign, before any media is paid for; publish() gets
         // the pass and does not check again (feedApi.postAfterPaidSteps).
-        const txid = await postAfterPaidSteps(
-          apiContext,
-          async () => {
-            // 1. Large video / audio → 1Sat ordinals (one wallet approval each), through the Mint inscribe path.
-            const refs: { outpoint: string; mime: string }[] = [];
-            for (const [n, i] of inscribed.entries()) {
-              setBusy(`Inscribing ${i.kind} ${n + 1}/${inscribed.length}…`);
-              const res = await inscribe.execute(apiContext, {
-                base64Content: fileToBase64(await i.file!.arrayBuffer()),
-                contentType: i.mime,
-                map: { app: FEED_APP, type: 'ord', name: i.name.slice(0, 100), context: 'feed' },
-              });
-              if (!res.txid || res.error) throw new Error(res.error || 'Inscribing the media failed');
-              refs.push({ outpoint: `${res.txid}_0`, mime: i.mime });
-            }
-            return refs;
-          },
-          (refs, nameChecked) => {
-            // 2. The post: text, inline parts, and the ordinals by outpoint.
-            setBusy('Posting…');
-            return publish(
-              apiContext,
-              buildPostScript({ ...input, refs }),
-              replyTo ? 'Feed reply' : quote ? 'Feed quote' : 'Feed post',
-              tags,
-              undefined,
-              undefined,
-              nameChecked,
-            );
-          },
+        // All of it from one account; media paid for by a post that didn't go out is used, not paid for again.
+        const ctx = forOneAccount(apiContext);
+        const paid = paidParts('post', account);
+        // The post itself is a part too: when its answer is lost, posting again would put it up twice.
+        const about = [text, input.replyTo, input.quote, link?.url, items.map((i) => [i.name, i.mime, i.bytes])];
+        const whole = wordsKey(JSON.stringify(about));
+        const keys = [whole];
+        const txid = await oneJobAtATime(`post.${account ?? 'default'}.${whole}`, () =>
+          postAfterPaidSteps(
+            ctx,
+            async () => {
+              // 1. Large video / audio → 1Sat ordinals (one wallet approval each), through the Mint inscribe path.
+              const refs: { outpoint: string; mime: string }[] = [];
+              for (const [n, i] of inscribed.entries()) {
+                const bytes = await i.file!.arrayBuffer();
+                const key = partKey(bytes, i.mime, i.name);
+                keys.push(key);
+                setBusy(`Inscribing ${i.kind} ${n + 1}/${inscribed.length}…`);
+                const outpoint = await payPartOnce(
+                  paid,
+                  key,
+                  i.name,
+                  ctx,
+                  (c) =>
+                    inscribe.execute(c, {
+                      base64Content: fileToBase64(bytes),
+                      contentType: i.mime,
+                      map: { app: FEED_APP, type: 'ord', name: i.name.slice(0, 100), context: 'feed' },
+                    }),
+                  (id) => `${id}_0`,
+                  { signsText: true },
+                );
+                refs.push({ outpoint, mime: i.mime });
+              }
+              return refs;
+            },
+            (refs, nameChecked) => {
+              // 2. The post: text, inline parts, and the ordinals by outpoint.
+              setBusy('Posting…');
+              return payPartOnce(
+                paid,
+                whole,
+                THIS_POST,
+                ctx,
+                async (c) => ({
+                  txid: await publish(
+                    c,
+                    buildPostScript({ ...input, refs }),
+                    replyTo ? 'Feed reply' : quote ? 'Feed quote' : 'Feed post',
+                    tags,
+                    undefined,
+                    undefined,
+                    nameChecked,
+                  ),
+                }),
+                (id) => id,
+                { signsText: true },
+              );
+            },
+          ),
         );
+        paid.done(keys);
         onPosted(txid);
       } catch (e) {
         if (e instanceof PostCancelledError) return;
         // Nothing was signed or paid: show the way to a name in place of an error.
         if (e instanceof NameNeededError) return setNoName(true);
+        if (e instanceof PartUnsureError) return setUnsure({ part: e, paid: paidParts('post', account) });
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setBusy('');
@@ -1165,6 +1220,16 @@ const Composer = ({
             {error}
           </p>
           <ErrorActions message={String(error)} />
+        </div>
+      )}
+      {unsure && (
+        <div className="mt-2">
+          <UnsurePart
+            unsure={unsure.part}
+            needsId
+            onSent={(id) => void looked(id)}
+            onNotSent={() => void looked(null)}
+          />
         </div>
       )}
       {noName && agentOrPot ? (

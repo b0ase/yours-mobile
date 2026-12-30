@@ -38,6 +38,8 @@ export interface ServiceContextProps {
   lockWallet: () => Promise<void>;
   /** API context for calling 1Sat actions - uses ChromeCWI to communicate with service worker */
   apiContext: OneSatContext;
+  /** The identity address of the account the wallet has open right now, asked fresh (never the page's own copy). */
+  openAccount: () => Promise<string>;
   /** Legacy wallet interface. Optional because current BRC-100 setups don't wire it. */
   wallet?: LegacyWallet;
   /**

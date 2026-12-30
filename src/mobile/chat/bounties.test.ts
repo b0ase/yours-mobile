@@ -6,6 +6,7 @@ import {
   parseBounties,
   parseSpec,
   payoutBlocked,
+  payoutKeys,
   payoutProblem,
   preparePayout,
   roomTokenFrom,
@@ -216,4 +217,23 @@ describe('notifications', () => {
     const paid = bs.map((b) => (b.bounty_no === 1 ? { ...b, status: 'paid' } : b));
     expect(unseenForMe('BW', paid, 'dev', seen).length).toBe(1);
   });
+});
+
+test('a paid transfer is known again however the server spells or orders the payout', () => {
+  const id = `${'a'.repeat(64)}_0`;
+  const bsv = { type: 'bsv' as const, sats: 500, address: '1A' };
+  const small = { type: 'bsv21' as const, tokenId: id, amountRaw: '10', address: '1A' };
+  const big = { ...small, amountRaw: '900' };
+  const keys = (claimant: string, transfers: (typeof bsv | typeof small)[], bountyNo = 1, ticker = 'ABC') =>
+    payoutKeys(ticker, { ticker, bountyNo, claimant, transfers });
+  const [b, s, l] = keys('dev', [bsv, small, big]);
+  expect(new Set([b, s, l]).size).toBe(3);
+  // another spelling of the name, the room and the token, another order, another price
+  const other = { ...big, tokenId: id.toUpperCase().replace('_', '.'), amountRaw: '950' };
+  expect(keys('$Dev', [other, { ...bsv, sats: 480 }, small], 1, 'abc')).toEqual([l, b, s]);
+  expect(keys('@DEV', [small, bsv, big])).toEqual([s, b, l]);
+  // two alike are two payments; another person or bounty is another payment
+  expect(new Set(keys('dev', [bsv, bsv])).size).toBe(2);
+  expect(keys('sam', [bsv])[0]).not.toBe(b);
+  expect(keys('dev', [bsv], 2)[0]).not.toBe(b);
 });

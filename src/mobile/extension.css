@@ -2,3 +2,8 @@
 @import '@fontsource/space-grotesk/700.css';
 @import './mobile.css';
 @import './look/chamfer.css';
+
+/* The account was switched in another tab (account/AccountChangedCard.tsx): an approval shown in the panel stays on top. */
+html[data-page-covered] [data-over-cover] {
+  z-index: 2147483001 !important;
+}

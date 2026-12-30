@@ -84,6 +84,8 @@ export type WalletReadCacheControl = {
   /** Drop cached lists only (the wallet's storage changed, e.g. a finished sync). */
   invalidateLists: () => void;
   stats: () => WalletReadCacheStats;
+  /** The open wallet's own identity key, asked now and never from the cache: which account it really is. */
+  openIdentityKey: () => Promise<string>;
 };
 
 /** Stable JSON: object keys sorted, so `{a,b}` and `{b,a}` are one cache key. */
@@ -257,7 +259,13 @@ export const withWalletReadCache = <T extends object>(
     return pending.then(copyList);
   };
 
-  const control: WalletReadCacheControl = { clear, invalidateLists, stats: () => ({ ...stats }) };
+  const control: WalletReadCacheControl = {
+    clear,
+    invalidateLists,
+    stats: () => ({ ...stats }),
+    openIdentityKey: async () =>
+      ((await call('getPublicKey', [{ identityKey: true }])) as { publicKey: string }).publicKey,
+  };
   controls.add(control);
 
   const proxy = new Proxy(wallet, {

@@ -14,6 +14,8 @@ import { setChatAccount, setChatReceiveAddress } from '../../mobile/chat/chatAcc
 import { withWalletReadCache } from '../../utils/walletReadCache';
 import { resetSessionCaches } from '../../utils/sessionCaches';
 import { PublicKey } from '@bsv/sdk';
+import { IS_EXTENSION } from '../../mobile/extension';
+import { accountWatch } from '../../mobile/account/accountWatch';
 import { markBootReady, markBootStage } from '../../mobile/bootWatchdog';
 
 /** True when `publicKey` (hex) is the identity key of the account whose identity address is `identityAddress`. */
@@ -25,13 +27,24 @@ const identityMatches = (publicKey: string, identityAddress: string) => {
   }
 };
 
+let watching = false;
+const watchAccount = (service: ChromeStorageService) => {
+  accountWatch.knowOwnSwitches(service);
+  if (watching) return; // the app's screens can be built again without a new page (appRemount.ts)
+  watching = true;
+  accountWatch.watch(chrome.storage.onChanged as never);
+};
+
 const initializeServices = async (onUsbRemoved: () => void, isLocked: () => boolean) => {
   const chromeStorageService = new ChromeStorageService();
+  // The extension's pages share one wallet: hear a switch made in another of them (mobile/account/accountWatch.ts).
+  if (IS_EXTENSION) watchAccount(chromeStorageService);
   // Startup timing (owner, 6 Oct 2026: 40 s blank side panel). Logged so a slow start can be diagnosed from the console.
   const t0 = performance.now();
   markBootStage('services: reading storage');
   const all = await chromeStorageService.getAndSetStorage();
   markBootStage('services: storage read');
+  accountWatch.started(chromeStorageService.getCurrentAccountObject().selectedAccount);
   try {
     const bytes = JSON.stringify(all ?? {}).length;
     console.info(
@@ -49,14 +62,21 @@ const initializeServices = async (onUsbRemoved: () => void, isLocked: () => bool
   const chromeCWI = gateWalletOnUsb(
     // Retries once when the message never reached a stopped service worker; never after delivery (no double pay).
     // Counted: a site's button doesn't close the wallet under a payment (services/keepOpen.ts).
-    trackPayments(createCWI(notePending(makeResilientTransport()) as Parameters<typeof createCWI>[0])),
+    trackPayments(
+      createCWI(
+        // Only the extension has several pages over one wallet: there each payment names this page's account.
+        notePending(
+          makeResilientTransport(undefined, undefined, IS_EXTENSION ? accountWatch : undefined),
+        ) as Parameters<typeof createCWI>[0],
+      ),
+    ),
     chromeStorageService,
     onUsbRemoved,
   );
   // Page-side read cache over the wallet (utils/walletReadCache.ts): public keys once per session, identical
   // listOutputs shared and reused for 10 s (owner's iPhone, 1 Nov 2026: ~550 getPublicKey/min idle drove a WebView
   // memory kill). Scoped to the selected account while unlocked; a lock or account change empties it.
-  const { wallet: cachedCWI } = withWalletReadCache(chromeCWI, {
+  const { wallet: cachedCWI, control } = withWalletReadCache(chromeCWI, {
     scope: () =>
       isLocked() ? '' : (chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress ?? ''),
     identityMatches,
@@ -74,6 +94,7 @@ const initializeServices = async (onUsbRemoved: () => void, isLocked: () => bool
     chromeStorageService,
     keysService,
     apiContext,
+    openAccount: async () => PublicKey.fromString(await control.openIdentityKey()).toAddress(),
   };
 };
 

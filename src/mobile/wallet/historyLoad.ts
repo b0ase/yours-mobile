@@ -36,6 +36,7 @@ export const loadHistoryRows = async ({
   apiContext,
   onProgress,
   onUnsent,
+  sameAccount,
   now = Date.now(),
 }: {
   addresses: string[];
@@ -44,15 +45,20 @@ export const loadHistoryRows = async ({
   onProgress: (p: Progress) => void;
   /** Signed-but-never-sent payments the wallet holds (not on chain, so not rows), for the History banner. */
   onUnsent?: (u: { count: number; sats: number }) => void;
+  /** Throws when the wallet that is open isn't this account's (accountHistory.ts forSameAccount). */
+  sameAccount: () => Promise<void>;
   now?: number;
 }): Promise<HistoryRow[]> => {
   const setProgress = onProgress;
   const addrs = { identityAddress };
   const key = apiContext.wocApiKey || undefined;
+  // The log is the open wallet's own, whoever's that is: asked before and straight after.
+  await sameAccount();
   const [local, connLog] = await Promise.all([
     fetchLocalInfo(apiContext.wallet?.listActions?.bind(apiContext.wallet) as Parameters<typeof fetchLocalInfo>[0]),
     loadConnectionLog(),
   ]);
+  await sameAccount();
   onUnsent?.(unsentHeld(local as Map<string, LocalInfo>));
   // The wallet's own action log adds txs the address index can miss (inscription outputs).
   const txs = await fetchAccountTxs(addresses, key, setProgress, local.keys());

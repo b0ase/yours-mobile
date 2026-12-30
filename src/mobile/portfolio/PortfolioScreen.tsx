@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { LineChart, RefreshCw, TrendingDown, TrendingUp, X } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { formatUSD } from '../../utils/format';
 import { loadHistoryRows } from '../wallet/historyLoad';
+import { forKey, forSameAccount, type Keyed } from '../wallet/accountHistory';
 import type { HistoryRow } from '../wallet/txHistory';
 import type { Progress } from '../wallet/txHistoryFetch';
 import { loadPlans } from '../locks/lockApi';
@@ -199,7 +200,7 @@ export const PortfolioScreen = ({
   price: number;
   dayChange: number | null;
 }) => {
-  const { chromeStorageService, apiContext } = useServiceContext();
+  const { chromeStorageService, apiContext, openAccount } = useServiceContext();
   const account = chromeStorageService.getCurrentAccountObject().account;
   const addrs = account?.addresses;
   const idAddr = addrs?.identityAddress ?? '';
@@ -218,32 +219,48 @@ export const PortfolioScreen = ({
 
   const [range, setRange] = useState<RangeId>('1M');
   const [view, setView] = useState<'compare' | 'value'>('compare');
-  const [rows, setRows] = useState<HistoryRow[] | null>(rowsCache.get(idAddr)?.rows ?? null);
+  // Held with the account they are about: after a switch the old account's rows aren't drawn under the new one.
+  const [held, setHeld] = useState<Keyed<HistoryRow[]> | null>(null);
+  const rows = forKey(held, idAddr) ?? rowsCache.get(idAddr)?.rows ?? null;
   const [progress, setProgress] = useState<Progress | null>(null);
   const [histError, setHistError] = useState('');
   const [bsv, setBsv] = useState<PricePoint[] | null>(null);
   const [btc, setBtc] = useState<PricePoint[] | null>(null);
 
+  const accountNow = useRef(idAddr);
+  accountNow.current = idAddr;
   const loadRows = useCallback(
     async (force = false) => {
+      const current = () => accountNow.current === idAddr; // a late answer for the account before this one is dropped
+      setHistError('');
+      setProgress(null);
       const hit = rowsCache.get(idAddr);
       if (hit && !force && Date.now() - hit.at < 10 * 60_000) {
-        setRows(hit.rows);
+        setHeld({ key: idAddr, value: hit.rows });
         return;
       }
-      setHistError('');
       setProgress({ phase: 'Reading your history', done: 0, total: 1 });
       try {
-        const r = await loadHistoryRows({ addresses, identityAddress: idAddr, apiContext, onProgress: setProgress });
+        const r = await forSameAccount({ store: chromeStorageService, addresses, openAccount }, (sameAccount) =>
+          loadHistoryRows({
+            addresses,
+            identityAddress: idAddr,
+            apiContext,
+            sameAccount,
+            onProgress: (p) => {
+              if (current()) setProgress(p);
+            },
+          }),
+        );
         rowsCache.set(idAddr, { at: Date.now(), rows: r });
-        setRows(r);
+        if (current()) setHeld({ key: idAddr, value: r });
       } catch (e) {
-        setHistError(e instanceof Error ? e.message : String(e));
+        if (current()) setHistError(e instanceof Error ? e.message : String(e));
       } finally {
-        setProgress(null);
+        if (current()) setProgress(null);
       }
     },
-    [addresses, idAddr, apiContext],
+    [addresses, idAddr, apiContext, chromeStorageService, openAccount],
   );
 
   useEffect(() => {

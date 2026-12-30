@@ -228,7 +228,7 @@ describe('mintNumberedRun', () => {
           i: { base64Content: string; contentType: string; map?: Record<string, string> },
         ) => {
           const call = n++;
-          if (call === failOn) return { error: 'insufficient funds' };
+          if (call === failOn) return { error: 'insufficient funds' }; // before the wallet was asked: certainly not sent
           const body = Uint8Array.from(atob(i.base64Content), (c) => c.charCodeAt(0));
           const r = await ctx.wallet.createAction({
             description: 'Create inscription',

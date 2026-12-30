@@ -136,14 +136,13 @@ export async function openedPanel(
   deps: OpenWalletDeps,
   req: OpenWalletRequest,
 ): Promise<'panel' | 'behind' | 'refused'> {
-  try {
-    await panel;
-  } catch {
-    return 'refused'; // no tap Chrome would accept, or no tab: try the next way
-  }
-  // An app the page couldn't tell us about (it started in fullscreen): the panel opened in a window behind it.
+  const refused = await panel.then(
+    () => false,
+    () => true, // no tap Chrome would accept, no tab, or the panel is off there (services/appIcon.ts)
+  );
+  // An app the page couldn't tell us about (it started in fullscreen): no panel there, or one in a window behind it.
   const behind = req.windowId !== undefined && (await deps.isAppWindow?.(req.windowId).catch(() => false));
-  return behind ? 'behind' : 'panel';
+  return behind ? 'behind' : refused ? 'refused' : 'panel';
 }
 
 /** The toolbar popup, else the wallet's own window: beside an installed app, else where Chrome puts it. */

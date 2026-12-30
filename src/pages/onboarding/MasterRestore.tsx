@@ -11,6 +11,7 @@ import { useSnackbar } from '../../hooks/useSnackbar';
 import { useTheme } from '../../hooks/useTheme';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { restoreMasterFromZip } from '../../utils/masterImporter';
+import { accountWatch } from '../../mobile/account/accountWatch';
 import { useNavigate } from 'react-router-dom';
 import { TermsLine } from '../../mobile/ugc/UgcSheets';
 import { acceptTerms } from '../../mobile/ugc/ugc';
@@ -77,7 +78,9 @@ export const MasterRestore = () => {
     try {
       setLoading(true);
       setPasswordError(false);
-      const { storageNote } = await restoreMasterFromZip(chromeStorageService, handleProgress, selectedFile, password);
+      const { storageNote } = await accountWatch.whileRestoring(() =>
+        restoreMasterFromZip(chromeStorageService, handleProgress, selectedFile, password),
+      );
       acceptTerms();
       if (storageNote) {
         // Held on screen long enough to read before the reload clears it.

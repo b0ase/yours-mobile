@@ -142,7 +142,7 @@ export const NOT_DELIVERED =
   /Could not establish connection|Receiving end does not exist|Extension context invalidated|No SW|service worker.*(not|stopped)/i;
 /** The worker got the message but died (or restarted) before it answered. It may have run. */
 export const DIED_MID_CALL =
-  /message port closed before a response|message channel closed before a response|A listener indicated an asynchronous response/i;
+  /message port closed before a response|message channel closed before a response|The wallet didn’t answer, so this may|A listener indicated an asynchronous response/i;
 
 const TXID = /\b([0-9a-f]{64})\b/i;
 
