@@ -215,7 +215,23 @@ export async function signWithdraw(opts: {
   return tx;
 }
 
+/** Does every sat this transaction pays go to `address`? */
+export const paysOnly = (tx: Transaction, address: string) => {
+  const script = new P2PKH().lock(address).toHex();
+  return tx.outputs.length > 0 && tx.outputs.every((o) => o.lockingScript.toHex() === script);
+};
+
 // ── heir claims ──────────────────────────────────────────────────────────────
+
+/**
+ * Bytes of an heir's unlock. It carries the sighash preimage, which holds the whole lock script again: 156 fixed bytes,
+ * the script and its length, then the signatures. (A fixed guess of 1,100 paid about half the usual network fee.)
+ */
+const claimUnlockBytes = (plan: InheritancePlan, path: 'lead' | 'heirs') => {
+  const preimage = 156 + 3 + inheritanceLock(plan).toBinary().length;
+  const oneSigAndKey = 74 + 34;
+  return 3 + 3 + preimage + oneSigAndKey + (path === 'lead' ? 2 : 1 + 2 * 74 + 2);
+};
 
 /** Unsigned claim of `lockTx:vout` to `payTo` (a P2PKH address or locking script) at nLockTime `height`. */
 function claimTx(
@@ -252,7 +268,15 @@ export async function signLeadClaim(opts: {
   const plan = validatePlan(opts.plan);
   if (opts.lead.pubKey !== plan.heirs[0].pubKey) throw new Error('only the lead heir can claim alone');
   if (opts.height < plan.leadHeight) throw new Error('the lead heir cannot claim yet');
-  const tx = claimTx(opts.lockTx, opts.vout, plan, opts.payTo, opts.height, 1100, opts.feeRate);
+  const tx = claimTx(
+    opts.lockTx,
+    opts.vout,
+    plan,
+    opts.payTo,
+    opts.height,
+    claimUnlockBytes(plan, 'lead'),
+    opts.feeRate,
+  );
   const { preimage } = inputSighash(tx, 0);
   const sig = await signInput(tx, 0, opts.lead);
   tx.inputs[0].unlockingScript = new UnlockingScript(
@@ -278,7 +302,15 @@ export function buildHeirsClaim(opts: {
 }): Transaction {
   const plan = validatePlan(opts.plan);
   if (opts.height < plan.heirsHeight) throw new Error('the heirs cannot claim yet');
-  const tx = claimTx(opts.lockTx, opts.vout, plan, opts.payTo, opts.height, 1250, opts.feeRate);
+  const tx = claimTx(
+    opts.lockTx,
+    opts.vout,
+    plan,
+    opts.payTo,
+    opts.height,
+    claimUnlockBytes(plan, 'heirs'),
+    opts.feeRate,
+  );
   // Empty unlock so the draft serialises to hex for the co-signer; signatures do not cover it.
   tx.inputs[0].unlockingScript = new UnlockingScript([]);
   return tx;
@@ -312,6 +344,9 @@ export async function finishHeirsClaim(
   return tx;
 }
 
+/** Blocks in a day. The other heir's claim is dated when they made it, which may be after this height was read. */
+const A_DAY = 144;
+
 /** What a co-signing heir is agreeing to: every output, the fee and the lock total. */
 export type ClaimSummary = {
   lockSats: number;
@@ -334,7 +369,8 @@ const scriptLabel = (s: LockingScript) => {
 /**
  * Before a co-signing heir signs a claim another heir sent: check it spends exactly the plan's live lock
  * (`lockTx:vout`, found by this device from the chain, never the sender's copy), pays everything to this heir's
- * own `payTo` in one output, and that the fee is a sane claim fee. Attaches the real source and returns what
+ * own `payTo` in one output, that the fee is a sane claim fee, and that it can be sent about now: a signature on a claim
+ * dated years ahead could be kept and used later. Attaches the real source and returns what
  * the heir is agreeing to. Throws on anything else.
  */
 export function checkHeirsClaim(opts: {
@@ -343,6 +379,8 @@ export function checkHeirsClaim(opts: {
   vout: number;
   plan: InheritancePlan;
   payTo: string | LockingScript;
+  /** Today's block height. */
+  height: number;
   feeRate?: number;
 }): ClaimSummary {
   const { tx, lockTx, vout } = opts;
@@ -354,6 +392,10 @@ export function checkHeirsClaim(opts: {
   if (txid !== lockTx.id('hex') || inp.sourceOutputIndex !== vout)
     throw new Error("the claim does not spend this plan's live lock");
   inp.sourceTransaction = lockTx;
+  if (inp.sequence !== 0xfffffffe || tx.lockTime < plan.heirsHeight || tx.lockTime > opts.height + A_DAY)
+    throw new Error(
+      'That claim is dated wrongly, so it was not signed. Open the plan file again. If it still says this, press “Start a claim with another heir” here and send yours to them instead.',
+    );
   const want = (typeof opts.payTo === 'string' ? new P2PKH().lock(opts.payTo) : opts.payTo).toHex();
   const outputs = tx.outputs.map((o) => ({
     to: scriptLabel(o.lockingScript),
@@ -365,8 +407,15 @@ export function checkHeirsClaim(opts: {
   if (fee < 0) throw new Error('the claim pays out more than the lock holds');
   if (outputs.length !== 1 || !outputs[0].mine)
     throw new Error('the claim does not pay everything to the address you entered');
-  // A real claim is ~1.4 kB; allow 4x the expected fee (and at least 1,000 sats) before calling it inflated.
-  const cap = Math.max(1000, 4 * feeFor(10 + 41 + 1250 + 9 + 25 + 4, opts.feeRate));
+  // A real claim is ~2.5 kB; allow 4x the expected fee (and at least 1,000 sats) before calling it inflated.
+  const cap = Math.max(1000, 4 * feeFor(10 + 41 + claimUnlockBytes(plan, 'heirs') + 9 + 25 + 4, opts.feeRate));
   if (fee > cap) throw new Error(`the claim fee (${fee} sats) is far too high`);
+  // A claim started in an older version pays about half the usual fee, and the network may refuse it. The fee is part
+  // of what was signed, so it can only be put right by starting again.
+  const usual = feeFor(10 + 41 + claimUnlockBytes(plan, 'heirs') + 9 + 25 + 4, opts.feeRate);
+  if (fee < usual * 0.95)
+    throw new Error(
+      'This claim pays too small a network fee. Press “Start a claim with another heir” here and send yours to them instead.',
+    );
   return { lockSats, fee, outputs };
 }

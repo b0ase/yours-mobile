@@ -6,15 +6,18 @@
 import { useState } from 'react';
 import type { Transaction } from '@bsv/sdk';
 import { useServiceContext } from '../../hooks/useServiceContext';
-import { aboutBlocks, BTRUST_PROTOCOL, checkIn, type InheritancePlan } from './inheritance';
+import { aboutBlocks, checkIn, type InheritancePlan } from './inheritance';
 import { countdown } from './checkin';
-import { planLabel } from './planFile';
-import { broadcast, scanForLocks, wocChain, type FoundLock } from './derive';
+import { planLabel, withFunding } from './planFile';
+import { broadcast, sameHeirs, scanForLocks, wocChain, type FoundLock } from './derive';
+import { fundedHere, ownerKeys } from './fund';
 import { ownerSigner, signCheckIn, signWithdraw, verifySpend } from './sign';
 
 const GOLD = '#F5B800';
 const MUTED = '#98A2B3';
 const TONE = { ok: '#32D583', soon: GOLD, open: '#F97066' } as const;
+/** Anyone can plant a lock made with this owner's key. Only this many of those are listed at first, after the proven ones. */
+const MOST_UNPROVEN = 5;
 const BTN = 'rounded-xl px-3 py-2 text-sm font-bold border-0 cursor-pointer';
 
 type Props = {
@@ -31,9 +34,14 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
   const [withdraw, setWithdraw] = useState<{ tx: Transaction; to: string } | null>(null);
   const [note, setNote] = useState('');
   const [locks, setLocks] = useState<FoundLock[] | null>(null);
+  const [all, setAll] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [signed, setSigned] = useState<{ tx: Transaction; next: InheritancePlan } | null>(null);
-  const c = plan ? countdown(plan, height) : null;
+  const [signed, setSigned] = useState<{ tx: Transaction; next: InheritancePlan; lock: FoundLock } | null>(null);
+  /** The unproven lock whose heirs are on show. */
+  const [shown, setShown] = useState('');
+  const first = locks?.slice(0, locks.filter((l) => l.own).length + MOST_UNPROVEN);
+  const more = all ? 0 : (locks?.length ?? 0) - (first?.length ?? 0);
+  const c = plan && height ? countdown(plan, height) : null;
   const headline = !c
     ? ''
     : c.tone === 'open'
@@ -70,11 +78,21 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
 
   const scan = () =>
     run(async () => {
-      const keys = async (keyID: string) =>
-        (await apiContext.wallet.getPublicKey({ protocolID: BTRUST_PROTOCOL, keyID, counterparty: 'self' })).publicKey;
-      const live = (await scanForLocks(keys, wocChain())).locks.filter((l) => !l.spent);
-      setLocks(live);
-      if (!live.length) setNote('No live bTrust locks found for this wallet.');
+      setSigned(null);
+      setWithdraw(null);
+      setShown('');
+      setAll(false);
+      const { wallet } = apiContext;
+      const found = await scanForLocks(ownerKeys(wallet), wocChain(), {
+        funded: await fundedHere(wallet),
+        height,
+      });
+      // Proven ones, then those with the heirs of the plan on screen, then the largest.
+      const rank = (l: FoundLock) => (l.own ? 2 : plan && sameHeirs(l.plan, plan) ? 1 : 0);
+      setLocks(found.locks.filter((l) => !l.spent).sort((a, b) => rank(b) - rank(a) || b.sats - a.sats));
+      if (found.unread)
+        setNote('Some records on chain couldn’t be read, so a lock may be missing. Try again in a minute.');
+      else if (found.locks.every((l) => l.spent)) setNote('No live bTrust locks found for this wallet.');
     });
 
   const sign = (lock: FoundLock) =>
@@ -87,7 +105,8 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
         next,
         owner: await ownerSigner(apiContext.wallet, lock.slot),
       });
-      setSigned({ tx, next });
+      setWithdraw(null);
+      setSigned({ tx, next, lock });
     });
 
   // Cancel a lock: owner branch back to this account's own receive address (any time, no heirs involved).
@@ -119,10 +138,15 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
     run(async () => {
       if (!signed || !verifySpend(signed.tx)) throw new Error('That check-in did not verify, so it was not sent.');
       const txid = await broadcast(signed.tx);
-      onPreview(signed.next);
+      // Name this check-in in the saved file, so an heir's copy leads straight to the coins. Never for a lock that isn't
+      // proven to be this owner's: the plan on screen is the one "Lock for my heirs" would pay.
+      const { own, slot } = signed.lock;
+      if (own) onPreview(withFunding(signed.next, { slot, fundingTxid: signed.tx.id('hex'), vout: 0 }));
       setSigned(null);
       setLocks(null);
-      setNote(`Checked in. Transaction ${txid}. Save the new plan and give each heir a copy.`);
+      setNote(
+        `Checked in. Transaction ${txid}. ${own ? 'Save the new plan and give each heir a copy. Their' : 'Your heirs’'} older files still find the coins in this version of the wallet.`,
+      );
     });
 
   return (
@@ -158,21 +182,48 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
       >
         Find my locks (from this wallet&apos;s seed)
       </button>
-      {locks?.map((l) => (
-        <div key={`${l.txid}:${l.vout}`} className="flex flex-wrap items-center justify-between gap-2">
+      {(all ? locks : first)?.map((l) => (
+        <div
+          key={`${l.txid}:${l.vout}`}
+          className="flex flex-wrap items-center justify-between gap-2"
+          aria-label={l.own ? 'Your lock' : 'Lock not proven to be yours'}
+        >
           <span className="text-xs w-full" style={{ color: MUTED }}>
             {planLabel(l.plan)} · {l.sats.toLocaleString('en-GB')} sats · heirs from block{' '}
             {l.plan.heirsHeight.toLocaleString('en-GB')}
           </span>
-          <button
-            type="button"
-            className={BTN}
-            style={{ background: GOLD }}
-            disabled={busy || !height}
-            onClick={() => void sign(l)}
-          >
-            Check in
-          </button>
+          {l.unchecked && (
+            <span className="text-xs w-full" style={{ color: GOLD }}>
+              Couldn’t check whether these coins are still here. Try again in a minute.
+            </span>
+          )}
+          {!l.own && (
+            <span className="text-xs w-full" style={{ color: '#F97066' }}>
+              Not proven to be yours. Anyone can make a lock like this, with their own heirs in it.
+            </span>
+          )}
+          {!l.own && shown === `${l.txid}:${l.vout}` && <HeirKeys plan={l.plan} />}
+          {l.own || shown === `${l.txid}:${l.vout}` ? (
+            <button
+              type="button"
+              className={BTN}
+              style={{ background: GOLD }}
+              disabled={busy || !height}
+              onClick={() => void sign(l)}
+            >
+              {l.own ? 'Check in' : 'These are my heirs. Check in'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={BTN}
+              style={{ background: '#2b2f36', color: 'white' }}
+              disabled={busy}
+              onClick={() => setShown(`${l.txid}:${l.vout}`)}
+            >
+              Show its heirs
+            </button>
+          )}
           <button
             type="button"
             className={BTN}
@@ -184,6 +235,22 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
           </button>
         </div>
       ))}
+      {more > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="text-xs" style={{ color: MUTED }}>
+            {more} more {more === 1 ? 'lock isn’t' : 'locks aren’t'} proven to be yours. Anyone can make those, but one
+            may be your own.
+          </span>
+          <button
+            type="button"
+            className={BTN}
+            style={{ background: '#2b2f36', color: 'white' }}
+            onClick={() => setAll(true)}
+          >
+            Show {more} more
+          </button>
+        </div>
+      )}
       {withdraw && (
         <div className="flex flex-col gap-1">
           <span className="text-xs break-all" style={{ color: MUTED }}>
@@ -207,6 +274,7 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
             Signed and verified on this device. Re-locks {signed.tx.outputs[0].satoshis?.toLocaleString('en-GB')} sats
             until block {signed.next.heirsHeight.toLocaleString('en-GB')}.
           </span>
+          {!signed.lock.own && <HeirKeys plan={signed.next} />}
           <button
             type="button"
             className={BTN}
@@ -226,3 +294,17 @@ export const CheckInPanel = ({ plan, height, months, onPreview }: Props) => {
     </div>
   );
 };
+
+/** The heirs' keys of a lock that isn't proven to be the owner's, to compare with the heirs' own. */
+const HeirKeys = ({ plan }: { plan: InheritancePlan }) => (
+  <div className="text-xs w-full break-all" style={{ color: '#F97066' }} role="alert">
+    Only go on if all three of these are your own heirs’ keys. If one isn’t, checking in keeps your coins locked for a
+    stranger. Ask each heir to read out the key shown in their wallet, or open your own plan file. Moving the coins to
+    your wallet is safe.
+    {plan.heirs.map((h, i) => (
+      <div key={h.pubKey} className="font-mono">
+        {i + 1}. {h.pubKey}
+      </div>
+    ))}
+  </div>
+);
