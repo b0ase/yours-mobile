@@ -259,18 +259,25 @@ export function wocLookMany(
           spentIn?: { txid?: unknown; status?: unknown } | null;
           error?: unknown;
         }[];
+        const twice = new Set<string>();
+        const say = (op: string, s: SpendState | { state: 'unknown' }) => {
+          const had = out.get(op);
+          if (had && JSON.stringify(had) !== JSON.stringify(s)) twice.add(op);
+          out.set(op, s);
+        };
         for (const row of Array.isArray(rows) ? rows : []) {
           const op = `${String(row?.utxo?.txid).toLowerCase()}.${String(row?.utxo?.vout)}`;
           if (!ask.includes(op) || row.error) continue;
           if (row.spentIn == null) {
-            out.set(op, { state: 'unspent' });
+            say(op, { state: 'unspent' });
             continue;
           }
           const by = String(row.spentIn.txid ?? '').toLowerCase();
           if (/unknown/i.test(String(row.spentIn.status ?? '')) || by === op.slice(0, 64))
-            out.set(op, { state: 'unknown' });
-          else if (TXID.test(by)) out.set(op, { state: 'spent', by, confirmed: row.spentIn.status === 'confirmed' });
+            say(op, { state: 'unknown' });
+          else if (TXID.test(by)) say(op, { state: 'spent', by, confirmed: row.spentIn.status === 'confirmed' });
         }
+        for (const op of twice) out.delete(op); // two answers for one coin are none
         return out;
       } catch {
         await sleep(Math.min(8000, 1000 * 2 ** i));

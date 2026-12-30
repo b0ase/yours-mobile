@@ -8,7 +8,7 @@ import { getWalletBalance } from './wallet';
  * (services/inboundSync.ts coinCheckProgress). Until it is through, the balance is not the whole of it, and every screen
  * that shows a balance says so (components/CoinCheckNote.tsx). One asker for the page, whoever shows it.
  */
-export type CoinCheck = { done: number; total: number; waiting?: boolean };
+export type CoinCheck = { done: number; total: number; waiting?: boolean; held?: boolean };
 
 /** Asked this often while coins are being checked, and this often otherwise (while anything shows it). */
 export const COIN_CHECK_FAST_MS = 2_000;
@@ -18,7 +18,12 @@ export const COIN_CHECK_IDLE_MS = 30_000;
  * word after a number in running text. */
 export const coinCheckLine = (c: CoinCheck | undefined, short?: 'line' | 'word'): string => {
   if (!c) return '';
-  if (short === 'word') return 'still checking';
+  if (short === 'word') return c.held ? 'some coins held' : 'still checking';
+  if (c.held) {
+    const n = c.total - c.done;
+    const some = `${n} coin${n === 1 ? '' : 's'} held for up to a week`;
+    return short === 'line' ? some : `${some}: another of your devices may still be using ${n === 1 ? 'it' : 'them'}`;
+  }
   if (short === 'line')
     return c.waiting
       ? `Not all counted: ${c.total - c.done} waiting for the network`
@@ -49,7 +54,11 @@ const ask = async () => {
       const r = await sendMessageAsync<Answer>({ action: 'COIN_CHECK' });
       if (r?.success) {
         const next = r.data ?? undefined;
-        const moved = now?.done !== next?.done || now?.total !== next?.total || now?.waiting !== next?.waiting;
+        const moved =
+          now?.done !== next?.done ||
+          now?.total !== next?.total ||
+          now?.waiting !== next?.waiting ||
+          now?.held !== next?.held;
         if (moved) {
           now = next;
           subs.forEach((f) => f());

@@ -39,6 +39,20 @@ test('each coin by its own row: unspent, spent (in a block or not yet), never se
   );
 });
 
+test('one coin given two different answers has none; the same answer twice is one', async () => {
+  const { look } = lookup([
+    () =>
+      Response.json([
+        row(1),
+        row(1, { spentIn: { txid: id(9), vin: 0, status: 'confirmed' } }),
+        row(2),
+        row(2),
+        row(3),
+      ]),
+  ]);
+  expect([...(await look([1, 2, 3].map(op))).keys()]).toEqual([op(2), op(3)]);
+});
+
 test('a rate limit is waited out, and a page that is no answer says nothing', async () => {
   const slow = lookup([() => new Response('<html>429</html>', { status: 429 }), () => Response.json([row(1)])]);
   expect(await slow.look([op(1)])).toEqual(new Map([[op(1), { state: 'unspent' as const }]]));

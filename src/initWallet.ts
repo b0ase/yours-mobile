@@ -124,7 +124,7 @@ import { ALLOWANCES_ENABLED } from './services/allowanceFlag';
 import { guardEverySpendAsks, revokeStoredSpendingGrants } from './services/everySpendAsks';
 import { guardPModuleSpends } from './services/pModuleSpendGate';
 import { guardAssetIdLoads } from './services/assetIdCheck';
-import { eitherChainSource, oneSatChainLookups, type ChainLookups } from './services/chainSources';
+import { eitherChainSource, oneSatChainLookups, type OneSatLookups } from './services/chainSources';
 import {
   markDeviceStore,
   installInboundSyncGuard,
@@ -705,14 +705,15 @@ const checkBackupRows = (keys: Keys, account: Account | undefined, storageIdenti
     ...eitherChainSource(woc, () => second),
     // Many coins in one request (a restore brings hundreds): one WhatsOnChain doesn't answer for is asked as above.
     look: woc.look,
+    second: async (ops) => (await second?.spentMany(ops)) ?? new Map(),
     readRecord: walletRecords(root),
     log: (...a) => console.warn(...a),
   };
   const stop = registerInboundVerifier(storageIdentityKey, root.toPublicKey().toString(), verifier);
-  let second: ChainLookups | undefined;
+  let second: OneSatLookups | undefined;
   return Object.assign(stop, {
     verifier,
-    useSecondSource: (s: ChainLookups | undefined) => {
+    useSecondSource: (s: OneSatLookups | undefined) => {
       second = s;
     },
   });
@@ -1022,6 +1023,7 @@ export const initWallet = async (
   const deviceStore = (): AdmitStore | undefined =>
     managed._stores?.map((m) => m.storage).find((s): s is StorageIdb => s instanceof StorageIdb) as never;
   stopBackupCheck.useSecondSource(oneSatChainLookups(toolboxServices));
+  stopBackupCheck.verifier.rootStands = headerRoots(toolboxServices);
   // A held BSV-21 coin the chain calls unspent: the token overlay's word, read through tokenOverlayVerdict (fix 7). Only
   // its 'spent' holds the coin back; an error or an unfunded overlay never does. Set before the first admission run
   // is scheduled (onQueued below), from the factory's 1Sat services.

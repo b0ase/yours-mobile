@@ -430,7 +430,7 @@ export async function heldPayments(
 }
 
 /** An admission-list entry (services/inboundSync.ts PendingAdmission), as much as this needs. */
-export type AdmissionEntry = { kind: 'coin' | 'tx'; txid: string; vout?: number; quiet?: true };
+export type AdmissionEntry = { kind: 'coin' | 'tx'; txid: string; vout?: number; quiet?: true; unseen?: true };
 
 /**
  * Coins on the admission list that this device holds as not spendable yet (and not spent), less those the headline
@@ -448,8 +448,8 @@ export async function arrivingFromAdmissions(
   const seen = new Set<string>();
   let total = 0;
   for (const e of entries) {
-    // One no copy calls spendable may be long spent: not arriving until the chain has said.
-    if (e.kind !== 'coin' || e.quiet || typeof e.vout !== 'number' || !e.txid) continue;
+    // One no copy calls spendable may be long spent, and one the chain has never seen may never come: not arriving.
+    if (e.kind !== 'coin' || e.quiet || e.unseen || typeof e.vout !== 'number' || !e.txid) continue;
     const key = `${e.txid.toLowerCase()}.${e.vout}`;
     if (seen.has(key) || outpoints.has(key) || spenders.has(e.txid.toLowerCase())) continue;
     seen.add(key);
