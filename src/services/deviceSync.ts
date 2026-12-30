@@ -46,10 +46,18 @@ export type DeviceSyncDeps = {
   now?: () => number;
   /**
    * After every pull: it went through (all its pages, yields included), or it failed. For the balance card's "Synced
-   * with your other devices" line (services/balanceTruth.ts); display only, never awaited.
+   * with your backup" line (services/balanceTruth.ts); display only, never awaited.
    */
   onPull?: (r: { ok: true } | { ok: false; error: string }) => void;
+  /**
+   * How saving to the backup is going, for the same line; display only, never awaited. 'waiting': something changed here
+   * that no push has carried yet (told once, until a push goes through). 'ok': a push went through; `waitingSince`: a
+   * change made while it ran, still to go. 'failed': a push didn't go through (or its backup couldn't be reached).
+   */
+  onPush?: (r: PushNews) => void;
 };
+
+export type PushNews = { at: 'waiting' } | { at: 'ok'; waitingSince?: number } | { at: 'failed' };
 
 export const PUSH_DELAY_MS = 20_000;
 /**
@@ -84,6 +92,9 @@ export const isPushWait = (e: unknown): boolean => /push waits for /.test(errTex
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** The answer of a sync on a wallet that has closed. */
+const CLOSED: DeviceSyncResult = { ok: false, error: 'the wallet has closed' };
+
 export function createDeviceSync(deps: DeviceSyncDeps) {
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = deps.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
@@ -94,6 +105,8 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
   /** A full sync asked for while a push runs: it starts when that push ends (review 20, L6). */
   let fullAfter: Promise<DeviceSyncResult> | null = null;
   let pushTimer: unknown = null;
+  /** The wallet has closed: its stores are gone, so nothing starts, retries or is reported from here on. */
+  let stopped = false;
   let failures = 0;
   let pendingPush = false;
   /** When a push last went through (ms), 0 before the first: "Up to date" needs one with nothing waiting. */
@@ -117,6 +130,21 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
     }
   };
 
+  /** The first change no push has carried yet, and whether one came while a push ran (ms). */
+  let unsavedSince: number | undefined;
+  const reportPush = (r: PushNews) => {
+    try {
+      deps.onPush?.(r);
+    } catch {
+      /* display only */
+    }
+  };
+  const unsaved = () => {
+    if (stopped || unsavedSince !== undefined || !deps.applies()) return;
+    unsavedSince = now();
+    reportPush({ at: 'waiting' });
+  };
+
   const retryLater = (capMs = Infinity) => {
     const wait = Math.min(capMs, BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)]);
     schedule(wait);
@@ -125,6 +153,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
 
   /** Not this device's turn to sync (checked at the start and again after every wait for an own payment). */
   const notNow = (mode: 'full' | 'push' = 'push'): DeviceSyncResult | null => {
+    if (stopped) return CLOSED;
     if (!deps.applies()) return { ok: true, pulled: false, pushed: false };
     if (deps.busy?.()) {
       if (mode === 'full') pendingFull = true; // deferred: tried again as a pull
@@ -145,6 +174,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
     const first = notNow(mode);
     if (first) return first;
     let pulled = false;
+    let carried: number | undefined;
     try {
       // An own payment running now goes first: this run takes the storage queue after it.
       const before = await myTurn();
@@ -171,6 +201,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
           pendingFull = false;
           lastPullOkAt = now();
         } catch (e) {
+          if (stopped) return CLOSED;
           pullError = e;
           pendingFull = true; // the retry pulls again
         }
@@ -179,11 +210,14 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
       }
       const t1 = now();
       pendingPush = false;
+      carried = unsavedSince;
+      unsavedSince = undefined; // a change from here on is not in this push
       // A push cycle is never paused (services/pushView.ts); a payment goes first before it or between backups.
       for (;;) {
         const stop = await myTurn();
         if (stop) {
           pendingPush = true;
+          unsavedSince = carried ?? unsavedSince;
           return stop;
         }
         if ((await deps.push()) !== 'yielded') break;
@@ -195,6 +229,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
           `[deviceSync] ${mode} took ${t2 - t0} ms (${pulled ? `pull ${t1 - t0} ms, ` : ''}push ${t2 - t1} ms${yields ? `, let own payments go first ${yields}×` : ''})`,
         );
       if (!pendingPush) lastPushOkAt = Date.now();
+      reportPush(unsavedSince === undefined ? { at: 'ok' } : { at: 'ok', waitingSince: unsavedSince });
       if (pullError !== undefined) {
         // The push went through; the pull is retried (as a full sync) on the back-off.
         failures++;
@@ -209,8 +244,12 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
       failures = 0;
       return { ok: true, pulled, pushed: true };
     } catch (e) {
+      // Closed under this run: its store went away ("must call makeAvailable"), no fault of the backup's.
+      if (stopped) return CLOSED;
       // Failed before its pull was tried (backup not connected): the card's sync line keeps its last good time.
       if (mode === 'full' && !pullDone) reportPull({ ok: false, error: errText(e) });
+      unsavedSince = carried ?? unsavedSince;
+      reportPush({ at: 'failed' });
       failures++;
       pendingPush = true;
       if (mode === 'full' && !pulled) pendingFull = true; // the retry pulls again
@@ -256,6 +295,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
   };
 
   function schedule(ms: number) {
+    if (stopped) return;
     pendingPush = true;
     if (pushTimer) clearTimer(pushTimer);
     pushTimer = setTimer(() => {
@@ -273,6 +313,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
    */
   const pushNow = async (o: { busyWaitMs?: number[]; sleep?: (ms: number) => Promise<void> } = {}) => {
     const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    if (stopped) return CLOSED;
     if (!deps.applies()) return { ok: true, pulled: false, pushed: false } as DeviceSyncResult;
     for (const wait of o.busyWaitMs ?? [1_000, 2_000, 4_000]) {
       if (!deps.busy?.()) break;
@@ -294,9 +335,12 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
     pushNow,
     /** Something changed here: update the backup shortly (debounced; the latest change resets the wait). */
     changed: () => {
+      unsaved();
       if (failures === 0) schedule(PUSH_DELAY_MS);
       else pendingPush = true; // a back-off retry is already scheduled and will carry it
     },
+    /** The last push left something behind that will go later: not everything is saved yet. */
+    unsaved,
     /**
      * Pull (a full sync) when the last good pull is older than `maxAgeMs`: the open wallet's timer (PULL_STALE_MS every
      * PULL_TIMER_MS) and a wallet page coming to the front (FOREGROUND_STALE_MS). Paced: at most one per PULL_MIN_GAP_MS,
@@ -304,7 +348,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
      * (retried as a pull). Resolves null when it didn't start one.
      */
     pullIfStale: (maxAgeMs = PULL_STALE_MS): Promise<DeviceSyncResult> | null => {
-      if (!deps.applies()) return null;
+      if (stopped || !deps.applies()) return null;
       const t = now();
       if (lastPullOkAt !== undefined && t - lastPullOkAt < maxAgeMs) return null;
       if (running && runningMode === 'full') return null;
@@ -318,6 +362,15 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
      * after a pull, services/pullIntegrity.ts) stops so the push starts sooner.
      */
     pushWaiting: () => pushWaiting > 0,
+    /**
+     * The wallet is closing: drop the waiting push or retry, and let a run already under way end quietly. The next open
+     * starts with a full sync, so nothing waiting is lost.
+     */
+    stop: () => {
+      stopped = true;
+      if (pushTimer) clearTimer(pushTimer);
+      pushTimer = null;
+    },
     /** For tests and diagnostics. */
     state: () => ({
       failures,

@@ -176,6 +176,30 @@ describe('legacy pay key (walletWif)', () => {
   });
 });
 
+describe('takeInLegacyOrd: one address that can’t be read', () => {
+  test('is counted as failed, and the other address is still read', async () => {
+    const pay = PrivateKey.fromRandom();
+    const payAddr = pay.toPublicKey().toAddress();
+    const undo = installLegacySigner(fakeWallet() as never, { ord: key, pay });
+    const asked: string[] = [];
+    const r = await takeInLegacyOrd({
+      wallet: { listOutputs: async () => ({ totalOutputs: 0, outputs: [] }) },
+      services: {
+        owner: {
+          getTxos: async function* (address: string) {
+            asked.push(address);
+            if (address === payAddr) yield { type: 'done' };
+          },
+        },
+        txo: { search: async () => null },
+      } as never,
+    });
+    expect(asked).toEqual([addr, payAddr]);
+    expect(r).toEqual({ added: 0, failed: 1 });
+    undo();
+  });
+});
+
 describe('syncLegacyOrd: tokens, names and plain BSV', () => {
   const T1 = 'd'.repeat(64);
   const T2 = 'e'.repeat(64);

@@ -1,4 +1,6 @@
+import 'fake-indexeddb/auto';
 import { describe, expect, test } from 'bun:test';
+import { StorageIdb, StorageProvider, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import {
   BACKOFF_MS,
   PULL_MIN_GAP_MS,
@@ -520,4 +522,132 @@ describe('a push that waits for a transaction to move on retries soon (services/
     await sync.syncNow();
     expect(c.pending()).toEqual([BACKOFF_MS[1]]);
   });
+});
+
+describe('the wallet closes under a sync (new wallet, 30 Dec 2026)', () => {
+  test('the cause: the toolbox’s push on stores that have closed', async () => {
+    const open = async (name: string) => {
+      const s = new StorageIdb(StorageProvider.createStorageBaseOptions('main'));
+      (s as unknown as { dbName: string }).dbName = name;
+      await s.migrate(name, name);
+      await s.makeAvailable();
+      return s;
+    };
+    const [device, backup] = [await open('closing-device'), await open('closing-backup')];
+    const id = `02${'11'.repeat(32)}`;
+    const m = new WalletStorageManager(id, device, []);
+    const auth = await m.getAuth();
+    await m.destroy(); // initWallet's close, with a push still to come
+    await expect(m.syncToWriter(auth, backup)).rejects.toThrow('must call "makeAvailable" before accessing "settings"');
+  });
+
+  for (const how of ['the stores go away', 'a normal close, which waits for it'] as const)
+    test(`closing while a push is being written (${how}): nothing reported as failed, and the backup ends up with it`, async () => {
+      const gone = how === 'the stores go away';
+      const open = async (name: string) => {
+        const s = new StorageIdb(StorageProvider.createStorageBaseOptions('main'));
+        (s as unknown as { dbName: string }).dbName = name;
+        await s.migrate(name, name);
+        await s.makeAvailable();
+        return s;
+      };
+      const id = `02${'22'.repeat(32)}`;
+      const session = async () => {
+        const [device, backup] = [await open(`midwrite-device-${gone}`), await open(`midwrite-backup-${gone}`)];
+        const m = new WalletStorageManager(id, device, []);
+        const auth = await m.getAuth();
+        const baskets = async (s: StorageIdb) => {
+          const { user } = await s.findOrInsertUser(id);
+          return (await s.findOutputBaskets({ partial: { userId: user.userId } })).map((b) => b.name);
+        };
+        return { device, backup, m, auth, baskets };
+      };
+
+      const one = await session();
+      await one.device.findOrInsertOutputBasket(one.auth.userId!, 'made just before closing');
+      const seen: unknown[] = [];
+      let raw: unknown;
+      const { sync, c } = harness({
+        push: async () => {
+          try {
+            await one.m.syncToWriter(one.auth, one.backup);
+          } catch (e) {
+            raw = e;
+            throw e;
+          }
+        },
+        log: (...a) => seen.push(a),
+      });
+      // The wallet closes as the first page is being written to the backup.
+      const write = one.backup.processSyncChunk.bind(one.backup);
+      let pages = 0;
+      let closed: Promise<void> | undefined;
+      one.backup.processSyncChunk = async (...a) => {
+        const page = write(...a);
+        if (++pages === 1) {
+          sync.stop();
+          // The manager's own close takes the storage queue, which the push holds: it runs once the push has ended.
+          if (gone) await Promise.all([one.device.destroy(), one.backup.destroy()]);
+          else closed = one.m.destroy();
+        }
+        return page;
+      };
+      const r = await sync.pushNow();
+      await closed;
+      if (gone) {
+        expect(r).toEqual({ ok: false, error: 'the wallet has closed' });
+        expect(pages).toBe(1);
+        expect(raw).toBeInstanceOf(Error); // the store ended it, not a stand-in
+      } else {
+        expect(r.ok).toBe(true);
+        await one.backup.destroy();
+      }
+      expect(seen).toEqual([]);
+      expect(c.pending()).toEqual([]);
+      expect(sync.state().failures).toBe(0);
+
+      const two = await session();
+      const next = harness({ push: async () => void (await two.m.syncToWriter(two.auth, two.backup)) });
+      expect((await next.sync.syncNow()).ok).toBe(true);
+      expect(await two.baskets(two.backup)).toContain('made just before closing');
+      await two.m.destroy();
+      await two.backup.destroy();
+    });
+
+  test('its waiting push is dropped, and nothing starts or retries on the closed stores', async () => {
+    const { sync, calls, c } = harness();
+    sync.changed();
+    expect(c.pending()).toHaveLength(1);
+    sync.stop();
+    expect(c.pending()).toEqual([]);
+    sync.changed();
+    expect(sync.pullIfStale(0)).toBeNull();
+    expect((await sync.syncNow()).ok).toBe(false);
+    expect((await sync.pushNow()).ok).toBe(false); // never "sent": a Store payment must not go on it
+    await c.advance(BACKOFF_MS[5]);
+    expect(calls).toEqual([]);
+  });
+
+  for (const at of ['pull', 'push'] as const)
+    test(`a run in its ${at} ends quietly: no failure logged, reported or retried`, async () => {
+      let closed: () => void = () => undefined;
+      const gate = new Promise<void>((r) => (closed = r));
+      const seen: unknown[] = [];
+      const gone = async () => {
+        await gate;
+        throw new Error('must call "makeAvailable" before accessing "settings"');
+      };
+      const { sync, c } = harness({
+        [at]: gone,
+        log: (...a) => seen.push(a),
+        onPull: (r) => at === 'pull' && seen.push(r),
+      });
+      const run = sync.syncNow();
+      await new Promise((r) => setTimeout(r, 0));
+      sync.stop();
+      closed();
+      expect(await run).toEqual({ ok: false, error: 'the wallet has closed' });
+      expect(seen).toEqual([]);
+      expect(c.pending()).toEqual([]);
+    });
 });

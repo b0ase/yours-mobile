@@ -13,6 +13,9 @@ import {
   isReconnectRequestId,
   gatesConnect,
   needsReconnect,
+  IDENTITY_SHEET_LINE,
+  reconnectRequest,
+  throughReconnect,
   leaveStands,
   ReconnectAsks,
   noteCall,
@@ -2136,22 +2139,12 @@ const SITE_READ_LEFT_KEYS: Record<string, string> = {
 
 /** One reconnect sheet per site: identity calls that arrive while it is open share its answer. */
 const reconnectAsks = new ReconnectAsks();
-const IDENTITY_SHEET_LINE = 'identity key retrieval';
 let reconnectCounter = 0;
 /** Shows "Reconnect to <site>?" (the connect sheet); resolves on Reconnect, rejects on Not now. */
 const askReconnect = (originator: string): Promise<void> =>
   new Promise<void>((resolve, reject) => {
     const requestID = `${RECONNECT_ID_PREFIX}${Date.now().toString(36)}-${(reconnectCounter++).toString(36)}`;
-    const request = {
-      requestID,
-      type: 'protocol',
-      originator,
-      // Display only: the sheet reads it as the identity-key line. No key is derived from it.
-      protocolID: [1, IDENTITY_SHEET_LINE],
-      counterparty: 'self',
-      reconnect: true,
-      reason: 'Reconnect after disconnect',
-    } as unknown as BundledRequest & BundleRequest;
+    const request = reconnectRequest(originator, requestID) as unknown as BundledRequest & BundleRequest;
     pendingPermissionRequests.set(requestID, {
       request,
       resolve: () => {
@@ -6151,32 +6144,30 @@ if (!(
             return true;
           case CWIEventName.GET_PUBLIC_KEY:
             runDappRequest(
-              (gateAsk ?? Promise.resolve(false)).then(async (ask) => {
-                if (ask) {
-                  try {
-                    await reconnectAsks.ask(message.originator, () => askReconnect(message.originator));
-                  } catch (e) {
-                    // The person's No carries the standard code; a sheet that could not be shown or expired keeps its own.
-                    const coded = errorCode(e);
-                    sendResponse(
-                      coded && coded !== USER_DENIED_CODE
-                        ? cwiFailure(CWIEventName.GET_PUBLIC_KEY, e, message.originator, 'before')
-                        : {
-                            type: CWIEventName.GET_PUBLIC_KEY,
-                            success: false,
-                            error: RECONNECT_DENIED_MESSAGE,
-                            ...USER_DENIED_FIELDS,
-                          },
-                    );
-                    return;
+              throughReconnect<unknown>(gateAsk ?? Promise.resolve(false), {
+                ask: () => reconnectAsks.ask(message.originator, () => askReconnect(message.originator)),
+                refuse: (e) => {
+                  // The person's No carries the standard code; a sheet that could not be shown or expired keeps its own.
+                  const coded = errorCode(e);
+                  sendResponse(
+                    coded && coded !== USER_DENIED_CODE
+                      ? cwiFailure(CWIEventName.GET_PUBLIC_KEY, e, message.originator, 'before')
+                      : {
+                          type: CWIEventName.GET_PUBLIC_KEY,
+                          success: false,
+                          error: RECONNECT_DENIED_MESSAGE,
+                          ...USER_DENIED_FIELDS,
+                        },
+                  );
+                },
+                answer: async () => {
+                  // First identity-key request this session: the site's manifest as ONE sheet, before the key.
+                  if (wantsManifestSheet(message.params, message.originator, ADMIN_ORIGINATOR)) {
+                    const site = message.originator;
+                    await manifestOnce.run(site, async () => (await ensureWallet()).waitForAuthentication({}, site));
                   }
-                }
-                // First identity-key request this session: the site's manifest as ONE sheet, before the key.
-                if (wantsManifestSheet(message.params, message.originator, ADMIN_ORIGINATOR)) {
-                  const site = message.originator;
-                  await manifestOnce.run(site, async () => (await ensureWallet()).waitForAuthentication({}, site));
-                }
-                return trackProtocolCall(() => processCWIGetPublicKey(message, sendResponse));
+                  return trackProtocolCall(() => processCWIGetPublicKey(message, sendResponse));
+                },
               }),
             );
             return true;
@@ -6426,7 +6417,7 @@ if (!(
       .syncDevices()
       .then(async (r) => {
         if (!r.ok) throw new Error(r.error);
-        const log = r.pushed ? 'Synced with your other devices' : await ctx.storage.updateBackups();
+        const log = r.pushed ? 'Synced with your backup' : await ctx.storage.updateBackups();
         sendResponse({ type: 'STORAGE_SYNC_BACKUPS', success: true, data: { log, pulled: r.pulled } });
       })
       .catch((error: unknown) => {

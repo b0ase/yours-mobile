@@ -6,6 +6,8 @@ type SnackbarContextType = {
   message: string | null;
   snackBarType: SnackbarType | null;
   addSnackbar: (message: string, type: SnackbarType, duration?: number) => void;
+  /** Take down what is showing: it was about a step the person has left. */
+  clearSnackbar: () => void;
 };
 
 export const SnackbarContext = createContext<SnackbarContextType | null>(null);

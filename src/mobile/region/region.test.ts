@@ -34,6 +34,7 @@ import { parseInlineActions, regionActions } from '../agent/inlineActions';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NotInRegion, RegionGate } from './RegionGate';
+import { PriceCell } from '../wallet/BuyBsv';
 import { defaultDock, shownDockFor } from '../phone/dockModel';
 
 /** In-memory Storage stand-in; `broken` throws on every call (private mode, blocked site data). */
@@ -277,6 +278,7 @@ describe('UK region gate: effective gates and routes', () => {
     for (const u of ['https://www.tokenblaster.lol/arcade/terrornode', 'https://bchatx.com'])
       expect(isExchangeSite(u)).toBe(false);
   });
+  const buyBsv = readFileSync(new URL('../wallet/BuyBsv.tsx', import.meta.url), 'utf8');
   test('rendered: a gated route shows the page only outside the UK; UK and unknown get the not-available screen', () => {
     const page = () =>
       renderToStaticMarkup(createElement(RegionGate, { kind: 'market', children: createElement('p', null, 'PAGE') }));
@@ -287,15 +289,35 @@ describe('UK region gate: effective gates and routes', () => {
     for (const st of ['uk', 'unknown'] as const) {
       __setRegionStatusForTests(st);
       for (const html of [page(), line()]) {
-        expect(html).toContain('Not available in the UK');
+        // Unknown is closed too, but we don't say the person is in the UK.
+        expect(html.includes('Not available in the UK')).toBe(st === 'uk');
+        expect(html.includes('We couldn’t confirm where you are')).toBe(st === 'unknown');
         expect(html).not.toContain('PAGE');
         expect(html).not.toContain('href=');
         expect(html.includes('Retry')).toBe(st === 'unknown');
       }
     }
+    // Where the place alone doesn't say what is missing, the line names it.
+    const named = () => renderToStaticMarkup(createElement(NotInRegion, { what: 'Buying and swapping BSV' }));
+    expect(named()).toContain('We couldn’t confirm where you are');
+    expect(named()).not.toContain('Buying');
+    __setRegionStatusForTests('uk');
+    expect(named()).toContain('Buying and swapping BSV: not available in the UK');
+    // Only what this build has: a store build has neither, so home shows no line at all (and the store check bans it).
+    expect(buyBsv).toContain(
+      '{(SWAP_ENABLED || BUY_CRYPTO_ENABLED) && <NotInRegion className="w-[92%] mb-2" what={HOME_GATED} />}',
+    );
     __setRegionStatusForTests('checking');
     expect(page()).not.toContain('PAGE');
     expect(line()).toBe('');
+  });
+  test('the price tile is a button only where it opens the charts', () => {
+    const cell = (onOpen?: () => void) => renderToStaticMarkup(createElement(PriceCell, { rate: 13.98, onOpen }));
+    expect(cell(() => undefined)).toContain('<button');
+    const plain = cell();
+    expect(plain).toContain('$13.98');
+    expect(plain).not.toMatch(/<button|role="button"|cursor-pointer|border/);
+    expect(buyBsv).toContain('onOpen={chartsOk ? () => setPortfolioOpen(true) : undefined}');
   });
   test('every other entry point goes through the gate', () => {
     const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');

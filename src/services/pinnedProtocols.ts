@@ -71,7 +71,7 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     origins: ['bmintx.com', 'www.bmintx.com'],
     label: 'Your private archive (bMintX)',
     description:
-      'bMintX wants to lock your imported posts with your own keys before they go on chain. Only your 12 words can open them; nothing is made public unless you choose.',
+      'bMintX wants to lock your imported posts with your own keys before they go on chain. Nothing is made public unless you choose.',
   },
   {
     // bvideox.com mint step (24 Oct 2026): each video's record is encrypted with these keys (counterparty self).
@@ -79,7 +79,7 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     origins: ['bvideox.com', 'www.bvideox.com'],
     label: 'Your video records (bVideoX)',
     description:
-      'bVideoX wants to lock your video records with your own keys before they go on chain. Only your 12 words can open them; nothing is made public unless you choose.',
+      'bVideoX wants to lock your video records with your own keys before they go on chain. Nothing is made public unless you choose.',
     // bvideox.com mint/records.js: description `bVideoX: 3 private video records`.
     mint: { verb: 'Mint', noun: 'video', countFrom: /(\d+) private video records?/i },
   },
@@ -90,7 +90,7 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     origins: ['bjobsx.com', 'www.bjobsx.com'],
     label: 'Your work records (bJobsX)',
     description:
-      'bJobsX wants to lock your profile records with your own keys before they go on chain, and to sign your public profile when you publish it. Only your 12 words can open them; nothing is made public unless you choose.',
+      'bJobsX wants to lock your profile records with your own keys before they go on chain, and to sign your public profile when you publish it. Nothing is made public unless you choose.',
     // bjobsx.com mint: description `bJobsX: 3 private profile records`.
     mint: { verb: 'Mint', noun: 'profile record', countFrom: /(\d+) private profile records?/i },
   },
@@ -100,7 +100,7 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     origins: ['bdrivex.com', 'www.bdrivex.com'],
     label: 'Your file records (bDriveX)',
     description:
-      'bDriveX wants to lock your file records with your own keys before they go on chain. Only your 12 words can open them; nothing is made public unless you choose.',
+      'bDriveX wants to lock your file records with your own keys before they go on chain. Nothing is made public unless you choose.',
     // bdrivex.com mint: description `bDriveX: 3 private file records`.
     mint: { verb: 'Mint', noun: 'file record', countFrom: /(\d+) private file records?/i },
   },
@@ -110,7 +110,7 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     origins: ['bcalx.com', 'www.bcalx.com'],
     label: 'Your calendar records (bCalX)',
     description:
-      'bCalX wants to lock your calendar records with your own keys before they go on chain. Only your 12 words can open them; nothing is made public unless you choose.',
+      'bCalX wants to lock your calendar records with your own keys before they go on chain. Nothing is made public unless you choose.',
     // bx-starter-kit mint: description `bCalX: 3 private calendar records`.
     mint: { verb: 'Mint', noun: 'calendar record', countFrom: /(\d+) private (?:calendar )?records?/i },
   },
@@ -123,7 +123,7 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     origins: ['www.bchatx.com', 'bchatx.com', 'chat.bwalletx.com', 'scammerscartel.com', 'www.scammerscartel.com'],
     label: 'Your private messages (bChatX)',
     description:
-      'bChatX wants to keep a locked copy of the key to your private messages, so you can read them on your other devices. Only your 12 words can open it.',
+      'bChatX wants to keep a locked copy of the key to your private messages, so you can read them on your other devices.',
   },
   {
     // bChatX encrypted PRIVATE ROOMS (bit-sign docs/E2EE-PRIVATE-ROOMS.md, 4 Dec 2026): each sealed room message is signed
@@ -149,9 +149,9 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     // same stored copy are served on both sites, so both are home; every other site is refused.
     protocolID: [2, 'bchat documents'],
     origins: ['www.bchatx.com', 'bchatx.com', 'chat.bwalletx.com', 'www.bit-sign.online', 'bit-sign.online'],
-    label: 'Your private documents (bChatX)',
+    label: 'Your private documents',
     description:
-      'bChatX wants to open the key to your private documents with your wallet, so you can read them on any device. Only your 12 words can open it.',
+      'This site wants to open the key to your private documents with your wallet, so you can read them on any device.',
   },
   {
     // scammerscartel.com Battle for BSV (CTO review of scammerscartel PR 244, 25 Nov 2026): each player's stake is locked to a 2-of-3

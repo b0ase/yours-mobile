@@ -48,6 +48,8 @@ export type Settings = {
   sweepCompleted?: boolean;
   /** Items still at the legacy addresses after the last sweep; the home migration card stays while > 0. */
   legacyLeft?: number;
+  /** Old addresses the last sweep's scan couldn't fully read. Not items: what they hold isn't known. */
+  legacyUnread?: number;
   /**
    * Lock BSV plans (names, modes, dollar targets: src/mobile/locks/schedule.ts LockPlan). Mirrored here so
    * the encrypted backup file carries them and a restore brings them back. The coins never depend on them.

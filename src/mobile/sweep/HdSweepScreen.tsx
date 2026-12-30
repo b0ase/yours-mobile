@@ -10,6 +10,7 @@ import {
   bsv21SweepInputs,
   mergeTokenBalances,
   scanAddress,
+  unreadLine,
   type ScannedAssets,
   type TokenBalance,
 } from '../../sweep/scanner';
@@ -145,6 +146,8 @@ type Found = {
   sfp: SfpOutput[];
   /** BSV, NFTs, each token: what can be ticked, plus 1-sat outputs that may be tokens (never swept). */
   plan: Plan;
+  /** Addresses the index couldn't read, or read only in part: what they hold isn't all here. */
+  unread: { address: string }[];
 };
 
 const emptyAssets = (): ScannedAssets => ({
@@ -343,9 +346,13 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
       let done = 0;
       setProgress(`Looking for coins and tokens: 0 of ${used.size} addresses`);
       const scanAll = mapLimit([...used.entries()], 4, async ([address, wif]) => {
-        const r = await scanAddress(services, address);
+        // One address that can't be read doesn't hide what the others hold: it is named on the next screen.
+        const r = await scanAddress(services, address).catch((e) => {
+          console.warn('[sweep] address not read:', e);
+          return undefined;
+        });
         setProgress(`Looking for coins and tokens: ${++done} of ${used.size} addresses`);
-        return { r, wif };
+        return { address, r, wif };
       });
       const sfpAll = (async (): Promise<SfpOutput[]> => {
         if (!mbAddresses.size) return [];
@@ -362,7 +369,9 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
       const assets = emptyAssets();
       const keyFor = new Map<string, string>();
       const tokens: TokenBalance[] = [];
+      const unread = scanned.filter(({ r }) => !r || r.incomplete).map(({ address }) => ({ address }));
       for (const { r, wif } of scanned) {
+        if (!r) continue;
         const own = (o: IndexedOutput) => keyFor.set(o.outpoint, wif);
         [...r.funding, ...r.ordinals, ...r.opnsNames, ...r.bsv20Tokens, ...r.locked, ...r.runJigs].forEach(own);
         r.bsv21Tokens.forEach((t) => [...t.outputs, ...t.unknown].forEach(own));
@@ -400,7 +409,7 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
       console.info(
         `[sweep] scan: find ${Math.round(t1 - t0)} ms (${checked} lookups), holdings ${Math.round(t2 - t1)} ms (${used.size} addresses)`,
       );
-      setFound({ matches, addresses: used.size, assets, keyFor, sfp, plan });
+      setFound({ matches, addresses: used.size, assets, keyFor, sfp, plan, unread });
       setSelected(defaultSelection(plan));
       setStep('review');
     } catch (e) {
@@ -508,8 +517,8 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
     // The sweeps are this wallet's own actions, so the new outputs are already in its database: reload the
     // home balance and token / NFT lists now rather than waiting for a tap on Refresh.
     if (moved) requestWalletRefresh();
-    // After a test sweep the phrase stays so "Scan again" can sweep the rest.
-    if (!testOnly) {
+    // After a test sweep, or one with addresses still unread, the phrase stays so "Scan again" can sweep the rest.
+    if (!testOnly && !found.unread.length) {
       setPhrase('');
       setPassphrase('');
     }
@@ -658,6 +667,24 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
           </div>
         )}
 
+        {(step === 'review' || step === 'done') && !!found?.unread.length && (
+          <div
+            className="rounded-2xl p-4 flex flex-col gap-2"
+            style={{ background: PANEL, border: `1px solid ${RED}` }}
+          >
+            <p className="text-sm break-words" style={{ color: RED }}>
+              {unreadLine(found.unread)}
+            </p>
+            <button
+              onClick={() => void scan()}
+              className="rounded-xl py-2 text-sm font-semibold text-white"
+              style={{ border: `1px solid ${LINE}` }}
+            >
+              Scan again
+            </button>
+          </div>
+        )}
+
         {step === 'review' && found && a && (
           <>
             <div className="rounded-2xl p-4 flex flex-col gap-2" style={{ background: PANEL }}>
@@ -767,7 +794,11 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
               </p>
             )}
             {nothing ? (
-              <p className="text-sm text-white">This wallet was used, but there is nothing left in it to sweep.</p>
+              <p className="text-sm text-white">
+                {found.unread.length
+                  ? 'Nothing to sweep at the addresses we could read.'
+                  : 'This wallet was used, but there is nothing left in it to sweep.'}
+              </p>
             ) : (
               <button
                 onClick={() => (bigBsv ? setBetaSheet(true) : void sweep())}
@@ -846,7 +877,7 @@ export const HdSweepScreen = ({ onBack, initialPhrase }: { onBack: () => void; i
                 </div>
               </div>
             ))}
-            {wasTest && (
+            {wasTest && !found?.unread.length && (
               <>
                 <p className="text-xs" style={{ color: MUTED }}>
                   Once the test shows in your wallet and you’ve sent some back out, scan again to sweep the rest.

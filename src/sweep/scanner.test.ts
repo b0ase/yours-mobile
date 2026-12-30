@@ -1,7 +1,17 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { OneSatServices } from '@1sat/client';
 import type { IndexedOutput, TxoQueryOptions } from '@1sat/types';
-import { bsv21Amount, bsv21SweepInputs, mergeTokenBalances, scanAddress, type TokenBalance } from './scanner';
+import {
+  bsv21Amount,
+  bsv21SweepInputs,
+  mergeTokenBalances,
+  scanAddress,
+  scanAddresses,
+  unreadLine,
+  type TokenBalance,
+} from './scanner';
 
 const ADDR = '1JAkpKrMKUWy7Fon8CjLd9Ue89EuGaFa1B';
 const SCAMMERS = '1d468d38277e6a7a80cccdd8719b230b61a1370d3b61c2b2497fa06a7af7c479_0';
@@ -204,5 +214,85 @@ describe('mergeTokenBalances', () => {
     expect(x.outputs.map((o) => o.outpoint)).toEqual(['a.0', 'c.0']);
     expect(x.amounts.get('c.0')).toBe(4n);
     expect(x.unknown.map((o) => o.outpoint)).toEqual(['u.0']);
+  });
+});
+
+describe('an address the indexer has nothing for (every new wallet, 30 Dec 2026)', () => {
+  const services = (last: 'done' | 'error' | 'dropped') =>
+    ({
+      ...fakeServices([]).services,
+      owner: {
+        getTxos: async function* () {
+          yield { type: 'sync', data: { phase: 'fetch' } };
+          if (last !== 'dropped') yield { type: last, data: {} };
+        },
+      },
+      txo: { search: async () => null }, // api.1sat.app answers null, not []
+    }) as unknown as OneSatServices;
+
+  test('null is an empty address, not a failure', async () => {
+    const r = await scanAddress(services('done'), ADDR);
+    expect([r.funding, r.ordinals, r.opnsNames, r.bsv21Tokens, r.totalBsv]).toEqual([[], [], [], [], 0]);
+  });
+  for (const how of ['error', 'dropped'] as const)
+    test(`but one it couldn’t read (${how}) is an error, never "nothing here"`, async () => {
+      await expect(scanAddress(services(how), ADDR)).rejects.toThrow('couldn’t be read');
+    });
+
+  test('an empty list from a stream that never said it was done is no answer either', async () => {
+    const s = { ...services('dropped'), txo: { search: async () => [] } } as unknown as OneSatServices;
+    await expect(scanAddress(s, ADDR)).rejects.toThrow('couldn’t be read');
+  });
+
+  for (const how of ['error', 'dropped'] as const)
+    test(`half-read (${how}): what was found is kept, and marked as not all of it`, async () => {
+      const s = {
+        ...services(how),
+        txo: { search: async () => [{ outpoint: 'a.0', score: 0, satoshis: 9, events: [] }] },
+      } as unknown as OneSatServices;
+      const r = await scanAddress(s, ADDR);
+      expect([r.totalBsv, r.incomplete]).toEqual([9, true]);
+      expect((await scanAddresses(s, [ADDR])).incomplete).toBe(true);
+    });
+
+  test('read to the end: no mark, with coins or without', async () => {
+    expect((await scanAddress(services('done'), ADDR)).incomplete).toBeUndefined();
+    expect((await scanAddress(fakeServices([realOutput()]).services, ADDR)).incomplete).toBeUndefined();
+  });
+
+  test('a stream that drops part-way through several addresses fails the sweep, never a shorter "everything"', async () => {
+    const asked: string[] = [];
+    const s = {
+      ...services('done'),
+      owner: {
+        getTxos: async function* (address: string) {
+          asked.push(address);
+          if (address !== 'second') yield { type: 'done', data: {} };
+        },
+      },
+    } as unknown as OneSatServices;
+    await expect(scanAddresses(s, ['first', 'second', 'third'])).rejects.toThrow('couldn’t be read');
+    expect(asked).toEqual(['first', 'second']);
+    expect((await scanAddresses(s, ['first', 'third'])).totalBsv).toBe(0);
+  });
+
+  test('the sweep screens name what they couldn’t fully read, and never record that nothing is left', () => {
+    expect(unreadLine([{ label: 'Pay', address: ADDR }, { address: ADDR }])).toBe(
+      'Couldn’t fully read: Pay (1JAkpK…aFa1B), 1JAkpK…aFa1B. There may be more there.'.replaceAll(
+        'aFa1B',
+        ADDR.slice(-4),
+      ),
+    );
+    const read = (p: string) => readFileSync(join(import.meta.dir, p), 'utf8');
+    const page = read('../pages/SweepMigration.tsx');
+    expect(page).toContain("status: result.incomplete ? 'partial' : 'done'");
+    expect(page).toContain("scanStatuses.filter((s) => s.status === 'error' || s.status === 'partial')");
+    expect(page).toContain("{unread.length ? 'Couldn’t check everything' : 'All Clear'}");
+    expect(page).toContain('legacyLeft: Math.max(0, found - swept) || (unread.length ? undefined : 0)');
+    expect(page).toContain('legacyUnread: unread.length');
+    const phrase = read('../mobile/sweep/HdSweepScreen.tsx');
+    expect(phrase).toMatch(/scanAddress\(services, address\)\.catch\(/);
+    expect(phrase).toContain('filter(({ r }) => !r || r.incomplete)');
+    expect(phrase).toContain('{unreadLine(found.unread)}');
   });
 });

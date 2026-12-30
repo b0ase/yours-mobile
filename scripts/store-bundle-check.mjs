@@ -44,6 +44,10 @@ export const BANNED = [
   'bExchange',
   'Markets & collectibles',
   'Buy BSV',
+  // The home line naming what the UK doesn't get: a store build has neither, so it must not name them (30 Dec 2026)
+  'Buying BSV',
+  'Buying and swapping BSV',
+  'Swapping BSV',
   'Get PNEEs',
   'Buy MNEE',
   'Brokerless',

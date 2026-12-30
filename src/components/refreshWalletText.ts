@@ -10,7 +10,7 @@
 
 export type RefreshStepKey = 'heal' | 'sync' | 'resync' | 'missing';
 
-/** What the sync row says when "Sync with my other devices" failed (raw: the background's error text). */
+/** What the sync row says when "Sync with my backup" failed (raw: the background's error text). */
 export function syncFailureText(raw: string | undefined): string {
   const r = raw ?? '';
   const safe = 'Your coins on this device are safe and nothing was sent.';
@@ -27,7 +27,7 @@ export function syncFailureText(raw: string | undefined): string {
   if (/site action is in progress/i.test(r)) return `A connected site is part-way through something. ${safe}`;
   if (/push waits for/i.test(r)) return `Waiting for a payment to finish first. ${safe}`;
   if (/Wallet not (initialized|available)|still opening/i.test(r)) return `The wallet is still opening. ${safe}`;
-  return `Couldn't sync with your other devices. ${safe}`;
+  return `Couldn't sync with your backup. ${safe}`;
 }
 
 /** The plain next step for a row that needs a look. */
@@ -36,10 +36,10 @@ export function nextStep(key: RefreshStepKey, raw: string | undefined, found = f
   switch (key) {
     case 'sync':
       if (/network error 507|storage-payment-failed|StoragePaymentError|Insufficient Storage/i.test(r))
-        return 'Your other devices won’t see this device’s latest changes until the backup is paid. Tap Details and send them to support.';
+        return 'Any other device won’t see this one’s latest changes until the backup is paid. Tap Details and send them to support.';
       if (/site action is in progress|push waits for|still opening|not (initialized|available)/i.test(r))
         return 'Tap Check my wallet again in a minute.';
-      return 'Nothing to do now. The wallet keeps retrying by itself; tap Check my wallet again later. Until it works, your other devices won’t show this device’s latest changes. If it keeps failing, tap Details and send them to support.';
+      return 'Nothing to do now. The wallet keeps retrying by itself; tap Check my wallet again later. Until it works, any other device won’t show this one’s latest changes. If it keeps failing, tap Details and send them to support.';
     case 'heal':
       return found
         ? 'Those coins were left as they are. Tap More repair tools, or send the Details to support.'

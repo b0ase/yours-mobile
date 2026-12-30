@@ -450,7 +450,8 @@ export const runAgentAction = async (
     'buy',
     usd,
     `Buying ${pick.label}`,
-    (r) => `${notYetSent(r.txid ?? '') ? 'Queued, not confirmed as sent: buying' : 'Bought'} ${pick.label}${noteOf(r)}`,
+    (r) =>
+      `${notYetSent(r.txid ?? '') ? 'Queued, not confirmed as sent: payment for' : 'Bought'} ${pick.label}${noteOf(r)}`,
     (gate) =>
       io.buy(gate(purchaseContext(checked, outpoint)), {
         tokenId: a.token,
@@ -465,7 +466,7 @@ export const runAgentAction = async (
   const what = `${pick.label} for $${usd.toFixed(2)}${noteOf(res)}`;
   return {
     ok: true,
-    text: waiting ? `Queued: buying ${what}. ${waiting}` : `Bought ${what}`,
+    text: waiting ? `Queued: payment for ${what}. ${waiting}` : `Bought ${what}`,
     txid: res.txid,
     status: spendStatus(res.txid),
   };

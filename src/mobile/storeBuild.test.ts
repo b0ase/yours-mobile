@@ -356,9 +356,9 @@ describe('store build: the Market page, browse-only (one app, 9 Dec 2026); tradi
     expect(bar).toMatch(/const SwapLinkCard = SWAP_ENABLED \? lazy\(/);
     expect(bar).not.toMatch(/SwapFlow|SwapPromo|useSwapWatcher/);
     expect(bar).not.toMatch(/SwapCell/);
-    // Top row restored (19 Oct 2026): price tile (opens Portfolio) · Buy BSV · History.
+    // Top row restored (19 Oct 2026): price tile (opens Portfolio, or nothing where charts are off) · Buy BSV · History.
     expect(bar).toMatch(
-      /<div className="bw-toprow[^"]*">\s*<PriceCell rate=\{rate\} onOpen=\{\(\) => setPortfolioOpen\(true\)\}/,
+      /<div className="bw-toprow[^"]*">\s*<PriceCell\s+rate=\{rate\}\s+onOpen=\{chartsOk \? \(\) => setPortfolioOpen\(true\) : undefined\}/,
     );
     expect(bar).toMatch(/<HistoryButton className=\{CELL\} \/>/);
     expect(bar).toMatch(/import\('..\/portfolio\/PortfolioScreen'\)/);

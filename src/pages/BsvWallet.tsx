@@ -299,6 +299,7 @@ export const BsvWallet = () => {
   const [showBackupPromo, setShowBackupPromo] = useState(false);
   const [keysAlreadyBackedUp, setKeysAlreadyBackedUp] = useState(false);
   const [legacyLeft, setLegacyLeft] = useState(0);
+  const [legacyUnread, setLegacyUnread] = useState(0);
   const [relayxOpen, setRelayxOpen] = useState(false);
   // Restored as RelayX: open this account's own RelayX collection (settings.relayx, RestoreAccount.tsx).
   const relayxXpub = useRelayxAccount();
@@ -627,6 +628,7 @@ export const BsvWallet = () => {
       // Owner 19 Oct: one always-present "Bring in old assets" row; the count only changes its wording.
       const left = acct?.settings?.legacyLeft;
       setLegacyLeft(left ?? 0);
+      setLegacyUnread(acct?.settings?.legacyUnread ?? 0);
       if (obj?.selectedAccount) {
         await getAndSetAccountAndBsv21s();
       }
@@ -2201,7 +2203,7 @@ export const BsvWallet = () => {
             style={{ background: 'rgba(253,176,34,0.08)', border: '1px solid rgba(253,176,34,0.2)', color: '#FDB022' }}
           >
             <span className="text-sm">
-              <b>Migration tool</b>: {migrationRowText(legacyLeft)}
+              <b>Migration tool</b>: {migrationRowText(legacyLeft, legacyUnread)}
             </span>
             <ArrowRight size={14} className="shrink-0" />
           </button>

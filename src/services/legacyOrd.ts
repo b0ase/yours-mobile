@@ -294,6 +294,8 @@ export const syncLegacyOrd = async (deps: LegacyOrdDeps): Promise<{ added: numbe
   const kind = deps.kind ?? 'ord';
   const { protocol } = SPEC[kind];
   const assets = await scan(deps.services, deps.address);
+  if (assets.incomplete)
+    console.warn(`[legacyOrd] ${kind} address read in part: taking in what was found, the rest next time`);
   const held = await heldOrdinals(deps.wallet, LEGACY_BASKETS);
   const picks: Pick1[] = [];
   const add = (outpoint: string, what: Pick1['what']) => {
@@ -358,15 +360,21 @@ export const takeInLegacyOrd = async (ctx: {
   const total = { added: 0, failed: 0 };
   if (!ctx.services) return total;
   for (const { kind, address } of watchedLegacyAddresses()) {
-    const r = await syncLegacyOrd({
-      wallet: ctx.wallet as ListWallet,
-      services: ctx.services,
-      chain: ctx.chain ?? 'main',
-      address,
-      kind,
-    });
-    total.added += r.added;
-    total.failed += r.failed;
+    try {
+      const r = await syncLegacyOrd({
+        wallet: ctx.wallet as ListWallet,
+        services: ctx.services,
+        chain: ctx.chain ?? 'main',
+        address,
+        kind,
+      });
+      total.added += r.added;
+      total.failed += r.failed;
+    } catch (err) {
+      // One address that couldn't be read doesn't keep the other from being taken in.
+      total.failed++;
+      console.warn(`[legacyOrd] ${kind} address not taken in:`, err);
+    }
   }
   return total;
 };

@@ -52,22 +52,21 @@ export const Snackbar = (props: SnackbarProps) => {
       animate={{ y: 0, opacity: 1, scale: 1 }}
       exit={{ y: 12, opacity: 0, scale: 0.95 }}
       transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-      className="flex flex-wrap items-center gap-2.5 w-[90%] absolute bottom-0 mb-4 mx-auto left-0 right-0 rounded-xl px-4 py-3 z-[9999]"
+      className="flex flex-wrap items-start gap-2.5 w-[90%] absolute bottom-0 mb-4 mx-auto left-0 right-0 rounded-xl px-4 py-3 z-[9999]"
       style={{ backgroundColor: bg }}
       onMouseEnter={onHold}
       onMouseLeave={onRelease}
       onFocus={onHold}
       role={type === 'error' ? 'alert' : 'status'}
     >
-      <Icon size={18} style={{ color: textColor, flexShrink: 0 }} />
+      <Icon size={18} style={{ color: textColor, flexShrink: 0, marginTop: 3 }} />
       {/* Selectable on purpose (owner, 10 Oct 2026: errors couldn't be copied). */}
       <span
-        className="text-sm font-medium leading-snug flex-1 select-text cursor-text"
-        style={{ color: textColor, wordBreak: 'break-word', userSelect: 'text', WebkitUserSelect: 'text' }}
+        className="text-sm font-medium leading-snug flex-1 min-w-0 py-0.5 select-text cursor-text"
+        style={{ color: textColor, overflowWrap: 'anywhere', userSelect: 'text', WebkitUserSelect: 'text' }}
       >
         {message}
       </span>
-      {type === 'error' && <ErrorActions message={message} color={textColor} onAsk={onDismiss} />}
       {onDismiss && (
         <button
           type="button"
@@ -77,6 +76,12 @@ export const Snackbar = (props: SnackbarProps) => {
         >
           <X size={14} style={{ color: textColor }} />
         </button>
+      )}
+      {/* Their own row at every width: beside the text they squeezed it into a thin column. */}
+      {type === 'error' && (
+        <div className="basis-full min-w-0 flex flex-wrap gap-2">
+          <ErrorActions message={message} color={textColor} onAsk={onDismiss} />
+        </div>
       )}
 
       {/* Auto-dismiss progress bar */}

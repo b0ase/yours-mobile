@@ -225,18 +225,13 @@ export const StorageStatus = ({ onBack }: StorageStatusProps) => {
   const triggerSync = () => {
     if (syncing) return;
     setSyncing(true);
-    addSnackbar('Syncing with your other devices...', 'info');
+    addSnackbar('Syncing with your backup...', 'info');
     // Fire and forget — the sync runs in the background service worker.
     // We don't await it because updateBackups() can take minutes for large wallets.
     chrome.runtime.sendMessage({ action: 'STORAGE_SYNC_BACKUPS' }, (response) => {
       setSyncing(false);
       if (response?.success) {
-        addSnackbar(
-          response?.data?.pulled
-            ? 'Synced: your other devices’ changes are in, and this one’s are saved'
-            : 'Saved to your backup',
-          'success',
-        );
+        addSnackbar(response?.data?.pulled ? 'Synced with your backup' : 'Saved to your backup', 'success');
         fetchInfo();
       } else if (response?.error) {
         addSnackbar(response.error, 'error');

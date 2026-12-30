@@ -12,6 +12,9 @@ import {
   askDue,
   heldPayments,
   nextDeviceSyncHealth,
+  nextPushHealth,
+  shortDate,
+  syncLine,
   truthLines,
   type BalanceTruth,
   type HeldPayment,
@@ -29,7 +32,12 @@ const html = (t: BalanceTruth | null, o: { hideAmounts?: boolean; announce?: boo
     createElement(BalanceTruthView, { lines: truthLines(t, sats, NOW, o), fmt: sats, announce: o.announce }),
   );
 
-const clean: BalanceTruth = { held: [], arrivingSats: 0, syncApplies: true, sync: { okAt: NOW - 4 * 60_000 } };
+const clean: BalanceTruth = {
+  held: [],
+  arrivingSats: 0,
+  syncApplies: true,
+  sync: { okAt: NOW - 4 * 60_000, pushOkAt: NOW - 4 * 60_000 },
+};
 const pay = (over: Partial<HeldPayment> = {}): HeldPayment => ({
   txid: 'a'.repeat(64),
   description: 'Theme: Gold Rush',
@@ -47,12 +55,12 @@ describe('the balance card tells the truth in lines (plan fix 5, 13 Nov 2026)', 
     expect(lines.map((l) => l.text)).toEqual([
       'Held by an unsent payment: 61,000 sats',
       'Arriving from your other device: 250,000 sats',
-      'Synced with your other devices 4 min ago',
+      'Synced with your backup 4 min ago',
     ]);
     const out = html(t);
     expect(out).toContain('Held by an unsent payment: 61,000 sats');
     expect(out).toContain('Arriving from your other device: 250,000 sats');
-    expect(out).toContain('Synced with your other devices 4 min ago');
+    expect(out).toContain('Synced with your backup 4 min ago');
     // Two held payments read as a count; a chain of two counts as two.
     expect(truthLines({ ...t, held: [pay(), pay({ txid: 'b'.repeat(64), sats: 1_000 })] }, sats, NOW)[0].text).toBe(
       'Held by 2 unsent payments: 62,000 sats',
@@ -68,42 +76,58 @@ describe('the balance card tells the truth in lines (plan fix 5, 13 Nov 2026)', 
     expect(failedSince).toEqual([{ kind: 'sync', text: 'Not synced since 8 Nov, 14:05', warn: true }]);
     // Just under 6 h, failing: still calm (back-off retries).
     expect(
-      truthLines({ ...clean, sync: { okAt: NOW - STALE_SYNC_MS + 60_000, failingSince: NOW - 60_000 } }, sats, NOW)[0],
-    ).toMatchObject({ warn: false, text: 'Synced with your other devices 5 h ago' });
+      truthLines(
+        { ...clean, sync: { okAt: NOW - STALE_SYNC_MS + 60_000, pushOkAt: NOW, failingSince: NOW - 60_000 } },
+        sats,
+        NOW,
+      )[0],
+    ).toMatchObject({ warn: false, text: 'Synced with your backup 5 h ago' });
     // A pull that goes through while its pass from the start has stopped moving: red at once.
     expect(truthLines({ ...clean, sync: { okAt: NOW - 10 * 60_000, stuck: true } }, sats, NOW)[0]).toMatchObject({
       warn: true,
     });
     // Never a good pull, failing 6 h: said so.
     expect(truthLines({ ...clean, sync: { failingSince: NOW - STALE_SYNC_MS } }, sats, NOW)[0]).toMatchObject({
-      text: 'Not synced with your other devices yet',
+      text: 'Not synced with your backup yet',
       warn: true,
     });
   });
 
   test('review 3: age alone is not a fault: an old pull with no attempt since stays calm', () => {
     const okAt = NOW - 9 * 3_600_000;
-    expect(truthLines({ ...clean, sync: { okAt } }, sats, NOW)[0]).toEqual({
+    expect(truthLines({ ...clean, sync: { okAt, pushOkAt: okAt } }, sats, NOW)[0]).toEqual({
       kind: 'sync',
-      text: 'Synced with your other devices 9 h ago',
+      text: 'Synced with your backup 9 h ago',
       warn: false,
     });
     // A failure from before that pull doesn't count.
-    expect(truthLines({ ...clean, sync: { okAt, failingSince: okAt - 1 } }, sats, NOW)[0]).toMatchObject({
+    expect(
+      truthLines({ ...clean, sync: { okAt, pushOkAt: okAt, failingSince: okAt - 1 } }, sats, NOW)[0],
+    ).toMatchObject({
       warn: false,
     });
     // A newer writer's attempt (fix 3's periodic pull) that never finished: red; one still within its time: calm.
     expect(
       truthLines({ ...clean, sync: { okAt, attemptAt: NOW - ATTEMPT_OVERDUE_MS - 1 } }, sats, NOW)[0],
     ).toMatchObject({ warn: true });
-    expect(truthLines({ ...clean, sync: { okAt, attemptAt: NOW - 60_000 } }, sats, NOW)[0]).toMatchObject({
+    expect(
+      truthLines({ ...clean, sync: { okAt, pushOkAt: okAt, attemptAt: NOW - 60_000 } }, sats, NOW)[0],
+    ).toMatchObject({
       warn: false,
     });
     // Unknown and malformed fields are tolerated.
-    const odd = { okAt: NOW - 60_000, attemptAt: 'soon', failingSince: null, nextPullAt: NOW + 1, periodicMs: 9 };
+    const odd = {
+      okAt: NOW - 60_000,
+      pushOkAt: NOW,
+      pushWaitingSince: 'x',
+      attemptAt: 'soon',
+      failingSince: null,
+      nextPullAt: NOW + 1,
+      periodicMs: 9,
+    };
     expect(truthLines({ ...clean, sync: odd as unknown as BalanceTruth['sync'] }, sats, NOW)[0]).toMatchObject({
       warn: false,
-      text: 'Synced with your other devices 1 min ago',
+      text: 'Synced with your backup 1 min ago',
     });
   });
 
@@ -290,6 +314,126 @@ describe('what the background reads for the lines (device store, read only)', ()
     ).toBe(250_000);
     // Review 1: without the outpoint check the untagged arriving coin was counted twice (headline + this line).
     expect(await arrivingFromAdmissions(store, 1, entries, { outpoints: [], spenders: [pad('d1')] })).toBe(254_000);
+  });
+});
+
+describe('"Synced" also needs this device saved: the pushes behind the sync line (30 Dec 2026)', () => {
+  const H = 3_600_000;
+  /** A device sync on a fake clock whose push fails as told, writing the same record the wallet's does. */
+  const device = (o: { applies?: boolean; connects?: () => boolean } = {}) => {
+    let t = NOW;
+    let rec: Record<string, unknown> = {};
+    let error: string | undefined;
+    const sync = createDeviceSync({
+      applies: () => o.applies ?? true,
+      ensureBackup: async () => o.connects?.() ?? true,
+      pull: async () => undefined,
+      push: async () => {
+        if (error) throw new Error(error);
+      },
+      setTimer: () => 0,
+      clearTimer: () => undefined,
+      now: () => t,
+      onPull: (r) => (rec = nextDeviceSyncHealth(rec, r, t)),
+      onPush: (r) => (rec = nextPushHealth(rec, r, t)),
+    });
+    return {
+      sync,
+      later: (ms: number) => void (t += ms),
+      refuse: (e?: string) => void (error = e),
+      line: () => syncLine({ syncApplies: o.applies ?? true, sync: rec }, t),
+    };
+  };
+  const calm = (text: string) => ({ kind: 'sync' as const, text, warn: false });
+
+  test('a change only just queued: calm, never red, and never "Synced" until its push has gone', async () => {
+    const d = device();
+    await d.sync.syncNow();
+    expect(d.line()).toEqual(calm('Synced with your backup just now'));
+    d.later(5 * 60_000);
+    d.sync.changed();
+    expect(d.line()).toEqual(calm('Last saved to your backup 5 min ago'));
+    d.later(20_000);
+    await d.sync.pushNow();
+    expect(d.line()).toEqual(calm('Synced with your backup 5 min ago'));
+  });
+
+  test('pushes refused (507) while pulls go through: not "Synced", and red after the stale time', async () => {
+    const d = device();
+    await d.sync.syncNow();
+    d.refuse('507 Insufficient Storage');
+    d.sync.changed();
+    d.later(60_000);
+    await d.sync.syncNow(); // the pull is fine, the push is not
+    expect(d.line()).toEqual(calm('Last saved to your backup 1 min ago'));
+    d.later(6 * H);
+    await d.sync.syncNow();
+    expect(d.line()).toEqual({
+      kind: 'sync',
+      text: `Not saved to your backup since ${shortDate(NOW, NOW)}`,
+      warn: true,
+    });
+    d.refuse(undefined);
+    await d.sync.syncNow();
+    expect(d.line()).toEqual(calm('Synced with your backup just now'));
+  });
+
+  test('offline: the last time it was saved, then red', async () => {
+    let up = true;
+    const d = device({ connects: () => up });
+    await d.sync.syncNow();
+    up = false;
+    d.later(60_000);
+    await d.sync.pushNow();
+    expect(d.line()).toEqual(calm('Last saved to your backup 1 min ago'));
+    d.later(6 * H);
+    expect(d.line()).toMatchObject({ warn: true, text: expect.stringMatching(/^Not saved to your backup since /) });
+  });
+
+  test('a change made while a push runs is still waiting after it', async () => {
+    const seen: unknown[] = [];
+    let mid: () => void = () => undefined;
+    const sync = createDeviceSync({
+      applies: () => true,
+      ensureBackup: async () => true,
+      pull: async () => undefined,
+      push: async () => mid(),
+      setTimer: () => 0,
+      clearTimer: () => undefined,
+      now: () => 7,
+      onPush: (r) => seen.push(r),
+    });
+    mid = () => sync.changed();
+    await sync.pushNow();
+    expect(seen).toEqual([{ at: 'waiting' }, { at: 'ok', waitingSince: 7 }]);
+  });
+
+  test('never saved: nothing until there is something to say, then calm, then red', async () => {
+    const d = device();
+    expect(d.line()).toBeNull();
+    // Pulled, first push not done (or a record from before pushes were kept): no claim either way.
+    expect(syncLine({ syncApplies: true, sync: { okAt: NOW } }, NOW)).toBeNull();
+    d.refuse('507');
+    await d.sync.syncNow();
+    expect(d.line()).toEqual(calm('Latest changes not saved to your backup yet'));
+    d.later(6 * H);
+    expect(d.line()).toMatchObject({ warn: true, text: 'Latest changes not saved to your backup yet' });
+  });
+
+  test('backup off: no line, and nothing recorded', async () => {
+    const d = device({ applies: false });
+    d.sync.changed();
+    await d.sync.syncNow();
+    expect(d.line()).toBeNull();
+  });
+
+  test('a payment whose change is not backed up is not "Synced" either; the wallet writes the record', () => {
+    const t = { syncApplies: true, sync: { okAt: NOW, pushOkAt: NOW }, changeUnbacked: 1 };
+    expect(syncLine(t, NOW)?.text).toBe('Last saved to your backup just now');
+    const wiring = readFileSync(new URL('../initWallet.ts', import.meta.url), 'utf8');
+    expect(wiring).toContain(
+      'onPush: (r) => void pullRecord((p) => nextPushHealth(p as DeviceSyncHealth, r, Date.now())),',
+    );
   });
 });
 

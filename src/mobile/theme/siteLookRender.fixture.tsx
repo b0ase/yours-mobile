@@ -41,7 +41,7 @@ const services = {
   isLocked: false,
   isReady: true,
 } as unknown as ServiceContextProps;
-const snackbar = { addSnackbar: () => undefined, message: null, snackBarType: null };
+const snackbar = { addSnackbar: () => undefined, clearSnackbar: () => undefined, message: null, snackBarType: null };
 
 /** The card that stays is up: outside a store build that is the balance carousel's copy, a chunk of its own that loads late. */
 const cardUp = () => !!document.querySelector(BALANCE_CARDS_ENABLED ? '.bw-bcar .bw-wcard' : '.bw-wcard');

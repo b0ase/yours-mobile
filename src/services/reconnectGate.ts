@@ -126,6 +126,37 @@ export const noteReconnected = (s: ReconnectState, originator: string, now: numb
 export const RECONNECT_ID_PREFIX = 'reconnect-';
 export const isReconnectRequestId = (id: string | undefined): boolean => !!id && id.startsWith(RECONNECT_ID_PREFIX);
 
+/** The permission a site's "who you are" is kept under (the permissions manager's own name for it). */
+export const IDENTITY_SHEET_LINE = 'identity key retrieval';
+/** The question itself. Display only: the sheet reads it as the identity-key line, and no key is derived from it. */
+export const reconnectRequest = (originator: string, requestID: string) => ({
+  requestID,
+  type: 'protocol' as const,
+  originator,
+  protocolID: [1, IDENTITY_SHEET_LINE] as [number, string],
+  counterparty: 'self',
+  reconnect: true,
+  reason: 'Reconnect after disconnect',
+});
+
+/**
+ * The way to a site's identity key: when it must ask first, `ask` shows the question and only a yes goes on to `answer`.
+ * A no (or a sheet that couldn't be shown) ends in `refuse`: whatever the site was allowed before, no key is read.
+ */
+export async function throughReconnect<T>(
+  mustAsk: Promise<boolean>,
+  d: { ask: () => Promise<void>; refuse: (e: unknown) => T; answer: () => Promise<T> },
+): Promise<T> {
+  if (await mustAsk) {
+    try {
+      await d.ask();
+    } catch (e) {
+      return d.refuse(e);
+    }
+  }
+  return d.answer();
+}
+
 /**
  * Whether a call is a real connect that the gate may hold for the sheet. Liveness checks (isAuthenticated,
  * getVersion, getNetwork, waitForAuthentication, getHeight) never open it: they answer as they always did.

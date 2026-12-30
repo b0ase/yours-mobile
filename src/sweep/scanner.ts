@@ -39,6 +39,8 @@ export interface ScannedAssets {
   /** Coins above 1 sat with something inscribed on them: spending one as BSV loses it, so never swept. */
   inscribed: IndexedOutput[];
   totalBsv: number;
+  /** The index stopped before it said it had finished with the address: this is what was found, maybe not all of it. */
+  incomplete?: boolean;
 }
 
 export interface ScanProgress {
@@ -277,6 +279,8 @@ export async function scanAddress(
 ): Promise<ScannedAssets> {
   // Phase 1: Trigger owner sync via SSE stream
   onProgress?.({ phase: 'sync', detail: 'Syncing address...' });
+  // Only a stream that says it is done has read the address: one that errors, or just ends (a dropped connection), hasn't.
+  let read = false;
   for await (const event of services.owner.getTxos(address, { refresh: true, limit: 1 })) {
     if (event.type === 'sync') {
       const p = event.data as { phase?: string; processed?: number; total?: number };
@@ -285,6 +289,7 @@ export async function scanAddress(
         detail: `${p.phase ?? 'syncing'}: ${p.processed ?? 0}/${p.total ?? '?'}`,
       });
     } else if (event.type === 'done' || event.type === 'error') {
+      read = event.type === 'done';
       break;
     }
   }
@@ -292,18 +297,30 @@ export async function scanAddress(
   // Phase 2: Search for all unspent outputs with events
   onProgress?.({ phase: 'search', detail: 'Searching for assets...' });
   // `tags: ['bsv21']` returns each token output's amount in data.bsv21.amt; the indexer no longer emits an amt: event.
-  const allOutputs = await services.txo.search(`own:${address}`, {
+  const found = (await services.txo.search(`own:${address}`, {
     unspent: true,
     events: true,
     sats: true,
     limit: 0,
     tags: ['bsv21'],
-  });
+  })) as IndexedOutput[] | null;
+  // The indexer answers null, not [], for an address it has nothing for (every new wallet's). That is "empty" only when it
+  // has just read the address: one it couldn't read is an error, never a clean "nothing here".
+  if (!found?.length && !read) throw new Error('An address couldn’t be read right now. Try again in a moment.');
+  const allOutputs = found ?? [];
 
   // Phase 3: Categorize
   onProgress?.({ phase: 'categorize', detail: 'Categorizing assets...' });
-  return await categorizeOutputs(allOutputs, services);
+  const assets = await categorizeOutputs(allOutputs, services);
+  return read ? assets : { ...assets, incomplete: true };
 }
+
+const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+/** What a screen says of addresses that were not read, or only in part. */
+export const unreadLine = (unread: readonly { label?: string; address: string }[]): string =>
+  `Couldn’t fully read: ${unread
+    .map((u) => (u.label ? `${u.label} (${shortAddress(u.address)})` : shortAddress(u.address)))
+    .join(', ')}. There may be more there.`;
 
 export async function scanAddresses(
   services: OneSatServices,
@@ -328,5 +345,6 @@ export async function scanAddresses(
     runJigs: allResults.flatMap((r) => r.runJigs),
     inscribed: allResults.flatMap((r) => r.inscribed),
     totalBsv: allResults.reduce((sum, r) => sum + r.totalBsv, 0),
+    ...(allResults.some((r) => r.incomplete) ? { incomplete: true } : {}),
   };
 }

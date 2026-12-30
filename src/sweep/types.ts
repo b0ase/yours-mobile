@@ -26,6 +26,6 @@ export interface SweepTxResult {
 export interface AddressScanStatus {
   address: string;
   label: string; // "Pay", "Ordinals", "Identity"
-  status: 'pending' | 'scanning' | 'done' | 'error';
+  status: 'pending' | 'scanning' | 'done' | 'partial' | 'error'; // partial: the index stopped before the end
   error?: string;
 }

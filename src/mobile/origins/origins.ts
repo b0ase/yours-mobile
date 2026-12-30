@@ -100,6 +100,8 @@ export type OriginResult = {
   name: string;
   bring: Origin['bring'];
   status: 'found' | 'empty' | 'error';
+  /** Some of its addresses couldn't be read: what was found may not be everything. */
+  incomplete?: boolean;
   holdings: Holdings;
   addresses: number;
 };
@@ -141,13 +143,14 @@ export async function scanOrigins(
       }
       const got = seen.get(a.address);
       if (got) add(h, got);
-      else failed = true;
+      if (!got || got.incomplete) failed = true;
     }
     results.push({
       id: o.id,
       name: o.name,
       bring: o.bring,
       status: hasAny(h) ? 'found' : failed ? 'error' : 'empty',
+      ...(failed ? { incomplete: true } : {}),
       holdings: h,
       addresses: list.length,
     });
@@ -160,7 +163,9 @@ export const FRESH_MS = 6 * 60 * 60 * 1000;
 /** "Check again" waits at least this long after the last scan. */
 export const RECHECK_MS = 60 * 1000;
 
-export const shouldAutoScan = (cached: OriginScan | null, now = Date.now()) => !cached || now - cached.at > FRESH_MS;
+/** A scan that couldn't read every address isn't kept as the answer: the next open tries again. */
+export const shouldAutoScan = (cached: OriginScan | null, now = Date.now()) =>
+  !cached || now - cached.at > (cached.results.some((r) => r.incomplete) ? RECHECK_MS : FRESH_MS);
 export const canRecheck = (cached: OriginScan | null, now = Date.now()) => !cached || now - cached.at >= RECHECK_MS;
 
 const cacheKey = (account: string) => `bwx.origins.v1.${account}`;

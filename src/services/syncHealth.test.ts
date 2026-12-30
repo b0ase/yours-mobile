@@ -124,7 +124,7 @@ describe('syncHealth: what the UI line reads', () => {
 
   test("one writer: the pull record is the balance card's key, and an updater sees the stored record", async () => {
     expect(deviceSyncPullKey('1Abc')).toBe(DEVICE_SYNC_KEY('1Abc'));
-    const store: Record<string, unknown> = { [DEVICE_SYNC_KEY('1Abc')]: { okAt: 100, attemptAt: 150 } };
+    const store: Record<string, unknown> = { [DEVICE_SYNC_KEY('1Abc')]: { okAt: 100, attemptAt: 150, pushOkAt: 100 } };
     const kv = {
       get: async (k: string) => ({ [k]: store[k] }),
       set: async (items: Record<string, unknown>) => void Object.assign(store, items),
@@ -134,6 +134,7 @@ describe('syncHealth: what the UI line reads', () => {
     expect(store[DEVICE_SYNC_KEY('1Abc')]).toEqual({
       okAt: 100,
       attemptAt: 150,
+      pushOkAt: 100,
       failingSince: 200,
       error: 'timeout',
       failAt: 200,
@@ -141,7 +142,7 @@ describe('syncHealth: what the UI line reads', () => {
     await rec((p) => nextDeviceSyncHealth(p, { ok: true }, 300));
     expect(store[DEVICE_SYNC_KEY('1Abc')]).toMatchObject({ okAt: 300, attemptAt: 150, failAt: 200 });
     expect(syncLine({ syncApplies: true, sync: store[DEVICE_SYNC_KEY('1Abc')] as never }, 300 + 60_000)?.text).toBe(
-      'Synced with your other devices 1 min ago',
+      'Synced with your backup 1 min ago',
     );
   });
 });
