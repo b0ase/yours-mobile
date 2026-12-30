@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { OneSatContext } from '@1sat/actions';
 import { accountWatch } from '../account/accountWatch';
-import { MAY_BE_OUT, oneJobAtATime, PartUnsureError } from '../account/payOnce';
+import { JobBusyError, jobEnded, jobRunning, MAY_BE_OUT, oneJobAtATime, PartUnsureError } from '../account/payOnce';
 import { UnsurePart } from '../account/UnsurePart';
 import { fmtBsv } from './mintKinds';
 import { mintNumberedRun, numberedCost, NumberedRunStopped } from './numberedRun';
@@ -45,6 +45,29 @@ const UnfinishedRunCard = ({
   const [run, setRun] = useState<UnfinishedRun | null>(first);
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState(first.note ?? '');
+  /** Whether the run is going on somewhere: undefined until asked. What is kept says "may have gone out" all the while. */
+  const [going, setGoing] = useState<boolean>();
+  const [look, setLook] = useState(0);
+  useEffect(() => {
+    const stop = new AbortController();
+    void (async () => {
+      const name = runLock(first);
+      const running = await jobRunning(name);
+      if (stop.signal.aborted) return;
+      setGoing(running);
+      if (!running) return;
+      await jobEnded(name, stop.signal);
+      const now = loadRuns(first.account).find((r) => r.id === first.id) ?? null;
+      setRun(now);
+      setMsg(now ? (now.note ?? '') : `“${first.title}” has ended. Nothing is left to finish.`);
+      setGoing(false);
+      onMinted();
+    })().catch(() => {
+      if (!stop.signal.aborted) setGoing(false); // can't tell: as it was before, and each button looks again
+    });
+    return () => stop.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- this card is one run's; onMinted is new every time
+  }, [first.id, look]);
 
   /**
    * One tab at a time, and only what is kept on the device counts: another tab may have carried on since this card was
@@ -69,7 +92,9 @@ const UnfinishedRunCard = ({
         await f(now);
       });
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Mint failed');
+      if (e instanceof JobBusyError)
+        setLook((v) => v + 1); // begun in another tab since: say so, and follow it
+      else setMsg(e instanceof Error ? e.message : 'Mint failed');
     } finally {
       setBusy('');
     }
@@ -106,11 +131,20 @@ const UnfinishedRunCard = ({
 
   if (!run) return msg ? <p className="m-0 px-4 pt-3 text-xs">{msg}</p> : null;
   const box = 'mx-4 mt-3 flex flex-col gap-2 rounded-2xl p-3 text-xs';
-  const look = { background: '#17191E', border: '1px solid #2b2f36' };
+  const frame = { background: '#17191E', border: '1px solid #2b2f36' };
+  if (!busy && going !== false)
+    return (
+      <div className={box} style={frame}>
+        <p className="m-0 text-white">“{run.title}”</p>
+        <p role="status" className="m-0" style={{ color: '#98A2B3' }}>
+          {going ? 'Still minting…' : 'Checking…'}
+        </p>
+      </div>
+    );
   if (run.sending) {
     const part = run.sending === 'master' ? 'The master' : `Copies ${n(run.sending[0])} to ${n(run.sending[1])}`;
     return (
-      <div className={box} style={look}>
+      <div className={box} style={frame}>
         <p className="m-0 text-white">“{run.title}” stopped part-way.</p>
         <UnsurePart
           unsure={new PartUnsureError(part, run.id)}
@@ -131,7 +165,7 @@ const UnfinishedRunCard = ({
     from: run.from,
   });
   return (
-    <div className={box} style={look}>
+    <div className={box} style={frame}>
       <p className="m-0 text-white">
         “{run.title}” isn’t finished: copies {n(run.from)} to {n(run.editions)} are still to mint.
         {run.from > 1 && ` The first ${n(run.from - 1)} are minted and won’t be paid for again.`}
