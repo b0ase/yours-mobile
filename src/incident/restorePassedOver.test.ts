@@ -4,7 +4,14 @@
  */
 import 'fake-indexeddb/auto';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
-import { coinCheckProgress, pendingAdmissions, requeueHeldCoins, type AdmitStore } from '../services/inboundSync';
+import {
+  admissionListFor,
+  coinCheckProgress,
+  pendingAdmissions,
+  requeueHeldCoins,
+  verifyInboundChunk,
+  type AdmitStore,
+} from '../services/inboundSync';
 import { arrivingFromAdmissions } from '../services/balanceTruth';
 import { teardownSim, World, type Device } from '../testing/twoDeviceSim/world';
 
@@ -57,8 +64,7 @@ const listed = async (d: Device) =>
  * B restores, and before its chain check has run it fills a backup that has nothing yet, as a device's first push to a
  * new backup does: its own page, held coins and all. The next device restores from that one.
  */
-const filledByARestoredDevice = async (days = 8) => {
-  w.advance(days * 24 * HOUR);
+const filledByARestoredDevice = async () => {
   await w.sync('B');
   const page = await w.B.s.getSyncChunk({
     fromStorageIdentityKey: w.B.sik,
@@ -128,19 +134,106 @@ describe('coins a copy was still checking when it filled a backup', () => {
     expect(await shown()).toBe(truth());
   }, 60_000);
 
-  test('changed within the week: a payment on another device may still be using them, so they wait, and it says so', async () => {
+  test('created long ago, touched yesterday by another device’s repair, with no spender and unspent on both: freed at once', async () => {
     await used(0);
-    await filledByARestoredDevice(0);
+    w.advance(80 * 24 * HOUR);
+    const [coin] = (await outs(w.A.s)).filter((o) => o.spendable && o.change);
+    const find = async (s: Store) => (await outs(s)).find((o) => o.txid === coin.txid && o.vout === coin.vout)!;
+    const yesterday = new Date(Date.now() - 24 * HOUR);
+    for (const s of [w.A.s, w.backup as unknown as Store])
+      await s.updateOutput((await find(s)).outputId, { spendable: false, spentBy: undefined, updated_at: yesterday });
     await w.sync('B');
+    expect((await find(w.B.s)).spendable).toBe(false);
     await w.admit(w.B);
-    expect(await shown()).toBe(0);
-    expect(await progress()).toMatchObject({ done: 0, held: true });
-    w.advance(6 * 24 * HOUR);
-    await w.admit(w.B);
-    expect(await shown()).toBe(0);
-    w.advance(2 * 24 * HOUR);
-    await w.admit(w.B);
+    expect((await find(w.B.s)).spendable).toBe(true);
     expect(await shown()).toBe(truth());
+  }, 60_000);
+
+  for (const status of ['failed', 'completed'])
+    test(`a payment made this week spends it (${status} here): held until that is a week old, and it says so`, async () => {
+      await used(0);
+      const { Script, Transaction } = await import('@bsv/sdk');
+      await w.sync('B');
+      await w.admit(w.B);
+      w.advance(30 * 24 * HOUR);
+      const mine = (await outs(w.B.s)).find((o) => o.spendable && (o.satoshis ?? 0) > 1000)!;
+      // Known here only by its own bytes: nothing links the coin to it. Never sent, and it still might be.
+      const tx = new Transaction();
+      tx.addInput({
+        sourceTXID: mine.txid!,
+        sourceOutputIndex: mine.vout,
+        unlockingScript: Script.fromHex(''),
+      } as never);
+      tx.addOutput({ satoshis: 1, lockingScript: Script.fromHex('51') });
+      const [like] = await w.B.s.findTransactions({ partial: { transactionId: mine.transactionId }, noRawTx: true });
+      await w.B.s.insertTransaction({
+        ...like,
+        transactionId: 0,
+        txid: tx.id('hex'),
+        rawTx: tx.toBinary(),
+        status: status as 'failed',
+        provenTxId: undefined,
+        reference: 'made on a lost device',
+        created_at: new Date(Date.now()),
+        updated_at: new Date(Date.now()),
+      });
+      await w.B.s.updateOutput(mine.outputId, { spendable: false, updated_at: new Date(0) });
+      const row = async () => (await outs(w.B.s)).find((o) => o.outputId === mine.outputId)!;
+      expect(await requeueHeldCoins(store(), w.identityKey)).toBeGreaterThan(0);
+      await w.admit(w.B);
+      expect((await row()).spendable).toBe(false);
+      expect(await progress()).toMatchObject({ held: true });
+      w.advance(6 * 24 * HOUR);
+      // A repair touches the row: its week doesn't start again.
+      await w.B.s.updateOutput(mine.outputId, { spendable: false, updated_at: new Date() });
+      await w.admit(w.B);
+      expect((await row()).spendable).toBe(false);
+      w.advance(1.1 * 24 * HOUR);
+      await w.admit(w.B);
+      expect((await row()).spendable).toBe(true);
+    }, 60_000);
+
+  test('one that came as used by a payment this device has no copy of: held for a week from when it came', async () => {
+    await used(0);
+    await w.sync('B');
+    const [u] = await w.B.s.findUsers({ partial: {} });
+    const coin = (await outs(w.B.s)).find((o) => !o.spendable && o.spentBy == null && o.change)!;
+    const [t] = await w.B.s.findTransactions({ partial: { transactionId: coin.transactionId }, noRawTx: true });
+    const [full] = await w.B.s.findOutputs({ partial: { outputId: coin.outputId } });
+    const report = await verifyInboundChunk(
+      w.B.s as never,
+      { identityKey: w.identityKey, fromStorageIdentityKey: 'some backup' } as never,
+      {
+        fromStorageIdentityKey: 'some backup',
+        userIdentityKey: w.identityKey,
+        transactions: [{ ...t, transactionId: 901, userId: u.userId }],
+        outputs: [{ ...full, outputId: 902, transactionId: 901, vout: 77, spendable: false, spentBy: 999 }],
+      } as never,
+      w.B.verifier,
+    );
+    expect(report.unknownSpender).toEqual([`${coin.txid}.77`]);
+    expect(report.admissions).toEqual([]);
+
+    const list = admissionListFor(w.B.s.getSettings().storageIdentityKey);
+    for (const o of (await outs(w.B.s)).filter((x) => x.txid === coin.txid))
+      await list.setNote(w.identityKey, `linked|${o.txid}.${o.vout}`, Date.now());
+    for (const e of await list.list(w.identityKey)) await list.put({ ...e, quiet: true } as never);
+    await w.admit(w.B);
+    expect((await outs(w.B.s)).find((o) => o.outputId === coin.outputId)!.spendable).toBe(false);
+    w.advance(7.1 * 24 * HOUR);
+    await w.admit(w.B);
+    expect((await outs(w.B.s)).find((o) => o.outputId === coin.outputId)!.spendable).toBe(true);
+  }, 60_000);
+
+  test('a restore keeps the date a payment was made: that is what a week is counted from', async () => {
+    await used(0);
+    const [t] = await w.A.s.findTransactions({ partial: { status: 'completed' }, noRawTx: true });
+    const made = new Date(Date.now() - 3 * 24 * HOUR);
+    const [b] = await w.backup.findTransactions({ partial: { txid: t.txid } });
+    await w.backup.updateTransaction(b.transactionId, { created_at: made });
+    await w.sync('B');
+    const [r] = await w.B.s.findTransactions({ partial: { txid: t.txid }, noRawTx: true });
+    expect(new Date(r.created_at).getTime()).toBe(made.getTime());
   }, 60_000);
 
   test('one that came linked to a payment is not asked about this way: that payment’s own give-up does it', async () => {
@@ -181,7 +274,6 @@ describe('coins a copy was still checking when it filled a backup', () => {
     // As the old restore left it: held, no spend, nothing on the list.
     for (const o of await outs(w.B.s))
       if (o.spendable) await w.B.s.updateOutput(o.outputId, { spendable: false, updated_at: o.updated_at });
-    w.advance(8 * 24 * HOUR);
     const mine = (await outs(w.B.s)).find((o) => o.spentBy == null && o.satoshis > 1000)!;
     const skip = new Set([`${mine.txid}.${mine.vout}`]);
     expect(await requeueHeldCoins(store(), w.identityKey, { skip })).toBeGreaterThan(3);
