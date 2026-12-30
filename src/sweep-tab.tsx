@@ -5,7 +5,7 @@ import process from 'process';
 import { useState, useEffect } from 'react';
 import ReactDOM from 'react-dom/client';
 import { SweepApp, configureServices, type LegacyKeys } from '@1sat/sweep-ui';
-import { createChromeCWI, OneSatServices } from '@1sat/wallet-browser';
+import { createCWI, OneSatServices } from '@1sat/wallet-browser';
 import { createContext } from '@1sat/actions';
 import { decrypt } from './utils/crypto';
 import { cancelOwnedOrdLockListings } from './utils/cancelOrdLockListings';
@@ -13,6 +13,9 @@ import { BetaGate } from './mobile/sweep/BetaGate';
 import './sweep-tab.css';
 import { guardGround } from './pages/requests/ground';
 import { BPulse } from './components/BPulse';
+import { makeResilientTransport } from './utils/resilientChromeTransport';
+import { createAccountWatch } from './mobile/account/accountWatch';
+import { IS_EXTENSION } from './mobile/extension';
 
 // WhatsOnChain requests share the app's one ~3/s budget (services/wocLimiter.ts).
 installWocLimiter();
@@ -26,13 +29,22 @@ function SweepTab() {
   const [keys, setKeys] = useState<LegacyKeys | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [wallet] = useState(() => createChromeCWI());
+  // What is swept here goes to the account this page was opened for, never to one switched to since.
+  const [watch] = useState(createAccountWatch);
+  const [wallet] = useState(() =>
+    createCWI(
+      makeResilientTransport(undefined, undefined, IS_EXTENSION ? watch : undefined) as Parameters<typeof createCWI>[0],
+    ),
+  );
 
   useEffect(() => {
     configureServices(SERVICES_BASE_URL);
+    const stop = watch.watch(chrome.storage.onChanged as never);
 
     chrome.storage.local.get(null, async (storage) => {
       try {
+        watch.started(storage.selectedAccount as string | undefined);
+        watch.setLocked(false);
         // Check for an externally-provided WIF (e.g. from Sweep Private Key in Tools)
         const sessionData = await chrome.storage.session.get('sweepExternalWif');
         const externalWif = sessionData.sweepExternalWif as string | undefined;
@@ -87,7 +99,8 @@ function SweepTab() {
       }
       setLoading(false);
     });
-  }, []);
+    return stop;
+  }, [watch]);
 
   // OPL-4696: cancel wallet-owned OrdLock listings once when sweep tab unlocks.
   // Hooks must run unconditionally (before early returns).

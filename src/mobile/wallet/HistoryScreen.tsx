@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDownLeft,
@@ -29,13 +29,21 @@ import {
   type HistoryRow,
   type RangePreset,
 } from './txHistory';
-import type { Progress } from './txHistoryFetch';
 import { CATEGORIES, assetText, filterCategory, historyLooksIncomplete, type Category } from './historyEvents';
 import { loadLastBalance } from './balanceLoad';
 import { ConnectionsView } from './ConnectionsView';
 import { GainsView } from './GainsView';
 import { loadHistoryRows } from './historyLoad';
-import { historyCacheKey, readHistoryCache, writeHistoryCache, type LoadedHistory } from './historyCache';
+import { historyCacheKey, readHistoryCache, writeHistoryCache } from './historyCache';
+import {
+  forSameAccount,
+  freshHistory,
+  historyAddresses,
+  historyFor,
+  historyReducer,
+  loadHistoryInto,
+  notReadyText,
+} from './accountHistory';
 import { statementHtml } from './txStatement';
 import { hiddenByRange, updatedText } from './historyRefresh';
 
@@ -64,7 +72,6 @@ const PRESETS: { id: RangePreset; label: string }[] = [
 const fmtBsv = (sats: number) => `${bsvString(sats).replace(/\.?0+$/, '') || '0'} BSV`;
 const fmtSats = (sats: number) => `${sats.toLocaleString()} sats`;
 
-type Loaded = LoadedHistory;
 const cacheKey = historyCacheKey;
 const readCache = readHistoryCache;
 const writeCache = writeHistoryCache;
@@ -78,18 +85,25 @@ export const HistoryScreen = ({
   /** Wide web layout: render in place as a panel, not a full-screen dialog. */
   inline?: boolean;
 }) => {
-  const { chromeStorageService, apiContext } = useServiceContext();
+  const { chromeStorageService, apiContext, openAccount } = useServiceContext();
   const account = chromeStorageService.getCurrentAccountObject().account;
   const addrs = account?.addresses;
   const addresses = useMemo(
-    () => [...new Set([addrs?.bsvAddress, addrs?.ordAddress, addrs?.identityAddress].filter((a): a is string => !!a))],
+    () =>
+      historyAddresses({
+        bsvAddress: addrs?.bsvAddress,
+        ordAddress: addrs?.ordAddress,
+        identityAddress: addrs?.identityAddress,
+      }),
     [addrs?.bsvAddress, addrs?.ordAddress, addrs?.identityAddress],
   );
   const accountName = account?.name || addrs?.bsvAddress || 'Account';
   const key = cacheKey(addresses);
-  const [data, setData] = useState<Loaded | null>(() => readCache(key));
-  const [progress, setProgress] = useState<Progress | null>(null);
-  const [error, setError] = useState('');
+  // Everything loaded is held with its account's key. After a switch (another tab, the side panel) what is held is the
+  // old account's, and counts as nothing until this account's own rows are here.
+  const [held, dispatch] = useReducer(historyReducer, key, (k) => freshHistory(k, readCache));
+  const mine = historyFor(held, key, readCache);
+  const { data, progress, refreshing, error, unsent } = mine;
   const [preset, setPreset] = useState<RangePreset>('30d');
   const [custom, setCustom] = useState({ from: '', to: '' });
   const [shown, setShown] = useState(100);
@@ -98,50 +112,54 @@ export const HistoryScreen = ({
 
   // Wide web (desktop.bwalletx.com): the dialog fills the page and transactions are a table. Phone layout unchanged.
   const wide = !inline && typeof document !== 'undefined' && document.documentElement.classList.contains('ww-on');
-  const [refreshing, setRefreshing] = useState(false);
-  /** Signed-but-never-sent payments the wallet holds (not on chain, so not listed): explain the banner with them. */
-  const [unsent, setUnsent] = useState<{ count: number; sats: number } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(t);
   }, []);
+  // A switch made elsewhere reaches the store within seconds, but nothing draws this screen again: look for it.
+  useEffect(() => {
+    const t = setInterval(() => {
+      const a = chromeStorageService.getCurrentAccountObject().account?.addresses;
+      if (historyCacheKey(historyAddresses(a)) !== key) setNow(Date.now());
+    }, 1000);
+    return () => clearInterval(t);
+  }, [chromeStorageService, key]);
 
   /**
    * `manual`: the person pressed Refresh, so always show the spinner and progress. Before, a refresh with a cached
    * copy on screen was always quiet: no spinner, no message, and (with the rows outside the 30-day range) nothing
    * visibly changed, so "Refresh history" looked dead.
    */
+  const runs = useRef(0);
   const load = useCallback(
     async (manual = false) => {
-      setError('');
-      // On open with a cached copy on screen, refresh quietly: no progress bar over rows the user is reading.
-      const quiet = !manual && !!readCache(key);
-      if (manual) setRefreshing(true);
-      if (!quiet) setProgress({ phase: 'Starting', done: 0, total: 1 });
-      try {
-        const now = Date.now();
-        const rows = await loadHistoryRows({
-          addresses,
-          identityAddress: addrs?.identityAddress,
-          apiContext,
-          onProgress: quiet ? () => undefined : setProgress,
-          onUnsent: setUnsent,
-          now,
-        });
-        const loaded = { rows, at: now };
-        writeCache(key, loaded);
-        setData(loaded);
-        setNow(Date.now());
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        setError(`Couldn't refresh history: ${msg}`);
-      } finally {
-        setProgress(null);
-        setRefreshing(false);
-      }
+      const run = ++runs.current;
+      const latest = () => runs.current === run;
+      await loadHistoryInto({
+        key,
+        run,
+        manual,
+        dispatch,
+        latest,
+        read: readCache,
+        write: writeCache,
+        load: ({ progress: onProgress, unsent: onUnsent, now }) =>
+          forSameAccount({ store: chromeStorageService, addresses, openAccount }, (sameAccount) =>
+            loadHistoryRows({
+              addresses,
+              identityAddress: addrs?.identityAddress,
+              apiContext,
+              sameAccount,
+              onProgress,
+              onUnsent,
+              now,
+            }),
+          ),
+      });
+      setNow(Date.now());
     },
-    [addresses, addrs?.identityAddress, apiContext, key],
+    [addresses, addrs?.identityAddress, apiContext, chromeStorageService, openAccount, key],
   );
   const refresh = () => void load(true);
   const busy = !!progress || refreshing;
@@ -276,7 +294,27 @@ export const HistoryScreen = ({
       {view === 'connections' ? (
         <ConnectionsView rows={data?.rows ?? []} />
       ) : view === 'gains' ? (
-        <GainsView rows={data?.rows ?? []} account={accountName} />
+        data ? (
+          <GainsView rows={data.rows} account={accountName} />
+        ) : (
+          <div role="status" className="text-sm mt-6 px-4 text-center" style={{ color: MUTED }}>
+            {error ? (
+              <>
+                <div style={{ color: RED }}>{error}</div>
+                <button
+                  type="button"
+                  onClick={refresh}
+                  className="underline bg-transparent border-0 cursor-pointer"
+                  style={{ color: GOLD }}
+                >
+                  Retry
+                </button>
+              </>
+            ) : (
+              notReadyText(mine)
+            )}
+          </div>
+        )
       ) : (
         <div
           className="flex-1 overflow-y-auto px-4 pb-8"
@@ -466,6 +504,12 @@ export const HistoryScreen = ({
               <FileText size={16} /> PDF statement
             </button>
           </div>
+
+          {!data && (
+            <div role="status" className="text-xs mt-2" style={{ color: MUTED }}>
+              {notReadyText(mine)}
+            </div>
+          )}
 
           <div className="mt-4 flex flex-col gap-2">
             {data && rows.length === 0 && (

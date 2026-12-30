@@ -30,20 +30,22 @@ import {
   normTokenId,
   parseAddressList,
   parsePlan,
-  pendingBatches,
   planSummary,
   previewDrop,
   receiptCsv,
   recordBatch,
+  SEEN_IN_HISTORY,
   sentCount,
   serializePlan,
-  startBatch,
   type DropAsset,
   type DropPlan,
   type Holder,
   type SnapshotResult,
 } from './holderDrop';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
+import { accountWatch } from '../account/accountWatch';
+import { NO_ROOM, oneJobAtATime } from '../account/payOnce';
+import { movedOn, sendPlan } from './sendPlan';
 
 const STORE_KEY = 'bwx.holderdrop.';
 const loadPlan = (account: string) => {
@@ -53,12 +55,14 @@ const loadPlan = (account: string) => {
     return null;
   }
 };
-const savePlan = (account: string, plan: DropPlan | null) => {
+/** False when it couldn't be kept: then no batch may be sent on the strength of it. */
+const savePlan = (account: string, plan: DropPlan | null): boolean => {
   try {
     if (plan) localStorage.setItem(STORE_KEY + account, serializePlan(plan));
     else localStorage.removeItem(STORE_KEY + account);
+    return true;
   } catch {
-    /* storage blocked: progress lives only in memory this session */
+    return false;
   }
 };
 
@@ -120,7 +124,8 @@ export default function HolderDropSheet({
   const { apiContext, chromeStorageService } = useServiceContext();
   useBackClose(true, onClose);
   const addrs = chromeStorageService.getCurrentAccountObject().account?.addresses;
-  const account = addrs?.identityAddress ?? 'default';
+  // The account this airdrop belongs to: read once, whoever the page is opened as later.
+  const [account] = useState(addrs?.identityAddress ?? 'default');
 
   const [snapshotId, setSnapshotId] = useState(token.id);
   const [held, setHeld] = useState<Bsv21Balance[]>([]);
@@ -250,16 +255,46 @@ export default function HolderDropSheet({
       alreadyPaid: loadLedger(account)[id],
     });
     if (!p.batches.length) return setMsg('Every holder in this list was already paid by this airdrop.');
-    setPlan(p);
-    savePlan(account, p);
-    setConfirming(true);
+    void withPlan(null, async () => {
+      setPlan(p);
+      if (!savePlan(account, p)) throw new Error(NO_ROOM);
+      setConfirming(true);
+    });
   };
 
-  const update = (p: DropPlan) => {
+  const update = (p: DropPlan): boolean => {
     setPlan(p);
-    savePlan(account, p);
     saveLedger(account, p);
+    return savePlan(account, p);
   };
+
+  /**
+   * One tab at a time, and only what is kept on the device counts: another tab may have sent batches since this sheet
+   * was drawn. When the airdrop isn't as this sheet shows it, nothing is sent: it is shown as it is.
+   */
+  const withPlan = async (shown: DropPlan | null, f: () => Promise<void>) => {
+    setMsg('');
+    try {
+      await oneJobAtATime(`airdrop.${account}`, async () => {
+        const now = addrsNow();
+        if ((now && now !== account) || accountWatch.mustReload())
+          throw new Error('Another account began this. Switch back to it to finish.');
+        const kept = loadPlan(account);
+        if (movedOn(kept, shown)) {
+          setPlan(kept);
+          return setMsg(
+            kept
+              ? 'Another tab has carried on with an airdrop since. This is where it is now.'
+              : 'This airdrop was finished or discarded in another tab.',
+          );
+        }
+        await f();
+      });
+    } catch (e) {
+      setMsg(getErrorMessage(e));
+    }
+  };
+  const addrsNow = () => chromeStorageService.getCurrentAccountObject().account?.addresses?.identityAddress;
 
   /** After the one approval: send every pending batch in order, stopping at the first failure. */
   const sendAll = async () => {
@@ -267,53 +302,41 @@ export default function HolderDropSheet({
     setConfirming(false);
     setBusy(true);
     setMsg('');
-    let p = plan;
-    const a = plan.asset;
-    for (const i of pendingBatches(plan)) {
-      const b = p.batches[i];
-      p = startBatch(p, i);
-      update(p);
-      try {
-        let res: { txid?: string; error?: string };
-        if (a.kind === 'bsv') {
-          // Always marked, so it shows in the holders' Airdrops inbox and nowhere else looks like an airdrop.
-          const wallet = withExtraOutput(apiContext.wallet, bsvDropOutput(p.note, p.snapshotTokenId));
-          res = await sendBsv.execute(
-            { ...apiContext, wallet },
-            { requests: b.recipients.map((r) => ({ address: r.address, satoshis: Number(r.amount) })) },
-          );
-        } else {
-          const f = feeOk ? maxOverlayFee(feeOk.address, feeOk.sats, b.recipients.length) : null;
-          const guarded = withTokenSendGuard(
-            apiContext.wallet,
-            f ? { feeScript: new P2PKH().lock(f.address).toHex(), maxSats: f.sats } : null,
-            a.tokenId,
-          );
-          const wallet = p.note ? withExtraOutput(guarded, noteOutput(p.note, a.tokenId)) : guarded;
-          res = await guardedSendBsv21.execute(
-            { ...apiContext, wallet },
-            {
-              tokenId: a.tokenId,
-              recipients: b.recipients.map((r) => ({ amount: r.amount, destination: { address: r.address } })),
-            },
-          );
-        }
-        p =
-          res.txid && !res.error
-            ? recordBatch(p, i, { txid: res.txid })
-            : recordBatch(p, i, { error: getErrorMessage(res.error) });
-        update(p);
-        if (!res.txid || res.error) {
-          setMsg(`Batch ${i + 1} was not sent: ${getErrorMessage(res.error)} The rest are waiting.`);
-          break;
-        }
-      } catch (e) {
-        // A throw can come after the broadcast: leave it marked as started so the issuer checks History first.
-        setMsg(`Batch ${i + 1}: ${getErrorMessage(e)} It may have been sent; check History before sending it again.`);
-        break;
-      }
-    }
+    await withPlan(plan, async () => {
+      const told = await sendPlan(plan, { ctx: apiContext, save: update, send: (ctx, b) => sendBatch(ctx, plan, b) });
+      if (told) setMsg(told);
+    });
     setBusy(false);
+  };
+
+  const sendBatch = async (
+    ctx: typeof apiContext,
+    p: DropPlan,
+    b: DropPlan['batches'][number],
+  ): Promise<{ txid?: string; error?: string }> => {
+    const a = p.asset;
+    if (a.kind === 'bsv') {
+      // Always marked, so it shows in the holders' Airdrops inbox and nowhere else looks like an airdrop.
+      const wallet = withExtraOutput(ctx.wallet, bsvDropOutput(p.note, p.snapshotTokenId));
+      return sendBsv.execute(
+        { ...ctx, wallet },
+        { requests: b.recipients.map((r) => ({ address: r.address, satoshis: Number(r.amount) })) },
+      );
+    }
+    const f = feeOk ? maxOverlayFee(feeOk.address, feeOk.sats, b.recipients.length) : null;
+    const guarded = withTokenSendGuard(
+      ctx.wallet,
+      f ? { feeScript: new P2PKH().lock(f.address).toHex(), maxSats: f.sats } : null,
+      a.tokenId,
+    );
+    const wallet = p.note ? withExtraOutput(guarded, noteOutput(p.note, a.tokenId)) : guarded;
+    return guardedSendBsv21.execute(
+      { ...ctx, wallet },
+      {
+        tokenId: a.tokenId,
+        recipients: b.recipients.map((r) => ({ amount: r.amount, destination: { address: r.address } })),
+      },
+    );
   };
 
   const exportCsv = () =>
@@ -376,7 +399,9 @@ export default function HolderDropSheet({
                 </span>
                 <span style={{ color: b.txid ? '#75E0A7' : b.error || b.started ? '#FDA29B' : muted }}>
                   {b.txid
-                    ? short(b.txid)
+                    ? b.txid === SEEN_IN_HISTORY
+                      ? 'sent (you checked)'
+                      : short(b.txid)
                     : b.started
                       ? busy
                         ? 'sending…'
@@ -390,16 +415,27 @@ export default function HolderDropSheet({
             {stuck >= 0 && !busy && (
               <div className="flex flex-col gap-2 rounded-xl p-3" style={{ background: '#2a1414' }}>
                 <p className="text-xs m-0" style={{ color: 'var(--bw-lt-danger, #FDA29B)' }}>
-                  Batch {stuck + 1} was interrupted and may have been sent. Check History before you send it again.
+                  Batch {stuck + 1} may have gone out. Look for it in History before you do anything else: sending it
+                  twice pays {plan!.batches[stuck].recipients.length} people twice.
                 </p>
-                <button
-                  type="button"
-                  className="self-start rounded-lg px-3 py-1.5 text-xs font-bold border-0 cursor-pointer"
-                  style={{ background: '#3a1f1f', color: 'var(--bw-lt-danger, #FDA29B)' }}
-                  onClick={() => update(recordBatch(plan, stuck, { error: 'Interrupted' }))}
-                >
-                  It was not sent, let me retry
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      ['It went out', { txid: SEEN_IN_HISTORY }],
+                      ['I checked: it didn’t go out', { error: 'Not sent' }],
+                    ] as const
+                  ).map(([label, r]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      className="self-start rounded-lg px-3 py-1.5 text-xs font-bold border-0 cursor-pointer"
+                      style={{ background: '#3a1f1f', color: 'var(--bw-lt-danger, #FDA29B)' }}
+                      onClick={() => void withPlan(plan, async () => void update(recordBatch(plan!, stuck, r)))}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
             {msg && (
@@ -430,11 +466,12 @@ export default function HolderDropSheet({
               {(isDone(plan) || !sentCount(plan)) && !busy && stuck < 0 && (
                 <button
                   type="button"
-                  onClick={() => {
-                    savePlan(account, null);
-                    setPlan(null);
-                    setMsg('');
-                  }}
+                  onClick={() =>
+                    void withPlan(plan, async () => {
+                      savePlan(account, null);
+                      setPlan(null);
+                    })
+                  }
                   className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold border-0 cursor-pointer"
                   style={{ background: '#1d2026', color: muted }}
                 >

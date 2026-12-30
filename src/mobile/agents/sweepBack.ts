@@ -4,6 +4,7 @@ import { activeNftQuarantine } from '../airdrops/inbox';
 import { normId } from '../airdrops/quarantine';
 import { appendAgentLog } from './agentAccounts';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
+import { forOneAccount } from '../account/oneAccount';
 import { notYetSent } from '../../utils/notYetSent';
 
 /**
@@ -59,6 +60,7 @@ export async function sweepBack(
   agentId: string,
   to: { bsvAddress: string; ordAddress: string; label: string },
 ): Promise<SweepResult> {
+  ctx = forOneAccount(ctx); // each step from the account being emptied, never one switched to since
   const out: SweepResult = { tokens: 0, nfts: 0, bsvTxid: null, errors: [] };
   /** Logs one step and says where it counts: with what went out, or with what is still waiting to. */
   const log = (what: string, txid: string): Moved => {

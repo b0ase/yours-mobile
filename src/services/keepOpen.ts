@@ -31,7 +31,10 @@ const pays = (method: string, args: unknown) => {
   return a?.hashToDirectlySign !== undefined && !MESSAGES.has(a.protocolID?.[1] ?? '');
 };
 
-let paying = 0;
+/** When each payment now running began. */
+const paying = new Set<{ at: number }>();
+/** When the payment that ended last had begun. */
+let lastBegan = -Infinity;
 /** Counts the payments this page asks its wallet for, while they run (contexts/providers/ServiceProvider.tsx). */
 export function trackPayments<T extends object>(wallet: T, now: () => number = Date.now): T {
   const w = wallet as Record<string, unknown>;
@@ -40,22 +43,29 @@ export function trackPayments<T extends object>(wallet: T, now: () => number = D
     if (typeof real !== 'function') continue;
     w[method] = async (...args: unknown[]) => {
       if (!pays(method, args[0])) return real.apply(wallet, args);
-      paying++;
+      const mine = { at: now() };
+      paying.add(mine);
       try {
         return await real.apply(wallet, args);
       } finally {
-        paying--;
+        paying.delete(mine);
         lastPaying = now();
+        lastBegan = mine.at;
       }
     };
   }
   return wallet;
 }
 
+/** A payment or signing this page asked for is under way, or ended a moment ago (a send can be several). */
+export const paymentRunning = (now = Date.now()): boolean =>
+  paying.size > 0 || Math.abs(now - lastPaying) < AFTER_PAYMENT_MS;
+
+/** As paymentRunning, but only for payments begun before `since` (an account switch: later ones are refused). */
+export const paymentRunningFrom = (since: number, now = Date.now()): boolean =>
+  [...paying].some((p) => p.at <= since) || (lastBegan <= since && Math.abs(now - lastPaying) < AFTER_PAYMENT_MS);
+
 const typed = typeof document === 'undefined' ? undefined : typedSense(document);
 
 export const pageBusy = (now = Date.now()): boolean =>
-  holds.size > 0 ||
-  paying > 0 ||
-  Math.abs(now - lastPaying) < AFTER_PAYMENT_MS ||
-  (typeof document !== 'undefined' && (sheetOpen() || !!typed?.unsaved()));
+  holds.size > 0 || paymentRunning(now) || (typeof document !== 'undefined' && (sheetOpen() || !!typed?.unsaved()));

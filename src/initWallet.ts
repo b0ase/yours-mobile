@@ -94,6 +94,7 @@ import {
   type RevokeGuard,
 } from './services/revokeGeneration';
 import { guardAccountAsks, type AccountAsks } from './services/forAccount';
+import { guardPagePayments, type PagePayments } from './services/pageAccount';
 import { readSiteBlock } from './services/siteBlockGate';
 import { siteBlockedError } from './services/refusalCodes';
 import { guardReservedLabels, revokeReservedLabelGrants } from './services/reservedLabels';
@@ -386,6 +387,8 @@ type IdbStoreLike = { get?: (k: number) => Promise<unknown>; delete?: (k: number
 export interface AccountContext {
   wallet: LocalWalletPermissionsManager;
   baseWallet: Wallet;
+  /** The account this wallet was opened for (its key in `accounts`). */
+  accountId: string | undefined;
   syncContext: SyncContext;
   storage: WalletStorageManager;
   remoteStorage?: StorageClient;
@@ -621,6 +624,8 @@ export interface InitWalletOptions {
   ensureLocalStore?: () => Promise<boolean>;
   /** Site calls that named the account they are for, and the account open now (services/forAccount.ts). */
   accountAsks?: { asks: AccountAsks; openKey: () => string };
+  /** Our own pages' payments that named their account (services/pageAccount.ts). */
+  pagePayments?: PagePayments;
   /** The progress message a refused send shows (services/localFirst.ts movingMessage). */
   refusal?: () => string;
   /** Each admission run's report (inboundSync.admitPending): the move's coin-check counts (localFirst moveProgressTracker). */
@@ -807,7 +812,7 @@ export const initWallet = async (
   // 2. Create wallet using browser factory. Storage topology comes from the
   // current account's persisted storageConfig. storageIdentityKey is
   // per-install and lazily materialized.
-  const { account } = chromeStorageService.getCurrentAccountObject();
+  const { account, selectedAccount: openedFor } = chromeStorageService.getCurrentAccountObject();
   ownStoresAccount = account?.addresses?.identityAddress;
   const resolved = resolveStorageConfig(account?.storageConfig);
   const { activeRemote } = resolved;
@@ -863,6 +868,8 @@ export const initWallet = async (
   // First, so it runs last: after every other wrapper's wait, right before the wallet signs (services/forAccount.ts).
   if (options?.accountAsks)
     guardAccountAsks(baseWallet, { ...options.accountAsks, ownKey: baseWallet.keyDeriver.identityKey });
+  if (options?.pagePayments)
+    guardPagePayments(baseWallet, { pages: options.pagePayments, account: openedFor, ownOriginator: ADMIN_ORIGINATOR });
   // The factory's own storage calls (/account/status, /account/payment) never pay a 402 (storagePaymentGuard.ts).
   if (!refuseStorageAuthFetchPayments(baseWallet, storageUrls(storage, { activeRemote, backups: configuredBackups })))
     console.error('[initWallet] storage 402 payments are not refused');
@@ -2812,6 +2819,7 @@ export const initWallet = async (
   return {
     wallet,
     baseWallet,
+    accountId: openedFor,
     syncContext,
     storage,
     remoteStorage,

@@ -22,6 +22,9 @@ import { applyAip, inscribe, type OneSatContext } from '@1sat/actions';
 import { Hash, Script, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
 import { ISSUER_KEY_ID, ISSUER_PROTOCOL, issuerSigningKey } from '../issuer/issuer';
 import { sealOf } from '../media/masterCopy';
+import { forOneAccount } from '../account/oneAccount';
+import { MAY_BE_OUT, NO_ROOM, sendPart } from '../account/payOnce';
+import { isAccountChanged } from '../../services/pageAccount';
 export { COPY_KEYS } from '../media/masterCopy';
 import { buildInscriptionScript } from '@1sat/templates';
 import { withIssuerSignature } from '../issuer/issuerSign';
@@ -221,7 +224,11 @@ export type NumberedRunInput = {
   /** Carry on an earlier run: its master and the first copy number still to mint. */
   resume?: { masterId: string; from: number };
   onProgress?: (p: NumberedProgress) => void;
+  /** Where the run is, told before each part is sent (`sending`) and after its answer. False: it couldn't be kept, so
+   * nothing is sent (unfinishedRun.ts saveRun). */
+  save?: (place: RunPlace) => boolean;
 };
+export type RunPlace = { masterId: string; from: number; sending?: 'master' | [number, number] };
 export type NumberedProgress = { masterId: string; minted: number; total: number; txids: string[] };
 
 /** Thrown part-way through a run: what was minted, and where to carry on. */
@@ -231,6 +238,8 @@ export class NumberedRunStopped extends Error {
     readonly masterId: string,
     readonly next: number,
     readonly txids: string[],
+    /** The part that may have gone out: not to be sent again until the person has looked in History. */
+    readonly unsure?: 'master' | [number, number],
   ) {
     super(message);
   }
@@ -251,6 +260,8 @@ const realDeps: NumberedDeps = {
   signer: runSigner,
 };
 
+const words = (e: unknown) => (e instanceof Error ? e.message : typeof e === 'string' && e ? e : 'mint failed');
+
 export async function mintNumberedRun(
   apiContext: OneSatContext,
   r: NumberedRunInput,
@@ -258,55 +269,91 @@ export async function mintNumberedRun(
 ): Promise<{ masterId: string; txids: string[]; networkSats: number | null }> {
   const n = Math.floor(r.editions);
   if (!Number.isInteger(n) || n < 2) throw new Error('A numbered run needs at least 2 copies.');
-  const meter = meterFees(apiContext);
+  // Every part from the account the run began with (account/oneAccount.ts).
+  const meter = meterFees(forOneAccount(apiContext));
   const base = meter.ctx;
   const txids: string[] = [];
   let masterId = r.resume?.masterId ?? '';
+  const num = (v: number) => v.toLocaleString('en-GB');
   if (!masterId) {
     let signedAt: number | null = null;
-    const signed = deps.sign(withFeeOutput(withExtraOutputs(base, { copies: 1, poster: r.poster }), r.feeSats), (i) => {
-      signedAt = i;
-    });
-    const m = await deps.inscribe.execute(signed, {
-      base64Content: r.base64Content,
-      contentType: r.contentType,
-      map: masterMap(r.map, n, r.description, await deps.signer(apiContext)),
-    });
-    if (!m.txid || m.error) throw new Error(m.error || 'Mint failed');
-    if (signedAt !== null) void registerIssuer(`${m.txid}_${signedAt}`);
-    masterId = `${m.txid}_0`;
-    txids.push(m.txid);
+    const signer = await deps.signer(apiContext);
+    if (r.save && !r.save({ masterId: '', from: 1, sending: 'master' })) throw new Error(NO_ROOM);
+    const m = await sendPart(
+      base,
+      (ctx) =>
+        deps.inscribe.execute(
+          deps.sign(withFeeOutput(withExtraOutputs(ctx, { copies: 1, poster: r.poster }), r.feeSats), (i) => {
+            signedAt = i;
+          }),
+          {
+            base64Content: r.base64Content,
+            contentType: r.contentType,
+            map: masterMap(r.map, n, r.description, signer),
+          },
+        ),
+      { signsText: true },
+    );
+    if (m.out === 'maybe')
+      throw new NumberedRunStopped(`The master may have gone out. ${MAY_BE_OUT}`, '', 1, [], 'master');
+    if (m.out === 'no') {
+      r.save?.({ masterId: '', from: 1 }); // nothing began: nothing to carry on
+      throw new Error(words(m.why));
+    }
+    if (signedAt !== null) void registerIssuer(`${m.value.txid}_${signedAt}`);
+    masterId = `${m.value.txid}_0`;
+    txids.push(m.value.txid);
+    r.save?.({ masterId, from: 1 });
   }
   const app = r.map.app ?? 'bWallet';
   const kind = r.map.kind;
   let minted = (r.resume?.from ?? 1) - 1;
   r.onProgress?.({ masterId, minted, total: n, txids: [...txids] });
   for (const [a, b] of batchesFrom(n, r.resume?.from ?? 1)) {
-    const maps = [];
+    const maps: Record<string, string>[] = [];
     for (let k = a + 1; k <= b; k++) maps.push(copyMap(app, r.title, masterId, k, n, kind));
-    let res: { txid?: string; error?: string };
-    try {
-      res = await deps.inscribe.execute(
-        withNumberedCopies(base, r.copyCover, [copyMap(app, r.title, masterId, a, n, kind), ...maps], deps.aip),
-        {
-          base64Content: r.copyCover.base64Content,
-          contentType: r.copyCover.contentType,
-          map: copyMap(app, r.title, masterId, a, n, kind),
-        },
-      );
-    } catch (e) {
-      res = { error: e instanceof Error ? e.message : String(e) };
-    }
-    if (!res.txid || res.error) {
+    if (r.save && !r.save({ masterId, from: a, sending: [a, b] }))
       throw new NumberedRunStopped(
-        `Minted ${minted.toLocaleString('en-GB')} of ${n.toLocaleString('en-GB')} copies, then stopped: ${res.error || 'mint failed'}`,
+        `Minted ${num(minted)} of ${num(n)} copies, then stopped: this device’s storage is full or blocked, so the next ones can’t be written down. Free some space, then carry on.`,
+        masterId,
+        a,
+        txids,
+      );
+    const res = await sendPart(
+      base,
+      (ctx) =>
+        deps.inscribe.execute(
+          withNumberedCopies(ctx, r.copyCover, [copyMap(app, r.title, masterId, a, n, kind), ...maps], deps.aip),
+          {
+            base64Content: r.copyCover.base64Content,
+            contentType: r.copyCover.contentType,
+            map: copyMap(app, r.title, masterId, a, n, kind),
+          },
+        ),
+      { signsText: true },
+    );
+    if (res.out === 'maybe')
+      throw new NumberedRunStopped(
+        `Copies ${num(a)} to ${num(b)} may have gone out. ${MAY_BE_OUT}`,
+        masterId,
+        a,
+        txids,
+        [a, b],
+      );
+    if (res.out === 'no') {
+      r.save?.({ masterId, from: a });
+      throw new NumberedRunStopped(
+        isAccountChanged(res.why)
+          ? `The account was switched, so this stopped. ${minted ? `Copies 1 to ${num(minted)} are minted` : 'The master is minted'}; ${num(a)} to ${num(n)} are not. Switch back to that account and open Mint to finish`
+          : `Minted ${num(minted)} of ${num(n)} copies, then stopped: ${words(res.why)}`,
         masterId,
         a,
         txids,
       );
     }
-    txids.push(res.txid);
+    txids.push(res.value.txid);
     minted = b;
+    r.save?.({ masterId, from: b + 1 });
     r.onProgress?.({ masterId, minted, total: n, txids: [...txids] });
   }
   return { masterId, txids, networkSats: meter.total() };

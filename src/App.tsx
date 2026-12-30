@@ -36,6 +36,7 @@ import { SweepMigration } from './pages/SweepMigration';
 import { PANEL_PROMPT_EVENT, PanelPrompt } from './mobile/PanelPrompt';
 import { UpdateNoticeMount } from './mobile/update/UpdateNoticeMount';
 import { IS_EXTENSION } from './mobile/extension';
+import { AccountChangedCard } from './mobile/account/AccountChangedCard';
 import { isWebApp } from './mobile/webApp';
 import { HANDOFF_ENABLED, parseHandoffSearch } from './mobile/passkey/extHandoff';
 import { ExtHandoffSend } from './mobile/passkey/ExtHandoffSend';
@@ -261,6 +262,7 @@ export const App = () => {
                 <StorageRepairOverlay />
                 <SentHost />
                 {IS_EXTENSION && <PanelPrompt />}
+                {IS_EXTENSION && <AccountChangedCard />}
                 {/* "A newer bWalletX is available" (mobile/update/updateNotice.ts); never in a store build. */}
                 <UpdateNoticeMount />
                 {showGuest && guestNames && guest && (

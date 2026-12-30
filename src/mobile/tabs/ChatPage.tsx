@@ -327,6 +327,8 @@ import {
   transferLabel,
   unseenForMe,
   type Bounty,
+  payoutKeys,
+  seenKey,
 } from '../chat/bounties';
 import { PullToRefresh } from '../ui/PullToRefresh';
 import { DmsPage, type DmConversationProps } from '../chat/DmsPage';
@@ -363,6 +365,11 @@ import { LIST_TYPES, THREAD_TYPES, useLive, useLiveHealth, useLiveTyping } from 
 import { useRoomFeed } from '../chat/roomFeed';
 import { useMarketAllowed } from '../region/useRegion';
 import { BPulse } from '../../components/BPulse';
+import { forOneAccount } from '../account/oneAccount';
+import { accountWatch } from '../account/accountWatch';
+import { paidParts, type PaidParts } from '../account/paidParts';
+import { oneJobAtATime, PartUnsureError, payPartOnce, settlePart } from '../account/payOnce';
+import { UnsurePart } from '../account/UnsurePart';
 
 /**
  * Chat › Chatrooms: open rooms (no token, every build) + token rooms (docs/TOKEN-ROOMS.md); 1:1 DMs + contacts live in the DMs
@@ -2382,8 +2389,18 @@ const BountiesSheet = ({
     }
   };
 
+  /** A transfer that may have gone out: only the person can say, after looking in History. */
+  const [unsure, setUnsure] = useState<{ part: PartUnsureError; paid: PaidParts } | null>(null);
+  const looked = async (txid: string | null) => {
+    if (!unsure) return;
+    const told = await settlePart(unsure.paid, unsure.part, txid);
+    setUnsure(null);
+    setError(told);
+  };
+
   const pay = async () => {
     if (!payout || !paying) return;
+    setUnsure(null);
     // The very payout on the sheet, held once more to the bounty that was tapped, just before the wallet is asked.
     const blocked = payoutBlocked(payout);
     if (blocked) return setError(blocked);
@@ -2391,23 +2408,43 @@ const BountiesSheet = ({
     setError('');
     let confirmed = false;
     let lastTxid = '';
-    try {
-      for (const t of paying.transfers) {
-        const res =
-          t.type === 'bsv21'
-            ? await guardedSendBsv21.execute(apiContext, {
-                tokenId: t.tokenId,
-                recipients: [{ amount: BigInt(t.amountRaw), destination: { address: t.address } }],
-              })
-            : await sendBsv.execute(apiContext, { requests: [{ address: t.address, satoshis: t.sats }] });
-        if (!res.txid || res.error) throw new Error(getErrorMessage(res.error));
-        lastTxid = res.txid;
+    let sent = 0;
+    const ctx = forOneAccount(apiContext);
+    // A bounty is paid once: each transfer is noted for good, so another press, or another tab, never sends it again.
+    const account = accountWatch.pageAccount();
+    const paid = paidParts('bounty', account);
+    const job = seenKey(room.ticker, paying.bountyNo);
+    const keys = payoutKeys(room.ticker, paying);
+    const send = async () => {
+      for (const [i, t] of paying.transfers.entries()) {
+        const part = `${transferLabel(t, payout?.token ?? null)} to ${t.address}`;
+        lastTxid = await payPartOnce(
+          paid,
+          keys[i],
+          part,
+          ctx,
+          async (c) => {
+            const res =
+              t.type === 'bsv21'
+                ? await guardedSendBsv21.execute(c, {
+                    tokenId: t.tokenId,
+                    recipients: [{ amount: BigInt(t.amountRaw), destination: { address: t.address } }],
+                  })
+                : await sendBsv.execute(c, { requests: [{ address: t.address, satoshis: t.sats }] });
+            return res.txid ? res : { error: getErrorMessage(res.error) };
+          },
+          (id) => id,
+        );
+        sent++;
         // Record the FIRST broadcast at once, so a failure on a later leg can never lead to paying twice.
         if (!confirmed) {
-          await client.confirmBountyPayout(room.ticker, paying.bountyNo, res.txid);
+          await client.confirmBountyPayout(room.ticker, paying.bountyNo, lastTxid);
           confirmed = true;
         }
       }
+    };
+    try {
+      await oneJobAtATime(`bounty.${account ?? 'default'}.${job}`, send);
       const shown = celebrateSend(lastTxid, {
         amount: {
           kind: 'token',
@@ -2421,7 +2458,14 @@ const BountiesSheet = ({
       setPayout(null);
       await load();
     } catch (e) {
-      setError(confirmed ? `Recorded as paid, but a later transfer failed: ${errText(e)}` : errText(e));
+      if (e instanceof PartUnsureError) setUnsure({ part: e, paid });
+      const words = (ts: typeof paying.transfers) =>
+        ts.map((t) => `${transferLabel(t, payout?.token ?? null)} to ${t.address}`).join(', ');
+      setError(
+        sent
+          ? `${confirmed ? 'Recorded as paid, but not' : 'Not'} all of it went out: ${errText(e)} Sent: ${words(paying.transfers.slice(0, sent))}. ${e instanceof PartUnsureError ? 'Not known to be sent' : 'Not sent'}: ${words(paying.transfers.slice(sent))}.`
+          : errText(e),
+      );
       if (confirmed) await load();
     } finally {
       setBusy('');
@@ -2457,13 +2501,23 @@ const BountiesSheet = ({
           </button>
           <button
             onClick={pay}
-            disabled={!!busy}
+            disabled={!!busy || !!unsure}
             className="flex-1 rounded-2xl py-3 font-bold disabled:opacity-50"
             style={{ background: GOLD, color: '#1a1300' }}
           >
             {busy || 'Pay'}
           </button>
         </div>
+        {unsure && (
+          <div className="mt-3">
+            <UnsurePart
+              unsure={unsure.part}
+              needsId
+              onSent={(id) => void looked(id)}
+              onNotSent={() => void looked(null)}
+            />
+          </div>
+        )}
         {error && (
           <div className="flex flex-col gap-1.5">
             <p className="text-xs text-[#F97066] mt-2">{error}</p>

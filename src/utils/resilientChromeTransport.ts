@@ -12,6 +12,7 @@
  */
 import { NOT_DELIVERED } from './sendErrors';
 import { APP_NAME } from '../mobile/storeBuild';
+import { ACCOUNT_CHANGED_CODE, AccountChangedError, PAYS_OR_SIGNS } from '../services/pageAccount';
 
 type Send = (message: unknown, cb: (response: unknown) => void) => void;
 type Runtime = { id?: string; lastError?: { message?: string }; sendMessage: Send };
@@ -30,10 +31,17 @@ const err = (
   fields: { code?: string; detail?: string; notSent?: true } = {},
 ): TransportError => Object.assign(new Error(message), { delivered, ...fields }) as TransportError;
 
-const once = (rt: Runtime, action: string, params: unknown): Promise<unknown> =>
+/** The account this page pays and signs as (services/pageAccount.ts, mobile/account/accountWatch.ts). */
+export type PageAccount = {
+  pageAccount: () => string | undefined;
+  mustReload: () => boolean;
+  paymentRefused: () => void;
+};
+
+const once = (rt: Runtime, action: string, params: unknown, account?: string): Promise<unknown> =>
   new Promise((resolve, reject) => {
     try {
-      rt.sendMessage({ action, params, originator: rt.id }, (response) => {
+      rt.sendMessage({ action, params, originator: rt.id, ...(account && { account }) }, (response) => {
         const le = rt.lastError;
         if (le) {
           const m = le.message || 'Chrome messaging failed';
@@ -44,7 +52,15 @@ const once = (rt: Runtime, action: string, params: unknown): Promise<unknown> =>
           | { success?: boolean; data?: unknown; error?: unknown; code?: unknown; detail?: unknown; notSent?: unknown }
           | undefined;
         if (!r || typeof r !== 'object') {
-          reject(err('The wallet background answered nothing (message port closed before a response)', true));
+          reject(
+            err(
+              PAYS_OR_SIGNS.has(action)
+                ? 'The wallet didn’t answer, so this may or may not have gone through. Check History before you try again.'
+                : 'The wallet didn’t answer. Try again in a moment.',
+              true,
+              { detail: 'answered nothing (message port closed before a response)' },
+            ),
+          );
           return;
         }
         if (r.success) resolve(r.data);
@@ -68,18 +84,33 @@ export const makeResilientTransport =
   (
     getRuntime: () => Runtime | undefined = () => (globalThis as { chrome?: { runtime?: Runtime } }).chrome?.runtime,
     wait = (ms: number) => new Promise((r) => setTimeout(r, ms)),
+    page?: PageAccount,
   ) =>
   async (action: string, params: unknown): Promise<unknown> => {
     const rt = getRuntime();
     if (!rt?.sendMessage) throw err(`Extension context invalidated: reopen ${APP_NAME}`, false);
+    // Named once, before the first try: a retry is still this page's payment.
+    let account: string | undefined;
+    if (page && PAYS_OR_SIGNS.has(action)) {
+      if (page.mustReload()) throw new AccountChangedError();
+      account = page.pageAccount();
+    }
+    const send = async () => {
+      try {
+        return await once(rt, action, params, account);
+      } catch (e) {
+        if ((e as TransportError).code === ACCOUNT_CHANGED_CODE) page?.paymentRefused();
+        throw e;
+      }
+    };
     try {
-      return await once(rt, action, params);
+      return await send();
     } catch (e) {
       if ((e as TransportError).delivered !== false) throw e;
       console.warn(
         `[transport] ${action} not delivered (${(e as Error).message}); waking the background and retrying once`,
       );
       await wait(300);
-      return once(rt, action, params);
+      return send();
     }
   };
