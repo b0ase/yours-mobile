@@ -280,6 +280,7 @@ import {
   DEVICE_SYNC_KEY,
   heldPayments,
   nextDeviceSyncHealth,
+  nextPushHealth,
   STUCK_SHOW_MS,
   type BalanceTruth,
   type DeviceSyncHealth,
@@ -1087,7 +1088,10 @@ export const initWallet = async (
     backups: () => managed._backups ?? [],
     waiting: ownPayments.waiting,
     inFlightFor: pushInFlightFor,
-    onMore: () => void setTimeout(() => deviceSync.changed(), 30_000),
+    onMore: () => {
+      deviceSync.unsaved();
+      setTimeout(() => deviceSync.changed(), 30_000);
+    },
   });
   /** A payment's rows reach the backup before it is broadcast (services/changeWriteAhead.ts); set up below. */
   // eslint-disable-next-line prefer-const -- assigned once further down; the push closure below can run before that, so a later const would throw (TDZ)
@@ -1257,7 +1261,8 @@ export const initWallet = async (
     yieldTo: ownPayments,
     busy: chainActive,
     log: (...a) => console.warn(...a),
-    // The balance card's sync line is written by the pull itself (recordPullOk / recordPullFailed): one writer.
+    // The balance card's sync line: the pull writes its own part (recordPullOk / recordPullFailed), this the push's.
+    onPush: (r) => void pullRecord((p) => nextPushHealth(p as DeviceSyncHealth, r, Date.now())),
   });
   // Instant restore (services/spendableFirst.ts), behind its flag (default off): inert unless it is on.
   const spendableFirst = createSpendableFirst({

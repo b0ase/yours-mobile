@@ -294,6 +294,8 @@ export const syncLegacyOrd = async (deps: LegacyOrdDeps): Promise<{ added: numbe
   const kind = deps.kind ?? 'ord';
   const { protocol } = SPEC[kind];
   const assets = await scan(deps.services, deps.address);
+  if (assets.incomplete)
+    console.warn(`[legacyOrd] ${kind} address read in part: taking in what was found, the rest next time`);
   const held = await heldOrdinals(deps.wallet, LEGACY_BASKETS);
   const picks: Pick1[] = [];
   const add = (outpoint: string, what: Pick1['what']) => {

@@ -46,10 +46,18 @@ export type DeviceSyncDeps = {
   now?: () => number;
   /**
    * After every pull: it went through (all its pages, yields included), or it failed. For the balance card's "Synced
-   * with your other devices" line (services/balanceTruth.ts); display only, never awaited.
+   * with your backup" line (services/balanceTruth.ts); display only, never awaited.
    */
   onPull?: (r: { ok: true } | { ok: false; error: string }) => void;
+  /**
+   * How saving to the backup is going, for the same line; display only, never awaited. 'waiting': something changed here
+   * that no push has carried yet (told once, until a push goes through). 'ok': a push went through; `waitingSince`: a
+   * change made while it ran, still to go. 'failed': a push didn't go through (or its backup couldn't be reached).
+   */
+  onPush?: (r: PushNews) => void;
 };
+
+export type PushNews = { at: 'waiting' } | { at: 'ok'; waitingSince?: number } | { at: 'failed' };
 
 export const PUSH_DELAY_MS = 20_000;
 /**
@@ -122,6 +130,21 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
     }
   };
 
+  /** The first change no push has carried yet, and whether one came while a push ran (ms). */
+  let unsavedSince: number | undefined;
+  const reportPush = (r: PushNews) => {
+    try {
+      deps.onPush?.(r);
+    } catch {
+      /* display only */
+    }
+  };
+  const unsaved = () => {
+    if (stopped || unsavedSince !== undefined || !deps.applies()) return;
+    unsavedSince = now();
+    reportPush({ at: 'waiting' });
+  };
+
   const retryLater = (capMs = Infinity) => {
     const wait = Math.min(capMs, BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)]);
     schedule(wait);
@@ -151,6 +174,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
     const first = notNow(mode);
     if (first) return first;
     let pulled = false;
+    let carried: number | undefined;
     try {
       // An own payment running now goes first: this run takes the storage queue after it.
       const before = await myTurn();
@@ -186,11 +210,14 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
       }
       const t1 = now();
       pendingPush = false;
+      carried = unsavedSince;
+      unsavedSince = undefined; // a change from here on is not in this push
       // A push cycle is never paused (services/pushView.ts); a payment goes first before it or between backups.
       for (;;) {
         const stop = await myTurn();
         if (stop) {
           pendingPush = true;
+          unsavedSince = carried ?? unsavedSince;
           return stop;
         }
         if ((await deps.push()) !== 'yielded') break;
@@ -202,6 +229,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
           `[deviceSync] ${mode} took ${t2 - t0} ms (${pulled ? `pull ${t1 - t0} ms, ` : ''}push ${t2 - t1} ms${yields ? `, let own payments go first ${yields}×` : ''})`,
         );
       if (!pendingPush) lastPushOkAt = Date.now();
+      reportPush(unsavedSince === undefined ? { at: 'ok' } : { at: 'ok', waitingSince: unsavedSince });
       if (pullError !== undefined) {
         // The push went through; the pull is retried (as a full sync) on the back-off.
         failures++;
@@ -220,6 +248,8 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
       if (stopped) return CLOSED;
       // Failed before its pull was tried (backup not connected): the card's sync line keeps its last good time.
       if (mode === 'full' && !pullDone) reportPull({ ok: false, error: errText(e) });
+      unsavedSince = carried ?? unsavedSince;
+      reportPush({ at: 'failed' });
       failures++;
       pendingPush = true;
       if (mode === 'full' && !pulled) pendingFull = true; // the retry pulls again
@@ -305,9 +335,12 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
     pushNow,
     /** Something changed here: update the backup shortly (debounced; the latest change resets the wait). */
     changed: () => {
+      unsaved();
       if (failures === 0) schedule(PUSH_DELAY_MS);
       else pendingPush = true; // a back-off retry is already scheduled and will carry it
     },
+    /** The last push left something behind that will go later: not everything is saved yet. */
+    unsaved,
     /**
      * Pull (a full sync) when the last good pull is older than `maxAgeMs`: the open wallet's timer (PULL_STALE_MS every
      * PULL_TIMER_MS) and a wallet page coming to the front (FOREGROUND_STALE_MS). Paced: at most one per PULL_MIN_GAP_MS,

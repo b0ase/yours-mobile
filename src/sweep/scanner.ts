@@ -39,6 +39,8 @@ export interface ScannedAssets {
   /** Coins above 1 sat with something inscribed on them: spending one as BSV loses it, so never swept. */
   inscribed: IndexedOutput[];
   totalBsv: number;
+  /** The index stopped before it said it had finished with the address: this is what was found, maybe not all of it. */
+  incomplete?: boolean;
 }
 
 export interface ScanProgress {
@@ -309,12 +311,16 @@ export async function scanAddress(
 
   // Phase 3: Categorize
   onProgress?.({ phase: 'categorize', detail: 'Categorizing assets...' });
-  return await categorizeOutputs(allOutputs, services);
+  const assets = await categorizeOutputs(allOutputs, services);
+  return read ? assets : { ...assets, incomplete: true };
 }
 
-/** What a screen says when some addresses couldn't be read: "Couldn’t read: Pay, Ordinals. …" */
-export const unreadLine = (unread: readonly { label: string }[]): string =>
-  `Couldn’t read: ${unread.map((u) => u.label).join(', ')}. There may be something there.`;
+const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+/** What a screen says of addresses that were not read, or only in part. */
+export const unreadLine = (unread: readonly { label?: string; address: string }[]): string =>
+  `Couldn’t fully read: ${unread
+    .map((u) => (u.label ? `${u.label} (${shortAddress(u.address)})` : shortAddress(u.address)))
+    .join(', ')}. There may be more there.`;
 
 export async function scanAddresses(
   services: OneSatServices,
@@ -339,5 +345,6 @@ export async function scanAddresses(
     runJigs: allResults.flatMap((r) => r.runJigs),
     inscribed: allResults.flatMap((r) => r.inscribed),
     totalBsv: allResults.reduce((sum, r) => sum + r.totalBsv, 0),
+    ...(allResults.some((r) => r.incomplete) ? { incomplete: true } : {}),
   };
 }

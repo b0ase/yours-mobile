@@ -1,5 +1,12 @@
 import type { ReactNode } from 'react';
-import { NOT_IN_UK_LABEL, REGION_GATE_ON, gateView, retryRegionCheck, type RegionGateKind } from './region';
+import {
+  NOT_IN_UK_LABEL,
+  REGION_UNKNOWN_LABEL,
+  REGION_GATE_ON,
+  gateView,
+  retryRegionCheck,
+  type RegionGateKind,
+} from './region';
 import { useRegionStatus } from './useRegion';
 
 const MUTED = '#98A2B3';
@@ -7,8 +14,9 @@ const MUTED = '#98A2B3';
 export type RegionBlockedView = 'checking' | 'uk' | 'unknown';
 
 /**
- * The calm line shown where a gated button would be. Nothing for a visitor who is allowed (or while still checking),
- * and nothing in a store build. An unknown region is treated as the UK, with a Retry. No link anywhere else.
+ * The calm line shown where a gated button would be. Nothing for a visitor who is allowed (or while still checking).
+ * An unknown region is closed like the UK, but says so, with a Retry. Store builds ask for the region too (their Market
+ * is view-only), so a place whose button isn't in the build must leave the line out itself. No link anywhere else.
  * `what`: the thing that isn't available, where the place alone doesn't say it.
  */
 export const NotInRegion = ({ className = '', what }: { className?: string; what?: string }) => {
@@ -20,7 +28,9 @@ export const NotInRegion = ({ className = '', what }: { className?: string; what
       style={{ color: MUTED }}
       data-bw-region-note
     >
-      <span>{what ? `${what}: not available in the UK` : NOT_IN_UK_LABEL}</span>
+      <span>
+        {s === 'unknown' ? REGION_UNKNOWN_LABEL : what ? `${what}: not available in the UK` : NOT_IN_UK_LABEL}
+      </span>
       {s === 'unknown' && (
         <button
           type="button"
@@ -47,10 +57,11 @@ export const RegionBlocked = ({ view }: { view: RegionBlockedView }) => (
       </p>
     ) : (
       <>
-        <p className="m-0 text-base font-bold text-white">{NOT_IN_UK_LABEL}</p>
+        <p className="m-0 text-base font-bold text-white">
+          {view === 'unknown' ? REGION_UNKNOWN_LABEL : NOT_IN_UK_LABEL}
+        </p>
         <p className="m-0 text-sm max-w-xs" style={{ color: MUTED }}>
-          {view === 'unknown' ? 'We couldn\u2019t confirm where you are. ' : ''}Holding, sending and receiving work as
-          usual.
+          Holding, sending and receiving work as usual.
         </p>
         {view === 'unknown' && (
           <button

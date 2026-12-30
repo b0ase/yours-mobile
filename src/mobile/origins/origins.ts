@@ -143,7 +143,7 @@ export async function scanOrigins(
       }
       const got = seen.get(a.address);
       if (got) add(h, got);
-      else failed = true;
+      if (!got || got.incomplete) failed = true;
     }
     results.push({
       id: o.id,

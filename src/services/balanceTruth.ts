@@ -19,7 +19,8 @@
  *    persisted per account in chrome.storage.local). Red only when something says a pull is not getting through: a
  *    pass from the start that has stopped moving (fullPass.ts passLooksStuck; the extension's froze on 8 Nov), or the
  *    last good pull is STALE_SYNC_MS old AND a pull was tried since and failed (or, from a newer writer, was attempted
- *    and never finished). Age alone is not a fault: pulls run on open and on demand. Hidden with no backup. It names the
+ *    and never finished). It also needs the last push to have gone through with nothing waiting since (syncLine):
+ *    otherwise "Last saved to your backup N min ago", or in red "Not saved to your backup since …". Age alone is not a fault: pulls run on open and on demand. Hidden with no backup. It names the
  *    backup, never "your other devices": the wallet can't tell whether there are any (a new wallet on one device said so).
  *  - "1 payment's change not backed up yet" (red): a payment went out while the backup could not be reached, and its
  *    change is still only on this device (services/changeWriteAhead.ts, fix 4); gone once a push lands.
@@ -29,6 +30,7 @@
  * Display only: everything here reads; nothing decides what is signed, sent or spent.
  */
 
+import type { PushNews } from './deviceSync';
 import { restoreLines, type RestoreView } from './restoreProgress';
 
 /** A chain of payments all younger than this is still on its way (a Store payment is signed noSend, sent in seconds). */
@@ -72,6 +74,10 @@ export type DeviceSyncHealth = {
   error?: string;
   /** When a pull was last started (ms), if the writer records it. */
   attemptAt?: number;
+  /** The last push that went through (ms), the first that didn't since, and the first change no push has carried yet. */
+  pushOkAt?: number;
+  pushFailingSince?: number;
+  pushWaitingSince?: number;
   [other: string]: unknown;
 };
 
@@ -93,6 +99,15 @@ export function nextDeviceSyncHealth(
     return withoutUndefined({ ...p, okAt: now, failingSince: undefined, stuck: undefined, error: undefined });
   if (r.ok) return withoutUndefined({ ...p, stuck: true });
   return withoutUndefined({ ...p, failingSince: num(p.failingSince) ?? now, error: r.error });
+}
+
+/** The next persisted record after news of a push (services/deviceSync.ts onPush). Other fields are kept. */
+export function nextPushHealth(prev: DeviceSyncHealth | undefined | null, r: PushNews, now: number): DeviceSyncHealth {
+  const p: DeviceSyncHealth = prev && typeof prev === 'object' ? prev : {};
+  if (r.at === 'ok')
+    return withoutUndefined({ ...p, pushOkAt: now, pushFailingSince: undefined, pushWaitingSince: r.waitingSince });
+  if (r.at === 'failed') return withoutUndefined({ ...p, pushFailingSince: num(p.pushFailingSince) ?? now });
+  return withoutUndefined({ ...p, pushWaitingSince: num(p.pushWaitingSince) ?? now });
 }
 
 /** What the background answers to BALANCE_TRUTH. */
@@ -184,8 +199,17 @@ export const shortDate = (at: number, now: number): string => {
   return `${d.getDate()} ${month}${year}, ${hm}`;
 };
 
-/** The sync line, or null when it doesn't apply or nothing is known yet. */
-export function syncLine(t: Pick<BalanceTruth, 'syncApplies' | 'sync'>, now: number): TruthLine | null {
+const NEVER_SAVED = 'Latest changes not saved to your backup yet';
+
+/**
+ * The sync line, or null when it doesn't apply or nothing is known yet. "Synced" says this device is saved, so it needs
+ * a good pull AND a last push that went through with nothing waiting since. A change on its way (every payment, for some
+ * 20 s) or a push being retried reads calmly as when it was last saved; red only once that has gone on for STALE_SYNC_MS.
+ */
+export function syncLine(
+  t: Pick<BalanceTruth, 'syncApplies' | 'sync' | 'changeUnbacked'>,
+  now: number,
+): TruthLine | null {
   if (!t.syncApplies || !t.sync || typeof t.sync !== 'object') return null;
   const okAt = num(t.sync.okAt);
   const failingSince = num(t.sync.failingSince);
@@ -195,6 +219,17 @@ export function syncLine(t: Pick<BalanceTruth, 'syncApplies' | 'sync'>, now: num
   const triedSince = (after: number) =>
     (failingSince !== undefined && failingSince >= after) ||
     (attemptAt !== undefined && attemptAt > after && now - attemptAt >= ATTEMPT_OVERDUE_MS);
+  const pushOkAt = num(t.sync.pushOkAt);
+  const pushFailingSince = num(t.sync.pushFailingSince);
+  /** Since when something here has not been in the backup: a push that failed, or a change none has carried. */
+  const unsavedSince = Math.min(pushFailingSince ?? Infinity, num(t.sync.pushWaitingSince) ?? Infinity);
+  const notSaved = unsavedSince !== Infinity || (num(t.changeUnbacked) ?? 0) > 0;
+  if (now - unsavedSince >= STALE_SYNC_MS)
+    return {
+      kind: 'sync',
+      text: pushOkAt ? `Not saved to your backup since ${shortDate(pushOkAt, now)}` : NEVER_SAVED,
+      warn: true,
+    };
   if (!okAt) {
     // Never a good pull on record: said only once pulls have been failing (or stuck) for the stale window.
     if (stuck || (failingSince !== undefined && now - failingSince >= STALE_SYNC_MS))
@@ -203,6 +238,9 @@ export function syncLine(t: Pick<BalanceTruth, 'syncApplies' | 'sync'>, now: num
   }
   if (stuck || (now - okAt >= STALE_SYNC_MS && triedSince(okAt)))
     return { kind: 'sync', text: `Not synced since ${shortDate(okAt, now)}`, warn: true };
+  if (!pushOkAt) return notSaved ? { kind: 'sync', text: NEVER_SAVED, warn: false } : null;
+  if (notSaved)
+    return { kind: 'sync', text: `Last saved to your backup ${ago(Math.max(0, now - pushOkAt))}`, warn: false };
   return { kind: 'sync', text: `Synced with your backup ${ago(Math.max(0, now - okAt))}`, warn: false };
 }
 

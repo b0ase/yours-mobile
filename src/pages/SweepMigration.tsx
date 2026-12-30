@@ -21,14 +21,13 @@ import { useServiceContext } from '../hooks/useServiceContext';
 import { BottomMenuContext } from '../contexts/BottomMenuContext';
 import { decrypt } from '../utils/crypto';
 import type { Keys } from '../utils/keys';
+import { SweepResults } from './SweepResults';
 import type { SweepStep, SweepSelection, SweepTxResult, AddressScanStatus } from '../sweep/types';
 import { motion } from 'framer-motion';
-import { Shield, Lock, AlertTriangle, CheckCircle, ExternalLink, Loader2, Coins, Image, Check, X } from 'lucide-react';
+import { Shield, Lock, AlertTriangle, CheckCircle, Loader2, Coins, Image, Check, X } from 'lucide-react';
 import { checkUsbPresence } from '../services/usbPresence';
 import { IS_EXTENSION } from '../mobile/extension';
 import { useOwnLook } from '../mobile/theme/ownLook';
-
-const EXPLORER_BASE = 'https://bananablocks.com/tx/';
 
 const STEPS: SweepStep[] = ['intro', 'password', 'scanning', 'review', 'sweeping', 'results'];
 const STEP_LABELS: Record<string, string> = {
@@ -171,7 +170,9 @@ export const SweepMigration = () => {
           setScanStatuses((prev) => prev.map((s, j) => (j === i ? { ...s, status: 'scanning', error: p.detail } : s)));
         });
         results[i] = result;
-        setScanStatuses((prev) => prev.map((s, j) => (j === i ? { ...s, status: 'done' } : s)));
+        setScanStatuses((prev) =>
+          prev.map((s, j) => (j === i ? { ...s, status: result.incomplete ? 'partial' : 'done' } : s)),
+        );
       } catch (err) {
         setScanStatuses((prev) => prev.map((s, j) => (j === i ? { ...s, status: 'error', error: String(err) } : s)));
       }
@@ -244,8 +245,8 @@ export const SweepMigration = () => {
   const hasSelection =
     selection.sweepBsv || selection.selectedOrdinals.size > 0 || selection.selectedBsv21TokenIds.size > 0;
 
-  /** Old addresses the last scan couldn't read: never shown as empty, and still counted as left. */
-  const unread = scanStatuses.filter((s) => s.status === 'error');
+  /** Old addresses the last scan couldn't read, or read only in part: never shown as empty or done. */
+  const unread = scanStatuses.filter((s) => s.status === 'error' || s.status === 'partial');
 
   const hasAnyAssets =
     assets.funding.length > 0 ||
@@ -369,7 +370,9 @@ export const SweepMigration = () => {
           settings: {
             ...account.settings,
             sweepCompleted: true,
-            legacyLeft: Math.max(0, found - swept) + unread.length,
+            // With an address unread, "0 left" isn't known: only what was found is counted, the unread kept beside it.
+            legacyLeft: Math.max(0, found - swept) || (unread.length ? undefined : 0),
+            legacyUnread: unread.length,
           },
         },
       });
@@ -602,7 +605,7 @@ export const SweepMigration = () => {
             <motion.div variants={staggerContainer} className="w-full flex flex-col gap-2 mb-6">
               {scanStatuses.map((s) => {
                 const isDone = s.status === 'done';
-                const isError = s.status === 'error';
+                const isError = s.status === 'error' || s.status === 'partial';
                 const isScanning = s.status === 'scanning';
 
                 return (
@@ -658,7 +661,7 @@ export const SweepMigration = () => {
                       className="text-xs font-medium"
                       style={{ color: isError ? errorColor : isDone ? accent : gray }}
                     >
-                      {isDone ? 'Done' : isError ? 'Error' : 'Scanning'}
+                      {isDone ? 'Done' : s.status === 'partial' ? 'Part read' : isError ? 'Error' : 'Scanning'}
                     </span>
                   </motion.div>
                 );
@@ -1200,124 +1203,19 @@ export const SweepMigration = () => {
 
   // Step: Results
   if (step === 'results') {
-    const successes = sweepResults.filter((r) => r.txid);
-    const failures = sweepResults.filter((r) => r.error && !r.txid);
-    const allGood = failures.length === 0;
-
     return (
       <div className="min-h-screen flex flex-col" style={{ background: '#010101' }}>
         <TopNav />
         <div className="flex-1 flex flex-col items-center px-5 py-6 max-w-lg mx-auto w-full">
           <StepProgress />
 
-          <motion.div
-            className="flex flex-col items-center w-full"
-            variants={staggerContainer}
-            initial="hidden"
-            animate="show"
-          >
-            {/* Result icon */}
-            <motion.div
-              variants={fadeUp}
-              className="mb-5"
-              animate={allGood ? { scale: [0.8, 1.1, 1] } : {}}
-              transition={{ duration: 0.5, delay: 0.1 }}
-            >
-              <div
-                className="w-16 h-16 rounded-2xl flex items-center justify-center"
-                style={{
-                  background: allGood ? `color-mix(in srgb, ${accent} 8%, transparent)` : `${errorColor}15`,
-                  border: `1px solid ${allGood ? accent : errorColor}30`,
-                }}
-              >
-                {allGood ? (
-                  <CheckCircle size={28} style={{ color: accent }} />
-                ) : (
-                  <AlertTriangle size={28} style={{ color: errorColor }} />
-                )}
-              </div>
-            </motion.div>
-
-            <motion.h1 variants={fadeUp} className="text-2xl font-bold mb-2 text-center" style={{ color: contrast }}>
-              {allGood ? 'Migration Complete' : 'Partially Complete'}
-            </motion.h1>
-            <motion.p variants={fadeUp} className="text-sm text-center mb-5" style={{ color: gray }}>
-              {successes.length} swept{failures.length > 0 ? `, ${failures.length} failed` : ' successfully'}
-            </motion.p>
-
-            {/* Result cards */}
-            <motion.div
-              variants={staggerContainer}
-              className="w-full flex flex-col gap-2 overflow-y-auto mb-4"
-              style={{ maxHeight: '18rem' }}
-            >
-              {sweepResults.map((r, i) => {
-                const ok = !!r.txid;
-                return (
-                  <motion.div
-                    key={i}
-                    variants={fadeUp}
-                    className="flex items-start gap-3 rounded-2xl px-4 py-3"
-                    style={{
-                      background: ok ? `color-mix(in srgb, ${accent} 3%, transparent)` : `${errorColor}08`,
-                      borderLeft: `3px solid ${ok ? accent : errorColor}`,
-                    }}
-                  >
-                    <div
-                      className="w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 mt-0.5"
-                      style={{ background: ok ? `color-mix(in srgb, ${accent} 13%, transparent)` : `${errorColor}20` }}
-                    >
-                      {ok ? (
-                        <Check size={12} style={{ color: accent }} />
-                      ) : (
-                        <X size={12} style={{ color: errorColor }} />
-                      )}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium" style={{ color: contrast }}>
-                        {r.label}
-                      </p>
-                      {r.txid && (
-                        <a
-                          href={`${EXPLORER_BASE}${r.txid}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="flex items-center gap-1 mt-0.5 hover:underline"
-                          style={{ color: accent }}
-                        >
-                          <span className="text-xs font-mono">{r.txid.slice(0, 16)}...</span>
-                          <ExternalLink size={10} />
-                        </a>
-                      )}
-                      {r.error && !r.txid && (
-                        <p className="text-xs mt-0.5" style={{ color: errorColor }}>
-                          {r.error}
-                        </p>
-                      )}
-                    </div>
-                  </motion.div>
-                );
-              })}
-
-              {/* Preserved-keys notice */}
-              <div
-                className="rounded-2xl p-3 flex gap-2 items-start"
-                style={{
-                  background: `color-mix(in srgb, ${accent} 3%, transparent)`,
-                  borderLeft: `3px solid color-mix(in srgb, ${accent} 25%, transparent)`,
-                }}
-              >
-                <Shield size={13} style={{ color: accent, marginTop: 2, flexShrink: 0 }} />
-                <p className="text-xs leading-relaxed" style={{ color: contrast + 'aa' }}>
-                  Your legacy keys are preserved. Return anytime via <strong>Tools → Migrate Legacy Assets</strong>.
-                </p>
-              </div>
-            </motion.div>
-
-            <motion.div variants={fadeUp} className="w-full">
-              <Button theme={theme} type="primary" label="Done" onClick={handleDone} />
-            </motion.div>
-          </motion.div>
+          <SweepResults
+            theme={theme}
+            results={sweepResults}
+            unread={unread}
+            onDone={() => void handleDone()}
+            onScanAgain={() => setStep('scanning')}
+          />
         </div>
       </div>
     );

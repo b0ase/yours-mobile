@@ -15,6 +15,8 @@ import { BUY_CRYPTO_ENABLED, MARKET_ENABLED, MARKET_PAGE_ENABLED, SWAP_ENABLED }
 
 /** What every gated surface says. */
 export const NOT_IN_UK_LABEL = 'Not available in the UK';
+/** The same place when the lookup failed: closed too, but we don't say where the person is. */
+export const REGION_UNKNOWN_LABEL = 'We couldn’t confirm where you are';
 
 /** Outside addresses that lead to buying or trading: marketplaces and the TokenBlaster front page / launchpad. */
 export const isExchangeSite = (url: string): boolean =>

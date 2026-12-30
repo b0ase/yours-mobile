@@ -289,16 +289,24 @@ describe('UK region gate: effective gates and routes', () => {
     for (const st of ['uk', 'unknown'] as const) {
       __setRegionStatusForTests(st);
       for (const html of [page(), line()]) {
-        expect(html).toContain('Not available in the UK');
+        // Unknown is closed too, but we don't say the person is in the UK.
+        expect(html.includes('Not available in the UK')).toBe(st === 'uk');
+        expect(html.includes('We couldn’t confirm where you are')).toBe(st === 'unknown');
         expect(html).not.toContain('PAGE');
         expect(html).not.toContain('href=');
         expect(html.includes('Retry')).toBe(st === 'unknown');
       }
     }
     // Where the place alone doesn't say what is missing, the line names it.
-    const named = renderToStaticMarkup(createElement(NotInRegion, { what: 'Buying and swapping BSV' }));
-    expect(named).toContain('Buying and swapping BSV: not available in the UK');
-    expect(buyBsv).toContain('what={HOME_GATED}');
+    const named = () => renderToStaticMarkup(createElement(NotInRegion, { what: 'Buying and swapping BSV' }));
+    expect(named()).toContain('We couldn’t confirm where you are');
+    expect(named()).not.toContain('Buying');
+    __setRegionStatusForTests('uk');
+    expect(named()).toContain('Buying and swapping BSV: not available in the UK');
+    // Only what this build has: a store build has neither, so home shows no line at all (and the store check bans it).
+    expect(buyBsv).toContain(
+      '{(SWAP_ENABLED || BUY_CRYPTO_ENABLED) && <NotInRegion className="w-[92%] mb-2" what={HOME_GATED} />}',
+    );
     __setRegionStatusForTests('checking');
     expect(page()).not.toContain('PAGE');
     expect(line()).toBe('');

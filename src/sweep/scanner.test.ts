@@ -244,12 +244,20 @@ describe('an address the indexer has nothing for (every new wallet, 30 Dec 2026)
     await expect(scanAddress(s, ADDR)).rejects.toThrow('couldn’t be read');
   });
 
-  test('what was found is kept even when the stream dropped', async () => {
-    const s = {
-      ...services('dropped'),
-      txo: { search: async () => [{ outpoint: 'a.0', score: 0, satoshis: 9, events: [] }] },
-    } as unknown as OneSatServices;
-    expect((await scanAddress(s, ADDR)).totalBsv).toBe(9);
+  for (const how of ['error', 'dropped'] as const)
+    test(`half-read (${how}): what was found is kept, and marked as not all of it`, async () => {
+      const s = {
+        ...services(how),
+        txo: { search: async () => [{ outpoint: 'a.0', score: 0, satoshis: 9, events: [] }] },
+      } as unknown as OneSatServices;
+      const r = await scanAddress(s, ADDR);
+      expect([r.totalBsv, r.incomplete]).toEqual([9, true]);
+      expect((await scanAddresses(s, [ADDR])).incomplete).toBe(true);
+    });
+
+  test('read to the end: no mark, with coins or without', async () => {
+    expect((await scanAddress(services('done'), ADDR)).incomplete).toBeUndefined();
+    expect((await scanAddress(fakeServices([realOutput()]).services, ADDR)).incomplete).toBeUndefined();
   });
 
   test('a stream that drops part-way through several addresses fails the sweep, never a shorter "everything"', async () => {
@@ -268,12 +276,23 @@ describe('an address the indexer has nothing for (every new wallet, 30 Dec 2026)
     expect((await scanAddresses(s, ['first', 'third'])).totalBsv).toBe(0);
   });
 
-  test('the old-key sweep page names what it couldn’t read, and counts it as still left', () => {
-    expect(unreadLine([{ label: 'Pay' }, { label: 'Ordinals' }])).toBe(
-      'Couldn’t read: Pay, Ordinals. There may be something there.',
+  test('the sweep screens name what they couldn’t fully read, and never record that nothing is left', () => {
+    expect(unreadLine([{ label: 'Pay', address: ADDR }, { address: ADDR }])).toBe(
+      'Couldn’t fully read: Pay (1JAkpK…aFa1B), 1JAkpK…aFa1B. There may be more there.'.replaceAll(
+        'aFa1B',
+        ADDR.slice(-4),
+      ),
     );
-    const page = readFileSync(join(import.meta.dir, '../pages/SweepMigration.tsx'), 'utf8');
+    const read = (p: string) => readFileSync(join(import.meta.dir, p), 'utf8');
+    const page = read('../pages/SweepMigration.tsx');
+    expect(page).toContain("status: result.incomplete ? 'partial' : 'done'");
+    expect(page).toContain("scanStatuses.filter((s) => s.status === 'error' || s.status === 'partial')");
     expect(page).toContain("{unread.length ? 'Couldn’t check everything' : 'All Clear'}");
-    expect(page).toContain('Math.max(0, found - swept) + unread.length');
+    expect(page).toContain('legacyLeft: Math.max(0, found - swept) || (unread.length ? undefined : 0)');
+    expect(page).toContain('legacyUnread: unread.length');
+    const phrase = read('../mobile/sweep/HdSweepScreen.tsx');
+    expect(phrase).toMatch(/scanAddress\(services, address\)\.catch\(/);
+    expect(phrase).toContain('filter(({ r }) => !r || r.incomplete)');
+    expect(phrase).toContain('{unreadLine(found.unread)}');
   });
 });

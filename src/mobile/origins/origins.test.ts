@@ -106,6 +106,17 @@ describe('scanOrigins', () => {
   });
 });
 
+describe('an address read in part', () => {
+  test('keeps what was found, says there may be more, and is not kept for 6 hours; with nothing found it is no "empty"', async () => {
+    const part = (sats: number) =>
+      scanOrigins(WORDS, async () => ({ ...none(), totalBsv: sats, incomplete: true }), 1_000);
+    const some = await part(5);
+    expect(some.results.every((x) => x.status === 'found' && x.incomplete && x.holdings.sats > 0)).toBe(true);
+    expect(shouldAutoScan(some, 1_000 + RECHECK_MS + 1)).toBe(true);
+    expect((await part(0)).results.every((x) => x.status === 'error')).toBe(true);
+  });
+});
+
 describe('rate limits and wording', () => {
   test('cached scans are reused; recheck waits a minute', () => {
     const at = 1_000_000;

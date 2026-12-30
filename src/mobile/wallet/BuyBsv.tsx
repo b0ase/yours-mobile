@@ -157,8 +157,14 @@ export const PriceCell = ({ rate, onOpen, change }: { rate: number; onOpen?: () 
   );
 };
 
-/** What is missing from the row for a restricted visitor, as this build would show it. */
-const HOME_GATED = SWAP_ENABLED ? 'Buying and swapping BSV' : 'Buying BSV';
+/** What a restricted visitor's row leaves out, of what this build has. Empty in a store build: nothing to name there. */
+const HOME_GATED = SWAP_ENABLED
+  ? BUY_CRYPTO_ENABLED
+    ? 'Buying and swapping BSV'
+    : 'Swapping BSV'
+  : BUY_CRYPTO_ENABLED
+    ? 'Buying BSV'
+    : '';
 
 /** Same box as the swap card's button, so nothing jumps when the chunk loads. */
 const SwapCardSkeleton = () => <div className="flex-1 min-w-0 min-h-[52px]" aria-hidden="true" />;
@@ -239,7 +245,7 @@ export const BsvPriceBar = ({
         <div className="mb-2" />
       )}
       {/* UK or unknown region: the calm line where Buy and Swap were (Retry when the lookup failed). */}
-      <NotInRegion className="w-[92%] mb-2" what={HOME_GATED} />
+      {(SWAP_ENABLED || BUY_CRYPTO_ENABLED) && <NotInRegion className="w-[92%] mb-2" what={HOME_GATED} />}
       {buyOk && open && (
         <BuyBsvSheet
           onClose={() => setOpen(false)}

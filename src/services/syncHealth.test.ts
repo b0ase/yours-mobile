@@ -124,7 +124,7 @@ describe('syncHealth: what the UI line reads', () => {
 
   test("one writer: the pull record is the balance card's key, and an updater sees the stored record", async () => {
     expect(deviceSyncPullKey('1Abc')).toBe(DEVICE_SYNC_KEY('1Abc'));
-    const store: Record<string, unknown> = { [DEVICE_SYNC_KEY('1Abc')]: { okAt: 100, attemptAt: 150 } };
+    const store: Record<string, unknown> = { [DEVICE_SYNC_KEY('1Abc')]: { okAt: 100, attemptAt: 150, pushOkAt: 100 } };
     const kv = {
       get: async (k: string) => ({ [k]: store[k] }),
       set: async (items: Record<string, unknown>) => void Object.assign(store, items),
@@ -134,6 +134,7 @@ describe('syncHealth: what the UI line reads', () => {
     expect(store[DEVICE_SYNC_KEY('1Abc')]).toEqual({
       okAt: 100,
       attemptAt: 150,
+      pushOkAt: 100,
       failingSince: 200,
       error: 'timeout',
       failAt: 200,
