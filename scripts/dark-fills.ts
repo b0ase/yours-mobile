@@ -135,6 +135,7 @@ export const CSS_KEEP: Record<string, string> = {
   '.bw-vx-accent':
     'Vouchers: the voucher card drawn in the shop colour (stands in for its card art), dark in every pack',
   '.bw-home-nav': 'Store showcase arrows sit on the cover art (media stage), dark in every pack',
+  '.mt-icon .mt-is-video': 'Minted: the small video badge sits on the picture itself (a scrim), dark in every pack',
   '.bwallet-web-banner': 'hazard tape (yellow and black) in every pack, by design',
   '.bw-betagate': 'Start small beta notice: hazard-tape panel, dark in every pack like the web banner',
   '.bw-betagate-tape': 'hazard tape (yellow and black) in every pack, by design',
