@@ -14,10 +14,10 @@
  *
  * It lasts as long as the payment might still be sent: a week after it was made every device gives up on it, and so does
  * this (endLocalCancels, run by the queued-send review). A device restored meanwhile has the coin as not spendable and
- * doesn't know which payment spent it, so its own give-up can't free it: this one says that it is free, with rows
- * written now.
+ * doesn't know which payment spent it, so its own give-up can't free it: this one asks the chain about it
+ * and, if it is unspent, says so with a row written now.
  */
-import { inputRows, leftBehind, recheckInputs, type InputStore, type QueueCoins } from './paymentInputs';
+import { coinAt, inputRows, leftBehind, type InputStore, type QueueCoins } from './paymentInputs';
 import { passStoreOpens, passTx } from './pushPassStore';
 
 type Row = Record<string, unknown>;
@@ -90,6 +90,7 @@ type EndStore = Store & {
   updateProvenTxReq(id: number, u: Row): Promise<unknown>;
   updateTransaction(id: number, u: Row): Promise<unknown>;
   updateOutput(id: number, u: Row): Promise<unknown>;
+  findUsers(a: { partial: Row }): Promise<{ identityKey?: string }[]>;
 };
 export type EndDeps = {
   /** A turn with this device's store, no sync running (WalletStorageManager.runAsStorageProvider). */
@@ -103,25 +104,37 @@ export type EndDeps = {
   now: number;
 };
 /**
- * End the cancels whose payment is a week old and unknown to the network: the cancel, and the coins it freed, are
- * written again as of now, so they go to the backup like any give-up. One the network has, or may have, stays as it is
- * until the next look. Answers how many are left. Safe to repeat: the rows are written before the record goes, both in
- * one turn, so a sync sees neither or both, and an app closed in between does it again.
+ * End the cancels whose payment has its proof (it went out after all: nothing is left to do), and those whose payment is
+ * a week old and unknown to the network. For these the cancel is written again as of now, so it goes to the backup like
+ * any give-up, and the coins go to the chain check (inboundSync.ts admitPending), the one way a coin is freed for other
+ * devices: this device may have slept while the payment's maker gave it up and spent the coin. Until the chain has said
+ * plainly that a coin is unspent it isn't counted here either.
+ *
+ * A merge may only ever lower what is spendable (inboundSync.ts rules 2 and 3), because another copy's "spendable" can be
+ * old news and a coin counted twice is money that isn't there; a coin wrongly held back is only asked about again. So
+ * neither this device's word nor a backup's frees a coin on another device: each asks the chain itself.
+ *
+ * A payment the network has, or may have, stays as it is until the next look. Answers how many are left. Safe to repeat:
+ * the record goes last, in the same turn, so a sync sees neither or both, and an app closed in between does it again.
  */
 export async function endLocalCancels(d: EndDeps): Promise<number> {
   const look = await d.run(async (store) => {
     const sik = sikOf(store as Store);
     const txids = sik ? Object.keys(await load(sik)) : [];
-    const out: { txid: string; made: number }[] = [];
+    const out: { txid: string; made: number; proven: boolean }[] = [];
     for (const txid of txids) {
       const t = await paymentIn(store as Store, txid);
-      out.push({ txid, made: t ? new Date(t.created_at as string).getTime() : -Infinity });
+      out.push({
+        txid,
+        made: t ? new Date(t.created_at as string).getTime() : -Infinity,
+        proven: t?.provenTxId != null,
+      });
     }
     return out;
   });
   let left = 0;
-  for (const { txid, made } of look) {
-    if (!(d.now - made >= d.after) || (await d.knownOnChain(txid).catch(() => true))) {
+  for (const { txid, made, proven } of look) {
+    if (!proven && (!(d.now - made >= d.after) || (await d.knownOnChain(txid).catch(() => true)))) {
       left++;
       continue;
     }
@@ -133,17 +146,24 @@ export async function endLocalCancels(d: EndDeps): Promise<number> {
       if (!sik || !coins) return;
       const t = await paymentIn(st, txid);
       if (t && stillCancelled(t)) {
-        await recheckInputs(store as InputStore, t.userId, txid, d.queue);
         for (const q of await st.findProvenTxReqs({ partial: { txid } }))
           await st.updateProvenTxReq(q.provenTxReqId, { status: 'invalid' });
         await st.updateTransaction(t.transactionId, { status: 'failed' });
         for (const o of await st.findOutputs({ partial: { transactionId: t.transactionId }, noScript: true }))
           await st.updateOutput(o.outputId as number, { spendable: false });
-        const wanted = new Set(coins);
-        // Only a coin that is still free here: one spent since has gone as spent.
-        for (const o of await st.findOutputs({ partial: { userId: t.userId, spendable: true }, noScript: true }))
-          if (o.spentBy == null && wanted.has(await outpointOf(st, o)))
-            await st.updateOutput(o.outputId as number, { spendable: true });
+        const ask: { txid: string; vout: number }[] = [];
+        for (const c of coins) {
+          const [source, vout] = [c.slice(0, 64), Number(c.slice(65))];
+          const row = await coinAt(st, t.userId, source, vout);
+          // Spent since, or in use by another payment: that has gone as spent.
+          if (!row || row.spentBy != null || row.basketId == null) continue;
+          // Held back at its own time, as a pull holds one: this says nothing to the other copies.
+          if (row.spendable === true)
+            await st.updateOutput(row.outputId as number, { spendable: false, updated_at: row.updated_at });
+          ask.push({ txid: source, vout });
+        }
+        const [user] = await st.findUsers({ partial: { userId: t.userId } });
+        if (ask.length && user?.identityKey) await d.queue(store as never, user.identityKey, ask);
       }
       const { [txid]: _ended, ...rest } = all;
       await keep(sik, rest);

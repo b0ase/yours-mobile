@@ -429,6 +429,86 @@ describe('the week after a cancel made here, when the device that made the payme
     expect((await w.releaseStuck(B)).queued).toBe(0);
   }, 60_000);
 
+  test('a cancel is over once its payment has its proof: the review has nothing left to do', async () => {
+    const { A, B, p } = await lost();
+    w.offline.delete(A.name);
+    await w.sendWaiting(A);
+    await pull(A, B);
+    expect((await w.releaseStuck(B)).queued).toBeGreaterThan(0); // sent, not yet in a block
+    w.chain.mine();
+    await w.prove(A);
+    await pull(A, B);
+    await w.prove(B);
+    await pull(A, B);
+    expect(await tx(B, p)).toBe('completed');
+    let asked = 0;
+    const real = globalThis.fetch;
+    globalThis.fetch = ((u: string, i?: RequestInit) => (asked++, w.chain.fetch(u, i))) as typeof fetch;
+    const chain = w.chain as unknown as { fetch: typeof fetch };
+    const ask = chain.fetch;
+    chain.fetch = ((...a: Parameters<typeof fetch>) => (asked++, ask(...a))) as typeof fetch;
+    try {
+      for (const d of [0, 1, 9, 39]) {
+        w.advance(d * DAY);
+        expect((await w.releaseStuck(B)).queued).toBe(0);
+      }
+      expect(asked).toBe(0); // and the network isn't asked again
+    } finally {
+      chain.fetch = ask;
+      globalThis.fetch = real;
+    }
+    expect(await passTx('readonly', (s) => s.get(`cancelled-here|${B.sik}`))).toEqual({});
+    expect(await shown(B)).toBe(truth());
+  }, 60_000);
+
+  /** The extension sleeps; the phone gives the payment up and pays someone else with the coin. */
+  const spentMeanwhile = async () => {
+    const { A, B, p } = await lost();
+    w.offline.add(B.name);
+    w.offline.delete(A.name);
+    await w.giveUp('A', p);
+    const other = await pay(A, 60_000);
+    expect(w.chain.has(other.txid)).toBe(true);
+    w.chain.mine();
+    await w.prove(A);
+    await pull(A);
+    w.advance(8 * DAY);
+    _forgetPushMemory();
+    w.offline.delete(B.name);
+    return { A, B };
+  };
+
+  test('its coin was spent by the maker while this device slept: it is never counted again', async () => {
+    const { A, B } = await spentMeanwhile();
+    await w.releaseStuck(B); // before its pull
+    expect((await coin(B.s)).spendable).toBe(false);
+    await w.admit(B);
+    expect((await coin(B.s)).spendable).toBe(false);
+    await B.sync.pushNow();
+    expect((await coin(w.backup)).spendable).toBe(false);
+    for (let i = 0; i < 3; i++) await open(B, A);
+    expect(await all(A, B)).toEqual([truth(), truth()]);
+  }, 60_000);
+
+  test('the chain can’t say whether the coin is spent: not counted, and asked again', async () => {
+    const { B, N } = await lost();
+    w.advance(8 * DAY);
+    // The payment is answered for; the coin isn't.
+    const verifier = B.verifier.spent;
+    B.verifier.spent = async () => ({ state: 'unclear' });
+    expect((await w.releaseStuck(B)).queued).toBe(0);
+    for (let i = 0; i < 3; i++) {
+      await pull(B);
+      expect((await coin(B.s)).spendable).toBe(false);
+      w.advance(HOUR);
+    }
+    expect((await coin(w.backup)).spendable).toBe(false);
+    B.verifier.spent = verifier;
+    w.advance(7 * HOUR);
+    await open(B, N);
+    expect(await all(B, N)).toEqual([107_000, 107_000]);
+  }, 60_000);
+
   test('a coin spent here since the cancel stays spent when the week ends', async () => {
     const { B, N } = await lost();
     const own = await pay(B, 60_000);
