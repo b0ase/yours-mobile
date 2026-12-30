@@ -30,6 +30,7 @@ import { createTakenRecheck } from './services/takenRecheck';
 import { recordAutoCleared } from './services/autoCoinResync';
 import { wocSpentStatus } from './services/coinPreflight';
 import { endLocalCancels } from './services/localCancel';
+import { markOldPaymentsOnce } from './services/spentByPayments';
 import { guardIntake } from './services/guardIntake';
 import { sizeAwareBroadcast } from './services/bigBroadcast';
 import {
@@ -1081,6 +1082,23 @@ export const initWallet = async (
   stopBackupCheck.verifier.knownAnywhere = (txid) => knownToAny(txid);
   stopBackupCheck.verifier.onQueued = () => admitIn(2_000);
   stopBackupCheck.verifier.onQueued(); // and once at open, for anything left from before
+  // Once per account: coins that payments already here spend, still counted from before a sync marked them
+  // (services/spentByPayments.ts). In the background, this device's own records only; stopped by a lock or a switch.
+  const oldPaymentsTimer = setTimeout(() => {
+    void storage
+      .getAuth()
+      .then(({ identityKey }) =>
+        markOldPaymentsOnce({
+          identityKey,
+          run: (fn) => storage.runAsStorageProvider((sp) => fn(sp)),
+          kv: { get: (k) => chrome.storage.local.get(k), set: (items) => chrome.storage.local.set(items) },
+          stopped: () => admitClosed || !storage.isActiveStorageProvider(),
+          busy: () => ownPayments.waiting(),
+        }),
+      )
+      .then((r) => r.marked && console.warn(`[initWallet] ${r.marked} coin(s) already spent were still counted`))
+      .catch((e: unknown) => console.warn('[initWallet] older payments not checked (tried again next time):', e));
+  }, 20_000);
   // updateBackups as the device sync runs it (services/pushView.ts): each backup's cycle whole, a deadline on each
   // request, no second request to a backup still answering a timed-out one, and own payments first only before a cycle
   // or between backups (owner's seal and its review, 7 Nov 2026).
@@ -2814,6 +2832,7 @@ export const initWallet = async (
     keepActive?.stop();
     if (admitTimer) clearTimeout(admitTimer);
     admitTimer = undefined;
+    clearTimeout(oldPaymentsTimer);
     if (moreTimer) clearTimeout(moreTimer);
     moreTimer = undefined;
     step('destroy: monitor tasks + wallet');
