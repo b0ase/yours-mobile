@@ -63,7 +63,7 @@ describe('resilient chrome transport', () => {
   });
   test('empty answer is an error, not a TypeError', async () => {
     const { rt } = fakeRuntime([{ response: undefined }]);
-    await expect(makeResilientTransport(() => rt, noWait)('listOutputs', {})).rejects.toThrow(/answered nothing/);
+    await expect(makeResilientTransport(() => rt, noWait)('listOutputs', {})).rejects.toThrow(/didn’t answer/);
   });
   test('synchronous throw from a dead context is retried once', async () => {
     const { rt, calls } = fakeRuntime([

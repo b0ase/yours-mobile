@@ -52,7 +52,15 @@ const once = (rt: Runtime, action: string, params: unknown, account?: string): P
           | { success?: boolean; data?: unknown; error?: unknown; code?: unknown; detail?: unknown; notSent?: unknown }
           | undefined;
         if (!r || typeof r !== 'object') {
-          reject(err('The wallet background answered nothing (message port closed before a response)', true));
+          reject(
+            err(
+              PAYS_OR_SIGNS.has(action)
+                ? 'The wallet didn’t answer, so this may or may not have gone through. Check History before you try again.'
+                : 'The wallet didn’t answer. Try again in a moment.',
+              true,
+              { detail: 'answered nothing (message port closed before a response)' },
+            ),
+          );
           return;
         }
         if (r.success) resolve(r.data);

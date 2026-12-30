@@ -31,7 +31,9 @@ import {
 } from './releases';
 import { accountWatch } from '../../account/accountWatch';
 import { forOneAccount, partNumbers } from '../../account/oneAccount';
-import { paidParts, partKey } from '../../account/paidParts';
+import { paidParts, partKey, wordsKey, type PaidParts } from '../../account/paidParts';
+import { oneJobAtATime, PartUnsureError, payPartOnce } from '../../account/payOnce';
+import { UnsurePart } from '../../account/UnsurePart';
 import { isAccountChanged } from '../../../services/pageAccount';
 
 /** What a release that stopped half-way says: which tracks are on chain, and what isn't. */
@@ -152,53 +154,87 @@ const AddReleasePage = () => {
     if (!err) setConfirming(true);
   };
 
+  /** A track, or the release itself, that may have gone out: only the person can say, after looking in History. */
+  const [unsure, setUnsure] = useState<{ part: PartUnsureError; paid: PaidParts } | null>(null);
+  const looked = (txid: string | null) => {
+    if (!unsure) return;
+    const { part, paid } = unsure;
+    setUnsure(null);
+    setError('');
+    if (txid === null) return void paid.forget(part.key);
+    paid.add(part.key, part.part === 'The release' ? txid : `${txid}_0`);
+    if (part.part === 'The release') setDone(txid);
+  };
+
   const publish = async () => {
     if (!cover) return;
     setError('');
+    setUnsure(null);
     const ctx = withRepeatGuard(forOneAccount(apiContext));
-    // Tracks already published for a release that didn't finish are not published (or paid for) again.
-    const paid = paidParts('release', accountWatch.pageAccount());
-    const keys: string[] = [];
+    // Tracks already published for a release that didn't finish are not published (or paid for) again, and neither is
+    // the release. Read once: the page can be opened again as another account meanwhile.
+    const account = accountWatch.pageAccount();
+    const paid = paidParts('release', account);
     const refs: TrackRef[] = [];
     try {
-      for (let i = 0; i < tracks.length; i++) {
-        const t = tracks[i];
-        const bytes = await t.file.arrayBuffer();
-        const key = partKey(bytes, t.file.type, t.title, artist);
-        keys.push(key);
-        const had = paid.get(key);
-        if (had) {
-          refs.push({ origin: had, title: t.title, contentType: t.file.type });
-          continue;
+      const files = await Promise.all(tracks.map((t) => t.file.arrayBuffer()));
+      const keys = tracks.map((t, i) => partKey(files[i], t.file.type, t.title, artist));
+      const whole = wordsKey(cover, JSON.stringify(fields), ...keys);
+      await oneJobAtATime(`release.${account ?? 'default'}.${whole}`, async () => {
+        const already = paid.get(whole);
+        if (already) throw new PartUnsureError('This release', whole, true);
+        for (let i = 0; i < tracks.length; i++) {
+          const t = tracks[i];
+          setBusy(`Publishing track ${i + 1} of ${tracks.length}…`);
+          const origin = await payPartOnce(
+            paid,
+            keys[i],
+            `Track ${i + 1}`,
+            ctx,
+            (c) =>
+              mintMedia(c, {
+                base64Content: fileToBase64(files[i]),
+                contentType: t.file.type,
+                title: t.title,
+                description: '',
+                collection: { kind: 'none' },
+                feeSats: costs[i].feeSats,
+                map: buildTrackMap({ title: t.title, artist }),
+              }),
+            (txid) => `${txid}_0`,
+            { signsText: true },
+          );
+          refs.push({ origin, title: t.title, contentType: t.file.type });
         }
-        setBusy(`Publishing track ${i + 1} of ${tracks.length}…`);
-        const res = await mintMedia(ctx, {
-          base64Content: fileToBase64(bytes),
-          contentType: t.file.type,
-          title: t.title,
-          description: '',
-          collection: { kind: 'none' },
-          feeSats: costs[i].feeSats,
-          map: buildTrackMap({ title: t.title, artist }),
-        });
-        paid.add(key, res.origin);
-        refs.push({ origin: res.origin, title: t.title, contentType: t.file.type });
-      }
-      setBusy('Publishing the release…');
-      const { base64, contentType } = splitDataUri(cover);
-      const res = await mintMedia(ctx, {
-        base64Content: base64,
-        contentType,
-        title,
-        description,
-        collection: { kind: 'none' },
-        feeSats: costs[costs.length - 1].feeSats,
-        map: buildReleaseMap(fields, refs),
+        setBusy('Publishing the release…');
+        const { base64, contentType } = splitDataUri(cover);
+        const id = await payPartOnce(
+          paid,
+          whole,
+          'The release',
+          ctx,
+          (c) =>
+            mintMedia(c, {
+              base64Content: base64,
+              contentType,
+              title,
+              description,
+              collection: { kind: 'none' },
+              feeSats: costs[costs.length - 1].feeSats,
+              map: buildReleaseMap(fields, refs),
+            }),
+          (txid) => txid,
+          { signsText: true },
+        );
+        paid.done(keys);
+        setDone(id);
+        notifyMinted();
       });
-      paid.done(keys);
-      setDone(res.txid);
-      notifyMinted();
     } catch (e) {
+      if (e instanceof PartUnsureError) {
+        setUnsure({ part: e, paid });
+        return setError(refs.length ? publishedSoFar(refs.length, tracks.length) : '');
+      }
       const why = isAccountChanged(e)
         ? 'The account was switched, so this stopped.'
         : e instanceof Error
@@ -376,6 +412,9 @@ const AddReleasePage = () => {
               {RIGHTS_NOTE}
             </p>
             {error && <p className="text-xs text-[#F97066]">{error}</p>}
+            {unsure && (
+              <UnsurePart unsure={unsure.part} needsId onSent={(id) => looked(id)} onNotSent={() => looked(null)} />
+            )}
             {confirming ? (
               <div
                 className="flex flex-col gap-2 p-3"

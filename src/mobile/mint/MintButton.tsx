@@ -97,9 +97,13 @@ import {
   type MintKind,
 } from './mintKinds';
 import { chooserTitle, MintChooser, type ChooserView } from './MintChooser';
-import { mintNumberedRun, numberedCost, NumberedRunStopped } from './numberedRun';
-import { clearUnfinishedRun, saveUnfinishedRun } from './unfinishedRun';
-import { UnfinishedRunCard } from './UnfinishedRunCard';
+import { mintNumberedRun, numberedCost, type NumberedRunInput } from './numberedRun';
+import { accountName, clearRun, loadRuns, saveRun, type UnfinishedRun } from './unfinishedRun';
+import { keepPlace, runLock, UnfinishedRuns } from './UnfinishedRunCard';
+import { oneJobAtATime, PartUnsureError, payPartOnce } from '../account/payOnce';
+import { paidParts, partKey } from '../account/paidParts';
+import { UnsurePart } from '../account/UnsurePart';
+import { forOneAccount } from '../account/oneAccount';
 import { accountWatch } from '../account/accountWatch';
 import type { MintAction } from './mintCatalog';
 
@@ -277,7 +281,8 @@ export const MintSheet = ({
   // Numbered run (numberedRun.ts): the small picture each copy carries, progress, and where a stopped run carries on.
   const [copyCover, setCopyCover] = useState<File | null>(null);
   const [runProgress, setRunProgress] = useState<{ minted: number; total: number } | null>(null);
-  const [runResume, setRunResume] = useState<{ masterId: string; from: number } | null>(null);
+  /** A single mint whose answer never came: it isn't offered again before the person has looked in History. */
+  const [unsure, setUnsure] = useState<{ part: PartUnsureError; account: string } | null>(null);
   const [numberedDone, setNumberedDone] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   // Set when a greeting card was handed to this mint ("Who's it for?" as a $name, or ''): Done offers Send it.
@@ -347,7 +352,6 @@ export const MintSheet = ({
           copyBytes: copyCover?.size ?? 40_000,
           editions: plan.editions,
           satsPerKb,
-          ...(runResume && { from: runResume.from }),
         })
       : null;
   const cost = runCost
@@ -384,8 +388,6 @@ export const MintSheet = ({
       live = false;
     };
   }, [numbered, picked, poster, kindSel]);
-  // A stopped run carries on only for the same file, title and count.
-  useEffect(() => setRunResume(null), [picked, editionCount, title]);
 
   const openTile = (t: MintTile) => {
     if (t.media) {
@@ -535,6 +537,32 @@ export const MintSheet = ({
     if (!err) setConfirming(true);
   };
 
+  /** One mint, paid once: marked before it is sent, and offered again only when it is known not to have gone out. */
+  const single = async (
+    account: string,
+    key: string,
+    run: (ctx: typeof apiContext) => Promise<{ txid: string }>,
+  ): Promise<string> => {
+    const parts = paidParts('mint', account);
+    return oneJobAtATime(`mint.${account}.${key}`, async () => {
+      const id = await payPartOnce(parts, key, 'This mint', forOneAccount(apiContext), run, (t) => t, {
+        signsText: true,
+      });
+      parts.done([key]);
+      return id;
+    });
+  };
+  /** The person looked in History for a mint whose answer never came. */
+  const looked = (went: boolean, txid?: string) => {
+    if (!unsure) return;
+    paidParts('mint', unsure.account).forget(unsure.part.key);
+    setUnsure(null);
+    if (!went) return;
+    setTxid(txid ?? '');
+    setStep('done');
+    notifyMinted();
+  };
+
   const mint = async () => {
     if (!picked || !cost) return;
     // Re-check at the moment of broadcast (texts may have been edited).
@@ -548,17 +576,23 @@ export const MintSheet = ({
       return setFormError(publicMintBlockedMessage(picked.type, location ?? 'unknown'));
     }
     setBusy(true);
+    let began: UnfinishedRun | null = null;
+    // Read once: the page can be locked and opened again as another account while this runs.
+    const account = accountName(accountWatch.pageAccount());
     try {
       if (isPrivate && privKind) {
         // Encrypted on this device with the wallet's own keys; only ciphertext goes on chain.
-        const res = await mintPrivateMedia(apiContext, {
-          file: Array.from(new Uint8Array(await picked.file.arrayBuffer())),
-          mime: picked.type,
-          name: picked.file.name,
-          kind: privKind,
-          feeSats: cost.feeSats,
-        });
-        setTxid(res.txid);
+        const bytes = await picked.file.arrayBuffer();
+        const id = await single(account, partKey(bytes, 'private', picked.type, picked.file.name), (ctx) =>
+          mintPrivateMedia(ctx, {
+            file: Array.from(new Uint8Array(bytes)),
+            mime: picked.type,
+            name: picked.file.name,
+            kind: privKind,
+            feeSats: cost.feeSats,
+          }),
+        );
+        setTxid(id);
         setConfirming(false);
         setStep('done');
         notifyMinted();
@@ -566,7 +600,20 @@ export const MintSheet = ({
       }
       if (numbered && kindSel) {
         if (!copyCover) return setFormError('Preparing the copy picture… try again in a moment.');
-        const res = await mintNumberedRun(apiContext, {
+        // Kept on the device before anything is sent, under the account open now (UnfinishedRunCard carries it on).
+        const kept: UnfinishedRun = {
+          id: crypto.randomUUID(),
+          account,
+          masterId: '',
+          from: 1,
+          editions: plan.editions,
+          title,
+          app: 'bWallet',
+          ...(kindSel && { kind: kindMap(kindSel, kindFields, plan).kind }),
+          copyCover: { base64Content: fileToBase64(await copyCover.arrayBuffer()), contentType: copyCover.type },
+        };
+        began = kept;
+        const input: NumberedRunInput = {
           base64Content: fileToBase64(await picked.file.arrayBuffer()),
           contentType: picked.type,
           title,
@@ -575,28 +622,27 @@ export const MintSheet = ({
             ...buildMap({ title, description, collection }),
             ...kindMap(kindSel, kindFields, plan, usePoster ? 1 : undefined),
           },
-          copyCover: { base64Content: fileToBase64(await copyCover.arrayBuffer()), contentType: copyCover.type },
-          ...(usePoster &&
-            !runResume && {
-              poster: {
-                base64Content: fileToBase64(await poster!.file.arrayBuffer()),
-                contentType: poster!.file.type,
-                map: {
-                  app: 'bWallet',
-                  type: 'ord',
-                  name: `${title.trim()} (cover)`.slice(0, 100),
-                  subType: 'poster',
-                  posterOf: '_0',
-                },
+          copyCover: kept.copyCover,
+          ...(usePoster && {
+            poster: {
+              base64Content: fileToBase64(await poster!.file.arrayBuffer()),
+              contentType: poster!.file.type,
+              map: {
+                app: 'bWallet',
+                type: 'ord',
+                name: `${title.trim()} (cover)`.slice(0, 100),
+                subType: 'poster',
+                posterOf: '_0',
               },
-            }),
+            },
+          }),
           editions: plan.editions,
           feeSats: cost.feeSats,
-          ...(runResume && { resume: runResume }),
+          save: keepPlace(kept),
           onProgress: (p) => setRunProgress({ minted: p.minted, total: p.total }),
-        });
-        clearUnfinishedRun(accountWatch.pageAccount(), res.masterId);
-        setRunResume(null);
+        };
+        const res = await oneJobAtATime(runLock(kept), () => mintNumberedRun(apiContext, input));
+        clearRun(kept);
         setRunProgress(null);
         setNumberedDone(plan.editions);
         setTxid(res.masterId.replace(/_\d+$/, ''));
@@ -607,57 +653,58 @@ export const MintSheet = ({
       }
       const none = collection.kind === 'none';
       const posterVout = usePoster ? plan.outputs : undefined;
-      const res = await mintMedia(apiContext, {
-        base64Content: fileToBase64(await picked.file.arrayBuffer()),
-        contentType: picked.type,
-        title,
-        description,
-        collection,
-        feeSats: cost.feeSats,
-        ...(none &&
-          kindSel && {
-            map: { ...buildMap({ title, description, collection }), ...kindMap(kindSel, kindFields, plan, posterVout) },
-            copies: plan.outputs,
-          }),
-        ...(usePoster && {
-          poster: {
-            base64Content: fileToBase64(await poster!.file.arrayBuffer()),
-            contentType: poster!.file.type,
-            map: {
-              app: 'bWallet',
-              type: 'ord',
-              name: `${title.trim()} (cover)`.slice(0, 100),
-              subType: 'poster',
-              posterOf: '_0',
+      const bytes = await picked.file.arrayBuffer();
+      const posterFile = usePoster ? fileToBase64(await poster!.file.arrayBuffer()) : '';
+      const about = JSON.stringify([title, description, collection, kindSel, kindFields, plan.outputs]);
+      const id = await single(account, partKey(bytes, picked.type, about), (ctx) =>
+        mintMedia(ctx, {
+          base64Content: fileToBase64(bytes),
+          contentType: picked.type,
+          title,
+          description,
+          collection,
+          feeSats: cost.feeSats,
+          ...(none &&
+            kindSel && {
+              map: {
+                ...buildMap({ title, description, collection }),
+                ...kindMap(kindSel, kindFields, plan, posterVout),
+              },
+              copies: plan.outputs,
+            }),
+          ...(usePoster && {
+            poster: {
+              base64Content: posterFile,
+              contentType: poster!.file.type,
+              map: {
+                app: 'bWallet',
+                type: 'ord',
+                name: `${title.trim()} (cover)`.slice(0, 100),
+                subType: 'poster',
+                posterOf: '_0',
+              },
             },
-          },
+          }),
         }),
-      });
-      setTxid(res.txid);
+      );
+      setTxid(id);
       setConfirming(false);
       setStep('done');
       notifyMinted();
     } catch (e) {
       setConfirming(false);
       setRunProgress(null);
-      if (e instanceof NumberedRunStopped) {
-        // The master (and any copies so far) are on chain: Review again carries on from the next number.
-        setRunResume({ masterId: e.masterId, from: e.next });
-        // And after a reload (an account switched meanwhile needs one): Mint offers to finish it (UnfinishedRunCard).
-        if (copyCover)
-          saveUnfinishedRun(accountWatch.pageAccount(), {
-            masterId: e.masterId,
-            from: e.next,
-            editions: plan.editions,
-            title,
-            app: 'bWallet',
-            ...(kindSel && { kind: kindMap(kindSel, kindFields, plan).kind }),
-            copyCover: { base64Content: fileToBase64(await copyCover.arrayBuffer()), contentType: copyCover.type },
-          });
-        if (e.txids[0]) setTxid(e.txids[0]);
+      if (e instanceof PartUnsureError) return setUnsure({ part: e, account });
+      const id = began?.id;
+      const left = id ? loadRuns(account).find((r) => r.id === id) : undefined;
+      if (left && (left.masterId || left.sending)) {
+        // Part of it is on chain, or may be: never offered from the start again. Its place is kept; with it, why it
+        // stopped. The card on the first step takes it from here (UnfinishedRunCard).
+        saveRun({ ...left, note: e instanceof Error ? e.message : 'Mint failed' });
         notifyMinted();
-        setFormError(`${e.message}. Tap Review again to carry on from #${e.next.toLocaleString('en-GB')}.`);
-      } else setFormError(e instanceof Error ? e.message : 'Mint failed');
+        return setStep('choose');
+      }
+      setFormError(e instanceof Error ? e.message : 'Mint failed');
     } finally {
       setBusy(false);
     }
@@ -719,9 +766,7 @@ export const MintSheet = ({
           </button>
         </div>
 
-        {step === 'choose' && (
-          <UnfinishedRunCard apiContext={apiContext} satsPerKb={satsPerKb} onMinted={notifyMinted} />
-        )}
+        {step === 'choose' && <UnfinishedRuns apiContext={apiContext} satsPerKb={satsPerKb} onMinted={notifyMinted} />}
         {step === 'choose' && (
           <MintChooser view={view} push={pushView} back={popView} run={run} hasFlow={hasFlow} openSite={openSite} />
         )}
@@ -1094,6 +1139,14 @@ export const MintSheet = ({
                   </p>
                 )}
                 {formError && <p style={{ color: '#ff6b6b' }}>{formError}</p>}
+                {unsure && (
+                  <UnsurePart
+                    unsure={unsure.part}
+                    needsId
+                    onSent={(t) => looked(true, t)}
+                    onNotSent={() => looked(false)}
+                  />
+                )}
                 <button
                   type="button"
                   onClick={review}
@@ -1162,9 +1215,7 @@ export const MintSheet = ({
             address: isPrivate
               ? `Mint "${title.trim()}" privately (only you can see it)`
               : runCost
-                ? runResume
-                  ? `Carry on "${title.trim()}": copies #${runResume.from.toLocaleString('en-GB')} to #${plan.editions.toLocaleString('en-GB')}`
-                  : `Inscribe "${title.trim()}" publicly: master + ${plan.editions.toLocaleString('en-GB')} numbered copies`
+                ? `Inscribe "${title.trim()}" publicly: master + ${plan.editions.toLocaleString('en-GB')} numbered copies`
                 : `Inscribe "${title.trim()}" publicly`,
             amount: picked ? formatBytes(runCost ? runCost.bytes : txBytes) : '',
           },

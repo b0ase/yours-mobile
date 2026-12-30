@@ -270,13 +270,13 @@ describe('where it is wired', () => {
   });
   test('the jobs that pay in parts begin with one account', () => {
     for (const f of [
-      'holderDrop/HolderDropSheet.tsx',
+      'holderDrop/sendPlan.ts',
       'mint/numberedRun.ts',
       'media/releases/AddReleasePage.tsx',
       'feed/FeedPage.tsx',
       'tabs/ChatPage.tsx',
       'agents/sweepBack.ts',
     ])
-      expect(src(`../mobile/${f}`)).toMatch(/forOneAccount\((apiContext|ctx)\)/);
+      expect(src(`../mobile/${f}`)).toMatch(/forOneAccount\((apiContext|ctx|d\.ctx)\)/);
   });
 });

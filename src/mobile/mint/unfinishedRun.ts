@@ -1,10 +1,16 @@
 import type { NumberedRunInput } from './numberedRun';
 
 /**
- * A numbered run that stopped part-way, kept on this device for the account that began it, so it can be carried on after
- * a reload. Carrying on needs only the small copy picture: the full file is on chain already, in the master.
+ * Numbered runs that aren't finished, kept on this device for the account that began them, so they can be carried on
+ * after a reload. Written before each part is sent and after it is answered (numberedRun.ts `save`), so a page that
+ * closes at any moment leaves the truth: `sending` is what may have gone out. Carrying on needs only the small copy
+ * picture: the full file is on chain already, in the master.
  */
 export type UnfinishedRun = {
+  id: string;
+  /** The account that began it (accountWatch.ts pageAccount): nobody else may carry it on. */
+  account: string;
+  /** '' until the master is known to be on chain. */
   masterId: string;
   /** The first copy number still to mint. */
   from: number;
@@ -13,53 +19,72 @@ export type UnfinishedRun = {
   app: string;
   kind?: string;
   copyCover: { base64Content: string; contentType: string };
+  /** The part whose answer hasn't come: it may be on chain. */
+  sending?: 'master' | [number, number];
+  /** Why it stopped, when it did. */
+  note?: string;
 };
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-const keyOf = (account: string | undefined) => `bwx.numberedRun.${account ?? 'default'}`;
+export const accountName = (account: string | undefined) => account ?? 'default';
+const keyOf = (account: string) => `bwx.numberedRuns.${account}`;
 
-export const saveUnfinishedRun = (
-  account: string | undefined,
+const isRun = (r: UnfinishedRun | null, account: string): r is UnfinishedRun =>
+  !!r &&
+  typeof r.id === 'string' &&
+  r.account === account &&
+  (/^[0-9a-f]{64}_\d+$/.test(r.masterId) || (r.masterId === '' && r.sending === 'master')) &&
+  Number.isInteger(r.from) &&
+  Number.isInteger(r.editions) &&
+  r.from >= 1 &&
+  r.from <= r.editions &&
+  typeof r.title === 'string' &&
+  typeof r.copyCover?.base64Content === 'string' &&
+  typeof r.copyCover.contentType === 'string';
+
+export const loadRuns = (account: string, store: Store | undefined = globalThis.localStorage): UnfinishedRun[] => {
+  try {
+    const all = JSON.parse(store?.getItem(keyOf(account)) ?? '[]') as unknown;
+    return Array.isArray(all) ? (all as UnfinishedRun[]).filter((r) => isRun(r, account)) : [];
+  } catch {
+    return [];
+  }
+};
+const write = (account: string, runs: UnfinishedRun[], store: Store | undefined): boolean => {
+  try {
+    if (!store) return false;
+    if (runs.length) store.setItem(keyOf(account), JSON.stringify(runs));
+    else store.removeItem(keyOf(account));
+    return true;
+  } catch {
+    return false;
+  }
+};
+/** Under its own account, always. False when it couldn't be kept: then nothing may be sent. */
+export const saveRun = (run: UnfinishedRun, store: Store | undefined = globalThis.localStorage): boolean => {
+  const all = loadRuns(run.account, store);
+  const next = all.some((r) => r.id === run.id) ? all.map((r) => (r.id === run.id ? run : r)) : [...all, run];
+  return write(run.account, next, store);
+};
+export const clearRun = (
+  run: Pick<UnfinishedRun, 'id' | 'account'>,
+  store: Store | undefined = globalThis.localStorage,
+) =>
+  write(
+    run.account,
+    loadRuns(run.account, store).filter((r) => r.id !== run.id),
+    store,
+  );
+
+/** The person looked in History: the part that wasn't answered for went out, or it didn't. Null when nothing is left. */
+export const settled = (
   run: UnfinishedRun,
-  store: Store | undefined = globalThis.localStorage,
-) => {
-  try {
-    store?.setItem(keyOf(account), JSON.stringify(run));
-  } catch {
-    /* storage full or blocked: it can still be carried on from the open page */
-  }
-};
-export const clearUnfinishedRun = (
-  account: string | undefined,
-  masterId: string,
-  store: Store | undefined = globalThis.localStorage,
-) => {
-  if (loadUnfinishedRun(account, store)?.masterId !== masterId) return;
-  try {
-    store?.removeItem(keyOf(account));
-  } catch {
-    /* nothing to clear */
-  }
-};
-export const loadUnfinishedRun = (
-  account: string | undefined,
-  store: Store | undefined = globalThis.localStorage,
+  went: { out: false } | { out: true; txid?: string },
 ): UnfinishedRun | null => {
-  try {
-    const r = JSON.parse(store?.getItem(keyOf(account)) ?? 'null') as UnfinishedRun | null;
-    const ok =
-      !!r &&
-      /^[0-9a-f]{64}_\d+$/.test(r.masterId) &&
-      Number.isInteger(r.from) &&
-      Number.isInteger(r.editions) &&
-      r.from >= 1 &&
-      r.from <= r.editions &&
-      typeof r.title === 'string' &&
-      typeof r.copyCover?.base64Content === 'string' &&
-      typeof r.copyCover.contentType === 'string';
-    return ok ? r : null;
-  } catch {
-    return null;
-  }
+  const { sending, note: _note, ...rest } = run;
+  if (!sending) return rest;
+  if (sending === 'master') return went.out && went.txid ? { ...rest, masterId: `${went.txid}_0`, from: 1 } : null;
+  if (!went.out) return { ...rest, from: sending[0] };
+  return sending[1] >= run.editions ? null : { ...rest, from: sending[1] + 1 };
 };
 
 /** What mintNumberedRun needs to carry it on. */
