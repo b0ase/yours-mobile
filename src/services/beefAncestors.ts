@@ -115,6 +115,16 @@ export type PostGuard = {
    * when it is no reclaim or a sound one. An error refuses.
    */
   reclaim?: (txid: string) => Promise<string | undefined>;
+  /**
+   * True when a held PARENT of the payment being posted is a copy of a payment another device of this account made and
+   * sent, and the network has it (sentElsewhere): posting it again, as part of the payment that spends its change, sends
+   * nothing new. Never asked for the payments the post names. An error counts as no.
+   */
+  sentElsewhere?: (txid: string) => Promise<boolean>;
+  /** A post of these was refused here: they have not gone out. */
+  onHeldBack?: (txids: string[]) => void;
+  /** A post of these is being made. */
+  onPosted?: (txids: string[]) => void;
   log?: (m: string) => void;
 };
 
@@ -174,6 +184,32 @@ export function heldLocally(
   };
 }
 
+/**
+ * `sentElsewhere` for guardPostBeef (three-device test, 30 Dec 2026: a payment made from another device's unmined change
+ * was refused here until that one was mined, though the wallet had said "Sent"). Every request a pull brings is 'nosend'
+ * (this device never sends it by itself), so the request alone can't tell a payment the other device sent from one it
+ * signed and withheld. All of these are asked for:
+ *  - this device has no hold of its own on it;
+ *  - its transaction is one that was sent ('sending', 'unproven', 'completed'), never 'nosend' (withheld);
+ *  - the network itself has it (`onNetwork`): it is public already, so nothing withheld can be let out by this.
+ */
+export function sentElsewhere(
+  marks: { heldHere: (txid: string) => boolean; seen?: (txid: string) => boolean; markSeen?: (t: string) => unknown },
+  own: () => HeldTxStore | undefined,
+  onNetwork: (txid: string) => Promise<boolean>,
+): (txid: string) => Promise<boolean> {
+  return async (txid) => {
+    if (marks.heldHere(txid)) return false;
+    const rows = (await own()?.findTransactions({ partial: { txid }, noRawTx: true })) ?? [];
+    if (!rows.length || !rows.every((t) => SENT.has(String(t.status)))) return false;
+    if (marks.seen?.(txid)) return true;
+    if (!(await onNetwork(txid))) return false;
+    await marks.markSeen?.(txid);
+    return true;
+  };
+}
+const SENT = new Set(['sending', 'unproven', 'completed']);
+
 /** What a refused post answers: a service error for every txid (nothing is failed; the send stays queued). */
 export const REFUSED_HELD = 'a payment held on this device (signed noSend) was not released for broadcast';
 const refusal = (txids: string[]) => [
@@ -189,7 +225,7 @@ const refusal = (txids: string[]) => [
  * Unproven transactions in `beef` held on this device, not released by it, and unknown to the network (review round
  * 3, F1b). Each is a payment signed noSend here that something other than this device's own action is trying to send.
  */
-export async function heldUnreleased(beef: Beef, guard: PostGuard): Promise<string[]> {
+export async function heldUnreleased(beef: Beef, guard: PostGuard, named: string[] = []): Promise<string[]> {
   if (!guard.held) return [];
   const out: string[] = [];
   for (const b of beef.txs) {
@@ -197,6 +233,8 @@ export async function heldUnreleased(beef: Beef, guard: PostGuard): Promise<stri
     const held = await guard.held(b.txid).catch(() => true);
     if (!held) continue;
     if (guard.known && (await guard.known(b.txid).catch(() => false))) continue;
+    if (!named.includes(b.txid) && guard.sentElsewhere && (await guard.sentElsewhere(b.txid).catch(() => false)))
+      continue;
     out.push(b.txid);
   }
   return out;
@@ -225,13 +263,15 @@ export function guardPostBeef(services: unknown, guard: PostGuard = {}): boolean
         return refusal(txids);
       }
     }
-    const held = await heldUnreleased(pruned.beef, guard);
+    const held = await heldUnreleased(pruned.beef, guard, txids);
     if (held.length) {
       log(
         `[postBeef] refused: ${held.length} transaction(s) held on this device and not released (${held.join(', ')})`,
       );
+      guard.onHeldBack?.(txids);
       return refusal(txids);
     }
+    guard.onPosted?.(txids);
     return original(pruned.beef, txids, ...rest);
   };
   s[GUARDED] = true;

@@ -69,7 +69,8 @@ import {
   type ExpiryState,
   type NoSendAction,
 } from '../../services/unsentExpiry';
-import { chainLookups, expiryLookups, releaseLookups } from '../../services/unsentGuard';
+import { chainHasSeen, chainLookups, expiryLookups, releaseLookups, wocLookup } from '../../services/unsentGuard';
+import { noteHeldBack, notePosted } from '../../services/repeatGuard';
 import { abortTargetKnownOnChain, knownOnChain } from '../../services/recoverFailed';
 import {
   listQueuedSends,
@@ -79,7 +80,7 @@ import {
   type UnsentDeps,
 } from '../../services/stuckSends';
 import { createReleaseMarks, markReleases, watchSigned, type ReleaseMarks } from '../../services/releaseMarks';
-import { guardPostBeef, heldLocally, knownByServices } from '../../services/beefAncestors';
+import { guardPostBeef, heldLocally, knownByServices, sentElsewhere } from '../../services/beefAncestors';
 import { guardReclaimActivation, reclaimLockFor, reclaimVerdict } from '../../services/reclaimGuard';
 import {
   AUTO_RESYNC_GAP_MS,
@@ -363,6 +364,13 @@ export class World {
           return k;
         },
         held: heldLocally(marks, () => s as never),
+        sentElsewhere: sentElsewhere(
+          marks,
+          () => s as never,
+          (txid) => chainHasSeen(txid, [wocLookup(this.chain.fetch)]),
+        ),
+        onHeldBack: noteHeldBack,
+        onPosted: notePosted,
         reclaim: (txid) => reclaimVerdict(s as never, txid, lockFor),
         log: (m) => this.log(`[${name}] ${m}`),
       })

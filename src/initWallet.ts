@@ -4,6 +4,8 @@ import { sweepPlainDeposits } from './services/depositSweep';
 import { openAccountPermissionStore } from './services/accountPermissionStore';
 import { openSpendLedger, withLocalSpendLedger } from './services/spendLedger';
 import { rememberRefusals } from './services/broadcastRefusals';
+import { chainHasSeen } from './services/unsentGuard';
+import { noteHeldBack, notePosted } from './services/repeatGuard';
 import { knownOnChain, recoverMinedFailedActions, type RecoverReport } from './services/recoverFailed';
 import { singleFlight } from './services/addressResync';
 import {
@@ -61,7 +63,7 @@ import {
   type UnbackedRecord,
   type WriteAheadStorage,
 } from './services/changeWriteAhead';
-import { guardPostBeef, heldLocally, knownByServices, type HeldTxStore } from './services/beefAncestors';
+import { guardPostBeef, heldLocally, knownByServices, sentElsewhere, type HeldTxStore } from './services/beefAncestors';
 import { checkedCertificates } from './services/inboundPage';
 import { createReleaseMarks, markReleases, watchSigned, type ReleaseRecord } from './services/releaseMarks';
 import { guardReclaimActivation, reclaimLockFor, reclaimVerdict, type ReclaimStore } from './services/reclaimGuard';
@@ -1467,6 +1469,14 @@ export const initWallet = async (
         return k;
       },
       held: heldLocally(releaseMarks, () => ownStore() as unknown as HeldTxStore | undefined),
+      // A parent another device made and sent, that the network has: the payment spending its change may go out.
+      sentElsewhere: sentElsewhere(
+        releaseMarks,
+        () => ownStore() as unknown as HeldTxStore | undefined,
+        (txid) => chainHasSeen(txid),
+      ),
+      onHeldBack: noteHeldBack,
+      onPosted: notePosted,
       reclaim: async (txid) => {
         const own = ownStore();
         return own ? reclaimVerdict(own as unknown as ReclaimStore, txid, reclaimLock) : undefined;
