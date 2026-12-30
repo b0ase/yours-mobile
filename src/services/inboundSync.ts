@@ -83,7 +83,16 @@ import {
 import { readPushPage, type ParentStore, type PushArgs, type PushPage } from './pushParents';
 import { confirmed, laterThanItWas, mergedVersions, noteWrite, passKeyOf } from './pushLate';
 import { withoutLocalCancels } from './localCancel';
-import { coinAt } from './paymentInputs';
+import { recheckInputs, type InputStore } from './paymentInputs';
+import {
+  loadToMark,
+  markInputs,
+  markNoted,
+  noteSpendable,
+  noteToMark,
+  passOnFreed,
+  type MarkStore,
+} from './spentByPayments';
 import { noteAwaiting } from './pullIntegrity';
 import { explainMergeError, fileMissingBaskets } from './basketParents';
 import { ancestorsOnly, txidOfRaw } from './beefAncestors';
@@ -1925,6 +1934,45 @@ async function admitOnce(
     return clear ? 'may' : 'unclear';
   };
 
+  /**
+   * Set a payment failed here. The coins it holds go on the list first (an app closed in between asks again), so the
+   * chain decides each: nothing else here would ever look at them, and none is freed unasked. The wait they may have had
+   * on this payment is over; one waiting on the chain keeps its own.
+   */
+  const giveUp = async (e: PendingAdmission, t: TxRow): Promise<'applied' | 'refused'> => {
+    const linked: { txid: string; vout: number }[] = [];
+    // A payment taking back another's coin leaves that coin to it, as the toolbox does.
+    const back = await store.findTransactions({ partial: { userId, noSendExpiryReclaimTxid: e.txid }, noRawTx: true });
+    if (!back.length)
+      for (const o of await store.findOutputs({ partial: { spentBy: t.transactionId } })) {
+        if (o.basketId == null) continue;
+        const txid =
+          o.txid ||
+          (await store.findTransactions({ partial: { transactionId: o.transactionId }, noRawTx: true }))[0]?.txid;
+        if (txid) linked.push({ txid: txid.toLowerCase(), vout: o.vout });
+      }
+    const listed = new Set<string>();
+    await recheckInputs(
+      store as unknown as InputStore,
+      userId,
+      e.txid,
+      async (st, key, coins) => {
+        for (const c of coins) listed.add(`${c.txid}.${c.vout}`);
+        await queueForAdmission(st, key, coins);
+      },
+      linked,
+    );
+    for (const c of listed.size ? await list.list(identityKey) : [])
+      if (c.kind === 'coin' && listed.has(`${c.txid}.${c.vout}`) && c.spentAt === undefined && c.nextAt > now)
+        await list.put({ ...c, nextAt: now, tries: 0 });
+    return (await setStatus(t, 'failed')) ? 'applied' : 'refused';
+  };
+  /** Called failed by the backup, but the network has it: the coins it spends are spent. */
+  const notFailed = async (e: PendingAdmission) => {
+    await markInputs(store as unknown as MarkStore, userId, e.txid);
+    return finish(e, 'refused');
+  };
+
   const settleTx = async (e: PendingAdmission) => {
     const [t] = await store.findTransactions({ partial: { userId, txid: e.txid }, noRawTx: true });
     // Not there (yet): its page may still be merging, or the app was stopped mid-merge (D3). Asked again shortly.
@@ -1941,23 +1989,21 @@ async function admitOnce(
     // may yet land: failed here only on a definite answer. Either one of its coins is spent in a block by another
     // payment; or every source says "not found", and still does an hour later. No answer proves nothing.
     if (toFailed && BROADCAST.has(String(t.status)) && (await hasCopyRequest(e.txid))) {
-      if (k === 'known') return finish(e, 'refused');
+      if (k === 'known') return notFailed(e);
       const dead = await outspent(e.txid);
-      if (dead === 'itself') return finish(e, 'refused'); // a source has it: known, whatever the lookups say
-      if (dead === 'never') return finish(e, (await setStatus(t, 'failed')) ? 'applied' : 'refused');
+      if (dead === 'itself') return notFailed(e); // a source has it: known, whatever the lookups say
+      if (dead === 'never') return finish(e, await giveUp(e, t));
       const any = v.knownAnywhere
         ? heard(await v.knownAnywhere(e.txid).catch((): 'unclear' => 'unclear'))
         : ('unclear' as const);
-      if (any === 'known') return finish(e, 'refused');
+      if (any === 'known') return notFailed(e);
       if (any === 'unclear' || dead === 'unclear') return unclearWait({ ...e, missingAt: undefined });
-      if (e.missingAt !== undefined && now - e.missingAt >= SPENT_RECHECK_MS)
-        return finish(e, (await setStatus(t, 'failed')) ? 'applied' : 'refused');
+      if (e.missingAt !== undefined && now - e.missingAt >= SPENT_RECHECK_MS) return finish(e, await giveUp(e, t));
       const since = e.missingAt ?? now;
       return wait({ ...e, missingAt: since }, 'chain', since + SPENT_RECHECK_MS);
     }
     // To failed: only when the chain has never seen it (a payment another device saw refused or aborted).
-    if (toFailed)
-      return k === 'unknown' && (await setStatus(t, 'failed')) ? finish(e, 'applied') : finish(e, 'refused');
+    if (toFailed) return k === 'unknown' ? finish(e, await giveUp(e, t)) : notFailed(e);
     // From failed: only once the chain has it, through the wallet's own mined-payment repair when there is one.
     if (k !== 'known') return wait(e, 'chain');
     if (v.recover) {
@@ -2323,55 +2369,6 @@ export function walletOwnership(rootKey: PrivateKey, legacyKeys: (PrivateKey | u
 // transactions come first and every row is checked as usual. A pass from the start that still can't file a row stops.
 
 /**
- * Mark the coins a page's payments spend, from each payment's own bytes (comparing two devices of one account, 30 Dec
- * 2026: a payment and its change had arrived while the coin it spends still counted here, until the coin check).
- *
- * The page's row for such a coin says so too, but it is merged only when its time is later than this device's row, and it
- * may not be in the backup at all: a clock, or any write to the coin here, is enough to lose it. The bytes hash to the
- * payment's txid, so they need no time. Only what the merge itself would do: a coin held as unspent goes to spent, linked
- * to the payment (if that one fails, the toolbox frees it, as for any payment). A coin this device holds as spent or not
- * spendable is left alone, and so is a payment it holds as failed (cancelled or given up here, or refused). At the
- * coin's own time: it says nothing to the other copies. `only`: the backup's ids of the payments to look at (a pass from
- * the start names every payment there is).
- */
-export async function spendTheirInputs(
-  store: DeviceStore,
-  identityKey: string,
-  page: SyncChunk,
-  only?: ReadonlySet<number>,
-): Promise<number> {
-  const txids = new Set<string>();
-  for (const t of page.transactions ?? [])
-    if (t.txid && (!only || (typeof t.transactionId === 'number' && only.has(t.transactionId)))) txids.add(t.txid);
-  // An unproven payment's bytes come with its proof request, which may be a page later than the payment.
-  for (const q of page.provenTxReqs ?? []) if (q.txid && q.status !== 'completed') txids.add(q.txid);
-  if (!txids.size || !store.updateOutput) return 0;
-  const [user] = await store.findUsers({ partial: { identityKey } });
-  if (!user) return 0;
-  let n = 0;
-  for (const txid of txids) {
-    const [t] = await store.findTransactions({ partial: { userId: user.userId, txid }, noRawTx: true });
-    if (typeof t?.transactionId !== 'number' || t.status === 'failed' || t.status === 'unfail') continue;
-    const got = await store.getProvenOrRawTx?.(txid).catch(() => undefined);
-    const tx = parseRawTx(got?.rawTx ?? got?.proven?.rawTx, txid);
-    for (const i of tx?.inputs ?? []) {
-      if (!i.sourceTXID) continue;
-      const row = (await coinAt(store as never, user.userId, i.sourceTXID.toLowerCase(), i.sourceOutputIndex)) as
-        | OutputRow
-        | undefined;
-      if (typeof row?.outputId !== 'number' || row.spendable !== true || row.spentBy != null) continue;
-      await store.updateOutput(row.outputId, {
-        spendable: false,
-        spentBy: t.transactionId,
-        ...(row.updated_at ? { updated_at: row.updated_at } : {}),
-      });
-      n++;
-    }
-  }
-  return n;
-}
-
-/**
  * This device's sync state for the page's reader: the row the toolbox's processSyncChunk reloads, by the page's
  * syncStateId when it names one (review 23, L4: a stray second row is never the one rewound).
  */
@@ -2428,6 +2425,7 @@ export function markDeviceStore(storageIdentityKey: string): void {
 export function registerInboundVerifier(storageIdentityKey: string, identityKey: string, v: InboundVerifier) {
   if (storageIdentityKey) deviceStores.add(storageIdentityKey);
   verifiers.set(identityKey, [...(verifiers.get(identityKey) ?? []), v]);
+  if (storageIdentityKey) void loadToMark(storageIdentityKey, identityKey);
   return () => {
     const left = (verifiers.get(identityKey) ?? []).filter((x) => x !== v);
     if (left.length) verifiers.set(identityKey, left);
@@ -2508,6 +2506,7 @@ function hookWrites(proto: Record<string | symbol, unknown>): () => void {
   const partial = proto.validatePartialForUpdate as AnyFn;
   proto.validatePartialForUpdate = function (this: DeviceStore, ...a: unknown[]) {
     const v = partial.apply(this, a) as { updated_at?: unknown };
+    noteSpendable(sikOf(this), a[0] as Record<string, unknown>);
     merging.get(this)?.push({ row: a[0] as Record<string, unknown>, at: v?.updated_at });
     noteWrite(sikOf(this), v?.updated_at);
     return v;
@@ -2515,11 +2514,23 @@ function hookWrites(proto: Record<string | symbol, unknown>): () => void {
   const insert = proto.validateEntityForInsert as AnyFn;
   proto.validateEntityForInsert = async function (this: DeviceStore, ...a: unknown[]) {
     const v = (await insert.apply(this, a)) as { updated_at?: unknown };
+    noteSpendable(sikOf(this), a[0] as Record<string, unknown>);
     merging.get(this)?.push({ row: a[0] as Record<string, unknown>, at: v?.updated_at });
     noteWrite(sikOf(this), v?.updated_at);
     return v;
   };
+  // A failed payment's coins are freed by the toolbox: one a synced payment spends goes to that payment, in the same write.
+  const release = proto.releaseInputsAllocatedToFailedTransaction as AnyFn | undefined;
+  const ownRelease = Object.prototype.hasOwnProperty.call(proto, 'releaseInputsAllocatedToFailedTransaction');
+  if (typeof release === 'function')
+    proto.releaseInputsAllocatedToFailedTransaction = async function (this: DeviceStore, ...a: unknown[]) {
+      const r = await release.apply(this, a);
+      await passOnFreed(this as unknown as MarkStore, a[1]);
+      return r;
+    };
   const undo = () => {
+    if (ownRelease) proto.releaseInputsAllocatedToFailedTransaction = release;
+    else delete proto.releaseInputsAllocatedToFailedTransaction;
     for (const [n, own, fn] of had)
       if (own) proto[n] = fn;
       else delete proto[n];
@@ -2713,6 +2724,21 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
       }
     }
     countLeftOut(chunk, came);
+    // The coins the page's payments spend (services/spentByPayments.ts): written down first, marked once it is merged.
+    const markSpent = async () => {
+      try {
+        const n = await markNoted(this as unknown as MarkStore, identityKey);
+        if (n) v.log?.(`[inbound-sync] ${n} coin(s) spent by payments from the backup were still held as unspent`);
+      } catch (e) {
+        v.log?.('[inbound-sync] coins spent by payments from the backup not marked yet:', e);
+      }
+    };
+    await markSpent(); // left from a sync that was cut short
+    try {
+      await noteToMark(this as unknown as MarkStore, identityKey, chunk, report.newTx, fromStart);
+    } catch (e) {
+      v.log?.('[inbound-sync] payments whose coins are to be marked not written down:', e);
+    }
     // A merge that fails names the row it couldn't file (6 Dec 2026: "An integer is required." said nothing more).
     const wrote: { row: Record<string, unknown>; at: unknown }[] = [];
     merging.set(this, wrote);
@@ -2731,14 +2757,8 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
         // scheduling only
       }
     if (!merged) return merged;
-    // The coins the page's payments spend: still under the sync's lock, so the balance never counts both.
-    try {
-      const spent = await spendTheirInputs(this, identityKey, chunk, fromStart ? new Set(report.newTx) : undefined);
-      if (spent)
-        v.log?.(`[inbound-sync] ${spent} coin(s) spent by payments from the backup were still held as unspent`);
-    } catch (e) {
-      v.log?.('[inbound-sync] coins spent by payments from the backup not marked:', e);
-    }
+    // Still under the sync's lock, so the balance never counts both a payment's change and the coin it spends.
+    await markSpent();
     // Transactions new to this device: their coins travel in later pages (or, untouched since the cursor, not at all),
     // so they are checked for once the pass has caught up (services/pullIntegrity.ts). Read after the merge: the page's
     // checkpoint is in the row now.
