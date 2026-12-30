@@ -364,6 +364,80 @@ describe('a push page carries the rows its own are filed under', () => {
  * offsets as they were, overshot, skipped the rows in between, and the backup's cursor moved past them for good. Now a
  * pass this device has no memory of is read again from its start: rows the backup holds come again as no-ops.
  */
+describe('an item whose basket this device learned from the backup (three-device test, 30 Dec 2026)', () => {
+  /** The item's basket and coin came from the backup with their older times; the device then admits the coin. */
+  const itemFromBackup = async (w: World, onServer: 'has the basket' | 'lost the basket' = 'has the basket') => {
+    const T0 = new Date(Date.now() - 4 * DAY);
+    const T1 = new Date(Date.now() - DAY);
+    await w.phone.insertTransaction(txRow(w.pu, 10, hex(), T1) as never);
+    await w.phone.insertOutput(outRow(w.pu, 100, 10, hex(), 0, T1, { spendable: true }) as never);
+    await w.push();
+    const basket = (id: number, userId: number) => ({
+      created_at: T0,
+      updated_at: T0,
+      basketId: id,
+      userId,
+      name: '1sat',
+      numberOfDesiredUTXOs: 0,
+      minimumDesiredUTXOValue: 0,
+      isDeleted: false,
+    });
+    const txid = hex();
+    const item = { satoshis: 1, change: false, purpose: '', providedBy: 'you' };
+    if (onServer === 'has the basket') await w.server.insertOutputBasket(basket(77, w.su) as never);
+    await w.server.insertTransaction(txRow(w.su, 5000, txid, T0, { status: 'completed' }) as never);
+    const theirs = onServer === 'has the basket' ? 77 : undefined;
+    await w.server.insertOutput(outRow(w.su, 50_000, 5000, txid, 0, T0, { ...item, basketId: theirs }) as never);
+    await w.phone.insertOutputBasket(basket(42, w.pu) as never);
+    await w.phone.insertTransaction(txRow(w.pu, 1000, txid, T0, { status: 'completed' }) as never);
+    await w.phone.insertOutput(outRow(w.pu, 10_000, 1000, txid, 0, T0, { ...item, basketId: 42 }) as never);
+    await w.phone.updateOutput(10_000, { spendable: true });
+    return txid;
+  };
+  const nameAt = async (w: World, txid: string) => {
+    const id = (await serverCoin(w, txid, 0)).basketId;
+    return (await w.server.findOutputBaskets({ partial: { basketId: id } }))[0]?.name;
+  };
+
+  test('the push carries the basket, so the item is filed and later payments go too', async () => {
+    const w = await world();
+    const txid = await itemFromBackup(w);
+    w.pages.length = 0;
+    await w.push();
+    const sent = w.pages.flatMap((p) => p.outputBaskets ?? []).filter((b) => b.basketId === 42);
+    expect(sent.map((b) => [b.name, ms(b.updated_at)])).toEqual([['1sat', EPOCH]]);
+    expect((await serverCoin(w, txid, 0)).spendable).toBe(true);
+    expect(await nameAt(w, txid)).toBe('1sat');
+    expect(await w.server.findOutputBaskets({ partial: { userId: w.su, name: '1sat' } })).toHaveLength(1);
+    const later = hex();
+    await w.phone.insertTransaction(txRow(w.pu, 2000, later, new Date()) as never);
+    await w.phone.insertOutput(outRow(w.pu, 20_000, 2000, later, 0, new Date(), { spendable: true }) as never);
+    await w.push();
+    expect((await serverCoin(w, later, 0)).spendable).toBe(true);
+  });
+
+  test('a device already stuck on that page gets going again by itself', async () => {
+    const w = await world();
+    const txid = await itemFromBackup(w);
+    // As released: the page goes without the basket, and is refused each time.
+    for (let i = 0; i < 2; i++) await expect(w.withoutCarrier(() => w.push())).rejects.toThrow();
+    const later = hex();
+    await w.phone.insertTransaction(txRow(w.pu, 2000, later, new Date()) as never);
+    await w.phone.insertOutput(outRow(w.pu, 20_000, 2000, later, 0, new Date(), { spendable: true }) as never);
+    await w.push();
+    expect(await nameAt(w, txid)).toBe('1sat');
+    expect((await serverCoin(w, later, 0)).spendable).toBe(true);
+  });
+
+  test('the basket’s settings on the backup are never changed by it', async () => {
+    const w = await world();
+    await itemFromBackup(w);
+    await w.server.updateOutputBasket(77, { numberOfDesiredUTXOs: 9 } as never);
+    await w.push();
+    expect((await w.server.findOutputBaskets({ partial: { basketId: 77 } }))[0].numberOfDesiredUTXOs).toBe(9);
+  });
+});
+
 describe('a relaunch in the middle of a push pass skips nothing', () => {
   /** A pass of several pages; a fault on page `at`; the app relaunches; meanwhile a payment and a proof land. */
   const scenario = async (kind: 'refuse' | 'timeoutCommitted' | 'kill', at: number, lost = false) => {
@@ -786,6 +860,7 @@ describe('addMissingParents on its own', () => {
       findOutputs: async () => [],
       findTxLabels: async () => [],
       findOutputTags: async () => [],
+      findOutputBaskets: async () => [],
       findProvenTxs: async () => [],
     };
     return st;

@@ -12,9 +12,10 @@
  * backup at ~02:36 on 6 Nov with times from 3-5 Nov.
  *
  * So, before a page goes:
- *  - Every parent a row on the page needs and the page doesn't hold is added: the transaction of each output, txLabelMap
- *    and commission, and the spender each output names; the label of each txLabelMap; the output (and its parents) and
- *    the tag of each outputTagMap. The backup finds each by its txid, label, tag or (transaction, vout), and records it
+ *  - Every parent a row on the page needs and the page doesn't hold is added: the basket of each output (three-device
+ *    test, 30 Dec 2026: an item's coin went without its basket, which this device had learned from the backup, and every
+ *    later push failed, "An integer is required."), the transaction of each output, txLabelMap and commission, and the spender each output names; the label of each txLabelMap; the output (and its parents) and
+ *    the tag of each outputTagMap. The backup finds each by its txid, name, label, tag or (transaction, vout), and records it
  *    in the map, so the rows under it file. Parents are read by key; nothing is scanned.
  *  - A parent older than the pass's cursor (the backup holds it already, or was sent it before) goes as a no-op: the
  *    epoch as its time, no proof id, no expiry state, no input BEEF. The backup's copy is never changed by it, so a
@@ -35,7 +36,7 @@
  *    end where that runs out, nothing after them goes, and the next page goes on from there. What a page added is
  *    kept, before the page goes, in a small database of this file's own, and taken off the backup's offsets before the
  *    next page is read: a relaunch goes on exactly where the pass was. Only when that record doesn't fit the backup's
- *    offsets (or is lost) are the five entities that take parents read again from the pass's start (their rows come
+ *    offsets (or is lost) are the six entities that take parents read again from the pass's start (their rows come
  *    again as no-ops; none is skipped).
  *  - The wallet's own rows are never written: they are read, copied and sent.
  */
@@ -82,11 +83,13 @@ export type ParentStore = {
   findOutputs(a: Paged): Promise<Row[]>;
   findTxLabels(a: Paged): Promise<Row[]>;
   findOutputTags(a: Paged): Promise<Row[]>;
+  findOutputBaskets(a: Paged): Promise<Row[]>;
   findProvenTxs(a: Paged): Promise<Row[]>;
 };
 
 /** What a page was given. */
 export type ParentsReport = {
+  outputBaskets: number;
   transactions: number;
   provenTxs: number;
   txLabels: number;
@@ -134,7 +137,7 @@ const ORDER = [
 type PageKey = (typeof ORDER)[number][0];
 const NAME = Object.fromEntries(ORDER) as Record<PageKey, string>;
 /** The entities that take parents: read again from the pass's start when the record of the pass is lost. */
-const PARENT_ENTITIES = ['provenTx', 'outputTag', 'txLabel', 'transaction', 'output'];
+const PARENT_ENTITIES = ['provenTx', 'outputBasket', 'outputTag', 'txLabel', 'transaction', 'output'];
 
 /** A no-op parent may go in any state the backup's TaskFailAbandoned leaves alone (it fails aged unsigned and unprocessed). */
 const sendableAsNoOp = (t: Row): boolean => t.status !== 'unsigned' && t.status !== 'unprocessed';
@@ -152,12 +155,13 @@ const sizeOf = (r: Row): number => {
 };
 const ID_KEY: Partial<Record<PageKey, string>> = {
   provenTxs: 'provenTxId',
+  outputBaskets: 'basketId',
   outputTags: 'outputTagId',
   txLabels: 'txLabelId',
   transactions: 'transactionId',
   outputs: 'outputId',
 };
-type ParentKey = 'transactions' | 'outputs' | 'txLabels' | 'outputTags' | 'provenTxs';
+type ParentKey = 'outputBaskets' | 'transactions' | 'outputs' | 'txLabels' | 'outputTags' | 'provenTxs';
 type ChildKey = 'outputs' | 'txLabelMaps' | 'outputTagMaps' | 'commissions';
 
 /**
@@ -171,6 +175,7 @@ export async function addMissingParents(
   opts: { filed?: Map<string, Set<number>> } = {},
 ): Promise<ParentsReport> {
   const report: ParentsReport = {
+    outputBaskets: 0,
     transactions: 0,
     provenTxs: 0,
     txLabels: 0,
@@ -192,6 +197,7 @@ export async function addMissingParents(
   const ids = (key: PageKey) =>
     new Set(((page[key] as Rows) ?? []).map((r) => num(r?.[ID_KEY[key]!])).filter((v): v is number => v !== undefined));
   const onPage: Record<ParentKey, Set<number>> = {
+    outputBaskets: ids('outputBaskets'),
     transactions: ids('transactions'),
     outputs: ids('outputs'),
     txLabels: ids('txLabels'),
@@ -219,12 +225,15 @@ export async function addMissingParents(
   let rows = 0;
   let size = 0;
   type Pending = { key: PageKey; row: Row };
+  /** Rows that count towards the parents' share: an account has a handful of baskets, so those don't. */
+  const counted = (out: Pending[]) => out.filter((p) => p.key !== 'outputBaskets').length;
 
   /** Read a row by key; undefined if this device doesn't hold it. */
   const read = async (key: ParentKey, id: number): Promise<Row | undefined> => {
     const one = (r: Row[]) => r[0];
     if (key === 'transactions') return one(await store.findTransactions({ partial: { userId, transactionId: id } }));
     if (key === 'outputs') return one(await store.findOutputs({ partial: { userId, outputId: id } }));
+    if (key === 'outputBaskets') return one(await store.findOutputBaskets({ partial: { userId, basketId: id } }));
     if (key === 'txLabels') return one(await store.findTxLabels({ partial: { userId, txLabelId: id } }));
     if (key === 'outputTags') return one(await store.findOutputTags({ partial: { userId, outputTagId: id } }));
     return one(await store.findProvenTxs({ partial: { provenTxId: id } }));
@@ -261,6 +270,8 @@ export async function addMissingParents(
       if (!r.ok) return r;
     }
     if (key === 'outputs') {
+      const b = await need('outputBaskets', row.basketId, out);
+      if (!b.ok) return b;
       for (const t of [row.transactionId, row.spentBy]) {
         if (t == null) continue;
         const r = await need('transactions', t, out);
@@ -282,6 +293,7 @@ export async function addMissingParents(
   const NEEDS: Record<ChildKey, (r: Row, out: Pending[]) => Promise<Need>> = {
     outputs: (r, out) =>
       all(
+        () => need('outputBaskets', r.basketId, out),
         () => need('transactions', r.transactionId, out),
         () => (r.spentBy == null ? Promise.resolve(OK) : need('transactions', r.spentBy, out)),
       ),
@@ -303,7 +315,7 @@ export async function addMissingParents(
       planned.add(`${p.key}:${num(p.row[ID_KEY[p.key]!])}`);
       added.push(p);
     }
-    rows += out.length;
+    rows += counted(out);
     size += out.reduce((s, p) => s + sizeOf(p.row), 0);
   };
 
@@ -325,7 +337,7 @@ export async function addMissingParents(
       }
       if (!out.length) continue;
       const more = out.reduce((s, p) => s + sizeOf(p.row), 0);
-      if (rows > 0 && (rows + out.length > maxRows || size + more > maxSize)) {
+      if (rows > 0 && (rows + counted(out) > maxRows || size + more > maxSize)) {
         cut = { key, at: i };
         break outer;
       }
@@ -360,7 +372,7 @@ export async function addMissingParents(
 
 /** One sync-log line for a page that was given parents (nothing when none were needed). */
 export function describeParents(r: ParentsReport): string | undefined {
-  const parts = (['transactions', 'outputs', 'txLabels', 'outputTags', 'provenTxs'] as const)
+  const parts = (['outputBaskets', 'transactions', 'outputs', 'txLabels', 'outputTags', 'provenTxs'] as const)
     .filter((k) => r[k] > 0)
     .map((k) => `${k} ${r[k]}`);
   if (!parts.length && !r.notExhausted.length) return undefined;

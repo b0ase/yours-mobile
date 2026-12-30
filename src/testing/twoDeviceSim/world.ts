@@ -292,7 +292,9 @@ export class World {
       if (cut?.stage === 'cut') {
         const probe = (await read(args)) as Record<string, unknown[] | undefined>;
         const before = ['provenTxs', 'outputBaskets', 'outputTags', 'txLabels', 'transactions'].reduce(
-          (n, k) => n + (probe[k]?.length ?? 0),
+          // Not the rows pushParents adds (the epoch as their time): this store's reader is patched as a device's is.
+          (n, k) =>
+            n + (probe[k]?.filter((r) => +new Date((r as { updated_at?: Date }).updated_at ?? 1) !== 0).length ?? 0),
           0,
         );
         if (probe.transactions?.length && probe.outputs?.length) {
