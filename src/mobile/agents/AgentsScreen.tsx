@@ -22,7 +22,7 @@ import {
   unmarkAgentAccount,
 } from './agentAccounts';
 import { accountNamesFor } from '../names/accountNames';
-import { sweepBack, sweepBackTarget } from './sweepBack';
+import { sweepBack, sweepBackTarget, sweepSummary } from './sweepBack';
 import { StrategySection } from './StrategySection';
 import { ExportForCli } from './ExportForCli';
 import { IS_EXTENSION } from '../extension';
@@ -280,19 +280,8 @@ const AgentAccountScreen = ({ id, onClose }: { id: string; onClose: () => void }
     setBusy('Sweeping back…');
     try {
       const r = await sweepBack(apiContext, id, sweepBackTarget(dest));
-      const moved = [
-        r.tokens && `${r.tokens} token${r.tokens === 1 ? '' : 's'}`,
-        r.nfts && `${r.nfts} NFTs`,
-        r.bsvTxid && 'all BSV',
-      ]
-        .filter(Boolean)
-        .join(', ');
-      addSnackbar(
-        r.errors.length
-          ? `Moved ${moved || 'nothing'}. Problems: ${r.errors.join('; ')}`
-          : `Moved ${moved || 'nothing (empty)'}.`,
-        r.errors.length ? 'error' : 'success',
-      );
+      const said = sweepSummary(r);
+      addSnackbar(said.text, said.kind);
     } finally {
       setBusy('');
     }

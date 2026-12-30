@@ -4,6 +4,7 @@ import type { WalletInterface } from '@bsv/sdk';
 import { sendMail } from '../bmail/client';
 import { destinationFor } from '../names/names';
 import { queuedResult } from '../../services/repeatGuard';
+import { notYetSent } from '../../utils/notYetSent';
 import { cleanNote, type TipRoute } from './tip';
 import { PAYEE_CHANGED, defaultResolve, payeeChanged, type Resolve, type TipPayee } from './payee';
 
@@ -43,7 +44,7 @@ export async function sendTip(
         replyPaidSats: 0,
       });
       if (!sent.txid) throw new Error('The wallet did not send the tip.');
-      return { txid: sent.txid, pending: false };
+      return { txid: sent.txid, pending: !!notYetSent(sent.txid) };
     }
     let to = route.to;
     let paymail = false;
@@ -65,7 +66,7 @@ export async function sendTip(
       ...(requireVerified ? { requireVerified: true } : {}),
     } as Parameters<typeof sendBsv.execute>[1]);
     if (res.error || !res.txid) throw new Error(String(res.error ?? 'The tip did not send.'));
-    return { txid: res.txid, pending: false };
+    return { txid: res.txid, pending: !!notYetSent(res.txid) };
   } catch (e) {
     const q = queuedResult(e);
     if (q) return { txid: q.txid, pending: true };

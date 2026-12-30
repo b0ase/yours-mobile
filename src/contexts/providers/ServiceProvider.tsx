@@ -8,6 +8,7 @@ import { fetchExchangeRate } from '../../utils/wallet';
 import { trackPayments } from '../../services/keepOpen';
 import { createCWI, OneSatServices } from '@1sat/wallet-browser';
 import { makeResilientTransport } from '../../utils/resilientChromeTransport';
+import { notePending } from '../../utils/notYetSent';
 import { gateWalletOnUsb } from '../../services/usbPresence';
 import { setChatAccount, setChatReceiveAddress } from '../../mobile/chat/chatAccount';
 import { withWalletReadCache } from '../../utils/walletReadCache';
@@ -48,7 +49,7 @@ const initializeServices = async (onUsbRemoved: () => void, isLocked: () => bool
   const chromeCWI = gateWalletOnUsb(
     // Retries once when the message never reached a stopped service worker; never after delivery (no double pay).
     // Counted: a site's button doesn't close the wallet under a payment (services/keepOpen.ts).
-    trackPayments(createCWI(makeResilientTransport() as Parameters<typeof createCWI>[0])),
+    trackPayments(createCWI(notePending(makeResilientTransport()) as Parameters<typeof createCWI>[0])),
     chromeStorageService,
     onUsbRemoved,
   );

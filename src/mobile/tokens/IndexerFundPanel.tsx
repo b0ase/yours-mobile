@@ -50,7 +50,8 @@ export const IndexerFundPanel = ({ tokenId, ticker }: { tokenId: string; ticker:
     setMsg('');
     try {
       const r = await fundIndexing(apiContext, tokenId, ticker, { sats, status, allowDerived: true });
-      setMsg(`Sent ${depositValue(r.sats, fmt)} to $${ticker}'s indexer fund${txNote(r.txid)}.`);
+      const what = `${depositValue(r.sats, fmt)} to $${ticker}'s indexer fund${txNote(r.txid)}`;
+      setMsg(r.waiting ? `Queued: ${what}. ${r.waiting}` : `Sent ${what}.`);
       setTimeout(() => setRev((n) => n + 1), 3000);
     } catch (e) {
       setMsg(e instanceof Error ? e.message : 'Could not send the top-up');

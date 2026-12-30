@@ -42,6 +42,7 @@
  * Both devices share one process clock (no clock skew between devices).
  * Test support only.
  */
+import { endLocalCancels } from '../../services/localCancel';
 import { Beef, KeyDeriver, P2PKH, PrivateKey, Transaction, Utils, type WalletProtocol } from '@bsv/sdk';
 import { Monitor, StorageIdb, StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import { BSV21 } from '@1sat/templates';
@@ -69,17 +70,26 @@ import {
   type ExpiryState,
   type NoSendAction,
 } from '../../services/unsentExpiry';
-import { chainLookups, expiryLookups, releaseLookups } from '../../services/unsentGuard';
+import {
+  chainHasSeen,
+  chainLookups,
+  expiryLookups,
+  knownToAny,
+  releaseLookups,
+  wocLookup,
+} from '../../services/unsentGuard';
+import { noteHeldBack, notePosted } from '../../services/repeatGuard';
 import { abortTargetKnownOnChain, knownOnChain } from '../../services/recoverFailed';
 import {
   listQueuedSends,
+  cancelQueued,
   releaseStuckSends,
   sendHeld,
   type QueueStore,
   type UnsentDeps,
 } from '../../services/stuckSends';
 import { createReleaseMarks, markReleases, watchSigned, type ReleaseMarks } from '../../services/releaseMarks';
-import { guardPostBeef, heldLocally, knownByServices } from '../../services/beefAncestors';
+import { guardPostBeef, heldLocally, knownByServices, sentElsewhere } from '../../services/beefAncestors';
 import { guardReclaimActivation, reclaimLockFor, reclaimVerdict } from '../../services/reclaimGuard';
 import {
   AUTO_RESYNC_GAP_MS,
@@ -292,7 +302,9 @@ export class World {
       if (cut?.stage === 'cut') {
         const probe = (await read(args)) as Record<string, unknown[] | undefined>;
         const before = ['provenTxs', 'outputBaskets', 'outputTags', 'txLabels', 'transactions'].reduce(
-          (n, k) => n + (probe[k]?.length ?? 0),
+          // Not the rows pushParents adds (the epoch as their time): this store's reader is patched as a device's is.
+          (n, k) =>
+            n + (probe[k]?.filter((r) => +new Date((r as { updated_at?: Date }).updated_at ?? 1) !== 0).length ?? 0),
           0,
         );
         if (probe.transactions?.length && probe.outputs?.length) {
@@ -361,6 +373,13 @@ export class World {
           return k;
         },
         held: heldLocally(marks, () => s as never),
+        sentElsewhere: sentElsewhere(
+          marks,
+          () => s as never,
+          (txid) => chainHasSeen(txid, [wocLookup(this.chain.fetch)]),
+        ),
+        onHeldBack: noteHeldBack,
+        onPosted: notePosted,
         reclaim: (txid) => reclaimVerdict(s as never, txid, lockFor),
         log: (m) => this.log(`[${name}] ${m}`),
       })
@@ -376,6 +395,7 @@ export class World {
         () => oneSatChainLookups(svc),
       ),
       readRecord: IS.walletRecords(this.root),
+      knownAnywhere: (txid) => knownToAny(txid, chainLookups(this.chain.fetch)),
       log,
     };
     this.offs.push(IS.registerInboundVerifier(sik, this.identityKey, verifier));
@@ -836,11 +856,14 @@ export class World {
           ),
         ),
       knownOnChain: (txid) => knownOnChain(txid, chainLookups(f)),
-      cancel: (q) =>
-        sm.runAsStorageProvider(async (sp) => {
-          for (const req of await sp.findProvenTxReqs({ partial: { txid: q.txid } }))
-            await sp.updateProvenTxReq(req.provenTxReqId, { status: 'invalid' });
-          await sp.updateTransactionStatus('failed', q.transactionId);
+      cancel: (q, by) => sm.runAsStorageProvider((sp) => cancelQueued(sp, q, by, IS.queueForAdmission)),
+      endCancels: (after, now) =>
+        endLocalCancels({
+          run: (fn) => sm.runAsStorageProvider(fn),
+          knownOnChain: (txid) => knownOnChain(txid, chainLookups(f)),
+          queue: IS.queueForAdmission,
+          after,
+          now,
         }),
     } satisfies Parameters<typeof releaseStuckSends>[0];
   }

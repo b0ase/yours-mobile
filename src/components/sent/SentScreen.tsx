@@ -62,7 +62,7 @@ export const SentScreen = ({
       >
         <svg width="64" height="64" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <motion.path
-            d="M5 12.5l4.5 4.5L19 7.5"
+            d={info.waiting ? 'M12 6v6l4 2.5' : 'M5 12.5l4.5 4.5L19 7.5'}
             stroke={ON_ACCENT}
             strokeWidth={2.6}
             strokeLinecap="round"
@@ -82,8 +82,13 @@ export const SentScreen = ({
         style={{ maxWidth: 360 }}
       >
         <h1 id="sent-title" className="mt-7 text-3xl font-bold" style={{ color: TEXT }}>
-          {info.title ?? 'Sent!'}
+          {info.waiting ? 'Not sent yet' : (info.title ?? 'Sent!')}
         </h1>
+        {info.waiting && (
+          <p className="mt-3 mb-0 text-sm" style={{ color: TEXT }}>
+            {info.waiting}
+          </p>
+        )}
         <div className="mt-4 text-4xl font-semibold tracking-tight break-all">{primary}</div>
         {secondary && (
           <div className="mt-1 text-sm" style={{ color: MUTED }}>
@@ -98,15 +103,17 @@ export const SentScreen = ({
             </span>
           </div>
         )}
-        <a
-          href={txUrl(info.txid)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium"
-          style={{ color: TEXT }}
-        >
-          View transaction <ExternalLink size={14} />
-        </a>
+        {!info.waiting && (
+          <a
+            href={txUrl(info.txid)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-6 inline-flex items-center gap-1.5 text-sm font-medium"
+            style={{ color: TEXT }}
+          >
+            View transaction <ExternalLink size={14} />
+          </a>
+        )}
         <button
           type="button"
           autoFocus
@@ -143,6 +150,7 @@ export const SentHost = () => {
   useEffect(() => {
     if (!info) return;
     touched.current = false;
+    if (info.waiting) return; // stays until read, and no chime
     if (loadPrefs().sounds) {
       try {
         playChime();

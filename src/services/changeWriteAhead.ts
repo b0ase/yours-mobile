@@ -78,6 +78,7 @@
  * its change's scripts or build a spend of it until mined; the sim shows the restored device refusing all its change.
  */
 import type { DeviceSyncResult } from './deviceSync';
+import { inHurry } from './pushLate';
 import { pushView, type InFlight } from './pushView';
 
 /** The longest a payment waits for its rows to reach the backup before it is broadcast anyway (and flagged). */
@@ -330,7 +331,9 @@ export function createChangeWriteAhead(d: WriteAheadDeps) {
         // Never waited for while the caller holds the writer lock (it blocks reads too): fail at once.
         if (!(await inFlight.settled(0))) throw new Error('network: the backup is still answering an earlier request');
         const view = pushView(backup, { inFlight, deadlineAt, now, setTimer, clearTimer });
-        await d.storage.syncToWriter(auth, asSendingView(view, new Set(mine), rawTxOf), activeSync);
+        await inHurry(active as object, (auth as { identityKey?: string } | undefined)?.identityKey, () =>
+          d.storage.syncToWriter(auth, asSendingView(view, new Set(mine), rawTxOf), activeSync),
+        );
       }
       pushed(cap);
       return { how: 'pushed', ms: now() - t0 };

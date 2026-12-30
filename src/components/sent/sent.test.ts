@@ -9,6 +9,7 @@ import {
   shortRecipient,
   txUrl,
 } from './sent';
+import { notePending } from '../../utils/notYetSent';
 import { DEFAULT_PREFS, parsePrefs } from '../../mobile/settings/prefs';
 
 const TXID = 'a'.repeat(64);
@@ -28,6 +29,15 @@ describe('sentFromResult: only confirmed broadcasts trigger the Sent! screen', (
     expect(sentFromResult(null, details)).toBeNull();
     expect(sentFromResult(undefined, details)).toBeNull();
     expect(sentFromResult('', details)).toBeNull();
+  });
+  test('a payment the wallet has only queued is never "Sent!": the screen gets what the wallet said', async () => {
+    const id = 'b'.repeat(64);
+    const answers: unknown[] = [{ txid: id, pending: true, message: 'Not sent yet. It waits.' }, { txid: TXID }];
+    const ask = notePending(async () => answers.shift());
+    await ask();
+    await ask();
+    expect(sentFromResult({ txid: id.toUpperCase() }, details)?.waiting).toBe('Not sent yet. It waits.');
+    expect(sentFromResult(TXID, details)?.waiting).toBeUndefined();
   });
   test('celebrateSend sets the store only on success', () => {
     setSent(null);

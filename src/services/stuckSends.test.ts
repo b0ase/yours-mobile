@@ -263,7 +263,8 @@ describe("task 54 round 2: a held payment (restored as 'nosend') goes out only o
   });
   test('Cancel still releases it when the network has no copy', async () => {
     const { d, calls } = deps({ onChain: () => false });
-    expect(await resolveUnsent(d, TX, 'cancel')).toEqual({ ok: true, txid: TX, result: 'cancelled' });
+    // Held here and not let go here: whoever made it may still send it, so it is cancelled on this device only.
+    expect(await resolveUnsent(d, TX, 'cancel')).toEqual({ ok: true, txid: TX, result: 'cancelled', elsewhere: true });
     expect(calls.sendWith).toEqual([]);
   });
 });

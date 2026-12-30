@@ -93,6 +93,7 @@ export const OpnsGiftPanel = (p: {
 
   const done = items?.filter((i) => i.status === 'done') ?? [];
   const finished = !!items && !running && done.length === items.length;
+  const waiting = done.find((i) => i.waiting)?.waiting;
 
   return (
     <div className="flex flex-col gap-3 rounded-xl p-3" style={{ background: '#0b0b0d', border: `1px solid ${HAIR}` }}>
@@ -100,7 +101,11 @@ export const OpnsGiftPanel = (p: {
         <span className="flex items-center gap-2 text-[13px] font-semibold min-w-0" style={{ color: TEXT }}>
           <Gift size={15} color={GOLD} aria-hidden />
           <span className="break-all">
-            {items ? (finished ? `Gifted to ${recipient}` : `Gifting to ${recipient}`) : `Send ${title} to…`}
+            {items
+              ? finished && !waiting
+                ? `Gifted to ${recipient}`
+                : `Gifting to ${recipient}`
+              : `Send ${title} to…`}
           </span>
         </span>
         {!running && (
@@ -166,7 +171,7 @@ export const OpnsGiftPanel = (p: {
               </span>
               <span
                 className="shrink-0 text-right"
-                style={{ color: it.status === 'done' ? GREEN : it.status === 'error' ? RED : GOLD }}
+                style={{ color: it.status === 'done' && !it.waiting ? GREEN : it.status === 'error' ? RED : GOLD }}
               >
                 {it.txid ? (
                   <a
@@ -174,9 +179,9 @@ export const OpnsGiftPanel = (p: {
                     target="_blank"
                     rel="noreferrer"
                     className="underline"
-                    style={{ color: GREEN }}
+                    style={{ color: it.waiting ? GOLD : GREEN }}
                   >
-                    Gifted · {shortTx(it.txid)}
+                    {it.waiting ? 'Not sent yet' : 'Gifted'} · {shortTx(it.txid)}
                   </a>
                 ) : (
                   STATUS[it.status]
@@ -201,6 +206,11 @@ export const OpnsGiftPanel = (p: {
         >
           Try the rest again
         </button>
+      )}
+      {waiting && (
+        <p className="m-0 text-xs" role="status" style={{ color: GOLD }}>
+          {waiting}
+        </p>
       )}
       {msg && (
         <p className="m-0 text-xs break-words" role="status" style={{ color: RED }}>
