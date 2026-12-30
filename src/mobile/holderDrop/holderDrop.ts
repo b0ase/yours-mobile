@@ -282,6 +282,9 @@ export const mergeLedger = (ledger: Record<string, string[]>, plan: DropPlan): R
 /** Indexes of the batches still to send, in order (no txid and not interrupted mid-send). */
 export const pendingBatches = (plan: DropPlan) => plan.batches.flatMap((b, i) => (b.txid || b.started ? [] : [i]));
 
+/** Indexes of the batches that went out. */
+export const sentBatches = (plan: DropPlan) => plan.batches.flatMap((b, i) => (b.txid ? [i] : []));
+
 /** What the one approval sheet shows: everything still to send in this plan. */
 export const planSummary = (plan: DropPlan) => {
   const idx = pendingBatches(plan);

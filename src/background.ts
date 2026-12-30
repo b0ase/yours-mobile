@@ -568,6 +568,7 @@ import { siteKeyRefusal } from './services/siteKeys';
 import { normalizeOriginator } from '@1sat/wallet';
 import { withDefaultExpiry } from './services/grantExpiry';
 import { markPayeeMismatch, parsePayees, payeesAllowed } from './services/allowanceGuard';
+import { accountChangedReply, isAccountChanged, PagePayments } from './services/pageAccount';
 import { ADMIN_ORIGINATOR, initWallet, lastCloseSteps, openAccountStorageForBackup, type AccountContext } from './initWallet';
 import { isExtensionSender, reservedOriginatorRefusal } from './services/adminOriginator';
 import { answerFeedAuthorRelay, FEED_AUTHOR_RELAY_ACTION } from './services/feedAuthorRelay';
@@ -669,6 +670,15 @@ const isInServiceWorker = self?.document === undefined;
 
 // Account context - null if locked or not initialized
 let accountContext: AccountContext | null = null;
+/** Our own pages' payments, each for the account its page was opened for (services/pageAccount.ts). */
+const pagePayments = new PagePayments(() => {
+  if (accountContext) return accountContext.accountId;
+  try {
+    return chromeStorageService.getCurrentAccountObject().selectedAccount;
+  } catch {
+    return undefined; // storage not read yet
+  }
+});
 /** Our storage server's rules for store switches, remote picks, Settings › Storage and sign-out. */
 const ourControls = ourServerControls({
   flagOn: () => spendableFirstOn(chrome.storage?.local as never),
@@ -1226,6 +1236,7 @@ const runInitializeWallet = async (): Promise<WalletInterface | null> => {
     // No payment builds change on the remote store: this device's store first (services/localFirst.ts, P0 3 Nov 2026).
     ensureLocalStore: () => ensureLocalForPayment(),
     accountAsks: { asks: accountAsks, openKey: () => unlockedIdentityKey() },
+    pagePayments,
     // An instant restore's first pages are still coming in: a short wait, never "Retry moving…" (spendableFirst.ts).
     refusal: () => (accountContext?.snapshotLoading() ? SNAPSHOT_SEND_WAIT : moveProgress.message()),
     // The restore's own coin checks: "N of M" on a send refused while the move runs (task 70 review, B2).
@@ -6078,6 +6089,9 @@ if (!(
           void closeDappPopupIfIdle();
           return;
         }
+        // One of our own pages, opened for another account than the one open now: nothing is asked, paid or signed.
+        if (isFromExtension) pagePayments.check(message);
+        const endPagePayment = isFromExtension ? pagePayments.begin(message) : () => undefined;
         const endAsk = accountAsk ? accountAsks.begin(message.originator, accountAsk, message.params) : () => undefined;
         switch (message.action) {
           // CWI (BRC-100) handlers - direct passthrough to wallet
@@ -6177,7 +6191,9 @@ if (!(
             runDappRequest(trackProtocolCall(() => processCWICreateHmac(message, sendResponse)));
             return true;
           case CWIEventName.CREATE_SIGNATURE:
-            runDappRequest(trackProtocolCall(() => processCWICreateSignature(message, sendResponse)));
+            runDappRequest(
+              trackProtocolCall(() => processCWICreateSignature(message, sendResponse)).finally(endPagePayment),
+            );
             return true;
           case CWIEventName.ENCRYPT:
             runDappRequest(trackProtocolCall(() => processCWIEncrypt(message, sendResponse)));
@@ -6189,7 +6205,7 @@ if (!(
             // An identical call already running for this site (a site's Retry) joins it: one sheet, one
             // transaction, the same answer for both (services/createActionDedupe.ts, TokenBlaster #105).
             if (isFromExtension) {
-              runDappRequest(processCWICreateAction(message, sendResponse));
+              runDappRequest(processCWICreateAction(message, sendResponse).finally(endPagePayment));
               return true;
             }
             const key = createActionKey(message.originator, message.params ?? {});
@@ -6227,6 +6243,7 @@ if (!(
               runDappRequest(
                 Promise.resolve(processCWISignAction(message, sendResponse)).finally(() => {
                   endAsk();
+                  endPagePayment();
                   donePay();
                 }),
               );
@@ -6274,7 +6291,9 @@ if (!(
         // The wallet never opened for this call (locked, still starting, not set up), so nothing was begun.
         const unavailable = error.message || 'Wallet unavailable';
         sendResponse(
-          isFromExtension
+          isAccountChanged(error)
+            ? { type: message.action, ...accountChangedReply() }
+            : isFromExtension
             ? { type: message.action, success: false, error: unavailable, notSent: true }
             : siteFailure(message.action, error.message ? error : new Error(unavailable), 'before'),
         );
@@ -9666,6 +9685,7 @@ if (!(
     try {
       console.log('[background] processCWICreateSignature: entering, originator:', message.originator);
       const w = await ensureWallet();
+      if (isOwnPage(message.originator)) pagePayments.check(message);
       // bit-sign's sign-and-seal (services/sealPass.ts): ONE Seal sheet now, for this sign and its payment. Only a
       // site's call, for this account's own identity key, from a site that is not blocked; anything else as before.
       // The manager's site key (hostname only), as every seal check uses (services/permissionSite.ts).
@@ -9759,6 +9779,7 @@ if (!(
         console.log('[bwx-seal] createSignature: not a seal sign (or site blocked)', sealSite || '(extension)', !!seal);
       }
       await ensureUsbSeen('sign with your keys', message.originator);
+      if (isOwnPage(message.originator)) pagePayments.check(message);
       console.log('[bwx-seal] createSignature: key check passed, signing', sealSite);
       console.log('[background] processCWICreateSignature: ensureWallet resolved, calling w.createSignature...');
       const result = await w.createSignature(message.params, message.originator);
@@ -9770,7 +9791,11 @@ if (!(
       });
     } catch (error) {
       console.error('[background] processCWICreateSignature: error:', error);
-      sendResponse(cwiFailure(CWIEventName.CREATE_SIGNATURE, error, message.originator));
+      sendResponse(
+        isAccountChanged(error)
+          ? { type: CWIEventName.CREATE_SIGNATURE, ...accountChangedReply() }
+          : cwiFailure(CWIEventName.CREATE_SIGNATURE, error, message.originator),
+      );
     }
     return true;
   };
@@ -9862,6 +9887,7 @@ if (!(
     const endOwnPayment = message.originator === ADMIN_ORIGINATOR ? ownPayments.begin() : null;
     try {
       const w = message.originator === ADMIN_ORIGINATOR ? await ensureWallet() : await walletForSiteRequest();
+      if (isOwnPage(message.originator)) pagePayments.check(message);
       await ensureUsbSeen('build and sign a transaction', message.originator);
       timing?.mark('wallet+usb');
       // The payment hold, first (RB, 6 Dec 2026: an indexing payment sat on "sending" for ever, nothing broadcast). The
@@ -9967,6 +9993,8 @@ if (!(
       // options.spendingAuthorization is ours, not BRC-100: never pass it on to the signer.
       message.params = withoutStreamOption(message.params);
       const usesSendAllSentinel = message.params.outputs?.some((o) => o.satoshis === 2099999999999999) === true;
+      // Checked with the wallet in hand: from here to the signing it is this account's (initWallet guardPagePayments).
+      if (isAdmin) pagePayments.check(message);
       const signer = isAdmin && usesSendAllSentinel && accountContext?.baseWallet ? accountContext.baseWallet : w;
 
       // createAction funds from managed change in the 'default' basket only; money the balance shows in the
@@ -10176,7 +10204,9 @@ if (!(
         data: result,
       });
     } catch (error) {
-      const stopped = accountAskReply(error);
+      const stopped =
+        accountAskReply(error) ??
+        (isAccountChanged(error) && !sentToStorage() ? accountChangedReply() : null);
       if (stopped) {
         sendResponse({ type: CWIEventName.CREATE_ACTION, ...stopped });
         return true;
@@ -10273,7 +10303,9 @@ if (!(
     let sentToStorage = () => false;
     try {
       const w = await ensureWallet();
+      if (isOwnPage(message.originator)) pagePayments.check(message);
       await ensureUsbSeen('sign a transaction', message.originator);
+      if (isOwnPage(message.originator)) pagePayments.check(message);
 
       const site = !!message.originator && message.originator !== ADMIN_ORIGINATOR;
       // Only a connected SITE's multi-step action holds the wallet's background work (services/dappChain.ts). The
@@ -10326,7 +10358,9 @@ if (!(
         data: result,
       });
     } catch (error) {
-      const stopped = accountAskReply(error);
+      const stopped =
+        accountAskReply(error) ??
+        (isAccountChanged(error) && !sentToStorage() ? accountChangedReply() : null);
       if (stopped) {
         sendResponse({ type: CWIEventName.SIGN_ACTION, ...stopped });
         return true;

@@ -4,6 +4,7 @@ import { activeNftQuarantine } from '../airdrops/inbox';
 import { normId } from '../airdrops/quarantine';
 import { appendAgentLog } from './agentAccounts';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
+import { forOneAccount } from '../account/oneAccount';
 
 /**
  * Sweep back (docs/SMART-WALLET-SPEC.md §1): move everything in the CURRENT account (an agent account) to
@@ -33,6 +34,7 @@ export async function sweepBack(
   agentId: string,
   to: { bsvAddress: string; ordAddress: string; label: string },
 ): Promise<SweepResult> {
+  ctx = forOneAccount(ctx); // each step from the account being emptied, never one switched to since
   const out: SweepResult = { tokens: 0, nfts: 0, bsvTxid: null, errors: [] };
   const log = (action: string, detail: string, txid?: string) =>
     appendAgentLog(agentId, { at: Date.now(), action, detail, usd: 0, txid });

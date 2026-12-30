@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useServiceContext } from '../../hooks/useServiceContext';
-import { paymentRunning } from '../../services/keepOpen';
+import { paymentRunningFrom } from '../../services/keepOpen';
 import { LOOK_ONLY } from '../../services/openSheets';
 import { accountWatch } from './accountWatch';
 import { coverPage } from './coverPage';
 
 /** Over every sheet and dialog; an approval shown inside the page goes over it (extension.css, coverPage.ts). */
 const Z = 2_147_483_000;
+
+/** A payment that never answers can't hold the page for longer than this. */
+export const RELOAD_WAIT_MS = 30_000;
 
 export const accountChangedText = (name: string | undefined) =>
   `You switched account in another tab. Reload to carry on${name ? ` as ${name}` : ''}.`;
@@ -39,7 +42,13 @@ const Card = ({
     return d;
   });
   const button = useRef<HTMLButtonElement>(null);
-  const [paying, setPaying] = useState(paymentRunning);
+  // Payments asked for after the switch are refused, so only one begun before it is waited for, and not for ever.
+  const [since] = useState(() => Date.now());
+  const look = () => {
+    const paying = paymentRunningFrom(since);
+    return { paying, wait: paying && Date.now() - since < RELOAD_WAIT_MS };
+  };
+  const [{ paying, wait }, setState] = useState(look);
   useEffect(() => {
     document.body.appendChild(host);
     const uncover = coverPage(host);
@@ -57,8 +66,9 @@ const Card = ({
   }, [host]);
   // A reload would cut off what this page still does for a payment (its note, the next part of a longer one).
   useEffect(() => {
-    const t = setInterval(() => setPaying(paymentRunning()), 500);
+    const t = setInterval(() => setState(look()), 500);
     return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // This page's own copy of the accounts can be a few seconds old, and an account just made gets its name last.
@@ -95,17 +105,21 @@ const Card = ({
         <button
           ref={button}
           type="button"
-          aria-disabled={paying}
+          aria-disabled={wait}
           onClick={() => {
-            if (!paymentRunning()) window.location.reload();
+            if (!look().wait) window.location.reload();
           }}
           className="rounded-xl py-3 text-sm font-bold border-0 cursor-pointer"
-          style={{ background: 'var(--bw-accent-hi, #f5b800)', color: '#000', opacity: paying ? 0.5 : 1 }}
+          style={{ background: 'var(--bw-accent-hi, #f5b800)', color: '#000', opacity: wait ? 0.5 : 1 }}
         >
           Reload
         </button>
         <p role="status" className="m-0 text-xs" style={{ color: '#98A2B3' }}>
-          {paying ? 'A payment is still going through here. You can reload when it’s done.' : ''}
+          {wait
+            ? 'A payment is still going through here. You can reload when it’s done.'
+            : paying
+              ? 'A payment here hasn’t finished. You can reload now, but it may still go through: check History before you pay again.'
+              : ''}
         </p>
       </div>
     </div>,

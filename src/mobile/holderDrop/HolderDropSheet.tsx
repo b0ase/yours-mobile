@@ -35,6 +35,7 @@ import {
   previewDrop,
   receiptCsv,
   recordBatch,
+  sentBatches,
   sentCount,
   serializePlan,
   startBatch,
@@ -44,6 +45,8 @@ import {
   type SnapshotResult,
 } from './holderDrop';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
+import { forOneAccount, stoppedBySwitch } from '../account/oneAccount';
+import { isAccountChanged } from '../../services/pageAccount';
 
 const STORE_KEY = 'bwx.holderdrop.';
 const loadPlan = (account: string) => {
@@ -269,6 +272,13 @@ export default function HolderDropSheet({
     setMsg('');
     let p = plan;
     const a = plan.asset;
+    // Every batch from the account this airdrop belongs to: the first refused after a switch is the last one tried.
+    const ctx = forOneAccount(apiContext);
+    const stoppedAt = (i: number, e: unknown) => {
+      p = recordBatch(p, i, { error: getErrorMessage(e) });
+      update(p);
+      setMsg(stoppedBySwitch(p.batches.length > 1 ? 'Batches' : 'Batch', sentBatches(p), pendingBatches(p)));
+    };
     for (const i of pendingBatches(plan)) {
       const b = p.batches[i];
       p = startBatch(p, i);
@@ -277,7 +287,7 @@ export default function HolderDropSheet({
         let res: { txid?: string; error?: string };
         if (a.kind === 'bsv') {
           // Always marked, so it shows in the holders' Airdrops inbox and nowhere else looks like an airdrop.
-          const wallet = withExtraOutput(apiContext.wallet, bsvDropOutput(p.note, p.snapshotTokenId));
+          const wallet = withExtraOutput(ctx.wallet, bsvDropOutput(p.note, p.snapshotTokenId));
           res = await sendBsv.execute(
             { ...apiContext, wallet },
             { requests: b.recipients.map((r) => ({ address: r.address, satoshis: Number(r.amount) })) },
@@ -285,7 +295,7 @@ export default function HolderDropSheet({
         } else {
           const f = feeOk ? maxOverlayFee(feeOk.address, feeOk.sats, b.recipients.length) : null;
           const guarded = withTokenSendGuard(
-            apiContext.wallet,
+            ctx.wallet,
             f ? { feeScript: new P2PKH().lock(f.address).toHex(), maxSats: f.sats } : null,
             a.tokenId,
           );
@@ -298,6 +308,10 @@ export default function HolderDropSheet({
             },
           );
         }
+        if (!res.txid && isAccountChanged(res.error)) {
+          stoppedAt(i, res.error);
+          break;
+        }
         p =
           res.txid && !res.error
             ? recordBatch(p, i, { txid: res.txid })
@@ -308,6 +322,10 @@ export default function HolderDropSheet({
           break;
         }
       } catch (e) {
+        if (isAccountChanged(e)) {
+          stoppedAt(i, e); // refused before it was signed: certainly not sent
+          break;
+        }
         // A throw can come after the broadcast: leave it marked as started so the issuer checks History first.
         setMsg(`Batch ${i + 1}: ${getErrorMessage(e)} It may have been sent; check History before sending it again.`);
         break;

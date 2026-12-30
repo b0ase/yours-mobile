@@ -98,6 +98,9 @@ import {
 } from './mintKinds';
 import { chooserTitle, MintChooser, type ChooserView } from './MintChooser';
 import { mintNumberedRun, numberedCost, NumberedRunStopped } from './numberedRun';
+import { clearUnfinishedRun, saveUnfinishedRun } from './unfinishedRun';
+import { UnfinishedRunCard } from './UnfinishedRunCard';
+import { accountWatch } from '../account/accountWatch';
 import type { MintAction } from './mintCatalog';
 
 /** Upload your archive › one file from a data download: anything the private mint keeps (§9 kinds). */
@@ -592,6 +595,7 @@ export const MintSheet = ({
           ...(runResume && { resume: runResume }),
           onProgress: (p) => setRunProgress({ minted: p.minted, total: p.total }),
         });
+        clearUnfinishedRun(accountWatch.pageAccount(), res.masterId);
         setRunResume(null);
         setRunProgress(null);
         setNumberedDone(plan.editions);
@@ -639,6 +643,17 @@ export const MintSheet = ({
       if (e instanceof NumberedRunStopped) {
         // The master (and any copies so far) are on chain: Review again carries on from the next number.
         setRunResume({ masterId: e.masterId, from: e.next });
+        // And after a reload (an account switched meanwhile needs one): Mint offers to finish it (UnfinishedRunCard).
+        if (copyCover)
+          saveUnfinishedRun(accountWatch.pageAccount(), {
+            masterId: e.masterId,
+            from: e.next,
+            editions: plan.editions,
+            title,
+            app: 'bWallet',
+            ...(kindSel && { kind: kindMap(kindSel, kindFields, plan).kind }),
+            copyCover: { base64Content: fileToBase64(await copyCover.arrayBuffer()), contentType: copyCover.type },
+          });
         if (e.txids[0]) setTxid(e.txids[0]);
         notifyMinted();
         setFormError(`${e.message}. Tap Review again to carry on from #${e.next.toLocaleString('en-GB')}.`);
@@ -704,6 +719,9 @@ export const MintSheet = ({
           </button>
         </div>
 
+        {step === 'choose' && (
+          <UnfinishedRunCard apiContext={apiContext} satsPerKb={satsPerKb} onMinted={notifyMinted} />
+        )}
         {step === 'choose' && (
           <MintChooser view={view} push={pushView} back={popView} run={run} hasFlow={hasFlow} openSite={openSite} />
         )}

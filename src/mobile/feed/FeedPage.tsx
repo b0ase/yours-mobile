@@ -224,6 +224,9 @@ import { BEX_REEL_ENABLED, BMOVIES_FEED_ENABLED, MARKET_ENABLED, TOKENBLASTER_EN
 import { RegionGate } from '../region/RegionGate';
 import { useMarketAllowed } from '../region/useRegion';
 import { BPulse } from '../../components/BPulse';
+import { accountWatch } from '../account/accountWatch';
+import { forOneAccount } from '../account/oneAccount';
+import { paidParts, partKey } from '../account/paidParts';
 
 // bWalletX only: the store build has no bMovies reel, not even as code (storeBuild.ts).
 const BmoviesReel = BMOVIES_FEED_ENABLED ? lazy(() => import('./bmovies/BmoviesReel')) : null;
@@ -1028,19 +1031,32 @@ const Composer = ({
         ];
         // The name is checked first, with the wallet that will sign, before any media is paid for; publish() gets
         // the pass and does not check again (feedApi.postAfterPaidSteps).
+        // All of it from one account; media paid for by a post that didn't go out is used, not paid for again.
+        const ctx = forOneAccount(apiContext);
+        const paid = paidParts('post', accountWatch.pageAccount());
+        const keys: string[] = [];
         const txid = await postAfterPaidSteps(
-          apiContext,
+          ctx,
           async () => {
             // 1. Large video / audio → 1Sat ordinals (one wallet approval each), through the Mint inscribe path.
             const refs: { outpoint: string; mime: string }[] = [];
             for (const [n, i] of inscribed.entries()) {
+              const bytes = await i.file!.arrayBuffer();
+              const key = partKey(bytes, i.mime, i.name);
+              keys.push(key);
+              const had = paid.get(key);
+              if (had) {
+                refs.push({ outpoint: had, mime: i.mime });
+                continue;
+              }
               setBusy(`Inscribing ${i.kind} ${n + 1}/${inscribed.length}…`);
-              const res = await inscribe.execute(apiContext, {
-                base64Content: fileToBase64(await i.file!.arrayBuffer()),
+              const res = await inscribe.execute(ctx, {
+                base64Content: fileToBase64(bytes),
                 contentType: i.mime,
                 map: { app: FEED_APP, type: 'ord', name: i.name.slice(0, 100), context: 'feed' },
               });
               if (!res.txid || res.error) throw new Error(res.error || 'Inscribing the media failed');
+              paid.add(key, `${res.txid}_0`);
               refs.push({ outpoint: `${res.txid}_0`, mime: i.mime });
             }
             return refs;
@@ -1049,7 +1065,7 @@ const Composer = ({
             // 2. The post: text, inline parts, and the ordinals by outpoint.
             setBusy('Posting…');
             return publish(
-              apiContext,
+              ctx,
               buildPostScript({ ...input, refs }),
               replyTo ? 'Feed reply' : quote ? 'Feed quote' : 'Feed post',
               tags,
@@ -1059,6 +1075,7 @@ const Composer = ({
             );
           },
         );
+        paid.done(keys);
         onPosted(txid);
       } catch (e) {
         if (e instanceof PostCancelledError) return;

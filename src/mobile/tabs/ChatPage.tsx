@@ -363,6 +363,7 @@ import { LIST_TYPES, THREAD_TYPES, useLive, useLiveHealth, useLiveTyping } from 
 import { useRoomFeed } from '../chat/roomFeed';
 import { useMarketAllowed } from '../region/useRegion';
 import { BPulse } from '../../components/BPulse';
+import { forOneAccount } from '../account/oneAccount';
 
 /**
  * Chat › Chatrooms: open rooms (no token, every build) + token rooms (docs/TOKEN-ROOMS.md); 1:1 DMs + contacts live in the DMs
@@ -2391,17 +2392,20 @@ const BountiesSheet = ({
     setError('');
     let confirmed = false;
     let lastTxid = '';
+    let sent = 0;
+    const ctx = forOneAccount(apiContext);
     try {
       for (const t of paying.transfers) {
         const res =
           t.type === 'bsv21'
-            ? await guardedSendBsv21.execute(apiContext, {
+            ? await guardedSendBsv21.execute(ctx, {
                 tokenId: t.tokenId,
                 recipients: [{ amount: BigInt(t.amountRaw), destination: { address: t.address } }],
               })
-            : await sendBsv.execute(apiContext, { requests: [{ address: t.address, satoshis: t.sats }] });
+            : await sendBsv.execute(ctx, { requests: [{ address: t.address, satoshis: t.sats }] });
         if (!res.txid || res.error) throw new Error(getErrorMessage(res.error));
         lastTxid = res.txid;
+        sent++;
         // Record the FIRST broadcast at once, so a failure on a later leg can never lead to paying twice.
         if (!confirmed) {
           await client.confirmBountyPayout(room.ticker, paying.bountyNo, res.txid);
@@ -2421,7 +2425,13 @@ const BountiesSheet = ({
       setPayout(null);
       await load();
     } catch (e) {
-      setError(confirmed ? `Recorded as paid, but a later transfer failed: ${errText(e)}` : errText(e));
+      const words = (ts: typeof paying.transfers) =>
+        ts.map((t) => `${transferLabel(t, payout?.token ?? null)} to ${t.address}`).join(', ');
+      setError(
+        sent
+          ? `${confirmed ? 'Recorded as paid, but not' : 'Not'} all of it went out: ${errText(e)} Sent: ${words(paying.transfers.slice(0, sent))}. Not sent: ${words(paying.transfers.slice(sent))}.`
+          : errText(e),
+      );
       if (confirmed) await load();
     } finally {
       setBusy('');

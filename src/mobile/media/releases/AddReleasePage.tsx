@@ -29,6 +29,25 @@ import {
   validateRelease,
   type TrackRef,
 } from './releases';
+import { accountWatch } from '../../account/accountWatch';
+import { forOneAccount, partNumbers } from '../../account/oneAccount';
+import { paidParts, partKey } from '../../account/paidParts';
+import { isAccountChanged } from '../../../services/pageAccount';
+
+/** What a release that stopped half-way says: which tracks are on chain, and what isn't. */
+export const publishedSoFar = (tracks: number, of: number) => {
+  const nums = (from: number, to: number) => partNumbers(Array.from({ length: to - from }, (_, i) => from + i));
+  const done = tracks
+    ? `Track${tracks > 1 ? 's' : ''} ${nums(0, tracks)} ${tracks > 1 ? 'are' : 'is'} published`
+    : 'Nothing was published';
+  const left =
+    tracks < of
+      ? `track${of - tracks > 1 ? 's' : ''} ${nums(tracks, of)} and the release are not`
+      : 'the release is not';
+  return tracks
+    ? `${done}; ${left}. Add the same files again from the same account to finish: those tracks aren’t paid for twice.`
+    : `${done}.`;
+};
 
 /**
  * Media › Add a release (bWalletX only; RELEASES_ENABLED). Audio / video files plus a square cover, published
@@ -136,14 +155,25 @@ const AddReleasePage = () => {
   const publish = async () => {
     if (!cover) return;
     setError('');
-    const ctx = withRepeatGuard(apiContext);
+    const ctx = withRepeatGuard(forOneAccount(apiContext));
+    // Tracks already published for a release that didn't finish are not published (or paid for) again.
+    const paid = paidParts('release', accountWatch.pageAccount());
+    const keys: string[] = [];
+    const refs: TrackRef[] = [];
     try {
-      const refs: TrackRef[] = [];
       for (let i = 0; i < tracks.length; i++) {
         const t = tracks[i];
+        const bytes = await t.file.arrayBuffer();
+        const key = partKey(bytes, t.file.type, t.title, artist);
+        keys.push(key);
+        const had = paid.get(key);
+        if (had) {
+          refs.push({ origin: had, title: t.title, contentType: t.file.type });
+          continue;
+        }
         setBusy(`Publishing track ${i + 1} of ${tracks.length}…`);
         const res = await mintMedia(ctx, {
-          base64Content: fileToBase64(await t.file.arrayBuffer()),
+          base64Content: fileToBase64(bytes),
           contentType: t.file.type,
           title: t.title,
           description: '',
@@ -151,6 +181,7 @@ const AddReleasePage = () => {
           feeSats: costs[i].feeSats,
           map: buildTrackMap({ title: t.title, artist }),
         });
+        paid.add(key, res.origin);
         refs.push({ origin: res.origin, title: t.title, contentType: t.file.type });
       }
       setBusy('Publishing the release…');
@@ -164,10 +195,16 @@ const AddReleasePage = () => {
         feeSats: costs[costs.length - 1].feeSats,
         map: buildReleaseMap(fields, refs),
       });
+      paid.done(keys);
       setDone(res.txid);
       notifyMinted();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Publishing failed');
+      const why = isAccountChanged(e)
+        ? 'The account was switched, so this stopped.'
+        : e instanceof Error
+          ? e.message
+          : 'Publishing failed';
+      setError(refs.length || isAccountChanged(e) ? `${why} ${publishedSoFar(refs.length, tracks.length)}` : why);
     } finally {
       setBusy('');
       setConfirming(false);

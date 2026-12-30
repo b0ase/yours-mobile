@@ -61,7 +61,14 @@ const initializeServices = async (onUsbRemoved: () => void, isLocked: () => bool
   const chromeCWI = gateWalletOnUsb(
     // Retries once when the message never reached a stopped service worker; never after delivery (no double pay).
     // Counted: a site's button doesn't close the wallet under a payment (services/keepOpen.ts).
-    trackPayments(createCWI(makeResilientTransport() as Parameters<typeof createCWI>[0])),
+    trackPayments(
+      createCWI(
+        // Only the extension has several pages over one wallet: there each payment names this page's account.
+        makeResilientTransport(undefined, undefined, IS_EXTENSION ? accountWatch : undefined) as Parameters<
+          typeof createCWI
+        >[0],
+      ),
+    ),
     chromeStorageService,
     onUsbRemoved,
   );

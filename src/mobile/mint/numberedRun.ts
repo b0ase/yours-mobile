@@ -22,6 +22,8 @@ import { applyAip, inscribe, type OneSatContext } from '@1sat/actions';
 import { Hash, Script, Utils, type CreateActionArgs, type WalletInterface } from '@bsv/sdk';
 import { ISSUER_KEY_ID, ISSUER_PROTOCOL, issuerSigningKey } from '../issuer/issuer';
 import { sealOf } from '../media/masterCopy';
+import { forOneAccount } from '../account/oneAccount';
+import { isAccountChanged } from '../../services/pageAccount';
 export { COPY_KEYS } from '../media/masterCopy';
 import { buildInscriptionScript } from '@1sat/templates';
 import { withIssuerSignature } from '../issuer/issuerSign';
@@ -258,7 +260,8 @@ export async function mintNumberedRun(
 ): Promise<{ masterId: string; txids: string[]; networkSats: number | null }> {
   const n = Math.floor(r.editions);
   if (!Number.isInteger(n) || n < 2) throw new Error('A numbered run needs at least 2 copies.');
-  const meter = meterFees(apiContext);
+  // Every part from the account the run began with (account/oneAccount.ts).
+  const meter = meterFees(forOneAccount(apiContext));
   const base = meter.ctx;
   const txids: string[] = [];
   let masterId = r.resume?.masterId ?? '';
@@ -299,7 +302,9 @@ export async function mintNumberedRun(
     }
     if (!res.txid || res.error) {
       throw new NumberedRunStopped(
-        `Minted ${minted.toLocaleString('en-GB')} of ${n.toLocaleString('en-GB')} copies, then stopped: ${res.error || 'mint failed'}`,
+        isAccountChanged(res.error)
+          ? `The account was switched, so this stopped. ${minted ? `Copies 1 to ${minted.toLocaleString('en-GB')} are minted` : 'The master is minted'}; ${a.toLocaleString('en-GB')} to ${n.toLocaleString('en-GB')} are not. Switch back to that account and open Mint to finish`
+          : `Minted ${minted.toLocaleString('en-GB')} of ${n.toLocaleString('en-GB')} copies, then stopped: ${res.error || 'mint failed'}`,
         masterId,
         a,
         txids,
