@@ -19,6 +19,7 @@ import {
   UNHEARD_MS,
   type UnheardDeps,
 } from '../services/unheardPayments';
+import { CONTRACT_PAID, DATA_PAID, TOKEN_PAID } from '../services/paidWords';
 import { teardownSim, World } from '../testing/twoDeviceSim/world';
 
 let w: World;
@@ -444,6 +445,70 @@ describe('how much it asks and reads at a time', () => {
     expect(new Set(looks.flat()).size).toBe(2 * COINS_A_LOOK);
   }, 60_000);
 
+  test('the first few coins all spent by another payment: on to the next few, so the rest come back', async () => {
+    const { id, txid } = await dropped();
+    const coin = await row();
+    for (let i = 0; i < 12; i++)
+      await w.B.s.insertOutput({ ...coin, outputId: 0, vout: 1000 + i, spendable: false, spentBy: id });
+    const other = new Set([`${coin.txid}.${coin.vout}`, ...[0, 1, 2, 3, 4, 5].map((i) => `${coin.txid}.${1000 + i}`)]);
+    const said = async (o: string) => (other.has(o) ? { state: 'spent', by: 'f'.repeat(64) } : { state: 'unspent' });
+    const failed: string[] = [];
+    for (let h = 0; h < 48; h += 1) {
+      failed.push(...(await look({ spent: [said, said] })).failed);
+      w.advance(HOUR);
+    }
+    expect(failed).toEqual([txid]);
+  }, 60_000);
+
+  test('every coin spent by another payment: never given up on, and not asked about every half hour', async () => {
+    await dropped();
+    let asked = 0;
+    const said = async () => (asked++, { state: 'spent', by: 'f'.repeat(64) });
+    const failed: string[] = [];
+    for (let h = 0; h < 48; h += 1) {
+      failed.push(...(await look({ spent: [said, said] })).failed);
+      w.advance(HOUR);
+    }
+    expect(failed).toEqual([]);
+    expect(asked).toBeLessThanOrEqual(2 * 12);
+  }, 60_000);
+
+  test('what it paid, in plain words: a token, or yourself', async () => {
+    const { Script, Transaction } = await import('@bsv/sdk');
+    const paying = async (script: string, sats: number) => {
+      const { id } = await dropped();
+      const tx = new Transaction();
+      tx.addOutput({ satoshis: sats, lockingScript: Script.fromHex(script) });
+      const run = deps().run;
+      // The payment's bytes as this device would read them.
+      const d = {
+        run: ((fn: (s: unknown) => Promise<unknown>) =>
+          run((s) =>
+            fn(
+              new Proxy(s as object, {
+                get: (o, k) => {
+                  const v = Reflect.get(o, k, o) as unknown;
+                  if (k === 'getProvenOrRawTx') return async () => ({ rawTx: tx.toBinary() });
+                  return typeof v === 'function' ? (v as (...x: unknown[]) => unknown).bind(o) : v;
+                },
+              }),
+            ),
+          )) as UnheardDeps['run'],
+      };
+      for (let h = 0; h < 32; h += 4) {
+        await look(d);
+        w.advance(4 * HOUR);
+      }
+      expect(id).toBeGreaterThan(0);
+      return (await listNotSent(deps()))[0];
+    };
+    expect((await paying('0063036f726451036162630068', 1)).to).toEqual([TOKEN_PAID]);
+    w.close();
+    expect((await paying('006a0568656c6c6f', 0)).to).toEqual([DATA_PAID]);
+    w.close();
+    expect((await paying('5151935287', 500)).to).toEqual([CONTRACT_PAID]);
+  }, 90_000);
+
   test('block headers: so many a run, one a block in it, and every payment gets its turn', async () => {
     const { id } = await dropped('proven');
     const [t] = await w.B.s.findTransactions({ partial: { transactionId: id }, noRawTx: true });
@@ -472,11 +537,11 @@ describe('how much it asks and reads at a time', () => {
     expect(new Set(asked).size).toBe(51);
   }, 60_000);
 
-  test('completed payments are read in short turns', async () => {
+  test('completed payments are listed in one read, and looked into in short turns', async () => {
     const { id } = await dropped();
     await more(450, id);
     const d = deps();
-    let most = 0;
+    let lists = 0;
     let into = 0;
     let rows = 0;
     const run: UnheardDeps['run'] = (fn) =>
@@ -493,20 +558,20 @@ describe('how much it asks and reads at a time', () => {
               ? async (a: { partial: object }) => {
                   const r = await store.findTransactions(a);
                   n += r.length;
+                  if ((a.partial as { status?: string }).status === 'completed') lists++;
                   return r;
                 }
               : (v as (...x: unknown[]) => unknown).bind(o);
           },
         });
         const r = await fn(counted);
-        most = Math.max(most, n);
         into = Math.max(into, coins);
         rows += n;
         return r;
       });
     await look({ run });
     expect(rows).toBeGreaterThan(450);
-    expect(most).toBeLessThanOrEqual(200);
+    expect(lists).toBe(1); // a later page walks past every row before it: pages only add up
     expect(into).toBeLessThanOrEqual(25); // payments looked into in one turn
     expect(Object.keys((Object.values(kv)[0] as { pays: object }).pays).length).toBe(451);
   }, 60_000);

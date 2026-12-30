@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { accountSyncFlagProblem } from '../../../scripts/lib/accountSyncFlag';
+import { accountSyncFlagProblem } from '../../scripts/lib/accountSyncFlag';
 
 test('a build says whether account syncing is in it: 1 or 0, nothing else', () => {
   expect(accountSyncFlagProblem('1')).toBe('');
