@@ -1239,6 +1239,7 @@ export const initWallet = async (
           }
           return paymentYields() > yieldsBefore ? ('yielded' as const) : undefined;
         } catch (e) {
+          if (admitClosed) throw e; // the wallet closed under this pull: not the backup's failure
           pullHealth.failed(e);
           void recordPullFailed(e);
           throw e;
@@ -2780,6 +2781,7 @@ export const initWallet = async (
     step('start');
     walletClosed = true;
     admitClosed = true;
+    deviceSync.stop();
     spendableFirst.stop();
     clearInterval(stalePullTimer);
     writeAhead?.stop();

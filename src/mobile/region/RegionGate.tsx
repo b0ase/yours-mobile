@@ -9,8 +9,9 @@ export type RegionBlockedView = 'checking' | 'uk' | 'unknown';
 /**
  * The calm line shown where a gated button would be. Nothing for a visitor who is allowed (or while still checking),
  * and nothing in a store build. An unknown region is treated as the UK, with a Retry. No link anywhere else.
+ * `what`: the thing that isn't available, where the place alone doesn't say it.
  */
-export const NotInRegion = ({ className = '' }: { className?: string }) => {
+export const NotInRegion = ({ className = '', what }: { className?: string; what?: string }) => {
   const s = useRegionStatus();
   if (!REGION_GATE_ON || (s !== 'uk' && s !== 'unknown')) return null;
   return (
@@ -19,7 +20,7 @@ export const NotInRegion = ({ className = '' }: { className?: string }) => {
       style={{ color: MUTED }}
       data-bw-region-note
     >
-      <span>{NOT_IN_UK_LABEL}</span>
+      <span>{what ? `${what}: not available in the UK` : NOT_IN_UK_LABEL}</span>
       {s === 'unknown' && (
         <button
           type="button"

@@ -129,7 +129,7 @@ describe('pinned protocols', () => {
       PINNED_REFUSAL,
     );
     expect(pinnedAllowed(DOCS, 'evil.com')).toBe(false);
-    expect(knownProtocol(DOCS)?.label).toBe('Your private documents (bChatX)');
+    expect(knownProtocol(DOCS)?.label).toBe('Your private documents');
     expect(PINNED_PROTOCOLS_VERSION).toBeGreaterThanOrEqual(9);
   });
   test('the Scammers Cartel battle keys are pinned to scammerscartel.com (CTO review of scammerscartel PR 244)', () => {

@@ -141,7 +141,7 @@ describe('syncHealth: what the UI line reads', () => {
     await rec((p) => nextDeviceSyncHealth(p, { ok: true }, 300));
     expect(store[DEVICE_SYNC_KEY('1Abc')]).toMatchObject({ okAt: 300, attemptAt: 150, failAt: 200 });
     expect(syncLine({ syncApplies: true, sync: store[DEVICE_SYNC_KEY('1Abc')] as never }, 300 + 60_000)?.text).toBe(
-      'Synced with your other devices 1 min ago',
+      'Synced with your backup 1 min ago',
     );
   });
 });

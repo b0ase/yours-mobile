@@ -12,7 +12,7 @@ import { BPulse } from './BPulse';
 import { BottomMenuContext } from '../contexts/BottomMenuContext';
 import { healSummary, type WalletHealResult } from '../services/walletHeal';
 
-type SyncAnswer = { success?: boolean; error?: string };
+type SyncAnswer = { success?: boolean; error?: string; data?: { pulled?: boolean } };
 type HealAnswer = { success?: boolean; error?: string; data?: WalletHealResult | null };
 type StepState = 'waiting' | 'running' | 'ok' | 'failed';
 /** raw: the technical error behind a failed row (shown under Details); found: the rescan found coins to add back. */
@@ -21,7 +21,7 @@ type StepResult = { ok: boolean; text: string; raw?: string; found?: boolean };
 
 const STEPS: { key: RefreshStepKey; title: string }[] = [
   { key: 'heal', title: 'Wallet check' },
-  { key: 'sync', title: 'Sync with my other devices' },
+  { key: 'sync', title: 'Sync with my backup' },
   { key: 'resync', title: 'Resync coins' },
   { key: 'missing', title: 'Rescan the chain' },
 ];
@@ -34,7 +34,7 @@ const GREEN = '#15803D';
  * heals itself in the background (services/walletHeal.ts) and this is the manual fallback, "Check my wallet": it runs
  * the same heal now (read only on chain, nothing is sent), then the routines below. The other tools (Repair Sync,
  * Rescan, Resync, Recover by txid, Recover change, Find mined payments) sit behind "More repair tools". It runs the safe recovery
- * routines in order (Sync with my other devices → Resync coins → Find missing coins, scan only)
+ * routines in order (Sync with my backup → Resync coins → Find missing coins, scan only)
  * with a checklist, carrying on past a failed step. It never sends or moves money, never changes which store is active (so no Find mined payments, which can, and no Repair Sync, which can resend or drop token outputs), and
  * never runs Restore from backup and never skips a confirm:
  * coins found by the scan wait for the usual "Add it back" sheet. Recover by txid needs a transaction ID, so it is
@@ -76,10 +76,11 @@ export const HomeShortcuts = () => {
       const h = healSummary(r.data);
       return { ok: h.ok, text: h.text, found: !h.ok };
     });
-    // Same message as the Remote backup screen's "Sync with my other devices": pull, then push (services/deviceSync.ts).
+    // Same message as the Remote backup screen's sync button: pull, then push (services/deviceSync.ts).
     await attempt('sync', async () => {
       const r = await sendMessageAsync<SyncAnswer>({ action: 'STORAGE_SYNC_BACKUPS' });
-      if (r?.success) return { ok: true, text: 'Synced with your other devices · just now' };
+      if (r?.success)
+        return { ok: true, text: r.data?.pulled ? 'Synced with your backup · just now' : 'Done · just now' };
       // Plain words on the row; the raw error behind Details (owner, 11 Nov 2026: "An internal error has occurred").
       const raw = r?.error ?? 'Sync failed';
       return { ok: false, text: syncFailureText(raw), raw };

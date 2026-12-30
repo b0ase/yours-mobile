@@ -206,3 +206,24 @@ describe('mergeTokenBalances', () => {
     expect(x.unknown.map((o) => o.outpoint)).toEqual(['u.0']);
   });
 });
+
+describe('an address the indexer has nothing for (every new wallet, 30 Dec 2026)', () => {
+  const services = (last: 'done' | 'error') =>
+    ({
+      ...fakeServices([]).services,
+      owner: {
+        getTxos: async function* () {
+          yield { type: last, data: {} };
+        },
+      },
+      txo: { search: async () => null }, // api.1sat.app answers null, not []
+    }) as unknown as OneSatServices;
+
+  test('null is an empty address, not a failure', async () => {
+    const r = await scanAddress(services('done'), ADDR);
+    expect([r.funding, r.ordinals, r.opnsNames, r.bsv21Tokens, r.totalBsv]).toEqual([[], [], [], [], 0]);
+  });
+  test('but an address it couldn’t read is an error, never "nothing here"', async () => {
+    await expect(scanAddress(services('error'), ADDR)).rejects.toThrow('couldn’t be read');
+  });
+});

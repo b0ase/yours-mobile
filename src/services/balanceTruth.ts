@@ -15,11 +15,12 @@
  *    back, not spendable and not spent, until the chain confirms them. Left out: any whose outpoint the receive guard
  *    already counts as arriving (balanceSplit adds those to the headline, tagged or not), and any whose transaction is
  *    the spender an arriving entry is tagged with (the headline holds that value through the entry it spent).
- *  - "Synced with your other devices N min ago": the last device-sync pull that went through (deviceSync.ts onPull,
+ *  - "Synced with your backup N min ago": the last device-sync pull that went through (deviceSync.ts onPull,
  *    persisted per account in chrome.storage.local). Red only when something says a pull is not getting through: a
  *    pass from the start that has stopped moving (fullPass.ts passLooksStuck; the extension's froze on 8 Nov), or the
  *    last good pull is STALE_SYNC_MS old AND a pull was tried since and failed (or, from a newer writer, was attempted
- *    and never finished). Age alone is not a fault: pulls run on open and on demand. Hidden with no backup.
+ *    and never finished). Age alone is not a fault: pulls run on open and on demand. Hidden with no backup. It names the
+ *    backup, never "your other devices": the wallet can't tell whether there are any (a new wallet on one device said so).
  *  - "1 payment's change not backed up yet" (red): a payment went out while the backup could not be reached, and its
  *    change is still only on this device (services/changeWriteAhead.ts, fix 4); gone once a push lands.
  *  - "Backup incomplete, will retry" (red): our storage server's first backup of this device stopped before it
@@ -197,12 +198,12 @@ export function syncLine(t: Pick<BalanceTruth, 'syncApplies' | 'sync'>, now: num
   if (!okAt) {
     // Never a good pull on record: said only once pulls have been failing (or stuck) for the stale window.
     if (stuck || (failingSince !== undefined && now - failingSince >= STALE_SYNC_MS))
-      return { kind: 'sync', text: 'Not synced with your other devices yet', warn: true };
+      return { kind: 'sync', text: 'Not synced with your backup yet', warn: true };
     return null;
   }
   if (stuck || (now - okAt >= STALE_SYNC_MS && triedSince(okAt)))
     return { kind: 'sync', text: `Not synced since ${shortDate(okAt, now)}`, warn: true };
-  return { kind: 'sync', text: `Synced with your other devices ${ago(Math.max(0, now - okAt))}`, warn: false };
+  return { kind: 'sync', text: `Synced with your backup ${ago(Math.max(0, now - okAt))}`, warn: false };
 }
 
 /**

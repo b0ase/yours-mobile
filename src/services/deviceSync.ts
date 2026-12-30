@@ -84,6 +84,9 @@ export const isPushWait = (e: unknown): boolean => /push waits for /.test(errTex
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** The answer of a sync on a wallet that has closed. */
+const CLOSED: DeviceSyncResult = { ok: false, error: 'the wallet has closed' };
+
 export function createDeviceSync(deps: DeviceSyncDeps) {
   const setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = deps.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
@@ -94,6 +97,8 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
   /** A full sync asked for while a push runs: it starts when that push ends (review 20, L6). */
   let fullAfter: Promise<DeviceSyncResult> | null = null;
   let pushTimer: unknown = null;
+  /** The wallet has closed: its stores are gone, so nothing starts, retries or is reported from here on. */
+  let stopped = false;
   let failures = 0;
   let pendingPush = false;
   /** When a push last went through (ms), 0 before the first: "Up to date" needs one with nothing waiting. */
@@ -125,6 +130,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
 
   /** Not this device's turn to sync (checked at the start and again after every wait for an own payment). */
   const notNow = (mode: 'full' | 'push' = 'push'): DeviceSyncResult | null => {
+    if (stopped) return CLOSED;
     if (!deps.applies()) return { ok: true, pulled: false, pushed: false };
     if (deps.busy?.()) {
       if (mode === 'full') pendingFull = true; // deferred: tried again as a pull
@@ -171,6 +177,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
           pendingFull = false;
           lastPullOkAt = now();
         } catch (e) {
+          if (stopped) return CLOSED;
           pullError = e;
           pendingFull = true; // the retry pulls again
         }
@@ -209,6 +216,8 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
       failures = 0;
       return { ok: true, pulled, pushed: true };
     } catch (e) {
+      // Closed under this run: its store went away ("must call makeAvailable"), no fault of the backup's.
+      if (stopped) return CLOSED;
       // Failed before its pull was tried (backup not connected): the card's sync line keeps its last good time.
       if (mode === 'full' && !pullDone) reportPull({ ok: false, error: errText(e) });
       failures++;
@@ -256,6 +265,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
   };
 
   function schedule(ms: number) {
+    if (stopped) return;
     pendingPush = true;
     if (pushTimer) clearTimer(pushTimer);
     pushTimer = setTimer(() => {
@@ -273,6 +283,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
    */
   const pushNow = async (o: { busyWaitMs?: number[]; sleep?: (ms: number) => Promise<void> } = {}) => {
     const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    if (stopped) return CLOSED;
     if (!deps.applies()) return { ok: true, pulled: false, pushed: false } as DeviceSyncResult;
     for (const wait of o.busyWaitMs ?? [1_000, 2_000, 4_000]) {
       if (!deps.busy?.()) break;
@@ -304,7 +315,7 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
      * (retried as a pull). Resolves null when it didn't start one.
      */
     pullIfStale: (maxAgeMs = PULL_STALE_MS): Promise<DeviceSyncResult> | null => {
-      if (!deps.applies()) return null;
+      if (stopped || !deps.applies()) return null;
       const t = now();
       if (lastPullOkAt !== undefined && t - lastPullOkAt < maxAgeMs) return null;
       if (running && runningMode === 'full') return null;
@@ -318,6 +329,15 @@ export function createDeviceSync(deps: DeviceSyncDeps) {
      * after a pull, services/pullIntegrity.ts) stops so the push starts sooner.
      */
     pushWaiting: () => pushWaiting > 0,
+    /**
+     * The wallet is closing: drop the waiting push or retry, and let a run already under way end quietly. The next open
+     * starts with a full sync, so nothing waiting is lost.
+     */
+    stop: () => {
+      stopped = true;
+      if (pushTimer) clearTimer(pushTimer);
+      pushTimer = null;
+    },
     /** For tests and diagnostics. */
     state: () => ({
       failures,

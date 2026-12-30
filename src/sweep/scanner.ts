@@ -277,6 +277,7 @@ export async function scanAddress(
 ): Promise<ScannedAssets> {
   // Phase 1: Trigger owner sync via SSE stream
   onProgress?.({ phase: 'sync', detail: 'Syncing address...' });
+  let unread = false;
   for await (const event of services.owner.getTxos(address, { refresh: true, limit: 1 })) {
     if (event.type === 'sync') {
       const p = event.data as { phase?: string; processed?: number; total?: number };
@@ -285,6 +286,7 @@ export async function scanAddress(
         detail: `${p.phase ?? 'syncing'}: ${p.processed ?? 0}/${p.total ?? '?'}`,
       });
     } else if (event.type === 'done' || event.type === 'error') {
+      unread = event.type === 'error';
       break;
     }
   }
@@ -292,13 +294,17 @@ export async function scanAddress(
   // Phase 2: Search for all unspent outputs with events
   onProgress?.({ phase: 'search', detail: 'Searching for assets...' });
   // `tags: ['bsv21']` returns each token output's amount in data.bsv21.amt; the indexer no longer emits an amt: event.
-  const allOutputs = await services.txo.search(`own:${address}`, {
+  const found = (await services.txo.search(`own:${address}`, {
     unspent: true,
     events: true,
     sats: true,
     limit: 0,
     tags: ['bsv21'],
-  });
+  })) as IndexedOutput[] | null;
+  // The indexer answers null, not [], for an address it has nothing for (every new wallet's). That is "empty" only when it
+  // has just read the address: one it couldn't read is an error, never a clean "nothing here".
+  if (!found && unread) throw new Error('This address couldn’t be read right now');
+  const allOutputs = found ?? [];
 
   // Phase 3: Categorize
   onProgress?.({ phase: 'categorize', detail: 'Categorizing assets...' });

@@ -1,4 +1,4 @@
-import { ReactNode, useRef, useState } from 'react';
+import { ReactNode, useCallback, useRef, useState } from 'react';
 import { Snackbar } from '../../components/Snackbar';
 import { useTheme } from '../../hooks/useTheme';
 import { SNACKBAR_TIMEOUT } from '../../utils/constants';
@@ -18,12 +18,13 @@ export const SnackbarProvider = (props: SnackbarProviderProps) => {
   const [held, setHeld] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const clear = () => {
+  const clear = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
     setMessage(null);
     setSnackBarType(null);
     setDuration(SNACKBAR_TIMEOUT);
     setHeld(false);
-  };
+  }, []);
   const schedule = (ms: number) => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(clear, ms);
@@ -49,7 +50,7 @@ export const SnackbarProvider = (props: SnackbarProviderProps) => {
   };
 
   return (
-    <SnackbarContext.Provider value={{ message, snackBarType, addSnackbar }}>
+    <SnackbarContext.Provider value={{ message, snackBarType, addSnackbar, clearSnackbar: clear }}>
       {message && (
         <Snackbar
           theme={theme}
@@ -59,10 +60,7 @@ export const SnackbarProvider = (props: SnackbarProviderProps) => {
           held={held}
           onHold={hold}
           onRelease={release}
-          onDismiss={() => {
-            if (timer.current) clearTimeout(timer.current);
-            clear();
-          }}
+          onDismiss={clear}
         />
       )}
       {children}

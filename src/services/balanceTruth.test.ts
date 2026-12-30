@@ -47,12 +47,12 @@ describe('the balance card tells the truth in lines (plan fix 5, 13 Nov 2026)', 
     expect(lines.map((l) => l.text)).toEqual([
       'Held by an unsent payment: 61,000 sats',
       'Arriving from your other device: 250,000 sats',
-      'Synced with your other devices 4 min ago',
+      'Synced with your backup 4 min ago',
     ]);
     const out = html(t);
     expect(out).toContain('Held by an unsent payment: 61,000 sats');
     expect(out).toContain('Arriving from your other device: 250,000 sats');
-    expect(out).toContain('Synced with your other devices 4 min ago');
+    expect(out).toContain('Synced with your backup 4 min ago');
     // Two held payments read as a count; a chain of two counts as two.
     expect(truthLines({ ...t, held: [pay(), pay({ txid: 'b'.repeat(64), sats: 1_000 })] }, sats, NOW)[0].text).toBe(
       'Held by 2 unsent payments: 62,000 sats',
@@ -69,14 +69,14 @@ describe('the balance card tells the truth in lines (plan fix 5, 13 Nov 2026)', 
     // Just under 6 h, failing: still calm (back-off retries).
     expect(
       truthLines({ ...clean, sync: { okAt: NOW - STALE_SYNC_MS + 60_000, failingSince: NOW - 60_000 } }, sats, NOW)[0],
-    ).toMatchObject({ warn: false, text: 'Synced with your other devices 5 h ago' });
+    ).toMatchObject({ warn: false, text: 'Synced with your backup 5 h ago' });
     // A pull that goes through while its pass from the start has stopped moving: red at once.
     expect(truthLines({ ...clean, sync: { okAt: NOW - 10 * 60_000, stuck: true } }, sats, NOW)[0]).toMatchObject({
       warn: true,
     });
     // Never a good pull, failing 6 h: said so.
     expect(truthLines({ ...clean, sync: { failingSince: NOW - STALE_SYNC_MS } }, sats, NOW)[0]).toMatchObject({
-      text: 'Not synced with your other devices yet',
+      text: 'Not synced with your backup yet',
       warn: true,
     });
   });
@@ -85,7 +85,7 @@ describe('the balance card tells the truth in lines (plan fix 5, 13 Nov 2026)', 
     const okAt = NOW - 9 * 3_600_000;
     expect(truthLines({ ...clean, sync: { okAt } }, sats, NOW)[0]).toEqual({
       kind: 'sync',
-      text: 'Synced with your other devices 9 h ago',
+      text: 'Synced with your backup 9 h ago',
       warn: false,
     });
     // A failure from before that pull doesn't count.
@@ -103,7 +103,7 @@ describe('the balance card tells the truth in lines (plan fix 5, 13 Nov 2026)', 
     const odd = { okAt: NOW - 60_000, attemptAt: 'soon', failingSince: null, nextPullAt: NOW + 1, periodicMs: 9 };
     expect(truthLines({ ...clean, sync: odd as unknown as BalanceTruth['sync'] }, sats, NOW)[0]).toMatchObject({
       warn: false,
-      text: 'Synced with your other devices 1 min ago',
+      text: 'Synced with your backup 1 min ago',
     });
   });
 

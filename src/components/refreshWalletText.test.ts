@@ -30,8 +30,8 @@ describe('REFRESH WALLET plain words', () => {
   });
 
   test('anything else still gets a plain sentence', () => {
-    expect(syncFailureText('something odd')).toStartWith("Couldn't sync with your other devices.");
-    expect(syncFailureText(undefined)).toStartWith("Couldn't sync with your other devices.");
+    expect(syncFailureText('something odd')).toStartWith("Couldn't sync with your backup.");
+    expect(syncFailureText(undefined)).toStartWith("Couldn't sync with your backup.");
   });
 
   test('"needs a look" names each row and its next step', () => {

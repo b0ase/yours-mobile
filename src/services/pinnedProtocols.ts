@@ -149,9 +149,9 @@ export const PINNED_PROTOCOLS: readonly PinnedProtocol[] = [
     // same stored copy are served on both sites, so both are home; every other site is refused.
     protocolID: [2, 'bchat documents'],
     origins: ['www.bchatx.com', 'bchatx.com', 'chat.bwalletx.com', 'www.bit-sign.online', 'bit-sign.online'],
-    label: 'Your private documents (bChatX)',
+    label: 'Your private documents',
     description:
-      'bChatX wants to open the key to your private documents with your wallet, so you can read them on any device. Only your 12 words can open it.',
+      'This site wants to open the key to your private documents with your wallet, so you can read them on any device. Only your 12 words can open it.',
   },
   {
     // scammerscartel.com Battle for BSV (CTO review of scammerscartel PR 244, 25 Nov 2026): each player's stake is locked to a 2-of-3

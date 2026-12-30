@@ -81,7 +81,7 @@ export const SiteThemeBanner = ({ theme, originator }: { theme: WornTheme; origi
         {theme.name}
       </div>
       <div className="truncate" style={{ fontSize: 11, color: theme.accentHi }}>
-        Connected with {APP_NAME} · {trueHost(originator)}
+        Asking {APP_NAME} · {trueHost(originator)}
       </div>
     </div>
   </div>

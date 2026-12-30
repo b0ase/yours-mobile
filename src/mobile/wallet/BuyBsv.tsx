@@ -110,37 +110,55 @@ const useDayChange = (rate: number): number | null => {
 };
 
 /** The wallet top row's shared cell style: equal columns, same height, radius and border (owner round 7). */
-const CELL = 'flex-1 basis-0 min-w-0 h-14 rounded-xl flex items-center justify-center border cursor-pointer';
+const CELL_SHAPE = 'flex-1 basis-0 min-w-0 h-14 rounded-xl flex items-center justify-center';
+const CELL = `${CELL_SHAPE} border cursor-pointer`;
 
 /**
- * Today's BSV price; opens Portfolio vs market. With `change` the small line shows today's % change in green / red
- * instead of "per BSV".
+ * Today's BSV price. With `onOpen` it is a button (Portfolio vs market); without, a plain tile: nothing opens where the
+ * charts are off, so it doesn't look or act like a button (it used to open Send). With `change` the small line shows
+ * today's % change in green / red instead of "per BSV".
  */
-export const PriceCell = ({ rate, onOpen, change }: { rate: number; onOpen: () => void; change?: number | null }) => (
-  <button
-    type="button"
-    onClick={onOpen}
-    aria-label="BSV price"
-    className={`${CELL} flex-col leading-tight`}
-    style={{ background: 'var(--bw-surface)', borderColor: '#2b2f36', color: '#fff' }}
-  >
-    <span className="text-[15px] font-extrabold">{rate > 0 ? formatUSD(rate) : '…'}</span>
-    {change == null ? (
-      <span className="text-[10px] font-semibold" style={{ color: MUTED }}>
-        per BSV
-      </span>
-    ) : (
-      // bw-daychange: light packs repaint it in their checked success / danger ink (themes.css).
-      <span
-        className={`bw-daychange ${change >= 0 ? 'is-up' : 'is-down'} text-[10px] font-bold`}
-        style={{ color: change >= 0 ? '#2ecc71' : '#F04438' }}
-      >
-        {change >= 0 ? '+' : ''}
-        {change.toFixed(2)}% today
-      </span>
-    )}
-  </button>
-);
+export const PriceCell = ({ rate, onOpen, change }: { rate: number; onOpen?: () => void; change?: number | null }) => {
+  const inside = (
+    <>
+      <span className="text-[15px] font-extrabold">{rate > 0 ? formatUSD(rate) : '…'}</span>
+      {change == null ? (
+        <span className="text-[10px] font-semibold" style={{ color: MUTED }}>
+          per BSV
+        </span>
+      ) : (
+        // bw-daychange: light packs repaint it in their checked success / danger ink (themes.css).
+        <span
+          className={`bw-daychange ${change >= 0 ? 'is-up' : 'is-down'} text-[10px] font-bold`}
+          style={{ color: change >= 0 ? '#2ecc71' : '#F04438' }}
+        >
+          {change >= 0 ? '+' : ''}
+          {change.toFixed(2)}% today
+        </span>
+      )}
+    </>
+  );
+  if (!onOpen)
+    return (
+      <div className={`${CELL_SHAPE} flex-col leading-tight`} data-testid="bsv-price" style={{ color: '#fff' }}>
+        {inside}
+      </div>
+    );
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label="BSV price"
+      className={`${CELL} flex-col leading-tight`}
+      style={{ background: 'var(--bw-surface)', borderColor: '#2b2f36', color: '#fff' }}
+    >
+      {inside}
+    </button>
+  );
+};
+
+/** What is missing from the row for a restricted visitor, as this build would show it. */
+const HOME_GATED = SWAP_ENABLED ? 'Buying and swapping BSV' : 'Buying BSV';
 
 /** Same box as the swap card's button, so nothing jumps when the chunk loads. */
 const SwapCardSkeleton = () => <div className="flex-1 min-w-0 min-h-[52px]" aria-hidden="true" />;
@@ -148,7 +166,7 @@ const SwapCardSkeleton = () => <div className="flex-1 min-w-0 min-h-[52px]" aria
 /**
  * Wallet top row (owner, rounds 6–7; price restored 10 Oct 2026): price · Buy BSV · History, three equal columns.
  * The store edition has the same row with Receive in place of Buy BSV and no Swap card (store parity, 10 Oct 2026).
- * The price opens the BSV view (`onPrice`, the BSV card's own handler). The swap card below the row is a link to
+ * The price opens Portfolio vs market, where charts are allowed. The swap card below the row is a link to
  * ChangeNOW's own site (swap/SwapLinkCard.tsx); `getAddress` backs its "Copy my BSV address".
  */
 export const BsvPriceBar = ({
@@ -171,13 +189,12 @@ export const BsvPriceBar = ({
   const rate = useLivePrice();
   const change = useDayChange(rate);
   const [open, setOpen] = useState(false);
-  const [portfolioOpen, setPortfolioOpenRaw] = useState(false);
+  const [portfolioOpen, setPortfolioOpen] = useState(false);
   // UK gate (region/region.ts): Buy BSV becomes Receive and the Swap card goes for a restricted visitor.
   const buyOk = useBuyCryptoAllowed();
   const swapOk = useSwapAllowed();
-  // Portfolio vs market is a chart screen: a restricted visitor's price tile opens the plain BSV view instead.
+  // Portfolio vs market is a chart screen: a restricted visitor's price tile only shows the price.
   const chartsOk = useChartsAllowed();
-  const setPortfolioOpen = (v: boolean) => (v && !chartsOk ? onPrice() : setPortfolioOpenRaw(v));
   const swapOn = SWAP_ENABLED && swapOk && !!SwapLinkCard;
   const row = swapRowButtons(swapOn, false);
   return (
@@ -185,7 +202,11 @@ export const BsvPriceBar = ({
       {/* Wallet top row restored (owner, 19 Oct 2026, as in 5.2.33): price · Buy BSV · History, three equal tiles.
           Desktop hides it (wide.css .bw-toprow): its side pane has the chart and History. */}
       <div className="bw-toprow w-[92%] mb-2 flex items-stretch gap-2">
-        <PriceCell rate={rate} onOpen={() => setPortfolioOpen(true)} change={chartsOk ? change : null} />
+        <PriceCell
+          rate={rate}
+          onOpen={chartsOk ? () => setPortfolioOpen(true) : undefined}
+          change={chartsOk ? change : null}
+        />
         {/* Store edition (no buying, Apple 3.1.5 / Play): the same gold cell receives instead of buying. */}
         <button
           type="button"
@@ -218,7 +239,7 @@ export const BsvPriceBar = ({
         <div className="mb-2" />
       )}
       {/* UK or unknown region: the calm line where Buy and Swap were (Retry when the lookup failed). */}
-      <NotInRegion className="w-[92%] mb-2" />
+      <NotInRegion className="w-[92%] mb-2" what={HOME_GATED} />
       {buyOk && open && (
         <BuyBsvSheet
           onClose={() => setOpen(false)}

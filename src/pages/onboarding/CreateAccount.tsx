@@ -56,7 +56,7 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
   useKeepOpen(true);
   const { theme } = useTheme();
   const navigate = useNavigate();
-  const { addSnackbar } = useSnackbar();
+  const { addSnackbar, clearSnackbar } = useSnackbar();
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [step, setStep] = useState(1);
@@ -93,6 +93,9 @@ export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccou
       showMenu();
     };
   }, [hideMenu, showMenu, newWallet]);
+
+  // An error about the password goes with the password step: it was still up over the recovery phrase.
+  useEffect(() => (step === 1 ? () => clearSnackbar() : undefined), [step, clearSnackbar]);
 
   const handleKeyGeneration = async (event?: React.FormEvent<HTMLFormElement>) => {
     try {
