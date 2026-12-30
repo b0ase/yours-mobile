@@ -231,8 +231,8 @@ export const PotsScreen = ({ onClose, openFund = false }: { onClose: () => void;
             </div>
             <p className="text-xs m-0" style={{ color: MUTED }}>
               {PNEE_POTS_ENABLED
-                ? 'Priced in dollars. Each time one is due, your wallet pays it when you open it: from a BSV pot in BSV at the day’s rate, from a PNEE pot in PNEEs, so $1 is exactly $1. Nothing is paid up front. Cancel any time.'
-                : 'Priced in dollars. Each time one is due, your wallet pays that amount in BSV at the day’s rate when you open it. Nothing is paid up front. Cancel any time.'}
+                ? 'Priced in dollars. Each time one is due, your wallet pays it when you open it: from a BSV pot in BSV at the day’s rate, from a PNEE pot in PNEEs, so $1 is exactly $1. If more than one is due, it asks which to pay. Nothing is paid up front. Cancel any time.'
+                : 'Priced in dollars. Each time one is due, your wallet pays that amount in BSV at the day’s rate when you open it. If more than one is due, it asks which to pay. Nothing is paid up front. Cancel any time.'}
             </p>
             {allSubs.map((sub) => (
               <SubscriptionCard key={sub.id} sub={sub} rate={rate} pots={pots} />

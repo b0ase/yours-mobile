@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import type { ChromeStorageService } from '../../services/ChromeStorage.service';
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
 import { isLowFunds, listPots, listSubs, onPotsChange, potCovers, potCoversPnee, type Subscription } from './pots';
+import { agreedToPay, forgetBills } from './billsDue';
 import { payDue } from './payDue';
 import { applyStoppedSites, noteSubscribedSites } from './stopSiteSubs';
 import { siteKey } from '../../services/siteBlockGate';
@@ -28,16 +29,6 @@ let env: Env | null = null;
 let resumeSub: { remove: () => Promise<void> } | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let offChange: (() => void) | null = null;
-
-/** Too many missed payments: ask once per order per app session (window.confirm on every platform). */
-const asked = new Set<string>();
-const confirmCatchUp = async (s: Subscription, missed: number) => {
-  if (asked.has(s.id)) return false;
-  asked.add(s.id);
-  return window.confirm(
-    `${s.payee.name}: ${missed} payments were missed while the app was closed. Pay all ${missed} now? Cancel pays only the latest 3.`,
-  );
-};
 
 /**
  * How the scheduler resolves a payee: the full destination with the payee's key, so payDue can pin the first key
@@ -79,7 +70,7 @@ const tick = async () => {
           broadcastPnee,
         }
       : {}),
-    confirm: confirmCatchUp,
+    agreed: agreedToPay,
     notify: (t, b) => void notifyPot(t, b),
   }).catch(() => []);
   for (const p of listPots()) {
@@ -133,6 +124,7 @@ export function chargeSoon() {
 
 export function stopPots() {
   env = null;
+  forgetBills();
   if (timer) clearTimeout(timer);
   timer = null;
   document.removeEventListener('visibilitychange', onVisible);

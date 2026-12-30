@@ -2,11 +2,14 @@ import { PNEE_POTS_ENABLED } from '../storeBuild';
 import { useState } from 'react';
 import { resolvePayee } from './potSend';
 import { approveReview, keyFingerprint, pointsSomewhereNew } from './payeeBinding';
+import { askWhichToPay } from './billsDue';
 import {
   amountSats,
+  billsToAsk,
   cancelSub,
   formatAmount,
   formatPeriod,
+  isPaying,
   moveSub,
   potCurrencyOk,
   nextDue,
@@ -55,6 +58,8 @@ export const SubscriptionCard = ({
   const next = nextDue(sub);
   const live = sub.status === 'active' || sub.status === 'lowFunds';
   const over = sub.status === 'cancelled' || sub.status === 'ended';
+  const paying = !over && isPaying(sub.id);
+  const several = sub.needsReview ? 0 : billsToAsk(sub, Date.now()).length;
   // Pays from: only pots that pay in this order's unit.
   const from = pots?.filter((p) => potCurrencyOk(p.unit, sub.amount.currency));
   return (
@@ -89,6 +94,22 @@ export const SubscriptionCard = ({
             ? ` · about ${(amountSats(sub.amount, rate)! / 1e8).toFixed(5)} BSV today`
             : ''}
         </div>
+      )}
+      {paying && (
+        <div className="text-xs text-white" data-testid="sub-paying">
+          A payment is waiting to go through.
+        </div>
+      )}
+      {several > 0 && (
+        <button
+          type="button"
+          onClick={() => askWhichToPay(sub.id)}
+          className="rounded-lg px-3 py-2 text-sm font-bold border-0"
+          style={{ background: LINE, color: '#fff' }}
+          data-testid="sub-several-due"
+        >
+          {several} payments are due. Choose which to pay
+        </button>
       )}
       {!over && from && from.length > 1 && (
         <label className="flex items-center justify-between gap-2 text-xs" style={{ color: MUTED }}>

@@ -19,7 +19,7 @@ export const askWalletPasswordResult = (reason: string, host: string): Promise<P
     wrap.setAttribute('role', 'dialog');
     wrap.setAttribute('aria-modal', 'true');
     wrap.style.cssText =
-      'position:fixed;inset:0;z-index:2147483646;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.6);font:15px -apple-system,system-ui,sans-serif';
+      'position:fixed;inset:0;z-index:2147483600;display:flex;align-items:flex-end;justify-content:center;background:rgba(0,0,0,.6);font:15px -apple-system,system-ui,sans-serif';
     const card = document.createElement('form');
     card.style.cssText =
       'width:100%;max-width:420px;background:#0b0b0d;color:#f4f4f5;border-radius:16px 16px 0 0;padding:20px 18px calc(18px + env(safe-area-inset-bottom))';

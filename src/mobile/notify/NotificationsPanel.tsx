@@ -1,7 +1,20 @@
 import { openBMail } from '../bmail/store';
 import { useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, AtSign, Bell, Coins, Heart, Lock, Mailbox, MessageCircle, Phone, Quote, Tag } from 'lucide-react';
+import {
+  ArrowLeft,
+  AtSign,
+  Bell,
+  Coins,
+  Heart,
+  Link2,
+  Lock,
+  Mailbox,
+  MessageCircle,
+  Phone,
+  Quote,
+  Tag,
+} from 'lucide-react';
 import { useBackClose } from '../backStack';
 import { useNavigate } from 'react-router-dom';
 import { CALLS_ROUTE } from '../calls/route';
@@ -27,6 +40,7 @@ const ICONS: Record<NotifyKind, typeof Bell> = {
   payment: Coins,
   token: Coins,
   sale: Tag,
+  connection: Link2,
   bmail: Mailbox,
 };
 
@@ -105,6 +119,7 @@ const NotificationsSheet = ({
     if (t.type === 'bmail') return openBMail();
     // Missed / incoming call: the calls list in the content area (/m/calls).
     if (t.type === 'calls') return navigate(CALLS_ROUTE);
+    if (t.type === 'connections') return navigate('/m/settings');
     handleSelect(asMenuItem(t.type === 'room' ? 'chat' : 'bsv'));
   };
   return createPortal(

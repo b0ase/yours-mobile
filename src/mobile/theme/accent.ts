@@ -200,9 +200,19 @@ export const loadMix = (account: string): MixSpec | null => readMix(mixKeyFor(ac
 
 export const loadAccent = (account: string): AccentId => accentById(read(keyFor(account))).id;
 
-/** Applies an account's accent and remembers it for the next startup. */
+/** The account whose accent was applied last (switchToAccountAccent). */
+let openAccount: string | null = null;
+
+/**
+ * Applies an account's accent and remembers it for the next startup. A connected site's theme on top of it stays when it
+ * is the same account, or the first: every wallet card asks for this as it mounts, and one that mounts late (the balance
+ * cards' copy) took the site's look off again. Another account starts in its own theme.
+ */
 export function switchToAccountAccent(account: string): AccentId {
-  beforeSite = null; // the account's own theme replaces any connected-site theme
+  const kept = beforeSite !== null && (openAccount === null || openAccount === account);
+  const [look, pack] = [kept && siteLookPrev ? getCustomAccent() : null, kept ? applied : null];
+  openAccount = account;
+  beforeSite = null;
   siteLookPrev = null; // primeCustom below reloads the account's own 'custom' pack
   const before = applied;
   const pending = read(URL_PENDING_KEY);
@@ -218,7 +228,9 @@ export function switchToAccountAccent(account: string): AccentId {
   write(BOOT_KEY, id === DEFAULT_ACCENT ? null : id);
   write(MIX_BOOT_KEY, id === 'custom' && m ? JSON.stringify(m) : null);
   write(PACK_BOOT_KEY, id === 'custom' && pk ? JSON.stringify(pk) : null);
-  if (id !== before) announce();
+  if (look) wearSiteLook(look);
+  else if (pack) wearConnectedSiteTheme(pack);
+  else if (id !== before) announce();
   return id;
 }
 

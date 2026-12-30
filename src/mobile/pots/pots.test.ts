@@ -30,7 +30,9 @@ const {
   subProblem,
   subscriptionsUnlocked,
 } = await import('./pots');
-const { payDue } = await import('./payDue');
+const { payDue: pay } = await import('./payDue');
+/** With more than one due, the person has said to pay them all; asking is tested in billsDue.test.ts. */
+const payDue: typeof pay = (deps, now) => pay({ agreed: () => true, ...deps }, now);
 const { getPending } = await import('./pots');
 const { parseConfig, DEFAULT_CONFIG, getRemoteConfig, resetRemoteConfigFailure, CONFIG_FAIL_TTL } =
   await import('../config/remoteConfig');
@@ -107,13 +109,10 @@ describe('dueItems catch-up', () => {
   test('nothing before start', () => {
     expect(dueItems(sub(), T('2026-01-30T00:00:00Z')).missed).toBe(0);
   });
-  test('caps at 3 and asks for more', () => {
+  test('every one that is due, oldest first', () => {
     const p = dueItems(sub({ period: 'day', start: T('2026-01-01T00:00:00Z') }), T('2026-01-05T01:00:00Z'));
     expect(p.missed).toBe(5);
-    expect(p.due).toHaveLength(3);
-    expect(p.needsConfirm).toBe(true);
-    const q = dueItems(sub({ period: 'day', start: T('2026-01-01T00:00:00Z') }), T('2026-01-03T01:00:00Z'));
-    expect([q.missed, q.needsConfirm]).toEqual([3, false]);
+    expect(p.due).toEqual([1, 2, 3, 4, 5].map((d) => T(`2026-01-0${d}T00:00:00Z`)));
   });
   test('respects maxCount and status', () => {
     const s = sub({ period: 'day', start: T('2026-01-01T00:00:00Z'), maxCount: 2 });
@@ -298,40 +297,18 @@ describe('store: pots, orders, pause/resume, pay-on-open', () => {
     expect(await payDue({ bsvUsd: 50, resolve: async () => '1x', ...P(async () => 'tx2') }, NOW)).toEqual([]);
   });
 
-  test('more than 3 missed: confirm pays all, decline skips the older ones', async () => {
-    const s = setup({ start: NOW - 5 * DAY - 1000 }); // 6 due
-    setAllAgentsStopped(false);
+  test('all of them agreed to: still held to the pot’s daily cap', async () => {
+    const s = setup({ start: NOW - 5 * DAY - 1000, amount: { value: 1, currency: 'USD' } }); // 6 due
     const counts: number[] = [];
-    await payDue(
-      {
-        bsvUsd: 50,
-        resolve: async () => '1L',
-        ...P(async (_p, o) => (counts.push(o.length), 't')),
-        confirm: async () => false,
-      },
-      NOW,
-    );
-    expect(counts).toEqual([3]);
-    expect(getSub(s.id)?.periodIndex).toBe(6);
-    expect(getSub(s.id)?.paidCount).toBe(3);
-
-    mem.clear();
-    const s2 = setup({ start: NOW - 5 * DAY - 1000, amount: { value: 1, currency: 'USD' } });
-    const c2: number[] = [];
-    const all = {
-      bsvUsd: 50,
-      resolve: async () => '1L',
-      ...P(async (_p: string, o: unknown[]) => (c2.push(o.length), 't')),
-      confirm: async () => true,
-    };
-    // A confirmed catch-up is still held to the pot's daily cap ($3.30 here)…
+    const all = { bsvUsd: 50, resolve: async () => '1L', ...P(async (_p, o) => (counts.push(o.length), 't')) };
+    // $6 is over the $3.30 cap…
     expect((await payDue(all, NOW))[0].ok).toBe(false);
-    expect(c2).toEqual([]);
+    expect(counts).toEqual([]);
     // …and goes through once the cap allows it.
     setAgentDailyCap('1Pot', null);
     await payDue(all, NOW);
-    expect(c2).toEqual([6]);
-    expect(getSub(s2.id)?.paidCount).toBe(6);
+    expect(counts).toEqual([6]);
+    expect(getSub(s.id)?.paidCount).toBe(6);
   });
 
   test('an agent spend during a slow payment waits for it, so the two cannot both pass the cap', async () => {
@@ -902,7 +879,9 @@ describe('crash safety: a payment is recorded before it is broadcast', () => {
       }),
     );
     const cur = getSub(s.id)!;
-    mem.set('bwallet.subs', JSON.stringify({ [s.id]: { ...cur, periodIndex: 3, paidCount: 3 } }));
+    // The receipt is written with the periods, in one go.
+    const lastReceipt = { at: NOW, txid: 'TX1', usd: 30, sats: 0 };
+    mem.set('bwallet.subs', JSON.stringify({ [s.id]: { ...cur, periodIndex: 3, paidCount: 3, lastReceipt } }));
     let signs = 0;
     const r = await payDue({ bsvUsd: 50, resolve: async () => '1L', ...P(async () => (signs++, 'TX2')) }, NOW);
     expect(r).toEqual([{ id: s.id, ok: true, count: 3, txid: 'TX1' }]);

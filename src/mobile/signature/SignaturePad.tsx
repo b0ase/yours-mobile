@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useBackClose } from '../backStack';
-import { APPEAR_HOLD_MS } from '../../pages/requests/sheetControls';
+import { useAppearHold } from '../../pages/requests/useAppearHold';
 import { firstChoice, type DocCard } from './docCard';
 import { secondTapGuard } from './secondTap';
 import {
@@ -83,11 +83,7 @@ const CardChoice = (p: {
   onReview?: () => void;
   onCancel: () => void;
 }) => {
-  const [armed, setArmed] = useState(false);
-  useEffect(() => {
-    const t = setTimeout(() => setArmed(true), APPEAR_HOLD_MS);
-    return () => clearTimeout(t);
-  }, []);
+  const armed = !useAppearHold('card');
   return (
     <div className="bw-sigpad-turn" data-testid="sigpad-card">
       <div className="bw-sigpad-turn-main">

@@ -1,0 +1,94 @@
+/* The document-keys warning (OutsiderRequest.tsx). Theme tokens only, so every colour pack can be read. */
+.ow {
+  --ow-red: #ff6b5e;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  background: var(--bw-bg, #010101);
+  color: var(--bw-text, #fff);
+  font-size: 15px;
+  line-height: 1.5;
+}
+:root[data-bw-pack='light'] .ow,
+:root[data-bw-paper] .ow {
+  --ow-red: #b42318;
+}
+.ow * {
+  box-sizing: border-box;
+}
+.ow-in {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100%;
+  max-width: 26rem;
+  margin: 0 auto;
+  padding: 24px;
+}
+.ow-icon {
+  color: var(--ow-red);
+}
+.ow h1 {
+  margin: 12px 0 8px;
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.ow p {
+  margin: 0 0 10px;
+}
+.ow .ow-claims {
+  margin: 12px 0 -8px;
+  color: var(--bw-muted, #98a2b3);
+}
+.ow .ow-small,
+.ow label {
+  color: var(--bw-muted, #98a2b3);
+  font-size: 13px;
+}
+.ow label b {
+  color: var(--bw-text, #fff);
+  overflow-wrap: anywhere;
+}
+.ow button {
+  width: 100%;
+  min-height: 48px;
+  border-radius: 12px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.ow-no {
+  margin: 14px 0 28px;
+  border: 0;
+  background: var(--bw-text, #fff);
+  color: var(--bw-bg, #010101);
+}
+.ow input {
+  width: 100%;
+  height: 46px;
+  margin: 8px 0 10px;
+  padding: 0 14px;
+  border: 1px solid var(--bw-muted, #98a2b3);
+  border-radius: 12px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+}
+.ow-yes {
+  border: 1px solid var(--ow-red);
+  background: transparent;
+  color: var(--ow-red);
+}
+.ow button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ow :focus-visible {
+  outline: 3px solid var(--bw-accent, #f5b800);
+  outline-offset: 2px;
+}

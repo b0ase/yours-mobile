@@ -98,6 +98,8 @@ import { guardLabelsOnSpend } from './services/labelsOnSpend';
 import { chromeConsentStore, guardSiteTokens } from './services/siteTokens';
 import { guardCertificateListing } from './services/certificateListing';
 import { chromeKeyOnlyStore, guardKeyOnlyGrants } from './services/keyOnlyGrants';
+import { withDefaultExpiry } from './services/grantExpiry';
+import { guardOutsiders, sweepOutsiderGrants } from './services/outsiderWarning';
 import { guardReservedProtocols, revokeReservedProtocolGrants } from './services/reservedProtocols';
 import { guardSharedKeySigning, revokeSharedKeyGrantsOnce } from './services/sharedKeySigning';
 import { recordDisclosure, updateConnectionLog } from './mobile/wallet/connectionLog';
@@ -1532,6 +1534,21 @@ export const initWallet = async (
     { adminOriginator: ADMIN_ORIGINATOR },
   );
 
+  // Another site asking for the keys to a person's own documents gets a warning page, never a card
+  // (services/outsiderWarning.ts). Innermost, so nothing outside it can answer for the person.
+  guardOutsiders(sitePermissions, {
+    adminOriginator: ADMIN_ORIGINATOR,
+    account: accountId || 'no-account',
+    store: permissionStore as never,
+    area: () => chrome.storage.local as never,
+    expiry: () => withDefaultExpiry(0),
+  });
+  await sweepOutsiderGrants(
+    permissionStore as never,
+    chrome.storage.local as never,
+    accountId || 'no-account',
+    ADMIN_ORIGINATOR,
+  ).then((n) => n && console.log(`[initWallet] ${n} old permission(s) for document keys taken back from other sites`));
   // A site's certificate list never carries what opens the fields (services/certificateListing.ts).
   guardCertificateListing(sitePermissions, { adminOriginator: ADMIN_ORIGINATOR });
   // A yes to a public key is not a yes to sign or decrypt with it (services/keyOnlyGrants.ts). Before

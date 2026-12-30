@@ -101,75 +101,89 @@ const walksFor = (rows: Row[], random: () => number): Walk[] => {
   return walks;
 };
 
+const random = rng(20261114);
+const rows: Row[] = [];
+const ids = new Set<number>();
+while (rows.length < 240) {
+  const id = Math.floor(random() * 5_000);
+  if (ids.has(id)) continue;
+  ids.add(id);
+  rows.push({
+    id,
+    user: Math.floor(random() * 3), // long runs of one key
+    pair: [Math.floor(random() * 40), Math.floor(random() * 4)],
+    name: `n${Math.floor(random() * 60)}`,
+  });
+}
+const walks = walksFor(rows, random);
+
 describe('the test harness: fake-indexeddb with a real seek', () => {
-  test('every cursor walk returns the same records in the same order, patched and not', async () => {
-    const random = rng(20261114);
-    const rows: Row[] = [];
-    const ids = new Set<number>();
-    while (rows.length < 240) {
-      const id = Math.floor(random() * 5_000);
-      if (ids.has(id)) continue;
-      ids.add(id);
-      rows.push({
-        id,
-        user: Math.floor(random() * 3), // long runs of one key
-        pair: [Math.floor(random() * 40), Math.floor(random() * 4)],
-        name: `n${Math.floor(random() * 60)}`,
-      });
-    }
-    const db = await storeWith(rows);
-    const walks = walksFor(rows, random);
+  /** A store with every row, some of them updated (a put deletes the row's index entries and adds them again). */
+  const touched = async () => {
+    const d = await storeWith(rows);
+    const filled = order(d);
+    const tx = d.transaction('rows', 'readwrite');
+    for (const r of rows.slice(0, 60)) tx.objectStore('rows').put({ ...r, user: (r.user + 1) % 3 });
+    await new Promise<void>((res, rej) => {
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error ?? new Error('put failed'));
+    });
+    return { d, filled, updated: order(d) };
+  };
+  const order = (d: IDBDatabase) => {
+    const raw = (
+      d.transaction('rows', 'readonly').objectStore('rows') as unknown as {
+        _rawObjectStore: {
+          records: { records: { key: unknown }[] };
+          rawIndexes: Map<string, { records: { records: { key: unknown; value: unknown }[] } }>;
+        };
+      }
+    )._rawObjectStore;
+    return JSON.stringify([
+      raw.records.records.map((r) => r.key),
+      ...[...raw.rawIndexes.entries()].map(([k, i]) => [k, i.records.records.map((r) => [r.key, r.value])]),
+    ]);
+  };
+
+  test('inserts and updates land in the same places, patched and not', async () => {
     // As fake-indexeddb ships (another file in this process may have installed the patch: back on afterwards).
     const wasOn = await uninstallFastFakeIdb();
     try {
-      // Inserts land in the same places: a store filled with the patch on holds every index in the same order.
-      const order = (d: IDBDatabase) => {
-        const raw = (
-          d.transaction('rows', 'readonly').objectStore('rows') as unknown as {
-            _rawObjectStore: {
-              records: { records: { key: unknown }[] };
-              rawIndexes: Map<string, { records: { records: { key: unknown; value: unknown }[] } }>;
-            };
-          }
-        )._rawObjectStore;
-        return JSON.stringify([
-          raw.records.records.map((r) => r.key),
-          ...[...raw.rawIndexes.entries()].map(([k, i]) => [k, i.records.records.map((r) => [r.key, r.value])]),
-        ]);
-      };
-      const plainOrder = order(db);
+      const plain = await touched();
       expect(await installFastFakeIdb()).toBe(true);
-      const filledFast = await storeWith(rows);
-      // Updates too (a put deletes the row's index entries and adds them again).
-      const touch = async (d: IDBDatabase) => {
-        const tx = d.transaction('rows', 'readwrite');
-        for (const r of rows.slice(0, 60)) tx.objectStore('rows').put({ ...r, user: (r.user + 1) % 3 });
-        await new Promise<void>((res, rej) => {
-          tx.oncomplete = () => res();
-          tx.onerror = () => rej(tx.error ?? new Error('put failed'));
-        });
-      };
-      expect(order(filledFast)).toBe(plainOrder);
-      await touch(filledFast);
-      await uninstallFastFakeIdb();
-      await touch(db);
-      expect(order(filledFast)).toBe(order(db));
-      filledFast.close();
-      const plain: string[] = [];
-      for (const w of walks) plain.push(await walk(db, w));
-      expect(await installFastFakeIdb()).toBe(true);
-      const fast: string[] = [];
-      for (const w of walks) fast.push(await walk(db, w));
-      expect(walks.length).toBeGreaterThan(400);
-      expect(plain.filter((p) => p.length > 0 && !p.startsWith('threw')).length).toBeGreaterThan(300); // rows do come
-      for (let i = 0; i < walks.length; i++)
-        if (fast[i] !== plain[i])
-          throw new Error(`walk ${i} ${JSON.stringify(walks[i])}:\n plain ${plain[i]}\n fast  ${fast[i]}`);
+      const fast = await touched();
+      expect(fast.filled).toBe(plain.filled);
+      expect(fast.updated).toBe(plain.updated);
+      expect(plain.updated).not.toBe(plain.filled);
+      plain.d.close();
+      fast.d.close();
     } finally {
       if (!wasOn) await uninstallFastFakeIdb();
-      db.close();
     }
   });
+
+  // One test for each direction: all of them in one took over a second, and the time limit on a busy machine.
+  for (const direction of ['next', 'prev', 'nextunique', 'prevunique'] as const)
+    test(`every cursor walk returns the same records in the same order, patched and not (${direction})`, async () => {
+      const mine = walks.filter((w) => w.direction === direction);
+      const wasOn = await uninstallFastFakeIdb();
+      const { d } = await touched();
+      try {
+        const plain: string[] = [];
+        for (const w of mine) plain.push(await walk(d, w));
+        expect(await installFastFakeIdb()).toBe(true);
+        const fast: string[] = [];
+        for (const w of mine) fast.push(await walk(d, w));
+        expect(mine.length).toBeGreaterThan(100);
+        expect(plain.filter((p) => p.length > 0 && !p.startsWith('threw')).length).toBeGreaterThan(75); // rows do come
+        for (let i = 0; i < mine.length; i++)
+          if (fast[i] !== plain[i])
+            throw new Error(`walk ${i} ${JSON.stringify(mine[i])}:\n plain ${plain[i]}\n fast  ${fast[i]}`);
+      } finally {
+        if (!wasOn) await uninstallFastFakeIdb();
+        d.close();
+      }
+    });
 
   test('a point lookup and each cursor step look at a few records, not at every record before them', async () => {
     const rows: Row[] = [];

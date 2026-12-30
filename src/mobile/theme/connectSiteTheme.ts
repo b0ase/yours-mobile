@@ -1,5 +1,7 @@
 import { fetchNoRedirect, sameSiteOrigin } from './sameSiteFetch';
 import { isPairedHost } from '../../services/originKey';
+import { hostKey, sameHost } from '../../services/permissionSite';
+import { readSiteNews, SITE_NEWS_KEY } from '../../services/siteNews';
 import { contrast } from './colour';
 import { roomTicker } from '../chat/siteRoom';
 
@@ -376,6 +378,8 @@ type Store = Pick<Storage, 'getItem' | 'setItem'>;
 const CACHE_KEY = 'bwx.connectTheme.cache';
 const CONNECTED_KEY = 'bwx.connectTheme.connected';
 const SITE_OFF_KEY = 'bwx.connectTheme.siteOff';
+/** Sites that are no longer connected, and how much of the news this device's pages have taken in. */
+const GONE_KEY = 'bwx.connectTheme.gone';
 export const GLOBAL_OFF_KEY = 'bwx.connectTheme.off';
 export const CONNECT_THEME_EVENT = 'bwx-connect-theme';
 
@@ -436,6 +440,8 @@ export function markSiteConnected(originator: string, s: Store | null = local(),
   if (!themeOrigin(h)) return;
   const all = list(s, CONNECTED_KEY);
   if (!all.includes(h)) put(s, CONNECTED_KEY, [...all, h].slice(-500));
+  const g = gone(s);
+  if (siteGone(h, s)) put(s, GONE_KEY, { ...g, sites: g.sites.filter((x) => !sameHost(x, h)) });
   // A fresh approval asks again even if the site had no theme file an hour ago (it may have just added one).
   dropCachedMiss(h, s);
   // Start fetching now so the next sheet is already dressed.
@@ -458,7 +464,8 @@ function dropCachedMiss(h: string, s: Store | null): void {
  * Whether the user has connected this site. Approving a sheet in this build marks it (markSiteConnected), but a
  * site approved before site themes shipped, or through a sheet that doesn't mark it, still holds wallet
  * permissions: `grantHosts` lists the hosts that do (the background's permission list), and a match counts as
- * connected from then on. Any failure (wallet locked, no background) means "not connected".
+ * connected from then on. Any failure (wallet locked, no background) means "not connected". A site that disconnected may
+ * still hold some: it counts again once the person has let it back in (takeSiteNews).
  */
 export async function ensureSiteConnected(
   originator: string,
@@ -467,9 +474,10 @@ export async function ensureSiteConnected(
 ): Promise<boolean> {
   if (!themeOrigin(originator)) return false;
   if (siteConnected(originator, s)) return true;
+  if (siteGone(originator, s)) return false;
   const h = trueHost(originator);
   const hosts = await grantHosts().catch(() => [] as string[]);
-  if (!hosts.some((x) => trueHost(x) === h)) return false;
+  if (!hosts.some((x) => trueHost(x) === h) || siteGone(originator, s)) return false;
   const all = list(s, CONNECTED_KEY);
   if (!all.includes(h)) put(s, CONNECTED_KEY, [...all, h].slice(-500));
   dropCachedMiss(h, s);
@@ -477,20 +485,73 @@ export async function ensureSiteConnected(
 }
 export const siteConnected = (originator: string, s: Store | null = local()): boolean =>
   list(s, CONNECTED_KEY).includes(trueHost(originator));
-/** Revoking a site in Connections forgets that it was connected (and its cached theme). */
-export function forgetSiteConnected(originator: string, s: Store | null = local()): void {
-  const h = trueHost(originator);
+/** Forgets that a site was connected, and its cached theme, however it is spelled (services/permissionSite.ts). */
+function dropSite(originator: string, s: Store | null): void {
   put(
     s,
     CONNECTED_KEY,
-    list(s, CONNECTED_KEY).filter((x) => x !== h),
+    list(s, CONNECTED_KEY).filter((x) => !sameHost(x, originator)),
   );
   const c = (get(s, CACHE_KEY) ?? {}) as Record<string, unknown>;
-  delete c[h];
-  for (const k of Object.keys(c)) if (k.startsWith(`${h} `)) delete c[k];
+  for (const k of Object.keys(c)) if (sameHost(k.split(' ')[0], originator)) delete c[k];
   put(s, CACHE_KEY, c);
+}
+/** Revoking a site in Connections. */
+export function forgetSiteConnected(originator: string, s: Store | null = local()): void {
+  dropSite(originator, s);
   announce();
 }
+
+const gone = (s: Store | null): { n: number; sites: string[] } => {
+  const { n, sites } = (get(s, GONE_KEY) ?? {}) as { n?: unknown; sites?: unknown };
+  return {
+    n: typeof n === 'number' ? n : 0,
+    sites: Array.isArray(sites) ? sites.filter((x): x is string => typeof x === 'string') : [],
+  };
+};
+/** No longer connected, and not let in again since: nothing of its look is worn. */
+export const siteGone = (originator: string, s: Store | null = local()): boolean =>
+  gone(s).sites.some((x) => sameHost(x, originator));
+
+/**
+ * What the background says about sites' connections (services/siteNews.ts), from its one place that knows: a site that
+ * disconnected, was blocked or had a permission taken back loses its look here, wherever that was done.
+ */
+export function takeSiteNews(raw: unknown, s: Store | null = local()): void {
+  const news = readSiteNews(raw);
+  const was = gone(s);
+  if (news.n === was.n) return announce(); // another page took it in; this one still has to look
+  const seen = news.n < was.n ? 0 : was.n; // counting again from the start: the wallet was reset
+  let sites = was.sites;
+  for (const [site, [n, is]] of Object.entries(news.sites).sort((a, b) => a[1][0] - b[1][0])) {
+    if (n <= seen) continue;
+    sites = sites.filter((x) => !sameHost(x, site));
+    if (is === 'on') continue;
+    sites = [...sites, hostKey(site)];
+    dropSite(site, s);
+  }
+  put(s, GONE_KEY, { n: news.n, sites: sites.slice(-500) });
+  announce();
+}
+
+/** Resolves once this page has taken in what happened while no wallet page was open. */
+export const siteNewsRead: Promise<void> = (async () => {
+  try {
+    const storage = (globalThis as { chrome?: typeof chrome }).chrome?.storage;
+    if (typeof window === 'undefined' || !storage?.local) return;
+    storage.onChanged?.addListener((ch, area) => {
+      if (area === 'local' && ch[SITE_NEWS_KEY]?.newValue) takeSiteNews(ch[SITE_NEWS_KEY].newValue);
+    });
+    // Another wallet page on this device took it in, or a sheet let the site in.
+    window.addEventListener('storage', (e) => {
+      if (e.key === GONE_KEY || e.key === CONNECTED_KEY) announce();
+    });
+    const raw = (await storage.local.get(SITE_NEWS_KEY))?.[SITE_NEWS_KEY];
+    if (raw) takeSiteNews(raw);
+  } catch {
+    /* no storage here: nothing to take in */
+  }
+})();
 
 /** Whether this site's sheets should wear its theme right now (connected, not switched off anywhere). */
 export const shouldWearSiteTheme = (originator: string, s: Store | null = local()): boolean =>

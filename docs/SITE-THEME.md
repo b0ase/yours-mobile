@@ -162,7 +162,7 @@ as the game maker updates the theme file. Code: `src/mobile/chat/roomLook.ts`.
 ## Switches
 
 - Settings › Theme › Connected sites: one switch for all sites (default on).
-- History › Connections: "Use this site's theme" per site (default on). Revoke access forgets the site and its theme.
+- History › Connections: "Use this site's theme" per site (default on). Revoke access forgets the site and its theme. So does Block, and the site's own Disconnect: its look comes off in every open wallet page and stays off until the person lets the site in again.
 
 ## Store edition
 

@@ -284,6 +284,7 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
         {p.primary && (
           <button
             type="button"
+            data-approval-main={red ? 'red' : 'accent'}
             aria-label={p.primary.ariaLabel}
             disabled={p.primary.disabled}
             onClick={p.primary.onClick}
@@ -298,7 +299,7 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
               overflowWrap: 'anywhere',
               fontWeight: 800,
               background: red ? CARD.redInk : 'linear-gradient(180deg, var(--bw-accent-hi), var(--bw-accent))',
-              color: red ? CARD.redBg : CARD.bg,
+              color: red ? CARD.redBg : `var(--bw-on-accent, ${CARD.bg})`,
               boxShadow: red ? undefined : '0 12px 40px rgb(var(--bw-accent-rgb) / 0.35)',
               opacity: p.primary.disabled ? 0.6 : 1,
             }}
@@ -349,6 +350,7 @@ export const ApprovalCard = (p: ApprovalCardProps) => {
                 ...btnBase,
                 minHeight: 44,
                 padding: '0 10px',
+                borderRadius: 12,
                 background: 'transparent',
                 color: red ? CARD.redSoft : CARD.gold,
                 fontSize: px(15),
