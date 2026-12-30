@@ -28,7 +28,12 @@ const makeFakes = () => {
     secureRemove: async ({ key }: { key: string }) => void secure.delete(key),
   };
   const idb = {
-    databases: async () => [{ name: 'wallet-toolbox-abc' }, { name: 'blockHeaders' }, { name: 'txos-1-main' }],
+    databases: async () => [
+      { name: 'wallet-toolbox-abc' },
+      { name: 'blockHeaders' },
+      { name: 'txos-1-main' },
+      { name: 'bwallet-paid-bills' },
+    ],
     deleteDatabase: (name: string) => {
       log.push(`idb.delete:${name}`);
       const req: { onsuccess?: () => void; onerror?: unknown; onblocked?: unknown } = {};
@@ -38,20 +43,23 @@ const makeFakes = () => {
   };
   const flags = new Map<string, string>();
   const session = { setItem: (k: string, v: string) => void flags.set(k, v) };
-  return { log, secure, chrome, native, idb, session, flags };
+  const stopPots = async () => void log.push('pots.stop');
+  return { log, secure, chrome, native, idb, session, flags, stopPots };
 };
 
 describe('wipeLocalWallet', () => {
   test('clears biometrics, storage and wallet IndexedDB, then flags the restore screen', async () => {
     const f = makeFakes();
     await wipeLocalWallet({ ...f, wait: async () => undefined });
-    expect(f.log[0]).toBe('bio.remove:');
+    // Payments stop before anything is removed.
+    expect(f.log.slice(0, 2)).toEqual(['pots.stop', 'bio.remove:']);
     expect([...f.secure.keys()]).toEqual(['other']);
     expect(f.log).toContain('local.clear');
     expect(f.log).toContain('session.clear');
     expect(f.log).toContain('msg:signedOut');
     expect(f.log).toContain('idb.delete:wallet-toolbox-abc');
     expect(f.log).toContain('idb.delete:txos-1-main');
+    expect(f.log).toContain('idb.delete:bwallet-paid-bills');
     expect(f.log).not.toContain('idb.delete:blockHeaders');
     expect(f.flags.size).toBe(1);
   });

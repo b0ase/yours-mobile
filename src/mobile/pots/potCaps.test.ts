@@ -18,7 +18,9 @@ const mem = new Map<string, string>();
 
 const { CLAIM_TTL_MS, addSubscription, claimPeriod, getPending, getSub, makePot, moveSub, savePending, saveSub } =
   await import('./pots');
-const { PAY_LOCK, payDue } = await import('./payDue');
+const { PAY_LOCK, payDue: withList } = await import('./payDue');
+/** Without the list of paid bills: this file is about the rest (paidBills.test.ts has the list). */
+const payDue: typeof withList = (deps, now) => withList({ bills: null, ...deps }, now);
 const { plannedReminders } = await import('./notifyPots');
 type Subscription = import('./pots').Subscription;
 const { appendAgentLog, checkAgentSpend, getAgentAccount, getAgentLog, ledgerSpentToday, setAgentDailyCap } =
@@ -181,7 +183,8 @@ describe('row 233: two tabs paying one period at once give one payment', () => {
   // A second tab is a second JS realm: its own copy of payDue (its own one-run-at-a-time singleton), the same storage.
   const realm2 = async (): Promise<PayDueFn> => {
     const spec = './payDue?realm=2';
-    return ((await import(spec)) as { payDue: PayDueFn }).payDue;
+    const pay = ((await import(spec)) as { payDue: PayDueFn }).payDue;
+    return (deps, now) => pay({ bills: null, ...deps }, now);
   };
   const setup = () => {
     makePot('1Pot', 'Rent', undefined, NOW);

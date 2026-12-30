@@ -24,6 +24,10 @@ type Row = {
   /** Periods counted as paid before this one. */
   before?: number;
   done?: { at: number };
+  /** false: never sent, for sure. Set right before the first time it is. */
+  sent?: boolean;
+  /** Never to be sent: the person said none of these. Its bills are skipped. */
+  dropped?: true;
 };
 export type PaidBills = {
   /** Take these bills. False: another window has one of them, or one is paid. */
@@ -34,6 +38,8 @@ export type PaidBills = {
   sign(p: PendingPayment, by: string, before: number): Promise<boolean>;
   /** Right before sending: these bills are this payment's. One from before there was a list takes them now. */
   isFor(p: PendingPayment, before: number, now: number): Promise<boolean>;
+  /** The person said none: what never left never will, and what is being signed isn't written. */
+  drop(sub: string): Promise<void>;
   done(p: PendingPayment, now: number): Promise<void>;
   signed(sub: string): Promise<Row[]>;
 };
@@ -48,7 +54,7 @@ const ask = <T>(r: IDBRequest<T>) =>
     r.onerror = () => bad(r.error);
   });
 
-export const openPaidBills = (idb: IDBFactory): PaidBills => {
+export const openPaidBills = (idb: Pick<IDBFactory, 'open'>): PaidBills => {
   const open = async (): Promise<IDBDatabase> => {
     const r = idb.open(DB, 1);
     r.onupgradeneeded = () => void r.result.createObjectStore(STORE, { keyPath: ['sub', 'period'] });
@@ -101,17 +107,24 @@ export const openPaidBills = (idb: IDBFactory): PaidBills => {
       inOne('readwrite', async (s) => {
         const there = await rows(s, p.subId, ...span(p));
         if (there.length !== p.count || there.some((r) => r.p || r.by !== by)) return false;
-        for (const r of there) s.put({ ...r, p, before } satisfies Row);
+        for (const r of there) s.put({ ...r, p, before, sent: false } satisfies Row);
         return true;
       }),
     isFor: (p, before, now) =>
       inOne('readwrite', async (s) => {
         const there = await rows(s, p.subId, ...span(p));
-        if (there.some((r) => r.p && r.p.txid !== p.txid)) return false;
+        if (there.some((r) => r.dropped || (r.p && r.p.txid !== p.txid))) return false;
+        for (const r of there) if (r.p && !r.sent) s.put({ ...r, sent: true } satisfies Row);
         const has = new Set(there.filter((r) => r.p).map((r) => r.period));
         for (let k = p.periodIndex; k < p.periodIndex + p.count; k++)
-          if (!has.has(k)) s.put({ sub: p.subId, period: k, by: p.txid, at: now, p, before } satisfies Row);
+          if (!has.has(k)) s.put({ sub: p.subId, period: k, by: p.txid, at: now, p, before, sent: true } satisfies Row);
         return true;
+      }),
+    drop: (sub) =>
+      inOne('readwrite', async (s) => {
+        for (const r of await rows(s, sub))
+          if (!r.p) s.delete([sub, r.period]);
+          else if (r.sent === false && !r.done) s.put({ ...r, dropped: true } satisfies Row);
       }),
     done: (p, now) =>
       inOne('readwrite', async (s) => {
@@ -123,18 +136,33 @@ export const openPaidBills = (idb: IDBFactory): PaidBills => {
   };
 };
 
-let real: PaidBills | null = null;
-/** null: no IndexedDB at all (some tests). Everywhere the wallet runs there is one. */
-export const paidBills = (): PaidBills | null =>
-  typeof indexedDB === 'undefined' ? null : (real ??= openPaidBills(indexedDB));
+let closed = false;
+/** The wallet is being removed: nothing here opens the list again, so it isn't made anew after it is deleted. */
+export const closePaidBills = () => void (closed = true);
+/** The list on this device. Where there is no IndexedDB every use of it rejects, and nothing is paid. */
+const real = openPaidBills({
+  open: (name: string, version?: number) => {
+    if (closed) throw new Error('closed');
+    return indexedDB.open(name, version);
+  },
+});
+export const paidBills = (): PaidBills => real;
 
 /**
  * Put an order's place and count right from the list, and bring back a signed payment that was written there and got no
  * further. The place only moves forward: skipped bills stay skipped, and Pause and Cancel stay as they are. Rejects when it can't be read.
  */
 export const catchUp = async (bills: PaidBills, id: string): Promise<void> => {
-  const signed = await bills.signed(id);
-  const s = getSub(id);
+  if (getSub(id)?.dropUnsent) await bills.drop(id);
+  const all = await bills.signed(id);
+  let s = getSub(id);
+  if (s?.dropUnsent) s = saveSub({ ...s, dropUnsent: undefined });
+  const dropped = all.filter((r) => r.dropped);
+  if (dropped.some((r) => r.p?.txid === getPending(id)?.txid)) clearPending(id);
+  // Its bills are skipped, also in an older copy.
+  const past = Math.max(-1, ...dropped.map((r) => r.period)) + 1;
+  if (s && s.periodIndex < past) s = saveSub({ ...s, periodIndex: past });
+  const signed = all.filter((r) => !r.dropped);
   if (!s || !signed.length) return;
   const waiting = signed.find((r) => !r.done)?.p;
   if (waiting && !getPending(id)) savePending(waiting);

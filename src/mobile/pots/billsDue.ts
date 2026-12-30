@@ -7,7 +7,8 @@
  * until the wallet is locked or closed. Closing the question is no answer: nothing is paid or skipped, and it comes back
  * the next time the wallet is opened, or from the order's own card.
  */
-import { billsToAsk, getSub, keepLatest, pauseSub, type Subscription } from './pots';
+import { catchUp, paidBills, type PaidBills } from './paidBills';
+import { billsToAsk, getPending, getSub, keepLatest, noteBills, pauseSub, saveSub, type Subscription } from './pots';
 
 export type Bills = { id: string; from: number; due: number[] };
 export type BillsAnswer = 'all' | 'latest' | 'none' | null;
@@ -35,11 +36,34 @@ export const agreedToPay = (s: Subscription, due: number[]): boolean => {
   return false;
 };
 
-/** From the order's own card: the question again. */
-export const askWhichToPay = (id: string, now = Date.now()) => {
+/**
+ * A payment that was signed for these bills before the wallet was closed can be in the list of paid bills only. It is
+ * brought back first, and then there is nothing to ask: it is sent as it was agreed. False: the list can't be read.
+ */
+const upToDate = async (id: string, bills: PaidBills | null): Promise<boolean> => {
+  try {
+    if (bills) await catchUp(bills, id);
+    return true;
+  } catch {
+    noteBills(false, true); // nothing is paid now, whatever the answer; the card says why
+    return false;
+  }
+};
+
+/**
+ * From the order's own card: the question again. True: a run should start now, since the list can't be read (it is what
+ * finds out when it can) or a payment that was agreed to is waiting.
+ */
+export const askWhichToPay = async (
+  id: string,
+  now = Date.now(),
+  bills: PaidBills | null = paidBills(),
+): Promise<boolean> => {
+  if (!(await upToDate(id, bills))) return true;
   const s = getSub(id);
   const due = s ? billsToAsk(s, now) : [];
   if (s && due.length) put({ id, from: s.periodIndex, due });
+  return !!s && !!getPending(id);
 };
 
 /** Still what is due: not paid, paused, cancelled or skipped since, here or in another window. */
@@ -48,15 +72,40 @@ export const stillDue = (b: Bills, now = Date.now()): Subscription | null => {
   return s && s.periodIndex === b.from && billsToAsk(s, now).length >= b.due.length ? s : null;
 };
 
-/** True: there is something to pay now. */
-export const answerBills = (b: Bills, answer: BillsAnswer, now = Date.now()): boolean => {
+const answering = new WeakSet<Bills>();
+/**
+ * "None": it is paused first, whatever else is found. What was signed and never left is dropped; what may have left is
+ * kept to be counted, and isn't sent again while the order is paused.
+ */
+const none = (id: string, now: number) => {
+  const s = getSub(id);
+  if (!s || (s.status !== 'active' && s.status !== 'lowFunds')) return;
+  saveSub({ ...s, dropUnsent: true });
+  pauseSub(id, now);
+};
+
+/** True: a run should start now. While one answer is looked at, a second tap is no answer. */
+export const answerBills = async (
+  b: Bills,
+  answer: BillsAnswer,
+  now = Date.now(),
+  bills: PaidBills | null = paidBills(),
+): Promise<boolean> => {
+  if (answering.has(b)) return false;
+  answering.add(b);
   show(queue.filter((x) => x !== b));
-  if (!stillDue(b, now)) return false;
-  if (answer === null) closed.add(keyOf(b));
-  if (answer === 'all') yes.add(keyOf(b));
-  if (answer === 'none') pauseSub(b.id, now);
-  if (answer === 'latest') return keepLatest(b.id, b.from, b.due.length, now);
-  return answer === 'all';
+  try {
+    if (answer === 'none') none(b.id, now);
+    if (answer !== null && !(await upToDate(b.id, bills))) return true;
+    if (answer === 'none') return false;
+    if (!stillDue(b, now)) return answer !== null && !!getPending(b.id);
+    if (answer === null) closed.add(keyOf(b));
+    if (answer === 'all') yes.add(keyOf(b));
+    if (answer === 'latest') return keepLatest(b.id, b.from, b.due.length, now);
+    return answer === 'all';
+  } finally {
+    answering.delete(b);
+  }
 };
 
 export const watchBills = (l: () => void) => {
