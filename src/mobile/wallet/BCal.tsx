@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { historyCacheKey, readHistoryCache, writeHistoryCache } from './historyCache';
 import { loadHistoryRows } from './historyLoad';
+import { forKey, forSameAccount, type Keyed } from './accountHistory';
 import { usePodcasts } from '../bradio/usePodcasts';
 import { isOwned } from '../bradio/podcasts';
 import { fetchPublicEpisodes } from '../bradio/rssPodcasts';
@@ -57,31 +58,35 @@ const useTrades = (): CalItem[] | null => {
     [addrs?.bsvAddress, addrs?.ordAddress, addrs?.identityAddress],
   );
   const key = historyCacheKey(addresses);
-  const [items, setItems] = useState<CalItem[] | null>(() => {
+  // Held with the account's key: after a switch the old account's trades aren't shown.
+  const [held, setHeld] = useState<Keyed<CalItem[]> | null>(null);
+  const cached = useMemo(() => {
     const hit = readHistoryCache(key);
     return hit ? tradeItems(hit.rows) : null;
-  });
+  }, [key]);
   useEffect(() => {
     if (!addresses.length || !apiContext) return;
     let live = true;
     const now = Date.now();
-    loadHistoryRows({
-      addresses,
-      identityAddress: addrs?.identityAddress,
-      apiContext,
-      onProgress: () => undefined,
-      now,
-    })
+    forSameAccount(chromeStorageService, addresses, () =>
+      loadHistoryRows({
+        addresses,
+        identityAddress: addrs?.identityAddress,
+        apiContext,
+        onProgress: () => undefined,
+        now,
+      }),
+    )
       .then((rows) => {
         writeHistoryCache(key, { rows, at: now });
-        if (live) setItems(tradeItems(rows));
+        if (live) setHeld({ key, value: tradeItems(rows) });
       })
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [addresses, addrs?.identityAddress, apiContext, key]);
-  return items;
+  }, [addresses, addrs?.identityAddress, apiContext, chromeStorageService, key]);
+  return forKey(held, key) ?? cached;
 };
 
 const useEpisodes = (): CalItem[] | null => {

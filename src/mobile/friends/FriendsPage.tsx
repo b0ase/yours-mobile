@@ -32,7 +32,8 @@ import { FriendsNotice } from './FriendsNotice';
 import { loadRecents } from '../wallet/send/sendLogic';
 import { requestPay } from '../wallet/payNav';
 import { setWalletKind } from '../wallet/walletKind';
-import { historyCacheKey, readHistoryCache, writeHistoryCache } from '../wallet/historyCache';
+import { historyCacheKey, readHistoryCache, writeHistoryCache, type LoadedHistory } from '../wallet/historyCache';
+import { forKey, forSameAccount, type Keyed } from '../wallet/accountHistory';
 import { loadHistoryRows } from '../wallet/historyLoad';
 import { parseRecipient, resolveRecipient, VIA_LABEL, type Resolved } from '../names/names';
 import { BWALLET_PAYMAIL_DOMAIN } from '../names/config';
@@ -120,7 +121,10 @@ const useFriendData = () => {
     return [...new Set([a?.bsvAddress, a?.ordAddress, a?.identityAddress].filter((x): x is string => !!x))];
   }, [account?.addresses]);
   const histKey = historyCacheKey(addresses);
-  const [history, setHistory] = useState(() => readHistoryCache(histKey));
+  // Held with the account's key: after a switch the old account's payments aren't shown under these friends.
+  const [heldHistory, setHistory] = useState<Keyed<LoadedHistory> | null>(null);
+  const cachedHistory = useMemo(() => readHistoryCache(histKey), [histKey]);
+  const history = forKey(heldHistory, histKey) ?? cachedHistory;
 
   useEffect(() => {
     setLocalState(loadLocal(acct));
@@ -490,7 +494,7 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
   const c = fr.contact;
   const navigate = useNavigate();
   const { handleSelect } = useBottomMenu();
-  const { apiContext } = useServiceContext();
+  const { apiContext, chromeStorageService } = useServiceContext();
   const [panel, setPanel] = useState<'none' | 'request' | 'invite' | 'nft'>('none');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
@@ -533,15 +537,17 @@ const FriendDetail = ({ fr, data }: { fr: Friend; data: Data }) => {
     setLoadingHist(true);
     setHistErr('');
     try {
-      const rows = await loadHistoryRows({
-        addresses: data.addresses,
-        identityAddress: data.acct,
-        apiContext,
-        onProgress: () => undefined,
-      });
+      const rows = await forSameAccount(chromeStorageService, data.addresses, () =>
+        loadHistoryRows({
+          addresses: data.addresses,
+          identityAddress: data.acct,
+          apiContext,
+          onProgress: () => undefined,
+        }),
+      );
       const v = { rows, at: Date.now() };
       writeHistoryCache(data.histKey, v);
-      data.setHistory(v);
+      data.setHistory({ key: data.histKey, value: v });
     } catch (e) {
       setHistErr(e instanceof Error ? e.message : 'Could not load history');
     } finally {
