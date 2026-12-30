@@ -387,13 +387,18 @@ export class World {
       throw new Error('postBeef not guarded');
     if (!guardReclaimActivation(s, lockFor, (m) => this.log(`[${name}] ${m}`))) throw new Error('reclaims not guarded');
     const log = (...a: unknown[]) => this.log(`[${name}]`, ...a);
+    const woc = wocChainLookups({
+      fetch: this.chain.fetch,
+      minIntervalMs: 0,
+      attempts: 2,
+      timeoutMs: 1_000,
+      sleep: noSleep,
+    });
     // initWallet's checkBackupRows verifier, over the fake chain (WhatsOnChain first, then the 1Sat stack).
     const verifier: IS.InboundVerifier = {
       owns: IS.walletOwnership(this.root),
-      ...eitherChainSource(
-        wocChainLookups({ fetch: this.chain.fetch, minIntervalMs: 0, attempts: 2, timeoutMs: 1_000, sleep: noSleep }),
-        () => oneSatChainLookups(svc),
-      ),
+      ...eitherChainSource(woc, () => oneSatChainLookups(svc)),
+      look: woc.look,
       readRecord: IS.walletRecords(this.root),
       knownAnywhere: (txid) => knownToAny(txid, chainLookups(this.chain.fetch)),
       log,

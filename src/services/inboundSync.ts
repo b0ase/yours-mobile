@@ -355,6 +355,12 @@ export type InboundVerifier = {
   owns(row: OutputRow, scriptHex: string): Promise<boolean>;
   /** The chain's word on an outpoint "txid.vout" (WhatsOnChain /spent). */
   spent(outpoint: string): Promise<SpendState>;
+  /**
+   * The chain's word on many outpoints at once: spent, or unspent (which also means its transaction is known), or
+   * 'unknown' (a transaction or output it has never seen). One it gave no clean answer for is left out, and is then
+   * asked about on its own. Absent: every coin is asked about on its own.
+   */
+  look?(outpoints: string[]): Promise<Map<string, SpendState | { state: 'unknown' }>>;
   /** A row's record (customInstructions) as JSON, decrypting what the permissions manager encrypted. */
   readRecord?(customInstructions: string): Promise<Record<string, unknown> | undefined>;
   /**
@@ -396,12 +402,23 @@ export type ChainTx = { state: 'found'; rawTx: number[] } | { state: 'unknown' }
 
 /** What only the chain can settle: a coin the backup says is spendable, or a status it gives a transaction. */
 export type Admission =
-  | { kind: 'coin'; txid: string; vout: number; claim?: undefined }
+  | {
+      kind: 'coin';
+      txid: string;
+      vout: number;
+      claim?: undefined;
+      /**
+       * No copy says it is spendable: one held it back when it was sent on, and only the chain can tell that from a coin
+       * long spent. Not counted as arriving, and "spent" is taken at once.
+       */
+      quiet?: true;
+    }
   | {
       kind: 'tx';
       txid: string;
       claim: string;
       vout?: undefined;
+      quiet?: undefined;
     };
 
 export type InboundReport = {
@@ -871,8 +888,8 @@ export async function verifyInboundChunk(
     o.change = false;
     report.quarantined++;
   };
-  const admitLater = (txid: string, vout: number) => {
-    report.admissions.push({ kind: 'coin', txid, vout });
+  const admitLater = (txid: string, vout: number, quiet?: true) => {
+    report.admissions.push({ kind: 'coin', txid, vout, ...(quiet && { quiet }) });
     report.queued++;
   };
 
@@ -991,7 +1008,7 @@ export async function verifyInboundChunk(
     report.keptTx++;
   }
 
-  /** The status a row's spender has once this page is merged: this page's row, unless it was kept; else the device's. */
+  /** The status a transaction (a row's spender, or the one it is an output of) has once this page is merged: this page's row, unless it was kept; else the device's. */
   const spenderStatus = async (remoteTxId: number): Promise<string | undefined> => {
     const page = pageTx.get(remoteTxId);
     if (page && !keptTx.has(remoteTxId)) return page.status;
@@ -1204,7 +1221,15 @@ export async function verifyInboundChunk(
       o.spendable = false;
       o.spentBy = undefined;
       admitLater(o.txid, o.vout);
-    }
+    } else if (
+      o.basketId != null &&
+      typeof o.transactionId === 'number' &&
+      SETTLED_TX.has(String(await spenderStatus(o.transactionId)))
+    )
+      // Not spendable there, and by no payment: often a coin the copy that sent it was still checking when it filled this
+      // backup (a restored device's first push to a new one, 30 Dec 2026). Taken at its word it was set aside here for
+      // good, with the other copy's row at the very same time, so nothing ever asked again. The chain is asked.
+      admitLater(o.txid, o.vout, true);
   }
 
   // Token tags (amt:, bsv21:, sym:, dec:) are where a send falls back to when a record has no amount or id: one
@@ -1356,6 +1381,8 @@ export type PendingAdmission = Admission & {
    * Missing on entries written before 6 Nov 2026.
    */
   waitingFor?: 'row' | 'other';
+  /** It waits on this device's own state (a payment here still using it), not on the chain. */
+  ours?: true;
 };
 
 export type AdmissionList = {
@@ -1435,7 +1462,7 @@ function idbAdmissionList(name: string): AdmissionList {
             had
               ? {
                   ...had,
-                  ...(a.kind === 'tx' ? { claim: a.claim } : {}),
+                  ...(a.kind === 'tx' ? { claim: a.claim } : a.quiet ? {} : { quiet: undefined }),
                   ...(fresh ? { tries: 0, nextAt: Math.min(had.nextAt, now) } : {}),
                 }
               : { ...a, key, identityKey, firstAt: now, nextAt: now + Math.max(0, opts?.delayMs ?? 0), tries: 0 },
@@ -1526,6 +1553,10 @@ export type AdmitReport = {
  * chain stops answering.
  */
 const RUN_LIMIT = 100;
+/** …and when coins are asked about many at a time: how many, and how many askings go ahead of the coin being settled. */
+const BULK_RUN_LIMIT = 600;
+const LOOK_SIZE = 20;
+const LOOK_AHEAD = 2;
 /** An unclear chain answer: asked again after these (then the doubling wait). It never ends the run. */
 const UNCLEAR_RETRY_MS = [5_000, 15_000];
 /** Unclear chain answers in a row after which a run asks the chain nothing more (task 69 review, A4: a WoC outage). */
@@ -1551,6 +1582,9 @@ const OWN_COIN_BASKETS: ReadonlySet<string> = new Set([
   ...[FUNDING_BASKET, DEPOSIT_BASKET, ORDINALS_BASKET, BSV21_BASKET, BSV20_BASKET, OPNS_BASKET, LOCK_BASKET],
   ...['ordinals', 'p 1sat ordinals', 'p 1sat bsv21', 'p 1sat opns', 'p 1sat lock'],
 ]);
+
+/** The coins the balance counts. */
+const MONEY_BASKETS: ReadonlySet<string> = new Set([FUNDING_BASKET, DEPOSIT_BASKET]);
 
 const runs = new Map<string, Promise<unknown>>();
 /** The last entry whose row each list's pre-pass looked up, by store and account: the next run goes on after it. */
@@ -1642,16 +1676,11 @@ async function hasRow(store: AdmitStore, userId: number, e: PendingAdmission): P
 type CoinClass = 0 | 1 | 2;
 
 /**
- * `due` with its coin entries ordered plain BSV first, then tokens, then the rest, each newest first. Transactions stay
- * in front. Reads this device's own rows only; the order is all it decides. Not reordered when everything fits one run.
+ * `due` with its coin entries ordered money first (wallet change and the funding and deposit baskets, the biggest coin
+ * first), then tokens, then the rest, each newest first. Transactions stay in front. Reads this device's own rows only;
+ * the order is all it decides.
  */
-async function plainFirst(
-  store: AdmitStore,
-  userId: number,
-  due: PendingAdmission[],
-  limit: number,
-): Promise<PendingAdmission[]> {
-  if (due.length <= limit) return due;
+async function plainFirst(store: AdmitStore, userId: number, due: PendingAdmission[]): Promise<PendingAdmission[]> {
   const baskets = new Map<number, string>();
   try {
     for (const b of (await store.findOutputBaskets?.({ partial: { userId } })) ?? [])
@@ -1659,10 +1688,10 @@ async function plainFirst(
   } catch {
     // no basket names: change and token scripts still sort
   }
-  const rank = new Map<string, { cls: CoinClass; at: number; id: number }>();
+  const rank = new Map<string, { cls: CoinClass; sats: number; at: number; id: number }>();
   for (const e of due) {
     if (e.kind !== 'coin') continue;
-    let r: { cls: CoinClass; at: number; id: number } = { cls: 2, at: 0, id: 0 };
+    let r: { cls: CoinClass; sats: number; at: number; id: number } = { cls: 2, sats: 0, at: 0, id: 0 };
     try {
       const [t] = await store.findTransactions({ partial: { userId, txid: e.txid }, noRawTx: true });
       const rows =
@@ -1674,13 +1703,18 @@ async function plainFirst(
         const name = row.basketId != null ? baskets.get(row.basketId) : undefined;
         const script = hex(row.lockingScript);
         const cls: CoinClass =
-          isWalletChange(row) || name === 'default'
+          isWalletChange(row) || (name !== undefined && MONEY_BASKETS.has(name))
             ? 0
             : (name !== undefined && TOKEN_BASKETS.includes(name)) || (script && tokenFacts(script, e.txid, e.vout))
               ? 1
               : 2;
         const at = time(row.updated_at);
-        r = { cls, at: Number.isNaN(at) ? Number.MAX_SAFE_INTEGER : at, id: row.outputId ?? 0 };
+        r = {
+          cls,
+          sats: cls === 0 ? (row.satoshis ?? 0) : 0,
+          at: Number.isNaN(at) ? Number.MAX_SAFE_INTEGER : at,
+          id: row.outputId ?? 0,
+        };
       }
     } catch {
       // unreadable: ordered last, still checked
@@ -1693,7 +1727,7 @@ async function plainFirst(
     .sort((a, b) => {
       const x = rank.get(a.key)!;
       const y = rank.get(b.key)!;
-      return x.cls - y.cls || y.at - x.at || y.id - x.id;
+      return x.cls - y.cls || y.sats - x.sats || y.at - x.at || y.id - x.id;
     });
   return [...txs, ...coins];
 }
@@ -1753,13 +1787,27 @@ async function admitOnce(
       e.tries = 0;
     }
   }
-  const limit = opts.limit ?? RUN_LIMIT;
+  const limit = opts.limit ?? (v.look ? BULK_RUN_LIMIT : RUN_LIMIT);
   const dueAll = all
     .filter((e) => e.nextAt <= now)
     .sort((a, b) => (a.kind !== b.kind ? (a.kind === 'tx' ? -1 : 1) : a.nextAt - b.nextAt));
-  // Only the order changes (never what counts as spendable): when more are due than one run takes, plain BSV coins go
-  // first, newest first, then tokens, then names, NFTs and ordinals.
-  const due = (await plainFirst(store, userId, dueAll, limit)).slice(0, limit);
+  // Only the order changes (never what counts as spendable): money first, the biggest coin first, then tokens, then a
+  // site's coins, names, NFTs and ordinals.
+  const due = (await plainFirst(store, userId, dueAll)).slice(0, limit);
+  // The chain's word on the coins, many at a time and a few askings ahead (a restore can bring hundreds).
+  const coins = due.filter((e) => e.kind === 'coin').map((e) => `${e.txid}.${e.vout ?? 0}`);
+  const asked = new Map<string, number>(coins.map((op, i) => [op, Math.floor(i / LOOK_SIZE)]));
+  const answers: Promise<Map<string, SpendState | { state: 'unknown' }>>[] = [];
+  /** What the many-at-once lookup said about a coin; undefined: no clean answer (or no such lookup), ask on its own. */
+  const looked = async (op: string) => {
+    const at = asked.get(op);
+    if (!v.look || at === undefined) return undefined;
+    for (let i = answers.length; i <= at + LOOK_AHEAD && i * LOOK_SIZE < coins.length; i++)
+      answers.push(v.look(coins.slice(i * LOOK_SIZE, (i + 1) * LOOK_SIZE)).catch(() => new Map()));
+    const said = (await answers[at]).get(op);
+    if (said) unclearInRow = 0;
+    return said;
+  };
   /** Transactions still to be settled: a coin of one of them waits as long as its transaction does. */
   const txQueued = new Set(all.filter((e) => e.kind === 'tx').map((e) => e.txid));
 
@@ -1787,6 +1835,7 @@ async function admitOnce(
         : {
             ...e,
             waitingFor,
+            ours: why === 'local' && waitingFor === 'other' ? true : undefined,
             tries: e.tries + 1,
             nextAt: at ?? now + Math.min(MAX_WAIT_MS, FIRST_WAIT_MS * 2 ** Math.min(e.tries, 20)),
           },
@@ -2091,8 +2140,11 @@ async function admitOnce(
     if (local === null) return refuse(e, "the stored transaction doesn't hash to its txid");
     if (local && !sameOutput(local.outputs[vout], row, script))
       return refuse(e, 'the row differs from its transaction');
-    const st = heard(await v.spent(`${e.txid}.${vout}`).catch((): SpendState => ({ state: 'unclear' })));
+    const said = await looked(`${e.txid}.${vout}`);
+    if (said?.state === 'unknown') return wait(e, 'chain'); // a transaction it has never seen: no proof either way (F4b)
+    const st = said ?? heard(await v.spent(`${e.txid}.${vout}`).catch((): SpendState => ({ state: 'unclear' })));
     if (st.state === 'unclear') return unclearWait(e);
+    if (st.state === 'spent' && e.quiet) return refuse(e, 'the chain says spent');
     if (st.state === 'spent') {
       if (e.spentAt !== undefined && now - e.spentAt >= SPENT_RECHECK_MS) {
         await markSpentForBackups(row.outputId!, row);
@@ -2106,7 +2158,7 @@ async function admitOnce(
       if (c.state !== 'found') return wait(e, 'chain');
       if (!sameOutput(parseRawTx(c.rawTx, e.txid)?.outputs[vout], row, script))
         return refuse(e, "the chain's transaction differs from the row");
-    } else {
+    } else if (!said) {
       // WhatsOnChain answers /spent with 404 for an outpoint it has never seen (F4b): unspent only for a known one.
       const k = await known(e.txid);
       if (k === 'unclear') return unclearWait(e);
@@ -2212,7 +2264,19 @@ export const HELD_TOKEN_DELAY_MS = 60_000;
 export async function requeueHeldTokenCoins(
   store: AdmitStore,
   identityKey: string,
-  opts: { baskets?: string[]; now?: () => number; limit?: number } = {},
+  opts: {
+    baskets?: string[];
+    now?: () => number;
+    limit?: number;
+    /** As a coin no copy says is spendable (PendingAdmission quiet). */
+    quiet?: true;
+    /** Asked about at once, not after HELD_TOKEN_DELAY_MS. */
+    delayMs?: number;
+    /** Coins ("txid.vout") something else here set aside and looks after itself (the coin check's cleared list). */
+    skip?: ReadonlySet<string>;
+    /** The name of this group's own cursor. */
+    cursor?: string;
+  } = {},
 ): Promise<number> {
   const user = (await store.findUsers({ partial: { identityKey } }))[0];
   if (!user || typeof store.findOutputBaskets !== 'function') return 0;
@@ -2230,14 +2294,15 @@ export async function requeueHeldTokenCoins(
     for (const r of await store.findOutputs({ partial: { userId, basketId: basket.basketId, spendable: false } })) {
       if (r.spendable === true || r.spentBy != null) continue;
       if (typeof r.outputId !== 'number' || typeof r.transactionId !== 'number' || !r.txid) continue;
-      if (isReserved(reserved, r.txid, r.vout)) continue;
+      if (isReserved(reserved, r.txid, r.vout) || opts.skip?.has(`${r.txid.toLowerCase()}.${r.vout}`)) continue;
       const refusedAt = notes.get(`refused|${r.txid}.${r.vout}`);
       if (refusedAt !== undefined && now - refusedAt < REFUSED_SKIP_MS) continue;
       candidates.push(r as never);
     }
   }
   candidates.sort((x, y) => x.outputId - y.outputId);
-  const cursor = notes.get('heldTokenCursor') ?? 0;
+  const cursorName = opts.cursor ?? 'heldTokenCursor';
+  const cursor = notes.get(cursorName) ?? 0;
   const start = candidates.findIndex((r) => r.outputId > cursor);
   const ordered = start < 0 ? candidates : [...candidates.slice(start), ...candidates.slice(0, start)];
   const held: Admission[] = [];
@@ -2253,13 +2318,86 @@ export async function requeueHeldTokenCoins(
     last = r.outputId;
     const t = statusOf.get(r.transactionId);
     if (!t || !SETTLED_TX.has(t)) continue;
-    held.push({ kind: 'coin', txid: r.txid, vout: r.vout });
+    held.push({ kind: 'coin', txid: r.txid, vout: r.vout, ...(opts.quiet && { quiet: opts.quiet }) });
   }
   // Next run goes on after the last row looked at; a run that looked at every row starts from the beginning again.
-  await list.setNote(identityKey, 'heldTokenCursor', held.length >= limit ? last : undefined).catch(() => undefined);
+  await list.setNote(identityKey, cursorName, held.length >= limit ? last : undefined).catch(() => undefined);
   if (!held.length) return 0;
-  await list.add(identityKey, held, now, { delayMs: HELD_TOKEN_DELAY_MS });
+  await list.add(identityKey, held, now, { delayMs: opts.delayMs ?? HELD_TOKEN_DELAY_MS });
   return held.length;
+}
+
+/**
+ * Every coin held not spendable here with no spend recorded, money first, goes to the chain check: what an earlier
+ * restore passed over (verifyInboundChunk rule 3), and what a site needs back in its own basket (a site is only shown
+ * coins that are spendable). As the token check above, with its limits; not one the automatic coin check set aside, which
+ * has its own way back. Returns how many were listed.
+ */
+export async function requeueHeldCoins(
+  store: AdmitStore,
+  identityKey: string,
+  opts: { skip?: ReadonlySet<string>; now?: () => number } = {},
+): Promise<number> {
+  const user = (await store.findUsers({ partial: { identityKey } }))[0];
+  if (!user || typeof store.findOutputBaskets !== 'function') return 0;
+  const names = (await store.findOutputBaskets({ partial: { userId: user.userId } }))
+    .map((b) => b.name)
+    .filter((n): n is string => !!n && !TOKEN_BASKETS.includes(n));
+  const quiet = { ...opts, quiet: true as const, delayMs: 0, limit: 1000 };
+  const money = names.filter((n) => MONEY_BASKETS.has(n));
+  const rest = names.filter((n) => !MONEY_BASKETS.has(n));
+  return (
+    (await requeueHeldTokenCoins(store, identityKey, { ...quiet, baskets: money, cursor: 'heldMoneyCursor' })) +
+    (await requeueHeldTokenCoins(store, identityKey, { ...quiet, baskets: rest, cursor: 'heldOtherCursor' }))
+  );
+}
+
+/** Which listed coins are money, by entry key: what a coin is doesn't change. */
+const isMoney = new Map<string, boolean>();
+/** The money coins of the check now going on, by store and account. */
+const checking = new Map<string, Set<string>>();
+/**
+ * How far the check of the coins the balance counts has got; undefined when none is waiting, so the balance is final. A
+ * coin the chain calls spent, or one a payment here is still using, is not waited for. `waiting`: every one left has been
+ * asked about and the network gave no answer.
+ */
+export async function coinCheckProgress(
+  store: AdmitStore,
+  identityKey: string,
+): Promise<{ done: number; total: number; waiting?: true } | undefined> {
+  const sik = store.getSettings().storageIdentityKey;
+  const at = `${sik}|${identityKey}`;
+  const user = (await store.findUsers({ partial: { identityKey } }))[0];
+  if (!user) return undefined;
+  const left: PendingAdmission[] = [];
+  let baskets: Set<number> | undefined;
+  for (const e of await admissionListFor(sik).list(identityKey)) {
+    if (e.kind !== 'coin' || e.spentAt !== undefined || e.ours) continue;
+    const key = `${sik}|${e.key}`;
+    if (!isMoney.has(key)) {
+      baskets ??= new Set(
+        ((await store.findOutputBaskets?.({ partial: { userId: user.userId } })) ?? [])
+          .filter((b) => b.name && MONEY_BASKETS.has(b.name))
+          .map((b) => b.basketId!),
+      );
+      const [row] = await store.findOutputs({ partial: { userId: user.userId, txid: e.txid, vout: e.vout } });
+      if (!row) continue; // its page is still to come
+      isMoney.set(key, isWalletChange(row) || (row.basketId != null && baskets.has(row.basketId)));
+    }
+    if (isMoney.get(key)) left.push(e);
+  }
+  if (!left.length) {
+    checking.delete(at);
+    return undefined;
+  }
+  const seen = checking.get(at) ?? new Set<string>();
+  checking.set(at, seen);
+  for (const e of left) seen.add(e.key);
+  return {
+    done: seen.size - left.length,
+    total: seen.size,
+    ...(left.every((e) => e.tries > 0) && { waiting: true as const }),
+  };
 }
 
 // ── the wallet's own keys ──

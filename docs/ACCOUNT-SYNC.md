@@ -100,7 +100,8 @@ Known limits:
    `SUPABASE_SERVICE_ROLE_KEY` are already there for paymail. `ACCOUNT_SYNC_ORIGIN` is needed only if the wallet's
    `BWALLET_PAYMAIL_API` is not `https://pay.bwallet.space`; the two must match exactly.
 3. Deploy the site.
-4. Build the wallets with `VITE_ACCOUNT_SYNC=1`, all channels, so the phone and Chrome both have it.
+4. Build the wallets with `VITE_ACCOUNT_SYNC=1`, all channels, so the phone and Chrome both have it. A build that
+   sets neither that nor `VITE_ACCOUNT_SYNC=0` (left out on purpose) stops.
 5. Check on two devices with test accounts, then release. The store privacy answers should mention the sealed copy.
 
 To stop it: unset `ACCOUNT_SYNC_ENABLED`. Wallets say they couldn't sync and keep all their accounts. A build without

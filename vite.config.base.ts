@@ -1,3 +1,4 @@
+import { accountSyncFlag } from './scripts/lib/accountSyncFlag';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -70,6 +71,7 @@ export const dropBmintNotesInStore = (): Plugin => ({
 export default defineConfig({
   base: './',
   plugins: [
+    accountSyncFlag(),
     react(),
     tailwindcss(),
     dropDracoInStore(),

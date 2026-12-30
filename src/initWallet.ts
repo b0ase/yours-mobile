@@ -27,7 +27,7 @@ import {
 } from './services/receiveWatch';
 import { makeSpendCheck, wocSpendLookup } from './services/spendCheck';
 import { createTakenRecheck } from './services/takenRecheck';
-import { recordAutoCleared } from './services/autoCoinResync';
+import { AUTO_RESYNC_KEY, recordAutoCleared, type AutoResyncState } from './services/autoCoinResync';
 import { wocSpentStatus } from './services/coinPreflight';
 import { endLocalCancels } from './services/localCancel';
 import { markOldPaymentsOnce } from './services/spentByPayments';
@@ -123,6 +123,8 @@ import {
   installInboundSyncGuard,
   registerInboundVerifier,
   admitPending,
+  coinCheckProgress,
+  requeueHeldCoins,
   requeueHeldTokenCoins,
   walletOwnership,
   walletRecords,
@@ -432,6 +434,8 @@ export interface AccountContext {
    * other device, the last device-sync pull. Reads only.
    */
   balanceTruth: () => Promise<BalanceTruth>;
+  /** How many of the wallet's own coins are checked, while any are not (services/inboundSync.ts coinCheckProgress). */
+  coinCheck: () => ReturnType<typeof coinCheckProgress>;
   /**
    * Instant receive (services/receiveWatch.ts): the UI in front (APP_FOREGROUND) watches the receive addresses every
    * ~3 s; APP_BACKGROUND stops it.
@@ -680,6 +684,7 @@ const storageUrls =
 const checkBackupRows = (keys: Keys, account: Account | undefined, storageIdentityKey: string) => {
   installInboundSyncGuard(StorageIdb);
   const root = parsePrivateKey(keys.identityWif);
+  const woc = wocChainLookups();
   const verifier: InboundVerifier = {
     owns: walletOwnership(root, [
       legacyOrdKey(keys.ordWif, account?.addresses?.ordAddress),
@@ -688,7 +693,9 @@ const checkBackupRows = (keys: Keys, account: Account | undefined, storageIdenti
     // Two WhatsOnChain questions per coin, one pacer: together ~3 calls a second (anonymous WoC).
     // WhatsOnChain first; when it has no clear answer, the 1Sat stack (once the factory has made its services): one
     // outage never decides an honest coin (review 16d, D2).
-    ...eitherChainSource(wocChainLookups(), () => second),
+    ...eitherChainSource(woc, () => second),
+    // Many coins in one request (a restore brings hundreds): one WhatsOnChain doesn't answer for is asked as above.
+    look: woc.look,
     readRecord: walletRecords(root),
     log: (...a) => console.warn(...a),
   };
@@ -1061,10 +1068,27 @@ export const initWallet = async (
       console.warn('[inbound-sync] held token coins not listed:', e);
     }
   };
+  /** Every other coin held back with no spend recorded, as often: what a restore before this passed over. */
+  const requeueHeldCoinsIfDue = async (device: AdmitStore, identityKey: string) => {
+    const key = `bwxHeldCoinRecheckAt:${identityKey}`;
+    try {
+      const got = await chrome.storage.local.get([key, AUTO_RESYNC_KEY]);
+      if (Date.now() - Number(got[key] ?? 0) < HELD_TOKENS_EVERY_MS) return;
+      // Coins the automatic check set aside have their own way back (both lookups must call them unspent).
+      const cleared = (got[AUTO_RESYNC_KEY] as AutoResyncState | undefined)?.[identityKey]?.cleared ?? {};
+      const skip = new Set(Object.keys(cleared).map((op) => op.toLowerCase().replace('_', '.')));
+      const n = await requeueHeldCoins(device, identityKey, { skip });
+      await chrome.storage.local.set({ [key]: Date.now() });
+      if (n) console.warn(`[inbound-sync] ${n} coin(s) held not spendable here: asking the chain`);
+    } catch (e) {
+      console.warn('[inbound-sync] held coins not listed:', e);
+    }
+  };
   const admitBackupRows = async (): Promise<AdmitReport | undefined> => {
     const device = deviceStore();
     if (!device || admitClosed) return undefined;
     const { identityKey } = await storage.getAuth();
+    await requeueHeldCoinsIfDue(device, identityKey);
     await requeueHeldTokensIfDue(device, identityKey);
     const r = await admitPending(device, identityKey, stopBackupCheck.verifier, { prompt: admitPrompt }).catch(
       (e: unknown) => {
@@ -2867,6 +2891,10 @@ export const initWallet = async (
     sweepDeposits: () => sweepPlainDeposits(actionCtx),
     creditArriving: () => runReceiveGuard(),
     balanceSplit: () => balanceSplit(baseWallet, { accountedFor, spenderCarries: carriesVia(deviceReads) }),
+    coinCheck: async () => {
+      const device = deviceStore();
+      return device ? coinCheckProgress(device, (await storage.getAuth()).identityKey) : undefined;
+    },
     balanceTruth: async () => {
       const now = Date.now();
       const r = await deviceReads().catch(() => undefined);

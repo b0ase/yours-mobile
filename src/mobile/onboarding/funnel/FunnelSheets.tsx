@@ -9,6 +9,7 @@ import { sendMessageAsync } from '../../../utils/chromeHelpers';
 import { YoursEventName } from '../../../inject';
 import { SWAP_ENABLED } from '../../storeBuild';
 import { logStep, satsToUsd, usdLabel, type FunnelProduct } from './funnel';
+import { CoinCheckNote } from '../../../components/CoinCheckNote';
 
 /**
  * The funnel's two sheets (funnel.ts): "Get bWalletX" after the free taste, and "Add a little BSV" before the first
@@ -171,6 +172,7 @@ export const AddFundsSheet = ({
       <p className="text-sm -mt-1" style={{ color: MUTED }}>
         {product.funds.body.replace('{cost}', cost)}
       </p>
+      <CoinCheckNote className="text-sm -mt-1" style={{ color: MUTED }} />
       {mode === 'pick' ? (
         <div className="flex flex-col gap-2">
           <NotInRegion />

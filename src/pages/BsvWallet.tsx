@@ -37,6 +37,8 @@ import { Show } from '../components/Show';
 import { TopNav } from '../components/TopNav';
 import { RefreshGlyph, UpToDateAnnouncer, useUpToDate } from '../components/RefreshGlyph';
 import { BalanceTruthLines } from '../components/BalanceTruthLines';
+import { CoinCheckNote } from '../components/CoinCheckNote';
+import { useCoinCheck } from '../utils/coinCheck';
 import { HeldPayments } from '../components/HeldPayments';
 import { useBottomMenu } from '../hooks/useBottomMenu';
 import { useSnackbar } from '../hooks/useSnackbar';
@@ -924,7 +926,9 @@ export const BsvWallet = () => {
 
   const [isRefreshing, setIsRefreshing] = useState(false);
   // Manual refresh that found nothing new: the refresh icon turns into a tick for a moment (no toast).
-  const [upToDate, showUpToDate] = useUpToDate();
+  const [refreshed, showUpToDate] = useUpToDate();
+  const checking = useCoinCheck();
+  const upToDate = refreshed && !checking; // never "Up to date" while coins are still being checked
   const [getBsvOpen, setGetBsvOpen] = useState(false);
   // web.bwalletx.com/wallet?get=bsv (Scam City's BSV ATMs): open the Get BSV sheet, then drop the param.
   useEffect(() => {
@@ -1471,6 +1475,7 @@ export const BsvWallet = () => {
       return;
     }
     const maxSats = Math.round(bsvBalance * BSV_DECIMAL_CONVERSION);
+    if (checking) addSnackbar('Some of your coins are still being checked, so this isn’t everything yet.', 'info');
     setSatSendAmount(maxSats);
     // MAX is single-recipient only. Preserve the existing recipient's id and
     // address/paymail so we don't wipe the user's input or remount the card.
@@ -1881,6 +1886,9 @@ export const BsvWallet = () => {
               <UpToDateAnnouncer done={upToDate} />
             )}
           </div>
+          {!balanceLoading && (
+            <CoinCheckNote className="mt-1 text-[12px] font-semibold" style={{ color: theme.color.global.gray }} />
+          )}
           {showSyncRetry({ failed: balanceFailed, known: balanceKnown }) && (
             <button
               type="button"

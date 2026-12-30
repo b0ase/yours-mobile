@@ -68,6 +68,7 @@ const BAPP_PAGES: Record<string, string> = {
 };
 import './wide.css';
 import { useChartsAllowed, useExchangeTab } from '../region/useRegion';
+import { CoinCheckNote } from '../../components/CoinCheckNote';
 
 const HistoryScreen = lazy(() => import('../wallet/HistoryScreen'));
 const BsvPriceChart = lazy(() => import('../wallet/PriceChart').then((m) => ({ default: m.BsvPriceChart })));
@@ -476,6 +477,7 @@ const WideShell = ({ children }: { children: ReactNode }) => {
               {feed
                 ? `${!names.paymail && names.handle ? ' · ' : ''}${feed.bsvBalance.toLocaleString('en-GB', { maximumFractionDigits: 4 })} BSV`
                 : ''}
+              {feed && <CoinCheckNote short before=" · " />}
             </div>
           </div>
           <span className="ww-muted">⌄</span>

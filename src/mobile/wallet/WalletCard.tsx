@@ -61,6 +61,8 @@ import { bsvCents, rateLine, usdCents } from '../../utils/balanceUsd';
 import { exchangeRateAgeMs } from '../../utils/exchangeRate';
 import { pendingSatsNow, subscribePendingSats } from '../../utils/pendingBalance';
 import { PendingLine } from './PendingLine';
+import { CoinCheckNote } from '../../components/CoinCheckNote';
+import { useCoinCheck } from '../../utils/coinCheck';
 import { BalanceTruthLines } from '../../components/BalanceTruthLines';
 import { HeldPayments } from '../../components/HeldPayments';
 import { useDisplayCurrency } from '../../hooks/useDisplayCurrency';
@@ -161,7 +163,7 @@ const WalletCardInner = ({
   receiveAddress,
   onRefresh,
   refreshing = false,
-  upToDate = false,
+  upToDate: refreshed = false,
   balanceHidden = false,
   rate = 0,
 }: WalletCardProps) => {
@@ -173,6 +175,8 @@ const WalletCardInner = ({
   const known = view === 'amount';
 
   // Received and counted, not yet in a block (services/receiveWatch.ts): shown as "pending" under the amount.
+  const checking = useCoinCheck();
+  const upToDate = refreshed && !checking; // never "Up to date" while coins are still being checked
   const incoming = useSyncExternalStore(subscribePendingSats, pendingSatsNow, () => 0);
   // The last real balance read for this account minus the spends not yet in it (liveBus.ts liveCardSats), never the page's
   // number minus them: the page may already have lowered it (review of #558 round 3).
@@ -668,6 +672,7 @@ const WalletCardInner = ({
                 <span className={`bw-wcard-sats${upToDate ? ' is-uptodate' : ''}`}>
                   {upToDate ? 'Up to date' : unit === 'usd' ? cardSats(animSats) : formatUSD(animUsd)}
                 </span>
+                <CoinCheckNote className="bw-wcard-pending" />
                 <PendingLine sats={sats} pending={incoming} unit={unit} rate={rate} hidden={balanceHidden} />
                 <UpToDateAnnouncer done={upToDate} label="Balance is up to date" />
                 <LiveTicker hidden={balanceHidden} />

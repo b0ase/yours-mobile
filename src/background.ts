@@ -5125,6 +5125,8 @@ if (!(
       'STORAGE_MOVE_TO_DEVICE',
       // The balance card's truth lines (services/balanceTruth.ts): read only.
       'BALANCE_TRUTH',
+      // How far the check of the wallet's own coins has got (utils/coinCheck.ts): read only.
+      'COIN_CHECK',
       'STORAGE_REPAIR_WALLET',
       'STORAGE_REPAIR_SYNC',
       'STORAGE_RECOVER_MINED',
@@ -5621,6 +5623,21 @@ if (!(
             return true;
           }
           sendResponse({ type: 'STORAGE_MOVE_STATUS', success: true, data: moveStatus() });
+          return true;
+        case 'COIN_CHECK':
+          (async () => {
+            try {
+              await ensureWallet(true);
+              if (!accountContext) throw new Error('Wallet not initialized');
+              sendResponse({ type: 'COIN_CHECK', success: true, data: (await accountContext.coinCheck()) ?? null });
+            } catch (error) {
+              sendResponse({
+                type: 'COIN_CHECK',
+                success: false,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          })();
           return true;
         case 'BALANCE_TRUTH':
           // Unsent payments holding coins, coins arriving from the other device, the last device-sync pull. Reads

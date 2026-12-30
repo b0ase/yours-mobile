@@ -24,6 +24,7 @@ import {
   type RangeId,
 } from './portfolioMath';
 import { BPulse } from '../../components/BPulse';
+import { CoinCheckNote } from '../../components/CoinCheckNote';
 
 /**
  * Portfolio vs market (owner, 10 Oct 2026): the price tile top-left opens this. How the account did over 1D–All
@@ -385,6 +386,7 @@ export const PortfolioScreen = ({
           <div className="text-4xl font-bold tracking-tight" style={{ letterSpacing: '-0.02em' }}>
             {price > 0 ? formatUSD(totalUsd) : '—'}
           </div>
+          <CoinCheckNote className="text-xs" style={{ color: MUTED }} />
           {calc && rows && (
             <div className="mt-1 text-sm font-semibold flex items-center gap-1.5" style={{ color: tone(calc.profit) }}>
               {calc.profit >= 0 ? <TrendingUp size={15} /> : <TrendingDown size={15} />}
