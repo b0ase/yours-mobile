@@ -10,7 +10,9 @@ const mem = new Map<string, string>();
   removeItem: (k: string) => void mem.delete(k),
 };
 const { getSub, makePot, saveSub } = await import('./pots');
-const { payDue } = await import('./payDue');
+const { payDue: withList } = await import('./payDue');
+/** Without the list of paid bills: this file is about the rest (paidBills.test.ts has the list). */
+const payDue: typeof withList = (deps, now) => withList({ bills: null, ...deps }, now);
 const { applyStoppedSites, blockSiteLabel, noteSubscribedSites, siteSubsLine } = await import('./stopSiteSubs');
 const { noteStoppedSite, subscribedSiteCount } = await import('../../services/stoppedSites');
 

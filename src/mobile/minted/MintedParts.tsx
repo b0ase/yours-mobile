@@ -25,6 +25,7 @@ import {
   dateLabel,
   EMPTY_TEXT,
   EMPTY_TITLE,
+  NAME,
   nounFor,
   PAYMENT_NOTE,
   PUBLIC_VIEW,
@@ -46,6 +47,23 @@ const SEEN: Record<Seen, typeof Lock> = { private: Lock, encrypted: KeyRound, pu
 /** The app a document or a spreadsheet belongs to, by its own tile. */
 const tileFor = (i: MintedItem): string | undefined =>
   i.source === 'documents' ? documentsTile : !STORE_BUILD && i.source === 'sheets' ? spreadsheetsTile : undefined;
+
+/** The page's title. The first letter is our b (the app glyph's path), so the whole name is given to screen readers. */
+export const VaultName = () => (
+  <h1 aria-label={NAME}>
+    <svg viewBox="23 8 74 100" aria-hidden="true" focusable="false">
+      <path
+        fill="currentColor"
+        fillRule="evenodd"
+        d="M45 12V44.5A33 33 0 1 1 27 72V30L45 12ZM60 57A15 15 0 1 0 60.01 57Z"
+      />
+    </svg>
+    <span aria-hidden="true">
+      {NAME.slice(1, -1)}
+      <b>{NAME.slice(-1)}</b>
+    </span>
+  </h1>
+);
 
 /** Painted from memory: it has no address that could be copied, cached or opened. */
 const Thumb = ({ picture }: { picture: ImageBitmap }) => {

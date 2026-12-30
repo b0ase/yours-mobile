@@ -1,7 +1,8 @@
 import { STORE_BUILD } from '../storeBuild';
 import type { Detail, MintedItem, MintedKind, Seen } from './types';
 
-/** Every word on the Minted page. */
+/** Every word on the bVaultX page. */
+export const NAME = 'bVaultX';
 export type Filter = 'all' | 'picture' | 'music' | 'video' | 'document' | 'sheet' | 'other';
 export const FILTERS: { id: Filter; label: string }[] = [
   { id: 'all', label: 'All' },

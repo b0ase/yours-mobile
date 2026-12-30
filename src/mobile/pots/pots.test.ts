@@ -32,7 +32,7 @@ const {
 } = await import('./pots');
 const { payDue: pay } = await import('./payDue');
 /** With more than one due, the person has said to pay them all; asking is tested in billsDue.test.ts. */
-const payDue: typeof pay = (deps, now) => pay({ agreed: () => true, ...deps }, now);
+const payDue: typeof pay = (deps, now) => pay({ bills: null, agreed: () => true, ...deps }, now);
 const { getPending } = await import('./pots');
 const { parseConfig, DEFAULT_CONFIG, getRemoteConfig, resetRemoteConfigFailure, CONFIG_FAIL_TTL } =
   await import('../config/remoteConfig');

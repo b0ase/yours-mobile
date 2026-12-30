@@ -143,7 +143,7 @@ const BillsDueHost = () => {
   const sub = first ? stillDue(first) : null;
   // Paid, paused or cancelled meanwhile: nothing left to ask.
   useEffect(() => {
-    if (first && !sub) answerBills(first, null);
+    if (first && !sub) void answerBills(first, null);
   }, [first, sub]);
   if (!first || !sub) return null;
   return (
@@ -152,7 +152,7 @@ const BillsDueHost = () => {
         key={`${first.id}|${first.due.length}`}
         bills={first}
         sub={sub}
-        onAnswer={(a) => answerBills(first, a) && chargeSoon()}
+        onAnswer={(a) => void answerBills(first, a).then((pay) => pay && chargeSoon())}
       />
     </AppearShield>
   );
