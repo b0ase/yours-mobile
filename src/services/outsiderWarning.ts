@@ -39,8 +39,11 @@ let ask: OutsiderAsk = async () => false;
 export const setOutsiderAsk = (fn: OutsiderAsk) => void (ask = fn);
 
 /** A pairing that says it is one of our apps opened its first document. */
-export type OpenedNotice = (o: { originator: string; app: string; what: string }) => void;
-let opened: OpenedNotice = () => undefined;
+/** Done when it is written down: until then it isn't counted as said. */
+export type OpenedNotice = (o: { account: string; originator: string; app: string; what: string }) => Promise<void>;
+let opened: OpenedNotice = async () => {
+  throw new Error('nowhere to write it yet');
+};
 export const setOpenedNotice = (fn: OpenedNotice) => void (opened = fn);
 
 /**
@@ -320,17 +323,27 @@ export function guardOutsiders<T extends object>(
     return grant.call(manager, { ...p, ephemeral: true });
   };
 
+  /** Pairings whose note is being written, or is known to be. */
+  const told = new Set<string>();
+  const sayOpened = async (site: string, app: string, what: string) => {
+    if (told.has(site)) return;
+    told.add(site);
+    try {
+      if (await hand.told(site)) return;
+      // The note first, and only then that it was made: closing the wallet in between makes it twice, never not at all.
+      await opened({ account: deps.account, originator: site, app, what });
+      await hand.tell(site, now());
+    } catch {
+      told.delete(site); // the next document tries again
+    }
+  };
   m.decrypt = async (args, originator) => {
     const r = await decrypt.call(manager, args, originator);
     const protocolID = (args as Request)?.protocolID;
     const site = siteOf({ originator });
     const app = site ? claimedApp(protocolID, site) : undefined;
     const what = app && pinnedProtocol(protocolID)?.opens;
-    if (app && what)
-      void hand
-        .firstTime(site, now())
-        .then((first) => first && opened({ originator: site, app: app.app, what }))
-        .catch(() => undefined);
+    if (app && what) void sayOpened(site, app.app, what);
     return r;
   };
 
