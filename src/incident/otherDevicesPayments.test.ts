@@ -1,6 +1,7 @@
 /**
  * Two devices of one account, and a payment one of them made (three-device test, 30 Dec 2026):
- *  - the other pays from its change before it is mined: that payment goes out, and is never called "Sent" when it didn't.
+ *  - the other pays from its change before it is mined: that payment goes out, and is never called "Sent" when it didn't;
+ *  - the first gives up on it: the other stops counting it as on its way, but only on a definite answer.
  * The two-device sim: the wallet's own services over a stand-in chain and backup. Nothing reaches a real network.
  */
 import 'fake-indexeddb/auto';
@@ -21,10 +22,13 @@ afterAll(() => {
   Object.assign(console, { warn, log });
   teardownSim();
 });
+const HOUR = 3_600_000;
 const pull = async (d: 'A' | 'B') => {
   await w.sync(d);
   await w.admit(w.dev(d));
 };
+const shown = async (d: 'A' | 'B') => (await w.view(w.dev(d))).shown;
+const truth = () => [...w.chain.unspent('bsv').values()].reduce((a, b) => a + b, 0);
 /** A payment the wallet can only queue: the error it is answered with. */
 const queued = async (d: 'A' | 'B', sats: number) => {
   const e = await w.send(d, sats).then(
@@ -76,4 +80,89 @@ describe('paying from another device’s change before it is mined', () => {
       expect(m).toMatch(/Don't pay again/);
     }
   });
+});
+
+describe('a payment the other device gave up on', () => {
+  /** B's payment never reaches the network; A has its copy as on its way; B gives up on it and says so. */
+  const givenUp = async () => {
+    w = await World.open({ seed: 3 });
+    await w.receive('A', 100_000);
+    await pull('A');
+    await pull('B');
+    w.fault('broadcast', '500', 20);
+    const { txid } = await queued('B', 20_000);
+    await pull('B');
+    await pull('A');
+    w.chain.clearFaults();
+    expect(await w.statusOf('A', txid)).toEqual({ tx: 'sending', req: 'nosend' });
+    await w.giveUp('B', txid);
+    await pull('B');
+    return txid;
+  };
+  const failedOnA = async (txid: string) => (await w.statusOf('A', txid)).tx === 'failed';
+
+  test('is given up on here once every source has said “not found” for an hour, and its coins come back', async () => {
+    const txid = await givenUp();
+    await pull('A');
+    expect(await failedOnA(txid)).toBe(false); // one “not found” isn't enough
+    w.advance(30 * 60_000);
+    await w.admit(w.A);
+    expect(await failedOnA(txid)).toBe(false);
+    w.advance(HOUR);
+    await w.admit(w.A);
+    expect(await failedOnA(txid)).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      w.advance(HOUR);
+      await pull('A');
+    }
+    expect(await shown('A')).toBe(truth());
+    expect(await shown('B')).toBe(truth());
+  }, 60_000);
+
+  test('no answer proves nothing, however long, and the hour starts again', async () => {
+    const txid = await givenUp();
+    await pull('A');
+    w.fault('woc', '500', 100_000);
+    w.fault('oneSat', '500', 100_000);
+    w.fault('txo', '500', 100_000);
+    for (let h = 0; h < 80; h += 8) {
+      w.advance(8 * HOUR);
+      await w.admit(w.A);
+      expect(await failedOnA(txid)).toBe(false);
+    }
+    w.chain.clearFaults();
+    w.advance(7 * HOUR); // past the longest wait
+    await w.admit(w.A);
+    expect(await failedOnA(txid)).toBe(false); // the first clean answer since
+    w.advance(7 * HOUR); // past the longest wait
+    await w.admit(w.A);
+    expect(await failedOnA(txid)).toBe(true);
+  }, 60_000);
+
+  test('is given up on at once when a block holds another payment with one of its coins', async () => {
+    const txid = await givenUp();
+    // B has its coins back, and pays someone else with them; that is mined.
+    const other = await w.send('B', 60_000);
+    w.chain.mine();
+    expect(w.chain.has(other.txid)).toBe(true);
+    await pull('A');
+    expect(await failedOnA(txid)).toBe(true);
+  }, 60_000);
+
+  test('is never given up on while the network has it, whatever the other device says', async () => {
+    w = await World.open({ seed: 3 });
+    await w.receive('A', 100_000);
+    await pull('A');
+    await pull('B');
+    const { txid } = await w.send('B', 20_000);
+    await pull('B');
+    await pull('A');
+    await w.giveUp('B', txid);
+    await pull('B');
+    for (let i = 0; i < 4; i++) {
+      await pull('A');
+      w.advance(2 * HOUR);
+      expect(await failedOnA(txid)).toBe(false);
+    }
+  }, 60_000);
 });

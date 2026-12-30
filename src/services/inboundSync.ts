@@ -352,6 +352,11 @@ export type InboundVerifier = {
    */
   txKnown?(txid: string): Promise<'known' | 'unknown' | 'unclear'>;
   /**
+   * Does ANY source know this transaction: 'unknown' only when every one of them answers "not found", 'unclear' when
+   * one gives no clean answer. For giving up on another device's payment (settleTx). Absent: txKnown's word.
+   */
+  knownAnywhere?(txid: string): Promise<'known' | 'unknown' | 'unclear'>;
+  /**
    * The transaction as the chain has it (review 16d, D5): a coin the device has no raw transaction for is admitted
    * only if the chain's output has the row's script and satoshis. Absent: such a coin waits.
    */
@@ -1333,6 +1338,8 @@ export type PendingAdmission = Admission & {
   tries: number;
   /** When the chain first said this coin is spent: asked once more an hour later (a mempool spend can be dropped). */
   spentAt?: number;
+  /** Another device's payment it calls failed: since when every clean answer has been "not found". */
+  missingAt?: number;
   /**
    * What the last wait was for: 'row' when this device had no row for it yet (its page not merged), else 'other'.
    * Missing on entries written before 6 Nov 2026.
@@ -1881,10 +1888,39 @@ async function admitOnce(
       await store.updateTransaction(t.transactionId!, { status }, trx);
       return true;
     });
-  /** This device is tracking the transaction itself: its own proof request, still live (not failed). */
+  /**
+   * This device is sending or tracking the transaction itself: its own proof request, still live (not failed). A
+   * 'nosend' request under a payment that is 'sending' or on its way is a copy of another device's (every copy arrives
+   * so, and this device never sends it): the device that made it decides (three-device test, 30 Dec 2026: counted as
+   * ours, a payment the other device had given up on stayed "sending" here for ever, its coins missing).
+   */
   const ownRequestLive = async (txid: string) =>
     typeof store.findProvenTxReqs === 'function' &&
-    (await store.findProvenTxReqs({ partial: { txid } })).some((q) => !REQ_FAILED.has(String(q.status)));
+    (await store.findProvenTxReqs({ partial: { txid } })).some(
+      (q) => !REQ_FAILED.has(String(q.status)) && q.status !== 'nosend',
+    );
+  const hasCopyRequest = async (txid: string) =>
+    typeof store.findProvenTxReqs === 'function' &&
+    (await store.findProvenTxReqs({ partial: { txid } })).some((q) => q.status === 'nosend');
+  /**
+   * Can this payment never be on chain? 'never': a coin it spends is spent in a block by another payment. 'may': none is
+   * known to be. 'unclear': a coin couldn't be asked about.
+   */
+  const outspent = async (txid: string): Promise<'never' | 'may' | 'unclear'> => {
+    const tx = await deviceTx(txid);
+    if (!tx) return 'may';
+    let clear = true;
+    for (const i of tx.inputs.slice(0, 50)) {
+      if (!i.sourceTXID) continue;
+      const st = heard(
+        await v.spent(`${i.sourceTXID}.${i.sourceOutputIndex}`).catch((): SpendState => ({ state: 'unclear' })),
+      );
+      if (st.state === 'spent' && st.by !== txid && (st as { confirmed?: boolean }).confirmed) return 'never';
+      if (st.state === 'spent' && st.by === txid) return 'may';
+      if (st.state === 'unclear') clear = false;
+    }
+    return clear ? 'may' : 'unclear';
+  };
 
   const settleTx = async (e: PendingAdmission) => {
     const [t] = await store.findTransactions({ partial: { userId, txid: e.txid }, noRawTx: true });
@@ -1897,7 +1933,24 @@ async function admitOnce(
     // backup on WhatsOnChain's word (D7: WoC can take minutes to index a broadcast).
     if (toFailed && BROADCAST.has(String(t.status)) && (await ownRequestLive(e.txid))) return finish(e, 'refused');
     const k = await known(e.txid);
-    if (k === 'unclear') return unclearWait(e);
+    if (k === 'unclear') return unclearWait({ ...e, missingAt: undefined });
+    // A copy of a payment another device made, sent or was sending, and now calls failed. Its coins may be free, or it
+    // may yet land: failed here only on a definite answer. Either one of its coins is spent in a block by another
+    // payment; or every source says "not found", and still does an hour later. No answer proves nothing.
+    if (toFailed && BROADCAST.has(String(t.status)) && (await hasCopyRequest(e.txid))) {
+      if (k === 'known') return finish(e, 'refused');
+      const dead = await outspent(e.txid);
+      if (dead === 'never') return finish(e, (await setStatus(t, 'failed')) ? 'applied' : 'refused');
+      const any = v.knownAnywhere
+        ? heard(await v.knownAnywhere(e.txid).catch((): 'unclear' => 'unclear'))
+        : ('unknown' as const);
+      if (any === 'known') return finish(e, 'refused');
+      if (any === 'unclear' || dead === 'unclear') return unclearWait({ ...e, missingAt: undefined });
+      if (e.missingAt !== undefined && now - e.missingAt >= SPENT_RECHECK_MS)
+        return finish(e, (await setStatus(t, 'failed')) ? 'applied' : 'refused');
+      const since = e.missingAt ?? now;
+      return wait({ ...e, missingAt: since }, 'chain', since + SPENT_RECHECK_MS);
+    }
     // To failed: only when the chain has never seen it (a payment another device saw refused or aborted).
     if (toFailed)
       return k === 'unknown' && (await setStatus(t, 'failed')) ? finish(e, 'applied') : finish(e, 'refused');

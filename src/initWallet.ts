@@ -4,7 +4,7 @@ import { sweepPlainDeposits } from './services/depositSweep';
 import { openAccountPermissionStore } from './services/accountPermissionStore';
 import { openSpendLedger, withLocalSpendLedger } from './services/spendLedger';
 import { rememberRefusals } from './services/broadcastRefusals';
-import { chainHasSeen } from './services/unsentGuard';
+import { chainHasSeen, knownToAny } from './services/unsentGuard';
 import { noteHeldBack, notePosted } from './services/repeatGuard';
 import { knownOnChain, recoverMinedFailedActions, type RecoverReport } from './services/recoverFailed';
 import { singleFlight } from './services/addressResync';
@@ -1066,6 +1066,8 @@ export const initWallet = async (
     return r;
   };
   // Any merge that left something for the chain (the boot merge, F-C, the Monitor's backup sync): soon after it.
+  // Another device's payment is given up on only when every source says "not found" (services/inboundSync.ts).
+  stopBackupCheck.verifier.knownAnywhere = (txid) => knownToAny(txid);
   stopBackupCheck.verifier.onQueued = () => admitIn(2_000);
   stopBackupCheck.verifier.onQueued(); // and once at open, for anything left from before
   // updateBackups as the device sync runs it (services/pushView.ts): each backup's cycle whole, a deadline on each
