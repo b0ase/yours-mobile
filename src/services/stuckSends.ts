@@ -21,7 +21,7 @@
  * The repeat guard (repeatGuard.ts) is unchanged: its window (1 h) ends long before GIVE_UP_MS, so a cancel here
  * can't let a site build an identical second payment while the first is still going out.
  */
-import { noteCancelledHere } from './localCancel';
+import { holdQuietly, noteCancelledHere } from './localCancel';
 import { recheckInputs, type InputStore, type QueueCoins } from './paymentInputs';
 import { OP, Transaction, Utils } from '@bsv/sdk';
 
@@ -321,12 +321,15 @@ export async function releaseStuckSends(deps: ReleaseDeps): Promise<ReleaseRepor
 }
 
 /** What the user is told, in plain words. */
-export function releasedMessage(released: Pick<QueuedSend, 'description'>[]): string {
+export function releasedMessage(released: Pick<QueuedSend, 'description' | 'reqStatus'>[]): string {
   const n = released.length;
   const what = n === 1 && released[0].description ? `"${released[0].description.slice(0, 60)}"` : `${n} payments`;
   return (
     `${what} never reached the network, so your wallet cancelled ${n === 1 ? 'it' : 'them'}. ` +
-    `Nothing was paid, and the money is spendable again.`
+    // Another device's payment: its coins wait for the chain check (cancelQueued).
+    (released.some(isHeld)
+      ? `Nothing was paid. The money shows again once your wallet has checked it.`
+      : `Nothing was paid, and the money is spendable again.`)
   );
 }
 
@@ -359,13 +362,41 @@ type CancelStore = {
   updateProvenTxReq(id: number, u: { status: 'invalid' }): Promise<unknown>;
   updateTransactionStatus(status: 'failed', transactionId: number): Promise<unknown>;
 };
+type LinkStore = {
+  findTransactions(a: { partial: Record<string, unknown>; noRawTx: true }): Promise<{ txid?: string | null }[]>;
+  findOutputs(a: {
+    partial: Record<string, unknown>;
+    noScript: true;
+  }): Promise<
+    { outputId: number; txid?: string | null; vout: number; transactionId: number; basketId?: number | null }[]
+  >;
+  updateOutput(id: number, u: Record<string, unknown>): Promise<unknown>;
+};
+/**
+ * The coins linked here to a payment being given up on, which failing it would free at once. None when the payment is
+ * one whose coin the wallet is taking back itself (the toolbox leaves that coin to the payment that takes it).
+ */
+async function linkedCoins(sp: LinkStore, userId: number, q: QueuedSend) {
+  const back = await sp.findTransactions({ partial: { userId, noSendExpiryReclaimTxid: q.txid }, noRawTx: true });
+  if (back.length) return [];
+  const out: { outputId: number; txid: string; vout: number }[] = [];
+  for (const o of await sp.findOutputs({ partial: { userId, spentBy: q.transactionId }, noScript: true })) {
+    if (o.basketId == null) continue;
+    const txid =
+      o.txid || (await sp.findTransactions({ partial: { transactionId: o.transactionId }, noRawTx: true }))[0]?.txid;
+    if (txid) out.push({ outputId: o.outputId, txid: txid.toLowerCase(), vout: o.vout });
+  }
+  return out;
+}
 /**
  * Stop a queued payment and free its coins: request 'invalid', payment 'failed'. One made elsewhere that
  * a person cancels is cancelled on this device only (services/localCancel.ts): noted first, so no page can carry it before
  * it is. What the review gives up on after a week travels, or a device that is lost would leave its payment's coins
  * spoken for on every copy; the others still ask every source before they free a coin (inboundSync.ts settleTx).
- * Then too the coins it spends that aren't linked to it here go to the chain check (services/paymentInputs.ts), listed
- * first: an app closed in between finds them there, and the check waits while the payment still counts as on its way.
+ * Then too the coins it spends go to the chain check (services/paymentInputs.ts), linked to it here or not, and none is
+ * counted until the chain has said plainly that it is unspent: this device may have slept while the payment's maker gave
+ * it up and spent the coin. They are listed first, then held, then the payment fails: an app closed in between finds
+ * them listed, or lists them again at the next look, and the check waits while the payment still counts as on its way.
  * `later`: a person's cancel left such a coin for the week's end.
  */
 export async function cancelQueued(
@@ -380,11 +411,18 @@ export async function cancelQueued(
     if (madeElsewhere(q)) later = await noteCancelledHere(sp as object, q.txid);
   } else if (isHeld(q)) {
     const [t] = await s.findTransactions({ partial: { transactionId: q.transactionId }, noRawTx: true });
-    if (t) await recheckInputs(sp as InputStore, t.userId, q.txid, queue);
+    if (t) {
+      const linked = await linkedCoins(sp as LinkStore, t.userId, q);
+      await recheckInputs(sp as InputStore, t.userId, q.txid, queue, linked);
+      for (const c of linked) await holdQuietly(sp as LinkStore, c.outputId);
+    }
   }
+  // A held one is never sent from here, and once its request says 'invalid' no later look would take it for a held one:
+  // the payment fails first, so an app closed in between leaves nothing half done. A queued one stops being sent first.
+  if (isHeld(q)) await s.updateTransactionStatus('failed', q.transactionId);
   for (const req of await s.findProvenTxReqs({ partial: { txid: q.txid } }))
     await s.updateProvenTxReq(req.provenTxReqId, { status: 'invalid' });
-  await s.updateTransactionStatus('failed', q.transactionId);
+  if (!isHeld(q)) await s.updateTransactionStatus('failed', q.transactionId);
   return { later };
 }
 

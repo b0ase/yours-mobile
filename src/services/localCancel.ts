@@ -85,6 +85,15 @@ export async function noteCancelledHere(store: object, txid: string): Promise<bo
   return inputs.some(leftBehind);
 }
 
+/**
+ * Hold a coin back until the chain has been asked, linked to no payment. At the epoch, so it says nothing to the other
+ * copies: at its own time it could override a device that has already asked and freed the coin.
+ */
+export const holdQuietly = (
+  st: { updateOutput(id: number, u: Row): Promise<unknown> },
+  outputId: number,
+): Promise<unknown> => st.updateOutput(outputId, { spendable: false, spentBy: undefined, updated_at: new Date(0) });
+
 type EndStore = Store & {
   findProvenTxReqs(a: { partial: Row }): Promise<{ provenTxReqId: number }[]>;
   updateProvenTxReq(id: number, u: Row): Promise<unknown>;
@@ -157,9 +166,7 @@ export async function endLocalCancels(d: EndDeps): Promise<number> {
           const row = await coinAt(st, t.userId, source, vout);
           // Spent since, or in use by another payment: that has gone as spent.
           if (!row || row.spentBy != null || row.basketId == null) continue;
-          // Held back at its own time, as a pull holds one: this says nothing to the other copies.
-          if (row.spendable === true)
-            await st.updateOutput(row.outputId as number, { spendable: false, updated_at: row.updated_at });
+          if (row.spendable === true) await holdQuietly(st, row.outputId as number);
           ask.push({ txid: source, vout });
         }
         const [user] = await st.findUsers({ partial: { userId: t.userId } });

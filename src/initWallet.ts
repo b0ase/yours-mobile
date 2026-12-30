@@ -1154,6 +1154,7 @@ export const initWallet = async (
    * store at open, so `backups` is empty until the next open. Empty with the flag off, so nothing below changes then.
    */
   let snapshotBackups: string[] = [];
+  const openedAt = Date.now();
   const deviceSync = createDeviceSync({
     applies: () => storage.isActiveStorageProvider() && ((backups?.length ?? 0) > 0 || snapshotBackups.length > 0),
     // A backup naming another store is healed first; a set-aside one only reconnects on its probe and back-off, never
@@ -2870,6 +2871,7 @@ export const initWallet = async (
         arrivingSats,
         syncApplies: storage.isActiveStorageProvider() && (configuredBackups?.length ?? 0) > 0,
         sync,
+        openedAt,
         changeUnbacked: writeAhead?.count() ?? 0,
         // Only while an instant restore runs (flag on): the card's one calm line instead of "Arriving…".
         ...(spendableFirst.loading() ? { snapshot: true } : {}),

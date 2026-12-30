@@ -509,6 +509,22 @@ describe('the week after a cancel made here, when the device that made the payme
     expect(await all(B, N)).toEqual([107_000, 107_000]);
   }, 60_000);
 
+  test('its hold says nothing to a device that has already asked the chain and freed the coin', async () => {
+    const { B, N } = await lost();
+    w.advance(8 * DAY);
+    await open(N);
+    expect((await coin(w.backup)).spendable).toBe(true);
+    await w.releaseStuck(B); // before its pull
+    const held = await coin(B.s);
+    expect([held.spendable, new Date(held.updated_at).getTime()]).toEqual([false, 0]);
+    await B.sync.pushNow();
+    expect((await coin(w.backup)).spendable).toBe(true);
+    await pull(N);
+    expect(await shown(N)).toBe(107_000);
+    await open(B, N);
+    expect(await all(B, N)).toEqual([107_000, 107_000]);
+  }, 60_000);
+
   test('a coin spent here since the cancel stays spent when the week ends', async () => {
     const { B, N } = await lost();
     const own = await pay(B, 60_000);
@@ -519,6 +535,89 @@ describe('the week after a cancel made here, when the device that made the payme
     expect((await coin(w.backup)).spendable).toBe(false);
     expect(await all(B, N)).toEqual([truth(), truth()]);
   }, 60_000);
+});
+
+describe('the give-up on another device’s payment after a week, on a device that nobody pressed anything on', () => {
+  const DAY = 24 * HOUR;
+  const coin = async (s: Device['s']) =>
+    (await s.findOutputs({ partial: {}, noScript: true })).find((o) => o.satoshis === 100_000)!;
+  /** The phone's payment is stuck; the extension holds a copy, its coin linked to the payment, and sleeps for a week. */
+  const slept = async (meanwhile?: (A: Device, p: string) => Promise<unknown>) => {
+    w = await World.open({ seed: 3 });
+    const { A, B } = w;
+    await w.receive('A', 100_000);
+    await w.receive('A', 7_000);
+    await pull(A, B);
+    w.fault('broadcast', '500', 20);
+    const { txid: p } = await pay(A, 20_000);
+    await pull(A, B);
+    w.chain.clearFaults();
+    expect((await coin(B.s)).spentBy).toBeDefined();
+    w.offline.add(B.name);
+    await meanwhile?.(A, p);
+    w.offline.add(A.name);
+    w.advance(8 * DAY);
+    _forgetPushMemory();
+    return { A, B, p };
+  };
+
+  test('the coin was spent by the phone meanwhile: it never shows as spendable', async () => {
+    const { A, B, p } = await slept(async (A, p) => {
+      await w.giveUp('A', p);
+      await pay(A, 60_000);
+      w.chain.mine();
+      await w.prove(A);
+      await pull(A);
+    });
+    w.offline.delete(B.name);
+    expect((await w.releaseStuck(B)).released).toHaveLength(1); // before its pull
+    expect(await tx(B, p)).toBe('failed');
+    const held = await coin(B.s);
+    expect([held.spendable, new Date(held.updated_at).getTime()]).toEqual([false, 0]);
+    expect(await shown(B)).toBe(7_000);
+    await w.admit(B);
+    expect((await coin(B.s)).spendable).toBe(false);
+    w.offline.delete(A.name);
+    for (let i = 0; i < 3; i++) {
+      await pull(B, A);
+      for (const d of [A, B]) await w.autoResync(d);
+      w.advance(7 * HOUR);
+    }
+    expect(await Promise.all([shown(A), shown(B)])).toEqual([truth(), truth()]);
+  }, 60_000);
+
+  test('the coin is unspent: it counts again once the chain has said so', async () => {
+    const { B } = await slept();
+    await w.releaseStuck(B);
+    expect(await shown(B)).toBe(7_000);
+    for (let i = 0; i < 2; i++) {
+      await w.admit(B);
+      w.advance(1.2 * HOUR);
+    }
+    expect(await shown(B)).toBe(107_000);
+    w.offline.delete(B.name);
+    await pull(B);
+    expect((await coin(w.backup)).spendable).toBe(true);
+  }, 60_000);
+
+  for (const write of ['updateOutput', 'updateProvenTxReq', 'updateTransactionStatus'] as const)
+    test(`the app closes at ${write}: the next look finishes it`, async () => {
+      const { B, p } = await slept();
+      const s = B.s as unknown as Record<string, unknown>;
+      s[write] = async () => {
+        throw new Error('closed');
+      };
+      expect((await w.releaseStuck(B)).released).toHaveLength(0);
+      delete s[write];
+      expect((await coin(B.s)).spendable).toBe(false);
+      for (let i = 0; i < 3; i++) {
+        await w.releaseStuck(B);
+        await w.admit(B);
+        w.advance(1.2 * HOUR);
+      }
+      expect(await tx(B, p)).toBe('failed');
+      expect(await shown(B)).toBe(107_000);
+    }, 60_000);
 });
 
 describe('a week after a payment was made on a lost device, and no device left knows which coins it spent', () => {

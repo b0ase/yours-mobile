@@ -78,6 +78,8 @@ export type DeviceSyncHealth = {
   pushOkAt?: number;
   pushFailingSince?: number;
   pushWaitingSince?: number;
+  /** The last push that didn't go through since the last that did (ms). */
+  pushFailAt?: number;
   [other: string]: unknown;
 };
 
@@ -105,8 +107,15 @@ export function nextDeviceSyncHealth(
 export function nextPushHealth(prev: DeviceSyncHealth | undefined | null, r: PushNews, now: number): DeviceSyncHealth {
   const p: DeviceSyncHealth = prev && typeof prev === 'object' ? prev : {};
   if (r.at === 'ok')
-    return withoutUndefined({ ...p, pushOkAt: now, pushFailingSince: undefined, pushWaitingSince: r.waitingSince });
-  if (r.at === 'failed') return withoutUndefined({ ...p, pushFailingSince: num(p.pushFailingSince) ?? now });
+    return withoutUndefined({
+      ...p,
+      pushOkAt: now,
+      pushFailingSince: undefined,
+      pushFailAt: undefined,
+      pushWaitingSince: r.waitingSince,
+    });
+  if (r.at === 'failed')
+    return withoutUndefined({ ...p, pushFailingSince: num(p.pushFailingSince) ?? now, pushFailAt: now });
   return withoutUndefined({ ...p, pushWaitingSince: num(p.pushWaitingSince) ?? now });
 }
 
@@ -117,6 +126,8 @@ export type BalanceTruth = {
   /** This device's store is active and a backup is configured: the sync line applies. */
   syncApplies: boolean;
   sync?: DeviceSyncHealth | null;
+  /** When this wallet opened (ms): what an earlier run left unsaved is no fault before this one has tried. */
+  openedAt?: number;
   /**
    * Payments broadcast while the backup was unreachable, whose change (with the derivation that spends it) is still only
    * on this device (services/changeWriteAhead.ts, fix 4). Absent from older wallets.
@@ -204,10 +215,12 @@ const NEVER_SAVED = 'Latest changes not saved to your backup yet';
 /**
  * The sync line, or null when it doesn't apply or nothing is known yet. "Synced" says this device is saved, so it needs
  * a good pull AND a last push that went through with nothing waiting since. A change on its way (every payment, for some
- * 20 s) or a push being retried reads calmly as when it was last saved; red only once that has gone on for STALE_SYNC_MS.
+ * 20 s) or a push being retried reads calmly as when it was last saved; red only once that has gone on for STALE_SYNC_MS
+ * AND this run of the wallet has tried and failed, or has itself been open that long with it waiting: a payment made just
+ * before closing is saved moments after the next opening, hours later.
  */
 export function syncLine(
-  t: Pick<BalanceTruth, 'syncApplies' | 'sync' | 'changeUnbacked'>,
+  t: Pick<BalanceTruth, 'syncApplies' | 'sync' | 'changeUnbacked' | 'openedAt'>,
   now: number,
 ): TruthLine | null {
   if (!t.syncApplies || !t.sync || typeof t.sync !== 'object') return null;
@@ -224,7 +237,9 @@ export function syncLine(
   /** Since when something here has not been in the backup: a push that failed, or a change none has carried. */
   const unsavedSince = Math.min(pushFailingSince ?? Infinity, num(t.sync.pushWaitingSince) ?? Infinity);
   const notSaved = unsavedSince !== Infinity || (num(t.changeUnbacked) ?? 0) > 0;
-  if (now - unsavedSince >= STALE_SYNC_MS)
+  const openedAt = num(t.openedAt) ?? 0;
+  const triedHere = (num(t.sync.pushFailAt) ?? -1) >= openedAt;
+  if (now - unsavedSince >= STALE_SYNC_MS && (triedHere || now - openedAt >= STALE_SYNC_MS))
     return {
       kind: 'sync',
       text: pushOkAt ? `Not saved to your backup since ${shortDate(pushOkAt, now)}` : NEVER_SAVED,

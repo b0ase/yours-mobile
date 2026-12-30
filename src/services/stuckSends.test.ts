@@ -145,6 +145,9 @@ describe('releaseStuckSends', () => {
 test('releasedMessage is plain', () => {
   expect(releasedMessage([{ description: 'Mint clip' }])).toContain('"Mint clip" never reached the network');
   expect(releasedMessage([{}, {}])).toContain('2 payments');
+  expect(releasedMessage([{}])).toContain('spendable again');
+  // Another device's: its coins wait for the chain check, so it doesn't say they can be spent yet.
+  expect(releasedMessage([{ reqStatus: 'nosend' }])).not.toContain('spendable again');
 });
 
 describe('releaseStuckSends with a remote active store', () => {
