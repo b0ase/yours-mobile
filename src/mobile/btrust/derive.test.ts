@@ -10,7 +10,7 @@ import {
   type ChainReader,
   type OwnerKeys,
 } from './derive';
-import { ownerSigner, signCheckIn } from './sign';
+import { buildHeirsClaim, ownerSigner, signCheckIn } from './sign';
 
 const root = PrivateKey.fromRandom();
 const wallet = new ProtoWallet(root);
@@ -163,4 +163,120 @@ test('a tiny copy of the same lock, before the real one or beside it, does not h
   expect((await findPlanLock(p0, fakeChain([both])))?.sats).toBe(70_000_000);
   // The real one claimed: what is left is still reported, so the next claim can take it.
   expect((await findPlanLock(p0, fakeChain([tiny, real], new Set([`${real.id('hex')}:0`]))))?.sats).toBe(1);
+});
+
+describe('an old plan file still finds the lock after check-ins', () => {
+  const owner = () => ownerSigner(wallet);
+  /** Fund a plan, then check in `n` times. Returns every transaction, every plan and which outputs are spent. */
+  async function checkedIn(n: number, sats = 50_000) {
+    const plans = [await planFor(0)];
+    const txs = [fund(plans[0], sats)];
+    const spent = new Set<string>();
+    for (let i = 0; i < n; i++) {
+      const next = checkIn(plans[i], 1_000_000 + 10_000 * (i + 1));
+      txs.push(await signCheckIn({ lockTx: txs[i], vout: 0, plan: plans[i], next, owner: await owner() }));
+      spent.add(`${txs[i].id('hex')}:0`);
+      plans.push(next);
+    }
+    return { plans, txs, spent };
+  }
+
+  test('the first file, after three check-ins, finds the newest lock with its new dates and the file’s names', async () => {
+    const { findPlanLock } = await import('./derive');
+    const { plans, txs, spent } = await checkedIn(3);
+    const file = { ...plans[0], heirs: plans[0].heirs.map((h, i) => ({ ...h, name: ['Ana', 'Ben', 'Cleo'][i] })) };
+    for (const order of [txs, [...txs].reverse()]) {
+      const lock = await findPlanLock(file, fakeChain(order, spent));
+      expect(lock?.txid).toBe(txs[3].id('hex'));
+      expect(lock?.plan.heirsHeight).toBe(plans[3].heirsHeight);
+      expect(lock?.plan.leadHeight).toBe(plans[3].leadHeight);
+      expect(lock?.plan.heirs.map((h) => h.name)).toEqual(['Ana', 'Ben', 'Cleo']);
+    }
+    // a file handed out in the middle works too
+    expect((await findPlanLock(plans[1], fakeChain(txs, spent)))?.txid).toBe(txs[3].id('hex'));
+  });
+
+  test('two heirs with the first file can claim the newest lock, and not before its new date', async () => {
+    const { findPlanLock } = await import('./derive');
+    const { plans, txs, spent } = await checkedIn(3);
+    const lock = (await findPlanLock(plans[0], fakeChain(txs, spent)))!;
+    const payTo = PrivateKey.fromRandom().toAddress();
+    const at = (height: number) => () =>
+      buildHeirsClaim({ lockTx: lock.tx, vout: lock.vout, plan: lock.plan, payTo, height });
+    expect(at(plans[0].heirsHeight)).toThrow('cannot claim yet');
+    expect(at(plans[3].heirsHeight)()).toBeInstanceOf(Transaction);
+  });
+
+  test('a planted copy with the same keys and other dates is never followed, however big', async () => {
+    const { findPlanLock } = await import('./derive');
+    const { plans, txs, spent } = await checkedIn(2);
+    const planted = fund({ ...plans[0], heirsHeight: 499_000_000, leadHeight: 499_000_001 }, 90_000_000);
+    for (const order of [
+      [planted, ...txs],
+      [...txs, planted],
+    ])
+      expect((await findPlanLock(plans[0], fakeChain(order, spent)))?.txid).toBe(txs[2].id('hex'));
+  });
+
+  test('withdrawn or claimed after a check-in: nothing is found', async () => {
+    const { findPlanLock } = await import('./derive');
+    const { plans, txs, spent } = await checkedIn(1);
+    spent.add(`${txs[1].id('hex')}:0`);
+    expect(await findPlanLock(plans[0], fakeChain(txs, spent))).toBeNull();
+  });
+
+  test('a file that names its funding transaction is followed without reading the address, so spam can’t hide it', async () => {
+    const { findPlanLock } = await import('./derive');
+    const { plans, txs, spent } = await checkedIn(3);
+    const byInput = (txid: string, vout: number) =>
+      txs
+        .find((t) =>
+          t.inputs.some(
+            (i) => (i.sourceTXID ?? i.sourceTransaction?.id('hex')) === txid && i.sourceOutputIndex === vout,
+          ),
+        )
+        ?.id('hex') ?? null;
+    const chain: ChainReader = {
+      ...fakeChain(txs, spent),
+      spentBy: async (t, v) => byInput(t, v),
+      history: async () => {
+        throw new Error('too much history');
+      },
+    };
+    for (const p of [plans[0], plans[3]]) {
+      const lock = await findPlanLock({ ...p, slot: 0, fundingTxid: txs[0].id('hex'), vout: 0 }, chain);
+      expect(lock?.txid).toBe(txs[3].id('hex'));
+      expect(lock?.plan.heirsHeight).toBe(plans[3].heirsHeight);
+    }
+  });
+
+  test('a chain service that lies about a transaction, or about what spent the lock, is not believed', async () => {
+    const { findPlanLock } = await import('./derive');
+    const { plans, txs, spent } = await checkedIn(1);
+    const planted = fund({ ...plans[0], heirsHeight: 499_000_000, leadHeight: 499_000_001 }, 90_000_000);
+    const base = fakeChain([planted, ...txs], spent);
+    const file = { ...plans[0], fundingTxid: txs[0].id('hex'), vout: 0 };
+    const wrongSpend: ChainReader = { ...base, spentBy: async () => planted.id('hex') };
+    expect((await findPlanLock(file, wrongSpend))?.txid).not.toBe(planted.id('hex'));
+    const wrongTx: ChainReader = { ...base, rawTx: async () => planted.toHex() };
+    await expect(findPlanLock(plans[0], wrongTx)).rejects.toThrow('wrong transaction');
+  });
+
+  test('the address history is read page by page, and never cut short quietly', async () => {
+    const { wocChain } = await import('./derive');
+    const page = (rows: string[], nextPageToken?: string) =>
+      new Response(JSON.stringify({ result: rows.map((tx_hash) => ({ tx_hash })), nextPageToken }));
+    const three = wocChain((async (u: string) =>
+      u.includes('/unconfirmed/')
+        ? page([])
+        : u.includes('token=c')
+          ? page(['3'])
+          : u.includes('token=b')
+            ? page(['2'], 'c')
+            : page(['1'], 'b')) as never);
+    expect(await three.history('1x')).toEqual(['1', '2', '3']);
+    let n = 0;
+    const endless = wocChain((async () => page(['x'], `t${n++}`)) as never);
+    await expect(endless.history('1x')).rejects.toThrow('too much history');
+  });
 });

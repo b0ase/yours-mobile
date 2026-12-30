@@ -4,6 +4,7 @@ import { BTRUST_PROTOCOL, checkIn, inheritanceLock, type InheritancePlan } from 
 import {
   buildHeirsClaim,
   checkHeirsClaim,
+  FEE_RATE,
   finishHeirsClaim,
   heirSignature,
   heirSigner,
@@ -205,4 +206,28 @@ describe('co-signer checks a pasted claim', () => {
     expect(() => checkHeirsClaim({ tx: draft(), lockTx: elsewhere, vout: 1, plan, payTo })).toThrow('live lock');
     expect(() => checkHeirsClaim({ tx: draft(), lockTx: src, vout: 0, plan, payTo })).toThrow();
   });
+});
+
+test('heir claims pay the usual network fee for their real size, alone and together', async () => {
+  const src = fundingTx();
+  const alone = await signLeadClaim({
+    lockTx: src,
+    vout: 1,
+    plan,
+    lead: await heirSigner(heirWallets[0]),
+    payTo,
+    height: L,
+  });
+  const draft = buildHeirsClaim({ lockTx: src, vout: 1, plan, payTo, height: H });
+  const together = await finishHeirsClaim(draft, plan, [
+    await heirSignature(draft, plan, await heirSigner(heirWallets[0])),
+    await heirSignature(draft, plan, await heirSigner(heirWallets[2])),
+  ]);
+  for (const tx of [alone, together]) {
+    const rate = ((100_000 - tx.outputs[0].satoshis!) / tx.toBinary().length) * 1000;
+    expect(rate).toBeGreaterThanOrEqual(FEE_RATE);
+    expect(rate).toBeLessThan(FEE_RATE * 1.05);
+  }
+  // and a co-signing heir accepts that fee
+  expect(checkHeirsClaim({ tx: together, lockTx: src, vout: 1, plan, payTo }).fee).toBeGreaterThan(200);
 });

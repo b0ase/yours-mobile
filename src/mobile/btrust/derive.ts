@@ -91,6 +91,8 @@ export type ChainReader = {
   rawTx: (txid: string) => Promise<string>;
   /** Which of these vouts of txid are spent. */
   spent: (txid: string, vouts: number[]) => Promise<Set<number>>;
+  /** The transaction that spent this output, null when unspent. Optional: lets a lock be followed without its history. */
+  spentBy?: (txid: string, vout: number) => Promise<string | null>;
 };
 
 /** Public key for a bTrust keyID, from the wallet (getPublicKey) or a local KeyDeriver. */
@@ -132,6 +134,8 @@ export async function scanForLocks(
 }
 
 const WOC = 'https://api.whatsonchain.com/v1/bsv/main';
+/** Pages of address history to read before giving up out loud (a lock is never hidden by stopping quietly). */
+const MAX_HISTORY_PAGES = 50;
 
 /** WhatsOnChain reader (public API, no account): the same source bwalletx.com/lock/verify uses. */
 export function wocChain(fetcher: typeof fetch = fetch): ChainReader {
@@ -149,14 +153,32 @@ export function wocChain(fetcher: typeof fetch = fetch): ChainReader {
     const rows = Array.isArray(j) ? j : ((j as { result?: unknown[] })?.result ?? []);
     return rows.map((r) => (r as { tx_hash?: string }).tx_hash).filter((t): t is string => !!t);
   };
+  const spentRows = async (txid: string, vouts: number[]) => {
+    const r = await get(`${WOC}/utxos/spent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ utxos: vouts.map((vout) => ({ txid, vout })) }),
+    });
+    if (!r.ok) throw new Error('Could not read spent status.');
+    return (await r.json()) as { utxo: { vout: number }; spentIn?: { txid?: string } | null }[];
+  };
   return {
     history: async (address) => {
       const out: string[] = [];
       for (const kind of ['confirmed', 'unconfirmed']) {
-        const r = await get(`${WOC}/address/${address}/${kind}/history`);
-        if (r.status === 404) continue;
-        if (!r.ok) throw new Error('Could not read the chain. Try again in a minute.');
-        out.push(...txids(await r.json()));
+        let token = '';
+        for (let page = 0; ; page++) {
+          if (page >= MAX_HISTORY_PAGES) throw new Error('This address has too much history to read here.');
+          const q = token ? `?token=${encodeURIComponent(token)}` : '';
+          const r = await get(`${WOC}/address/${address}/${kind}/history${q}`);
+          if (r.status === 404) break;
+          if (!r.ok) throw new Error('Could not read the chain. Try again in a minute.');
+          const j = (await r.json()) as unknown;
+          out.push(...txids(j));
+          const next = (j as { nextPageToken?: string } | null)?.nextPageToken;
+          if (!next || next === token) break;
+          token = next;
+        }
       }
       return out;
     },
@@ -165,16 +187,10 @@ export function wocChain(fetcher: typeof fetch = fetch): ChainReader {
       if (!r.ok) throw new Error('Transaction not found.');
       return (await r.text()).trim();
     },
-    spent: async (txid, vouts) => {
-      const r = await get(`${WOC}/utxos/spent`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ utxos: vouts.map((vout) => ({ txid, vout })) }),
-      });
-      if (!r.ok) throw new Error('Could not read spent status.');
-      const rows = (await r.json()) as { utxo: { vout: number }; spentIn?: unknown }[];
-      return new Set(rows.filter((x) => x.spentIn).map((x) => x.utxo.vout));
-    },
+    spent: async (txid, vouts) =>
+      new Set((await spentRows(txid, vouts)).filter((x) => x.spentIn).map((x) => x.utxo.vout)),
+    spentBy: async (txid, vout) =>
+      (await spentRows(txid, [vout])).find((x) => x.utxo.vout === vout && x.spentIn)?.spentIn?.txid ?? null,
   };
 }
 
@@ -191,22 +207,75 @@ export async function broadcast(tx: Transaction, fetcher: typeof fetch = fetch):
 }
 
 /**
- * Find the live lock for a plan file (what an heir has): read the owner's beacon address from the plan's
- * owner key and return the unspent output that is exactly this plan's lock, if any. The script is public, so anyone
- * can pay a tiny copy of it: the largest one is the lock (every heir picks the same one; the first when equal).
+ * Find the live lock for a plan file (what an heir has), however old the file is. When the lock in the file was spent,
+ * follow the spend: a check-in re-locks under the same owner and heir keys with later dates. The returned plan carries
+ * the dates on chain now (and the names from the file), so a claim must use it, never the file's own dates.
+ *
+ * Two ways in. The file usually names its funding transaction: follow that, one check-in at a time, reading nothing
+ * else, so payments strangers send to the owner's address can't get in the way. Otherwise (older files, or a chain
+ * service that no longer has it) read the owner's beacon address, where every check-in also pays.
+ *
+ * The scripts are public, so anyone can pay a copy. A copy with other dates is never followed, because it does not come
+ * from spending the real lock, which only the owner or the heirs can do. Among exact copies the largest is the lock
+ * (every heir picks the same one; the first when equal).
  */
 export async function findPlanLock(plan: InheritancePlan, chain: ChainReader): Promise<FoundLock | null> {
   const want = inheritanceLock(plan).toHex();
-  let best: FoundLock | null = null;
-  for (const txid of [...new Set(await chain.history(beaconAddress(plan.ownerPubKey)))]) {
+  const seats = plan.heirs.map((h) => h.pubKey).join();
+  const txs = new Map<string, Transaction>();
+  const load = async (txid: string) => {
+    const known = txs.get(txid);
+    if (known) return known;
     const tx = Transaction.fromHex(await chain.rawTx(txid));
-    const vouts = tx.outputs.flatMap((o, v) => (o.lockingScript.toHex() === want && o.satoshis ? [v] : []));
-    if (!vouts.length) continue;
-    const spent = await chain.spent(txid, vouts);
-    for (const vout of vouts) {
-      const sats = tx.outputs[vout].satoshis ?? 0;
-      if (!spent.has(vout) && sats > (best?.sats ?? 0)) best = { slot: -1, txid, vout, sats, plan, spent: false, tx };
+    if (tx.id('hex') !== txid) throw new Error('The chain service sent the wrong transaction.');
+    txs.set(txid, tx);
+    return tx;
+  };
+
+  type Tip = { txid: string; vout: number; sats: number; plan: InheritancePlan };
+  const sameHeirs = (p: InheritancePlan) => p.heirs.map((h) => h.pubKey).join() === seats;
+  const locks = async (txid: string, keep: (p: InheritancePlan) => boolean): Promise<Tip[]> =>
+    locksInTx(await load(txid), plan.ownerPubKey).flatMap((f) => (keep(f.plan) ? [{ txid, ...f }] : []));
+  const spends = (t: Transaction, a: Tip) =>
+    t.inputs.some((i) => i.sourceTXID === a.txid && i.sourceOutputIndex === a.vout);
+
+  /** Follow each lock through its check-ins to what is still unspent; the largest is the lock. */
+  const follow = async (queue: Tip[]): Promise<FoundLock | null> => {
+    const seen = new Set<string>();
+    let best: FoundLock | null = null;
+    for (let at = queue.shift(); at; at = queue.shift()) {
+      const { txid, vout, sats } = at;
+      if (seen.has(`${txid}:${vout}`)) continue;
+      seen.add(`${txid}:${vout}`);
+      if ((await chain.spent(txid, [vout])).has(vout)) {
+        const here = at;
+        const by = (await chain.spentBy?.(txid, vout)) ?? [...txs].find(([, t]) => spends(t, here))?.[0];
+        // Not a check-in (or no spend we can see): withdrawn or claimed, so there is nothing to follow.
+        if (by && spends(await load(by), here)) queue.push(...(await locks(by, sameHeirs)));
+      } else if (sats > (best?.sats ?? 0)) {
+        const { heirsHeight, leadHeight } = at.plan;
+        const live: InheritancePlan = {
+          v: 1,
+          ownerPubKey: plan.ownerPubKey,
+          ...(plan.test ? { test: true as const } : {}),
+          heirs: plan.heirs,
+          heirsHeight,
+          leadHeight,
+        };
+        best = { slot: -1, txid, vout, sats, plan: live, spent: false, tx: await load(txid) };
+      }
     }
+    return best;
+  };
+
+  if (plan.fundingTxid && chain.spentBy) {
+    // The file's dates may be newer than its funding transaction (a file saved after a check-in), so match the keys.
+    const start = await locks(plan.fundingTxid, sameHeirs).catch(() => []);
+    const from = plan.vout === undefined ? start : start.filter((l) => l.vout === plan.vout);
+    const found = from.length ? await follow(from) : null;
+    if (found) return found;
   }
-  return best;
+  for (const txid of new Set(await chain.history(beaconAddress(plan.ownerPubKey)))) await load(txid);
+  const exact = await Promise.all([...txs.keys()].map((t) => locks(t, (p) => inheritanceLock(p).toHex() === want)));
+  return follow(exact.flat());
 }

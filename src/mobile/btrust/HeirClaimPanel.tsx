@@ -1,7 +1,9 @@
 /**
  * bTrust heir claim: an heir opens the plan file the owner gave them, sees whether the chain would accept a
  * claim yet and which seat is theirs. The heir's key is derived from their own seed (BTRUST_PROTOCOL, keyID
- * 'heir'); no server is involved. The live lock is found from the plan's owner key (derive.ts findPlanLock).
+ * 'heir'); none of our servers is involved. The live lock is found from the plan's owner key (derive.ts findPlanLock),
+ * through every check-in since the file was made, so the first file an heir was given keeps working. Dates shown and
+ * claimed with are the ones on chain, never the file's.
  *
  * Lead heir alone: sign, verify locally, send. Two heirs: one heir starts the claim (unsigned hex + their
  * signature), the other pastes it, adds theirs, and the finished claim is verified before sending.
@@ -13,7 +15,7 @@ import { aboutBlocks, BTRUST_PROTOCOL, type InheritancePlan } from './inheritanc
 import { CopyButton } from './CopyButton';
 import { planLabel } from './planFile';
 import { claimPath, countdown, heirIndex, parsePlan } from './checkin';
-import { broadcast, findPlanLock, wocChain } from './derive';
+import { broadcast, findPlanLock, wocChain, type FoundLock } from './derive';
 import {
   buildHeirsClaim,
   checkHeirsClaim,
@@ -35,7 +37,10 @@ type ClaimRequest = { v: 1; tx: string; source: string; seat: number; sig: strin
 export const HeirClaimPanel = ({ height }: { height: number }) => {
   const { apiContext } = useServiceContext();
   const [myKey, setMyKey] = useState('');
-  const [plan, setPlan] = useState<InheritancePlan | null>(null);
+  /** What the file says. Its dates may be old: `lock.plan` has the live ones. */
+  const [file, setFile] = useState<InheritancePlan | null>(null);
+  const [lock, setLock] = useState<FoundLock | null>(null);
+  const [looking, setLooking] = useState(false);
   const [payTo, setPayTo] = useState('');
   const [request, setRequest] = useState('');
   const [out, setOut] = useState('');
@@ -52,12 +57,30 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
 
   const onFile = async (f: File | undefined) => {
     setError('');
-    setPlan(null);
+    setFile(null);
+    setLock(null);
+    setOut('');
+    setReady(null);
     if (!f) return;
     try {
-      setPlan(parsePlan(await f.text()));
+      const p = parsePlan(await f.text());
+      setFile(p);
+      await look(p);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not read that plan');
+    }
+  };
+
+  /** Read the lock as it is on chain now, following check-ins. */
+  const look = async (p: InheritancePlan) => {
+    setLooking(true);
+    try {
+      setLock(await liveLock(p));
+    } catch (e) {
+      setLock(null);
+      setError(e instanceof Error ? e.message : 'Could not read the chain. Try again in a minute.');
+    } finally {
+      setLooking(false);
     }
   };
 
@@ -74,14 +97,18 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
   };
 
   const liveLock = async (p: InheritancePlan) => {
-    const lock = await findPlanLock(p, wocChain());
-    if (!lock) throw new Error('No live lock found for this plan. It may have been checked in or claimed.');
-    return lock;
+    const found = await findPlanLock(p, wocChain());
+    if (!found)
+      throw new Error(
+        'No coins are locked under this plan now. The owner may have taken them back, or they were claimed.',
+      );
+    return found;
   };
 
-  const claimAlone = (p: InheritancePlan) =>
+  const claimAlone = (from: InheritancePlan) =>
     run(async () => {
-      const lock = await liveLock(p);
+      const lock = await liveLock(from);
+      const p = lock.plan;
       const tx = await signLeadClaim({
         lockTx: lock.tx,
         vout: lock.vout,
@@ -94,9 +121,10 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
       setOut(`Signed and verified on this device. Pays ${tx.outputs[0].satoshis?.toLocaleString('en-GB')} sats.`);
     });
 
-  const startTogether = (p: InheritancePlan) =>
+  const startTogether = (from: InheritancePlan) =>
     run(async () => {
-      const lock = await liveLock(p);
+      const lock = await liveLock(from);
+      const p = lock.plan;
       const tx = buildHeirsClaim({ lockTx: lock.tx, vout: lock.vout, plan: p, payTo: payTo.trim(), height });
       const mine = await heirSignature(tx, p, await heirSigner(apiContext.wallet));
       const req: ClaimRequest = {
@@ -109,14 +137,15 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
       setOut(JSON.stringify(req));
     });
 
-  const finishTogether = (p: InheritancePlan) =>
+  const finishTogether = (from: InheritancePlan) =>
     run(async () => {
       const req = JSON.parse(request) as ClaimRequest;
       if (req.v !== 1) throw new Error('That is not a bTrust claim request');
       const tx = Transaction.fromHex(req.tx);
       // Never trust the sender's copy of the lock: find the plan's real live lock on chain, check the claim
       // spends exactly it and pays everything to the address this heir typed, with a sane fee.
-      const lock = await liveLock(p);
+      const lock = await liveLock(from);
+      const p = lock.plan;
       const summary = checkHeirsClaim({ tx, lockTx: lock.tx, vout: lock.vout, plan: p, payTo: payTo.trim() });
       const sats = (n: number) => `${n.toLocaleString('en-GB')} sats`;
       const lines = [
@@ -141,6 +170,8 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
       setReady(null);
     });
 
+  const plan = lock?.plan ?? null;
+  const moved = !!file && !!plan && (plan.heirsHeight !== file.heirsHeight || plan.leadHeight !== file.leadHeight);
   const seat = plan && myKey ? heirIndex(plan, myKey) : -1;
   const path = plan ? claimPath(plan, height) : 'none';
   const c = plan ? countdown(plan, height) : null;
@@ -172,12 +203,27 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
           {error}
         </p>
       )}
-      {plan && (
+      {looking && (
+        <p role="status" className="m-0" style={{ color: MUTED }}>
+          Looking for the coins on chain…
+        </p>
+      )}
+      {file && !lock && !looking && (
+        <button type="button" className={BTN} style={{ background: GOLD }} onClick={() => void look(file)}>
+          Look again
+        </button>
+      )}
+      {file && plan && (
         <div className="flex flex-col gap-1">
           <span className="font-bold" style={{ color: GOLD }}>
-            {planLabel(plan)}
+            {planLabel(file)}
           </span>
           <span>{status}</span>
+          {moved && (
+            <span style={{ color: MUTED }}>
+              The owner has checked in since this file was made, so the dates moved. Your file still works.
+            </span>
+          )}
           <span style={{ color: MUTED }}>
             {seat >= 0
               ? `You are ${seat === 0 ? 'the lead heir' : `heir ${seat + 1}`} (${plan.heirs[seat].name}).`
@@ -195,7 +241,7 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
                   className={BTN}
                   style={{ background: GOLD }}
                   disabled={busy || !payTo}
-                  onClick={() => void claimAlone(plan)}
+                  onClick={() => void claimAlone(file)}
                 >
                   Claim alone
                 </button>
@@ -205,7 +251,7 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
                 className={BTN}
                 style={{ background: GOLD }}
                 disabled={busy || !payTo}
-                onClick={() => void startTogether(plan)}
+                onClick={() => void startTogether(file)}
               >
                 Start a claim with another heir
               </button>
@@ -218,7 +264,7 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
                 className={BTN}
                 style={{ background: GOLD }}
                 disabled={busy || !request || !payTo}
-                onClick={() => void finishTogether(plan)}
+                onClick={() => void finishTogether(file)}
               >
                 Add my signature
               </button>
