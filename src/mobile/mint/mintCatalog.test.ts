@@ -102,7 +102,9 @@ describe('Mint sheet catalog (bWalletX build)', () => {
     expect(sites('picture')).toEqual(['bPicsX bpicsx.com']);
     expect(sites('books')).toEqual(['bWriterX bwriterx.com']);
     expect(sites('upload')).toEqual(['bDriveX bdrivex.com']);
-    expect(sites('keep')).toEqual(['bVaultX bvaultx.com']);
+    // bVaultX is the wallet's own page (/m/vault), so it is not on a card for storage that isn't open yet.
+    expect(sites('keep')).toBeUndefined();
+    expect(JSON.stringify([MINT_CARDS, MINT_SECTIONS, APP_BRANDS])).not.toMatch(/bvault/i);
     expect(sites('sell')).toEqual(['bStoreX bstorex.com', 'bMarketX bmarketx.com']);
     expect(sites('3d')).toEqual(['bModelX bmodelx.com']);
     expect(sites('heirs')).toEqual(['bTrust']);
@@ -211,7 +213,7 @@ describe('one brand system for our services', () => {
     'preview-only services are not in a store build',
     () => {
       const store = read({ VITE_STORE_BUILD: '1' });
-      for (const n of ['bVaultX', 'bStoreX', 'bMarketX']) expect(store[n]).toBeUndefined();
+      for (const n of ['bStoreX', 'bMarketX']) expect(store[n]).toBeUndefined();
       expect(store.bMusicX.word).toBe('Music');
     },
     SLOW_MS,

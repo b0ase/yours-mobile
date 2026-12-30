@@ -109,7 +109,6 @@ const SITES: Record<string, string> = !STORE_BUILD
       bPicsX: 'bpicsx.com',
       bWriterX: 'bwriterx.com',
       bDriveX: 'bdrivex.com',
-      bVaultX: 'bvaultx.com',
       bStoreX: 'bstorex.com',
       bMarketX: 'bmarketx.com',
       bJobsX: 'bjobsx.com',
@@ -716,7 +715,6 @@ export const MINT_CARDS: MintCard[] = [
         },
         {
           id: 'keep',
-          brands: [brand('bVaultX')],
           icon: 'drive' as const,
           title: 'Keep it for good',
           sub: 'Long-term storage',
