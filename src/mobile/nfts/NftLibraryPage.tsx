@@ -818,7 +818,7 @@ const NftLibraryPage = () => {
   return (
     // Phone: the app's top bar sits above the page (each phone page mounts it); Desktop has its own shell bar.
     <div
-      className="flex h-full min-h-0 text-white bg-[#08090b]"
+      className="ww-clear flex h-full min-h-0 text-white bg-[#08090b]"
       style={WIDE_ON ? undefined : { paddingTop: 'calc(56px + var(--wallet-inset-top, 0px))' }}
     >
       {!WIDE_ON && <TopNav />}

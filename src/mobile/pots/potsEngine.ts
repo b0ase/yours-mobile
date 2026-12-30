@@ -4,8 +4,10 @@ import type { ChromeStorageService } from '../../services/ChromeStorage.service'
 import { cachedExchangeRate, fetchExchangeRate } from '../../utils/wallet';
 import { isLowFunds, listPots, listSubs, onPotsChange, potCovers, potCoversPnee, type Subscription } from './pots';
 import { agreedToPay, forgetBills } from './billsDue';
-import { payDue } from './payDue';
+import { BILLS_UNREAD, payDue, payingDone } from './payDue';
+import { closePaidBills } from './paidBills';
 import { applyStoppedSites, noteSubscribedSites } from './stopSiteSubs';
+import { settleWithin } from '../../utils/settleWithin';
 import { siteKey } from '../../services/siteBlockGate';
 import {
   broadcastPnee,
@@ -18,7 +20,7 @@ import {
   signPneeFromPot,
 } from './potSend';
 import { PNEE_POTS_ENABLED } from '../storeBuild';
-import { notifyLowFunds, notifyPot, reschedulePotReminders } from './notifyPots';
+import { noticesOf, notifyBillsUnread, notifyLowFunds, notifyPot, reschedulePotReminders } from './notifyPots';
 
 /**
  * Runs pay-on-open while the wallet is unlocked: once at start and on every resume / return to the tab.
@@ -51,13 +53,14 @@ const stopSubsOfStoppedSites = async (): Promise<boolean> => {
   }
 };
 
-const tick = async () => {
+/** `again`: by itself, after a run that couldn't use the list of paid bills. */
+const tick = async (again = false) => {
   const e = env;
   if (!e || !(await stopSubsOfStoppedSites())) return; // unreadable: nothing is paid this time
   // A paused one too: its count is put right from the list of paid bills (paidBills.ts).
   if (!listSubs().some((s) => s.status !== 'cancelled' && s.status !== 'ended')) return;
   const bsvUsd = await fetchExchangeRate('main').catch(() => cachedExchangeRate());
-  await payDue({
+  const paid = await payDue({
     bsvUsd,
     endStopped: stopSubsOfStoppedSites,
     resolve: engineResolve,
@@ -72,8 +75,13 @@ const tick = async () => {
         }
       : {}),
     agreed: agreedToPay,
-    notify: (t, b) => void notifyPot(t, b),
+    notify: noticesOf(again),
+    tellUnread: (unread) => void notifyBillsUnread(unread),
+    stopped: () => env === null,
   }).catch(() => []);
+  if (!env) return;
+  // The list of paid bills couldn't be used: again in a minute, not only when the wallet is next opened.
+  if (paid.some((r) => !r.ok && r.reason === BILLS_UNREAD)) schedule(60_000, true);
   for (const p of listPots()) {
     const subs = listSubs(p.identityAddress);
     if (!subs.some((s) => s.status === 'active' || s.status === 'lowFunds')) continue;
@@ -92,15 +100,28 @@ const tick = async () => {
   await reschedulePotReminders();
 };
 
-const schedule = (ms: number) => {
+const schedule = (ms: number, again = false) => {
   if (timer) clearTimeout(timer);
-  timer = setTimeout(() => void tick(), ms);
+  timer = setTimeout(() => void tick(again), ms);
 };
 const onVisible = () => {
   if (document.visibilityState === 'visible' && env) schedule(2_000);
 };
 
+let ended = false;
+/**
+ * The wallet is being removed from this device (forgot/wipe.ts). Resolves when the run that was going on is done, or
+ * after `ms`; either way nothing here pays or writes the list of paid bills after that, until the page is loaded again.
+ */
+export const endPots = async (ms: number) => {
+  ended = true;
+  stopPots();
+  await settleWithin(payingDone, ms);
+  closePaidBills();
+};
+
 export function startPots(next: Env) {
+  if (ended) return;
   const first = !env;
   env = next;
   if (!first) return;

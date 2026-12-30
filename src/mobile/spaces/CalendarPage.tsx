@@ -14,7 +14,7 @@ const LINE = '#1f2127';
 const CalendarPage = () => {
   const navigate = useNavigate();
   return (
-    <div className="min-h-full flex flex-col" style={{ background: 'var(--bw-bg)', color: '#fff' }}>
+    <div className="ww-clear min-h-full flex flex-col" style={{ background: 'var(--bw-bg)', color: '#fff' }}>
       <header className="flex items-center gap-2 px-2 py-2" style={{ borderBottom: `1px solid ${LINE}` }}>
         <button onClick={() => navigate(-1)} className="p-2" aria-label="Back">
           <ArrowLeft size={22} color={GOLD} />

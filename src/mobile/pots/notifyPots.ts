@@ -1,6 +1,14 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import { formatAmount, listPots, listSubs, nextDue, type Subscription } from './pots';
+import {
+  BILLS_UNREAD_TITLE,
+  BILLS_UNREAD_WHY,
+  formatAmount,
+  listPots,
+  listSubs,
+  nextDue,
+  type Subscription,
+} from './pots';
 
 /**
  * Pot notifications (POTS-SUBSCRIPTIONS-PLAN.md §6): a local reminder before each standing order is due (a day ahead,
@@ -103,6 +111,35 @@ export const notifyPot = async (title: string, body: string) => {
     await LocalNotifications.schedule({
       notifications: [{ id: BASE + SPAN + Math.floor(Math.random() * 1000), title, body, isExactNotification: false }],
     });
+  } catch {
+    /* notifications unavailable */
+  }
+};
+
+const told = new Set<string>();
+/**
+ * The notices of one run. A run that only tries again, by itself, doesn't repeat what was said since the wallet was last
+ * opened.
+ */
+export const noticesOf = (
+  again: boolean,
+  post: (title: string, body: string) => void = (t, b) => void notifyPot(t, b),
+) => {
+  if (!again) told.clear();
+  return (title: string, body: string) => {
+    if (again && told.has(title)) return;
+    told.add(title);
+    post(title, body);
+  };
+};
+
+/** The list of paid bills can't be used: one notice, taken away again when it can. */
+export const notifyBillsUnread = async (unread: boolean) => {
+  if (!(await granted())) return;
+  const n = { id: BASE + SPAN + 1000, title: BILLS_UNREAD_TITLE, body: BILLS_UNREAD_WHY };
+  try {
+    if (unread) await LocalNotifications.schedule({ notifications: [{ ...n, isExactNotification: false }] });
+    else await LocalNotifications.removeDeliveredNotifications({ notifications: [n] });
   } catch {
     /* notifications unavailable */
   }

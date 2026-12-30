@@ -3,8 +3,12 @@ import { useState } from 'react';
 import { resolvePayee } from './potSend';
 import { approveReview, keyFingerprint, pointsSomewhereNew } from './payeeBinding';
 import { askWhichToPay } from './billsDue';
+import { chargeSoon } from './potsEngine';
 import {
+  BILLS_UNREAD_TITLE,
+  BILLS_UNREAD_WHY,
   amountSats,
+  billsUnread,
   billsToAsk,
   cancelSub,
   formatAmount,
@@ -95,6 +99,11 @@ export const SubscriptionCard = ({
             : ''}
         </div>
       )}
+      {live && billsUnread() && (
+        <div className="text-xs text-white" role="status" data-testid="sub-bills-unread">
+          {`${BILLS_UNREAD_TITLE}. ${BILLS_UNREAD_WHY}`}
+        </div>
+      )}
       {paying && (
         <div className="text-xs text-white" data-testid="sub-paying">
           A payment is waiting to go through.
@@ -103,7 +112,7 @@ export const SubscriptionCard = ({
       {several > 0 && (
         <button
           type="button"
-          onClick={() => askWhichToPay(sub.id)}
+          onClick={() => void askWhichToPay(sub.id).then((run) => run && chargeSoon())}
           className="rounded-lg px-3 py-2 text-sm font-bold border-0"
           style={{ background: LINE, color: '#fff' }}
           data-testid="sub-several-due"
