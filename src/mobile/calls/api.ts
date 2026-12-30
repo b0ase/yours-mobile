@@ -15,7 +15,6 @@ import type { ServerCall } from './machine';
 import {
   NAMES_KEY_ID,
   NAMES_PROTOCOL,
-  noName,
   readRow,
   sealName,
   type FriendRow,
@@ -303,15 +302,15 @@ export class CallsClient {
 
   /**
    * Add or rename. `sealed`: this device knows the server keeps sealed names, so a readable one is never sent again,
-   * whatever the server says now. `nameless`: this device has no name for them and nobody gave one, so whatever name the
-   * server has stays there, sealed or not. True when a name was kept sealed.
+   * whatever the server says now. `nameless`: this device has no name for them and nobody gave one. It goes as it is, a
+   * piece of their key: a sealed name stays there beside it. A readable one doesn't, so the caller looks for that first. True when a name was kept sealed.
    */
   async saveFriend(f: Friend, as?: string, sealed = false, nameless = false): Promise<boolean> {
     if (!this.sealing) await this.friends(as);
     const path = '/api/bitsign/wallet-calls/friends';
     const avatar = f.avatar ?? undefined;
     if (nameless && this.sealing !== 'no') {
-      await this.call('POST', path, { key: f.key, name: noName(f.key), avatar }, as);
+      await this.call('POST', path, { key: f.key, name: f.name, avatar }, as);
       return false;
     }
     if (this.sealing === 'no' && sealed) throw new NameWaitsError('The server can’t keep sealed names right now');

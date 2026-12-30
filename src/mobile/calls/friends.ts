@@ -285,6 +285,7 @@ async function sendAll(c: Client, me: string, tried = new Set<string>()): Promis
   let full = false;
   let problem: unknown = null;
   let looked = false;
+  let read: Map<string, ReadFriend> | undefined;
   let waits: unknown = null;
   for (;;) {
     const next = Object.entries(load(me).unsaved).find(([, e]) => !tried.has(e.id));
@@ -295,18 +296,19 @@ async function sendAll(c: Client, me: string, tried = new Set<string>()): Promis
     let keepTheirs: ReadFriend | undefined;
     try {
       if (e.f) {
-        if (!looked && (!load(me).seen[key] || (c.sealing !== 'on' && hasName(e.f)))) {
+        if (!looked && (!load(me).seen[key] || e.nameless || (c.sealing !== 'on' && hasName(e.f)))) {
           // Look before writing something new: what another device saved is known before ours goes over it, and so is
           // whether the server keeps sealed names by now.
           looked = true;
           const there = await inTime(c.friends(me));
+          read = new Map(there.map((f) => [f.key, f]));
           change(me, (b) => there.forEach((f) => b.unsaved[f.key] && (b.seen[f.key] ??= seenAs(f))));
         }
         // Changed again meanwhile: only the later edit counts, and it has its own turn.
         if (load(me).unsaved[key]?.id !== e.id) continue;
         change(me, (b) => void (b.unsaved[key].sent = true));
         // No name was given, and the server's could be read: it goes along as it is.
-        const theirs = e.nameless ? load(me).seen[key] : undefined;
+        const theirs = e.nameless ? (read?.get(key) ?? load(me).seen[key]) : undefined;
         const f = theirs && hasName(theirs) ? { ...e.f, name: theirs.name } : e.f;
         if (await inTime(c.saveFriend(f, me, load(me).sealed, e.nameless && f === e.f)))
           change(me, (b) => void (b.sealed = true));

@@ -99,6 +99,17 @@ describe('who is called', () => {
       }
     }
   });
+  test('the start of their key, as some contacts were saved, is no name: who was looked up is shown', async () => {
+    const zoe = { key: KEY, label: 'zoe@bwalletx.com', verified: true };
+    for (const saved of [KEY.slice(0, 10), KEY.slice(0, 10).toUpperCase(), shortKey(KEY)]) {
+      const tapped: Peer = { key: KEY, label: saved, verified: false, mine: true };
+      expect(await whoIs(nobody, [zoe.label], () => saved, owns(zoe.label))).toEqual(zoe);
+      expect(await whoIs(tapped, [zoe.label], none, owns(zoe.label))).toEqual(zoe);
+      expect(await whoIs(nobody, [zoe.label], () => saved, fails)).toEqual(plain);
+    }
+    // The start of somebody else's key is only words: it is what the person called them.
+    expect(atOnce(nobody, () => '03bbbbbbbb')).toEqual({ key: KEY, label: '03bbbbbbbb', verified: false, mine: true });
+  });
   test('a call rings before anybody was asked, and is named afterwards', () => {
     expect(atOnce(plain, none, '$zoe').label).toBe(`${shortKey(KEY)} (says $zoe)`);
     const call = { id: 'c', peer_key: KEY, direction: 'incoming', status: 'ringing' } as ServerCall;

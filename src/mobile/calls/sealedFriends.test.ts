@@ -2,6 +2,8 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PrivateKey, ProtoWallet } from '@bsv/sdk';
 import type { Http } from '../chat/api';
 import { CallsClient, walletCallSigner } from './api';
+import { atOnce, whoIs } from './callLook';
+import { shortKey } from './machine';
 import { noName, openName, sealName, type FriendRow } from './sealedName';
 
 /** Each device has its own storage and its own copy of the app; the account, and so its keys, can be the same. */
@@ -285,7 +287,7 @@ describe('no name here, and one there that doesn’t open', () => {
       await sync(b);
       expect(server.rows.get(mum)).toMatchObject({
         sealed_name,
-        name: '02aaaaaaaa',
+        name: name || '02aaaaaaaa',
         avatar: `https://x.test/${name.length}.png`,
       });
     }
@@ -314,6 +316,40 @@ describe('no name here, and one there that doesn’t open', () => {
       const a = await device();
       await add(a, mum, '02aaaa…aaaa');
       expect([kind, ...names(a)]).toEqual([kind, 'Mum Example']);
+    }
+  });
+  test('added from a call with no name: after a sync, and on another device, a call still shows who was looked up', async () => {
+    const looked = { key: mum, label: 'zoe@bwalletx.com', verified: true };
+    for (const kind of ['before', 'ready', 'on'] as const) {
+      server.rows.clear();
+      server.kind = kind;
+      const [a, b] = [await device(), await device()];
+      await add(a, mum, shortKey(mum));
+      await sync(b);
+      for (const d of [a, b]) {
+        expect(names(d)).toEqual([shortKey(mum)]);
+        const mine = (key: string) => d.F.getFriends().find((f) => f.key === key)?.name;
+        const caller = { key: mum, label: shortKey(mum), verified: false };
+        expect(await whoIs(caller, ['zoe@bwalletx.com'], mine, async () => looked)).toEqual(looked);
+        expect(atOnce(caller, mine)).toEqual(caller);
+      }
+    }
+  });
+  test('only the picture is changed here, and another device has given a name since: the name stays', async () => {
+    for (const kind of ['before', 'ready', 'on'] as const) {
+      server.rows.clear();
+      server.kind = kind;
+      const a = await device();
+      await add(a, mum, shortKey(mum));
+      await older.save(mum, 'Mama Example');
+      disk = a.disk;
+      await a.F.addFriend({ key: mum, name: shortKey(mum), avatar: 'https://x.test/new.png' });
+      await sync(a);
+      expect([kind, ...names(a)]).toEqual([kind, 'Mama Example']);
+      expect(server.rows.get(mum)?.avatar).toBe('https://x.test/new.png');
+      const b = await device();
+      await sync(b);
+      expect(names(b)).toEqual(['Mama Example']);
     }
   });
   test('a new name given there is taken; and a name that was here can still be taken away', async () => {

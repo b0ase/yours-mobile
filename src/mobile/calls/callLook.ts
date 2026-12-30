@@ -1,6 +1,7 @@
 /** How the call screen lies over the wallet, and its words over a video. Pure, but for the names it is given to look up. */
 import { looksLikeName, UNVERIFIED_SUFFIX } from '../chat/contacts';
 import { isShortKey, shortKey, type Peer } from './machine';
+import { hasName } from './sealedName';
 
 /** The words under a button, and who and how long over a video: readable over any picture, white included. */
 export const BUTTON_WORDS = { color: '#ffffff', background: 'rgba(0, 0, 0, 0.65)' } as const;
@@ -44,7 +45,8 @@ const checkedName = async (key: string, claim: string | null | undefined, check:
 /** What the person has for this key in their contacts, if it is a name. */
 const ownName = (peer: Peer, mine: Mine): string | undefined => {
   const own = (peer.mine ? peer.label : mine(peer.key))?.trim().replace(UNVERIFIED_SUFFIX, '');
-  return own && !isShortKey(own) ? own : undefined;
+  // A short key, or the start of theirs, is what somebody without a name is saved as: nobody chose it.
+  return own && hasName({ key: peer.key.toLowerCase(), name: own.toLowerCase() }) ? own : undefined;
 };
 type Mine = (key: string) => string | undefined;
 
