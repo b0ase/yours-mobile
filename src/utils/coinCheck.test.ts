@@ -28,7 +28,10 @@ test('the words: how far it has got, or that the network has not answered; nothi
   expect(coinCheckLine(undefined)).toBe('');
   expect(coinCheckLine({ done: 40, total: 150 })).toBe('Checking your coins, 40 of 150. This balance isn’t final yet');
   expect(coinCheckLine({ done: 148, total: 150, waiting: true })).toContain('2 of your coins aren’t in this balance');
-  expect(coinCheckLine({ done: 40, total: 150 }, true)).toBe('still checking');
+  expect(coinCheckLine({ done: 40, total: 150 }, 'word')).toBe('still checking');
+  // The wallet card has a fixed height and cuts off what doesn't fit: one short line there.
+  expect(coinCheckLine({ done: 40, total: 150 }, 'line')).toBe('Checking your coins, 40 of 150');
+  expect(coinCheckLine({ done: 148, total: 150, waiting: true }, 'line').length).toBeLessThan(50);
 });
 
 test('a new number is asked about at once, the balance is read again as coins settle, and it stops with no one looking', async () => {

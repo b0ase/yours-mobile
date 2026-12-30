@@ -672,7 +672,7 @@ const WalletCardInner = ({
                 <span className={`bw-wcard-sats${upToDate ? ' is-uptodate' : ''}`}>
                   {upToDate ? 'Up to date' : unit === 'usd' ? cardSats(animSats) : formatUSD(animUsd)}
                 </span>
-                <CoinCheckNote className="bw-wcard-pending" />
+                <CoinCheckNote short="line" className="bw-wcard-pending" />
                 <PendingLine sats={sats} pending={incoming} unit={unit} rate={rate} hidden={balanceHidden} />
                 <UpToDateAnnouncer done={upToDate} label="Balance is up to date" />
                 <LiveTicker hidden={balanceHidden} />

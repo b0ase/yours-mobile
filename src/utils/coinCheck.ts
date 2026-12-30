@@ -14,10 +14,15 @@ export type CoinCheck = { done: number; total: number; waiting?: boolean };
 export const COIN_CHECK_FAST_MS = 2_000;
 export const COIN_CHECK_IDLE_MS = 30_000;
 
-/** Pure: "Checking your coins, 40 of 150", or that the network hasn't answered. `short`: for a one-line spot. */
-export const coinCheckLine = (c: CoinCheck | undefined, short = false): string => {
+/** Pure: "Checking your coins, 40 of 150", or that the network hasn't answered. `short`: one line on the wallet card, or a
+ * word after a number in running text. */
+export const coinCheckLine = (c: CoinCheck | undefined, short?: 'line' | 'word'): string => {
   if (!c) return '';
-  if (short) return 'still checking';
+  if (short === 'word') return 'still checking';
+  if (short === 'line')
+    return c.waiting
+      ? `Not all counted: ${c.total - c.done} waiting for the network`
+      : `Checking your coins, ${c.done.toLocaleString('en-GB')} of ${c.total.toLocaleString('en-GB')}`;
   return c.waiting
     ? `${c.total - c.done} of your coins aren’t in this balance yet: waiting for the network to confirm them`
     : `Checking your coins, ${c.done.toLocaleString('en-GB')} of ${c.total.toLocaleString('en-GB')}. This balance isn’t final yet`;

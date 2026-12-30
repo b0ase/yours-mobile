@@ -477,7 +477,7 @@ const WideShell = ({ children }: { children: ReactNode }) => {
               {feed
                 ? `${!names.paymail && names.handle ? ' · ' : ''}${feed.bsvBalance.toLocaleString('en-GB', { maximumFractionDigits: 4 })} BSV`
                 : ''}
-              {feed && <CoinCheckNote short before=" · " />}
+              {feed && <CoinCheckNote short="word" before=" · " />}
             </div>
           </div>
           <span className="ww-muted">⌄</span>

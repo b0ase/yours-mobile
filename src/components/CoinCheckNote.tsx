@@ -8,7 +8,7 @@ export const CoinCheckNote = ({
   className,
   style,
 }: {
-  short?: boolean;
+  short?: 'line' | 'word';
   /** What joins it to the text before it (" · "). */
   before?: string;
   className?: string;
@@ -17,7 +17,7 @@ export const CoinCheckNote = ({
   const line = coinCheckLine(useCoinCheck(), short);
   if (!line) return null;
   return (
-    <span role={short ? undefined : 'status'} data-testid="coin-check" className={className} style={style}>
+    <span role={short === 'word' ? undefined : 'status'} data-testid="coin-check" className={className} style={style}>
       {before}
       {line}
     </span>
