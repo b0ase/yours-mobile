@@ -13,6 +13,7 @@ import {
   type AdmitStore,
 } from '../services/inboundSync';
 import { arrivingFromAdmissions } from '../services/balanceTruth';
+import { Beef } from '@bsv/sdk';
 import { teardownSim, World, type Device } from '../testing/twoDeviceSim/world';
 
 let w: World;
@@ -293,8 +294,48 @@ describe('coins a copy was still checking when it filled a backup', () => {
       expect(await free()).toBe(true);
     }, 60_000);
 
+    test('a payment with no date: held a week from when it was first seen here, not for ever', async () => {
+      const { Script, Transaction } = await import('@bsv/sdk');
+      await used(0);
+      await w.sync('B');
+      await w.admit(w.B);
+      w.advance(30 * 24 * HOUR);
+      const mine = (await outs(w.B.s)).find((o) => o.spendable && o.change)!;
+      const tx = new Transaction();
+      tx.addInput({
+        sourceTXID: mine.txid!,
+        sourceOutputIndex: mine.vout,
+        unlockingScript: Script.fromHex(''),
+      } as never);
+      tx.addOutput({ satoshis: 1, lockingScript: Script.fromHex('51') });
+      const find = w.B.s.findTransactions.bind(w.B.s);
+      const [like] = await find({ partial: { transactionId: mine.transactionId }, noRawTx: true });
+      const id = await w.B.s.insertTransaction({
+        ...like,
+        transactionId: 0,
+        txid: tx.id('hex'),
+        rawTx: tx.toBinary(),
+        status: 'failed',
+        provenTxId: undefined,
+        reference: 'no date',
+      });
+      w.B.s.findTransactions = async (a) =>
+        (await find(a)).map((t) => (t.transactionId === id ? { ...t, created_at: undefined as never } : t));
+      await w.B.s.updateOutput(mine.outputId, { spendable: false });
+      await requeueHeldCoins(store(), w.identityKey);
+      const free = async () => (await outs(w.B.s)).find((o) => o.outputId === mine.outputId)!.spendable;
+      for (let day = 0; day < 7; day++) {
+        await w.admit(w.B);
+        expect([day, await free()]).toEqual([day, false]);
+        expect(await progress()).toMatchObject({ held: true });
+        w.advance(24 * HOUR);
+      }
+      w.advance(HOUR);
+      await w.admit(w.B);
+      expect(await free()).toBe(true);
+    }, 60_000);
+
     test('a payment whose bytes can’t be read: what its input BEEF carries is held', async () => {
-      const { Beef } = await import('@bsv/sdk');
       await used(0);
       await w.sync('B');
       await w.admit(w.B);
@@ -412,6 +453,69 @@ test('a 1-sat change coin is money like any other: not taken for a token, and ch
   expect(await row()).toMatchObject({ satoshis: 1, spendable: true });
 }, 60_000);
 
+describe('a payment another device has begun and not signed (review of #818)', () => {
+  /** A begins a two-step payment; its rows reach the backup; B is restored from it. */
+  const begun = async (what: 'money' | 'item', before?: () => Promise<void>) => {
+    await used(what === 'item' ? 1 : 0);
+    const item = (await outs(w.A.s)).find((o) => o.satoshis === 1);
+    const beef = new Beef();
+    if (item) {
+      const t = w.chain.txs.get(item.txid!)!;
+      beef.mergeRawTx(t.raw, beef.mergeBump(w.chain.merklePath(item.txid!)!));
+    }
+    await w.A.wallet.createAction({
+      description: 'A two-step payment',
+      ...(item && {
+        inputs: [{ outpoint: `${item.txid}.${item.vout}`, inputDescription: 'the save', unlockingScriptLength: 108 }],
+        inputBEEF: beef.toBinary(),
+      }),
+      outputs: [{ lockingScript: w.externalScript(), satoshis: 30_000, outputDescription: 'payment' }],
+      options: { signAndProcess: false, acceptDelayedBroadcast: false },
+    });
+    const [t] = await w.A.s.findTransactions({ partial: { status: 'unsigned' }, noRawTx: true });
+    const uses = new Set(
+      (await outs(w.A.s)).filter((o) => o.spentBy === t.transactionId).map((o) => `${o.txid}.${o.vout}`),
+    );
+    if (item) expect(uses.has(`${item.txid}.${item.vout}`)).toBe(true);
+    await w.sync('A');
+    await before?.();
+    await w.sync('B');
+    return uses;
+  };
+  const freed = async (uses: Set<string>) =>
+    (await outs(w.B.s)).filter((o) => o.spendable && uses.has(`${o.txid}.${o.vout}`)).length;
+
+  for (const what of ['money', 'item'] as const)
+    test(`the ${what === 'money' ? 'coins' : 'item of a site’s'} it uses stay held on a restored device`, async () => {
+      const uses = await begun(what);
+      expect(uses.size).toBeGreaterThan(0);
+      await w.admit(w.B);
+      expect(await freed(uses)).toBe(0);
+      await requeueHeldCoins(store(), w.identityKey);
+      await w.admit(w.B);
+      expect(await freed(uses)).toBe(0);
+    }, 60_000);
+
+  test('known to the copy by its reference alone, with no bytes at all: held for the week', async () => {
+    const uses = await begun('money', async () => {
+      const [t] = await w.backup.findTransactions({ partial: { status: 'unsigned' } });
+      expect(t.txid ?? null).toBe(null);
+      const raw = t as { rawTx?: number[]; inputBEEF?: number[] };
+      delete raw.rawTx;
+      delete raw.inputBEEF;
+      await w.backup.updateTransaction(t.transactionId, { inputBEEF: undefined, rawTx: undefined });
+    });
+    const [here] = await w.B.s.findTransactions({ partial: { status: 'unsigned' } });
+    expect([here.txid ?? null, here.rawTx?.length ?? 0, here.inputBEEF?.length ?? 0]).toEqual([null, 0, 0]);
+    for (let day = 0; day < 6; day++) {
+      await requeueHeldCoins(store(), w.identityKey);
+      await w.admit(w.B);
+      expect(await freed(uses)).toBe(0);
+      w.advance(24 * HOUR);
+    }
+  }, 60_000);
+});
+
 describe('what "not spent" is worth (review of #818)', () => {
   const restored = async () => {
     await used(0);
@@ -514,6 +618,39 @@ describe('what "not spent" is worth (review of #818)', () => {
     expect(await shown()).toBe(truth());
   }, 60_000);
 });
+
+test('a wallet that is not restoring, a held money coin of a payment the network never saw: ten days, no line for ever', async () => {
+  await used(0);
+  await w.sync('B');
+  await w.admit(w.B);
+  const mine = (await outs(w.B.s)).find((o) => o.spendable && o.change)!;
+  const [t] = await w.B.s.findTransactions({ partial: { transactionId: mine.transactionId }, noRawTx: true });
+  const [full] = await w.B.s.findOutputs({ partial: { outputId: mine.outputId } });
+  const { Script, Transaction } = await import('@bsv/sdk');
+  const tx = new Transaction();
+  tx.addInput({ sourceTXID: 'cd'.repeat(32), sourceOutputIndex: 0, unlockingScript: Script.fromHex('') } as never);
+  tx.addOutput({ satoshis: 700, lockingScript: Script.fromBinary(Array.from(full.lockingScript!)) });
+  const txid = tx.id('hex');
+  const transactionId = await w.B.s.insertTransaction({
+    ...t,
+    transactionId: 0,
+    txid,
+    rawTx: tx.toBinary(),
+    provenTxId: undefined,
+    reference: 'never seen',
+  });
+  await w.B.s.insertOutput({ ...full, outputId: 0, transactionId, txid, vout: 0, satoshis: 700, spendable: false });
+  const before = await shown();
+  let said = 0;
+  for (let h = 0; h < 240; h += 2) {
+    if (h % 6 === 0) await requeueHeldCoins(store(), w.identityKey);
+    await w.admit(w.B);
+    if (await progress()) said = h;
+    w.advance(2 * HOUR);
+  }
+  expect(said).toBeLessThanOrEqual(2);
+  expect(await shown()).toBe(before);
+}, 60_000);
 
 describe('the order and the speed of it', () => {
   test('money first, the biggest coin first, whatever else is waiting; many coins a request', async () => {

@@ -1719,15 +1719,21 @@ export async function reservedByInFlight(
  * Every coin that a payment made since `since` spends, whatever has become of it: when the latest of them was made. By its
  * own bytes; with none that can be read, every output its input BEEF carries ("txid.*").
  */
-async function spentSince(store: AdmitStore, userId: number, since: number): Promise<Map<string, number>> {
+async function spentSince(
+  store: AdmitStore,
+  userId: number,
+  since: number,
+  /** When this device first saw a payment that has no readable date, by its reference. */
+  firstSeen: (reference: string) => Promise<number>,
+): Promise<Map<string, number>> {
   const out = new Map<string, number>();
-  for (const { transactionId, txid, created_at } of await store.findTransactions({
+  for (const { transactionId, txid, reference, created_at } of await store.findTransactions({
     partial: { userId },
     noRawTx: true,
   })) {
     const made = time(created_at as Date | undefined);
-    if (made < since) continue;
-    const at = Number.isNaN(made) ? Date.now() : made; // no telling: as if just made
+    const at = Number.isNaN(made) ? await firstSeen(String(txid ?? reference ?? transactionId)) : made;
+    if (at < since) continue;
     const say = (coin: string) => out.set(coin, Math.max(at, out.get(coin) ?? 0));
     const [t] = await store.findTransactions({ partial: { userId, transactionId } });
     const got = txid ? await store.getProvenOrRawTx?.(txid).catch(() => undefined) : undefined;
@@ -2358,7 +2364,12 @@ async function admitOnce(
     if (e.unseenAt !== undefined) e = { ...e, unseenAt: undefined, unseen: undefined };
     // No copy calls it spendable: a coin check may have set it aside, which this device has no list of. Both must say so.
     if (e.quiet) {
-      spentLately ??= spentSince(store, userId, now - HELD_REST_MS);
+      spentLately ??= spentSince(store, userId, now - HELD_REST_MS, async (payment) => {
+        const name = `undated|${payment}`;
+        const had = (await list.notes(identityKey)).get(name);
+        if (had === undefined) await list.setNote(identityKey, name, now);
+        return had ?? now;
+      });
       linkedAt ??= list.notes(identityKey).then((notes) => {
         const m = new Map<string, number>();
         for (const [name, at] of notes) {
@@ -2368,10 +2379,11 @@ async function admitOnce(
         return m;
       });
       const lately = await spentLately;
+      const coin = e.txid.toLowerCase();
       const used = Math.max(
-        lately.get(`${e.txid}.${vout}`) ?? 0,
-        lately.get(`${e.txid}.*`) ?? 0,
-        (await linkedAt).get(`${e.txid}.${vout}`) ?? 0,
+        lately.get(`${coin}.${vout}`) ?? 0,
+        lately.get(`${coin}.*`) ?? 0,
+        (await linkedAt).get(`${coin}.${vout}`) ?? 0,
       );
       if (used + HELD_REST_MS > now) {
         await list.put({ ...e, held: true, nextAt: Math.min(used, now) + HELD_REST_MS });
