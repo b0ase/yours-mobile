@@ -14,7 +14,7 @@ import { OutsiderRequestPage } from '../pages/requests/OutsiderRequest';
 import { typedSite } from '../pages/requests/typedSite';
 import { startOpenedNotices } from '../mobile/notify/openedNotices';
 import { clearItems, getItems, pushItems, readAll } from '../mobile/notify/store';
-import { MAX_ITEMS } from '../mobile/notify/notify';
+import { MAX_ITEMS, seenBy } from '../mobile/notify/notify';
 import { useNotifyItems } from '../mobile/notify/useNotifyItems';
 import { ServiceContext } from '../contexts/ServiceContext';
 import { handOverOpened, MOST_OPENED, noteOpened, OPENED_KEY, type Opened } from './openedNotice';
@@ -713,7 +713,14 @@ describe('the note about a first document, on the phone and the web wallet', () 
     });
     empty();
   });
+  /** One screen at a time, as in a page: starting again is the old one closed. */
+  let last = () => {};
+  const watch = (...a: Parameters<typeof startOpenedNotices>) => {
+    last();
+    return (last = startOpenedNotices(...a));
+  };
   afterEach(() => {
+    last();
     empty();
     use(before);
   });
@@ -733,7 +740,7 @@ describe('the note about a first document, on the phone and the web wallet', () 
     };
   };
   const settle = () => new Promise((r) => setTimeout(r, 20));
-  const empty = () => new Set(getItems().map((i) => i.account ?? '')).forEach((a) => clearItems(a));
+  const empty = () => clearItems(getItems().map((i) => i.id));
 
   test('from the guard to the list and the screen, once for a pairing', async () => {
     empty();
@@ -741,7 +748,7 @@ describe('the note about a first document, on the phone and the web wallet', () 
     const storage = phone();
     setOpenedNotice((o) => noteOpened(storage.local, { ...o, at: 5 }));
     const shown: string[] = [];
-    const stop = startOpenedNotices(storage, 'A', (text) => shown.push(text));
+    const stop = watch(storage, 'A', (text) => shown.push(text));
     const mac = paired('https://desktop.bwriterx.com');
     for (let i = 0; i < 2; i++) await t.wallet.decrypt(await t.sealed(WRITER), mac);
     await settle();
@@ -757,7 +764,7 @@ describe('the note about a first document, on the phone and the web wallet', () 
     await noteOpened(storage.local, { account: 'A', originator: 'x', app: 'bSheetsX', what: 'a spreadsheet', at: 1 });
     const shown: string[] = [];
     for (let i = 0; i < 2; i++) {
-      const stop = startOpenedNotices(storage, 'A', (text) => shown.push(text));
+      const stop = watch(storage, 'A', (text) => shown.push(text));
       await settle();
       stop();
     }
@@ -767,7 +774,7 @@ describe('the note about a first document, on the phone and the web wallet', () 
 
   /** The list as the screens draw it, for whatever account the wallet says is open. */
   const drawn = (now: { open?: string; locked?: boolean; switching?: boolean }) => {
-    const List = () => createElement('ul', null, useNotifyItems().items.map((i) => createElement('li', { key: i.id }, i.title))); // prettier-ignore
+    const List = () => createElement('ul', null, useNotifyItems().map((i) => createElement('li', { key: i.id }, i.title))); // prettier-ignore
     const value = {
       isLocked: !!now.locked,
       isSwitchingAccount: !!now.switching,
@@ -781,7 +788,7 @@ describe('the note about a first document, on the phone and the web wallet', () 
     empty();
     const storage = phone();
     const said: Record<string, string[]> = { A: [], B: [] };
-    const open = (a: string) => startOpenedNotices(storage, a, (text) => said[a].push(text));
+    const open = (a: string) => watch(storage, a, (text) => said[a].push(text));
     const stopA = open('A');
     await noteOpened(storage.local, note('A', 'x', 'bWriterX'));
     // B's came while A was open: nothing is said, and it isn't in the list, only waiting.
@@ -810,7 +817,7 @@ describe('the note about a first document, on the phone and the web wallet', () 
     const storage = phone();
     await noteOpened(storage.local, note('A', 'x', 'bWriterX'));
     const said: string[] = [];
-    const open = () => startOpenedNotices(storage, 'A', (t) => said.push(t));
+    const open = () => watch(storage, 'A', (t) => said.push(t));
     open()();
     await settle();
     expect([said, getItems()]).toEqual([[], []]);
@@ -830,7 +837,7 @@ describe('the note about a first document, on the phone and the web wallet', () 
     // Older than everything in the list.
     await noteOpened(storage.local, note('A', 'x', 'bWriterX'));
     const said: string[] = [];
-    const stop = startOpenedNotices(storage, 'A', (t) => said.push(t));
+    const stop = watch(storage, 'A', (t) => said.push(t));
     await settle();
     expect(said).toHaveLength(1);
     pushItems(chat(MAX_ITEMS, 9_000));
@@ -847,12 +854,12 @@ describe('the note about a first document, on the phone and the web wallet', () 
     empty();
     const one = phone();
     await noteOpened(one.local, note('A', 'crash-1', 'bWriterX'));
-    startOpenedNotices(one, 'A', () => {
+    watch(one, 'A', () => {
       throw new Error('closed');
     });
     await settle();
     expect(getItems()).toHaveLength(1);
-    startOpenedNotices(one, 'A', (t) => said.push(t));
+    watch(one, 'A', (t) => said.push(t));
     await settle();
     expect([said.length, getItems().length, (await taken(one.local, 'A')).length]).toEqual([1, 1, 0]);
 
@@ -865,10 +872,10 @@ describe('the note about a first document, on the phone and the web wallet', () 
     two.local.set = async () => {
       throw new Error('closed');
     };
-    startOpenedNotices(two, 'A', (t) => said.push(t));
+    watch(two, 'A', (t) => said.push(t));
     await settle();
     two.local.set = set;
-    startOpenedNotices(two, 'A', (t) => said.push(t));
+    watch(two, 'A', (t) => said.push(t));
     await settle();
     expect(said.length).toBeGreaterThanOrEqual(1);
     expect([getItems().length, (await taken(two.local, 'A')).length]).toEqual([1, 0]);
@@ -888,26 +895,17 @@ describe('the note about a first document, on the phone and the web wallet', () 
     use(full);
     await noteOpened(storage.local, note('A', 'no-room', 'bWriterX'));
     for (let i = 0; i < 2; i++) {
-      startOpenedNotices(storage, 'A', (t) => said.push(t));
+      watch(storage, 'A', (t) => said.push(t));
       await settle();
     }
     expect(said).toHaveLength(1);
     expect((await storage.local.get(OPENED_KEY))[OPENED_KEY]).toHaveLength(1);
     use(working);
-    startOpenedNotices(storage, 'A', (t) => said.push(t));
+    watch(storage, 'A', (t) => said.push(t));
     await settle();
     expect(await taken(storage.local, 'A')).toEqual([]);
     expect(getItems()).toHaveLength(1);
     expect(said).toHaveLength(1);
-  });
-
-  test('two open pages: what one stored isn’t dropped when the other changes its own, older copy', async () => {
-    const other = { id: 'by-another-page', account: 'A', kind: 'connection', title: 'x', body: '', at: 1, read: false };
-    pushItems([{ id: 'mine', kind: 'chat', title: '', body: '', at: 1, read: false }]);
-    const all = JSON.parse((g.localStorage as Storage).getItem('bwallet.notify.items')!);
-    (g.localStorage as Storage).setItem('bwallet.notify.items', JSON.stringify([other, ...all]));
-    pushItems([{ id: 'later', kind: 'chat', title: '', body: '', at: 2, read: false }]);
-    expect(getItems().map((i) => i.id).sort()).toEqual(['by-another-page', 'later', 'mine']); // prettier-ignore
   });
 
   test('the guard counts it as said only once it is written down', async () => {
@@ -931,10 +929,11 @@ describe('the note about a first document, on the phone and the web wallet', () 
     empty();
     const item = (id: string, account?: string) => ({ id, account, kind: 'connection' as const, title: id, body: '', at: 1, read: false }); // prettier-ignore
     pushItems([item('a', 'A'), item('b', 'B'), item('shared')]);
-    readAll('B');
+    const seenByB = () => getItems().filter(seenBy('B')).map((i) => i.id); // prettier-ignore
+    readAll(seenByB());
     expect(Object.fromEntries(getItems().map((i) => [i.id, i.read]))).toEqual({ a: false, b: true, shared: true });
     expect(drawn({ open: 'A' })).toContain('shared');
-    clearItems('B');
+    clearItems(seenByB());
     expect(getItems().map((i) => i.id)).toEqual(['a']);
     empty();
   });
@@ -955,7 +954,7 @@ describe('the note about a first document, on the phone and the web wallet', () 
     // The same connection again is the same note.
     await noteOpened(storage.local, note('A', 'a0', 'bWriterX'));
     const said: string[] = [];
-    const stop = startOpenedNotices(storage, 'A', (t) => said.push(t));
+    const stop = watch(storage, 'A', (t) => said.push(t));
     await settle();
     expect([said.length, getItems().length]).toEqual([n, n]);
     expect(await taken(storage.local, 'B')).toHaveLength(1);

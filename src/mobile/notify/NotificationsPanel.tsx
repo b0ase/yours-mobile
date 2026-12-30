@@ -22,7 +22,7 @@ import { useBottomMenu } from '../../hooks/useBottomMenu';
 import { asMenuItem } from '../tabs/tabs';
 import { feedTimeLabel } from '../feed/post';
 import { unreadCount, type NotifyItem, type NotifyKind, type NotifyTarget } from './notify';
-import { readOne } from './store';
+import { clearItems, readAll, readOne } from './store';
 import { useNotifyItems } from './useNotifyItems';
 import { askNotifyPermissionOnce, pollNow } from './engine';
 
@@ -54,7 +54,9 @@ export const NotificationsBell = ({
   /** Desktop: open the Notifications page (/m/notifications) instead of the phone's full-screen sheet. */
   onOpen?: () => void;
 }) => {
-  const { items, readAll, clearItems } = useNotifyItems();
+  const items = useNotifyItems();
+  // What the sheet had on it, as drawn: one that has only just come stays unread.
+  const ids = items.map((i) => i.id);
   const [open, setOpen] = useState(false);
   const unread = unreadCount(items);
   return (
@@ -82,14 +84,14 @@ export const NotificationsBell = ({
       {open && (
         <NotificationsSheet
           items={items}
-          onClear={clearItems}
+          onClear={() => clearItems(ids)}
           onClose={() => {
             setOpen(false);
-            readAll();
+            readAll(ids);
           }}
           onOpenPost={(t) => {
             setOpen(false);
-            readAll();
+            readAll(ids);
             onOpenPost(t);
           }}
         />

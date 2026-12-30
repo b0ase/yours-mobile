@@ -93,6 +93,8 @@ export type NotifyItem = {
   /** ms since epoch */
   at: number;
   read: boolean;
+  /** To be said on screen by the first page the person can see (openedNotices.ts). */
+  unsaid?: true;
   target?: NotifyTarget;
 };
 

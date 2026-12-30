@@ -175,7 +175,7 @@ const ago = (at: number) => {
 /** The latest from chat, payments and the feed (notify/store.ts, the same list as the bell). */
 export const NotificationsModule = () => {
   const navigate = useNavigate();
-  const { items } = useNotifyItems();
+  const items = useNotifyItems();
   const latest = items.slice(0, 3);
   const unread = items.filter((i) => !i.read).length;
   return (

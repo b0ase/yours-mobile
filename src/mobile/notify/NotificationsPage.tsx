@@ -27,7 +27,7 @@ import { asMenuItem } from '../tabs/tabs';
 import { feedTimeLabel } from '../feed/post';
 import { bavatarSvg } from '../bavatar/bavatar';
 import { unreadCount, type NotifyItem, type NotifyKind } from './notify';
-import { readOne } from './store';
+import { clearItems, readAll, readOne } from './store';
 import { useNotifyItems } from './useNotifyItems';
 import './notifications-page.css';
 import { APP_NAME } from '../storeBuild';
@@ -58,7 +58,7 @@ const FILTERS: { id: Filter; label: string; kinds?: NotifyKind[] }[] = [
 const EMPTY_ART = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(bavatarSvg('notifications', { size: 160 }));
 
 export default function NotificationsPage() {
-  const { items, readAll, clearItems } = useNotifyItems();
+  const items = useNotifyItems();
   const [filter, setFilter] = useState<Filter>('all');
   const navigate = useNavigate();
   const { handleSelect } = useBottomMenu();
@@ -69,7 +69,9 @@ export default function NotificationsPage() {
   }, [items]);
   const kinds = FILTERS.find((f) => f.id === filter)?.kinds;
   const shown = kinds ? items.filter((i) => kinds.includes(i.kind)) : items;
-  const unread = unreadCount(items);
+  // Both buttons are about the rows on this page, as drawn: not another kind, nor one that has only just come.
+  const unread = unreadCount(shown);
+  const ids = shown.map((i) => i.id);
 
   const open = (i: NotifyItem) => {
     readOne(i.id);
@@ -100,10 +102,10 @@ export default function NotificationsPage() {
           ))}
         </div>
         <div className="nf-actions">
-          <button onClick={readAll} disabled={!unread}>
+          <button onClick={() => readAll(ids)} disabled={!unread}>
             <CheckCheck size={15} /> Mark all read
           </button>
-          <button onClick={clearItems} disabled={!items.length}>
+          <button onClick={() => clearItems(ids)} disabled={!ids.length}>
             <Trash2 size={15} /> Clear
           </button>
         </div>
