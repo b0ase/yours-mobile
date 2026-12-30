@@ -15,7 +15,7 @@ const Intro = ({ children }: { children: React.ReactNode }) => (
 );
 
 export const TicketsPage = () => (
-  <div className="bs-spaces min-h-full flex flex-col overflow-y-auto pb-10" style={{ color: '#fff' }}>
+  <div className="ww-clear min-h-full flex flex-col overflow-y-auto pb-10" style={{ color: '#fff' }}>
     <WalletTabs active="tickets" />
     <Intro>
       {TOKEN_ROOMS_ENABLED
@@ -28,7 +28,7 @@ export const TicketsPage = () => (
 
 /** Desktop Wallet › Names (/m/my-names): the phone's Names view as its own page. */
 export const MyNamesPage = () => (
-  <div className="bs-spaces min-h-full flex flex-col overflow-y-auto pb-10" style={{ color: '#fff' }}>
+  <div className="ww-clear min-h-full flex flex-col overflow-y-auto pb-10" style={{ color: '#fff' }}>
     <WalletTabs active="names" />
     <Intro>
       {MARKET_ENABLED

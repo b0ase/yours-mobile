@@ -352,7 +352,7 @@ export const BmintPage = () => {
   const Notes = owner ? NotesPage : NotesShowcase;
   const film = useBgVideo();
   return (
-    <div className={`bm-frame${film ? ' bm-film' : ''}`}>
+    <div className={`bm-frame ww-clear${film ? ' bm-film' : ''}`}>
       {film && <BgVideo />}
       <div className="bmint">
         <header className="bm-head">

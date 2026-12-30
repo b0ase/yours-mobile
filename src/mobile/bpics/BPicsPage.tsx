@@ -303,7 +303,7 @@ const BPicsPage = () => {
   const [justMinted, setJustMinted] = useState<JustMinted[]>([]);
   const q = query.trim().toLowerCase();
   return (
-    <div className="min-h-full text-white" style={{ background: '#0b0b0b' }}>
+    <div className="ww-clear min-h-full text-white" style={{ background: '#0b0b0b' }}>
       <style>{shimmerCss}</style>
       <div
         className="sticky top-0 z-10 px-4 pt-3 pb-3 border-b"

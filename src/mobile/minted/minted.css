@@ -11,8 +11,9 @@
   background: var(--bw-bg, #010101);
   font-size: 14px;
 }
-:root.ww-on .mt {
-  padding-top: 0.5rem;
+/* The Desktop column hides its first 3.5rem, where the phone top bar was (wide/wide.css). */
+.ww-col .mt {
+  padding-top: 4rem;
 }
 .mt,
 .mt-scrim {

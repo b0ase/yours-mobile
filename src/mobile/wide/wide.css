@@ -931,7 +931,7 @@ kbd {
 }
 .ww-col {
   position: absolute;
-  inset: -3.5rem 0 0 0;
+  inset: -3.5rem 0 0 0; /* a page that doesn't start below that itself takes .ww-clear */
   transform: translateZ(0);
   overflow: hidden;
   display: flex;
@@ -1304,10 +1304,17 @@ html.ww-on:not(.ww-onb) body > .fixed.right-0.z-\[110\] {
   background: rgb(var(--bw-accent-rgb) / 0.2);
 }
 
-/* bSpaces (/m/spaces) is a plain page, not a fixed screen under the phone top bar: .ww-col's -3.5rem offset clipped
-   its first row ("Live now" and the line under it). Push it back below the clip. */
-.ww-col .bs-spaces {
+/* A page with nothing of its own under the phone top bar: .ww-col's -3.5rem offset clipped its first row (bSpaces'
+   "Live now", bMint's tabs, the NFT library's). This puts it back below the clip. Only the wide layout has .ww-col.
+   Tools needs it when opened by itself; inside Settings the switch is above it. */
+.ww-col .ww-clear,
+.ww-col > .bw-tools {
+  box-sizing: border-box;
   padding-top: 3.5rem;
+}
+/* A page that is as long as what's on it has nothing else to scroll it here, so its end could not be reached. */
+.ww-col > .ww-clear.min-h-full {
+  overflow-y: auto;
 }
 
 /* Settings and Tools are 75% tall for the extension popup; on Desktop they fill the pane (owner, 11 Oct 2026). */
