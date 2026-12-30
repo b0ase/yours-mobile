@@ -28,7 +28,10 @@ const Card = ({
   store,
 }: {
   to: string;
-  store: { getAllAccounts: () => { name?: string; addresses?: { identityAddress?: string } }[] };
+  store: {
+    getAndSetStorage: () => Promise<unknown>;
+    getAllAccounts: () => { name?: string; addresses?: { identityAddress?: string } }[];
+  };
 }) => {
   const [host] = useState(() => {
     const d = document.createElement('div');
@@ -58,7 +61,21 @@ const Card = ({
     return () => clearInterval(t);
   }, []);
 
-  const name = store.getAllAccounts().find((a) => a.addresses?.identityAddress === to)?.name;
+  // This page's own copy of the accounts can be a few seconds old, and an account just made gets its name last.
+  const [name, setName] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    const read = async () => {
+      await store.getAndSetStorage().catch(() => undefined);
+      if (live) setName(store.getAllAccounts().find((a) => a.addresses?.identityAddress === to)?.name);
+    };
+    void read();
+    const t = setInterval(() => void read(), 2000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [store, to]);
   return createPortal(
     <div
       role="alertdialog"
