@@ -48,7 +48,7 @@ export default function RoyaltyGrantsPage() {
   const role = grantDeskRole(acct?.pubKeys?.identityPubKey);
 
   return (
-    <div className="ww-clear flex flex-col min-h-full" style={{ background: 'var(--bw-bg)' }}>
+    <div className="flex flex-col min-h-full" style={{ background: 'var(--bw-bg)' }}>
       <div className="flex items-center gap-3 px-4 py-3">
         <button
           type="button"

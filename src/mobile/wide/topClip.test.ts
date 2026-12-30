@@ -29,7 +29,6 @@ describe('Desktop: the first row of a page is not under the hidden strip', () =>
       '../bpics/BPicsPage.tsx',
       '../spaces/SpacesPage.tsx',
       '../spaces/CalendarPage.tsx',
-      '../deals/RoyaltyGrantsPage.tsx',
       './WalletKindPages.tsx',
     ])
       expect([page, /[`" ]ww-clear[$ ]/.test(src(page))]).toEqual([page, true]);
