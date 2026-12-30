@@ -11,6 +11,7 @@ import {
   CheckCheck,
   Coins,
   Heart,
+  Link2,
   Lock,
   Mailbox,
   MessageCircle,
@@ -41,6 +42,7 @@ const ICONS: Record<NotifyKind, typeof Bell> = {
   payment: Coins,
   token: Coins,
   sale: Tag,
+  connection: Link2,
   bmail: Mailbox,
 };
 
@@ -75,6 +77,7 @@ export default function NotificationsPage() {
     if (t.type === 'post') return navigate('/m/feed');
     if (t.type === 'bmail') return openBMail();
     if (t.type === 'calls') return navigate(CALLS_ROUTE);
+    if (t.type === 'connections') return navigate('/m/settings');
     handleSelect(asMenuItem(t.type === 'room' ? 'chat' : 'bsv'));
   };
 

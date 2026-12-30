@@ -41,7 +41,7 @@ export function PairedSitesList({ onScan }: { onScan: () => void }) {
               <div className="text-xs" style={{ color: MUTED }}>
                 {s.agent
                   ? `${s.agent.scopes.join(', ')} · until ${new Date(s.agent.expiresAt).toLocaleDateString()}`
-                  : `Last used ${new Date(s.lastUsed).toLocaleString()}`}
+                  : `Connected ${new Date(s.createdAt).toLocaleDateString()} · last used ${new Date(s.lastUsed).toLocaleString()}`}
               </div>
             </div>
             <button

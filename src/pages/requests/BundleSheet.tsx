@@ -18,6 +18,7 @@ import {
   isCertificateDelete,
   isOneUseRequest,
   sheetCanTrust,
+  tickedByHand,
   sheetAnswer,
   sheetHash,
   sheetView,
@@ -45,6 +46,8 @@ import { EnvelopePresets } from '../../components/approval/EnvelopePresets';
 import { cutTo, plainText } from '../../services/plainText';
 import { envelopeUsdText } from '../../services/envelopes';
 import { payeeRows, type Payee } from './payeeRows';
+import { isPairedHost } from '../../services/originKey';
+import { siteName as pairedName } from '../../services/outsiderWarning';
 import { mainLabel, notNowLeavesUnticked, standingAnswers } from './cardAnswer';
 import { useFaceHold } from './faceHold';
 import { groundIsStill } from './ground';
@@ -214,6 +217,7 @@ export const BundleSheet = (props: {
         seenIDs: seenItems(choice).map((r) => r.requestID),
         bundleID: request.bundleID,
         decisions: answer.decisions,
+        byHand: approve ? tickedByHand(model, checked) : [],
         // Allow was tapped: an unticked new-site identity line is the person's choice (services/siteIdentity.ts).
         approved: choice === 'allow',
         // Not now to a card with nothing but unticked lines leaves them unticked just the same (leftUnticked.ts).
@@ -1100,7 +1104,8 @@ export const BundleSheet = (props: {
     >
       <ApprovalCard
         tone={careful || kind === 'signonce' ? 'red' : 'gold'}
-        site={request.originator}
+        // A pairing's own key is long and means nothing to a person: the name, as what it is, a claim.
+        site={isPairedHost(request.originator) ? `Says it is ${pairedName(request.originator)}` : request.originator}
         siteSub={underHeading || undefined}
         onClose={() => void send('notNow')}
         closeLabel="Deny and close"

@@ -18,6 +18,7 @@ export type NotifyKind =
   | 'payment'
   | 'token'
   | 'sale'
+  | 'connection'
   | 'bmail';
 
 export const KIND_CATEGORY: Record<NotifyKind, NotifyCategory> = {
@@ -33,6 +34,8 @@ export const KIND_CATEGORY: Record<NotifyKind, NotifyCategory> = {
   // A store build has no Sales setting (no Market there): a listing made elsewhere on this seed that leaves the
   // wallet is filed under Incoming payments, so it still notifies and is switched off with that row.
   sale: MARKET_ENABLED ? 'sales' : 'payments',
+  // Never filtered: openedNotices.ts puts it in the list itself, whatever is switched off.
+  connection: 'payments',
   bmail: 'bmail',
 };
 
@@ -73,6 +76,7 @@ export type NotifyTarget =
   | { type: 'room'; ticker: string; dm?: boolean }
   | { type: 'wallet' }
   | { type: 'calls' }
+  | { type: 'connections' }
   | { type: 'bmail' };
 
 export type NotifyItem = {

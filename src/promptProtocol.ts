@@ -14,6 +14,7 @@ export type PromptKind =
   | 'twetch'
   | 'swap'
   | 'proveHoldings'
+  | 'outsider'
   | 'themeOffer';
 
 /** A gated wallet call is waiting for a registered USB key to be confirmed present. */
@@ -63,6 +64,16 @@ export type TwetchPrompt = TwetchAsk & {
   requestID: string;
   /** Browser-derived, never page-claimed. */
   originator: string;
+};
+
+/** Another site asks for the keys to a person's own documents (services/outsiderWarning.ts). */
+export type OutsiderPrompt = {
+  requestID: string;
+  originator: string;
+  /** The app it is not. */
+  app: string;
+  /** What it could do, to follow "it can". */
+  can: string;
 };
 
 /** bChatX / bit-sign ask to link this wallet's token addresses (services/proveHoldingsSite.ts). */
