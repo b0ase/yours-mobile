@@ -4,7 +4,7 @@ import type { ActionLog, Detail, LoggedAction, MintedItem, Reader, ReadWallet, S
 import { detailKey } from './words';
 
 /**
- * What the Minted page shows, for one account at a time. Everything lives in this object while the page is open:
+ * What the bVaultX page shows, for one account at a time. Everything lives in this object while the page is open:
  * nothing is written to storage, logged or sent. clear() empties it, and snapshot(account) answers only for the
  * account it was loaded for, so another account's rows can't be drawn, not even once.
  */

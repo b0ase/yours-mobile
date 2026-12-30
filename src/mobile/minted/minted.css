@@ -1,4 +1,4 @@
-/* Minted (/m/minted): one reading column on the wallet's own surfaces. Every colour is a theme token, so White and the
+/* bVaultX (/m/vault): one reading column on the wallet's own surfaces. Every colour is a theme token, so White and the
    paper packs get ink on light; gold is the accent by default. */
 .mt {
   box-sizing: border-box;
@@ -61,6 +61,19 @@
   font-size: 22px;
   font-weight: 700;
   letter-spacing: -0.02em;
+}
+/* The b is drawn, as tall as the letters it stands beside, and it and the X are the app's colour. */
+.mt-head h1 svg {
+  display: inline-block;
+  width: auto;
+  height: 0.8em;
+  margin-right: 0.04em;
+  vertical-align: -0.02em;
+  color: var(--mt-gold-ink);
+}
+.mt-head h1 b {
+  font-weight: inherit;
+  color: var(--mt-gold-ink);
 }
 .mt-head p,
 .mt-note {

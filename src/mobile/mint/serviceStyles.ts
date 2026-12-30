@@ -26,8 +26,8 @@ export const SERVICE_STYLES: Record<string, ServiceStyle> = {
   bModelX: svc('Model'),
   bDriveX: svc('Drive'),
   bJobsX: svc('Jobs'),
-  // Sell or license it and Keep it for good are not open yet: bWalletX only.
-  ...(MINT_PREVIEWS_ENABLED ? { bVaultX: svc('Vault'), bStoreX: svc('Store'), bMarketX: svc('Market') } : {}),
+  // Sell or license it is not open yet: bWalletX only.
+  ...(MINT_PREVIEWS_ENABLED ? { bStoreX: svc('Store'), bMarketX: svc('Market') } : {}),
 };
 
 export const serviceStyle = (name: string): ServiceStyle | undefined => SERVICE_STYLES[name];

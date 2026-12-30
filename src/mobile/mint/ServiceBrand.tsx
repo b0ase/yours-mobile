@@ -295,7 +295,7 @@ export const ServiceExample = ({ id, s }: { id: string; s: ServiceStyle }) => {
   else
     body = (
       <>
-        <Ex>{id === 'keep' ? 'kept for you' : 'your files'}</Ex>
+        <Ex>your files</Ex>
         <div className="grid gap-1.5">
           <FileRow name="your-photo.jpg" size="2.1 MB" />
           <FileRow name="your-chat.txt" size="84 KB" />

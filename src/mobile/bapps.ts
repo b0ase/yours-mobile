@@ -476,7 +476,6 @@ export const COMING_BAPPS: { name: string; verb: string; icon: string }[] = !(
   ? [
       coming('bStoreX', 'Choose who stores your files', '#FF6F61', 'bstore'),
       coming('bDNSX', 'Prove you own a domain with your wallet', '#60A5FA', 'bdns'),
-      coming('bVaultX', 'Storage that pays for itself', '#7A8494'),
       coming('bCreditsX', 'Sell credits for your business', '#FDA4AF'),
       coming('bGoldX', 'For gold dealers who want to issue gold tokens', '#F5B800'),
       coming('bTicketsX', 'Tickets you actually own', '#C8F03C'),
