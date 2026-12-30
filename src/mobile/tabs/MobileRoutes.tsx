@@ -105,6 +105,8 @@ const MyNamesPage = lazy(() => import('../wide/WalletKindPages').then((m) => ({ 
 const AddressBookPage = lazy(() => import('../wallet/AddressBook').then((m) => ({ default: m.AddressBookPage })));
 // Wallet › NFTs library (Desktop /wallet/nfts[/<outpoint>], docs/NFT-LIBRARY.md).
 const NftLibraryPage = lazy(() => import('../nfts/NftLibraryPage'));
+// ☰ › Minted (/m/minted): everything this wallet has put on chain, whichever app made it (minted/).
+const MintedPage = lazy(() => import('../minted/MintedPage'));
 // Desktop sidebar › Friends (/wallet/friends, docs/FRIENDS.md).
 const FriendsPage = lazy(() => import('../friends/FriendsPage'));
 // bMint (/m/bmint/*: Notes, OpNS names…), bmint/BmintPage.tsx; OpNS names renders inside it at /m/bmint/opns.
@@ -219,6 +221,7 @@ const MobileRoutes = () => (
         <Route path="lock/locks" element={<LockScreen />} />
         <Route path="lock/subscriptions" element={<LockScreen />} />
         <Route path="lock/verify" element={<LockVerify />} />
+        <Route path="minted" element={<MintedPage />} />
         <Route path="nfts" element={<NftLibraryPage />} />
         <Route path="nfts/:outpoint" element={<NftLibraryPage />} />
         {/* Tickets are for token rooms, which a store build does not have: an old link lands on the wallet. */}

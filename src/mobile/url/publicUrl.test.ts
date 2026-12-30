@@ -89,6 +89,8 @@ describe('shareable album and artist paths', () => {
 describe('wallet pages under /wallet', () => {
   const op = `${'a'.repeat(64)}_0`;
   test('NFT library and deep link round trip', () => {
+    expect(toPublic('/m/minted', '')).toBe('/wallet/minted');
+    expect(toRouter('/wallet/minted', '')).toBe('/m/minted');
     expect(toPublic('/m/nfts', '')).toBe('/wallet/nfts');
     expect(toRouter('/wallet/nfts', '')).toBe('/m/nfts');
     expect(toPublic(`/m/nfts/${op}`, '')).toBe(`/wallet/nfts/${op}`);

@@ -126,6 +126,7 @@ const I = {
   wallet: 'M3 7h15a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7zm0 0 2-3h12M16 13.5h2',
   nfts: 'M4 4h16v16H4zM4 15l5-5 4 4 3-3 4 4',
   // A coin with a stamped star: bMint.
+  minted: 'M4 5h16v4H4zM5.5 9v10h13V9M10 13h4',
   mint: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5l1.3 2.7 3 .4-2.2 2.1.5 3-2.6-1.4-2.6 1.4.5-3-2.2-2.1 3-.4z',
   friends: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a7 7 0 0 1 14 0M17 11a3 3 0 1 0 0-6M22 21a6 6 0 0 0-4-5.6',
   ticket: 'M3 8a2 2 0 0 0 0 4v4h18v-4a2 2 0 0 1 0-4V4H3zM13 4v12',
@@ -227,6 +228,8 @@ const WideShell = ({ children }: { children: ReactNode }) => {
         { id: 'nfts', label: 'NFTs', icon: I.nfts, to: '/m/nfts' },
         // Every mint type in one place (bmint/BmintPage.tsx, owner 13 Oct 2026).
         { id: 'bmint', label: 'bMint', icon: I.mint, to: '/m/bmint' },
+        // Everything put on chain from this wallet, private things included (minted/MintedPage.tsx).
+        { id: 'minted', label: 'Minted', icon: I.minted, to: '/m/minted' },
         // Names replaces Friends (owner, 15 Oct 2026): OpNS names + $handle paymails (wallet/NamesSection.tsx).
         { id: 'names', label: 'Names', icon: I.friends, to: '/m/my-names' },
         // Signed (owner, 23 Nov 2026): every document this wallet is a party to. bWalletX only (SIGNED_ENABLED).

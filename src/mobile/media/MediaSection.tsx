@@ -3,7 +3,7 @@ import { OpnsNameCard } from '../names/OpnsNameCard';
 import { isOpnsType } from '../names/opnsName';
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FileQuestion, Music, Play, RefreshCw, Send } from 'lucide-react';
+import { Archive, FileQuestion, Music, Play, RefreshCw, Send } from 'lucide-react';
 import type { MediaKind } from './media';
 import { pauseAudio } from './player';
 import { Blurred } from '../market/NftCard';
@@ -179,6 +179,12 @@ export const MediaSection = () => {
               className="flex items-center gap-1 rounded-lg bg-[var(--bw-surface)] px-3 py-1.5 text-xs font-semibold text-white"
             >
               <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} /> Refresh
+            </button>
+            <button
+              onClick={() => navigate('/m/minted')}
+              className="flex items-center gap-1 rounded-lg bg-[var(--bw-surface)] px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              <Archive size={12} /> Minted
             </button>
             <button
               onClick={() => navigate('/ord-wallet')}
