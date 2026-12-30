@@ -9,6 +9,7 @@
 import 'fake-indexeddb/auto';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { queuedSend } from '../services/repeatGuard';
+import { noteCancelledHere, withoutLocalCancels, type SyncPage } from '../services/localCancel';
 import { _forgetPushMemory } from '../services/pushParents';
 import { passTx } from '../services/pushPassStore';
 import { ELSEWHERE_CANCELLED, resolveUnsent, unsentOutcomeText } from '../services/stuckSends';
@@ -281,6 +282,204 @@ describe('a payment made on one device and cancelled on another', () => {
     expect(unsentOutcomeText(r)).toBe(ELSEWHERE_CANCELLED);
     expect(ELSEWHERE_CANCELLED).not.toMatch(/Nothing was paid/);
   }, 60_000);
+});
+
+describe('the week after a cancel made here, when the device that made the payment is lost', () => {
+  const DAY = 24 * HOUR;
+  const COIN = 100_000;
+  /** The phone's payment is stuck and the phone is gone; the extension's person cancels it; a new device is restored. */
+  const lost = async () => {
+    w = await World.open({ seed: 6 });
+    w.devices.push(await (w as unknown as { device(n: string): Promise<Device> }).device('laptop'));
+    const [A, B, C] = w.devices;
+    await w.receive('A', COIN);
+    await w.receive('A', 7_000);
+    await pull(A, B, C);
+    w.fault('broadcast', '500', 20);
+    const { txid: p } = await pay(A, 20_000);
+    await pull(A, B, C);
+    w.chain.clearFaults();
+    w.offline.add(A.name);
+    expect((await resolveUnsent(w.unsentDeps(B), p, 'cancel')).ok).toBe(true);
+    await pull(B);
+    const N = await w.wipe(C);
+    await pull(N);
+    expect(await shown(N)).toBe(7_000);
+    return { A, B, N, p };
+  };
+  /** Each opens: its sync, its review, and its checks over the next hours. */
+  const open = async (...ds: Device[]) => {
+    _forgetPushMemory();
+    for (const d of ds) {
+      await pull(d);
+      await w.releaseStuck(d);
+      await w.autoResync(d);
+    }
+    for (let i = 0; i < 4; i++) {
+      w.advance(1.2 * HOUR);
+      await pull(...ds);
+      for (const d of ds) await w.autoResync(d);
+    }
+  };
+  const all = (...ds: Device[]) => Promise.all(ds.map(shown));
+  const coin = async (s: Device['s']) =>
+    (await s.findOutputs({ partial: {}, noScript: true })).find((o) => o.satoshis === COIN)!;
+  const land = async (A: Device, p: string) => {
+    w.offline.delete(A.name);
+    await w.sendWaiting(A);
+    w.chain.mine();
+    await w.prove(A);
+    expect(w.chain.has(p)).toBe(true);
+  };
+
+  test('a restored device counts the coin again, and not before the week is over', async () => {
+    const { B, N } = await lost();
+    w.advance(6 * DAY);
+    await open(B, N);
+    expect(await all(B, N)).toEqual([107_000, 7_000]);
+    expect((await coin(w.backup)).spendable).toBe(false);
+    w.advance(DAY);
+    await open(B, N);
+    expect(await all(B, N)).toEqual([107_000, 107_000]);
+    expect((await coin(w.backup)).spendable).toBe(true);
+    expect(truth()).toBe(107_000);
+  }, 60_000);
+
+  test('so does a device that replaces the one it was cancelled on', async () => {
+    const { B, N } = await lost();
+    w.advance(8 * DAY);
+    await open(B, N);
+    const B2 = await w.wipe(B);
+    await open(B2, N);
+    expect(await all(B2, N)).toEqual([107_000, 107_000]);
+  }, 60_000);
+
+  test('closed over day 7 and opened much later', async () => {
+    const { B, N } = await lost();
+    w.advance(30 * DAY);
+    await open(B, N);
+    expect(await all(B, N)).toEqual([107_000, 107_000]);
+  }, 60_000);
+
+  test('the payment lands on day 6: its coin is never freed on the others', async () => {
+    const { A, B, N, p } = await lost();
+    w.advance(6 * DAY);
+    await land(A, p);
+    w.advance(2 * DAY);
+    await w.releaseStuck(B); // before it has heard
+    await B.sync.pushNow();
+    expect((await coin(w.backup)).spendable).toBe(false);
+    for (let i = 0; i < 4; i++) {
+      await open(A, B, N);
+      w.advance(7 * HOUR);
+    }
+    expect((await coin(w.backup)).spendable).toBe(false);
+    expect(await all(A, B, N)).toEqual([truth(), truth(), truth()]);
+  }, 60_000);
+
+  test('the payment lands on day 8, after the coin was freed: every device ends right', async () => {
+    const { A, B, N, p } = await lost();
+    w.advance(7.5 * DAY);
+    await open(B, N);
+    expect(await all(B, N)).toEqual([107_000, 107_000]);
+    await land(A, p);
+    for (let i = 0; i < 5; i++) {
+      await open(A, B, N);
+      w.advance(7 * HOUR);
+    }
+    expect(truth()).toBeLessThan(107_000);
+    expect(await all(A, B, N)).toEqual([truth(), truth(), truth()]);
+  }, 60_000);
+
+  test('the network can’t be asked on day 7: nothing is freed until it can', async () => {
+    const { B, N } = await lost();
+    w.advance(8 * DAY);
+    w.fault('woc', '500', 100_000);
+    const r = await w.releaseStuck(B);
+    expect(r.queued).toBeGreaterThan(0); // so the review runs on
+    await B.sync.pushNow();
+    expect((await coin(w.backup)).spendable).toBe(false);
+    w.chain.clearFaults();
+    await open(B, N);
+    expect(await all(B, N)).toEqual([107_000, 107_000]);
+  }, 60_000);
+
+  test('run twice, also when the app closed half way: the second changes nothing', async () => {
+    const { B, N } = await lost();
+    w.advance(8 * DAY);
+    const key = `cancelled-here|${B.sik}`;
+    const record = await passTx('readonly', (s) => s.get(key));
+    expect((await w.releaseStuck(B)).queued).toBe(0);
+    const once = await coin(B.s);
+    await w.releaseStuck(B);
+    expect((await coin(B.s)).updated_at).toEqual(once.updated_at);
+    // Closed after the rows were written, before the record went: it is done again, to the same end.
+    await passTx('readwrite', (s) => s.put(record, key));
+    _forgetPushMemory();
+    await open(B, N);
+    await open(B, N);
+    expect(await all(B, N)).toEqual([107_000, 107_000]);
+    expect((await w.releaseStuck(B)).queued).toBe(0);
+  }, 60_000);
+
+  test('a coin spent here since the cancel stays spent when the week ends', async () => {
+    const { B, N } = await lost();
+    const own = await pay(B, 60_000);
+    expect(w.chain.has(own.txid)).toBe(true);
+    await pull(B);
+    w.advance(8 * DAY);
+    await open(B, N);
+    expect((await coin(w.backup)).spendable).toBe(false);
+    expect(await all(B, N)).toEqual([truth(), truth()]);
+  }, 60_000);
+});
+
+test('a cancel is known by its payment and coins, not by row numbers a rebuilt store gives to others', async () => {
+  const [P, SOURCE, OTHER] = ['aa', 'bb', 'cc'].map((x) => x.repeat(32));
+  /** The same wallet; `n` shifts every row's number, and another payment and coin then hold the old numbers. */
+  const store = (n: number, status: string) => {
+    const transactions = [
+      { transactionId: 1 + n, userId: 1, txid: P, isOutgoing: true, status },
+      { transactionId: 2 + n, userId: 1, txid: SOURCE, isOutgoing: false, status: 'completed' },
+      ...(n ? [{ transactionId: 1, userId: 1, txid: OTHER, isOutgoing: true, status: 'failed' }] : []),
+    ];
+    const outputs = [
+      {
+        outputId: 5 + n,
+        userId: 1,
+        transactionId: 2 + n,
+        txid: SOURCE,
+        vout: 0,
+        spendable: status === 'failed',
+        spentBy: status === 'failed' ? undefined : 1 + n,
+      },
+      ...(n ? [{ outputId: 5, userId: 1, transactionId: 1, txid: OTHER, vout: 3, spendable: true }] : []),
+    ];
+    const find =
+      (rows: Record<string, unknown>[]) =>
+      async ({ partial }: { partial: Record<string, unknown> }) =>
+        rows.filter((r) => Object.entries(partial).every(([k, v]) => r[k] === v));
+    return {
+      transactions,
+      outputs,
+      getSettings: () => ({ storageIdentityKey: 'rebuilt-store' }),
+      findTransactions: find(transactions),
+      findOutputs: find(outputs),
+    };
+  };
+  w = await World.open({ seed: 1 });
+  await noteCancelledHere(store(0, 'sending'), P);
+  const now = store(10, 'failed');
+  const page = await withoutLocalCancels(now, { transactions: now.transactions, outputs: now.outputs } as SyncPage);
+  expect(page.transactions!.map((t) => [t.txid, t.status])).toEqual([
+    [P, 'sending'],
+    [SOURCE, 'completed'],
+    [OTHER, 'failed'],
+  ]);
+  expect(page.outputs!.map((o) => [o.txid, o.spendable, o.spentBy])).toEqual([
+    [SOURCE, false, 11],
+    [OTHER, true, undefined],
+  ]);
 });
 
 test('a payment whose coin the index says it spent itself is known: never given up on, however long', async () => {

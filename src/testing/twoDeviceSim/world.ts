@@ -42,6 +42,7 @@
  * Both devices share one process clock (no clock skew between devices).
  * Test support only.
  */
+import { endLocalCancels } from '../../services/localCancel';
 import { Beef, KeyDeriver, P2PKH, PrivateKey, Transaction, Utils, type WalletProtocol } from '@bsv/sdk';
 import { Monitor, StorageIdb, StorageProvider, Wallet, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import { BSV21 } from '@1sat/templates';
@@ -856,6 +857,13 @@ export class World {
         ),
       knownOnChain: (txid) => knownOnChain(txid, chainLookups(f)),
       cancel: (q, by) => sm.runAsStorageProvider((sp) => cancelQueued(sp, q, by)),
+      endCancels: (after, now) =>
+        endLocalCancels({
+          run: (fn) => sm.runAsStorageProvider(fn),
+          knownOnChain: (txid) => knownOnChain(txid, chainLookups(f)),
+          after,
+          now,
+        }),
     } satisfies Parameters<typeof releaseStuckSends>[0];
   }
 

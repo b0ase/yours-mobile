@@ -11,17 +11,21 @@
  *
  * Only that much is held back. A coin freed here and then spent by a payment of this device's goes as spent; the payment
  * found on chain after all goes as found.
+ *
+ * It lasts as long as the payment might still be sent: a week after it was made every device gives up on it, and so does
+ * this (endLocalCancels, run by the queued-send review). A device restored meanwhile has the coin as not spendable and
+ * doesn't know which payment spent it, so its own give-up can't free it: this one has to say that it is free, with rows
+ * written now, or nobody ever would.
  */
 import { passStoreOpens, passTx } from './pushPassStore';
 
 type Row = Record<string, unknown>;
-/** The cancelled payment's row here, and the coins it spent. */
-type Cancelled = { transactionId: number; coins: number[] };
-type Record_ = Record<string, Cancelled>;
+/** The coins a cancelled payment spent, as "txid.vout" (a rebuilt store numbers its rows afresh). By the payment's txid. */
+type Record_ = Record<string, string[]>;
 type Store = {
   getSettings?(): { storageIdentityKey?: string } | undefined;
-  findTransactions(a: { partial: Row; noRawTx?: boolean }): Promise<{ transactionId?: number }[]>;
-  findOutputs(a: { partial: Row; noScript?: boolean }): Promise<{ outputId?: number }[]>;
+  findTransactions(a: { partial: Row; noRawTx?: boolean }): Promise<Row[]>;
+  findOutputs(a: { partial: Row; noScript?: boolean }): Promise<Row[]>;
 };
 export type SyncPage = { transactions?: Row[]; outputs?: Row[]; provenTxReqs?: Row[] };
 
@@ -48,19 +52,95 @@ async function load(sik: string): Promise<Record_> {
 /** Test hook: a relaunch (the kept record stays). */
 export const _forgetLocalCancels = () => memory.clear();
 
+async function keep(sik: string, all: Record_): Promise<void> {
+  const kept = await passTx('readwrite', (s) => s.put(all, at(sik)));
+  if (kept === undefined) throw new Error('This device’s storage is full or blocked, so nothing was cancelled');
+  memory.set(sik, all);
+}
+/** This account's own payment, as the store has it now (another account of this device may have received it). */
+const paymentIn = async (st: Store, txid: string) =>
+  (await st.findTransactions({ partial: { txid, isOutgoing: true }, noRawTx: true }))[0] as
+    | (Row & { transactionId: number; userId: number })
+    | undefined;
+/** Cancelled here and nothing since: not found on chain, not made good. */
+const stillCancelled = (t: Row | undefined) => t?.status === 'failed' && t.provenTxId == null;
+const outpointOf = async (st: Store, o: Row): Promise<string> =>
+  `${o.txid || (await st.findTransactions({ partial: { transactionId: o.transactionId }, noRawTx: true }))[0]?.txid}.${o.vout}`.toLowerCase();
+
 /** Note it BEFORE the cancel is written. Throws when it can't be kept: then nothing may be cancelled. */
 export async function noteCancelledHere(store: object, txid: string): Promise<void> {
   const st = store as Store;
   const sik = sikOf(st);
-  const [t] = await st.findTransactions({ partial: { txid }, noRawTx: true });
-  if (!sik || typeof t?.transactionId !== 'number') throw new Error('This payment can’t be cancelled here right now');
-  const coins = (await st.findOutputs({ partial: { spentBy: t.transactionId }, noScript: true }))
-    .map((o) => o.outputId)
-    .filter((x): x is number => typeof x === 'number');
-  const all = { ...(await load(sik)), [txid.toLowerCase()]: { transactionId: t.transactionId, coins } };
-  const kept = await passTx('readwrite', (s) => s.put(all, at(sik)));
-  if (kept === undefined) throw new Error('This device’s storage is full or blocked, so nothing was cancelled');
-  memory.set(sik, all);
+  const t = await paymentIn(st, txid);
+  if (!sik || !t) throw new Error('This payment can’t be cancelled here right now');
+  const coins: string[] = [];
+  for (const o of await st.findOutputs({ partial: { spentBy: t.transactionId }, noScript: true }))
+    coins.push(await outpointOf(st, o));
+  await keep(sik, { ...(await load(sik)), [txid.toLowerCase()]: coins });
+}
+
+type EndStore = Store & {
+  findProvenTxReqs(a: { partial: Row }): Promise<{ provenTxReqId: number }[]>;
+  updateProvenTxReq(id: number, u: Row): Promise<unknown>;
+  updateTransaction(id: number, u: Row): Promise<unknown>;
+  updateOutput(id: number, u: Row): Promise<unknown>;
+};
+export type EndDeps = {
+  /** A turn with this device's store, no sync running (WalletStorageManager.runAsStorageProvider). */
+  run: <T>(fn: (store: unknown) => Promise<T>) => Promise<T>;
+  /** Might the network have it? Any doubt is a yes (stuckSends.ts, the same check the give-up makes). */
+  knownOnChain: (txid: string) => Promise<boolean>;
+  /** How old the payment must be, and the time now. */
+  after: number;
+  now: number;
+};
+/**
+ * End the cancels whose payment is a week old and unknown to the network: the cancel, and the coins it freed, are
+ * written again as of now, so they go to the backup like any give-up. One the network has, or may have, stays as it is
+ * until the next look. Answers how many are left. Safe to repeat: the rows are written before the record goes, both in
+ * one turn, so a sync sees neither or both, and an app closed in between does it again.
+ */
+export async function endLocalCancels(d: EndDeps): Promise<number> {
+  const look = await d.run(async (store) => {
+    const sik = sikOf(store as Store);
+    const txids = sik ? Object.keys(await load(sik)) : [];
+    const out: { txid: string; made: number }[] = [];
+    for (const txid of txids) {
+      const t = await paymentIn(store as Store, txid);
+      out.push({ txid, made: t ? new Date(t.created_at as string).getTime() : -Infinity });
+    }
+    return out;
+  });
+  let left = 0;
+  for (const { txid, made } of look) {
+    if (!(d.now - made >= d.after) || (await d.knownOnChain(txid).catch(() => true))) {
+      left++;
+      continue;
+    }
+    await d.run(async (store) => {
+      const st = store as EndStore;
+      const sik = sikOf(st);
+      const all = sik ? await load(sik) : {};
+      const coins = all[txid];
+      if (!sik || !coins) return;
+      const t = await paymentIn(st, txid);
+      if (t && stillCancelled(t)) {
+        for (const q of await st.findProvenTxReqs({ partial: { txid } }))
+          await st.updateProvenTxReq(q.provenTxReqId, { status: 'invalid' });
+        await st.updateTransaction(t.transactionId, { status: 'failed' });
+        for (const o of await st.findOutputs({ partial: { transactionId: t.transactionId }, noScript: true }))
+          await st.updateOutput(o.outputId as number, { spendable: false });
+        const wanted = new Set(coins);
+        // Only a coin that is still free here: one spent since has gone as spent.
+        for (const o of await st.findOutputs({ partial: { userId: t.userId, spendable: true }, noScript: true }))
+          if (o.spentBy == null && wanted.has(await outpointOf(st, o)))
+            await st.updateOutput(o.outputId as number, { spendable: true });
+      }
+      const { [txid]: _ended, ...rest } = all;
+      await keep(sik, rest);
+    });
+  }
+  return left;
 }
 
 /** The page as this device may hand it on (see the file comment): the same rows, the cancelled ones as they were. */
@@ -71,19 +151,26 @@ export async function withoutLocalCancels<P extends SyncPage>(store: object, pag
   const txids = Object.keys(all);
   if (!txids.length) return page;
   const st = store as Store;
-  // Only while it is still failed here: found on chain, or made good, its rows are the truth again.
-  const live = new Map<number, string>();
-  const freed = new Map<number, number>();
+  // Only while it is still failed here: found on chain, or made good, its rows are the truth again. Always by txid, so
+  // the numbers are the store's of now.
+  const live = new Set<number>();
+  const named = new Set<string>();
+  const freed = new Map<string, number>();
   for (const txid of txids) {
-    const { transactionId, coins } = all[txid];
-    const [t] = (await st.findTransactions({ partial: { transactionId }, noRawTx: true })) as Row[];
-    if (t?.status !== 'failed' || t.provenTxId != null) continue;
-    live.set(transactionId, txid);
-    for (const c of coins) freed.set(c, transactionId);
+    const t = await paymentIn(st, txid);
+    if (!t || !stillCancelled(t)) continue;
+    live.add(t.transactionId);
+    named.add(txid);
+    for (const c of all[txid]) freed.set(c, t.transactionId);
   }
   if (!live.size) return page;
   const old = new Date(0);
-  const named = new Set(live.values());
+  const held = new Map<Row, number>();
+  for (const o of page.outputs ?? [])
+    if (o.spendable && o.spentBy == null) {
+      const by = freed.get(await outpointOf(st, o));
+      if (by !== undefined) held.set(o, by);
+    }
   return {
     ...page,
     ...(page.transactions && {
@@ -94,10 +181,8 @@ export async function withoutLocalCancels<P extends SyncPage>(store: object, pag
     ...(page.outputs && {
       outputs: page.outputs.map((o) => {
         if (live.has(o.transactionId as number)) return { ...o, updated_at: old };
-        const by = freed.get(o.outputId as number);
-        return by !== undefined && o.spendable && o.spentBy == null
-          ? { ...o, spendable: false, spentBy: by, updated_at: old }
-          : o;
+        const by = held.get(o);
+        return by === undefined ? o : { ...o, spendable: false, spentBy: by, updated_at: old };
       }),
     }),
     ...(page.provenTxReqs && {

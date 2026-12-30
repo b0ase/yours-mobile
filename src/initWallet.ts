@@ -29,6 +29,7 @@ import { makeSpendCheck, wocSpendLookup } from './services/spendCheck';
 import { createTakenRecheck } from './services/takenRecheck';
 import { recordAutoCleared } from './services/autoCoinResync';
 import { wocSpentStatus } from './services/coinPreflight';
+import { endLocalCancels } from './services/localCancel';
 import { guardIntake } from './services/guardIntake';
 import { sizeAwareBroadcast } from './services/bigBroadcast';
 import {
@@ -2667,6 +2668,8 @@ export const initWallet = async (
       ),
     knownOnChain: (txid) => knownOnChain(txid),
     cancel: (q, by) => storage.runAsStorageProvider((sp) => cancelQueued(sp, q, by)),
+    endCancels: (after, now) =>
+      endLocalCancels({ run: (fn) => storage.runAsStorageProvider(fn), knownOnChain, after, now }),
     available: () => storage.isActiveStorageProvider(),
   };
 

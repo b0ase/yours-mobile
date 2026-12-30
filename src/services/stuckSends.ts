@@ -255,6 +255,11 @@ export type ReleaseDeps = {
   /** Stop retrying and release the inputs: request -> 'invalid', action -> 'failed'. */
   cancel: (s: QueuedSend, by?: CancelledBy) => Promise<void>;
   /**
+   * The cancels a person made here of payments made elsewhere (services/localCancel.ts): end those as old as a payment
+   * this review gives up on. Answers how many are left; the review runs on while there are any.
+   */
+  endCancels?: (after: number, now: number) => Promise<number>;
+  /**
    * False when the active store can't be read directly (a remote WalletStorageProvider, e.g. 1Sat storage while
    * the switch to this device is pending). The review is skipped, not failed: the remote runs its own monitor.
    */
@@ -306,6 +311,7 @@ export async function releaseStuckSends(deps: ReleaseDeps): Promise<ReleaseRepor
         console.warn('[stuckSends] cancel failed for', s.txid, e);
       }
     }
+    report.queued += (await deps.endCancels?.(NOSEND_COPY_GIVE_UP_MS, now)) ?? 0;
   } catch (e) {
     report.error = e instanceof Error ? e.message : String(e);
     console.error('[stuckSends] failed:', e);
