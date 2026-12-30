@@ -1,4 +1,5 @@
 import type { QueuedSend } from '../services/stuckSends';
+import type { NotSent } from '../services/unheardPayments';
 import type { SendLineItem } from './SendConfirmation';
 
 /** Restored from a backup, as the list says it: not queued on this device (services/releaseMarks.ts). */
@@ -7,6 +8,24 @@ export const RESTORED_LABEL = 'Restored from backup';
 export const ELSEWHERE_LABEL = 'From another device, not on the network';
 /** Shown for one this device never saw on the network: it can be cancelled here, not sent. */
 export const NEVER_SEEN_NOTE = 'Never seen on the network: Cancel releases it here.';
+
+/** Another device's payment the network never had, given up on here (services/unheardPayments.ts). */
+export const NOT_SENT_LABEL = 'From another device, didn’t go through';
+/** Shown under those: true whether or not the chain check has given every coin back yet. */
+export const NOT_SENT_NOTE =
+  'The network doesn’t have this payment, so its money comes back to your balance. If it turns up later, it counts again.';
+
+/** One such payment: when it was made, what it pays and to whom, as far as its own bytes say. */
+export function notSentLine(p: NotSent, fmt: (sats: number) => string, hidden = false): string {
+  const day =
+    p.made === undefined
+      ? ''
+      : ` · ${new Date(p.made).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  const amount = hidden || p.amountSats === undefined ? '' : ` · ${fmt(p.amountSats)}`;
+  const to = !p.to?.length ? '' : ` to ${p.to.length === 1 ? shortPayee(p.to[0]) : `${p.to.length} recipients`}`;
+  return `${NOT_SENT_LABEL}${day}${amount}${to}`;
+}
+const shortPayee = (to: string) => (to.length > 12 ? `${to.slice(0, 10)}…` : to);
 
 /**
  * The confirmation sheet's lines for a held payment: each recipient its own bytes pay (never a backup's description

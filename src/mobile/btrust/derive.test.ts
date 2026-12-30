@@ -290,6 +290,9 @@ describe('an old plan file still finds the lock after check-ins', () => {
     expect((await findPlanLock(file, wrongSpend))?.txid).toBe(txs[1].id('hex'));
   });
 
+  /** Something extra at an address that was used. At every address, the scan would never meet an empty one and stop. */
+  const atUsed = (at: string[], extra: string) => (at.length ? [extra, ...at] : at);
+
   test('one transaction the service can’t return doesn’t hide the lock, and is never read as “no coins”', async () => {
     const { findPlanLock } = await import('./derive');
     const { plans, txs, spent } = await checkedIn(2);
@@ -297,7 +300,7 @@ describe('an old plan file still finds the lock after check-ins', () => {
     const dust = '77'.repeat(32);
     const gap: ChainReader = {
       ...base,
-      history: async (a) => [dust, ...(await base.history(a))],
+      history: async (a) => atUsed(await base.history(a), dust),
       rawTx: async (t) => {
         if (t === dust) throw new Error('Transaction not found.');
         return base.rawTx(t);

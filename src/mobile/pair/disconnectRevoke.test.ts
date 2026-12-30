@@ -51,6 +51,10 @@ sessions.setSiteCaller(async () => ({ success: true, data: {} }));
 afterAll(() => sessions.__resetPairingForTests());
 const { pairedOrigin } = await import('../../services/originKey');
 
+/** Waits for a thing to have happened, however slow the machine. */
+const until = async (done: () => boolean) => {
+  while (!done()) await new Promise<void>((r) => setTimeout(r, 1));
+};
 const settle = () => new Promise<void>((r) => setTimeout(r, 25));
 const HOST = 'https://pairtest.example';
 /** The paired key of the most recent pairing (it names that pairing's channel, originKey.ts). */
@@ -90,6 +94,9 @@ const grantSignIn = (s: InMemoryPermissionStore) =>
 
 const manager = (s: InMemoryPermissionStore) => {
   let prompts = 0;
+  let shown = () => undefined as void;
+  /** The first sheet asked for. */
+  const prompted = new Promise<void>((r) => (shown = r));
   const w = {
     createSignature: async () => ({ signature: [1] }),
     getPublicKey: async () => ({ publicKey: '02' + '11'.repeat(32) }),
@@ -99,8 +106,9 @@ const manager = (s: InMemoryPermissionStore) => {
   const mgr = new LocalWalletPermissionsManager(w as never, 'wallet-admin-id', {}, { store: s } as never);
   mgr.bindCallback('onProtocolPermissionRequested', (async () => {
     prompts++;
+    shown();
   }) as never);
-  return { mgr, prompts: () => prompts };
+  return { mgr, prompts: () => prompts, prompted };
 };
 
 describe('Disconnect withdraws the paired grants (b-Aware report)', () => {
@@ -124,7 +132,9 @@ describe('Disconnect withdraws the paired grants (b-Aware report)', () => {
     } as never);
 
     sessions.forget(channel, false);
-    await settle();
+    // The pairing is over at once; its grants go as soon as the store answers, and are queued until they have.
+    expect(localStorage.getItem('bwallet.pair.revokeQueue')).toContain(PAIRED_KEY);
+    await until(() => localStorage.getItem('bwallet.pair.revokeQueue') === null);
 
     expect(sessions.pairedSites().map((s) => s.c)).not.toContain(channel);
     expect(revoked.map(normalizeOriginator)).toContain(normalizeOriginator(PAIRED_KEY));
@@ -135,11 +145,9 @@ describe('Disconnect withdraws the paired grants (b-Aware report)', () => {
     const second = manager(store);
     const asked = second.mgr.createSignature(signIn as never, PAIRED_KEY);
     asked.catch(() => undefined);
-    const outcome = await Promise.race([
-      asked.then(() => 'allowed'),
-      new Promise((r) => setTimeout(() => r('pending'), 300)),
-    ]);
-    expect(outcome).toBe('pending');
+    // Whichever comes first, signed or asked: never a time, which a busy machine can use up before the sheet.
+    const outcome = await Promise.race([asked.then(() => 'allowed'), second.prompted.then(() => 'asked')]);
+    expect(outcome).toBe('asked');
     expect(second.prompts()).toBe(1);
   });
 

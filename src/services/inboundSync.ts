@@ -85,6 +85,7 @@ import { confirmed, laterThanItWas, mergedVersions, noteWrite, passKeyOf } from 
 import { withoutLocalCancels } from './localCancel';
 import { recheckInputs, type InputStore } from './paymentInputs';
 import {
+  keepHeld,
   loadToMark,
   markInputs,
   markNoted,
@@ -1967,9 +1968,13 @@ async function admitOnce(
         await list.put({ ...c, nextAt: now, tries: 0 });
     return (await setStatus(t, 'failed')) ? 'applied' : 'refused';
   };
-  /** Called failed by the backup, but the network has it: the coins it spends are spent. */
+  /**
+   * Called failed by the backup, but the network has it: the coins it spends are spent. One a payment of this device's
+   * own is using is written down again (the page calling it failed crossed that off), so it goes here if that one fails.
+   */
   const notFailed = async (e: PendingAdmission) => {
-    await markInputs(store as unknown as MarkStore, userId, e.txid);
+    const m = await markInputs(store as unknown as MarkStore, userId, e.txid);
+    await keepHeld(store as unknown as MarkStore, identityKey, e.txid, m.held);
     return finish(e, 'refused');
   };
 

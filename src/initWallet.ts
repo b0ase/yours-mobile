@@ -4,7 +4,7 @@ import { sweepPlainDeposits } from './services/depositSweep';
 import { openAccountPermissionStore } from './services/accountPermissionStore';
 import { openSpendLedger, withLocalSpendLedger } from './services/spendLedger';
 import { rememberRefusals } from './services/broadcastRefusals';
-import { chainHasSeen, knownToAny, wocLookup } from './services/unsentGuard';
+import { chainLookups, chainHasSeen, knownToAny, wocLookup } from './services/unsentGuard';
 import { noteHeldBack, notePosted } from './services/repeatGuard';
 import { knownOnChain, recoverMinedFailedActions, type RecoverReport } from './services/recoverFailed';
 import { singleFlight } from './services/addressResync';
@@ -31,6 +31,13 @@ import { recordAutoCleared } from './services/autoCoinResync';
 import { wocSpentStatus } from './services/coinPreflight';
 import { endLocalCancels } from './services/localCancel';
 import { markOldPaymentsOnce } from './services/spentByPayments';
+import {
+  checkUnheard,
+  headerRoots,
+  listNotSent,
+  SOON_MS as UNHEARD_EVERY_MS,
+  type NotSent,
+} from './services/unheardPayments';
 import { guardIntake } from './services/guardIntake';
 import { sizeAwareBroadcast } from './services/bigBroadcast';
 import {
@@ -514,6 +521,8 @@ export interface AccountContext {
   resolveUnsent: (txid: string, how: 'send' | 'cancel', opts?: { confirmed?: boolean }) => Promise<UnsentOutcome>;
   /** The queued (not yet accepted) sends, read only. */
   listUnsent: () => Promise<QueuedSend[]>;
+  /** Another device's payments the network never had, set failed here (services/unheardPayments.ts). */
+  listNotSent: () => Promise<NotSent[]>;
   /** Run the Monitor's SendWaiting task now (a big send was queued: services/bigDelayed.ts). */
   sendWaitingNow: () => Promise<string>;
   /** Bytes storage holds for an action reference (unsigned tx + input BEEF), 0 when unknown. */
@@ -1434,6 +1443,46 @@ export const initWallet = async (
     save: (r) => chrome.storage.local.set({ [releaseKey]: r }),
   });
   await releaseMarks.hydrate();
+  // The coin check's look at another device's completed payments with no standing proof (services/unheardPayments.ts): two sources for
+  // the payment, two for its coins, over at least a day. One run at a time, never on a closed wallet.
+  const unheardKv = {
+    get: (k: string) => chrome.storage.local.get(k),
+    set: (items: Record<string, unknown>) => chrome.storage.local.set(items),
+  };
+  let unheardRunning = false;
+  const lookForUnheard = async () => {
+    const stack = oneSatChainLookups(toolboxServices);
+    if (unheardRunning || admitClosed || !stack || !storage.isActiveStorageProvider()) return;
+    unheardRunning = true;
+    try {
+      const { identityKey } = await storage.getAuth();
+      const woc = wocChainLookups();
+      const seenBy = chainLookups().map(
+        (look) => async (txid: string) =>
+          (({ seen: 'known', missing: 'unknown', unclear: 'unclear' }) as const)[await look(txid)],
+      );
+      await checkUnheard({
+        identityKey,
+        run: (fn) => storage.runAsStorageProvider((sp) => fn(sp)),
+        kv: unheardKv,
+        stopped: () => admitClosed || !storage.isActiveStorageProvider(),
+        has: seenBy,
+        spent: [woc.spent, stack.spent],
+        coinKnown: woc.txKnown,
+        rootStands: headerRoots(toolboxServices),
+        owns: ownsOutput as never,
+        madeHere: (txid) => releaseMarks.known(txid) || releaseMarks.released(txid),
+        log: (...a) => console.warn(...a),
+      });
+    } catch (e) {
+      if (!admitClosed) console.warn('[initWallet] payments without a proof not looked at:', e);
+    } finally {
+      unheardRunning = false;
+    }
+  };
+  const unheardFirst = setTimeout(() => void lookForUnheard(), 60_000);
+  const unheardTimer = setInterval(() => void lookForUnheard(), UNHEARD_EVERY_MS);
+  (unheardTimer as { unref?: () => void }).unref?.();
   markReleases(baseWallet, releaseMarks, { admin: ADMIN_ORIGINATOR });
   // What this device's signer hands to storage, so a call that then throws knows its own txid (round 6, c).
   if (!watchSigned(storage, releaseMarks)) console.warn('[initWallet] storage has no processAction to watch');
@@ -2833,6 +2882,8 @@ export const initWallet = async (
     if (admitTimer) clearTimeout(admitTimer);
     admitTimer = undefined;
     clearTimeout(oldPaymentsTimer);
+    clearTimeout(unheardFirst);
+    clearInterval(unheardTimer);
     if (moreTimer) clearTimeout(moreTimer);
     moreTimer = undefined;
     step('destroy: monitor tasks + wallet');
@@ -3125,6 +3176,7 @@ export const initWallet = async (
         return (t?.rawTx?.length ?? 0) + (t?.inputBEEF?.length ?? 0);
       }),
     releaseStuckSends: () => releaseStuckSends(stuckDeps),
+    listNotSent: async () => listNotSent({ kv: unheardKv, identityKey: (await storage.getAuth()).identityKey }),
     listUnsent: async () => unsentVisibility(await stuckDeps.listQueued()),
     resolveUnsent: (txid: string, how: 'send' | 'cancel', opts?: { confirmed?: boolean }) =>
       resolveUnsent(

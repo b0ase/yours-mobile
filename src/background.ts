@@ -5051,7 +5051,7 @@ if (!(
         const ctx = accountContext;
         if (!ctx) throw new Error('Unlock your wallet first');
         const m = message as { txid?: string; how?: 'send' | 'cancel'; confirmed?: boolean };
-        if (!m.txid) return { queued: await ctx.listUnsent() };
+        if (!m.txid) return { queued: await ctx.listUnsent(), notSent: await ctx.listNotSent() };
         if (m.how !== 'send' && m.how !== 'cancel') throw new Error('Say send or cancel');
         // `confirmed`: a held payment's Send now after the wallet's confirmation sheet (components/HeldPayments.tsx).
         const out = await ctx.resolveUnsent(m.txid, m.how, { confirmed: m.confirmed === true });
