@@ -1080,6 +1080,7 @@ export const initWallet = async (
     backups: () => managed._backups ?? [],
     waiting: ownPayments.waiting,
     inFlightFor: pushInFlightFor,
+    onMore: () => void setTimeout(() => deviceSync.changed(), 30_000),
   });
   /** A payment's rows reach the backup before it is broadcast (services/changeWriteAhead.ts); set up below. */
   // eslint-disable-next-line prefer-const -- assigned once further down; the push closure below can run before that, so a later const would throw (TDZ)

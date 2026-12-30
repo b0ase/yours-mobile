@@ -22,6 +22,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from '
 import { PrivateKey, Random, Utils } from '@bsv/sdk';
 import { StorageIdb, StorageProvider, WalletStorageManager } from '@bsv/wallet-toolbox-client';
 import * as IS from '../services/inboundSync';
+import { installFastFakeIdb } from '../testing/fastFakeIdb';
+import { createInFlight, makeBackupPush } from '../services/pushView';
+import { confirmed, inHurry, mergedVersions, passKeyOf } from '../services/pushLate';
 import { _forgetPushMemory, _resetPushPasses, addMissingParents, type ParentStore } from '../services/pushParents';
 
 const READER = Symbol.for('bwx.inboundSync.reader');
@@ -178,11 +181,15 @@ async function pulledThenAdmitted(w: World, n: number, per: number) {
     const txid = hex();
     const p = { phoneTx: 1000 + i, serverTx: 5000 + i, txid, outputs: [] as number[] };
     await w.server.insertTransaction(txRow(w.su, p.serverTx, txid, T0, { status: 'completed' }) as never);
-    await w.phone.insertTransaction(txRow(w.pu, p.phoneTx, txid, T0, { status: 'completed' }) as never);
+    const tx = txRow(w.pu, p.phoneTx, txid, T0, { status: 'completed' });
+    await w.phone.insertTransaction(tx as never);
+    await arrived(w, tx);
     for (let v = 0; v < per; v++) {
       await w.server.insertOutput(outRow(w.su, 50_000 + i * 10 + v, p.serverTx, txid, v, T0) as never);
       const id = 10_000 + i * 10 + v;
-      await w.phone.insertOutput(outRow(w.pu, id, p.phoneTx, txid, v, T0) as never);
+      const coin = outRow(w.pu, id, p.phoneTx, txid, v, T0);
+      await w.phone.insertOutput(coin as never);
+      await arrived(w, coin);
       p.outputs.push(id);
     }
     pulled.push(p);
@@ -191,10 +198,20 @@ async function pulledThenAdmitted(w: World, n: number, per: number) {
   return { pulled, since: T1 };
 }
 
+/** These rows of the phone's came from the backup: a pull notes each as it merges it (services/inboundSync.ts). */
+const arrived = async (w: World, ...rows: Row[]) => {
+  const sik = (s: StorageIdb) => s.getSettings().storageIdentityKey;
+  await confirmed(
+    passKeyOf(sik(w.phone), sik(w.server), w.identityKey),
+    mergedVersions(rows.map((row) => ({ row, at: row.updated_at }))),
+  );
+};
+
 const serverCoin = async (w: World, txid: string, vout: number) =>
   (await w.server.findOutputs({ partial: { txid, vout } }))[0];
 
-beforeAll(() => {
+beforeAll(async () => {
+  await installFastFakeIdb();
   IS._resetInboundVerifiers();
   IS.installInboundSyncGuard(StorageIdb);
 });
@@ -251,6 +268,7 @@ describe('a push page carries the rows its own are filed under', () => {
       status: 'unproven',
       updated_at: new Date(Date.now() - 4 * DAY),
     } as never);
+    await arrived(w, (await w.phone.findTransactions({ partial: { transactionId: p.phoneTx } }))[0] as never);
     const before = (await w.server.findTransactions({ partial: { transactionId: p.serverTx } }))[0];
     const snapshot = async () =>
       JSON.stringify([
@@ -388,9 +406,15 @@ describe('an item whose basket this device learned from the backup (three-device
     await w.server.insertTransaction(txRow(w.su, 5000, txid, T0, { status: 'completed' }) as never);
     const theirs = onServer === 'has the basket' ? 77 : undefined;
     await w.server.insertOutput(outRow(w.su, 50_000, 5000, txid, 0, T0, { ...item, basketId: theirs }) as never);
-    await w.phone.insertOutputBasket(basket(42, w.pu) as never);
-    await w.phone.insertTransaction(txRow(w.pu, 1000, txid, T0, { status: 'completed' }) as never);
-    await w.phone.insertOutput(outRow(w.pu, 10_000, 1000, txid, 0, T0, { ...item, basketId: 42 }) as never);
+    const mine = [
+      basket(42, w.pu),
+      txRow(w.pu, 1000, txid, T0, { status: 'completed' }),
+      outRow(w.pu, 10_000, 1000, txid, 0, T0, { ...item, basketId: 42 }),
+    ];
+    await w.phone.insertOutputBasket(mine[0] as never);
+    await w.phone.insertTransaction(mine[1] as never);
+    await w.phone.insertOutput(mine[2] as never);
+    await arrived(w, ...mine);
     await w.phone.updateOutput(10_000, { spendable: true });
     return txid;
   };
@@ -916,5 +940,360 @@ describe('addMissingParents on its own', () => {
       expect(r.waitsFor).toEqual({ txid: '#5', status });
       expect(r.net).toEqual({}); // not counted as read: the next page starts with it
     }
+  });
+});
+
+describe('rows the backup’s cursor has passed (services/pushLate.ts, three-device test, 30 Dec 2026)', () => {
+  const MIN = 60_000;
+  const later = (m: number) => new Date(Date.now() + m * MIN);
+  /** A payment of `coins` coins written on the phone at `at`. */
+  const pays = async (w: World, id: number, at: Date, x: { tx?: Row; coin?: Row; coins?: number } = {}) => {
+    const txid = hex();
+    await w.phone.insertTransaction(txRow(w.pu, id, txid, at, x.tx) as never);
+    for (let v = 0; v < (x.coins ?? 1); v++)
+      await w.phone.insertOutput(outRow(w.pu, id * 10 + v, id, txid, v, at, { spendable: true, ...x.coin }) as never);
+    return txid;
+  };
+  /** Another device's clock is 5 minutes fast: a payment with its time has been pushed. */
+  const aheadBy5 = async (w: World) => {
+    const txid = await pays(w, 10, later(5));
+    await w.push();
+    return txid;
+  };
+  /** The device sync's own push, with its share of the catch-up. */
+  const routine = (w: World) => {
+    let more = 0;
+    const storage = {
+      getAuth: async () => ({ identityKey: w.identityKey, userId: w.su }),
+      syncToWriter: (_a: unknown, writer: object) =>
+        new WalletStorageManager(w.identityKey, w.phone, [w.server]).syncToWriter(
+          { identityKey: w.identityKey, userId: w.su },
+          writer as never,
+          w.phone as never,
+        ),
+    };
+    const push = makeBackupPush({
+      storage,
+      backups: () => [{ storage: w.server }],
+      waiting: () => false,
+      inFlightFor: () => createInFlight(),
+      onMore: () => void more++,
+    });
+    return { push, more: () => more };
+  };
+  const rowsSent = (w: World) =>
+    w.pages.flatMap((p) => Object.entries(p).flatMap(([k, v]) => (Array.isArray(v) ? v.map((r) => ({ k, r })) : [])));
+
+  test('a payment made after a fast clock moved the cursor reaches the backup, with its change', async () => {
+    const w = await world();
+    await aheadBy5(w);
+    const txid = await pays(w, 20, new Date(), { coins: 3 });
+    await w.push();
+    for (let v = 0; v < 3; v++) expect((await serverCoin(w, txid, v))?.spendable).toBe(true);
+    // Once: the next push has nothing to say about it.
+    w.pages.length = 0;
+    await w.push();
+    expect(rowsSent(w).filter(({ r }) => r.txid === txid)).toEqual([]);
+  });
+
+  test('a coin another clock wrote “later” and this device then spends is spent on the backup too', async () => {
+    const w = await world();
+    const coin = await aheadBy5(w);
+    const spend = await pays(w, 20, new Date());
+    await w.phone.updateOutput(100, { spendable: false, spentBy: 20 });
+    const [mine] = await w.phone.findOutputs({ partial: { outputId: 100 } });
+    expect(ms(mine.updated_at)).toBeGreaterThan(Date.now() + 4 * MIN); // later than it was, whatever this clock says
+    await w.push();
+    expect((await serverCoin(w, coin, 0)).spendable).toBe(false);
+    expect(await serverCoin(w, spend, 0)).toBeDefined();
+  });
+
+  test('a clock put back an hour, or a day: what is written since still goes', async () => {
+    const w = await world();
+    await pays(w, 10, new Date());
+    await w.push();
+    for (const [id, m] of [
+      [20, -60],
+      [30, -24 * 60],
+    ]) {
+      const txid = await pays(w, id, later(m));
+      _forgetPushMemory(); // and the app was opened again
+      await w.push();
+      expect(await serverCoin(w, txid, 0)).toBeDefined();
+    }
+  });
+
+  test('its answer lost, or the page refused: the rows go again', async () => {
+    for (const kind of ['refuse', 'timeoutCommitted'] as const) {
+      const w = await world();
+      await aheadBy5(w);
+      const txid = await pays(w, 20, new Date());
+      w.faultAt(2, kind); // the cursor's own page (the last row again), then the late rows
+      await expect(w.push()).rejects.toThrow();
+      await w.push();
+      expect(await w.server.findOutputs({ partial: { txid } })).toHaveLength(1);
+      w.pages.length = 0;
+      await w.push();
+      expect(rowsSent(w).filter(({ r }) => r.txid === txid)).toEqual([]);
+    }
+  });
+
+  test('an unsigned payment waits, with its coins; the push still finishes, and it goes once signed', async () => {
+    const w = await world();
+    await aheadBy5(w);
+    const draft = await pays(w, 20, new Date(), { tx: { status: 'unsigned' } });
+    const ready = await pays(w, 30, new Date());
+    await w.push();
+    expect(await serverCoin(w, draft, 0)).toBeUndefined();
+    expect(await serverCoin(w, ready, 0)).toBeDefined();
+    await w.phone.updateTransaction(20, { status: 'sending' });
+    await w.push();
+    expect(await serverCoin(w, draft, 0)).toBeDefined();
+  });
+
+  test('an ordinary push doesn’t look through the wallet for them', async () => {
+    const w = await world();
+    await pays(w, 10, later(-10));
+    await w.push();
+    await pays(w, 20, new Date());
+    const looks = spyOn(w.phone, 'filterCommissions'); // read by the toolbox with a cursor, by the look without one
+    await w.push();
+    expect(looks.mock.calls.filter(([a]) => !(a as { paged?: unknown }).paged)).toEqual([]);
+    looks.mockRestore();
+  });
+
+  test('a row pulled from the backup is never sent back as this device’s own', async () => {
+    const w = await world();
+    await aheadBy5(w);
+    // The extension's payment, long completed on the backup, with an old time.
+    const txid = hex();
+    const T0 = later(-60);
+    await w.server.insertTransaction(txRow(w.su, 5000, txid, T0, { status: 'completed' }) as never);
+    await w.server.insertOutput(outRow(w.su, 50_000, 5000, txid, 0, T0) as never);
+    const off = IS.registerInboundVerifier(w.phone.getSettings().storageIdentityKey, w.identityKey, {
+      spendState: async () => ({ kind: 'unspent' }),
+      log: () => undefined,
+    } as never);
+    try {
+      await new WalletStorageManager(w.identityKey, w.phone, [w.server]).syncFromReader(w.identityKey, w.server);
+    } finally {
+      off();
+      IS._resetInboundVerifiers();
+    }
+    expect(await w.phone.findTransactions({ partial: { txid } })).toHaveLength(1);
+    w.pages.length = 0;
+    await w.push();
+    expect(rowsSent(w).some(({ k, r }) => k === 'transactions' && r.txid === txid && ms(r.updated_at) > 0)).toBe(false);
+  });
+
+  test('a backup that went back to an older copy is sent what it lost', async () => {
+    const w = await world();
+    await aheadBy5(w);
+    const txid = await pays(w, 20, new Date());
+    await w.push();
+    // Restored from before both: its rows and its cursor.
+    const [ss] = await w.server.findSyncStates({ partial: { userId: w.su } });
+    const map = JSON.parse(ss.syncMap) as Record<string, { idMap: Record<string, number>; maxUpdated_at?: string }>;
+    const [t] = await w.server.findTransactions({ partial: { txid } });
+    const db = (w.server as unknown as { db: { delete(s: string, id: number): Promise<void> } }).db;
+    await db.delete('outputs', (await serverCoin(w, txid, 0)).outputId);
+    await db.delete('transactions', t.transactionId);
+    delete map.transaction.idMap[20];
+    delete map.output.idMap[200];
+    for (const m of Object.values(map)) if (m.maxUpdated_at) m.maxUpdated_at = later(4).toISOString();
+    await w.server.updateSyncState(ss.syncStateId, { when: later(4), syncMap: JSON.stringify(map) });
+    const { push } = routine(w);
+    for (let i = 0; i < 3; i++) await push();
+    expect(await serverCoin(w, txid, 0)).toBeDefined();
+  });
+
+  describe('an old version of the wallet on the same account at the same time', () => {
+    /** A second device on a released version: it pushes by the cursor alone, and writes with its own clock. */
+    const withOld = async () => {
+      const w = await world();
+      const old = await idb('old');
+      const ou = (await old.findOrInsertUser(w.identityKey)).user.userId;
+      (old as unknown as Record<string, unknown>).getSyncChunk = (
+        StorageIdb.prototype as unknown as Record<symbol, unknown>
+      )[READER];
+      const sm = new WalletStorageManager(w.identityKey, old, [w.server]);
+      const pushOld = () =>
+        sm.syncToWriter({ identityKey: w.identityKey, userId: w.su }, w.server as never, old as never);
+      return { w, old, ou, pushOld };
+    };
+
+    test('it never undoes what the new one has confirmed: a coin spent stays spent, whichever clock is ahead', async () => {
+      const { w, old, ou, pushOld } = await withOld();
+      // Both hold the coin as the old device wrote it, 5 minutes ahead.
+      const at = later(5);
+      const txid = hex();
+      await old.insertTransaction(txRow(ou, 70, txid, at) as never);
+      await old.insertOutput(outRow(ou, 700, 70, txid, 0, at, { spendable: true }) as never);
+      await pushOld();
+      const mine = [txRow(w.pu, 10, txid, at), outRow(w.pu, 100, 10, txid, 0, at, { spendable: true })];
+      await w.phone.insertTransaction(mine[0] as never);
+      await w.phone.insertOutput(mine[1] as never);
+      await arrived(w, ...mine);
+      const spend = await pays(w, 20, new Date());
+      await w.phone.updateOutput(100, { spendable: false, spentBy: 20 });
+      await w.push();
+      expect((await serverCoin(w, txid, 0)).spendable).toBe(false);
+      // The old one pushes its copies again and again, with changes of its own between.
+      for (let i = 0; i < 3; i++) {
+        await old.insertTransaction(txRow(ou, 80 + i, hex(), later(5 + i)) as never);
+        await pushOld();
+        await w.push();
+        expect((await serverCoin(w, txid, 0)).spendable).toBe(false);
+        expect((await serverCoin(w, spend, 0)).spendable).toBe(true);
+      }
+    });
+
+    test('this device put back to an old version for a while, then updated again: nothing written meanwhile is lost', async () => {
+      const w = await world();
+      const coin = await aheadBy5(w);
+      await pays(w, 20, new Date());
+      await w.push();
+      // The old version writes with the clock as it is, and pushes by the cursor alone.
+      const lost = await pays(w, 30, new Date());
+      await w.phone.updateOutput(100, { spendable: false, spentBy: 30, updated_at: later(6) } as never);
+      await w.withoutCarrier(() => w.push());
+      expect(await serverCoin(w, lost, 0)).toBeUndefined();
+      _forgetPushMemory();
+      await w.push();
+      expect((await serverCoin(w, lost, 0)).spendable).toBe(true);
+      expect((await serverCoin(w, coin, 0)).spendable).toBe(false);
+    });
+  });
+
+  describe('catching up: rows stranded before this device kept a record', () => {
+    /** As released: the cursor is ahead, and the payments since never went. */
+    const stranded = async () => {
+      const w = await world();
+      const old: string[] = [];
+      for (let i = 0; i < 20; i++) old.push(await pays(w, 100 + i, later(-600 + i)));
+      const spent = await pays(w, 200, later(-60)); // this device spends it below; the backup is never told
+      await w.withoutCarrier(() => aheadBy5(w));
+      const lost = await pays(w, 20, new Date(), { coins: 2 });
+      await w.phone.updateOutput(2000, { spendable: false, spentBy: 20, updated_at: new Date() } as never);
+      await w.withoutCarrier(() => w.push());
+      expect(await serverCoin(w, lost, 0)).toBeUndefined();
+      expect((await serverCoin(w, spent, 0)).spendable).toBe(true);
+      _forgetPushMemory(); // the update
+      return { w, old, spent, lost };
+    };
+
+    test('they reach the backup, once, and the rest of the wallet isn’t sent again', async () => {
+      const { w, old, spent, lost } = await stranded();
+      const { push, more } = routine(w);
+      w.pages.length = 0;
+      let n = 0;
+      do {
+        n = more();
+        await push();
+      } while (more() > n && n < 10);
+      expect(n).toBeLessThan(5);
+      expect((await serverCoin(w, lost, 0)).spendable).toBe(true);
+      expect(await serverCoin(w, lost, 1)).toBeDefined();
+      expect((await serverCoin(w, spent, 0)).spendable).toBe(false);
+      expect(rowsSent(w).filter(({ r }) => old.includes(r.txid as string))).toEqual([]);
+      // Finished, and it stays so after a relaunch.
+      _forgetPushMemory();
+      w.pages.length = 0;
+      const before = more();
+      await push();
+      expect(more()).toBe(before);
+      expect(rowsSent(w).filter(({ r }) => r.txid === lost || r.txid === spent)).toEqual([]);
+    });
+
+    test('a coin the backup knows to be spent is never made spendable by them', async () => {
+      const { w, lost } = await stranded();
+      // Another device had the same payment from elsewhere, and spent its coin long ago by its slow clock.
+      const T = later(-900);
+      await w.server.insertTransaction(txRow(w.su, 7000, lost, T, { status: 'completed' }) as never);
+      await w.server.insertOutput(outRow(w.su, 70_000, 7000, lost, 0, T, { spendable: false }) as never);
+      const { push } = routine(w);
+      for (let i = 0; i < 3; i++) await push();
+      expect((await serverCoin(w, lost, 0)).spendable).toBe(false);
+      expect((await w.server.findTransactions({ partial: { txid: lost } })).map((t) => t.status)).toEqual([
+        'completed',
+      ]);
+      expect((await serverCoin(w, lost, 1)).spendable).toBe(true); // the one it lacked
+    });
+
+    test('a wallet of 20,000 rows: a page a push, a payment between any two, and on from there after a relaunch', async () => {
+      const w = await world();
+      // 4,000 payments of 4 coins, three of them spent: all pushed as released, some coins then spent past the cursor.
+      const db = (w.phone as unknown as { db: IDBDatabase & { transaction: (...a: unknown[]) => never } }).db;
+      const fill = async (table: string, rows: Row[]) => {
+        const t = db.transaction([table], 'readwrite') as unknown as {
+          objectStore(n: string): { put(r: Row): unknown };
+          done: Promise<void>;
+        };
+        for (const r of rows) t.objectStore(table).put(r);
+        await t.done;
+      };
+      const at = later(-600);
+      const txs = Array.from({ length: 4_000 }, (_, i) => txRow(w.pu, 1_000 + i, hex(), at, { status: 'completed' }));
+      const coin = (t: Row, v: number, x: Row = {}) =>
+        outRow(w.pu, (t.transactionId as number) * 10 + v, t.transactionId as number, t.txid as string, v, at, {
+          spendable: true,
+          ...x,
+        });
+      await fill('transactions', txs);
+      await fill(
+        'outputs',
+        txs.flatMap((t) => [0, 1, 2, 3].map((v) => coin(t, v))),
+      ); // 16,000
+      await w.withoutCarrier(() => aheadBy5(w));
+      const spent = txs.slice(0, 1_500);
+      await fill(
+        'outputs',
+        spent.map((t) => coin(t, 0, { spendable: false, updated_at: new Date() })),
+      );
+      await w.withoutCarrier(() => w.push());
+      expect((await serverCoin(w, spent[0].txid, 0)).spendable).toBe(true); // stranded
+      _forgetPushMemory(); // the update
+
+      const { push, more } = routine(w);
+      const left = async () => {
+        const rows = await w.server.findOutputs({ partial: { userId: w.su, vout: 0 } });
+        const done = new Set(rows.filter((o) => !o.spendable).map((o) => o.txid));
+        return spent.filter((t) => !done.has(t.txid)).length;
+      };
+      let pushes = 0;
+      for (let before = -1; more() > before && pushes < 20; pushes++) {
+        before = more();
+        w.pages.length = 0;
+        await push();
+        // Each push ends by itself: one page of old rows at most, so a payment waits for no more than that.
+        const old = rowsSent(w).filter(({ k, r }) => k === 'outputs' && r.spendable === false);
+        expect(old.length).toBeLessThanOrEqual(400);
+        // Nothing the backup already has is sent again.
+        expect(rowsSent(w).length).toBeLessThan(450);
+        if (pushes === 1) expect(await left()).toBeGreaterThan(0); // spread over the pushes
+        if (pushes === 2) _forgetPushMemory(); // the app closes half way, and is opened again
+        // A payment now: its own push takes its rows and none of the old ones.
+        const id = 90_000 + pushes;
+        const txid = await pays(w, id, later(6)); // at the cursor or after it, as a right clock's are
+        w.pages.length = 0;
+        const looks = spyOn(w.phone, 'filterCommissions');
+        await inHurry(w.phone, w.identityKey, w.push); // as services/changeWriteAhead.ts pushes
+        expect(looks.mock.calls.filter(([a]) => !(a as { paged?: unknown }).paged)).toEqual([]); // no look through it all
+        looks.mockRestore();
+        expect(await serverCoin(w, txid, 0)).toBeDefined();
+        expect(rowsSent(w).length).toBeLessThan(10);
+      }
+      expect(await left()).toBe(0);
+      expect(pushes).toBeLessThan(10);
+    }, 120_000);
+
+    test('the push before a payment’s broadcast sends none of them', async () => {
+      const { w } = await stranded();
+      const now = await pays(w, 40, later(6));
+      w.pages.length = 0;
+      await inHurry(w.phone, w.identityKey, w.push);
+      expect(await serverCoin(w, now, 0)).toBeDefined();
+      expect(rowsSent(w).every(({ r }) => ms(r.updated_at) === 0 || ms(r.updated_at) >= Date.now())).toBe(true);
+    });
   });
 });

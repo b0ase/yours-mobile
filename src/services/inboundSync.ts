@@ -81,6 +81,7 @@ import {
   type EntityMaps,
 } from './inboundPage';
 import { readPushPage, type ParentStore, type PushArgs, type PushPage } from './pushParents';
+import { confirmed, laterThanItWas, mergedVersions, noteWrite, passKeyOf } from './pushLate';
 import { noteAwaiting } from './pullIntegrity';
 import { explainMergeError, fileMissingBaskets } from './basketParents';
 import { ancestorsOnly, txidOfRaw } from './beefAncestors';
@@ -2359,6 +2360,69 @@ const rewound = new Set<string>();
 type ProcessSyncChunk = (this: DeviceStore, args: SyncArgs, chunk: SyncChunk) => Promise<unknown>;
 type GetSyncChunk = (this: DeviceStore, args: unknown) => Promise<SyncChunk>;
 
+const WRITES = Symbol.for('bwx.inboundSync.writes');
+/** What the merge now running in a store has written. */
+const merging = new WeakMap<object, { row: Record<string, unknown>; at: unknown }[]>();
+type AnyFn = (this: DeviceStore, ...a: unknown[]) => unknown;
+/**
+ * Every write to a device store (services/pushLate.ts): its time is noted, and an update that names none gets one later
+ * than the row had, whatever this device's clock says.
+ */
+function hookWrites(proto: Record<string | symbol, unknown>): () => void {
+  const names = ['updateIdb', 'updateIdbKey', 'validatePartialForUpdate', 'validateEntityForInsert'] as const;
+  if (names.some((n) => typeof proto[n] !== 'function')) return () => undefined;
+  const had = names.map((n) => [n, Object.prototype.hasOwnProperty.call(proto, n), proto[n]] as const);
+  const sikOf = (s: DeviceStore) => {
+    try {
+      return s.getSettings?.()?.storageIdentityKey;
+    } catch {
+      return undefined; // not open yet
+    }
+  };
+  type Trx = { objectStore(n: string): { get(k: unknown): Promise<{ updated_at?: unknown } | undefined> } };
+  for (const n of ['updateIdb', 'updateIdbKey'] as const) {
+    const update = proto[n] as AnyFn;
+    proto[n] = async function (this: DeviceStore, id: unknown, u: Record<string, unknown>, ...rest: unknown[]) {
+      const [prop, table, trx] = rest as [unknown, string, unknown];
+      if (u?.updated_at != null || table === 'sync_states') return await update.call(this, id, u, ...rest);
+      const db = (this as unknown as { toDbTrx(s: string[], m: string, t: unknown): Trx }).toDbTrx(
+        [table],
+        'readonly',
+        trx,
+      );
+      const rows = db.objectStore(table);
+      let at = new Date();
+      for (const k of n === 'updateIdb' && Array.isArray(id) ? id : [id]) {
+        const t = laterThanItWas((await rows.get(k))?.updated_at, at.getTime());
+        if (t > at) at = t;
+      }
+      return await update.call(this, id, { ...u, updated_at: at }, prop, table, trx);
+    };
+  }
+  const partial = proto.validatePartialForUpdate as AnyFn;
+  proto.validatePartialForUpdate = function (this: DeviceStore, ...a: unknown[]) {
+    const v = partial.apply(this, a) as { updated_at?: unknown };
+    merging.get(this)?.push({ row: a[0] as Record<string, unknown>, at: v?.updated_at });
+    noteWrite(sikOf(this), v?.updated_at);
+    return v;
+  };
+  const insert = proto.validateEntityForInsert as AnyFn;
+  proto.validateEntityForInsert = async function (this: DeviceStore, ...a: unknown[]) {
+    const v = (await insert.apply(this, a)) as { updated_at?: unknown };
+    merging.get(this)?.push({ row: a[0] as Record<string, unknown>, at: v?.updated_at });
+    noteWrite(sikOf(this), v?.updated_at);
+    return v;
+  };
+  const undo = () => {
+    for (const [n, own, fn] of had)
+      if (own) proto[n] = fn;
+      else delete proto[n];
+    delete proto[WRITES];
+  };
+  proto[WRITES] = undo;
+  return undo;
+}
+
 /**
  * Wrap processSyncChunk on the device store class (StorageIdb) so every merge for a registered account is checked first,
  * including the one the wallet factory runs before initWallet can touch the instance. A merge into a registered device
@@ -2374,6 +2438,7 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
   proto[INSTALLED] = original;
   const ownRead = Object.prototype.hasOwnProperty.call(proto, 'getSyncChunk');
   const read = proto.getSyncChunk as GetSyncChunk | undefined;
+  const unhookWrites = hookWrites(proto);
   if (typeof read === 'function') {
     proto[READER] = read;
     /**
@@ -2540,9 +2605,16 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
     }
     countLeftOut(chunk, came);
     // A merge that fails names the row it couldn't file (6 Dec 2026: "An integer is required." said nothing more).
-    const merged = (await original.call(this, args, chunk).catch((e: unknown) => {
-      throw explainMergeError(e, chunk as never, row?.syncMap);
-    })) as { done?: boolean; nextCheckpoint?: { since?: Date } } | undefined;
+    const wrote: { row: Record<string, unknown>; at: unknown }[] = [];
+    merging.set(this, wrote);
+    const merged = (await original
+      .call(this, args, chunk)
+      .catch((e: unknown) => {
+        throw explainMergeError(e, chunk as never, row?.syncMap);
+      })
+      .finally(() => merging.delete(this))) as { done?: boolean; nextCheckpoint?: { since?: Date } } | undefined;
+    if (deviceSik && args?.fromStorageIdentityKey)
+      await confirmed(passKeyOf(deviceSik, args.fromStorageIdentityKey, identityKey), mergedVersions(wrote));
     if (report.admissions.length)
       try {
         v.onQueued?.();
@@ -2619,6 +2691,7 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
     return out;
   };
   return () => {
+    unhookWrites();
     if (own) proto.processSyncChunk = original;
     else delete proto.processSyncChunk;
     delete proto[INSTALLED];
@@ -2659,6 +2732,7 @@ export const _uninstallInboundSyncGuard = (cls: { prototype: object }) => {
   const proto = cls.prototype as Record<string | symbol, unknown>;
   const original = proto[INSTALLED];
   if (typeof original !== 'function') return;
+  (proto[WRITES] as (() => void) | undefined)?.();
   if (
     Object.getPrototypeOf(proto) &&
     (Object.getPrototypeOf(proto) as Record<string, unknown>).processSyncChunk === original
