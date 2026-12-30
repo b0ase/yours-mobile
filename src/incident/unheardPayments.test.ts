@@ -91,12 +91,12 @@ const deps = (): UnheardDeps => {
   };
 };
 const look = (o: Partial<UnheardDeps> = {}) => checkUnheard({ ...deps(), ...o });
-/** Looks for `hours`, as the timer does. */
-const wait = async (hours: number) => {
+/** Looks for `hours`, every half hour as the timer does, or less often where only the days matter. */
+const wait = async (hours: number, every = 0.5) => {
   const failed: string[] = [];
-  for (let h = 0; h < hours; h += 0.5) {
+  for (let h = 0; h < hours; h += every) {
     failed.push(...(await look()).failed);
-    w.advance(HOUR / 2);
+    w.advance(every * HOUR);
   }
   return failed;
 };
@@ -170,7 +170,7 @@ describe('its coin comes back', () => {
 
   test('the chain check has the last word: a coin spent meanwhile stays spent', async () => {
     const { txid, tx } = await dropped();
-    await wait(UNHEARD_MS / HOUR);
+    await wait(UNHEARD_MS / HOUR, 4);
     await look();
     w.advance(LOOK_EVERY_MS);
     await look();
@@ -204,7 +204,7 @@ describe('it does not', () => {
   }, 60_000);
 
   const stays = async (txid: string, hours = 80) => {
-    expect(await wait(hours)).toEqual([]);
+    expect(await wait(hours, 4)).toEqual([]);
     expect(await status(txid)).not.toBe('failed');
     await w.admit(w.B);
     expect((await row()).spendable).toBe(false);
@@ -364,7 +364,7 @@ test('the week-old review already gave up on an unconfirmed copy, never on one h
 describe('the network has it later', () => {
   test('it counts again, with its coin spent and its change back', async () => {
     const { txid, tx } = await dropped();
-    await wait(30);
+    await wait(32, 4);
     await w.admit(w.B);
     expect(await shown()).toBe(COIN);
     w.chain.accept(tx, { walletBroadcast: true });
@@ -379,7 +379,7 @@ describe('the network has it later', () => {
 
   test('its coin is in a payment of ours by then: it goes back when that one fails', async () => {
     const { txid, tx, id } = await dropped();
-    await wait(30);
+    await wait(32, 4);
     await w.admit(w.B);
     w.fault('broadcast', '500', 20);
     const ours = await w.send('B', 30_000).then(
@@ -402,7 +402,7 @@ describe('the network has it later', () => {
 
 test('listed for 30 days, then only looked for', async () => {
   const { txid } = await dropped();
-  await wait(30);
+  await wait(32, 4);
   const [{ at }] = await listNotSent(deps());
   const on = (ms: number) => listNotSent({ ...deps(), now: () => at + ms });
   expect(LISTED_MS).toBe(30 * 24 * HOUR);

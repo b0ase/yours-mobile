@@ -273,7 +273,13 @@ describe('a claim two heirs signed with a date years ahead', () => {
     const lock = lockUp(plan);
     const claim = await claimAt(lock, plan, height);
     const real = chainOf([lock, claim]);
-    const listed = { history: async (a: string) => [id(claim), ...(await real.history(a))] };
+    // Only at an address that was used: at every one, the scan would never meet an empty one, and would walk all 200.
+    const listed = {
+      history: async (a: string) => {
+        const at = await real.history(a);
+        return at.length ? [id(claim), ...at] : at;
+      },
+    };
     const readers = [chainOf([lock, claim]), chainOf([lock, claim], listed)];
     readers.push(
       chainOf([lock, claim], { ...listed, spent: async () => new Set<number>(), spentBy: async () => null }),
