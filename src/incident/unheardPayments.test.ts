@@ -48,6 +48,8 @@ type Mood = 'ok' | 'down' | 'unclear' | 'known' | 'unknown' | 'unspent';
 let mood: { woc: Mood; arc: Mood; wocSpent: Mood; index: Mood };
 let kv: Record<string, unknown>;
 let mine: Set<string>;
+/** The block a proof names, as the headers have it. */
+let block: 'stands' | 'replaced' | 'no answer';
 const deps = (): UnheardDeps => {
   const has = (k: 'woc' | 'arc') => async (txid: string) => {
     const m = mood[k];
@@ -75,6 +77,10 @@ const deps = (): UnheardDeps => {
     has: [has('woc'), has('arc')],
     spent: [spent('wocSpent'), spent('index')],
     coinKnown: async (t) => (w.chain.has(t) ? 'known' : 'unknown'),
+    rootStands: async () => {
+      if (block === 'no answer') throw new Error('offline');
+      return block === 'stands';
+    },
     madeHere: (t) => mine.has(t),
   };
 };
@@ -89,10 +95,11 @@ const wait = async (hours: number) => {
   return failed;
 };
 /** A payment from A reached B; the network then dropped it. */
-const dropped = async (as: 'unproven' | 'completed' = 'unproven') => {
+const dropped = async (as: 'unproven' | 'completed' | 'proven' = 'unproven') => {
   mood = { woc: 'ok', arc: 'ok', wocSpent: 'ok', index: 'ok' };
   kv = {};
   mine = new Set();
+  block = 'stands';
   w = await World.open({ seed: 5 });
   await w.receive('A', COIN);
   await both();
@@ -102,6 +109,14 @@ const dropped = async (as: 'unproven' | 'completed' = 'unproven') => {
   await both();
   await both();
   expect(await shown()).toBe(truth());
+  if (as === 'proven') {
+    w.chain.mine();
+    await w.prove('A');
+    await both();
+    await both();
+    expect((await w.B.s.findTransactions({ partial: { txid } }))[0].provenTxId).toBeTruthy();
+    w.chain.txs.get(txid)!.block = undefined;
+  }
   w.chain.drop(txid);
   const [t] = await w.B.s.findTransactions({ partial: { txid } });
   if (as === 'completed') await w.B.s.updateTransaction(t.transactionId, { status: 'completed' });
@@ -130,6 +145,19 @@ describe('its coin comes back', () => {
       await both();
       expect(await shown()).toBe(COIN);
     }, 60_000);
+
+  test('its block was replaced and the network dropped it: the same', async () => {
+    const { txid } = await dropped('proven');
+    block = 'replaced';
+    expect(await wait(23.5)).toEqual([]);
+    expect(await wait(10)).toEqual([txid]);
+    await w.admit(w.B);
+    expect(await status(txid)).toBe('failed');
+    expect(await shown()).toBe(COIN);
+    await both();
+    await both();
+    expect(await shown()).toBe(COIN);
+  }, 60_000);
 
   test('the chain check has the last word: a coin spent meanwhile stays spent', async () => {
     const { txid, tx } = await dropped();
@@ -234,10 +262,30 @@ describe('it does not', () => {
   }, 60_000);
 
   test('one with a proof', async () => {
-    const { txid, id } = await dropped('completed');
-    await w.B.s.updateTransaction(id, { provenTxId: 1 });
+    const { txid } = await dropped('proven');
     await stays(txid);
     expect((Object.values(kv)[0] as { pays: object }).pays).toEqual({}); // never even looked at
+  }, 60_000);
+
+  test('one with a proof whose block can’t be looked up', async () => {
+    const { txid } = await dropped('proven');
+    block = 'no answer';
+    await stays(txid);
+  }, 60_000);
+
+  test('one in a replaced block that is proven again within the day', async () => {
+    const { txid } = await dropped('proven');
+    block = 'replaced';
+    expect(await wait(20)).toEqual([]);
+    block = 'stands';
+    await stays(txid);
+  }, 60_000);
+
+  test('one in a replaced block more than a week after it was made', async () => {
+    const { txid, id } = await dropped('proven');
+    await w.B.s.updateTransaction(id, { created_at: new Date(Date.now() - 8 * 24 * HOUR) });
+    block = 'replaced';
+    await stays(txid);
   }, 60_000);
 
   test('one whose change a payment of ours has used', async () => {

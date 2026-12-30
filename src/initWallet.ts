@@ -1463,6 +1463,12 @@ export const initWallet = async (
         has: seenBy,
         spent: [woc.spent, stack.spent],
         coinKnown: woc.txKnown,
+        rootStands: async (root, height) => {
+          const headers = await toolboxServices.getChainTracker();
+          // A height it hasn't reached is no answer about the block that was there.
+          if ((await headers.currentHeight()) < height) throw new Error('headers behind');
+          return headers.isValidRootForHeight(root, height);
+        },
         madeHere: (txid) => releaseMarks.known(txid) || releaseMarks.released(txid),
         log: (...a) => console.warn(...a),
       });

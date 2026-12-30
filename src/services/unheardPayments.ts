@@ -6,7 +6,9 @@
  * after a week, stuckSends.ts; one held as completed, never). This is the coin check's look at those payments.
  *
  * Which: another device's, or restored from a backup, held here as sent or completed with no proof, holding a coin of this
- * wallet. Never one this device made or is still sending (`madeHere`). One with a proof was in a block: left alone.
+ * wallet. Never one this device made or is still sending (`madeHere`). One with a proof is in a block and left alone,
+ * unless that block was replaced: for a week after a payment was made, its proof is held against the chain's headers.
+ * Failing that only means it is looked at, by the same rules; if it is proven again it is dropped.
  *
  * A clean look is one where, at the same time,
  *  - WhatsOnChain and ARC each say they don't have the payment, and
@@ -60,6 +62,7 @@ export type NotSent = { txid: string; at: number; sats: number };
 export type UnheardStore = MarkStore & {
   updateTransaction(id: number, update: Row, trx?: unknown): Promise<unknown>;
   findProvenTxReqs(a: { partial: Row }): Promise<Row[]>;
+  findProvenTxs(a: { partial: Row }): Promise<Row[]>;
 };
 export type UnheardDeps = {
   identityKey: string;
@@ -73,6 +76,8 @@ export type UnheardDeps = {
   spent: ((outpoint: string) => Promise<Spent>)[];
   /** Does WhatsOnChain know the payment a coin came from? */
   coinKnown: (txid: string) => Promise<Known>;
+  /** Is this still the root of the block at that height? Throws when it can't tell. */
+  rootStands: (root: string, height: number) => Promise<boolean>;
   /** This device made it, let it go out, or holds it back itself (services/releaseMarks.ts). */
   madeHere: (txid: string) => boolean;
   now?: () => number;
@@ -97,7 +102,13 @@ const WATCHED = ['unproven', 'completed'];
 /** Requests of this device's own: anything but a copy, held or never to be sent. */
 const COPY_REQ = new Set(['nosend', 'unknown', 'completed', 'invalid', 'doubleSpend']);
 
-type Held = { t: Row & { transactionId: number; status: string }; coins: { op: string; sats: number }[] };
+type Proof = { root: string; height: number };
+type Held = {
+  t: Row & { transactionId: number; status: string };
+  coins: { op: string; sats: number }[];
+  /** Its proof, if it has one: only looked at once that no longer stands. */
+  proof?: Proof;
+};
 async function linkedCoins(store: UnheardStore, transactionId: number): Promise<Held['coins']> {
   const coins: Held['coins'] = [];
   for (const o of await store.findOutputs({ partial: { spentBy: transactionId }, noScript: true })) {
@@ -112,11 +123,15 @@ async function linkedCoins(store: UnheardStore, transactionId: number): Promise<
 async function heldBy(store: UnheardStore, userId: number, txid: string, madeHere: boolean): Promise<Held | undefined> {
   const [t] = await store.findTransactions({ partial: { userId, txid }, noRawTx: true });
   if (typeof t?.transactionId !== 'number' || madeHere) return undefined;
-  if (!WATCHED.includes(String(t.status)) || t.provenTxId != null) return undefined;
+  if (!WATCHED.includes(String(t.status))) return undefined;
   if ((await store.findProvenTxReqs({ partial: { txid } })).some((q) => !COPY_REQ.has(String(q.status))))
     return undefined;
   const coins = await linkedCoins(store, t.transactionId);
-  return coins.length ? { t: t as Held['t'], coins } : undefined;
+  if (!coins.length) return undefined;
+  if (t.provenTxId == null) return { t: t as Held['t'], coins };
+  const [p] = await store.findProvenTxs({ partial: { provenTxId: t.provenTxId } });
+  if (typeof p?.merkleRoot !== 'string' || typeof p.height !== 'number') return undefined;
+  return { t: t as Held['t'], coins, proof: { root: p.merkleRoot, height: p.height } };
 }
 
 /** What the sources say together: 'known' if any has it, 'unknown' only when every one of at least two cleanly does not. */
@@ -143,16 +158,22 @@ async function unspentCoins(d: UnheardDeps, txid: string, coins: Held['coins']):
 }
 
 /** Set it failed and put its coins to the chain check. False when it isn't as it was, or something here builds on it. */
-async function setAside(store: UnheardStore, d: UnheardDeps, userId: number, txid: string): Promise<boolean> {
+async function setAside(
+  store: UnheardStore,
+  d: UnheardDeps,
+  userId: number,
+  txid: string,
+  proof: Proof | undefined,
+): Promise<boolean> {
   const h = await heldBy(store, userId, txid, d.madeHere(txid));
-  if (!h) return false;
+  if (!h || h.proof?.root !== proof?.root) return false; // proven since
   return store.transaction!(async (trx) => {
     const [cur] = await store.findTransactions({
       partial: { transactionId: h.t.transactionId },
       noRawTx: true,
       trx,
     });
-    if (cur?.status !== h.t.status || cur.provenTxId != null) return false;
+    if (cur?.status !== h.t.status || (cur.provenTxId ?? null) !== (h.t.provenTxId ?? null)) return false;
     const change = await store.findOutputs({ partial: { transactionId: h.t.transactionId }, noScript: true, trx });
     // Its change is in a payment of ours: that one would carry it to the network.
     for (const o of change) {
@@ -208,6 +229,7 @@ export async function checkUnheard(d: UnheardDeps): Promise<UnheardReport> {
   const all = kept.pays;
   const save = () => d.kv.set({ [keyOf(d.identityKey)]: kept });
   const sweep = now() - (kept.sweptAt ?? 0) >= LATER_MS;
+  const withProof: { txid: string; proof: Proof }[] = [];
   const userId = await d.run(async (s) => {
     const store = s as UnheardStore;
     const [user] = await store.findUsers({ partial: { identityKey: d.identityKey } });
@@ -215,13 +237,21 @@ export async function checkUnheard(d: UnheardDeps): Promise<UnheardReport> {
     for (const status of sweep ? WATCHED : ['unproven'])
       for (const t of await store.findTransactions({ partial: { userId: user.userId, status }, noRawTx: true })) {
         const txid = String(t.txid ?? '').toLowerCase();
-        if (t.provenTxId != null || !txid || all[txid]) continue;
-        if (await heldBy(store, user.userId, txid, d.madeHere(txid))) all[txid] = { looks: 0, next: now() };
+        if (!txid || all[txid]) continue;
+        if (t.provenTxId != null && !(now() - new Date(t.created_at as Date).getTime() < WEEK_MS)) continue;
+        const h = await heldBy(store, user.userId, txid, d.madeHere(txid));
+        if (h?.proof) withProof.push({ txid, proof: h.proof });
+        else if (h) all[txid] = { looks: 0, next: now() };
       }
     return user.userId;
   });
   if (userId === undefined) return report;
   if (sweep) kept.sweptAt = now();
+  const stands = (p: Proof) => d.rootStands(p.root, p.height).catch(() => undefined);
+  for (const p of withProof) {
+    if (d.stopped()) return report;
+    if ((await stands(p.proof)) === false) all[p.txid] = { looks: 0, next: now() };
+  }
   const due = Object.keys(all)
     .filter((x) => all[x].next <= now())
     .sort((a, b) => all[a].next - all[b].next);
@@ -258,6 +288,14 @@ export async function checkUnheard(d: UnheardDeps): Promise<UnheardReport> {
       continue;
     }
     report.asked++;
+    const proven = h.proof ? await stands(h.proof) : false;
+    if (proven !== false) {
+      if (proven)
+        delete all[txid]; // proven again
+      else again(SOON_MS);
+      await save();
+      continue;
+    }
     const has = await ask(txid, d.has);
     const free = has === 'unknown' ? await unspentCoins(d, txid, h.coins) : has;
     if (free === 'unclear' || free === 'unknown') again(SOON_MS);
@@ -272,7 +310,7 @@ export async function checkUnheard(d: UnheardDeps): Promise<UnheardReport> {
         e.failed = { at: now(), was: h.t.status, sats };
         e.next = now() + SOON_MS;
         await save(); // before it is set failed, so an app closed in between still looks for it
-        if (await d.run((s) => setAside(s as UnheardStore, d, userId, txid))) {
+        if (await d.run((s) => setAside(s as UnheardStore, d, userId, txid, h.proof))) {
           await d.run((s) => askAboutCoins(s as UnheardStore, d, userId, txid));
           report.failed.push(txid);
           d.log?.(

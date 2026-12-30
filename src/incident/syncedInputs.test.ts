@@ -252,6 +252,15 @@ describe('a coin a payment of this device’s own is using', () => {
     await w.giveUp('B', mine);
     expect(await linked(theirs)).toEqual({ spendable: false, byIt: true });
   }, 60_000);
+  test('also when the backup wrongly called the synced one failed in between', async () => {
+    const { mine, theirs } = await contested();
+    const [t] = await w.backup.findTransactions({ partial: { txid: theirs } });
+    await w.backup.updateTransaction(t.transactionId, { status: 'failed', updated_at: new Date(Date.now() + 1000) });
+    await w.sync('B');
+    await w.admit(w.B);
+    await w.giveUp('B', mine);
+    expect(await linked(theirs)).toEqual({ spendable: false, byIt: true });
+  }, 60_000);
   test('comes free when both fail', async () => {
     await open();
     w.offline.add(w.B.name);
@@ -326,17 +335,23 @@ describe('once, for payments here before this was', () => {
     get: async (k: string) => ({ [k]: kept[k] }),
     set: async (x: Record<string, unknown>) => void Object.assign(kept, x),
   });
-  const once = (kv: ReturnType<typeof kvOf>, o: { stopped?: () => boolean; batch?: number } = {}) =>
+  const once = (
+    kv: ReturnType<typeof kvOf>,
+    o: { stopped?: () => boolean; batch?: number; batchBytes?: number; turn?: () => void } = {},
+  ) =>
     markOldPaymentsOnce({
       identityKey: w.identityKey,
-      run: (fn) =>
-        (
+      run: (fn) => {
+        o.turn?.();
+        return (
           w.B.sm as unknown as { runAsStorageProvider: <T>(f: (s: unknown) => Promise<T>) => Promise<T> }
-        ).runAsStorageProvider(fn),
+        ).runAsStorageProvider(fn);
+      },
       kv,
       stopped: o.stopped ?? (() => false),
       pause: async () => undefined,
       batch: o.batch,
+      batchBytes: o.batchBytes,
     });
   const confirmed = async () => {
     w.chain.mine();
@@ -442,6 +457,24 @@ describe('once, for payments here before this was', () => {
     expect(second.finished).toBe(true);
     expect(first.marked + second.marked).toBe(spent.length);
     expect(await left()).toBe(0);
+  }, 60_000);
+
+  test('a turn ends once it has read enough bytes', async () => {
+    await open([COIN, 70_000]);
+    for (const n of [60_000, 50_000]) {
+      await pay(w.A, n);
+      await both();
+      await confirmed();
+    }
+    const turns = async (batchBytes?: number) => {
+      let n = 0;
+      await once(kvOf(), { batchBytes, turn: () => n++ });
+      return n;
+    };
+    const [few, each] = [await turns(), await turns(1)];
+    expect(few).toBe(2); // the list, and all of them
+    const [, ...rest] = await w.B.s.findTransactions({ partial: { status: 'completed' }, noRawTx: true });
+    expect(each).toBe(2 + rest.length); // one payment a turn
   }, 60_000);
 
   test('token coins too; a payment older than 30 days not', async () => {
