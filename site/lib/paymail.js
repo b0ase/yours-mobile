@@ -306,6 +306,13 @@ const RESERVED = new Set([
   'bslidesx',
   'bcontactsx',
   'btrustx',
+  'bvoucherx',
+  'bsearchx',
+  'bradiox',
+  'bphotosx',
+  'bcomputex',
+  'bcorpx',
+  'b3dx',
   'terrornode',
   // Ecosystem names and public figures (held, never sold).
   'faketoshi',
