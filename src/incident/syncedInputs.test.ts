@@ -516,7 +516,8 @@ test('with no coin here nothing is written down, and the coins are looked for on
 
 /**
  * As it is today, whether the backup's own row for the coin or this marking linked it: the coin check looks again only at
- * coins it marked itself. A payment counted as sent or confirmed that the network doesn't have keeps its coin.
+ * coins it marked itself. A payment counted as sent or confirmed that the network doesn't have
+ * keeps its coin here: services/unheardPayments.ts looks at those.
  */
 for (const status of ['unproven', 'completed'])
   test(`the coin check does not free the coin of a payment held as ${status} that the network doesn’t have`, async () => {

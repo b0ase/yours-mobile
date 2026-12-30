@@ -3,11 +3,21 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { HeldPaymentsView } from './HeldPayments';
-import { ELSEWHERE_LABEL, heldLineItems, NEVER_SEEN_NOTE, RESTORED_LABEL } from './heldPaymentLines';
+import {
+  ELSEWHERE_LABEL,
+  heldLineItems,
+  NEVER_SEEN_NOTE,
+  NOT_SENT_LABEL,
+  NOT_SENT_NOTE,
+  RESTORED_LABEL,
+} from './heldPaymentLines';
 import { unsentOutcomeText as outcomeText } from '../services/stuckSends';
 
 const sats = (n: number) => `${n} sats`;
-const view = (items: Parameters<typeof HeldPaymentsView>[0]['items'], o: { hidden?: boolean; note?: string } = {}) =>
+const view = (
+  items: Parameters<typeof HeldPaymentsView>[0]['items'],
+  o: Partial<Parameters<typeof HeldPaymentsView>[0]> = {},
+) =>
   renderToStaticMarkup(
     createElement(HeldPaymentsView, { items, fmt: sats, onSend: () => undefined, onCancel: () => undefined, ...o }),
   );
@@ -85,6 +95,15 @@ describe('held payments under the balance (task 54 review, rounds 2 and 3)', () 
     expect(src.match(/act\([^)]*'send'/g)).toEqual(["act(p.txid, 'send'"]);
     expect(src).toContain("if (p) void act(p.txid, 'send', true);");
     expect(src).toContain('<SendConfirmation');
+  });
+  test('another device’s payment the network never had: shown as not sent, with nothing to press', () => {
+    const notSent = [{ txid: 'c'.repeat(64), at: 0, sats: 20_000 }];
+    const html = view([], { notSent });
+    expect(html).toContain(`${NOT_SENT_LABEL} · 20000 sats`);
+    expect(html).toContain(NOT_SENT_NOTE);
+    expect(html).not.toContain('<button');
+    expect(html).not.toContain('never sent from this device');
+    expect(view([], { notSent, hidden: true })).not.toContain('20000');
   });
   test('shown on the phone card and the extension balance', () => {
     for (const f of ['../mobile/wallet/WalletCard.tsx', '../pages/BsvWallet.tsx'])

@@ -8,6 +8,12 @@ export const ELSEWHERE_LABEL = 'From another device, not on the network';
 /** Shown for one this device never saw on the network: it can be cancelled here, not sent. */
 export const NEVER_SEEN_NOTE = 'Never seen on the network: Cancel releases it here.';
 
+/** Another device's payment the network never had, given up on here (services/unheardPayments.ts). */
+export const NOT_SENT_LABEL = 'From another device, not sent';
+/** Shown under those: true whether or not the chain check has given every coin back yet. */
+export const NOT_SENT_NOTE =
+  'The network never had it, so the money it used comes back to your balance. If it turns up later, it counts again.';
+
 /**
  * The confirmation sheet's lines for a held payment: each recipient its own bytes pay (never a backup's description
  * or amount: review round 3, d). Empty when its bytes couldn't be read, so it can't be sent from the list.
