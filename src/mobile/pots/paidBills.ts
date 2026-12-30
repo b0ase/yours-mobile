@@ -48,7 +48,7 @@ const ask = <T>(r: IDBRequest<T>) =>
     r.onerror = () => bad(r.error);
   });
 
-export const openPaidBills = (idb: IDBFactory): PaidBills => {
+export const openPaidBills = (idb: Pick<IDBFactory, 'open'>): PaidBills => {
   const open = async (): Promise<IDBDatabase> => {
     const r = idb.open(DB, 1);
     r.onupgradeneeded = () => void r.result.createObjectStore(STORE, { keyPath: ['sub', 'period'] });
@@ -123,10 +123,17 @@ export const openPaidBills = (idb: IDBFactory): PaidBills => {
   };
 };
 
-let real: PaidBills | null = null;
-/** null: no IndexedDB at all (some tests). Everywhere the wallet runs there is one. */
-export const paidBills = (): PaidBills | null =>
-  typeof indexedDB === 'undefined' ? null : (real ??= openPaidBills(indexedDB));
+let closed = false;
+/** The wallet is being removed: nothing here opens the list again, so it isn't made anew after it is deleted. */
+export const closePaidBills = () => void (closed = true);
+/** The list on this device. Where there is no IndexedDB every use of it rejects, and nothing is paid. */
+const real = openPaidBills({
+  open: (name: string, version?: number) => {
+    if (closed) throw new Error('closed');
+    return indexedDB.open(name, version);
+  },
+});
+export const paidBills = (): PaidBills => real;
 
 /**
  * Put an order's place and count right from the list, and bring back a signed payment that was written there and got no

@@ -29,6 +29,7 @@ import {
   isPayingPot,
   listSubs,
   logSkipped,
+  noteBills,
   releaseClaim,
   savePending,
   saveSub,
@@ -106,9 +107,13 @@ export type PayDeps = {
    * is paid in this run. It never waits for the answer, so an open question holds up no other order and no other window.
    */
   agreed?: (s: Subscription, due: number[]) => boolean;
-  /** The list of paid bills all windows share (paidBills.ts). null: none (tests). */
+  /** The list of paid bills all windows share (paidBills.ts). null: go without it (only tests say so). */
   bills?: PaidBills | null;
   notify?: (title: string, body: string) => void;
+  /** The list of paid bills can't be used, or can again: said once each time. */
+  tellUnread?: (unread: boolean) => void;
+  /** The wallet was locked or is being removed: nothing more is started. */
+  stopped?: () => boolean;
   /** Service subscriptions allowed (false in a store build). */
   subsOn?: boolean;
 };
@@ -146,12 +151,14 @@ const stopsRead = (deps: PayDeps) => (deps.endStopped ? deps.endStopped().catch(
 /** More than one is due and the person hasn't said which to pay. */
 export const ASK_FIRST = 'More than one is due; choose which to pay';
 const MOVED_ON = 'Changed while this was being signed; nothing was sent';
-const BILLS_UNREAD = 'Couldn’t check which payments were made; will try again';
+export const BILLS_UNREAD = 'Couldn’t check which payments were made; will try again';
 const IN_OTHER_TAB = 'Being paid in another window';
 
 /** Pay everything due. Concurrent calls share one run, and tabs take turns, so a quick resume can't pay twice. */
 export const payDue = (deps: PayDeps, now = Date.now()): Promise<PayOutcome[]> =>
   (running ??= acrossTabs(() => run(deps, now)).finally(() => (running = null)));
+/** Resolves when no run is going on in this window. */
+export const payingDone = async (): Promise<void> => void (await running?.catch(() => undefined));
 
 /** Still payable right now, by what is in storage (not a snapshot): the user may have paused or cancelled. */
 const live = (id: string): Subscription | null => {
@@ -188,6 +195,20 @@ const booked = (potId: string, txid: string, now: number) =>
 const paused = (deps: PayDeps) => (deps.spendingPaused ?? (() => spendingPausedStrict()))().catch(() => true);
 
 async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
+  const bills = deps.bills === undefined ? paidBills() : deps.bills;
+  const looked = { read: false };
+  const out = await payAll(deps, now, bills, looked);
+  const unread = out.some((r) => !r.ok && r.reason === BILLS_UNREAD);
+  if (bills && !deps.stopped?.() && (unread || looked.read) && noteBills(!unread)) deps.tellUnread?.(unread);
+  return out;
+}
+
+async function payAll(
+  deps: PayDeps,
+  now: number,
+  bills: PaidBills | null,
+  looked: { read: boolean },
+): Promise<PayOutcome[]> {
   // The pause stops pot payments too: no new signature and no broadcast of an already-signed one.
   if (await paused(deps)) return [];
   const subsOn = deps.subsOn ?? SUBSCRIPTIONS_ENABLED;
@@ -198,7 +219,6 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
    * refused and pending forever. Nothing more is signed from such a pot in this run; its orders wait for the next.
    */
   const unsure = new Set<string>();
-  const bills = deps.bills === undefined ? paidBills() : deps.bills;
   /** This run, as the owner of a per-period claim (pots.ts claimPeriod): the cross-tab guard without navigator.locks. */
   const runId = `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   // Orders with a waiting payment first, so every unsure pot is known before any new signature (stable order otherwise).
@@ -206,15 +226,18 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
     .map((x) => x.id)
     .sort((a, b) => Number(!getPending(a)) - Number(!getPending(b)));
   for (const id of ids) {
+    if (deps.stopped?.()) break;
     let s = getSub(id);
     if (!s) continue;
     // Also a paused one: an old copy written over it can be a pause.
     if (bills)
       try {
         await catchUp(bills, id);
+        looked.read = true;
       } catch {
+        // Nor for the next one: it is one list.
         out.push({ id, ok: false, reason: BILLS_UNREAD });
-        continue;
+        break;
       }
     const pending = getPending(id);
     if (pending) {
@@ -356,7 +379,7 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
       // Last look before anything is signed: a Pause or Cancel tapped while resolving, or its site stopped, stops it here.
       if (!(await stopsRead(deps))) return { id: s.id, ok: false, reason: STOPS_UNREAD };
       const fresh = live(s.id);
-      if (!fresh || fresh.periodIndex !== s.periodIndex) return null;
+      if (!fresh || fresh.periodIndex !== s.periodIndex || deps.stopped?.()) return null;
       // The outputs pay the checked destination exactly the scheduled amount, nothing more and nowhere else.
       const perPeriod = pnee ? units! : sats!;
       const outputs = Array.from({ length: count }, () => ({ address, amount: perPeriod }));
@@ -440,7 +463,10 @@ async function settlePending(
   // Checked again at broadcast time: the pause may have been switched on while this order was resolving or signing.
   if (await paused(deps)) return { id: s.id, ok: false, reason: 'Spending is paused' };
   if (bills) {
-    const ours = await bills.isFor(p, s.paidCount, now).catch(() => null);
+    // Counted already, and stopped before its record was cleared: it isn't one that came before it.
+    const cur = getSub(s.id) ?? s;
+    const before = cur.paidCount - (cur.lastReceipt?.txid === p.txid ? p.count : 0);
+    const ours = await bills.isFor(p, before, now).catch(() => null);
     if (ours === null) return { id: s.id, ok: false, reason: BILLS_UNREAD };
     if (!ours) {
       // These bills are another payment's. This one is never sent.

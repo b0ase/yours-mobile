@@ -436,6 +436,25 @@ export const isPaying = (subId: string, now = Date.now()): boolean => {
   const c = read<Record<string, PayClaim>>(CLAIMS, {})[subId];
   return !!getPending(subId) || (!!c && Math.abs(now - c.at) < CLAIM_TTL_MS);
 };
+/**
+ * Runs in a row that couldn't use the list of paid bills (paidBills.ts). Nothing is paid then; from the second one on the
+ * cards say so.
+ */
+const UNREAD = 'bwallet.pots.billsUnread';
+/** Also here: with the disk full it may not be written. */
+let unreadRuns = 0;
+const runsUnread = () => Math.max(unreadRuns, Number(read<number>(UNREAD, 0)) || 0);
+export const BILLS_UNREAD_TEXT =
+  'Payments are paused. This device can’t read its list of paid bills. Close bWalletX completely and open it again. If this stays, check that the device has free storage.';
+export const billsUnread = (): boolean => runsUnread() >= 2;
+/** How a run (or a look by the person, `now`) went. True: whether the cards say it has changed. */
+export const noteBills = (readable: boolean, now = false): boolean => {
+  const was = runsUnread();
+  const is = readable ? 0 : Math.min(2, now ? 2 : was + 1);
+  unreadRuns = is;
+  if (is !== was) write(UNREAD, is);
+  return was >= 2 !== is >= 2;
+};
 export const releaseClaim = (subId: string, by: string) => {
   const all = read<Record<string, PayClaim>>(CLAIMS, {});
   if (all[subId]?.by !== by) return;

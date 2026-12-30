@@ -13,7 +13,9 @@ const mem = new Map<string, string>();
 };
 
 const { addSubscription, getSub, makePot, confirmPayeeReview, saveSub } = await import('./pots');
-const { payDue } = await import('./payDue');
+const { payDue: withList } = await import('./payDue');
+/** Without the list of paid bills: this file is about the rest (paidBills.test.ts has the list). */
+const payDue: typeof withList = (deps, now) => withList({ bills: null, ...deps }, now);
 const {
   payeeDestination,
   PayeeReviewError,

@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
-import { formatAmount, listPots, listSubs, nextDue, type Subscription } from './pots';
+import { BILLS_UNREAD_TEXT, formatAmount, listPots, listSubs, nextDue, type Subscription } from './pots';
 
 /**
  * Pot notifications (POTS-SUBSCRIPTIONS-PLAN.md §6): a local reminder before each standing order is due (a day ahead,
@@ -103,6 +103,18 @@ export const notifyPot = async (title: string, body: string) => {
     await LocalNotifications.schedule({
       notifications: [{ id: BASE + SPAN + Math.floor(Math.random() * 1000), title, body, isExactNotification: false }],
     });
+  } catch {
+    /* notifications unavailable */
+  }
+};
+
+/** The list of paid bills can't be used: one notice, taken away again when it can. */
+export const notifyBillsUnread = async (unread: boolean) => {
+  if (!(await granted())) return;
+  const n = { id: BASE + SPAN + 1000, title: 'Payments are paused', body: BILLS_UNREAD_TEXT.replace(/^[^.]*\. /, '') };
+  try {
+    if (unread) await LocalNotifications.schedule({ notifications: [{ ...n, isExactNotification: false }] });
+    else await LocalNotifications.removeDeliveredNotifications({ notifications: [n] });
   } catch {
     /* notifications unavailable */
   }

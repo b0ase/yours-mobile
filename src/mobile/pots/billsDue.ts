@@ -7,7 +7,8 @@
  * until the wallet is locked or closed. Closing the question is no answer: nothing is paid or skipped, and it comes back
  * the next time the wallet is opened, or from the order's own card.
  */
-import { billsToAsk, getSub, keepLatest, pauseSub, type Subscription } from './pots';
+import { catchUp, paidBills, type PaidBills } from './paidBills';
+import { billsToAsk, getSub, keepLatest, noteBills, pauseSub, type Subscription } from './pots';
 
 export type Bills = { id: string; from: number; due: number[] };
 export type BillsAnswer = 'all' | 'latest' | 'none' | null;
@@ -35,8 +36,23 @@ export const agreedToPay = (s: Subscription, due: number[]): boolean => {
   return false;
 };
 
+/**
+ * A payment that was signed for these bills before the wallet was closed can be in the list of paid bills only. It is
+ * brought back first, and then there is nothing to ask: it is sent as it was agreed. False: the list can't be read.
+ */
+const upToDate = async (id: string, bills: PaidBills | null): Promise<boolean> => {
+  try {
+    if (bills) await catchUp(bills, id);
+    return true;
+  } catch {
+    noteBills(false, true); // nothing is paid now, whatever the answer; the card says why
+    return false;
+  }
+};
+
 /** From the order's own card: the question again. */
-export const askWhichToPay = (id: string, now = Date.now()) => {
+export const askWhichToPay = async (id: string, now = Date.now(), bills: PaidBills | null = paidBills()) => {
+  if (!(await upToDate(id, bills))) return;
   const s = getSub(id);
   const due = s ? billsToAsk(s, now) : [];
   if (s && due.length) put({ id, from: s.periodIndex, due });
@@ -48,15 +64,28 @@ export const stillDue = (b: Bills, now = Date.now()): Subscription | null => {
   return s && s.periodIndex === b.from && billsToAsk(s, now).length >= b.due.length ? s : null;
 };
 
-/** True: there is something to pay now. */
-export const answerBills = (b: Bills, answer: BillsAnswer, now = Date.now()): boolean => {
+const answering = new WeakSet<Bills>();
+/** True: there is something to pay now. While one answer is looked at, a second tap is no answer. */
+export const answerBills = async (
+  b: Bills,
+  answer: BillsAnswer,
+  now = Date.now(),
+  bills: PaidBills | null = paidBills(),
+): Promise<boolean> => {
+  if (answering.has(b)) return false;
+  answering.add(b);
   show(queue.filter((x) => x !== b));
-  if (!stillDue(b, now)) return false;
-  if (answer === null) closed.add(keyOf(b));
-  if (answer === 'all') yes.add(keyOf(b));
-  if (answer === 'none') pauseSub(b.id, now);
-  if (answer === 'latest') return keepLatest(b.id, b.from, b.due.length, now);
-  return answer === 'all';
+  try {
+    if (answer !== null && !(await upToDate(b.id, bills))) return false;
+    if (!stillDue(b, now)) return false;
+    if (answer === null) closed.add(keyOf(b));
+    if (answer === 'all') yes.add(keyOf(b));
+    if (answer === 'none') pauseSub(b.id, now);
+    if (answer === 'latest') return keepLatest(b.id, b.from, b.due.length, now);
+    return answer === 'all';
+  } finally {
+    answering.delete(b);
+  }
 };
 
 export const watchBills = (l: () => void) => {

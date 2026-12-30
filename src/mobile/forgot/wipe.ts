@@ -52,6 +52,8 @@ type Deps = {
    * `blocked`) until they close. Default: the account switch's close (closeForReload.ts); none in the extension.
    */
   closeWallet?: () => unknown;
+  /** Stop paying standing orders, and wait (at most `ms`) for a run that is going on (pots/potsEngine.ts endPots). */
+  stopPots?: (ms: number) => unknown;
   /** End what an app has open to call as this wallet (services/callSession.ts). */
   endCalls?: () => Promise<void>;
   wait?: (ms: number) => Promise<void>;
@@ -99,6 +101,7 @@ export const wipeLocalWallet = async ({
   closePairings = async () => (await import('../pair/sessions')).closeAllPairings(),
   closeWallet = IS_EXTENSION ? undefined : closeInPageWallet(chrome),
   endCalls = endCallsHere,
+  stopPots = async (ms) => (await import('../pots/potsEngine')).endPots(ms),
   wait = (ms) => new Promise((r) => setTimeout(r, ms)),
   restore = true,
   everySecureItem = !restore,
@@ -106,6 +109,9 @@ export const wipeLocalWallet = async ({
 }: Deps): Promise<void> => {
   const caps = { ...WIPE_CAPS, ...capsIn };
   const step = (run: () => unknown) => settleWithin(run, caps.stepMs);
+
+  // Before anything is deleted: a payment that is being made would write its database again.
+  await settleWithin(() => stopPots(caps.closeMs), caps.closeMs + 1_000);
 
   // Biometrics first, so the old passKey can't come back even if a later step fails.
   await step(() => native.biometricRemove({ key: '' }));
