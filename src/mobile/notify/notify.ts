@@ -1,5 +1,6 @@
 import { hasRate, moneyNow } from '../money/money';
 import { cachedExchangeRate } from '../../utils/wallet';
+import { MOST_OPENED } from '../../services/openedNotice';
 import { MARKET_ENABLED } from '../storeBuild';
 /**
  * bWallet notifications: pure logic (no I/O) — the item list, unread state, "what is new since
@@ -101,6 +102,22 @@ export const seenBy = (account: string) => (i: NotifyItem) => !i.account || i.ac
 export const MAX_ITEMS = 200;
 export const MAX_SEEN = 2000;
 
+/**
+ * Newest first, and capped. What belongs to one account (a note about its documents) has room of its own: chat and
+ * payments never push it out, nor does another account.
+ */
+const capped = (list: NotifyItem[], max: number): NotifyItem[] => {
+  const room = new Map<string, number>();
+  return [...list]
+    .sort((a, b) => b.at - a.at)
+    .filter((i) => {
+      const whose = i.account ?? '';
+      const left = room.get(whose) ?? (whose ? MOST_OPENED : max);
+      room.set(whose, left - 1);
+      return left > 0;
+    });
+};
+
 /** Merge new items into the list (dedupe by id, newest first, capped). Returns the list and the truly new items. */
 export function addItems(
   list: NotifyItem[],
@@ -114,7 +131,7 @@ export function addItems(
     have.add(i.id);
     added.push(i);
   }
-  const merged = [...added, ...list].sort((a, b) => b.at - a.at).slice(0, max);
+  const merged = capped([...added, ...list], max);
   return { list: merged, added: added.filter((a) => merged.includes(a)) };
 }
 

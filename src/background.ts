@@ -7813,8 +7813,8 @@ if (!(
   };
 
   // On the phone and the web wallet the screen shows it (mobile/notify/openedNotices.ts); a system notice as well.
-  setOpenedNotice((o) => {
-    void noteOpened(chrome.storage.local as never, { ...o, at: Date.now() }).catch((e) => console.warn('[background] opened notice not kept:', e));
+  setOpenedNotice(async (o) => {
+    await noteOpened(chrome.storage.local as never, { ...o, at: Date.now() });
     // Said aloud only while that account is the open one; else it waits for it.
     if (o.account !== openAccountId(chromeStorageService.getCurrentAccountObject())) return;
     void chrome.notifications?.create(`bwx-opened-${o.originator}`, {

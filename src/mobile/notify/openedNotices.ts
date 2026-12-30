@@ -1,28 +1,36 @@
-import { OPENED_KEY, openedWords, takeOpened } from '../../services/openedNotice';
+import { handOverOpened, OPENED_KEY, openedWords, type Opened } from '../../services/openedNotice';
 import type { NotifyItem } from './notify';
-import { pushItems } from './store';
+import { keepItems } from './store';
 
 type Storage = {
-  local: Parameters<typeof takeOpened>[0];
+  local: Parameters<typeof handOverOpened>[0];
   onChanged: {
     addListener(f: (changes: Record<string, unknown>) => void): void;
     removeListener(f: (changes: Record<string, unknown>) => void): void;
   };
 };
 
+const idOf = (o: Opened) => `connection:${o.account}:${o.originator}`;
+/** Said in this page already. One that couldn't be stored keeps waiting, and isn't said again until the next start. */
+const said = new Set<string>();
+
 /**
- * Shows "a new connection opened a document" to the account whose document it was (services/openedNotice.ts), whatever the notification
- * settings are: it is about the person's own documents. Returns the way to stop.
+ * Shows "a new connection opened a document" to the account whose document it was (services/openedNotice.ts), whatever
+ * the notification settings are: it is about the person's own documents. Returns the way to stop.
+ *
+ * In this order: into the list, on the screen, and only then out of the waiting notes. Interrupted in between, it may be
+ * said twice; it is never lost.
  */
 export function startOpenedNotices(storage: Storage, account: string, show: (text: string) => void): () => void {
   let on = true;
-  const look = async () => {
-    const all = await takeOpened(storage.local, account);
-    const added = pushItems(
-      all.map((o): NotifyItem => {
+  const receive = (notes: Opened[]): Opened[] => {
+    // The account changed meanwhile: they wait for it to be open again.
+    if (!on) return [];
+    const stored = keepItems(
+      notes.map((o): NotifyItem => {
         const { title, message } = openedWords(o);
         return {
-          id: `connection:${o.account}:${o.originator}`,
+          id: idOf(o),
           account: o.account,
           kind: 'connection',
           title,
@@ -33,10 +41,19 @@ export function startOpenedNotices(storage: Storage, account: string, show: (tex
         };
       }),
     );
-    // The account may have changed meanwhile: it is in that account's list, and not said over another one.
-    if (on) for (const i of added) show(i.body);
+    for (const o of notes) {
+      if (said.has(idOf(o))) continue;
+      show(openedWords(o).message);
+      said.add(idOf(o));
+    }
+    if (!stored) return [];
+    for (const o of notes) said.delete(idOf(o));
+    return notes;
   };
-  const run = () => void look().catch((e) => console.warn('[openedNotices]', e instanceof Error ? e.name : typeof e));
+  const run = () =>
+    void handOverOpened(storage.local, account, receive).catch((e) =>
+      console.warn('[openedNotices]', e instanceof Error ? e.name : typeof e),
+    );
   const changed = (c: Record<string, unknown>) => {
     if (OPENED_KEY in c) run();
   };

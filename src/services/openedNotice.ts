@@ -10,8 +10,8 @@ import { inTurn } from './inTurn';
 /** `account` is the one whose document it was, as openAccountId() names it. */
 export type Opened = { account: string; originator: string; app: string; what: string; at: number };
 export const OPENED_KEY = 'bwx-opened-notices-v1';
-/** Most kept waiting for one account. */
-const MOST = 20;
+/** Most kept for one account, waiting or in the list; the oldest go first. */
+export const MOST_OPENED = 200;
 
 /** The open account, named as initWallet names it for permissions. */
 export const openAccountId = (now: {
@@ -32,18 +32,31 @@ export const openedWords = ({ app, what }: Pick<Opened, 'app' | 'what'>) => ({
 const listOf = (v: unknown): Opened[] =>
   Array.isArray(v) ? v.filter((o) => o?.account && typeof o.originator === 'string' && typeof o.at === 'number') : [];
 
+const same = (a: Opened, b: Opened) => a.account === b.account && a.originator === b.originator;
+
+/** Written down once for a connection, however often it is said. Done only when it is stored. */
 export const noteOpened = (area: Area, o: Opened): Promise<void> =>
   inTurn(OPENED_KEY, async () => {
     const all = listOf((await area.get(OPENED_KEY))[OPENED_KEY]);
-    const mine = [...all.filter((x) => x.account === o.account), o].slice(-MOST);
+    if (all.some((x) => same(x, o))) return;
+    const mine = [...all.filter((x) => x.account === o.account), o].slice(-MOST_OPENED);
     await area.set({ [OPENED_KEY]: [...all.filter((x) => x.account !== o.account), ...mine] });
   });
 
-/** What is waiting for this account; it is not kept once taken. Another account's stays where it is, for that account. */
-export const takeOpened = (area: Area, account: string): Promise<Opened[]> =>
+/**
+ * Hands over what is waiting for this account. A note leaves only once `receive` says it has it: if that fails, or the
+ * wallet closes in between, it is still here next time. Another account's stays where it is. One page at a time, so two
+ * open pages don't both show it.
+ */
+export const handOverOpened = (
+  area: Area,
+  account: string,
+  receive: (notes: Opened[]) => readonly Opened[],
+): Promise<void> =>
   inTurn(OPENED_KEY, async () => {
     const all = listOf((await area.get(OPENED_KEY))[OPENED_KEY]);
     const mine = all.filter((o) => account && o.account === account);
-    if (mine.length) await area.set({ [OPENED_KEY]: all.filter((o) => o.account !== account) });
-    return mine;
+    if (!mine.length) return;
+    const got = receive(mine);
+    if (got.length) await area.set({ [OPENED_KEY]: all.filter((o) => !got.some((g) => same(g, o))) });
   });

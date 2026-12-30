@@ -3,7 +3,7 @@
  * before, and one yes opened every document. Ours still get the card; another site gets the warning; a pairing that only
  * says it is ours gets a line on the card that counts only when the person ticked it (outsiderWarning.ts).
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createElement } from 'react';
@@ -14,9 +14,10 @@ import { OutsiderRequestPage } from '../pages/requests/OutsiderRequest';
 import { typedSite } from '../pages/requests/typedSite';
 import { startOpenedNotices } from '../mobile/notify/openedNotices';
 import { clearItems, getItems, pushItems, readAll } from '../mobile/notify/store';
+import { MAX_ITEMS } from '../mobile/notify/notify';
 import { useNotifyItems } from '../mobile/notify/useNotifyItems';
 import { ServiceContext } from '../contexts/ServiceContext';
-import { noteOpened, OPENED_KEY, takeOpened } from './openedNotice';
+import { handOverOpened, MOST_OPENED, noteOpened, OPENED_KEY, type Opened } from './openedNotice';
 import { guardKeyOnlyGrants } from './keyOnlyGrants';
 import { originatorForOrigin, pairedOrigin } from './originKey';
 import { AllowedByHand, HAND_KEY } from './allowedByHand';
@@ -63,6 +64,12 @@ const paired = (o: string) => new URL(pairedOrigin(o, CHANNEL)).host;
 const key = (o: string) => originatorForOrigin(o).originator;
 const ours = (p: P, o: string | undefined) => pinStanding(p, o) === 'proven' && pinnedAllowed(p, o);
 
+/** Everything waiting for an account, taken as the screen takes it once it has stored it. */
+const taken = async (area: Parameters<typeof handOverOpened>[0], account: string) => {
+  let got: Opened[] = [];
+  await handOverOpened(area, account, (all) => (got = all));
+  return got;
+};
 // As the wallet has it today: no pairing can prove its site.
 afterEach(() => setProvenPairingCheck(() => false));
 
@@ -143,7 +150,7 @@ const setup = (o: { say?: boolean; manifest?: object; tick?: boolean; expiry?: n
   const groups: unknown[] = [];
   const warnings: { originator: string; app: string; can: string }[] = [];
   const notices: string[] = [];
-  setOpenedNotice((x) => notices.push(`${x.app} ${x.what}`));
+  setOpenedNotice(async (x) => void notices.push(`${x.app} ${x.what}`));
   /** Set, reading or writing the wallet's own record fails. */
   const broken = { read: false, write: false };
   const kept: Record<string, unknown> = {};
@@ -340,18 +347,18 @@ describe('the warning', () => {
     test('the wallet’s own record keeps every entry when two pages write at once', async () => {
       const { area } = slow();
       const [a, b] = [new AllowedByHand('two', () => area), new AllowedByHand('two', () => area)];
-      await Promise.all([a.keep(['k1'], 1), b.keep(['k2'], 2), a.firstTime('p1', 3), b.firstTime('p2', 4)]);
+      await Promise.all([a.keep(['k1'], 1), b.keep(['k2'], 2), a.tell('p1', 3), b.tell('p2', 4)]);
       await Promise.all([a.drop((k) => k === 'k1'), b.keep(['k3'], 5)]);
       expect(await a.load()).toEqual({ k2: 2, k3: 5 });
-      expect(await Promise.all([a.firstTime('p1', 9), b.firstTime('p2', 9)])).toEqual([false, false]);
+      expect(await Promise.all([a.told('p1'), b.told('p2'), b.told('p3')])).toEqual([true, true, false]);
     });
 
     test('a note written while the list is being taken is not lost', async () => {
       const { area } = slow();
       const note = (originator: string) => noteOpened(area, { account: 'A', originator, app: 'a', what: 'b', at: 1 });
       await note('x');
-      const [taken] = await Promise.all([takeOpened(area, 'A'), note('y')]);
-      expect([...taken, ...(await takeOpened(area, 'A'))].map((o) => o.originator)).toEqual(['x', 'y']);
+      const [first] = await Promise.all([taken(area, 'A'), note('y')]);
+      expect([...first, ...(await taken(area, 'A'))].map((o) => o.originator)).toEqual(['x', 'y']);
     });
   });
 
@@ -692,6 +699,25 @@ describe('the page', () => {
 });
 
 describe('the note about a first document, on the phone and the web wallet', () => {
+  // The list is kept in localStorage, as in the real wallet.
+  const g = globalThis as { localStorage?: unknown };
+  const before = g.localStorage;
+  const use = (value: unknown) =>
+    Object.defineProperty(g, 'localStorage', { value, configurable: true, writable: true });
+  beforeEach(() => {
+    const kept = new Map<string, string>();
+    use({
+      getItem: (k: string) => kept.get(k) ?? null,
+      setItem: (k: string, v: string) => void kept.set(k, v),
+      removeItem: (k: string) => void kept.delete(k),
+    });
+    empty();
+  });
+  afterEach(() => {
+    empty();
+    use(before);
+  });
+
   const phone = () => {
     const kept: Record<string, unknown> = {};
     const heard = new Set<(c: Record<string, unknown>) => void>();
@@ -713,7 +739,7 @@ describe('the note about a first document, on the phone and the web wallet', () 
     empty();
     const t = setup({ tick: true });
     const storage = phone();
-    setOpenedNotice((o) => void noteOpened(storage.local, { ...o, at: 5 }));
+    setOpenedNotice((o) => noteOpened(storage.local, { ...o, at: 5 }));
     const shown: string[] = [];
     const stop = startOpenedNotices(storage, 'A', (text) => shown.push(text));
     const mac = paired('https://desktop.bwriterx.com');
@@ -779,16 +805,126 @@ describe('the note about a first document, on the phone and the web wallet', () 
     stopB();
   });
 
-  test('a note being fetched when the account changes goes to its own list, and isn’t said over the next one', async () => {
+  test('a note being fetched when the account changes waits, and is said when that account is open again', async () => {
     empty();
     const storage = phone();
     await noteOpened(storage.local, note('A', 'x', 'bWriterX'));
     const said: string[] = [];
-    startOpenedNotices(storage, 'A', (t) => said.push(t))();
+    const open = () => startOpenedNotices(storage, 'A', (t) => said.push(t));
+    open()();
     await settle();
-    expect(said).toEqual([]);
+    expect([said, getItems()]).toEqual([[], []]);
+    const stop = open();
+    await settle();
+    expect(said).toHaveLength(1);
     expect(drawn({ open: 'A' })).toContain('bWriterX');
-    expect(drawn({ open: 'B' })).toBe('<ul></ul>');
+    stop();
+  });
+
+  test('a full list: the note is said, and stays, however much chat and payment comes after', async () => {
+    empty();
+    const chat = (n: number, at: number) =>
+      Array.from({ length: n }, (_, i) => ({ id: `chat-${at}-${i}`, kind: 'chat' as const, title: 'hi', body: '', at: at + i, read: false })); // prettier-ignore
+    pushItems(chat(MAX_ITEMS, 1_000));
+    const storage = phone();
+    // Older than everything in the list.
+    await noteOpened(storage.local, note('A', 'x', 'bWriterX'));
+    const said: string[] = [];
+    const stop = startOpenedNotices(storage, 'A', (t) => said.push(t));
+    await settle();
+    expect(said).toHaveLength(1);
+    pushItems(chat(MAX_ITEMS, 9_000));
+    expect(drawn({ open: 'A' })).toContain('New connection: bWriterX');
+    // And the note takes no room from the rest.
+    expect(getItems().filter((i) => !i.account)).toHaveLength(MAX_ITEMS);
+    stop();
+    empty();
+  });
+
+  test('closed at any point between the two: said again at worst, never lost', async () => {
+    const said: string[] = [];
+    // 1. It got into the list, and the wallet closed before it was said or taken out.
+    empty();
+    const one = phone();
+    await noteOpened(one.local, note('A', 'crash-1', 'bWriterX'));
+    startOpenedNotices(one, 'A', () => {
+      throw new Error('closed');
+    });
+    await settle();
+    expect(getItems()).toHaveLength(1);
+    startOpenedNotices(one, 'A', (t) => said.push(t));
+    await settle();
+    expect([said.length, getItems().length, (await taken(one.local, 'A')).length]).toEqual([1, 1, 0]);
+
+    // 2. It was said, and could not be taken out of the waiting notes.
+    empty();
+    said.length = 0;
+    const two = phone();
+    await noteOpened(two.local, note('A', 'crash-2', 'bWriterX'));
+    const set = two.local.set;
+    two.local.set = async () => {
+      throw new Error('closed');
+    };
+    startOpenedNotices(two, 'A', (t) => said.push(t));
+    await settle();
+    two.local.set = set;
+    startOpenedNotices(two, 'A', (t) => said.push(t));
+    await settle();
+    expect(said.length).toBeGreaterThanOrEqual(1);
+    expect([getItems().length, (await taken(two.local, 'A')).length]).toEqual([1, 0]);
+  });
+
+  test('a list that can’t be stored: said once, and the note keeps waiting until it can', async () => {
+    empty();
+    const working = g.localStorage as Storage;
+    const full = {
+      getItem: working.getItem,
+      setItem: () => {
+        throw new Error('full');
+      },
+    };
+    const storage = phone();
+    const said: string[] = [];
+    use(full);
+    await noteOpened(storage.local, note('A', 'no-room', 'bWriterX'));
+    for (let i = 0; i < 2; i++) {
+      startOpenedNotices(storage, 'A', (t) => said.push(t));
+      await settle();
+    }
+    expect(said).toHaveLength(1);
+    expect((await storage.local.get(OPENED_KEY))[OPENED_KEY]).toHaveLength(1);
+    use(working);
+    startOpenedNotices(storage, 'A', (t) => said.push(t));
+    await settle();
+    expect(await taken(storage.local, 'A')).toEqual([]);
+    expect(getItems()).toHaveLength(1);
+    expect(said).toHaveLength(1);
+  });
+
+  test('two open pages: what one stored isn’t dropped when the other changes its own, older copy', async () => {
+    const other = { id: 'by-another-page', account: 'A', kind: 'connection', title: 'x', body: '', at: 1, read: false };
+    pushItems([{ id: 'mine', kind: 'chat', title: '', body: '', at: 1, read: false }]);
+    const all = JSON.parse((g.localStorage as Storage).getItem('bwallet.notify.items')!);
+    (g.localStorage as Storage).setItem('bwallet.notify.items', JSON.stringify([other, ...all]));
+    pushItems([{ id: 'later', kind: 'chat', title: '', body: '', at: 2, read: false }]);
+    expect(getItems().map((i) => i.id).sort()).toEqual(['by-another-page', 'later', 'mine']); // prettier-ignore
+  });
+
+  test('the guard counts it as said only once it is written down', async () => {
+    const t = setup({ tick: true });
+    const mac = paired('https://desktop.bwriterx.com');
+    const written: string[] = [];
+    let ok = false;
+    setOpenedNotice(async (o) => {
+      if (!ok) throw new Error('storage said no');
+      written.push(o.originator);
+    });
+    const open = async () => (await t.wallet.decrypt(await t.sealed(WRITER), mac), await settle());
+    await open();
+    expect(written).toEqual([]);
+    ok = true;
+    for (let i = 0; i < 3; i++) await open();
+    expect(written).toEqual([mac]);
   });
 
   test('reading and clearing the list leave another account’s note alone; the rest of the list is shared as before', () => {
@@ -807,21 +943,37 @@ describe('the note about a first document, on the phone and the web wallet', () 
     const storage = phone();
     const { account: _, ...old } = note('A', 'x', 'bWriterX');
     await storage.local.set({ [OPENED_KEY]: [old] });
-    for (const a of ['A', 'B', '']) expect(await takeOpened(storage.local, a)).toEqual([]);
+    for (const a of ['A', 'B', '']) expect(await taken(storage.local, a)).toEqual([]);
   });
 
-  test('one account’s many notes don’t push out another’s', async () => {
+  test('many notes waiting for one account: each is said once, all are listed, and another account’s is untouched', async () => {
+    empty();
     const storage = phone();
-    await noteOpened(storage.local, note('A', 'mine', 'bWriterX'));
-    for (let i = 0; i < 30; i++) await noteOpened(storage.local, note('B', `b${i}`, 'bWriterX'));
-    expect(await takeOpened(storage.local, 'A')).toHaveLength(1);
-    expect(await takeOpened(storage.local, 'B')).toHaveLength(20);
+    await noteOpened(storage.local, note('B', 'other', 'bSheetsX'));
+    const n = MAX_ITEMS - 50;
+    for (let i = 0; i < n; i++) await noteOpened(storage.local, { ...note('A', `a${i}`, 'bWriterX'), at: i });
+    // The same connection again is the same note.
+    await noteOpened(storage.local, note('A', 'a0', 'bWriterX'));
+    const said: string[] = [];
+    const stop = startOpenedNotices(storage, 'A', (t) => said.push(t));
+    await settle();
+    expect([said.length, getItems().length]).toEqual([n, n]);
+    expect(await taken(storage.local, 'B')).toHaveLength(1);
+    stop();
+    // Past the most kept, the oldest go, and only that account's.
+    pushItems([{ id: 'b', account: 'B', kind: 'connection', title: 'b', body: '', at: 0, read: false }]);
+    pushItems(Array.from({ length: MOST_OPENED }, (_, i) => ({ id: `n${i}`, account: 'A', kind: 'connection' as const, title: '', body: '', at: 10_000 + i, read: false }))); // prettier-ignore
+    expect(getItems().filter((i) => i.account === 'A')).toHaveLength(MOST_OPENED);
+    expect(getItems().filter((i) => i.account === 'B')).toHaveLength(1);
+    empty();
   });
 
   test('both wallets run it: the background that writes it, and the screen that shows it', () => {
     const src = (f: string) => readFileSync(join(import.meta.dir, '..', f), 'utf8');
     expect(src('mobile/background.worker.ts')).toContain("import('../background')");
-    expect(src('background.ts')).toMatch(/setOpenedNotice\(\(o\) => \{\s+void noteOpened\(chrome\.storage\.local/);
+    expect(src('background.ts')).toMatch(
+      /setOpenedNotice\(async \(o\) => \{\s+await noteOpened\(chrome\.storage\.local/,
+    );
     expect(src('mobile/notify/NotifyEngine.tsx')).toContain('startOpenedNotices(chrome.storage as never, openAccount,');
     // Screens take the list through the hook, which leaves out other accounts' notes.
     for (const f of [
