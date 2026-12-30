@@ -76,12 +76,14 @@ is picked by the wallet.
 - Approval sheets: whenever that origin has a request on screen, including its **first connect sheet** (24 Oct
   2026). The origin is the request's originator as checked by the background, so a site can only ever dress its
   own sheets. Approving marks the site connected.
-- The whole view (extension, 24 Oct 2026): while the active tab is a site the user has connected, and that page
-  has talked to the wallet, the side panel / popup wears the site's look: page, cards, bars, text and buttons in its
+- The whole view (extension, 24 Oct 2026): while the active tab is a site the user has connected, the side panel / popup wears the site's look: page, cards, bars, text and buttons in its
   colours (`src/mobile/theme/siteLook.ts`, built only from the validated colours above; derived shades are
-  contrast-checked again). It is never saved. It reverts when the tab changes to another site, reloads, closes,
+  contrast-checked again). It is never saved. It reverts when the tab changes to another site, closes,
   the site disconnects (`bwallet:disconnect`, see `src/services/reconnectGate.ts`), the user revokes it, or a
   switch below is turned off. A bundled pack the page names (`<meta name="bwalletx-theme">`) wins over the file.
+- The page needn't call the wallet for that (30 Dec 2026, `src/services/siteLookTab.ts`). One that remembers the key and
+  shows "Connected" by itself, or that a restarted worker has forgotten, is found by its tab's own https address, and
+  worn only while the wallet says this account is connected to it (`isConnectedNow`), asked again each time.
 - Light themes in the whole view (7 Nov 2026, ArtechEx): `mode: "light"` gets the light-pack rules every light
   pack shares (`src/themes.css`, `[data-bw-pack='light']`): hard-coded white text takes the theme's `text`, Gold's
   greys take its checked muted ink, dark fills and the dock become the theme's surface / nav, text on accent fills
