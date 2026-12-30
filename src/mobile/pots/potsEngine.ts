@@ -54,7 +54,8 @@ const stopSubsOfStoppedSites = async (): Promise<boolean> => {
 const tick = async () => {
   const e = env;
   if (!e || !(await stopSubsOfStoppedSites())) return; // unreadable: nothing is paid this time
-  if (!listSubs().some((s) => s.status === 'active' || s.status === 'lowFunds')) return;
+  // A paused one too: its count is put right from the list of paid bills (paidBills.ts).
+  if (!listSubs().some((s) => s.status !== 'cancelled' && s.status !== 'ended')) return;
   const bsvUsd = await fetchExchangeRate('main').catch(() => cachedExchangeRate());
   await payDue({
     bsvUsd,
