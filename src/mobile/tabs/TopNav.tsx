@@ -564,9 +564,9 @@ const TopNavBar = () => {
                   </QuietBoundary>
                 )}
                 {/* Everything put on chain from this account (minted/MintedPage.tsx). */}
-                {action(<Archive size={16} color="#fff" />, 'Minted', () => {
+                {action(<Archive size={16} color="#fff" />, 'bVaultX', () => {
                   setDrawer(false);
-                  navigate('/m/minted');
+                  navigate('/m/vault');
                 })}
                 {/* Owner, 9 Oct 2026: Add account, Add agent account, Connect CLI & MCP, then Settings. */}
                 {action(<Plus size={16} color="#fff" />, 'Add account', () => go('restore-account'))}

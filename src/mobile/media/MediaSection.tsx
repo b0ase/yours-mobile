@@ -181,10 +181,10 @@ export const MediaSection = () => {
               <RefreshCw size={12} className={refreshing ? 'animate-spin' : ''} /> Refresh
             </button>
             <button
-              onClick={() => navigate('/m/minted')}
+              onClick={() => navigate('/m/vault')}
               className="flex items-center gap-1 rounded-lg bg-[var(--bw-surface)] px-3 py-1.5 text-xs font-semibold text-white"
             >
-              <Archive size={12} /> Minted
+              <Archive size={12} /> bVaultX
             </button>
             <button
               onClick={() => navigate('/ord-wallet')}

@@ -8,7 +8,7 @@ import { storeBannedWord } from '../storeBuild';
 import { MEDIA_LABEL, planPrivateMedia } from '../private/privateMint';
 import { createActionLog } from './actionLog';
 import { fixtureWallet, newId } from './fixtures';
-import { Empty, PublicView, Row } from './MintedParts';
+import { Empty, PublicView, Row, VaultName } from './MintedParts';
 import { appLink } from './openItem';
 import { READERS } from './readers';
 import { documentsReader, sheetsReader } from './readers/office';
@@ -17,7 +17,18 @@ import { publicReader } from './readers/public';
 import { KEEP_THUMBS, MintedStore } from './store';
 import { drawable } from './thumb';
 import type { MintedItem, Reader } from './types';
-import { detailKey, failedText, nounFor, PUBLIC_VIEW, search, seenLabel, SEEN_MEANS, unopenedText } from './words';
+import {
+  detailKey,
+  failedText,
+  NAME,
+  nounFor,
+  PUBLIC_VIEW,
+  search,
+  seenLabel,
+  SEEN_MEANS,
+  SUB,
+  unopenedText,
+} from './words';
 
 const DAY = 86_400_000;
 const T = Date.UTC(2026, 11, 20);
@@ -522,6 +533,37 @@ describe('private stays private', () => {
     expect(appLink(sheet)?.url).toBe(`https://bsheetsx.com/app#open=${'a'.repeat(64)}`);
     for (const txid of ['', 'A'.repeat(64), 'a'.repeat(63), `${'a'.repeat(64)}&x=1`])
       expect(appLink({ ...sheet, txid })).toBeNull();
+  });
+});
+
+describe('the name', () => {
+  const src = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
+  test('the title is read out whole, and allowed in the store edition', () => {
+    expect(renderToStaticMarkup(createElement(VaultName))).toContain('<h1 aria-label="bVaultX">');
+    expect(storeBannedWord(`${NAME} ${SUB}`)).toBeNull();
+  });
+  test('every way in says bVaultX and goes to /m/vault; the old address is sent on', () => {
+    const ways = {
+      '../tabs/TopNav.tsx': "'bVaultX', () =>",
+      '../wide/WideShell.tsx': "label: 'bVaultX'",
+      '../phone/bappBarModel.ts': "label: 'bVaultX'",
+      '../media/MediaSection.tsx': '/> bVaultX',
+      '../bmint/BmintPage.tsx': '>bVaultX</Tab>',
+      '../bmint/Studio.tsx': 'aria-label="See all in bVaultX"',
+    };
+    for (const [file, says] of Object.entries(ways)) {
+      const s = src(file);
+      expect([file, s.includes(says), s.includes('/m/vault'), s.includes('/m/minted')]).toEqual([
+        file,
+        true,
+        true,
+        false,
+      ]);
+      expect(s).not.toContain('bvaultx.com');
+    }
+    const routes = src('../tabs/MobileRoutes.tsx');
+    expect(routes).toContain('path="vault" element={<MintedPage />}');
+    expect(routes).toContain('path="minted" element={<Navigate to="/m/vault" replace />}');
   });
 });
 

@@ -229,7 +229,7 @@ const WideShell = ({ children }: { children: ReactNode }) => {
         // Every mint type in one place (bmint/BmintPage.tsx, owner 13 Oct 2026).
         { id: 'bmint', label: 'bMint', icon: I.mint, to: '/m/bmint' },
         // Everything put on chain from this wallet, private things included (minted/MintedPage.tsx).
-        { id: 'minted', label: 'Minted', icon: I.minted, to: '/m/minted' },
+        { id: 'minted', label: 'bVaultX', icon: I.minted, to: '/m/vault' },
         // Names replaces Friends (owner, 15 Oct 2026): OpNS names + $handle paymails (wallet/NamesSection.tsx).
         { id: 'names', label: 'Names', icon: I.friends, to: '/m/my-names' },
         // Signed (owner, 23 Nov 2026): every document this wallet is a party to. bWalletX only (SIGNED_ENABLED).

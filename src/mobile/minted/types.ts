@@ -1,7 +1,7 @@
 import type { WalletInterface } from '@bsv/sdk';
 
 /**
- * Minted (/m/minted): one list of everything this wallet has put on chain, whichever app made it. Each app keeps its
+ * bVaultX (/m/vault): one list of everything this wallet has put on chain, whichever app made it. Each app keeps its
  * own records in the wallet; a reader (readers/) turns one app's records into MintedItem rows. To add an app: write a
  * reader and add it to readers/index.ts.
  *

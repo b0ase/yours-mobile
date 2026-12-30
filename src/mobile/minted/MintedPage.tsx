@@ -13,7 +13,7 @@ import { playMusic, type MediaItem } from '../media/useWalletMedia';
 import { visibleRows } from '../nfts/nftLibrary';
 import { WIDE_ON } from '../wide/flag';
 import { appLink } from './openItem';
-import { Empty, PublicViewSheet, Row } from './MintedParts';
+import { Empty, PublicViewSheet, Row, VaultName } from './MintedParts';
 import { openPrivate } from './readers/private';
 import type { MintedItem, ReadWallet } from './types';
 import { useMinted } from './useMinted';
@@ -198,7 +198,7 @@ const MintedPage = () => {
       <div className="mt-col">
         <header className="mt-head">
           <div>
-            <h1>Minted</h1>
+            <VaultName />
             <p>{SUB}</p>
           </div>
           <button
