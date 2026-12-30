@@ -58,6 +58,7 @@ import { offerSavePassword } from '../../mobile/passkey/passkeyUi';
 import { takeTransferredWallet } from '../../mobile/passkey/session';
 import { switchBeforeReload } from './finishSwitch';
 import { APP_NAME } from '../../mobile/storeBuild';
+import { useOwnLook } from '../../mobile/theme/ownLook';
 
 const TRACE_ENABLED = SEEDLESS_ENABLED && import.meta.env.VITE_SEEDLESS_TRACE === '1';
 
@@ -935,6 +936,7 @@ const RestoreAccountInner = ({ onNavigateBack, newWallet = false, onNewAccount }
 
 /** Beta: a one-tap "start small" notice before restoring an existing wallet (15 Oct 2026). */
 export const RestoreAccount = (p: RestoreAccountProps) => {
+  useOwnLook();
   const navigate = useNavigate();
   return (
     <BetaGate onBack={() => navigate('/')}>

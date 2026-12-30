@@ -84,6 +84,11 @@ is picked by the wallet.
 - The page needn't call the wallet for that (30 Dec 2026, `src/services/siteLookTab.ts`). One that remembers the key and
   shows "Connected" by itself, or that a restarted worker has forgotten, is found by its tab's own https address, and
   worn only while the wallet says this account is connected to it (`isConnectedNow`), asked again each time.
+- Every page is held to that, one that called the wallet too: any call announces a page, `getVersion` from a site that
+  was never let in included. A bundled pack needs the same leave as a theme file: connected, and switched off nowhere.
+- Never on a screen where people type or see a secret (`src/mobile/theme/ownLook.ts`): locked, unlock, restore, the
+  recovery phrase, exporting keys, changing the password, passkey sign-in, deleting the wallet and the rest of
+  `ownLookScreens.ts`. The wallet's own look is on there, the same every time, and the site's comes back afterwards.
 - Light themes in the whole view (7 Nov 2026, ArtechEx): `mode: "light"` gets the light-pack rules every light
   pack shares (`src/themes.css`, `[data-bw-pack='light']`): hard-coded white text takes the theme's `text`, Gold's
   greys take its checked muted ink, dark fills and the dock become the theme's surface / nav, text on accent fills

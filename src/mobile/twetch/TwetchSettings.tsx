@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { twetchHandle, twetchKeyFrom, twetchStoreFor, verifyTwetchKey, type TwetchLink } from './twetchLink';
+import { useOwnLook } from '../theme/ownLook';
 
 const GOLD = 'var(--bw-accent)';
 const MUTED = '#98A2B3';
@@ -16,6 +17,7 @@ export function TwetchSettings() {
   const { chromeStorageService } = useServiceContext();
   const store = useMemo(() => twetchStoreFor(chromeStorageService), [chromeStorageService]);
   const [link, setLink] = useState<TwetchLink | undefined>(() => store.link());
+  useOwnLook(!link);
   const [words, setWords] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

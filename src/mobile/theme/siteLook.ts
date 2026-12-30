@@ -12,8 +12,9 @@ import {
   siteThemesOn,
   type WornTheme,
 } from './connectSiteTheme';
-import { wearConnectedSiteTheme, wearSiteLook, wearingSiteLook } from './accent';
+import { onOtherAccountAccent, wearConnectedSiteTheme, wearSiteLook, wearingSiteLook } from './accent';
 import { guardLook } from './contrastGuard';
+import { onOwnLook, ownLookHeld } from './ownLook';
 import { setActiveSiteRoom } from '../chat/siteRoom';
 import { rememberRoomSite } from '../chat/roomLook';
 import { STORE_BUILD } from '../storeBuild';
@@ -69,20 +70,21 @@ async function grantHosts(): Promise<string[]> {
   return (r.data?.groups ?? []).map((g) => g.originator).filter((o): o is string => typeof o === 'string' && !!o);
 }
 
-let shown: string | null = null;
-let shownPath: string | null = null;
 let seq = 0;
+
+/** The site is connected, and its theme is switched off nowhere. */
+const mayWear = async (origin: string): Promise<boolean> =>
+  siteThemesOn() && siteThemeAllowed(origin) && (await ensureSiteConnected(origin, grantHosts));
 
 /**
  * The panel's active tab is this connected site (origin from Chrome via the background), or null. Wears its look
  * while the user has the site connected and its theme switched on; anything else puts the user's own theme back.
  */
-export async function wearActiveSite(origin: string | null, path: string | null = null): Promise<void> {
-  shown = origin;
-  shownPath = path;
+export async function wearActiveSite(front: string | null, path: string | null = null): Promise<void> {
+  const origin = ownLookHeld() ? null : front; // a screen with a secret on it (ownLook.ts)
   if (origin) rememberSitePath(origin, path);
   const mine = ++seq;
-  const on = !!origin && siteThemesOn() && siteThemeAllowed(origin) && (await ensureSiteConnected(origin, grantHosts));
+  const on = !!origin && (await mayWear(origin));
   if (mine !== seq) return;
   if (!origin || !on) {
     setActiveSiteRoom(null);
@@ -103,25 +105,37 @@ export async function wearActiveSite(origin: string | null, path: string | null 
 type SiteTab = { pack: AccentId | null; origin: string | null; path: string | null };
 let tab: SiteTab | null = null;
 let packWorn: AccentId | null = null;
-
 /** Puts on what that tab's site may wear now. `said`: the background has just told us, so a pack goes on again. */
-function wearTab(said: boolean): Promise<void> {
-  if (!tab) return wearActiveSite(shown, shownPath);
+async function wearTab(said: boolean): Promise<void> {
+  if (ownLookHeld()) return ownLookOn();
+  if (!tab) return;
   const { origin, path } = tab;
   // A page goes on naming its pack after the site was disconnected here: it isn't worn then.
-  const pack = tab.pack && !(origin && siteGone(origin)) ? tab.pack : null;
-  const same = pack === packWorn;
-  packWorn = pack;
-  // A bundled pack the page names wins; otherwise the site's own v2 file.
-  if (pack) {
-    if (same && !said) return Promise.resolve(); // the person may have picked their own since
+  const named = tab.pack && origin && !siteGone(origin) ? tab.pack : null;
+  // A bundled pack the page names wins; otherwise the site's own v2 file. Both need the same leave.
+  if (named && origin) {
+    const mine = ++seq;
+    const may = await mayWear(origin);
+    if (mine !== seq) return;
+    if (!may) return ownLookOn();
+    const same = named === packWorn;
+    packWorn = named;
+    if (same && !said) return; // the person may have picked their own since
     const off = wearActiveSite(null);
-    wearConnectedSiteTheme(pack);
+    wearConnectedSiteTheme(named);
     return off;
   }
+  packWorn = null;
   // Only one of the two is ever worn: drop a pack first, then (maybe) wear the site's file.
   if (!wearingSiteLook()) wearConnectedSiteTheme(null);
   return wearActiveSite(origin, path);
+}
+
+/** The person's own look, at once: a site's pack and a site's file both off, and any on its way dropped. */
+function ownLookOn(): Promise<void> {
+  packWorn = null;
+  if (!wearingSiteLook()) wearConnectedSiteTheme(null);
+  return wearActiveSite(null);
 }
 
 /** SITE_THEME from the background (App.tsx): a connected site is the active tab, or none is and ours goes back on. */
@@ -135,6 +149,11 @@ export async function wearSiteTab(msg: { theme?: unknown; origin?: unknown; path
   };
   return wearTab(true);
 }
+
+// Another account's own theme has just gone on: the site in front goes on over it. The background says whose it is when
+// the account changes, before this (background.ts switchAccount).
+onOtherAccountAccent(() => void wearTab(true));
+onOwnLook(() => void wearTab(true));
 
 // A switch flipped, a site no longer connected (or back), or its theme arrived: look again.
 if (typeof window !== 'undefined') {

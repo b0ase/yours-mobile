@@ -2180,7 +2180,11 @@ const connecting = (originator: string | undefined): (() => void) => {
   if (!originator || originator === ADMIN_ORIGINATOR) return () => undefined;
   const site = normalizeOriginator(originator);
   const stamp = connectedSites.stamp(site);
-  return () => void connectedSites.note(site, unlockedIdentityKey(), stamp).catch(() => undefined);
+  return () =>
+    void connectedSites
+      .note(site, unlockedIdentityKey(), stamp)
+      .catch(() => undefined)
+      .then(() => pushSiteTheme());
 };
 const noLongerConnected = (originator: string | undefined) => {
   // A look that was looked up goes as soon as it is written (services/siteLookTab.ts).
@@ -3946,7 +3950,7 @@ if (isInServiceWorker) {
         await loaded.getAndSetStorage();
         chromeStorageService = loaded;
         console.log('[background] switchAccount: storage loaded, initializing wallet');
-        void pushSiteTheme(); // a site this account isn't connected to (services/siteLookTab.ts)
+        siteLook.otherAccount();
         await initializeWallet();
         console.log('[background] switchAccount: wallet initialized successfully');
         // Opened: mark it unlocked and active (as WALLET_UNLOCKED does), so auto-lock Never keeps it open.
@@ -8503,7 +8507,11 @@ if (!(
         } as Parameters<typeof accountContext.permissionStore.putGrant>[0]);
       }
       settling = true;
-      if (result.granted.length && !response.block) void connectedSites.allowed(bundle.originator).catch(() => undefined);
+      if (result.granted.length && !response.block)
+        void connectedSites
+          .allowed(bundle.originator)
+          .catch(() => undefined)
+          .then(() => pushSiteTheme());
       // Allow with a line unticked, or Not now to a card that came back for one: kept, so the site's next page load
       // doesn't bring it straight back (services/leftUnticked.ts). Any other Not now keeps nothing.
       void leftOut.answered(

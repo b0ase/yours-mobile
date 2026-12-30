@@ -6,8 +6,9 @@ import { originatorForOrigin } from './originKey';
  *
  * A page is announced when it calls the wallet (content.ts siteThemeConnected). One that remembers the key and shows
  * "Connected" by itself never does, and a worker Chrome has stopped forgets the ones that did. So when nothing is known
- * of the tab in front, its address is asked of Chrome, and its site is worn only while the wallet itself says that site is
- * connected (services/connectedSites.ts isConnectedNow), asked again each time. Then the page's content script is asked
+ * of the tab in front, its address is asked of Chrome. Either way its site is worn only while the wallet itself says that
+ * site is connected (services/connectedSites.ts isConnectedNow), asked again each time: a page announces itself with any
+ * call at all, one from a site that was never let in too (security read of PR 805). Then the page's content script is asked
  * to announce it, for the pack its page names. The page can't tell: it all happens in the extension's own world.
  */
 export const SITE_LOOK_ASK_ACTION = 'BWX_SITE_LOOK_ASK';
@@ -28,6 +29,19 @@ export const siteOfTab = (url: string | undefined): TabSite | null => {
   } catch {
     return null;
   }
+};
+
+const originOf = (url: string | undefined): string | null => {
+  try {
+    return new URL(url ?? '').origin;
+  } catch {
+    return null;
+  }
+};
+/** The site of a page that announced itself: this computer's own http pages may, as they may use the wallet. */
+const siteOfPage = (p: { origin: string; path: string | null }): TabSite | null => {
+  const { originator } = originatorForOrigin(p.origin);
+  return originator ? { origin: p.origin, path: p.path ?? '/', site: originator } : null;
 };
 
 export type FrontTab = { id?: number; url?: string } | undefined;
@@ -54,13 +68,15 @@ const within = <T>(p: Promise<T>, ms: number): Promise<T | undefined> => {
 /** What the wallet's open pages wear for the tab in front. */
 export class SiteLook<P> {
   private readonly tabs = new Map<number, { theme: P | null; origin: string; path: string | null }>();
-  /** Known only because we asked: the page itself never called the wallet, so its connection is looked up every time. */
+  /** Asked by us: only these may answer that they were. */
   private readonly asked = new Set<number>();
   /** Signed out: not looked up until the page loads again or calls the wallet. */
   private readonly out = new Set<number>();
   private shown: Look<P> | undefined;
   private force = false;
   private turn = 0;
+  /** The site the last lookup said yes to, for the account that is open. */
+  private sure: string | null = null;
   constructor(private readonly d: SiteLookDeps<P>) {}
 
   originOf(tabId: number): string | undefined {
@@ -93,6 +109,12 @@ export class SiteLook<P> {
     void this.push();
   }
 
+  /** Another account is open: nothing is sure for it yet. */
+  otherAccount(): void {
+    this.sure = null;
+    void this.push();
+  }
+
   signedOut(tabId: number): void {
     this.left(tabId);
     this.out.add(tabId);
@@ -108,19 +130,23 @@ export class SiteLook<P> {
     const t = await this.d.front();
     if (mine !== this.turn) return;
     const id = t?.id;
-    const known = id === undefined ? undefined : this.tabs.get(id);
-    if (known && !this.asked.has(id!)) return this.tell(known);
-    const here = id === undefined || this.out.has(id) || !this.d.watched() ? null : siteOfTab(t?.url);
+    const known = id === undefined || this.out.has(id) ? undefined : this.tabs.get(id);
+    const here =
+      id === undefined || this.out.has(id) || !this.d.watched() ? null : known ? siteOfPage(known) : siteOfTab(t?.url);
     if (!here) return this.tell(null);
 
+    // Announced or not, a site is worn only while it is connected: a page announces itself with any call it makes.
     const looking = this.lookUp(id!, here, !known || askAgain);
     const quick = await within(looking, this.d.waitMs ?? LOOK_WAIT_MS);
     if (mine !== this.turn) return;
-    if (quick === undefined) this.tell(null);
-    if (!(quick ?? (await looking))) return mine === this.turn ? this.tell(null) : undefined;
+    if (quick === undefined && !(this.sure === here.origin && this.shown?.origin === here.origin)) this.tell(null);
+    const yes = quick ?? (await looking);
+    if (mine !== this.turn) return;
+    this.sure = yes ? here.origin : null;
+    if (!yes) return this.tell(null);
     // Chrome may have moved on before it told us so.
     const now = await this.d.front();
-    if (mine !== this.turn || now?.id !== id || siteOfTab(now?.url)?.origin !== here.origin) return;
+    if (mine !== this.turn || now?.id !== id || originOf(now?.url) !== here.origin) return;
     const said = this.tabs.get(id!);
     this.tell(said?.origin === here.origin ? said : { theme: null, origin: here.origin, path: here.path });
   }

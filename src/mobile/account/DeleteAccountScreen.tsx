@@ -20,6 +20,7 @@ import { IS_EXTENSION } from '../extension';
 import { closeAndReload, releaseGraphics } from './accountSwitch';
 import { settleWithin } from '../../utils/settleWithin';
 import { ErrorActions } from '../errors/ErrorActions';
+import { useOwnLook } from '../theme/ownLook';
 
 const GOLD = 'var(--bw-accent-hi)';
 const PANEL = '#17191E';
@@ -46,6 +47,7 @@ const STEP_TEXT: Record<DeleteStep, string> = {
 
 /** Settings › Delete account. */
 export const DeleteAccountScreen = ({ onBack }: { onBack: () => void }) => {
+  useOwnLook();
   const { apiContext, chromeStorageService, wallet } = useServiceContext() as any;
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);

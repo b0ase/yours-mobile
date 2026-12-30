@@ -35,6 +35,7 @@ import { TransactionFormat } from '../services/types/provider.types';
 import { getTxFromRawTxFormat, parseRawTransaction } from '../utils/tools';
 import { useSnackbar } from '../hooks/useSnackbar';
 import { fetchExchangeRate } from '../utils/wallet';
+import { useOwnLook } from '../mobile/theme/ownLook';
 
 // Helper type for lock entries displayed in Pending Locks
 interface LockedOutput {
@@ -182,6 +183,7 @@ export const AppsAndTools = () => {
   const [page, setPage] = useState<AppsPage>(
     query === 'pending-locks' ? 'unlock' : query === 'lock' ? 'lock-page' : 'main',
   );
+  useOwnLook(page === 'sweep-wif');
   const [otherIsSelected, setOtherIsSelected] = useState(false);
   const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
   const [pendingSupportAmount, setPendingSupportAmount] = useState<number | null>(null);

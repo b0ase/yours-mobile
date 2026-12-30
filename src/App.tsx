@@ -3,6 +3,7 @@ import { SiteRoomChip } from './mobile/chat/SiteRoomViews';
 import { pageBusy } from './services/keepOpen';
 import { keepPanelPort, panelWindowId } from './services/panelPrompt';
 import { APP_NAME, STORE_BUILD } from './mobile/storeBuild';
+import { useOwnLook } from './mobile/theme/ownLook';
 import { wearSiteTab } from './mobile/theme/siteLook';
 import { MemoryRouter as Router, Route, Routes } from 'react-router-dom';
 import { Show } from './components/Show';
@@ -102,6 +103,8 @@ export const App = () => {
   );
 
   useActivityDetector(isLocked, isReady, chromeStorageService);
+  // Locked, or not known yet: never a site's look (mobile/theme/ownLook.ts).
+  useOwnLook(isLocked || !isReady);
   // Fetch the Wallet page's chunk as soon as a wallet exists (the lock screen is up meanwhile), so landing on
   // the Wallet after unlock shows no blank frame. Onboarding (no wallet yet) never loads it.
   useEffect(() => {

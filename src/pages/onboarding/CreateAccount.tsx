@@ -36,6 +36,7 @@ import { PairDevicePanel } from '../../mobile/passkey/PairDevice';
 import { walletFingerprint } from '../../mobile/passkey/openHere';
 import { NewAccountSyncNote } from '../../mobile/accountSync/AccountSync';
 import { noteAccountMade } from '../../mobile/accountSync/state';
+import { useOwnLook } from '../../mobile/theme/ownLook';
 
 export type CreateAccountProps = {
   onNavigateBack: () => void;
@@ -51,6 +52,7 @@ const stepVariants = {
 };
 
 export const CreateAccount = ({ onNavigateBack, newWallet = false }: CreateAccountProps) => {
+  useOwnLook();
   useKeepOpen(true);
   const { theme } = useTheme();
   const navigate = useNavigate();

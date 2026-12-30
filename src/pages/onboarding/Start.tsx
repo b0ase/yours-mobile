@@ -18,6 +18,7 @@ import { hasLanded } from '../../mobile/phone/pageEl';
 import { startRoute, WALLET_ROUTE } from '../../mobile/phone/screens';
 import { isNative } from '../../mobile/native';
 import { setupHost, setupReason } from '../../services/walletSetupWait';
+import { useOwnLook } from '../../mobile/theme/ownLook';
 
 /** Set when a site's request opened this screen (background showWalletSetupUi): the asking site's host. */
 const SETUP_FOR = (() => {
@@ -39,6 +40,7 @@ const fadeUp = {
 };
 
 export const Start = () => {
+  useOwnLook();
   const { theme } = useTheme();
   const navigate = useNavigate();
   const [showStart, setShowStart] = useState(false);

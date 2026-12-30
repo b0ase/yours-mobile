@@ -110,33 +110,52 @@ describe('a page that has said nothing', () => {
   });
 });
 
-describe('known only because it was asked: its connection is looked up every time', () => {
-  const asked = async () => {
-    const x = world();
-    x.w.onAsk = (id) => x.look.announced(id, { ...red, theme: 'white' }, true);
-    await x.look.push(true);
-    await later(10);
-    expect(x.last()).toEqual({ ...red, theme: 'white' });
-    return x;
-  };
-  test('another account, a block, or a day of silence takes it off', async () => {
-    const { w, look, last } = await asked();
+describe('a page that announced itself is worn only while its site is connected', () => {
+  const pack = { ...red, theme: 'white' };
+  test('one that was never let in, and only asked for the version: the person’s own', async () => {
+    const { w, look, last } = world();
+    w.connected.clear();
+    look.announced(1, pack, false);
+    await later();
+    expect([last(), w.checks]).toEqual([none, ['red.test']]);
+  });
+  test('it is let in, then blocked, then a day goes by: looked up each time', async () => {
+    const { w, look, last } = world();
+    w.connected.clear();
+    look.announced(1, pack, false);
+    await later();
+    w.connected.add('red.test');
+    await look.push();
+    expect(last()).toEqual(pack);
     w.connected.clear();
     await look.push();
     expect(last()).toEqual(none);
   });
-  test('a page that then calls the wallet itself is known as before', async () => {
-    const { w, look, last } = await asked();
-    look.announced(1, red, false);
+  test('this computer’s own http page may, once connected; any other http page can’t', async () => {
+    const { w, look, last } = world();
+    w.connected.add('localhost:3000');
+    w.front = { id: 1, url: 'http://localhost:3000/' };
+    look.announced(1, { theme: null, origin: 'http://localhost:3000', path: '/' }, false);
     await later();
-    const n = w.checks.length;
+    expect(last()?.origin).toBe('http://localhost:3000');
+    w.front = { id: 1, url: 'http://red.test/' };
+    look.announced(1, { theme: 'white', origin: 'http://red.test', path: '/' }, false);
+    await later();
+    expect(last()).toEqual(none);
+  });
+  test('a slow look-up of the site already on: it stays on meanwhile; for another account it doesn’t', async () => {
+    const { w, look } = world({ waitMs: 5 });
     await look.push(true);
-    expect([last(), w.checks.length]).toEqual([red, n]);
+    w.slow['red.test'] = 25;
+    await look.push();
+    expect(w.told).toEqual([red]);
+    look.otherAccount();
+    await later(50);
+    expect(w.told).toEqual([red, none, red]);
   });
   test('a page nobody asked can’t say it was asked', async () => {
     const { w, look } = world();
-    w.connected.clear();
-    look.announced(1, red, true);
+    look.announced(1, pack, true);
     await later();
     expect(w.told).toEqual([]);
   });
@@ -166,7 +185,7 @@ describe('signing out puts the person’s own back at once', () => {
     await look.push(true);
     look.announced(1, red, true); // an answer that was on its way
     await later();
-    expect([last(), w.checks]).toEqual([none, []]);
+    expect([last(), w.checks.length]).toEqual([none, 1]); // the once, when it announced itself
     look.announced(1, red, false);
     await later();
     expect(last()).toEqual(red);
