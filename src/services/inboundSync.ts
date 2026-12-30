@@ -81,6 +81,8 @@ import {
   type EntityMaps,
 } from './inboundPage';
 import { readPushPage, type ParentStore, type PushArgs, type PushPage } from './pushParents';
+import { confirmed, laterThanItWas, mergedVersions, noteWrite, passKeyOf } from './pushLate';
+import { withoutLocalCancels } from './localCancel';
 import { noteAwaiting } from './pullIntegrity';
 import { explainMergeError, fileMissingBaskets } from './basketParents';
 import { ancestorsOnly, txidOfRaw } from './beefAncestors';
@@ -350,6 +352,11 @@ export type InboundVerifier = {
    * never seen, so "unspent" only counts for a transaction the chain knows (review 16, F4). Absent: never known.
    */
   txKnown?(txid: string): Promise<'known' | 'unknown' | 'unclear'>;
+  /**
+   * Does ANY source know this transaction: 'unknown' only when every one of them answers "not found", 'unclear' when
+   * one gives no clean answer. For giving up on another device's payment (settleTx). Absent: unclear.
+   */
+  knownAnywhere?(txid: string): Promise<'known' | 'unknown' | 'unclear'>;
   /**
    * The transaction as the chain has it (review 16d, D5): a coin the device has no raw transaction for is admitted
    * only if the chain's output has the row's script and satoshis. Absent: such a coin waits.
@@ -1332,6 +1339,8 @@ export type PendingAdmission = Admission & {
   tries: number;
   /** When the chain first said this coin is spent: asked once more an hour later (a mempool spend can be dropped). */
   spentAt?: number;
+  /** Another device's payment it calls failed: since when every clean answer has been "not found". */
+  missingAt?: number;
   /**
    * What the last wait was for: 'row' when this device had no row for it yet (its page not merged), else 'other'.
    * Missing on entries written before 6 Nov 2026.
@@ -1880,10 +1889,40 @@ async function admitOnce(
       await store.updateTransaction(t.transactionId!, { status }, trx);
       return true;
     });
-  /** This device is tracking the transaction itself: its own proof request, still live (not failed). */
+  /**
+   * This device is sending or tracking the transaction itself: its own proof request, still live (not failed). A
+   * 'nosend' request under a payment that is 'sending' or on its way is a copy of another device's (every copy arrives
+   * so, and this device never sends it): the device that made it decides (three-device test, 30 Dec 2026: counted as
+   * ours, a payment the other device had given up on stayed "sending" here for ever, its coins missing).
+   */
   const ownRequestLive = async (txid: string) =>
     typeof store.findProvenTxReqs === 'function' &&
-    (await store.findProvenTxReqs({ partial: { txid } })).some((q) => !REQ_FAILED.has(String(q.status)));
+    (await store.findProvenTxReqs({ partial: { txid } })).some(
+      (q) => !REQ_FAILED.has(String(q.status)) && q.status !== 'nosend',
+    );
+  const hasCopyRequest = async (txid: string) =>
+    typeof store.findProvenTxReqs === 'function' &&
+    (await store.findProvenTxReqs({ partial: { txid } })).some((q) => q.status === 'nosend');
+  /**
+   * Can this payment never be on chain? 'never': a coin it spends is spent in a block by another payment. 'may': none is
+   * known to be. 'itself': a source says this very payment spent one. 'unclear': a coin couldn't be asked about. Only WhatsOnChain says `confirmed` (chainSources.ts): the
+   * second source's word on a spend, by itself, never gives a payment up.
+   */
+  const outspent = async (txid: string): Promise<'never' | 'may' | 'itself' | 'unclear'> => {
+    const tx = await deviceTx(txid);
+    if (!tx) return 'may';
+    let clear = true;
+    for (const i of tx.inputs.slice(0, 50)) {
+      if (!i.sourceTXID) continue;
+      const st = heard(
+        await v.spent(`${i.sourceTXID}.${i.sourceOutputIndex}`).catch((): SpendState => ({ state: 'unclear' })),
+      );
+      if (st.state === 'spent' && st.by !== txid && (st as { confirmed?: boolean }).confirmed) return 'never';
+      if (st.state === 'spent' && st.by === txid) return 'itself';
+      if (st.state === 'unclear') clear = false;
+    }
+    return clear ? 'may' : 'unclear';
+  };
 
   const settleTx = async (e: PendingAdmission) => {
     const [t] = await store.findTransactions({ partial: { userId, txid: e.txid }, noRawTx: true });
@@ -1896,7 +1935,25 @@ async function admitOnce(
     // backup on WhatsOnChain's word (D7: WoC can take minutes to index a broadcast).
     if (toFailed && BROADCAST.has(String(t.status)) && (await ownRequestLive(e.txid))) return finish(e, 'refused');
     const k = await known(e.txid);
-    if (k === 'unclear') return unclearWait(e);
+    if (k === 'unclear') return unclearWait({ ...e, missingAt: undefined });
+    // A copy of a payment another device made, sent or was sending, and now calls failed. Its coins may be free, or it
+    // may yet land: failed here only on a definite answer. Either one of its coins is spent in a block by another
+    // payment; or every source says "not found", and still does an hour later. No answer proves nothing.
+    if (toFailed && BROADCAST.has(String(t.status)) && (await hasCopyRequest(e.txid))) {
+      if (k === 'known') return finish(e, 'refused');
+      const dead = await outspent(e.txid);
+      if (dead === 'itself') return finish(e, 'refused'); // a source has it: known, whatever the lookups say
+      if (dead === 'never') return finish(e, (await setStatus(t, 'failed')) ? 'applied' : 'refused');
+      const any = v.knownAnywhere
+        ? heard(await v.knownAnywhere(e.txid).catch((): 'unclear' => 'unclear'))
+        : ('unclear' as const);
+      if (any === 'known') return finish(e, 'refused');
+      if (any === 'unclear' || dead === 'unclear') return unclearWait({ ...e, missingAt: undefined });
+      if (e.missingAt !== undefined && now - e.missingAt >= SPENT_RECHECK_MS)
+        return finish(e, (await setStatus(t, 'failed')) ? 'applied' : 'refused');
+      const since = e.missingAt ?? now;
+      return wait({ ...e, missingAt: since }, 'chain', since + SPENT_RECHECK_MS);
+    }
     // To failed: only when the chain has never seen it (a payment another device saw refused or aborted).
     if (toFailed)
       return k === 'unknown' && (await setStatus(t, 'failed')) ? finish(e, 'applied') : finish(e, 'refused');
@@ -2359,6 +2416,69 @@ const rewound = new Set<string>();
 type ProcessSyncChunk = (this: DeviceStore, args: SyncArgs, chunk: SyncChunk) => Promise<unknown>;
 type GetSyncChunk = (this: DeviceStore, args: unknown) => Promise<SyncChunk>;
 
+const WRITES = Symbol.for('bwx.inboundSync.writes');
+/** What the merge now running in a store has written. */
+const merging = new WeakMap<object, { row: Record<string, unknown>; at: unknown }[]>();
+type AnyFn = (this: DeviceStore, ...a: unknown[]) => unknown;
+/**
+ * Every write to a device store (services/pushLate.ts): its time is noted, and an update that names none gets one later
+ * than the row had, whatever this device's clock says.
+ */
+function hookWrites(proto: Record<string | symbol, unknown>): () => void {
+  const names = ['updateIdb', 'updateIdbKey', 'validatePartialForUpdate', 'validateEntityForInsert'] as const;
+  if (names.some((n) => typeof proto[n] !== 'function')) return () => undefined;
+  const had = names.map((n) => [n, Object.prototype.hasOwnProperty.call(proto, n), proto[n]] as const);
+  const sikOf = (s: DeviceStore) => {
+    try {
+      return s.getSettings?.()?.storageIdentityKey;
+    } catch {
+      return undefined; // not open yet
+    }
+  };
+  type Trx = { objectStore(n: string): { get(k: unknown): Promise<{ updated_at?: unknown } | undefined> } };
+  for (const n of ['updateIdb', 'updateIdbKey'] as const) {
+    const update = proto[n] as AnyFn;
+    proto[n] = async function (this: DeviceStore, id: unknown, u: Record<string, unknown>, ...rest: unknown[]) {
+      const [prop, table, trx] = rest as [unknown, string, unknown];
+      if (u?.updated_at != null || table === 'sync_states') return await update.call(this, id, u, ...rest);
+      const db = (this as unknown as { toDbTrx(s: string[], m: string, t: unknown): Trx }).toDbTrx(
+        [table],
+        'readonly',
+        trx,
+      );
+      const rows = db.objectStore(table);
+      let at = new Date();
+      for (const k of n === 'updateIdb' && Array.isArray(id) ? id : [id]) {
+        const t = laterThanItWas((await rows.get(k))?.updated_at, at.getTime());
+        if (t > at) at = t;
+      }
+      return await update.call(this, id, { ...u, updated_at: at }, prop, table, trx);
+    };
+  }
+  const partial = proto.validatePartialForUpdate as AnyFn;
+  proto.validatePartialForUpdate = function (this: DeviceStore, ...a: unknown[]) {
+    const v = partial.apply(this, a) as { updated_at?: unknown };
+    merging.get(this)?.push({ row: a[0] as Record<string, unknown>, at: v?.updated_at });
+    noteWrite(sikOf(this), v?.updated_at);
+    return v;
+  };
+  const insert = proto.validateEntityForInsert as AnyFn;
+  proto.validateEntityForInsert = async function (this: DeviceStore, ...a: unknown[]) {
+    const v = (await insert.apply(this, a)) as { updated_at?: unknown };
+    merging.get(this)?.push({ row: a[0] as Record<string, unknown>, at: v?.updated_at });
+    noteWrite(sikOf(this), v?.updated_at);
+    return v;
+  };
+  const undo = () => {
+    for (const [n, own, fn] of had)
+      if (own) proto[n] = fn;
+      else delete proto[n];
+    delete proto[WRITES];
+  };
+  proto[WRITES] = undo;
+  return undo;
+}
+
 /**
  * Wrap processSyncChunk on the device store class (StorageIdb) so every merge for a registered account is checked first,
  * including the one the wallet factory runs before initWallet can touch the instance. A merge into a registered device
@@ -2374,6 +2494,7 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
   proto[INSTALLED] = original;
   const ownRead = Object.prototype.hasOwnProperty.call(proto, 'getSyncChunk');
   const read = proto.getSyncChunk as GetSyncChunk | undefined;
+  const unhookWrites = hookWrites(proto);
   if (typeof read === 'function') {
     proto[READER] = read;
     /**
@@ -2390,10 +2511,13 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
       const own = (this as unknown as Record<string, unknown>).processSyncChunk;
       if (Object.prototype.hasOwnProperty.call(this, 'processSyncChunk') && own === original)
         return (await read.call(this, args)) as SyncChunk;
-      const page = (await readPushPage(
-        this as unknown as ParentStore,
-        args as PushArgs,
-        async (a) => (await read.call(this, a)) as PushPage,
+      const page = (await withoutLocalCancels(
+        this,
+        (await readPushPage(
+          this as unknown as ParentStore,
+          args as PushArgs,
+          async (a) => (await read.call(this, a)) as PushPage,
+        )) as never,
       )) as SyncChunk;
       // Every page this device hands on to a copy (a routine sync, BackupSync, updateBackups, a file export or USB
       // backup) carries its sendable requests as 'nosend', so no copy it reaches ever sends them (b-Aware 310/316). A
@@ -2540,9 +2664,16 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
     }
     countLeftOut(chunk, came);
     // A merge that fails names the row it couldn't file (6 Dec 2026: "An integer is required." said nothing more).
-    const merged = (await original.call(this, args, chunk).catch((e: unknown) => {
-      throw explainMergeError(e, chunk as never, row?.syncMap);
-    })) as { done?: boolean; nextCheckpoint?: { since?: Date } } | undefined;
+    const wrote: { row: Record<string, unknown>; at: unknown }[] = [];
+    merging.set(this, wrote);
+    const merged = (await original
+      .call(this, args, chunk)
+      .catch((e: unknown) => {
+        throw explainMergeError(e, chunk as never, row?.syncMap);
+      })
+      .finally(() => merging.delete(this))) as { done?: boolean; nextCheckpoint?: { since?: Date } } | undefined;
+    if (deviceSik && args?.fromStorageIdentityKey)
+      await confirmed(passKeyOf(deviceSik, args.fromStorageIdentityKey, identityKey), mergedVersions(wrote));
     if (report.admissions.length)
       try {
         v.onQueued?.();
@@ -2619,6 +2750,7 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
     return out;
   };
   return () => {
+    unhookWrites();
     if (own) proto.processSyncChunk = original;
     else delete proto.processSyncChunk;
     delete proto[INSTALLED];
@@ -2659,6 +2791,7 @@ export const _uninstallInboundSyncGuard = (cls: { prototype: object }) => {
   const proto = cls.prototype as Record<string | symbol, unknown>;
   const original = proto[INSTALLED];
   if (typeof original !== 'function') return;
+  (proto[WRITES] as (() => void) | undefined)?.();
   if (
     Object.getPrototypeOf(proto) &&
     (Object.getPrototypeOf(proto) as Record<string, unknown>).processSyncChunk === original

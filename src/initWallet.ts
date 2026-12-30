@@ -4,6 +4,8 @@ import { sweepPlainDeposits } from './services/depositSweep';
 import { openAccountPermissionStore } from './services/accountPermissionStore';
 import { openSpendLedger, withLocalSpendLedger } from './services/spendLedger';
 import { rememberRefusals } from './services/broadcastRefusals';
+import { chainHasSeen, knownToAny, wocLookup } from './services/unsentGuard';
+import { noteHeldBack, notePosted } from './services/repeatGuard';
 import { knownOnChain, recoverMinedFailedActions, type RecoverReport } from './services/recoverFailed';
 import { singleFlight } from './services/addressResync';
 import {
@@ -27,9 +29,11 @@ import { makeSpendCheck, wocSpendLookup } from './services/spendCheck';
 import { createTakenRecheck } from './services/takenRecheck';
 import { recordAutoCleared } from './services/autoCoinResync';
 import { wocSpentStatus } from './services/coinPreflight';
+import { endLocalCancels } from './services/localCancel';
 import { guardIntake } from './services/guardIntake';
 import { sizeAwareBroadcast } from './services/bigBroadcast';
 import {
+  cancelQueued,
   releaseStuckSends,
   listQueuedSends,
   resolveUnsent,
@@ -61,7 +65,7 @@ import {
   type UnbackedRecord,
   type WriteAheadStorage,
 } from './services/changeWriteAhead';
-import { guardPostBeef, heldLocally, knownByServices, type HeldTxStore } from './services/beefAncestors';
+import { guardPostBeef, heldLocally, knownByServices, sentElsewhere, type HeldTxStore } from './services/beefAncestors';
 import { checkedCertificates } from './services/inboundPage';
 import { createReleaseMarks, markReleases, watchSigned, type ReleaseRecord } from './services/releaseMarks';
 import { guardReclaimActivation, reclaimLockFor, reclaimVerdict, type ReclaimStore } from './services/reclaimGuard';
@@ -125,6 +129,7 @@ import {
   type AdmitStore,
   type InboundVerifier,
   pendingAdmissions,
+  queueForAdmission,
 } from './services/inboundSync';
 import { syncErrorDetail, tagStorageClientErrors } from './services/syncErrorDetail';
 import { offerBasketParents } from './services/basketParents';
@@ -1064,6 +1069,8 @@ export const initWallet = async (
     return r;
   };
   // Any merge that left something for the chain (the boot merge, F-C, the Monitor's backup sync): soon after it.
+  // Another device's payment is given up on only when every source says "not found" (services/inboundSync.ts).
+  stopBackupCheck.verifier.knownAnywhere = (txid) => knownToAny(txid);
   stopBackupCheck.verifier.onQueued = () => admitIn(2_000);
   stopBackupCheck.verifier.onQueued(); // and once at open, for anything left from before
   // updateBackups as the device sync runs it (services/pushView.ts): each backup's cycle whole, a deadline on each
@@ -1080,6 +1087,7 @@ export const initWallet = async (
     backups: () => managed._backups ?? [],
     waiting: ownPayments.waiting,
     inFlightFor: pushInFlightFor,
+    onMore: () => void setTimeout(() => deviceSync.changed(), 30_000),
   });
   /** A payment's rows reach the backup before it is broadcast (services/changeWriteAhead.ts); set up below. */
   // eslint-disable-next-line prefer-const -- assigned once further down; the push closure below can run before that, so a later const would throw (TDZ)
@@ -1466,6 +1474,15 @@ export const initWallet = async (
         return k;
       },
       held: heldLocally(releaseMarks, () => ownStore() as unknown as HeldTxStore | undefined),
+      // A parent another device made and sent, that the network has: the payment spending its change may go out.
+      sentElsewhere: sentElsewhere(
+        releaseMarks,
+        () => ownStore() as unknown as HeldTxStore | undefined,
+        // WhatsOnChain only: ARC keeps its record of a payment it once saw after the network has dropped it.
+        (txid) => chainHasSeen(txid, [wocLookup()]),
+      ),
+      onHeldBack: noteHeldBack,
+      onPosted: notePosted,
       reclaim: async (txid) => {
         const own = ownStore();
         return own ? reclaimVerdict(own as unknown as ReclaimStore, txid, reclaimLock) : undefined;
@@ -2651,11 +2668,14 @@ export const initWallet = async (
         }),
       ),
     knownOnChain: (txid) => knownOnChain(txid),
-    cancel: (q) =>
-      storage.runAsStorageProvider(async (sp) => {
-        for (const req of await sp.findProvenTxReqs({ partial: { txid: q.txid } }))
-          await sp.updateProvenTxReq(req.provenTxReqId, { status: 'invalid' });
-        await sp.updateTransactionStatus('failed', q.transactionId);
+    cancel: (q, by) => storage.runAsStorageProvider((sp) => cancelQueued(sp, q, by, queueForAdmission)),
+    endCancels: (after, now) =>
+      endLocalCancels({
+        run: (fn) => storage.runAsStorageProvider(fn),
+        knownOnChain,
+        queue: queueForAdmission,
+        after,
+        now,
       }),
     available: () => storage.isActiveStorageProvider(),
   };

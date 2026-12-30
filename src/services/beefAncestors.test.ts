@@ -5,6 +5,7 @@ import {
   guardPostBeef,
   heldLocally,
   heldOnDevice,
+  sentElsewhere,
   knownByServices,
   pruneBeef,
   REFUSED_HELD,
@@ -170,6 +171,50 @@ describe('task 54 round 2: a BEEF carries only what its transaction needs', () =
         await services.postBeef(b as never, [S.id('hex')] as never);
         expect(posted).toHaveLength(posts);
       }
+    });
+    test('sentElsewhere: only a payment another device sent, that the network has, may ride as a parent', async () => {
+      const ask = (o: { mine?: boolean; rows?: string[]; onNetwork?: () => Promise<boolean> }) =>
+        sentElsewhere(
+          { heldHere: () => !!o.mine },
+          () => ({
+            findProvenTxReqs: async () => [{ status: 'nosend' }],
+            findTransactions: async () => (o.rows ?? ['unproven']).map((status) => ({ status })),
+          }),
+          o.onNetwork ?? (async () => true),
+        )('x');
+      expect(await ask({})).toBe(true);
+      expect(await ask({ rows: ['sending'] })).toBe(true);
+      expect(await ask({ mine: true })).toBe(false); // signed and withheld here
+      expect(await ask({ rows: ['nosend'] })).toBe(false); // withheld by the device that made it
+      expect(await ask({ rows: ['unproven', 'nosend'] })).toBe(false);
+      expect(await ask({ rows: [] })).toBe(false); // no record of it
+      // A backup may call a withheld payment sent: the network not having it is what stops it.
+      expect(await ask({ onNetwork: async () => false })).toBe(false);
+      await expect(ask({ onNetwork: () => Promise.reject(new Error('woc down')) })).rejects.toThrow();
+    });
+    test('that way is for parents only, an error refuses, and what was refused or posted is told', async () => {
+      const run = async (named: 'child' | 'both', elsewhere: () => Promise<boolean>) => {
+        const { P, A } = scene();
+        const S = tx(A);
+        const b = new Beef();
+        for (const t of [P, A, S]) add(b, t);
+        const seen: string[] = [];
+        const services = { postBeef: async () => void seen.push('out') };
+        guardPostBeef(services, {
+          held: async (t) => t === A.id('hex'),
+          sentElsewhere: elsewhere,
+          onHeldBack: () => void seen.push('held back'),
+          onPosted: () => void seen.push('posting'),
+          log: () => undefined,
+        });
+        const ids = named === 'child' ? [S.id('hex')] : [A.id('hex'), S.id('hex')];
+        await services.postBeef(b as never, ids as never);
+        return seen;
+      };
+      expect(await run('child', async () => true)).toEqual(['posting', 'out']);
+      expect(await run('child', async () => false)).toEqual(['held back']);
+      expect(await run('child', () => Promise.reject(new Error('down')))).toEqual(['held back']);
+      expect(await run('both', async () => true)).toEqual(['held back']); // never the payment a post names
     });
     test('a lookup that fails counts as held (refused)', async () => {
       const { P, A } = scene();

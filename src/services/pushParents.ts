@@ -12,9 +12,10 @@
  * backup at ~02:36 on 6 Nov with times from 3-5 Nov.
  *
  * So, before a page goes:
- *  - Every parent a row on the page needs and the page doesn't hold is added: the transaction of each output, txLabelMap
- *    and commission, and the spender each output names; the label of each txLabelMap; the output (and its parents) and
- *    the tag of each outputTagMap. The backup finds each by its txid, label, tag or (transaction, vout), and records it
+ *  - Every parent a row on the page needs and the page doesn't hold is added: the basket of each output (three-device
+ *    test, 30 Dec 2026: an item's coin went without its basket, which this device had learned from the backup, and every
+ *    later push failed, "An integer is required."), the transaction of each output, txLabelMap and commission, and the spender each output names; the label of each txLabelMap; the output (and its parents) and
+ *    the tag of each outputTagMap. The backup finds each by its txid, name, label, tag or (transaction, vout), and records it
  *    in the map, so the rows under it file. Parents are read by key; nothing is scanned.
  *  - A parent older than the pass's cursor (the backup holds it already, or was sent it before) goes as a no-op: the
  *    epoch as its time, no proof id, no expiry state, no input BEEF. The backup's copy is never changed by it, so a
@@ -35,10 +36,25 @@
  *    end where that runs out, nothing after them goes, and the next page goes on from there. What a page added is
  *    kept, before the page goes, in a small database of this file's own, and taken off the backup's offsets before the
  *    next page is read: a relaunch goes on exactly where the pass was. Only when that record doesn't fit the backup's
- *    offsets (or is lost) are the five entities that take parents read again from the pass's start (their rows come
+ *    offsets (or is lost) are the six entities that take parents read again from the pass's start (their rows come
  *    again as no-ops; none is skipped).
  *  - The wallet's own rows are never written: they are read, copied and sent.
  */
+
+import {
+  addLateRows,
+  beginLate,
+  confirmed,
+  _forgetLateMemory,
+  lateRefused,
+  lateStillOn,
+  listed,
+  passKeyOf,
+  versionsOf,
+  type Versions,
+} from './pushLate';
+import { _forgetLocalCancels, withoutLocalCancels } from './localCancel';
+import { passTx } from './pushPassStore';
 
 type Bytes = number[] | Uint8Array;
 type Row = Record<string, unknown> & { updated_at?: Date | string };
@@ -82,11 +98,13 @@ export type ParentStore = {
   findOutputs(a: Paged): Promise<Row[]>;
   findTxLabels(a: Paged): Promise<Row[]>;
   findOutputTags(a: Paged): Promise<Row[]>;
+  findOutputBaskets(a: Paged): Promise<Row[]>;
   findProvenTxs(a: Paged): Promise<Row[]>;
 };
 
 /** What a page was given. */
 export type ParentsReport = {
+  outputBaskets: number;
   transactions: number;
   provenTxs: number;
   txLabels: number;
@@ -134,7 +152,7 @@ const ORDER = [
 type PageKey = (typeof ORDER)[number][0];
 const NAME = Object.fromEntries(ORDER) as Record<PageKey, string>;
 /** The entities that take parents: read again from the pass's start when the record of the pass is lost. */
-const PARENT_ENTITIES = ['provenTx', 'outputTag', 'txLabel', 'transaction', 'output'];
+const PARENT_ENTITIES = ['provenTx', 'outputBasket', 'outputTag', 'txLabel', 'transaction', 'output'];
 
 /** A no-op parent may go in any state the backup's TaskFailAbandoned leaves alone (it fails aged unsigned and unprocessed). */
 const sendableAsNoOp = (t: Row): boolean => t.status !== 'unsigned' && t.status !== 'unprocessed';
@@ -152,12 +170,13 @@ const sizeOf = (r: Row): number => {
 };
 const ID_KEY: Partial<Record<PageKey, string>> = {
   provenTxs: 'provenTxId',
+  outputBaskets: 'basketId',
   outputTags: 'outputTagId',
   txLabels: 'txLabelId',
   transactions: 'transactionId',
   outputs: 'outputId',
 };
-type ParentKey = 'transactions' | 'outputs' | 'txLabels' | 'outputTags' | 'provenTxs';
+type ParentKey = 'outputBaskets' | 'transactions' | 'outputs' | 'txLabels' | 'outputTags' | 'provenTxs';
 type ChildKey = 'outputs' | 'txLabelMaps' | 'outputTagMaps' | 'commissions';
 
 /**
@@ -168,9 +187,10 @@ export async function addMissingParents(
   store: ParentStore,
   args: PushArgs,
   page: PushPage,
-  opts: { filed?: Map<string, Set<number>> } = {},
+  opts: { filed?: Map<string, Set<number>>; listed?: (key: PageKey, id: number) => boolean } = {},
 ): Promise<ParentsReport> {
   const report: ParentsReport = {
+    outputBaskets: 0,
     transactions: 0,
     provenTxs: 0,
     txLabels: 0,
@@ -192,6 +212,7 @@ export async function addMissingParents(
   const ids = (key: PageKey) =>
     new Set(((page[key] as Rows) ?? []).map((r) => num(r?.[ID_KEY[key]!])).filter((v): v is number => v !== undefined));
   const onPage: Record<ParentKey, Set<number>> = {
+    outputBaskets: ids('outputBaskets'),
     transactions: ids('transactions'),
     outputs: ids('outputs'),
     txLabels: ids('txLabels'),
@@ -219,12 +240,15 @@ export async function addMissingParents(
   let rows = 0;
   let size = 0;
   type Pending = { key: PageKey; row: Row };
+  /** Rows that count towards the parents' share: an account has a handful of baskets, so those don't. */
+  const counted = (out: Pending[]) => out.filter((p) => p.key !== 'outputBaskets').length;
 
   /** Read a row by key; undefined if this device doesn't hold it. */
   const read = async (key: ParentKey, id: number): Promise<Row | undefined> => {
     const one = (r: Row[]) => r[0];
     if (key === 'transactions') return one(await store.findTransactions({ partial: { userId, transactionId: id } }));
     if (key === 'outputs') return one(await store.findOutputs({ partial: { userId, outputId: id } }));
+    if (key === 'outputBaskets') return one(await store.findOutputBaskets({ partial: { userId, basketId: id } }));
     if (key === 'txLabels') return one(await store.findTxLabels({ partial: { userId, txLabelId: id } }));
     if (key === 'outputTags') return one(await store.findOutputTags({ partial: { userId, outputTagId: id } }));
     return one(await store.findProvenTxs({ partial: { provenTxId: id } }));
@@ -248,7 +272,8 @@ export async function addMissingParents(
   const need = async (key: ParentKey, id: unknown, out: Pending[]): Promise<Need> => {
     const n = num(id);
     if (n === undefined || onPage[key].has(n) || planned.has(`${key}:${n}`)) return OK;
-    if (opts.filed?.get(key)?.has(n)) return OK; // an earlier page of this pass carried it: the backup has it filed
+    // An earlier page of this pass carried it, or the backup lists it as ours: it has it filed.
+    if (opts.filed?.get(key)?.has(n) || opts.listed?.(key, n)) return OK;
     if (out.some((p) => p.key === key && num(p.row[ID_KEY[key]!]) === n)) return OK;
     const row = await read(key, n);
     if (!row) return OK; // this device doesn't hold it either: nothing to send (the toolbox decides as before)
@@ -261,6 +286,8 @@ export async function addMissingParents(
       if (!r.ok) return r;
     }
     if (key === 'outputs') {
+      const b = await need('outputBaskets', row.basketId, out);
+      if (!b.ok) return b;
       for (const t of [row.transactionId, row.spentBy]) {
         if (t == null) continue;
         const r = await need('transactions', t, out);
@@ -282,6 +309,7 @@ export async function addMissingParents(
   const NEEDS: Record<ChildKey, (r: Row, out: Pending[]) => Promise<Need>> = {
     outputs: (r, out) =>
       all(
+        () => need('outputBaskets', r.basketId, out),
         () => need('transactions', r.transactionId, out),
         () => (r.spentBy == null ? Promise.resolve(OK) : need('transactions', r.spentBy, out)),
       ),
@@ -303,7 +331,7 @@ export async function addMissingParents(
       planned.add(`${p.key}:${num(p.row[ID_KEY[p.key]!])}`);
       added.push(p);
     }
-    rows += out.length;
+    rows += counted(out);
     size += out.reduce((s, p) => s + sizeOf(p.row), 0);
   };
 
@@ -325,7 +353,7 @@ export async function addMissingParents(
       }
       if (!out.length) continue;
       const more = out.reduce((s, p) => s + sizeOf(p.row), 0);
-      if (rows > 0 && (rows + out.length > maxRows || size + more > maxSize)) {
+      if (rows > 0 && (rows + counted(out) > maxRows || size + more > maxSize)) {
         cut = { key, at: i };
         break outer;
       }
@@ -360,7 +388,7 @@ export async function addMissingParents(
 
 /** One sync-log line for a page that was given parents (nothing when none were needed). */
 export function describeParents(r: ParentsReport): string | undefined {
-  const parts = (['transactions', 'outputs', 'txLabels', 'outputTags', 'provenTxs'] as const)
+  const parts = (['outputBaskets', 'transactions', 'outputs', 'txLabels', 'outputTags', 'provenTxs'] as const)
     .filter((k) => r[k] > 0)
     .map((k) => `${k} ${r[k]}`);
   if (!parts.length && !r.notExhausted.length) return undefined;
@@ -387,45 +415,20 @@ type Pass = {
 };
 type Kept = { pass?: Pass };
 
-const DB_NAME = 'bwx-push-passes';
-const STORE = 'kv';
 const memory = new Map<string, Kept>();
 /** Ids of rows committed pages carried, per pass (this process only: losing them only means a parent goes again). */
 const filedBy = new Map<string, Map<string, Set<number>>>();
 /** Ids the last page carried: filed once the next page's offsets show the backup committed it. */
 const pendingIds = new Map<string, Map<string, number[]>>();
 /** The last "waits for" line per pass, logged once a cycle (the device sync's back-off is minutes). */
+/** The versions of the rows the last page carried (pushLate.ts), kept the same way. */
+const pendingVersions = new Map<string, Versions>();
 const waitLogged = new Map<string, { line: string; at: number }>();
 const WAIT_LOG_MS = 60_000;
-let opened: Promise<IDBDatabase | undefined> | undefined;
-const db = (): Promise<IDBDatabase | undefined> =>
-  (opened ??= new Promise<IDBDatabase | undefined>((resolve) => {
-    try {
-      if (typeof indexedDB === 'undefined') return resolve(undefined);
-      const r = indexedDB.open(DB_NAME, 1);
-      r.onupgradeneeded = () => {
-        if (!r.result.objectStoreNames.contains(STORE)) r.result.createObjectStore(STORE);
-      };
-      r.onsuccess = () => resolve(r.result);
-      r.onerror = () => resolve(undefined);
-    } catch {
-      resolve(undefined);
-    }
-  }));
-const tx = async <T>(mode: IDBTransactionMode, body: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | undefined> => {
-  const d = await db();
-  if (!d) return undefined;
-  return await new Promise<T | undefined>((resolve, reject) => {
-    const t = d.transaction(STORE, mode);
-    const req = body(t.objectStore(STORE));
-    t.oncomplete = () => resolve(req.result);
-    t.onerror = t.onabort = () => reject(t.error);
-  });
-};
 async function load(key: string): Promise<Kept> {
   const m = memory.get(key);
   if (m) return m;
-  const stored = await tx<Kept | undefined>('readonly', (s) => s.get(key) as IDBRequest<Kept | undefined>).catch(
+  const stored = await passTx<Kept | undefined>('readonly', (s) => s.get(key) as IDBRequest<Kept | undefined>).catch(
     () => undefined,
   );
   const k = stored ?? {};
@@ -435,7 +438,7 @@ async function load(key: string): Promise<Kept> {
 /** Kept before the page goes; a failed write is retried by the next page and costs at most a re-read on relaunch. */
 async function save(key: string, k: Kept) {
   memory.set(key, k);
-  await tx('readwrite', (s) => s.put(k, key)).catch(() => undefined);
+  await passTx('readwrite', (s) => s.put(k, key)).catch(() => undefined);
 }
 
 /** Test hook: a relaunch (this process forgets; the kept record stays). */
@@ -443,12 +446,15 @@ export const _forgetPushMemory = () => {
   memory.clear();
   filedBy.clear();
   pendingIds.clear();
+  pendingVersions.clear();
+  _forgetLateMemory();
+  _forgetLocalCancels();
   waitLogged.clear();
 };
 /** Test hook: forget every pass, kept records too. */
 export const _resetPushPasses = async () => {
   _forgetPushMemory();
-  await tx('readwrite', (s) => s.clear()).catch(() => undefined);
+  await passTx('readwrite', (s) => s.clear()).catch(() => undefined);
 };
 
 const offsetsOf = (args: PushArgs) =>
@@ -465,12 +471,13 @@ export async function readPushPage(
   log: (line: string) => void = (line) => console.log(line),
 ): Promise<PushPage> {
   if (!isPushPage(store, args)) return await read(args);
-  const key = `${args.fromStorageIdentityKey}|${args.toStorageIdentityKey}|${args.identityKey}`;
+  const key = passKeyOf(args.fromStorageIdentityKey, args.toStorageIdentityKey, args.identityKey);
   const since = args.since == null ? -1 : time(args.since);
   const server = offsetsOf(args);
   const kept = await load(key);
   let pass = kept.pass;
   const fresh = Object.values(server).every((o) => o === 0);
+  if (fresh) await beginLate(key, since < 0 ? undefined : since);
   /**
    * The record doesn't fit the backup's offsets (lost, or a pass that isn't this one): the entities that take parents,
    * and any the record had moved, are read again from the pass's start; their rows the backup holds come again as
@@ -499,17 +506,55 @@ export async function readPushPage(
         filed.set(k, set);
       }
       filedBy.set(key, filed);
-    } else if (refused) pass = { since, ahead: pass.ahead };
-    else pass = rebase();
+      await confirmed(key, pendingVersions.get(key) ?? []);
+    } else if (refused) {
+      pass = { since, ahead: pass.ahead };
+      lateRefused(key);
+    } else pass = rebase();
   } else if (!fresh) pass = rebase();
   const current = pass;
+  pendingVersions.delete(key);
 
   const own = Object.fromEntries(
     ORDER.map(([, name]) => [name, Math.max(0, server[name] - (current.ahead[name] ?? 0))]),
   );
   const ownArgs: PushArgs = { ...args, offsets: ORDER.map(([, name]) => ({ name, offset: own[name] })) };
   const page = await read(ownArgs);
-  const report = await addMissingParents(store, ownArgs, page, { filed: filedBy.get(key) });
+  // Everything the cursor asks for has gone: the rows of ours it has passed (services/pushLate.ts), on the page that
+  // would have ended the pass (every entity read in full, so rows can be added to any).
+  const ended = ORDER.every(([k]) => Array.isArray(page[k]) && !page[k]!.length);
+  let late: Versions = [];
+  if (ended) {
+    const userId = num((await store.findUsers({ partial: { identityKey: args.identityKey! } }))[0]?.userId);
+    const r = await addLateRows(
+      store,
+      {
+        key,
+        userId,
+        since: since < 0 ? undefined : since,
+        maxItems: args.maxItems ?? 1_000,
+        maxRoughSize: args.maxRoughSize ?? 10_000_000,
+      },
+      page as Record<string, unknown>,
+    );
+    late = r.versions;
+    if (late.length)
+      log(
+        `[deviceSync] push also carries ${late.length} row(s) of this device's from before the backup's cursor${r.owed ? ' (catching up)' : ''}`,
+      );
+  }
+  // What was cancelled only here stays here (services/localCancel.ts): its coins still name it, so it goes with them.
+  Object.assign(page, await withoutLocalCancels(store, page));
+  const report = await addMissingParents(store, ownArgs, page, {
+    filed: filedBy.get(key),
+    listed: (k, id) => listed(key, NAME[k], id),
+  });
+  if (late.length) {
+    late = lateStillOn(key, page as Record<string, unknown>, late);
+    // None of these rows is counted by the cursor: all of them come off the backup's offsets.
+    for (const [k] of ORDER) if (page[k]?.length) report.net[k] = page[k]!.length;
+  }
+  pendingVersions.set(key, versionsOf(page as Record<string, unknown>, late));
 
   // Ids this page carries: filed once the backup commits it (the next page's offsets show it).
   const carried = new Map<string, number[]>();
@@ -532,7 +577,8 @@ export async function readPushPage(
       log(line);
     }
     // Nothing before it: no page goes (an empty page would end the pass and move the backup's cursor past the row).
-    if (ORDER.every(([k]) => !(page[k] as Rows)?.length)) throw new Error(line.replace('[deviceSync] ', ''));
+    // (Rows from before the cursor lose nothing by it: they stay noted as not sent.)
+    if (!ended && ORDER.every(([k]) => !(page[k] as Rows)?.length)) throw new Error(line.replace('[deviceSync] ', ''));
   }
   await save(key, {
     pass: {

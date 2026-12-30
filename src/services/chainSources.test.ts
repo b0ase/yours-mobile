@@ -70,6 +70,15 @@ describe('oneSatChainLookups', () => {
   });
 });
 
+test('the 1Sat stack never says a spend is confirmed: inboundSync.outspent gives a payment up on that word', async () => {
+  const by = 'ab'.repeat(32);
+  const one = oneSatChainLookups({
+    txo: { getSpends: async () => [by] },
+    beef: { getRawTx: async () => new Uint8Array() },
+  })!;
+  expect(await one.spent(`${'cd'.repeat(32)}.0`)).toEqual({ state: 'spent', by });
+});
+
 describe('eitherChainSource', () => {
   const fixed = (spent: string, known: string, found: string): ChainLookups => ({
     spent: async () => ({ state: spent }) as never,

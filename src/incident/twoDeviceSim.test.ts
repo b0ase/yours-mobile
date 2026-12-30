@@ -707,6 +707,7 @@ describe('two devices, one seed: named cases', () => {
         txid: W.txid,
         result: 'cancelled',
         elsewhere: true,
+        later: true, // B was restored: its coins there wait for the week's end
       });
       expect(w.chain.has(W.txid)).toBe(false);
     },

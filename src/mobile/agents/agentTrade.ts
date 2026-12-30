@@ -24,6 +24,7 @@ import {
   settleAgentSpend,
 } from './agentAccounts';
 import { serialSpend } from './spendQueue';
+import { notYetSent } from '../../utils/notYetSent';
 import { provenNotSent, watchSend } from '../../services/notSent';
 import {
   checkAgentAction,
@@ -156,7 +157,14 @@ export const strategyHolding = async (ctx: OneSatContext, id: string): Promise<n
   }
 };
 
-export type ActionResult = { ok: boolean; text: string; txid?: string };
+/**
+ * What became of a real payment (nothing here for a paper one or a refusal): 'sent' once it went out; 'queued' when the
+ * wallet signed and kept it but it isn't known to have reached the network (utils/notYetSent.ts). A queued one is still
+ * `ok`: the money is spoken for and the wallet sends it by itself, so it must never be asked for again.
+ */
+export type SpendStatus = 'sent' | 'queued';
+export const spendStatus = (txid: string): SpendStatus => (notYetSent(txid) ? 'queued' : 'sent');
+export type ActionResult = { ok: boolean; text: string; txid?: string; status?: SpendStatus };
 
 /** What runAgentAction talks to outside this file; every field is swappable for tests. */
 export type AgentTradeIo = {
@@ -359,13 +367,18 @@ export const runAgentAction = async (
     // A paymail's destination is fetched and checked inside send; the gated createAction looks again after that.
     // Review 13 Nov 2026: a txid with an error (paymail delivery failed after broadcast) is still money sent. It stays
     // booked so the caps see it, and answers ok so the caller doesn't retry and pay twice.
-    const noteOf = (r: { error?: unknown }) =>
-      r.error ? ` (broadcast, but ${String(r.error)}; the payment was sent, don't send it again)` : '';
+    const noteOf = (r: { error?: unknown; txid?: string }) =>
+      r.error && r.txid && notYetSent(r.txid)
+        ? ` (${String(r.error)})`
+        : r.error
+          ? ` (broadcast, but ${String(r.error)}; the payment was sent, don't send it again)`
+          : '';
     const res = await bookedSpend(
       'send',
       a.usd,
       `Sending $${a.usd.toFixed(2)} to ${a.to}`,
-      (r) => `Sent $${a.usd.toFixed(2)} to ${a.to}${noteOf(r)}`,
+      (r) =>
+        `${notYetSent(r.txid ?? '') ? 'Queued, not confirmed as sent:' : 'Sent'} $${a.usd.toFixed(2)} to ${a.to}${noteOf(r)}`,
       (gate) =>
         io.send(gate(walletCtx), {
           requests: [{ ...to, satoshis: sats }],
@@ -377,7 +390,14 @@ export const runAgentAction = async (
     // First live payment to this paymail: its key is pinned for every later send (b-Aware 880).
     if (paymail && identityKey && !sendToPin(id, paymail)) pinSendTo(id, paymail, identityKey);
     const note = noteOf(res);
-    return { ok: true, text: `Sent $${a.usd.toFixed(2)} to ${a.to}${note}`, txid: res.txid };
+    const waiting = notYetSent(res.txid);
+    const what = `$${a.usd.toFixed(2)} to ${a.to}${note}`;
+    return {
+      ok: true,
+      text: waiting ? `Queued: ${what}. ${waiting}` : `Sent ${what}`,
+      txid: res.txid,
+      status: spendStatus(res.txid),
+    };
   }
 
   // buy
@@ -424,12 +444,13 @@ export const runAgentAction = async (
   }
   if (await lastLook('buy', usd)) return refused();
   // As for send: a txid means it went out, so it stays booked against the caps even if an error came with it.
-  const noteOf = (r: { error?: unknown }) => (r.error ? ` (broadcast, but ${String(r.error)})` : '');
+  const noteOf = (r: { error?: unknown; txid?: string }) =>
+    r.error ? ` (${r.txid && notYetSent(r.txid) ? '' : 'broadcast, but '}${String(r.error)})` : '';
   const res = await bookedSpend(
     'buy',
     usd,
     `Buying ${pick.label}`,
-    (r) => `Bought ${pick.label}${noteOf(r)}`,
+    (r) => `${notYetSent(r.txid ?? '') ? 'Queued, not confirmed as sent: buying' : 'Bought'} ${pick.label}${noteOf(r)}`,
     (gate) =>
       io.buy(gate(purchaseContext(checked, outpoint)), {
         tokenId: a.token,
@@ -440,7 +461,14 @@ export const runAgentAction = async (
   );
   if (!res) return refused();
   if (!res.txid) return { ok: false, text: `Buy failed: ${String(res.error ?? 'unknown error')}` };
-  return { ok: true, text: `Bought ${pick.label} for $${usd.toFixed(2)}${noteOf(res)}`, txid: res.txid };
+  const waiting = notYetSent(res.txid);
+  const what = `${pick.label} for $${usd.toFixed(2)}${noteOf(res)}`;
+  return {
+    ok: true,
+    text: waiting ? `Queued: buying ${what}. ${waiting}` : `Bought ${what}`,
+    txid: res.txid,
+    status: spendStatus(res.txid),
+  };
 };
 
 /**

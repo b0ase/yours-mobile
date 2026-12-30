@@ -116,7 +116,18 @@ export function queuedSend(error: unknown): boolean {
 }
 
 export const QUEUED_MESSAGE =
-  "Sent. The network is slow to accept it right now, and your wallet will keep trying on its own. Don't pay again: check your History in a few minutes.";
+  "Not confirmed as sent yet. The network is slow to accept it right now, and your wallet will keep trying on its own. Don't pay again: check your History in a few minutes.";
+/** The wallet's own guard kept it back (beefAncestors.ts guardPostBeef): it has certainly not gone out. */
+export const HELD_BACK_MESSAGE =
+  "Not sent yet. It uses money from a payment made on another of your devices, and that one hasn't reached the network as far as we can tell. Your wallet will send this one by itself once it has. Don't pay again: check your History in a few minutes.";
+
+/** Payments whose last post this wallet refused, in this run of the app: not sent. */
+const heldBack = new Set<string>();
+export const noteHeldBack = (txids: string[]) => txids.forEach((t) => heldBack.add(t.toLowerCase()));
+export const notePosted = (txids: string[]) => txids.forEach((t) => heldBack.delete(t.toLowerCase()));
+/** What to say of a queued payment. */
+export const queuedMessage = (txid?: string | null): string =>
+  txid && heldBack.has(txid.toLowerCase()) ? HELD_BACK_MESSAGE : QUEUED_MESSAGE;
 
 /**
  * A queued send as a BRC-100 answer: { txid, pending: true, message, sendWithResults }. A site that reads txid gets
@@ -168,7 +179,7 @@ export function queuedResult(error: unknown, fallbackTxid?: string | null): Queu
   return {
     txid,
     pending: true,
-    message: QUEUED_MESSAGE,
+    message: queuedMessage(txid),
     sendWithResults: (sent.length ? sent : [txid]).map((t) => ({ txid: t, status: 'sending' as const })),
     ...(Array.isArray(e.tx) ? { tx: e.tx as number[] } : {}),
   };

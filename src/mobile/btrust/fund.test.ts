@@ -29,6 +29,12 @@ function mockChain() {
     },
     rawTx: async (txid) => txs.find((t) => t.id('hex') === txid)!.toHex(),
     spent: async (txid, vouts) => new Set(vouts.filter((v) => spent.has(`${txid}:${v}`))),
+    spentBy: async (txid, v) =>
+      txs
+        .find((t) =>
+          t.inputs.some((i) => (i.sourceTXID ?? i.sourceTransaction?.id('hex')) === txid && i.sourceOutputIndex === v),
+        )
+        ?.id('hex') ?? null,
   };
   return { reader, add, txs };
 }
@@ -232,5 +238,7 @@ test('full loop on a mock chain: fund → scan → check-in → scan → lead-he
   });
   expect(verifySpend(claim)).toBe(true);
   chain.add(claim);
-  expect((await scanForLocks(keys, chain.reader)).locks.every((l) => l.spent)).toBe(true);
+  // the claim is dated in the plan's future, so the scan is told that day's height
+  const after = await scanForLocks(keys, chain.reader, { height: next.leadHeight });
+  expect(after.locks.every((l) => l.spent)).toBe(true);
 });
