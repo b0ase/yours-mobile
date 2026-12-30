@@ -10,7 +10,7 @@ import {
   type ChainReader,
   type OwnerKeys,
 } from './derive';
-import { buildHeirsClaim, ownerSigner, signCheckIn } from './sign';
+import { buildHeirsClaim, ownerSigner, signCheckIn, signWithdraw } from './sign';
 
 const root = PrivateKey.fromRandom();
 const wallet = new ProtoWallet(root);
@@ -39,6 +39,14 @@ function fakeChain(txs: Transaction[], spentSet = new Set<string>()): ChainReade
     },
     rawTx: async (txid) => byId.get(txid)!.toHex(),
     spent: async (txid, vouts) => new Set(vouts.filter((v) => spentSet.has(`${txid}:${v}`))),
+    spentBy: async (txid, vout) =>
+      txs
+        .find((t) =>
+          t.inputs.some(
+            (i) => (i.sourceTXID ?? i.sourceTransaction?.id('hex')) === txid && i.sourceOutputIndex === vout,
+          ),
+        )
+        ?.id('hex') ?? null,
   };
 }
 
@@ -54,6 +62,18 @@ function fund(plan: InheritancePlan, sats = 50_000) {
   t.addOutput({ lockingScript: beaconScript(plan.ownerPubKey), satoshis: 1 });
   return t;
 }
+
+/** The owner takes a lock's coins back. */
+const takeBack = async (lockTx: Transaction, plan: InheritancePlan, slot = 0) => {
+  const t = await signWithdraw({
+    lockTx,
+    vout: 0,
+    plan,
+    owner: await ownerSigner(wallet, slot),
+    payTo: PrivateKey.fromRandom().toAddress(),
+  });
+  return t;
+};
 
 describe('derivation', () => {
   test('slot 0 is the key bTrust has always used (keyID "owner"), later slots differ', async () => {
@@ -142,7 +162,10 @@ test('an heir finds the live lock from the plan file alone', async () => {
   const p0 = await planFor(0);
   const f0 = fund(p0);
   expect((await findPlanLock(p0, fakeChain([f0])))?.vout).toBe(0);
-  expect(await findPlanLock(p0, fakeChain([f0], new Set([`${f0.id('hex')}:0`])))).toBeNull();
+  // Taken back: only a real spend seen says so. "Spent", with nobody naming where to, is "couldn't check".
+  const gone = new Set([`${f0.id('hex')}:0`]);
+  expect(await findPlanLock(p0, fakeChain([f0, await takeBack(f0, p0)], gone))).toBeNull();
+  await expect(findPlanLock(p0, fakeChain([f0], gone))).rejects.toThrow('Couldn’t check');
   expect(await findPlanLock({ ...p0, heirsHeight: 999_999 }, fakeChain([f0]))).toBeNull();
 });
 
@@ -162,7 +185,9 @@ test('a tiny copy of the same lock, before the real one or beside it, does not h
     expect((await findPlanLock(p0, fakeChain(order)))?.txid).toBe(real.id('hex'));
   expect((await findPlanLock(p0, fakeChain([both])))?.sats).toBe(70_000_000);
   // The real one claimed: a copy too small to pay for its own claim is not a lock.
-  expect(await findPlanLock(p0, fakeChain([tiny, real], new Set([`${real.id('hex')}:0`])))).toBeNull();
+  expect(
+    await findPlanLock(p0, fakeChain([tiny, real, await takeBack(real, p0)], new Set([`${real.id('hex')}:0`]))),
+  ).toBeNull();
 });
 
 describe('an old plan file still finds the lock after check-ins', () => {
@@ -221,6 +246,7 @@ describe('an old plan file still finds the lock after check-ins', () => {
   test('withdrawn or claimed after a check-in: nothing is found', async () => {
     const { findPlanLock } = await import('./derive');
     const { plans, txs, spent } = await checkedIn(1);
+    txs.push(await takeBack(txs[1], plans[1]));
     spent.add(`${txs[1].id('hex')}:0`);
     expect(await findPlanLock(plans[0], fakeChain(txs, spent))).toBeNull();
   });

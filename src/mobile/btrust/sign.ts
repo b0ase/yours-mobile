@@ -215,6 +215,12 @@ export async function signWithdraw(opts: {
   return tx;
 }
 
+/** Does every sat this transaction pays go to `address`? */
+export const paysOnly = (tx: Transaction, address: string) => {
+  const script = new P2PKH().lock(address).toHex();
+  return tx.outputs.length > 0 && tx.outputs.every((o) => o.lockingScript.toHex() === script);
+};
+
 // ── heir claims ──────────────────────────────────────────────────────────────
 
 /**

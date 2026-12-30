@@ -6,7 +6,7 @@
  * Step 2 Passing on: build a timelocked inheritance plan (owner any time, 2 of 3 heirs later, lead heir later still).
  * Step 3 Important papers: seal documents with the same trust key, so heirs open them with the slices.
  */
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import * as qr from 'qrcode';
 import type { PrivateKey } from '@bsv/sdk';
 import { Utils } from '@bsv/sdk';
@@ -31,7 +31,7 @@ import { RestoreBoxes } from './RestoreBoxes';
 import { planFileName, planJson, planLabel } from './planFile';
 import { btrustTestMode, TEST_BANNER } from './testMode';
 import { nextOwnerSlot } from './fund';
-import { wocChain, wocHeight } from './derive';
+import { confirmedHeight, wocChain, wocHeight } from './derive';
 import { useOwnLook } from '../theme/ownLook';
 
 const GOLD = '#F5B800';
@@ -131,7 +131,9 @@ export const BTrustPage = () => {
   const [restored, setRestored] = useState('');
   const [error, setError] = useState('');
 
+  /** 0 until it is confirmed: no plan, check-in or claim is made without it. */
   const [height, setHeight] = useState(0);
+  const [heightNote, setHeightNote] = useState('');
   const [ownerPub, setOwnerPub] = useState('');
   const [heirs, setHeirs] = useState([0, 1, 2].map(() => ({ name: '', paymail: '', pubKey: '' })));
   const [months, setMonths] = useState(12);
@@ -139,19 +141,27 @@ export const BTrustPage = () => {
   const [slot, setSlot] = useState(0);
   const [paperMsg, setPaperMsg] = useState('');
 
+  // Two sources, so one failing, hanging or giving a wrong height never decides an heir's dates.
+  const readHeight = useCallback(async () => {
+    setHeightNote('');
+    try {
+      setHeight(
+        await confirmedHeight([async () => apiContext.services?.chaintracks.currentHeight(), () => wocHeight()]),
+      );
+    } catch (e) {
+      setHeight(0);
+      setHeightNote(e instanceof Error ? e.message : 'Couldn’t confirm the block height.');
+    }
+  }, [apiContext]);
+
   useEffect(() => {
-    // A second source, so one service failing never leaves an heir without the claim buttons.
-    void Promise.resolve(apiContext.services?.chaintracks.currentHeight())
-      .then((h) => h || wocHeight())
-      .catch(() => wocHeight())
-      .then(setHeight)
-      .catch(() => setHeight(0));
+    void readHeight();
     // Seed-derived owner key: the same seed always gives the same key, so no server copy is needed.
     void apiContext.wallet
       .getPublicKey({ protocolID: BTRUST_PROTOCOL, keyID: 'owner', counterparty: 'self' })
       .then((r) => setOwnerPub(r.publicKey))
       .catch(() => setOwnerPub(''));
-  }, [apiContext]);
+  }, [apiContext, readHeight]);
 
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : 'Something went wrong');
 
@@ -185,7 +195,7 @@ export const BTrustPage = () => {
     setError('');
     try {
       if (!ownerPub) throw new Error('Your wallet key is not ready yet');
-      if (!height) throw new Error('Waiting for the current block height');
+      if (!height) throw new Error(heightNote || 'Waiting for the current block height');
       // Each lock gets its own owner key: the next slot the seed-only scan has not seen (derive.ts).
       const next = await nextOwnerSlot(apiContext.wallet, wocChain());
       // ?btrust-test: tiny real-money test timings (heirs after 3 blocks, lead heir 3 blocks later).
@@ -345,6 +355,15 @@ export const BTrustPage = () => {
           )}
         </Step>
 
+        {heightNote && (
+          <div role="alert" className={CARD} style={{ color: '#F97066' }}>
+            <span className="text-sm">{heightNote} Until then no plan, check-in or claim can be made.</span>
+            <button type="button" className={BTN} style={{ background: GOLD }} onClick={() => void readHeight()}>
+              Try again
+            </button>
+          </div>
+        )}
+
         <Step n={2} title="Passing on">
           <p className="m-0 text-sm" style={{ color: MUTED }}>
             Name three people. The coins stay yours and you can move them any time. If you have not checked in by the
@@ -395,7 +414,7 @@ export const BTrustPage = () => {
               <span className="font-bold" style={{ color: GOLD }}>
                 {planLabel(plan)}
               </span>
-              <span>{planStatus(plan, height)}</span>
+              {height > 0 && <span>{planStatus(plan, height)}</span>}
               <span style={{ color: MUTED }}>
                 Heirs from block {plan.heirsHeight.toLocaleString('en-GB')}, lead heir alone from block{' '}
                 {plan.leadHeight.toLocaleString('en-GB')}.

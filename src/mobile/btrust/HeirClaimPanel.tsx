@@ -22,6 +22,7 @@ import {
   finishHeirsClaim,
   heirSignature,
   heirSigner,
+  paysOnly,
   signLeadClaim,
   verifySpend,
 } from './sign';
@@ -44,7 +45,8 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
   const [payTo, setPayTo] = useState('');
   const [request, setRequest] = useState('');
   const [out, setOut] = useState('');
-  const [ready, setReady] = useState<Transaction | null>(null);
+  /** A finished claim and the address it pays. */
+  const [ready, setReady] = useState<{ tx: Transaction; to: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -57,6 +59,8 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
 
   /** Which file choice is on screen. Anything that comes back for an earlier one is dropped. */
   const choice = useRef(0);
+  /** The address in the box now. A claim made for another one is dropped, never shown or sent. */
+  const box = useRef('');
 
   const onFile = async (f: File | undefined) => {
     const mine = ++choice.current;
@@ -95,10 +99,11 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
     }
   };
 
-  /** `current` says whether the file this was started for is still the one on screen. */
+  /** `current` says whether what this was started for (the file, and the address) is still what is on screen. */
   const run = async (f: (current: () => boolean) => Promise<void>) => {
     const mine = choice.current;
-    const current = () => mine === choice.current;
+    const to = box.current;
+    const current = () => mine === choice.current && to === box.current;
     setBusy(true);
     setError('');
     try {
@@ -121,6 +126,7 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
 
   const claimAlone = (from: InheritancePlan) =>
     run(async (current) => {
+      const to = payTo.trim();
       const lock = await liveLock(from);
       const p = lock.plan;
       const tx = await signLeadClaim({
@@ -128,12 +134,14 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
         vout: lock.vout,
         plan: p,
         lead: await heirSigner(apiContext.wallet),
-        payTo: payTo.trim(),
+        payTo: to,
         height,
       });
       if (!current()) return;
-      setReady(tx);
-      setOut(`Signed and verified on this device. Pays ${tx.outputs[0].satoshis?.toLocaleString('en-GB')} sats.`);
+      setReady({ tx, to });
+      setOut(
+        `Signed and verified on this device. Pays ${tx.outputs[0].satoshis?.toLocaleString('en-GB')} sats to ${to}.`,
+      );
     });
 
   const startTogether = (from: InheritancePlan) =>
@@ -149,11 +157,13 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
         seat: mine.seat,
         sig: Utils.toHex(mine.sig),
       };
-      if (current()) setOut(JSON.stringify(req));
+      if (!current()) return;
+      setOut(JSON.stringify(req));
     });
 
   const finishTogether = (from: InheritancePlan) =>
     run(async (current) => {
+      const to = payTo.trim();
       const req = JSON.parse(request) as ClaimRequest;
       if (req.v !== 1) throw new Error('That is not a bTrust claim request');
       const tx = Transaction.fromHex(req.tx);
@@ -161,7 +171,7 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
       // spends exactly it and pays everything to the address this heir typed, with a sane fee.
       const lock = await liveLock(from);
       const p = lock.plan;
-      const summary = checkHeirsClaim({ tx, lockTx: lock.tx, vout: lock.vout, plan: p, payTo: payTo.trim() });
+      const summary = checkHeirsClaim({ tx, lockTx: lock.tx, vout: lock.vout, plan: p, payTo: to });
       const sats = (n: number) => `${n.toLocaleString('en-GB')} sats`;
       const lines = [
         `Lock total: ${sats(summary.lockSats)}`,
@@ -175,14 +185,16 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
       // finishHeirsClaim checks both signatures against this exact transaction and runs the script.
       const done = await finishHeirsClaim(tx, p, [{ seat: req.seat, sig: Utils.toArray(req.sig, 'hex') }, mine]);
       if (!current()) return;
-      setReady(done);
+      setReady({ tx: done, to });
       setOut(`Both signatures verified.\n${lines.join('\n')}`);
     });
 
   const send = () =>
     run(async () => {
-      if (!ready || !verifySpend(ready)) throw new Error('That claim did not verify, so it was not sent.');
-      setOut(`Claimed. Transaction ${await broadcast(ready)}`);
+      if (!ready || !verifySpend(ready.tx)) throw new Error('That claim did not verify, so it was not sent.');
+      if (ready.to !== box.current.trim() || !paysOnly(ready.tx, ready.to))
+        throw new Error('That claim pays a different address, so it was not sent. Make it again.');
+      setOut(`Claimed, to ${ready.to}. Transaction ${await broadcast(ready.tx)}`);
       setReady(null);
     });
 
@@ -193,11 +205,13 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
   const c = plan ? countdown(plan, height) : null;
   const status = !plan
     ? ''
-    : path === 'none'
-      ? `Not yet. Any two heirs can claim in ${aboutBlocks(c?.heirsBlocks ?? 0)} if the owner does not check in.`
-      : path === 'heirs'
-        ? 'Any two heirs can claim together now. You will need one other heir to sign with you.'
-        : `${plan.heirs[0].name} can now claim alone, or any two heirs together.`;
+    : !height
+      ? 'This can’t say whether you can claim yet: the block height isn’t confirmed.'
+      : path === 'none'
+        ? `Not yet. Any two heirs can claim in ${aboutBlocks(c?.heirsBlocks ?? 0)} if the owner does not check in.`
+        : path === 'heirs'
+          ? 'Any two heirs can claim together now. You will need one other heir to sign with you.'
+          : `${plan.heirs[0].name} can now claim alone, or any two heirs together.`;
 
   return (
     <div className="flex flex-col gap-2 text-sm text-white" aria-label="Heir claim">
@@ -235,6 +249,21 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
           <span className="font-bold" style={{ color: GOLD }}>
             {planLabel(file)}
           </span>
+          {lock?.unchecked && (
+            <span role="status" style={{ color: GOLD }}>
+              This couldn’t be fully checked. The owner may have checked in or moved the coins since, so these dates may
+              be old.{' '}
+              <button
+                type="button"
+                className="p-0 border-0 bg-transparent underline cursor-pointer"
+                style={{ color: GOLD }}
+                disabled={busy || looking}
+                onClick={() => void look(file)}
+              >
+                Check again
+              </button>
+            </span>
+          )}
           <span>{status}</span>
           {moved && (
             <span style={{ color: MUTED }}>
@@ -253,7 +282,10 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
                 <input
                   className={INPUT}
                   value={payTo}
+                  disabled={busy}
                   onChange={(e) => {
+                    if (busy) setError('The address changed, so that claim was dropped. Make it again.');
+                    box.current = e.target.value;
                     // A claim already signed pays the address it was made for, so drop it when that changes.
                     setPayTo(e.target.value);
                     setReady(null);
@@ -284,7 +316,13 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
               </button>
               <label className="flex flex-col gap-1">
                 Or paste the claim another heir sent you (enter your address above first; it must pay everything there)
-                <textarea className={INPUT} rows={3} value={request} onChange={(e) => setRequest(e.target.value)} />
+                <textarea
+                  className={INPUT}
+                  rows={3}
+                  value={request}
+                  disabled={busy}
+                  onChange={(e) => setRequest(e.target.value)}
+                />
               </label>
               <button
                 type="button"
@@ -304,15 +342,18 @@ export const HeirClaimPanel = ({ height }: { height: number }) => {
             </div>
           )}
           {ready && (
-            <button
-              type="button"
-              className={BTN}
-              style={{ background: GOLD }}
-              disabled={busy}
-              onClick={() => void send()}
-            >
-              Send claim
-            </button>
+            <div className="flex flex-col gap-1">
+              <span className="break-all">Everything goes to {ready.to}</span>
+              <button
+                type="button"
+                className={BTN}
+                style={{ background: GOLD }}
+                disabled={busy}
+                onClick={() => void send()}
+              >
+                Send claim
+              </button>
+            </div>
           )}
         </div>
       )}
