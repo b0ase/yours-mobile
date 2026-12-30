@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef } from 'react';
 import { useServiceContext } from '../../hooks/useServiceContext';
 import { useIdentity } from '../../hooks/useIdentity';
 import { useAccountNames } from '../names/accountNames';
@@ -9,6 +9,7 @@ import { startBook } from '../book/store';
 import { SYNC_EVENT } from '../accountSync/state';
 import { startNotify, stopNotify } from './engine';
 import { startOpenedNotices } from './openedNotices';
+import { useOpenAccount } from './useNotifyItems';
 import { useSnackbar } from '../../hooks/useSnackbar';
 import { startPots, stopPots } from '../pots/potsEngine';
 import { startAccountSync, stopAccountSync } from '../accountSync/start';
@@ -55,10 +56,14 @@ const NotifyEngine = () => {
   }, [apiContext, isLocked, addresses, identity.bapId, names, prefs.twetchUserId]);
   useEffect(() => stopNotify, []);
   const { addSnackbar } = useSnackbar();
+  const openAccount = useOpenAccount();
+  // Started again only for another account: a restart in the middle would leave a note unsaid.
+  const say = useRef(addSnackbar);
+  useEffect(() => void (say.current = addSnackbar), [addSnackbar]);
   useEffect(() => {
-    if (isLocked) return;
-    return startOpenedNotices(chrome.storage as never, (text) => addSnackbar(text, 'info'));
-  }, [isLocked, addSnackbar]);
+    if (!openAccount) return;
+    return startOpenedNotices(chrome.storage as never, openAccount, (text) => say.current(text, 'info'));
+  }, [openAccount]);
   // Feed-author binding (feed/authorBinding.ts): once the wallet is unlocked, and again when the account changes,
   // link an account that has posted to its $name. Never while locked; fire-and-forget, so unlock never waits on it.
   const identityAddress = a?.identityAddress;

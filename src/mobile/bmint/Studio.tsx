@@ -372,7 +372,7 @@ export const Vault = ({ name }: { name: string }) => {
             </small>
           )}
           {pieces.length > 0 && (
-            <Link to="/m/nfts" className="bm-vault-all">
+            <Link to="/m/minted" className="bm-vault-all">
               See all
             </Link>
           )}

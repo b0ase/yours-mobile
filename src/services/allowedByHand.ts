@@ -66,14 +66,14 @@ export class AllowedByHand {
       return out.length > 0;
     });
   }
-  /** True the first time for this originator, and never again. */
-  async firstTime(originator: string, now: number): Promise<boolean> {
-    let first = false;
-    await this.change(({ told }) => {
-      first = told[originator] === undefined;
-      if (first) told[originator] = now;
-      return first;
+  /** Has this pairing's first document been mentioned? Throws when it can't be read. */
+  told(originator: string): Promise<boolean> {
+    return inTurn(this.at, async () => (await this.read()).told[originator] !== undefined);
+  }
+  tell(originator: string, now: number): Promise<void> {
+    return this.change(({ told }) => {
+      told[originator] ??= now;
+      return true;
     });
-    return first;
   }
 }
