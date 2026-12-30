@@ -15,6 +15,8 @@ import { bindPayee } from './payee';
 // Type only: the class (and livekit-client, ~0.55 MB) loads when a call joins (joinMedia), not at app start.
 import type { CallMedia } from './media';
 import { verifyCaller } from './peer';
+import { atOnce, labelToSend, whoIs } from './callLook';
+import { looksLikeName } from '../chat/contacts';
 import { NOT_RECORDED, RECORD_TOPIC, RecordAsk, type RecordView } from './recordAsk';
 import { isShareCancelled } from './screenShare';
 import {
@@ -35,7 +37,17 @@ import { LOOK_AT_ONCE, SentReceipts, verdict } from './receipts';
 import { ReceiptLookup } from './receiptLookup';
 import { receiptDeps } from './receiptSources';
 import { GONE_S, goneS, START_CLOCK } from './clock';
-import { busy, IDLE, paidClock, reduce, type CallEvent, type CallState, type Peer, type ServerCall } from './machine';
+import {
+  busy,
+  IDLE,
+  paidClock,
+  reduce,
+  shortKey,
+  type CallEvent,
+  type CallState,
+  type Peer,
+  type ServerCall,
+} from './machine';
 import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 
 /**
@@ -50,6 +62,7 @@ import { guardedSendBsv21 } from '../../services/tokenSpendGuard';
 
 const POLL_IDLE_MS = 4000;
 const POLL_CALL_MS = 1500;
+const NAME_WAIT_MS = 4000;
 const f = (u: string, i?: RequestInit) => fetch(u, i);
 /** Smallest BSV payment the meter sends (above common dust limits); a tiny rate rounds up to it. */
 const MIN_PAY_SATS = 546;
@@ -92,6 +105,8 @@ let myLabel: string | undefined;
 /** How many MNEE deposit keys to scan when paying in MNEE (the account's maxKeyIndex + 1). */
 let mneeKeyCount = 5;
 let payments = 0;
+/** Goes up with each call this side makes: what was begun for one is never taken for another, to the same person or not. */
+let attempt = 0;
 const seenIncoming = new Set<string>();
 /** Token decimals this wallet looked up itself (dial), by token id; pay() sends nothing on any other value. */
 const checkedTokenDec = new Map<string, number>();
@@ -197,8 +212,13 @@ async function tick() {
       const ring = incoming.find((x) => !seenIncoming.has(x.id));
       if (ring) {
         seenIncoming.add(ring.id);
-        const peer = await verifyCaller(f, ring.peer_key, ring.peer_label);
-        dispatch({ type: 'RING_IN', call: ring, peer });
+        // It rings at once. What their name is worth is asked meanwhile, and put right when it is known.
+        const mine = await contactNames();
+        const caller: Peer = { key: ring.peer_key, label: shortKey(ring.peer_key), verified: false };
+        dispatch({ type: 'RING_IN', call: ring, peer: atOnce(caller, mine, ring.peer_label) });
+        void whoIs(caller, [ring.peer_label], mine, check).then((peer) => {
+          if (peer.verified) dispatch({ type: 'NAMED', peer });
+        });
       }
     }
   } catch (e) {
@@ -254,6 +274,7 @@ export const stopRecording = () => {
 async function joinMedia(callId: string) {
   if (!client) throw new Error('Calls are not ready');
   const [{ CallMedia }, t] = await Promise.all([import('./media'), client.token(callId)]);
+  if (!on(callId)) throw new Error('The call is over'); // hung up while this was fetched
   const s = snap.call;
   const camera = 'camera' in s ? s.camera : false;
   const facing = 'facing' in s ? s.facing : 'user';
@@ -288,6 +309,10 @@ async function joinMedia(callId: string) {
     },
     { camera, facing },
   );
+  if (media !== m) {
+    void m.close();
+    throw new Error('The call is over');
+  }
   if (cameraFailed) {
     dispatch({ type: 'TOGGLE_CAMERA' });
     if (!cameraDenied) set({ error: 'Camera unavailable — continuing as a voice call' });
@@ -327,12 +352,31 @@ async function teardown() {
  * ring once the caller accepts it with a max spend (acceptQuote). A store build never quotes:
  * it rings, and a callee who charges will end the unpaid call.
  */
-export async function dial(peer: Peer, opts: { video?: boolean } = {}) {
+const current = (): CallState => snap.call;
+const check = (k: string, l: string) => verifyCaller(f, k, l);
+/** The address book, loaded here: it reads from the calls lists itself (calls/friends.ts). */
+const contactNames = () =>
+  import('../book/store').then(
+    (b) => b.nameInBook,
+    () => () => undefined,
+  );
+/** Looked up, but asked for only so long; then it stays as it was. */
+const lookedUp = async (to: Peer, claims: (string | null | undefined)[]): Promise<Peer> => {
+  const mine = await contactNames();
+  return Promise.race([
+    whoIs(to, claims, mine, check),
+    new Promise<Peer>((go) => setTimeout(() => go(atOnce(to, mine)), NAME_WAIT_MS)),
+  ]);
+};
+
+export async function dial(to: Peer, opts: { video?: boolean } = {}) {
   if (!client || busy(snap.call)) return;
+  const bp = PAID_CALLS_ENABLED ? await fetchPeerBPhone(f, to.key).catch(() => null) : null;
+  const said = looksLikeName(to.label) ? to.label : null;
   if (PAID_CALLS_ENABLED) {
-    const bp = await fetchPeerBPhone(f, peer.key).catch(() => null);
     const offered = bp?.profile.rate ?? null;
     if (offered) {
+      const peer = await lookedUp(to, [said, bp?.paymail]);
       // A token card's decimals come from our own lookup, never from the callee (checkCardToken).
       const checked =
         offered.asset.kind === 'bsv21'
@@ -351,32 +395,54 @@ export async function dial(peer: Peer, opts: { video?: boolean } = {}) {
         set({ error: `${peer.label} ${bound.error}` });
         return;
       }
+      if (busy(snap.call)) return;
       dispatch({ type: 'QUOTE', peer, card, payTo: bound.payTo, video: !!opts.video });
       return;
     }
   }
-  dispatch({ type: 'DIAL', peer, video: !!opts.video });
-  await place(peer);
+  const first = atOnce(to, await contactNames());
+  if (!client || busy(snap.call)) return; // somebody rang meanwhile
+  const mine = ++attempt;
+  dispatch({ type: 'DIAL', peer: first, video: !!opts.video });
+  const peer = await lookedUp(to, [said]);
+  if (!dialing(mine)) return; // hung up meanwhile
+  if (peer.verified) dispatch({ type: 'NAMED', peer });
+  await place(peer, mine);
 }
 
 /** The caller agreed to the quoted rate with a max spend in the card's units: ring, metered. */
 export async function acceptQuote(maxUnits: number) {
   const s = snap.call;
   if (!client || s.phase !== 'quote') return;
+  const mine = ++attempt;
   dispatch({ type: 'ACCEPT_QUOTE', maxUnits });
-  await place(s.peer);
+  await place(s.peer, mine);
 }
 
 export const declineQuote = () => dispatch({ type: 'DECLINE_QUOTE' });
 
-async function place(peer: Peer) {
+/** Still the call that was begun then, and not on the server yet. */
+const dialing = (mine: number) => current().phase === 'dialing' && attempt === mine;
+/** Still on this call. */
+const on = (callId: string) => busy(snap.call) && callIdOfState(snap.call) === callId;
+
+async function place(peer: Peer, mine: number) {
   if (!client) return;
+  let id: string | null = null;
   try {
-    const call = await client.place(peer.key, { caller: myLabel, callee: peer.label });
-    dispatch({ type: 'PLACED', callId: call.id });
-    await joinMedia(call.id);
+    const call = await client.place(peer.key, {
+      caller: myLabel,
+      // What you call somebody in your contacts is nobody else's business.
+      callee: labelToSend(peer) ?? shortKey(peer.key),
+    });
+    // Hung up before the server had it: it stops ringing there, and is never taken for the call that is made now.
+    if (!dialing(mine)) return endOnServer(call.id);
+    id = call.id;
+    dispatch({ type: 'PLACED', callId: id });
+    await joinMedia(id);
     schedule(0);
   } catch (e) {
+    if (id ? !on(id) : !dialing(mine)) return;
     const msg = e instanceof Error ? e.message : String(e);
     dispatch({
       type: 'FAIL',
@@ -406,10 +472,10 @@ export async function accept(opts: { video?: boolean } = {}) {
     // The server's own time: this device's clock may be off.
     receipts?.lookup.answered(Date.parse(answered?.answered_at ?? '') || Date.now());
     await joinMedia(s.callId);
-    dispatch({ type: 'MEDIA_UP', at: Date.now() });
+    if (on(s.callId)) dispatch({ type: 'MEDIA_UP', at: Date.now() });
   } catch (e) {
-    void client.act(s.callId, 'end').catch(() => undefined);
-    dispatch({ type: 'FAIL', message: e instanceof Error ? e.message : String(e) });
+    endOnServer(s.callId);
+    if (on(s.callId)) dispatch({ type: 'FAIL', message: e instanceof Error ? e.message : String(e) });
   }
 }
 
@@ -636,11 +702,12 @@ export const dismiss = () => dispatch({ type: 'DISMISS' });
 
 // ── Block list ──────────────────────────────────────────────────────────────
 
-export async function blockCaller(key: string, label?: string) {
+/** Takes the person, not a name: what they are called on screen may be the contacts' word for them, and stays here. */
+export async function blockCaller(peer: Peer) {
   if (!client) throw new Error('Calls are not ready');
-  await client.block(key, label);
+  await client.block(peer.key, labelToSend(peer));
   const s = snap.call;
-  if (s.phase === 'incoming' && s.peer.key === key) dispatch({ type: 'DECLINE' });
+  if (s.phase === 'incoming' && s.peer.key === peer.key) dispatch({ type: 'DECLINE' });
 }
 
 export async function unblockCaller(key: string) {

@@ -13,6 +13,7 @@ import type {
 import { UnlockWallet } from './components/UnlockWallet';
 import { PageLoader } from './components/PageLoader';
 import { BottomMenuProvider } from './contexts/providers/BottomMenuProvider';
+import { guardGround } from './pages/requests/ground';
 import { ServiceProvider } from './contexts/providers/ServiceProvider';
 import { SnackbarProvider } from './contexts/providers/SnackbarProvider';
 import { ThemeProvider } from './contexts/providers/ThemeProvider';
@@ -34,6 +35,7 @@ import type {
   SwapPrompt,
   ThemeOfferPrompt,
   TwetchPrompt,
+  OutsiderPrompt,
   ProveHoldingsPrompt,
   UsbCheckRequest,
 } from './promptProtocol';
@@ -41,6 +43,7 @@ import { AppearShield } from './pages/requests/AppearShield';
 import { SwapRequestPage } from './pages/requests/SwapRequest';
 import { ThemeOfferRequestPage } from './pages/requests/ThemeOfferRequest';
 import { TwetchRequestPage } from './pages/requests/TwetchRequest';
+import { OutsiderRequestPage } from './pages/requests/OutsiderRequest';
 import { ProveHoldingsRequestPage } from './pages/requests/ProveHoldingsRequest';
 import { MintPrivateRequestPage } from './pages/requests/MintPrivateRequest';
 import { StreamGrantRequestPage } from './pages/requests/StreamGrantRequest';
@@ -71,6 +74,7 @@ type PromptScreen =
   | { kind: 'mintPrivate'; requestID: string; payload: MintPrivatePrompt }
   | { kind: 'twetch'; requestID: string; payload: TwetchPrompt }
   | { kind: 'swap'; requestID: string; payload: SwapPrompt }
+  | { kind: 'outsider'; requestID: string; payload: OutsiderPrompt }
   | { kind: 'proveHoldings'; requestID: string; payload: ProveHoldingsPrompt }
   | { kind: 'themeOffer'; requestID: string; payload: ThemeOfferPrompt };
 
@@ -498,6 +502,9 @@ const PromptApp = () => {
                 onResponse={() => void advance()}
               />
             )}
+            {screen.kind === 'outsider' && (
+              <OutsiderRequestPage key={screen.requestID} request={screen.payload} onResponse={() => void advance()} />
+            )}
             {screen.kind === 'proveHoldings' && (
               <ProveHoldingsRequestPage
                 key={screen.requestID}
@@ -518,6 +525,7 @@ const PromptApp = () => {
   );
 };
 
+guardGround();
 const root = document.getElementById('root');
 if (!root) throw new Error('Root element');
 ReactDOM.createRoot(root).render(

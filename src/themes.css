@@ -1582,10 +1582,26 @@
   button[style*='var(--bw-accent-hi), var(--bw-accent))'] {
   background: var(--bw-accent) !important;
 }
-/* Can't be pressed yet: a plain grey button instead of a faded one, whose words were too pale on a light panel. */
-:root[data-bw-pack='light'] [data-approval-scroll] [data-testid='approval-choices'] button:disabled {
+/* Can't be pressed yet: a plain grey button instead of a faded one, whose words were too pale on a light panel. A dashed
+   line round it says that it's off (an outline: it takes no room, so nothing moves when it comes on). */
+:root[data-bw-pack='light']
+  [data-approval-scroll]
+  [data-testid='approval-choices']
+  button:disabled:not([data-approval-main='red']) {
   opacity: 1 !important;
   color: var(--bw-muted) !important;
+  border-color: transparent !important;
+  outline: 1px dashed var(--bw-muted);
+  outline-offset: -1px;
+  cursor: default !important;
+}
+/* The careful card's red-tone main button keeps its own pale fill on every theme, so its words are its own too. */
+:root[data-bw-pack='light'] [data-approval-scroll] button[data-approval-main='red']:disabled {
+  opacity: 1 !important;
+  color: #6b4545 !important;
+  outline: 1px dashed #6b4545;
+  outline-offset: -1px;
+  cursor: default !important;
 }
 :root[data-bw-pack='light'] [data-approval-scroll] button[style*='var(--bw-accent-hi), var(--bw-accent))']:disabled {
   background: var(--bw-card2) !important;

@@ -5,6 +5,7 @@ import process from 'process';
 import ReactDOM from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { BottomMenuProvider } from './contexts/providers/BottomMenuProvider';
+import { guardGround } from './pages/requests/ground';
 import { ServiceProvider } from './contexts/providers/ServiceProvider';
 import { SnackbarProvider } from './contexts/providers/SnackbarProvider';
 import { ThemeProvider } from './contexts/providers/ThemeProvider';
@@ -25,6 +26,7 @@ const ping = () => chrome.runtime.sendMessage({ action: 'USB_PING' }).catch(() =
 ping();
 window.setInterval(ping, 20_000);
 
+guardGround();
 const root = document.getElementById('root');
 if (!root) throw new Error('Root element');
 ReactDOM.createRoot(root).render(

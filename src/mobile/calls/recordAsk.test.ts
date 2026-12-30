@@ -161,6 +161,6 @@ describe('wiring', () => {
   });
   test('the name on the card is the wallet’s, and never an unchecked one', () => {
     const bar = src('./RecordAskBar.tsx');
-    expect(bar).toContain("peer.verified ? bareName(peer.label) : 'The other person'");
+    expect(bar).toContain("peer.verified || peer.mine ? bareName(peer.label) : 'The other person'");
   });
 });

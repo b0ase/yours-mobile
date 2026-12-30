@@ -239,41 +239,34 @@ describe('row 233: two tabs paying one period at once give one payment', () => {
     }
   };
 
-  test('with navigator.locks: a tab whose run waits on the user does not hold up the other tab', async () => {
-    // Review fix: the lock was held while window.confirm waited, so the other tab's payDue (and its tick: low-funds
-    // checks, reminders) waited with it, for as long as the question stayed open.
+  test('an order that waits for the person’s answer holds up neither the next order nor another tab', async () => {
     await withLocks(sharedLocks(), async () => {
       makePot('1Pot', 'Rent', undefined, NOW);
-      const s = addSubscription(
-        {
-          potId: '1Pot',
-          payee: { name: 'Shop', address: '1Shop' },
-          amount: { value: 1, currency: 'USD' },
-          period: 'day',
-          start: NOW - 10 * DAY - 1000,
-          maxCount: null,
-        },
-        50,
-        NOW,
-      );
+      const add = (name: string, start: number) =>
+        addSubscription(
+          {
+            potId: '1Pot',
+            payee: { name, address: '1Shop' },
+            amount: { value: 1, currency: 'USD' },
+            period: 'day',
+            start,
+            maxCount: null,
+          },
+          50,
+          NOW,
+        );
+      const waits = add('Asked', NOW - 10 * DAY - 1000);
+      const next = add('Next', NOW - 1000);
       const payDue2 = await realm2();
       const network: string[] = [];
-      let answer: (yes: boolean) => void = () => undefined;
-      const asking = new Promise<boolean>((r) => (answer = r));
-      const a = payDue({ ...tabDeps('A', network), confirm: () => asking }, NOW);
-      await new Promise((r) => setTimeout(r, 20)); // A is now waiting on the user
-      let b: unknown;
-      try {
-        b = await Promise.race([
-          payDue2(tabDeps('B', network), NOW),
-          new Promise<'stuck'>((r) => setTimeout(() => r('stuck'), 200)),
-        ]);
-      } finally {
-        answer(false); // never leave tab A's run hanging for the tests after this one
-      }
-      expect(b).toEqual([]); // another window is paying: nothing here, try again next open
-      expect((await a)[0]).toMatchObject({ id: s.id, ok: true, txid: 'TX-A' });
-      expect(network).toEqual(['RAW-A']); // and B sent nothing
+      const a = await payDue({ ...tabDeps('A', network), agreed: () => false }, NOW);
+      expect(a.map((r) => [r.id, r.ok])).toEqual([
+        [waits.id, false],
+        [next.id, true],
+      ]);
+      const b = await payDue2({ ...tabDeps('B', network), agreed: () => true }, NOW);
+      expect(b.map((r) => [r.id, r.ok])).toEqual([[waits.id, false]]); // $11 is over the pot's cap
+      expect(network).toEqual(['RAW-A']);
     });
   });
 

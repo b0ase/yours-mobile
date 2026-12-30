@@ -127,7 +127,9 @@ export const ContactRow = ({
             label="Call"
             icon={<Phone size={12} />}
             disabled={!canCall(c)}
-            onClick={() => c.identityKey && void dial({ key: c.identityKey, label: c.name, verified: true })}
+            onClick={() =>
+              c.identityKey && void dial({ key: c.identityKey, label: c.name, verified: false, mine: true })
+            }
           />
           <ActionBtn
             label="Pay"

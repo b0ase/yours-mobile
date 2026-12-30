@@ -18,6 +18,7 @@ import {
   isCertificateDelete,
   isOneUseRequest,
   sheetCanTrust,
+  tickedByHand,
   sheetAnswer,
   sheetHash,
   sheetView,
@@ -45,8 +46,12 @@ import { EnvelopePresets } from '../../components/approval/EnvelopePresets';
 import { cutTo, plainText } from '../../services/plainText';
 import { envelopeUsdText } from '../../services/envelopes';
 import { payeeRows, type Payee } from './payeeRows';
+import { isPairedHost } from '../../services/originKey';
+import { siteName as pairedName } from '../../services/outsiderWarning';
 import { mainLabel, notNowLeavesUnticked, standingAnswers } from './cardAnswer';
 import { useFaceHold } from './faceHold';
+import { groundIsStill } from './ground';
+import { useAppearHold } from './useAppearHold';
 import { SaidText } from '../../components/approval/SaidText';
 import { PayeeRow } from './PayeeRow';
 import { rowSeen, textProbe, useChoiceSteps } from './choiceSteps';
@@ -191,6 +196,8 @@ export const BundleSheet = (props: {
 
   const send = async (choice: SheetChoice) => {
     const approve = choice === 'allow';
+    // Whatever the buttons look like by now: a call over the card, or gone from over it just now (ground.ts).
+    if (approve && !groundIsStill()) return;
     setBusy(true);
     setUsbError('');
     try {
@@ -210,6 +217,7 @@ export const BundleSheet = (props: {
         seenIDs: seenItems(choice).map((r) => r.requestID),
         bundleID: request.bundleID,
         decisions: answer.decisions,
+        byHand: approve ? tickedByHand(model, checked) : [],
         // Allow was tapped: an unticked new-site identity line is the person's choice (services/siteIdentity.ts).
         approved: choice === 'allow',
         // Not now to a card with nothing but unticked lines leaves them unticked just the same (leftUnticked.ts).
@@ -241,12 +249,7 @@ export const BundleSheet = (props: {
   const kind = approvalKindForSheet(model);
   const careful = kind === 'careful';
   // Each new sheet (a queued one promoted into this window included) holds Allow briefly (sheetControls.ts).
-  const [appearing, setAppearing] = useState(true);
-  useEffect(() => {
-    setAppearing(true);
-    const t = setTimeout(() => setAppearing(false), APPEAR_HOLD_MS);
-    return () => clearTimeout(t);
-  }, [request.bundleID]);
+  const appearing = useAppearHold(request.bundleID);
   const held = hold || appearing;
   const name = siteName(request.originator);
   const many = model.lines.length + (model.payment ? 1 : 0) > 1;
@@ -1101,7 +1104,8 @@ export const BundleSheet = (props: {
     >
       <ApprovalCard
         tone={careful || kind === 'signonce' ? 'red' : 'gold'}
-        site={request.originator}
+        // A pairing's own key is long and means nothing to a person: the name, as what it is, a claim.
+        site={isPairedHost(request.originator) ? `Says it is ${pairedName(request.originator)}` : request.originator}
         siteSub={underHeading || undefined}
         onClose={() => void send('notNow')}
         closeLabel="Deny and close"

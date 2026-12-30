@@ -143,7 +143,7 @@ What Apple/Play allow:
 
 **v1: pots + pay-on-open, own services, billing off**
 
-- `pots.ts` (model, schedule math `nextDue`/`dueItems`, `potCovers`), and `payDue(now)` called on app open/resume. `payDue` checks `checkAgentSpend`, pays through the existing send path from the pot account, logs, and advances `nextDue`. Missed periods are caught up in one batch tx (one output per missed payment, or one summed output), capped by `maxCatchUp` (default 3, with a confirm prompt beyond that).
+- `pots.ts` (model, schedule math `nextDue`/`dueItems`, `potCovers`), and `payDue(now)` called on app open/resume. `payDue` checks `checkAgentSpend`, pays through the existing send path from the pot account, logs, and advances `nextDue`. With more than one period due nothing is paid until the user has chosen: all (one tx, one output per payment), only the latest, or none and pause (`billsDue.ts`). Closing the question pays nothing. While a payment of that subscription is signed and waiting, or being signed in any window, nothing is asked and no answer is taken: its card says a payment is waiting to go through. App subscriptions only ever owe the latest.
 - Pots screen, create flow, cards, pause/resume, local notifications.
 - Remote config reader with billing off.
 - Our services only: an allowlist of payees (bChat, $b agent).

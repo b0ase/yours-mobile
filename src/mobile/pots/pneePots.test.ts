@@ -27,7 +27,9 @@ const {
   subProblem,
   usdToPnee,
 } = await import('./pots');
-const { payDue } = await import('./payDue');
+const { payDue: pay } = await import('./payDue');
+/** With more than one due, the person has said to pay them all; asking is tested in billsDue.test.ts. */
+const payDue: typeof pay = (deps, now) => pay({ agreed: () => true, ...deps }, now);
 const { pickPneeInputs, p2pkhSuffixHash } = await import('./pneePot');
 const { getAgentAccount, getAgentLog, setAgentStopped, setAllAgentsStopped } = await import('../agents/agentAccounts');
 
@@ -218,7 +220,7 @@ describe('PNEE pots: store and pay-on-open', () => {
 
   test('daily cap and Stop hold PNEE payments too', async () => {
     pneePot();
-    const s = order({ start: NOW - 5 * DAY - 1000 }); // 6 due, catch-up confirmed = $60 > $33 cap
+    const s = order({ start: NOW - 5 * DAY - 1000 }); // 6 due, all agreed = $60 > $33 cap
     let signs = 0;
     const deps = {
       bsvUsd: 0,
@@ -227,7 +229,6 @@ describe('PNEE pots: store and pay-on-open', () => {
       broadcast: async () => undefined,
       signPnee: async () => (signs++, { rawTx: 'b', txid: 't' }),
       broadcastPnee: async () => undefined,
-      confirm: async () => true,
     };
     expect((await payDue(deps, NOW))[0].ok).toBe(false);
     expect(signs).toBe(0);

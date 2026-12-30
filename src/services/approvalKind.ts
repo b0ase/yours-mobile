@@ -106,7 +106,7 @@ export const choiceLines = <L extends { checked: boolean; isNew?: boolean }>(lin
   lines.filter((l) => !l.isNew && !l.checked);
 
 export const withoutSuffix = (
-  lines: readonly { text: string; isNew?: boolean; privateLabel?: string }[],
+  lines: readonly { text: string; isNew?: boolean; privateLabel?: string; yours?: string }[],
   ticked: (i: number) => boolean,
 ) => {
   const off = lines.filter((l, i) => !l.isNew && !ticked(i));
@@ -118,7 +118,8 @@ export const withoutSuffix = (
 /** Longest name the button says whole; a site can choose a longer one, and the button has to fit. */
 const NAME_ON_BUTTON = 32;
 /** What one line is called on the button: "your balance", "your Ask b chats", or the key name the line quotes. */
-const leftOutName = (l: { text: string; privateLabel?: string }): string => {
+const leftOutName = (l: { text: string; privateLabel?: string; yours?: string }): string => {
+  if (l.yours) return l.yours;
   if (l.privateLabel) return `your ${l.privateLabel}`;
   const chosen = keysName(l.text);
   // The site's own name for its keys stays in quotes, so it never reads as the wallet's words.
