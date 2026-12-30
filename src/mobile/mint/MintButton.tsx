@@ -771,7 +771,7 @@ export const MintSheet = ({
 
         {/* Their own scrolling part, so any number of them leaves the choices in sight. */}
         {step === 'choose' && (
-          <div className="max-h-[45%] flex-none overflow-y-auto empty:hidden" data-testid="unfinished-runs">
+          <div className="max-h-[40%] flex-none overflow-y-auto empty:hidden" data-testid="unfinished-runs">
             <UnfinishedRuns apiContext={apiContext} satsPerKb={satsPerKb} onMinted={notifyMinted} />
           </div>
         )}

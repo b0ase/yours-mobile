@@ -360,6 +360,10 @@ describe('numbered copies', () => {
     const sheet = readFileSync(new URL('../mint/MintButton.tsx', import.meta.url), 'utf8');
     // The mint tiles open at the form, not at the first step.
     expect(sheet).toMatch(/step === 'media' && \(\s*<div[^>]*>\s*<UnfinishedRuns/);
+    // On the first step they scroll by themselves, so the choices under them stay in sight.
+    expect(sheet).toMatch(
+      /step === 'choose' && \(\s*<div className="max-h-\[\d+%\] flex-none overflow-y-auto[^>]*>\s*<UnfinishedRuns/,
+    );
     // Refused before anything is kept or sent.
     expect(sheet).toContain('beginRun(kept, () => mintNumberedRun(apiContext, input))');
     expect(sheet.indexOf('began = kept')).toBeLessThan(sheet.indexOf('beginRun(kept'));
