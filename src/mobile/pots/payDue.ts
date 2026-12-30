@@ -10,6 +10,7 @@
  */
 import { checkAgentSpend, getAgentLog, replaceAgentSpend, settleAgentSpend } from '../agents/agentAccounts';
 import { serialSpend } from '../agents/spendQueue';
+import { catchUp, paidBills, type PaidBills } from './paidBills';
 import { SUBSCRIPTIONS_ENABLED, PNEE_POTS_ENABLED } from '../storeBuild';
 import { spendingPausedStrict } from '../config/killSwitch';
 import {
@@ -105,6 +106,8 @@ export type PayDeps = {
    * is paid in this run. It never waits for the answer, so an open question holds up no other order and no other window.
    */
   agreed?: (s: Subscription, due: number[]) => boolean;
+  /** The list of paid bills all windows share (paidBills.ts). null: none (tests). */
+  bills?: PaidBills | null;
   notify?: (title: string, body: string) => void;
   /** Service subscriptions allowed (false in a store build). */
   subsOn?: boolean;
@@ -143,6 +146,7 @@ const stopsRead = (deps: PayDeps) => (deps.endStopped ? deps.endStopped().catch(
 /** More than one is due and the person hasn't said which to pay. */
 export const ASK_FIRST = 'More than one is due; choose which to pay';
 const MOVED_ON = 'Changed while this was being signed; nothing was sent';
+const BILLS_UNREAD = 'Couldn’t check which payments were made; will try again';
 const IN_OTHER_TAB = 'Being paid in another window';
 
 /** Pay everything due. Concurrent calls share one run, and tabs take turns, so a quick resume can't pay twice. */
@@ -194,6 +198,7 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
    * refused and pending forever. Nothing more is signed from such a pot in this run; its orders wait for the next.
    */
   const unsure = new Set<string>();
+  const bills = deps.bills === undefined ? paidBills() : deps.bills;
   /** This run, as the owner of a per-period claim (pots.ts claimPeriod): the cross-tab guard without navigator.locks. */
   const runId = `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   // Orders with a waiting payment first, so every unsure pot is known before any new signature (stable order otherwise).
@@ -203,6 +208,14 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
   for (const id of ids) {
     let s = getSub(id);
     if (!s) continue;
+    // Also a paused one: an old copy written over it can be a pause.
+    if (bills)
+      try {
+        await catchUp(bills, id);
+      } catch {
+        out.push({ id, ok: false, reason: BILLS_UNREAD });
+        continue;
+      }
     const pending = getPending(id);
     if (pending) {
       // b-Aware 25 Oct 2026: a waiting payment is only sent while its order is still live and its pot allows it.
@@ -225,7 +238,7 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
             reason: gate && !gate.ok ? gate.reason : 'Stopped: the waiting payment was not sent',
           };
         }
-        return settlePending(cur, pending, deps, now, unsure, true);
+        return settlePending(cur, pending, deps, now, unsure, true, bills);
       });
       out.push(r);
       if (!r.ok) continue; // still unsettled: never sign anything new for this order
@@ -349,9 +362,15 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
       const outputs = Array.from({ length: count }, () => ({ address, amount: perPeriod }));
       const refused = scheduledOutputsRefusal(outputs, address, perPeriod, count);
       if (refused) return fail(s, refused, deps);
-      // Claim these periods before signing, so a tab that starts now sees them taken (b-Aware row 233).
-      if (!claimPeriod(id, s.periodIndex, runId, now)) return { id, ok: false, reason: IN_OTHER_TAB };
+      // Claim these periods before signing, so a tab that starts now sees them taken (b-Aware row 233). With the shared list
+      // the claim is only what the screens go by: an old copy can bring back one that was let go, and the list decides.
+      if (!claimPeriod(id, s.periodIndex, runId, now) && !bills) return { id, ok: false, reason: IN_OTHER_TAB };
       try {
+        // And in the list every window shares, where nothing can be read late.
+        if (bills) {
+          const got = await bills.take(id, s.periodIndex, count, runId).catch(() => null);
+          if (!got) return { id, ok: false, reason: got === null ? BILLS_UNREAD : IN_OTHER_TAB };
+        }
         let signed: { rawTx: string; txid: string };
         try {
           signed = pnee
@@ -371,7 +390,9 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
         }
         // Signed but not sent: if another tab took these periods meanwhile (claim lost, or its record is there), this tx
         // is dropped unsent. Nothing was broadcast and pot signing holds no coins, so nothing is lost.
-        if (!holdsClaim(s.id, runId) || getPending(s.id)) return { id: s.id, ok: false, reason: IN_OTHER_TAB };
+        // With the shared list `sign` below asks the same of the list instead.
+        if ((!bills && !holdsClaim(s.id, runId)) || getPending(s.id))
+          return { id: s.id, ok: false, reason: IN_OTHER_TAB };
         // Its bills were skipped or paid while this was signed: it would pay what is no longer owed.
         if (getSub(s.id)?.periodIndex !== s.periodIndex) return { id: s.id, ok: false, reason: MOVED_ON };
         const p: PendingPayment = {
@@ -386,10 +407,15 @@ async function run(deps: PayDeps, now: number): Promise<PayOutcome[]> {
           to: address,
           ...(pnee ? { unit: 'PNEE' as const } : { sats: sats! * count }),
         };
+        if (bills) {
+          const kept = await bills.sign(p, runId, s.paidCount).catch(() => null);
+          if (!kept) return { id, ok: false, reason: kept === null ? BILLS_UNREAD : IN_OTHER_TAB };
+        }
         savePending(p); // before the broadcast: from here on these periods are only ever paid by this tx
-        return await settlePending(s, p, deps, now, unsure, false);
+        return await settlePending(s, p, deps, now, unsure, false, bills);
       } finally {
         releaseClaim(id, runId);
+        await bills?.free(id, runId).catch(() => undefined); // or by itself, in two minutes
       }
     });
     if (r) out.push(r);
@@ -409,9 +435,19 @@ async function settlePending(
   unsure: Set<string>,
   /** A waiting payment from an earlier run (not a tx just signed): its status is asked for first. */
   repost: boolean,
+  bills: PaidBills | null,
 ): Promise<PayOutcome> {
   // Checked again at broadcast time: the pause may have been switched on while this order was resolving or signing.
   if (await paused(deps)) return { id: s.id, ok: false, reason: 'Spending is paused' };
+  if (bills) {
+    const ours = await bills.isFor(p, s.paidCount, now).catch(() => null);
+    if (ours === null) return { id: s.id, ok: false, reason: BILLS_UNREAD };
+    if (!ours) {
+      // These bills are another payment's. This one is never sent.
+      if (getPending(s.id)?.txid === p.txid) clearPending(s.id);
+      return { id: s.id, ok: false, reason: IN_OTHER_TAB };
+    }
+  }
   const ms = deps.broadcastTimeoutMs ?? BROADCAST_TIMEOUT_MS;
   // A waiting payment the network already has (seen or mined) is paid: settled without posting it again. A re-post of a
   // mined tx can be answered REJECTED (its inputs are spent, by itself), which would leave it waiting for good.
@@ -453,6 +489,16 @@ async function settlePending(
       return { id: s.id, ok: false, reason: m };
     }
   settleAgentSpend(p.potId, p.txid, { action: 'sub-pay', detail: `Paid ${line}`, txid: p.txid });
+  // In the list first: what is written below can be undone by a window with an older copy, and is put right from it.
+  // If this fails its record stays: it is asked about again, known by then, and counted.
+  if (
+    bills &&
+    !(await bills.done(p, now).then(
+      () => true,
+      () => false,
+    ))
+  )
+    return { id: s.id, ok: false, reason: BILLS_UNREAD };
   // Counted already (crash after saveSub, before clearPending)? Then only clear. Otherwise it counts wherever the order is
   // now: it may have been paused and resumed, which skips, while this payment for the same bills was on its way.
   const cur = getSub(s.id) ?? s;
