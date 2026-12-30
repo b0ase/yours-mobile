@@ -462,8 +462,11 @@ export type InboundReport = {
   withheldSats: number;
   /** For the admission list (the guard writes them before the merge). */
   admissions: Admission[];
-  /** Coins ("txid.vout") that came as used by a payment this device doesn't have; the link can't be kept. */
-  unknownSpender?: string[];
+  /**
+   * Coins ("txid.vout") that came as used by a payment not completed, whatever becomes of that link here. `by`: the
+   * payment (its txid, else the copy's own number for it); `made`: when it was made, if this device can tell.
+   */
+  usedBy?: { op: string; by: string; made?: number }[];
   /**
    * The backup's ids of transactions on this page that this device doesn't hold yet (the merge inserts them): their
    * coins come in later pages, so they are checked for once the pass has caught up (services/pullIntegrity.ts).
@@ -1079,6 +1082,24 @@ export async function verifyInboundChunk(
   for (const o of outputs) {
     if (!o || typeof o.vout !== 'number') continue;
     const tx = await deviceTx(o.transactionId);
+    // Written down before anything below can drop the link: a coin that has lost it is only asked about once that payment
+    // is a week old (admitOnce), whether or not its bytes can be read here.
+    const from = o.txid ?? tx.txid;
+    if (o.spentBy != null && o.spendable !== true && from && (await spenderStatus(o.spentBy)) !== 'completed') {
+      const by = await deviceTx(o.spentBy);
+      const page = pageTx.get(o.spentBy);
+      const at =
+        page?.created_at ??
+        (typeof by.id === 'number'
+          ? (await store.findTransactions({ partial: { userId, transactionId: by.id }, noRawTx: true }))[0]?.created_at
+          : undefined);
+      const made = time(at as Date | undefined);
+      (report.usedBy ??= []).push({
+        op: `${from.toLowerCase()}.${o.vout}`,
+        by: by.txid ?? page?.txid ?? `${args.fromStorageIdentityKey}:${o.spentBy}`,
+        ...(Number.isNaN(made) ? {} : { made }),
+      });
+    }
     const filed =
       typeof tx.id === 'number'
         ? (await store.findOutputs({ partial: { userId, transactionId: tx.id, vout: o.vout } }))[0]
@@ -1203,10 +1224,7 @@ export async function verifyInboundChunk(
     if (!claimed && o.spentBy != null) {
       // Linked to a completed transaction: spent for good (a completed transaction never fails). Any other link could
       // free it later without a check (N1: a backup's failed transaction with no proof request), so it goes.
-      const by = await spenderStatus(o.spentBy);
-      if (by === 'completed') continue;
-      const from = o.txid ?? tx.txid;
-      if (by === undefined && from) (report.unknownSpender ??= []).push(`${from}.${o.vout}`);
+      if ((await spenderStatus(o.spentBy)) === 'completed') continue;
       o.spentBy = undefined;
       report.linksDropped++;
     }
@@ -1696,7 +1714,7 @@ export async function reservedByInFlight(
 }
 /**
  * Every coin that a payment made since `since` spends, whatever has become of it: when the latest of them was made. By its
- * own bytes; with none, every output its input BEEF carries ("txid.*").
+ * own bytes; with none that can be read, every output its input BEEF carries ("txid.*").
  */
 async function spentSince(store: AdmitStore, userId: number, since: number): Promise<Map<string, number>> {
   const out = new Map<string, number>();
@@ -1710,15 +1728,22 @@ async function spentSince(store: AdmitStore, userId: number, since: number): Pro
     const say = (coin: string) => out.set(coin, Math.max(at, out.get(coin) ?? 0));
     const [t] = await store.findTransactions({ partial: { userId, transactionId } });
     const got = txid ? await store.getProvenOrRawTx?.(txid).catch(() => undefined) : undefined;
-    const raw = [t?.rawTx, got?.rawTx, got?.proven?.rawTx].find((r) => r?.length);
-    try {
-      if (raw) {
+    let read = false;
+    for (const raw of [t?.rawTx, got?.rawTx, got?.proven?.rawTx]) {
+      if (read || !raw?.length) continue;
+      try {
         for (const i of Transaction.fromBinary(Array.from(raw)).inputs)
           if (i.sourceTXID) say(`${i.sourceTXID.toLowerCase()}.${i.sourceOutputIndex}`);
-      } else if (t?.inputBEEF?.length)
-        for (const b of Beef.fromBinary(Array.from(t.inputBEEF)).txs) say(`${b.txid.toLowerCase()}.*`);
+        read = true;
+      } catch {
+        // unreadable bytes: the next, then the input BEEF
+      }
+    }
+    if (read || !t?.inputBEEF?.length) continue;
+    try {
+      for (const b of Beef.fromBinary(Array.from(t.inputBEEF)).txs) say(`${b.txid.toLowerCase()}.*`);
     } catch {
-      // unreadable: says nothing of what it spends
+      // nothing readable: only the note of a link says what it spends
     }
   }
   return out;
@@ -2272,6 +2297,7 @@ async function admitOnce(
       return m;
     })());
   let spentLately: Promise<Map<string, number>> | undefined;
+  /** When the latest payment a copy has linked each coin to was made (InboundReport usedBy). */
   let linkedAt: Promise<Map<string, number>> | undefined;
   let reserved: Promise<{ outpoints: Set<string>; txids: Set<string> }> | undefined;
   const settleCoin = async (e: PendingAdmission) => {
@@ -2330,12 +2356,19 @@ async function admitOnce(
     // No copy calls it spendable: a coin check may have set it aside, which this device has no list of. Both must say so.
     if (e.quiet) {
       spentLately ??= spentSince(store, userId, now - HELD_REST_MS);
-      linkedAt ??= list.notes(identityKey);
+      linkedAt ??= list.notes(identityKey).then((notes) => {
+        const m = new Map<string, number>();
+        for (const [name, at] of notes) {
+          const [kind, op] = name.split('|');
+          if (kind === 'linked') m.set(op, Math.max(at, m.get(op) ?? 0));
+        }
+        return m;
+      });
       const lately = await spentLately;
       const used = Math.max(
         lately.get(`${e.txid}.${vout}`) ?? 0,
         lately.get(`${e.txid}.*`) ?? 0,
-        (await linkedAt).get(`linked|${e.txid}.${vout}`) ?? 0,
+        (await linkedAt).get(`${e.txid}.${vout}`) ?? 0,
       );
       if (used + HELD_REST_MS > now) {
         await list.put({ ...e, held: true, nextAt: Math.min(used, now) + HELD_REST_MS });
@@ -3035,15 +3068,17 @@ export function installInboundSyncGuard(cls: { prototype: object }): () => void 
       return { done: false, inserts: 0, updates: 0 };
     }
     const report = await verifyInboundChunk(this, args, chunk, v, { requeueHeld: fromStart, syncMap: once });
-    if (report.unknownSpender?.length) {
-      // Kept from the first time it came so: seeing it again doesn't start its week again.
+    if (report.usedBy?.length) {
+      // Kept as it was first written: seeing it again doesn't start its week again.
       try {
         const list = admissionListFor(this.getSettings!()!.storageIdentityKey!);
         const notes = await list.notes(identityKey);
-        for (const op of report.unknownSpender)
-          if (!notes.has(`linked|${op}`)) await list.setNote(identityKey, `linked|${op}`, Date.now());
+        for (const { op, by, made } of report.usedBy) {
+          const name = `linked|${op}|${by}`;
+          if (!notes.has(name)) await list.setNote(identityKey, name, Math.min(made ?? Infinity, Date.now()));
+        }
       } catch (e) {
-        v.log?.('[inbound-sync] coins used by payments not here were not noted:', e);
+        v.log?.('[inbound-sync] coins the backup says a payment uses were not noted:', e);
         throw new Error(UNCHECKED_PAGE);
       }
     }

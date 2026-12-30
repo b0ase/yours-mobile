@@ -193,37 +193,133 @@ describe('coins a copy was still checking when it filled a backup', () => {
       expect((await row()).spendable).toBe(true);
     }, 60_000);
 
-  test('one that came as used by a payment this device has no copy of: held for a week from when it came', async () => {
-    await used(0);
-    await w.sync('B');
-    const [u] = await w.B.s.findUsers({ partial: {} });
-    const coin = (await outs(w.B.s)).find((o) => !o.spendable && o.spentBy == null && o.change)!;
-    const [t] = await w.B.s.findTransactions({ partial: { transactionId: coin.transactionId }, noRawTx: true });
-    const [full] = await w.B.s.findOutputs({ partial: { outputId: coin.outputId } });
-    const report = await verifyInboundChunk(
-      w.B.s as never,
-      { identityKey: w.identityKey, fromStorageIdentityKey: 'some backup' } as never,
-      {
-        fromStorageIdentityKey: 'some backup',
-        userIdentityKey: w.identityKey,
-        transactions: [{ ...t, transactionId: 901, userId: u.userId }],
-        outputs: [{ ...full, outputId: 902, transactionId: 901, vout: 77, spendable: false, spentBy: 999 }],
-      } as never,
-      w.B.verifier,
-    );
-    expect(report.unknownSpender).toEqual([`${coin.txid}.77`]);
-    expect(report.admissions).toEqual([]);
+  describe('one that came as used by a payment, the link dropped here', () => {
+    /** B has the coin on file, held; a page from some copy then says `spentBy` 999 has it. */
+    const page = async (o: { filed: boolean; spender?: object; when?: number }) => {
+      await used(0);
+      await w.sync('B');
+      const [u] = await w.B.s.findUsers({ partial: {} });
+      const coin = (await outs(w.B.s)).find((x) => !x.spendable && x.spentBy == null && x.change)!;
+      const [t] = await w.B.s.findTransactions({ partial: { transactionId: coin.transactionId }, noRawTx: true });
+      const [full] = await w.B.s.findOutputs({ partial: { outputId: coin.outputId } });
+      const report = await verifyInboundChunk(
+        w.B.s as never,
+        { identityKey: w.identityKey, fromStorageIdentityKey: 'some copy' } as never,
+        {
+          fromStorageIdentityKey: 'some copy',
+          userIdentityKey: w.identityKey,
+          outputBaskets: await w.B.s.findOutputBaskets({ partial: {} }),
+          transactions: [
+            { ...t, transactionId: 901, userId: u.userId },
+            ...(o.spender
+              ? [{ ...t, transactionId: 999, reference: 'r999', txid: 'ee'.repeat(32), ...o.spender }]
+              : []),
+          ],
+          outputs: [
+            {
+              ...full,
+              outputId: 902,
+              transactionId: 901,
+              vout: o.filed ? full.vout : 77,
+              spendable: false,
+              spentBy: 999,
+              updated_at: new Date(Date.now() + (o.when ?? HOUR)),
+            },
+          ],
+        } as never,
+        w.B.verifier,
+      );
+      return { report, op: `${coin.txid}.${o.filed ? coin.vout : 77}`, coin };
+    };
 
-    const list = admissionListFor(w.B.s.getSettings().storageIdentityKey);
-    for (const o of (await outs(w.B.s)).filter((x) => x.txid === coin.txid))
-      await list.setNote(w.identityKey, `linked|${o.txid}.${o.vout}`, Date.now());
-    for (const e of await list.list(w.identityKey)) await list.put({ ...e, quiet: true } as never);
-    await w.admit(w.B);
-    expect((await outs(w.B.s)).find((o) => o.outputId === coin.outputId)!.spendable).toBe(false);
-    w.advance(7.1 * 24 * HOUR);
-    await w.admit(w.B);
-    expect((await outs(w.B.s)).find((o) => o.outputId === coin.outputId)!.spendable).toBe(true);
-  }, 60_000);
+    for (const filed of [true, false])
+      test(`written down: a coin this device ${filed ? 'has on file' : 'has never seen'}, a payment it has no copy of`, async () => {
+        const { report, op } = await page({ filed });
+        expect(report.linksDropped).toBe(1);
+        expect(report.usedBy).toEqual([{ op, by: 'some copy:999' }]);
+        expect(report.admissions.some((a) => a.kind === 'coin' && `${a.txid}.${a.vout}` === op)).toBe(false);
+      }, 60_000);
+
+    test('written down too when the page changes nothing here, and for a payment it knows, by when that was made', async () => {
+      expect((await page({ filed: true, when: -1000 * HOUR })).report.usedBy?.length).toBe(1);
+      w.close();
+      const made = new Date(Date.now() - 2 * HOUR);
+      const { report, op } = await page({ filed: true, spender: { status: 'failed', created_at: made } });
+      expect(report.usedBy).toEqual([{ op, by: 'ee'.repeat(32), made: made.getTime() }]);
+      w.close();
+      expect((await page({ filed: false, spender: { status: 'completed' } })).report.usedBy).toBeUndefined();
+    }, 60_000);
+
+    test('it then waits a week from that, whatever else says it is unspent', async () => {
+      const { op, coin } = await page({ filed: true });
+      const list = admissionListFor(w.B.s.getSettings().storageIdentityKey);
+      await list.setNote(w.identityKey, `linked|${op}|some copy:999`, Date.now());
+      for (const e of await list.list(w.identityKey)) await list.put({ ...e, quiet: true } as never);
+      const free = async () => (await outs(w.B.s)).find((o) => o.outputId === coin.outputId)!.spendable;
+      await w.admit(w.B);
+      expect(await free()).toBe(false);
+      w.advance(7.1 * 24 * HOUR);
+      await w.admit(w.B);
+      expect(await free()).toBe(true);
+    }, 60_000);
+
+    test('a page that comes through a sync leaves its note, once', async () => {
+      await used(0);
+      const coin = (await outs(w.A.s)).find((o) => o.spendable && o.change)!;
+      const [b] = await w.backup.findOutputs({ partial: { txid: coin.txid, vout: coin.vout }, noScript: true });
+      const [t] = await w.backup.findTransactions({ partial: { transactionId: b.transactionId } });
+      const made = new Date(Date.now() - 24 * HOUR);
+      const by = await w.backup.insertTransaction({
+        ...t,
+        transactionId: 0,
+        txid: 'ee'.repeat(32),
+        reference: 'made on a lost device',
+        status: 'failed',
+        provenTxId: undefined,
+        rawTx: [1, 2, 3], // unreadable
+        inputBEEF: undefined,
+        created_at: made,
+      });
+      await w.backup.updateOutput(b.outputId, { spendable: false, spentBy: by });
+      await w.sync('B');
+      const notes = await admissionListFor(w.B.s.getSettings().storageIdentityKey).notes(w.identityKey);
+      expect(notes.get(`linked|${coin.txid}.${coin.vout}|${'ee'.repeat(32)}`)).toBe(made.getTime());
+      const free = async () => (await outs(w.B.s)).find((o) => o.txid === coin.txid && o.vout === coin.vout)!.spendable;
+      await requeueHeldCoins(store(), w.identityKey);
+      await w.admit(w.B);
+      expect(await free()).toBe(false);
+      w.advance(6.1 * 24 * HOUR);
+      await w.admit(w.B);
+      expect(await free()).toBe(true);
+    }, 60_000);
+
+    test('a payment whose bytes can’t be read: what its input BEEF carries is held', async () => {
+      const { Beef } = await import('@bsv/sdk');
+      await used(0);
+      await w.sync('B');
+      await w.admit(w.B);
+      const mine = (await outs(w.B.s)).find((o) => o.spendable && o.change)!;
+      const beef = new Beef();
+      beef.mergeTransaction(w.chain.txs.get(mine.txid!)!.tx);
+      const [like] = await w.B.s.findTransactions({ partial: { transactionId: mine.transactionId }, noRawTx: true });
+      await w.B.s.insertTransaction({
+        ...like,
+        transactionId: 0,
+        txid: 'ab'.repeat(32),
+        rawTx: [1, 2, 3],
+        inputBEEF: beef.toBinary(),
+        status: 'failed',
+        provenTxId: undefined,
+        reference: 'unreadable',
+        created_at: new Date(Date.now()),
+      });
+      await w.B.s.updateOutput(mine.outputId, { spendable: false });
+      await requeueHeldCoins(store(), w.identityKey);
+      await w.admit(w.B);
+      expect((await outs(w.B.s)).find((o) => o.outputId === mine.outputId)!.spendable).toBe(false);
+      expect(await progress()).toMatchObject({ held: true });
+    }, 60_000);
+  });
 
   test('a restore keeps the date a payment was made: that is what a week is counted from', async () => {
     await used(0);
