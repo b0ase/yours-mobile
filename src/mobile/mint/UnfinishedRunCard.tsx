@@ -14,8 +14,10 @@ export const runLock = (run: Pick<UnfinishedRun, 'id' | 'account'>) => `numbered
 export const keepPlace =
   (run: UnfinishedRun) =>
   (place: Pick<UnfinishedRun, 'masterId' | 'from' | 'sending'>): boolean => {
-    const { sending: _s, note: _n, ...rest } = run;
-    return place.from > run.editions ? clearRun(run) : saveRun({ ...rest, ...place });
+    const { sending: _s, note: _n, attempt: _a, ...rest } = run;
+    return place.from > run.editions
+      ? clearRun(run)
+      : saveRun({ ...rest, ...place, ...(place.sending && { attempt: crypto.randomUUID() }) });
   };
 
 /** The numbered runs this account began and didn't finish: each carries on from the next copy. */
@@ -62,7 +64,7 @@ const UnfinishedRunCard = ({
           setRun(null);
           return setMsg(`“${run.title}” was finished or removed in another tab.`);
         }
-        if (now.from !== run.from || now.masterId !== run.masterId || `${now.sending}` !== `${run.sending}`) {
+        if (now.from !== run.from || now.masterId !== run.masterId || now.attempt !== run.attempt) {
           setRun(now);
           return setMsg('Another tab has carried on with this since. This is where it is now.');
         }
@@ -89,7 +91,7 @@ const UnfinishedRunCard = ({
         setRun(null);
         setMsg(`All ${n(now.editions)} copies of “${now.title}” are minted.`);
       } catch (e) {
-        if (e instanceof NumberedRunStopped) setRun({ ...now, from: e.next, sending: e.unsure });
+        if (e instanceof NumberedRunStopped) setRun(loadRuns(now.account).find((r) => r.id === now.id) ?? null);
         throw e;
       } finally {
         onMinted();

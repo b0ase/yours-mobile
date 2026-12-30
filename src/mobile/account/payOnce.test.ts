@@ -12,7 +12,7 @@ import { movedOn, sendPlan } from '../holderDrop/sendPlan';
 import { AccountChangedError } from '../../services/pageAccount';
 import { makeResilientTransport } from '../../utils/resilientChromeTransport';
 import { classifySendError } from '../../utils/sendErrors';
-import { JobBusyError, oneJobAtATime, PartUnsureError, payPartOnce, sendPart } from './payOnce';
+import { JobBusyError, oneJobAtATime, PartUnsureError, payPartOnce, sendPart, settlePart } from './payOnce';
 import { paidParts } from './paidParts';
 
 const memory = () => {
@@ -101,9 +101,55 @@ describe('has it gone out?', () => {
     await expect(go()).rejects.toThrow(PartUnsureError);
     await expect(go()).rejects.toThrow('Check History');
     expect(w.out.length).toBe(1);
-    parts.forget('k'); // they looked: it isn't there
+    const unsure = (await go().catch((e: unknown) => e)) as PartUnsureError;
+    expect(await settlePart(parts, unsure, null)).toBe(''); // they looked: it isn't there
     const id = await go();
     expect([await go(), w.out.length]).toEqual([id, 2]);
+  });
+  test('an old answer never wipes what another tab has noted since', async () => {
+    const s = memory();
+    const [one, two] = [paidParts('bounty', 'A', s), paidParts('bounty', 'A', s)];
+    const w = walletThat({ lose: [1, 2] });
+    const go = (p: typeof one) => payPartOnce(p, 'k', 'The transfer', w.ctx, pay, (t) => t).catch((e: unknown) => e);
+    const asked = (await go(one)) as PartUnsureError;
+    const askedToo = (await go(two)) as PartUnsureError; // the same question, in a second tab
+    expect(w.out.length).toBe(1);
+
+    // The second says no and sends again, and that answer is lost too: the first tab's "no" isn't about that one.
+    expect(await settlePart(two, askedToo, null)).toBe('');
+    const later = (await go(two)) as PartUnsureError;
+    expect(await settlePart(one, asked, null)).toContain('dealt with in another tab');
+    expect(one.maybe('k')).toBe(later.mark);
+
+    // It is found in History: the first tab's old "no" keeps the id, says so, and nothing is sent again.
+    const id = 'cd'.repeat(32);
+    expect(await settlePart(two, later, id)).toBe('');
+    expect(await settlePart(one, asked, null)).toContain('already sent');
+    expect(await go(one)).toBe(id);
+    expect(w.out.length).toBe(2);
+
+    // "Do it again anyway" is a separate, deliberate step, for that very payment only.
+    expect(one.again('k', 'ef'.repeat(32))).toBe(false);
+    expect(one.get('k')).toBe(id);
+    expect(one.again('k', id)).toBe(true);
+    expect(one.get('k')).toBeUndefined();
+  });
+  test('no answer is taken while that part is being sent', async () => {
+    const parts = paidParts('bounty', 'A', memory());
+    const old = new PartUnsureError('The transfer', 'k', '?old');
+    let end = (_: { txid: string }) => {};
+    const sending = payPartOnce(
+      parts,
+      'k',
+      'The transfer',
+      walletThat().ctx,
+      () => new Promise<{ txid: string }>((ok) => (end = ok)),
+      (t) => t,
+    );
+    expect(await settlePart(parts, old, null)).toContain('in another tab');
+    expect(parts.maybe('k')).toBeDefined();
+    end({ txid: 'ab' });
+    expect(await sending).toBe('ab');
   });
   test('when it can’t be written down, nothing is sent', async () => {
     const full = {
@@ -243,6 +289,42 @@ describe('numbered copies', () => {
     expect(store.loadRuns('A', t)).toEqual([]);
   });
 
+  test('each attempt has its own name, so an answer about an earlier one is out of date', () => {
+    const run = { ...began(), masterId: `${'ab'.repeat(32)}_0` };
+    const before = globalThis.localStorage;
+    const s = memory();
+    Object.defineProperty(globalThis, 'localStorage', { value: s, configurable: true });
+    try {
+      const place = { masterId: run.masterId, from: 1, sending: [1, 100] as [number, number] };
+      keepPlace(run)(place);
+      const [first] = store.loadRuns('A');
+      keepPlace(run)(place);
+      const [second] = store.loadRuns('A');
+      expect(first.attempt).toBeTruthy();
+      expect(second.attempt).not.toBe(first.attempt);
+      expect(store.settled(second, { out: false })?.attempt).toBeUndefined();
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { value: before, configurable: true });
+    }
+  });
+
+  test('stopped by a switch: says what is minted, and carries on without the file or a second master', async () => {
+    const s = memory();
+    const w = walletThat();
+    const real = w.ctx.wallet.createAction;
+    let asked = 0;
+    w.ctx.wallet.createAction = ((a: CreateActionArgs) =>
+      ++asked > 2 ? Promise.reject(Object.assign(new AccountChangedError(), { notSent: true })) : real(a)) as never;
+    const e = await mintNumberedRun(w.ctx, { ...input(), save: keep(began(), s) }, deps).catch((x: unknown) => x);
+    expect((e as Error).message).toMatch(/Copies 1 to 100 are minted|Minted 100 of 300/);
+    const [run] = store.loadRuns('A', s);
+    expect([run.from, run.sending]).toEqual([101, undefined]);
+    const later = walletThat();
+    const done = await mintNumberedRun(later.ctx, store.resumeInput(run), deps);
+    expect(done.masterId).toBe(run.masterId);
+    expect(later.out).toEqual(['copy 101/300', 'copy 201/300']);
+  });
+
   test('a page that closes at any moment leaves its place', async () => {
     const s = memory();
     const seen: string[] = [];
@@ -366,5 +448,8 @@ test('releases, posts, bounties and single mints use the same rule', () => {
     expect(src(f)).toMatch(/payPartOnce\(/);
     expect(src(f)).toMatch(/oneJobAtATime\(/);
     expect(src(f)).toMatch(/<UnsurePart\s/);
+    // the person's answer goes through settlePart, under the payment's lock
+    expect(src(f)).toMatch(/settlePart\(/);
+    expect(src(f)).not.toMatch(/(paid|parts|paidParts\(.*\))\.(forget|add)\(/);
   }
 });

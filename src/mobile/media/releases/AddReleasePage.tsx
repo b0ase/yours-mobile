@@ -32,7 +32,7 @@ import {
 import { accountWatch } from '../../account/accountWatch';
 import { forOneAccount, partNumbers } from '../../account/oneAccount';
 import { paidParts, partKey, wordsKey, type PaidParts } from '../../account/paidParts';
-import { oneJobAtATime, PartUnsureError, payPartOnce } from '../../account/payOnce';
+import { oneJobAtATime, PartUnsureError, payPartOnce, settlePart } from '../../account/payOnce';
 import { UnsurePart } from '../../account/UnsurePart';
 import { isAccountChanged } from '../../../services/pageAccount';
 
@@ -156,14 +156,19 @@ const AddReleasePage = () => {
 
   /** A track, or the release itself, that may have gone out: only the person can say, after looking in History. */
   const [unsure, setUnsure] = useState<{ part: PartUnsureError; paid: PaidParts } | null>(null);
-  const looked = (txid: string | null) => {
+  const looked = async (txid: string | null) => {
     if (!unsure) return;
     const { part, paid } = unsure;
+    const release = part.part === 'The release';
+    const told = await settlePart(paid, part, txid && (release ? txid : `${txid}_0`));
+    setUnsure(null);
+    setError(told);
+    if (!told && txid && release) setDone(txid);
+  };
+  const again = () => {
+    if (unsure) unsure.paid.again(unsure.part.key, unsure.part.mark);
     setUnsure(null);
     setError('');
-    if (txid === null) return void paid.forget(part.key);
-    paid.add(part.key, part.part === 'The release' ? txid : `${txid}_0`);
-    if (part.part === 'The release') setDone(txid);
   };
 
   const publish = async () => {
@@ -182,7 +187,7 @@ const AddReleasePage = () => {
       const whole = wordsKey(cover, JSON.stringify(fields), ...keys);
       await oneJobAtATime(`release.${account ?? 'default'}.${whole}`, async () => {
         const already = paid.get(whole);
-        if (already) throw new PartUnsureError('This release', whole, true);
+        if (already) throw new PartUnsureError('This release', whole, already, true);
         for (let i = 0; i < tracks.length; i++) {
           const t = tracks[i];
           setBusy(`Publishing track ${i + 1} of ${tracks.length}…`);
@@ -413,7 +418,13 @@ const AddReleasePage = () => {
             </p>
             {error && <p className="text-xs text-[#F97066]">{error}</p>}
             {unsure && (
-              <UnsurePart unsure={unsure.part} needsId onSent={(id) => looked(id)} onNotSent={() => looked(null)} />
+              <UnsurePart
+                unsure={unsure.part}
+                needsId
+                onSent={(id) => void looked(id)}
+                onNotSent={() => void looked(null)}
+                onAgain={again}
+              />
             )}
             {confirming ? (
               <div

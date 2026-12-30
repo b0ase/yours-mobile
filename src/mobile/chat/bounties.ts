@@ -5,6 +5,7 @@
  * webhook) → paid (the payer's wallet sends, then posts the txid). The server never holds keys:
  * "Pay" fetches a transfer spec and this wallet performs it with its normal approval.
  */
+import { wordsKey } from '../account/paidParts';
 
 export type BountyStatus = 'open' | 'claimed' | 'merged' | 'paid' | string;
 
@@ -142,6 +143,26 @@ export const roomTokenFrom = (id: string, details: unknown): RoomToken | null =>
   return { id: tokenIdOf(id), symbol: str(d.token.sym) ?? 'TOKEN', dec };
 };
 
+/** A handle, however the server spells it: "$Dev", "@dev" and "dev" are one person. */
+const name = (h: string | null) => (h ?? '').toLowerCase().replace(/^[@$]/, '');
+
+/**
+ * What each transfer of a payout is remembered as, so it is paid once (account/payOnce.ts): the bounty, the person, and
+ * what is sent, never where the server happened to list it or how it spelled the name. Its amount isn't in the name
+ * either (that moves with the price); two of the same kind are told apart by which is the larger.
+ */
+export const payoutKeys = (ticker: string, s: PayoutSpec): string[] => {
+  const kind = (t: Transfer) => (t.type === 'bsv' ? 'bsv' : `bsv21:${tokenIdOf(t.tokenId)}`);
+  const amount = (t: Transfer) => (t.type === 'bsv' ? BigInt(t.sats) : BigInt(t.amountRaw));
+  const all = s.transfers.map((t, i) => ({ i, kind: kind(t), amount: amount(t) }));
+  return all.map((t) => {
+    const before = all.filter(
+      (o) => o.kind === t.kind && (o.amount > t.amount || (o.amount === t.amount && o.i < t.i)),
+    ).length;
+    return wordsKey(seenKey(ticker, s.bountyNo), name(s.claimant), t.kind, `${before}`);
+  });
+};
+
 /**
  * What the payer pressed Pay on, against what the server says to send: the same bounty and claimant, and no more than
  * the reward the list showed, in the room's own token. Null when they match. `roomTokenId` null: the room has no token, or
@@ -149,7 +170,6 @@ export const roomTokenFrom = (id: string, details: unknown): RoomToken | null =>
  */
 export function payoutProblem(b: Bounty, s: PayoutSpec, roomTokenId: string | null): string | null {
   const wrong = (what: string) => `This payout ${what}. Nothing was sent; refresh and look again.`;
-  const name = (h: string | null) => (h ?? '').toLowerCase().replace(/^[@$]/, '');
   if (s.bountyNo !== b.bounty_no || !name(b.claimed_by) || name(s.claimant) !== name(b.claimed_by))
     return wrong('is not for the bounty and person shown');
   const sats = s.transfers.reduce((n, t) => n + (t.type === 'bsv' ? t.sats : 0), 0);

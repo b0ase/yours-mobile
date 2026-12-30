@@ -21,6 +21,8 @@ export type UnfinishedRun = {
   copyCover: { base64Content: string; contentType: string };
   /** The part whose answer hasn't come: it may be on chain. */
   sending?: 'master' | [number, number];
+  /** That attempt's own name: an answer about an earlier one never settles it. */
+  attempt?: string;
   /** Why it stopped, when it did. */
   note?: string;
 };
@@ -80,7 +82,7 @@ export const settled = (
   run: UnfinishedRun,
   went: { out: false } | { out: true; txid?: string },
 ): UnfinishedRun | null => {
-  const { sending, note: _note, ...rest } = run;
+  const { sending, note: _note, attempt: _attempt, ...rest } = run;
   if (!sending) return rest;
   if (sending === 'master') return went.out && went.txid ? { ...rest, masterId: `${went.txid}_0`, from: 1 } : null;
   if (!went.out) return { ...rest, from: sending[0] };

@@ -327,6 +327,8 @@ import {
   transferLabel,
   unseenForMe,
   type Bounty,
+  payoutKeys,
+  seenKey,
 } from '../chat/bounties';
 import { PullToRefresh } from '../ui/PullToRefresh';
 import { DmsPage, type DmConversationProps } from '../chat/DmsPage';
@@ -365,8 +367,8 @@ import { useMarketAllowed } from '../region/useRegion';
 import { BPulse } from '../../components/BPulse';
 import { forOneAccount } from '../account/oneAccount';
 import { accountWatch } from '../account/accountWatch';
-import { paidParts, wordsKey, type PaidParts } from '../account/paidParts';
-import { oneJobAtATime, PartUnsureError, payPartOnce } from '../account/payOnce';
+import { paidParts, type PaidParts } from '../account/paidParts';
+import { oneJobAtATime, PartUnsureError, payPartOnce, settlePart } from '../account/payOnce';
 import { UnsurePart } from '../account/UnsurePart';
 
 /**
@@ -2389,12 +2391,11 @@ const BountiesSheet = ({
 
   /** A transfer that may have gone out: only the person can say, after looking in History. */
   const [unsure, setUnsure] = useState<{ part: PartUnsureError; paid: PaidParts } | null>(null);
-  const looked = (txid: string | null) => {
+  const looked = async (txid: string | null) => {
     if (!unsure) return;
-    if (txid === null) unsure.paid.forget(unsure.part.key);
-    else unsure.paid.add(unsure.part.key, txid);
+    const told = await settlePart(unsure.paid, unsure.part, txid);
     setUnsure(null);
-    setError('');
+    setError(told);
   };
 
   const pay = async () => {
@@ -2412,15 +2413,14 @@ const BountiesSheet = ({
     // A bounty is paid once: each transfer is noted for good, so another press, or another tab, never sends it again.
     const account = accountWatch.pageAccount();
     const paid = paidParts('bounty', account);
-    const job = `${room.ticker}#${paying.bountyNo}`;
+    const job = seenKey(room.ticker, paying.bountyNo);
+    const keys = payoutKeys(room.ticker, paying);
     const send = async () => {
       for (const [i, t] of paying.transfers.entries()) {
         const part = `${transferLabel(t, payout?.token ?? null)} to ${t.address}`;
-        // Not by its amount: that moves with the price, and it would look like another payment.
-        const key = wordsKey(job, paying.claimant, `${i}`);
         lastTxid = await payPartOnce(
           paid,
-          key,
+          keys[i],
           part,
           ctx,
           async (c) => {
@@ -2463,7 +2463,7 @@ const BountiesSheet = ({
         ts.map((t) => `${transferLabel(t, payout?.token ?? null)} to ${t.address}`).join(', ');
       setError(
         sent
-          ? `${confirmed ? 'Recorded as paid, but not' : 'Not'} all of it went out: ${errText(e)} Sent: ${words(paying.transfers.slice(0, sent))}. Not sent: ${words(paying.transfers.slice(sent))}.`
+          ? `${confirmed ? 'Recorded as paid, but not' : 'Not'} all of it went out: ${errText(e)} Sent: ${words(paying.transfers.slice(0, sent))}. ${e instanceof PartUnsureError ? 'Not known to be sent' : 'Not sent'}: ${words(paying.transfers.slice(sent))}.`
           : errText(e),
       );
       if (confirmed) await load();
@@ -2510,7 +2510,12 @@ const BountiesSheet = ({
         </div>
         {unsure && (
           <div className="mt-3">
-            <UnsurePart unsure={unsure.part} needsId onSent={(id) => looked(id)} onNotSent={() => looked(null)} />
+            <UnsurePart
+              unsure={unsure.part}
+              needsId
+              onSent={(id) => void looked(id)}
+              onNotSent={() => void looked(null)}
+            />
           </div>
         )}
         {error && (

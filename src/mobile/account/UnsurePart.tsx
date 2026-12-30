@@ -12,11 +12,14 @@ export const UnsurePart = ({
   needsId,
   onSent,
   onNotSent,
+  onAgain,
 }: {
   unsure: PartUnsureError;
   needsId?: boolean;
   onSent: (txid: string) => void;
   onNotSent: () => void;
+  /** For one that certainly went out (`unsure.done`): the person means to pay for it again. */
+  onAgain?: () => void;
 }) => {
   const [txid, setTxid] = useState('');
   const id = txid.trim().toLowerCase();
@@ -49,14 +52,16 @@ export const UnsurePart = ({
             It went out
           </button>
         )}
-        <button
-          type="button"
-          className={BTN}
-          style={{ background: '#3a1f1f', color: 'var(--bw-lt-danger, #FDA29B)' }}
-          onClick={onNotSent}
-        >
-          {unsure.done ? 'Do it again anyway' : 'I checked: it didn’t go out'}
-        </button>
+        {(!unsure.done || onAgain) && (
+          <button
+            type="button"
+            className={BTN}
+            style={{ background: '#3a1f1f', color: 'var(--bw-lt-danger, #FDA29B)' }}
+            onClick={unsure.done ? onAgain : onNotSent}
+          >
+            {unsure.done ? 'Do it again anyway' : 'I checked: it didn’t go out'}
+          </button>
+        )}
       </div>
     </div>
   );

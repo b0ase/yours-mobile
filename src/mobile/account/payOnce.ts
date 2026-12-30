@@ -99,6 +99,8 @@ export class PartUnsureError extends Error {
     /** What it is, for people: "Track 2". */
     readonly part: string,
     readonly key: string,
+    /** The attempt it is about (paidParts.ts start), or the id it went out as. */
+    readonly mark = '',
     readonly done = false,
   ) {
     super(done ? `${part} already went out.` : `${part} may have gone out. ${MAY_BE_OUT}`);
@@ -119,17 +121,42 @@ export async function payPartOnce<C extends { wallet: object }>(
   idOf: (txid: string) => string,
   o: { signsText?: boolean } = {},
 ): Promise<string> {
-  const had = parts.get(key);
-  if (had) return had;
-  if (parts.maybe(key)) throw new PartUnsureError(part, key);
-  if (!parts.start(key)) throw new Error(NO_ROOM);
-  const r = await sendPart(ctx, run, o);
-  if (r.out === 'yes') {
-    const id = idOf(r.value.txid);
-    parts.add(key, id);
-    return id;
+  return oneJobAtATime(partLock(parts, key), async () => {
+    const had = parts.get(key);
+    if (had) return had;
+    const open = parts.maybe(key);
+    if (open) throw new PartUnsureError(part, key, open);
+    const mark = parts.start(key);
+    if (!mark) throw new Error(NO_ROOM);
+    const r = await sendPart(ctx, run, o);
+    if (r.out === 'yes') {
+      const id = idOf(r.value.txid);
+      parts.add(key, id);
+      return id;
+    }
+    if (r.out === 'maybe') throw new PartUnsureError(part, key, mark);
+    parts.forget(key);
+    throw asError(r.why, part);
+  });
+}
+/** Paying a part and answering for it take the same lock: an answer never lands while a tab is sending that part. */
+const partLock = (parts: PaidParts, key: string) => `part.${parts.at}.${key}`;
+
+/**
+ * What the person found in History for a part that may have gone out: its id, or null for "it didn't". Returns '' when
+ * that settled it, else what to tell them: another tab knew more, and what it noted stands.
+ */
+export async function settlePart(parts: PaidParts, part: PartUnsureError, id: string | null): Promise<string> {
+  try {
+    return await oneJobAtATime(partLock(parts, part.key), async () => {
+      const r = parts.settle(part.key, part.mark, id);
+      if (r.now === 'sent') return `${part.part} was already sent, from another tab. It won’t be sent again.`;
+      if (r.now === 'changed')
+        return `${part.part} was dealt with in another tab. Check History before you do it again.`;
+      return r.now === 'unsaved' ? 'This device’s storage is full or blocked, so that can’t be written down.' : '';
+    });
+  } catch (e) {
+    if (e instanceof JobBusyError) return e.message;
+    throw e;
   }
-  if (r.out === 'maybe') throw new PartUnsureError(part, key);
-  parts.forget(key);
-  throw asError(r.why, part);
 }

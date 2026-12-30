@@ -227,7 +227,7 @@ import { BPulse } from '../../components/BPulse';
 import { accountWatch } from '../account/accountWatch';
 import { forOneAccount } from '../account/oneAccount';
 import { paidParts, partKey, wordsKey, type PaidParts } from '../account/paidParts';
-import { oneJobAtATime, PartUnsureError, payPartOnce } from '../account/payOnce';
+import { oneJobAtATime, PartUnsureError, payPartOnce, settlePart } from '../account/payOnce';
 import { UnsurePart } from '../account/UnsurePart';
 
 const THIS_POST = 'This post';
@@ -1020,14 +1020,16 @@ const Composer = ({
   const sending = useRef({ running: false });
   /** Media, or the post itself, that may have gone out: only the person can say, after looking in History. */
   const [unsure, setUnsure] = useState<{ part: PartUnsureError; paid: PaidParts } | null>(null);
-  const looked = (txid: string | null) => {
+  const looked = async (txid: string | null) => {
     if (!unsure) return;
     const { part, paid } = unsure;
-    setUnsure(null);
     const post = part.part === THIS_POST;
-    if (txid === null || post) paid.forget(part.key);
-    else paid.add(part.key, `${txid}_0`);
-    if (txid !== null && post) onPosted(txid);
+    const told = await settlePart(paid, part, txid && (post ? txid : `${txid}_0`));
+    setUnsure(null);
+    setError(told);
+    if (told || !txid || !post) return;
+    paid.done([part.key]);
+    onPosted(txid);
   };
   const send = () =>
     oneAtATime(sending.current, async () => {
@@ -1222,7 +1224,12 @@ const Composer = ({
       )}
       {unsure && (
         <div className="mt-2">
-          <UnsurePart unsure={unsure.part} needsId onSent={(id) => looked(id)} onNotSent={() => looked(null)} />
+          <UnsurePart
+            unsure={unsure.part}
+            needsId
+            onSent={(id) => void looked(id)}
+            onNotSent={() => void looked(null)}
+          />
         </div>
       )}
       {noName && agentOrPot ? (

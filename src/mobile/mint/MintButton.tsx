@@ -100,7 +100,7 @@ import { chooserTitle, MintChooser, type ChooserView } from './MintChooser';
 import { mintNumberedRun, numberedCost, type NumberedRunInput } from './numberedRun';
 import { accountName, clearRun, loadRuns, saveRun, type UnfinishedRun } from './unfinishedRun';
 import { keepPlace, runLock, UnfinishedRuns } from './UnfinishedRunCard';
-import { oneJobAtATime, PartUnsureError, payPartOnce } from '../account/payOnce';
+import { oneJobAtATime, PartUnsureError, payPartOnce, settlePart } from '../account/payOnce';
 import { paidParts, partKey } from '../account/paidParts';
 import { UnsurePart } from '../account/UnsurePart';
 import { forOneAccount } from '../account/oneAccount';
@@ -553,12 +553,15 @@ export const MintSheet = ({
     });
   };
   /** The person looked in History for a mint whose answer never came. */
-  const looked = (went: boolean, txid?: string) => {
+  const looked = async (txid: string | null) => {
     if (!unsure) return;
-    paidParts('mint', unsure.account).forget(unsure.part.key);
+    const parts = paidParts('mint', unsure.account);
+    const told = await settlePart(parts, unsure.part, txid);
     setUnsure(null);
-    if (!went) return;
-    setTxid(txid ?? '');
+    setFormError(told);
+    if (told || !txid) return;
+    parts.done([unsure.part.key]);
+    setTxid(txid);
     setStep('done');
     notifyMinted();
   };
@@ -1143,8 +1146,8 @@ export const MintSheet = ({
                   <UnsurePart
                     unsure={unsure.part}
                     needsId
-                    onSent={(t) => looked(true, t)}
-                    onNotSent={() => looked(false)}
+                    onSent={(t) => void looked(t)}
+                    onNotSent={() => void looked(null)}
                   />
                 )}
                 <button
